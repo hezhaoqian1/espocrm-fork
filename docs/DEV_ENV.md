@@ -1,0 +1,189 @@
+# EspoCRM 10.1.4 Local Windows Development & Test Environment
+
+Portable, reproducible, admin-free Windows development and test environment for EspoCRM `10.1.4` (`php >= 8.4.0 < 8.6.0`, MariaDB `>= 10.6.0`).
+
+## 1. Installed Portable Toolchain
+
+All tools are installed as portable zip archives under `D:\learn-data\tools` (no MSI/admin installers, no system registry modifications, no large writes to `C:`).
+
+| Component | Version | Path | Notes |
+|---|---|---|---|
+| **PHP** | `8.4.28` (NTS VS17 x64) | `D:\learn-data\tools\php\php.exe` | Configured via `D:\learn-data\tools\php\php.ini` (`memory_limit=1024M`, `max_execution_time=180`, `post_max_size=50M`, `upload_max_filesize=50M`, `date.timezone=UTC`) |
+| **Mozilla CA Bundle** | Current (`curl.se/ca/cacert.pem`) | `D:\learn-data\tools\php\extras\ssl\cacert.pem` | Wired to `curl.cainfo` and `openssl.cafile` in `php.ini` |
+| **Composer** | `2.11.3` | `D:\learn-data\tools\composer\composer.bat` (`composer.phar`) | Wrapper invokes `D:\learn-data\tools\php\php.exe` |
+| **MariaDB** | `11.4.14` LTS (Win64) | `D:\learn-data\tools\mariadb\bin\mariadbd.exe` | Portable zip; includes `mariadb.exe`, `mariadb-admin.exe`, `mariadb-install-db.exe` |
+| **Node.js / npm** | `v26.13.1` / `11.20.0` | `D:\learn-data\tools\node\` | Pre-installed portable Node toolchain |
+| **GitHub CLI** | Installed | `D:\learn-data\tools\gh\` | Pre-installed |
+
+### Enabled PHP Extensions
+All EspoCRM required and recommended extensions are enabled and verified:
+- **Required**: `json`, `openssl`, `mbstring`, `zip`, `gd`, `iconv`
+- **Recommended / DB / Crypto / Dev**: `bcmath`, `ctype`, `curl`, `dom`, `exif`, `fileinfo`, `gmp`, `intl`, `mysqli`, `PDO`, `pdo_mysql`, `sockets`, `sodium`, `xml`, `xmlwriter`
+
+### Temp & Cache Isolation (Keep `C:` Clean)
+All scripts configure these environment variables automatically (`dev/win/env.ps1`):
+- `TEMP` / `TMP` = `D:\learn-data\.tmp`
+- `COMPOSER_CACHE_DIR` = `D:\learn-data\.cache\composer`
+- `COMPOSER_HOME` = `D:\learn-data\.cache\composer-home`
+- `npm_config_cache` = `D:\learn-data\.cache\npm`
+
+---
+
+## 2. Network, Port Split & Security Architecture
+
+- **Loopback-only binding**: Both MariaDB (`--bind-address=127.0.0.1`) and PHP built-in dev server (`127.0.0.1:<port>`) bind **strictly** to `127.0.0.1`. Never bind `0.0.0.0`.
+- **Zero secrets in Git**: No passwords or secrets are hardcoded in any tracked repository file.
+  - On first `dev/win/db.ps1 -Action init`, cryptographically random local dev credentials are generated and written **outside** the repository to `D:\learn-data\tools\mariadb\dev-credentials.json` (with current-user ACLs).
+  - All credentials can also be overridden via environment variables:
+    - `ESPO_DB_HOST` (default `127.0.0.1`), `ESPO_DB_PORT` (default `3306`), `ESPO_DB_NAME` (default `espocrm_core`), `ESPO_DB_TEST_NAME` (default `espocrm_core_test`)
+    - `ESPO_DB_USER`, `ESPO_DB_PASSWORD`, `ESPO_DB_ROOT_PASSWORD`
+    - `ESPO_ADMIN_USER`, `ESPO_ADMIN_PASSWORD`
+    - `ESPO_CREDENTIALS_FILE` (override path to credentials JSON)
+
+### Team Isolation Matrix
+
+| Team | Workspace | HTTP Server | MariaDB Port | MariaDB Data Dir | Schemas |
+|---|---|---|---|---|---|
+| **crm-core** | `D:\learn-data\espocrm` (`ai-lab/hardening`) | `127.0.0.1:8080` | `127.0.0.1:3306` | `D:\learn-data\tools\mariadb\data` | `espocrm_core`, `espocrm_core_test` |
+| **crm-qa** | `D:\learn-data\espocrm-qa` (`ai-lab/qa`) | `127.0.0.1:8081` | `127.0.0.1:3307` | `D:\learn-data\.tmp\espocrm-qa-mariadb-data` | `espocrm_qa`, `espocrm_qa_test` |
+
+`crm-core` scripts **never** bind or touch port `3307` or `crm-qa`'s data directory.
+
+---
+
+## 3. Quick Start (`crm-core`)
+
+Run all commands from `D:\learn-data\espocrm` in PowerShell (`pwsh`):
+
+```powershell
+# 1. Install or verify portable PHP 8.4, Composer, and MariaDB 11.4 (idempotent)
+pwsh -NoProfile -File dev/win/install-tools.ps1
+
+# 2. Initialize MariaDB data dir, my.ini (127.0.0.1:3306), local credentials & core schemas
+pwsh -NoProfile -File dev/win/db.ps1 -Action init
+
+# 3. Install Composer/npm deps, build frontend, reset & cleanly install EspoCRM into espocrm_core
+pwsh -NoProfile -File dev/win/setup-app.ps1
+# Fast DB/app reinstall without re-running composer/npm/grunt:
+# pwsh -NoProfile -File dev/win/setup-app.ps1 -SkipDeps
+
+# 4. Start / inspect / stop local PHP dev server on 127.0.0.1:8080
+pwsh -NoProfile -File dev/win/server.ps1 -Action start -Port 8080
+pwsh -NoProfile -File dev/win/server.ps1 -Action status -Port 8080
+pwsh -NoProfile -File dev/win/server.ps1 -Action stop -Port 8080
+
+# 5. Manage MariaDB on 127.0.0.1:3306
+pwsh -NoProfile -File dev/win/db.ps1 -Action status
+pwsh -NoProfile -File dev/win/db.ps1 -Action stop
+pwsh -NoProfile -File dev/win/db.ps1 -Action start
+pwsh -NoProfile -File dev/win/db.ps1 -Action reset-db -Database espocrm_core
+
+# 6. Run baseline verification sequentially (php -l, PHPStan, PHPUnit unit, tsc)
+pwsh -NoProfile -File dev/win/run-checks.ps1
+# Include integration tests against real MariaDB (espocrm_core_test):
+pwsh -NoProfile -File dev/win/run-checks.ps1 -IncludeIntegration
+```
+
+### Stopping Services Before Finishing
+Always stop background dev servers when done:
+```powershell
+pwsh -NoProfile -File dev/win/server.ps1 -Action stop -Port 8080
+pwsh -NoProfile -File dev/win/db.ps1 -Action stop
+```
+
+---
+
+## 4. Guide for `crm-qa` (Shared Binaries, Isolated Instance on 3307 / 8081)
+
+`crm-qa` should **not** reinstall PHP, Composer, or MariaDB — reuse the portable binaries directly:
+
+```powershell
+# Add portable toolchain & cache isolation to current shell
+$env:TEMP = 'D:\learn-data\.tmp'
+$env:TMP = 'D:\learn-data\.tmp'
+$env:COMPOSER_CACHE_DIR = 'D:\learn-data\.cache\composer'
+$env:COMPOSER_HOME = 'D:\learn-data\.cache\composer-home'
+$env:npm_config_cache = 'D:\learn-data\.cache\npm'
+$env:PATH = "D:\learn-data\tools\php;D:\learn-data\tools\composer;D:\learn-data\tools\mariadb\bin;D:\learn-data\tools\node;$env:PATH"
+```
+
+### Initializing & Running `crm-qa`'s Isolated MariaDB on `127.0.0.1:3307`
+Use a separate `--datadir`, `--port=3307`, and `--bind-address=127.0.0.1`, and **always pass `--no-defaults` as the first flag** (or pass your own `--defaults-file=...`) so `mariadbd.exe` does NOT read `crm-core`'s `D:\learn-data\tools\mariadb\my.ini` (which would otherwise overwrite `crm-core`'s `mariadb.pid` and `mariadb-error.log`):
+
+```powershell
+$qaDataDir = 'D:\learn-data\.tmp\espocrm-qa-mariadb-data'
+$qaTmpDir  = 'D:\learn-data\.tmp\espocrm-qa-mariadb-tmp'
+New-Item -ItemType Directory -Force -Path $qaTmpDir | Out-Null
+
+# 1. Initialize clean data directory (do NOT pass --service; portable mode only)
+& 'D:\learn-data\tools\mariadb\bin\mariadb-install-db.exe' `
+    "--datadir=$qaDataDir" `
+    --port=3307 `
+    --default-user
+
+# 2. Start isolated MariaDB strictly bound to 127.0.0.1:3307
+#    (--no-defaults MUST be first so D:\learn-data\tools\mariadb\my.ini is NOT loaded)
+& 'D:\learn-data\tools\mariadb\bin\mariadbd.exe' `
+    --no-defaults `
+    --basedir='D:/learn-data/tools/mariadb' `
+    "--datadir=$qaDataDir" `
+    "--tmpdir=$qaTmpDir" `
+    "--pid-file=$qaTmpDir/mariadb-3307.pid" `
+    "--log-error=$qaTmpDir/mariadb-3307-error.log" `
+    --bind-address=127.0.0.1 `
+    --port=3307 `
+    --character-set-server=utf8mb4 `
+    --collation-server=utf8mb4_unicode_ci `
+    --max-allowed-packet=64M `
+    --innodb-buffer-pool-size=256M `
+    --skip-name-resolve
+
+# 3. Clean shutdown on port 3307
+& 'D:\learn-data\tools\mariadb\bin\mariadb-admin.exe' --no-defaults --protocol=TCP -h 127.0.0.1 -P 3307 -u root shutdown
+```
+
+### Running PHPUnit Integration Tests on Windows
+EspoCRM's `Gruntfile.js` (`grunt test`) and `tests/integration/Core/Tester.php` invoke Unix utilities (`find`, `chmod`, `rm`, `cp`). On Windows, prepend Git for Windows' `usr\bin` (`C:\Program Files\Git\usr\bin`) to `PATH` when running `npx grunt test` or `php vendor/bin/phpunit tests/integration`, and set `TEST_DATABASE_*`:
+
+```powershell
+$env:PATH = "C:\Program Files\Git\usr\bin;$env:PATH"
+$env:TEST_DATABASE_PLATFORM = 'Mysql'
+$env:TEST_DATABASE_HOST = '127.0.0.1'
+$env:TEST_DATABASE_PORT = '3307'
+$env:TEST_DATABASE_NAME = 'espocrm_qa_test'
+$env:TEST_DATABASE_USER = '<your-qa-db-user>'
+$env:TEST_DATABASE_PASSWORD = '<your-qa-db-password>'
+```
+
+### Running PHP Built-in Server on `127.0.0.1:8081`
+Start PHP built-in server bound strictly to `127.0.0.1:8081` using a router script that emulates `.htaccess` (routing `/api/v1/*` -> `public/api/v1/index.php`, `/` -> `public/index.php`, `/client/*` static assets, and blocking `data/`, `application/`, `custom/`, `vendor/`). See `dev/win/router.php` for the reference implementation.
+
+---
+
+## 5. Verified Baseline Results (`10.1.4`, `059978f78c`)
+
+All checks were executed sequentially on Windows 10 x64 with PHP `8.4.28`, Composer `2.11.3`, MariaDB `11.4.14`, and Node `v26.13.1`:
+
+| Check | Command | Result | Duration |
+|---|---|---|---|
+| **Full Setup + Test Build** | `dev/win/setup-app.ps1 -WithTestBuild` | `composer install`, `npm ci` (fresh `phantomjs.exe` shim), `grunt offline-test` (19,775 files), `espocrm_core` install (148 tables + active `admin`), `rebuild.php` OK | 86.84s |
+| **PHP Syntax (`php -l`)** | `dev/win/run-checks.ps1 -SkipPhpstan -SkipUnit -SkipTsc` | **3,563 source PHP files, 0 errors** (excludes `vendor/`, `build/`, `node_modules/`, `data/`, and gitignored `tests/unit/testData/cache/`, `install/config.php`, `tests/integration/config.php`) | 54.51s |
+| **PHPStan (Level 8)** | `php -d memory_limit=1G vendor/bin/phpstan analyse --no-progress` | **[OK] 0 errors** | 18.50s |
+| **PHPUnit Unit Suite** | `php vendor/bin/phpunit tests/unit` | **1,848 tests, 4,406 assertions, 0 failures/errors/skipped/risky** (Memory 118.00 MB) | 1.87s (step 2.04s) |
+| **PHPUnit Integration Suite** | `dev/win/run-checks.ps1 -IncludeIntegration -SkipLint -SkipPhpstan -SkipUnit -SkipTsc` (`espocrm_core_test` on `127.0.0.1:3306`) | **455 tests, 2,046 assertions, 0 failures/errors/skipped/risky, 5 upstream PHP 8.4 deprecations** (Memory 150.00 MB) | 12m 52.28s (step 775.59s) |
+| **TypeScript Check** | `npx tsc --noEmit` | **0 errors** | 1.79s |
+| **Live App, SPA Assets & CRUD** | `http://127.0.0.1:8080` (`dev/win/router.php`) | `GET /` 200 HTML, all 11 local SPA assets 200, `/api/v1/Account` (unauth) 401, SPA token login (`Espo-Authorization` + `auth-token-secret` cookie) + `POST/GET/PUT/DELETE /api/v1/Account` 200, `/.well-known/*` 200, `/data/config.php` & `/web.config` 403, backslash/dotfile bypasses 400 | < 3s |
+
+> **Note on the 5 upstream PHP 8.4 deprecations in `tests/integration`** (none are environment issues):
+> - 1 deprecation (3 tests in `ExportTest`): `application/Espo/Tools/Export/Format/Csv/Processor.php:72` — `fputcsv()` missing explicit `$escape` parameter.
+> - 4 deprecations (`AuthorizationServerTest::testAuthorizeWithTwoFactorEnabled`): `vendor/robthree/twofactorauth/lib/TwoFactorAuth.php` lines 63 & 217 — PHP 8.4 implicitly nullable parameters.
+
+---
+
+## 6. Notes & Troubleshooting
+- **Sequential heavy tasks**: Run `composer install`, `npm ci`, `grunt`, `phpstan`, `phpunit tests/unit`, and `phpunit tests/integration` one at a time (test concurrency `<= 2`).
+- **Windows + Node 26 `npm ci` (`phantomjs-prebuilt`)**: `selectize-for-espo` pulls `phantomjs-prebuilt@2.1.16` during git-dep preparation; its legacy `extract-zip` fails on Node 26 and `execFile()` rejects `.cmd` shims (`EINVAL`). `dev/win/setup-app.ps1` automatically compiles a tiny temporary `phantomjs.exe` version shim (`2.1.1`) into `D:\learn-data\.tmp\npm-shims` using Windows' built-in `.NET` `csc.exe` and sets `CHROMEDRIVER_SKIP_DOWNLOAD=true` during `npm ci`.
+- **`ext-sodium` required by `composer.lock`**: `lcobucci/jwt` (via `league/oauth2-server`) requires `ext-sodium`. It is enabled in `D:\learn-data\tools\php\php.ini` and `dev/win/install-tools.ps1`.
+- **`php.ini` CA bundle**: If Composer or curl reports SSL certificate errors, verify `D:\learn-data\tools\php\extras\ssl\cacert.pem` exists and `php -i | Select-String cainfo` points to it.
+- **Integration build artifact & config cleanup**: `tests/integration` requires a built package under `build/EspoCRM-10.1.4` (generated by `npx grunt offline-test` or `dev/win/setup-app.ps1 -WithTestBuild`). EspoCRM's `Tester.php` writes `tests/integration/config.php` (gitignored) during a run; `dev/win/run-checks.ps1` automatically deletes `tests/integration/config.php` before and after runs so `TEST_DATABASE_*` env vars are always honored and no DB credentials remain inside the repo tree.
+- **Service state at rest**: Always stop both the PHP dev server (`dev/win/server.ps1 -Action stop -Port 8080`) and MariaDB (`dev/win/db.ps1 -Action stop`) when finished so no idle background daemons remain. `dev/win/run-checks.ps1 -IncludeIntegration` automatically stops MariaDB when finished if it started MariaDB itself (pass `-KeepDbRunning` to leave it up). `dev/win/db.ps1`, `setup-app.ps1`, and `run-checks.ps1` explicitly refuse port `3307` so `crm-core` scripts cannot collide with `crm-qa`.
