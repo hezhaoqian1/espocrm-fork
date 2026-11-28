@@ -1,0 +1,231 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+declare(strict_types=1);
+
+use Espo\Core\Application;
+use Espo\Core\Application\ApplicationParams;
+use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\Config;
+use Espo\Entities\User;
+
+/**
+ * Standalone CLI helper for EspoCRM QA fresh-install verification.
+ * Uses EspoCRM's real Installer lifecycle (saveData -> saveConfig -> rebuild -> createUser -> setSuccess).
+ */
+
+$startedAt = hrtime(true);
+
+$options = getopt('', [
+    'target-dir:',
+    'db-host:',
+    'db-port:',
+    'db-name:',
+    'db-user:',
+    'db-password:',
+    'db-platform:',
+    'site-url:',
+    'admin-user:',
+    'admin-password:',
+    'timezone:',
+    'language:',
+]);
+
+$getOpt = static function (string $key, string $default = '') use ($options): string {
+    if (isset($options[$key]) && is_string($options[$key]) && $options[$key] !== '') {
+        return $options[$key];
+    }
+
+    return $default;
+};
+
+$targetDir = $getOpt('target-dir');
+$dbHost = $getOpt('db-host', '127.0.0.1');
+$dbPort = $getOpt('db-port', '3307');
+$dbName = $getOpt('db-name', 'espocrm_qa_install');
+$dbUser = $getOpt('db-user', 'root');
+$dbPlatform = $getOpt('db-platform', 'Mysql');
+$siteUrl = $getOpt('site-url', 'http://127.0.0.1:8081');
+$adminUser = $getOpt('admin-user', 'admin');
+$timeZone = $getOpt('timezone', 'UTC');
+$language = $getOpt('language', 'en_US');
+
+$dbPassword = '';
+if (isset($options['db-password']) && is_string($options['db-password'])) {
+    $dbPassword = $options['db-password'];
+} elseif (in_array('--db-password=', $argv ?? [], true)) {
+    // PHP getopt() with ':' omits an explicit '--db-password=' empty value; honor it over env fallback.
+    $dbPassword = '';
+} elseif (getenv('ESPO_QA_DB_PASSWORD') !== false) {
+    $dbPassword = (string) getenv('ESPO_QA_DB_PASSWORD');
+}
+
+$adminPassword = 'QaAdmin123!';
+if (isset($options['admin-password']) && is_string($options['admin-password']) && $options['admin-password'] !== '') {
+    $adminPassword = $options['admin-password'];
+} elseif (getenv('ESPO_QA_ADMIN_PASSWORD') !== false && (string) getenv('ESPO_QA_ADMIN_PASSWORD') !== '') {
+    $adminPassword = (string) getenv('ESPO_QA_ADMIN_PASSWORD');
+}
+
+$emitJsonAndExit = static function (array $payload, int $exitCode) use ($startedAt): never {
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    $payload['elapsedMs'] = (int) round((hrtime(true) - $startedAt) / 1_000_000);
+    echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+    exit($exitCode);
+};
+
+try {
+    if ($targetDir === '') {
+        throw new InvalidArgumentException('Missing required --target-dir=<path> argument.');
+    }
+
+    $realTargetDir = realpath($targetDir);
+    if ($realTargetDir === false || !is_dir($realTargetDir)) {
+        throw new RuntimeException("Target directory does not exist: {$targetDir}");
+    }
+
+    $bootstrapPath = $realTargetDir . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    $installerPath = $realTargetDir . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'core' . DIRECTORY_SEPARATOR . 'Installer.php';
+
+    if (!is_file($bootstrapPath)) {
+        throw new RuntimeException("bootstrap.php not found in target directory: {$realTargetDir}");
+    }
+    if (!is_file($installerPath)) {
+        throw new RuntimeException("install/core/Installer.php not found in target directory: {$realTargetDir}");
+    }
+
+    // Mirror tests/integration/Core/Utils::fixUndefinedVariables() for CLI invocation.
+    foreach (['REQUEST_METHOD', 'REMOTE_ADDR', 'SERVER_NAME', 'SERVER_PORT', 'REQUEST_URI', 'HTTPS'] as $serverKey) {
+        if (!array_key_exists($serverKey, $_SERVER)) {
+            $_SERVER[$serverKey] = '';
+        }
+    }
+
+    ob_start();
+
+    chdir($realTargetDir);
+    set_include_path($realTargetDir);
+
+    require_once $bootstrapPath;
+    require_once $installerPath;
+
+    $applicationParams = new ApplicationParams(noErrorHandler: true);
+
+    $databaseParams = [
+        'platform' => $dbPlatform,
+        'host' => $dbHost,
+        'port' => $dbPort,
+        'charset' => 'utf8mb4',
+        'dbname' => $dbName,
+        'user' => $dbUser,
+        'password' => $dbPassword,
+    ];
+
+    $installer = new Installer($applicationParams);
+
+    // Verify DB connectivity (and create schema if absent).
+    $installer->checkDatabaseConnection($databaseParams, true);
+
+    $saveDataOk = $installer->saveData([
+        'database' => $databaseParams,
+        'language' => $language,
+        'siteUrl' => $siteUrl,
+        'theme' => 'Espo',
+    ]);
+    if (!$saveDataOk) {
+        throw new RuntimeException('Installer::saveData() returned false.');
+    }
+
+    $saveConfigOk = $installer->saveConfig([
+        'timeZone' => $timeZone,
+        'language' => $language,
+        'siteUrl' => $siteUrl,
+    ]);
+    if (!$saveConfigOk) {
+        throw new RuntimeException('Installer::saveConfig() returned false.');
+    }
+
+    // Reload Installer so its Application container reads newly written database config.
+    $installer = new Installer($applicationParams);
+    $installer->rebuild();
+
+    $userCreated = $installer->createUser($adminUser, $adminPassword);
+    if (!$userCreated) {
+        throw new RuntimeException("Installer::createUser('{$adminUser}') returned false.");
+    }
+
+    $installer->setSuccess();
+
+    // Verify final installed state from a fresh Application instance.
+    $app = new Application($applicationParams);
+    $isInstalled = $app->isInstalled();
+    if (!$isInstalled) {
+        throw new RuntimeException('Application::isInstalled() returned false after Installer::setSuccess().');
+    }
+
+    /** @var Config $config */
+    $config = $app->getContainer()->getByClass(Config::class);
+    $version = (string) ($config->get('version') ?? '');
+
+    /** @var EntityManager $entityManager */
+    $entityManager = $app->getContainer()->getByClass(EntityManager::class);
+    $userEntity = $entityManager
+        ->getRDBRepositoryByClass(User::class)
+        ->where(['userName' => $adminUser])
+        ->findOne();
+
+    $adminUserId = $userEntity?->getId();
+    if (!is_string($adminUserId) || $adminUserId === '') {
+        throw new RuntimeException("Admin user '{$adminUser}' could not be loaded after installation.");
+    }
+
+    $emitJsonAndExit([
+        'installed' => true,
+        'version' => $version,
+        'adminUserId' => $adminUserId,
+        'adminUser' => $adminUser,
+        'siteUrl' => $siteUrl,
+        'database' => $dbName,
+        'targetDir' => $realTargetDir,
+    ], 0);
+} catch (Throwable $e) {
+    fwrite(STDERR, sprintf("[install-app.php] %s: %s (%s:%d)\n", get_class($e), $e->getMessage(), $e->getFile(), $e->getLine()));
+
+    $emitJsonAndExit([
+        'installed' => false,
+        'version' => null,
+        'adminUserId' => null,
+        'error' => $e->getMessage(),
+        'exception' => get_class($e),
+        'file' => $e->getFile(),
+        'line' => $e->getLine(),
+    ], 1);
+}

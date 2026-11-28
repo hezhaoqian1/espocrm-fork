@@ -1,0 +1,547 @@
+[CmdletBinding()]
+param(
+    [switch]$Json,
+    [string]$DbHost = '127.0.0.1',
+    [int]$DbPort = 3307,
+    [string]$DbUser = 'root',
+    [string]$DbPassword = '',
+    [switch]$CheckLiveDb,
+    [int]$HttpPort = 8081,
+    [string]$PhpBin = '',
+    [string]$ComposerBin = '',
+    [string]$MariaDbBinDir = ''
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'common.ps1')
+
+$repoRoot = Get-QaRepoRoot
+$defaults = Get-QaDefaults
+$toolchain = Resolve-QaToolchain -RepoRoot $repoRoot -PhpBin $PhpBin -ComposerBin $ComposerBin -MariaDbBinDir $MariaDbBinDir
+
+$checks = [System.Collections.Generic.List[object]]::new()
+
+function Add-EnvCheck {
+    param(
+        [string]$Name,
+        [string]$Category,
+        [ValidateSet('PASS', 'WARN', 'FAIL')][string]$Status,
+        [string]$Value,
+        [string]$Required,
+        [string]$Remediation = ''
+    )
+
+    $checks.Add([PSCustomObject]@{
+        name        = $Name
+        category    = $Category
+        status      = $Status
+        value       = $Value
+        required    = $Required
+        remediation = $Remediation
+    })
+}
+
+function Test-QaDirWritable {
+    param(
+        [string]$Path,
+        [switch]$AllowParentIfMissing
+    )
+
+    $target = $Path
+    $existed = Test-Path -LiteralPath $target -PathType Container
+    if (-not $existed) {
+        if (-not $AllowParentIfMissing) {
+            return [PSCustomObject]@{ Writable = $false; Detail = "Directory does not exist: $target" }
+        }
+        $parent = Split-Path -Parent $target
+        while (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
+            $parent = Split-Path -Parent $parent
+        }
+        if ([string]::IsNullOrWhiteSpace($parent)) {
+            return [PSCustomObject]@{ Writable = $false; Detail = "No writable parent found for: $target" }
+        }
+        $target = $parent
+    }
+
+    $probeFile = Join-Path $target (".qa-write-probe-" + [Guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [System.IO.File]::WriteAllText($probeFile, 'ok')
+        return [PSCustomObject]@{
+            Writable = $true
+            Detail   = if ($existed) { 'Writable' } else { "Not yet created (parent writable: $target)" }
+        }
+    }
+    catch {
+        return [PSCustomObject]@{ Writable = $false; Detail = $_.Exception.Message }
+    }
+    finally {
+        if (Test-Path -LiteralPath $probeFile) {
+            Remove-Item -LiteralPath $probeFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# 1. PHP binary & PHP runtime self-check via check-env.php
+$phpMeta = $null
+if (-not $toolchain.PhpBin) {
+    Add-EnvCheck `
+        -Name 'PHP Binary' `
+        -Category 'toolchain' `
+        -Status 'FAIL' `
+        -Value "Missing ($($toolchain.PhpSource))" `
+        -Required 'PHP >=8.4.0 <8.6.0' `
+        -Remediation 'Install PHP 8.4 into D:\learn-data\tools\php (managed by crm-core / docs/DEV_ENV.md), or pass -PhpBin / set $env:ESPO_PHP_BIN.'
+}
+else {
+    Add-EnvCheck `
+        -Name 'PHP Binary' `
+        -Category 'toolchain' `
+        -Status 'PASS' `
+        -Value "$($toolchain.PhpBin) [$($toolchain.PhpSource)]" `
+        -Required 'PHP >=8.4.0 <8.6.0'
+
+    $phpCheckScript = Join-Path $PSScriptRoot 'check-env.php'
+    $phpArgs = [System.Collections.Generic.List[string]]::new()
+    $phpArgs.Add($phpCheckScript)
+    if ($CheckLiveDb) {
+        $phpArgs.Add('--check-live-db')
+        $phpArgs.Add("--db-host=$DbHost")
+        $phpArgs.Add("--db-port=$DbPort")
+        $phpArgs.Add("--db-user=$DbUser")
+    }
+
+    $prevDbPwd = $env:ESPO_QA_DB_PASSWORD
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        if (-not [string]::IsNullOrEmpty($DbPassword)) {
+            $env:ESPO_QA_DB_PASSWORD = $DbPassword
+        }
+        else {
+            Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue
+        }
+        $PSNativeCommandUseErrorActionPreference = $false
+
+        $rawPhpOut = @(& $toolchain.PhpBin @phpArgs 2>&1)
+        $phpExit = $LASTEXITCODE
+    }
+    catch {
+        $rawPhpOut = @($_.Exception.Message)
+        $phpExit = 1
+    }
+    finally {
+        if ($null -eq $prevDbPwd) {
+            Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:ESPO_QA_DB_PASSWORD = $prevDbPwd
+        }
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+
+    $phpStdout = (@($rawPhpOut | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+    $phpStderr = (@($rawPhpOut | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+
+    $jsonStart = $phpStdout.IndexOf('{')
+    $jsonEnd = $phpStdout.LastIndexOf('}')
+    $stdoutNoise = if ($jsonStart -gt 0) { $phpStdout.Substring(0, $jsonStart).Trim() } else { '' }
+    $startupNoise = (@($phpStderr, $stdoutNoise) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
+    $jsonSlice = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart) {
+        $phpStdout.Substring($jsonStart, $jsonEnd - $jsonStart + 1)
+    }
+    else {
+        $phpStdout
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($startupNoise)) {
+        Add-EnvCheck `
+            -Name 'PHP Startup Warnings' `
+            -Category 'php-ini' `
+            -Status 'WARN' `
+            -Value ($startupNoise -replace "`r?`n", ' | ') `
+            -Required 'Zero PHP startup warnings' `
+            -Remediation "Inspect php.ini loaded by $($toolchain.PhpBin) and fix invalid extension/directive entries."
+    }
+
+    try {
+        $phpMeta = $jsonSlice | ConvertFrom-Json
+        foreach ($c in @($phpMeta.checks)) {
+            Add-EnvCheck `
+                -Name ([string]$c.name) `
+                -Category ([string]$c.category) `
+                -Status ([string]$c.status) `
+                -Value ([string]$c.value) `
+                -Required ([string]$c.required) `
+                -Remediation ([string]$c.remediation)
+        }
+    }
+    catch {
+        $combinedOut = (@($phpStdout, $phpStderr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
+        Add-EnvCheck `
+            -Name 'PHP Runtime Probe (check-env.php)' `
+            -Category 'php' `
+            -Status 'FAIL' `
+            -Value "Failed to parse JSON output (exit $phpExit): $($combinedOut.Substring(0, [Math]::Min(200, $combinedOut.Length)))" `
+            -Required 'Valid JSON from scripts/qa/check-env.php' `
+            -Remediation "Run `"$($toolchain.PhpBin)`" `"$phpCheckScript`" directly to inspect PHP startup/ini errors."
+    }
+}
+
+# 2. Composer & vendor/autoload.php
+if (-not $toolchain.ComposerBin) {
+    Add-EnvCheck `
+        -Name 'Composer Binary' `
+        -Category 'toolchain' `
+        -Status 'FAIL' `
+        -Value "Missing ($($toolchain.ComposerSource))" `
+        -Required 'Composer 2.x (composer.phar / composer.bat)' `
+        -Remediation 'Install Composer into D:\learn-data\tools\composer (managed by crm-core / docs/DEV_ENV.md), or pass -ComposerBin / set $env:ESPO_COMPOSER_BIN.'
+}
+else {
+    $composerDetail = "$($toolchain.ComposerBin) [$($toolchain.ComposerSource)]"
+    if ($toolchain.PhpBin) {
+        $prevNativePref = $PSNativeCommandUseErrorActionPreference
+        $prevPath = $env:PATH
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $env:PATH = "$(Split-Path -Parent $toolchain.PhpBin);$env:PATH"
+            $cVer = if ($toolchain.ComposerBin -match '(?i)\.phar$') {
+                & $toolchain.PhpBin $toolchain.ComposerBin '--version' '--no-ansi' 2>&1
+            }
+            else {
+                & $toolchain.ComposerBin '--version' '--no-ansi' 2>&1
+            }
+            if ($LASTEXITCODE -eq 0) {
+                $firstLine = (@($cVer) | Where-Object { -not [string]::IsNullOrWhiteSpace($_.ToString()) } | Select-Object -First 1)
+                if ($firstLine) {
+                    $composerDetail = "$($firstLine.ToString().Trim()) ($($toolchain.ComposerBin))"
+                }
+            }
+        }
+        catch {
+            # Keep binary path detail.
+        }
+        finally {
+            $env:PATH = $prevPath
+            $PSNativeCommandUseErrorActionPreference = $prevNativePref
+        }
+    }
+    Add-EnvCheck `
+        -Name 'Composer Binary' `
+        -Category 'toolchain' `
+        -Status 'PASS' `
+        -Value $composerDetail `
+        -Required 'Composer 2.x'
+}
+
+$vendorAutoload = Join-Path $repoRoot 'vendor\autoload.php'
+$phpunitBin = Join-Path $repoRoot 'vendor\bin\phpunit'
+if ((Test-Path -LiteralPath $vendorAutoload -PathType Leaf) -and (Test-Path -LiteralPath $phpunitBin -PathType Leaf)) {
+    Add-EnvCheck `
+        -Name 'Composer Dependencies (vendor)' `
+        -Category 'dependencies' `
+        -Status 'PASS' `
+        -Value 'vendor/autoload.php and vendor/bin/phpunit present' `
+        -Required 'Installed via composer install'
+}
+else {
+    $composerCmdHint = if ($toolchain.ComposerBin -and $toolchain.PhpBin -and $toolchain.ComposerBin -match '(?i)\.phar$') {
+        "& `"$($toolchain.PhpBin)`" `"$($toolchain.ComposerBin)`" install --no-interaction"
+    }
+    elseif ($toolchain.ComposerBin) {
+        "& `"$($toolchain.ComposerBin)`" install --no-interaction"
+    }
+    else {
+        'composer install --no-interaction'
+    }
+    Add-EnvCheck `
+        -Name 'Composer Dependencies (vendor)' `
+        -Category 'dependencies' `
+        -Status 'WARN' `
+        -Value 'vendor/autoload.php or vendor/bin/phpunit missing' `
+        -Required 'Installed via composer install' `
+        -Remediation "`$env:COMPOSER_CACHE_DIR='$($defaults.ComposerCacheDir)'; `$env:COMPOSER_HOME='$($defaults.ComposerHomeDir)'; $composerCmdHint (run-regression.ps1 runs this automatically)."
+}
+
+# 3. MariaDB / MySQL Binaries
+if (-not $toolchain.MariaDbDaemon) {
+    Add-EnvCheck `
+        -Name 'MariaDB/MySQL Server Binary' `
+        -Category 'database' `
+        -Status 'FAIL' `
+        -Value "Missing ($($toolchain.MariaDbSource))" `
+        -Required 'mariadbd.exe / mysqld.exe (>=MariaDB 10.6 or MySQL 8.0)' `
+        -Remediation 'Install MariaDB >=10.6 into D:\learn-data\tools\mariadb (managed by crm-core / docs/DEV_ENV.md), or pass -MariaDbBinDir / set $env:ESPO_MARIADB_BIN_DIR.'
+}
+else {
+    $daemonDetail = "$($toolchain.MariaDbDaemon) [$($toolchain.MariaDbSource)]"
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $verOut = & $toolchain.MariaDbDaemon '--version' 2>&1
+        if ($LASTEXITCODE -eq 0) {
+            $verLine = (@($verOut) | Select-Object -First 1)
+            if ($verLine) {
+                $daemonDetail = "$($verLine.ToString().Trim()) [$($toolchain.MariaDbSource)]"
+            }
+        }
+    }
+    catch {
+        # Keep binary path detail.
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+    Add-EnvCheck `
+        -Name 'MariaDB/MySQL Server Binary' `
+        -Category 'database' `
+        -Status 'PASS' `
+        -Value $daemonDetail `
+        -Required 'mariadbd.exe / mysqld.exe'
+}
+
+if (-not $toolchain.MariaDbClient) {
+    Add-EnvCheck `
+        -Name 'MariaDB/MySQL Client Binary' `
+        -Category 'database' `
+        -Status 'FAIL' `
+        -Value 'Missing (mariadb.exe / mysql.exe)' `
+        -Required 'mariadb.exe / mysql.exe' `
+        -Remediation 'Ensure MariaDB bin directory (D:\learn-data\tools\mariadb\bin) contains mariadb.exe or mysql.exe, or set $env:ESPO_MARIADB_BIN_DIR.'
+}
+else {
+    Add-EnvCheck `
+        -Name 'MariaDB/MySQL Client Binary' `
+        -Category 'database' `
+        -Status 'PASS' `
+        -Value $toolchain.MariaDbClient `
+        -Required 'mariadb.exe / mysql.exe'
+}
+
+if ($toolchain.MariaDbInstallDb) {
+    Add-EnvCheck `
+        -Name 'MariaDB Init Tool' `
+        -Category 'database' `
+        -Status 'PASS' `
+        -Value $toolchain.MariaDbInstallDb `
+        -Required 'mariadb-install-db.exe / mysql_install_db.exe'
+}
+elseif ($toolchain.MariaDbDaemon) {
+    Add-EnvCheck `
+        -Name 'MariaDB Init Tool' `
+        -Category 'database' `
+        -Status 'WARN' `
+        -Value 'mariadb-install-db not found (will fall back to --initialize-insecure)' `
+        -Required 'mariadb-install-db.exe / mysql_install_db.exe' `
+        -Remediation 'Verify mariadb-install-db.exe exists in D:\learn-data\tools\mariadb\bin if using MariaDB.'
+}
+
+if ($toolchain.MariaDbDump) {
+    Add-EnvCheck `
+        -Name 'MariaDB Dump Tool' `
+        -Category 'database' `
+        -Status 'PASS' `
+        -Value $toolchain.MariaDbDump `
+        -Required 'mariadb-dump.exe / mysqldump.exe (failure artifacts)'
+}
+else {
+    Add-EnvCheck `
+        -Name 'MariaDB Dump Tool' `
+        -Category 'database' `
+        -Status 'WARN' `
+        -Value 'Missing (failure schema dumps disabled)' `
+        -Required 'mariadb-dump.exe / mysqldump.exe' `
+        -Remediation 'Ensure mariadb-dump.exe or mysqldump.exe is present in D:\learn-data\tools\mariadb\bin.'
+}
+
+# 4. Windows Tester.php POSIX helper (rm/cp)
+if ($toolchain.PosixTools.Available) {
+    $posixNote = if ($toolchain.PosixTools.InPath) {
+        "Available in PATH ($($toolchain.PosixTools.Dir))"
+    }
+    else {
+        "Found at $($toolchain.PosixTools.Dir) (auto-appended by QA runners)"
+    }
+    Add-EnvCheck `
+        -Name 'Windows POSIX rm/cp (Tester.php)' `
+        -Category 'windows' `
+        -Status 'PASS' `
+        -Value $posixNote `
+        -Required 'Git usr\bin or disable_functions=shell_exec fallback'
+}
+else {
+    Add-EnvCheck `
+        -Name 'Windows POSIX rm/cp (Tester.php)' `
+        -Category 'windows' `
+        -Status 'WARN' `
+        -Value 'rm.exe/cp.exe not found (QA runners will pass -d disable_functions=shell_exec)' `
+        -Required 'Git usr\bin or disable_functions=shell_exec fallback' `
+        -Remediation 'Install Git for Windows (provides usr\bin\rm.exe & cp.exe) for faster build/test resets; see docs/WINDOWS.md.'
+}
+
+# 5. Directory Writability
+$dirSpecs = @(
+    @{ Label = 'data'; Path = (Join-Path $repoRoot 'data'); AllowParent = $false },
+    @{ Label = 'custom/Espo/Custom'; Path = (Join-Path $repoRoot 'custom\Espo\Custom'); AllowParent = $false },
+    @{ Label = 'client/custom'; Path = (Join-Path $repoRoot 'client\custom'); AllowParent = $false },
+    @{ Label = 'build'; Path = (Join-Path $repoRoot 'build'); AllowParent = $true },
+    @{ Label = $defaults.TmpRoot; Path = $defaults.TmpRoot; AllowParent = $true }
+)
+
+foreach ($ds in $dirSpecs) {
+    $res = Test-QaDirWritable -Path $ds.Path -AllowParentIfMissing:$ds.AllowParent
+    Add-EnvCheck `
+        -Name "Writable Dir: $($ds.Label)" `
+        -Category 'filesystem' `
+        -Status $(if ($res.Writable) { 'PASS' } else { 'FAIL' }) `
+        -Value $res.Detail `
+        -Required 'Writable directory' `
+        -Remediation $(if ($res.Writable) { '' } else { "Create or grant write permissions on '$($ds.Path)'." })
+}
+
+# 6. QA Isolated Ports (HTTP 8081, MariaDB 3307)
+$httpOpen = Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 400
+if ($httpOpen) {
+    Add-EnvCheck `
+        -Name "QA HTTP Port (127.0.0.1:$HttpPort)" `
+        -Category 'network' `
+        -Status 'WARN' `
+        -Value "Port $HttpPort is currently in use" `
+        -Required "Free port for QA install HTTP smoke (isolated from crm-core 8080)" `
+        -Remediation "Stop the process listening on 127.0.0.1:$HttpPort (Get-NetTCPConnection -LocalPort $HttpPort) or pass -HttpPort <port>."
+}
+else {
+    Add-EnvCheck `
+        -Name "QA HTTP Port (127.0.0.1:$HttpPort)" `
+        -Category 'network' `
+        -Status 'PASS' `
+        -Value "Available (127.0.0.1:$HttpPort)" `
+        -Required 'Free port (isolated from 8080)'
+}
+
+$dbPortOpen = Test-TcpPortOpen -HostName $DbHost -Port $DbPort -TimeoutMs 400
+if ($CheckLiveDb) {
+    if ($dbPortOpen) {
+        Add-EnvCheck `
+            -Name "QA MariaDB Port (${DbHost}:$DbPort)" `
+            -Category 'network' `
+            -Status 'PASS' `
+            -Value "Listening (${DbHost}:$DbPort)" `
+            -Required 'Reachable live DB'
+    }
+    else {
+        Add-EnvCheck `
+            -Name "QA MariaDB Port (${DbHost}:$DbPort)" `
+            -Category 'network' `
+            -Status 'FAIL' `
+            -Value "Nothing listening on ${DbHost}:$DbPort" `
+            -Required 'Reachable live DB (-CheckLiveDb)' `
+            -Remediation "Start MariaDB on ${DbHost}:$DbPort or re-run without -CheckLiveDb."
+    }
+}
+else {
+    if ($dbPortOpen) {
+        Add-EnvCheck `
+            -Name "QA MariaDB Port (${DbHost}:$DbPort)" `
+            -Category 'network' `
+            -Status 'WARN' `
+            -Value "Port $DbPort is already in use" `
+            -Required 'Free port for isolated QA MariaDB (isolated from 3306)' `
+            -Remediation "Pass -UseExistingDb if this is your QA MariaDB, or stop the process on ${DbHost}:$DbPort / pass -DbPort <port>."
+    }
+    else {
+        Add-EnvCheck `
+            -Name "QA MariaDB Port (${DbHost}:$DbPort)" `
+            -Category 'network' `
+            -Status 'PASS' `
+            -Value "Available (${DbHost}:$DbPort)" `
+            -Required 'Free port (isolated from 3306)'
+    }
+}
+
+$passCount = @($checks | Where-Object { $_.status -eq 'PASS' }).Count
+$warnCount = @($checks | Where-Object { $_.status -eq 'WARN' }).Count
+$failCount = @($checks | Where-Object { $_.status -eq 'FAIL' }).Count
+$overallOk = ($failCount -eq 0)
+
+$resultObj = [ordered]@{
+    ok        = $overallOk
+    timestamp = (Get-Date).ToString('o')
+    repoRoot  = $repoRoot
+    summary   = [ordered]@{
+        pass  = $passCount
+        warn  = $warnCount
+        fail  = $failCount
+        total = $checks.Count
+    }
+    toolchain = [ordered]@{
+        phpBin           = $toolchain.PhpBin
+        phpSource        = $toolchain.PhpSource
+        composerBin      = $toolchain.ComposerBin
+        composerSource   = $toolchain.ComposerSource
+        mariaDbBinDir    = $toolchain.MariaDbBinDir
+        mariaDbDaemon    = $toolchain.MariaDbDaemon
+        mariaDbClient    = $toolchain.MariaDbClient
+        mariaDbInstallDb = $toolchain.MariaDbInstallDb
+        mariaDbDump      = $toolchain.MariaDbDump
+        mariaDbAdmin     = $toolchain.MariaDbAdmin
+        posixToolsDir    = $toolchain.PosixTools.Dir
+    }
+    php       = if ($phpMeta) {
+        [ordered]@{
+            version  = $phpMeta.phpVersion
+            iniPath  = $phpMeta.phpIniPath
+            database = $phpMeta.database
+        }
+    }
+    else {
+        $null
+    }
+    checks    = @($checks)
+}
+
+if ($Json) {
+    $resultObj | ConvertTo-Json -Depth 6
+    exit $(if ($overallOk) { 0 } else { 1 })
+}
+
+Write-Host ''
+Write-Host '=== EspoCRM QA Environment Self-Check ===' -ForegroundColor Cyan
+Write-Host "Repo Root : $repoRoot"
+Write-Host "QA Ports  : HTTP 127.0.0.1:$HttpPort | MariaDB ${DbHost}:$DbPort"
+Write-Host ''
+
+$nameWidth = [Math]::Max(34, (($checks | ForEach-Object { $_.name.Length } | Measure-Object -Maximum).Maximum + 2))
+$header = "{0,-8} {1,-$nameWidth} {2}" -f 'STATUS', 'CHECK', 'DETAIL'
+Write-Host $header -ForegroundColor White
+Write-Host ('-' * ($nameWidth + 56)) -ForegroundColor DarkGray
+
+foreach ($c in $checks) {
+    $tag = "[$($c.status)]"
+    $color = switch ($c.status) {
+        'PASS' { 'Green' }
+        'WARN' { 'Yellow' }
+        'FAIL' { 'Red' }
+    }
+    Write-Host ("{0,-8} " -f $tag) -ForegroundColor $color -NoNewline
+    Write-Host ("{0,-$nameWidth} {1}" -f $c.name, $c.value)
+}
+
+Write-Host ''
+$summaryColor = if ($failCount -gt 0) { 'Red' } elseif ($warnCount -gt 0) { 'Yellow' } else { 'Green' }
+Write-Host ("Summary: {0} PASS, {1} WARN, {2} FAIL (Total: {3})" -f $passCount, $warnCount, $failCount, $checks.Count) -ForegroundColor $summaryColor
+
+$issues = @($checks | Where-Object { $_.status -ne 'PASS' -and -not [string]::IsNullOrWhiteSpace($_.remediation) })
+if ($issues.Count -gt 0) {
+    Write-Host ''
+    Write-Host 'Actionable Remediations:' -ForegroundColor Yellow
+    foreach ($item in $issues) {
+        $prefixColor = if ($item.status -eq 'FAIL') { 'Red' } else { 'Yellow' }
+        Write-Host ("  - [{0}] {1}: " -f $item.status, $item.name) -ForegroundColor $prefixColor -NoNewline
+        Write-Host $item.remediation
+    }
+}
+
+Write-Host ''
+exit $(if ($overallOk) { 0 } else { 1 })

@@ -1,0 +1,721 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory = $true)][string]$FixCommit,
+    [Parameter(Mandatory = $true)][string]$TestPath,
+    [string]$Filter = '',
+    [ValidateRange(1, 20)][int]$RepeatFixed = 3,
+    [string]$OutputJson = '',
+    [string]$ReportPath = '',
+    [switch]$UseExistingDb,
+    [string]$DbHost = '127.0.0.1',
+    [int]$DbPort = 3307,
+    [string]$DbUser = 'root',
+    [string]$DbPassword = '',
+    [string]$TestDbName = 'espocrm_qa_test',
+    [string]$PhpBin = '',
+    [string]$ComposerBin = '',
+    [string]$MariaDbBinDir = ''
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'common.ps1')
+
+$repoRoot = Get-QaRepoRoot
+$defaults = Get-QaDefaults
+$runId = Get-Date -Format 'yyyyMMdd-HHmmss'
+
+function Invoke-GitCapture {
+    param([string[]]$GitArgs)
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $out = & git -C $repoRoot @GitArgs 2>&1
+        $code = $LASTEXITCODE
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+    if ($code -ne 0) {
+        throw "git $($GitArgs -join ' ') failed (exit $code): $((@($out) | Out-String).Trim())"
+    }
+    return @($out | ForEach-Object { $_.ToString() })
+}
+
+function Export-GitBlobToFile {
+    param(
+        [string]$GitSpec,
+        [string]$DestinationPath
+    )
+
+    $parent = Split-Path -Parent $DestinationPath
+    if (-not [string]::IsNullOrWhiteSpace($parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = 'git'
+    $psi.ArgumentList.Add('-C')
+    $psi.ArgumentList.Add($repoRoot)
+    $psi.ArgumentList.Add('show')
+    $psi.ArgumentList.Add($GitSpec)
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    try {
+        $fs = [System.IO.File]::Create($DestinationPath)
+        try {
+            $proc.StandardOutput.BaseStream.CopyTo($fs)
+        }
+        finally {
+            $fs.Dispose()
+        }
+        $stderr = $proc.StandardError.ReadToEnd()
+        $proc.WaitForExit()
+        if ($proc.ExitCode -ne 0) {
+            Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+            throw "git show '$GitSpec' failed (exit $($proc.ExitCode)): $stderr"
+        }
+    }
+    finally {
+        $proc.Dispose()
+    }
+}
+
+function Parse-QaJunitFile {
+    param([string]$JunitFile)
+
+    if ([string]::IsNullOrWhiteSpace($JunitFile)) {
+        return [PSCustomObject]@{
+            Total             = 0
+            Passed            = 0
+            Failed            = 0
+            Errors            = 0
+            Skipped           = 0
+            DurationSec       = 0.0
+            Failures          = @()
+            Signature         = 'parse-error'
+            ParseError        = $true
+            ParseErrorMessage = 'JUnit XML file path is empty.'
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $JunitFile -PathType Leaf)) {
+        return [PSCustomObject]@{
+            Total             = 0
+            Passed            = 0
+            Failed            = 0
+            Errors            = 0
+            Skipped           = 0
+            DurationSec       = 0.0
+            Failures          = @()
+            Signature         = 'parse-error'
+            ParseError        = $true
+            ParseErrorMessage = "JUnit XML file not found: '$JunitFile'."
+        }
+    }
+
+    try {
+        $rawXml = Get-Content -LiteralPath $JunitFile -Raw -Encoding UTF8
+        if ([string]::IsNullOrWhiteSpace($rawXml)) {
+            return [PSCustomObject]@{
+                Total             = 0
+                Passed            = 0
+                Failed            = 0
+                Errors            = 0
+                Skipped           = 0
+                DurationSec       = 0.0
+                Failures          = @()
+                Signature         = 'parse-error'
+                ParseError        = $true
+                ParseErrorMessage = "JUnit XML file '$JunitFile' is empty."
+            }
+        }
+
+        $doc = [System.Xml.XmlDocument]::new()
+        $doc.XmlResolver = $null
+        $doc.LoadXml($rawXml)
+        if ($null -eq $doc.DocumentElement) {
+            throw "JUnit XML file '$JunitFile' has no root element."
+        }
+        if ($doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
+            throw "Unexpected JUnit XML root element '<$($doc.DocumentElement.LocalName)>' in '$JunitFile' (expected 'testsuites' or 'testsuite')."
+        }
+
+        $selected = $doc.SelectNodes('//testcase')
+        $nodes = @()
+        if ($null -ne $selected) {
+            $nodes = @($selected)
+        }
+        $passed = 0
+        $failed = 0
+        $errors = 0
+        $skipped = 0
+        $duration = 0.0
+        $failures = [System.Collections.Generic.List[object]]::new()
+        $sigParts = [System.Collections.Generic.List[string]]::new()
+
+        foreach ($tc in $nodes) {
+            $cls = if ($tc.Attributes['classname']) { [string]$tc.Attributes['classname'].Value } else { '' }
+            $name = if ($tc.Attributes['name']) { [string]$tc.Attributes['name'].Value } else { '' }
+            $t = 0.0
+            if ($tc.Attributes['time']) {
+                [double]::TryParse([string]$tc.Attributes['time'].Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$t) | Out-Null
+            }
+            $duration += $t
+
+            $fNode = $tc.SelectSingleNode('failure')
+            $eNode = $tc.SelectSingleNode('error')
+            $sNode = $tc.SelectSingleNode('skipped')
+
+            if ($null -ne $fNode) {
+                $failed++
+                $st = 'F'
+                $failures.Add([PSCustomObject]@{
+                    test    = "${cls}::${name}"
+                    kind    = 'failure'
+                    type    = if ($fNode.Attributes['type']) { [string]$fNode.Attributes['type'].Value } else { '' }
+                    message = ([string]$fNode.InnerText).Trim()
+                })
+            }
+            elseif ($null -ne $eNode) {
+                $errors++
+                $st = 'E'
+                $failures.Add([PSCustomObject]@{
+                    test    = "${cls}::${name}"
+                    kind    = 'error'
+                    type    = if ($eNode.Attributes['type']) { [string]$eNode.Attributes['type'].Value } else { '' }
+                    message = ([string]$eNode.InnerText).Trim()
+                })
+            }
+            elseif ($null -ne $sNode) {
+                $skipped++
+                $st = 'S'
+            }
+            else {
+                $passed++
+                $st = 'P'
+            }
+            $sigParts.Add("${cls}::${name}=${st}")
+        }
+
+        $sigParts.Sort()
+        return [PSCustomObject]@{
+            Total             = $nodes.Count
+            Passed            = $passed
+            Failed            = $failed
+            Errors            = $errors
+            Skipped           = $skipped
+            DurationSec       = [Math]::Round($duration, 3)
+            Failures          = @($failures)
+            Signature         = ($sigParts -join ';')
+            ParseError        = $false
+            ParseErrorMessage = ''
+        }
+    }
+    catch {
+        return [PSCustomObject]@{
+            Total             = 0
+            Passed            = 0
+            Failed            = 0
+            Errors            = 0
+            Skipped           = 0
+            DurationSec       = 0.0
+            Failures          = @()
+            Signature         = 'parse-error'
+            ParseError        = $true
+            ParseErrorMessage = $_.Exception.Message
+        }
+    }
+}
+
+# Validate TestPath is an integration test (swapping build/EspoCRM-<version> does not affect tests/unit).
+$normalizedTestPath = $TestPath.Replace('\', '/')
+if ($normalizedTestPath -match '(^|/)tests/unit(/|$)') {
+    throw "verify-repro.ps1 swaps build/EspoCRM-<version> without modifying repo application/ and therefore applies to integration tests under tests/integration/. Got: '$TestPath'."
+}
+$resolvedTestFull = if ([System.IO.Path]::IsPathRooted($TestPath)) { $TestPath } else { Join-Path $repoRoot $TestPath }
+if (-not (Test-Path -LiteralPath $resolvedTestFull)) {
+    throw "TestPath not found: '$TestPath' (resolved: '$resolvedTestFull')."
+}
+
+# Resolve fix commit metadata & touched application/ files
+$fullSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--verify', "${FixCommit}^{commit}"))[0]).Trim()
+$shortSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--short', $fullSha))[0]).Trim()
+$parentSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--verify', "${fullSha}~1^{commit}"))[0]).Trim()
+$fixSubject = (@(Invoke-GitCapture -GitArgs @('show', '-s', '--format=%s', $fullSha))[0]).Trim()
+
+$diffLines = @(Invoke-GitCapture -GitArgs @('-c', 'core.quotepath=false', 'diff', '--name-status', '--no-renames', "${fullSha}~1", $fullSha, '--', 'application/') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+if ($diffLines.Count -eq 0) {
+    throw "Commit $shortSha does not modify any files under application/. Cannot construct an unfixed build overlay."
+}
+
+$touchedEntries = [System.Collections.Generic.List[object]]::new()
+foreach ($dl in $diffLines) {
+    $cols = $dl -split "`t", 2
+    if ($cols.Count -ne 2) { continue }
+    $touchedEntries.Add([PSCustomObject]@{
+        Status = $cols[0].Trim()
+        Path   = $cols[1].Trim().Replace('\', '/')
+    })
+}
+if ($touchedEntries.Count -eq 0) {
+    throw "Parsed 0 touched application/ files from git diff output for $shortSha."
+}
+
+$runDir = Join-Path $defaults.RunsRoot "repro-$shortSha-$runId"
+New-Item -ItemType Directory -Path $runDir -Force | Out-Null
+$consoleLogPath = Join-Path $runDir 'console.log'
+
+if ([string]::IsNullOrWhiteSpace($OutputJson)) {
+    New-Item -ItemType Directory -Path $defaults.ArtifactsRoot -Force | Out-Null
+    $OutputJson = Join-Path $defaults.ArtifactsRoot "repro-$shortSha-$runId.json"
+}
+
+$toolchain = Resolve-QaToolchain -RepoRoot $repoRoot -PhpBin $PhpBin -ComposerBin $ComposerBin -MariaDbBinDir $MariaDbBinDir
+if (-not $toolchain.PhpBin) {
+    throw 'PHP executable not found. Run scripts/qa/check-env.ps1 first.'
+}
+if (-not $toolchain.MariaDbClient -or (-not $UseExistingDb -and -not $toolchain.MariaDbDaemon)) {
+    throw 'MariaDB binaries not found. Run scripts/qa/check-env.ps1 first.'
+}
+
+$vendorAutoload = Join-Path $repoRoot 'vendor\autoload.php'
+$phpunitBin = Join-Path $repoRoot 'vendor\bin\phpunit'
+if (-not (Test-Path -LiteralPath $vendorAutoload -PathType Leaf) -or -not (Test-Path -LiteralPath $phpunitBin -PathType Leaf)) {
+    throw 'vendor/autoload.php or vendor/bin/phpunit missing. Run composer install first.'
+}
+
+$espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
+$liveBuildDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
+$buildTestDir = Join-Path $repoRoot 'build\test'
+$unfixedDir = Join-Path $defaults.TmpRoot "espocrm-qa-unfixed-$shortSha"
+$headBackupDir = Join-Path $defaults.TmpRoot "espocrm-qa-head-backup-$shortSha-$runId"
+
+$integrationConfigPath = Join-Path $repoRoot 'tests\integration\config.php'
+$integrationConfigBackup = Join-Path $runDir 'integration-config.backup.php'
+$hadPreExistingIntegrationConfig = $false
+$managedIntegrationConfig = $false
+
+$envKeysToSave = @(
+    'PATH',
+    'ESPO_QA_OVERRIDE_APP_DIR',
+    'TEST_DATABASE_PLATFORM',
+    'TEST_DATABASE_CHARSET',
+    'TEST_DATABASE_HOST',
+    'TEST_DATABASE_PORT',
+    'TEST_DATABASE_NAME',
+    'TEST_DATABASE_USER',
+    'TEST_DATABASE_PASSWORD'
+)
+$savedEnv = @{}
+foreach ($k in $envKeysToSave) {
+    $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
+}
+
+$mariaDbHandle = $null
+$dbReady = $false
+$verified = $false
+$headBackedUp = $false
+$phpVersion = 'n/a'
+$mariaDbVersion = 'n/a'
+$fixedJunitFiles = [System.Collections.Generic.List[string]]::new()
+$allJunitFiles = [System.Collections.Generic.List[string]]::new()
+$reproBootstrapPath = Join-Path $PSScriptRoot 'repro-bootstrap.php'
+
+function Invoke-ReproPhpUnit {
+    param(
+        [string]$Label,
+        [string]$JunitPath,
+        [string[]]$ExtraPhpArgs,
+        [string]$OverrideAppDir = ''
+    )
+
+    Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+    if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
+        Remove-Item -LiteralPath $integrationConfigPath -Force
+    }
+    if (Test-Path -LiteralPath $buildTestDir) {
+        Remove-QaDirectorySafe -Path $buildTestDir
+    }
+
+    $phpunitArgs = [System.Collections.Generic.List[string]]::new()
+    $phpunitArgs.Add('-d')
+    $phpunitArgs.Add('memory_limit=1024M')
+    foreach ($ea in @($ExtraPhpArgs)) {
+        $phpunitArgs.Add($ea)
+    }
+    $phpunitArgs.Add($phpunitBin)
+    $phpunitArgs.Add('--configuration')
+    $phpunitArgs.Add((Join-Path $repoRoot 'phpunit.xml'))
+    if (-not [string]::IsNullOrWhiteSpace($OverrideAppDir)) {
+        $phpunitArgs.Add('--bootstrap')
+        $phpunitArgs.Add($reproBootstrapPath)
+    }
+    $phpunitArgs.Add('--log-junit')
+    $phpunitArgs.Add($JunitPath)
+    if (-not [string]::IsNullOrWhiteSpace($Filter)) {
+        $phpunitArgs.Add('--filter')
+        $phpunitArgs.Add($Filter)
+    }
+    $phpunitArgs.Add($TestPath)
+
+    Write-Host "[$Label] phpunit $TestPath$(if ($Filter) { " --filter $Filter" })" -ForegroundColor Cyan
+
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    $prevOverrideApp = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')
+    Push-Location -LiteralPath $repoRoot
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        if (-not [string]::IsNullOrWhiteSpace($OverrideAppDir)) {
+            $env:ESPO_QA_OVERRIDE_APP_DIR = $OverrideAppDir
+        }
+        else {
+            Remove-Item Env:ESPO_QA_OVERRIDE_APP_DIR -ErrorAction SilentlyContinue
+        }
+        $rawOut = & $toolchain.PhpBin @phpunitArgs 2>&1
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $prevOverrideApp, 'Process')
+        Pop-Location
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+
+    $outText = (@($rawOut) | Out-String)
+    Add-Content -LiteralPath $consoleLogPath -Value "=== [$Label] (exit=$exitCode) ===`n$outText" -Encoding UTF8
+
+    $parsed = Parse-QaJunitFile -JunitFile $JunitPath
+    $excerptLines = @($outText -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 35)
+
+    return [PSCustomObject]@{
+        ExitCode      = $exitCode
+        Parsed        = $parsed
+        OutputExcerpt = ($excerptLines -join "`n")
+    }
+}
+
+try {
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $phpVersion = ((& $toolchain.PhpBin -r 'echo PHP_VERSION;' 2>$null) -join '').Trim()
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+
+    # Start isolated QA MariaDB (or verify existing)
+    if ($UseExistingDb) {
+        $ping = Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT 1;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw
+        if ((@($ping) -join '').Trim() -ne '1') {
+            throw "Could not query existing MariaDB on ${DbHost}:$DbPort."
+        }
+    }
+    else {
+        $mariaDbHandle = Start-QaMariaDb `
+            -Toolchain $toolchain `
+            -Port $DbPort `
+            -DataDir $defaults.MariaDbDataDir `
+            -TmpDir $defaults.MariaDbTmpDir `
+            -DbUser $DbUser `
+            -DbPassword $DbPassword
+    }
+    $mariaDbVersion = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT VERSION();' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
+    $dbReady = $true
+
+    # Configure Windows Tester.php compatibility & TEST_DATABASE_* env vars
+    if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
+        Copy-Item -LiteralPath $integrationConfigPath -Destination $integrationConfigBackup -Force
+        $hadPreExistingIntegrationConfig = $true
+    }
+    $managedIntegrationConfig = $true
+
+    $extraPhpArgs = [System.Collections.Generic.List[string]]::new()
+    if ($toolchain.PosixTools.Available) {
+        if (-not $toolchain.PosixTools.InPath) {
+            $env:PATH = "$env:PATH;$($toolchain.PosixTools.Dir)"
+        }
+    }
+    else {
+        $extraPhpArgs.Add('-d')
+        $extraPhpArgs.Add('disable_functions=shell_exec')
+    }
+
+    $env:TEST_DATABASE_PLATFORM = 'Mysql'
+    $env:TEST_DATABASE_CHARSET = 'utf8mb4'
+    $env:TEST_DATABASE_HOST = $DbHost
+    $env:TEST_DATABASE_PORT = "$DbPort"
+    $env:TEST_DATABASE_NAME = $TestDbName
+    $env:TEST_DATABASE_USER = $DbUser
+    $env:TEST_DATABASE_PASSWORD = $DbPassword
+
+    # Build clean HEAD package
+    Write-Host "Building clean HEAD package: build/EspoCRM-$espoVersion..." -ForegroundColor Cyan
+    Build-QaEspoPackage -RepoRoot $repoRoot -DestinationDir $liveBuildDir -Force | Out-Null
+
+    # Construct unfixed package in D:\learn-data\.tmp\espocrm-qa-unfixed-<shortSha>
+    Write-Host "Constructing unfixed package for $shortSha ($($touchedEntries.Count) application/ file(s) overlaid from ${shortSha}~1)..." -ForegroundColor Cyan
+    if (Test-Path -LiteralPath $unfixedDir) {
+        Remove-QaDirectorySafe -Path $unfixedDir
+    }
+    Invoke-QaRobocopy -SourceDir $liveBuildDir -DestinationDir $unfixedDir -Mirror
+
+    foreach ($entry in $touchedEntries) {
+        $targetFile = Join-Path $unfixedDir ($entry.Path.Replace('/', '\'))
+        if ($entry.Status -eq 'A') {
+            if (Test-Path -LiteralPath $targetFile) {
+                Remove-Item -LiteralPath $targetFile -Force
+            }
+        }
+        else {
+            # M or D in fix commit: restore pre-fix content from <FixCommit>~1
+            Export-GitBlobToFile -GitSpec "${fullSha}~1:$($entry.Path)" -DestinationPath $targetFile
+            if ($entry.Path -ieq 'application/Espo/Resources/defaults/config.php' -and (Test-Path -LiteralPath $targetFile -PathType Leaf)) {
+                $defaultConfigText = [System.IO.File]::ReadAllText($targetFile, [System.Text.Encoding]::UTF8)
+                $defaultConfigText = $defaultConfigText.Replace('@@version', $espoVersion)
+                [System.IO.File]::WriteAllText($targetFile, $defaultConfigText, [System.Text.UTF8Encoding]::new($false))
+            }
+        }
+    }
+    (Get-Item -LiteralPath (Join-Path $unfixedDir 'application')).LastWriteTimeUtc = [DateTime]::UtcNow
+
+    # Phase A: Swap ONLY build/EspoCRM-<version> to unfixed package, test, and ALWAYS restore HEAD build in finally!
+    $unfixedJunit = Join-Path $runDir "junit-unfixed-$shortSha.xml"
+    $headBackedUp = $false
+    $unfixedRun = $null
+    $liveOverrideAppDir = Join-Path $liveBuildDir 'application\Espo'
+
+    try {
+        if (Test-Path -LiteralPath $headBackupDir) {
+            Remove-QaDirectorySafe -Path $headBackupDir
+        }
+        Move-QaDirectorySafe -SourceDir $liveBuildDir -DestinationDir $headBackupDir
+        $headBackedUp = $true
+
+        Move-QaDirectorySafe -SourceDir $unfixedDir -DestinationDir $liveBuildDir
+
+        (Get-Item -LiteralPath (Join-Path $liveBuildDir 'application')).LastWriteTimeUtc = [DateTime]::UtcNow
+        $unfixedRun = Invoke-ReproPhpUnit -Label "UNFIXED ${shortSha}~1" -JunitPath $unfixedJunit -ExtraPhpArgs @($extraPhpArgs) -OverrideAppDir $liveOverrideAppDir
+        if (Test-Path -LiteralPath $unfixedJunit -PathType Leaf) {
+            $allJunitFiles.Add($unfixedJunit)
+        }
+    }
+    finally {
+        if ($headBackedUp -and (Test-Path -LiteralPath $headBackupDir)) {
+            try {
+                if (Test-Path -LiteralPath $liveBuildDir) {
+                    Remove-QaDirectorySafe -Path $liveBuildDir
+                }
+            }
+            catch {
+                # Best-effort clear of unfixed/partial build dir before restoring HEAD backup.
+            }
+
+            Move-QaDirectorySafe -SourceDir $headBackupDir -DestinationDir $liveBuildDir
+            $headBackedUp = $false
+
+            if (Test-Path -LiteralPath (Join-Path $liveBuildDir 'application')) {
+                (Get-Item -LiteralPath (Join-Path $liveBuildDir 'application')).LastWriteTimeUtc = [DateTime]::UtcNow
+            }
+            if (Test-Path -LiteralPath $buildTestDir) {
+                try {
+                    Remove-QaDirectorySafe -Path $buildTestDir
+                }
+                catch {
+                    # Best-effort cleanup of build/test after unfixed run.
+                }
+            }
+            if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
+                Remove-Item -LiteralPath $integrationConfigPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    if ($unfixedRun.Parsed.ParseError) {
+        Write-Host "WARNING: Failed to parse unfixed JUnit XML ('$unfixedJunit'): $($unfixedRun.Parsed.ParseErrorMessage)" -ForegroundColor Red
+    }
+    elseif ($unfixedRun.Parsed.Total -eq 0 -and $unfixedRun.ExitCode -eq 0) {
+        Write-Host "WARNING: 0 tests executed for TestPath='$TestPath' Filter='$Filter'. Check test method name!" -ForegroundColor Red
+    }
+
+    $unfixedFailed = ($unfixedRun.ExitCode -ne 0) -and (($unfixedRun.Parsed.Failed + $unfixedRun.Parsed.Errors) -gt 0)
+    Write-Host ("Unfixed (${shortSha}~1): exit=$($unfixedRun.ExitCode), total=$($unfixedRun.Parsed.Total), failed=$($unfixedRun.Parsed.Failed), errors=$($unfixedRun.Parsed.Errors) -> " + $(if ($unfixedFailed) { 'FAILED AS EXPECTED' } else { 'UNEXPECTED RESULT' })) -ForegroundColor $(if ($unfixedFailed) { 'Green' } else { 'Red' })
+
+    # Phase B: Run against clean restored HEAD package $RepeatFixed consecutive times
+    $fixedRuns = [System.Collections.Generic.List[object]]::new()
+    $lastFixedExcerpt = ''
+    for ($i = 1; $i -le $RepeatFixed; $i++) {
+        $fJunit = Join-Path $runDir "junit-fixed-run$i.xml"
+        $fRun = Invoke-ReproPhpUnit -Label "FIXED HEAD run $i/$RepeatFixed" -JunitPath $fJunit -ExtraPhpArgs @($extraPhpArgs) -OverrideAppDir $liveOverrideAppDir
+        if (Test-Path -LiteralPath $fJunit -PathType Leaf) {
+            $fixedJunitFiles.Add($fJunit)
+            $allJunitFiles.Add($fJunit)
+        }
+        $lastFixedExcerpt = $fRun.OutputExcerpt
+        $fixedRuns.Add([PSCustomObject]@{
+            run               = $i
+            exitCode          = $fRun.ExitCode
+            total             = $fRun.Parsed.Total
+            passed            = $fRun.Parsed.Passed
+            failed            = $fRun.Parsed.Failed
+            errors            = $fRun.Parsed.Errors
+            skipped           = $fRun.Parsed.Skipped
+            durationSec       = $fRun.Parsed.DurationSec
+            junitFile         = $fJunit
+            signature         = $fRun.Parsed.Signature
+            parseError        = $fRun.Parsed.ParseError
+            parseErrorMessage = $fRun.Parsed.ParseErrorMessage
+        })
+
+        if ($fRun.Parsed.ParseError) {
+            Write-Host "WARNING: Failed to parse fixed run $i JUnit XML ('$fJunit'): $($fRun.Parsed.ParseErrorMessage)" -ForegroundColor Red
+        }
+        $runColor = if ($fRun.ExitCode -eq 0 -and $fRun.Parsed.Failed -eq 0 -and $fRun.Parsed.Errors -eq 0 -and $fRun.Parsed.Skipped -eq 0 -and $fRun.Parsed.Passed -gt 0 -and -not $fRun.Parsed.ParseError) { 'Green' } else { 'Red' }
+        Write-Host ("Fixed HEAD run $i/$RepeatFixed : exit=$($fRun.ExitCode), total=$($fRun.Parsed.Total), passed=$($fRun.Parsed.Passed), failed=$($fRun.Parsed.Failed), errors=$($fRun.Parsed.Errors), skipped=$($fRun.Parsed.Skipped), time=$($fRun.Parsed.DurationSec)s") -ForegroundColor $runColor
+    }
+
+    $allFixedPassed = ($fixedRuns.Count -gt 0) -and (@($fixedRuns | Where-Object { $_.exitCode -ne 0 -or $_.failed -gt 0 -or $_.errors -gt 0 -or $_.skipped -gt 0 -or $_.passed -le 0 -or $_.parseError }).Count -eq 0)
+    $baselineSig = $fixedRuns[0].signature
+    $fixedDeterministic = (@($fixedRuns | Where-Object { $_.signature -ne $baselineSig -or $_.passed -ne $fixedRuns[0].passed -or $_.total -ne $fixedRuns[0].total }).Count -eq 0)
+    $verified = $unfixedFailed -and $allFixedPassed -and $fixedDeterministic
+
+    $proofObj = [ordered]@{
+        verified                = $verified
+        timestamp               = (Get-Date).ToString('o')
+        fixCommit               = $fullSha
+        fixShortSha             = $shortSha
+        fixSubject              = $fixSubject
+        parentCommit            = $parentSha
+        touchedApplicationFiles = @($touchedEntries | ForEach-Object { "$($_.Status) $($_.Path)" })
+        testPath                = $TestPath
+        filter                  = $Filter
+        repeatFixed             = $RepeatFixed
+        phpVersion              = $phpVersion
+        mariaDbVersion          = $mariaDbVersion
+        unfixed                 = [ordered]@{
+            exitCode          = $unfixedRun.ExitCode
+            expectedFailure   = $true
+            actualFailed      = $unfixedFailed
+            total             = $unfixedRun.Parsed.Total
+            passed            = $unfixedRun.Parsed.Passed
+            failed            = $unfixedRun.Parsed.Failed
+            errors            = $unfixedRun.Parsed.Errors
+            skipped           = $unfixedRun.Parsed.Skipped
+            durationSec       = $unfixedRun.Parsed.DurationSec
+            junitFile         = $unfixedJunit
+            parseError        = $unfixedRun.Parsed.ParseError
+            parseErrorMessage = $unfixedRun.Parsed.ParseErrorMessage
+            failures          = @($unfixedRun.Parsed.Failures)
+            outputExcerpt     = $unfixedRun.OutputExcerpt
+        }
+        fixed                   = [ordered]@{
+            allPassed     = $allFixedPassed
+            deterministic = $fixedDeterministic
+            runs          = @($fixedRuns | ForEach-Object {
+                [ordered]@{
+                    run               = $_.run
+                    exitCode          = $_.exitCode
+                    total             = $_.total
+                    passed            = $_.passed
+                    failed            = $_.failed
+                    errors            = $_.errors
+                    skipped           = $_.skipped
+                    durationSec       = $_.durationSec
+                    junitFile         = $_.junitFile
+                    parseError        = $_.parseError
+                    parseErrorMessage = $_.parseErrorMessage
+                }
+            })
+            outputExcerpt = $lastFixedExcerpt
+        }
+    }
+
+    $outParent = Split-Path -Parent $OutputJson
+    if (-not [string]::IsNullOrWhiteSpace($outParent)) {
+        New-Item -ItemType Directory -Path $outParent -Force | Out-Null
+    }
+    [System.IO.File]::WriteAllText($OutputJson, ($proofObj | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
+    Write-Host "Proof JSON written: $OutputJson" -ForegroundColor Cyan
+
+    if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
+        & (Join-Path $PSScriptRoot 'generate-report.ps1') `
+            -JunitFiles @($fixedJunitFiles) `
+            -ProofJson @($OutputJson) `
+            -OutputPath $ReportPath `
+            -Command "pwsh -File scripts/qa/verify-repro.ps1 -FixCommit $shortSha -TestPath $TestPath$(if ($Filter) { " -Filter $Filter" }) -RepeatFixed $RepeatFixed" `
+            -PhpVersion $phpVersion `
+            -MariaDbVersion $mariaDbVersion `
+            -OverallStatusOverride $(if ($verified) { 'PASS' } else { 'FAIL' })
+    }
+
+    Write-Host ''
+    Write-Host ("Commit-Gate Proof Verdict for $shortSha : " + $(if ($verified) { "VERIFIED (Unfixed FAILED, Fixed ${RepeatFixed}x PASS deterministic)" } else { 'FAILED' })) -ForegroundColor $(if ($verified) { 'Green' } else { 'Red' })
+}
+finally {
+    if (-not $verified) {
+        try {
+            $dumpList = if ($dbReady) { @($TestDbName) } else { @() }
+            $art = Save-QaFailureArtifacts `
+                -RepoRoot $repoRoot `
+                -RunId "repro-$shortSha-$runId" `
+                -JunitFiles @($allJunitFiles) `
+                -ConsoleLogPath $consoleLogPath `
+                -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+                -Toolchain $toolchain `
+                -DbHost $DbHost `
+                -DbPort $DbPort `
+                -DbUser $DbUser `
+                -DbPassword $DbPassword `
+                -DumpDatabases $dumpList `
+                -Metadata @{ fixCommit = $fullSha; testPath = $TestPath; filter = $Filter }
+            Write-Host "Failure artifacts saved: $art" -ForegroundColor Yellow
+        }
+        catch {
+            # Best effort artifact capture.
+        }
+    }
+
+    if ($null -ne $mariaDbHandle) {
+        Stop-QaMariaDb -Handle $mariaDbHandle
+    }
+
+    if ($managedIntegrationConfig) {
+        if ($hadPreExistingIntegrationConfig -and (Test-Path -LiteralPath $integrationConfigBackup -PathType Leaf)) {
+            Copy-Item -LiteralPath $integrationConfigBackup -Destination $integrationConfigPath -Force
+        }
+        elseif (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
+            Remove-Item -LiteralPath $integrationConfigPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if (Test-Path -LiteralPath $unfixedDir) {
+        try {
+            Remove-QaDirectorySafe -Path $unfixedDir
+        }
+        catch {
+            # Best-effort cleanup of temporary unfixed directory.
+        }
+    }
+    if (-not $headBackedUp -and (Test-Path -LiteralPath $headBackupDir)) {
+        try {
+            Remove-QaDirectorySafe -Path $headBackupDir
+        }
+        catch {
+            # Best-effort cleanup of temporary HEAD backup directory.
+        }
+    }
+    elseif ($headBackedUp -and (Test-Path -LiteralPath $headBackupDir)) {
+        Write-Host "[WARN] Preserved HEAD build backup because restoration did not complete: $headBackupDir" -ForegroundColor Yellow
+    }
+
+    foreach ($k in $envKeysToSave) {
+        [Environment]::SetEnvironmentVariable($k, $savedEnv[$k], 'Process')
+    }
+}
+
+exit $(if ($verified) { 0 } else { 1 })

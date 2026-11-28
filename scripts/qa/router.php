@@ -1,0 +1,135 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+declare(strict_types=1);
+
+/**
+ * Lightweight PHP built-in server router for local QA HTTP smoke checks.
+ * Usage: php -S 127.0.0.1:8081 -t <installDir>/public scripts/qa/router.php
+ * Mirrors EspoCRM's public/web.config & .htaccess rewrite rules for /api/v1/, /portal/, and /client/.
+ */
+
+$requestUri = $_SERVER['REQUEST_URI'] ?? '/';
+$uriPath = (string) (parse_url($requestUri, PHP_URL_PATH) ?: '/');
+
+if (str_contains($uriPath, '..')) {
+    http_response_code(400);
+    echo 'Bad Request';
+
+    return true;
+}
+
+if (isset($_SERVER['HTTP_AUTHORIZATION']) && !isset($_SERVER['HTTP_ESPO_CGI_AUTH'])) {
+    $_SERVER['HTTP_ESPO_CGI_AUTH'] = $_SERVER['HTTP_AUTHORIZATION'];
+}
+
+$docRoot = realpath($_SERVER['DOCUMENT_ROOT'] ?? getcwd()) ?: getcwd();
+$appRoot = dirname($docRoot);
+
+$dispatch = static function (string $scriptName, string $targetPath): bool {
+    if (!is_file($targetPath)) {
+        http_response_code(404);
+        echo 'Not Found';
+
+        return true;
+    }
+
+    $_SERVER['SCRIPT_NAME'] = $scriptName;
+    $_SERVER['SCRIPT_FILENAME'] = $targetPath;
+    chdir(dirname($targetPath));
+
+    require $targetPath;
+
+    return true;
+};
+
+if (preg_match('#^/api/v1/portal-access(?:/|$)#', $uriPath) === 1) {
+    return $dispatch(
+        '/api/v1/portal-access/index.php',
+        $docRoot . DIRECTORY_SEPARATOR . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'portal-access' . DIRECTORY_SEPARATOR . 'index.php'
+    );
+}
+
+if (preg_match('#^/api/v1(?:/|$)#', $uriPath) === 1) {
+    return $dispatch(
+        '/api/v1/index.php',
+        $docRoot . DIRECTORY_SEPARATOR . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'index.php'
+    );
+}
+
+if (preg_match('#^/portal(?:/|$)#', $uriPath) === 1) {
+    return $dispatch(
+        '/portal/index.php',
+        $docRoot . DIRECTORY_SEPARATOR . 'portal' . DIRECTORY_SEPARATOR . 'index.php'
+    );
+}
+
+if (str_starts_with($uriPath, '/client/')) {
+    $clientBase = realpath($appRoot . DIRECTORY_SEPARATOR . 'client');
+    $candidate = realpath($appRoot . str_replace('/', DIRECTORY_SEPARATOR, $uriPath));
+    $clientPrefix = $clientBase !== false ? rtrim($clientBase, '\\/') . DIRECTORY_SEPARATOR : null;
+
+    if (
+        $clientPrefix !== null
+        && $candidate !== false
+        && str_starts_with($candidate, $clientPrefix)
+        && is_file($candidate)
+    ) {
+        $ext = strtolower(pathinfo($candidate, PATHINFO_EXTENSION));
+        $mimeMap = [
+            'js' => 'application/javascript; charset=utf-8',
+            'css' => 'text/css; charset=utf-8',
+            'json' => 'application/json; charset=utf-8',
+            'svg' => 'image/svg+xml',
+            'png' => 'image/png',
+            'jpg' => 'image/jpeg',
+            'ico' => 'image/x-icon',
+            'tpl' => 'text/plain; charset=utf-8',
+            'woff2' => 'font/woff2',
+        ];
+        if (isset($mimeMap[$ext])) {
+            header('Content-Type: ' . $mimeMap[$ext]);
+        }
+        readfile($candidate);
+
+        return true;
+    }
+}
+
+$docRootPrefix = rtrim($docRoot, '\\/') . DIRECTORY_SEPARATOR;
+$staticPath = realpath($docRoot . str_replace('/', DIRECTORY_SEPARATOR, $uriPath));
+if (
+    $staticPath !== false
+    && str_starts_with($staticPath, $docRootPrefix)
+    && is_file($staticPath)
+) {
+    return false;
+}
+
+return $dispatch('/index.php', $docRoot . DIRECTORY_SEPARATOR . 'index.php');
