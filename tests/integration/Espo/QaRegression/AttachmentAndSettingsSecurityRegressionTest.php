@@ -1,0 +1,877 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\integration\Espo\QaRegression;
+
+use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\ForbiddenSilent;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Entities\Attachment;
+use Espo\Entities\Email;
+use Espo\Entities\Portal;
+use Espo\Entities\Settings;
+use Espo\Entities\User;
+use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Task;
+use Espo\Tools\App\SettingsService;
+use Espo\Tools\Attachment\AccessChecker as AttachmentAccessChecker;
+use Espo\Tools\Attachment\Checker as AttachmentChecker;
+use Espo\Tools\Attachment\FieldData;
+use Throwable;
+use tests\integration\Core\BaseTestCase;
+
+class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
+{
+    private const string VALID_1X1_PNG_BASE64 =
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+    /**
+     * Regression test for commit c3a099e1c8: AttachmentMultiple duplicator checks the actual
+     * field's ACL instead of hardcoded Field::ATTACHMENTS ('attachments').
+     *
+     * Configures a custom attachmentMultiple field (`cDocuments`) on Task alongside the built-in
+     * `attachments` field and verifies both directions through real Record\Service::getDuplicateAttributes():
+     * 1. When `cDocuments` is denied (`read = no`) while `attachments` is permitted, duplicating
+     *    MUST NOT copy or leak `cDocuments` attachments (on c3a099e1c8~1 it checked `'attachments'`
+     *    and copied/leaked `cDocuments`).
+     * 2. When `cDocuments` is permitted (`read = yes`) while `attachments` is denied (`read = no`),
+     *    duplicating MUST copy `cDocuments` into a new Attachment record while omitting `attachments`
+     *    (on c3a099e1c8~1 it wrongly blocked copying `cDocuments`).
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testAttachmentMultipleDuplicatorChecksActualFieldAclNotHardcodedAttachments(): void
+    {
+        $metadata = $this->getMetadata();
+
+        $metadata->set('entityDefs', Task::ENTITY_TYPE, [
+            'fields' => [
+                'cDocuments' => [
+                    'type' => FieldType::ATTACHMENT_MULTIPLE,
+                ],
+            ],
+        ]);
+        $metadata->save();
+
+        $this->getDataManager()->clearCache();
+        $this->getDataManager()->rebuildMetadata();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+
+        $taskDefs = $em->getDefs()->getEntity(Task::ENTITY_TYPE);
+        $this->assertTrue($taskDefs->hasField('cDocuments'));
+        $this->assertTrue($taskDefs->hasRelation('cDocuments'));
+
+        $owner = $this->createUser('dup-task-owner');
+
+        $this->createUser([
+            'userName' => 'dup-deny-custom',
+            'lastName' => 'DenyCustom',
+        ], [
+            'data' => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            'fieldData' => [
+                Task::ENTITY_TYPE => [
+                    'cDocuments' => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            'userName' => 'dup-deny-standard',
+            'lastName' => 'DenyStandard',
+        ], [
+            'data' => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            'fieldData' => [
+                Task::ENTITY_TYPE => [
+                    'attachments' => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $task = $em->createEntity(Task::ENTITY_TYPE, [
+            'name' => 'Task With Custom AttachmentMultiple Field',
+            'assignedUserId' => $owner->getId(),
+        ], [SaveOption::CREATED_BY_ID => $owner->getId()]);
+
+        $standardAttachment = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('standard-spec.txt')
+            ->setType('text/plain')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('attachments')
+            ->setParent($task)
+            ->setContents('standard attachment payload');
+        $em->saveEntity($standardAttachment, [SaveOption::CREATED_BY_ID => $owner->getId()]);
+
+        $customAttachment = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('restricted-contract.txt')
+            ->setType('text/plain')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('cDocuments')
+            ->setParent($task)
+            ->setContents('restricted custom document payload');
+        $em->saveEntity($customAttachment, [SaveOption::CREATED_BY_ID => $owner->getId()]);
+
+        $taskId = $task->getId();
+        $standardAttachmentId = $standardAttachment->getId();
+        $customAttachmentId = $customAttachment->getId();
+
+        // Direction 1: `cDocuments` is forbidden (`read = no`), `attachments` is permitted.
+        $this->authenticate('dup-deny-custom');
+
+        $aclDenyCustom = $this->getContainer()->getByClass(Acl::class);
+        $this->assertFalse($aclDenyCustom->checkField(Task::ENTITY_TYPE, 'cDocuments'));
+        $this->assertTrue($aclDenyCustom->checkField(Task::ENTITY_TYPE, 'attachments'));
+
+        $taskServiceDenyCustom = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Task::class);
+
+        $attrsDenyCustom = $taskServiceDenyCustom->getDuplicateAttributes($taskId);
+
+        $this->assertObjectNotHasProperty(
+            'cDocumentsIds',
+            $attrsDenyCustom,
+            'Forbidden custom attachmentMultiple field cDocuments must not be copied on duplicate.'
+        );
+        $this->assertObjectNotHasProperty('cDocumentsNames', $attrsDenyCustom);
+        $this->assertObjectNotHasProperty('cDocumentsTypes', $attrsDenyCustom);
+        $this->assertSame(
+            0,
+            $this->countCopiedAttachments($customAttachmentId),
+            'No Attachment copy row should be persisted in MariaDB for forbidden cDocuments.'
+        );
+
+        $this->assertObjectHasProperty('attachmentsIds', $attrsDenyCustom);
+        $this->assertIsArray($attrsDenyCustom->attachmentsIds);
+        $this->assertCount(1, $attrsDenyCustom->attachmentsIds);
+
+        $copiedStandardId = $attrsDenyCustom->attachmentsIds[0];
+        $this->assertIsString($copiedStandardId);
+        $this->assertNotSame($standardAttachmentId, $copiedStandardId);
+        $this->assertSame(1, $this->countCopiedAttachments($standardAttachmentId));
+
+        $copiedStandard = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->getById($copiedStandardId);
+        $this->assertNotNull($copiedStandard);
+        $this->assertSame($standardAttachmentId, $copiedStandard->getSourceId());
+        $this->assertSame('attachments', $copiedStandard->getTargetField());
+        $this->assertSame('standard-spec.txt', $copiedStandard->getName());
+
+        // Direction 2: `cDocuments` is permitted (`read = yes`), `attachments` is forbidden (`read = no`).
+        $this->authenticate('dup-deny-standard');
+
+        $aclDenyStandard = $this->getContainer()->getByClass(Acl::class);
+        $this->assertTrue($aclDenyStandard->checkField(Task::ENTITY_TYPE, 'cDocuments'));
+        $this->assertFalse($aclDenyStandard->checkField(Task::ENTITY_TYPE, 'attachments'));
+
+        $taskServiceDenyStandard = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Task::class);
+
+        $attrsDenyStandard = $taskServiceDenyStandard->getDuplicateAttributes($taskId);
+
+        $this->assertObjectNotHasProperty(
+            'attachmentsIds',
+            $attrsDenyStandard,
+            'Forbidden built-in attachments field must not be copied on duplicate.'
+        );
+        $this->assertSame(
+            1,
+            $this->countCopiedAttachments($standardAttachmentId),
+            'Forbidden attachments field must not gain a new copy row when duplicated by dup-deny-standard.'
+        );
+
+        $this->assertObjectHasProperty('cDocumentsIds', $attrsDenyStandard);
+        $this->assertIsArray($attrsDenyStandard->cDocumentsIds);
+        $this->assertCount(1, $attrsDenyStandard->cDocumentsIds);
+
+        $copiedCustomId = $attrsDenyStandard->cDocumentsIds[0];
+        $this->assertIsString($copiedCustomId);
+        $this->assertNotSame(
+            $customAttachmentId,
+            $copiedCustomId,
+            'Permitted custom field cDocuments must be duplicated into a fresh Attachment record.'
+        );
+        $this->assertSame(
+            1,
+            $this->countCopiedAttachments($customAttachmentId),
+            'Expected exactly one copied Attachment row for permitted cDocuments.'
+        );
+
+        $copiedCustom = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->getById($copiedCustomId);
+        $this->assertNotNull($copiedCustom);
+        $this->assertSame($customAttachmentId, $copiedCustom->getSourceId());
+        $this->assertSame('cDocuments', $copiedCustom->getTargetField());
+        $this->assertSame('restricted-contract.txt', $copiedCustom->getName());
+    }
+
+    /**
+     * Regression test for commit 772d0dcbed: Attachment read ACL for Settings allows ONLY the
+     * `companyLogo` field (`relatedType = 'Settings' && field = 'companyLogo'`) and denies other
+     * arbitrary Settings attachments for both regular non-admin users and portal users.
+     *
+     * On 772d0dcbed~1, both Acl\Attachment\AccessChecker and AclPortal\Attachment\AccessChecker
+     * returned true for ANY attachment with `parentType === 'Settings'`, allowing non-admin and
+     * portal users to read unrelated Settings attachments.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testSettingsAttachmentReadAclAllowsCompanyLogoOnlyAndDeniesOtherSettingsAttachments(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'userName' => 'settings-logo-admin',
+            'lastName' => 'LogoAdmin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $this->createUser([
+            'userName' => 'settings-logo-regular',
+            'lastName' => 'LogoRegular',
+        ]);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Portal',
+            'lastName' => 'Viewer',
+        ]);
+
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'Settings ACL Portal',
+        ]);
+
+        $this->createUser([
+            'userName' => 'settings-logo-portal',
+            'lastName' => 'LogoPortal',
+            'portalsIds' => [$portal->getId()],
+            'contactId' => $contact->getId(),
+        ], [], true);
+
+        $pngBytes = $this->getValidPngBytes();
+
+        // (a) Company logo with both relatedType and parentType = Settings, field = 'companyLogo'.
+        $companyLogo = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('company-logo.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('companyLogo')
+            ->setMultiple([
+                'relatedType' => Settings::ENTITY_TYPE,
+                'parentType' => Settings::ENTITY_TYPE,
+            ])
+            ->setContents($pngBytes);
+        $em->saveEntity($companyLogo, [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        // (b) Company logo stored via relatedType = Settings only (real image field layout).
+        $companyLogoRelatedOnly = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('company-logo-related.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('companyLogo')
+            ->setMultiple([
+                'relatedType' => Settings::ENTITY_TYPE,
+                'parentType' => null,
+            ])
+            ->setContents($pngBytes);
+        $em->saveEntity($companyLogoRelatedOnly, [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        // (c) Arbitrary non-companyLogo Settings attachment owned by admin.
+        $otherSettingsAttachment = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('other-secret-settings.txt')
+            ->setType('text/plain')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('otherSecretField')
+            ->setMultiple([
+                'parentType' => Settings::ENTITY_TYPE,
+                'relatedType' => Settings::ENTITY_TYPE,
+            ])
+            ->setContents('classified non-logo settings attachment');
+        $em->saveEntity($otherSettingsAttachment, [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        $companyLogoId = $companyLogo->getId();
+        $companyLogoRelatedOnlyId = $companyLogoRelatedOnly->getId();
+        $otherSettingsAttachmentId = $otherSettingsAttachment->getId();
+        $portalId = $portal->getId();
+
+        // Regular non-admin user: companyLogo allowed, other Settings attachment denied.
+        $this->authenticate('settings-logo-regular');
+        $this->assertSettingsAttachmentAccessForCurrentUser(
+            $companyLogoId,
+            $companyLogoRelatedOnlyId,
+            $otherSettingsAttachmentId,
+            'regular non-admin user'
+        );
+
+        // Portal user: companyLogo allowed, other Settings attachment denied.
+        $this->auth(
+            userName: 'settings-logo-portal',
+            portalId: $portalId,
+        );
+
+        $portalApp = $this->createApplication(
+            portalId: $portalId,
+            reuse: true,
+        );
+
+        $this->setApplication($portalApp);
+
+        $this->assertSettingsAttachmentAccessForCurrentUser(
+            $companyLogoId,
+            $companyLogoRelatedOnlyId,
+            $otherSettingsAttachmentId,
+            'portal user'
+        );
+    }
+
+    /**
+     * Verifies Attachment\Checker blocks spoofed payloads masquerading as images via finfo while
+     * accepting real PNG bytes (both directly and end-to-end via Attachment Record\Service::create()),
+     * and Attachment\AccessChecker rejects disallowed roles, role/field-type mismatches, and
+     * non-admin access targeting Settings.companyLogo.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testAttachmentCheckerBlocksSpoofedMimeExtensionAndAccessCheckerRejectsInvalidRoles(): void
+    {
+        $this->assertTrue(
+            class_exists('\finfo') && defined('FILEINFO_MIME_TYPE'),
+            'ext-fileinfo must be enabled to verify detected MIME type enforcement.'
+        );
+
+        $this->createUser([
+            'userName' => 'attach-security-regular',
+            'lastName' => 'AttachRegular',
+        ], [
+            'data' => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            'userName' => 'attach-security-admin',
+            'lastName' => 'AttachAdmin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $this->authenticate('attach-security-regular');
+
+        $em = $this->getEntityManager();
+        $validPng = $this->getValidPngBytes();
+        $spoofedPhpPayload = '<?php echo "spoofed"; ?>';
+        $spoofedTextPayload = 'plain text pretending to be a png image';
+
+        $checker = $this->getInjectableFactory()->create(AttachmentChecker::class);
+
+        // 1. Checker blocks PHP payload disguised as evil.png (image/png) via finfo.
+        $spoofedPhpAttachment = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('evil.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_INLINE_ATTACHMENT)
+            ->setTargetField('body')
+            ->setMultiple(['parentType' => Email::ENTITY_TYPE])
+            ->setContents($spoofedPhpPayload);
+
+        $this->assertForbiddenThrown(
+            static function () use ($checker, $spoofedPhpAttachment): void {
+                $checker->checkType($spoofedPhpAttachment);
+            },
+            'Detected mime type does not correspond to extension.',
+            ForbiddenSilent::class
+        );
+
+        // 2. Checker blocks plain-text payload disguised as avatar.png on an image field.
+        $spoofedTextAttachment = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('fake-avatar.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('avatar')
+            ->setMultiple(['relatedType' => User::ENTITY_TYPE])
+            ->setContents($spoofedTextPayload);
+
+        $this->assertForbiddenThrown(
+            static function () use ($checker, $spoofedTextAttachment): void {
+                $checker->checkType($spoofedTextAttachment);
+            },
+            'Detected mime type does not correspond to extension.',
+            ForbiddenSilent::class
+        );
+
+        // 3. Checker blocks passed MIME type mismatch against extension.
+        $wrongPassedType = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('mismatch.png')
+            ->setType('image/jpeg')
+            ->setRole(Attachment::ROLE_INLINE_ATTACHMENT)
+            ->setTargetField('body')
+            ->setMultiple(['parentType' => Email::ENTITY_TYPE])
+            ->setContents($validPng);
+
+        $this->assertForbiddenThrown(
+            static function () use ($checker, $wrongPassedType): void {
+                $checker->checkType($wrongPassedType);
+            },
+            'Passed type does not correspond to extension.',
+            ForbiddenSilent::class
+        );
+
+        // 4. Checker blocks non-image extension for inline attachment.
+        $phpExtension = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('shell.php')
+            ->setType('text/x-php')
+            ->setRole(Attachment::ROLE_INLINE_ATTACHMENT)
+            ->setTargetField('body')
+            ->setMultiple(['parentType' => Email::ENTITY_TYPE])
+            ->setContents($spoofedPhpPayload);
+
+        $this->assertForbiddenThrown(
+            static function () use ($checker, $phpExtension): void {
+                $checker->checkType($phpExtension);
+            },
+            'Not allowed file type.',
+            ForbiddenSilent::class
+        );
+
+        // 5. Checker accepts a real valid PNG image on both inline wysiwyg and image fields.
+        $validInlinePng = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('valid-inline.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_INLINE_ATTACHMENT)
+            ->setTargetField('body')
+            ->setMultiple(['parentType' => Email::ENTITY_TYPE])
+            ->setContents($validPng);
+        $checker->checkType($validInlinePng);
+
+        $validAvatarPng = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('valid-avatar.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('avatar')
+            ->setMultiple(['relatedType' => User::ENTITY_TYPE])
+            ->setContents($validPng);
+        $checker->checkType($validAvatarPng);
+
+        // 6. End-to-end Attachment Record\Service::create(): spoofed PNG rejected & not persisted,
+        //    real PNG accepted & persisted in MariaDB.
+        $attachmentService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Attachment::class);
+
+        $this->assertForbiddenThrown(
+            static function () use ($attachmentService, $spoofedPhpPayload): void {
+                $attachmentService->create((object) [
+                    'name' => 'evil-upload.png',
+                    'type' => 'image/png',
+                    'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+                    'parentType' => Email::ENTITY_TYPE,
+                    'field' => 'body',
+                    'file' => 'data:image/png;base64,' . base64_encode($spoofedPhpPayload),
+                ], CreateParams::create());
+            },
+            'Detected mime type does not correspond to extension.',
+            ForbiddenSilent::class
+        );
+
+        $this->assertSame(
+            0,
+            $em->getRDBRepositoryByClass(Attachment::class)
+                ->where(['name' => 'evil-upload.png'])
+                ->count(),
+            'Spoofed PNG upload must not leave an Attachment row in MariaDB.'
+        );
+
+        $createdPng = $attachmentService->create((object) [
+            'name' => 'legit-upload.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'field' => 'body',
+            'file' => 'data:image/png;base64,' . self::VALID_1X1_PNG_BASE64,
+        ], CreateParams::create())->getEntity();
+
+        $reloadedPng = $em->getRDBRepositoryByClass(Attachment::class)->getById($createdPng->getId());
+        $this->assertNotNull($reloadedPng);
+        $this->assertSame('legit-upload.png', $reloadedPng->getName());
+        $this->assertSame('image/png', $reloadedPng->getType());
+        $this->assertSame(strlen($validPng), $reloadedPng->getSize());
+
+        // 7. Attachment\AccessChecker rejects disallowed roles, role/field-type mismatches,
+        //    and non-admin targeting Settings.companyLogo.
+        $accessChecker = $this->getInjectableFactory()->create(AttachmentAccessChecker::class);
+
+        $this->assertForbiddenThrown(
+            static function () use ($accessChecker): void {
+                $accessChecker->check(
+                    new FieldData('attachments', Task::ENTITY_TYPE, null),
+                    Attachment::ROLE_EXPORT_FILE
+                );
+            },
+            'Role not allowed.'
+        );
+
+        $this->assertForbiddenThrown(
+            static function () use ($accessChecker): void {
+                $accessChecker->check(
+                    new FieldData('attachments', Task::ENTITY_TYPE, null),
+                    Attachment::ROLE_INLINE_ATTACHMENT
+                );
+            },
+            'is not allowed for Inline Attachment'
+        );
+
+        $this->assertForbiddenThrown(
+            static function () use ($accessChecker): void {
+                $accessChecker->check(
+                    new FieldData('description', Task::ENTITY_TYPE, null),
+                    Attachment::ROLE_INLINE_ATTACHMENT
+                );
+            },
+            'is not allowed for Inline Attachment'
+        );
+
+        $this->assertForbiddenThrown(
+            static function () use ($accessChecker): void {
+                $accessChecker->check(
+                    new FieldData('body', Email::ENTITY_TYPE, null),
+                    Attachment::ROLE_ATTACHMENT
+                );
+            },
+            'is not allowed for Attachment'
+        );
+
+        $this->assertForbiddenThrown(
+            static function () use ($accessChecker): void {
+                $accessChecker->check(
+                    new FieldData('attachments', CaseObj::ENTITY_TYPE, null),
+                    Attachment::ROLE_ATTACHMENT
+                );
+            },
+            'No access to Case.'
+        );
+
+        // Non-admin targeting Settings.companyLogo MUST be rejected (never permitted).
+        // Note: on HEAD AccessChecker::check() falls through to checkScope('Settings'),
+        // throwing Acl\Exceptions\NotImplemented instead of Forbidden; accept either rejection
+        // while strictly failing if non-admin access is ever allowed.
+        $settingsRejected = null;
+
+        try {
+            $accessChecker->check(
+                new FieldData('companyLogo', null, Settings::ENTITY_TYPE),
+                Attachment::ROLE_ATTACHMENT
+            );
+        } catch (Throwable $e) {
+            $settingsRejected = $e;
+        }
+
+        $this->assertTrue(
+            $settingsRejected instanceof Forbidden || $settingsRejected instanceof AclNotImplemented,
+            'Non-admin Attachment\\AccessChecker::check() targeting Settings.companyLogo must be rejected.'
+        );
+
+        // Positive controls for regular user on permitted fields and roles.
+        $accessChecker->check(
+            new FieldData('attachments', Task::ENTITY_TYPE, null),
+            Attachment::ROLE_ATTACHMENT
+        );
+        $accessChecker->check(
+            new FieldData('body', Email::ENTITY_TYPE, null),
+            Attachment::ROLE_INLINE_ATTACHMENT
+        );
+
+        // Positive control: admin user IS allowed to target Settings.companyLogo.
+        $this->authenticate('attach-security-admin');
+
+        $adminAccessChecker = $this->getInjectableFactory()->create(AttachmentAccessChecker::class);
+        $adminAccessChecker->check(
+            new FieldData('companyLogo', null, Settings::ENTITY_TYPE),
+            Attachment::ROLE_ATTACHMENT
+        );
+    }
+
+    /**
+     * Verifies a non-admin regular user (and a portal user) cannot mutate system configuration
+     * via SettingsService::setConfigData(), throwing Forbidden and leaving persisted config
+     * completely unchanged, while an admin user can legitimately update allowed settings.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNonAdminCannotMutateSystemSettings(): void
+    {
+        $originalAppName = $this->getConfig()->get('applicationName');
+        $originalExportDisabled = (bool) $this->getConfig()->get('exportDisabled');
+        $originalRecordsPerPage = $this->getConfig()->get('recordsPerPage');
+
+        $this->createUser([
+            'userName' => 'settings-non-admin',
+            'lastName' => 'NonAdmin',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            'userName' => 'settings-real-admin',
+            'lastName' => 'RealAdmin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $em = $this->getEntityManager();
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Portal',
+            'lastName' => 'Mutator',
+        ]);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'Settings Mutation Portal',
+        ]);
+
+        $this->createUser([
+            'userName' => 'settings-portal-mutator',
+            'lastName' => 'PortalMutator',
+            'portalsIds' => [$portal->getId()],
+            'contactId' => $contact->getId(),
+        ], [], true);
+
+        $portalId = $portal->getId();
+
+        try {
+            // Regular non-admin user must be denied with Forbidden.
+            $this->authenticate('settings-non-admin');
+
+            $regularSettingsService = $this->getInjectableFactory()->create(SettingsService::class);
+
+            $this->assertForbiddenThrown(
+                static function () use ($regularSettingsService, $originalExportDisabled): void {
+                    $regularSettingsService->setConfigData((object) [
+                        'applicationName' => 'TamperedByRegularUser',
+                        'exportDisabled' => !$originalExportDisabled,
+                        'recordsPerPage' => 177,
+                    ]);
+                }
+            );
+
+            $this->getConfig()->update();
+            $this->reCreateApplication(reuse: true);
+
+            $this->assertSame($originalAppName, $this->getConfig()->get('applicationName'));
+            $this->assertSame($originalExportDisabled, (bool) $this->getConfig()->get('exportDisabled'));
+            $this->assertSame($originalRecordsPerPage, $this->getConfig()->get('recordsPerPage'));
+
+            // Positive control: effective admin can update non-system settings.
+            $this->authenticate('settings-real-admin');
+
+            $adminSettingsService = $this->getInjectableFactory()->create(SettingsService::class);
+            $adminSettingsService->setConfigData((object) [
+                'applicationName' => 'UpdatedByAdminControl',
+            ]);
+
+            $this->getConfig()->update();
+            $this->assertSame('UpdatedByAdminControl', $this->getConfig()->get('applicationName'));
+
+            // Restore original value before checking portal user.
+            $adminSettingsService->setConfigData((object) [
+                'applicationName' => $originalAppName,
+            ]);
+            $this->getConfig()->update();
+            $this->assertSame($originalAppName, $this->getConfig()->get('applicationName'));
+
+            // Portal user must also be denied with Forbidden.
+            $this->auth(
+                userName: 'settings-portal-mutator',
+                portalId: $portalId,
+            );
+
+            $portalApp = $this->createApplication(
+                portalId: $portalId,
+                reuse: true,
+            );
+
+            $this->setApplication($portalApp);
+
+            $portalSettingsService = $this->getInjectableFactory()->create(SettingsService::class);
+
+            $this->assertForbiddenThrown(
+                static function () use ($portalSettingsService): void {
+                    $portalSettingsService->setConfigData((object) [
+                        'applicationName' => 'TamperedByPortalUser',
+                    ]);
+                }
+            );
+
+            $this->getConfig()->update();
+            $this->assertSame($originalAppName, $this->getConfig()->get('applicationName'));
+        } finally {
+            $this->setConfigParams([
+                'applicationName' => $originalAppName,
+                'exportDisabled' => $originalExportDisabled,
+                'recordsPerPage' => $originalRecordsPerPage,
+            ]);
+        }
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function assertSettingsAttachmentAccessForCurrentUser(
+        string $companyLogoId,
+        string $companyLogoRelatedOnlyId,
+        string $otherSettingsAttachmentId,
+        string $actorLabel,
+    ): void {
+        $repo = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class);
+
+        $freshLogo = $repo->getById($companyLogoId);
+        $freshLogoRelatedOnly = $repo->getById($companyLogoRelatedOnlyId);
+        $freshOther = $repo->getById($otherSettingsAttachmentId);
+
+        $this->assertNotNull($freshLogo);
+        $this->assertNotNull($freshLogoRelatedOnly);
+        $this->assertNotNull($freshOther);
+
+        $acl = $this->getContainer()->getByClass(Acl::class);
+        $attachmentService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Attachment::class);
+
+        $this->assertTrue(
+            $acl->checkEntityRead($freshLogo),
+            "Expected $actorLabel to be allowed to read companyLogo attachment."
+        );
+        $fetchedLogo = $attachmentService->getEntity($companyLogoId);
+        $this->assertNotNull($fetchedLogo);
+        $this->assertSame($companyLogoId, $fetchedLogo->getId());
+
+        // Check non-companyLogo Settings denial BEFORE relatedType-only companyLogo so 772d0dcbed~1
+        // fails directly on the Settings ACL bypass (`parentType === 'Settings'` allowing any field).
+        $this->assertFalse(
+            $acl->checkEntityRead($freshOther),
+            "Expected $actorLabel to be DENIED read access to non-companyLogo Settings attachment."
+        );
+
+        $this->assertForbiddenThrown(
+            static function () use ($attachmentService, $otherSettingsAttachmentId): void {
+                $attachmentService->getEntity($otherSettingsAttachmentId);
+            }
+        );
+
+        $this->assertTrue(
+            $acl->checkEntityRead($freshLogoRelatedOnly),
+            "Expected $actorLabel to be allowed to read relatedType-only companyLogo attachment."
+        );
+        $fetchedLogoRelatedOnly = $attachmentService->getEntity($companyLogoRelatedOnlyId);
+        $this->assertNotNull($fetchedLogoRelatedOnly);
+        $this->assertSame($companyLogoRelatedOnlyId, $fetchedLogoRelatedOnly->getId());
+    }
+
+    private function countCopiedAttachments(string $sourceAttachmentId): int
+    {
+        return $this->getEntityManager()
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->where(['sourceId' => $sourceAttachmentId])
+            ->count();
+    }
+
+    private function getValidPngBytes(): string
+    {
+        $decoded = base64_decode(self::VALID_1X1_PNG_BASE64, true);
+        $this->assertIsString($decoded);
+
+        return $decoded;
+    }
+
+    /**
+     * @param class-string<Forbidden> $expectedClass
+     */
+    private function assertForbiddenThrown(
+        callable $callback,
+        ?string $expectedMessageSubstring = null,
+        string $expectedClass = Forbidden::class,
+    ): void {
+        $caught = null;
+
+        try {
+            $callback();
+        } catch (Forbidden $e) {
+            $caught = $e;
+        }
+
+        $this->assertInstanceOf($expectedClass, $caught, "Expected $expectedClass to be thrown.");
+
+        if ($expectedMessageSubstring !== null) {
+            $this->assertStringContainsString($expectedMessageSubstring, $caught->getMessage());
+        }
+    }
+}

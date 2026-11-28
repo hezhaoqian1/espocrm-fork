@@ -1,0 +1,972 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\integration\Espo\QaRegression;
+
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Portal\Acl\Table as PortalTable;
+use Espo\Core\Record\Collection as RecordCollection;
+use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\UpdateParams;
+use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\Where\Item as WhereItem;
+use Espo\Entities\Email;
+use Espo\Entities\GroupEmailFolder;
+use Espo\Entities\Note;
+use Espo\Entities\Portal;
+use Espo\Entities\Team;
+use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\Modules\Crm\Entities\TargetList;
+use Espo\Modules\Crm\Tools\TargetList\OptOutService;
+use Espo\Tools\Email\Folder;
+use Espo\Tools\Stream\Api\PostNotePin;
+use Espo\Tools\Stream\RecordService as StreamRecordService;
+use stdClass;
+use tests\integration\Core\BaseTestCase;
+
+class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
+{
+    /**
+     * Regression test for commit ee039bd22d: Portal Note AccessChecker MUST reject internal notes
+     * (`isInternal = true`) even when the portal user has read/stream access to the parent Case.
+     *
+     * On ee039bd22d~1, AclPortal\Note\AccessChecker::checkEntityRead() checked only parent stream
+     * access without inspecting `$entity->isInternal()`, allowing a portal user to directly read
+     * an internal staff Note via `Acl::checkEntityRead()` and `Note` `Record\Service::getEntity()`.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testPortalUserCannotDirectlyReadInternalNoteOnOwnCase(): void
+    {
+        $em = $this->getEntityManager();
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Portal Customer Account',
+        ]);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Portal',
+            'lastName' => 'Customer',
+            'accountId' => $account->getId(),
+        ]);
+
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'Customer Support Portal',
+        ]);
+
+        $this->createUser([
+            'userName' => 'portal-note-reader',
+            'lastName' => 'PortalNoteReader',
+            'portalsIds' => [$portal->getId()],
+            'contactId' => $contact->getId(),
+            'accountsIds' => [$account->getId()],
+        ], [
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+        ], true);
+
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Customer Support Ticket',
+            'accountId' => $account->getId(),
+            'contactId' => $contact->getId(),
+            'isInternal' => false,
+        ], [SaveOption::CREATED_BY_ID => '1']);
+
+        $internalNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($case)
+            ->setPost('Confidential internal escalation note')
+            ->set('isInternal', true);
+        $em->saveEntity($internalNote, [SaveOption::CREATED_BY_ID => '1']);
+
+        $publicNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($case)
+            ->setPost('Public status update visible to customer')
+            ->set('isInternal', false);
+        $em->saveEntity($publicNote, [SaveOption::CREATED_BY_ID => '1']);
+
+        $caseId = $case->getId();
+        $internalNoteId = $internalNote->getId();
+        $publicNoteId = $publicNote->getId();
+        $portalId = $portal->getId();
+
+        $this->auth(
+            userName: 'portal-note-reader',
+            portalId: $portalId,
+        );
+
+        $portalApp = $this->createApplication(
+            portalId: $portalId,
+            reuse: true,
+        );
+
+        $this->setApplication($portalApp);
+
+        $portalEm = $this->getEntityManager();
+        $acl = $this->getContainer()->getByClass(Acl::class);
+
+        $freshCase = $portalEm->getRDBRepositoryByClass(CaseObj::class)->getById($caseId);
+        $freshInternalNote = $portalEm->getRDBRepositoryByClass(Note::class)->getById($internalNoteId);
+        $freshPublicNote = $portalEm->getRDBRepositoryByClass(Note::class)->getById($publicNoteId);
+
+        $this->assertNotNull($freshCase);
+        $this->assertNotNull($freshInternalNote);
+        $this->assertNotNull($freshPublicNote);
+        $this->assertTrue($freshInternalNote->isInternal());
+        $this->assertFalse($freshPublicNote->isInternal());
+
+        // Preconditions: portal user can read and view stream of the Case itself.
+        $this->assertTrue($acl->checkEntityRead($freshCase));
+        $this->assertTrue($acl->checkEntityStream($freshCase));
+
+        // Direct read on internal Note MUST be denied.
+        $this->assertFalse(
+            $acl->checkEntityRead($freshInternalNote),
+            'Portal user must not pass Acl::checkEntityRead() for an internal Note.'
+        );
+
+        $noteService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Note::class);
+
+        $this->assertForbiddenThrown(
+            static function () use ($noteService, $internalNoteId): void {
+                $noteService->getEntity($internalNoteId);
+            }
+        );
+
+        // Public Note on the same Case MUST remain readable.
+        $this->assertTrue($acl->checkEntityRead($freshPublicNote));
+
+        $fetchedPublicNote = $noteService->getEntity($publicNoteId);
+        $this->assertNotNull($fetchedPublicNote);
+        $this->assertSame($publicNoteId, $fetchedPublicNote->getId());
+        $this->assertSame('Public status update visible to customer', $fetchedPublicNote->getPost());
+
+        // Case stream listing for portal user must expose only the public Note.
+        $streamService = $this->getInjectableFactory()->create(StreamRecordService::class);
+        $streamResult = $streamService->find(CaseObj::ENTITY_TYPE, $caseId, SearchParams::create());
+
+        $visibleNoteIds = [];
+
+        foreach ($streamResult->getCollection() as $streamNote) {
+            $visibleNoteIds[] = $streamNote->getId();
+        }
+
+        $this->assertContains($publicNoteId, $visibleNoteIds);
+        $this->assertNotContains($internalNoteId, $visibleNoteIds);
+    }
+
+    /**
+     * Regression test for commit e31024e728: PostNotePin MUST validate editability, parent edit
+     * access, and `notePinnedMaxCount` BEFORE persisting `isPinned = true` to MariaDB.
+     *
+     * On e31024e728~1, PostNotePin::getNote() saved `$note->setIsPinned(true)` BEFORE running
+     * `checkCanBePinned()`, `checkParent()`, and `checkPinnedCount()`. As a result:
+     * 1. Pinning Note #1 under `notePinnedMaxCount = 1` falsely tripped the limit after saving.
+     * 2. Pinning Note #2 above the limit threw Forbidden while leaving Note #2 persisted as
+     *    `isPinned = true` in MariaDB.
+     * 3. A user without edit access to the parent Account triggered Forbidden in `checkParent()`
+     *    only AFTER already persisting `isPinned = true`.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testPostNotePinEnforcesMaxPinnedCountBeforePersistingIsPinned(): void
+    {
+        $originalMaxCount = $this->getConfig()->get('notePinnedMaxCount');
+
+        $em = $this->getEntityManager();
+
+        $this->createUser([
+            'userName' => 'note-pin-editor',
+            'lastName' => 'PinEditor',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            'userName' => 'note-pin-readonly',
+            'lastName' => 'PinReadOnly',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $accountAtLimit = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Pinned Notes At-Limit Account',
+        ]);
+
+        $accountFresh = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Pinned Notes Fresh Account',
+        ]);
+
+        $accountReadOnly = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Pinned Notes ReadOnly Account',
+        ]);
+
+        $alreadyPinnedNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($accountAtLimit)
+            ->setPost('Already pinned note filling limit')
+            ->setIsPinned(true);
+        $em->saveEntity($alreadyPinnedNote);
+
+        $overflowNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($accountAtLimit)
+            ->setPost('Overflow pin candidate exceeding existing limit')
+            ->setIsPinned(false);
+        $em->saveEntity($overflowNote);
+
+        $note1 = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($accountFresh)
+            ->setPost('First pin candidate')
+            ->setIsPinned(false);
+        $em->saveEntity($note1);
+
+        $note2 = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($accountFresh)
+            ->setPost('Second pin candidate exceeding limit')
+            ->setIsPinned(false);
+        $em->saveEntity($note2);
+
+        $noteReadOnly = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($accountReadOnly)
+            ->setPost('Pin attempt without parent edit access')
+            ->setIsPinned(false);
+        $em->saveEntity($noteReadOnly);
+
+        $accountAtLimitId = $accountAtLimit->getId();
+        $overflowNoteId = $overflowNote->getId();
+        $accountFreshId = $accountFresh->getId();
+        $note1Id = $note1->getId();
+        $note2Id = $note2->getId();
+        $noteReadOnlyId = $noteReadOnly->getId();
+
+        try {
+            $this->setConfigParams(['notePinnedMaxCount' => 1]);
+
+            $this->authenticate('note-pin-editor');
+
+            $pinAction = $this->getInjectableFactory()->create(PostNotePin::class);
+
+            // Scenario 1 (run first so e31024e728~1 fails cleanly on the DB persistence assertion
+            // instead of aborting with an uncaught Forbidden on Note #1): parent already has 1
+            // pinned note at notePinnedMaxCount = 1; pinning overflowNote MUST throw Forbidden AND
+            // leave overflowNote with isPinned === false in MariaDB.
+            $this->assertForbiddenThrown(
+                function () use ($pinAction, $overflowNoteId): void {
+                    $pinAction->process(
+                        $this->createRequest('POST', routeParams: ['id' => $overflowNoteId])
+                    );
+                },
+                'Pinned notes max count exceeded.'
+            );
+
+            $reloadedOverflow = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Note::class)
+                ->getById($overflowNoteId);
+            $this->assertNotNull($reloadedOverflow);
+            $this->assertFalse(
+                $reloadedOverflow->isPinned(),
+                'Overflow note must remain isPinned === false in MariaDB when notePinnedMaxCount is already reached.'
+            );
+
+            $atLimitPinnedCount = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Note::class)
+                ->where([
+                    'parentType' => Account::ENTITY_TYPE,
+                    'parentId' => $accountAtLimitId,
+                    'isPinned' => true,
+                ])
+                ->count();
+            $this->assertSame(1, $atLimitPinnedCount);
+
+            // Scenario 2: Fresh Account under limit = 1 — pinning Note #1 must succeed and persist
+            // isPinned = true, then pinning Note #2 must throw Forbidden without persisting isPinned.
+            try {
+                $response = $pinAction->process(
+                    $this->createRequest('POST', routeParams: ['id' => $note1Id])
+                );
+            } catch (Forbidden $e) {
+                $this->fail(
+                    'Pinning Note #1 under notePinnedMaxCount = 1 must succeed, got Forbidden: ' . $e->getMessage()
+                );
+            }
+
+            $this->assertSame(200, $response->getStatusCode());
+            $this->assertSame('true', (string) $response->getBody());
+
+            $reloaded1 = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Note::class)
+                ->getById($note1Id);
+            $this->assertNotNull($reloaded1);
+            $this->assertTrue($reloaded1->isPinned());
+
+            $this->assertForbiddenThrown(
+                function () use ($pinAction, $note2Id): void {
+                    $pinAction->process(
+                        $this->createRequest('POST', routeParams: ['id' => $note2Id])
+                    );
+                },
+                'Pinned notes max count exceeded.'
+            );
+
+            $reloaded2 = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Note::class)
+                ->getById($note2Id);
+            $this->assertNotNull($reloaded2);
+            $this->assertFalse(
+                $reloaded2->isPinned(),
+                'Note #2 must remain isPinned === false in MariaDB when pinning exceeds notePinnedMaxCount.'
+            );
+
+            $freshPinnedCount = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Note::class)
+                ->where([
+                    'parentType' => Account::ENTITY_TYPE,
+                    'parentId' => $accountFreshId,
+                    'isPinned' => true,
+                ])
+                ->count();
+            $this->assertSame(1, $freshPinnedCount);
+
+            // Scenario 3: User with stream/read access but NO edit access on parent must get
+            // Forbidden AND must NOT persist isPinned = true in MariaDB.
+            $this->authenticate('note-pin-readonly');
+
+            $pinActionReadOnly = $this->getInjectableFactory()->create(PostNotePin::class);
+
+            $this->assertForbiddenThrown(
+                function () use ($pinActionReadOnly, $noteReadOnlyId): void {
+                    $pinActionReadOnly->process(
+                        $this->createRequest('POST', routeParams: ['id' => $noteReadOnlyId])
+                    );
+                },
+                'No parent edit access.'
+            );
+
+            $reloadedReadOnly = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Note::class)
+                ->getById($noteReadOnlyId);
+            $this->assertNotNull($reloadedReadOnly);
+            $this->assertFalse(
+                $reloadedReadOnly->isPinned(),
+                'Note must remain isPinned === false when user lacks edit access on parent.'
+            );
+        } finally {
+            $this->setConfigParams(['notePinnedMaxCount' => $originalMaxCount]);
+        }
+    }
+
+    /**
+     * Verifies Stream\RecordService::find() + NoteAccessControl::apply() redact forbidden fields
+     * (`Account.website` and `Opportunity.amount`) from Update stream notes in place (`data.fields`,
+     * `data.attributes.was`, `data.attributes.became`), while keeping permitted audited fields
+     * visible and exposing all audited fields to an unrestricted user without mutating the DB row.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testStreamUpdateNoteRedactsForbiddenFieldsInPlace(): void
+    {
+        // Enable audit on Account.website (Account.type and Opportunity.amount/closeDate are already audited).
+        $this->getMetadata()->set('entityDefs', Account::ENTITY_TYPE, [
+            'fields' => [
+                'website' => [
+                    'audited' => true,
+                ],
+            ],
+        ]);
+        $this->getMetadata()->save();
+
+        // Reset container services in place (keeping transaction/EntityManager/Metadata) so
+        // Stream\Service::$auditedFieldsCache and HookManager see the updated Account.website metadata.
+        $this->authenticate(null);
+
+        $this->createUser([
+            'userName' => 'stream-restricted-reader',
+            'lastName' => 'StreamRestricted',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+            'fieldData' => [
+                Account::ENTITY_TYPE => [
+                    'website' => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+                Opportunity::ENTITY_TYPE => [
+                    'amount' => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            'userName' => 'stream-unrestricted-reader',
+            'lastName' => 'StreamUnrestricted',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $accountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $account = $accountService->create((object) [
+            'name' => 'Stream Redaction Account',
+            'type' => 'Customer',
+            'website' => 'https://old-secret-domain.example',
+        ], CreateParams::create())->getEntity();
+
+        $accountService->update($account->getId(), (object) [
+            'type' => 'Partner',
+            'website' => 'https://new-secret-domain.example',
+        ], UpdateParams::create());
+
+        $opportunityService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Opportunity::class);
+
+        $opportunity = $opportunityService->create((object) [
+            'name' => 'Stream Redaction Deal',
+            'amount' => 10000,
+            'amountCurrency' => 'USD',
+            'stage' => 'Prospecting',
+            'closeDate' => '2026-06-01',
+        ], CreateParams::create())->getEntity();
+
+        $opportunityService->update($opportunity->getId(), (object) [
+            'amount' => 250000,
+            'amountCurrency' => 'USD',
+            'closeDate' => '2026-12-31',
+        ], UpdateParams::create());
+
+        $accountId = $account->getId();
+        $opportunityId = $opportunity->getId();
+
+        // Confirm real Update notes were persisted in MariaDB with both forbidden and permitted fields.
+        $em = $this->getEntityManager();
+        $rawAccountUpdateNote = $em->getRDBRepositoryByClass(Note::class)
+            ->where([
+                'parentType' => Account::ENTITY_TYPE,
+                'parentId' => $accountId,
+                'type' => Note::TYPE_UPDATE,
+            ])
+            ->findOne();
+        $this->assertNotNull($rawAccountUpdateNote);
+        $this->assertIsArray($rawAccountUpdateNote->getData()->fields ?? null);
+        $this->assertContains('website', $rawAccountUpdateNote->getData()->fields);
+        $this->assertContains('type', $rawAccountUpdateNote->getData()->fields);
+
+        $rawOppUpdateNote = $em->getRDBRepositoryByClass(Note::class)
+            ->where([
+                'parentType' => Opportunity::ENTITY_TYPE,
+                'parentId' => $opportunityId,
+                'type' => Note::TYPE_UPDATE,
+            ])
+            ->findOne();
+        $this->assertNotNull($rawOppUpdateNote);
+        $this->assertIsArray($rawOppUpdateNote->getData()->fields ?? null);
+        $this->assertContains('amount', $rawOppUpdateNote->getData()->fields);
+        $this->assertContains('closeDate', $rawOppUpdateNote->getData()->fields);
+
+        // Restricted user: forbidden fields/values MUST be redacted in place from Update notes.
+        $this->authenticate('stream-restricted-reader');
+
+        $restrictedStream = $this->getInjectableFactory()->create(StreamRecordService::class);
+
+        $restrictedAccountUpdate = $this->findSingleUpdateNote(
+            $restrictedStream,
+            Account::ENTITY_TYPE,
+            $accountId
+        );
+        $restrictedAccountData = $restrictedAccountUpdate->getData();
+        $this->assertIsArray($restrictedAccountData->fields ?? null);
+        $this->assertNotContains('website', $restrictedAccountData->fields);
+        $this->assertContains('type', $restrictedAccountData->fields);
+
+        $this->assertInstanceOf(stdClass::class, $restrictedAccountData->attributes ?? null);
+        $this->assertInstanceOf(stdClass::class, $restrictedAccountData->attributes->was ?? null);
+        $this->assertInstanceOf(stdClass::class, $restrictedAccountData->attributes->became ?? null);
+        $this->assertObjectNotHasProperty('website', $restrictedAccountData->attributes->was);
+        $this->assertObjectNotHasProperty('website', $restrictedAccountData->attributes->became);
+        $this->assertSame('Customer', $restrictedAccountData->attributes->was->type ?? null);
+        $this->assertSame('Partner', $restrictedAccountData->attributes->became->type ?? null);
+
+        $serializedAccountData = json_encode($restrictedAccountData);
+        $this->assertIsString($serializedAccountData);
+        $this->assertStringNotContainsString('old-secret-domain.example', $serializedAccountData);
+        $this->assertStringNotContainsString('new-secret-domain.example', $serializedAccountData);
+
+        $restrictedOppUpdate = $this->findSingleUpdateNote(
+            $restrictedStream,
+            Opportunity::ENTITY_TYPE,
+            $opportunityId
+        );
+        $restrictedOppData = $restrictedOppUpdate->getData();
+        $this->assertIsArray($restrictedOppData->fields ?? null);
+        $this->assertNotContains('amount', $restrictedOppData->fields);
+        $this->assertContains('closeDate', $restrictedOppData->fields);
+
+        $this->assertInstanceOf(stdClass::class, $restrictedOppData->attributes ?? null);
+        $this->assertInstanceOf(stdClass::class, $restrictedOppData->attributes->was ?? null);
+        $this->assertInstanceOf(stdClass::class, $restrictedOppData->attributes->became ?? null);
+        $this->assertObjectNotHasProperty('amount', $restrictedOppData->attributes->was);
+        $this->assertObjectNotHasProperty('amountCurrency', $restrictedOppData->attributes->was);
+        $this->assertObjectNotHasProperty('amount', $restrictedOppData->attributes->became);
+        $this->assertObjectNotHasProperty('amountCurrency', $restrictedOppData->attributes->became);
+        $this->assertSame('2026-06-01', $restrictedOppData->attributes->was->closeDate ?? null);
+        $this->assertSame('2026-12-31', $restrictedOppData->attributes->became->closeDate ?? null);
+
+        // Unrestricted user: MUST see both previously redacted fields intact (DB row was not mutated).
+        $this->authenticate('stream-unrestricted-reader');
+
+        $unrestrictedStream = $this->getInjectableFactory()->create(StreamRecordService::class);
+
+        $unrestrictedAccountUpdate = $this->findSingleUpdateNote(
+            $unrestrictedStream,
+            Account::ENTITY_TYPE,
+            $accountId
+        );
+        $unrestrictedAccountData = $unrestrictedAccountUpdate->getData();
+        $this->assertIsArray($unrestrictedAccountData->fields ?? null);
+        $this->assertContains('website', $unrestrictedAccountData->fields);
+        $this->assertContains('type', $unrestrictedAccountData->fields);
+        $this->assertSame(
+            'https://old-secret-domain.example',
+            $unrestrictedAccountData->attributes->was->website ?? null
+        );
+        $this->assertSame(
+            'https://new-secret-domain.example',
+            $unrestrictedAccountData->attributes->became->website ?? null
+        );
+
+        $unrestrictedOppUpdate = $this->findSingleUpdateNote(
+            $unrestrictedStream,
+            Opportunity::ENTITY_TYPE,
+            $opportunityId
+        );
+        $unrestrictedOppData = $unrestrictedOppUpdate->getData();
+        $this->assertIsArray($unrestrictedOppData->fields ?? null);
+        $this->assertContains('amount', $unrestrictedOppData->fields);
+        $this->assertContains('closeDate', $unrestrictedOppData->fields);
+        $wasAmount = $unrestrictedOppData->attributes->was->amount ?? null;
+        $becameAmount = $unrestrictedOppData->attributes->became->amount ?? null;
+        $this->assertIsNumeric($wasAmount);
+        $this->assertIsNumeric($becameAmount);
+        $this->assertSame(10000.0, (float) $wasAmount);
+        $this->assertSame(250000.0, (float) $becameAmount);
+    }
+
+    /**
+     * Regression test for commit 87494ba91d: Email `inFolder = 'inbox'` filter MUST exclude ALL
+     * group folder emails (`groupFolderId IS NULL`), including group folder emails belonging to
+     * folders outside the user's own teams.
+     *
+     * On 87494ba91d~1, InFolder::convertInbox() used
+     * `OR(groupFolderId IS NULL, groupFolderId NOT IN $userAccessibleGroupFolderIds)`, which
+     * leaked emails placed in any GroupEmailFolder not accessible to the user straight into
+     * their personal inbox.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testEmailInboxFilterExcludesGroupFolderEmails(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Email Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Email Team B']);
+
+        $sender = $this->createUser('email-folder-sender');
+
+        $recipient = $this->createUser([
+            'userName' => 'email-inbox-recipient',
+            'lastName' => 'InboxRecipient',
+            'emailAddress' => 'inbox-recipient@example.com',
+            'defaultTeamId' => $teamA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            'data' => [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $ownTeamGroupFolder = $em->createEntity(GroupEmailFolder::ENTITY_TYPE, [
+            'name' => 'Team A Shared Inbox',
+            'teamsIds' => [$teamA->getId()],
+        ]);
+
+        $otherTeamGroupFolder = $em->createEntity(GroupEmailFolder::ENTITY_TYPE, [
+            'name' => 'Team B Shared Inbox',
+            'teamsIds' => [$teamB->getId()],
+        ]);
+
+        // Email A: true personal inbox email (groupFolderId = null).
+        $personalInboxEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Personal Inbox Email',
+            'status' => Email::STATUS_ARCHIVED,
+            'from' => 'external-customer@example.com',
+            'usersIds' => [$recipient->getId()],
+            'groupFolderId' => null,
+        ], [SaveOption::CREATED_BY_ID => $sender->getId()]);
+
+        // Email B: archived email in another team's GroupEmailFolder (leaked into inbox on 87494ba91d~1).
+        $otherTeamGroupEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Other Team Group Folder Email',
+            'status' => Email::STATUS_ARCHIVED,
+            'from' => 'external-customer@example.com',
+            'usersIds' => [$recipient->getId()],
+            'groupFolderId' => $otherTeamGroupFolder->getId(),
+        ], [SaveOption::CREATED_BY_ID => $sender->getId()]);
+
+        // Email C: archived email in user's own team GroupEmailFolder.
+        $ownTeamGroupEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Own Team Group Folder Email',
+            'status' => Email::STATUS_ARCHIVED,
+            'from' => 'external-customer@example.com',
+            'usersIds' => [$recipient->getId()],
+            'groupFolderId' => $ownTeamGroupFolder->getId(),
+        ], [SaveOption::CREATED_BY_ID => $sender->getId()]);
+
+        $personalEmailId = $personalInboxEmail->getId();
+        $otherTeamEmailId = $otherTeamGroupEmail->getId();
+        $ownTeamEmailId = $ownTeamGroupEmail->getId();
+        $ownTeamFolderId = $ownTeamGroupFolder->getId();
+
+        $this->authenticate('email-inbox-recipient');
+
+        $emailService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Email::class);
+
+        $inboxParams = SearchParams::create()->withWhere(
+            WhereItem::fromRaw([
+                'type' => 'inFolder',
+                'attribute' => 'folderId',
+                'value' => Folder::INBOX,
+            ])
+        );
+
+        $inboxResult = $emailService->find($inboxParams);
+
+        $inboxIds = [];
+
+        foreach ($inboxResult->getCollection() as $email) {
+            $inboxIds[] = $email->getId();
+        }
+
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $inboxResult->getTotal());
+        $this->assertCount(1, $inboxIds);
+        $this->assertSame([$personalEmailId], $inboxIds);
+        $this->assertNotContains(
+            $otherTeamEmailId,
+            $inboxIds,
+            'Group folder email from another team must not leak into personal inbox.'
+        );
+        $this->assertNotContains(
+            $ownTeamEmailId,
+            $inboxIds,
+            'Group folder email from own team must not appear in personal inbox.'
+        );
+
+        // Positive control: querying the user's group folder returns Email C and excludes Email A.
+        $groupFolderParams = SearchParams::create()->withWhere(
+            WhereItem::fromRaw([
+                'type' => 'inFolder',
+                'attribute' => 'folderId',
+                'value' => 'group:' . $ownTeamFolderId,
+            ])
+        );
+
+        $groupResult = $emailService->find($groupFolderParams);
+
+        $groupIds = [];
+
+        foreach ($groupResult->getCollection() as $email) {
+            $groupIds[] = $email->getId();
+        }
+
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $groupResult->getTotal());
+        $this->assertCount(1, $groupIds);
+        $this->assertSame([$ownTeamEmailId], $groupIds);
+        $this->assertNotContains($personalEmailId, $groupIds);
+    }
+
+    /**
+     * Regression test for commit 5be59190cb: TargetList\OptOutService::optOut() and cancelOptOut()
+     * MUST enforce read ACL on the target entity (via EntityProvider::get()) in addition to edit
+     * ACL on the TargetList.
+     *
+     * On 5be59190cb~1, both methods fetched the target via `$entityManager->getEntityById()`
+     * directly without checking read ACL, allowing a user who could edit TargetList to opt out
+     * or cancel opt-out on a Contact they had no read access to.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testTargetListOptOutEnforcesTargetEntityReadAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'TargetList Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'TargetList Team B']);
+
+        $userA = $this->createUser([
+            'userName' => 'optout-authorized-a',
+            'lastName' => 'AuthorizedA',
+            'defaultTeamId' => $teamA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            'data' => [
+                TargetList::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            'userName' => 'optout-restricted-b',
+            'lastName' => 'RestrictedB',
+            'defaultTeamId' => $teamB->getId(),
+            'teamsIds' => [$teamB->getId()],
+        ], [
+            'data' => [
+                TargetList::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Private',
+            'lastName' => 'TargetContact',
+            'assignedUserId' => $userA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ], [SaveOption::CREATED_BY_ID => $userA->getId()]);
+
+        $targetList = $em->createEntity(TargetList::ENTITY_TYPE, [
+            'name' => 'Marketing Campaign List',
+        ], [SaveOption::CREATED_BY_ID => $userA->getId()]);
+
+        $em->getRelation($targetList, 'contacts')->relate($contact);
+
+        $targetListId = $targetList->getId();
+        $contactId = $contact->getId();
+
+        $this->assertTrue(
+            $em->getRelation($targetList, 'contacts')->isRelated($contact),
+            'Precondition: Contact must be linked to TargetList in contact_target_list join table.'
+        );
+        $this->assertFalse($this->isContactOptedOut($targetListId, $contactId));
+
+        // User B can edit TargetList but has NO read access to Team A's Contact -> optOut MUST throw Forbidden.
+        $this->authenticate('optout-restricted-b');
+
+        $aclB = $this->getContainer()->getByClass(Acl::class);
+        $freshTargetListB = $this->getEntityManager()
+            ->getRDBRepositoryByClass(TargetList::class)
+            ->getById($targetListId);
+        $freshContactB = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Contact::class)
+            ->getById($contactId);
+
+        $this->assertNotNull($freshTargetListB);
+        $this->assertNotNull($freshContactB);
+        $this->assertTrue($aclB->checkEntityEdit($freshTargetListB));
+        $this->assertFalse($aclB->checkEntityRead($freshContactB));
+
+        $optOutServiceB = $this->getInjectableFactory()->create(OptOutService::class);
+
+        $this->assertForbiddenThrown(
+            static function () use ($optOutServiceB, $targetListId, $contactId): void {
+                $optOutServiceB->optOut($targetListId, Contact::ENTITY_TYPE, $contactId);
+            }
+        );
+
+        $this->assertFalse(
+            $this->isContactOptedOut($targetListId, $contactId),
+            'Join column optedOut must remain false after unauthorized optOut() attempt.'
+        );
+
+        // Authorized User A CAN opt out the Contact cleanly.
+        $this->authenticate('optout-authorized-a');
+
+        $optOutServiceA = $this->getInjectableFactory()->create(OptOutService::class);
+        $optOutServiceA->optOut($targetListId, Contact::ENTITY_TYPE, $contactId);
+
+        $this->assertTrue(
+            $this->isContactOptedOut($targetListId, $contactId),
+            'Authorized user must be able to opt out the Contact.'
+        );
+
+        // User B MUST also be denied cancelOptOut() on the unreadable Contact, leaving optedOut = true.
+        $this->authenticate('optout-restricted-b');
+
+        $optOutServiceBCancel = $this->getInjectableFactory()->create(OptOutService::class);
+
+        $this->assertForbiddenThrown(
+            static function () use ($optOutServiceBCancel, $targetListId, $contactId): void {
+                $optOutServiceBCancel->cancelOptOut($targetListId, Contact::ENTITY_TYPE, $contactId);
+            }
+        );
+
+        $this->assertTrue(
+            $this->isContactOptedOut($targetListId, $contactId),
+            'Join column optedOut must remain true after unauthorized cancelOptOut() attempt.'
+        );
+
+        // Authorized User A CAN cancel opt-out cleanly.
+        $this->authenticate('optout-authorized-a');
+
+        $optOutServiceACancel = $this->getInjectableFactory()->create(OptOutService::class);
+        $optOutServiceACancel->cancelOptOut($targetListId, Contact::ENTITY_TYPE, $contactId);
+
+        $this->assertFalse(
+            $this->isContactOptedOut($targetListId, $contactId),
+            'Authorized user must be able to cancel opt-out on the Contact.'
+        );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function findSingleUpdateNote(
+        StreamRecordService $streamService,
+        string $scope,
+        string $recordId,
+    ): Note {
+        $result = $streamService->find($scope, $recordId, SearchParams::create());
+
+        $updateNotes = [];
+
+        foreach ($result->getCollection() as $note) {
+            if ($note->getType() === Note::TYPE_UPDATE) {
+                $updateNotes[] = $note;
+            }
+        }
+
+        $this->assertCount(1, $updateNotes, "Expected exactly one Update stream note for $scope/$recordId.");
+
+        return $updateNotes[0];
+    }
+
+    private function isContactOptedOut(string $targetListId, string $contactId): bool
+    {
+        $em = $this->getEntityManager();
+
+        $targetList = $em->getRDBRepositoryByClass(TargetList::class)->getById($targetListId);
+        $contact = $em->getRDBRepositoryByClass(Contact::class)->getById($contactId);
+
+        $this->assertNotNull($targetList);
+        $this->assertNotNull($contact);
+
+        $relation = $em->getRelation($targetList, 'contacts');
+        $this->assertTrue($relation->isRelated($contact));
+
+        return (bool) $relation->getColumn($contact, 'optedOut');
+    }
+
+    private function assertForbiddenThrown(
+        callable $callback,
+        ?string $expectedMessageSubstring = null,
+    ): void {
+        $caught = null;
+
+        try {
+            $callback();
+        } catch (Forbidden $e) {
+            $caught = $e;
+        }
+
+        $this->assertInstanceOf(Forbidden::class, $caught, 'Expected Forbidden to be thrown.');
+
+        if ($expectedMessageSubstring !== null) {
+            $this->assertStringContainsString($expectedMessageSubstring, $caught->getMessage());
+        }
+    }
+}
