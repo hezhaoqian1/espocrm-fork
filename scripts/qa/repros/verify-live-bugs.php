@@ -1,0 +1,1925 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+declare(strict_types=1);
+
+use Espo\Classes\Select\Email\AdditionalAppliers\Main as EmailMainApplier;
+use Espo\Core\Api\RequestWrapper;
+use Espo\Core\Api\ResponseWrapper;
+use Espo\Core\Application;
+use Espo\Core\Application\ApplicationParams;
+use Espo\Core\Authentication\Authentication;
+use Espo\Core\Authentication\AuthenticationData;
+use Espo\Core\Authentication\TwoFactor\Email\EmailLogin;
+use Espo\Core\Authentication\TwoFactor\Email\Util as TwoFactorEmailUtil;
+use Espo\Core\Binding\Binder;
+use Espo\Core\Binding\BindingProcessor;
+use Espo\Core\DataManager;
+use Espo\Core\Field\Date;
+use Espo\Core\Field\DateTime;
+use Espo\Core\ORM\ConfigDataProvider as OrmConfigDataProvider;
+use Espo\Core\ORM\EntityManager;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Where\Item\Data\Date as WhereDateData;
+use Espo\Core\Select\Where\Item\Type as WhereItemType;
+use Espo\Core\Select\Where\ItemBuilder;
+use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Log;
+use Espo\Core\Utils\PasswordHash;
+use Espo\Entities\Email;
+use Espo\Entities\GroupEmailFolder;
+use Espo\Entities\Preferences;
+use Espo\Entities\Role;
+use Espo\Entities\TwoFactorCode;
+use Espo\Entities\User;
+use Espo\Entities\WorkingTimeCalendar;
+use Espo\Entities\WorkingTimeRange;
+use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Meeting;
+use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\Modules\Crm\Entities\TargetList;
+use Espo\Modules\Crm\Tools\TargetList\OptOutService;
+use Espo\ORM\Query\Part\Condition;
+use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Where\AndGroup;
+use Espo\Tools\Email\Folder;
+use Espo\Tools\WorkingTime\Calendar;
+use Espo\Tools\WorkingTime\Calendar\WorkingDate;
+use Espo\Tools\WorkingTime\Calendar\WorkingWeekday;
+use Espo\Tools\WorkingTime\CalendarFactory;
+use Espo\Tools\WorkingTime\Extractor;
+use Espo\Tools\WorkingTime\Util\CalendarUtil;
+use Monolog\Handler\AbstractProcessingHandler;
+use Monolog\Level;
+use Monolog\LogRecord;
+use Slim\Psr7\Factory\ServerRequestFactory;
+use Slim\Psr7\Response;
+
+/**
+ * Self-contained real-MariaDB reproduction suite for the 5 confirmed live HEAD bugs.
+ *
+ * Boots an isolated installed EspoCRM copy via the real Installer lifecycle against
+ * a fresh MariaDB schema, creates real database entities, invokes real EspoCRM
+ * services/queries (zero DB/EntityManager mocking), and reports REPRODUCED | FIXED | ERROR
+ * with concrete evidence for each bug.
+ *
+ * Exit codes:
+ *   0 - All selected bugs executed cleanly with valid REPRODUCED/FIXED verdicts (0 errors).
+ *   1 - Script/environment error or at least one bug produced status = ERROR.
+ */
+
+const BUG_01_ID = 'BUG-01-timezone-allday-date-filter';
+const BUG_02_ID = 'BUG-02-workingtime-coupled-double-bug';
+const BUG_03_ID = 'BUG-03-email-2fa-final-attempt-off-by-one';
+const BUG_04_ID = 'BUG-04-email-sent-folder-group-trash-column';
+const BUG_05_ID = 'BUG-05-targetlist-cancel-optout-wrong-hook-name';
+
+const ALL_BUG_IDS = [
+    BUG_01_ID,
+    BUG_02_ID,
+    BUG_03_ID,
+    BUG_04_ID,
+    BUG_05_ID,
+];
+
+const BUG_SOURCE_FILES = [
+    BUG_01_ID => 'application/Espo/Modules/Crm/Classes/Select/Meeting/Where/DateTimeItemTransformer.php:80-90; '
+        . 'application/Espo/Core/Select/Where/Item.php:163-173',
+    BUG_02_ID => 'application/Espo/Tools/WorkingTime/UserCalendar.php:270-279,311-320; '
+        . 'application/Espo/Tools/WorkingTime/Extractor.php:51,155',
+    BUG_03_ID => 'application/Espo/Core/Authentication/TwoFactor/Email/Util.php:115-126',
+    BUG_04_ID => 'application/Espo/Classes/Select/Email/Where/ItemConverters/InFolder.php:130',
+    BUG_05_ID => 'application/Espo/Modules/Crm/Tools/TargetList/OptOutService.php:121',
+];
+
+/**
+ * @param array<string, mixed> $options
+ */
+function reproGetOpt(array $options, string $key, string $default = ''): string
+{
+    if (isset($options[$key]) && is_string($options[$key]) && $options[$key] !== '') {
+        return $options[$key];
+    }
+
+    return $default;
+}
+
+/**
+ * @param array<string, mixed> $payload
+ */
+function reproEmitJsonAndExit(array $payload, int $exitCode, int $startedAt): never
+{
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+
+    $payload['elapsedMs'] = (int) round((hrtime(true) - $startedAt) / 1_000_000);
+
+    echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) . PHP_EOL;
+
+    exit($exitCode);
+}
+
+/**
+ * Pick an IANA timezone whose current calendar date (Y-m-d) differs from UTC today.
+ *
+ * Mathematically, at every second of the 24-hour day, at least one of
+ * Pacific/Kiritimati (UTC+14, no DST) or Pacific/Midway (UTC-11, no DST)
+ * has a different calendar date than UTC. Ordering by UTC hour maximizes
+ * distance from any local/UTC midnight boundary.
+ *
+ * @return array{
+ *     timeZone: string,
+ *     utcToday: string,
+ *     userToday: string,
+ *     utcNow: string,
+ *     userNow: string,
+ * }
+ */
+function reproPickDivergentTimezone(): array
+{
+    $nowUtc = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+    $utcToday = $nowUtc->format('Y-m-d');
+    $utcMinutes = ((int) $nowUtc->format('G')) * 60 + (int) $nowUtc->format('i');
+
+    // Pacific/Midway (UTC-11) diverges during 00:00..10:59 UTC;
+    // Pacific/Kiritimati (UTC+14) diverges during 10:00..23:59 UTC.
+    // Switching at 10:30 UTC (630 min) maximizes distance (>= 30 min) from both local midnights.
+    $candidates = $utcMinutes >= 630
+        ? ['Pacific/Kiritimati', 'Pacific/Midway']
+        : ['Pacific/Midway', 'Pacific/Kiritimati'];
+
+    foreach ($candidates as $candidate) {
+        $userNow = $nowUtc->setTimezone(new DateTimeZone($candidate));
+        $userToday = $userNow->format('Y-m-d');
+
+        if ($userToday !== $utcToday) {
+            return [
+                'timeZone' => $candidate,
+                'utcToday' => $utcToday,
+                'userToday' => $userToday,
+                'utcNow' => $nowUtc->format('Y-m-d H:i:s \U\T\C'),
+                'userNow' => $userNow->format('Y-m-d H:i:s P'),
+            ];
+        }
+    }
+
+    throw new RuntimeException('Failed to find an IANA timezone whose date differs from UTC.');
+}
+
+/**
+ * Boot a fresh EspoCRM Application and authenticate a real user through Authentication::login().
+ */
+function reproBootAuthenticatedApp(
+    ApplicationParams $applicationParams,
+    string $userName,
+    string $password,
+): Application {
+    $app = new Application($applicationParams);
+
+    $authData = AuthenticationData::create()
+        ->withUsername($userName)
+        ->withPassword($password);
+
+    $psrRequest = (new ServerRequestFactory())->createServerRequest('POST', '/api/v1/App/user', [
+        'REMOTE_ADDR' => '127.0.0.1',
+        'REQUEST_TIME_FLOAT' => microtime(true),
+    ]);
+    $request = new RequestWrapper($psrRequest);
+    $response = new ResponseWrapper(new Response());
+
+    $auth = $app->getInjectableFactory()->create(Authentication::class);
+    $result = $auth->login($authData, $request, $response);
+
+    if (!$result->isSuccess()) {
+        $reason = (string) ($result->getFailReason() ?? 'unknown');
+
+        throw new RuntimeException("Authentication failed for user '{$userName}': {$reason}");
+    }
+
+    return $app;
+}
+
+/**
+ * Create a real regular User in MariaDB with a dedicated Role.
+ *
+ * @param array<string, mixed> $roleData
+ */
+function reproCreateRegularUserWithRole(
+    Application $setupApp,
+    string $userName,
+    string $password,
+    array $roleData,
+): User {
+    $container = $setupApp->getContainer();
+
+    /** @var EntityManager $em */
+    $em = $container->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $container->getByClass(Config::class);
+
+    $roleDataObj = json_decode(
+        json_encode($roleData, JSON_THROW_ON_ERROR),
+        false,
+        512,
+        JSON_THROW_ON_ERROR
+    );
+
+    $role = $em->getNewEntity(Role::ENTITY_TYPE);
+    $role->setMultiple([
+        'name' => $userName . '_role',
+        Role::FIELD_DATA => $roleDataObj,
+    ]);
+    $em->saveEntity($role);
+
+    $passwordHash = new PasswordHash($config);
+
+    $user = $em->getNewEntity(User::ENTITY_TYPE);
+    $user->setMultiple([
+        User::FIELD_USER_NAME => $userName,
+        'firstName' => 'QA',
+        'lastName' => $userName,
+        User::FIELD_PASSWORD => $passwordHash->hash($password),
+        User::FIELD_TYPE => User::TYPE_REGULAR,
+        User::FIELD_IS_ACTIVE => true,
+        'rolesIds' => [$role->getId()],
+    ]);
+    $em->saveEntity($user);
+
+    if (!$user instanceof User) {
+        throw new RuntimeException("Expected User entity, got {$user->getEntityType()}.");
+    }
+
+    return $user;
+}
+
+/**
+ * BUG-01: All-day Meeting / pure-date Opportunity `today` filter drops non-UTC timezone.
+ *
+ * @return array<string, mixed>
+ */
+function runBug01TimezoneAllDayDateFilter(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_01_ID];
+
+    $tzInfo = reproPickDivergentTimezone();
+    $divergentTz = $tzInfo['timeZone'];
+    $utcToday = $tzInfo['utcToday'];
+    $userToday = $tzInfo['userToday'];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+
+    $systemTimeZone = (string) ($config->get('timeZone') ?? 'UTC');
+
+    $userName = 'repro_bug01_tz_user';
+    $userPassword = 'Bug01UserPass123!';
+
+    $tzUser = reproCreateRegularUserWithRole($setupApp, $userName, $userPassword, [
+        Meeting::ENTITY_TYPE => [
+            'create' => 'yes',
+            'read' => 'all',
+            'edit' => 'all',
+            'delete' => 'all',
+        ],
+        Opportunity::ENTITY_TYPE => [
+            'create' => 'yes',
+            'read' => 'all',
+            'edit' => 'all',
+            'delete' => 'all',
+        ],
+    ]);
+
+    // Persist Preferences.timeZone = $divergentTz in MariaDB.
+    $preferences = $em->getEntityById(Preferences::ENTITY_TYPE, $tzUser->getId());
+    if (!$preferences instanceof Preferences) {
+        throw new RuntimeException('Could not load Preferences entity for BUG-01 user.');
+    }
+    $preferences->set('timeZone', $divergentTz);
+    $em->saveEntity($preferences);
+
+    // Part A fixtures: two all-day Planned meetings (one on user's local today, one on UTC today).
+    $userTodayMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+        'name' => 'BUG01 User Today All-Day Meeting',
+        Meeting::FIELD_STATUS => Meeting::STATUS_PLANNED,
+        Meeting::FIELD_IS_ALL_DAY => true,
+        Meeting::FIELD_DATE_START_DATE => $userToday,
+        Meeting::FIELD_DATE_END_DATE => $userToday,
+        'assignedUserId' => $tzUser->getId(),
+    ]);
+
+    $utcTodayMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+        'name' => 'BUG01 UTC Today All-Day Meeting',
+        Meeting::FIELD_STATUS => Meeting::STATUS_PLANNED,
+        Meeting::FIELD_IS_ALL_DAY => true,
+        Meeting::FIELD_DATE_START_DATE => $utcToday,
+        Meeting::FIELD_DATE_END_DATE => $utcToday,
+        'assignedUserId' => $tzUser->getId(),
+    ]);
+
+    // Part B fixtures: two Opportunities with pure-date closeDate (user's local today vs UTC today).
+    $userTodayOpportunity = $em->createEntity(Opportunity::ENTITY_TYPE, [
+        'name' => 'BUG01 User Today Opportunity',
+        Opportunity::FIELD_STAGE => 'Prospecting',
+        Opportunity::FIELD_AMOUNT => 1000,
+        'amountCurrency' => 'USD',
+        Opportunity::FIELD_CLOSE_DATE => $userToday,
+        'assignedUserId' => $tzUser->getId(),
+    ]);
+
+    $utcTodayOpportunity = $em->createEntity(Opportunity::ENTITY_TYPE, [
+        'name' => 'BUG01 UTC Today Opportunity',
+        Opportunity::FIELD_STAGE => 'Prospecting',
+        Opportunity::FIELD_AMOUNT => 1000,
+        'amountCurrency' => 'USD',
+        Opportunity::FIELD_CLOSE_DATE => $utcToday,
+        'assignedUserId' => $tzUser->getId(),
+    ]);
+
+    // Authenticate as the non-UTC user in a fresh Application container.
+    $userApp = reproBootAuthenticatedApp($applicationParams, $userName, $userPassword);
+    $userContainer = $userApp->getContainer();
+
+    /** @var ServiceContainer $serviceContainer */
+    $serviceContainer = $userContainer->getByClass(ServiceContainer::class);
+    $selectBuilderFactory = $userApp->getInjectableFactory()->create(SelectBuilderFactory::class);
+    /** @var EntityManager $userEm */
+    $userEm = $userContainer->getByClass(EntityManager::class);
+
+    // Part A: Real Record\Service::find() on Meeting with primaryFilter = 'todays'.
+    $meetingSearchParams = SearchParams::fromRaw([
+        'primaryFilter' => 'todays',
+    ]);
+
+    $meetingCollection = $serviceContainer
+        ->getByClass(Meeting::class)
+        ->find($meetingSearchParams);
+
+    $meetingIds = [];
+    $meetingNames = [];
+    foreach ($meetingCollection->getCollection() as $m) {
+        $meetingIds[] = $m->getId();
+        $meetingNames[] = (string) $m->get('name');
+    }
+
+    $meetingQuery = $selectBuilderFactory->create()
+        ->from(Meeting::ENTITY_TYPE)
+        ->withStrictAccessControl()
+        ->withSearchParams($meetingSearchParams)
+        ->build();
+    $meetingSql = $userEm->getQueryComposer()->compose($meetingQuery);
+
+    // Part B: Pure-date Opportunity.closeDate with ItemBuilder + Data\Date($divergentTz)
+    // round-tripped through SearchParams::withWhere() and SearchParams::withWhereAdded()
+    // (both invoke Item::getRaw() -> Item::fromRaw()).
+    $oppWhereItem = ItemBuilder::create()
+        ->setType(WhereItemType::TODAY)
+        ->setAttribute(Opportunity::FIELD_CLOSE_DATE)
+        ->setData(WhereDateData::create()->withTimeZone($divergentTz))
+        ->build();
+
+    $oppItemRaw = $oppWhereItem->getRaw();
+    $rawPreservesDateFlag = array_key_exists('date', $oppItemRaw) && $oppItemRaw['date'] === true;
+
+    $oppSearchParamsWithWhere = SearchParams::create()->withWhere($oppWhereItem);
+    $oppSearchParamsWithWhereAdded = SearchParams::create()->withWhereAdded($oppWhereItem);
+
+    $oppService = $serviceContainer->getByClass(Opportunity::class);
+    $oppCollectionWithWhere = $oppService->find($oppSearchParamsWithWhere);
+    $oppCollectionWithWhereAdded = $oppService->find($oppSearchParamsWithWhereAdded);
+
+    $oppIdsWithWhere = [];
+    $oppNamesWithWhere = [];
+    foreach ($oppCollectionWithWhere->getCollection() as $opp) {
+        $oppIdsWithWhere[] = $opp->getId();
+        $oppNamesWithWhere[] = (string) $opp->get('name');
+    }
+
+    $oppIdsWithWhereAdded = [];
+    foreach ($oppCollectionWithWhereAdded->getCollection() as $opp) {
+        $oppIdsWithWhereAdded[] = $opp->getId();
+    }
+
+    $oppQuery = $selectBuilderFactory->create()
+        ->from(Opportunity::ENTITY_TYPE)
+        ->withStrictAccessControl()
+        ->withSearchParams($oppSearchParamsWithWhereAdded)
+        ->build();
+    $oppSql = $userEm->getQueryComposer()->compose($oppQuery);
+
+    // Guard against UTC or user-local midnight rollover mid-execution.
+    $postNowUtc = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+    $postUtcToday = $postNowUtc->format('Y-m-d');
+    $postUserToday = $postNowUtc->setTimezone(new DateTimeZone($divergentTz))->format('Y-m-d');
+    if ($postUtcToday !== $utcToday || $postUserToday !== $userToday) {
+        throw new RuntimeException(
+            "Date rolled over mid-check (UTC {$utcToday}->{$postUtcToday}, "
+            . "{$divergentTz} {$userToday}->{$postUserToday}); re-run for deterministic verdict."
+        );
+    }
+
+    $meetingReproduced = in_array($utcTodayMeeting->getId(), $meetingIds, true)
+        && !in_array($userTodayMeeting->getId(), $meetingIds, true);
+    $meetingFixed = in_array($userTodayMeeting->getId(), $meetingIds, true)
+        && !in_array($utcTodayMeeting->getId(), $meetingIds, true);
+    $meetingValid = $meetingReproduced || $meetingFixed;
+
+    $oppReproduced = !$rawPreservesDateFlag
+        && in_array($utcTodayOpportunity->getId(), $oppIdsWithWhere, true)
+        && !in_array($userTodayOpportunity->getId(), $oppIdsWithWhere, true)
+        && in_array($utcTodayOpportunity->getId(), $oppIdsWithWhereAdded, true)
+        && !in_array($userTodayOpportunity->getId(), $oppIdsWithWhereAdded, true);
+    $oppFixed = $rawPreservesDateFlag
+        && in_array($userTodayOpportunity->getId(), $oppIdsWithWhere, true)
+        && !in_array($utcTodayOpportunity->getId(), $oppIdsWithWhere, true)
+        && in_array($userTodayOpportunity->getId(), $oppIdsWithWhereAdded, true)
+        && !in_array($utcTodayOpportunity->getId(), $oppIdsWithWhereAdded, true);
+    $oppValid = $oppReproduced || $oppFixed;
+
+    if (!$meetingValid || !$oppValid) {
+        $status = 'ERROR';
+    } elseif ($meetingFixed && $oppFixed) {
+        $status = 'FIXED';
+    } else {
+        $status = 'REPRODUCED';
+    }
+
+    return [
+        'bugId' => BUG_01_ID,
+        'status' => $status,
+        'expected' => "With system timeZone='{$systemTimeZone}' and user Preferences.timeZone='{$divergentTz}' "
+            . "(userToday={$userToday}, utcToday={$utcToday}), Meeting primaryFilter='todays' must return "
+            . "the {$userToday} all-day Meeting (not {$utcToday}), and Opportunity closeDate='today' with "
+            . "Data\\Date('{$divergentTz}') must preserve 'date'=>true in Item::getRaw() and return the "
+            . "{$userToday} Opportunity (not {$utcToday}).",
+        'actual' => sprintf(
+            'Meeting todays returned [%s] (partA=%s); Item::getRaw() dateFlag=%s, Opportunity closeDate today returned [%s] (partB=%s).',
+            implode(', ', $meetingNames),
+            $meetingReproduced ? 'REPRODUCED' : ($meetingFixed ? 'FIXED' : 'UNEXPECTED'),
+            $rawPreservesDateFlag ? 'true' : 'MISSING',
+            implode(', ', $oppNamesWithWhere),
+            $oppReproduced ? 'REPRODUCED' : ($oppFixed ? 'FIXED' : 'UNEXPECTED'),
+        ),
+        'evidence' => [
+            'systemTimeZone' => $systemTimeZone,
+            'userTimeZone' => $divergentTz,
+            'utcNow' => $tzInfo['utcNow'],
+            'userNow' => $tzInfo['userNow'],
+            'utcToday' => $utcToday,
+            'userToday' => $userToday,
+            'partA_meetingAllDay' => [
+                'verdict' => $meetingReproduced ? 'REPRODUCED' : ($meetingFixed ? 'FIXED' : 'ERROR'),
+                'userTodayMeetingId' => $userTodayMeeting->getId(),
+                'utcTodayMeetingId' => $utcTodayMeeting->getId(),
+                'returnedIds' => $meetingIds,
+                'returnedNames' => $meetingNames,
+                'sql' => $meetingSql,
+            ],
+            'partB_opportunityCloseDateGetRaw' => [
+                'verdict' => $oppReproduced ? 'REPRODUCED' : ($oppFixed ? 'FIXED' : 'ERROR'),
+                'itemGetRaw' => $oppItemRaw,
+                'rawPreservesDateFlag' => $rawPreservesDateFlag,
+                'userTodayOpportunityId' => $userTodayOpportunity->getId(),
+                'utcTodayOpportunityId' => $utcTodayOpportunity->getId(),
+                'returnedIdsWithWhere' => $oppIdsWithWhere,
+                'returnedIdsWithWhereAdded' => $oppIdsWithWhereAdded,
+                'returnedNames' => $oppNamesWithWhere,
+                'sql' => $oppSql,
+            ],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-02: Coupled WorkingTime double bug:
+ *  - Part A: UserCalendar::fetchRanges()/fetchUserRanges() uses tautological OrGroup
+ *            (`dateEnd >= $from OR dateStart <= $to`), performing a full-table scan and
+ *            leaking out-of-window ranges from far past (2020) and far future (2030).
+ *  - Part B: Extractor::extract() & Extractor::extractAllDay() compute
+ *            `$toDate = $from->modify('+1 day')` instead of `$to->modify('+1 day')`,
+ *            dropping days 3-5 (including 2026-05-04) whenever the Calendar filters properly.
+ *
+ * @return array<string, mixed>
+ */
+function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
+{
+    $sourceFile = BUG_SOURCE_FILES[BUG_02_ID];
+
+    $container = $setupApp->getContainer();
+
+    /** @var EntityManager $em */
+    $em = $container->getByClass(EntityManager::class);
+
+    // Create a real WorkingTimeCalendar (Mon-Fri 09:00-17:00 UTC) for calendar-linked ranges (fetchRanges).
+    $calendarEntity = $em->createEntity(WorkingTimeCalendar::ENTITY_TYPE, [
+        'name' => 'BUG02 Working Time Calendar',
+        'timeZone' => 'UTC',
+        'timeRanges' => [['09:00', '17:00']],
+        'weekday0' => false,
+        'weekday1' => true,
+        'weekday2' => true,
+        'weekday3' => true,
+        'weekday4' => true,
+        'weekday5' => true,
+        'weekday6' => false,
+    ]);
+
+    if (!$calendarEntity instanceof WorkingTimeCalendar) {
+        throw new RuntimeException('Expected WorkingTimeCalendar entity.');
+    }
+
+    $wtUser = $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => 'repro_bug02_wt_user',
+        'firstName' => 'QA',
+        'lastName' => 'Bug02WorkingTime',
+        User::FIELD_TYPE => User::TYPE_REGULAR,
+        User::FIELD_IS_ACTIVE => true,
+        'workingTimeCalendarId' => $calendarEntity->getId(),
+    ]);
+
+    if (!$wtUser instanceof User) {
+        throw new RuntimeException('Expected User entity for BUG-02.');
+    }
+
+    // Create 3 real WorkingTimeRange rows in MariaDB linked to $calendarEntity (tests fetchRanges lines 311-320):
+    // Range A (far past: 2020-01-01..2020-01-05)
+    // Range B (far future: 2030-06-01..2030-06-05)
+    // Range C (in-window holiday on Monday day 4: 2026-05-04..2026-05-04)
+    $rangeSpecs = [
+        ['name' => 'BUG02 Range A Far Past', 'dateStart' => '2020-01-01', 'dateEnd' => '2020-01-05'],
+        ['name' => 'BUG02 Range B Far Future', 'dateStart' => '2030-06-01', 'dateEnd' => '2030-06-05'],
+        ['name' => 'BUG02 Range C In-Window Holiday', 'dateStart' => '2026-05-04', 'dateEnd' => '2026-05-04'],
+    ];
+
+    $createdRangeIds = [];
+    foreach ($rangeSpecs as $spec) {
+        $range = $em->createEntity(WorkingTimeRange::ENTITY_TYPE, [
+            'name' => $spec['name'],
+            'type' => WorkingTimeRange::TYPE_NON_WORKING,
+            'dateStart' => $spec['dateStart'],
+            'dateEnd' => $spec['dateEnd'],
+        ]);
+        $em->getRelation($range, 'calendars')->relate($calendarEntity);
+        $createdRangeIds[$spec['name']] = $range->getId();
+    }
+
+    // Create a second empty WorkingTimeCalendar + User with 3 user-linked WorkingTimeRange rows
+    // so UserCalendar::fetchUserRanges() (lines 270-279) is tested independently of fetchRanges().
+    $userRangesCalendar = $em->createEntity(WorkingTimeCalendar::ENTITY_TYPE, [
+        'name' => 'BUG02 Empty Calendar For User Ranges',
+        'timeZone' => 'UTC',
+        'timeRanges' => [['09:00', '17:00']],
+        'weekday0' => false,
+        'weekday1' => true,
+        'weekday2' => true,
+        'weekday3' => true,
+        'weekday4' => true,
+        'weekday5' => true,
+        'weekday6' => false,
+    ]);
+
+    if (!$userRangesCalendar instanceof WorkingTimeCalendar) {
+        throw new RuntimeException('Expected second WorkingTimeCalendar entity for BUG-02.');
+    }
+
+    $wtUserForUserRanges = $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => 'repro_bug02_wt_user_ranges',
+        'firstName' => 'QA',
+        'lastName' => 'Bug02UserRanges',
+        User::FIELD_TYPE => User::TYPE_REGULAR,
+        User::FIELD_IS_ACTIVE => true,
+        'workingTimeCalendarId' => $userRangesCalendar->getId(),
+    ]);
+
+    if (!$wtUserForUserRanges instanceof User) {
+        throw new RuntimeException('Expected second User entity for BUG-02.');
+    }
+
+    $userRangeSpecs = [
+        ['name' => 'BUG02 UserRange A Far Past', 'dateStart' => '2019-01-01', 'dateEnd' => '2019-01-02'],
+        ['name' => 'BUG02 UserRange B Far Future', 'dateStart' => '2031-06-01', 'dateEnd' => '2031-06-02'],
+        ['name' => 'BUG02 UserRange C In-Window Holiday', 'dateStart' => '2026-05-04', 'dateEnd' => '2026-05-04'],
+    ];
+
+    $createdUserRangeIds = [];
+    foreach ($userRangeSpecs as $spec) {
+        $range = $em->createEntity(WorkingTimeRange::ENTITY_TYPE, [
+            'name' => $spec['name'],
+            'type' => WorkingTimeRange::TYPE_NON_WORKING,
+            'dateStart' => $spec['dateStart'],
+            'dateEnd' => $spec['dateEnd'],
+        ]);
+        $em->getRelation($range, 'users')->relate($wtUserForUserRanges);
+        $createdUserRangeIds[$spec['name']] = $range->getId();
+    }
+
+    // Boot a dedicated real Application with SQL query logging enabled via DefaultSqlExecutor
+    // so we observe the verbatim MariaDB SQL executed by UserCalendar::fetchUserRanges() & fetchRanges().
+    $sqlLoggingBinding = new class () implements BindingProcessor {
+        public function process(Binder $binder): void
+        {
+            $binder->bindCallback(
+                OrmConfigDataProvider::class,
+                static fn (Config $config): OrmConfigDataProvider => new class ($config) extends OrmConfigDataProvider {
+                    public function logSql(): bool
+                    {
+                        return true;
+                    }
+                }
+            );
+        }
+    };
+
+    $sqlCaptureHandler = new class () extends AbstractProcessingHandler {
+        /** @var array<int, string> */
+        private array $capturedSql = [];
+
+        public function __construct()
+        {
+            parent::__construct(Level::Info);
+        }
+
+        public function reset(): void
+        {
+            $this->capturedSql = [];
+        }
+
+        /**
+         * @return array<int, string>
+         */
+        public function getCapturedSql(): array
+        {
+            return $this->capturedSql;
+        }
+
+        protected function write(LogRecord $record): void
+        {
+            if (($record->context['isSql'] ?? false) === true) {
+                $sql = $record->message;
+                if (str_starts_with($sql, 'SQL: ')) {
+                    $sql = substr($sql, 5);
+                }
+                $this->capturedSql[] = $sql;
+            }
+        }
+    };
+
+    $sqlApp = new Application(new ApplicationParams(noErrorHandler: true, binding: $sqlLoggingBinding));
+    /** @var Log $sqlLog */
+    $sqlLog = $sqlApp->getContainer()->getByClass(Log::class);
+    $sqlLog->pushHandler($sqlCaptureHandler);
+    $sqlApp->setupSystemUser();
+
+    // Part A: Execute real UserCalendar::getNonWorkingDates() against MariaDB for 2026-05-01..2026-05-05.
+    $calendarFactory = $sqlApp->getInjectableFactory()->create(CalendarFactory::class);
+    $userCalendar = $calendarFactory->createForUser($wtUser);
+    $userCalendarForUserRanges = $calendarFactory->createForUser($wtUserForUserRanges);
+
+    if (!$userCalendar->isAvailable() || !$userCalendarForUserRanges->isAvailable()) {
+        throw new RuntimeException('UserCalendar::isAvailable() returned false for BUG-02 user.');
+    }
+
+    $windowFromDate = Date::fromString('2026-05-01');
+    $windowToDate = Date::fromString('2026-05-05');
+
+    $sqlCaptureHandler->reset();
+    $userCalNonWorking = $userCalendar->getNonWorkingDates($windowFromDate, $windowToDate);
+    $calendarRunSql = array_values(array_filter(
+        $sqlCaptureHandler->getCapturedSql(),
+        static fn (string $sql): bool => stripos($sql, 'working_time_range') !== false
+    ));
+
+    $sqlCaptureHandler->reset();
+    $userRangesNonWorking = $userCalendarForUserRanges->getNonWorkingDates($windowFromDate, $windowToDate);
+    $userRangesRunSql = array_values(array_filter(
+        $sqlCaptureHandler->getCapturedSql(),
+        static fn (string $sql): bool => stripos($sql, 'working_time_range') !== false
+    ));
+
+    $userCalDates = array_map(
+        static fn (WorkingDate $d): string => $d->getDate()->toString(),
+        $userCalNonWorking
+    );
+    sort($userCalDates);
+
+    $userRangesDates = array_map(
+        static fn (WorkingDate $d): string => $d->getDate()->toString(),
+        $userRangesNonWorking
+    );
+    sort($userRangesDates);
+
+    $tautologicalOrPattern = '/date_end`?\s*>=\s*\'2026-05-01\'\s*\)?\s+OR\s+\(?[^)]*date_start`?\s*<=\s*\'2026-05-05\'/i';
+
+    $fetchRangesSql = '';
+    foreach ($calendarRunSql as $sql) {
+        if (stripos($sql, 'working_time_calendar') !== false || stripos($sql, 'calendars') !== false) {
+            $fetchRangesSql = $sql;
+        }
+    }
+
+    $fetchUserRangesSql = '';
+    foreach ($userRangesRunSql as $sql) {
+        if (stripos($sql, 'user_working_time_range') !== false || stripos($sql, 'users') !== false) {
+            $fetchUserRangesSql = $sql;
+        }
+    }
+
+    $fetchRangesSqlUsesOr = $fetchRangesSql !== '' && preg_match($tautologicalOrPattern, $fetchRangesSql) === 1;
+    $fetchUserRangesSqlUsesOr = $fetchUserRangesSql !== '' && preg_match($tautologicalOrPattern, $fetchUserRangesSql) === 1;
+    $sqlCapturedOk = $fetchRangesSql !== '' && $fetchUserRangesSql !== '';
+
+    $leakedPast = in_array('2020-01-01', $userCalDates, true);
+    $leakedFuture = in_array('2030-06-01', $userCalDates, true);
+    $hasInWindowHoliday = in_array('2026-05-04', $userCalDates, true);
+
+    $userLeakedPast = in_array('2019-01-01', $userRangesDates, true);
+    $userLeakedFuture = in_array('2031-06-01', $userRangesDates, true);
+    $userHasInWindowHoliday = in_array('2026-05-04', $userRangesDates, true);
+
+    $fetchRangesReproduced = $sqlCapturedOk && $fetchRangesSqlUsesOr && $leakedPast && $leakedFuture && $hasInWindowHoliday;
+    $fetchRangesFixed = $sqlCapturedOk && !$fetchRangesSqlUsesOr && $userCalDates === ['2026-05-04'];
+    $fetchRangesValid = $fetchRangesReproduced || $fetchRangesFixed;
+
+    $fetchUserRangesReproduced = $sqlCapturedOk && $fetchUserRangesSqlUsesOr
+        && $userLeakedPast && $userLeakedFuture && $userHasInWindowHoliday;
+    $fetchUserRangesFixed = $sqlCapturedOk && !$fetchUserRangesSqlUsesOr && $userRangesDates === ['2026-05-04'];
+    $fetchUserRangesValid = $fetchUserRangesReproduced || $fetchUserRangesFixed;
+
+    $partAValid = $fetchRangesValid && $fetchUserRangesValid;
+    $partAFixed = $partAValid && $fetchRangesFixed && $fetchUserRangesFixed;
+    $partAReproduced = $partAValid && ($fetchRangesReproduced || $fetchUserRangesReproduced);
+
+    // Part B: Wrap the real MariaDB WorkingTimeRange table in a Calendar implementation using the
+    // CORRECT interval-overlap predicate (`dateEnd >= $from AND dateStart <= $to`) and capture
+    // the exact ($fromDate, $toDate) requested by Extractor::extract(), extractInversion(), and extractAllDay().
+    $recordingDbCalendar = new class ($em, $calendarEntity) implements Calendar {
+        /** @var array<int, array{method: string, from: string, to: string, matchedRanges: int, sql: string}> */
+        private array $recordedCalls = [];
+
+        private CalendarUtil $util;
+        private DateTimeZone $timezone;
+
+        public function __construct(
+            private EntityManager $entityManager,
+            private WorkingTimeCalendar $workingTimeCalendar,
+        ) {
+            $this->util = new CalendarUtil($workingTimeCalendar);
+            $this->timezone = $workingTimeCalendar->getTimeZone() ?? new DateTimeZone('UTC');
+        }
+
+        /**
+         * @return array<int, array{method: string, from: string, to: string, matchedRanges: int, sql: string}>
+         */
+        public function getRecordedCalls(): array
+        {
+            return $this->recordedCalls;
+        }
+
+        public function resetRecordedCalls(): void
+        {
+            $this->recordedCalls = [];
+        }
+
+        public function getTimezone(): DateTimeZone
+        {
+            return $this->timezone;
+        }
+
+        /**
+         * @return WorkingWeekday[]
+         */
+        public function getWorkingWeekdays(): array
+        {
+            return $this->workingTimeCalendar->getWorkingWeekdays();
+        }
+
+        /**
+         * @return WorkingDate[]
+         */
+        public function getNonWorkingDates(Date $from, Date $to): array
+        {
+            return $this->queryRealDbByType('getNonWorkingDates', $from, $to, WorkingTimeRange::TYPE_NON_WORKING);
+        }
+
+        /**
+         * @return WorkingDate[]
+         */
+        public function getWorkingDates(Date $from, Date $to): array
+        {
+            return $this->queryRealDbByType('getWorkingDates', $from, $to, WorkingTimeRange::TYPE_WORKING);
+        }
+
+        /**
+         * @return WorkingDate[]
+         */
+        private function queryRealDbByType(string $method, Date $from, Date $to, string $type): array
+        {
+            $query = $this->entityManager
+                ->getQueryBuilder()
+                ->select()
+                ->from(WorkingTimeRange::ENTITY_TYPE)
+                ->leftJoin('calendars')
+                ->where(
+                    Condition::equal(
+                        Expression::column('calendars.id'),
+                        $this->workingTimeCalendar->getId()
+                    )
+                )
+                ->where(
+                    AndGroup::create(
+                        Condition::greaterOrEqual(
+                            Expression::column('dateEnd'),
+                            $from->toString()
+                        ),
+                        Condition::lessOrEqual(
+                            Expression::column('dateStart'),
+                            $to->toString()
+                        ),
+                    )
+                )
+                ->build();
+
+            $sql = $this->entityManager->getQueryComposer()->compose($query);
+
+            $collection = $this->entityManager
+                ->getRDBRepositoryByClass(WorkingTimeRange::class)
+                ->clone($query)
+                ->find();
+
+            $dates = [];
+            $matchedCount = 0;
+
+            foreach ($collection as $range) {
+                $matchedCount++;
+                if ($range->getType() === $type) {
+                    $dates = array_merge($dates, $this->util->rangeToDates($range));
+                }
+            }
+
+            $this->recordedCalls[] = [
+                'method' => $method,
+                'from' => $from->toString(),
+                'to' => $to->toString(),
+                'matchedRanges' => $matchedCount,
+                'sql' => $sql,
+            ];
+
+            return $dates;
+        }
+    };
+
+    $extractor = new Extractor();
+    $fromDt = DateTime::fromString('2026-05-01 00:00:00');
+    $toDt = DateTime::fromString('2026-05-05 23:59:59');
+
+    $extractedRanges = $extractor->extract($recordingDbCalendar, $fromDt, $toDt);
+    $callsAfterExtract = $recordingDbCalendar->getRecordedCalls();
+    $recordingDbCalendar->resetRecordedCalls();
+
+    $extractedInversionRanges = $extractor->extractInversion($recordingDbCalendar, $fromDt, $toDt);
+    $callsAfterExtractInversion = $recordingDbCalendar->getRecordedCalls();
+    $recordingDbCalendar->resetRecordedCalls();
+
+    $extractedAllDayRanges = $extractor->extractAllDay($recordingDbCalendar, $fromDt, $toDt);
+    $callsAfterExtractAllDay = $recordingDbCalendar->getRecordedCalls();
+
+    // Also run Extractor::extract() against the live UserCalendar to prove how the OrGroup bug masks Extractor's typo.
+    $maskedUserCalExtracted = $extractor->extract($userCalendar, $fromDt, $toDt);
+
+    $extractWorkingDays = array_values(array_unique(array_map(
+        static fn (array $pair): string => $pair[0]->toDateTime()->format('Y-m-d'),
+        $extractedRanges
+    )));
+    $extractAllDayWorkingDays = array_values(array_unique(array_map(
+        static fn (array $pair): string => $pair[0]->toDateTime()->format('Y-m-d'),
+        $extractedAllDayRanges
+    )));
+    $extractInversionSpans = array_map(
+        static fn (array $pair): array => [$pair[0]->toString(), $pair[1]->toString()],
+        $extractedInversionRanges
+    );
+    $maskedUserCalWorkingDays = array_values(array_unique(array_map(
+        static fn (array $pair): string => $pair[0]->toDateTime()->format('Y-m-d'),
+        $maskedUserCalExtracted
+    )));
+
+    $extractRequestedTo = $callsAfterExtract[0]['to'] ?? '';
+    $extractRequestedFrom = $callsAfterExtract[0]['from'] ?? '';
+    $extractAllDayRequestedTo = $callsAfterExtractAllDay[0]['to'] ?? '';
+    $extractAllDayRequestedFrom = $callsAfterExtractAllDay[0]['from'] ?? '';
+
+    $extractReproduced = $extractRequestedTo === '2026-05-02'
+        && in_array('2026-05-04', $extractWorkingDays, true)
+        && count($extractInversionSpans) === 4;
+    $extractFixed = $extractRequestedTo >= '2026-05-05'
+        && $extractWorkingDays === ['2026-05-01', '2026-05-05']
+        && count($extractInversionSpans) === 3;
+    $extractValid = $extractReproduced || $extractFixed;
+
+    $extractAllDayReproduced = $extractAllDayRequestedTo === '2026-05-02'
+        && in_array('2026-05-04', $extractAllDayWorkingDays, true);
+    $extractAllDayFixed = $extractAllDayRequestedTo >= '2026-05-05'
+        && $extractAllDayWorkingDays === ['2026-05-01', '2026-05-05'];
+    $extractAllDayValid = $extractAllDayReproduced || $extractAllDayFixed;
+
+    $partBValid = $extractValid && $extractAllDayValid;
+    $partBFixed = $partBValid && $extractFixed && $extractAllDayFixed;
+    $partBReproduced = $partBValid && ($extractReproduced || $extractAllDayReproduced);
+
+    if (!$partAValid || !$partBValid) {
+        $status = 'ERROR';
+    } elseif ($partAFixed && $partBFixed) {
+        $status = 'FIXED';
+    } else {
+        $status = 'REPRODUCED';
+    }
+
+    return [
+        'bugId' => BUG_02_ID,
+        'status' => $status,
+        'expected' => 'Part A: UserCalendar::fetchRanges() and fetchUserRanges() for 2026-05-01..2026-05-05 must '
+            . 'execute AND (not OR) on working_time_range and return ONLY [2026-05-04] (0 out-of-window rows). '
+            . 'Part B: Extractor::extract(), extractInversion(), and extractAllDay() for 2026-05-01..2026-05-05 '
+            . 'must query through 2026-05-06 ($to + 1 day) and exclude holiday 2026-05-04, yielding working days '
+            . '[2026-05-01, 2026-05-05] (3 inverted non-working spans).',
+        'actual' => sprintf(
+            'Part A (%s): fetchRanges returned %d dates [%s] (sqlOr=%s, leaked2020=%s, leaked2030=%s); '
+            . 'fetchUserRanges returned %d dates [%s] (sqlOr=%s, leaked2019=%s, leaked2031=%s). '
+            . 'Part B (%s): Extractor::extract() queried %s..%s (workingDays=[%s], inversionSpans=%d) and '
+            . 'extractAllDay() queried %s..%s (workingDays=[%s]); live UserCalendar result '
+            . '(workingDays=[%s]).',
+            $partAReproduced ? 'REPRODUCED' : ($partAFixed ? 'FIXED' : 'UNEXPECTED'),
+            count($userCalDates),
+            implode(', ', $userCalDates),
+            $fetchRangesSqlUsesOr ? 'YES' : 'NO',
+            $leakedPast ? 'YES' : 'NO',
+            $leakedFuture ? 'YES' : 'NO',
+            count($userRangesDates),
+            implode(', ', $userRangesDates),
+            $fetchUserRangesSqlUsesOr ? 'YES' : 'NO',
+            $userLeakedPast ? 'YES' : 'NO',
+            $userLeakedFuture ? 'YES' : 'NO',
+            $partBReproduced ? 'REPRODUCED' : ($partBFixed ? 'FIXED' : 'UNEXPECTED'),
+            $extractRequestedFrom,
+            $extractRequestedTo,
+            implode(', ', $extractWorkingDays),
+            count($extractInversionSpans),
+            $extractAllDayRequestedFrom,
+            $extractAllDayRequestedTo,
+            implode(', ', $extractAllDayWorkingDays),
+            implode(', ', $maskedUserCalWorkingDays),
+        ),
+        'evidence' => [
+            'calendarId' => $calendarEntity->getId(),
+            'userId' => $wtUser->getId(),
+            'userRangesCalendarId' => $userRangesCalendar->getId(),
+            'userRangesUserId' => $wtUserForUserRanges->getId(),
+            'createdRangeIds' => $createdRangeIds,
+            'createdUserRangeIds' => $createdUserRangeIds,
+            'partA_userCalendarOrGroupScan' => [
+                'verdict' => $partAReproduced ? 'REPRODUCED' : ($partAFixed ? 'FIXED' : 'ERROR'),
+                'queryWindow' => ['from' => '2026-05-01', 'to' => '2026-05-05'],
+                'fetchRanges' => [
+                    'verdict' => $fetchRangesReproduced ? 'REPRODUCED' : ($fetchRangesFixed ? 'FIXED' : 'ERROR'),
+                    'returnedNonWorkingDateCount' => count($userCalDates),
+                    'returnedNonWorkingDates' => $userCalDates,
+                    'leakedFarPast2020' => $leakedPast,
+                    'leakedFarFuture2030' => $leakedFuture,
+                    'includedInWindow20260504' => $hasInWindowHoliday,
+                    'sqlUsesTautologicalOr' => $fetchRangesSqlUsesOr,
+                    'executedSql' => $fetchRangesSql,
+                ],
+                'fetchUserRanges' => [
+                    'verdict' => $fetchUserRangesReproduced ? 'REPRODUCED' : ($fetchUserRangesFixed ? 'FIXED' : 'ERROR'),
+                    'returnedNonWorkingDateCount' => count($userRangesDates),
+                    'returnedNonWorkingDates' => $userRangesDates,
+                    'leakedFarPast2019' => $userLeakedPast,
+                    'leakedFarFuture2031' => $userLeakedFuture,
+                    'includedInWindow20260504' => $userHasInWindowHoliday,
+                    'sqlUsesTautologicalOr' => $fetchUserRangesSqlUsesOr,
+                    'executedSql' => $fetchUserRangesSql,
+                    'allCapturedSql' => $userRangesRunSql,
+                ],
+            ],
+            'partB_extractorToDateTypo' => [
+                'verdict' => $partBReproduced ? 'REPRODUCED' : ($partBFixed ? 'FIXED' : 'ERROR'),
+                'extractWindow' => ['from' => '2026-05-01 00:00:00', 'to' => '2026-05-05 23:59:59'],
+                'extractCalendarCalls' => $callsAfterExtract,
+                'extractInversionCalendarCalls' => $callsAfterExtractInversion,
+                'extractAllDayCalendarCalls' => $callsAfterExtractAllDay,
+                'extractWorkingDaysWithProperAndFilter' => $extractWorkingDays,
+                'extractInversionSpansWithProperAndFilter' => $extractInversionSpans,
+                'extractAllDayWorkingDaysWithProperAndFilter' => $extractAllDayWorkingDays,
+                'extractWorkingDaysWithBuggyUserCalendarMasking' => $maskedUserCalWorkingDays,
+            ],
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-03: Email 2FA Util::verifyCode() rejects the EXACT VALID CODE on the final (5th) attempt.
+ *
+ * @return array<string, mixed>
+ */
+function runBug03Email2faFinalAttemptOffByOne(Application $setupApp): array
+{
+    $sourceFile = BUG_SOURCE_FILES[BUG_03_ID];
+
+    $container = $setupApp->getContainer();
+
+    /** @var EntityManager $em */
+    $em = $container->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $container->getByClass(Config::class);
+
+    $maxAttempts = (int) ($config->get('auth2FAEmailCodeAttemptsCount') ?? 5);
+    if ($maxAttempts < 2) {
+        throw new RuntimeException("auth2FAEmailCodeAttemptsCount must be >= 2, got {$maxAttempts}.");
+    }
+
+    $twoFaUser = $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => 'repro_bug03_2fa_user',
+        'firstName' => 'QA',
+        'lastName' => 'Bug03TwoFactor',
+        User::FIELD_TYPE => User::TYPE_REGULAR,
+        User::FIELD_IS_ACTIVE => true,
+    ]);
+
+    if (!$twoFaUser instanceof User) {
+        throw new RuntimeException('Expected User entity for BUG-03.');
+    }
+
+    $util = $setupApp->getInjectableFactory()->create(TwoFactorEmailUtil::class);
+
+    // Control check: verify valid code succeeds when attemptsLeft === 2 (proving code lifetime & matching work).
+    $controlCode = '7391542';
+    $em->createEntity(TwoFactorCode::ENTITY_TYPE, [
+        'code' => $controlCode,
+        'userId' => $twoFaUser->getId(),
+        'method' => EmailLogin::NAME,
+        'attemptsLeft' => 2,
+        'isActive' => true,
+    ]);
+    $controlVerifySucceeded = $util->verifyCode($twoFaUser, $controlCode);
+
+    // Primary test: fresh TwoFactorCode with configured maxAttempts (default 5).
+    $validCode = '4829173';
+    $wrongCode = '0000000';
+
+    $codeEntity = $em->createEntity(TwoFactorCode::ENTITY_TYPE, [
+        'code' => $validCode,
+        'userId' => $twoFaUser->getId(),
+        'method' => EmailLogin::NAME,
+        'attemptsLeft' => $maxAttempts,
+        'isActive' => true,
+    ]);
+
+    $attemptLog = [];
+    $wrongAttemptsCount = $maxAttempts - 1;
+
+    for ($attempt = 1; $attempt <= $wrongAttemptsCount; $attempt++) {
+        $ok = $util->verifyCode($twoFaUser, $wrongCode);
+
+        $reloaded = $em->getEntityById(TwoFactorCode::ENTITY_TYPE, $codeEntity->getId());
+        if (!$reloaded instanceof TwoFactorCode) {
+            throw new RuntimeException('TwoFactorCode disappeared from MariaDB mid-test.');
+        }
+
+        $attemptLog[] = [
+            'attempt' => $attempt,
+            'submitted' => 'WRONG',
+            'result' => $ok,
+            'attemptsLeftAfter' => $reloaded->getAttemptsLeft(),
+            'isActiveAfter' => $reloaded->isActive(),
+        ];
+    }
+
+    $beforeFinal = $em->getEntityById(TwoFactorCode::ENTITY_TYPE, $codeEntity->getId());
+    if (!$beforeFinal instanceof TwoFactorCode) {
+        throw new RuntimeException('TwoFactorCode not found before final attempt.');
+    }
+
+    $attemptsLeftBeforeFinal = $beforeFinal->getAttemptsLeft();
+    $isActiveBeforeFinal = $beforeFinal->isActive();
+
+    // Final allowed attempt (#5): submit the EXACT VALID CODE!
+    $finalAttemptResult = $util->verifyCode($twoFaUser, $validCode);
+
+    $afterFinal = $em->getEntityById(TwoFactorCode::ENTITY_TYPE, $codeEntity->getId());
+    if (!$afterFinal instanceof TwoFactorCode) {
+        throw new RuntimeException('TwoFactorCode not found after final attempt.');
+    }
+
+    $attemptsLeftAfterFinal = $afterFinal->getAttemptsLeft();
+    $isActiveAfterFinal = $afterFinal->isActive();
+
+    $attemptLog[] = [
+        'attempt' => $maxAttempts,
+        'submitted' => 'EXACT_VALID_CODE',
+        'result' => $finalAttemptResult,
+        'attemptsLeftAfter' => $attemptsLeftAfterFinal,
+        'isActiveAfter' => $isActiveAfterFinal,
+    ];
+
+    $allWrongAttemptsRejected = true;
+    for ($i = 0; $i < $wrongAttemptsCount; $i++) {
+        if ($attemptLog[$i]['result'] !== false) {
+            $allWrongAttemptsRejected = false;
+            break;
+        }
+    }
+
+    $preconditionsMet = $controlVerifySucceeded
+        && $allWrongAttemptsRejected
+        && $attemptsLeftBeforeFinal === 1
+        && $isActiveBeforeFinal === true;
+
+    if ($preconditionsMet && $finalAttemptResult === false && $attemptsLeftAfterFinal === 0 && !$isActiveAfterFinal) {
+        $status = 'REPRODUCED';
+    } elseif ($preconditionsMet && $finalAttemptResult === true && !$isActiveAfterFinal) {
+        $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
+    }
+
+    return [
+        'bugId' => BUG_03_ID,
+        'status' => $status,
+        'expected' => "After {$wrongAttemptsCount} wrong attempts (attemptsLeft=1, isActive=true), "
+            . "attempt #{$maxAttempts} submitting the exact valid 2FA code must return true.",
+        'actual' => sprintf(
+            'Control (attemptsLeft=2, valid code)=%s; after %d wrong attempts attemptsLeft=%d isActive=%s; '
+            . 'attempt #%d with EXACT valid code returned %s (attemptsLeftAfter=%d, isActiveAfter=%s).',
+            $controlVerifySucceeded ? 'true' : 'false',
+            $wrongAttemptsCount,
+            $attemptsLeftBeforeFinal,
+            $isActiveBeforeFinal ? 'true' : 'false',
+            $maxAttempts,
+            $finalAttemptResult ? 'true' : 'false',
+            $attemptsLeftAfterFinal,
+            $isActiveAfterFinal ? 'true' : 'false',
+        ),
+        'evidence' => [
+            'userId' => $twoFaUser->getId(),
+            'twoFactorCodeId' => $codeEntity->getId(),
+            'configuredMaxAttempts' => $maxAttempts,
+            'controlValidCodeAtAttemptsLeft2' => $controlVerifySucceeded,
+            'attemptsLeftBeforeFinal' => $attemptsLeftBeforeFinal,
+            'isActiveBeforeFinal' => $isActiveBeforeFinal,
+            'finalAttemptResult' => $finalAttemptResult,
+            'attemptsLeftAfterFinal' => $attemptsLeftAfterFinal,
+            'isActiveAfterFinal' => $isActiveAfterFinal,
+            'attemptLog' => $attemptLog,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-04: Email InFolder::convertSent() checks `groupFolderId != 'Trash'` instead of
+ * `groupStatusFolder != 'Trash'`, leaking group-trashed Sent emails into the `sent` folder.
+ *
+ * @return array<string, mixed>
+ */
+function runBug04EmailSentFolderGroupTrashColumn(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_04_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $userName = 'repro_bug04_email_user';
+    $userPassword = 'Bug04UserPass123!';
+
+    $emailUser = reproCreateRegularUserWithRole($setupApp, $userName, $userPassword, [
+        Email::ENTITY_TYPE => [
+            'create' => 'yes',
+            'read' => 'all',
+            'edit' => 'all',
+            'delete' => 'all',
+        ],
+    ]);
+
+    // Create a real GroupEmailFolder (so groupFolderId is non-null and != 'Trash').
+    $groupFolder = $em->createEntity(GroupEmailFolder::ENTITY_TYPE, [
+        'name' => 'BUG04 Group Email Folder',
+    ]);
+
+    // Email 1 (target): Sent email in the group folder moved to GROUP TRASH (groupStatusFolder='Trash'),
+    // while the user's personal email_user.inTrash is false.
+    $trashedGroupSentEmail = $em->createEntity(
+        Email::ENTITY_TYPE,
+        [
+            'name' => 'BUG04 Group-Trashed Sent Email',
+            Email::FIELD_STATUS => Email::STATUS_SENT,
+            'dateSent' => '2026-05-01 12:00:00',
+            'groupFolderId' => $groupFolder->getId(),
+            'groupStatusFolder' => Email::GROUP_STATUS_FOLDER_TRASH,
+        ],
+        [
+            SaveOption::CREATED_BY_ID => $emailUser->getId(),
+        ]
+    );
+
+    $em->getRelation($trashedGroupSentEmail, 'users')->relate($emailUser, [
+        Email::USERS_COLUMN_IN_TRASH => false,
+        Email::USERS_COLUMN_IN_ARCHIVE => false,
+        Email::USERS_COLUMN_IS_READ => true,
+    ]);
+
+    // Email 2 (positive control A): normal non-trashed Sent email (no group folder).
+    $activeSentEmail = $em->createEntity(
+        Email::ENTITY_TYPE,
+        [
+            'name' => 'BUG04 Active Sent Email Control',
+            Email::FIELD_STATUS => Email::STATUS_SENT,
+            'dateSent' => '2026-05-01 12:05:00',
+            'groupFolderId' => null,
+            'groupStatusFolder' => null,
+        ],
+        [
+            SaveOption::CREATED_BY_ID => $emailUser->getId(),
+        ]
+    );
+
+    $em->getRelation($activeSentEmail, 'users')->relate($emailUser, [
+        Email::USERS_COLUMN_IN_TRASH => false,
+        Email::USERS_COLUMN_IN_ARCHIVE => false,
+        Email::USERS_COLUMN_IS_READ => true,
+    ]);
+
+    // Email 3 (positive control B): non-trashed Sent email INSIDE the GroupEmailFolder with
+    // groupStatusFolder = null. Guards against a naive fix (`groupStatusFolder != 'Trash'` without
+    // handling SQL NULL three-valued logic) accidentally hiding legitimate group-folder Sent mail.
+    $activeGroupSentEmail = $em->createEntity(
+        Email::ENTITY_TYPE,
+        [
+            'name' => 'BUG04 Active Group Sent Email Control',
+            Email::FIELD_STATUS => Email::STATUS_SENT,
+            'dateSent' => '2026-05-01 12:06:00',
+            'groupFolderId' => $groupFolder->getId(),
+            'groupStatusFolder' => null,
+        ],
+        [
+            SaveOption::CREATED_BY_ID => $emailUser->getId(),
+        ]
+    );
+
+    $em->getRelation($activeGroupSentEmail, 'users')->relate($emailUser, [
+        Email::USERS_COLUMN_IN_TRASH => false,
+        Email::USERS_COLUMN_IN_ARCHIVE => false,
+        Email::USERS_COLUMN_IS_READ => true,
+    ]);
+
+    // Authenticate as $emailUser in a fresh Application container.
+    $userApp = reproBootAuthenticatedApp($applicationParams, $userName, $userPassword);
+    $userContainer = $userApp->getContainer();
+
+    /** @var ServiceContainer $serviceContainer */
+    $serviceContainer = $userContainer->getByClass(ServiceContainer::class);
+    $selectBuilderFactory = $userApp->getInjectableFactory()->create(SelectBuilderFactory::class);
+    /** @var EntityManager $userEm */
+    $userEm = $userContainer->getByClass(EntityManager::class);
+
+    $emailService = $serviceContainer->getByClass(Email::class);
+
+    // Query real `sent` folder.
+    $sentParams = SearchParams::fromRaw([
+        'where' => [
+            [
+                'type' => 'inFolder',
+                'attribute' => 'folderId',
+                'value' => Folder::SENT,
+            ],
+        ],
+    ]);
+
+    $sentResult = $emailService->find($sentParams);
+    $sentIds = [];
+    $sentSubjects = [];
+    foreach ($sentResult->getCollection() as $e) {
+        $sentIds[] = $e->getId();
+        $sentSubjects[] = (string) $e->get('name');
+    }
+
+    $sentQuery = $selectBuilderFactory->create()
+        ->from(Email::ENTITY_TYPE)
+        ->withStrictAccessControl()
+        ->withSearchParams($sentParams)
+        ->withAdditionalApplierClassNameList([EmailMainApplier::class])
+        ->build();
+    $sentSql = $userEm->getQueryComposer()->compose($sentQuery);
+    $sqlChecksGroupFolderIdForTrash = preg_match('/group_folder_id`?\s*(?:<>|!=)\s*\'Trash\'/i', $sentSql) === 1;
+
+    // Query real `trash` folder to prove the target email genuinely resides in Trash.
+    $trashParams = SearchParams::fromRaw([
+        'where' => [
+            [
+                'type' => 'inFolder',
+                'attribute' => 'folderId',
+                'value' => Folder::TRASH,
+            ],
+        ],
+    ]);
+
+    $trashResult = $emailService->find($trashParams);
+    $trashIds = [];
+    foreach ($trashResult->getCollection() as $e) {
+        $trashIds[] = $e->getId();
+    }
+
+    $controlInSent = in_array($activeSentEmail->getId(), $sentIds, true);
+    $activeGroupControlInSent = in_array($activeGroupSentEmail->getId(), $sentIds, true);
+    $trashedInTrash = in_array($trashedGroupSentEmail->getId(), $trashIds, true);
+    $trashedLeakedInSent = in_array($trashedGroupSentEmail->getId(), $sentIds, true);
+
+    if ($controlInSent && $activeGroupControlInSent && $trashedInTrash && $trashedLeakedInSent) {
+        $status = 'REPRODUCED';
+    } elseif ($controlInSent && $activeGroupControlInSent && $trashedInTrash && !$trashedLeakedInSent) {
+        $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
+    }
+
+    return [
+        'bugId' => BUG_04_ID,
+        'status' => $status,
+        'expected' => 'Sent email in a GroupEmailFolder with groupStatusFolder=\'Trash\' must appear in '
+            . 'folder=\'trash\' and be EXCLUDED from folder=\'sent\', while both non-trashed Sent controls '
+            . '(plain and group-folder with groupStatusFolder=NULL) remain in folder=\'sent\'.',
+        'actual' => sprintf(
+            'folder=trash contains trashed email=%s; folder=sent returned %d record(s) [%s] '
+            . '(activeControlInSent=%s, activeGroupControlInSent=%s, trashedGroupEmailInSent=%s).',
+            $trashedInTrash ? 'YES' : 'NO',
+            count($sentIds),
+            implode(', ', $sentSubjects),
+            $controlInSent ? 'YES' : 'NO',
+            $activeGroupControlInSent ? 'YES' : 'NO',
+            $trashedLeakedInSent ? 'YES (BUG)' : 'NO',
+        ),
+        'evidence' => [
+            'userId' => $emailUser->getId(),
+            'groupFolderId' => $groupFolder->getId(),
+            'trashedGroupSentEmailId' => $trashedGroupSentEmail->getId(),
+            'activeSentEmailId' => $activeSentEmail->getId(),
+            'activeGroupSentEmailId' => $activeGroupSentEmail->getId(),
+            'sentFolderReturnedIds' => $sentIds,
+            'sentFolderReturnedSubjects' => $sentSubjects,
+            'trashFolderReturnedIds' => $trashIds,
+            'sqlChecksGroupFolderIdForTrash' => $sqlChecksGroupFolderIdForTrash,
+            'sentFolderSql' => $sentSql,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-05: TargetList\OptOutService::cancelOptOut() invokes
+ * `$this->hookManager->process('TargetList', TargetList::ENTITY_TYPE, ...)` (hook name `'TargetList'`)
+ * instead of `'afterCancelOptOut'`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug05TargetListCancelOptOutWrongHookName(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $targetDir,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_05_ID];
+
+    $hookDir = $targetDir . DIRECTORY_SEPARATOR . 'custom' . DIRECTORY_SEPARATOR . 'Espo'
+        . DIRECTORY_SEPARATOR . 'Custom' . DIRECTORY_SEPARATOR . 'Hooks' . DIRECTORY_SEPARATOR . 'TargetList';
+    $hookFile = $hookDir . DIRECTORY_SEPARATOR . 'Bug05CancelOptOutSpy.php';
+    $logFile = $targetDir . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'repro-bug05-hooks.jsonl';
+
+    if (!is_dir($hookDir) && !mkdir($hookDir, 0775, true) && !is_dir($hookDir)) {
+        throw new RuntimeException("Could not create custom hook directory: {$hookDir}");
+    }
+
+    if (is_file($logFile)) {
+        unlink($logFile);
+    }
+
+    $logFileExported = var_export($logFile, true);
+
+    $spyHookCode = <<<PHP
+<?php
+declare(strict_types=1);
+
+namespace Espo\Custom\Hooks\TargetList;
+
+use Espo\ORM\Entity;
+
+class Bug05CancelOptOutSpy
+{
+    /**
+     * @param array<string, mixed> \$options
+     * @param array<string, mixed> \$hookData
+     */
+    public function afterOptOut(Entity \$entity, array \$options = [], array \$hookData = []): void
+    {
+        file_put_contents(
+            {$logFileExported},
+            json_encode([
+                'hookMethod' => 'afterOptOut',
+                'entityId' => \$entity->getId(),
+                'hookData' => \$hookData,
+            ], JSON_UNESCAPED_SLASHES) . PHP_EOL,
+            FILE_APPEND
+        );
+    }
+
+    /**
+     * @param array<string, mixed> \$options
+     * @param array<string, mixed> \$hookData
+     */
+    public function afterCancelOptOut(Entity \$entity, array \$options = [], array \$hookData = []): void
+    {
+        file_put_contents(
+            {$logFileExported},
+            json_encode([
+                'hookMethod' => 'afterCancelOptOut',
+                'entityId' => \$entity->getId(),
+                'hookData' => \$hookData,
+            ], JSON_UNESCAPED_SLASHES) . PHP_EOL,
+            FILE_APPEND
+        );
+    }
+
+    /**
+     * @param array<string, mixed> \$options
+     * @param array<string, mixed> \$hookData
+     */
+    public function TargetList(Entity \$entity, array \$options = [], array \$hookData = []): void
+    {
+        file_put_contents(
+            {$logFileExported},
+            json_encode([
+                'hookMethod' => 'TargetList',
+                'entityId' => \$entity->getId(),
+                'hookData' => \$hookData,
+            ], JSON_UNESCAPED_SLASHES) . PHP_EOL,
+            FILE_APPEND
+        );
+    }
+}
+PHP;
+
+    if (file_put_contents($hookFile, $spyHookCode) === false) {
+        throw new RuntimeException("Failed to write custom spy hook file: {$hookFile}");
+    }
+
+    if (function_exists('opcache_invalidate')) {
+        @opcache_invalidate($hookFile, true);
+    }
+
+    // Explicitly load the generated custom hook class so Hook\DataProvider::readHookData()'s
+    // get_class_methods() discovers it even if Composer uses an authoritative classmap.
+    if (!class_exists('Espo\\Custom\\Hooks\\TargetList\\Bug05CancelOptOutSpy', false)) {
+        require_once $hookFile;
+    }
+
+    /** @var DataManager $dataManager */
+    $dataManager = $setupApp->getContainer()->getByClass(DataManager::class);
+
+    try {
+        // Clear EspoCRM cache so Hook\DataProvider scans custom/Espo/Custom/Hooks/TargetList/ fresh.
+        $dataManager->clearCache();
+
+        // Boot a fresh Application authenticated as admin so HookManager & DataProvider load our spy hook.
+        $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+
+        /** @var EntityManager $em */
+        $em = $adminApp->getContainer()->getByClass(EntityManager::class);
+
+        $targetList = $em->createEntity(TargetList::ENTITY_TYPE, [
+            'name' => 'BUG05 OptOut Hook TargetList',
+        ]);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bug05',
+            'lastName' => 'OptOutContact',
+        ]);
+
+        $optOutService = $adminApp->getInjectableFactory()->create(OptOutService::class);
+
+        // Step 1 (control): optOut() should relate Contact with optedOut=true and fire afterOptOut.
+        $optOutService->optOut($targetList->getId(), Contact::ENTITY_TYPE, $contact->getId());
+
+        $optedOutAfterOptOut = (bool) $em->getRelation($targetList, 'contacts')
+            ->getColumnById($contact->getId(), 'optedOut');
+
+        // Step 2 (target): cancelOptOut() updates optedOut=false and fires the hook on line 121.
+        $optOutService->cancelOptOut($targetList->getId(), Contact::ENTITY_TYPE, $contact->getId());
+
+        $optedOutAfterCancel = (bool) $em->getRelation($targetList, 'contacts')
+            ->getColumnById($contact->getId(), 'optedOut');
+
+        $invocations = [];
+        if (is_file($logFile)) {
+            $rawLines = file($logFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            if (is_array($rawLines)) {
+                foreach ($rawLines as $line) {
+                    $decoded = json_decode($line, true);
+                    if (is_array($decoded)) {
+                        $invocations[] = $decoded;
+                    }
+                }
+            }
+        }
+
+        $methodsInvoked = array_map(
+            static fn (array $entry): string => (string) ($entry['hookMethod'] ?? ''),
+            $invocations
+        );
+
+        $afterOptOutCalled = in_array('afterOptOut', $methodsInvoked, true);
+        $afterCancelOptOutCalled = in_array('afterCancelOptOut', $methodsInvoked, true);
+        $wrongTargetListMethodCalled = in_array('TargetList', $methodsInvoked, true);
+
+        $dbLifecycleOk = $optedOutAfterOptOut === true && $optedOutAfterCancel === false;
+
+        if ($dbLifecycleOk && $afterOptOutCalled && !$afterCancelOptOutCalled && $wrongTargetListMethodCalled) {
+            $status = 'REPRODUCED';
+        } elseif ($dbLifecycleOk && $afterOptOutCalled && $afterCancelOptOutCalled && !$wrongTargetListMethodCalled) {
+            $status = 'FIXED';
+        } else {
+            $status = 'ERROR';
+        }
+
+        return [
+            'bugId' => BUG_05_ID,
+            'status' => $status,
+            'expected' => 'OptOutService::optOut() invokes afterOptOut and OptOutService::cancelOptOut() '
+                . 'invokes afterCancelOptOut (and NEVER invokes a hook method named \'TargetList\').',
+            'actual' => sprintf(
+                'DB optedOut transition: %s -> %s; custom TargetList spy hook methods invoked in order: [%s] '
+                . '(afterOptOut=%s, afterCancelOptOut=%s, TargetList=%s).',
+                $optedOutAfterOptOut ? 'true' : 'false',
+                $optedOutAfterCancel ? 'true' : 'false',
+                implode(', ', $methodsInvoked),
+                $afterOptOutCalled ? 'YES' : 'NO',
+                $afterCancelOptOutCalled ? 'YES' : 'NO',
+                $wrongTargetListMethodCalled ? 'YES (BUG)' : 'NO',
+            ),
+            'evidence' => [
+                'targetListId' => $targetList->getId(),
+                'contactId' => $contact->getId(),
+                'optedOutAfterOptOut' => $optedOutAfterOptOut,
+                'optedOutAfterCancel' => $optedOutAfterCancel,
+                'hookClass' => 'Espo\\Custom\\Hooks\\TargetList\\Bug05CancelOptOutSpy',
+                'methodsInvoked' => $methodsInvoked,
+                'invocations' => $invocations,
+            ],
+            'sourceFile' => $sourceFile,
+        ];
+    } finally {
+        if (is_file($hookFile)) {
+            @unlink($hookFile);
+        }
+        if (is_file($logFile)) {
+            @unlink($logFile);
+        }
+        // Clear hooks cache after removing the temporary spy class so no dangling class reference remains.
+        try {
+            $dataManager->clearCache();
+        } catch (Throwable) {
+            // Best-effort cache hygiene.
+        }
+    }
+}
+
+$startedAt = hrtime(true);
+ob_start();
+
+$options = getopt('', [
+    'target-dir:',
+    'db-host:',
+    'db-port:',
+    'db-name:',
+    'db-user:',
+    'db-password:',
+    'db-platform:',
+    'site-url:',
+    'admin-user:',
+    'admin-password:',
+    'only:',
+    'skip-install',
+]);
+
+if (!is_array($options)) {
+    $options = [];
+}
+
+$targetDir = reproGetOpt($options, 'target-dir');
+$dbHost = reproGetOpt($options, 'db-host', '127.0.0.1');
+$dbPort = reproGetOpt($options, 'db-port', '3307');
+$dbName = reproGetOpt($options, 'db-name', 'espocrm_qa_repro');
+$dbUser = reproGetOpt($options, 'db-user', 'root');
+$dbPlatform = reproGetOpt($options, 'db-platform', 'Mysql');
+$siteUrl = reproGetOpt($options, 'site-url', 'http://127.0.0.1:8081');
+$adminUser = reproGetOpt($options, 'admin-user', 'admin');
+$onlyRaw = reproGetOpt($options, 'only');
+$skipInstall = array_key_exists('skip-install', $options);
+
+$cliArgv = $_SERVER['argv'] ?? [];
+if (!is_array($cliArgv)) {
+    $cliArgv = [];
+}
+
+$dbPassword = '';
+if (isset($options['db-password']) && is_string($options['db-password'])) {
+    $dbPassword = $options['db-password'];
+} elseif (in_array('--db-password=', $cliArgv, true)) {
+    // PHP getopt() with ':' omits an explicit '--db-password=' empty value; honor it over env fallback.
+    $dbPassword = '';
+} elseif (getenv('ESPO_QA_DB_PASSWORD') !== false) {
+    $dbPassword = (string) getenv('ESPO_QA_DB_PASSWORD');
+}
+
+$adminPassword = 'QaRepro123!';
+if (isset($options['admin-password']) && is_string($options['admin-password']) && $options['admin-password'] !== '') {
+    $adminPassword = $options['admin-password'];
+} elseif (getenv('ESPO_QA_ADMIN_PASSWORD') !== false && (string) getenv('ESPO_QA_ADMIN_PASSWORD') !== '') {
+    $adminPassword = (string) getenv('ESPO_QA_ADMIN_PASSWORD');
+}
+
+try {
+    // Fail fast on unknown --only bug IDs before touching filesystem, Installer, or MariaDB.
+    $selectedIds = ALL_BUG_IDS;
+    if ($onlyRaw !== '') {
+        $requested = array_values(array_filter(
+            array_map('trim', explode(',', $onlyRaw)),
+            static fn (string $id): bool => $id !== ''
+        ));
+
+        if ($requested === []) {
+            throw new InvalidArgumentException(
+                sprintf('Empty --only filter. Available: %s', implode(', ', ALL_BUG_IDS))
+            );
+        }
+
+        foreach ($requested as $reqId) {
+            if (!in_array($reqId, ALL_BUG_IDS, true)) {
+                throw new InvalidArgumentException(
+                    sprintf("Unknown bug ID '%s'. Available: %s", $reqId, implode(', ', ALL_BUG_IDS))
+                );
+            }
+        }
+
+        $selectedIds = array_values(array_unique($requested));
+    }
+
+    if ($targetDir === '') {
+        throw new InvalidArgumentException('Missing required --target-dir=<path> argument.');
+    }
+
+    $realTargetDir = realpath($targetDir);
+    if ($realTargetDir === false || !is_dir($realTargetDir)) {
+        throw new RuntimeException("Target directory does not exist: {$targetDir}");
+    }
+
+    $bootstrapPath = $realTargetDir . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    $installerPath = $realTargetDir . DIRECTORY_SEPARATOR . 'install'
+        . DIRECTORY_SEPARATOR . 'core' . DIRECTORY_SEPARATOR . 'Installer.php';
+
+    if (!is_file($bootstrapPath)) {
+        throw new RuntimeException("bootstrap.php not found in target directory: {$realTargetDir}");
+    }
+    if (!$skipInstall && !is_file($installerPath)) {
+        throw new RuntimeException("install/core/Installer.php not found in target directory: {$realTargetDir}");
+    }
+
+    foreach (['REQUEST_METHOD', 'REMOTE_ADDR', 'SERVER_NAME', 'SERVER_PORT', 'REQUEST_URI', 'HTTPS'] as $serverKey) {
+        if (!array_key_exists($serverKey, $_SERVER)) {
+            $_SERVER[$serverKey] = '';
+        }
+    }
+
+    chdir($realTargetDir);
+    set_include_path($realTargetDir);
+
+    require_once $bootstrapPath;
+
+    $applicationParams = new ApplicationParams(noErrorHandler: true);
+
+    if (!$skipInstall) {
+        require_once $installerPath;
+
+        $databaseParams = [
+            'platform' => $dbPlatform,
+            'host' => $dbHost,
+            'port' => $dbPort,
+            'charset' => 'utf8mb4',
+            'dbname' => $dbName,
+            'user' => $dbUser,
+            'password' => $dbPassword,
+        ];
+
+        $installerClass = 'Installer';
+        if (!class_exists($installerClass)) {
+            throw new RuntimeException('Installer class was not loaded from install/core/Installer.php.');
+        }
+
+        $installer = new $installerClass($applicationParams);
+
+        if (!is_object($installer)
+            || !method_exists($installer, 'checkDatabaseConnection')
+            || !method_exists($installer, 'saveData')
+            || !method_exists($installer, 'saveConfig')
+        ) {
+            throw new RuntimeException('Loaded Installer class does not expose expected setup methods.');
+        }
+
+        $installer->checkDatabaseConnection($databaseParams, true);
+
+        if (!$installer->saveData([
+            'database' => $databaseParams,
+            'language' => 'en_US',
+            'siteUrl' => $siteUrl,
+            'theme' => 'Espo',
+        ])) {
+            throw new RuntimeException('Installer::saveData() returned false.');
+        }
+
+        if (!$installer->saveConfig([
+            'timeZone' => 'UTC',
+            'language' => 'en_US',
+            'siteUrl' => $siteUrl,
+        ])) {
+            throw new RuntimeException('Installer::saveConfig() returned false.');
+        }
+
+        // Reload Installer so its container picks up newly persisted database config.
+        $installerReloaded = new $installerClass($applicationParams);
+
+        if (!is_object($installerReloaded)
+            || !method_exists($installerReloaded, 'rebuild')
+            || !method_exists($installerReloaded, 'createUser')
+            || !method_exists($installerReloaded, 'setSuccess')
+        ) {
+            throw new RuntimeException('Reloaded Installer class does not expose expected finalize methods.');
+        }
+
+        $installerReloaded->rebuild();
+
+        if (!$installerReloaded->createUser($adminUser, $adminPassword)) {
+            throw new RuntimeException("Installer::createUser('{$adminUser}') returned false.");
+        }
+
+        $installerReloaded->setSuccess();
+    }
+
+    $setupApp = new Application($applicationParams);
+    if (!$setupApp->isInstalled()) {
+        throw new RuntimeException('Application::isInstalled() returned false.');
+    }
+    $setupApp->setupSystemUser();
+
+    /** @var Config $rootConfig */
+    $rootConfig = $setupApp->getContainer()->getByClass(Config::class);
+    $espoVersion = (string) ($rootConfig->get('version') ?? '');
+
+    /** @var array<string, callable(): array<string, mixed>> $allRunners */
+    $allRunners = [
+        BUG_01_ID => static fn (): array => runBug01TimezoneAllDayDateFilter($setupApp, $applicationParams),
+        BUG_02_ID => static fn (): array => runBug02WorkingTimeCoupledDoubleBug($setupApp),
+        BUG_03_ID => static fn (): array => runBug03Email2faFinalAttemptOffByOne($setupApp),
+        BUG_04_ID => static fn (): array => runBug04EmailSentFolderGroupTrashColumn($setupApp, $applicationParams),
+        BUG_05_ID => static fn (): array => runBug05TargetListCancelOptOutWrongHookName(
+            $setupApp,
+            $applicationParams,
+            $realTargetDir,
+            $adminUser,
+            $adminPassword,
+        ),
+    ];
+
+    $results = [];
+    $reproducedCount = 0;
+    $fixedCount = 0;
+    $errorCount = 0;
+
+    foreach ($selectedIds as $bugId) {
+        $bugStart = hrtime(true);
+
+        try {
+            $result = ($allRunners[$bugId])();
+            $result['elapsedMs'] = (int) round((hrtime(true) - $bugStart) / 1_000_000);
+        } catch (Throwable $bugException) {
+            $result = [
+                'bugId' => $bugId,
+                'status' => 'ERROR',
+                'expected' => 'Clean execution producing REPRODUCED or FIXED verdict.',
+                'actual' => sprintf(
+                    '%s: %s (%s:%d)',
+                    get_class($bugException),
+                    $bugException->getMessage(),
+                    $bugException->getFile(),
+                    $bugException->getLine(),
+                ),
+                'evidence' => [
+                    'exception' => get_class($bugException),
+                    'message' => $bugException->getMessage(),
+                    'file' => $bugException->getFile(),
+                    'line' => $bugException->getLine(),
+                ],
+                'sourceFile' => BUG_SOURCE_FILES[$bugId] ?? '',
+                'elapsedMs' => (int) round((hrtime(true) - $bugStart) / 1_000_000),
+            ];
+        }
+
+        $status = (string) ($result['status'] ?? 'ERROR');
+        if ($status === 'REPRODUCED') {
+            $reproducedCount++;
+        } elseif ($status === 'FIXED') {
+            $fixedCount++;
+        } else {
+            $errorCount++;
+        }
+
+        $results[] = $result;
+    }
+
+    $allClean = $errorCount === 0 && count($results) > 0;
+
+    reproEmitJsonAndExit([
+        'ok' => $allClean,
+        'timestamp' => (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format(DateTimeInterface::ATOM),
+        'espoVersion' => $espoVersion,
+        'phpVersion' => PHP_VERSION,
+        'database' => $dbName,
+        'targetDir' => $realTargetDir,
+        'summary' => [
+            'total' => count($results),
+            'reproduced' => $reproducedCount,
+            'fixed' => $fixedCount,
+            'errors' => $errorCount,
+        ],
+        'results' => $results,
+    ], $allClean ? 0 : 1, $startedAt);
+} catch (Throwable $e) {
+    fwrite(
+        STDERR,
+        sprintf("[verify-live-bugs.php] %s: %s (%s:%d)\n", get_class($e), $e->getMessage(), $e->getFile(), $e->getLine())
+    );
+
+    reproEmitJsonAndExit([
+        'ok' => false,
+        'timestamp' => (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format(DateTimeInterface::ATOM),
+        'espoVersion' => null,
+        'phpVersion' => PHP_VERSION,
+        'database' => $dbName,
+        'targetDir' => $targetDir,
+        'error' => $e->getMessage(),
+        'exception' => get_class($e),
+        'file' => $e->getFile(),
+        'line' => $e->getLine(),
+        'summary' => [
+            'total' => 0,
+            'reproduced' => 0,
+            'fixed' => 0,
+            'errors' => 1,
+        ],
+        'results' => [],
+    ], 1, $startedAt);
+}
