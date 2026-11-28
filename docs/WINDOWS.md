@@ -1,0 +1,538 @@
+# Windows 原生构建与测试排障指南（EspoCRM QA）
+
+> 本文记录在 Windows 原生环境下构建与运行 EspoCRM 回归测试时已复现的真实阻塞点、源码定位、根因分析、零侵入绕法以及可独立复现的验证命令，供后续维护者与 QA 工程师直接复用。
+
+---
+
+## 1. 概述与适用环境
+
+| 项目 | 基线说明 |
+|---|---|
+| 操作系统与 Shell | Windows + PowerShell 7（`pwsh`） |
+| 仓库版本与基线 | EspoCRM `10.1.4`（分支 `ai-lab/qa`，基线提交 `059978f78c` / `059978f78c0e30ca4a3be65a4e2fcca7144ba781`） |
+| 本机已验证后端工具链 | PHP `8.4.28` NTS Visual C++ 2022 x64（`D:\learn-data\tools\php\php.exe`）、Composer `2.11.3`（`D:\learn-data\tools\composer\composer.phar`）、MariaDB `11.4.14 LTS`（`D:\learn-data\tools\mariadb\bin\mariadbd.exe`） |
+| 本机已验证前端与辅助工具链 | Node.js `v26.13.1`、npm `11.20.0`（`D:\learn-data\tools\node`）、Git for Windows（`C:\Program Files\Git`，自带 `usr\bin\find.exe`/`chmod.exe`/`rm.exe`/`cp.exe`） |
+| 核心原则 | **零侵入原则**：不修改 `Gruntfile.js`、`package.json`、`composer.json`、`application/` 与 `.gitignore`；所有 Windows QA 组装、环境自检与回归包装均收口至 `scripts/qa/` |
+
+EspoCRM 上游构建与集成测试体系默认假设 Linux/macOS POSIX 环境。在 Windows 原生执行会先后遇到三个主要阻塞点：
+
+1. `npm ci` 因 git 依赖传递拉起已废弃的 `phantomjs-prebuilt@2.1.16` 并解压失败；改用 `--ignore-scripts` 又会跳过 `bullbone` 构建，破坏 `tsc` 类型检查。
+2. `Gruntfile.js` 构建测试包强依赖 POSIX `find` / `chmod`，与 Windows `System32\find.exe` 冲突且无原生 `chmod`。
+3. `tests/integration/Core/Tester.php` 误判 Windows `cmd.exe` 支持 POSIX Shell，进而静默执行 `rm -rf` / `cp -r` 导致 `build/test` 重置与复制失败。
+
+---
+
+## 2. 问题 1：`npm ci` 因传递依赖 `phantomjs-prebuilt@2.1.16` 解压失败（且 `--ignore-scripts` 破坏 `bullbone` 类型生成）
+
+### 2.1 复现证据与代码定位
+
+#### (1) `npm ci` 触发 `phantomjs-prebuilt@2.1.16` 失败
+
+复现命令（本机 Node `v26.13.1` / npm `11.20.0` 基线实测：`exit=1`，耗时 `41.41s`）：
+
+```pwsh
+npm ci --no-audit --no-fund
+```
+
+上游传递依赖链路（注意：根仓库 `package-lock.json` 中**没有** `phantomjs-prebuilt` 条目，它是在 npm 准备 git 依赖时动态拉取其 `devDependencies` 引入的）：
+
+```text
+package.json (L96): "selectize": "github:yurikuzn/selectize-for-espo#0.1.1"
+  └─ package-lock.json (L7642-7644 / L13977-13978):
+       git+ssh://git@github.com/yurikuzn/selectize-for-espo.git#ae05d4ee13278a303490191e307fd21109f88677
+       └─ node_modules/selectize/package.json:
+            L74: "build": "make"
+            L58: devDependencies["karma-phantomjs-launcher"]: "^1.0.4"
+       └─ npm pacote/lib/git.js #prepareDir() (L160-199) 检测到 scripts.build
+            └─ 在临时克隆目录执行 npm install（包含 devDependencies）：
+                 └─ karma-phantomjs-launcher@1.0.4 (dependencies["phantomjs-prebuilt"]: "^2.1.7")
+                      └─ phantomjs-prebuilt@2.1.16 (deprecated, scripts.install: "node install.js")
+                           └─ install.js L277-285 (extract-zip@^1.6.5) -> L34-41 (process.on('exit'))
+```
+
+真实报错摘录（在同一 Windows + Node `v26.13.1` / npm `11.20.0` 宿主机对 `phantomjs-prebuilt@2.1.16` 独立复现同一 `node install.js` 生命周期脚本的实测输出）：
+
+```text
+npm warn deprecated phantomjs-prebuilt@2.1.16: this package is now deprecated
+npm error code 1
+npm error path ...\node_modules\phantomjs-prebuilt
+npm error command failed
+npm error command C:\Windows\system32\cmd.exe /d /s /c node install.js
+npm error PhantomJS not found on PATH
+npm error Download already available at D:\learn-data\.tmp\phantomjs\phantomjs-2.1.1-windows.zip
+npm error Verified checksum of previously downloaded file
+npm error Extracting zip contents
+npm error Install exited unexpectedly
+```
+
+#### (2) `--ignore-scripts` 导致 `bullbone` 类型缺失与 `tsc` 失败
+
+```pwsh
+npm ci --ignore-scripts --no-audit --no-fund
+npx tsc --noEmit
+```
+
+- `npm ci --ignore-scripts --no-audit --no-fund`：`exit=0`，耗时 `8.49s`，共安装 `661` 个包，但 `node_modules/bullbone/dist/` 未生成。
+- `npx tsc --noEmit`：`exit=2`（基线耗时 `2.07s`），共输出 `1159` 条 `error TS`，其中 `10` 条为直接缺少 `bullbone` 模块声明：
+
+```text
+client/src/collection.ts(32,40): error TS2307: Cannot find module 'bullbone' or its corresponding type declarations.
+client/src/components/controls.ts(31,33): error TS2307: Cannot find module 'bullbone' or its corresponding type declarations.
+client/src/model.ts(31,40): error TS2307: Cannot find module 'bullbone' or its corresponding type declarations.
+client/src/ui/dialog.ts(29,31): error TS2307: Cannot find module 'bullbone' or its corresponding type declarations.
+client/src/view-record-helper.ts(31,22): error TS2307: Cannot find module 'bullbone' or its corresponding type declarations.
+client/src/view.ts(29,32): error TS2307: Cannot find module 'bullbone' or its corresponding type declarations.
+client/src/views/main/header-buttons.ts(31,24): error TS2307: Cannot find module 'bullbone' or its corresponding type declarations.
+client/src/views/record/bar/progress-bar.ts(31,34): error TS2307: Cannot find module 'bullbone' or its corresponding type declarations.
+client/src/views/record/detail/buttons.ts(32,34): error TS2307: Cannot find module 'bullbone' or its corresponding type declarations.
+client/src/views/record/search.ts(41,34): error TS2307: Cannot find module 'bullbone' or its corresponding type declarations.
+```
+
+关键源码定位：
+
+- 根 `package.json` L73：`"bullbone": "github:espocrm/bullbone#1.5.5"`
+- 根 `package.json` L10：`"postinstall": "node js/scripts/postinstall-cleanup && node js/scripts/prepare-lib-original.js"`
+- 根 `package.json` L13：`"build-test": "grunt test"`（对应 `Gruntfile.js` L606–610 先执行 `npm-install` L515–517 调用 `npm ci`）
+- `node_modules/bullbone/package.json` L5–17：`"main": "dist/bullbone.js"`、`"types": "dist/bullbone.d.ts"`、`"prepare": "npm run build-umd && npm run build-esm && npm run build-types"`
+
+### 2.2 根因分析
+
+1. **git 依赖触发 `devDependencies` 安装**：npm 内置 `pacote/lib/git.js` `#prepareDir()`（L164–172、L191–197）只要检测到 git 依赖的 `package.json` 含 `postinstall`/`build`/`preinstall`/`install`/`prepack`/`prepare` 任一脚本，就会对其克隆目录执行 `npm install`（包含 `devDependencies`）。`selectize-for-espo@0.1.1` 定义了 `"build": "make"` 且保留旧测试依赖 `karma-phantomjs-launcher@^1.0.4`，因此把早已废弃的 `phantomjs-prebuilt@2.1.16` 拖入安装链路。
+2. **`phantomjs-prebuilt` 解压异常与 POSIX `make` 缺失**：`phantomjs-prebuilt@2.1.16` 的 `install.js`（L277–285）使用旧版 `extract-zip@^1.6.5` 解压 `phantomjs-2.1.1-windows.zip`。在 Windows + Node `v26.13.1` 下，打印 `Extracting zip contents` 后安装未走到 `exit(0)`（L99 将 `validExit` 置为 `true`），进程退出时触发 `process.on('exit')`（L34–41）输出 `Install exited unexpectedly` 并以 `exit(1)` 中止整个 `npm ci`。此外，即便绕过 `phantomjs-prebuilt`，`selectize-for-espo` 的 `build` 脚本调用的也是原生 Windows 缺失的 POSIX `make`。
+3. **`--ignore-scripts` 破坏 `bullbone` 构建产物**：`bullbone` 的 `dist/` 不提交在 git 仓库中，完全依赖 `prepare` 脚本构建；`--ignore-scripts` 跳过该脚本及根 `postinstall`，导致 `node_modules/bullbone/dist/bullbone.d.ts` 缺失，进而触发 10 条 `TS2307` 及大量级联类型错误。
+
+### 2.3 零侵入绕法
+
+- **PHP 后端回归测试（Unit / Integration / PHPStan）完全绕过 `npm ci` 与 `grunt test`**：
+  - 使用 `scripts/qa/run-regression.ps1`（内部调用 `scripts/qa/common.ps1` 中的 `Build-QaEspoPackage`）以纯 PowerShell 干净组装 `build/EspoCRM-<version>`，零依赖 Node/npm/Grunt：
+    ```pwsh
+    # 仅跑 PHPUnit 单元测试（无需 MariaDB / npm / Grunt）
+    pwsh -File scripts/qa/run-regression.ps1 -Suite unit -SkipInstallSmoke
+
+    # 跑 QA 集成回归套件（纯 PowerShell 组装 build/EspoCRM-10.1.4 + 独立 MariaDB 3307）
+    pwsh -File scripts/qa/run-regression.ps1 -Suite qa-regression
+    ```
+- **若确需验证前端构建或 `tsc` 类型检查**：
+  - 将完整前端构建与 `npx tsc --noEmit` 放在 Linux / WSL / CI 容器中执行；若必须在 Windows 上本地检查，可在 `npm ci --ignore-scripts` 后单独构建 `node_modules/bullbone` 的 `dist/`（注意不修改仓库 `package.json`）。
+
+### 2.4 验证方式
+
+#### 验证陷阱存在（Before）
+
+```pwsh
+# 前置条件：先执行 npm ci --ignore-scripts --no-audit --no-fund 使 node_modules/ 就绪
+# 1) 确认根 package-lock.json 不含 phantomjs，但 selectize 依赖触发 build + karma-phantomjs-launcher
+@(Select-String -Path package-lock.json -Pattern 'phantomjs').Count
+Select-String -Path node_modules/selectize/package.json -Pattern '"build"|karma-phantomjs-launcher'
+
+# 2) 确认 --ignore-scripts 后 bullbone/dist 缺失且 tsc 报 TS2307
+Test-Path node_modules/bullbone/dist/bullbone.d.ts
+$tscOut = npx tsc --noEmit 2>&1; $tscExit = $LASTEXITCODE
+"tsc exit=$tscExit, totalErrors=$(@($tscOut -match 'error TS').Count), bullboneTS2307=$(@($tscOut -match "TS2307: Cannot find module 'bullbone'").Count)"
+```
+
+- **期望输出（Before）**：
+  - `package-lock.json` 命中数：`0`；`node_modules/selectize/package.json` 命中 `"karma-phantomjs-launcher": "^1.0.4"`（L58）与 `"build": "make"`（L74）
+  - `Test-Path node_modules/bullbone/dist/bullbone.d.ts`：`False`
+  - `tsc exit=2, totalErrors=1159, bullboneTS2307=10`
+
+#### 验证零侵入绕法生效（After）
+
+```pwsh
+# 1) 验证纯 PowerShell 打包完全不依赖 npm ci / grunt（在子作用域执行避免污染当前 Shell 状态，并自动清理临时目录）
+& {
+    . .\scripts\qa\common.ps1
+    $probePkg = 'D:\learn-data\.tmp\verify-trap1-pkg'
+    try {
+        $built = Build-QaEspoPackage -DestinationDir $probePkg -Force
+        "bootstrap=$(Test-Path (Join-Path $built 'bootstrap.php')) | $((Select-String (Join-Path $built 'application\Espo\Resources\defaults\config.php') -Pattern "'version'\s*=>").Line.Trim())"
+    } finally {
+        Remove-Item -LiteralPath $probePkg -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# 2) 验证 PHP 后端单元回归原生直跑通过
+D:\learn-data\tools\php\php.exe vendor/bin/phpunit tests/unit | Select-Object -Last 4
+"phpunit exit=$LASTEXITCODE"
+```
+
+- **期望输出（After）**：
+  - `bootstrap=True | 'version' => '10.1.4',`（退出码 `0`，无任何 `npm`/`grunt` 调用）
+  - `OK (1848 tests, 4406 assertions)`，`phpunit exit=0`
+
+---
+
+## 3. 问题 2：`Gruntfile.js` 在构建测试包时强依赖 POSIX `find` 与 `chmod`
+
+### 3.1 复现证据与代码定位
+
+`Gruntfile.js` 的测试打包链路为 `test`（L606–610）→ `offline-test`（L555–564）→ `offline`（L541–553），在拷贝完 `build/EspoCRM-<version>` 后无条件执行 `chmod-folders`（L550）与 `chmod-multiple`（L551）：
+
+- **`Gruntfile.js` L358–363（`chmod-folders`）**：
+  ```js
+  grunt.registerTask('chmod-folders', () => {
+      cp.execSync(
+          "find . -type d -exec chmod 755 {} +",
+          {cwd: 'build/EspoCRM-' + version}
+      );
+  });
+  ```
+- **`Gruntfile.js` L365–456（`chmod-multiple`）**：
+  - L424–429：按文件扩展名循环执行 ``find ${path} -type f -iname "${name}" -exec chmod 644 {} +``
+  - L432–448：逐项执行 ``chmod 755 ${item}``（只读目录列表）与 ``chmod 775 ${item}``（可写目录列表）
+  - L450–455：执行 ``find bin -type f -exec chmod 755 {} +``
+- **关联定位**：`Gruntfile.js` L470–476 的 `unit-tests-run` / `integration-tests-run` 直接调用 `cp.execSync("vendor/bin/phpunit ./tests/...")`（未加 `php ` 前缀）。
+
+本机默认 `PATH` 下 `where.exe` 与 `cmd.exe` 实测报错：
+
+```text
+> where.exe find
+C:\Windows\System32\find.exe
+(exit code = 0)
+
+> where.exe chmod
+INFO: Could not find files for the given pattern(s).
+(exit code = 1)
+
+> cmd.exe /c "find . -type d -exec chmod 755 {} +"
+FIND: Parameter format not correct
+(exit code = 2)
+
+> cmd.exe /c "chmod 755 ."
+'chmod' is not recognized as an internal or external command,
+operable program or batch file.
+(exit code = 1)
+
+> cmd.exe /c "vendor/bin/phpunit --version"
+'vendor' is not recognized as an internal or external command,
+operable program or batch file.
+(exit code = 1)
+```
+
+### 3.2 根因分析
+
+1. Node.js `cp.execSync()` 在 Windows 上默认通过 `cmd.exe /c` 执行命令。
+2. Windows 默认 `PATH` 中的 `find` 解析为 `C:\Windows\System32\find.exe`（Windows 文本搜索工具），无法解析 GNU `find` 的 `-type d -exec ...` 参数（返回 `exit=2`）。
+3. Windows 原生不提供 `chmod` 命令（返回 `exit=1`）。
+4. `cmd.exe` 将正斜杠路径 `vendor/bin/phpunit` 解析为命令名 `vendor` 加参数 `/bin/phpunit`，因此 `Gruntfile.js` L470–476 在 Windows 下同样无法直接执行；回归脚本应始终显式使用 `php vendor/bin/phpunit ...`。
+
+### 3.3 零侵入绕法
+
+1. **方案 ①（推荐，零依赖、零侵入）**：使用 `scripts/qa/common.ps1` 中的 `Build-QaEspoPackage`（由 `scripts/qa/run-regression.ps1` 自动调用），通过纯 PowerShell + Windows 原生 `robocopy.exe` 精确复刻 `Gruntfile.js` 构建规则并跳过 POSIX `chmod`：
+   - 对照 `copy:backend`（L232–260）与 `copy:frontend`（L214–228）复制后端目录、根 PHP 脚本、`data/.data` 与前端静态目录；
+   - 对照 `clean:beforeFinalTest`（L136–145、L174）清理 `custom/Espo/Custom`（保留 `.htaccess`）、`install/config.php` 与 `client/custom` 非 `modules` 内容；
+   - 对照 `replace:version`（L270–286）将 `application/Espo/Resources/defaults/config.php`（L57）中的 `'version' => '@@version'` 替换为 `package.json`（L3）的版本号 `10.1.4`，并对照 `replace:dev`（L287–302）剥离 `.htaccess` 中的 `# {#dev}...{/dev}` 块；
+   - 刷新 `application/` 目录时间戳以便 `Tester.php` 识别全新构建，完全跳过 `chmod-folders` / `chmod-multiple`。
+2. **方案 ②（仅当必须执行 `grunt` 时）**：在 Git Bash 中运行，或仅在当前临时 PowerShell 会话将 `C:\Program Files\Git\usr\bin`（本机已确认含 GNU `find.exe` 与 `chmod.exe`）**前置**到 `C:\Windows\System32` 之前：
+   ```pwsh
+   $env:PATH = "C:\Program Files\Git\usr\bin;$env:PATH"
+   ```
+   > 注意：**切勿永久修改 Windows 全局 `PATH`**，否则会破坏依赖 `System32\find.exe` 的系统批处理脚本；且需规避 `grunt test` 中的 `npm-install`（见问题 1）。
+
+### 3.4 验证方式
+
+#### 验证陷阱存在（Before）
+
+```pwsh
+where.exe find
+cmd.exe /c "find . -type d -exec chmod 755 {} +"; "find-chmod exit=$LASTEXITCODE"
+cmd.exe /c "chmod 755 ."; "chmod exit=$LASTEXITCODE"
+```
+
+- **期望输出（Before）**：
+  - `C:\Windows\System32\find.exe`
+  - `FIND: Parameter format not correct` → `find-chmod exit=2`
+  - `'chmod' is not recognized as an internal or external command...` → `chmod exit=1`
+
+#### 验证零侵入绕法生效（After）
+
+```pwsh
+# 方案 ① 验证：纯 PowerShell 组装干净包（子作用域执行、无需 GNU find/chmod，测试完自动清理）
+& {
+    . .\scripts\qa\common.ps1
+    $probeDir = 'D:\learn-data\.tmp\verify-trap2-pkg'
+    try {
+        $pkg = Build-QaEspoPackage -DestinationDir $probeDir -Force
+        $cfg = Join-Path $pkg 'application\Espo\Resources\defaults\config.php'
+        "pkg=$pkg | hasBootstrap=$(Test-Path (Join-Path $pkg 'bootstrap.php')) | hasPlaceholder=$([bool](Select-String $cfg -Pattern '@@version')) | $((Select-String $cfg -Pattern "'version'\s*=>").Line.Trim())"
+    } finally {
+        Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# 方案 ② 验证：临时前置 Git\usr\bin 后 GNU find/chmod 在独立空目录执行成功（自动恢复 PATH）
+$savedPath = $env:PATH
+$chmodProbe = 'D:\learn-data\.tmp\verify-trap2-chmod'
+New-Item -ItemType Directory -Path $chmodProbe -Force | Out-Null
+try {
+    $env:PATH = "C:\Program Files\Git\usr\bin;$env:PATH"
+    "first-find=$((where.exe find | Select-Object -First 1)) | first-chmod=$((where.exe chmod | Select-Object -First 1))"
+    Push-Location $chmodProbe
+    cmd.exe /c "find . -type d -exec chmod 755 {} +"; "gnu-find-chmod exit=$LASTEXITCODE"
+} finally {
+    Pop-Location
+    $env:PATH = $savedPath
+    Remove-Item -LiteralPath $chmodProbe -Recurse -Force -ErrorAction SilentlyContinue
+}
+```
+
+- **期望输出（After）**：
+  - 方案 ①：`hasBootstrap=True | hasPlaceholder=False | 'version' => '10.1.4',`（本机实测约 `1.8s` 完成，`exit=0`）
+  - 方案 ②：`first-find=C:\Program Files\Git\usr\bin\find.exe | first-chmod=C:\Program Files\Git\usr\bin\chmod.exe`，`gnu-find-chmod exit=0`
+
+---
+
+## 4. 问题 3：`tests/integration/Core/Tester.php` 在 Windows 下误判 Shell 能力并静默执行 POSIX `rm -rf` / `cp -r`
+
+### 4.1 复现证据与代码定位
+
+集成测试引导器 `tests/integration/Core/Tester.php` 关键执行链路如下：
+
+- **默认目录属性**（L70–71）：`private string $buildPath = 'build'`、`private string $installPath = 'build/test'`。
+- **`changeDirToBase()`**（L250–258）：已通过 `DIRECTORY_SEPARATOR` 规范化路径，本身兼容 Windows。
+- **`install()`**（L272–345）：
+  - L278–282：调用 `Utils::getLatestBuiltPath($this->buildPath)`（`tests/integration/Core/Utils.php` L42–71）查找 `build/EspoCRM-<version>`，找不到则抛 ``Espo build is not found. Run `grunt test`.``。
+  - L296–298：若 `build/test` 不存在则先创建空目录。
+  - L304：调用 `$this->reset($fileManager, $latestEspoDir)`。
+  - L308–313：`chdir($this->installPath)` 后检查 `file_exists('bootstrap.php')`，不存在则抛 `RuntimeException("Could not read bootstrap.php.")`。
+- **`reset()`**（L419–455，关键分支在 **L439–449**）：
+  ```php
+  if ($fullReset) {
+      if ($this->isShellEnabled()) {
+          shell_exec('rm -rf "' . $this->installPath . '"');
+          shell_exec('cp -r "' . $latestEspoDir . '" "' . $this->installPath . '"');
+      } else {
+          $fileManager->removeInDir($this->installPath);
+          $fileManager->copy($latestEspoDir, $this->installPath, true);
+      }
+
+      return;
+  }
+  ```
+- **`isShellEnabled()`**（**L579–592**）：
+  ```php
+  private function isShellEnabled(): bool
+  {
+      if (!function_exists('exec') || !is_callable('shell_exec')) {
+          return false;
+      }
+
+      $result = shell_exec("echo test");
+
+      if (empty($result)) {
+          return false;
+      }
+
+      return true;
+  }
+  ```
+
+本机 PHP `8.4.28` 在默认 Windows `PATH`（未包含 `Git\usr\bin`）下的实测输出：
+
+```text
+isShellEnabled=true (echo bytes=5, hex=746573740a)
+'rm' is not recognized as an internal or external command,
+operable program or batch file.
+'cp' is not recognized as an internal or external command,
+operable program or batch file.
+bootstrap_exists=false
+```
+
+### 4.2 根因分析
+
+1. **Shell 能力误判**：Windows 下 PHP `shell_exec()` 通过 `cmd.exe /c` 执行命令并以文本模式管道读取 stdout。`cmd.exe /c "echo test"` 合法执行，PHP 收到非空字符串 `"test\n"`（5 字节，`0x746573740a`），致使 `isShellEnabled()`（L585–591）误判当前系统支持 POSIX Shell 并返回 `true`。
+2. **POSIX 命令静默失败**：`reset()` 随即进入 L441–442，向 `cmd.exe` 下发 POSIX 命令 `rm -rf "build/test"` 与 `cp -r "build/EspoCRM-10.1.4" "build/test"`。默认 Windows `PATH` 不含 `rm`/`cp`，且 PHP `shell_exec()` 只返回 stdout、不检查退出码也不抛异常，因此这两步操作**完全静默失败**（返回值均为 `NULL`）。
+3. **直接后果与边界风险**：
+   - **首次运行**：`build/test` 在 L297 被建为空目录，`cp -r` 未复制任何文件，L311–313 立刻抛出 `RuntimeException("Could not read bootstrap.php.")`。
+   - **后续 `fullReset`**：旧 `build/test` 既未删除也未更新，后续用例静默运行在脏状态之上。
+   - **文件锁嵌套复制风险**：即便 `PATH` 含 `rm`/`cp`，若 Windows 文件句柄锁导致 `rm -rf "build/test"` 删除失败但随后 `cp -r` 执行成功，因目标目录仍存在，`cp -r` 会把构建树错误嵌套复制到 `build/test/EspoCRM-10.1.4/`。
+
+### 4.3 零侵入绕法
+
+#### ① 短期零侵入绕法（已内置于 `scripts/qa/run-regression.ps1`）
+
+- **绕法 A（推荐，追加 `Git\usr\bin` 到当前会话 `PATH` 末尾）**：
+  ```pwsh
+  $env:PATH = "$env:PATH;C:\Program Files\Git\usr\bin"
+  ```
+  - 说明：与问题 2 需要“前置”以覆盖 `System32\find.exe` 不同，Windows 原生不含 `rm.exe`/`cp.exe`，此处**追加到末尾**（对应 `run-regression.ps1` 中的 `PosixTools` 处理分支）既可让 `Tester.php` 正常执行 `rm -rf`/`cp -r`，又避免遮蔽 `C:\Windows\System32\find.exe`。
+- **绕法 B（零 Git 依赖，CLI 禁用 `shell_exec` 触发纯 PHP 回退）**：
+  ```pwsh
+  # 手工脱离 run-regression.ps1 直跑集成测试前，需先构建 build/EspoCRM-<version> 并导出第 5.1 节的 TEST_DATABASE_* 环境变量
+  D:\learn-data\tools\php\php.exe -d disable_functions=shell_exec vendor/bin/phpunit tests/integration
+  ```
+  - 说明：实测 PHP `8.4.28` 支持在 CLI 参数中传入 `-d disable_functions=shell_exec`（对应 `run-regression.ps1` 无 `Git\usr\bin` 时的兜底逻辑），令 `is_callable('shell_exec')`（L581）返回 `false`，零代码修改即可让 `reset()`（L444–445）走 EspoCRM 自带的跨平台纯 PHP 实现 `FileManager::removeInDir()`（`application/Espo/Core/Utils/File/Manager.php` L764）与 `FileManager::copy()`（L560）。（经 `git grep shell_exec` 核验，仓库中仅 `Tester.php` 与 CLI 交互命令 `Upgrade.php` / `IO.php` 调用 `shell_exec`，不影响集成测试核心功能。）
+- **辅助清理**：`run-regression.ps1` 在每轮集成测试前会先用 PowerShell 清理 `build/test` 与临时 `tests/integration/config.php`（并在 `finally` 还原）。若手工预置 `build/test` 并同步 `lastModifiedTime` 仅能走 L451–454 增量清理，但声明 `fullReset`（L429）的用例仍会强制进入 L440 分支，故仍需配合绕法 A 或 B。
+
+#### ② 长期测试基建根治建议（待独立小提交，不在当前零侵入范围改动）
+
+在 `tests/integration/Core/Tester.php` `isShellEnabled()`（L579）开头显式排除 Windows：
+
+```php
+private function isShellEnabled(): bool
+{
+    if (PHP_OS_FAMILY === 'Windows') {
+        return false;
+    }
+
+    if (!function_exists('exec') || !is_callable('shell_exec')) {
+        return false;
+    }
+    // ...
+```
+
+返回 `false` 后，`reset()`（L444–445）将默认使用 `FileManager::removeInDir()` / `FileManager::copy()`。可在真实 MariaDB 集成全量套件上对比纯 PHP 回退与 `Git\usr\bin` 的清理完整性及耗时后，再以独立小提交合入。
+
+### 4.4 验证方式
+
+以下脚本在 `D:\learn-data\.tmp` 的隔离临时目录中一次性对比 **Before（触发陷阱）**、**After 绕法 A（追加 `Git\usr\bin`）** 与 **After 绕法 B（`-d disable_functions=shell_exec` 纯 PHP 回退）**，零改动仓库文件并自动清理：
+
+```pwsh
+$php = 'D:\learn-data\tools\php\php.exe'
+$tmp = 'D:\learn-data\.tmp\verify-trap3-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
+$src = Join-Path $tmp 'src-build'; $dstA = Join-Path $tmp 'test-a'; $dstB = Join-Path $tmp 'test-b'
+New-Item -ItemType Directory -Path $src, $dstA, $dstB -Force | Out-Null
+Set-Content -Path (Join-Path $src 'bootstrap.php') -Value '<?php // probe'
+Set-Content -Path (Join-Path $dstB 'stale.txt') -Value 'stale'
+$srcP = $src.Replace('\','/'); $dstAP = $dstA.Replace('\','/'); $dstBP = $dstB.Replace('\','/')
+
+$probeShell = @'
+$r = shell_exec("echo test");
+$en = function_exists('exec') && is_callable('shell_exec') && !empty($r);
+echo 'isShellEnabled=' . ($en ? 'true' : 'false') . ' (bytes=' . strlen((string)$r) . ', hex=' . bin2hex((string)$r) . ')' . PHP_EOL;
+shell_exec('rm -rf "' . $argv[2] . '"');
+shell_exec('cp -r "' . $argv[1] . '" "' . $argv[2] . '"');
+echo 'bootstrap_exists=' . (file_exists($argv[2] . '/bootstrap.php') ? 'true' : 'false') . PHP_EOL;
+'@
+
+$probePhpFallback = @'
+require 'vendor/autoload.php';
+$en = function_exists('exec') && is_callable('shell_exec');
+echo 'isShellEnabled=' . ($en ? 'true' : 'false') . PHP_EOL;
+$fm = new Espo\Core\Utils\File\Manager();
+$fm->removeInDir($argv[2]);
+$fm->copy($argv[1], $argv[2], true);
+echo 'stale_exists=' . (file_exists($argv[2] . '/stale.txt') ? 'true' : 'false') . PHP_EOL;
+echo 'bootstrap_exists=' . (file_exists($argv[2] . '/bootstrap.php') ? 'true' : 'false') . PHP_EOL;
+'@
+
+$savedPath = $env:PATH
+try {
+    Write-Output '--- [BEFORE] Default Windows PATH ---'
+    & $php -r $probeShell -- $srcP $dstAP
+
+    Write-Output '--- [AFTER A] Append Git\usr\bin to session PATH ---'
+    $env:PATH = "$env:PATH;C:\Program Files\Git\usr\bin"
+    "where-find=$((where.exe find | Select-Object -First 1)) | where-rm=$((where.exe rm | Select-Object -First 1))"
+    & $php -r $probeShell -- $srcP $dstAP
+
+    Write-Output '--- [AFTER B] -d disable_functions=shell_exec (pure PHP FileManager) ---'
+    $env:PATH = $savedPath
+    & $php -d disable_functions=shell_exec -r $probePhpFallback -- $srcP $dstBP
+} finally {
+    $env:PATH = $savedPath
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+```
+
+- **期望输出（Before vs After，全部命令均以 `exit=0` 结束）**：
+  - **`[BEFORE]`**：`isShellEnabled=true (bytes=5, hex=746573740a)`，stderr 报 `'rm'`/`'cp' is not recognized...`，**`bootstrap_exists=false`**（等价复现 `Tester.php` L311–313 抛出 `Could not read bootstrap.php.`）。
+  - **`[AFTER A]`**：`where-find=C:\Windows\System32\find.exe | where-rm=C:\Program Files\Git\usr\bin\rm.exe`，`isShellEnabled=true`，**`bootstrap_exists=true`**。
+  - **`[AFTER B]`**：`isShellEnabled=false`，**`stale_exists=false`**，**`bootstrap_exists=true`**。
+
+---
+
+## 5. Windows 下本地 PHP + MariaDB 独立跑回归的推荐约定
+
+### 5.1 端口、数据库与目录隔离表
+
+为避免与主开发工作区（`8080` / `3306`）或系统服务冲突，QA 回归固定使用以下隔离参数（与 `scripts/qa/common.ps1` 及 [`docs/QA.md`](./QA.md) 保持一致）：
+
+| 资源项 | QA 推荐值 | 说明 |
+|---|---|---|
+| QA HTTP 冒烟服务 | `127.0.0.1:8081` | 独立于主开发 `8080`，仅在安装冒烟期间短暂启动并回收 |
+| QA 独立 MariaDB | `127.0.0.1:3307` | 独立于默认 `3306`，`--no-defaults` 独立进程，避免误清开发库 |
+| 集成测试 Schema | `espocrm_qa_test` | 由 `tests/integration/config-env.php`（L30–40）`TEST_DATABASE_*` 环境变量注入 |
+| 安装冒烟 Schema | `espocrm_qa_install` | 独立于集成测试库，用于验证真实 `Installer` 全流程 |
+| MariaDB 数据目录 | `D:\learn-data\.tmp\espocrm-qa-mariadb-data` | 落在 D 盘临时区，便于一键重建与销毁 |
+| 安装冒烟目录 | `D:\learn-data\.tmp\espocrm-qa-install-smoke` | 从干净构建包镜像复制后执行独立安装与 HTTP 探活 |
+| 失败现场目录 | `D:\learn-data\.tmp\espocrm-qa-artifacts\<runId>\` | 留存日志、JUnit XML、MariaDB 错误日志与 schema dump |
+| 本地工具链目录 | `D:\learn-data\tools\php` / `composer` / `mariadb` / `node` | 绿色便携部署；其中 `php` / `composer` / `mariadb` 由 `Resolve-QaToolchain` 自动发现，`node` 仅用于前端排查 |
+
+当 `tests/integration/config.php` 不存在且 `TEST_DATABASE_NAME` 非空时，`Tester::getTestConfigData()`（L150–153）会自动加载 `tests/integration/config-env.php`（L30–40）：
+
+```pwsh
+$env:TEST_DATABASE_PLATFORM = 'Mysql'
+$env:TEST_DATABASE_CHARSET  = 'utf8mb4'
+$env:TEST_DATABASE_HOST     = '127.0.0.1'
+$env:TEST_DATABASE_PORT     = '3307'
+$env:TEST_DATABASE_NAME     = 'espocrm_qa_test'
+$env:TEST_DATABASE_USER     = 'root'
+$env:TEST_DATABASE_PASSWORD = ''
+```
+
+### 5.2 缓存与临时目录重定向（避免写满 C 盘）
+
+Composer 依赖包、npm 缓存、MariaDB 临时表及 PHPUnit/构建中间文件体量较大，手工运行会话务必重定向至 D 盘（`scripts/qa/common.ps1` 的 `Invoke-QaComposer` 已自动设置 Composer 缓存变量）：
+
+```pwsh
+$env:TEMP               = 'D:\learn-data\.tmp'
+$env:TMP                = 'D:\learn-data\.tmp'
+$env:COMPOSER_CACHE_DIR = 'D:\learn-data\.cache\composer'
+$env:COMPOSER_HOME      = 'D:\learn-data\.cache\composer-home'
+$env:npm_config_cache   = 'D:\learn-data\.cache\npm'
+```
+
+> 实测提示：本机默认 Shell 中 `TEMP`/`TMP` 与 `npm_config_cache` 已指向 D 盘，但 `COMPOSER_CACHE_DIR` 与 `COMPOSER_HOME` 默认为空；手工执行 `composer install` 前务必先导出这两个变量，防止回落写入 `%LOCALAPPDATA%\Composer`。
+
+### 5.3 PHP 8.4 运行时、扩展与 `php.ini` 清单
+
+依据 `composer.json`（L8–19、L62、L68–77）、`composer.lock`（L2670–2685、L3204）、`application/Espo/Resources/defaults/systemConfig.php`（L279–305）及 `scripts/qa/check-env.php`，Windows QA 环境要求如下：
+
+- **版本基线**：
+  - PHP：`>=8.4.0 <8.6.0`（`composer.json` L8；`systemConfig.php` L279 `'requiredPhpVersion' => '8.4.0'`；本机实测 `PHP 8.4.28 NTS VS17 x64`）
+  - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`）或 MySQL `>=8.0.0`（L302）
+- **必选 PHP 扩展（14 项，与 `scripts/qa/check-env.php` `$requiredExtensions` 一致）**：
+  - `composer.json`（L9–19）声明：`openssl`、`json`、`zip`、`gd`、`mbstring`、`xml`、`dom`、`curl`、`exif`、`pdo`、`ctype`
+  - `systemConfig.php`（L280–287）补充：`iconv`
+  - MariaDB / MySQL 集成测试必选：`pdo_mysql`
+  - `composer.lock` 传递依赖强要求：`sodium`（见下方 Windows 实测踩坑说明）
+- **推荐扩展（4 项，与 `scripts/qa/check-env.php` `$recommendedExtensions` 对齐）**：
+  - `xmlwriter`、`bcmath`、`fileinfo`、`intl`
+  - 注：`pcntl` / `posix` 仅支持类 Unix 系统，Windows 未启用属正常现象。
+- **关键 `php.ini` 参数**：
+  - `date.timezone = UTC`（与 `application/Espo/Resources/defaults/config.php` L58 `'timeZone' => 'UTC'` 对齐，避免时区敏感用例受宿主机本地时区影响）
+  - `memory_limit = 1024M`（`systemConfig.php` L298 应用推荐为 `256M`，但 PHPStan Level 8 扫描 `application/` 及批量 PHPUnit 集成测试易触及 256M 上限，QA 环境建议 `1024M`）
+  - `post_max_size >= 20M`、`upload_max_filesize >= 20M`（`systemConfig.php` L299–300；本机配置为 `50M`），`max_execution_time = 180`、`max_input_time = 180`（L296–297）
+
+#### Windows PHP 8.4 实测踩坑：`ext-sodium` 隐含依赖阻塞 `composer install`
+
+- **复现现象**：在官方 Windows PHP `8.4.28 NTS VS17 x64` 压缩包（`D:\learn-data\tools\php`）默认配置下执行 `composer install` 会直接失败（`exit=2`）：
+  ```text
+  Problem 1
+    - lcobucci/jwt 5.6.0 requires ext-sodium * -> it is missing from your system. Install or enable PHP's sodium extension.
+  Problem 2
+    - league/oauth2-server 9.4.1 requires lcobucci/jwt ^5.6 -> satisfiable by lcobucci/jwt[5.6.0].
+  ```
+- **原因**：虽然 `composer.json`（L8–19）与 `systemConfig.php`（L280–287）均未显式列出 `sodium`，但 `composer.json` L62 依赖 `league/oauth2-server: ^9.4`，锁定链 `composer.lock` L3204（`league/oauth2-server 9.4.1`）→ L2670 & L2685（`lcobucci/jwt 5.6.0`）强要求 `ext-sodium`。Windows 官方 PHP 8.4 zip 已内置 `ext\php_sodium.dll`，但 `php.ini` 默认将其注释（`;extension=sodium`）。
+- **修复与绕法**：在 `D:\learn-data\tools\php\php.ini` 中启用 `extension=sodium`（永久生效，本机已配置并通过 `check-env.ps1` 校验）；若在未改 `php.ini` 的临时环境执行单次 CLI 命令，可传 `php -d extension=sodium composer.phar install`（注：若 `php.ini` 已启用该扩展，切勿重复传 `-d extension=sodium`，否则会输出 `PHP Warning: Module "sodium" is already loaded`）。
+
+上述全部版本、14 项必选扩展（含 `sodium`）、4 项推荐扩展、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（本机已实测 `22 PASS, 0 WARN, 0 FAIL`，`exit=0`）。
+
+### 5.4 一键验证入口
+
+```pwsh
+# 1. 环境预检（确认 PHP 8.4、14 项必选扩展含 sodium、Composer、MariaDB 11.4、端口 8081/3307）
+pwsh -File scripts/qa/check-env.ps1
+
+# 2. 仅跑单元测试（无需启动 MariaDB）
+pwsh -File scripts/qa/run-regression.ps1 -Suite unit -SkipInstallSmoke
+
+# 3. 跑 QA 高频缺陷回归（自动起停独立 MariaDB 3307 + 纯 PS 组装 + 安装与 HTTP 8081 冒烟）
+pwsh -File scripts/qa/run-regression.ps1 -Suite qa-regression
+
+# 4. 全量回归（unit + integration）
+pwsh -File scripts/qa/run-regression.ps1 -Suite all
+```
+
+完整 QA 回归流水线参数、未修复对比证明（`verify-repro.ps1`）与报告规范，详见 **[`docs/QA.md`](./QA.md)**。
