@@ -37,4 +37,14 @@ class Registry
      * Set before the first test run, and never set back.
      */
     public static $isNamespaceConfigured = false;
+
+    /**
+     * In-memory snapshot of clean post-install config files for fast transactional resets.
+     *
+     * @var ?array{
+     *     key: string,
+     *     files: array<string, string>,
+     * }
+     */
+    public static ?array $cleanSnapshot = null;
 }

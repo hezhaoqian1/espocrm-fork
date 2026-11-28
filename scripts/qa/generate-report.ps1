@@ -13,7 +13,9 @@ param(
     [string]$InstallSmokeJson = '',
     [int]$SlowestCount = 10,
     [int]$LogTailLines = 40,
-    [string]$OverallStatusOverride = ''
+    [string]$OverallStatusOverride = '',
+    [int]$Workers = 0,
+    [double]$WallClockSeconds = -1
 )
 
 Set-StrictMode -Version Latest
@@ -48,9 +50,12 @@ function Append-MdCodeBlock {
         [string]$Text
     )
 
-    $fence = if ($Text -match '```') { '~~~~' } else { '```' }
+    $normalized = if ($null -eq $Text) { '' } else { ($Text -replace "`r`n", "`n") -replace "`r", "`n" }
+    $fence = if ($normalized -match '```') { '~~~~' } else { '```' }
     $null = $Builder.AppendLine("${fence}${Language}")
-    $null = $Builder.AppendLine($Text)
+    foreach ($line in ($normalized -split "`n")) {
+        $null = $Builder.AppendLine($line)
+    }
     $null = $Builder.AppendLine($fence)
 }
 
@@ -167,7 +172,25 @@ foreach ($junitFile in @($JunitFiles)) {
     }
 
     try {
-        [xml]$doc = Get-Content -LiteralPath $junitFile -Raw -Encoding UTF8
+        $rawXml = Get-Content -LiteralPath $junitFile -Raw -Encoding UTF8
+        if ([string]::IsNullOrWhiteSpace($rawXml)) {
+            $parseErrors.Add("JUnit XML file '$junitFile' is empty.")
+            continue
+        }
+
+        $doc = [System.Xml.XmlDocument]::new()
+        $doc.XmlResolver = $null
+        $doc.LoadXml($rawXml)
+
+        if ($null -eq $doc.DocumentElement) {
+            $parseErrors.Add("JUnit XML file '$junitFile' has no root element.")
+            continue
+        }
+        if ($doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
+            $parseErrors.Add("Unexpected JUnit XML root element '<$($doc.DocumentElement.LocalName)>' in '$junitFile' (expected 'testsuites' or 'testsuite').")
+            continue
+        }
+
         $fileLabel = [System.IO.Path]::GetFileNameWithoutExtension($junitFile)
 
         $topSuites = @()
@@ -198,6 +221,15 @@ foreach ($junitFile in @($JunitFiles)) {
             }
             else {
                 $fileLabel
+            }
+            if ($rawName -match '(?i)\.xml$') {
+                $namedChildSuites = @($tsNode.SelectNodes('./testsuite[not(@file)]'))
+                if ($namedChildSuites.Count -eq 1 -and $namedChildSuites[0].Attributes['name'] -and -not [string]::IsNullOrWhiteSpace($namedChildSuites[0].Attributes['name'].Value)) {
+                    $rawName = [string]$namedChildSuites[0].Attributes['name'].Value
+                }
+                else {
+                    $rawName = $fileLabel
+                }
             }
             $suiteName = if ($topSuites.Count -eq 1 -and $fileLabel -notmatch [regex]::Escape($rawName)) {
                 "$fileLabel ($rawName)"
@@ -284,6 +316,12 @@ $null = $sb.AppendLine("| Branch | ``$(Escape-MdCell $Branch)`` |")
 $null = $sb.AppendLine("| Git Commit | ``$(Escape-MdCell $GitSha)`` |")
 $null = $sb.AppendLine("| PHP Version | $(Escape-MdCell $PhpVersion) |")
 $null = $sb.AppendLine("| MariaDB Version | $(Escape-MdCell $MariaDbVersion) |")
+if ($Workers -gt 0) {
+    $null = $sb.AppendLine("| Workers | $Workers |")
+}
+if ($WallClockSeconds -ge 0) {
+    $null = $sb.AppendLine("| Wall-Clock Duration | $(Format-QaSec $WallClockSeconds)s |")
+}
 if (-not [string]::IsNullOrWhiteSpace($Command)) {
     $null = $sb.AppendLine("| Command | ``$(Escape-MdCell $Command)`` |")
 }
@@ -303,7 +341,13 @@ if (-not [string]::IsNullOrWhiteSpace($InstallSmokeJson) -and (Test-Path -Litera
         $null = $sb.AppendLine("| Fresh Install (``install-app.php``) | $(if ($smoke.installed) { 'PASS' } else { 'FAIL' }) (version=$($smoke.version), adminUserId=$($smoke.adminUserId), elapsed=$($smoke.elapsedMs)ms) |")
         if ($smoke.PSObject.Properties['httpProbes']) {
             foreach ($p in @($smoke.httpProbes)) {
-                $null = $sb.AppendLine("| HTTP Probe ``$(Escape-MdCell $p.url)`` | $(if ($p.ok) { 'PASS' } else { 'FAIL' }) (HTTP $($p.statusCode), expected $($p.expected)) |")
+                $probeLabel = if ($p.PSObject.Properties['name'] -and -not [string]::IsNullOrWhiteSpace([string]$p.name)) {
+                    "HTTP Probe ``$(Escape-MdCell $p.url)`` ($(Escape-MdCell ([string]$p.name)))"
+                }
+                else {
+                    "HTTP Probe ``$(Escape-MdCell $p.url)``"
+                }
+                $null = $sb.AppendLine("| $probeLabel | $(if ($p.ok) { 'PASS' } else { 'FAIL' }) (HTTP $($p.statusCode), expected $($p.expected)) |")
             }
         }
         $null = $sb.AppendLine('')
@@ -419,22 +463,45 @@ else {
         $null = $sb.AppendLine('')
     }
 
-    $logFiles = @()
-    if (Test-Path -LiteralPath $LogDir -PathType Container) {
-        $logFiles = @(Get-ChildItem -LiteralPath $LogDir -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 3)
-    }
-    if ($logFiles.Count -eq 0 -and -not [string]::IsNullOrWhiteSpace($ArtifactDir) -and (Test-Path -LiteralPath $ArtifactDir -PathType Container)) {
-        $logFiles = @(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -Filter '*.log' -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notin @('console.log', 'mariadb-error.log') } |
+    $logEntries = [System.Collections.Generic.List[object]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($ArtifactDir) -and (Test-Path -LiteralPath $ArtifactDir -PathType Container)) {
+        $artRootNorm = [System.IO.Path]::GetFullPath($ArtifactDir).TrimEnd('\', '/')
+        $allArtLogs = @(Get-ChildItem -LiteralPath $ArtifactDir -Recurse -Filter '*.log' -File -ErrorAction SilentlyContinue |
+            Where-Object {
+                $_.Name -notin @('console.log', 'mariadb-error.log', 'php-server-stdout.log', 'php-server-stderr.log') -and
+                $_.Name -notmatch '^worker-.*-(stdout|stderr)\.log$'
+            })
+        $snapshotArtLogs = @($allArtLogs | Where-Object {
+            $_.DirectoryName -match '(^|[\\/])failed-logs-'
+        })
+        $artLogs = @(
+            (if ($snapshotArtLogs.Count -gt 0) { $snapshotArtLogs } else { $allArtLogs }) |
             Sort-Object LastWriteTimeUtc -Descending |
-            Select-Object -First 3)
+            Select-Object -First 3
+        )
+        foreach ($lf in $artLogs) {
+            $fullNorm = [System.IO.Path]::GetFullPath($lf.FullName)
+            $label = if ($fullNorm.StartsWith($artRootNorm + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $fullNorm.Substring($artRootNorm.Length + 1).Replace('\', '/')
+            }
+            else {
+                $lf.Name
+            }
+            $logEntries.Add([PSCustomObject]@{ File = $lf; Label = $label })
+        }
     }
-    if ($logFiles.Count -gt 0) {
+    if ($logEntries.Count -eq 0 -and (Test-Path -LiteralPath $LogDir -PathType Container)) {
+        $dirLogs = @(Get-ChildItem -LiteralPath $LogDir -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 3)
+        foreach ($lf in $dirLogs) {
+            $logEntries.Add([PSCustomObject]@{ File = $lf; Label = $lf.Name })
+        }
+    }
+    if ($logEntries.Count -gt 0) {
         $null = $sb.AppendLine("### EspoCRM Log Excerpt (tail $LogTailLines lines)")
         $null = $sb.AppendLine('')
-        foreach ($lf in $logFiles) {
-            $tail = @(Get-Content -LiteralPath $lf.FullName -Tail $LogTailLines -ErrorAction SilentlyContinue)
-            $null = $sb.AppendLine("#### ``$($lf.Name)``")
+        foreach ($entry in $logEntries) {
+            $tail = @(Get-Content -LiteralPath $entry.File.FullName -Tail $LogTailLines -ErrorAction SilentlyContinue)
+            $null = $sb.AppendLine("#### ``$($entry.Label)``")
             $null = $sb.AppendLine('')
             $logBody = if ($tail.Count -gt 0) { ($tail -join "`n") } else { '(empty log file)' }
             Append-MdCodeBlock -Builder $sb -Language 'log' -Text $logBody

@@ -300,18 +300,24 @@ abstract class BaseTestCase extends TestCase
     {
         $isNotClean = $this->isNotCleanTest();
 
-        if (
-            !$isNotClean &&
-            $this->transactionManager?->isStarted()
-        ) {
-            try {
-                $this->transactionManager->rollback();
-            } catch (Exception) {}
+        if (!$isNotClean) {
+            if ($this->transactionManager?->isStarted()) {
+                try {
+                    while ($this->transactionManager->isStarted()) {
+                        $this->transactionManager->rollback();
+                    }
+                } catch (Exception) {
+                    // Implicit-commit DDL (e.g., ALTER/CREATE TABLE inside a test) invalidates the clean DB state.
+                    Registry::$isCleanAndReady = false;
+                }
+            } else {
+                Registry::$isCleanAndReady = false;
+            }
         }
 
         $this->transactionManager = null;
 
-        $this->espoTester->terminate();
+        $this->espoTester?->terminate();
         $this->espoTester = null;
         $this->espoApplication = null;
 
@@ -401,7 +407,7 @@ abstract class BaseTestCase extends TestCase
 
     private function isNotCleanTest(): bool
     {
-        if ($this->dataFile || $this->pathToFiles || $this->initData) {
+        if ($this->dataFile || $this->pathToFiles || $this->initData || $this->espoTester?->hasDataToLoad()) {
             return true;
         }
 

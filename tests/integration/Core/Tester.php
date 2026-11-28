@@ -87,7 +87,101 @@ class Tester
 
     public function __construct(array $params)
     {
+        $this->installPath = $this->resolveInstallPath();
+        $this->configPath = $this->resolveConfigPath();
         $this->params = $this->normalizeParams($params);
+    }
+
+    private function resolveInstallPath(): string
+    {
+        $envPath = getenv('TEST_INSTALL_PATH');
+
+        if ($envPath === false || $envPath === '') {
+            return $this->installPath;
+        }
+
+        $trimmed = trim($envPath);
+
+        if ($trimmed === '') {
+            throw new RuntimeException('Invalid TEST_INSTALL_PATH: path must not be empty.');
+        }
+
+        if (preg_match('/[\s\x00-\x1F"\'\`$;|&<>!*?:%]/', $trimmed) === 1) {
+            throw new RuntimeException("Invalid TEST_INSTALL_PATH '$envPath': contains disallowed characters.");
+        }
+
+        $normalized = rtrim(str_replace('\\', '/', $trimmed), '/');
+
+        if (
+            $normalized === '' ||
+            str_starts_with($normalized, '/') ||
+            preg_match('/^[A-Za-z]:/', $normalized) === 1
+        ) {
+            throw new RuntimeException("Invalid TEST_INSTALL_PATH '$envPath': must be a relative path.");
+        }
+
+        foreach (explode('/', $normalized) as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                throw new RuntimeException("Invalid TEST_INSTALL_PATH '$envPath': unsafe path segment.");
+            }
+        }
+
+        if (!str_starts_with($normalized, 'build/')) {
+            throw new RuntimeException("Invalid TEST_INSTALL_PATH '$envPath': must be located under 'build/'.");
+        }
+
+        return $normalized;
+    }
+
+    private function resolveConfigPath(): string
+    {
+        $envPath = getenv('TEST_CONFIG_PATH');
+
+        if ($envPath === false || $envPath === '') {
+            return $this->configPath;
+        }
+
+        $trimmed = trim($envPath);
+
+        if ($trimmed === '') {
+            throw new RuntimeException('Invalid TEST_CONFIG_PATH: path must not be empty.');
+        }
+
+        if (preg_match('/[\x00-\x1F*?]/', $trimmed) === 1) {
+            throw new RuntimeException("Invalid TEST_CONFIG_PATH '$envPath': contains disallowed characters.");
+        }
+
+        $normalized = str_replace('\\', '/', $trimmed);
+
+        if (preg_match('/^[A-Za-z]:(?!\/)/', $normalized) === 1) {
+            throw new RuntimeException("Invalid TEST_CONFIG_PATH '$envPath': drive-relative paths are not allowed.");
+        }
+
+        if (str_ends_with($normalized, '/')) {
+            throw new RuntimeException("Invalid TEST_CONFIG_PATH '$envPath': must be a file path.");
+        }
+
+        $pathForSegmentCheck = preg_replace('/^(?:[A-Za-z]:\/|\/+)/', '', $normalized) ?? $normalized;
+
+        if ($pathForSegmentCheck === '' || str_contains($pathForSegmentCheck, ':')) {
+            throw new RuntimeException("Invalid TEST_CONFIG_PATH '$envPath': invalid path format.");
+        }
+
+        $segments = explode('/', $pathForSegmentCheck);
+
+        foreach ($segments as $segment) {
+            if ($segment === '..') {
+                throw new RuntimeException("Invalid TEST_CONFIG_PATH '$envPath': '..' segments are not allowed.");
+            }
+        }
+
+        $leaf = end($segments);
+
+        if ($leaf === '' || $leaf === '.') {
+            throw new RuntimeException("Invalid TEST_CONFIG_PATH '$envPath': must be a file path.");
+        }
+
+        return $normalized;
     }
 
     private function normalizeParams(array $params): array
@@ -249,9 +343,24 @@ class Tester
 
     private function changeDirToBase(): void
     {
-        $installPath = str_replace('/', DIRECTORY_SEPARATOR, $this->installPath);
+        $cwd = getcwd();
 
-        $baseDir = str_replace(DIRECTORY_SEPARATOR . $installPath, '', getcwd());
+        if ($cwd === false) {
+            return;
+        }
+
+        $suffix = DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $this->installPath);
+
+        $matchesSuffix = str_ends_with($cwd, $suffix) ||
+            (DIRECTORY_SEPARATOR === '\\' && str_ends_with(strtolower($cwd), strtolower($suffix)));
+
+        $baseDir = ($matchesSuffix && strlen($cwd) > strlen($suffix))
+            ? substr($cwd, 0, -strlen($suffix))
+            : $cwd;
+
+        if (DIRECTORY_SEPARATOR === '\\' && preg_match('/^[A-Za-z]:$/', $baseDir) === 1) {
+            $baseDir .= DIRECTORY_SEPARATOR;
+        }
 
         chdir($baseDir);
         set_include_path($baseDir);
@@ -263,6 +372,8 @@ class Tester
 
         if ($this->getParam('fullReset')) {
             $this->setLastModifiedTime(null);
+            Registry::$isCleanAndReady = false;
+            Registry::$cleanSnapshot = null;
         }
     }
 
@@ -291,6 +402,34 @@ class Tester
 
         if (isset($configData['siteUrl'])) {
             $this->params['siteUrl'] = $configData['siteUrl'];
+        }
+
+        $snapshotKey = $this->buildCleanSnapshotKey($latestEspoDir, $configData);
+
+        if (
+            getenv('TEST_DISABLE_CLEAN_SNAPSHOT') !== '1' &&
+            Registry::$isCleanAndReady &&
+            !$this->getParam('fullReset') &&
+            Registry::$cleanSnapshot !== null &&
+            Registry::$cleanSnapshot['key'] === $snapshotKey &&
+            file_exists($this->installPath . '/bootstrap.php')
+        ) {
+            if ($this->restoreCleanSnapshot($fileManager, Registry::$cleanSnapshot['files'])) {
+                Utils::fixUndefinedVariables();
+
+                chdir($this->installPath);
+                set_include_path($this->installPath);
+
+                if (!Registry::$isNamespaceConfigured) {
+                    $this->configureNamespace();
+                }
+
+                return;
+            }
+
+            // Snapshot restoration failed (e.g. transient Windows lock) — fall back to full install.
+            Registry::$isCleanAndReady = false;
+            Registry::$cleanSnapshot = null;
         }
 
         if (!file_exists($this->installPath)) {
@@ -338,9 +477,127 @@ class Tester
         $installer->setSuccess();
 
         Registry::$isCleanAndReady = true;
+        $capturedFiles = $this->captureCleanSnapshotFiles();
+        Registry::$cleanSnapshot = $capturedFiles !== null
+            ? [
+                'key' => $snapshotKey,
+                'files' => $capturedFiles,
+            ]
+            : null;
 
         if (!Registry::$isNamespaceConfigured) {
             $this->configureNamespace();
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $configData
+     */
+    private function buildCleanSnapshotKey(string $latestEspoDir, array $configData): string
+    {
+        $appPath = $latestEspoDir . '/application';
+        $appMtime = file_exists($appPath) ? (string) filemtime($appPath) : '0';
+
+        $normalizedConfig = $configData;
+        unset($normalizedConfig['lastModifiedTime']);
+        ksort($normalizedConfig);
+
+        return hash('sha256', $this->installPath . '|' . $latestEspoDir . '|' . $appMtime . '|' . json_encode($normalizedConfig));
+    }
+
+    /**
+     * Captures clean post-install config/marker files (called while CWD is $this->installPath).
+     * Returns null if any required file cannot be read so incomplete snapshots are never cached.
+     *
+     * @return ?array<string, string>
+     */
+    private function captureCleanSnapshotFiles(): ?array
+    {
+        $files = [];
+
+        $candidates = [
+            'install/config.php',
+        ];
+
+        if (is_dir('data')) {
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator('data', \FilesystemIterator::SKIP_DOTS),
+                \RecursiveIteratorIterator::LEAVES_ONLY
+            );
+
+            foreach ($iterator as $fileInfo) {
+                if (!$fileInfo->isFile()) {
+                    continue;
+                }
+
+                $relPath = str_replace('\\', '/', $fileInfo->getPathname());
+
+                if (str_starts_with($relPath, 'data/cache/') || str_starts_with($relPath, 'data/logs/')) {
+                    continue;
+                }
+
+                $candidates[] = $relPath;
+            }
+        }
+
+        foreach (array_unique($candidates) as $relPath) {
+            if (!is_file($relPath)) {
+                return null;
+            }
+
+            $contents = file_get_contents($relPath);
+
+            if ($contents === false) {
+                return null;
+            }
+
+            $files[$relPath] = $contents;
+        }
+
+        if (!isset($files['data/config.php'], $files['install/config.php'])) {
+            return null;
+        }
+
+        return $files;
+    }
+
+    /**
+     * Restores clean post-install config/marker files (called while CWD is repo root).
+     *
+     * @param array<string, string> $files
+     */
+    private function restoreCleanSnapshot(FileManager $fileManager, array $files): bool
+    {
+        try {
+            $cleaned = $fileManager->removeInDir($this->installPath . '/data') &&
+                $fileManager->removeInDir($this->installPath . '/custom/Espo/Custom') &&
+                $fileManager->removeInDir($this->installPath . '/client/custom');
+
+            $installConfigPath = $this->installPath . '/install/config.php';
+
+            if (file_exists($installConfigPath)) {
+                $cleaned = $cleaned && $fileManager->unlink($installConfigPath);
+            }
+
+            if (!$cleaned) {
+                return false;
+            }
+
+            foreach ($files as $relPath => $contents) {
+                $targetPath = $this->installPath . '/' . $relPath;
+
+                if (!$fileManager->putContents($targetPath, $contents)) {
+                    return false;
+                }
+
+                if (str_ends_with($targetPath, '.php') && function_exists('opcache_invalidate')) {
+                    @opcache_invalidate($targetPath, true);
+                }
+            }
+
+            return true;
+        } catch (\Throwable) {
+            return false;
         }
     }
 
@@ -437,6 +694,10 @@ class Tester
         }
 
         if ($fullReset) {
+            if ($this->mirrorWithWindowsRobocopy($latestEspoDir, $this->installPath)) {
+                return;
+            }
+
             if ($this->isShellEnabled()) {
                 shell_exec('rm -rf "' . $this->installPath . '"');
                 shell_exec('cp -r "' . $latestEspoDir . '" "' . $this->installPath . '"');
@@ -454,23 +715,33 @@ class Tester
         $fileManager->unlink($this->installPath . '/install/config.php');
     }
 
+    public function hasDataToLoad(): bool
+    {
+        return (!empty($this->params['pathToFiles']) && file_exists($this->params['pathToFiles'])) ||
+            (!empty($this->params['dataFile']) && file_exists($this->params['dataFile'])) ||
+            !empty($this->params['initData']);
+    }
+
     public function loadData(): void
     {
         $applyChanges = false;
 
         if (!empty($this->params['pathToFiles']) && file_exists($this->params['pathToFiles'])) {
+            Registry::$isCleanAndReady = false;
             $this->getDataLoader()->loadFiles($this->params['pathToFiles']);
 
             $this->getApplication(true)->run(Rebuild::class);
         }
 
         if (!empty($this->params['dataFile']) && file_exists($this->params['dataFile'])) {
+            Registry::$isCleanAndReady = false;
             $this->getDataLoader()->loadData($this->params['dataFile']);
 
             $applyChanges = true;
         }
 
         if (!empty($this->params['initData'])) {
+            Registry::$isCleanAndReady = false;
             $this->getDataLoader()->setData($this->params['initData']);
 
             $applyChanges = true;
@@ -574,6 +845,49 @@ class Tester
     public function normalizePath($path): string
     {
         return $this->getParam('testDataPath') . '/' . $path;
+    }
+
+    private function mirrorWithWindowsRobocopy(string $sourceDir, string $destDir): bool
+    {
+        if (DIRECTORY_SEPARATOR !== '\\' || !function_exists('proc_open')) {
+            return false;
+        }
+
+        $srcWin = str_replace('/', '\\', $sourceDir);
+        $dstWin = str_replace('/', '\\', $destDir);
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['file', 'NUL', 'w'],
+            2 => ['file', 'NUL', 'w'],
+        ];
+
+        $cmd = [
+            'robocopy.exe',
+            $srcWin,
+            $dstWin,
+            '/MIR',
+            '/MT:8',
+            '/NFL',
+            '/NDL',
+            '/NJH',
+            '/NJS',
+            '/NP',
+            '/R:2',
+            '/W:1',
+        ];
+
+        $proc = @proc_open($cmd, $descriptors, $pipes);
+
+        if (!is_resource($proc)) {
+            return false;
+        }
+
+        fclose($pipes[0]);
+
+        $exitCode = proc_close($proc);
+
+        return $exitCode >= 0 && $exitCode < 8;
     }
 
     private function isShellEnabled(): bool

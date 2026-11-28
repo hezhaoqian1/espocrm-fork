@@ -653,11 +653,26 @@ function Start-QaMariaDb {
 
     $toIniPath = {
         param([string]$PathValue)
-        return $PathValue.Replace('\', '/')
+        if ([string]::IsNullOrWhiteSpace($PathValue)) {
+            throw 'Unsafe MariaDB INI path value: path must not be empty.'
+        }
+        if ($PathValue -match '[\r\n"]') {
+            throw "Unsafe MariaDB INI path value containing CR/LF or double-quote: '$PathValue'"
+        }
+        $normalized = $PathValue.Replace('\', '/')
+        if ($normalized -match '[\s#;'']') {
+            return '"{0}"' -f $normalized
+        }
+        return $normalized
     }
 
     $startAttempt = {
-        param([bool]$IncludeTimezoneFlag)
+        param(
+            [bool]$IncludeTimezoneFlag,
+            [bool]$IncludePerfTuning
+        )
+
+        Remove-Item -LiteralPath $errorLog, $stdoutLog, $stderrLog, $pidFile -Force -ErrorAction SilentlyContinue
 
         # Write a dedicated per-port defaults-file so 3307 can never inherit 3306's my.ini.
         $iniLines = [System.Collections.Generic.List[string]]::new()
@@ -675,6 +690,18 @@ function Start-QaMariaDb {
             $iniLines.Add('default-time-zone=+00:00')
         }
         $iniLines.Add('max-allowed-packet=64M')
+        if ($IncludePerfTuning) {
+            # Ephemeral QA test-DB InnoDB tuning: 100% real MariaDB InnoDB SQL/DDL/transactions/locks/constraints,
+            # skipping only power-loss disk fsyncs for disposable QA schemas dropped every run.
+            $iniLines.Add('innodb-flush-log-at-trx-commit=0')
+            $iniLines.Add('innodb-doublewrite=0')
+            $iniLines.Add('innodb-flush-neighbors=0')
+            $iniLines.Add('skip-log-bin')
+            $iniLines.Add('innodb-buffer-pool-size=256M')
+            $iniLines.Add('innodb-log-file-size=128M')
+            $iniLines.Add('table-open-cache=1024')
+            $iniLines.Add('table-definition-cache=1024')
+        }
         $iniLines.Add("log-error=$(& $toIniPath $errorLog)")
         $iniLines.Add("pid-file=$(& $toIniPath $pidFile)")
         [System.IO.File]::WriteAllText($defaultsFile, (($iniLines -join "`r`n") + "`r`n"), [System.Text.UTF8Encoding]::new($false))
@@ -692,24 +719,36 @@ function Start-QaMariaDb {
             -RedirectStandardError $stderrLog
     }
 
-    $proc = & $startAttempt $true
+    $includeTz = $true
+    $includePerfTuning = $true
+    $proc = & $startAttempt $includeTz $includePerfTuning
     $retriedWithoutTz = $false
+    $retriedWithoutTuning = $false
     $lastPingError = ''
     $deadline = [DateTime]::UtcNow.AddSeconds($StartupTimeoutSeconds)
 
     while ([DateTime]::UtcNow -lt $deadline) {
         if ($proc.HasExited) {
-            $errText = ''
-            if (Test-Path -LiteralPath $errorLog) {
-                $errText = (Get-Content -LiteralPath $errorLog -Raw -ErrorAction SilentlyContinue)
-            }
-            if (-not $retriedWithoutTz -and $errText -match 'time.zone') {
+            $errText = if (Test-Path -LiteralPath $errorLog) { Get-Content -LiteralPath $errorLog -Raw -ErrorAction SilentlyContinue } else { '' }
+            $stderrText = if (Test-Path -LiteralPath $stderrLog) { Get-Content -LiteralPath $stderrLog -Raw -ErrorAction SilentlyContinue } else { '' }
+            $combinedErr = "$errText`n$stderrText"
+
+            if (-not $retriedWithoutTz -and $combinedErr -match 'time.zone') {
                 $retriedWithoutTz = $true
-                $proc = & $startAttempt $false
+                $includeTz = $false
+                try { $proc.Dispose() } catch {}
+                $proc = & $startAttempt $includeTz $includePerfTuning
                 Start-Sleep -Milliseconds 300
                 continue
             }
-            $stderrText = if (Test-Path -LiteralPath $stderrLog) { Get-Content -LiteralPath $stderrLog -Raw -ErrorAction SilentlyContinue } else { '' }
+            if (-not $retriedWithoutTuning -and $combinedErr -match '(?i)(unknown variable|unknown option|ambiguous option|innodb|log[-_]bin|table[-_]open[-_]cache|table[-_]definition[-_]cache|ib_logfile)') {
+                $retriedWithoutTuning = $true
+                $includePerfTuning = $false
+                try { $proc.Dispose() } catch {}
+                $proc = & $startAttempt $includeTz $includePerfTuning
+                Start-Sleep -Milliseconds 300
+                continue
+            }
             throw "MariaDB exited prematurely with code $($proc.ExitCode).`nError log ($errorLog):`n$errText`nStderr:`n$stderrText"
         }
 
@@ -719,17 +758,18 @@ function Start-QaMariaDb {
                 $pingText = (@($ping) -join '').Trim()
                 if ($pingText -eq '1') {
                     return [PSCustomObject]@{
-                        Process    = $proc
-                        Pid        = $proc.Id
-                        Host       = '127.0.0.1'
-                        Port       = $Port
-                        DataDir      = $DataDir
-                        DefaultsFile = $defaultsFile
-                        ErrorLog     = $errorLog
-                        DbUser     = $DbUser
-                        DbPassword = $DbPassword
-                        Toolchain  = $Toolchain
-                        Managed    = $true
+                        Process           = $proc
+                        Pid               = $proc.Id
+                        Host              = '127.0.0.1'
+                        Port              = $Port
+                        DataDir           = $DataDir
+                        DefaultsFile      = $defaultsFile
+                        ErrorLog          = $errorLog
+                        DbUser            = $DbUser
+                        DbPassword        = $DbPassword
+                        Toolchain         = $Toolchain
+                        Managed           = $true
+                        PerfTuningEnabled = $includePerfTuning
                     }
                 }
                 $lastPingError = "Unexpected SELECT 1 response: '$pingText'"
@@ -1298,4 +1338,498 @@ function Save-QaFailureArtifacts {
     [System.IO.File]::WriteAllText((Join-Path $artifactDir 'manifest.json'), $manifestJson, [System.Text.UTF8Encoding]::new($false))
 
     return $artifactDir
+}
+
+function ConvertTo-QaRelativePathKey {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string]$RepoRoot
+    )
+
+    $rootNorm = [System.IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/').Replace('\', '/')
+    $fileNorm = $FilePath.Replace('\', '/')
+
+    if ($fileNorm.StartsWith($rootNorm + '/', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $fileNorm.Substring($rootNorm.Length + 1).ToLowerInvariant()
+    }
+
+    $idx = $fileNorm.IndexOf('/tests/', [System.StringComparison]::OrdinalIgnoreCase)
+    if ($idx -ge 0) {
+        return $fileNorm.Substring($idx + 1).ToLowerInvariant()
+    }
+    if ($fileNorm.StartsWith('tests/', [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $fileNorm.ToLowerInvariant()
+    }
+
+    return $fileNorm.TrimStart('/').ToLowerInvariant()
+}
+
+function Get-QaDiscoveredTestFiles {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string[]]$TargetPaths
+    )
+
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $entries = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($target in @($TargetPaths)) {
+        if ([string]::IsNullOrWhiteSpace($target)) {
+            continue
+        }
+        $fullPath = if ([System.IO.Path]::IsPathRooted($target)) {
+            [System.IO.Path]::GetFullPath($target)
+        }
+        else {
+            [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $target))
+        }
+
+        if (-not (Test-Path -LiteralPath $fullPath)) {
+            throw "Test target path not found: '$target' (resolved to '$fullPath')."
+        }
+
+        if (Test-Path -LiteralPath $fullPath -PathType Leaf) {
+            if ($seen.Add($fullPath)) {
+                $entries.Add([PSCustomObject]@{
+                    FullPath = $fullPath
+                    RelKey   = ConvertTo-QaRelativePathKey -FilePath $fullPath -RepoRoot $RepoRoot
+                })
+            }
+        }
+        else {
+            $found = @(Get-ChildItem -LiteralPath $fullPath -Recurse -File -Filter '*Test.php')
+            foreach ($f in $found) {
+                $norm = [System.IO.Path]::GetFullPath($f.FullName)
+                if ($seen.Add($norm)) {
+                    $entries.Add([PSCustomObject]@{
+                        FullPath = $norm
+                        RelKey   = ConvertTo-QaRelativePathKey -FilePath $norm -RepoRoot $RepoRoot
+                    })
+                }
+            }
+        }
+    }
+
+    $sorted = @($entries | Sort-Object -Property RelKey | ForEach-Object { $_.FullPath })
+    return $sorted
+}
+
+function Resolve-QaLatestTimingBaselineJunit {
+    param(
+        [string]$ExplicitPath = '',
+        [string]$RunsRoot = (Get-QaDefaults).RunsRoot,
+        [string]$ExcludeDir = ''
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        if (Test-Path -LiteralPath $ExplicitPath -PathType Leaf) {
+            return @((Resolve-Path -LiteralPath $ExplicitPath).Path)
+        }
+        if (Test-Path -LiteralPath $ExplicitPath -PathType Container) {
+            $allDirFiles = @(Get-ChildItem -LiteralPath $ExplicitPath -File -Filter 'junit-*.xml' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Length -gt 0 } |
+                Sort-Object Name)
+            if ($allDirFiles.Count -eq 0) {
+                throw "Timing baseline directory contains no non-empty junit-*.xml files: '$ExplicitPath'"
+            }
+            # Prioritize canonical integration JUnit files ahead of repeat/other files so first-wins merge is accurate.
+            $ordered = [System.Collections.Generic.List[string]]::new()
+            $seenExplicit = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($pred in @(
+                { param($f) $f.Name -match '^junit-integration(?:-w\d+)?\.xml$' },
+                { param($f) $f.Name -match '^junit-integration-run1(?:-w\d+)?\.xml$' },
+                { param($f) $true }
+            )) {
+                foreach ($f in @($allDirFiles | Where-Object { & $pred $_ })) {
+                    if ($seenExplicit.Add($f.FullName)) {
+                        $ordered.Add($f.FullName)
+                    }
+                }
+            }
+            return @($ordered)
+        }
+        throw "Timing baseline JUnit path not found: '$ExplicitPath'"
+    }
+
+    if ([string]::IsNullOrWhiteSpace($RunsRoot) -or -not (Test-Path -LiteralPath $RunsRoot -PathType Container)) {
+        return @()
+    }
+
+    $excludeNorm = if (-not [string]::IsNullOrWhiteSpace($ExcludeDir)) {
+        [System.IO.Path]::GetFullPath($ExcludeDir).TrimEnd('\', '/')
+    }
+    else {
+        ''
+    }
+
+    $candidates = @(Get-ChildItem -LiteralPath $RunsRoot -Recurse -File -Filter 'junit-integration*.xml' -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.Length -gt 0 -and (
+                [string]::IsNullOrWhiteSpace($excludeNorm) -or
+                -not ([System.IO.Path]::GetFullPath($_.DirectoryName).TrimEnd('\', '/') -ieq $excludeNorm)
+            )
+        })
+    if ($candidates.Count -eq 0) {
+        return @()
+    }
+
+    $groups = @($candidates | Group-Object -Property DirectoryName | Sort-Object -Descending -Property {
+        ($_.Group | Measure-Object -Property LastWriteTimeUtc -Maximum).Maximum
+    })
+
+    $selectedFiles = [System.Collections.Generic.List[string]]::new()
+    $maxGroupsToScan = 10
+    $groupsScanned = 0
+
+    foreach ($grp in $groups) {
+        if ($groupsScanned -ge $maxGroupsToScan) {
+            break
+        }
+        $groupsScanned++
+
+        $files = @($grp.Group)
+        $chosen = @($files | Where-Object { $_.Name -match '^junit-integration(?:-w\d+)?\.xml$' } | Sort-Object Name)
+        if ($chosen.Count -eq 0) {
+            $chosen = @($files | Where-Object { $_.Name -match '^junit-integration-run1(?:-w\d+)?\.xml$' } | Sort-Object Name)
+        }
+        if ($chosen.Count -eq 0) {
+            $chosen = @($files | Sort-Object Name)
+        }
+
+        $validInGroup = [System.Collections.Generic.List[object]]::new()
+        $groupDistinctKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+        foreach ($f in $chosen) {
+            try {
+                $rawXml = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8
+                if ([string]::IsNullOrWhiteSpace($rawXml)) {
+                    continue
+                }
+                $doc = [System.Xml.XmlDocument]::new()
+                $doc.XmlResolver = $null
+                $doc.LoadXml($rawXml)
+                if ($null -eq $doc.DocumentElement -or $doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
+                    continue
+                }
+                $tcNodes = @($doc.SelectNodes('//testcase'))
+                if ($tcNodes.Count -eq 0) {
+                    continue
+                }
+                foreach ($tc in $tcNodes) {
+                    $k = if ($tc.Attributes['file'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['file'].Value)) {
+                        [string]$tc.Attributes['file'].Value
+                    }
+                    elseif ($tc.Attributes['classname'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['classname'].Value)) {
+                        [string]$tc.Attributes['classname'].Value
+                    }
+                    else {
+                        ''
+                    }
+                    if (-not [string]::IsNullOrWhiteSpace($k)) {
+                        $null = $groupDistinctKeys.Add($k)
+                    }
+                }
+                $validInGroup.Add($f)
+            }
+            catch {
+                # Skip corrupt/partial XML so it cannot poison auto-discovered timing baselines.
+                continue
+            }
+        }
+
+        foreach ($vf in $validInGroup) {
+            $selectedFiles.Add($vf.FullName)
+        }
+
+        # Stop once we have included a healthy, full-coverage integration run (neither a tiny filtered run
+        # nor an incomplete 1-of-N shard run).
+        $shardFilesInGroup = @($validInGroup | Where-Object { $_.Name -match '-w\d+\.xml$' })
+        $isIncompleteShard = ($shardFilesInGroup.Count -eq 1 -and $validInGroup.Count -eq 1)
+        if (-not $isIncompleteShard -and $groupDistinctKeys.Count -ge 50) {
+            break
+        }
+    }
+
+    return @($selectedFiles)
+}
+
+function Get-QaJunitFileTimings {
+    param(
+        [string[]]$JunitFiles = @(),
+        [Parameter(Mandatory = $true)][string]$RepoRoot
+    )
+
+    $timings = @{}
+    $parsedSources = [System.Collections.Generic.List[string]]::new()
+    $warnings = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($jf in @($JunitFiles)) {
+        if ([string]::IsNullOrWhiteSpace($jf) -or -not (Test-Path -LiteralPath $jf -PathType Leaf)) {
+            continue
+        }
+        try {
+            $rawXml = Get-Content -LiteralPath $jf -Raw -Encoding UTF8
+            if ([string]::IsNullOrWhiteSpace($rawXml)) {
+                $warnings.Add("Skipped empty baseline JUnit file '$jf'.")
+                continue
+            }
+
+            $doc = [System.Xml.XmlDocument]::new()
+            $doc.XmlResolver = $null
+            $doc.LoadXml($rawXml)
+            if ($null -eq $doc.DocumentElement -or $doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
+                $warnings.Add("Skipped non-JUnit XML baseline file '$jf'.")
+                continue
+            }
+
+            $fileTimingsInThisDoc = @{}
+            $tcNodes = @($doc.SelectNodes('//testcase'))
+            foreach ($tc in $tcNodes) {
+                $tcTime = 0.0
+                if ($tc.Attributes['time']) {
+                    [double]::TryParse(
+                        [string]$tc.Attributes['time'].Value,
+                        [System.Globalization.NumberStyles]::Float,
+                        [System.Globalization.CultureInfo]::InvariantCulture,
+                        [ref]$tcTime
+                    ) | Out-Null
+                }
+                if ($tcTime -lt 0.0) {
+                    $tcTime = 0.0
+                }
+
+                $relKey = ''
+                if ($tc.Attributes['file'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['file'].Value)) {
+                    $relKey = ConvertTo-QaRelativePathKey -FilePath ([string]$tc.Attributes['file'].Value) -RepoRoot $RepoRoot
+                }
+                elseif ($null -ne $tc.ParentNode -and $tc.ParentNode.Attributes -and $tc.ParentNode.Attributes['file'] -and -not [string]::IsNullOrWhiteSpace($tc.ParentNode.Attributes['file'].Value)) {
+                    $relKey = ConvertTo-QaRelativePathKey -FilePath ([string]$tc.ParentNode.Attributes['file'].Value) -RepoRoot $RepoRoot
+                }
+                elseif ($tc.Attributes['classname'] -and -not [string]::IsNullOrWhiteSpace($tc.Attributes['classname'].Value)) {
+                    $clsPath = ([string]$tc.Attributes['classname'].Value).Replace('.', '/').Replace('\', '/').TrimStart('/')
+                    if ($clsPath.StartsWith('integration/', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $clsPath = "tests/$clsPath"
+                    }
+                    $relKey = ($clsPath + '.php').ToLowerInvariant()
+                }
+
+                if (-not [string]::IsNullOrWhiteSpace($relKey)) {
+                    if ($fileTimingsInThisDoc.ContainsKey($relKey)) {
+                        $fileTimingsInThisDoc[$relKey] = [double]$fileTimingsInThisDoc[$relKey] + $tcTime
+                    }
+                    else {
+                        $fileTimingsInThisDoc[$relKey] = $tcTime
+                    }
+                }
+            }
+
+            foreach ($k in $fileTimingsInThisDoc.Keys) {
+                # Prefer the first/latest value per file rather than summing duplicates across repeated files.
+                if (-not $timings.ContainsKey($k)) {
+                    $timings[$k] = [double]$fileTimingsInThisDoc[$k]
+                }
+            }
+            $parsedSources.Add($jf)
+        }
+        catch {
+            $warnings.Add("Failed to parse baseline JUnit file '$jf': $($_.Exception.Message)")
+        }
+    }
+
+    return [PSCustomObject]@{
+        Timings      = $timings
+        MatchedFiles = $timings.Count
+        SourceFiles  = @($parsedSources)
+        Warnings     = @($warnings)
+    }
+}
+
+function Measure-QaColdTestFileWeight {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string]$RelKey
+    )
+
+    $bytes = 0L
+    $methodCount = 1
+    $hasHeavyMarker = $false
+
+    try {
+        $item = Get-Item -LiteralPath $FilePath -ErrorAction Stop
+        $bytes = $item.Length
+        $text = [System.IO.File]::ReadAllText($FilePath, [System.Text.Encoding]::UTF8)
+        $methodMatches = [regex]::Matches($text, '(?m)\bfunction\s+test\w*\s*\(')
+        if ($methodMatches.Count -gt 0) {
+            $methodCount = $methodMatches.Count
+        }
+        if ($text -match '(NoTransaction|fullReset\s*\(|->rebuild\s*\()') {
+            $hasHeavyMarker = $true
+        }
+    }
+    catch {
+        # Keep conservative fallback weight if file cannot be inspected.
+    }
+
+    $weight = ($methodCount * 1.1) + (($bytes / 4096.0) * 0.4)
+    if ($hasHeavyMarker) {
+        $weight += 3.0
+    }
+    if ($RelKey -match '(^|/)(upgrade|fulltextindex|database/fields|fieldmanager|globalsearch|account)/|(acltest|formulatest|fieldvalidationtest|linktest|importexportregressiontest|authenticationtest)\.php$') {
+        $weight += 6.0
+    }
+
+    return [Math]::Max(0.5, [Math]::Round($weight, 3))
+}
+
+function Split-QaTestFilesLpt {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$TestFiles,
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [ValidateRange(1, 16)][int]$ShardCount = 2,
+        [hashtable]$TimingMap = @{}
+    )
+
+    $weightedItems = [System.Collections.Generic.List[object]]::new()
+    $baselineMatchedCount = 0
+    $fallbackCount = 0
+
+    foreach ($filePath in @($TestFiles)) {
+        if ([string]::IsNullOrWhiteSpace($filePath)) { continue }
+        $relKey = ConvertTo-QaRelativePathKey -FilePath $filePath -RepoRoot $RepoRoot
+        if ($null -ne $TimingMap -and $TimingMap.ContainsKey($relKey) -and [double]$TimingMap[$relKey] -gt 0.0) {
+            $weight = [double]$TimingMap[$relKey]
+            $source = 'baseline'
+            $baselineMatchedCount++
+        }
+        else {
+            $weight = Measure-QaColdTestFileWeight -FilePath $filePath -RelKey $relKey
+            $source = 'heuristic'
+            $fallbackCount++
+        }
+
+        $weightedItems.Add([PSCustomObject]@{
+            FullPath = $filePath
+            RelKey   = $relKey
+            Weight   = $weight
+            Source   = $source
+        })
+    }
+
+    # LPT order: heaviest files first, deterministic alphabetical tie-breaker.
+    $orderedItems = @($weightedItems | Sort-Object -Property @(
+        @{ Expression = { $_.Weight }; Descending = $true },
+        @{ Expression = { $_.RelKey }; Descending = $false }
+    ))
+
+    $buckets = [System.Collections.Generic.List[object]]::new()
+    for ($i = 0; $i -lt $ShardCount; $i++) {
+        $buckets.Add([PSCustomObject]@{
+            Index                = ($i + 1)
+            Entries              = [System.Collections.Generic.List[object]]::new()
+            PredictedSeconds     = 0.0
+            BaselineMatchedCount = 0
+            FallbackCount        = 0
+        })
+    }
+
+    foreach ($item in $orderedItems) {
+        $targetIdx = 0
+        $minWeight = $buckets[0].PredictedSeconds
+        for ($i = 1; $i -lt $ShardCount; $i++) {
+            if ($buckets[$i].PredictedSeconds -lt $minWeight) {
+                $minWeight = $buckets[$i].PredictedSeconds
+                $targetIdx = $i
+            }
+        }
+        $buckets[$targetIdx].Entries.Add($item)
+        $buckets[$targetIdx].PredictedSeconds += $item.Weight
+        if ($item.Source -eq 'baseline') {
+            $buckets[$targetIdx].BaselineMatchedCount++
+        }
+        else {
+            $buckets[$targetIdx].FallbackCount++
+        }
+    }
+
+    $shards = [System.Collections.Generic.List[object]]::new()
+    $totalWeight = 0.0
+    $maxWeight = 0.0
+    $minWeightFinal = [double]::MaxValue
+
+    foreach ($b in $buckets) {
+        $sortedFiles = @($b.Entries | Sort-Object -Property RelKey | ForEach-Object { $_.FullPath })
+        $pred = [Math]::Round($b.PredictedSeconds, 3)
+        $totalWeight += $pred
+        if ($pred -gt $maxWeight) { $maxWeight = $pred }
+        if ($pred -lt $minWeightFinal) { $minWeightFinal = $pred }
+        $shards.Add([PSCustomObject]@{
+            Index                = $b.Index
+            Files                = $sortedFiles
+            FileCount            = $sortedFiles.Count
+            PredictedSeconds     = $pred
+            BaselineMatchedCount = $b.BaselineMatchedCount
+            FallbackCount        = $b.FallbackCount
+        })
+    }
+
+    if ($buckets.Count -eq 0) {
+        $minWeightFinal = 0.0
+    }
+    $avgWeight = if ($ShardCount -gt 0) { $totalWeight / $ShardCount } else { 0.0 }
+    $imbalancePct = if ($avgWeight -gt 0.0) { [Math]::Round((($maxWeight - $avgWeight) / $avgWeight) * 100.0, 2) } else { 0.0 }
+
+    return [PSCustomObject]@{
+        Shards                = @($shards)
+        TotalFiles            = $orderedItems.Count
+        TotalPredictedSeconds = [Math]::Round($totalWeight, 3)
+        MaxPredictedSeconds   = [Math]::Round($maxWeight, 3)
+        MinPredictedSeconds   = [Math]::Round($minWeightFinal, 3)
+        ImbalancePercent      = $imbalancePct
+        BaselineMatchedCount  = $baselineMatchedCount
+        FallbackCount         = $fallbackCount
+    }
+}
+
+function New-QaPhpUnitShardConfig {
+    param(
+        [Parameter(Mandatory = $true)][string]$OutputPath,
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$SuiteName,
+        [Parameter(Mandatory = $true)][string[]]$TestFiles
+    )
+
+    $parentDir = Split-Path -Parent $OutputPath
+    if (-not [string]::IsNullOrWhiteSpace($parentDir)) {
+        New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+    }
+
+    $bootstrapPath = [System.IO.Path]::GetFullPath((Join-Path $RepoRoot 'vendor\autoload.php'))
+    $settings = [System.Xml.XmlWriterSettings]::new()
+    $settings.Indent = $true
+    $settings.IndentChars = '  '
+    $settings.Encoding = [System.Text.UTF8Encoding]::new($false)
+    $settings.NewLineChars = "`n"
+
+    $writer = [System.Xml.XmlWriter]::Create($OutputPath, $settings)
+    try {
+        $writer.WriteStartDocument()
+        $writer.WriteStartElement('phpunit')
+        $writer.WriteAttributeString('bootstrap', $bootstrapPath)
+        $writer.WriteAttributeString('cacheResult', 'false')
+        $writer.WriteStartElement('testsuites')
+        $writer.WriteStartElement('testsuite')
+        $writer.WriteAttributeString('name', $SuiteName)
+        foreach ($tf in @($TestFiles)) {
+            $writer.WriteElementString('file', [System.IO.Path]::GetFullPath($tf))
+        }
+        $writer.WriteEndElement() # testsuite
+        $writer.WriteEndElement() # testsuites
+        $writer.WriteEndElement() # phpunit
+        $writer.WriteEndDocument()
+    }
+    finally {
+        $writer.Dispose()
+    }
+
+    return $OutputPath
 }

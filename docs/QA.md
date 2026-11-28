@@ -13,8 +13,8 @@ QA 流水线与 `crm-core`（端口 `8080` / `3306`）完全隔离，全部临�
 | 项目 | QA 默认值 | 说明 |
 | --- | --- | --- |
 | HTTP 冒烟服务 | `127.0.0.1:8081` | 仅在安装冒烟期间短暂启动，探测完成后立即停机 |
-| MariaDB 实例 | `127.0.0.1:3307` | 独立 `mariadbd` 进程（首参显式 `--defaults-file=D:\learn-data\.tmp\espocrm-qa-mariadb-3307.ini`，客户端首参 `--no-defaults`，完全隔离 3306 配置），`finally` 可靠回收 |
-| 测试数据库 Schema | `espocrm_qa_test` | 每次集成测试前 `DROP/CREATE`（`utf8mb4_unicode_ci`） |
+| MariaDB 实例 | `127.0.0.1:3307` | 独立 `mariadbd` 进程（首参显式 `--defaults-file=D:\learn-data\.tmp\espocrm-qa-mariadb-3307.ini`，客户端首参 `--no-defaults`，完全隔离 3306 配置；启用一次性测试库专用 InnoDB 调优），`finally` 可靠回收 |
+| 测试数据库 Schema | `espocrm_qa_test`（单 Worker）<br>`espocrm_qa_test_w1` / `espocrm_qa_test_w2`（`-Workers 2`） | 每次集成测试前 `DROP/CREATE`（`utf8mb4_unicode_ci`）；双 Worker 各自独占独立 Schema、独立目录 `build/test-w{1,2}` 与独立临时配置 `TEST_CONFIG_PATH` |
 | 安装冒烟 Schema | `espocrm_qa_install` | 独立于测试库，用于验证真实 `Installer` 全流程 |
 | MariaDB 数据目录 | `D:\learn-data\.tmp\espocrm-qa-mariadb-data` | 首次启动自动初始化，不共享 `crm-core` 数据目录 |
 | 安装冒烟目录 | `D:\learn-data\.tmp\espocrm-qa-install-smoke` | 从干净构建包复制后执行真实 CLI 安装 |
@@ -83,13 +83,31 @@ pwsh -File scripts/qa/run-regression.ps1 -Suite qa-regression -Filter "ImportExp
 # 仅跑单元测试（无需启动 MariaDB）
 pwsh -File scripts/qa/run-regression.ps1 -Suite unit -SkipInstallSmoke
 
-# 全量回归（unit + integration，含 QaRegression）
-pwsh -File scripts/qa/run-regression.ps1 -Suite all -ReportPath docs/qa-report-2026-11-29.md
+# 快速研发反馈闭环（unit + qa-regression，亚分钟级）
+pwsh -File scripts/qa/run-regression.ps1 -Suite fast -SkipInstallSmoke
+
+# 仅跑重型 DDL / Upgrade / Fulltext / FieldManager 慢用例集合（可配 -Workers 2）
+pwsh -File scripts/qa/run-regression.ps1 -Suite slow -Workers 2 -SkipInstallSmoke
+
+# 按模块分组并行验证单个或多个模块（例如修改 Core 或 Tools/Record 后快速回归）
+pwsh -File scripts/qa/run-regression.ps1 -Suite integration -Module Core -Workers 2 -SkipInstallSmoke
+pwsh -File scripts/qa/run-regression.ps1 -Suite integration -Module Tools,Record -Workers 2 -SkipInstallSmoke
+
+# 全量回归（unit + 双 Worker LPT 均衡并行 integration，严格并发上限 <= 2）
+pwsh -File scripts/qa/run-regression.ps1 -Suite all -Workers 2 -ReportPath docs/qa-report-2026-11-29.md
 ```
 
 **主要参数：**
-- `-Suite`: `all` | `qa-regression` | `unit` | `integration`（默认 `all`；其中 `integration` 已包含 `tests/integration/Espo/QaRegression`）
-- `-Filter <pattern>`: 透传给 PHPUnit `--filter`
+- `-Suite`: `all` | `qa-regression` | `unit` | `integration` | `fast` | `slow`（默认 `all`）
+  - `fast`: `unit` + `qa-regression`，用于快速验证核心单测与高频缺陷回归
+  - `slow`: 集中运行最耗时的 DDL / Upgrade / FulltextIndex / Fields / FieldManager / GlobalSearch / Account / Acl / Formula / FieldValidation / Link 集成测试
+  - `integration`: 全量集成测试（已包含 `tests/integration/Espo/QaRegression`）
+- `-Module <name[,name...]>`: 可选（仅与 `-Suite integration` 或 `-Suite all` 搭配），按 `tests/integration/Espo/<Module>` 目录名（不区分大小写，支持逗号分隔或数组，如 `-Module Core`、`-Module Tools,Record`、`-Module Currency,Export`）定向运行单个或多个模块，并与 `-Workers 2` 自动 LPT 双分片并行执行。
+- `-Workers <1..2>`: 集成测试并行 Worker 数（默认 `1`，严格限制 `<= 2`）。当 `-Workers 2` 且未传 `-Filter` 时，对 `integration` / `all`（集成阶段）/ `slow` / `qa-regression` 自动执行 **LPT（Longest Processing Time first）负载均衡双分片**：
+  - 自动读取最近一次 `D:\learn-data\.tmp\espocrm-qa-runs\*\junit-integration*.xml` 历史耗时（亦可通过 `-TimingBaselineJunit <path>` 显式指定），冷启动无基线时回退至文件方法数/体积与重型目录权重估算。
+  - 每个 Worker 通过 `TEST_DATABASE_NAME=espocrm_qa_test_w{1,2}`、`TEST_INSTALL_PATH=build/test-w{1,2}` 与 `TEST_CONFIG_PATH=<runDir>\integration-config-*-w{1,2}.php` 完全隔离运行，互不争抢库、目录或 `tests/integration/config.php`；`finally` 中无条件终止残留子进程树并清理 `build/test-w{1,2}`。
+- `-TimingBaselineJunit <path>`: 可选，显式指定用于 `-Workers 2` LPT 分片估算的基线 JUnit XML 文件或目录
+- `-Filter <pattern>`: 透传给 PHPUnit `--filter`（启用 `-Filter` 时自动保持单 Worker 执行以避免空分片）
 - `-Repeat <1..20>`: 连续运行次数，>1 时自动校验跨轮次确定性
 - `-SkipInstallSmoke`: 跳过 `espocrm_qa_install` 全新安装与 HTTP 8081 冒烟
 - `-UseExistingDb`: 复用已在 `-DbHost:-DbPort` 运行的 MariaDB（不自动启停）
@@ -97,6 +115,37 @@ pwsh -File scripts/qa/run-regression.ps1 -Suite all -ReportPath docs/qa-report-2
 - `-ReportPath <path>`: 自定义 Markdown 报告输出路径（默认 `docs/qa-report-<YYYY-MM-DD>.md`）
 - `-DbHost`, `-DbPort`, `-DbUser`, `-DbPassword`, `-TestDbName`, `-InstallDbName`, `-HttpPort`
 - `-PhpBin`, `-ComposerBin`, `-MariaDbBinDir`
+
+### 2.2.1 隔离 MariaDB 3307 测试实例 InnoDB 调优说明
+
+`Start-QaMariaDb` 为独立的 3307 QA 实例生成 `D:\learn-data\.tmp\espocrm-qa-mariadb-3307.ini` 时，在保持 **100% 真实 MariaDB InnoDB SQL/DDL/事务/锁/约束语义** 的前提下，仅为每次都会重建的临时 QA 测试库关闭断电落盘 `fsync` 与 binlog，大幅降低 Windows NTFS 下高频 `Installer::rebuild()` DDL 的 I/O 开销：
+
+```ini
+innodb-flush-log-at-trx-commit=0
+innodb-doublewrite=0
+innodb-flush-neighbors=0
+skip-log-bin
+innodb-buffer-pool-size=256M
+innodb-log-file-size=128M
+table-open-cache=1024
+table-definition-cache=1024
+```
+
+> 兼容性回退：若不同版本数据库二进制不识别其中某项参数或遇到日志尺寸不兼容，`Start-QaMariaDb` 会自动降级关闭调优项并重试启动，绝不阻塞测试执行；且该配置文件仅作用于 3307 临时 QA 实例，严禁用于生产库或 3306 开发库。
+
+### 2.2.2 集成测试加速机制与同机实测基准
+
+除 3307 临时库 InnoDB 调优与 `-Workers 2` LPT 负载均衡分片外，QA 测试基座在 `tests/integration/Core/` 中实现了两项**零损真实库隔离**的提速优化（绝不 mock 数据库或跳过真实事务）：
+1. **洁净事务内存快照复用**（`Registry::$cleanSnapshot` + `Tester::install()` + `BaseTestCase::tearDown()`）：当上一个用例为洁净事务型用例、回滚成功且未在 `EntityManager` 连接上触发隐式提交 DDL 时，下一个用例直接清空 `data/`、`custom/Espo/Custom`、`client/custom` 并按字节还原洁净安装后的配置快照（自动校验清理与写入结果并失效 OPcache），跳过重复的 75 表 `INFORMATION_SCHEMA` 全量检查与 `Installer::rebuild()`；若任一用例在 `EntityManager` 连接触发隐式提交 DDL（嵌套回滚异常或事务提前结束）、调用 `reCreateApplication(reuse: false)`、带 `dataFile`/`pathToFiles`/`initData`（含约定路径 fixture）/`#[NoTransaction]` 或 `fullReset()`，自动令 `Registry::$isCleanAndReady = false` 触发完整删表重建（注：`DataManager::rebuild()` 使用独立数据库连接，因此直接调用 `DataManager::rebuild()` 的新用例仍应显式标注 `#[NoTransaction]`）。可通过环境变量 `TEST_DISABLE_CLEAN_SNAPSHOT=1` 强制关闭用于排查。
+2. **Windows 原生 `robocopy /MIR /MT:8`**（`Tester::reset()`）：`$fullReset` 场景在 Windows 下优先使用原生多线程 `robocopy /MIR` 替代 MSYS2 `rm -rf` + `cp -r`（失败自动回退原有路径）。
+
+**同机真实 MariaDB 11.4.14 实测前后对比（Windows 11 / PHP 8.4.28）：**
+
+| 范围 | 优化前（`Workers=1`） | 优化后（`Workers=2`） | 并行度 | 结果 |
+| --- | ---: | ---: | ---: | --- |
+| 最重单模块 `Core`（42 文件 / 178 用例） | 297.39s（4m 57s） | **146.28s（2m 26s）** | 2 | 178/178 PASS |
+| 第 2+3 重模块 `Tools,Record`（40 文件 / 114 用例） | 224.40s（3m 44s） | **114.26s（1m 54s）** | 2 | 114/114 PASS |
+| 全部 25 个上游模块（132 文件 / 455 用例） | 768.44s（12m 48s） | **350.46s（5m 50s）** | 2 | 455/455 PASS |
 
 ### 2.3 未修复版本失败 + 修复版本 3x 通过证明（提交门禁）
 
@@ -132,22 +181,22 @@ pwsh -File scripts/qa/generate-report.ps1 `
 ## 3. 报告与失败现场结构
 
 ### Markdown 报告（`docs/qa-report-<YYYY-MM-DD>.md`）
-- **Run Metadata**：时间、总状态、分支、Git SHA、PHP/MariaDB 版本、执行命令、失败现场路径
+- **Run Metadata**：时间、总状态、分支、Git SHA、PHP/MariaDB 版本、并行 `Workers` 数、端到端墙钟耗时（`Wall-Clock Duration`）、执行命令、失败现场路径
 - **Install & HTTP Smoke Verification**：真实安装耗时与 `adminUserId`、`/`（200）及 `/api/v1/App/user`（未认证 401 / 管理员认证 200）探活结果
 - **Suite Summary**：按套件统计 Passed / Failed / Errors / Skipped / Total / Time(s)
 - **Slowest 10 Test Cases**：耗时最慢 Top-10 用例
 - **Detailed Test Cases**：逐用例状态与耗时
-- **Failure Details**：精确断言/异常栈 + `build/test/data/logs/*.log` 尾部摘录 + 现场目录路径
+- **Failure Details**：精确断言/异常栈 + `$ArtifactDir` 中失败 Worker 的 `failed-logs-*/`（或回退 `build/test/data/logs/*.log`）尾部摘录 + 现场目录路径
 - **Commit-Gate Proof**（提供 `-ProofJson` 时）：未修复版本真实失败输出 vs 修复版本连续 3 次通过明细表
 
 ### 失败现场目录（`D:\learn-data\.tmp\espocrm-qa-artifacts\<runId>\`）
 - `manifest.json`：运行元数据与采集文件清单
 - `console.log`：完整控制台 stdout/stderr
 - `junit/*.xml`：原始 PHPUnit JUnit XML
-- `espo-test-logs/`：`build/test/data/logs/*`
+- `espo-test-logs/`、`failed-logs-*/`、`worker-*-{stdout,stderr}.log`：单/双 Worker 测试日志与失败快照
 - `espo-install-logs/`：安装冒烟目录 `data/logs/*`
 - `mariadb-error.log`：独立 MariaDB 错误日志
-- `schema-<db>.sql`：测试库（及冒烟库）`--no-data` 结构快照
+- `schema-<db>.sql`：测试库（含 `w1`/`w2` 及冒烟库）`--no-data` 结构快照
 
 ---
 
@@ -158,7 +207,7 @@ pwsh -File scripts/qa/generate-report.ps1 `
 | `composer install` 报错缺 `ext-sodium` | `composer.lock` 中 `lcobucci/jwt` 要求 `ext-sodium`，Windows PHP zip 默认未开启 | 在 `D:\learn-data\tools\php\php.ini` 取消注释 `extension=sodium`，重跑 `check-env.ps1` |
 | `Port 3307 is already in use` | 已有进程占用 3307 端口 | 运行 `Get-NetTCPConnection -LocalPort 3307` 排查；若复用已有 QA 实例可传 `-UseExistingDb`，否则换 `-DbPort` |
 | `Port 8081 is already in use` | 已有进程占用 8081 端口 | 停止占用进程或传 `-HttpPort <port>`，或使用 `-SkipInstallSmoke` |
-| 集成测试报 `Could not read bootstrap.php` | Windows 下 `Tester.php` 误走 `rm -rf`/`cp -r` 分支（详见 [`docs/WINDOWS.md`](WINDOWS.md)） | QA 脚本会自动将 Git `usr\bin` 加入子进程 `PATH`（缺失时自动降级 `-d disable_functions=shell_exec`） |
+| 集成测试报 `Could not read bootstrap.php` | 上游 Windows 下 `Tester.php` 误走 `rm -rf`/`cp -r` 分支（详见 [`docs/WINDOWS.md`](WINDOWS.md)） | `ai-lab/qa` 的 `Tester.php` 在 Windows 下优先调用原生 `robocopy.exe /MIR /MT:8`；同时 QA 脚本仍会追加 Git `usr\bin`（或降级 `-d disable_functions=shell_exec`）作为双保险 |
 | 集成测试连接到了旧库/错误端口 | 仓库中残留 `tests/integration/config.php` 优先级高于 `TEST_DATABASE_*` 环境变量 | `run-regression.ps1` 与 `verify-repro.ps1` 会自动备份/清理并在 `finally` 还原 |
 | `MariaDB exited prematurely` | 数据目录损坏或参数不兼容 | 查看 `D:\learn-data\.tmp\espocrm-qa-mariadb-3307-error.log`；可删除 `D:\learn-data\.tmp\espocrm-qa-mariadb-data` 后重跑自动重建 |
 

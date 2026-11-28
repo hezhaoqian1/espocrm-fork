@@ -1,10 +1,14 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidateSet('all', 'qa-regression', 'unit', 'integration')]
+    [ValidateSet('all', 'qa-regression', 'unit', 'integration', 'fast', 'slow')]
     [string]$Suite = 'all',
+    [string[]]$Module = @(),
     [string]$Filter = '',
     [ValidateRange(1, 20)]
     [int]$Repeat = 1,
+    [ValidateRange(1, 2)]
+    [int]$Workers = 1,
+    [string]$TimingBaselineJunit = '',
     [switch]$SkipInstallSmoke,
     [switch]$UseExistingDb,
     [switch]$SkipBuild,
@@ -60,6 +64,7 @@ function Get-JunitSummary {
             Failed            = 0
             Errors            = 0
             Skipped           = 0
+            Parts             = @()
             Signature         = 'parse-error'
             ParseError        = $true
             ParseErrorMessage = 'JUnit XML file path is empty.'
@@ -73,6 +78,7 @@ function Get-JunitSummary {
             Failed            = 0
             Errors            = 0
             Skipped           = 0
+            Parts             = @()
             Signature         = 'parse-error'
             ParseError        = $true
             ParseErrorMessage = "JUnit XML file not found: '$JunitFile'."
@@ -88,6 +94,7 @@ function Get-JunitSummary {
                 Failed            = 0
                 Errors            = 0
                 Skipped           = 0
+                Parts             = @()
                 Signature         = 'parse-error'
                 ParseError        = $true
                 ParseErrorMessage = "JUnit XML file '$JunitFile' is empty."
@@ -144,6 +151,7 @@ function Get-JunitSummary {
             Failed            = $failed
             Errors            = $errors
             Skipped           = $skipped
+            Parts             = @($parts)
             Signature         = ($parts -join ';')
             ParseError        = $false
             ParseErrorMessage = ''
@@ -156,6 +164,7 @@ function Get-JunitSummary {
             Failed            = 0
             Errors            = 0
             Skipped           = 0
+            Parts             = @()
             Signature         = 'parse-error'
             ParseError        = $true
             ParseErrorMessage = $_.Exception.Message
@@ -167,7 +176,8 @@ function Invoke-QaHttpProbe {
     param(
         [string]$Url,
         [int[]]$ExpectedStatusCodes,
-        [hashtable]$Headers = @{}
+        [hashtable]$Headers = @{},
+        [string]$Name = ''
     )
 
     $handler = $null
@@ -189,6 +199,7 @@ function Invoke-QaHttpProbe {
         $ok = $ExpectedStatusCodes -contains $code
 
         return [PSCustomObject]@{
+            name       = $Name
             url        = $Url
             statusCode = $code
             expected   = ($ExpectedStatusCodes -join '/')
@@ -214,6 +225,7 @@ function Invoke-QaHttpProbe {
 
 $needsDb = (-not $SkipInstallSmoke) -or ($Suite -ne 'unit')
 
+$pipelineStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 $mariaDbHandle = $null
 $dbReady = $false
 $phpServerProc = $null
@@ -222,6 +234,12 @@ $srvStderr = ''
 $artifactDir = ''
 $junitFiles = [System.Collections.Generic.List[string]]::new()
 $failedLogSnapshots = [System.Collections.Generic.List[string]]::new()
+$activeWorkerProcs = [System.Collections.Generic.List[object]]::new()
+$usedWorkerDbs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$usedWorkerInstallDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$snapshottedLogSources = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$workerExtraArtifactFiles = [System.Collections.Generic.List[string]]::new()
+$usedDefaultTestDb = $false
 $pipelineFailed = $false
 $failureReason = ''
 $phpVersion = 'n/a'
@@ -242,6 +260,8 @@ $envKeysToSave = @(
     'TEST_DATABASE_NAME',
     'TEST_DATABASE_USER',
     'TEST_DATABASE_PASSWORD',
+    'TEST_INSTALL_PATH',
+    'TEST_CONFIG_PATH',
     'ESPO_QA_DB_PASSWORD',
     'ESPO_QA_ADMIN_PASSWORD',
     'MYSQL_PWD'
@@ -251,14 +271,58 @@ foreach ($k in $envKeysToSave) {
     $savedEnv[$k] = [Environment]::GetEnvironmentVariable($k, 'Process')
 }
 
+$requestedModules = [System.Collections.Generic.List[string]]::new()
+foreach ($rawMod in @($Module)) {
+    if ([string]::IsNullOrWhiteSpace($rawMod)) {
+        continue
+    }
+    foreach ($tok in ($rawMod -split ',')) {
+        $trimmed = $tok.Trim()
+        if (-not [string]::IsNullOrWhiteSpace($trimmed)) {
+            $requestedModules.Add($trimmed)
+        }
+    }
+}
+
+$resolvedModules = [System.Collections.Generic.List[string]]::new()
+if ($requestedModules.Count -gt 0) {
+    if ($Suite -notin @('all', 'integration')) {
+        throw "-Module can only be used with -Suite integration or -Suite all (got -Suite '$Suite')."
+    }
+    $integrationEspoRoot = Join-Path $repoRoot 'tests\integration\Espo'
+    $availableModuleMap = @{}
+    foreach ($dir in @(Get-ChildItem -LiteralPath $integrationEspoRoot -Directory -ErrorAction Stop | Sort-Object Name)) {
+        $availableModuleMap[$dir.Name.ToLowerInvariant()] = $dir.Name
+    }
+    $seenMods = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($reqMod in $requestedModules) {
+        if ($reqMod -notmatch '^[A-Za-z0-9_-]+$') {
+            throw "Invalid -Module name '$reqMod'. Must match an integration module directory under tests/integration/Espo/."
+        }
+        $key = $reqMod.ToLowerInvariant()
+        if (-not $availableModuleMap.ContainsKey($key)) {
+            $availList = (@($availableModuleMap.Values) | Sort-Object) -join ', '
+            throw "Unknown integration module '$reqMod'. Available modules: $availList"
+        }
+        $canonicalMod = $availableModuleMap[$key]
+        if ($seenMods.Add($canonicalMod)) {
+            $resolvedModules.Add($canonicalMod)
+        }
+    }
+}
+
 $commandSummary = "pwsh -File scripts/qa/run-regression.ps1 -Suite $Suite"
+if ($resolvedModules.Count -gt 0) { $commandSummary += " -Module $($resolvedModules -join ',')" }
 if (-not [string]::IsNullOrWhiteSpace($Filter)) { $commandSummary += " -Filter $Filter" }
+if ($Workers -gt 1) { $commandSummary += " -Workers $Workers" }
+if (-not [string]::IsNullOrWhiteSpace($TimingBaselineJunit)) { $commandSummary += " -TimingBaselineJunit $TimingBaselineJunit" }
 if ($Repeat -gt 1) { $commandSummary += " -Repeat $Repeat" }
 if ($SkipInstallSmoke) { $commandSummary += ' -SkipInstallSmoke' }
 if ($UseExistingDb) { $commandSummary += ' -UseExistingDb' }
+if ($SkipBuild) { $commandSummary += ' -SkipBuild' }
 
 try {
-    Write-QaLog "Starting EspoCRM QA regression pipeline (RunId=$runId, Suite=$Suite, Repeat=$Repeat)" 'Cyan'
+    Write-QaLog "Starting EspoCRM QA regression pipeline (RunId=$runId, Suite=$Suite, Workers=$Workers, Repeat=$Repeat)" 'Cyan'
 
     # 1. Environment self-check
     Write-QaLog 'Step 1/7: Running environment self-check (check-env.ps1)...' 'Cyan'
@@ -346,7 +410,7 @@ try {
                 -TmpDir $defaults.MariaDbTmpDir `
                 -DbUser $DbUser `
                 -DbPassword $DbPassword
-            Write-QaLog "Started isolated QA MariaDB (PID=$($mariaDbHandle.Pid), 127.0.0.1:$DbPort, datadir=$($mariaDbHandle.DataDir))." 'Green'
+            Write-QaLog "Started isolated QA MariaDB (PID=$($mariaDbHandle.Pid), 127.0.0.1:$DbPort, datadir=$($mariaDbHandle.DataDir), perfTuning=$($mariaDbHandle.PerfTuningEnabled))." 'Green'
         }
 
         $verRows = Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT VERSION();' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw
@@ -478,16 +542,16 @@ try {
                 throw "Timed out waiting for PHP built-in server on 127.0.0.1:$HttpPort."
             }
 
-            $probeRoot = Invoke-QaHttpProbe -Url "$siteUrl/" -ExpectedStatusCodes @(200)
+            $probeRoot = Invoke-QaHttpProbe -Url "$siteUrl/" -ExpectedStatusCodes @(200) -Name 'root'
             $httpProbes.Add($probeRoot)
             Write-QaLog "HTTP probe GET / -> $($probeRoot.statusCode) (expected 200)" $(if ($probeRoot.ok) { 'Green' } else { 'Red' })
 
-            $probeApiUnauth = Invoke-QaHttpProbe -Url "$siteUrl/api/v1/App/user" -ExpectedStatusCodes @(401)
+            $probeApiUnauth = Invoke-QaHttpProbe -Url "$siteUrl/api/v1/App/user" -ExpectedStatusCodes @(401) -Name 'unauth'
             $httpProbes.Add($probeApiUnauth)
             Write-QaLog "HTTP probe GET /api/v1/App/user (unauth) -> $($probeApiUnauth.statusCode) (expected 401)" $(if ($probeApiUnauth.ok) { 'Green' } else { 'Red' })
 
             $basicToken = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("${smokeAdminUser}:${smokeAdminPass}"))
-            $probeApiAuth = Invoke-QaHttpProbe -Url "$siteUrl/api/v1/App/user" -ExpectedStatusCodes @(200) -Headers @{
+            $probeApiAuth = Invoke-QaHttpProbe -Url "$siteUrl/api/v1/App/user" -ExpectedStatusCodes @(200) -Name 'admin auth' -Headers @{
                 'Authorization'      = "Basic $basicToken"
                 'Espo-Authorization' = $basicToken
             }
@@ -523,25 +587,63 @@ try {
         Write-QaLog 'Step 5/7: Skipping fresh install & HTTP smoke (-SkipInstallSmoke).' 'DarkGray'
     }
 
-    # 6. Run PHPUnit suites (sequential, with -Repeat determinism verification)
-    Write-QaLog "Step 6/7: Executing PHPUnit suite '$Suite' (Repeat=$Repeat)..." 'Cyan'
+    # 6. Run PHPUnit suites (1 worker sequential or 2 workers LPT-balanced parallel, with -Repeat determinism verification)
+    Write-QaLog "Step 6/7: Executing PHPUnit suite '$Suite' (Workers=$Workers, Repeat=$Repeat)..." 'Cyan'
+
+    $slowSuitePaths = @(
+        'tests/integration/Espo/Upgrade',
+        'tests/integration/Espo/Core/Utils/Database/FulltextIndex',
+        'tests/integration/Espo/Core/Utils/Database/Fields',
+        'tests/integration/Espo/Tools/FieldManager',
+        'tests/integration/Espo/GlobalSearch',
+        'tests/integration/Espo/Account',
+        'tests/integration/Espo/User/AclTest.php',
+        'tests/integration/Espo/Core/Formula/FormulaTest.php',
+        'tests/integration/Espo/Record/FieldValidationTest.php',
+        'tests/integration/Espo/Record/LinkTest.php'
+    )
+
+    $integrationTargetPaths = if ($resolvedModules.Count -gt 0) {
+        @($resolvedModules | ForEach-Object { "tests/integration/Espo/$_" })
+    }
+    else {
+        @('tests/integration')
+    }
+    $integrationSuiteName = if ($resolvedModules.Count -gt 0 -and $resolvedModules.Count -le 3) {
+        'integration-' + ((@($resolvedModules | ForEach-Object { $_.ToLowerInvariant() })) -join '-')
+    }
+    elseif ($resolvedModules.Count -gt 3) {
+        "integration-modules-$($resolvedModules.Count)"
+    }
+    else {
+        'integration'
+    }
 
     $suiteTargets = switch ($Suite) {
-        'unit'          { @(@{ Name = 'unit'; Path = 'tests/unit'; NeedsDb = $false }) }
-        'qa-regression' { @(@{ Name = 'qa-regression'; Path = 'tests/integration/Espo/QaRegression'; NeedsDb = $true }) }
-        'integration'   { @(@{ Name = 'integration'; Path = 'tests/integration'; NeedsDb = $true }) }
+        'unit'          { @(@{ Name = 'unit'; Paths = @('tests/unit'); NeedsDb = $false; CanShard = $false }) }
+        'qa-regression' { @(@{ Name = 'qa-regression'; Paths = @('tests/integration/Espo/QaRegression'); NeedsDb = $true; CanShard = $true }) }
+        'integration'   { @(@{ Name = $integrationSuiteName; Paths = $integrationTargetPaths; NeedsDb = $true; CanShard = $true }) }
+        'fast'          {
+            @(
+                @{ Name = 'unit'; Paths = @('tests/unit'); NeedsDb = $false; CanShard = $false },
+                @{ Name = 'qa-regression'; Paths = @('tests/integration/Espo/QaRegression'); NeedsDb = $true; CanShard = $true }
+            )
+        }
+        'slow'          { @(@{ Name = 'slow'; Paths = $slowSuitePaths; NeedsDb = $true; CanShard = $true }) }
         'all'           {
             @(
-                @{ Name = 'unit'; Path = 'tests/unit'; NeedsDb = $false },
-                @{ Name = 'integration'; Path = 'tests/integration'; NeedsDb = $true }
+                @{ Name = 'unit'; Paths = @('tests/unit'); NeedsDb = $false; CanShard = $false },
+                @{ Name = $integrationSuiteName; Paths = $integrationTargetPaths; NeedsDb = $true; CanShard = $true }
             )
         }
     }
 
     foreach ($st in $suiteTargets) {
-        $fullSuitePath = Join-Path $repoRoot $st.Path
-        if (-not (Test-Path -LiteralPath $fullSuitePath)) {
-            throw "Suite target path '$($st.Path)' does not exist yet at '$fullSuitePath'."
+        foreach ($relTargetPath in @($st.Paths)) {
+            $fullSuitePath = Join-Path $repoRoot $relTargetPath
+            if (-not (Test-Path -LiteralPath $fullSuitePath)) {
+                throw "Suite target path '$relTargetPath' does not exist yet at '$fullSuitePath'."
+            }
         }
     }
 
@@ -576,6 +678,44 @@ try {
     $env:TEST_DATABASE_NAME = $TestDbName
     $env:TEST_DATABASE_USER = $DbUser
     $env:TEST_DATABASE_PASSWORD = $DbPassword
+    Remove-Item Env:TEST_INSTALL_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:TEST_CONFIG_PATH -ErrorAction SilentlyContinue
+
+    # Load historical JUnit timing baseline once when parallel sharding may be used
+    $timingMap = @{}
+    $hasShardableTarget = (@($suiteTargets | Where-Object { $_.CanShard }).Count -gt 0)
+    if ($Workers -gt 1 -and $hasShardableTarget) {
+        $baselineJunitFiles = @(Resolve-QaLatestTimingBaselineJunit -ExplicitPath $TimingBaselineJunit -RunsRoot $defaults.RunsRoot -ExcludeDir $runDir)
+        if ($baselineJunitFiles.Count -gt 0) {
+            $timingInfo = Get-QaJunitFileTimings -JunitFiles $baselineJunitFiles -RepoRoot $repoRoot
+            $timingMap = $timingInfo.Timings
+            foreach ($tw in @($timingInfo.Warnings)) {
+                Write-QaLog "Timing baseline warning: $tw" 'Yellow'
+            }
+            Write-QaLog "Loaded LPT timing baseline from $($timingInfo.SourceFiles.Count) JUnit file(s) ($($timingInfo.MatchedFiles) test files mapped)." 'DarkGray'
+        }
+        else {
+            Write-QaLog 'No prior integration JUnit baseline found; LPT sharding will use cold file-weight heuristics.' 'DarkGray'
+        }
+    }
+
+    $snapshotLogDir = {
+        param([string]$SourceDir, [string]$SnapName)
+        if (Test-Path -LiteralPath $SourceDir -PathType Container) {
+            $iterLogFiles = @(Get-ChildItem -LiteralPath $SourceDir -File -ErrorAction SilentlyContinue)
+            if ($iterLogFiles.Count -gt 0) {
+                $snapDir = Join-Path $runDir $SnapName
+                New-Item -ItemType Directory -Path $snapDir -Force | Out-Null
+                foreach ($f in $iterLogFiles) {
+                    Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $snapDir $f.Name) -Force
+                }
+                if (-not $failedLogSnapshots.Contains($snapDir)) {
+                    $failedLogSnapshots.Add($snapDir)
+                }
+                $null = $snapshottedLogSources.Add($SourceDir)
+            }
+        }
+    }
 
     $repeatOutcomes = @{}
     foreach ($st in $suiteTargets) {
@@ -585,106 +725,404 @@ try {
     for ($iter = 1; $iter -le $Repeat; $iter++) {
         foreach ($st in $suiteTargets) {
             $runLabel = if ($Repeat -gt 1) { "$($st.Name)-run$iter" } else { $st.Name }
-            $junitPath = Join-Path $runDir "junit-$runLabel.xml"
 
-            if ($st.NeedsDb) {
-                Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-                if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
-                    Remove-Item -LiteralPath $integrationConfigPath -Force
-                }
-                $buildTestDir = Join-Path $repoRoot 'build\test'
-                if (Test-Path -LiteralPath $buildTestDir) {
-                    Remove-QaDirectorySafe -Path $buildTestDir
-                }
-            }
-
-            $phpunitArgs = [System.Collections.Generic.List[string]]::new()
-            $phpunitArgs.Add('-d')
-            $phpunitArgs.Add('memory_limit=1024M')
-            foreach ($ea in $extraPhpArgs) {
-                $phpunitArgs.Add($ea)
-            }
-            $phpunitArgs.Add($phpunitBin)
-            $phpunitArgs.Add('--configuration')
-            $phpunitArgs.Add((Join-Path $repoRoot 'phpunit.xml'))
-            $phpunitArgs.Add('--log-junit')
-            $phpunitArgs.Add($junitPath)
-            if (-not [string]::IsNullOrWhiteSpace($Filter)) {
-                $phpunitArgs.Add('--filter')
-                $phpunitArgs.Add($Filter)
-            }
-            $phpunitArgs.Add($st.Path)
-
-            Write-QaLog "Running [$runLabel]: phpunit $($st.Path)$(if ($Filter) { " --filter $Filter" })" 'White'
-
-            $prevNativePref = $PSNativeCommandUseErrorActionPreference
-            Push-Location -LiteralPath $repoRoot
-            try {
-                $PSNativeCommandUseErrorActionPreference = $false
-                & $toolchain.PhpBin @phpunitArgs 2>&1 | Tee-Object -FilePath $consoleLogPath -Append
-                $puExit = $LASTEXITCODE
-            }
-            finally {
-                Pop-Location
-                $PSNativeCommandUseErrorActionPreference = $prevNativePref
-            }
-
-            if (Test-Path -LiteralPath $junitPath -PathType Leaf) {
-                $junitFiles.Add($junitPath)
-            }
-            $summary = Get-JunitSummary -JunitFile $junitPath
-
-            $repeatOutcomes[$st.Name].Add([PSCustomObject]@{
-                Run        = $iter
-                ExitCode   = $puExit
-                Total      = $summary.Total
-                Passed     = $summary.Passed
-                Failed     = $summary.Failed
-                Errors     = $summary.Errors
-                Skipped    = $summary.Skipped
-                Signature  = $summary.Signature
-                ParseError = $summary.ParseError
-            })
-
-            if ($puExit -ne 0 -or $summary.Total -eq 0 -or $summary.ParseError) {
-                $pipelineFailed = $true
-                if ($summary.ParseError) {
-                    if ([string]::IsNullOrWhiteSpace($failureReason)) {
-                        $failureReason = "PHPUnit suite '$runLabel' failed to parse JUnit XML (exit $puExit): $($summary.ParseErrorMessage)"
-                    }
-                    Write-QaLog "Suite [$runLabel] FAILED (exit=$puExit, JUnit XML parse error: $($summary.ParseErrorMessage))." 'Red'
-                }
-                elseif ($puExit -eq 0 -and $summary.Total -eq 0) {
-                    if ([string]::IsNullOrWhiteSpace($failureReason)) {
-                        $failureReason = "PHPUnit suite '$runLabel' executed 0 tests (check -Filter or suite path)."
-                    }
-                    Write-QaLog "Suite [$runLabel] FAILED (0 tests executed; check -Filter or suite path)." 'Red'
+            $useParallel = $false
+            $discoveredFiles = @()
+            if ($st.CanShard -and $Workers -gt 1) {
+                if (-not [string]::IsNullOrWhiteSpace($Filter)) {
+                    Write-QaLog "Suite [$runLabel]: -Filter '$Filter' is active; running on 1 worker to prevent empty shards." 'Yellow'
                 }
                 else {
-                    if ([string]::IsNullOrWhiteSpace($failureReason)) {
-                        $failureReason = "PHPUnit suite '$runLabel' failed (exit $puExit, failed=$($summary.Failed), errors=$($summary.Errors))."
+                    $discoveredFiles = @(Get-QaDiscoveredTestFiles -RepoRoot $repoRoot -TargetPaths $st.Paths)
+                    if ($discoveredFiles.Count -ge 2) {
+                        $useParallel = $true
                     }
-                    Write-QaLog "Suite [$runLabel] FAILED (exit=$puExit, passed=$($summary.Passed), failed=$($summary.Failed), errors=$($summary.Errors))." 'Red'
+                    else {
+                        Write-QaLog "Suite [$runLabel]: discovered $($discoveredFiles.Count) test file(s); running on 1 worker." 'DarkGray'
+                    }
+                }
+            }
+
+            if ($useParallel) {
+                $shardPlan = Split-QaTestFilesLpt -TestFiles $discoveredFiles -RepoRoot $repoRoot -ShardCount $Workers -TimingMap $timingMap
+                $shardDesc = (@($shardPlan.Shards | ForEach-Object {
+                    "w$($_.Index)=$($_.FileCount) files (~$([Math]::Round($_.PredictedSeconds, 1))s)"
+                }) -join ', ')
+                Write-QaLog "LPT shard plan [$runLabel]: $($shardPlan.TotalFiles) files (baseline=$($shardPlan.BaselineMatchedCount), heuristic=$($shardPlan.FallbackCount)), $shardDesc, imbalance=$($shardPlan.ImbalancePercent)%" 'Cyan'
+
+                $workerSpecs = [System.Collections.Generic.List[object]]::new()
+                foreach ($shard in $shardPlan.Shards) {
+                    $wIdx = $shard.Index
+                    $workerLabel = "${runLabel}-w${wIdx}"
+                    $workerDbName = "${TestDbName}_w${wIdx}"
+                    $workerInstallRel = "build/test-w${wIdx}"
+                    $workerInstallAbs = Join-Path $repoRoot "build\test-w${wIdx}"
+                    $workerConfigPath = Join-Path $runDir "integration-config-${workerLabel}.php"
+                    $workerXmlPath = Join-Path $runDir "phpunit-${runLabel}-shard-${wIdx}.xml"
+                    $workerJunitPath = Join-Path $runDir "junit-${workerLabel}.xml"
+                    $workerStdoutLog = Join-Path $runDir "worker-${workerLabel}-stdout.log"
+                    $workerStderrLog = Join-Path $runDir "worker-${workerLabel}-stderr.log"
+
+                    $null = $usedWorkerDbs.Add($workerDbName)
+                    $null = $usedWorkerInstallDirs.Add($workerInstallAbs)
+
+                    Reset-QaDatabase -Toolchain $toolchain -DatabaseName $workerDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+                    $null = $snapshottedLogSources.Remove((Join-Path $workerInstallAbs 'data\logs'))
+                    if (Test-Path -LiteralPath $workerInstallAbs) {
+                        Remove-QaDirectorySafe -Path $workerInstallAbs
+                    }
+                    if (Test-Path -LiteralPath $workerConfigPath -PathType Leaf) {
+                        Remove-Item -LiteralPath $workerConfigPath -Force
+                    }
+                    New-QaPhpUnitShardConfig -OutputPath $workerXmlPath -RepoRoot $repoRoot -SuiteName $workerLabel -TestFiles $shard.Files | Out-Null
+
+                    $workerSpecs.Add([PSCustomObject]@{
+                        Index          = $wIdx
+                        Label          = $workerLabel
+                        DbName         = $workerDbName
+                        InstallRelPath = $workerInstallRel
+                        InstallAbsPath = $workerInstallAbs
+                        ConfigPath     = $workerConfigPath
+                        XmlPath        = $workerXmlPath
+                        JunitPath      = $workerJunitPath
+                        StdoutLog      = $workerStdoutLog
+                        StderrLog      = $workerStderrLog
+                        FileCount      = $shard.FileCount
+                    })
                 }
 
-                # Preserve failing iteration's EspoCRM logs immediately before any subsequent repeat wipes build/test
-                if ($st.NeedsDb) {
-                    $iterLogSrc = Join-Path $repoRoot 'build\test\data\logs'
-                    if (Test-Path -LiteralPath $iterLogSrc -PathType Container) {
-                        $iterLogFiles = @(Get-ChildItem -LiteralPath $iterLogSrc -File -ErrorAction SilentlyContinue)
-                        if ($iterLogFiles.Count -gt 0) {
-                            $snapDir = Join-Path $runDir "failed-logs-$runLabel"
-                            New-Item -ItemType Directory -Path $snapDir -Force | Out-Null
-                            foreach ($f in $iterLogFiles) {
-                                Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $snapDir $f.Name) -Force
+                $workerStates = [System.Collections.Generic.List[object]]::new()
+                $wallStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+                try {
+                    foreach ($spec in $workerSpecs) {
+                        $workerPhpArgs = [System.Collections.Generic.List[string]]::new()
+                        $workerPhpArgs.Add('-d')
+                        $workerPhpArgs.Add('memory_limit=1024M')
+                        foreach ($ea in $extraPhpArgs) {
+                            $workerPhpArgs.Add($ea)
+                        }
+                        $workerPhpArgs.Add($phpunitBin)
+                        $workerPhpArgs.Add('--configuration')
+                        $workerPhpArgs.Add($spec.XmlPath)
+                        $workerPhpArgs.Add('--do-not-cache-result')
+                        $workerPhpArgs.Add('--log-junit')
+                        $workerPhpArgs.Add($spec.JunitPath)
+
+                        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+                        $psi.FileName = $toolchain.PhpBin
+                        $psi.WorkingDirectory = $repoRoot
+                        $psi.UseShellExecute = $false
+                        $psi.CreateNoWindow = $true
+                        $psi.RedirectStandardOutput = $true
+                        $psi.RedirectStandardError = $true
+                        foreach ($argItem in $workerPhpArgs) {
+                            $psi.ArgumentList.Add($argItem)
+                        }
+                        $psi.Environment['TEST_DATABASE_PLATFORM'] = 'Mysql'
+                        $psi.Environment['TEST_DATABASE_CHARSET'] = 'utf8mb4'
+                        $psi.Environment['TEST_DATABASE_HOST'] = $DbHost
+                        $psi.Environment['TEST_DATABASE_PORT'] = "$DbPort"
+                        $psi.Environment['TEST_DATABASE_NAME'] = $spec.DbName
+                        $psi.Environment['TEST_DATABASE_USER'] = $DbUser
+                        $psi.Environment['TEST_DATABASE_PASSWORD'] = $DbPassword
+                        $psi.Environment['TEST_INSTALL_PATH'] = $spec.InstallRelPath
+                        $psi.Environment['TEST_CONFIG_PATH'] = $spec.ConfigPath
+
+                        $stdoutFs = [System.IO.File]::Create($spec.StdoutLog)
+                        $stderrFs = [System.IO.File]::Create($spec.StderrLog)
+                        if (-not $workerExtraArtifactFiles.Contains($spec.StdoutLog)) {
+                            $workerExtraArtifactFiles.Add($spec.StdoutLog)
+                        }
+                        if (-not $workerExtraArtifactFiles.Contains($spec.StderrLog)) {
+                            $workerExtraArtifactFiles.Add($spec.StderrLog)
+                        }
+                        $proc = [System.Diagnostics.Process]::new()
+                        $proc.StartInfo = $psi
+
+                        try {
+                            $null = $proc.Start()
+                            $stdoutTask = $proc.StandardOutput.BaseStream.CopyToAsync($stdoutFs)
+                            $stderrTask = $proc.StandardError.BaseStream.CopyToAsync($stderrFs)
+                        }
+                        catch {
+                            try { if (-not $proc.HasExited) { $proc.Kill($true); $proc.WaitForExit(3000) | Out-Null } } catch {}
+                            try { $stdoutFs.Dispose() } catch {}
+                            try { $stderrFs.Dispose() } catch {}
+                            try { $proc.Dispose() } catch {}
+                            throw
+                        }
+
+                        $state = [PSCustomObject]@{
+                            Spec         = $spec
+                            Label        = $spec.Label
+                            Pid          = $proc.Id
+                            Process      = $proc
+                            StdoutStream = $stdoutFs
+                            StderrStream = $stderrFs
+                            StdoutTask   = $stdoutTask
+                            StderrTask   = $stderrTask
+                            Stopwatch    = [System.Diagnostics.Stopwatch]::StartNew()
+                            Finished     = $false
+                            ExitCode     = -1
+                        }
+                        $workerStates.Add($state)
+                        $activeWorkerProcs.Add($state)
+                        Write-QaLog "Launched worker [$($spec.Label)] (PID=$($proc.Id), db=$($spec.DbName), dir=$($spec.InstallRelPath), files=$($spec.FileCount))." 'White'
+                    }
+
+                    $lastHeartbeat = [DateTime]::UtcNow
+                    while (@($workerStates | Where-Object { -not $_.Finished }).Count -gt 0) {
+                        foreach ($ws in $workerStates) {
+                            if (-not $ws.Finished -and $ws.Process.HasExited) {
+                                $ws.Stopwatch.Stop()
+                                $ws.Process.WaitForExit()
+                                $ws.ExitCode = $ws.Process.ExitCode
+                                try { $null = $ws.StdoutTask.Wait(15000) } catch {}
+                                try { $null = $ws.StderrTask.Wait(15000) } catch {}
+                                try { $ws.StdoutStream.Dispose() } catch {}
+                                try { $ws.StderrStream.Dispose() } catch {}
+                                $ws.StdoutStream = $null
+                                $ws.StderrStream = $null
+                                $ws.Finished = $true
+                                $wSec = [Math]::Round($ws.Stopwatch.Elapsed.TotalSeconds, 2)
+                                Write-QaLog "Worker [$($ws.Label)] finished (exit=$($ws.ExitCode), elapsed=${wSec}s)." $(if ($ws.ExitCode -eq 0) { 'DarkGray' } else { 'Red' })
                             }
-                            $failedLogSnapshots.Add($snapDir)
+                        }
+
+                        if (@($workerStates | Where-Object { -not $_.Finished }).Count -gt 0) {
+                            if (([DateTime]::UtcNow - $lastHeartbeat).TotalSeconds -ge 60) {
+                                $runningLabels = (@($workerStates | Where-Object { -not $_.Finished } | ForEach-Object { $_.Label }) -join ', ')
+                                $elapsedSoFar = [Math]::Round($wallStopwatch.Elapsed.TotalSeconds, 1)
+                                Write-QaLog "Parallel [$runLabel] heartbeat (${elapsedSoFar}s elapsed; still running: $runningLabels)..." 'DarkGray'
+                                $lastHeartbeat = [DateTime]::UtcNow
+                            }
+                            Start-Sleep -Milliseconds 250
                         }
                     }
                 }
+                finally {
+                    $wallStopwatch.Stop()
+                    foreach ($ws in $workerStates) {
+                        if ($ws.Finished) {
+                            $null = $activeWorkerProcs.Remove($ws)
+                            try { $ws.Process.Dispose() } catch {}
+                        }
+                    }
+                }
+
+                $combinedParts = [System.Collections.Generic.List[string]]::new()
+                $combTotal = 0
+                $combPassed = 0
+                $combFailed = 0
+                $combErrors = 0
+                $combSkipped = 0
+                $combExit = 0
+                $combParseError = $false
+                $workerTimingsDesc = [System.Collections.Generic.List[string]]::new()
+
+                foreach ($ws in $workerStates) {
+                    $spec = $ws.Spec
+                    $wSec = [Math]::Round($ws.Stopwatch.Elapsed.TotalSeconds, 3)
+                    $workerTimingsDesc.Add("w$($spec.Index)=${wSec}s")
+
+                    $wStdoutText = if (Test-Path -LiteralPath $spec.StdoutLog -PathType Leaf) { Get-Content -LiteralPath $spec.StdoutLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue } else { '' }
+                    $wStderrText = if (Test-Path -LiteralPath $spec.StderrLog -PathType Leaf) { Get-Content -LiteralPath $spec.StderrLog -Raw -Encoding UTF8 -ErrorAction SilentlyContinue } else { '' }
+                    Add-Content -LiteralPath $consoleLogPath -Value "`n--- Worker [$($spec.Label)] stdout (exit=$($ws.ExitCode), elapsed=${wSec}s) ---`n$wStdoutText" -Encoding UTF8
+                    if (-not [string]::IsNullOrWhiteSpace($wStderrText)) {
+                        Add-Content -LiteralPath $consoleLogPath -Value "`n--- Worker [$($spec.Label)] stderr ---`n$wStderrText" -Encoding UTF8
+                    }
+
+                    if (Test-Path -LiteralPath $spec.JunitPath -PathType Leaf) {
+                        $junitFiles.Add($spec.JunitPath)
+                    }
+                    $wSummary = Get-JunitSummary -JunitFile $spec.JunitPath
+
+                    $combTotal += $wSummary.Total
+                    $combPassed += $wSummary.Passed
+                    $combFailed += $wSummary.Failed
+                    $combErrors += $wSummary.Errors
+                    $combSkipped += $wSummary.Skipped
+                    if ($ws.ExitCode -ne 0 -and $combExit -eq 0) {
+                        $combExit = $ws.ExitCode
+                    }
+                    if ($wSummary.ParseError) {
+                        $combParseError = $true
+                    }
+                    foreach ($pt in @($wSummary.Parts)) {
+                        $combinedParts.Add($pt)
+                    }
+
+                    $workerPassedAll = ($ws.ExitCode -eq 0) -and ($wSummary.Total -gt 0) -and ($wSummary.Failed -eq 0) -and ($wSummary.Errors -eq 0) -and (-not $wSummary.ParseError)
+                    if (-not $workerPassedAll) {
+                        $pipelineFailed = $true
+                        if ($wSummary.ParseError) {
+                            if ([string]::IsNullOrWhiteSpace($failureReason)) {
+                                $failureReason = "PHPUnit worker '$($spec.Label)' failed to parse JUnit XML (exit $($ws.ExitCode)): $($wSummary.ParseErrorMessage)"
+                            }
+                            Write-QaLog "Worker [$($spec.Label)] FAILED (exit=$($ws.ExitCode), JUnit XML parse error: $($wSummary.ParseErrorMessage))." 'Red'
+                        }
+                        elseif ($ws.ExitCode -eq 0 -and $wSummary.Total -eq 0) {
+                            if ([string]::IsNullOrWhiteSpace($failureReason)) {
+                                $failureReason = "PHPUnit worker '$($spec.Label)' executed 0 tests."
+                            }
+                            Write-QaLog "Worker [$($spec.Label)] FAILED (0 tests executed)." 'Red'
+                        }
+                        else {
+                            if ([string]::IsNullOrWhiteSpace($failureReason)) {
+                                $failureReason = "PHPUnit worker '$($spec.Label)' failed (exit $($ws.ExitCode), failed=$($wSummary.Failed), errors=$($wSummary.Errors))."
+                            }
+                            Write-QaLog "Worker [$($spec.Label)] FAILED (exit=$($ws.ExitCode), passed=$($wSummary.Passed), failed=$($wSummary.Failed), errors=$($wSummary.Errors), elapsed=${wSec}s)." 'Red'
+                        }
+
+                        if (-not [string]::IsNullOrWhiteSpace($wStdoutText)) {
+                            $tailLines = @(($wStdoutText -split "`r?`n") | Select-Object -Last 25) -join "`n"
+                            Write-Host $tailLines
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($wStderrText)) {
+                            Write-Host $wStderrText -ForegroundColor Red
+                        }
+
+                        & $snapshotLogDir (Join-Path $spec.InstallAbsPath 'data\logs') "failed-logs-$($spec.Label)"
+                    }
+                    else {
+                        Write-QaLog "Worker [$($spec.Label)] PASSED (total=$($wSummary.Total), passed=$($wSummary.Passed), skipped=$($wSummary.Skipped), elapsed=${wSec}s)." 'Green'
+                    }
+                }
+
+                $combinedParts.Sort()
+                $combinedSignature = if ($combParseError) { 'parse-error' } else { ($combinedParts -join ';') }
+                $repeatOutcomes[$st.Name].Add([PSCustomObject]@{
+                    Run        = $iter
+                    ExitCode   = $combExit
+                    Total      = $combTotal
+                    Passed     = $combPassed
+                    Failed     = $combFailed
+                    Errors     = $combErrors
+                    Skipped    = $combSkipped
+                    Signature  = $combinedSignature
+                    ParseError = $combParseError
+                })
+
+                $wallSec = [Math]::Round($wallStopwatch.Elapsed.TotalSeconds, 3)
+                $batchOk = ($combExit -eq 0) -and ($combTotal -gt 0) -and ($combFailed -eq 0) -and ($combErrors -eq 0) -and (-not $combParseError)
+                Write-QaLog "Suite [$runLabel] parallel summary ($Workers workers): total=$combTotal, passed=$combPassed, failed=$combFailed, errors=$combErrors, skipped=$combSkipped, wall=${wallSec}s ($($workerTimingsDesc -join ', '))." $(if ($batchOk) { 'Green' } else { 'Red' })
             }
             else {
-                Write-QaLog "Suite [$runLabel] PASSED (total=$($summary.Total), passed=$($summary.Passed), skipped=$($summary.Skipped))." 'Green'
+                $junitPath = Join-Path $runDir "junit-$runLabel.xml"
+
+                if ($st.NeedsDb) {
+                    $usedDefaultTestDb = $true
+                    Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+                    if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
+                        Remove-Item -LiteralPath $integrationConfigPath -Force
+                    }
+                    $buildTestDir = Join-Path $repoRoot 'build\test'
+                    if (Test-Path -LiteralPath $buildTestDir) {
+                        Remove-QaDirectorySafe -Path $buildTestDir
+                    }
+                }
+
+                $phpunitArgs = [System.Collections.Generic.List[string]]::new()
+                $phpunitArgs.Add('-d')
+                $phpunitArgs.Add('memory_limit=1024M')
+                foreach ($ea in $extraPhpArgs) {
+                    $phpunitArgs.Add($ea)
+                }
+                $phpunitArgs.Add($phpunitBin)
+
+                if (@($st.Paths).Count -gt 1) {
+                    $singleFiles = @(Get-QaDiscoveredTestFiles -RepoRoot $repoRoot -TargetPaths $st.Paths)
+                    if ($singleFiles.Count -eq 0) {
+                        throw "No test files discovered for suite '$runLabel'."
+                    }
+                    $singleXmlPath = Join-Path $runDir "phpunit-$runLabel.xml"
+                    New-QaPhpUnitShardConfig -OutputPath $singleXmlPath -RepoRoot $repoRoot -SuiteName $runLabel -TestFiles $singleFiles | Out-Null
+                    $phpunitArgs.Add('--configuration')
+                    $phpunitArgs.Add($singleXmlPath)
+                    $phpunitArgs.Add('--log-junit')
+                    $phpunitArgs.Add($junitPath)
+                    if (-not [string]::IsNullOrWhiteSpace($Filter)) {
+                        $phpunitArgs.Add('--filter')
+                        $phpunitArgs.Add($Filter)
+                    }
+                    $runTargetDesc = "$($singleFiles.Count) files via $singleXmlPath"
+                }
+                else {
+                    $phpunitArgs.Add('--configuration')
+                    $phpunitArgs.Add((Join-Path $repoRoot 'phpunit.xml'))
+                    $phpunitArgs.Add('--log-junit')
+                    $phpunitArgs.Add($junitPath)
+                    if (-not [string]::IsNullOrWhiteSpace($Filter)) {
+                        $phpunitArgs.Add('--filter')
+                        $phpunitArgs.Add($Filter)
+                    }
+                    $phpunitArgs.Add($st.Paths[0])
+                    $runTargetDesc = $st.Paths[0]
+                }
+
+                Write-QaLog "Running [$runLabel]: phpunit $runTargetDesc$(if ($Filter) { " --filter $Filter" })" 'White'
+
+                $singleSw = [System.Diagnostics.Stopwatch]::StartNew()
+                $prevNativePref = $PSNativeCommandUseErrorActionPreference
+                Push-Location -LiteralPath $repoRoot
+                try {
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    & $toolchain.PhpBin @phpunitArgs 2>&1 | Tee-Object -FilePath $consoleLogPath -Append
+                    $puExit = $LASTEXITCODE
+                }
+                finally {
+                    $singleSw.Stop()
+                    Pop-Location
+                    $PSNativeCommandUseErrorActionPreference = $prevNativePref
+                }
+
+                if (Test-Path -LiteralPath $junitPath -PathType Leaf) {
+                    $junitFiles.Add($junitPath)
+                }
+                $summary = Get-JunitSummary -JunitFile $junitPath
+
+                $repeatOutcomes[$st.Name].Add([PSCustomObject]@{
+                    Run        = $iter
+                    ExitCode   = $puExit
+                    Total      = $summary.Total
+                    Passed     = $summary.Passed
+                    Failed     = $summary.Failed
+                    Errors     = $summary.Errors
+                    Skipped    = $summary.Skipped
+                    Signature  = $summary.Signature
+                    ParseError = $summary.ParseError
+                })
+
+                $singleSec = [Math]::Round($singleSw.Elapsed.TotalSeconds, 3)
+                if ($puExit -ne 0 -or $summary.Total -eq 0 -or $summary.Failed -gt 0 -or $summary.Errors -gt 0 -or $summary.ParseError) {
+                    $pipelineFailed = $true
+                    if ($summary.ParseError) {
+                        if ([string]::IsNullOrWhiteSpace($failureReason)) {
+                            $failureReason = "PHPUnit suite '$runLabel' failed to parse JUnit XML (exit $puExit): $($summary.ParseErrorMessage)"
+                        }
+                        Write-QaLog "Suite [$runLabel] FAILED (exit=$puExit, JUnit XML parse error: $($summary.ParseErrorMessage))." 'Red'
+                    }
+                    elseif ($puExit -eq 0 -and $summary.Total -eq 0) {
+                        if ([string]::IsNullOrWhiteSpace($failureReason)) {
+                            $failureReason = "PHPUnit suite '$runLabel' executed 0 tests (check -Filter or suite path)."
+                        }
+                        Write-QaLog "Suite [$runLabel] FAILED (0 tests executed; check -Filter or suite path)." 'Red'
+                    }
+                    else {
+                        if ([string]::IsNullOrWhiteSpace($failureReason)) {
+                            $failureReason = "PHPUnit suite '$runLabel' failed (exit $puExit, failed=$($summary.Failed), errors=$($summary.Errors))."
+                        }
+                        Write-QaLog "Suite [$runLabel] FAILED (exit=$puExit, passed=$($summary.Passed), failed=$($summary.Failed), errors=$($summary.Errors), elapsed=${singleSec}s)." 'Red'
+                    }
+
+                    # Preserve failing iteration's EspoCRM logs immediately before any subsequent repeat wipes build/test
+                    if ($st.NeedsDb) {
+                        & $snapshotLogDir (Join-Path $repoRoot 'build\test\data\logs') "failed-logs-$runLabel"
+                    }
+                }
+                else {
+                    Write-QaLog "Suite [$runLabel] PASSED (total=$($summary.Total), passed=$($summary.Passed), skipped=$($summary.Skipped), elapsed=${singleSec}s)." 'Green'
+                }
             }
         }
     }
@@ -717,24 +1155,79 @@ catch {
     Write-QaLog "Pipeline error: $failureReason" 'Red'
 }
 finally {
+    # Always terminate any lingering parallel PHPUnit worker process trees first so file handles are released
+    foreach ($wp in @($activeWorkerProcs)) {
+        try {
+            if ($null -ne $wp.Process -and -not $wp.Process.HasExited) {
+                $wp.Process.Kill($true)
+                $wp.Process.WaitForExit(3000) | Out-Null
+                Write-QaLog "Terminated lingering worker process [$($wp.Label)] (PID=$($wp.Pid))." 'Yellow'
+            }
+        }
+        catch {
+            # Best-effort worker termination.
+        }
+        foreach ($task in @($wp.StdoutTask, $wp.StderrTask)) {
+            if ($null -ne $task) {
+                try { $null = $task.Wait(2000) } catch {}
+            }
+        }
+        foreach ($stream in @($wp.StdoutStream, $wp.StderrStream)) {
+            if ($null -ne $stream) {
+                try { $stream.Dispose() } catch {}
+            }
+        }
+        if ($null -ne $wp.Process) {
+            try { $wp.Process.Dispose() } catch {}
+        }
+    }
+    $activeWorkerProcs.Clear()
+
     # Always stop temporary PHP server if still running
     if ($null -ne $phpServerProc -and -not $phpServerProc.HasExited) {
         Stop-Process -Id $phpServerProc.Id -Force -ErrorAction SilentlyContinue
         $phpServerProc.WaitForExit(3000) | Out-Null
     }
 
-    # Capture failure artifacts BEFORE stopping MariaDB (so schema dump succeeds)
+    # Capture failure artifacts BEFORE stopping MariaDB (so schema dump succeeds) and BEFORE wiping worker dirs
     if ($pipelineFailed) {
         try {
+            # Snapshot any worker logs that weren't already snapshotted (e.g., if aborted mid-run)
+            foreach ($wDir in @($usedWorkerInstallDirs)) {
+                $wLogsSrc = Join-Path $wDir 'data\logs'
+                $wLeaf = Split-Path -Leaf $wDir
+                if ((Test-Path -LiteralPath $wLogsSrc -PathType Container) -and -not $snapshottedLogSources.Contains($wLogsSrc)) {
+                    $wLogFiles = @(Get-ChildItem -LiteralPath $wLogsSrc -File -ErrorAction SilentlyContinue)
+                    if ($wLogFiles.Count -gt 0) {
+                        $snapDir = Join-Path $runDir "failed-logs-$wLeaf"
+                        New-Item -ItemType Directory -Path $snapDir -Force | Out-Null
+                        foreach ($f in $wLogFiles) {
+                            Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $snapDir $f.Name) -Force
+                        }
+                        if (-not $failedLogSnapshots.Contains($snapDir)) {
+                            $failedLogSnapshots.Add($snapDir)
+                        }
+                    }
+                }
+            }
+
+            $dumpDbSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
             $dumpDbs = [System.Collections.Generic.List[string]]::new()
             if ($needsDb -and $dbReady) {
-                $dumpDbs.Add($TestDbName)
-                if (-not $SkipInstallSmoke) {
+                if (($usedDefaultTestDb -or $usedWorkerDbs.Count -eq 0) -and $dumpDbSet.Add($TestDbName)) {
+                    $dumpDbs.Add($TestDbName)
+                }
+                foreach ($wDb in @($usedWorkerDbs)) {
+                    if ($dumpDbSet.Add($wDb)) {
+                        $dumpDbs.Add($wDb)
+                    }
+                }
+                if (-not $SkipInstallSmoke -and $dumpDbSet.Add($InstallDbName)) {
                     $dumpDbs.Add($InstallDbName)
                 }
             }
             $extraArtifactFiles = [System.Collections.Generic.List[string]]::new()
-            foreach ($srvLog in @($srvStdout, $srvStderr)) {
+            foreach ($srvLog in (@($srvStdout, $srvStderr) + @($workerExtraArtifactFiles))) {
                 if (-not [string]::IsNullOrWhiteSpace($srvLog) -and (Test-Path -LiteralPath $srvLog -PathType Leaf)) {
                     $extraArtifactFiles.Add($srvLog)
                 }
@@ -756,7 +1249,9 @@ finally {
                 -ExtraFiles @($extraArtifactFiles) `
                 -Metadata @{
                     suite         = $Suite
+                    modules       = @($resolvedModules)
                     filter        = $Filter
+                    workers       = $Workers
                     repeat        = $Repeat
                     failureReason = $failureReason
                 }
@@ -771,6 +1266,18 @@ finally {
     if ($null -ne $mariaDbHandle) {
         Stop-QaMariaDb -Handle $mariaDbHandle
         Write-QaLog "Stopped isolated QA MariaDB (PID=$($mariaDbHandle.Pid))." 'DarkGray'
+    }
+
+    # Always clean up isolated worker install directories (build/test-w1, build/test-w2)
+    foreach ($wDir in @($usedWorkerInstallDirs)) {
+        if (Test-Path -LiteralPath $wDir) {
+            try {
+                Remove-QaDirectorySafe -Path $wDir
+            }
+            catch {
+                Write-Host "[WARN] Could not remove worker directory '$wDir': $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
     }
 
     # Restore or remove tests/integration/config.php ONLY if this run managed it
@@ -789,16 +1296,21 @@ finally {
     }
 }
 
+$pipelineStopwatch.Stop()
+$wallClockTotalSec = [Math]::Round($pipelineStopwatch.Elapsed.TotalSeconds, 3)
+
 # Step 7: Always generate Markdown report when JUnit outputs or smoke results exist
 if ($junitFiles.Count -gt 0 -or (Test-Path -LiteralPath $installSmokeJsonPath -PathType Leaf)) {
     Write-QaLog "Step 7/7: Generating QA report -> $ReportPath" 'Cyan'
     $reportArgs = @{
-        JunitFiles     = @($junitFiles)
-        OutputPath     = $ReportPath
-        Command        = $commandSummary
-        PhpVersion     = $phpVersion
-        MariaDbVersion = $mariaDbVersion
-        ArtifactDir    = $artifactDir
+        JunitFiles       = @($junitFiles)
+        OutputPath       = $ReportPath
+        Command          = $commandSummary
+        PhpVersion       = $phpVersion
+        MariaDbVersion   = $mariaDbVersion
+        ArtifactDir      = $artifactDir
+        Workers          = $Workers
+        WallClockSeconds = $wallClockTotalSec
     }
     if (Test-Path -LiteralPath $installSmokeJsonPath -PathType Leaf) {
         $reportArgs['InstallSmokeJson'] = $installSmokeJsonPath
@@ -810,9 +1322,9 @@ if ($junitFiles.Count -gt 0 -or (Test-Path -LiteralPath $installSmokeJsonPath -P
 }
 
 if ($pipelineFailed) {
-    Write-QaLog "QA Regression Pipeline FAILED: $failureReason" 'Red'
+    Write-QaLog "QA Regression Pipeline FAILED (wall=${wallClockTotalSec}s): $failureReason" 'Red'
     exit 1
 }
 
-Write-QaLog 'QA Regression Pipeline PASSED.' 'Green'
+Write-QaLog "QA Regression Pipeline PASSED (wall=${wallClockTotalSec}s)." 'Green'
 exit 0
