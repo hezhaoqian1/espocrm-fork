@@ -200,7 +200,19 @@ class Import
         $attributeList = $this->attributeList;
 
         $delimiter = $this->prepareDelimiter($params);
-        $enclosure = $params->getTextQualifier() ?? self::DEFAULT_TEXT_QUALIFIER;
+        $enclosure = $this->prepareEnclosure($params);
+
+        if (strlen($delimiter) !== 1 || $delimiter === "\n" || $delimiter === "\r") {
+            throw new Error('Invalid delimiter.');
+        }
+
+        if (strlen($enclosure) !== 1 || $enclosure === "\n" || $enclosure === "\r") {
+            throw new Error('Invalid text qualifier.');
+        }
+
+        if ($delimiter === $enclosure) {
+            throw new Error('Delimiter and text qualifier cannot be the same.');
+        }
 
         $this->applyAcl($attributeList);
 
@@ -211,7 +223,7 @@ class Import
 
         $contents = $this->fileStorageManager->getContents($attachment);
 
-        if (!$contents) {
+        if ($contents === '') {
             throw new Error('Empty contents.');
         }
 
@@ -280,28 +292,43 @@ class Import
 
         $isFailed = false;
 
-        try {
-            $result = (object) [
-                'importedIds' => [],
-                'updatedIds' => [],
-                'duplicateIds' => [],
-                'errorIndexes' => [],
-            ];
+        $result = (object) [
+            'importedIds' => [],
+            'updatedIds' => [],
+            'duplicateIds' => [],
+            'errorIndexes' => [],
+        ];
 
+        try {
             $i = -1;
 
             $contentsPrepared = str_replace(["\r\n", "\r"], "\n", $contents);
 
+            if (str_starts_with($contentsPrepared, "\xEF\xBB\xBF")) {
+                $contentsPrepared = substr($contentsPrepared, 3);
+            }
+
+            $offset = 0;
+            $contentsLength = strlen($contentsPrepared);
+
             $errorIndex = $params->headerRow() ? 1 : 0;
 
-            while ($row = $this->readCsvString($contentsPrepared, $delimiter, $enclosure)) {
+            while (
+                ($row = $this->readCsvRow(
+                    $contentsPrepared,
+                    $offset,
+                    $contentsLength,
+                    $delimiter,
+                    $enclosure
+                )) !== null
+            ) {
                 $i++;
 
                 if ($i == 0 && $params->headerRow()) {
                     continue;
                 }
 
-                if (count($row) == 1 && empty($row[0]) && count($attributeList) > 1) {
+                if ($this->isEmptyRow($row)) {
                     continue;
                 }
 
@@ -924,11 +951,18 @@ class Import
      */
     private function prepareAttributeValue(CoreEntity $entity, string $attribute, $value)
     {
-        if ($entity->getAttributeType($attribute) === $entity::VARCHAR) {
+        if (
+            is_string($value) &&
+            $entity->getAttributeType($attribute) === $entity::VARCHAR
+        ) {
             $maxLength = $entity->getAttributeParam($attribute, AttributeParam::LEN);
 
-            if ($maxLength && mb_strlen($value) > $maxLength) {
-                $value = substr($value, 0, $maxLength);
+            if ($maxLength && is_numeric($maxLength)) {
+                $maxLength = (int) $maxLength;
+
+                if ($maxLength > 0 && mb_strlen($value, 'UTF-8') > $maxLength) {
+                    $value = mb_substr($value, 0, $maxLength, 'UTF-8');
+                }
             }
         }
 
@@ -1036,87 +1070,106 @@ class Import
     }
 
     /**
-     * @return string[]
+     * @return ?string[]
      */
-    private function readCsvString(
-        string &$string,
-        string $separator = ';',
-        string $enclosure = '"',
-    ): array {
+    private function readCsvRow(
+        string $contents,
+        int &$offset,
+        int $length,
+        string $separator,
+        string $enclosure,
+    ): ?array {
 
-        $o = [];
+        if ($offset >= $length) {
+            return null;
+        }
 
-        $cnt = strlen($string);
-        $esc = false;
-        $escEsc = false;
+        $row = [];
+        $stopChars = $separator . "\n";
 
-        $num = 0;
-        $i = 0;
+        while (true) {
+            if ($offset >= $length) {
+                $row[] = '';
 
-        while ($i < $cnt) {
-            $s = $string[$i];
+                return $row;
+            }
 
-            if ($s == "\n") {
-                if ($esc) {
-                    $o[$num].= $s;
-                } else {
-                    $i++;
+            if ($contents[$offset] === $enclosure) {
+                $offset++;
+                $field = '';
+
+                while ($offset < $length) {
+                    $pos = strpos($contents, $enclosure, $offset);
+
+                    if ($pos === false) {
+                        $field .= substr($contents, $offset);
+                        $offset = $length;
+
+                        break;
+                    }
+
+                    if ($pos > $offset) {
+                        $field .= substr($contents, $offset, $pos - $offset);
+                    }
+
+                    $offset = $pos + 1;
+
+                    if ($offset < $length && $contents[$offset] === $enclosure) {
+                        $field .= $enclosure;
+                        $offset++;
+
+                        continue;
+                    }
 
                     break;
                 }
-            } else if ($s == $separator) {
-                if ($esc) {
-                    $o[$num].= $s;
-                } else {
-                    $num++;
 
-                    $escEsc = false;
+                if (
+                    $offset < $length &&
+                    $contents[$offset] !== $separator &&
+                    $contents[$offset] !== "\n"
+                ) {
+                    $span = strcspn($contents, $stopChars, $offset);
+
+                    if ($span > 0) {
+                        $field .= substr($contents, $offset, $span);
+                        $offset += $span;
+                    }
                 }
-            } else if ($s == $enclosure) {
-                if ($escEsc) {
-                    $o[$num] .= $enclosure;
-                }
 
-                if ($esc) {
-                    $esc = false;
-
-                    $escEsc = true;
-                } else {
-                    $esc = true;
-
-                    $escEsc = false;
-                }
+                $row[] = $field;
             } else {
-                if (!array_key_exists($num, $o)) {
-                    $o[$num] = '';
-                }
-
-                if ($escEsc) {
-                    $o[$num] .= $enclosure;
-
-                    $escEsc = false;
-                }
-
-                $o[$num] .= $s;
+                $span = strcspn($contents, $stopChars, $offset);
+                $row[] = $span === 0 ? '' : substr($contents, $offset, $span);
+                $offset += $span;
             }
 
-            $i++;
+            if ($offset < $length && $contents[$offset] === $separator) {
+                $offset++;
+
+                continue;
+            }
+
+            if ($offset < $length && $contents[$offset] === "\n") {
+                $offset++;
+            }
+
+            return $row;
         }
+    }
 
-        $string = substr($string, $i);
-
-        $keys = array_keys($o);
-        $maxKey = end($keys);
-
-        for ($i = 0; $i < $maxKey; $i++) {
-            if (!array_key_exists($i, $o)) {
-                $o[$i] = '';
+    /**
+     * @param string[] $row
+     */
+    private function isEmptyRow(array $row): bool
+    {
+        foreach ($row as $value) {
+            if ($value !== '') {
+                return false;
             }
         }
 
-        ksort($o);
-
-        return $o;
+        return true;
     }
 
     /**
@@ -1544,7 +1597,24 @@ class Import
 
     private function prepareDelimiter(Params $params): string
     {
-        return str_replace('\t', "\t", $params->getDelimiter() ?? self::DEFAULT_DELIMITER);
+        $delimiter = str_replace('\t', "\t", $params->getDelimiter() ?? self::DEFAULT_DELIMITER);
+
+        if ($delimiter === '') {
+            return self::DEFAULT_DELIMITER;
+        }
+
+        return $delimiter;
+    }
+
+    private function prepareEnclosure(Params $params): string
+    {
+        $enclosure = $params->getTextQualifier() ?? self::DEFAULT_TEXT_QUALIFIER;
+
+        if ($enclosure === '') {
+            return self::DEFAULT_TEXT_QUALIFIER;
+        }
+
+        return $enclosure;
     }
 
     /**
