@@ -69,7 +69,7 @@ class Processor implements ProcessorInterface
             throw new RuntimeException("Could not open temp.");
         }
 
-        fputcsv($fp, $attributeList, $delimiter);
+        fputcsv($fp, $attributeList, $delimiter, '"', "\0");
 
         foreach ($collection as $entity) {
             $preparedRow = $this->prepareRow($entity, $attributeList);
