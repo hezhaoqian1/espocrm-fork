@@ -1,0 +1,1829 @@
+﻿[CmdletBinding()]
+param(
+    [string]$BaseUrl = '',
+    [ValidateRange(1, 65535)]
+    [int]$HttpPort = 8081,
+    [ValidateRange(1, 65535)]
+    [int]$DbPort = 3307,
+    [string]$DbHost = '127.0.0.1',
+    [string]$DbUser = 'root',
+    [string]$DbPassword = '',
+    [string]$InstallDbName = 'espocrm_qa_install',
+    [switch]$UseExistingDb,
+    [switch]$SkipBuild,
+    [string]$AdminUser = 'admin',
+    [string]$AdminPassword = 'QaAdmin123!',
+    [string]$OutputJson = '',
+    [string]$PhpBin = '',
+    [string]$MariaDbBinDir = ''
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+. (Join-Path $PSScriptRoot 'common.ps1')
+
+$repoRoot = Get-QaRepoRoot
+$defaults = Get-QaDefaults
+$runId = Get-Date -Format 'yyyyMMdd-HHmmss'
+$startedAt = Get-Date
+$totalStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+$isSelfHosted = [string]::IsNullOrWhiteSpace($BaseUrl)
+$smokeDir = Join-Path $defaults.TmpRoot 'espocrm-qa-http-smoke'
+$runLogDir = Join-Path $defaults.RunsRoot "http-smoke-$runId"
+$consoleLogPath = ''
+$srvStdout = ''
+$srvStderr = ''
+
+function Write-QaSmokeLog {
+    param(
+        [Parameter(Mandatory = $true)][string]$Message,
+        [string]$Color = 'White'
+    )
+
+    $safeMessage = Protect-QaSecretText -Text $Message
+    $line = "[$(Get-Date -Format 'HH:mm:ss')] $safeMessage"
+    Write-Host $line -ForegroundColor $Color
+    if (-not [string]::IsNullOrWhiteSpace($consoleLogPath)) {
+        try {
+            Add-Content -LiteralPath $consoleLogPath -Value $line -Encoding UTF8
+        }
+        catch {
+            # Best-effort log append.
+        }
+    }
+}
+
+function ConvertTo-QaBasicToken {
+    param(
+        [Parameter(Mandatory = $true)][string]$UserName,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Secret
+    )
+
+    return [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("${UserName}:${Secret}"))
+}
+
+function Get-QaJsonProperty {
+    param(
+        $Object,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    if ($null -eq $Object) {
+        return $null
+    }
+
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.Contains($Name)) {
+            return $Object[$Name]
+        }
+        return $null
+    }
+
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($null -ne $prop) {
+        return $prop.Value
+    }
+
+    return $null
+}
+
+function Get-QaHeaderValue {
+    param(
+        $Headers,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+
+    if ($null -eq $Headers) {
+        return ''
+    }
+
+    if ($Headers -is [System.Collections.IDictionary]) {
+        if ($Headers.Contains($Name)) {
+            return [string]$Headers[$Name]
+        }
+        foreach ($key in $Headers.Keys) {
+            if ([string]$key -ieq $Name) {
+                return [string]$Headers[$key]
+            }
+        }
+    }
+
+    return ''
+}
+
+$secretValues = [System.Collections.Generic.List[string]]::new()
+
+function Register-QaSecretValue {
+    param(
+        [AllowEmptyString()][string]$Value,
+        [int]$MinLength = 4
+    )
+
+    if (-not [string]::IsNullOrEmpty($Value) -and $Value.Length -ge $MinLength) {
+        if (-not $secretValues.Contains($Value)) {
+            $secretValues.Add($Value)
+        }
+    }
+}
+
+function Protect-QaSecretText {
+    param(
+        [AllowEmptyString()][string]$Text = ''
+    )
+
+    if ([string]::IsNullOrEmpty($Text) -or $secretValues.Count -eq 0) {
+        return $Text
+    }
+
+    $sanitized = $Text
+    foreach ($secret in @($secretValues | Sort-Object -Property Length -Descending)) {
+        if (-not [string]::IsNullOrEmpty($secret) -and $sanitized.Contains($secret)) {
+            $sanitized = $sanitized.Replace($secret, '[REDACTED]')
+        }
+    }
+
+    return $sanitized
+}
+
+function Get-QaLogTailSafe {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [int]$TailLines = 30
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return ''
+    }
+
+    try {
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        try {
+            $sr = [System.IO.StreamReader]::new($fs, [System.Text.Encoding]::UTF8, $true)
+            try {
+                $content = $sr.ReadToEnd()
+            }
+            finally {
+                $sr.Dispose()
+            }
+        }
+        finally {
+            $fs.Dispose()
+        }
+
+        if ([string]::IsNullOrEmpty($content)) {
+            return ''
+        }
+
+        $lines = @($content -split "`r?`n")
+        if ($lines.Count -gt $TailLines) {
+            $lines = @($lines | Select-Object -Last $TailLines)
+        }
+        return ($lines -join "`n").Trim()
+    }
+    catch {
+        return ''
+    }
+}
+
+function Get-QaSafeBodySnippet {
+    param(
+        [AllowEmptyString()][string]$Body = '',
+        [int]$MaxLength = 220
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Body)) {
+        return '(empty)'
+    }
+
+    $singleLine = Protect-QaSecretText -Text (([regex]::Replace($Body, '\s+', ' ')).Trim())
+    if ($singleLine.Length -gt $MaxLength) {
+        return $singleLine.Substring(0, $MaxLength) + '...'
+    }
+
+    return $singleLine
+}
+
+function Invoke-QaApiRequest {
+    param(
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$Url,
+        [hashtable]$Headers = @{},
+        $Body = $null,
+        [int]$TimeoutSeconds = 15
+    )
+
+    $uri = [System.Uri]::new($Url)
+    $handler = $null
+    $client = $null
+    $req = $null
+    $content = $null
+    $resp = $null
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+
+    try {
+        $handler = [System.Net.Http.HttpClientHandler]::new()
+        $handler.AllowAutoRedirect = $false
+        $handler.UseCookies = $false
+        if ($uri.IsLoopback) {
+            $handler.UseProxy = $false
+        }
+
+        $client = [System.Net.Http.HttpClient]::new($handler)
+        $client.Timeout = [TimeSpan]::FromSeconds($TimeoutSeconds)
+
+        $httpMethod = [System.Net.Http.HttpMethod]::new($Method.ToUpperInvariant())
+        $req = [System.Net.Http.HttpRequestMessage]::new($httpMethod, $uri)
+
+        if ($null -ne $Headers) {
+            foreach ($headerName in $Headers.Keys) {
+                $req.Headers.TryAddWithoutValidation([string]$headerName, [string]$Headers[$headerName]) | Out-Null
+            }
+        }
+
+        if ($null -ne $Body) {
+            $jsonPayload = if ($Body -is [string]) {
+                $Body
+            }
+            else {
+                ConvertTo-Json -InputObject $Body -Depth 10 -Compress
+            }
+            $content = [System.Net.Http.StringContent]::new($jsonPayload, [System.Text.Encoding]::UTF8, 'application/json')
+            $req.Content = $content
+        }
+
+        $resp = $client.SendAsync($req).GetAwaiter().GetResult()
+        $statusCode = [int]$resp.StatusCode
+
+        $headersMap = [System.Collections.Hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($h in $resp.Headers) {
+            $headersMap[$h.Key] = (@($h.Value) -join ', ')
+        }
+
+        $bodyText = ''
+        $contentType = ''
+        if ($null -ne $resp.Content) {
+            foreach ($ch in $resp.Content.Headers) {
+                $headersMap[$ch.Key] = (@($ch.Value) -join ', ')
+            }
+            if ($null -ne $resp.Content.Headers.ContentType) {
+                $contentType = $resp.Content.Headers.ContentType.ToString()
+            }
+            else {
+                $contentType = Get-QaHeaderValue -Headers $headersMap -Name 'Content-Type'
+            }
+            $bodyText = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        }
+
+        $sw.Stop()
+
+        $parsedJson = $null
+        $trimmedBody = if ($null -ne $bodyText) { $bodyText.Trim() } else { '' }
+        $isJsonContentType = $contentType -match '(?i)(^|[\s;,/+])json($|[\s;+])'
+        $isCsvContentType = $contentType -match '(?i)text/csv'
+        $looksLikeJson = ($trimmedBody.StartsWith('{') -or $trimmedBody.StartsWith('['))
+
+        if (-not [string]::IsNullOrEmpty($trimmedBody) -and ($isJsonContentType -or (-not $isCsvContentType -and $looksLikeJson))) {
+            try {
+                $parsedJson = $trimmedBody | ConvertFrom-Json -NoEnumerate
+            }
+            catch {
+                $parsedJson = $null
+            }
+        }
+
+        return [PSCustomObject]@{
+            Method      = $Method.ToUpperInvariant()
+            Url         = $Url
+            StatusCode  = $statusCode
+            Headers     = $headersMap
+            ContentType = $contentType
+            Body        = $bodyText
+            Json        = $parsedJson
+            ElapsedMs   = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
+        }
+    }
+    finally {
+        $sw.Stop()
+        if ($null -ne $resp) {
+            $resp.Dispose()
+        }
+        if ($null -ne $req) {
+            $req.Dispose()
+        }
+        elseif ($null -ne $content) {
+            $content.Dispose()
+        }
+        if ($null -ne $client) {
+            $client.Dispose()
+        }
+        if ($null -ne $handler) {
+            $handler.Dispose()
+        }
+    }
+}
+
+$checks = [System.Collections.Generic.List[object]]::new()
+
+function Add-QaCheckRecord {
+    param(
+        [Parameter(Mandatory = $true)][string]$Id,
+        [Parameter(Mandatory = $true)][string]$Scenario,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$ExpectedStatus,
+        [int]$StatusCode = 0,
+        [int]$ElapsedMs = 0,
+        [Parameter(Mandatory = $true)][bool]$Passed,
+        [string]$Detail = ''
+    )
+
+    $safeDetail = Protect-QaSecretText -Text $Detail
+    $record = [PSCustomObject]@{
+        id             = $Id
+        scenario       = $Scenario
+        name           = $Name
+        method         = $Method.ToUpperInvariant()
+        path           = $Path
+        expectedStatus = $ExpectedStatus
+        statusCode     = $StatusCode
+        elapsedMs      = $ElapsedMs
+        passed         = $Passed
+        detail         = $safeDetail
+    }
+    $checks.Add($record)
+
+    $tag = if ($Passed) { '[PASS]' } else { '[FAIL]' }
+    $color = if ($Passed) { 'Green' } else { 'Red' }
+    $statusLabel = if ($StatusCode -gt 0) { "HTTP $StatusCode" } else { 'HTTP ERR' }
+    $suffix = if (-not $Passed -and -not [string]::IsNullOrWhiteSpace($safeDetail)) { " :: $safeDetail" } else { '' }
+    Write-QaSmokeLog ("{0} {1,-9} | {2,-8} (exp {3,-3}) | {4,5} ms | {5}{6}" -f $tag, $Id, $statusLabel, $ExpectedStatus, $ElapsedMs, $Name, $suffix) $color
+}
+
+function Invoke-QaSmokeCheck {
+    param(
+        [Parameter(Mandatory = $true)][string]$Id,
+        [Parameter(Mandatory = $true)][string]$Scenario,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$BaseUrlValue,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$ExpectedStatus,
+        [hashtable]$Headers = @{},
+        $Body = $null,
+        [int]$TimeoutSeconds = 15,
+        [Parameter(Mandatory = $true)][scriptblock]$Assert
+    )
+
+    $fullUrl = "$BaseUrlValue$Path"
+    $callSw = [System.Diagnostics.Stopwatch]::StartNew()
+    $resp = $null
+
+    try {
+        $resp = Invoke-QaApiRequest -Method $Method -Url $fullUrl -Headers $Headers -Body $Body -TimeoutSeconds $TimeoutSeconds
+        $callSw.Stop()
+
+        $assertionResult = & $Assert $resp
+        $passed = $false
+        $detail = ''
+
+        if ($assertionResult -is [bool]) {
+            $passed = $assertionResult
+            $detail = if ($passed) { "HTTP $($resp.StatusCode) verified" } else { "Assertion returned false (HTTP $($resp.StatusCode))" }
+        }
+        elseif ($null -ne $assertionResult) {
+            $passedProp = Get-QaJsonProperty -Object $assertionResult -Name 'Passed'
+            $detailProp = Get-QaJsonProperty -Object $assertionResult -Name 'Detail'
+            $passed = [bool]$passedProp
+            $detail = if ($null -ne $detailProp) { [string]$detailProp } else { '' }
+        }
+
+        Add-QaCheckRecord `
+            -Id $Id `
+            -Scenario $Scenario `
+            -Name $Name `
+            -Method $Method `
+            -Path $Path `
+            -ExpectedStatus $ExpectedStatus `
+            -StatusCode $resp.StatusCode `
+            -ElapsedMs $resp.ElapsedMs `
+            -Passed $passed `
+            -Detail $detail
+
+        return $resp
+    }
+    catch {
+        $callSw.Stop()
+        $errEx = $_.Exception
+        while ($null -ne $errEx.InnerException -and $errEx -is [System.Management.Automation.MethodInvocationException]) {
+            $errEx = $errEx.InnerException
+        }
+        $errMsg = Protect-QaSecretText -Text $errEx.Message
+        $statusCode = if ($null -ne $resp) { $resp.StatusCode } else { 0 }
+        $elapsed = if ($null -ne $resp) { $resp.ElapsedMs } else { [int][Math]::Round($callSw.Elapsed.TotalMilliseconds) }
+
+        Add-QaCheckRecord `
+            -Id $Id `
+            -Scenario $Scenario `
+            -Name $Name `
+            -Method $Method `
+            -Path $Path `
+            -ExpectedStatus $ExpectedStatus `
+            -StatusCode $statusCode `
+            -ElapsedMs $elapsed `
+            -Passed $false `
+            -Detail "Request/assertion exception: $errMsg"
+
+        return $resp
+    }
+}
+
+# Validate parameters up front before creating temp directories or starting processes.
+if ([string]::IsNullOrWhiteSpace($AdminUser)) {
+    throw 'Parameter -AdminUser must not be empty.'
+}
+if ($AdminUser -match '[:\r\n]') {
+    throw 'Parameter -AdminUser must not contain colon (:) or newline characters.'
+}
+if ([string]::IsNullOrEmpty($AdminPassword)) {
+    throw 'Parameter -AdminPassword must not be empty.'
+}
+
+$resolvedOutputJson = ''
+if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
+    $resolvedOutputJson = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputJson)
+    if (Test-Path -LiteralPath $resolvedOutputJson -PathType Container) {
+        throw "Parameter -OutputJson '$OutputJson' refers to an existing directory."
+    }
+}
+
+$effectiveBaseUrl = ''
+$effectiveDbHost = $DbHost.Trim()
+if ($isSelfHosted) {
+    if ([string]::IsNullOrWhiteSpace($effectiveDbHost)) {
+        throw 'Parameter -DbHost must not be empty.'
+    }
+    if ([string]::IsNullOrWhiteSpace($DbUser)) {
+        throw 'Parameter -DbUser must not be empty.'
+    }
+    if ([string]::IsNullOrWhiteSpace($InstallDbName) -or $InstallDbName -notmatch '^[A-Za-z0-9_]+$') {
+        throw "Invalid -InstallDbName '$InstallDbName'. Only [A-Za-z0-9_] characters are allowed."
+    }
+    if (-not $UseExistingDb) {
+        if ($effectiveDbHost -notin @('127.0.0.1', 'localhost')) {
+            throw "Managed QA MariaDB always binds to 127.0.0.1. Pass -UseExistingDb when targeting external -DbHost '$DbHost'."
+        }
+        # Managed QA MariaDB binds IPv4 127.0.0.1 only; normalize 'localhost' to avoid Windows IPv6 ::1 resolution failures.
+        $effectiveDbHost = '127.0.0.1'
+    }
+    $effectiveBaseUrl = "http://127.0.0.1:$HttpPort"
+}
+else {
+    $trimmedBaseUrl = $BaseUrl.Trim().TrimEnd('/')
+    $parsedUri = $null
+    if (-not [System.Uri]::TryCreate($trimmedBaseUrl, [System.UriKind]::Absolute, [ref]$parsedUri) -or
+        $parsedUri.Scheme -notin @('http', 'https') -or
+        -not [string]::IsNullOrEmpty($parsedUri.Query) -or
+        -not [string]::IsNullOrEmpty($parsedUri.Fragment) -or
+        -not [string]::IsNullOrEmpty($parsedUri.UserInfo)) {
+        throw 'Invalid -BaseUrl. Expected an absolute http:// or https:// base URL without query, fragment, or userinfo.'
+    }
+    $effectiveBaseUrl = $trimmedBaseUrl
+}
+
+Register-QaSecretValue -Value $AdminPassword
+Register-QaSecretValue -Value $DbPassword
+
+$envKeysToSave = @('ESPO_QA_DB_PASSWORD', 'ESPO_QA_ADMIN_PASSWORD', 'MYSQL_PWD')
+$savedEnv = @{}
+foreach ($envKey in $envKeysToSave) {
+    $savedEnv[$envKey] = [Environment]::GetEnvironmentVariable($envKey, 'Process')
+}
+
+$toolchain = $null
+$mariaDbHandle = $null
+$mariaDbAttempted = $false
+$phpServerProc = $null
+$dbReady = $false
+$smokeDirCreated = $false
+$espoVersion = ''
+$installElapsedMs = 0
+$artifactDir = ''
+$overallFailed = $false
+$failureReason = ''
+
+# Track records created during scenarios for idempotent cleanup in -BaseUrl mode.
+$createdAccountId = ''
+$s2dDeleted = $false
+$createdRoleId = ''
+$createdLowUserId = ''
+$createdAdminAcctId = ''
+$createdExportAcctId = ''
+$createdAttachmentId = ''
+$externalCleanupDone = $false
+$adminHeaders = $null
+$adminBasic = ''
+
+function Invoke-QaExternalCleanup {
+    param(
+        [hashtable]$Headers
+    )
+
+    if ($isSelfHosted -or $externalCleanupDone) {
+        return
+    }
+    $script:externalCleanupDone = $true
+
+    $effectiveHeaders = $Headers
+    if ($null -eq $effectiveHeaders -or $effectiveHeaders.Count -eq 0) {
+        if (-not [string]::IsNullOrWhiteSpace($adminBasic)) {
+            $effectiveHeaders = @{
+                'Authorization'      = "Basic $adminBasic"
+                'Espo-Authorization' = $adminBasic
+            }
+        }
+        else {
+            return
+        }
+    }
+
+    $cleanupItems = [System.Collections.Generic.List[hashtable]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($createdAttachmentId)) {
+        $cleanupItems.Add(@{ Type = 'Attachment'; Id = $createdAttachmentId })
+    }
+    if (-not [string]::IsNullOrWhiteSpace($createdExportAcctId)) {
+        $cleanupItems.Add(@{ Type = 'Account'; Id = $createdExportAcctId })
+    }
+    if (-not [string]::IsNullOrWhiteSpace($createdAdminAcctId)) {
+        $cleanupItems.Add(@{ Type = 'Account'; Id = $createdAdminAcctId })
+    }
+    if (-not [string]::IsNullOrWhiteSpace($createdAccountId) -and -not $s2dDeleted) {
+        $cleanupItems.Add(@{ Type = 'Account'; Id = $createdAccountId })
+    }
+    if (-not [string]::IsNullOrWhiteSpace($createdLowUserId)) {
+        $cleanupItems.Add(@{ Type = 'User'; Id = $createdLowUserId })
+    }
+    if (-not [string]::IsNullOrWhiteSpace($createdRoleId)) {
+        $cleanupItems.Add(@{ Type = 'Role'; Id = $createdRoleId })
+    }
+
+    foreach ($cleanupItem in $cleanupItems) {
+        try {
+            $null = Invoke-QaApiRequest -Method 'DELETE' -Url "$effectiveBaseUrl/api/v1/$($cleanupItem.Type)/$($cleanupItem.Id)" -Headers $effectiveHeaders -TimeoutSeconds 10
+        }
+        catch {
+            # Best-effort external instance cleanup.
+        }
+    }
+}
+
+try {
+    if ($isSelfHosted) {
+        New-Item -ItemType Directory -Path $runLogDir -Force | Out-Null
+        $consoleLogPath = Join-Path $runLogDir 'console.log'
+        $srvStdout = Join-Path $runLogDir 'php-server-stdout.log'
+        $srvStderr = Join-Path $runLogDir 'php-server-stderr.log'
+
+        Write-QaSmokeLog "Starting EspoCRM HTTP smoke suite (mode=self-hosted, baseUrl=$effectiveBaseUrl, db=${effectiveDbHost}:${DbPort}/${InstallDbName})" 'Cyan'
+
+        # 1. Resolve toolchain (fail fast if PHP or MariaDB binaries are missing).
+        $toolchain = Resolve-QaToolchain -RepoRoot $repoRoot -PhpBin $PhpBin -MariaDbBinDir $MariaDbBinDir
+        if (-not $toolchain.PhpBin) {
+            throw "PHP executable not found ($($toolchain.PhpSource)). Pass -PhpBin or run scripts/qa/check-env.ps1."
+        }
+        if (-not $toolchain.MariaDbClient) {
+            throw 'MariaDB/MySQL client executable (mariadb.exe / mysql.exe) not found. Pass -MariaDbBinDir or run scripts/qa/check-env.ps1.'
+        }
+        if (-not $UseExistingDb -and -not $toolchain.MariaDbDaemon) {
+            throw "MariaDB/MySQL daemon (mariadbd.exe / mysqld.exe) not found ($($toolchain.MariaDbSource)). Pass -MariaDbBinDir or -UseExistingDb."
+        }
+
+        $routerPhp = Join-Path $PSScriptRoot 'router.php'
+        $installScript = Join-Path $PSScriptRoot 'install-app.php'
+        if (-not (Test-Path -LiteralPath $routerPhp -PathType Leaf)) {
+            throw "Required QA router script not found: '$routerPhp'."
+        }
+        if (-not (Test-Path -LiteralPath $installScript -PathType Leaf)) {
+            throw "Required QA install helper script not found: '$installScript'."
+        }
+
+        # 2. Ensure HTTP port is free before starting MariaDB / build / install.
+        if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 400) {
+            throw "Port 127.0.0.1:$HttpPort is already in use. Stop the existing listener or pass a different -HttpPort."
+        }
+
+        # 3. Start isolated QA MariaDB unless -UseExistingDb.
+        if ($UseExistingDb) {
+            $pingRows = Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT 1;' -DbHost $effectiveDbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw
+            if ((@($pingRows) -join '').Trim() -ne '1') {
+                throw "Existing database ping failed on ${effectiveDbHost}:${DbPort}."
+            }
+            $dbReady = $true
+            Write-QaSmokeLog "Connected to existing MariaDB at ${effectiveDbHost}:${DbPort}." 'Green'
+        }
+        else {
+            $mariaDbAttempted = $true
+            $mariaDbHandle = Start-QaMariaDb `
+                -Toolchain $toolchain `
+                -Port $DbPort `
+                -DataDir $defaults.MariaDbDataDir `
+                -TmpDir $defaults.MariaDbTmpDir `
+                -DbUser $DbUser `
+                -DbPassword $DbPassword
+            $dbReady = $true
+            Write-QaSmokeLog "Started isolated QA MariaDB (PID=$($mariaDbHandle.Pid), 127.0.0.1:$DbPort)." 'Green'
+        }
+
+        # 4. Reset clean smoke database.
+        Reset-QaDatabase `
+            -Toolchain $toolchain `
+            -DatabaseName $InstallDbName `
+            -DbHost $effectiveDbHost `
+            -DbPort $DbPort `
+            -DbUser $DbUser `
+            -DbPassword $DbPassword
+        Write-QaSmokeLog "Reset clean database '$InstallDbName'." 'DarkGray'
+
+        # 5. Assemble clean build/EspoCRM-<version> unless -SkipBuild and already exists.
+        $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
+        $expectedPackageDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
+        if ($SkipBuild -and (Test-Path -LiteralPath $expectedPackageDir -PathType Container)) {
+            $packageDir = (Resolve-Path -LiteralPath $expectedPackageDir).Path
+            Write-QaSmokeLog "Reusing existing build package at $packageDir (-SkipBuild)." 'Yellow'
+        }
+        else {
+            Write-QaSmokeLog "Assembling clean build/EspoCRM-$espoVersion..." 'Cyan'
+            $packageDir = Build-QaEspoPackage -RepoRoot $repoRoot -Force
+            Write-QaSmokeLog "Assembled package: $packageDir" 'Green'
+        }
+
+        $packageBootstrap = Join-Path $packageDir 'bootstrap.php'
+        $packageApiEntry = Join-Path $packageDir 'public\api\v1\index.php'
+        if (-not (Test-Path -LiteralPath $packageBootstrap -PathType Leaf) -or -not (Test-Path -LiteralPath $packageApiEntry -PathType Leaf)) {
+            throw "Build package at '$packageDir' is incomplete (missing bootstrap.php or public/api/v1/index.php)."
+        }
+
+        # 6. Mirror clean build into D:\learn-data\.tmp\espocrm-qa-http-smoke and run install-app.php.
+        if (Test-Path -LiteralPath $smokeDir) {
+            Remove-QaDirectorySafe -Path $smokeDir
+        }
+        $smokeDirCreated = $true
+        Invoke-QaRobocopy -SourceDir $packageDir -DestinationDir $smokeDir -Mirror
+
+        $installProcessArgs = @(
+            '-d', 'memory_limit=1024M',
+            $installScript,
+            "--target-dir=$smokeDir",
+            "--db-host=$effectiveDbHost",
+            "--db-port=$DbPort",
+            "--db-name=$InstallDbName",
+            "--db-user=$DbUser",
+            "--site-url=$effectiveBaseUrl",
+            "--admin-user=$AdminUser",
+            '--timezone=UTC'
+        )
+
+        # Pass credentials exclusively via environment variables (never CLI arguments).
+        $env:ESPO_QA_DB_PASSWORD = $DbPassword
+        $env:ESPO_QA_ADMIN_PASSWORD = $AdminPassword
+
+        $prevNativePref = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $installRaw = @(& $toolchain.PhpBin @installProcessArgs 2>&1)
+            $installExit = $LASTEXITCODE
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNativePref
+            Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue
+            Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+        }
+
+        $installStdout = (@($installRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        $installStderr = (@($installRaw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+        $installCombined = Protect-QaSecretText -Text ((@($installStdout, $installStderr) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join "`n")
+        if (-not [string]::IsNullOrWhiteSpace($consoleLogPath) -and -not [string]::IsNullOrWhiteSpace($installCombined)) {
+            Add-Content -LiteralPath $consoleLogPath -Value $installCombined -Encoding UTF8
+        }
+
+        $jsonStart = $installStdout.IndexOf('{')
+        $jsonEnd = $installStdout.LastIndexOf('}')
+        $installJsonText = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart) {
+            $installStdout.Substring($jsonStart, $jsonEnd - $jsonStart + 1)
+        }
+        else {
+            $installStdout
+        }
+
+        $installResult = $null
+        if (-not [string]::IsNullOrWhiteSpace($installJsonText)) {
+            try {
+                $installResult = $installJsonText | ConvertFrom-Json
+            }
+            catch {
+                throw "install-app.php produced invalid JSON (exit $installExit): $installCombined"
+            }
+        }
+        if ($null -eq $installResult) {
+            throw "install-app.php produced no JSON output (exit $installExit): $installCombined"
+        }
+
+        $installedFlag = [bool](Get-QaJsonProperty -Object $installResult -Name 'installed')
+        $installedAdminId = [string](Get-QaJsonProperty -Object $installResult -Name 'adminUserId')
+        $installElapsedMs = [int](Get-QaJsonProperty -Object $installResult -Name 'elapsedMs')
+        if ($installExit -ne 0 -or -not $installedFlag -or [string]::IsNullOrWhiteSpace($installedAdminId)) {
+            throw "Fresh install failed (exit $installExit): $installCombined"
+        }
+
+        Write-QaSmokeLog "Fresh install succeeded (version=$espoVersion, adminUserId=$installedAdminId, elapsed=${installElapsedMs}ms)." 'Green'
+
+        # 7. Launch PHP built-in server on 127.0.0.1:$HttpPort and poll GET / until responsive (15s timeout).
+        if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 300) {
+            throw "Port 127.0.0.1:$HttpPort became occupied before PHP smoke server startup."
+        }
+
+        $publicDir = Join-Path $smokeDir 'public'
+        $phpServerArgs = @('-d', 'memory_limit=512M', '-S', "127.0.0.1:$HttpPort", '-t', $publicDir, $routerPhp)
+        $phpServerProc = Start-Process `
+            -FilePath $toolchain.PhpBin `
+            -ArgumentList (Format-QaProcessArgumentList -Arguments $phpServerArgs) `
+            -WorkingDirectory $smokeDir `
+            -PassThru `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $srvStdout `
+            -RedirectStandardError $srvStderr
+
+        $readyDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        $serverReady = $false
+        $lastReadyError = 'server socket not yet listening'
+
+        while ([DateTime]::UtcNow -lt $readyDeadline) {
+            if ($phpServerProc.HasExited) {
+                $phpServerProc.WaitForExit()
+                $errTail = Get-QaLogTailSafe -Path $srvStderr -TailLines 30
+                throw "PHP built-in server exited prematurely (exit $($phpServerProc.ExitCode)): $errTail"
+            }
+
+            if (-not (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 250)) {
+                Start-Sleep -Milliseconds 150
+                continue
+            }
+
+            $remainingSec = [int][Math]::Ceiling(($readyDeadline - [DateTime]::UtcNow).TotalSeconds)
+            $probeTimeout = [Math]::Max(3, [Math]::Min(10, $remainingSec))
+            try {
+                $readyResp = Invoke-QaApiRequest -Method 'GET' -Url "$effectiveBaseUrl/" -TimeoutSeconds $probeTimeout
+                if ($readyResp.StatusCode -eq 200) {
+                    $serverReady = $true
+                    break
+                }
+                $lastReadyError = "GET / returned HTTP $($readyResp.StatusCode)"
+            }
+            catch {
+                $readyEx = $_.Exception
+                while ($null -ne $readyEx.InnerException -and $readyEx -is [System.Management.Automation.MethodInvocationException]) {
+                    $readyEx = $readyEx.InnerException
+                }
+                $lastReadyError = $readyEx.Message
+            }
+
+            Start-Sleep -Milliseconds 200
+        }
+
+        if (-not $serverReady) {
+            $errTail = Get-QaLogTailSafe -Path $srvStderr -TailLines 30
+            throw "Timed out after 15s waiting for PHP built-in server at $effectiveBaseUrl/ ($lastReadyError).`n$errTail"
+        }
+
+        Write-QaSmokeLog "PHP smoke server ready at $effectiveBaseUrl (PID=$($phpServerProc.Id))." 'Green'
+    }
+    else {
+        Write-QaSmokeLog "Starting EspoCRM HTTP smoke suite (mode=external-base-url, baseUrl=$effectiveBaseUrl)" 'Cyan'
+    }
+
+    # =========================================================================
+    # Scenario 1 — Auth 401 & Admin Login Token 200
+    # =========================================================================
+    $s1Name = 'Scenario 1: Auth 401 & Admin Login Token 200'
+    $adminBasic = ConvertTo-QaBasicToken -UserName $AdminUser -Secret $AdminPassword
+    $wrongBasic = ConvertTo-QaBasicToken -UserName $AdminUser -Secret "${AdminPassword}_WrongSmoke999!"
+    Register-QaSecretValue -Value $adminBasic
+    Register-QaSecretValue -Value $wrongBasic
+    $adminToken = ''
+
+    $null = Invoke-QaSmokeCheck `
+        -Id 'S1a' `
+        -Scenario $s1Name `
+        -Name 'GET /api/v1/App/user (unauthenticated)' `
+        -Method 'GET' `
+        -BaseUrlValue $effectiveBaseUrl `
+        -Path '/api/v1/App/user' `
+        -ExpectedStatus '401' `
+        -Assert {
+            param($r)
+            $ok = ($r.StatusCode -eq 401)
+            return [PSCustomObject]@{
+                Passed = $ok
+                Detail = if ($ok) { 'Unauthenticated request rejected with 401' } else { "Expected 401, got $($r.StatusCode)" }
+            }
+        }
+
+    $null = Invoke-QaSmokeCheck `
+        -Id 'S1b' `
+        -Scenario $s1Name `
+        -Name 'GET /api/v1/App/user (wrong Basic password)' `
+        -Method 'GET' `
+        -BaseUrlValue $effectiveBaseUrl `
+        -Path '/api/v1/App/user' `
+        -ExpectedStatus '401' `
+        -Headers @{
+            'Authorization'      = "Basic $wrongBasic"
+            'Espo-Authorization' = $wrongBasic
+        } `
+        -Assert {
+            param($r)
+            $ok = ($r.StatusCode -eq 401)
+            return [PSCustomObject]@{
+                Passed = $ok
+                Detail = if ($ok) { 'Wrong Basic password rejected with 401' } else { "Expected 401, got $($r.StatusCode)" }
+            }
+        }
+
+    # Explicitly omit Espo-Authorization-Create-Token-Secret so token is stateless for Scenario 6.
+    $s1cResp = Invoke-QaSmokeCheck `
+        -Id 'S1c' `
+        -Scenario $s1Name `
+        -Name 'GET /api/v1/App/user (admin login & token)' `
+        -Method 'GET' `
+        -BaseUrlValue $effectiveBaseUrl `
+        -Path '/api/v1/App/user' `
+        -ExpectedStatus '200' `
+        -Headers @{
+            'Authorization'      = "Basic $adminBasic"
+            'Espo-Authorization' = $adminBasic
+        } `
+        -Assert {
+            param($r)
+            if ($r.StatusCode -ne 200) {
+                return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode)" }
+            }
+            $userObj = Get-QaJsonProperty -Object $r.Json -Name 'user'
+            $actualUser = [string](Get-QaJsonProperty -Object $userObj -Name 'userName')
+            $tok = [string](Get-QaJsonProperty -Object $r.Json -Name 'token')
+            $ok = ($actualUser -eq $AdminUser) -and (-not [string]::IsNullOrWhiteSpace($tok))
+            return [PSCustomObject]@{
+                Passed = $ok
+                Detail = if ($ok) {
+                    "Authenticated as '$actualUser'; stateless auth token acquired"
+                }
+                else {
+                    "Expected user.userName='$AdminUser' and non-empty token; got userName='$actualUser', tokenPresent=$(-not [string]::IsNullOrWhiteSpace($tok))"
+                }
+            }
+        }
+
+    if ($null -ne $s1cResp -and $s1cResp.StatusCode -eq 200 -and $null -ne $s1cResp.Json) {
+        $capturedToken = [string](Get-QaJsonProperty -Object $s1cResp.Json -Name 'token')
+        if (-not [string]::IsNullOrWhiteSpace($capturedToken)) {
+            $adminToken = $capturedToken
+            Register-QaSecretValue -Value $adminToken -MinLength 1
+        }
+    }
+
+    # Reuse the acquired stateless admin token across Scenarios 2-5 so we do not mint extra tokens
+    # (and fall back to Basic password only if S1c failed to obtain a token).
+    $adminHeaders = if (-not [string]::IsNullOrWhiteSpace($adminToken)) {
+        $adminTokenBasic = ConvertTo-QaBasicToken -UserName $AdminUser -Secret $adminToken
+        Register-QaSecretValue -Value $adminTokenBasic
+        @{
+            'Authorization'               = "Basic $adminTokenBasic"
+            'Espo-Authorization'          = $adminTokenBasic
+            'Espo-Authorization-By-Token' = 'true'
+        }
+    }
+    else {
+        @{
+            'Authorization'      = "Basic $adminBasic"
+            'Espo-Authorization' = $adminBasic
+        }
+    }
+
+    # =========================================================================
+    # Scenario 2 — Account CRUD Lifecycle & Post-Delete Verification
+    # =========================================================================
+    $s2Name = 'Scenario 2: Account CRUD Lifecycle & Post-Delete'
+    $acctId = ''
+
+    $s2aResp = Invoke-QaSmokeCheck `
+        -Id 'S2a' `
+        -Scenario $s2Name `
+        -Name 'POST /api/v1/Account (create QA Smoke Corp)' `
+        -Method 'POST' `
+        -BaseUrlValue $effectiveBaseUrl `
+        -Path '/api/v1/Account' `
+        -ExpectedStatus '200' `
+        -Headers $adminHeaders `
+        -Body ([ordered]@{
+            name = 'QA Smoke Corp'
+            type = 'Customer'
+        }) `
+        -Assert {
+            param($r)
+            if ($r.StatusCode -ne 200) {
+                return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+            }
+            $idVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'id')
+            $nameVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'name')
+            $typeVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'type')
+            $ok = (-not [string]::IsNullOrWhiteSpace($idVal)) -and ($nameVal -eq 'QA Smoke Corp') -and ($typeVal -eq 'Customer')
+            return [PSCustomObject]@{
+                Passed = $ok
+                Detail = if ($ok) { "Created Account id=$idVal" } else { "Unexpected payload: id='$idVal', name='$nameVal', type='$typeVal'" }
+            }
+        }
+
+    if ($null -ne $s2aResp -and $s2aResp.StatusCode -eq 200 -and $null -ne $s2aResp.Json) {
+        $acctId = [string](Get-QaJsonProperty -Object $s2aResp.Json -Name 'id')
+        $createdAccountId = $acctId
+    }
+
+    if ([string]::IsNullOrWhiteSpace($acctId)) {
+        Add-QaCheckRecord -Id 'S2b' -Scenario $s2Name -Name 'GET /api/v1/Account/{id}' -Method 'GET' -Path '/api/v1/Account/{id}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S2a did not create Account.'
+        Add-QaCheckRecord -Id 'S2c' -Scenario $s2Name -Name 'PUT /api/v1/Account/{id} (type=Partner)' -Method 'PUT' -Path '/api/v1/Account/{id}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S2a did not create Account.'
+        Add-QaCheckRecord -Id 'S2d' -Scenario $s2Name -Name 'DELETE /api/v1/Account/{id}' -Method 'DELETE' -Path '/api/v1/Account/{id}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S2a did not create Account.'
+        Add-QaCheckRecord -Id 'S2e' -Scenario $s2Name -Name 'GET /api/v1/Account/{id} (admin post-delete soft-deleted state)' -Method 'GET' -Path '/api/v1/Account/{id}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S2a did not create Account.'
+        Add-QaCheckRecord -Id 'S2f' -Scenario $s2Name -Name 'DELETE /api/v1/Account/{id} (repeat delete -> 404)' -Method 'DELETE' -Path '/api/v1/Account/{id}' -ExpectedStatus '404' -Passed $false -Detail 'Skipped: prerequisite S2a did not create Account.'
+    }
+    else {
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S2b' `
+            -Scenario $s2Name `
+            -Name 'GET /api/v1/Account/{id} (verify created)' `
+            -Method 'GET' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path "/api/v1/Account/$acctId" `
+            -ExpectedStatus '200' `
+            -Headers $adminHeaders `
+            -Assert {
+                param($r)
+                if ($r.StatusCode -ne 200) {
+                    return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode)" }
+                }
+                $nameVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'name')
+                $ok = ($nameVal -eq 'QA Smoke Corp')
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) { "Loaded Account name='$nameVal'" } else { "Expected name='QA Smoke Corp', got '$nameVal'" }
+                }
+            }
+
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S2c' `
+            -Scenario $s2Name `
+            -Name 'PUT /api/v1/Account/{id} (update type=Partner)' `
+            -Method 'PUT' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path "/api/v1/Account/$acctId" `
+            -ExpectedStatus '200' `
+            -Headers $adminHeaders `
+            -Body ([ordered]@{ type = 'Partner' }) `
+            -Assert {
+                param($r)
+                if ($r.StatusCode -ne 200) {
+                    return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+                }
+                $typeVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'type')
+                $ok = ($typeVal -eq 'Partner')
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) { "Updated Account type='$typeVal'" } else { "Expected type='Partner', got '$typeVal'" }
+                }
+            }
+
+        $s2dResp = Invoke-QaSmokeCheck `
+            -Id 'S2d' `
+            -Scenario $s2Name `
+            -Name 'DELETE /api/v1/Account/{id}' `
+            -Method 'DELETE' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path "/api/v1/Account/$acctId" `
+            -ExpectedStatus '200' `
+            -Headers $adminHeaders `
+            -Assert {
+                param($r)
+                $bodyTrim = if ($null -ne $r.Body) { $r.Body.Trim() } else { '' }
+                $ok = ($r.StatusCode -eq 200) -and ($bodyTrim -ieq 'true')
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) { 'Account soft-deleted (HTTP 200, body=true)' } else { "Expected 200 with body 'true', got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+                }
+            }
+        if ($null -ne $s2dResp -and $s2dResp.StatusCode -eq 200 -and ($s2dResp.Body.Trim() -ieq 'true')) {
+            $s2dDeleted = $true
+        }
+
+        # Note on EspoCRM 10.x contract (application/Espo/Core/Record/Service.php:268-270 &
+        # tests/integration/Espo/Record/RestoreDeletedTest.php): effective admins calling GET on a
+        # soft-deleted record intentionally receive HTTP 200 with deleted=true (enabling restoreDeleted),
+        # while repeat DELETE/PUT as admin (S2f) and GET as non-admin (S4d) return HTTP 404.
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S2e' `
+            -Scenario $s2Name `
+            -Name 'GET /api/v1/Account/{id} (admin post-delete soft-deleted state)' `
+            -Method 'GET' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path "/api/v1/Account/$acctId" `
+            -ExpectedStatus '200' `
+            -Headers $adminHeaders `
+            -Assert {
+                param($r)
+                if ($r.StatusCode -eq 200) {
+                    $deletedVal = Get-QaJsonProperty -Object $r.Json -Name 'deleted'
+                    $isDeleted = ($deletedVal -is [bool] -and $deletedVal)
+                    return [PSCustomObject]@{
+                        Passed = $isDeleted
+                        Detail = if ($isDeleted) {
+                            'Admin GET of soft-deleted Account returned HTTP 200 with deleted=true (EspoCRM restoreDeleted contract)'
+                        }
+                        else {
+                            "Admin GET returned HTTP 200 but deleted='$deletedVal' (expected true)"
+                        }
+                    }
+                }
+                return [PSCustomObject]@{
+                    Passed = $false
+                    Detail = "Expected HTTP 200 with deleted=true for admin read of soft-deleted Account, got $($r.StatusCode)"
+                }
+            }
+
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S2f' `
+            -Scenario $s2Name `
+            -Name 'DELETE /api/v1/Account/{id} (post-delete repeat delete -> 404)' `
+            -Method 'DELETE' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path "/api/v1/Account/$acctId" `
+            -ExpectedStatus '404' `
+            -Headers $adminHeaders `
+            -Assert {
+                param($r)
+                $ok = ($r.StatusCode -eq 404)
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) { 'Repeat DELETE on soft-deleted Account returned 404' } else { "Expected 404, got $($r.StatusCode)" }
+                }
+            }
+    }
+
+    $null = Invoke-QaSmokeCheck `
+        -Id 'S2g' `
+        -Scenario $s2Name `
+        -Name 'GET /api/v1/Account/nonexistent00000000 (missing record -> 404)' `
+        -Method 'GET' `
+        -BaseUrlValue $effectiveBaseUrl `
+        -Path '/api/v1/Account/nonexistent00000000' `
+        -ExpectedStatus '404' `
+        -Headers $adminHeaders `
+        -Assert {
+            param($r)
+            $ok = ($r.StatusCode -eq 404)
+            return [PSCustomObject]@{
+                Passed = $ok
+                Detail = if ($ok) { 'Non-existent Account GET returned 404' } else { "Expected 404, got $($r.StatusCode)" }
+            }
+        }
+
+    # =========================================================================
+    # Scenario 3 — Role Duplicate 409 & Referenced Role Delete 409
+    # =========================================================================
+    $s3Name = 'Scenario 3: Role Duplicate 409 & Referenced Role Delete 409'
+    $rolePayload = [ordered]@{
+        name             = 'QA Smoke Restricted'
+        exportPermission = 'no'
+        data             = [ordered]@{
+            Account = [ordered]@{
+                create = 'no'
+                read   = 'own'
+                edit   = 'no'
+                delete = 'no'
+            }
+        }
+    }
+    $roleId = ''
+    $lowUserName = 'qa-smoke-low'
+    $lowUserPassword = 'QaUser123!'
+    Register-QaSecretValue -Value $lowUserPassword
+    $lowUserId = ''
+
+    $s3aResp = Invoke-QaSmokeCheck `
+        -Id 'S3a' `
+        -Scenario $s3Name `
+        -Name 'POST /api/v1/Role (create QA Smoke Restricted)' `
+        -Method 'POST' `
+        -BaseUrlValue $effectiveBaseUrl `
+        -Path '/api/v1/Role' `
+        -ExpectedStatus '200' `
+        -Headers $adminHeaders `
+        -Body $rolePayload `
+        -Assert {
+            param($r)
+            if ($r.StatusCode -ne 200) {
+                return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+            }
+            $idVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'id')
+            $nameVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'name')
+            $ok = (-not [string]::IsNullOrWhiteSpace($idVal)) -and ($nameVal -eq 'QA Smoke Restricted')
+            return [PSCustomObject]@{
+                Passed = $ok
+                Detail = if ($ok) { "Created Role id=$idVal" } else { "Unexpected Role payload: id='$idVal', name='$nameVal'" }
+            }
+        }
+
+    if ($null -ne $s3aResp -and $s3aResp.StatusCode -eq 200 -and $null -ne $s3aResp.Json) {
+        $roleId = [string](Get-QaJsonProperty -Object $s3aResp.Json -Name 'id')
+        $createdRoleId = $roleId
+    }
+
+    if ([string]::IsNullOrWhiteSpace($roleId)) {
+        Add-QaCheckRecord -Id 'S3b' -Scenario $s3Name -Name 'POST /api/v1/Role (duplicate -> 409)' -Method 'POST' -Path '/api/v1/Role' -ExpectedStatus '409' -Passed $false -Detail 'Skipped: prerequisite S3a did not create Role.'
+        Add-QaCheckRecord -Id 'S3c' -Scenario $s3Name -Name 'POST /api/v1/User (create qa-smoke-low)' -Method 'POST' -Path '/api/v1/User' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S3a did not create Role.'
+        Add-QaCheckRecord -Id 'S3d' -Scenario $s3Name -Name 'DELETE /api/v1/Role/{id} (referenced -> 409)' -Method 'DELETE' -Path '/api/v1/Role/{id}' -ExpectedStatus '409' -Passed $false -Detail 'Skipped: prerequisite S3a did not create Role.'
+    }
+    else {
+        # Repeat identical POST /api/v1/Role WITHOUT X-Skip-Duplicate-Check.
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S3b' `
+            -Scenario $s3Name `
+            -Name 'POST /api/v1/Role (duplicate check -> 409)' `
+            -Method 'POST' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path '/api/v1/Role' `
+            -ExpectedStatus '409' `
+            -Headers $adminHeaders `
+            -Body $rolePayload `
+            -Assert {
+                param($r)
+                if ($r.StatusCode -ne 409) {
+                    return [PSCustomObject]@{ Passed = $false; Detail = "Expected 409, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+                }
+                $statusReason = Get-QaHeaderValue -Headers $r.Headers -Name 'X-Status-Reason'
+                $reasonOk = ($statusReason -match '(?i)duplicate')
+                $bodyStartsArray = ($null -ne $r.Body) -and $r.Body.TrimStart().StartsWith('[')
+                $matchedIds = @()
+                if ($bodyStartsArray -and $null -ne $r.Json) {
+                    $matchedIds = @($r.Json | Where-Object { [string](Get-QaJsonProperty -Object $_ -Name 'id') -eq $roleId })
+                }
+                $containsRoleId = ($matchedIds.Count -ge 1)
+                $ok = $reasonOk -and $bodyStartsArray -and $containsRoleId
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) {
+                        "HTTP 409, X-Status-Reason='$statusReason', duplicate list contains roleId=$roleId"
+                    }
+                    else {
+                        "X-Status-Reason='$statusReason', isJsonArray=$bodyStartsArray, containsRoleId=$containsRoleId, body=$(Get-QaSafeBodySnippet -Body $r.Body)"
+                    }
+                }
+            }
+
+        $s3cResp = Invoke-QaSmokeCheck `
+            -Id 'S3c' `
+            -Scenario $s3Name `
+            -Name 'POST /api/v1/User (create qa-smoke-low with restricted role)' `
+            -Method 'POST' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path '/api/v1/User' `
+            -ExpectedStatus '200' `
+            -Headers $adminHeaders `
+            -Body ([ordered]@{
+                userName = $lowUserName
+                lastName = 'Smoke'
+                type     = 'regular'
+                isActive = $true
+                password = $lowUserPassword
+                rolesIds = @($roleId)
+            }) `
+            -Assert {
+                param($r)
+                if ($r.StatusCode -ne 200) {
+                    return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+                }
+                $idVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'id')
+                $uName = [string](Get-QaJsonProperty -Object $r.Json -Name 'userName')
+                $ok = (-not [string]::IsNullOrWhiteSpace($idVal)) -and ($uName -eq $lowUserName)
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) { "Created User '$uName' id=$idVal" } else { "Unexpected User payload: id='$idVal', userName='$uName'" }
+                }
+            }
+
+        if ($null -ne $s3cResp -and $s3cResp.StatusCode -eq 200 -and $null -ne $s3cResp.Json) {
+            $lowUserId = [string](Get-QaJsonProperty -Object $s3cResp.Json -Name 'id')
+            $createdLowUserId = $lowUserId
+        }
+
+        if ([string]::IsNullOrWhiteSpace($lowUserId)) {
+            Add-QaCheckRecord -Id 'S3d' -Scenario $s3Name -Name 'DELETE /api/v1/Role/{id} (referenced -> 409)' -Method 'DELETE' -Path "/api/v1/Role/$roleId" -ExpectedStatus '409' -Passed $false -Detail 'Skipped: prerequisite S3c did not create qa-smoke-low user.'
+        }
+        else {
+            $null = Invoke-QaSmokeCheck `
+                -Id 'S3d' `
+                -Scenario $s3Name `
+                -Name 'DELETE /api/v1/Role/{id} (assigned to user -> 409)' `
+                -Method 'DELETE' `
+                -BaseUrlValue $effectiveBaseUrl `
+                -Path "/api/v1/Role/$roleId" `
+                -ExpectedStatus '409' `
+                -Headers $adminHeaders `
+                -Assert {
+                    param($r)
+                    if ($r.StatusCode -ne 409) {
+                        return [PSCustomObject]@{ Passed = $false; Detail = "Expected 409, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+                    }
+                    $hasReason = ($null -ne $r.Body) -and $r.Body.Contains('cannotRemoveUsedByUsers')
+                    return [PSCustomObject]@{
+                        Passed = $hasReason
+                        Detail = if ($hasReason) {
+                            'HTTP 409 with cannotRemoveUsedByUsers verified'
+                        }
+                        else {
+                            "Expected body to contain 'cannotRemoveUsedByUsers', got: $(Get-QaSafeBodySnippet -Body $r.Body)"
+                        }
+                    }
+                }
+        }
+    }
+
+    # =========================================================================
+    # Scenario 4 — Low-Priv User ACL 403 Enforcement
+    # =========================================================================
+    $s4Name = 'Scenario 4: Low-Priv User ACL 403 Enforcement'
+    $adminAcctId = ''
+
+    # Always create a fresh LIVE non-deleted Account owned by admin (never reuse Scenario 2's deleted Account).
+    $s4SetupResp = Invoke-QaSmokeCheck `
+        -Id 'S4-setup' `
+        -Scenario $s4Name `
+        -Name 'POST /api/v1/Account (admin creates live record for ACL test)' `
+        -Method 'POST' `
+        -BaseUrlValue $effectiveBaseUrl `
+        -Path '/api/v1/Account' `
+        -ExpectedStatus '200' `
+        -Headers $adminHeaders `
+        -Body ([ordered]@{ name = 'Admin Owned Smoke' }) `
+        -Assert {
+            param($r)
+            if ($r.StatusCode -ne 200) {
+                return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+            }
+            $idVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'id')
+            $ok = -not [string]::IsNullOrWhiteSpace($idVal)
+            return [PSCustomObject]@{
+                Passed = $ok
+                Detail = if ($ok) { "Created live admin Account id=$idVal" } else { 'Response JSON missing id' }
+            }
+        }
+
+    if ($null -ne $s4SetupResp -and $s4SetupResp.StatusCode -eq 200 -and $null -ne $s4SetupResp.Json) {
+        $adminAcctId = [string](Get-QaJsonProperty -Object $s4SetupResp.Json -Name 'id')
+        $createdAdminAcctId = $adminAcctId
+    }
+
+    if ([string]::IsNullOrWhiteSpace($lowUserId)) {
+        Add-QaCheckRecord -Id 'S4a' -Scenario $s4Name -Name 'POST /api/v1/Account (low-priv -> 403)' -Method 'POST' -Path '/api/v1/Account' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+        Add-QaCheckRecord -Id 'S4b' -Scenario $s4Name -Name 'GET /api/v1/Role (low-priv -> 403)' -Method 'GET' -Path '/api/v1/Role' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+        Add-QaCheckRecord -Id 'S4c' -Scenario $s4Name -Name 'GET /api/v1/Account/{adminAcctId} (low-priv -> 403)' -Method 'GET' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+        Add-QaCheckRecord -Id 'S4d' -Scenario $s4Name -Name 'GET /api/v1/Account/{deletedAcctId} (low-priv -> 404)' -Method 'GET' -Path '/api/v1/Account/{deletedAcctId}' -ExpectedStatus '404' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+    }
+    else {
+        $lowBasic = ConvertTo-QaBasicToken -UserName $lowUserName -Secret $lowUserPassword
+        Register-QaSecretValue -Value $lowBasic
+        $lowHeaders = @{
+            'Authorization'      = "Basic $lowBasic"
+            'Espo-Authorization' = $lowBasic
+        }
+
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S4a' `
+            -Scenario $s4Name `
+            -Name 'POST /api/v1/Account (low-priv create denied -> 403)' `
+            -Method 'POST' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path '/api/v1/Account' `
+            -ExpectedStatus '403' `
+            -Headers $lowHeaders `
+            -Body ([ordered]@{ name = 'Forbidden Acct' }) `
+            -Assert {
+                param($r)
+                $ok = ($r.StatusCode -eq 403)
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) { 'Low-priv Account create denied with 403' } else { "Expected 403, got $($r.StatusCode)" }
+                }
+            }
+
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S4b' `
+            -Scenario $s4Name `
+            -Name 'GET /api/v1/Role (low-priv admin scope denied -> 403)' `
+            -Method 'GET' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path '/api/v1/Role' `
+            -ExpectedStatus '403' `
+            -Headers $lowHeaders `
+            -Assert {
+                param($r)
+                $ok = ($r.StatusCode -eq 403)
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) { 'Low-priv Role listing denied with 403' } else { "Expected 403, got $($r.StatusCode)" }
+                }
+            }
+
+        if ([string]::IsNullOrWhiteSpace($adminAcctId)) {
+            Add-QaCheckRecord -Id 'S4c' -Scenario $s4Name -Name 'GET /api/v1/Account/{adminAcctId} (read=own isolation -> 403)' -Method 'GET' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite S4-setup did not create adminAcctId.'
+        }
+        else {
+            $null = Invoke-QaSmokeCheck `
+                -Id 'S4c' `
+                -Scenario $s4Name `
+                -Name 'GET /api/v1/Account/{adminAcctId} (read=own isolation -> 403)' `
+                -Method 'GET' `
+                -BaseUrlValue $effectiveBaseUrl `
+                -Path "/api/v1/Account/$adminAcctId" `
+                -ExpectedStatus '403' `
+                -Headers $lowHeaders `
+                -Assert {
+                    param($r)
+                    $ok = ($r.StatusCode -eq 403)
+                    return [PSCustomObject]@{
+                        Passed = $ok
+                        Detail = if ($ok) { 'Low-priv read of admin-owned Account denied with 403' } else { "Expected 403, got $($r.StatusCode)" }
+                    }
+                }
+        }
+
+        if ([string]::IsNullOrWhiteSpace($acctId) -or -not $s2dDeleted) {
+            Add-QaCheckRecord -Id 'S4d' -Scenario $s4Name -Name 'GET /api/v1/Account/{deletedAcctId} (non-admin post-delete -> 404)' -Method 'GET' -Path '/api/v1/Account/{deletedAcctId}' -ExpectedStatus '404' -Passed $false -Detail 'Skipped: prerequisite S2a/S2d Account was not created and soft-deleted.'
+        }
+        else {
+            $null = Invoke-QaSmokeCheck `
+                -Id 'S4d' `
+                -Scenario $s4Name `
+                -Name 'GET /api/v1/Account/{deletedAcctId} (non-admin post-delete -> 404)' `
+                -Method 'GET' `
+                -BaseUrlValue $effectiveBaseUrl `
+                -Path "/api/v1/Account/$acctId" `
+                -ExpectedStatus '404' `
+                -Headers $lowHeaders `
+                -Assert {
+                    param($r)
+                    $ok = ($r.StatusCode -eq 404)
+                    return [PSCustomObject]@{
+                        Passed = $ok
+                        Detail = if ($ok) { 'Non-admin GET of soft-deleted Account returned 404' } else { "Expected 404, got $($r.StatusCode)" }
+                    }
+                }
+        }
+    }
+
+    # =========================================================================
+    # Scenario 5 — CSV Export Formula Injection Sanitization Over Real HTTP
+    # =========================================================================
+    $s5Name = 'Scenario 5: CSV Export Formula Injection Sanitization'
+    $formulaDescription = " =CMD|' /C calc'!A0"
+    $expectedSanitized = "'" + $formulaDescription
+    $exportAcctId = ''
+    $attachmentId = ''
+
+    $s5aResp = Invoke-QaSmokeCheck `
+        -Id 'S5a' `
+        -Scenario $s5Name `
+        -Name 'POST /api/v1/Account (formula payload in text description)' `
+        -Method 'POST' `
+        -BaseUrlValue $effectiveBaseUrl `
+        -Path '/api/v1/Account' `
+        -ExpectedStatus '200' `
+        -Headers $adminHeaders `
+        -Body ([ordered]@{
+            name        = 'Smoke Export Safe'
+            description = $formulaDescription
+        }) `
+        -Assert {
+            param($r)
+            if ($r.StatusCode -ne 200) {
+                return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+            }
+            $idVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'id')
+            $descVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'description')
+            $ok = (-not [string]::IsNullOrWhiteSpace($idVal)) -and ($descVal -ceq $formulaDescription)
+            return [PSCustomObject]@{
+                Passed = $ok
+                Detail = if ($ok) {
+                    "Created export Account id=$idVal with leading-whitespace formula preserved"
+                }
+                else {
+                    "Expected id and unmodified description '$formulaDescription'; got id='$idVal', description='$descVal'"
+                }
+            }
+        }
+
+    if ($null -ne $s5aResp -and $s5aResp.StatusCode -eq 200 -and $null -ne $s5aResp.Json) {
+        $exportAcctId = [string](Get-QaJsonProperty -Object $s5aResp.Json -Name 'id')
+        $createdExportAcctId = $exportAcctId
+    }
+
+    if ([string]::IsNullOrWhiteSpace($exportAcctId)) {
+        Add-QaCheckRecord -Id 'S5b' -Scenario $s5Name -Name 'POST /api/v1/Export (CSV export)' -Method 'POST' -Path '/api/v1/Export' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S5a did not create export Account.'
+        Add-QaCheckRecord -Id 'S5c' -Scenario $s5Name -Name 'GET /api/v1/Attachment/file/{attachmentId} (verify CSV sanitization)' -Method 'GET' -Path '/api/v1/Attachment/file/{attachmentId}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S5a did not create export Account.'
+    }
+    else {
+        $s5bResp = Invoke-QaSmokeCheck `
+            -Id 'S5b' `
+            -Scenario $s5Name `
+            -Name 'POST /api/v1/Export (Account CSV export)' `
+            -Method 'POST' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path '/api/v1/Export' `
+            -ExpectedStatus '200' `
+            -Headers $adminHeaders `
+            -Body ([ordered]@{
+                entityType    = 'Account'
+                format        = 'csv'
+                ids           = @($exportAcctId)
+                attributeList = @('id', 'name', 'description')
+            }) `
+            -Assert {
+                param($r)
+                if ($r.StatusCode -ne 200) {
+                    return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+                }
+                $attId = [string](Get-QaJsonProperty -Object $r.Json -Name 'id')
+                $ok = -not [string]::IsNullOrWhiteSpace($attId)
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) { "Export completed synchronously; attachmentId=$attId" } else { "Export JSON missing 'id': $(Get-QaSafeBodySnippet -Body $r.Body)" }
+                }
+            }
+
+        if ($null -ne $s5bResp -and $s5bResp.StatusCode -eq 200 -and $null -ne $s5bResp.Json) {
+            $attachmentId = [string](Get-QaJsonProperty -Object $s5bResp.Json -Name 'id')
+            $createdAttachmentId = $attachmentId
+        }
+
+        if ([string]::IsNullOrWhiteSpace($attachmentId)) {
+            Add-QaCheckRecord -Id 'S5c' -Scenario $s5Name -Name 'GET /api/v1/Attachment/file/{attachmentId} (verify CSV sanitization)' -Method 'GET' -Path '/api/v1/Attachment/file/{attachmentId}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S5b did not return attachmentId.'
+        }
+        else {
+            $null = Invoke-QaSmokeCheck `
+                -Id 'S5c' `
+                -Scenario $s5Name `
+                -Name 'GET /api/v1/Attachment/file/{id} (CSV formula sanitized)' `
+                -Method 'GET' `
+                -BaseUrlValue $effectiveBaseUrl `
+                -Path "/api/v1/Attachment/file/$attachmentId" `
+                -ExpectedStatus '200' `
+                -Headers $adminHeaders `
+                -Assert {
+                    param($r)
+                    if ($r.StatusCode -ne 200) {
+                        return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode)" }
+                    }
+                    $ctOk = ($r.ContentType -match '(?i)text/csv')
+                    $hasSanitized = ($null -ne $r.Body) -and $r.Body.Contains($expectedSanitized)
+                    $hasName = ($null -ne $r.Body) -and $r.Body.Contains('Smoke Export Safe')
+                    $csvCellOk = $false
+                    if (-not [string]::IsNullOrWhiteSpace($r.Body)) {
+                        try {
+                            $csvBody = $r.Body.TrimStart([char]0xFEFF)
+                            $csvLines = @($csvBody -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                            $csvDelimiter = ','
+                            if ($csvLines.Count -ge 1) {
+                                $hdrLine = $csvLines[0].Trim()
+                                if ($hdrLine -match '^"?id"?;"?name"?;"?description"?$') {
+                                    $csvDelimiter = ';'
+                                }
+                                elseif ($hdrLine -match "^`"?id`"?`t`"?name`"?`t`"?description`"?$") {
+                                    $csvDelimiter = "`t"
+                                }
+                            }
+                            $csvRows = @($csvLines | ConvertFrom-Csv -Delimiter $csvDelimiter)
+                            if ($csvRows.Count -eq 1) {
+                                $row = $csvRows[0]
+                                $csvCellOk = ([string](Get-QaJsonProperty -Object $row -Name 'id') -eq $exportAcctId) -and
+                                    ([string](Get-QaJsonProperty -Object $row -Name 'name') -eq 'Smoke Export Safe') -and
+                                    ([string](Get-QaJsonProperty -Object $row -Name 'description') -ceq $expectedSanitized)
+                            }
+                        }
+                        catch {
+                            $csvCellOk = $false
+                        }
+                    }
+
+                    $ok = $ctOk -and $hasSanitized -and $hasName -and $csvCellOk
+                    return [PSCustomObject]@{
+                        Passed = $ok
+                        Detail = if ($ok) {
+                            "Content-Type='$($r.ContentType)'; CSV cell sanitized with leading single quote"
+                        }
+                        else {
+                            "Content-Type='$($r.ContentType)' (ok=$ctOk), hasSanitized=$hasSanitized, hasName=$hasName, csvCellOk=$csvCellOk, body=$(Get-QaSafeBodySnippet -Body $r.Body)"
+                        }
+                    }
+                }
+        }
+    }
+
+    # In -BaseUrl mode, clean up smoke entities BEFORE Scenario 6 destroys $adminToken so cleanup reuses
+    # the active stateless token (works even when Authorization: Basic is stripped, mints zero extra tokens,
+    # and keeps repeat -BaseUrl runs idempotent even if an earlier check failed).
+    if (-not $isSelfHosted) {
+        Invoke-QaExternalCleanup -Headers $adminHeaders
+    }
+
+    # =========================================================================
+    # Scenario 6 — Auth Token Destroy & Revocation Verification
+    # =========================================================================
+    $s6Name = 'Scenario 6: Auth Token Destroy & Revocation'
+
+    if ([string]::IsNullOrWhiteSpace($adminToken)) {
+        Add-QaCheckRecord -Id 'S6a' -Scenario $s6Name -Name 'POST /api/v1/App/destroyAuthToken' -Method 'POST' -Path '/api/v1/App/destroyAuthToken' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S1c did not capture adminToken.'
+        Add-QaCheckRecord -Id 'S6b' -Scenario $s6Name -Name 'GET /api/v1/App/user (revoked token -> 401)' -Method 'GET' -Path '/api/v1/App/user' -ExpectedStatus '401' -Passed $false -Detail 'Skipped: prerequisite S1c did not capture adminToken.'
+    }
+    else {
+        $tokenBasic = ConvertTo-QaBasicToken -UserName $AdminUser -Secret $adminToken
+        $tokenHeaders = @{
+            'Authorization'               = "Basic $tokenBasic"
+            'Espo-Authorization'          = $tokenBasic
+            'Espo-Authorization-By-Token' = 'true'
+        }
+
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S6a' `
+            -Scenario $s6Name `
+            -Name 'POST /api/v1/App/destroyAuthToken' `
+            -Method 'POST' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path '/api/v1/App/destroyAuthToken' `
+            -ExpectedStatus '200' `
+            -Headers $tokenHeaders `
+            -Body ([ordered]@{ token = $adminToken }) `
+            -Assert {
+                param($r)
+                $bodyTrim = if ($null -ne $r.Body) { $r.Body.Trim() } else { '' }
+                $ok = ($r.StatusCode -eq 200) -and ($bodyTrim -ieq 'true')
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) {
+                        'Auth token destroyed (HTTP 200, body=true)'
+                    }
+                    else {
+                        "Expected HTTP 200 with body 'true', got HTTP $($r.StatusCode) body='$(Get-QaSafeBodySnippet -Body $r.Body)'"
+                    }
+                }
+            }
+
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S6b' `
+            -Scenario $s6Name `
+            -Name 'GET /api/v1/App/user (revoked token rejected -> 401)' `
+            -Method 'GET' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path '/api/v1/App/user' `
+            -ExpectedStatus '401' `
+            -Headers $tokenHeaders `
+            -Assert {
+                param($r)
+                $ok = ($r.StatusCode -eq 401)
+                return [PSCustomObject]@{
+                    Passed = $ok
+                    Detail = if ($ok) { 'Destroyed auth token rejected with 401' } else { "Expected 401 for destroyed token, got $($r.StatusCode)" }
+                }
+            }
+    }
+
+    $failedChecksNow = @($checks | Where-Object { -not $_.passed })
+    if ($failedChecksNow.Count -gt 0) {
+        $overallFailed = $true
+        $failedIds = (@($failedChecksNow | ForEach-Object { $_.id }) -join ', ')
+        $failureReason = "$($failedChecksNow.Count) HTTP smoke check(s) failed: $failedIds"
+    }
+}
+catch {
+    $overallFailed = $true
+    if ([string]::IsNullOrWhiteSpace($failureReason)) {
+        $failureReason = Protect-QaSecretText -Text $_.Exception.Message
+    }
+    Write-QaSmokeLog "HTTP smoke suite error: $failureReason" 'Red'
+}
+finally {
+    # 0. In -BaseUrl mode, ensure external test records are cleaned up even if an unhandled exception aborted before S6.
+    if (-not $isSelfHosted -and -not $externalCleanupDone) {
+        Invoke-QaExternalCleanup -Headers $adminHeaders
+    }
+
+    # 1. Always stop temporary PHP built-in server first so log files and smoke dir handles are released.
+    if ($null -ne $phpServerProc) {
+        $stoppedPid = $phpServerProc.Id
+        try {
+            if (-not $phpServerProc.HasExited) {
+                try {
+                    $phpServerProc.Kill($true)
+                }
+                catch {
+                    Stop-Process -Id $stoppedPid -Force -ErrorAction SilentlyContinue
+                }
+                $phpServerProc.WaitForExit(5000) | Out-Null
+                Write-QaSmokeLog "Stopped temporary PHP smoke server (PID=$stoppedPid)." 'DarkGray'
+            }
+        }
+        catch {
+            # Best-effort termination.
+        }
+        finally {
+            try { $phpServerProc.Dispose() } catch {}
+            $phpServerProc = $null
+        }
+    }
+
+    # 2. On ANY failure in self-hosted mode, save logs & diagnostics BEFORE stopping MariaDB or tearing down.
+    if ($overallFailed -and $isSelfHosted) {
+        try {
+            $extraFiles = [System.Collections.Generic.List[string]]::new()
+            foreach ($logCandidate in @($srvStdout, $srvStderr)) {
+                if (-not [string]::IsNullOrWhiteSpace($logCandidate) -and (Test-Path -LiteralPath $logCandidate -PathType Leaf)) {
+                    $extraFiles.Add($logCandidate)
+                }
+            }
+
+            $mariaErrLogPath = ''
+            if ($null -ne $mariaDbHandle -and -not [string]::IsNullOrWhiteSpace([string]$mariaDbHandle.ErrorLog)) {
+                $mariaErrLogPath = [string]$mariaDbHandle.ErrorLog
+            }
+            elseif ($mariaDbAttempted) {
+                $fallbackMariaErr = Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-error.log"
+                if (Test-Path -LiteralPath $fallbackMariaErr -PathType Leaf) {
+                    $mariaErrLogPath = $fallbackMariaErr
+                }
+                foreach ($mariaDiag in @(
+                    (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-stderr.log"),
+                    (Join-Path $defaults.TmpRoot 'espocrm-qa-mariadb-init.log')
+                )) {
+                    if (Test-Path -LiteralPath $mariaDiag -PathType Leaf) {
+                        $diagItem = Get-Item -LiteralPath $mariaDiag -ErrorAction SilentlyContinue
+                        if ($null -ne $diagItem -and $diagItem.LastWriteTime -ge $startedAt.AddSeconds(-2)) {
+                            $extraFiles.Add($mariaDiag)
+                        }
+                    }
+                }
+            }
+
+            $artifactDir = Save-QaFailureArtifacts `
+                -RepoRoot $repoRoot `
+                -RunId "http-smoke-$runId" `
+                -ConsoleLogPath $consoleLogPath `
+                -MariaDbErrorLog $mariaErrLogPath `
+                -InstallSmokeDir $(if ($smokeDirCreated) { $smokeDir } else { '' }) `
+                -Toolchain $toolchain `
+                -DbHost $effectiveDbHost `
+                -DbPort $DbPort `
+                -DbUser $DbUser `
+                -DbPassword $DbPassword `
+                -DumpDatabases $(if ($dbReady) { @($InstallDbName) } else { @() }) `
+                -ExtraFiles @($extraFiles) `
+                -Metadata @{
+                    mode          = 'self-hosted'
+                    baseUrl       = $effectiveBaseUrl
+                    httpPort      = $HttpPort
+                    dbHost        = $effectiveDbHost
+                    dbPort        = $DbPort
+                    installDbName = $InstallDbName
+                    useExistingDb = [bool]$UseExistingDb
+                    skipBuild     = [bool]$SkipBuild
+                    failureReason = $failureReason
+                }
+            Write-QaSmokeLog "Failure artifacts preserved at: $artifactDir" 'Yellow'
+        }
+        catch {
+            Write-Host "[WARN] Could not save all failure artifacts: $(Protect-QaSecretText -Text $_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+
+    # 3. Always stop managed isolated QA MariaDB.
+    if ($null -ne $mariaDbHandle) {
+        $stoppedDbPid = $mariaDbHandle.Pid
+        try {
+            Stop-QaMariaDb -Handle $mariaDbHandle
+            Write-QaSmokeLog "Stopped isolated QA MariaDB (PID=$stoppedDbPid)." 'DarkGray'
+        }
+        catch {
+            Write-Host "[WARN] Error stopping isolated QA MariaDB (PID=$stoppedDbPid): $(Protect-QaSecretText -Text $_.Exception.Message)" -ForegroundColor Yellow
+        }
+        finally {
+            if ($null -ne $mariaDbHandle.Process) {
+                try { $mariaDbHandle.Process.Dispose() } catch {}
+            }
+            $mariaDbHandle = $null
+        }
+    }
+
+    # 4. Remove temporary smoke directory unless the run failed (preserve failed instance for debugging).
+    if ($isSelfHosted -and $smokeDirCreated) {
+        if (-not $overallFailed) {
+            if (Test-Path -LiteralPath $smokeDir) {
+                try {
+                    Remove-QaDirectorySafe -Path $smokeDir
+                    Write-QaSmokeLog "Removed temporary smoke directory: $smokeDir" 'DarkGray'
+                }
+                catch {
+                    Write-Host "[WARN] Could not remove smoke directory '$smokeDir': $(Protect-QaSecretText -Text $_.Exception.Message)" -ForegroundColor Yellow
+                }
+            }
+        }
+        elseif (Test-Path -LiteralPath $smokeDir) {
+            Write-QaSmokeLog "Preserved failed smoke directory for inspection: $smokeDir" 'Yellow'
+        }
+    }
+
+    # 5. Always restore process environment variables.
+    foreach ($envKey in $envKeysToSave) {
+        [Environment]::SetEnvironmentVariable($envKey, $savedEnv[$envKey], 'Process')
+    }
+}
+
+$totalStopwatch.Stop()
+$finishedAt = Get-Date
+$totalElapsedMs = [int][Math]::Round($totalStopwatch.Elapsed.TotalMilliseconds)
+
+$totalCount = $checks.Count
+$passedCount = @($checks | Where-Object { $_.passed }).Count
+$failedCount = @($checks | Where-Object { -not $_.passed }).Count
+
+if ($totalCount -eq 0 -and -not $overallFailed) {
+    $overallFailed = $true
+    $failureReason = 'No HTTP smoke checks executed.'
+}
+
+$overallStatus = if (-not $overallFailed -and $failedCount -eq 0 -and $totalCount -gt 0) { 'PASS' } else { 'FAIL' }
+
+Write-Host ''
+Write-Host ("=== EspoCRM HTTP Smoke Summary ({0} | {1}/{2} passed | {3} ms) ===" -f $overallStatus, $passedCount, $totalCount, $totalElapsedMs) -ForegroundColor $(if ($overallStatus -eq 'PASS') { 'Green' } else { 'Red' })
+foreach ($chk in $checks) {
+    $chkTag = if ($chk.passed) { '[PASS]' } else { '[FAIL]' }
+    $chkColor = if ($chk.passed) { 'Green' } else { 'Red' }
+    $chkStatus = if ($chk.statusCode -gt 0) { "HTTP $($chk.statusCode)" } else { 'HTTP ERR' }
+    Write-Host ("  {0} {1,-9} | {2,-8} (exp {3,-3}) | {4,5} ms | {5}" -f $chkTag, $chk.id, $chkStatus, $chk.expectedStatus, $chk.elapsedMs, $chk.name) -ForegroundColor $chkColor
+    if (-not $chk.passed -and -not [string]::IsNullOrWhiteSpace($chk.detail)) {
+        Write-Host ("         -> {0}" -f $chk.detail) -ForegroundColor Red
+    }
+}
+if ($overallStatus -eq 'FAIL' -and -not [string]::IsNullOrWhiteSpace($failureReason)) {
+    Write-Host "Failure reason: $failureReason" -ForegroundColor Red
+}
+
+if (-not [string]::IsNullOrWhiteSpace($resolvedOutputJson)) {
+    $outParent = Split-Path -Parent $resolvedOutputJson
+    if (-not [string]::IsNullOrWhiteSpace($outParent)) {
+        New-Item -ItemType Directory -Path $outParent -Force | Out-Null
+    }
+
+    $reportPayload = [ordered]@{
+        status        = $overallStatus
+        mode          = if ($isSelfHosted) { 'self-hosted' } else { 'external-base-url' }
+        baseUrl       = $effectiveBaseUrl
+        startedAt     = $startedAt.ToString('o')
+        finishedAt    = $finishedAt.ToString('o')
+        elapsedMs     = $totalElapsedMs
+        summary       = [ordered]@{
+            total  = $totalCount
+            passed = $passedCount
+            failed = $failedCount
+        }
+        lifecycle     = [ordered]@{
+            espoVersion      = $espoVersion
+            installElapsedMs = $installElapsedMs
+            dbHost           = if ($isSelfHosted) { $effectiveDbHost } else { '' }
+            dbPort           = if ($isSelfHosted) { $DbPort } else { 0 }
+            installDbName    = if ($isSelfHosted) { $InstallDbName } else { '' }
+            httpPort         = if ($isSelfHosted) { $HttpPort } else { 0 }
+            useExistingDb    = [bool]$UseExistingDb
+            skipBuild        = [bool]$SkipBuild
+            artifactDir      = $artifactDir
+        }
+        failureReason = $failureReason
+        checks        = @($checks)
+    }
+
+    $jsonText = $reportPayload | ConvertTo-Json -Depth 8
+    [System.IO.File]::WriteAllText($resolvedOutputJson, ($jsonText + "`n"), [System.Text.UTF8Encoding]::new($false))
+    Write-Host "Wrote JSON smoke report: $resolvedOutputJson" -ForegroundColor DarkGray
+}
+
+if ($overallStatus -eq 'PASS') {
+    exit 0
+}
+
+exit 1
