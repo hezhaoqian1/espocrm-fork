@@ -51,10 +51,15 @@ class Formula implements BeforeSave
     public function __construct(
         private Metadata $metadata,
         private FormulaManager $formulaManager,
+        private CurrencyDefault $currencyDefault,
+        private CurrencyConverted $currencyConverted,
     ) {}
 
     public function beforeSave(Entity $entity, SaveOptions $options): void
     {
+        $this->currencyDefault->beforeSave($entity, $options);
+        $this->currencyConverted->beforeSave($entity, $options);
+
         if ($options->get('skipFormula')) {
             return;
         }
@@ -64,7 +69,7 @@ class Formula implements BeforeSave
         $variables = (object) [];
 
         foreach ($scriptList as $script) {
-            $this->runScript($script, $entity, $variables);
+            $this->runScript($script, $entity, $variables, $options);
         }
 
         $customScript = $this->metadata->get(['formula', $entity->getEntityType(), 'beforeSaveCustomScript']);
@@ -73,10 +78,10 @@ class Formula implements BeforeSave
             return;
         }
 
-        $this->runScript($customScript, $entity, $variables);
+        $this->runScript($customScript, $entity, $variables, $options);
     }
 
-    private function runScript(string $script, Entity $entity, stdClass $variables): void
+    private function runScript(string $script, Entity $entity, stdClass $variables, SaveOptions $options): void
     {
         try {
             $this->formulaManager->run($script, $entity, $variables);
@@ -89,5 +94,8 @@ class Formula implements BeforeSave
 
             throw new PersistenceException("Before-save formula script failed for '$entityType'.", previous: $e);
         }
+
+        $this->currencyDefault->beforeSave($entity, $options);
+        $this->currencyConverted->beforeSave($entity, $options);
     }
 }

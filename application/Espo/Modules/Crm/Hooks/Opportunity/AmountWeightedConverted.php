@@ -29,6 +29,7 @@
 
 namespace Espo\Modules\Crm\Hooks\Opportunity;
 
+use Espo\Core\Currency\ConfigDataProvider;
 use Espo\Core\Hook\Hook\AfterSave;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\ORM\Entity;
@@ -39,6 +40,10 @@ use Espo\ORM\Repository\Option\SaveOptions;
  */
 class AmountWeightedConverted implements AfterSave
 {
+    public function __construct(
+        private ConfigDataProvider $configDataProvider,
+    ) {}
+
     /**
      * @param Opportunity $entity
      */
@@ -46,7 +51,15 @@ class AmountWeightedConverted implements AfterSave
     {
         if (
             !$entity->isAttributeChanged('amount') &&
+            !$entity->isAttributeChanged('amountCurrency') &&
             !$entity->isAttributeChanged('probability')
+        ) {
+            return;
+        }
+
+        if (
+            !$entity->isNew() &&
+            (!$entity->has('amountConverted') || !$entity->has('probability'))
         ) {
             return;
         }
@@ -54,7 +67,15 @@ class AmountWeightedConverted implements AfterSave
         $amountConverted = $entity->get('amountConverted');
         $probability = $entity->get('probability');
 
-        $amountWeightedConverted = round($amountConverted * $probability / 100, 2);
+        if ($amountConverted === null || $probability === null) {
+            $entity->set('amountWeightedConverted', null);
+
+            return;
+        }
+
+        $decimalPlaces = $this->configDataProvider->getDecimalPlaces() ?? 2;
+
+        $amountWeightedConverted = round((float) $amountConverted * (float) $probability / 100, $decimalPlaces);
 
         $entity->set('amountWeightedConverted', $amountWeightedConverted);
     }
