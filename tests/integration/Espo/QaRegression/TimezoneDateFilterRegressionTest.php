@@ -1,0 +1,608 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\integration\Espo\QaRegression;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use Espo\Core\Acl\Table;
+use Espo\Core\Name\Field;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Where\Item as WhereItem;
+use Espo\Core\Select\Where\Item\Type as WhereType;
+use Espo\Core\Utils\DateTime as DateTimeUtil;
+use Espo\Entities\Preferences;
+use Espo\Entities\Role;
+use Espo\Modules\Crm\Entities\Meeting;
+use tests\integration\Core\BaseTestCase;
+
+class TimezoneDateFilterRegressionTest extends BaseTestCase
+{
+    private const array TARGET_TIMEZONES = [
+        'UTC',
+        'Asia/Tokyo',
+        'America/New_York',
+    ];
+
+    /**
+     * Regression test for commit ea9bff0578: nextXDays must not leak into day N+1 (00:00:00..00:59:59).
+     *
+     * Previously DefaultDateTimeItemTransformer called $dtTo->setTime(24, 59, 59), which
+     * overflowed into day N+1 at 00:59:59 in the target timezone. Verifies across UTC,
+     * Asia/Tokyo, and America/New_York that day +2 23:30:00 and 23:59:59 match nextXDays=2
+     * while day +3 00:00:00, 00:30:00 (inside the pre-fix leak window), and 01:30:00 do not.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNextXDaysDoesNotLeakIntoDayPlusOneFirstHour(): void
+    {
+        $utc = new DateTimeZone('UTC');
+
+        foreach (self::TARGET_TIMEZONES as $tzName) {
+            $tz = new DateTimeZone($tzName);
+
+            [$matchedIds, $expectedIds, $excludedIds] = $this->runWithoutMidnightRollover(
+                $tz,
+                function (DateTimeImmutable $nowLocal) use ($tzName, $utc): array {
+                    $tag = 'next2-' . preg_replace('/[^a-zA-Z0-9]/', '-', $tzName);
+
+                    $insideLate = $this->createTimedMeeting(
+                        "$tag-inside-2330",
+                        $nowLocal->modify('+2 day')->setTime(23, 30, 0)->setTimezone($utc)
+                    );
+                    $insideEnd = $this->createTimedMeeting(
+                        "$tag-inside-2359",
+                        $nowLocal->modify('+2 day')->setTime(23, 59, 59)->setTimezone($utc)
+                    );
+                    $leakedMidnight = $this->createTimedMeeting(
+                        "$tag-leaked-0000",
+                        $nowLocal->modify('+3 day')->setTime(0, 0, 0)->setTimezone($utc)
+                    );
+                    $leakedHalfPast = $this->createTimedMeeting(
+                        "$tag-leaked-0030",
+                        $nowLocal->modify('+3 day')->setTime(0, 30, 0)->setTimezone($utc)
+                    );
+                    $outsideAfter = $this->createTimedMeeting(
+                        "$tag-outside-0130",
+                        $nowLocal->modify('+3 day')->setTime(1, 30, 0)->setTimezone($utc)
+                    );
+
+                    $allCreatedIds = [
+                        $insideLate->getId(),
+                        $insideEnd->getId(),
+                        $leakedMidnight->getId(),
+                        $leakedHalfPast->getId(),
+                        $outsideAfter->getId(),
+                    ];
+
+                    $matched = $this->findMeetingIdsByWhere(
+                        WhereItem::fromRaw([
+                            'type' => WhereType::AND,
+                            'value' => [
+                                [
+                                    'type' => WhereType::IN,
+                                    'attribute' => 'id',
+                                    'value' => $allCreatedIds,
+                                ],
+                                [
+                                    'type' => WhereType::NEXT_X_DAYS,
+                                    'attribute' => 'dateStart',
+                                    'value' => 2,
+                                    'dateTime' => true,
+                                    'timeZone' => $tzName,
+                                ],
+                            ],
+                        ])
+                    );
+
+                    return [
+                        $matched,
+                        [$insideLate->getId(), $insideEnd->getId()],
+                        [$leakedMidnight->getId(), $leakedHalfPast->getId(), $outsideAfter->getId()],
+                    ];
+                }
+            );
+
+            $this->assertEqualsCanonicalizing(
+                $expectedIds,
+                $matchedIds,
+                "nextXDays=2 in timezone $tzName should match day +2 up to 23:59:59 only."
+            );
+
+            foreach ($excludedIds as $excludedId) {
+                $this->assertNotContains(
+                    $excludedId,
+                    $matchedIds,
+                    "nextXDays=2 in timezone $tzName leaked into day +3."
+                );
+            }
+        }
+    }
+
+    /**
+     * Regression test for commit 1df6b81468: afterXDays uses exclusive '>' comparison.
+     *
+     * DefaultDateTimeItemTransformer computes the threshold for afterXDays=N as
+     * $dt->modify("+$N day")->setTime(0, 0) in the target timezone (converted to UTC)
+     * and applies Type::GREATER_THAN (previously Type::GREATER_THAN_OR_EQUALS).
+     * Verifies across UTC, Asia/Tokyo, and America/New_York that the exact threshold
+     * (day +3 at 00:00:00 local time) is EXCLUDED while 00:00:01 (and day +4 00:00:00)
+     * are INCLUDED.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testAfterXDaysUsesExclusiveBoundaryComparison(): void
+    {
+        $utc = new DateTimeZone('UTC');
+
+        foreach (self::TARGET_TIMEZONES as $tzName) {
+            $tz = new DateTimeZone($tzName);
+
+            [$matchedIds, $expectedIds, $excludedIds] = $this->runWithoutMidnightRollover(
+                $tz,
+                function (DateTimeImmutable $nowLocal) use ($tzName, $utc): array {
+                    $tag = 'after3-' . preg_replace('/[^a-zA-Z0-9]/', '-', $tzName);
+
+                    $thresholdLocal = $nowLocal->modify('+3 day')->setTime(0, 0, 0);
+
+                    $beforeBoundary = $this->createTimedMeeting(
+                        "$tag-before",
+                        $thresholdLocal->modify('-1 second')->setTimezone($utc)
+                    );
+                    $exactBoundary = $this->createTimedMeeting(
+                        "$tag-exact-boundary",
+                        $thresholdLocal->setTimezone($utc)
+                    );
+                    $oneSecondAfter = $this->createTimedMeeting(
+                        "$tag-after-1s",
+                        $thresholdLocal->modify('+1 second')->setTimezone($utc)
+                    );
+                    $dayPlusFour = $this->createTimedMeeting(
+                        "$tag-day-plus-4",
+                        $nowLocal->modify('+4 day')->setTime(0, 0, 0)->setTimezone($utc)
+                    );
+
+                    $allCreatedIds = [
+                        $beforeBoundary->getId(),
+                        $exactBoundary->getId(),
+                        $oneSecondAfter->getId(),
+                        $dayPlusFour->getId(),
+                    ];
+
+                    $matched = $this->findMeetingIdsByWhere(
+                        WhereItem::fromRaw([
+                            'type' => WhereType::AND,
+                            'value' => [
+                                [
+                                    'type' => WhereType::IN,
+                                    'attribute' => 'id',
+                                    'value' => $allCreatedIds,
+                                ],
+                                [
+                                    'type' => WhereType::AFTER_X_DAYS,
+                                    'attribute' => 'dateStart',
+                                    'value' => 3,
+                                    'dateTime' => true,
+                                    'timeZone' => $tzName,
+                                ],
+                            ],
+                        ])
+                    );
+
+                    return [
+                        $matched,
+                        [$oneSecondAfter->getId(), $dayPlusFour->getId()],
+                        [$beforeBoundary->getId(), $exactBoundary->getId()],
+                    ];
+                }
+            );
+
+            $this->assertEqualsCanonicalizing(
+                $expectedIds,
+                $matchedIds,
+                "afterXDays=3 in timezone $tzName must exclude exact boundary and include strictly greater timestamps."
+            );
+
+            foreach ($excludedIds as $excludedId) {
+                $this->assertNotContains(
+                    $excludedId,
+                    $matchedIds,
+                    "afterXDays=3 in timezone $tzName incorrectly matched a timestamp at or before the boundary."
+                );
+            }
+        }
+    }
+
+    /**
+     * Verifies cross-timezone today filter midnight boundaries using authenticated users'
+     * persisted Preferences.timeZone via EspoCRM's real 'todays' primary filter
+     * (UserTimeZoneProvider + Meeting\PrimaryFilters\Todays) across UTC, Asia/Tokyo (UTC+9),
+     * and America/New_York (EST/EDT), without manually passing timeZone in the query.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testTodayFilterRespectsUserPreferencesTimeZoneMidnightBoundaries(): void
+    {
+        $em = $this->getEntityManager();
+        $utc = new DateTimeZone('UTC');
+
+        $meetingReadRole = [
+            Role::FIELD_DATA => [
+                Meeting::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ];
+
+        $userNamesByTz = [];
+
+        foreach (self::TARGET_TIMEZONES as $index => $tzName) {
+            $userName = "tz-user-$index";
+            $user = $this->createUser($userName, $meetingReadRole);
+
+            /** @var Preferences $preferences */
+            $preferences = $em->getRepositoryByClass(Preferences::class)->getById($user->getId());
+            $preferences->set('timeZone', $tzName);
+            $em->saveEntity($preferences);
+
+            $userNamesByTz[$tzName] = $userName;
+        }
+
+        // 1. Exact per-timezone [-1s, 00:00:00, 23:59:59, +1s] boundary check as authenticated user.
+        foreach (self::TARGET_TIMEZONES as $tzName) {
+            $this->authenticate($userNamesByTz[$tzName]);
+
+            $tz = new DateTimeZone($tzName);
+
+            [$matchedIds, $expectedIds] = $this->runWithoutMidnightRollover(
+                $tz,
+                function (DateTimeImmutable $nowLocal) use ($utc): array {
+                    $startUtc = $nowLocal->setTime(0, 0, 0)->setTimezone($utc);
+                    $endUtc = $nowLocal->setTime(23, 59, 59)->setTimezone($utc);
+
+                    $beforeStart = $this->createTimedMeeting('today-before', $startUtc->modify('-1 second'));
+                    $atStart = $this->createTimedMeeting('today-start', $startUtc);
+                    $atEnd = $this->createTimedMeeting('today-end', $endUtc);
+                    $afterEnd = $this->createTimedMeeting('today-after', $endUtc->modify('+1 second'));
+
+                    $allIds = [
+                        $beforeStart->getId(),
+                        $atStart->getId(),
+                        $atEnd->getId(),
+                        $afterEnd->getId(),
+                    ];
+
+                    $matched = $this->findMeetingIdsUsingAuthenticatedTodaysFilter($allIds);
+
+                    return [
+                        $matched,
+                        [$atStart->getId(), $atEnd->getId()],
+                    ];
+                }
+            );
+
+            $this->assertEqualsCanonicalizing(
+                $expectedIds,
+                $matchedIds,
+                "Authenticated 'todays' filter for user timezone $tzName must match [00:00:00, 23:59:59] local only."
+            );
+        }
+
+        // 2. Simultaneous cross-timezone isolation between Asia/Tokyo (+09:00) and America/New_York (-05:00/-04:00):
+        // At any instant, Tokyo's [00:00:00..23:59:59] UTC window and New York's [00:00:00..23:59:59] UTC window
+        // are shifted by 10..14 hours relative to each other (depending on whether they share a calendar date or
+        // Tokyo is already on the next date), so each timezone always has an exclusive non-overlapping window.
+        $tokyoTz = new DateTimeZone('Asia/Tokyo');
+        $nyTz = new DateTimeZone('America/New_York');
+
+        [$tokyoMatched, $nyMatched, $tokyoOnlyId, $nyOnlyId] = $this->runWithoutMidnightRolloverMultiple(
+            [$tokyoTz, $nyTz],
+            function () use ($tokyoTz, $nyTz, $utc, $userNamesByTz): array {
+                $tokyoNow = new DateTimeImmutable('now', $tokyoTz);
+                $nyNow = new DateTimeImmutable('now', $nyTz);
+
+                $tokyoStartUtc = $tokyoNow->setTime(0, 0, 0)->setTimezone($utc);
+                $tokyoEndUtc = $tokyoNow->setTime(23, 59, 59)->setTimezone($utc);
+                $nyStartUtc = $nyNow->setTime(0, 0, 0)->setTimezone($utc);
+                $nyEndUtc = $nyNow->setTime(23, 59, 59)->setTimezone($utc);
+
+                if ($tokyoStartUtc < $nyStartUtc) {
+                    $tokyoOnlyUtc = $tokyoStartUtc->modify('+1 hour');
+                    $nyOnlyUtc = $nyEndUtc->modify('-1 hour');
+                } else {
+                    $nyOnlyUtc = $nyStartUtc->modify('+1 hour');
+                    $tokyoOnlyUtc = $tokyoEndUtc->modify('-1 hour');
+                }
+
+                $tokyoOnlyMeeting = $this->createTimedMeeting('tokyo-exclusive-today', $tokyoOnlyUtc);
+                $nyOnlyMeeting = $this->createTimedMeeting('ny-exclusive-today', $nyOnlyUtc);
+
+                $pairIds = [$tokyoOnlyMeeting->getId(), $nyOnlyMeeting->getId()];
+
+                $this->authenticate($userNamesByTz['Asia/Tokyo']);
+                $matchedForTokyo = $this->findMeetingIdsUsingAuthenticatedTodaysFilter($pairIds);
+
+                $this->authenticate($userNamesByTz['America/New_York']);
+                $matchedForNy = $this->findMeetingIdsUsingAuthenticatedTodaysFilter($pairIds);
+
+                return [
+                    $matchedForTokyo,
+                    $matchedForNy,
+                    $tokyoOnlyMeeting->getId(),
+                    $nyOnlyMeeting->getId(),
+                ];
+            }
+        );
+
+        $this->assertSame([$tokyoOnlyId], $tokyoMatched);
+        $this->assertSame([$nyOnlyId], $nyMatched);
+    }
+
+    /**
+     * Verifies deterministic cross-timezone date-boundary isolation and America/New_York
+     * DST spring-forward (23-hour day on 2026-03-08) handling via real MariaDB queries.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testCrossTimezoneDateBoundaryAndDstSpringForwardIsolation(): void
+    {
+        $utc = new DateTimeZone('UTC');
+
+        // 2026-06-15 16:30:00 UTC is 2026-06-16 01:30:00 in Asia/Tokyo (UTC+9)
+        // and 2026-06-15 12:30:00 in America/New_York (EDT, UTC-4).
+        $crossDateMeeting = $this->createTimedMeeting(
+            'Cross-TZ Midnight Meeting',
+            new DateTimeImmutable('2026-06-15 16:30:00', $utc)
+        );
+
+        $tokyoJune15 = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::ON,
+                'attribute' => 'dateStart',
+                'value' => '2026-06-15',
+                'dateTime' => true,
+                'timeZone' => 'Asia/Tokyo',
+            ])
+        );
+        $tokyoJune16 = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::ON,
+                'attribute' => 'dateStart',
+                'value' => '2026-06-16',
+                'dateTime' => true,
+                'timeZone' => 'Asia/Tokyo',
+            ])
+        );
+        $nyJune15 = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::ON,
+                'attribute' => 'dateStart',
+                'value' => '2026-06-15',
+                'dateTime' => true,
+                'timeZone' => 'America/New_York',
+            ])
+        );
+        $nyJune16 = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::ON,
+                'attribute' => 'dateStart',
+                'value' => '2026-06-16',
+                'dateTime' => true,
+                'timeZone' => 'America/New_York',
+            ])
+        );
+
+        $this->assertNotContains($crossDateMeeting->getId(), $tokyoJune15);
+        $this->assertContains($crossDateMeeting->getId(), $tokyoJune16);
+        $this->assertContains($crossDateMeeting->getId(), $nyJune15);
+        $this->assertNotContains($crossDateMeeting->getId(), $nyJune16);
+
+        // DST spring-forward in America/New_York: 2026-03-08 spans 23 hours:
+        // [2026-03-08 05:00:00 UTC .. 2026-03-09 03:59:59 UTC].
+        $beforeDstDay = $this->createTimedMeeting(
+            'DST Before',
+            new DateTimeImmutable('2026-03-08 04:59:59', $utc)
+        );
+        $startDstDay = $this->createTimedMeeting(
+            'DST Start',
+            new DateTimeImmutable('2026-03-08 05:00:00', $utc)
+        );
+        $endDstDay = $this->createTimedMeeting(
+            'DST End',
+            new DateTimeImmutable('2026-03-09 03:59:59', $utc)
+        );
+        $afterDstDay = $this->createTimedMeeting(
+            'DST After',
+            new DateTimeImmutable('2026-03-09 04:00:00', $utc)
+        );
+
+        $dstMatched = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::AND,
+                'value' => [
+                    [
+                        'type' => WhereType::IN,
+                        'attribute' => 'id',
+                        'value' => [
+                            $beforeDstDay->getId(),
+                            $startDstDay->getId(),
+                            $endDstDay->getId(),
+                            $afterDstDay->getId(),
+                        ],
+                    ],
+                    [
+                        'type' => WhereType::ON,
+                        'attribute' => 'dateStart',
+                        'value' => '2026-03-08',
+                        'dateTime' => true,
+                        'timeZone' => 'America/New_York',
+                    ],
+                ],
+            ])
+        );
+
+        $this->assertEqualsCanonicalizing(
+            [$startDstDay->getId(), $endDstDay->getId()],
+            $dstMatched,
+            'America/New_York DST spring-forward day 2026-03-08 must span exactly 23 hours in UTC.'
+        );
+    }
+
+    /**
+     * Guards against a midnight calendar-day rollover between test record creation and query build.
+     *
+     * @template T
+     * @param callable(DateTimeImmutable): T $callback
+     * @return T
+     */
+    private function runWithoutMidnightRollover(DateTimeZone $tz, callable $callback): mixed
+    {
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $nowBefore = new DateTimeImmutable('now', $tz);
+            $result = $callback($nowBefore);
+            $nowAfter = new DateTimeImmutable('now', $tz);
+
+            if ($nowBefore->format('Y-m-d') === $nowAfter->format('Y-m-d')) {
+                return $result;
+            }
+        }
+
+        return $callback(new DateTimeImmutable('now', $tz));
+    }
+
+    /**
+     * Guards against a midnight calendar-day rollover across multiple timezones simultaneously.
+     *
+     * @template T
+     * @param DateTimeZone[] $timeZones
+     * @param callable(): T $callback
+     * @return T
+     */
+    private function runWithoutMidnightRolloverMultiple(array $timeZones, callable $callback): mixed
+    {
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $datesBefore = array_map(
+                static fn (DateTimeZone $tz): string => (new DateTimeImmutable('now', $tz))->format('Y-m-d'),
+                $timeZones
+            );
+
+            $result = $callback();
+
+            $datesAfter = array_map(
+                static fn (DateTimeZone $tz): string => (new DateTimeImmutable('now', $tz))->format('Y-m-d'),
+                $timeZones
+            );
+
+            if ($datesBefore === $datesAfter) {
+                return $result;
+            }
+        }
+
+        return $callback();
+    }
+
+    /**
+     * @param string[] $candidateIds
+     * @return string[]
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function findMeetingIdsUsingAuthenticatedTodaysFilter(array $candidateIds): array
+    {
+        $service = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Meeting::class);
+
+        $result = $service->find(
+            SearchParams::create()
+                ->withPrimaryFilter('todays')
+                ->withWhere(
+                    WhereItem::fromRaw([
+                        'type' => WhereType::IN,
+                        'attribute' => 'id',
+                        'value' => $candidateIds,
+                    ])
+                )
+        );
+
+        $ids = [];
+
+        foreach ($result->getCollection() as $meeting) {
+            $ids[] = $meeting->getId();
+        }
+
+        return $ids;
+    }
+
+    private function createTimedMeeting(string $name, DateTimeImmutable $dateStartUtc): Meeting
+    {
+        $format = DateTimeUtil::SYSTEM_DATE_TIME_FORMAT;
+        $dateEndUtc = $dateStartUtc->modify('+1 hour');
+
+        /** @var Meeting $meeting */
+        $meeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => $name,
+            'dateStart' => $dateStartUtc->format($format),
+            'dateEnd' => $dateEndUtc->format($format),
+            'isAllDay' => false,
+        ]);
+
+        return $meeting;
+    }
+
+    /**
+     * @return string[]
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function findMeetingIdsByWhere(WhereItem $where): array
+    {
+        $query = $this->getInjectableFactory()
+            ->create(SelectBuilderFactory::class)
+            ->create()
+            ->from(Meeting::ENTITY_TYPE)
+            ->withSearchParams(
+                SearchParams::create()->withWhere($where)
+            )
+            ->build();
+
+        $collection = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Meeting::class)
+            ->clone($query)
+            ->find();
+
+        $ids = [];
+
+        foreach ($collection as $meeting) {
+            $ids[] = $meeting->getId();
+        }
+
+        return $ids;
+    }
+}

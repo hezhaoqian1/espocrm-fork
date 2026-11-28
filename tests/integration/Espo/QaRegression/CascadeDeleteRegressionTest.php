@@ -1,0 +1,370 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\integration\Espo\QaRegression;
+
+use Espo\Core\Exceptions\Conflict;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\ForbiddenSilent;
+use Espo\Core\Name\Field;
+use Espo\Core\Record\DeleteParams;
+use Espo\Core\Record\Service;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Entities\Portal;
+use Espo\Entities\PortalRole;
+use Espo\Entities\Role;
+use Espo\Entities\Team;
+use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\Modules\Crm\Entities\Task;
+use Espo\ORM\Defs\Params\RelationParam;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
+use tests\integration\Core\BaseTestCase;
+
+class CascadeDeleteRegressionTest extends BaseTestCase
+{
+    /**
+     * Regression test for commit 0780a16237: Referenced Role deletion protection.
+     *
+     * Deleting a Role referenced by a User, a Team, or configured as baselineRoleId
+     * must throw Conflict and keep the Role intact in DB; once all references are
+     * removed, deletion must succeed.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testReferencedRoleDeletionBlockedUntilUnreferenced(): void
+    {
+        $em = $this->getEntityManager();
+
+        $roleService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Role::class);
+
+        $role = $em->createEntity(Role::ENTITY_TYPE, [Field::NAME => 'Protected Role']);
+        $user = $this->createUser('role-holder');
+        $team = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'Role Holder Team']);
+
+        // 1. Assigned to User -> Conflict.
+        $em->getRelation($role, 'users')->relate($user);
+
+        $this->assertRoleDeleteConflict($roleService, $role->getId(), 'cannotRemoveUsedByUsers', Role::ENTITY_TYPE);
+        $this->assertNotNull($em->getEntityById(Role::ENTITY_TYPE, $role->getId()));
+
+        $em->getRelation($role, 'users')->unrelate($user);
+
+        // 2. Assigned to Team -> Conflict.
+        $em->getRelation($role, 'teams')->relate($team);
+
+        $this->assertRoleDeleteConflict($roleService, $role->getId(), 'cannotRemoveUsedByTeams', Role::ENTITY_TYPE);
+        $this->assertNotNull($em->getEntityById(Role::ENTITY_TYPE, $role->getId()));
+
+        $em->getRelation($role, 'teams')->unrelate($team);
+
+        // 3. Configured as baselineRoleId -> Conflict.
+        $this->setConfigParams(['baselineRoleId' => $role->getId()]);
+
+        try {
+            $this->assertRoleDeleteConflict($roleService, $role->getId(), 'cannotRemoveBaseline', Role::ENTITY_TYPE);
+            $this->assertNotNull($em->getEntityById(Role::ENTITY_TYPE, $role->getId()));
+        } finally {
+            $this->setConfigParams(['baselineRoleId' => null]);
+        }
+
+        // 4. All references cleared -> deletion succeeds.
+        $roleService->delete($role->getId(), DeleteParams::create());
+
+        $this->assertNull($em->getEntityById(Role::ENTITY_TYPE, $role->getId()));
+    }
+
+    /**
+     * Regression test for commit 0780a16237: Referenced PortalRole deletion protection.
+     *
+     * Deleting a PortalRole assigned to a Portal must throw Conflict and preserve the
+     * PortalRole in DB; once unlinked from the Portal, deletion succeeds.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testReferencedPortalRoleDeletionBlockedUntilUnlinked(): void
+    {
+        $em = $this->getEntityManager();
+
+        $portalRoleService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(PortalRole::class);
+
+        $portalRole = $em->createEntity(PortalRole::ENTITY_TYPE, [Field::NAME => 'Protected Portal Role']);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [Field::NAME => 'Customer Portal']);
+
+        $em->getRelation($portalRole, 'portals')->relate($portal);
+
+        $this->assertRoleDeleteConflict(
+            $portalRoleService,
+            $portalRole->getId(),
+            'cannotRemoveUsedByPortals',
+            PortalRole::ENTITY_TYPE
+        );
+        $this->assertNotNull($em->getEntityById(PortalRole::ENTITY_TYPE, $portalRole->getId()));
+
+        $em->getRelation($portalRole, 'portals')->unrelate($portal);
+
+        $portalRoleService->delete($portalRole->getId(), DeleteParams::create());
+
+        $this->assertNull($em->getEntityById(PortalRole::ENTITY_TYPE, $portalRole->getId()));
+    }
+
+    /**
+     * Regression test for commit 704e274e6a: Unlinking required foreign relationship is blocked.
+     *
+     * When Opportunity.account is marked required in entityDefs, unlinking an Opportunity
+     * from Account.opportunities must throw ForbiddenSilent and leave the DB relation intact.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testUnlinkingRequiredForeignRelationshipIsBlocked(): void
+    {
+        $metadata = $this->getMetadata();
+
+        $metadata->set('entityDefs', Opportunity::ENTITY_TYPE, [
+            'fields' => [
+                Field::ACCOUNT => [
+                    'required' => true,
+                ],
+            ],
+        ]);
+        $metadata->save();
+
+        $this->getDataManager()->clearCache();
+        $this->getDataManager()->rebuildMetadata();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Required Parent Account',
+        ]);
+
+        $opportunity = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Required Link Opportunity',
+            'accountId' => $account->getId(),
+        ]);
+
+        $accountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $caught = null;
+
+        try {
+            $accountService->unlink($account->getId(), 'opportunities', $opportunity->getId());
+        } catch (Forbidden $e) {
+            $caught = $e;
+        }
+
+        $this->assertInstanceOf(ForbiddenSilent::class, $caught);
+
+        $body = json_decode($caught->getBody() ?? '');
+        $this->assertSame('cannotUnrelateRequiredLink', $body->messageTranslation->label ?? null);
+
+        $reloadedOpp = $em->getRDBRepositoryByClass(Opportunity::class)->getById($opportunity->getId());
+
+        $this->assertNotNull($reloadedOpp);
+        $this->assertSame($account->getId(), $reloadedOpp->get('accountId'));
+    }
+
+    /**
+     * Regression test for commits 8561b1af65, a7dba3769c, and 08bbb3fc99:
+     * Multi-level cascade removal, sibling isolation, soft-deleted join exclusion,
+     * deferred-load soft-deleted parent handling, and full cascade restoration.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testMultiLevelCascadeRemovalSiblingIsolationSoftDeletedJoinsAndRestore(): void
+    {
+        $metadata = $this->getMetadata();
+
+        $metadata->set('entityDefs', Account::ENTITY_TYPE, [
+            'links' => [
+                'opportunities' => [
+                    RelationParam::CASCADE_REMOVAL => true,
+                ],
+            ],
+        ]);
+
+        $metadata->set('entityDefs', Opportunity::ENTITY_TYPE, [
+            'links' => [
+                'tasks' => [
+                    RelationParam::CASCADE_REMOVAL => true,
+                ],
+            ],
+        ]);
+
+        $metadata->save();
+
+        $this->getDataManager()->clearCache();
+        $this->getDataManager()->rebuildMetadata();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [Field::NAME => 'Cascade Root Account']);
+        $siblingContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'Sibling Contact',
+            Contact::ATTR_ACCOUNT_ID => $account->getId(),
+        ]);
+        $opp1 = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Cascade Opp 1',
+            'accountId' => $account->getId(),
+        ]);
+        $opp2 = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Cascade Opp 2',
+            'accountId' => $account->getId(),
+        ]);
+        $unrelatedOpp = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Unrelated Opp',
+        ]);
+        $nestedTask = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'Cascade Nested Task',
+            'parentType' => Opportunity::ENTITY_TYPE,
+            'parentId' => $opp1->getId(),
+        ]);
+
+        // Cascade soft-delete Account -> Opportunities -> Task.
+        $em->removeEntity($account);
+
+        $this->assertSoftDeleted(Account::ENTITY_TYPE, $account->getId());
+        $this->assertSoftDeleted(Opportunity::ENTITY_TYPE, $opp1->getId());
+        $this->assertSoftDeleted(Opportunity::ENTITY_TYPE, $opp2->getId());
+        $this->assertSoftDeleted(Task::ENTITY_TYPE, $nestedTask->getId());
+
+        // Non-cascading sibling Contact and unrelated Opportunity must remain active.
+        $this->assertNotNull($em->getRDBRepositoryByClass(Opportunity::class)->getById($unrelatedOpp->getId()));
+
+        // Commit a7dba3769c: Inner join on belongsTo relation must exclude soft-deleted Account.
+        $contactJoinedWithAccount = $em->getRDBRepositoryByClass(Contact::class)
+            ->join(Contact::FIELD_ACCOUNT)
+            ->where([Attribute::ID => $siblingContact->getId()])
+            ->findOne();
+
+        $this->assertNull($contactJoinedWithAccount);
+
+        // Commit a7dba3769c + 08bbb3fc99: Left join sets accountName = null; deferredLoad getAccount()
+        // must NOT fabricate a partially loaded entity for the soft-deleted Account.
+        $fetchedContact = $em->getRDBRepositoryByClass(Contact::class)->getById($siblingContact->getId());
+
+        $this->assertNotNull($fetchedContact);
+        $this->assertSame($account->getId(), $fetchedContact->get(Contact::ATTR_ACCOUNT_ID));
+        $this->assertNull($fetchedContact->get('accountName'));
+        $this->assertNull($fetchedContact->getAccount());
+        $this->assertNull(
+            $em->getRDBRepositoryByClass(Contact::class)
+                ->getRelation($fetchedContact, Contact::FIELD_ACCOUNT)
+                ->findOne()
+        );
+
+        // Commit 8561b1af65: Restoring Account restores all cascaded descendants and re-activates joins.
+        $accountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $accountService->restoreDeleted($account->getId());
+
+        $restoredAccount = $em->getRDBRepositoryByClass(Account::class)->getById($account->getId());
+        $restoredOpp1 = $em->getRDBRepositoryByClass(Opportunity::class)->getById($opp1->getId());
+        $restoredOpp2 = $em->getRDBRepositoryByClass(Opportunity::class)->getById($opp2->getId());
+        $restoredTask = $em->getRDBRepositoryByClass(Task::class)->getById($nestedTask->getId());
+
+        $this->assertNotNull($restoredAccount);
+        $this->assertNotNull($restoredOpp1);
+        $this->assertNotNull($restoredOpp2);
+        $this->assertNotNull($restoredTask);
+        $this->assertSame($account->getId(), $restoredOpp1->get('accountId'));
+        $this->assertSame($account->getId(), $restoredOpp2->get('accountId'));
+        $this->assertSame($opp1->getId(), $restoredTask->get('parentId'));
+        $this->assertSame(Opportunity::ENTITY_TYPE, $restoredTask->get('parentType'));
+
+        $restoredContactJoined = $em->getRDBRepositoryByClass(Contact::class)
+            ->join(Contact::FIELD_ACCOUNT)
+            ->where([Attribute::ID => $siblingContact->getId()])
+            ->findOne();
+
+        $this->assertNotNull($restoredContactJoined);
+
+        $restoredContact = $em->getRDBRepositoryByClass(Contact::class)->getById($siblingContact->getId());
+
+        $this->assertNotNull($restoredContact);
+        $this->assertSame('Cascade Root Account', $restoredContact->get('accountName'));
+        $this->assertSame($account->getId(), $restoredContact->getAccount()?->getId());
+    }
+
+    private function assertSoftDeleted(string $entityType, string $id): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->assertNull($em->getRDBRepository($entityType)->getById($id));
+
+        $deletedRow = $em->getRDBRepository($entityType)
+            ->clone(
+                SelectBuilder::create()
+                    ->from($entityType)
+                    ->withDeleted()
+                    ->build()
+            )
+            ->where([
+                Attribute::ID => $id,
+                Attribute::DELETED => true,
+            ])
+            ->findOne();
+
+        $this->assertNotNull($deletedRow, "Expected $entityType '$id' to remain soft-deleted in DB.");
+    }
+
+    /**
+     * @param Service<Role>|Service<PortalRole> $service
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function assertRoleDeleteConflict(Service $service, string $id, string $label, string $scope): void
+    {
+        $exception = null;
+
+        try {
+            $service->delete($id, DeleteParams::create());
+        } catch (Conflict $e) {
+            $exception = $e;
+        }
+
+        $this->assertNotNull($exception, "Expected Conflict ($label) when deleting referenced $scope.");
+
+        $body = json_decode($exception->getBody() ?? '');
+
+        $this->assertSame($label, $body->messageTranslation->label ?? null);
+        $this->assertSame($scope, $body->messageTranslation->scope ?? null);
+    }
+}

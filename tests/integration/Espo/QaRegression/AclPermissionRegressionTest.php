@@ -1,0 +1,532 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\integration\Espo\QaRegression;
+
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\UpdateParams;
+use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Entities\Attachment;
+use Espo\Entities\Note;
+use Espo\Entities\Role;
+use Espo\Entities\Team;
+use Espo\Entities\User;
+use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\Modules\Crm\Entities\Task;
+use tests\integration\Core\BaseTestCase;
+
+class AclPermissionRegressionTest extends BaseTestCase
+{
+    /**
+     * Regression test for commit fc7ac8bd1b: OnlyTeam access control filter honors relation conditions.
+     *
+     * Both Case and Task share the entity_collaborator middle table distinguished by the
+     * relation condition entityType = 'Case' vs entityType = 'Task'. A collaborator row for a
+     * Task sharing the same entityId as a private Case in another team must NOT grant OnlyTeam
+     * visibility to that Case.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testOnlyTeamAccessControlFilterHonorsRelationConditions(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'Team B']);
+
+        $userB = $this->createUser([
+            User::FIELD_USER_NAME => 'team-b-reader',
+            'lastName' => 'ReaderB',
+            'defaultTeamId' => $teamB->getId(),
+            'teamsIds' => [$teamB->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                ],
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                ],
+            ],
+        ]);
+
+        $sharedId = 'qa-shared-mid-id';
+
+        // Insert a Task collaborator row in entity_collaborator with entityType = 'Task'.
+        $em->createEntity(Task::ENTITY_TYPE, [
+            'id' => $sharedId,
+            Field::NAME => 'Task Collaborator Collision',
+            'teamsIds' => [$teamA->getId()],
+            'collaboratorsIds' => [$userB->getId()],
+        ]);
+
+        // Private Case in Team A with the exact same entity ID, NOT collaborated by User B.
+        $privateCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'id' => $sharedId,
+            Field::NAME => 'Team A Private Case',
+            'teamsIds' => [$teamA->getId()],
+        ]);
+
+        // Legitimate Case where User B IS a Case collaborator (entityType = 'Case').
+        $collaboratorCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'Team A Case With User B Collaborator',
+            'teamsIds' => [$teamA->getId()],
+            'collaboratorsIds' => [$userB->getId()],
+        ]);
+
+        $this->authenticate('team-b-reader');
+
+        $query = $this->getInjectableFactory()
+            ->create(SelectBuilderFactory::class)
+            ->create()
+            ->from(CaseObj::ENTITY_TYPE)
+            ->withStrictAccessControl()
+            ->build();
+
+        $directIds = [];
+
+        foreach ($this->getEntityManager()->getRDBRepositoryByClass(CaseObj::class)->clone($query)->find() as $case) {
+            $directIds[] = $case->getId();
+        }
+
+        $this->assertSame([$collaboratorCase->getId()], $directIds);
+        $this->assertNotContains($privateCase->getId(), $directIds);
+
+        $serviceResult = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(CaseObj::class)
+            ->find(SearchParams::create());
+
+        $serviceIds = [];
+
+        foreach ($serviceResult->getCollection() as $case) {
+            $serviceIds[] = $case->getId();
+        }
+
+        $this->assertSame(1, $serviceResult->getTotal());
+        $this->assertSame([$collaboratorCase->getId()], $serviceIds);
+    }
+
+    /**
+     * Regression test for commit e79a69f5b8: AssignmentChecker::getAddedLinkMultipleIds uses $field . 'Ids'.
+     *
+     * Previously getAddedLinkMultipleIds() read getFetched('collaboratorsIds') instead of
+     * getFetched($field . 'Ids'), causing edits that touch assignedUsersIds on a record already
+     * assigned to an out-of-team user to treat that pre-existing user as newly added and throw
+     * Forbidden under assignmentPermission = team.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testAssignmentCheckerUsesFieldSpecificFetchedIdsForAssignedUsers(): void
+    {
+        $metadata = $this->getMetadata();
+
+        $metadata->set('entityDefs', Task::ENTITY_TYPE, [
+            'fields' => [
+                Field::ASSIGNED_USERS => [
+                    'type' => FieldType::LINK_MULTIPLE,
+                    'view' => 'views/fields/assigned-users',
+                ],
+            ],
+            'links' => [
+                Field::ASSIGNED_USERS => [
+                    'type' => 'hasMany',
+                    'entity' => User::ENTITY_TYPE,
+                    'relationName' => 'entityUser',
+                    'layoutRelationshipsDisabled' => true,
+                ],
+            ],
+        ]);
+        $metadata->save();
+
+        $this->getDataManager()->clearCache();
+        $this->getDataManager()->rebuildMetadata();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'Team B']);
+
+        $outOfTeamUser1 = $this->createUser([
+            User::FIELD_USER_NAME => 'out-team-1',
+            'lastName' => 'OutTeam1',
+            'defaultTeamId' => $teamA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ]);
+
+        $outOfTeamUser2 = $this->createUser([
+            User::FIELD_USER_NAME => 'out-team-2',
+            'lastName' => 'OutTeam2',
+            'defaultTeamId' => $teamA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ]);
+
+        $teammate = $this->createUser([
+            User::FIELD_USER_NAME => 'team-b-mate',
+            'lastName' => 'TeammateB',
+            'defaultTeamId' => $teamB->getId(),
+            'teamsIds' => [$teamB->getId()],
+        ]);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'team-b-editor',
+            'lastName' => 'EditorB',
+            'defaultTeamId' => $teamB->getId(),
+            'teamsIds' => [$teamB->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            'assignmentPermission' => Table::LEVEL_TEAM,
+            'userPermission' => Table::LEVEL_ALL,
+        ]);
+
+        $task = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'Multi-Assigned Task',
+            Field::DESCRIPTION => 'Original description',
+            'teamsIds' => [$teamB->getId()],
+            'assignedUsersIds' => [$outOfTeamUser1->getId()],
+        ]);
+
+        $this->authenticate('team-b-editor');
+
+        $taskService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Task::class);
+
+        // Keeping the pre-existing out-of-team assignee while adding an in-team teammate must succeed.
+        $updated = $taskService->update(
+            $task->getId(),
+            (object) [
+                'assignedUsersIds' => [$outOfTeamUser1->getId(), $teammate->getId()],
+                Field::DESCRIPTION => 'Updated with teammate',
+            ],
+            UpdateParams::create()
+        )->getEntity();
+
+        $this->assertSame('Updated with teammate', $updated->get(Field::DESCRIPTION));
+        $this->assertEqualsCanonicalizing(
+            [$outOfTeamUser1->getId(), $teammate->getId()],
+            $updated->getLinkMultipleIdList(Field::ASSIGNED_USERS)
+        );
+
+        // Actually adding a NEW out-of-team user must still be rejected with Forbidden.
+        $forbiddenThrown = false;
+
+        try {
+            $taskService->update(
+                $task->getId(),
+                (object) [
+                    'assignedUsersIds' => [
+                        $outOfTeamUser1->getId(),
+                        $teammate->getId(),
+                        $outOfTeamUser2->getId(),
+                    ],
+                ],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $forbiddenThrown = true;
+        }
+
+        $this->assertTrue($forbiddenThrown, 'Expected Forbidden when adding a new out-of-team user to assignedUsers.');
+    }
+
+    /**
+     * Regression test for commit 3b3f2c85ba: Text filter ACL excludes forbidden fields from search.
+     *
+     * Account's textFilterFields include name, emailAddress, and phoneNumber. A user denied
+     * read access on Account.emailAddress and Account.phoneNumber must NOT be able to match
+     * records by probing secret values in those forbidden fields via textFilter, while searching
+     * by the permitted name field continues to match.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testTextFilterAclExcludesForbiddenFieldsFromSearch(): void
+    {
+        $em = $this->getEntityManager();
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Public Acme Corporation',
+            Field::EMAIL_ADDRESS => 'secret-oracle-9941@private.example',
+            Field::PHONE_NUMBER => '+15550199410',
+        ]);
+
+        $this->createUser('restricted-searcher', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Field::EMAIL_ADDRESS => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                    Field::PHONE_NUMBER => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $this->createUser('unrestricted-searcher', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        // Control: unrestricted user matches by emailAddress and phoneNumber via textFilter.
+        $this->authenticate('unrestricted-searcher');
+
+        $accountServiceUnrestricted = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $controlEmailList = $accountServiceUnrestricted->find(
+            SearchParams::create()->withTextFilter('secret-oracle-9941')
+        );
+        $this->assertSame(1, $controlEmailList->getTotal());
+
+        $controlPhoneList = $accountServiceUnrestricted->find(
+            SearchParams::create()->withTextFilter('5550199410')
+        );
+        $this->assertSame(1, $controlPhoneList->getTotal());
+
+        // Restricted user: probing forbidden emailAddress or phoneNumber must yield 0 results.
+        $this->authenticate('restricted-searcher');
+
+        $accountServiceRestricted = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $byForbiddenEmail = $accountServiceRestricted->find(
+            SearchParams::create()->withTextFilter('secret-oracle-9941')
+        );
+        $this->assertSame(0, $byForbiddenEmail->getTotal());
+        $this->assertCount(0, $byForbiddenEmail->getCollection());
+
+        $byForbiddenPhone = $accountServiceRestricted->find(
+            SearchParams::create()->withTextFilter('5550199410')
+        );
+        $this->assertSame(0, $byForbiddenPhone->getTotal());
+        $this->assertCount(0, $byForbiddenPhone->getCollection());
+
+        // Searching by the permitted name field still returns the Account.
+        $byAllowedName = $accountServiceRestricted->find(
+            SearchParams::create()->withTextFilter('Public Acme')
+        );
+        $this->assertSame(1, $byAllowedName->getTotal());
+
+        $matchedIds = [];
+
+        foreach ($byAllowedName->getCollection() as $matched) {
+            $matchedIds[] = $matched->getId();
+        }
+
+        $this->assertSame([$account->getId()], $matchedIds);
+    }
+
+    /**
+     * Regression test for commit 287ffb306f: Note-attached Attachment access enforces parent stream/read ACL.
+     *
+     * Verifies both:
+     * 1. A user with Account read=all but stream=no cannot read an Attachment on a Note parented
+     *    to that Account (core defect fixed by 287ffb306f).
+     * 2. A user in Team B with read=team, stream=team cannot read a Note Attachment on a Team A
+     *    Account, whereas a Team A user with read=team, stream=team can read it.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNoteAttachmentAccessEnforcesParentStreamAndReadAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'Stream Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'Stream Team B']);
+
+        $poster = $this->createUser('note-poster');
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'read-only-no-stream',
+            'lastName' => 'NoStream',
+            'defaultTeamId' => $teamA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'other-team-user',
+            'lastName' => 'TeamBUser',
+            'defaultTeamId' => $teamB->getId(),
+            'teamsIds' => [$teamB->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                    Table::ACTION_STREAM => Table::LEVEL_TEAM,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'same-team-stream-user',
+            'lastName' => 'TeamAUser',
+            'defaultTeamId' => $teamA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                    Table::ACTION_STREAM => Table::LEVEL_TEAM,
+                ],
+            ],
+        ]);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Team A Confidential Account',
+            'teamsIds' => [$teamA->getId()],
+        ]);
+
+        $note = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setParent($account)
+            ->setType(Note::TYPE_POST)
+            ->setPost('Confidential stream post');
+        $em->saveEntity($note, [SaveOption::CREATED_BY_ID => $poster->getId()]);
+
+        $attachment = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('confidential.txt')
+            ->setType('text/plain')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('attachments')
+            ->setParent($note)
+            ->setContents('secret attachment payload');
+        $em->saveEntity($attachment, [SaveOption::CREATED_BY_ID => $poster->getId()]);
+
+        $accountId = $account->getId();
+        $attachmentId = $attachment->getId();
+
+        // User with read=all but stream=no on Account MUST be denied Attachment read.
+        $this->authenticate('read-only-no-stream');
+
+        $freshAccount = $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->getById($accountId);
+        $freshAttachment = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
+
+        $this->assertNotNull($freshAccount);
+        $this->assertNotNull($freshAttachment);
+
+        $aclNoStream = $this->getContainer()->getByClass(Acl::class);
+        $this->assertTrue($aclNoStream->checkEntityRead($freshAccount));
+        $this->assertFalse($aclNoStream->checkEntityStream($freshAccount));
+        $this->assertFalse($aclNoStream->checkEntityRead($freshAttachment));
+        $this->assertAttachmentGetEntityForbidden($attachmentId);
+
+        // User in Team B with read=team, stream=team MUST be denied Attachment read.
+        $this->authenticate('other-team-user');
+
+        $freshAccount = $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->getById($accountId);
+        $freshAttachment = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
+
+        $this->assertNotNull($freshAccount);
+        $this->assertNotNull($freshAttachment);
+
+        $aclTeamB = $this->getContainer()->getByClass(Acl::class);
+        $this->assertFalse($aclTeamB->checkEntityRead($freshAccount));
+        $this->assertFalse($aclTeamB->checkEntityRead($freshAttachment));
+        $this->assertAttachmentGetEntityForbidden($attachmentId);
+
+        // User in Team A with read=team, stream=team MUST be allowed to read Attachment.
+        $this->authenticate('same-team-stream-user');
+
+        $freshAccount = $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->getById($accountId);
+        $freshAttachment = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
+
+        $this->assertNotNull($freshAccount);
+        $this->assertNotNull($freshAttachment);
+
+        $aclTeamA = $this->getContainer()->getByClass(Acl::class);
+        $this->assertTrue($aclTeamA->checkEntityRead($freshAccount));
+        $this->assertTrue($aclTeamA->checkEntityStream($freshAccount));
+        $this->assertTrue($aclTeamA->checkEntityRead($freshAttachment));
+
+        $fetchedAttachment = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Attachment::class)
+            ->getEntity($attachmentId);
+
+        $this->assertNotNull($fetchedAttachment);
+        $this->assertSame($attachmentId, $fetchedAttachment->getId());
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function assertAttachmentGetEntityForbidden(string $attachmentId): void
+    {
+        $forbiddenThrown = false;
+
+        try {
+            $this->getContainer()
+                ->getByClass(ServiceContainer::class)
+                ->getByClass(Attachment::class)
+                ->getEntity($attachmentId);
+        } catch (Forbidden) {
+            $forbiddenThrown = true;
+        }
+
+        $this->assertTrue($forbiddenThrown, 'Expected Forbidden from Attachment record service getEntity().');
+    }
+}
