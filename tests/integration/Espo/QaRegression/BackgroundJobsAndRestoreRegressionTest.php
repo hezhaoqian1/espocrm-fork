@@ -1,0 +1,1237 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\integration\Espo\QaRegression;
+
+use Espo\Classes\Jobs\AuthTokenControl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\Conflict;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Job\Job\Data as JobData;
+use Espo\Core\Job\Job\Status as JobStatus;
+use Espo\Core\Job\JobRunner;
+use Espo\Core\Job\QueueUtil;
+use Espo\Core\MassAction\Jobs\Process as MassActionProcessJob;
+use Espo\Core\MassAction\Params as MassActionParams;
+use Espo\Core\MassAction\Service as MassActionService;
+use Espo\Core\MassAction\ServiceParams as MassActionServiceParams;
+use Espo\Core\Name\Field;
+use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\DeleteParams;
+use Espo\Core\Record\ReadParams;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Select\SearchParams;
+use Espo\Entities\AuthToken;
+use Espo\Entities\Job as JobEntity;
+use Espo\Entities\MassAction as MassActionEntity;
+use Espo\Entities\Note;
+use Espo\Entities\Preferences;
+use Espo\Entities\Role;
+use Espo\Entities\ScheduledJob;
+use Espo\Entities\Team;
+use Espo\Entities\User;
+use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
+use Espo\Tools\Stream\Jobs\ControlFollowers;
+use Espo\Tools\Stream\Service as StreamService;
+use PDO;
+use stdClass;
+use tests\integration\Core\BaseTestCase;
+
+/**
+ * Live-MariaDB regression suite for background jobs, async MassAction/Stream ACL invariants,
+ * and soft-delete/restore relational integrity across Contact, Account, and User graphs.
+ *
+ * All assertions validate forward-compatible healthy invariants, security gates, and raw SQL
+ * relational consistency so both EspoCRM 10.1.4 HEAD and upcoming core bug fixes stay green.
+ */
+class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
+{
+    /**
+     * Verifies core scheduled/background job lifecycle controls under system user context:
+     * 1. AuthTokenControl preserves fresh active tokens (30m old, 5m idle) and deactivates
+     *    both-expired tokens (10h old, 90m idle) under authTokenLifetime=8 / authTokenMaxIdleTime=1.
+     * 2. QueueUtil::updateFailedJobAttempts() requeues retryable Failed jobs (attempts 2->1,
+     *    failedAttempts 0->1, status Failed->Pending) while leaving exhausted Failed jobs (attempts=0)
+     *    in Failed status.
+     * 3. QueueUtil::removePendingJobDuplicates() preserves a single overdue Pending scheduled job
+     *    and a future Pending job intact (deleted=0, status=Pending).
+     * 4. JobRunner::run() executes a real Dummy job entity, transitioning Pending -> Success and
+     *    stamping startedAt and executedAt in MariaDB.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testScheduledJobLifecycleSystemContextAndRetryControls(): void
+    {
+        $em = $this->getEntityManager();
+        $sql = $em->getSqlExecutor();
+        $factory = $this->getInjectableFactory();
+        $config = $this->getConfig();
+
+        $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
+
+        $origLifetime = $config->get('authTokenLifetime');
+        $origMaxIdleTime = $config->get('authTokenMaxIdleTime');
+
+        try {
+            $this->setConfigParams([
+                'authTokenLifetime' => 8,
+                'authTokenMaxIdleTime' => 1,
+            ]);
+
+            $this->assertSame(8, $this->getConfig()->get('authTokenLifetime'));
+            $this->assertSame(1, $this->getConfig()->get('authTokenMaxIdleTime'));
+
+            $tokenUser = $this->createUser([
+                User::FIELD_USER_NAME => 'qa-job-token-user',
+                'lastName' => 'TokenUser',
+            ]);
+
+            $healthyToken = $em->createEntity(AuthToken::ENTITY_TYPE, [
+                AuthToken::ATTR_USER_ID => $tokenUser->getId(),
+                AuthToken::FIELD_TOKEN => 'qa-tok-healthy-' . bin2hex(random_bytes(4)),
+                'hash' => hash('sha256', 'qa-tok-healthy'),
+                AuthToken::FIELD_IS_ACTIVE => true,
+            ]);
+
+            $expiredToken = $em->createEntity(AuthToken::ENTITY_TYPE, [
+                AuthToken::ATTR_USER_ID => $tokenUser->getId(),
+                AuthToken::FIELD_TOKEN => 'qa-tok-expired-' . bin2hex(random_bytes(4)),
+                'hash' => hash('sha256', 'qa-tok-expired'),
+                AuthToken::FIELD_IS_ACTIVE => true,
+            ]);
+
+            $healthyId = $healthyToken->getId();
+            $expiredId = $expiredToken->getId();
+
+            $this->assertValidId($healthyId);
+            $this->assertValidId($expiredId);
+
+            $sql->execute(
+                "UPDATE auth_token " .
+                "SET created_at = UTC_TIMESTAMP() - INTERVAL 30 MINUTE, " .
+                "last_access = UTC_TIMESTAMP() - INTERVAL 5 MINUTE " .
+                "WHERE id = '{$healthyId}'"
+            );
+
+            $sql->execute(
+                "UPDATE auth_token " .
+                "SET created_at = UTC_TIMESTAMP() - INTERVAL 10 HOUR, " .
+                "last_access = UTC_TIMESTAMP() - INTERVAL 90 MINUTE " .
+                "WHERE id = '{$expiredId}'"
+            );
+
+            $authTokenControl = $factory->create(AuthTokenControl::class);
+            $authTokenControl->run();
+
+            $this->assertSame(
+                1,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$healthyId}'"),
+                'Healthy active token (30m old, 5m idle) must remain active.'
+            );
+            $this->assertSame(
+                0,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$expiredId}'"),
+                'Both-expired token (10h old, 90m idle) must be deactivated.'
+            );
+
+            $healthyReloaded = $em->getRDBRepositoryByClass(AuthToken::class)->getById($healthyId);
+            $expiredReloaded = $em->getRDBRepositoryByClass(AuthToken::class)->getById($expiredId);
+            $this->assertNotNull($healthyReloaded);
+            $this->assertNotNull($expiredReloaded);
+            $this->assertTrue($healthyReloaded->isActive());
+            $this->assertFalse($expiredReloaded->isActive());
+        } finally {
+            $this->setConfigParams([
+                'authTokenLifetime' => $origLifetime,
+                'authTokenMaxIdleTime' => $origMaxIdleTime,
+            ]);
+        }
+
+        // QueueUtil::updateFailedJobAttempts() healthy retry transition + exhausted control.
+        $retryableJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Retryable Failed Job',
+            'job' => 'Dummy',
+            JobEntity::FIELD_STATUS => JobStatus::FAILED,
+            'attempts' => 2,
+            'failedAttempts' => 0,
+        ]);
+
+        $exhaustedJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Exhausted Failed Job',
+            'job' => 'Dummy',
+            JobEntity::FIELD_STATUS => JobStatus::FAILED,
+            'attempts' => 0,
+            'failedAttempts' => 2,
+        ]);
+
+        $retryableId = $retryableJob->getId();
+        $exhaustedId = $exhaustedJob->getId();
+        $this->assertValidId($retryableId);
+        $this->assertValidId($exhaustedId);
+
+        $sql->execute(
+            "UPDATE job SET execute_time = UTC_TIMESTAMP() - INTERVAL 5 MINUTE " .
+            "WHERE id IN ('{$retryableId}', '{$exhaustedId}')"
+        );
+
+        $queueUtil = $factory->create(QueueUtil::class);
+        $queueUtil->updateFailedJobAttempts();
+
+        $retryableReloaded = $em->getRDBRepositoryByClass(JobEntity::class)->getById($retryableId);
+        $this->assertNotNull($retryableReloaded);
+        $this->assertSame(JobStatus::PENDING, $retryableReloaded->getStatus());
+        $this->assertSame(1, $retryableReloaded->getAttempts());
+        $this->assertSame(1, $retryableReloaded->getFailedAttempts());
+
+        $exhaustedReloaded = $em->getRDBRepositoryByClass(JobEntity::class)->getById($exhaustedId);
+        $this->assertNotNull($exhaustedReloaded);
+        $this->assertSame(JobStatus::FAILED, $exhaustedReloaded->getStatus());
+        $this->assertSame(0, $exhaustedReloaded->getAttempts());
+        $this->assertSame(2, $exhaustedReloaded->getFailedAttempts());
+
+        // QueueUtil::removePendingJobDuplicates() preserves non-duplicate overdue + future Pending jobs.
+        $scheduledJob = $em->createEntity(ScheduledJob::ENTITY_TYPE, [
+            Field::NAME => 'QA Non-Duplicate Scheduled Dummy',
+            ScheduledJob::FIELD_JOB => 'Dummy',
+            ScheduledJob::FIELD_STATUS => ScheduledJob::STATUS_ACTIVE,
+            ScheduledJob::FIELD_SCHEDULING => '0 0 * * *',
+        ]);
+
+        $singleOverdueJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Single Overdue Scheduled Job',
+            JobEntity::ATTR_SCHEDULED_JOB_ID => $scheduledJob->getId(),
+            JobEntity::FIELD_STATUS => JobStatus::PENDING,
+        ]);
+
+        $futurePendingJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Future Scheduled Job',
+            JobEntity::ATTR_SCHEDULED_JOB_ID => $scheduledJob->getId(),
+            JobEntity::FIELD_STATUS => JobStatus::PENDING,
+        ]);
+
+        $singleOverdueId = $singleOverdueJob->getId();
+        $futurePendingId = $futurePendingJob->getId();
+        $this->assertValidId($singleOverdueId);
+        $this->assertValidId($futurePendingId);
+
+        $sql->execute(
+            "UPDATE job SET execute_time = UTC_TIMESTAMP() - INTERVAL 10 MINUTE WHERE id = '{$singleOverdueId}'"
+        );
+        $sql->execute(
+            "UPDATE job SET execute_time = UTC_TIMESTAMP() + INTERVAL 30 MINUTE WHERE id = '{$futurePendingId}'"
+        );
+
+        $queueUtil->removePendingJobDuplicates();
+
+        $this->assertSame(0, $this->fetchDeletedFlag('job', $singleOverdueId));
+        $this->assertSame(0, $this->fetchDeletedFlag('job', $futurePendingId));
+
+        $singleOverdueReloaded = $em->getRDBRepositoryByClass(JobEntity::class)->getById($singleOverdueId);
+        $futurePendingReloaded = $em->getRDBRepositoryByClass(JobEntity::class)->getById($futurePendingId);
+        $this->assertNotNull($singleOverdueReloaded);
+        $this->assertNotNull($futurePendingReloaded);
+        $this->assertSame(JobStatus::PENDING, $singleOverdueReloaded->getStatus());
+        $this->assertSame(JobStatus::PENDING, $futurePendingReloaded->getStatus());
+
+        // JobRunner::run() executes a real Dummy job entity: Pending -> Success + timestamps stamped.
+        $dummyJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Direct Dummy Execution',
+            'job' => 'Dummy',
+            JobEntity::FIELD_STATUS => JobStatus::PENDING,
+        ]);
+        $dummyJobId = $dummyJob->getId();
+        $this->assertValidId($dummyJobId);
+
+        $this->assertNull($dummyJob->getStartedAt());
+        $this->assertNull($dummyJob->get('executedAt'));
+
+        $jobRunner = $factory->create(JobRunner::class);
+        $jobRunner->run($dummyJob);
+
+        $dummyReloaded = $em->getRDBRepositoryByClass(JobEntity::class)->getById($dummyJobId);
+        $this->assertNotNull($dummyReloaded);
+        $this->assertSame(JobStatus::SUCCESS, $dummyReloaded->getStatus());
+        $this->assertNotEmpty($dummyReloaded->getStartedAt());
+        $this->assertNotEmpty($dummyReloaded->get('executedAt'));
+
+        $dummyRow = $this->fetchRow("SELECT status, started_at, executed_at, deleted FROM job WHERE id = '{$dummyJobId}'");
+        $this->assertSame(JobStatus::SUCCESS, $dummyRow['status']);
+        $this->assertNotEmpty($dummyRow['started_at']);
+        $this->assertNotEmpty($dummyRow['executed_at']);
+        $this->assertSame(0, (int) $dummyRow['deleted']);
+    }
+
+    /**
+     * Verifies MassAction scope/record ACL enforcement in sync and idle background execution,
+     * plus ControlFollowers internal follower pruning:
+     * 1. Sync MassAction (`isIdle=false`) on disabled scope (`Note` update) throws Forbidden and
+     *    leaves the Note row untouched in MariaDB.
+     * 2. Active user with `Account: read=all, delete=all` queueing idle MassDelete and running
+     *    `MassAction\Jobs\Process::run()` as `system` deletes ONLY the targeted Account (preserving
+     *    unrelated Accounts) and marks the MassAction entity `Success`.
+     * 3. Active user with `Account: read=own, delete=own` queueing idle MassDelete targeting another
+     *    user's Account MUST NOT delete the foreign Account when `Process::run()` executes under
+     *    `system` worker context (verifying per-record ACL re-binding in background workers).
+     * 4. `ControlFollowers::run()` on an Account keeps the authorized internal follower (`stream=all`),
+     *    removes the unauthorized internal follower (`stream=no`), and excludes an inactive internal
+     *    follower from all active follower/subscriber lists and ACL-checked follow attempts.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testBackgroundMassActionAndControlFollowersAclInvariants(): void
+    {
+        $em = $this->getEntityManager();
+
+        // Part 1: Sync MassAction on disabled scope (Note update) must throw Forbidden and keep Note intact.
+        $parentAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA Note Parent Account',
+        ]);
+
+        $note = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setParent($parentAccount)
+            ->setType(Note::TYPE_POST)
+            ->setPost('Original immutable note body');
+        $em->saveEntity($note);
+        $noteId = $note->getId();
+        $this->assertValidId($noteId);
+
+        $syncMassActionService = $this->getInjectableFactory()->create(MassActionService::class);
+        $noteUpdateParams = MassActionServiceParams::create(
+            MassActionParams::createWithIds(Note::ENTITY_TYPE, [$noteId])
+        )->withIsIdle(false);
+
+        $forbiddenCaught = false;
+
+        try {
+            $syncMassActionService->process(
+                Note::ENTITY_TYPE,
+                'update',
+                $noteUpdateParams,
+                (object) ['post' => 'Tampered note body']
+            );
+        } catch (Forbidden) {
+            $forbiddenCaught = true;
+        }
+
+        $this->assertTrue($forbiddenCaught, 'Sync mass update on disabled Note scope must throw Forbidden.');
+
+        $noteRow = $this->fetchRow("SELECT post, deleted FROM note WHERE id = '{$noteId}'");
+        $this->assertSame('Original immutable note body', $noteRow['post']);
+        $this->assertSame(0, (int) $noteRow['deleted']);
+
+        // Part 2: Active user (Account read=all, delete=all) queueing idle MassDelete -> deletes ONLY target.
+        $allDeleteUser = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-mass-del-all',
+            'lastName' => 'AllDeleter',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $targetAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA MassDelete Target Account',
+            'assignedUserId' => $allDeleteUser->getId(),
+        ]);
+        $unrelatedAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA MassDelete Unrelated Account',
+            'assignedUserId' => $allDeleteUser->getId(),
+        ]);
+
+        $targetAccountId = $targetAccount->getId();
+        $unrelatedAccountId = $unrelatedAccount->getId();
+
+        $this->authenticate('qa-mass-del-all');
+        $this->assertSame($allDeleteUser->getId(), $this->getContainer()->getByClass(User::class)->getId());
+
+        $userMassActionService = $this->getInjectableFactory()->create(MassActionService::class);
+        $allDeleteResult = $userMassActionService->process(
+            Account::ENTITY_TYPE,
+            'delete',
+            MassActionServiceParams::create(
+                MassActionParams::createWithIds(Account::ENTITY_TYPE, [$targetAccountId])
+            )->withIsIdle(true),
+            (object) []
+        );
+
+        $this->assertFalse($allDeleteResult->hasResult());
+        $allDeleteMassActionId = $allDeleteResult->getId();
+        $this->assertNotNull($allDeleteMassActionId);
+
+        // Execute queued MassAction as `system` background worker.
+        $this->authenticate(null);
+        $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
+
+        $processJob = $this->getInjectableFactory()->create(MassActionProcessJob::class);
+        $processJob->run(
+            JobData::create()
+                ->withTargetId($allDeleteMassActionId)
+                ->withTargetType(MassActionEntity::ENTITY_TYPE)
+        );
+
+        $this->assertSame(1, $this->fetchDeletedFlag('account', $targetAccountId));
+        $this->assertNull($em->getRDBRepositoryByClass(Account::class)->getById($targetAccountId));
+        $this->assertSame(0, $this->fetchDeletedFlag('account', $unrelatedAccountId));
+        $this->assertNotNull($em->getRDBRepositoryByClass(Account::class)->getById($unrelatedAccountId));
+
+        $allDeleteMassAction = $em->getRDBRepositoryByClass(MassActionEntity::class)->getById($allDeleteMassActionId);
+        $this->assertNotNull($allDeleteMassAction);
+        $this->assertSame(MassActionEntity::STATUS_SUCCESS, $allDeleteMassAction->getStatus());
+        $this->assertSame(1, $allDeleteMassAction->getProcessedCount());
+
+        // Part 3: Active user (Account read=own, delete=own) queueing idle MassDelete targeting another user's Account.
+        $ownDeleteUser = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-mass-del-own',
+            'lastName' => 'OwnDeleter',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_DELETE => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $foreignAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA Foreign Owner Account',
+            'assignedUserId' => $allDeleteUser->getId(),
+        ]);
+        $ownAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA Own Owner Account',
+            'assignedUserId' => $ownDeleteUser->getId(),
+        ]);
+
+        $foreignAccountId = $foreignAccount->getId();
+        $ownAccountId = $ownAccount->getId();
+
+        $this->authenticate('qa-mass-del-own');
+        $this->assertSame($ownDeleteUser->getId(), $this->getContainer()->getByClass(User::class)->getId());
+
+        $ownMassActionService = $this->getInjectableFactory()->create(MassActionService::class);
+        $ownDeleteResult = $ownMassActionService->process(
+            Account::ENTITY_TYPE,
+            'delete',
+            MassActionServiceParams::create(
+                MassActionParams::createWithIds(Account::ENTITY_TYPE, [$foreignAccountId, $ownAccountId])
+            )->withIsIdle(true),
+            (object) []
+        );
+
+        $this->assertFalse($ownDeleteResult->hasResult());
+        $ownDeleteMassActionId = $ownDeleteResult->getId();
+        $this->assertNotNull($ownDeleteMassActionId);
+
+        // Execute queued MassAction as `system`: must enforce `ownDeleteUser` per-record ACL.
+        $this->authenticate(null);
+        $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
+
+        $processJobOwn = $this->getInjectableFactory()->create(MassActionProcessJob::class);
+        $processJobOwn->run(
+            JobData::create()
+                ->withTargetId($ownDeleteMassActionId)
+                ->withTargetType(MassActionEntity::ENTITY_TYPE)
+        );
+
+        $this->assertSame(
+            0,
+            $this->fetchDeletedFlag('account', $foreignAccountId),
+            'Background MassDelete must NOT delete a foreign Account outside own ACL.'
+        );
+        $this->assertNotNull($em->getRDBRepositoryByClass(Account::class)->getById($foreignAccountId));
+        $this->assertSame(
+            1,
+            $this->fetchDeletedFlag('account', $ownAccountId),
+            'Background MassDelete must still delete the user\'s own permitted Account.'
+        );
+
+        $ownDeleteMassAction = $em->getRDBRepositoryByClass(MassActionEntity::class)->getById($ownDeleteMassActionId);
+        $this->assertNotNull($ownDeleteMassAction);
+        $this->assertSame(MassActionEntity::STATUS_SUCCESS, $ownDeleteMassAction->getStatus());
+        $this->assertSame(1, $ownDeleteMassAction->getProcessedCount());
+
+        // Part 4: ControlFollowers on Account with authorized, unauthorized (stream=no), and inactive internal users.
+        $streamAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA ControlFollowers Target Account',
+        ]);
+        $streamAccountId = $streamAccount->getId();
+        $this->assertValidId($streamAccountId);
+
+        $authorizedFollower = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-follower-allowed',
+            'lastName' => 'AllowedFollower',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $unauthorizedFollower = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-follower-denied',
+            'lastName' => 'DeniedFollower',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $inactiveFollower = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-follower-inactive',
+            'lastName' => 'InactiveFollower',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $authorizedId = $authorizedFollower->getId();
+        $unauthorizedId = $unauthorizedFollower->getId();
+        $inactiveId = $inactiveFollower->getId();
+        $this->assertValidId($authorizedId);
+        $this->assertValidId($unauthorizedId);
+        $this->assertValidId($inactiveId);
+
+        $streamService = $this->getInjectableFactory()->create(StreamService::class);
+
+        $this->assertTrue($streamService->followEntity($streamAccount, $authorizedId));
+        $this->assertFalse(
+            $streamService->followEntity($streamAccount, $unauthorizedId, false),
+            'ACL-checked followEntity must reject an internal user with Account stream=no.'
+        );
+        // Simulate a pre-existing stale subscription whose user later lost Account stream access.
+        $this->assertTrue($streamService->followEntity($streamAccount, $unauthorizedId, true));
+        // Subscribe while active, then deactivate the internal user.
+        $this->assertTrue($streamService->followEntity($streamAccount, $inactiveId));
+
+        $inactiveFollower->set(User::ATTR_IS_ACTIVE, false);
+        $em->saveEntity($inactiveFollower);
+
+        $this->assertSame(3, $this->queryCount(
+            "SELECT COUNT(*) FROM stream_subscription WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}'"
+        ));
+
+        $controlFollowers = $this->getInjectableFactory()->create(ControlFollowers::class);
+        $controlFollowers->run(JobData::create([
+            'entityType' => Account::ENTITY_TYPE,
+            'entityId' => $streamAccountId,
+        ]));
+
+        // Authorized internal follower remains subscribed; unauthorized internal follower is unfollowed in DB.
+        $this->assertTrue($streamService->checkIsFollowed($streamAccount, $authorizedId));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM stream_subscription " .
+            "WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}' AND user_id = '{$authorizedId}'"
+        ));
+
+        $this->assertFalse($streamService->checkIsFollowed($streamAccount, $unauthorizedId));
+        $this->assertSame(0, $this->queryCount(
+            "SELECT COUNT(*) FROM stream_subscription " .
+            "WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}' AND user_id = '{$unauthorizedId}'"
+        ));
+
+        // Note: on 10.1.4 HEAD, Stream\Service::getEntityFollowerIdList() filters `isActive = true` before
+        // ControlFollowers::run() checks `!$user->isActive()`, so the inactive user is excluded from every
+        // active follower/subscriber query and rejected by followEntity(..., false) both before and after fix.
+        $this->assertSame([$authorizedId], $streamService->getEntityFollowerIdList($streamAccount));
+        $this->assertSame([$authorizedId], $streamService->getEntityFollowers($streamAccount)['idList']);
+        $this->assertSame(
+            [$authorizedId],
+            $this->extractCollectionIds($streamService->getSubscriberList(Account::ENTITY_TYPE, $streamAccountId))
+        );
+        $this->assertFalse(
+            $streamService->followEntity($streamAccount, $inactiveId, false),
+            'Inactive internal user must not be permitted to follow an entity.'
+        );
+    }
+
+    /**
+     * Soft-delete and restore of a richly connected Contact graph in MariaDB:
+     * - Account A + Team T1 + Contact C (linked to A, T1, primary+secondary EmailAddress & PhoneNumber)
+     *   + Opportunity O (linked to A & C) + Case K (linked to A & C).
+     * - Soft-delete C via Record\Service::delete() -> C hidden from non-admin read() (NotFound) and
+     *   find() for all users while A, O, K, T1 stay active (deleted=0) and raw join tables stay intact.
+     * - Non-admin restoreDeleted() throws Forbidden (403) and leaves contact.deleted = 1.
+     * - Admin restoreDeleted() restores C cleanly with identical scalar fields, primary/secondary
+     *   EmailAddress & PhoneNumber, and all join tables reconnected with zero duplicate rows.
+     * - Second restoreDeleted() on the already-active Contact throws Conflict (409).
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testSoftDeleteAndRestorePreservesScalarAndManyToManyRelations(): void
+    {
+        $em = $this->getEntityManager();
+        $sc = $this->getContainer()->getByClass(ServiceContainer::class);
+
+        $accountService = $sc->getByClass(Account::class);
+        $contactService = $sc->getByClass(Contact::class);
+        $oppService = $sc->getByClass(Opportunity::class);
+        $caseService = $sc->getByClass(CaseObj::class);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-contact-restore-non-admin',
+            'lastName' => 'RegularViewer',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                Opportunity::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+        ]);
+
+        $team1 = $em->createEntity(Team::ENTITY_TYPE, [
+            Field::NAME => 'QA Restore Graph Team',
+        ]);
+        $team1Id = $team1->getId();
+
+        $account = $accountService->create((object) [
+            Field::NAME => 'QA Restore Graph Corp',
+            'type' => Account::TYPE_CUSTOMER,
+        ], CreateParams::create())->getEntity();
+        $accountId = $account->getId();
+
+        $primaryEmail = 'clara.primary@example.test';
+        $secondaryEmail = 'clara.secondary@example.test';
+        $primaryPhone = '+15552001001';
+        $secondaryPhone = '+15552001002';
+
+        $contact = $contactService->create((object) [
+            'firstName' => 'Clara',
+            'lastName' => 'Restorable',
+            'title' => 'Chief Architect',
+            Contact::ATTR_ACCOUNT_ID => $accountId,
+            'accountsIds' => [$accountId],
+            'teamsIds' => [$team1Id],
+            Field::EMAIL_ADDRESS => $primaryEmail,
+            'emailAddressData' => [
+                (object) [
+                    'emailAddress' => $primaryEmail,
+                    'primary' => true,
+                    'optOut' => false,
+                    'invalid' => false,
+                ],
+                (object) [
+                    'emailAddress' => $secondaryEmail,
+                    'primary' => false,
+                    'optOut' => false,
+                    'invalid' => false,
+                ],
+            ],
+            Field::PHONE_NUMBER => $primaryPhone,
+            'phoneNumberData' => [
+                (object) [
+                    'phoneNumber' => $primaryPhone,
+                    'type' => 'Mobile',
+                    'primary' => true,
+                    'optOut' => false,
+                    'invalid' => false,
+                ],
+                (object) [
+                    'phoneNumber' => $secondaryPhone,
+                    'type' => 'Office',
+                    'primary' => false,
+                    'optOut' => false,
+                    'invalid' => false,
+                ],
+            ],
+        ], CreateParams::create())->getEntity();
+        $contactId = $contact->getId();
+
+        $opp = $oppService->create((object) [
+            Field::NAME => 'QA Restore Graph Deal',
+            'accountId' => $accountId,
+            'contactId' => $contactId,
+            'amount' => 75000.0,
+            'amountCurrency' => 'USD',
+            'stage' => 'Prospecting',
+            'closeDate' => '2026-12-31',
+        ], CreateParams::create())->getEntity();
+        $oppId = $opp->getId();
+
+        $caseObj = $caseService->create((object) [
+            Field::NAME => 'QA Restore Graph Case',
+            'accountId' => $accountId,
+            'contactId' => $contactId,
+        ], CreateParams::create())->getEntity();
+        $caseId = $caseObj->getId();
+
+        $this->assertValidId($accountId);
+        $this->assertValidId($team1Id);
+        $this->assertValidId($contactId);
+        $this->assertValidId($oppId);
+        $this->assertValidId($caseId);
+
+        // Pre-delete raw MariaDB baseline across all 6 tables.
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $contactId));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '{$accountId}' AND contact_id = '{$contactId}' AND deleted = 0"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_team WHERE entity_type = 'Contact' AND entity_id = '{$contactId}' AND team_id = '{$team1Id}' AND deleted = 0"
+        ));
+        $this->assertSame(2, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '{$contactId}' AND deleted = 0"
+        ));
+        $this->assertSame(2, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_phone_number WHERE entity_type = 'Contact' AND entity_id = '{$contactId}' AND deleted = 0"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM contact_opportunity WHERE contact_id = '{$contactId}' AND opportunity_id = '{$oppId}' AND deleted = 0"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM case_contact WHERE case_id = '{$caseId}' AND contact_id = '{$contactId}' AND deleted = 0"
+        ));
+
+        // Step 1: Soft-delete Contact C via Record\Service::delete().
+        $contactService->delete($contactId, DeleteParams::create());
+
+        // Inspect raw MariaDB tables: Contact soft-deleted; connected entities untouched.
+        $this->assertSame(1, $this->fetchDeletedFlag('contact', $contactId));
+        $this->assertSame(0, $this->fetchDeletedFlag('account', $accountId));
+        $this->assertSame(0, $this->fetchDeletedFlag('opportunity', $oppId));
+        $this->assertSame(0, $this->fetchDeletedFlag('`case`', $caseId));
+        $this->assertSame(0, $this->fetchDeletedFlag('team', $team1Id));
+
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '{$accountId}' AND contact_id = '{$contactId}'"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_team WHERE entity_type = 'Contact' AND entity_id = '{$contactId}' AND team_id = '{$team1Id}'"
+        ));
+        $this->assertSame(2, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '{$contactId}'"
+        ));
+        $this->assertSame(2, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_phone_number WHERE entity_type = 'Contact' AND entity_id = '{$contactId}'"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM contact_opportunity WHERE contact_id = '{$contactId}' AND opportunity_id = '{$oppId}'"
+        ));
+
+        // Active ORM lookup & Admin find() must hide the soft-deleted Contact.
+        $this->assertNull($em->getRDBRepositoryByClass(Contact::class)->getById($contactId));
+        $this->assertNotContains(
+            $contactId,
+            $this->extractCollectionIds($contactService->find(SearchParams::create())->getCollection())
+        );
+
+        // Non-admin read() throws NotFound, find() hides Contact, and restoreDeleted() throws Forbidden (403).
+        $this->authenticate('qa-contact-restore-non-admin');
+        $nonAdminContactService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(Contact::class);
+
+        $notFoundCaught = false;
+
+        try {
+            $nonAdminContactService->read($contactId, ReadParams::create());
+        } catch (NotFound) {
+            $notFoundCaught = true;
+        }
+
+        $this->assertTrue($notFoundCaught, 'Non-admin Record\\Service::read() on soft-deleted Contact must throw NotFound.');
+        $this->assertNotContains(
+            $contactId,
+            $this->extractCollectionIds($nonAdminContactService->find(SearchParams::create())->getCollection())
+        );
+
+        $forbiddenCaught = false;
+
+        try {
+            $nonAdminContactService->restoreDeleted($contactId);
+        } catch (Forbidden $e) {
+            $forbiddenCaught = $e->getCode() === 403;
+        }
+
+        $this->assertTrue($forbiddenCaught, 'Non-admin restoreDeleted() must throw Forbidden (403).');
+        $this->assertSame(1, $this->fetchDeletedFlag('contact', $contactId));
+
+        // Step 2: Restore Contact C via Admin Record\Service::restoreDeleted().
+        $this->authenticate(null);
+        $adminSc = $this->getContainer()->getByClass(ServiceContainer::class);
+        $adminContactService = $adminSc->getByClass(Contact::class);
+        $adminOppService = $adminSc->getByClass(Opportunity::class);
+        $adminCaseService = $adminSc->getByClass(CaseObj::class);
+
+        $adminContactService->restoreDeleted($contactId);
+
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $contactId));
+
+        $restoredContact = $adminContactService->read($contactId, ReadParams::create())->getEntity();
+        $this->assertFalse((bool) $restoredContact->get(Attribute::DELETED));
+        $this->assertSame('Clara', $restoredContact->get('firstName'));
+        $this->assertSame('Restorable', $restoredContact->get('lastName'));
+        $this->assertSame($accountId, $restoredContact->get(Contact::ATTR_ACCOUNT_ID));
+        $this->assertSame('QA Restore Graph Corp', $restoredContact->get('accountName'));
+        $this->assertSame([$accountId], $restoredContact->get('accountsIds'));
+        $this->assertSame([$team1Id], $restoredContact->get('teamsIds'));
+        $this->assertSame($primaryEmail, $restoredContact->get(Field::EMAIL_ADDRESS));
+        $this->assertSame($primaryPhone, $restoredContact->get(Field::PHONE_NUMBER));
+
+        /** @var array<int, stdClass> $restoredEmailData */
+        $restoredEmailData = $restoredContact->get('emailAddressData');
+        $this->assertCount(2, $restoredEmailData);
+        $this->assertEqualsCanonicalizing(
+            [$primaryEmail, $secondaryEmail],
+            array_map(static fn (stdClass $row): string => (string) $row->emailAddress, $restoredEmailData)
+        );
+
+        /** @var array<int, stdClass> $restoredPhoneData */
+        $restoredPhoneData = $restoredContact->get('phoneNumberData');
+        $this->assertCount(2, $restoredPhoneData);
+        $this->assertEqualsCanonicalizing(
+            [$primaryPhone, $secondaryPhone],
+            array_map(static fn (stdClass $row): string => (string) $row->phoneNumber, $restoredPhoneData)
+        );
+
+        $this->assertContains(
+            $contactId,
+            $this->extractCollectionIds($adminContactService->find(SearchParams::create())->getCollection())
+        );
+
+        // Connected Opportunity & Case cleanly resolve the restored Contact.
+        $restoredOpp = $adminOppService->read($oppId, ReadParams::create())->getEntity();
+        $this->assertSame($contactId, $restoredOpp->get('contactId'));
+        $this->assertSame('Clara Restorable', $restoredOpp->get('contactName'));
+        $this->assertSame([$contactId], $restoredOpp->get('contactsIds'));
+
+        $restoredCase = $adminCaseService->read($caseId, ReadParams::create())->getEntity();
+        $this->assertSame($contactId, $restoredCase->get('contactId'));
+        $this->assertSame('Clara Restorable', $restoredCase->get('contactName'));
+        $this->assertSame([$contactId], $restoredCase->get('contactsIds'));
+
+        // Raw MariaDB join tables must have exact counts with ZERO duplicate rows.
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '{$accountId}' AND contact_id = '{$contactId}'"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '{$accountId}' AND contact_id = '{$contactId}' AND deleted = 0"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_team WHERE entity_type = 'Contact' AND entity_id = '{$contactId}'"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_team WHERE entity_type = 'Contact' AND entity_id = '{$contactId}' AND team_id = '{$team1Id}' AND deleted = 0"
+        ));
+        $this->assertSame(2, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '{$contactId}'"
+        ));
+        $this->assertSame(2, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '{$contactId}' AND deleted = 0"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '{$contactId}' AND `primary` = 1 AND deleted = 0"
+        ));
+        $this->assertSame(2, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_phone_number WHERE entity_type = 'Contact' AND entity_id = '{$contactId}'"
+        ));
+        $this->assertSame(2, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_phone_number WHERE entity_type = 'Contact' AND entity_id = '{$contactId}' AND deleted = 0"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_phone_number WHERE entity_type = 'Contact' AND entity_id = '{$contactId}' AND `primary` = 1 AND deleted = 0"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM contact_opportunity WHERE contact_id = '{$contactId}' AND opportunity_id = '{$oppId}'"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM contact_opportunity WHERE contact_id = '{$contactId}' AND opportunity_id = '{$oppId}' AND deleted = 0"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM case_contact WHERE case_id = '{$caseId}' AND contact_id = '{$contactId}' AND deleted = 0"
+        ));
+
+        // Double-restore on an already-active Contact must throw Conflict (409).
+        $conflictCaught = false;
+
+        try {
+            $adminContactService->restoreDeleted($contactId);
+        } catch (Conflict $e) {
+            $conflictCaught = $e->getCode() === 409;
+        }
+
+        $this->assertTrue($conflictCaught, 'Calling restoreDeleted() a second time on an active Contact must throw Conflict (409).');
+    }
+
+    /**
+     * Soft-delete and restore of Account (with Opportunity, Case, and Team) and User (with Team,
+     * Role, deleteId reset, and Preferences row):
+     * 1. Soft-delete Account -> Account hidden while Opportunity, Case, Team survive intact; non-admin
+     *    restoreDeleted() throws Forbidden (403) and leaves account.deleted = 1.
+     * 2. Admin restoreDeleted() on Account -> Opportunity.accountId/accountName, Case.accountId/accountName,
+     *    and Account.teamsIds resolve cleanly with zero duplicate entity_team rows; double-restore throws Conflict.
+     * 3. Soft-delete and restore User -> preserves userName, firstName, lastName, teamsIds, rolesIds,
+     *    resets delete_id to '0', keeps the MariaDB preferences row and payload intact with zero
+     *    duplicate team_user/role_user rows, and enforces Conflict (409) on double-restore.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testSoftDeleteAndRestoreAccountWithChildrenAndUserPreferencesIntegrity(): void
+    {
+        $em = $this->getEntityManager();
+        $sc = $this->getContainer()->getByClass(ServiceContainer::class);
+
+        $accountService = $sc->getByClass(Account::class);
+        $oppService = $sc->getByClass(Opportunity::class);
+        $caseService = $sc->getByClass(CaseObj::class);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-account-restore-non-admin',
+            'lastName' => 'NonAdminAccountUser',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                Opportunity::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+        ]);
+
+        // Part 1: Account + Team + Opportunity + Case soft-delete and restore.
+        $accountTeam = $em->createEntity(Team::ENTITY_TYPE, [
+            Field::NAME => 'QA Account Restore Team',
+        ]);
+        $accountTeamId = $accountTeam->getId();
+
+        $account = $accountService->create((object) [
+            Field::NAME => 'QA Parent Restore Holdings',
+            'type' => Account::TYPE_PARTNER,
+            'teamsIds' => [$accountTeamId],
+        ], CreateParams::create())->getEntity();
+        $accountId = $account->getId();
+
+        $opp = $oppService->create((object) [
+            Field::NAME => 'QA Child Restore Opportunity',
+            'accountId' => $accountId,
+            'amount' => 30000.0,
+            'amountCurrency' => 'USD',
+            'stage' => 'Qualification',
+            'closeDate' => '2026-11-30',
+        ], CreateParams::create())->getEntity();
+        $oppId = $opp->getId();
+
+        $caseObj = $caseService->create((object) [
+            Field::NAME => 'QA Child Restore Case',
+            'accountId' => $accountId,
+        ], CreateParams::create())->getEntity();
+        $caseId = $caseObj->getId();
+
+        $this->assertValidId($accountId);
+        $this->assertValidId($accountTeamId);
+        $this->assertValidId($oppId);
+        $this->assertValidId($caseId);
+
+        $accountService->delete($accountId, DeleteParams::create());
+
+        $this->assertSame(1, $this->fetchDeletedFlag('account', $accountId));
+        $this->assertSame(0, $this->fetchDeletedFlag('opportunity', $oppId));
+        $this->assertSame(0, $this->fetchDeletedFlag('`case`', $caseId));
+        $this->assertSame(0, $this->fetchDeletedFlag('team', $accountTeamId));
+        $this->assertNull($em->getRDBRepositoryByClass(Account::class)->getById($accountId));
+        $this->assertNotContains(
+            $accountId,
+            $this->extractCollectionIds($accountService->find(SearchParams::create())->getCollection())
+        );
+
+        // Children survive intact while parent Account is soft-deleted.
+        $oppDuringDelete = $oppService->read($oppId, ReadParams::create())->getEntity();
+        $this->assertNull($oppDuringDelete->get('accountName'));
+        $caseDuringDelete = $caseService->read($caseId, ReadParams::create())->getEntity();
+        $this->assertNull($caseDuringDelete->get('accountName'));
+
+        // Non-admin restoreDeleted() on soft-deleted Account must throw Forbidden (403) and keep deleted=1.
+        $this->authenticate('qa-account-restore-non-admin');
+        $nonAdminAccountService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(Account::class);
+
+        $acctNotFound = false;
+
+        try {
+            $nonAdminAccountService->read($accountId, ReadParams::create());
+        } catch (NotFound) {
+            $acctNotFound = true;
+        }
+
+        $this->assertTrue($acctNotFound, 'Non-admin read() on soft-deleted Account must throw NotFound.');
+
+        $acctForbidden = false;
+
+        try {
+            $nonAdminAccountService->restoreDeleted($accountId);
+        } catch (Forbidden $e) {
+            $acctForbidden = $e->getCode() === 403;
+        }
+
+        $this->assertTrue($acctForbidden, 'Non-admin restoreDeleted() on soft-deleted Account must throw Forbidden (403).');
+        $this->assertSame(1, $this->fetchDeletedFlag('account', $accountId));
+
+        // Admin restoreDeleted() reconnects Account, Opportunity, Case, and Team without duplicate join rows.
+        $this->authenticate(null);
+        $adminSc = $this->getContainer()->getByClass(ServiceContainer::class);
+        $adminAccountService = $adminSc->getByClass(Account::class);
+        $adminOppService = $adminSc->getByClass(Opportunity::class);
+        $adminCaseService = $adminSc->getByClass(CaseObj::class);
+        $adminUserService = $adminSc->getByClass(User::class);
+
+        $adminAccountService->restoreDeleted($accountId);
+
+        $this->assertSame(0, $this->fetchDeletedFlag('account', $accountId));
+
+        $restoredAccount = $adminAccountService->read($accountId, ReadParams::create())->getEntity();
+        $this->assertFalse((bool) $restoredAccount->get(Attribute::DELETED));
+        $this->assertSame('QA Parent Restore Holdings', $restoredAccount->get(Field::NAME));
+        $this->assertSame([$accountTeamId], $restoredAccount->get('teamsIds'));
+
+        $restoredOpp = $adminOppService->read($oppId, ReadParams::create())->getEntity();
+        $this->assertSame($accountId, $restoredOpp->get('accountId'));
+        $this->assertSame('QA Parent Restore Holdings', $restoredOpp->get('accountName'));
+
+        $restoredCase = $adminCaseService->read($caseId, ReadParams::create())->getEntity();
+        $this->assertSame($accountId, $restoredCase->get('accountId'));
+        $this->assertSame('QA Parent Restore Holdings', $restoredCase->get('accountName'));
+
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_team WHERE entity_type = 'Account' AND entity_id = '{$accountId}'"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_team WHERE entity_type = 'Account' AND entity_id = '{$accountId}' AND team_id = '{$accountTeamId}' AND deleted = 0"
+        ));
+
+        $acctDoubleRestoreConflict = false;
+
+        try {
+            $adminAccountService->restoreDeleted($accountId);
+        } catch (Conflict $e) {
+            $acctDoubleRestoreConflict = $e->getCode() === 409;
+        }
+
+        $this->assertTrue($acctDoubleRestoreConflict, 'Double-restore on active Account must throw Conflict (409).');
+
+        // Part 2: User + Team + Role + Preferences soft-delete and restore integrity.
+        $userTeam = $em->createEntity(Team::ENTITY_TYPE, [
+            Field::NAME => 'QA User Restore Team',
+        ]);
+        $userRole = $em->createEntity(Role::ENTITY_TYPE, [
+            Field::NAME => 'QA User Restore Role',
+            Role::FIELD_DATA => (object) [
+                Account::ENTITY_TYPE => (object) [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                ],
+            ],
+        ]);
+        $userTeamId = $userTeam->getId();
+        $userRoleId = $userRole->getId();
+
+        $targetUser = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-restorable-user',
+            'firstName' => 'Victor',
+            'lastName' => 'Restored',
+            'defaultTeamId' => $userTeamId,
+            'teamsIds' => [$userTeamId],
+            'rolesIds' => [$userRoleId],
+        ]);
+        $targetUserId = $targetUser->getId();
+
+        $this->assertValidId($userTeamId);
+        $this->assertValidId($userRoleId);
+        $this->assertValidId($targetUserId);
+
+        /** @var ?Preferences $preferences */
+        $preferences = $em->getEntityById(Preferences::ENTITY_TYPE, $targetUserId);
+        $this->assertNotNull($preferences);
+        $preferences->set('timeZone', 'America/New_York');
+        $preferences->set('dateFormat', 'DD.MM.YYYY');
+        $preferences->set('signature', 'Victor Restored Signature');
+        $em->saveEntity($preferences);
+
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM preferences WHERE id = '{$targetUserId}'"
+        ));
+
+        // Soft-delete User via Record\Service::delete() as system admin.
+        $adminUserService->delete($targetUserId, DeleteParams::create());
+
+        $deletedUserRow = $this->fetchRow("SELECT deleted, delete_id FROM `user` WHERE id = '{$targetUserId}'");
+        $this->assertSame(1, (int) $deletedUserRow['deleted']);
+        $this->assertNotSame('0', (string) $deletedUserRow['delete_id']);
+        $this->assertNull($em->getRDBRepositoryByClass(User::class)->getById($targetUserId));
+        $this->assertSame(
+            1,
+            $this->queryCount("SELECT COUNT(*) FROM preferences WHERE id = '{$targetUserId}'"),
+            'Soft-deleting a User must keep the Preferences row intact for restore.'
+        );
+
+        // Restore User via Admin Record\Service::restoreDeleted().
+        $adminUserService->restoreDeleted($targetUserId);
+
+        $restoredUserRow = $this->fetchRow("SELECT deleted, delete_id FROM `user` WHERE id = '{$targetUserId}'");
+        $this->assertSame(0, (int) $restoredUserRow['deleted']);
+        $this->assertSame('0', (string) $restoredUserRow['delete_id']);
+
+        $restoredUser = $adminUserService->read($targetUserId, ReadParams::create())->getEntity();
+        $this->assertFalse((bool) $restoredUser->get(Attribute::DELETED));
+        $this->assertSame('qa-restorable-user', $restoredUser->getUserName());
+        $this->assertSame('Victor', $restoredUser->get('firstName'));
+        $this->assertSame('Restored', $restoredUser->get('lastName'));
+        $this->assertSame([$userTeamId], $restoredUser->get('teamsIds'));
+        $this->assertSame([$userRoleId], $restoredUser->get('rolesIds'));
+
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM team_user WHERE user_id = '{$targetUserId}' AND team_id = '{$userTeamId}'"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM team_user WHERE user_id = '{$targetUserId}' AND team_id = '{$userTeamId}' AND deleted = 0"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM role_user WHERE user_id = '{$targetUserId}' AND role_id = '{$userRoleId}'"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM role_user WHERE user_id = '{$targetUserId}' AND role_id = '{$userRoleId}' AND deleted = 0"
+        ));
+
+        // Verify Preferences row and persisted JSON payload in MariaDB survived soft-delete + restore.
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM preferences WHERE id = '{$targetUserId}'"
+        ));
+        $prefsRow = $this->fetchRow("SELECT data FROM preferences WHERE id = '{$targetUserId}'");
+        $prefsData = json_decode((string) $prefsRow['data'], true);
+        $this->assertIsArray($prefsData);
+        $this->assertSame('America/New_York', $prefsData['timeZone'] ?? null);
+        $this->assertSame('DD.MM.YYYY', $prefsData['dateFormat'] ?? null);
+        $this->assertSame('Victor Restored Signature', $prefsData['signature'] ?? null);
+
+        /** @var ?Preferences $reloadedPreferences */
+        $reloadedPreferences = $em->getEntityById(Preferences::ENTITY_TYPE, $targetUserId);
+        $this->assertNotNull($reloadedPreferences);
+        $this->assertSame('America/New_York', $reloadedPreferences->getTimeZone());
+
+        // Double-restore on already-active User must throw Conflict (409).
+        $userDoubleRestoreConflict = false;
+
+        try {
+            $adminUserService->restoreDeleted($targetUserId);
+        } catch (Conflict $e) {
+            $userDoubleRestoreConflict = $e->getCode() === 409;
+        }
+
+        $this->assertTrue($userDoubleRestoreConflict, 'Double-restore on active User must throw Conflict (409).');
+    }
+
+    /**
+     * @param iterable<Entity> $collection
+     * @return string[]
+     */
+    private function extractCollectionIds(iterable $collection): array
+    {
+        $ids = [];
+
+        foreach ($collection as $entity) {
+            $ids[] = $entity->getId();
+        }
+
+        return $ids;
+    }
+
+    private function assertValidId(string $id): void
+    {
+        $this->assertMatchesRegularExpression('/^[a-zA-Z0-9_-]+$/', $id);
+    }
+
+    private function fetchDeletedFlag(string $table, string $id): int
+    {
+        $this->assertValidId($id);
+
+        $val = $this->getEntityManager()
+            ->getSqlExecutor()
+            ->execute("SELECT deleted FROM {$table} WHERE " . Attribute::ID . " = '{$id}'")
+            ->fetchColumn();
+
+        $this->assertNotFalse($val, "Expected row '{$id}' to exist in table {$table}.");
+
+        return (int) $val;
+    }
+
+    private function queryCount(string $sql): int
+    {
+        $val = $this->getEntityManager()
+            ->getSqlExecutor()
+            ->execute($sql)
+            ->fetchColumn();
+
+        $this->assertNotFalse($val);
+
+        return (int) $val;
+    }
+
+    private function queryScalarInt(string $sql): int
+    {
+        $val = $this->getEntityManager()
+            ->getSqlExecutor()
+            ->execute($sql)
+            ->fetchColumn();
+
+        $this->assertNotFalse($val);
+
+        return (int) $val;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function fetchRow(string $sql): array
+    {
+        $row = $this->getEntityManager()
+            ->getSqlExecutor()
+            ->execute($sql)
+            ->fetch(PDO::FETCH_ASSOC);
+
+        $this->assertIsArray($row, "Expected row for query: {$sql}");
+
+        return $row;
+    }
+}
