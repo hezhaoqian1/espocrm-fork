@@ -41,6 +41,7 @@ use Espo\Core\Authentication\Authentication;
 use Espo\Core\Authentication\AuthenticationData;
 use Espo\Core\Currency\ConfigDataProvider as CurrencyConfigDataProvider;
 use Espo\Core\Exceptions\Conflict;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\ReadParams;
 use Espo\Core\Record\ServiceContainer;
@@ -285,6 +286,20 @@ final class ConcurrentWorker
                 'httpCode' => (int) $e->getCode(),
                 'message' => $e->getMessage(),
                 'body' => $e->getBody(),
+                'startedAtUs' => $startedAtUs,
+                'finishedAtUs' => $finishedAtUs,
+            ];
+        } catch (Forbidden $e) {
+            $finishedAtUs = intdiv(hrtime(true), 1_000);
+
+            return [
+                'status' => 'forbidden',
+                'pid' => getmypid() ?: 0,
+                'connectionId' => $connectionId,
+                'observedVersionNumber' => $observedVersionNumber,
+                'exceptionClass' => $e::class,
+                'httpCode' => (int) $e->getCode(),
+                'message' => $e->getMessage(),
                 'startedAtUs' => $startedAtUs,
                 'finishedAtUs' => $finishedAtUs,
             ];

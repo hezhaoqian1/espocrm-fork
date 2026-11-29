@@ -35,6 +35,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Record\ReadParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Select\SearchParams;
@@ -139,6 +140,60 @@ class AclPermissionRegressionTest extends BaseTestCase
 
         $this->assertSame(1, $serviceResult->getTotal());
         $this->assertSame([$collaboratorCase->getId()], $serviceIds);
+
+        // Direct entity-level ACL & service checks: read/update on colliding private Case MUST be denied.
+        $acl = $this->getContainer()->getByClass(Acl::class);
+        $caseService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(CaseObj::class);
+
+        $reloadedPrivateCase = $this->getEntityManager()
+            ->getRDBRepositoryByClass(CaseObj::class)
+            ->getById($privateCase->getId());
+        $reloadedCollabCase = $this->getEntityManager()
+            ->getRDBRepositoryByClass(CaseObj::class)
+            ->getById($collaboratorCase->getId());
+
+        $this->assertNotNull($reloadedPrivateCase);
+        $this->assertNotNull($reloadedCollabCase);
+        $this->assertFalse($acl->checkEntityRead($reloadedPrivateCase));
+        $this->assertFalse($acl->checkEntityEdit($reloadedPrivateCase));
+        $this->assertTrue($acl->checkEntityRead($reloadedCollabCase));
+
+        $privateReadForbidden = false;
+
+        try {
+            $caseService->read($privateCase->getId(), ReadParams::create());
+        } catch (Forbidden) {
+            $privateReadForbidden = true;
+        }
+
+        $this->assertTrue($privateReadForbidden, 'Direct read() on colliding private Case must throw Forbidden.');
+
+        $privateUpdateForbidden = false;
+
+        try {
+            $caseService->update(
+                $privateCase->getId(),
+                (object) [Field::NAME => 'Tampered Private Case'],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $privateUpdateForbidden = true;
+        }
+
+        $this->assertTrue($privateUpdateForbidden, 'Direct update() on colliding private Case must throw Forbidden.');
+
+        // Positive control: direct read() on the legitimate collaborator Case succeeds,
+        // and private Case remains unmodified in MariaDB.
+        $fetchedCollab = $caseService->read($collaboratorCase->getId(), ReadParams::create())->getEntity();
+        $this->assertSame($collaboratorCase->getId(), $fetchedCollab->getId());
+
+        $persistedPrivate = $this->getEntityManager()
+            ->getRDBRepositoryByClass(CaseObj::class)
+            ->getById($privateCase->getId());
+        $this->assertNotNull($persistedPrivate);
+        $this->assertSame('Team A Private Case', $persistedPrivate->get(Field::NAME));
     }
 
     /**
@@ -312,6 +367,7 @@ class AclPermissionRegressionTest extends BaseTestCase
             Role::FIELD_DATA => [
                 Account::ENTITY_TYPE => [
                     Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
                 ],
             ],
             Role::FIELD_FIELD_DATA => [
@@ -382,9 +438,52 @@ class AclPermissionRegressionTest extends BaseTestCase
 
         foreach ($byAllowedName->getCollection() as $matched) {
             $matchedIds[] = $matched->getId();
+            $this->assertFalse(
+                $matched->has(Field::EMAIL_ADDRESS),
+                'Forbidden emailAddress must be stripped from list result.'
+            );
+            $this->assertFalse(
+                $matched->has(Field::PHONE_NUMBER),
+                'Forbidden phoneNumber must be stripped from list result.'
+            );
         }
 
         $this->assertSame([$account->getId()], $matchedIds);
+
+        // Direct read() must likewise withhold forbidden fields.
+        $readAccount = $accountServiceRestricted->read($account->getId(), ReadParams::create())->getEntity();
+        $this->assertFalse($readAccount->has(Field::EMAIL_ADDRESS));
+        $this->assertFalse($readAccount->has(Field::PHONE_NUMBER));
+
+        // Negative field-level write ACL: update() must persist permitted name while silently stripping
+        // forbidden emailAddress and phoneNumber so MariaDB retains the original values.
+        $accountServiceRestricted->update(
+            $account->getId(),
+            (object) [
+                Field::NAME => 'Public Acme Corporation Updated',
+                Field::EMAIL_ADDRESS => 'hijacked-by-restricted@attacker.example',
+                Field::PHONE_NUMBER => '+19998887777',
+            ],
+            UpdateParams::create()
+        );
+
+        $this->authenticate('unrestricted-searcher');
+
+        $accountAfterRestrictedUpdate = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class)
+            ->read($account->getId(), ReadParams::create())
+            ->getEntity();
+
+        $this->assertSame('Public Acme Corporation Updated', $accountAfterRestrictedUpdate->get(Field::NAME));
+        $this->assertSame(
+            'secret-oracle-9941@private.example',
+            $accountAfterRestrictedUpdate->get(Field::EMAIL_ADDRESS)
+        );
+        $this->assertSame(
+            '+15550199410',
+            $accountAfterRestrictedUpdate->get(Field::PHONE_NUMBER)
+        );
     }
 
     /**

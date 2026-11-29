@@ -675,6 +675,186 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
     }
 
     /**
+     * Negative ACL boundary: non-admin users with `Account delete=no` or `delete=own` (on an
+     * admin-owned Account) MUST be rejected with Forbidden before ANY cascade soft-delete occurs,
+     * leaving Account, Opportunity, Task, and junction tables intact (`deleted = 0`) in MariaDB.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testUnauthorizedNonAdminDeleteIsBlockedWithoutPartialCascadeOrOrphans(): void
+    {
+        $this->enableCascadeRemoval([
+            Account::ENTITY_TYPE => ['opportunities'],
+            Opportunity::ENTITY_TYPE => ['tasks'],
+        ]);
+
+        $em = $this->getEntityManager();
+
+        $team = $em->createEntity(Team::ENTITY_TYPE, [
+            Field::NAME => 'Cascade ACL Guard Team',
+        ]);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Protected Cascade Root Account',
+            'teamsIds' => [$team->getId()],
+        ]);
+
+        $opp = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Protected Cascade Opportunity',
+            'accountId' => $account->getId(),
+        ]);
+
+        $task = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'Protected Cascade Task',
+            'parentType' => Opportunity::ENTITY_TYPE,
+            'parentId' => $opp->getId(),
+        ]);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'Protected Cascade Contact',
+            Contact::ATTR_ACCOUNT_ID => $account->getId(),
+        ]);
+
+        $this->createUser('cascade-delete-none', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->createUser('cascade-delete-own', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_OWN,
+                ],
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $accountId = $account->getId();
+        $oppId = $opp->getId();
+        $taskId = $task->getId();
+        $contactId = $contact->getId();
+        $teamId = $team->getId();
+
+        foreach (['cascade-delete-none', 'cascade-delete-own'] as $userName) {
+            $this->authenticate($userName);
+
+            $accountService = $this->getContainer()
+                ->getByClass(ServiceContainer::class)
+                ->getByClass(Account::class);
+
+            $caughtForbidden = false;
+
+            try {
+                $accountService->delete($accountId, DeleteParams::create());
+            } catch (Forbidden) {
+                $caughtForbidden = true;
+            }
+
+            $this->assertTrue(
+                $caughtForbidden,
+                "User '$userName' without delete permission must receive Forbidden on Account delete."
+            );
+        }
+
+        // Raw MariaDB SQL verification: zero rows soft-deleted across root, cascaded children, and junctions.
+        $this->assertSame(0, (int) $this->fetchDeletedStateRow('account', $accountId)['deleted']);
+        $this->assertSame(0, (int) $this->fetchDeletedStateRow('opportunity', $oppId)['deleted']);
+        $this->assertSame(0, (int) $this->fetchDeletedStateRow('task', $taskId)['deleted']);
+        $this->assertSame(0, (int) $this->fetchDeletedStateRow('contact', $contactId)['deleted']);
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId' AND contact_id = '$contactId' AND deleted = 0"
+        ));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_team WHERE entity_type = 'Account' AND entity_id = '$accountId' AND team_id = '$teamId' AND deleted = 0"
+        ));
+    }
+
+    /**
+     * Negative config boundary: when `cleanupDeletedRecords` is `false`, running `Cleanup::run()`
+     * MUST NOT physically purge aged soft-deleted records or their cascaded children even when
+     * `modified_at` is well past `cleanupDeletedRecordsPeriod`.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testCleanupJobDoesNotPurgeAgedSoftDeletedRecordsWhenCleanupDeletedRecordsDisabled(): void
+    {
+        $this->enableCascadeRemoval([
+            Account::ENTITY_TYPE => ['opportunities'],
+        ]);
+
+        $em = $this->getEntityManager();
+        $accountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Disabled Cleanup Retained Account',
+        ]);
+        $opp = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Disabled Cleanup Retained Opportunity',
+            'accountId' => $account->getId(),
+        ]);
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'Disabled Cleanup Sibling Contact',
+            Contact::ATTR_ACCOUNT_ID => $account->getId(),
+        ]);
+
+        $accountId = $account->getId();
+        $oppId = $opp->getId();
+        $contactId = $contact->getId();
+
+        $accountService->delete($accountId, DeleteParams::create());
+        $this->backdateModifiedAt('account', $accountId, '10 DAY');
+        $this->backdateModifiedAt('opportunity', $oppId, '10 DAY');
+
+        $originalCleanupDeletedRecords = $this->getConfig()->get('cleanupDeletedRecords');
+        $originalCleanupDeletedRecordsPeriod = $this->getConfig()->get('cleanupDeletedRecordsPeriod');
+
+        $this->setConfigParams([
+            'cleanupDeletedRecords' => false,
+            'cleanupDeletedRecordsPeriod' => '1 day',
+        ]);
+
+        try {
+            $cleanupJob = $this->getInjectableFactory()->create(Cleanup::class);
+            $cleanupJob->run();
+        } finally {
+            $this->setConfigParams([
+                'cleanupDeletedRecords' => $originalCleanupDeletedRecords,
+                'cleanupDeletedRecordsPeriod' => $originalCleanupDeletedRecordsPeriod,
+            ]);
+        }
+
+        // Aged soft-deleted rows & junction link MUST NOT be physically purged when cleanupDeletedRecords is false.
+        $this->assertSame(1, (int) $this->fetchDeletedStateRow('account', $accountId)['deleted']);
+        $this->assertSame(1, (int) $this->fetchDeletedStateRow('opportunity', $oppId)['deleted']);
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId' AND contact_id = '$contactId' AND deleted IN (0, 1)"
+        ));
+        $this->assertSame(0, (int) $this->fetchDeletedStateRow('contact', $contactId)['deleted']);
+    }
+
+    /**
      * Cascade diamond (`Account -> Opportunity -> Task` converging with `Account -> tasksPrimary -> Task`
      * and `Account -> tasks -> Task`) plus a mutual 2-node cascade cycle (`Account.originalLead` <->
      * `Lead.createdAccount`) MUST terminate cleanly without infinite recursion or partial soft-delete,

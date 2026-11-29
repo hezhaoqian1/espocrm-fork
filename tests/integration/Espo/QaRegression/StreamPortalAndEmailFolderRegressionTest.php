@@ -37,6 +37,8 @@ use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\DeleteParams;
+use Espo\Core\Record\ReadParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Select\SearchParams;
@@ -127,9 +129,27 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             ->set('isInternal', false);
         $em->saveEntity($publicNote, [SaveOption::CREATED_BY_ID => '1']);
 
+        // Foreign tenant Account + Case + public Note for cross-tenant portal isolation checks.
+        $foreignAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Foreign Tenant Account',
+        ]);
+        $foreignCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Foreign Tenant Ticket',
+            'accountId' => $foreignAccount->getId(),
+            'isInternal' => false,
+        ], [SaveOption::CREATED_BY_ID => '1']);
+        $foreignPublicNote = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($foreignCase)
+            ->setPost('Foreign tenant public status update')
+            ->set('isInternal', false);
+        $em->saveEntity($foreignPublicNote, [SaveOption::CREATED_BY_ID => '1']);
+
         $caseId = $case->getId();
         $internalNoteId = $internalNote->getId();
         $publicNoteId = $publicNote->getId();
+        $foreignCaseId = $foreignCase->getId();
+        $foreignPublicNoteId = $foreignPublicNote->getId();
         $portalId = $portal->getId();
 
         $this->auth(
@@ -197,6 +217,55 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
 
         $this->assertContains($publicNoteId, $visibleNoteIds);
         $this->assertNotContains($internalNoteId, $visibleNoteIds);
+
+        // Cross-tenant portal isolation: foreign Account's Case, stream, and public Note MUST be denied.
+        $freshForeignCase = $portalEm->getRDBRepositoryByClass(CaseObj::class)->getById($foreignCaseId);
+        $freshForeignNote = $portalEm->getRDBRepositoryByClass(Note::class)->getById($foreignPublicNoteId);
+        $this->assertNotNull($freshForeignCase);
+        $this->assertNotNull($freshForeignNote);
+        $this->assertFalse($acl->checkEntityRead($freshForeignCase));
+        $this->assertFalse($acl->checkEntityStream($freshForeignCase));
+        $this->assertFalse($acl->checkEntityRead($freshForeignNote));
+
+        $caseService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(CaseObj::class);
+
+        $this->assertForbiddenThrown(
+            static function () use ($caseService, $foreignCaseId): void {
+                $caseService->read($foreignCaseId, ReadParams::create());
+            }
+        );
+        $this->assertForbiddenThrown(
+            static function () use ($noteService, $foreignPublicNoteId): void {
+                $noteService->getEntity($foreignPublicNoteId);
+            }
+        );
+        $this->assertForbiddenThrown(
+            static function () use ($streamService, $foreignCaseId): void {
+                $streamService->find(CaseObj::ENTITY_TYPE, $foreignCaseId, SearchParams::create());
+            }
+        );
+
+        // Negative write/delete ACL: portal user cannot edit or delete admin-created public Note.
+        $this->assertForbiddenThrown(
+            static function () use ($noteService, $publicNoteId): void {
+                $noteService->update(
+                    $publicNoteId,
+                    (object) ['post' => 'Tampered by portal user'],
+                    UpdateParams::create()
+                );
+            }
+        );
+        $this->assertForbiddenThrown(
+            static function () use ($noteService, $publicNoteId): void {
+                $noteService->delete($publicNoteId, DeleteParams::create());
+            }
+        );
+
+        $persistedPublicNote = $portalEm->getRDBRepositoryByClass(Note::class)->getById($publicNoteId);
+        $this->assertNotNull($persistedPublicNote);
+        $this->assertSame('Public status update visible to customer', $persistedPublicNote->getPost());
     }
 
     /**
@@ -678,6 +747,65 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
         $this->assertIsNumeric($becameAmount);
         $this->assertSame(10000.0, (float) $wasAmount);
         $this->assertSame(250000.0, (float) $becameAmount);
+    }
+
+    /**
+     * Negative stream ACL boundary: a user granted `Account read=all` but `stream=no` MUST be able
+     * to read the Account record while `Acl::checkEntityStream()` and `StreamRecordService::find()`
+     * deny stream access with Forbidden.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testStreamRecordServiceDeniesAccessWhenReadAllButStreamNo(): void
+    {
+        $em = $this->getEntityManager();
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Stream Denied ACL Account',
+        ]);
+
+        $note = $em->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setParent($account)
+            ->setPost('Confidential stream post on read-only account');
+        $em->saveEntity($note);
+
+        $this->createUser('stream-no-reader', [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $accountId = $account->getId();
+
+        $this->authenticate('stream-no-reader');
+
+        $acl = $this->getContainer()->getByClass(Acl::class);
+        $reloadedAccount = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Account::class)
+            ->getById($accountId);
+
+        $this->assertNotNull($reloadedAccount);
+        $this->assertTrue($acl->checkEntityRead($reloadedAccount));
+        $this->assertFalse($acl->checkEntityStream($reloadedAccount));
+
+        // Positive control: direct Account read succeeds.
+        $accountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+        $readEntity = $accountService->read($accountId, ReadParams::create())->getEntity();
+        $this->assertSame($accountId, $readEntity->getId());
+
+        // Negative control: stream listing is strictly forbidden.
+        $streamService = $this->getInjectableFactory()->create(StreamRecordService::class);
+        $this->assertForbiddenThrown(
+            static function () use ($streamService, $accountId): void {
+                $streamService->find(Account::ENTITY_TYPE, $accountId, SearchParams::create());
+            }
+        );
     }
 
     /**

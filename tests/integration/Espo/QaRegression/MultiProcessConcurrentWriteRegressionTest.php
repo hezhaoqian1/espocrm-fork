@@ -366,6 +366,141 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
     }
 
     /**
+     * Negative multi-process ACL race: when an authorized OS worker (`edit=all`) and an
+     * unauthorized OS worker (`read=all, edit=own` on another user's Opportunity, and `edit=no`
+     * in round 2) race through the barrier against the same Opportunity simultaneously, the
+     * unauthorized process MUST receive HTTP 403 `Forbidden` while the authorized writer's commit
+     * persists cleanly in MariaDB without interference or data corruption.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
+    public function testConcurrentRaceRejectsUnauthorizedProcessWithForbiddenWhileAuthorizedCommitPersists(): void
+    {
+        $this->configureUsdAndEurCurrencies();
+
+        $authorizedUser = $this->createOpportunityWriterUser('mp-acl-auth-writer');
+
+        $editOwnUser = $this->createUser(
+            [
+                User::FIELD_USER_NAME => 'mp-acl-edit-own',
+                'lastName' => 'mp-acl-edit-own',
+            ],
+            [
+                Role::FIELD_DATA => [
+                    Opportunity::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_NO,
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_EDIT => Table::LEVEL_OWN,
+                        Table::ACTION_DELETE => Table::LEVEL_NO,
+                    ],
+                ],
+            ]
+        );
+
+        $editNoneUser = $this->createUser(
+            [
+                User::FIELD_USER_NAME => 'mp-acl-edit-none',
+                'lastName' => 'mp-acl-edit-none',
+            ],
+            [
+                Role::FIELD_DATA => [
+                    Opportunity::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_NO,
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                        Table::ACTION_DELETE => Table::LEVEL_NO,
+                    ],
+                ],
+            ]
+        );
+
+        $this->warmSharedApplicationCaches($authorizedUser, $editOwnUser);
+        $this->warmSharedApplicationCaches($authorizedUser, $editNoneUser);
+
+        $scenarios = [
+            ['user' => 'mp-acl-edit-own', 'amount' => 4200.0, 'desc' => 'auth-won-vs-edit-own'],
+            ['user' => 'mp-acl-edit-none', 'amount' => 7300.0, 'desc' => 'auth-won-vs-edit-none'],
+        ];
+
+        foreach ($scenarios as $scenario) {
+            $this->authenticate('mp-acl-auth-writer');
+
+            $created = $this->getOpportunityService()
+                ->create(
+                    (object) [
+                        Field::NAME => 'MP ACL Race Opp ' . $scenario['user'],
+                        Opportunity::FIELD_AMOUNT => 100.0,
+                        'amountCurrency' => 'USD',
+                        Opportunity::FIELD_CLOSE_DATE => '2026-12-31',
+                        Opportunity::FIELD_STAGE => 'Prospecting',
+                        Field::DESCRIPTION => 'initial-acl-race',
+                    ],
+                    CreateParams::create()
+                )
+                ->getEntity();
+
+            $opportunityId = $created->getId();
+
+            [$authResult, $unauthResult] = $this->runConcurrentWorkers(
+                [
+                    'action' => ConcurrentWorker::ACTION_UPDATE_RECORD,
+                    'username' => 'mp-acl-auth-writer',
+                    'password' => self::DEFAULT_TEST_PASSWORD,
+                    'entityType' => Opportunity::ENTITY_TYPE,
+                    'recordId' => $opportunityId,
+                    'payload' => [
+                        Opportunity::FIELD_AMOUNT => $scenario['amount'],
+                        'amountCurrency' => 'USD',
+                        Field::DESCRIPTION => $scenario['desc'],
+                    ],
+                    'useObservedVersionNumber' => true,
+                ],
+                [
+                    'action' => ConcurrentWorker::ACTION_UPDATE_RECORD,
+                    'username' => $scenario['user'],
+                    'password' => self::DEFAULT_TEST_PASSWORD,
+                    'entityType' => Opportunity::ENTITY_TYPE,
+                    'recordId' => $opportunityId,
+                    'payload' => [
+                        Opportunity::FIELD_AMOUNT => 999999.0,
+                        'amountCurrency' => 'EUR',
+                        Field::DESCRIPTION => 'unauthorized-tamper',
+                    ],
+                    'useObservedVersionNumber' => true,
+                ],
+            );
+
+            $this->assertNotSame(
+                $authResult['pid'] ?? 0,
+                $unauthResult['pid'] ?? 0,
+                'Workers must run in distinct OS processes.'
+            );
+            $this->assertSame(
+                'ok',
+                $authResult['status'] ?? null,
+                "Authorized writer must succeed against {$scenario['user']}."
+            );
+            $this->assertSame(2, $authResult['returnedVersionNumber'] ?? null);
+
+            $this->assertSame(
+                'forbidden',
+                $unauthResult['status'] ?? null,
+                "Unauthorized writer {$scenario['user']} must fail with status=forbidden."
+            );
+            $this->assertSame(403, $unauthResult['httpCode'] ?? null);
+
+            $row = $this->fetchOpportunityRow($opportunityId, includeVersionNumber: true);
+            $this->assertEqualsWithDelta($scenario['amount'], (float) $row['amount'], 0.0001);
+            $this->assertSame('USD', (string) $row['amount_currency']);
+            $this->assertSame($scenario['desc'], $row['description']);
+            $this->assertSame(2, (int) $row['version_number']);
+            $this->assertSame($authorizedUser->getId(), $row['modified_by_id']);
+        }
+    }
+
+    /**
      * Two independent OS child `php` processes concurrently executing `Import::run()` with
      * `action = createAndUpdate`, `updateBy = [0]` (`name`), and `skipDuplicateChecking = false`:
      * - Row 1 updates existing Account `Concurrent Import Target` on disjoint columns (`website` vs `description`).

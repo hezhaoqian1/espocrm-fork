@@ -503,6 +503,9 @@ class ConcurrentWriteRegressionTest extends BaseTestCase
         $raceStmt = null;
         $readAfterCommit = null;
         $retryStmt = null;
+        $rollbackRaceStmt = null;
+        $readAfterRollback = null;
+        $postRollbackUpdateStmt = null;
 
         try {
             $conn1Id = (int) $em->getSqlExecutor()->execute('SELECT CONNECTION_ID()')->fetchColumn();
@@ -577,6 +580,58 @@ class ConcurrentWriteRegressionTest extends BaseTestCase
             $reloadedOnConn1 = $em->getRDBRepositoryByClass(Account::class)->getById($accountId);
             $this->assertNotNull($reloadedOnConn1);
             $this->assertSame('conn2-after-release', $reloadedOnConn1->getDescription());
+
+            // Phase 2 (Rollback path): Connection 1 acquires FOR UPDATE lock, writes an uncommitted
+            // value, blocks Connection 2 with 1205 timeout, then rolls back. Both connections MUST
+            // observe the pre-transaction committed value and Connection 2 MUST acquire the lock cleanly.
+            $tm->start();
+
+            $lockedForRollback = $em->getRDBRepositoryByClass(Account::class)
+                ->forUpdate()
+                ->where([Attribute::ID => $accountId])
+                ->findOne();
+
+            $this->assertNotNull($lockedForRollback);
+            $lockedForRollback->setDescription('conn1-rolled-back-uncommitted');
+            $em->saveEntity($lockedForRollback);
+
+            $rollbackLockException = null;
+
+            try {
+                $rollbackRaceStmt = $pdo2->prepare('UPDATE account SET description = ? WHERE id = ?');
+                $rollbackRaceStmt->execute(['conn2-blocked-during-rollback-tx', $accountId]);
+            } catch (PDOException $e) {
+                $rollbackLockException = $e;
+            }
+
+            $this->assertInstanceOf(
+                PDOException::class,
+                $rollbackLockException,
+                'Connection 2 UPDATE must time out while Connection 1 holds FOR UPDATE lock before rollback.'
+            );
+            $this->assertSame(1205, (int) ($rollbackLockException->errorInfo[1] ?? 0));
+
+            $tm->rollback();
+
+            $readAfterRollback = $pdo2->prepare('SELECT description FROM account WHERE id = ?');
+            $readAfterRollback->execute([$accountId]);
+            $this->assertSame(
+                'conn2-after-release',
+                $readAfterRollback->fetchColumn(),
+                'Connection 2 must observe the original pre-transaction value after Connection 1 rolls back.'
+            );
+
+            $reloadedAfterRollback = $em->getRDBRepositoryByClass(Account::class)->getById($accountId);
+            $this->assertNotNull($reloadedAfterRollback);
+            $this->assertSame('conn2-after-release', $reloadedAfterRollback->getDescription());
+
+            $postRollbackUpdateStmt = $pdo2->prepare('UPDATE account SET description = ? WHERE id = ?');
+            $postRollbackUpdateStmt->execute(['conn2-after-rollback', $accountId]);
+            $this->assertSame(1, $postRollbackUpdateStmt->rowCount());
+
+            $reloadedFinal = $em->getRDBRepositoryByClass(Account::class)->getById($accountId);
+            $this->assertNotNull($reloadedFinal);
+            $this->assertSame('conn2-after-rollback', $reloadedFinal->getDescription());
         } finally {
             if ($tm->isStarted()) {
                 try {
@@ -590,6 +645,9 @@ class ConcurrentWriteRegressionTest extends BaseTestCase
             $raceStmt = null;
             $readAfterCommit = null;
             $retryStmt = null;
+            $rollbackRaceStmt = null;
+            $readAfterRollback = null;
+            $postRollbackUpdateStmt = null;
             $pdo2 = null;
         }
     }
