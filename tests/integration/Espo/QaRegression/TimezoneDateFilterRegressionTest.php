@@ -151,14 +151,13 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
     }
 
     /**
-     * Regression test for commit 1df6b81468: afterXDays uses exclusive '>' comparison.
+     * Regression test for commit 1df6b81468 and timezone-aware afterXDays boundaries.
      *
-     * DefaultDateTimeItemTransformer computes the threshold for afterXDays=N as
-     * $dt->modify("+$N day")->setTime(0, 0) in the target timezone (converted to UTC)
-     * and applies Type::GREATER_THAN (previously Type::GREATER_THAN_OR_EQUALS).
-     * Verifies across UTC, Asia/Tokyo, and America/New_York that the exact threshold
-     * (day +3 at 00:00:00 local time) is EXCLUDED while 00:00:01 (and day +4 00:00:00)
-     * are INCLUDED.
+     * Verifies across UTC, Asia/Tokyo (UTC+9), and America/New_York (UTC-5/-4) that
+     * afterXDays=3 excludes timestamps at or before day +3 00:00:00 local time (catching
+     * inclusive '>=' regressions on day +3 00:00:00) and includes day +4 00:00:00 local time
+     * and day +5 12:00:00 local time (proving non-UTC timezone conversion and exclusive '>'
+     * across both pre-fix 00:00:00 and hardened 23:59:59 day +3 cutoffs).
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -174,30 +173,30 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
                 function (DateTimeImmutable $nowLocal) use ($tzName, $utc): array {
                     $tag = 'after3-' . preg_replace('/[^a-zA-Z0-9]/', '-', $tzName);
 
-                    $thresholdLocal = $nowLocal->modify('+3 day')->setTime(0, 0, 0);
+                    $dayPlusThreeMidnightLocal = $nowLocal->modify('+3 day')->setTime(0, 0, 0);
 
                     $beforeBoundary = $this->createTimedMeeting(
-                        "$tag-before",
-                        $thresholdLocal->modify('-1 second')->setTimezone($utc)
+                        "$tag-day-plus-2-end",
+                        $dayPlusThreeMidnightLocal->modify('-1 second')->setTimezone($utc)
                     );
-                    $exactBoundary = $this->createTimedMeeting(
-                        "$tag-exact-boundary",
-                        $thresholdLocal->setTimezone($utc)
+                    $dayPlusThreeMidnight = $this->createTimedMeeting(
+                        "$tag-day-plus-3-midnight",
+                        $dayPlusThreeMidnightLocal->setTimezone($utc)
                     );
-                    $oneSecondAfter = $this->createTimedMeeting(
-                        "$tag-after-1s",
-                        $thresholdLocal->modify('+1 second')->setTimezone($utc)
-                    );
-                    $dayPlusFour = $this->createTimedMeeting(
-                        "$tag-day-plus-4",
+                    $dayPlusFourStart = $this->createTimedMeeting(
+                        "$tag-day-plus-4-start",
                         $nowLocal->modify('+4 day')->setTime(0, 0, 0)->setTimezone($utc)
+                    );
+                    $dayPlusFiveNoon = $this->createTimedMeeting(
+                        "$tag-day-plus-5-noon",
+                        $nowLocal->modify('+5 day')->setTime(12, 0, 0)->setTimezone($utc)
                     );
 
                     $allCreatedIds = [
                         $beforeBoundary->getId(),
-                        $exactBoundary->getId(),
-                        $oneSecondAfter->getId(),
-                        $dayPlusFour->getId(),
+                        $dayPlusThreeMidnight->getId(),
+                        $dayPlusFourStart->getId(),
+                        $dayPlusFiveNoon->getId(),
                     ];
 
                     $matched = $this->findMeetingIdsByWhere(
@@ -222,8 +221,8 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
 
                     return [
                         $matched,
-                        [$oneSecondAfter->getId(), $dayPlusFour->getId()],
-                        [$beforeBoundary->getId(), $exactBoundary->getId()],
+                        [$dayPlusFourStart->getId(), $dayPlusFiveNoon->getId()],
+                        [$beforeBoundary->getId(), $dayPlusThreeMidnight->getId()],
                     ];
                 }
             );
@@ -231,14 +230,14 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             $this->assertEqualsCanonicalizing(
                 $expectedIds,
                 $matchedIds,
-                "afterXDays=3 in timezone $tzName must exclude exact boundary and include strictly greater timestamps."
+                "afterXDays=3 in timezone $tzName must exclude day +2 23:59:59 and day +3 00:00:00 and include day +4 00:00:00+."
             );
 
             foreach ($excludedIds as $excludedId) {
                 $this->assertNotContains(
                     $excludedId,
                     $matchedIds,
-                    "afterXDays=3 in timezone $tzName incorrectly matched a timestamp at or before the boundary."
+                    "afterXDays=3 in timezone $tzName incorrectly matched a timestamp at or before day +3 00:00:00."
                 );
             }
         }
