@@ -20,10 +20,8 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'env.ps1')
 $paths = Initialize-EspoToolEnv
 
-if (-not $PSBoundParameters.ContainsKey('Port') -and -not [string]::IsNullOrEmpty($env:ESPO_DB_PORT)) {
-    $Port = [int]$env:ESPO_DB_PORT
-}
-Assert-SafeCoreDbPort -Port $Port
+$explicitPort = if ($PSBoundParameters.ContainsKey('Port')) { $Port } else { $null }
+$Port = Resolve-EspoDbPort -ExplicitPort $explicitPort
 
 $bindHost = '127.0.0.1'
 $mariadbdExe = Join-Path $paths.MariaDbBinDir 'mariadbd.exe'
@@ -65,6 +63,12 @@ function New-TempClientCnf {
         $lines += "password=`"$escapedSecret`""
     }
     [System.IO.File]::WriteAllText($tmpFile, ($lines -join "`r`n") + "`r`n", [System.Text.UTF8Encoding]::new($false))
+    try {
+        $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+        & icacls.exe $tmpFile /inheritance:r /grant:r "${currentUser}:(M)" | Out-Null
+    } catch {
+        # Non-fatal on restricted filesystems
+    }
     return $tmpFile
 }
 
@@ -178,9 +182,12 @@ function Start-MariaDbServer {
     param([int]$TargetPort = 3306)
 
     $existing = Get-MariaDbProcess
-    if ($existing -and (Test-MariaDbListening -TargetPort $TargetPort)) {
-        Write-Host "[MariaDB] Already running (PID $($existing.Id)) on ${bindHost}:${TargetPort}."
-        return
+    if ($existing) {
+        if (Test-MariaDbListening -TargetPort $TargetPort) {
+            Write-Host "[MariaDB] Already running (PID $($existing.Id)) on ${bindHost}:${TargetPort}."
+            return
+        }
+        throw "Managed MariaDB (PID $($existing.Id)) is already running on data directory '$($paths.MariaDbDataDir)' using a different port than $TargetPort. Stop it first ('dev/win/db.ps1 -Action stop') before starting on port $TargetPort."
     }
 
     if (Test-MariaDbListening -TargetPort $TargetPort) {
@@ -233,7 +240,17 @@ function Stop-MariaDbServer {
     param([int]$TargetPort = 3306)
 
     $proc = Get-MariaDbProcess
-    $listening = Test-MariaDbListening -TargetPort $TargetPort
+    $stopPort = $TargetPort
+    if ($proc -and -not (Test-MariaDbListening -TargetPort $stopPort)) {
+        $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $($proc.Id)" -ErrorAction SilentlyContinue
+        if ($cim -and $cim.CommandLine -and $cim.CommandLine -match '--port=(\d+)') {
+            $detectedPort = [int]$Matches[1]
+            if ($detectedPort -ne 3307 -and $detectedPort -ne 8081 -and (Test-MariaDbListening -TargetPort $detectedPort)) {
+                $stopPort = $detectedPort
+            }
+        }
+    }
+    $listening = Test-MariaDbListening -TargetPort $stopPort
 
     if (-not $proc -and -not $listening) {
         Remove-Item -LiteralPath $paths.MariaDbPidFile -Force -ErrorAction SilentlyContinue
@@ -241,13 +258,13 @@ function Stop-MariaDbServer {
         return
     }
 
-    Write-Host "[MariaDB] Stopping server on ${bindHost}:${TargetPort}..."
+    Write-Host "[MariaDB] Stopping server on ${bindHost}:${stopPort}..."
     $shutdownRequested = $false
 
     try {
         $creds = Get-EspoDevCredentials -RequireRoot
         if ($creds.DbRootPassword) {
-            $cnf = New-TempClientCnf -User 'root' -Secret $creds.DbRootPassword -TargetPort $TargetPort
+            $cnf = New-TempClientCnf -User 'root' -Secret $creds.DbRootPassword -TargetPort $stopPort
             try {
                 & $mariadbAdminExe "--defaults-file=$cnf" --protocol=TCP shutdown 2>$null
                 if ($LASTEXITCODE -eq 0) {
@@ -262,7 +279,7 @@ function Stop-MariaDbServer {
     }
 
     if (-not $shutdownRequested -and $null -ne $proc) {
-        $cnfEmpty = New-TempClientCnf -User 'root' -Secret '' -TargetPort $TargetPort
+        $cnfEmpty = New-TempClientCnf -User 'root' -Secret '' -TargetPort $stopPort
         try {
             & $mariadbAdminExe "--defaults-file=$cnfEmpty" --protocol=TCP shutdown 2>$null
             if ($LASTEXITCODE -eq 0) {
@@ -276,7 +293,7 @@ function Stop-MariaDbServer {
     $deadline = (Get-Date).AddSeconds(20)
     while ((Get-Date) -lt $deadline) {
         $stillRunning = Get-MariaDbProcess
-        if (-not $stillRunning -and -not (Test-MariaDbListening -TargetPort $TargetPort)) {
+        if (-not $stillRunning -and -not (Test-MariaDbListening -TargetPort $stopPort)) {
             Remove-Item -LiteralPath $paths.MariaDbPidFile -Force -ErrorAction SilentlyContinue
             Write-Host '[MariaDB] Stopped cleanly.'
             return
@@ -291,8 +308,8 @@ function Stop-MariaDbServer {
         Start-Sleep -Seconds 1
     }
     Remove-Item -LiteralPath $paths.MariaDbPidFile -Force -ErrorAction SilentlyContinue
-    if (Test-MariaDbListening -TargetPort $TargetPort) {
-        throw "Failed to stop MariaDB: port ${bindHost}:${TargetPort} is still listening."
+    if (Test-MariaDbListening -TargetPort $stopPort) {
+        throw "Failed to stop MariaDB: port ${bindHost}:${stopPort} is still listening."
     }
     Write-Host '[MariaDB] Stopped.'
 }
@@ -300,9 +317,12 @@ function Stop-MariaDbServer {
 function Initialize-MariaDb {
     param([int]$TargetPort = 3306, [switch]$Reinit)
 
-    $creds = Get-EspoDevCredentials -CreateIfMissing -RequireRoot
+    $creds = Get-EspoDevCredentials -CreateIfMissing -RequireRoot -DefaultDbPort $TargetPort
     if (-not $creds.DbRootPassword -or -not $creds.DbPassword) {
         throw 'Database root/dev credentials missing; ensure dev-credentials.json exists or ESPO_DB_ROOT_PASSWORD and ESPO_DB_PASSWORD are set.'
+    }
+    if ($creds.DbRootPassword -match '[\r\n\0]' -or $creds.DbPassword -match '[\r\n\0]') {
+        throw 'Database passwords must not contain CR, LF, or NUL control characters.'
     }
 
     $mysqlSystemDir = Join-Path $paths.MariaDbDataDir 'mysql'
@@ -327,7 +347,6 @@ function Initialize-MariaDb {
         Write-Host "[MariaDB] Data directory already exists at '$($paths.MariaDbDataDir)'."
     }
 
-    Write-MariaDbConfig -TargetPort $TargetPort
     Start-MariaDbServer -TargetPort $TargetPort
 
     # Determine whether root already has our configured password or is freshly passwordless

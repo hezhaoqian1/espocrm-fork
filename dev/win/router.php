@@ -22,6 +22,11 @@ if (str_starts_with($requestUri, '//')) {
 }
 
 $rawPath = parse_url($requestUri, PHP_URL_PATH);
+if ($rawPath === false) {
+    http_response_code(400);
+    echo 'Bad Request';
+    return true;
+}
 if (!is_string($rawPath) || $rawPath === '') {
     $rawPath = '/';
 }
@@ -37,7 +42,7 @@ if (
 }
 
 // Forward Authorization header to HTTP_ESPO_CGI_AUTH (matching .htaccess behavior)
-if (!empty($_SERVER['HTTP_AUTHORIZATION']) && empty($_SERVER['HTTP_ESPO_CGI_AUTH'])) {
+if (!empty($_SERVER['HTTP_AUTHORIZATION'])) {
     $_SERVER['HTTP_ESPO_CGI_AUTH'] = $_SERVER['HTTP_AUTHORIZATION'];
 }
 

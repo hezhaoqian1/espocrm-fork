@@ -16,12 +16,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'env.ps1')
 $paths = Initialize-EspoToolEnv
 
-if ($Port -eq 3307) {
-    throw 'Port 3307 is reserved for crm-qa.'
-}
-if ($Port -lt 1024 -or $Port -gt 65535) {
-    throw "Invalid port $Port. Expected a non-privileged port between 1024 and 65535."
-}
+Assert-SafeCoreAppPort -Port $Port
 
 $bindHost = '127.0.0.1'
 $pidFile = Join-Path $paths.TmpDir "espo-php-server-$Port.pid"
@@ -139,6 +134,9 @@ function Stop-PhpServer {
             Start-Sleep -Milliseconds 150
         }
         Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
+        if (Test-PortListening -TargetPort $Port) {
+            throw "Failed to stop PHP server: port ${bindHost}:${Port} is still listening."
+        }
         Write-Host '[Server] Stopped.'
         return
     }

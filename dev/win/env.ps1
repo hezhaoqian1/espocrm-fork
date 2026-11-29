@@ -127,7 +127,8 @@ function Get-EspoDevCredentials {
     param(
         [switch]$CreateIfMissing,
         [switch]$RequireAdmin,
-        [switch]$RequireRoot
+        [switch]$RequireRoot,
+        [Nullable[int]]$DefaultDbPort = $null
     )
 
     $paths = Get-EspoPaths
@@ -149,7 +150,8 @@ function Get-EspoDevCredentials {
             return $Fallback
         }
 
-        $initDbPort = [int](& $initEnvOrDefault 'ESPO_DB_PORT' 3306)
+        $fallbackPort = if ($null -ne $DefaultDbPort) { [int]$DefaultDbPort } else { 3306 }
+        $initDbPort = [int](& $initEnvOrDefault 'ESPO_DB_PORT' $fallbackPort)
         Assert-SafeCoreDbPort -Port $initDbPort
 
         $stored = [ordered]@{
@@ -246,10 +248,58 @@ function Assert-SafeCoreDbPort {
         [int]$Port
     )
 
-    if ($Port -eq 3307) {
-        throw 'Port 3307 is reserved for crm-qa. crm-core must use its own MariaDB port (default 3306).'
+    if ($Port -eq 3307 -or $Port -eq 8081) {
+        throw "Port $Port is reserved for crm-qa. crm-core must use its own MariaDB port (default 3306)."
     }
     if ($Port -lt 1024 -or $Port -gt 65535) {
         throw "Invalid MariaDB port $Port. Expected a non-privileged port between 1024 and 65535."
     }
+}
+
+function Assert-SafeCoreAppPort {
+    param(
+        [Parameter(Mandatory)]
+        [int]$Port
+    )
+
+    if ($Port -eq 3307 -or $Port -eq 8081) {
+        throw "Port $Port is reserved for crm-qa. crm-core must use its own HTTP port (default 8080)."
+    }
+    if ($Port -lt 1024 -or $Port -gt 65535) {
+        throw "Invalid HTTP port $Port. Expected a non-privileged port between 1024 and 65535."
+    }
+}
+
+function Resolve-EspoDbPort {
+    param(
+        [Nullable[int]]$ExplicitPort = $null
+    )
+
+    $resolved = $null
+
+    if ($null -ne $ExplicitPort) {
+        $resolved = [int]$ExplicitPort
+    } elseif (-not [string]::IsNullOrEmpty($env:ESPO_DB_PORT)) {
+        $resolved = [int]$env:ESPO_DB_PORT
+    } else {
+        $paths = Get-EspoPaths
+        if (Test-Path -LiteralPath $paths.CredentialsFile) {
+            try {
+                $stored = Get-Content -LiteralPath $paths.CredentialsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            } catch {
+                throw "Failed to parse '$($paths.CredentialsFile)' while resolving dbPort: $_"
+            }
+
+            if ($null -ne $stored -and $null -ne $stored.PSObject.Properties['dbPort'] -and "$($stored.dbPort)" -ne '') {
+                $resolved = [int]$stored.dbPort
+            }
+        }
+
+        if ($null -eq $resolved) {
+            $resolved = 3306
+        }
+    }
+
+    Assert-SafeCoreDbPort -Port $resolved
+    return $resolved
 }

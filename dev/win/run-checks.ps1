@@ -6,11 +6,14 @@
 [CmdletBinding()]
 param(
     [switch]$IncludeIntegration,
+    [switch]$RebuildTestBuild,
+    [switch]$AllowStaleBuild,
     [switch]$KeepDbRunning,
     [switch]$SkipLint,
     [switch]$SkipPhpstan,
     [switch]$SkipUnit,
     [switch]$SkipTsc,
+    [string[]]$IntegrationPaths = @('tests/integration'),
     [string]$TestDatabase = '',
     [int]$DbPort = 3306
 )
@@ -112,18 +115,76 @@ try {
 
     if ($IncludeIntegration) {
         Invoke-CheckStep -Name 'PHPUnit Integration Suite' -Body {
-            $builtDirs = @(Get-ChildItem -LiteralPath (Join-Path $paths.RepoRoot 'build') -Directory -Filter 'EspoCRM-*' -ErrorAction SilentlyContinue)
+            $buildRoot = Join-Path $paths.RepoRoot 'build'
+            $builtDirs = @(Get-ChildItem -LiteralPath $buildRoot -Directory -Filter 'EspoCRM-*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending)
+
+            $needsRebuild = $false
+            $staleReason = ''
+
             if ($builtDirs.Count -eq 0) {
-                throw "No built package found in 'build/EspoCRM-*'. Run 'dev/win/setup-app.ps1 -SkipDeps -WithTestBuild' or 'npx grunt offline-test' first."
+                $needsRebuild = $true
+                $staleReason = "No built package found in 'build/EspoCRM-*'."
+            } else {
+                $latestBuild = $builtDirs[0]
+                $buildTimes = @($latestBuild.LastWriteTimeUtc, $latestBuild.CreationTimeUtc)
+                foreach ($child in @(Get-ChildItem -LiteralPath $latestBuild.FullName -ErrorAction SilentlyContinue)) {
+                    $buildTimes += $child.LastWriteTimeUtc
+                }
+                $buildStampUtc = ($buildTimes | Measure-Object -Maximum).Maximum
+
+                $sourceRoots = @(
+                    (Join-Path $paths.RepoRoot 'application'),
+                    (Join-Path $paths.RepoRoot 'public'),
+                    (Join-Path $paths.RepoRoot 'install'),
+                    (Join-Path $paths.RepoRoot 'schema'),
+                    (Join-Path $paths.RepoRoot 'bootstrap.php'),
+                    (Join-Path $paths.RepoRoot 'composer.lock')
+                )
+
+                $newestSourceFile = $null
+                foreach ($src in $sourceRoots) {
+                    if (-not (Test-Path -LiteralPath $src)) {
+                        continue
+                    }
+                    $item = Get-Item -LiteralPath $src
+                    $candidates = if ($item.PSIsContainer) {
+                        Get-ChildItem -LiteralPath $src -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+                            $_.FullName -ne (Join-Path $paths.RepoRoot 'install\config.php')
+                        }
+                    } else {
+                        @($item)
+                    }
+                    foreach ($c in $candidates) {
+                        if ($null -eq $newestSourceFile -or $c.LastWriteTimeUtc -gt $newestSourceFile.LastWriteTimeUtc) {
+                            $newestSourceFile = $c
+                        }
+                    }
+                }
+
+                if ($null -ne $newestSourceFile -and $newestSourceFile.LastWriteTimeUtc -gt $buildStampUtc) {
+                    $needsRebuild = $true
+                    $relSrc = $newestSourceFile.FullName.Substring($paths.RepoRoot.Length + 1)
+                    $staleReason = "Build snapshot '$($latestBuild.Name)' ($($buildStampUtc.ToString('u'))) is older than '$relSrc' ($($newestSourceFile.LastWriteTimeUtc.ToString('u')))."
+                }
+            }
+
+            if ($needsRebuild) {
+                if ($RebuildTestBuild) {
+                    Write-Host "[Check] $staleReason Rebuilding via 'npx grunt offline-test'..."
+                    & npx.cmd grunt offline-test
+                    if ($LASTEXITCODE -ne 0) {
+                        throw "npx grunt offline-test failed with exit code $LASTEXITCODE."
+                    }
+                } elseif ($AllowStaleBuild -and $builtDirs.Count -gt 0) {
+                    Write-Warning "[Check] Proceeding with stale integration build (-AllowStaleBuild): $staleReason"
+                } else {
+                    throw "$staleReason Pass -RebuildTestBuild (or run 'npx grunt offline-test') so Tester.php loads fresh metadata/hooks/templates, or pass -AllowStaleBuild if only Composer-autoloaded PHP classes changed."
+                }
             }
 
             $creds = Get-EspoDevCredentials
-            $effectiveDbPort = if ($hasExplicitDbPort) {
-                $DbPort
-            } else {
-                $creds.DbPort
-            }
-            Assert-SafeCoreDbPort -Port $effectiveDbPort
+            $explicitDbPort = if ($hasExplicitDbPort) { $DbPort } else { $null }
+            $effectiveDbPort = Resolve-EspoDbPort -ExplicitPort $explicitDbPort
 
             $targetTestDb = if ($TestDatabase) { $TestDatabase } else { $creds.DbTestName }
             Assert-SqlIdentifier -Name $targetTestDb
@@ -173,7 +234,7 @@ try {
                 $env:TEST_DATABASE_USER = $creds.DbUser
                 $env:TEST_DATABASE_PASSWORD = $creds.DbPassword
 
-                & $paths.PhpExe (Join-Path $paths.RepoRoot 'vendor\bin\phpunit') tests/integration
+                & $paths.PhpExe (Join-Path $paths.RepoRoot 'vendor\bin\phpunit') @IntegrationPaths
                 if ($LASTEXITCODE -ne 0) {
                     throw "PHPUnit integration suite exited with code $LASTEXITCODE."
                 }

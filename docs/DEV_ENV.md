@@ -47,7 +47,7 @@ All scripts configure these environment variables automatically (`dev/win/env.ps
 | **crm-core** | `D:\learn-data\espocrm` (`ai-lab/hardening`) | `127.0.0.1:8080` | `127.0.0.1:3306` | `D:\learn-data\tools\mariadb\data` | `espocrm_core`, `espocrm_core_test` |
 | **crm-qa** | `D:\learn-data\espocrm-qa` (`ai-lab/qa`) | `127.0.0.1:8081` | `127.0.0.1:3307` | `D:\learn-data\.tmp\espocrm-qa-mariadb-data` | `espocrm_qa`, `espocrm_qa_test` |
 
-`crm-core` scripts **never** bind or touch port `3307` or `crm-qa`'s data directory.
+`crm-core` scripts **never** bind or touch ports `3307` or `8081` (`crm-qa`'s MariaDB/HTTP ports) or `crm-qa`'s data directory. All `crm-core` DB scripts (`db.ps1`, `setup-app.ps1`, `run-checks.ps1`) resolve the MariaDB port identically via `Resolve-EspoDbPort` in `dev/win/env.ps1`: explicit `-Port`/`-DbPort` > `ESPO_DB_PORT` > `dbPort` in `dev-credentials.json` > `3306`.
 
 ---
 
@@ -63,7 +63,10 @@ pwsh -NoProfile -File dev/win/install-tools.ps1
 pwsh -NoProfile -File dev/win/db.ps1 -Action init
 
 # 3. Install Composer/npm deps, build frontend, reset & cleanly install EspoCRM into espocrm_core
+#    (Automatically stops MariaDB on exit if it started MariaDB; pass -KeepDbRunning to leave it up)
 pwsh -NoProfile -File dev/win/setup-app.ps1
+# Include integration test build (build/EspoCRM-10.1.4):
+# pwsh -NoProfile -File dev/win/setup-app.ps1 -WithTestBuild
 # Fast DB/app reinstall without re-running composer/npm/grunt:
 # pwsh -NoProfile -File dev/win/setup-app.ps1 -SkipDeps
 
@@ -80,8 +83,10 @@ pwsh -NoProfile -File dev/win/db.ps1 -Action reset-db -Database espocrm_core
 
 # 6. Run baseline verification sequentially (php -l, PHPStan, PHPUnit unit, tsc)
 pwsh -NoProfile -File dev/win/run-checks.ps1
-# Include integration tests against real MariaDB (espocrm_core_test):
-pwsh -NoProfile -File dev/win/run-checks.ps1 -IncludeIntegration
+# Include integration tests against real MariaDB (checks build/EspoCRM-* freshness automatically):
+pwsh -NoProfile -File dev/win/run-checks.ps1 -IncludeIntegration -RebuildTestBuild
+# Targeted integration test run (reuse existing build if only autoloaded PHP classes changed):
+pwsh -NoProfile -File dev/win/run-checks.ps1 -IncludeIntegration -AllowStaleBuild -SkipLint -SkipPhpstan -SkipUnit -SkipTsc -IntegrationPaths tests/integration/Espo/Currency/CurrencyTest.php
 ```
 
 ### Stopping Services Before Finishing
@@ -180,10 +185,23 @@ All checks were executed sequentially on Windows 10 x64 with PHP `8.4.28`, Compo
 
 ---
 
-## 6. Notes & Troubleshooting
+## 6. Clean-Directory Rebuild Verification & Troubleshooting Pitfalls
+
+### Clean-Directory Rebuild Verification
+Verified from a completely clean `git clone` (`D:\learn-data\.tmp\clean-env-check`, with no `vendor/`, `node_modules/`, `build/`, or `data/config*.php`):
+- `pwsh -NoProfile -File dev/win/setup-app.ps1 -WithTestBuild -Database espocrm_clean_check` completed in **106.24s** (`composer install` 152 packages, `npm ci` with auto-compiled `phantomjs.exe` shim, `npx grunt offline-test` 19,776 files, EspoCRM installation + `rebuild.php`, and automatic clean shutdown of MariaDB).
+- `dev/win/run-checks.ps1 -IncludeIntegration -RebuildTestBuild` verified stale-build detection, automatic rebuild, unit suite (`1,888/1,888`), real-MariaDB integration execution, and `tsc --noEmit` (0 errors).
+- `dev/win/server.ps1` + `dev/win/router.php` verified `GET /` (200), `/data/config.php` (403), malformed URI (`parse_url === false` -> 400), and port `8081` refusal.
+
+### Pitfalls & Operational Notes
 - **Sequential heavy tasks**: Run `composer install`, `npm ci`, `grunt`, `phpstan`, `phpunit tests/unit`, and `phpunit tests/integration` one at a time (test concurrency `<= 2`).
+- **Stale `build/EspoCRM-*` snapshot trap in integration tests**: `tests/integration/Core/Tester.php` copies `build/EspoCRM-10.1.4` to `build/test` and executes `chdir('build/test')`. While Composer autoloads existing PHP classes from the repo root `application/`, **metadata JSONs, templates, `install/`, and hook file discovery (`FileManager::getFileList`) come from `build/EspoCRM-*`**. Editing metadata or adding a new hook class without rebuilding causes integration tests to silently run against stale files. `dev/win/run-checks.ps1 -IncludeIntegration` now checks `application/`, `public/`, `install/`, `schema/`, `bootstrap.php`, and `composer.lock` timestamps against `build/EspoCRM-*` and fails fast unless `-RebuildTestBuild` (runs `npx grunt offline-test`) or `-AllowStaleBuild` is passed.
+- **Single-session MariaDB lifecycle in automated shells (Windows Job Objects)**: Non-interactive tool runners on Windows often attach a Job Object to each shell invocation and terminate child processes when that shell exits. Always run `db.ps1 -Action start`, your test/CLI command, and `db.ps1 -Action stop` inside the **same** shell invocation (as `run-checks.ps1` and `setup-app.ps1` do) rather than expecting a daemon started in an earlier shell to survive across commands.
+- **Single MariaDB data directory / port mismatch guard**: `D:\learn-data\tools\mariadb\data` (`ibdata1`) can only be opened by one `mariadbd.exe` process at a time. `db.ps1 -Action start` checks whether our managed PID is already running on a different port and refuses to overwrite `my.ini` or launch a second `mariadbd.exe`; stop the running instance first (`dev/win/db.ps1 -Action stop`).
+- **Parallel integration tests (reuse `crm-qa` runner)**: Rather than maintaining a second parallel integration harness, full multi-worker integration runs can reuse `crm-qa`'s 2-worker sharded runner (`scripts/qa/run-regression.ps1` from `ai-lab/qa`) pointed at `crm-core`'s own port and schema (`-Workers 2 -DbPort 3306 -TestDbName espocrm_core_test -HttpPort 8080 -UseExistingDb`).
 - **Windows + Node 26 `npm ci` (`phantomjs-prebuilt`)**: `selectize-for-espo` pulls `phantomjs-prebuilt@2.1.16` during git-dep preparation; its legacy `extract-zip` fails on Node 26 and `execFile()` rejects `.cmd` shims (`EINVAL`). `dev/win/setup-app.ps1` automatically compiles a tiny temporary `phantomjs.exe` version shim (`2.1.1`) into `D:\learn-data\.tmp\npm-shims` using Windows' built-in `.NET` `csc.exe` and sets `CHROMEDRIVER_SKIP_DOWNLOAD=true` during `npm ci`.
+- **Git for Windows `usr\bin` required for Grunt & Integration**: `Gruntfile.js` (`grunt offline-test`) and `Tester.php` invoke Unix utilities (`find`, `chmod`, `rm`, `cp`). `Initialize-EspoToolEnv -IncludeGitUnixBin` (enabled automatically by `setup-app.ps1 -WithTestBuild` and `run-checks.ps1 -IncludeIntegration`) prepends Git's `usr\bin` to `PATH`.
 - **`ext-sodium` required by `composer.lock`**: `lcobucci/jwt` (via `league/oauth2-server`) requires `ext-sodium`. It is enabled in `D:\learn-data\tools\php\php.ini` and `dev/win/install-tools.ps1`.
 - **`php.ini` CA bundle**: If Composer or curl reports SSL certificate errors, verify `D:\learn-data\tools\php\extras\ssl\cacert.pem` exists and `php -i | Select-String cainfo` points to it.
-- **Integration build artifact & config cleanup**: `tests/integration` requires a built package under `build/EspoCRM-10.1.4` (generated by `npx grunt offline-test` or `dev/win/setup-app.ps1 -WithTestBuild`). EspoCRM's `Tester.php` writes `tests/integration/config.php` (gitignored) during a run; `dev/win/run-checks.ps1` automatically deletes `tests/integration/config.php` before and after runs so `TEST_DATABASE_*` env vars are always honored and no DB credentials remain inside the repo tree.
-- **Service state at rest**: Always stop both the PHP dev server (`dev/win/server.ps1 -Action stop -Port 8080`) and MariaDB (`dev/win/db.ps1 -Action stop`) when finished so no idle background daemons remain. `dev/win/run-checks.ps1 -IncludeIntegration` automatically stops MariaDB when finished if it started MariaDB itself (pass `-KeepDbRunning` to leave it up). `dev/win/db.ps1`, `setup-app.ps1`, and `run-checks.ps1` explicitly refuse port `3307` so `crm-core` scripts cannot collide with `crm-qa`.
+- **Integration config cleanup**: EspoCRM's `Tester.php` writes `tests/integration/config.php` (gitignored) during a run; `dev/win/run-checks.ps1` automatically deletes `tests/integration/config.php` before and after runs so `TEST_DATABASE_*` env vars are always honored and no DB credentials remain inside the repo tree.
+- **Service state at rest**: Always stop both the PHP dev server (`dev/win/server.ps1 -Action stop -Port 8080`) and MariaDB (`dev/win/db.ps1 -Action stop`) when finished so no idle background daemons remain. Both `setup-app.ps1` and `run-checks.ps1 -IncludeIntegration` automatically stop MariaDB on exit if they started it themselves (pass `-KeepDbRunning` to leave it up). All `crm-core` scripts explicitly refuse ports `3307` and `8081` so `crm-core` cannot collide with `crm-qa`.
