@@ -10,8 +10,8 @@
 |---|---|
 | 操作系统与 Shell | Windows + PowerShell `>= 7.3`（`pwsh`，所有 `scripts/qa/*.ps1` 均通过 `#Requires -Version 7.3` 显式声明） |
 | 仓库版本与基线 | EspoCRM `10.1.4`（分支 `ai-lab/qa`，基线提交 `059978f78c` / `059978f78c0e30ca4a3be65a4e2fcca7144ba781`） |
-| 本机已验证后端工具链 | PHP `8.4.28` NTS Visual C++ 2022 x64（`D:\learn-data\tools\php\php.exe`）、Composer `2.11.3`（`D:\learn-data\tools\composer\composer.phar`）、MariaDB `11.4.14 LTS`（`D:\learn-data\tools\mariadb\bin\mariadbd.exe`） |
-| 本机已验证前端与辅助工具链 | Node.js `v26.13.1`、npm `11.20.0`（`D:\learn-data\tools\node`）、Git for Windows（`C:\Program Files\Git`，自带 `usr\bin\find.exe`/`chmod.exe`/`rm.exe`/`cp.exe`） |
+| 本机已验证后端工具链 | PHP `8.4.28` NTS Visual C++ 2022 x64（`D:\learn-data\tools\php\php.exe`）、Composer `2.11.3`（`D:\learn-data\tools\composer\composer.phar`）、MariaDB `11.4.14 LTS`（`D:\learn-data\tools\mariadb\bin\mariadbd.exe`）、**Git for Windows `git.exe`（必选，须在 `PATH` 中）** |
+| 辅助/可选前端工具链 | Git for Windows `usr\bin`（`rm.exe`/`cp.exe` 为可选加速，缺失时 QA 脚本自动降级 `-d disable_functions=shell_exec`）；**`Node.js` / `npm` / `Grunt` / `tar` 均非 QA 脚本依赖**（本机 Node `v26.13.1` / npm `11.20.0` 仅用于复现第 2–3 节前端构建陷阱） |
 | 核心原则 | **业务零侵入原则**：不修改 `Gruntfile.js`、`package.json`、`composer.json`、`application/`、`client/` 与 `.gitignore`；Windows QA 组装、环境自检、并行调度收口至 `scripts/qa/`，测试基座的 Windows 适配与隔离收口至 `tests/integration/Core/` |
 
 EspoCRM 上游构建与集成测试体系默认假设 Linux/macOS POSIX 环境。在 Windows 原生执行会先后遇到三个主要阻塞点：
@@ -157,8 +157,8 @@ D:\learn-data\tools\php\php.exe vendor/bin/phpunit tests/unit | Select-Object -L
 ```
 
 - **期望输出（After）**：
-  - `bootstrap=True | 'version' => '10.1.4',`（退出码 `0`，无任何 `npm`/`grunt` 调用）
-  - `OK (1848 tests, 4406 assertions)`，`phpunit exit=0`
+  - `bootstrap=True | 'version' => '10.1.4',`（退出码 `0`，无任何 `npm`/`grunt`/`tar` 调用）
+  - `OK (1848 tests, 4406 assertions)`，`phpunit exit=0`（注：`1,848` 为 `ai-lab/qa` 基线 `059978f78c` `HEAD` 的单元测试总数；其他分支/提交随新增单测变动，如 `hardening` 提交为 `1,878` 个用例，与 [`docs/QA.md`](./QA.md) 一致）
 
 ---
 
@@ -222,7 +222,7 @@ operable program or batch file.
    - 对照 `copy:backend`（L232–260）与 `copy:frontend`（L214–228）复制后端目录、根 PHP 脚本、`data/.data` 与前端静态目录；
    - 对照 `clean:beforeFinalTest`（L136–145、L174）清理 `custom/Espo/Custom`（保留 `.htaccess`）、`install/config.php` 与 `client/custom` 非 `modules` 内容；
    - 对照 `replace:version`（L270–286）将 `application/Espo/Resources/defaults/config.php`（L57）中的 `'version' => '@@version'` 替换为 `package.json`（L3）的版本号 `10.1.4`，并对照 `replace:dev`（L287–302）剥离 `.htaccess` 中的 `# {#dev}...{/dev}` 块；
-   - 刷新 `application/` 目录时间戳以便 `Tester.php` 识别全新构建，完全跳过 `chmod-folders` / `chmod-multiple`。
+   - 刷新 `application/` 目录时间戳以便 `Tester.php` 识别全新构建，写入 `build/EspoCRM-<version>/.qa-build-meta.json` 清单（记录 `headSha`、`treeHash`、`dirtyAppInstall`、`dirtySignature`、`builtAtUtc`，供 `run-live-repros.ps1` 与 `verify-change.ps1` 精准判定是否过期并配合 `build/EspoCRM-<version>.qa-head-backup-*` 中断自恢复），完全跳过 `chmod-folders` / `chmod-multiple`，且全程不依赖 `Node.js`、`npm`、`Grunt` 或 `tar`。
 2. **方案 ②（仅当必须执行 `grunt` 时）**：在 Git Bash 中运行，或仅在当前临时 PowerShell 会话将 `C:\Program Files\Git\usr\bin`（本机已确认含 GNU `find.exe` 与 `chmod.exe`）**前置**到 `C:\Windows\System32` 之前：
    ```pwsh
    $env:PATH = "C:\Program Files\Git\usr\bin;$env:PATH"
@@ -436,18 +436,23 @@ try {
 
 ### 5.1 端口、数据库与目录隔离表
 
-为避免与主开发工作区（`8080` / `3306`）或系统服务冲突，QA 回归固定使用以下隔离参数（与 `scripts/qa/common.ps1` 及 [`docs/QA.md`](./QA.md) 保持一致）：
+为避免与主开发工作区（`8080` / `3306`）或系统服务冲突，QA 回归固定使用以下隔离参数（与 `scripts/qa/common.ps1` 及 [`docs/QA.md`](./QA.md) 保持一致）。默认根目录优先级为：环境变量覆写（`ESPO_QA_TMP_ROOT` / `ESPO_QA_TOOLS_ROOT` / `ESPO_QA_CACHE_ROOT` / `COMPOSER_CACHE_DIR` / `COMPOSER_HOME`）→ 仅当 `D:\learn-data` 目录存在时采用 `D:\learn-data`（绝不只检查裸 `D:\`，避免光驱/恢复/媒体分区误劫持）→ 否则回落至 `<repo>\build\.qa-local`：
 
 | 资源项 | QA 推荐值 | 说明 |
 |---|---|---|
 | QA HTTP 冒烟服务 | `127.0.0.1:8081` | 独立于主开发 `8080`，仅在安装冒烟期间短暂启动并回收 |
-| QA 独立 MariaDB | `127.0.0.1:3307` | 独立于默认 `3306`，首参显式 `--defaults-file=D:\learn-data\.tmp\espocrm-qa-mariadb-3307.ini`（客户端首参 `--no-defaults`），完全隔离 3306 配置并避免误清开发库 |
+| QA 独立 MariaDB | `127.0.0.1:3307` | 独立于默认 `3306`，首参显式 `--defaults-file=<TmpRoot>\espocrm-qa-mariadb-3307.ini` 并强制设置 `default-time-zone=+00:00`；MariaDB 11.4+ 客户端自动传入 `--no-defaults --skip-ssl`，完全隔离 3306 配置并避免误清开发库 |
 | 集成测试 Schema | `espocrm_qa_test`（单 Worker）<br>`espocrm_qa_test_w1` / `espocrm_qa_test_w2`（`-Workers 2`） | 由 `tests/integration/config-env.php`（L30–40）`TEST_DATABASE_*` 环境变量注入；双 Worker 另通过 `TEST_INSTALL_PATH=build/test-w{1,2}` 与 `TEST_CONFIG_PATH` 完全隔离 |
 | 安装冒烟 Schema | `espocrm_qa_install` | 独立于集成测试库，用于验证真实 `Installer` 全流程 |
-| MariaDB 数据目录 | `D:\learn-data\.tmp\espocrm-qa-mariadb-data` | 落在 D 盘临时区，便于一键重建与销毁 |
+| MariaDB 数据目录 | `D:\learn-data\.tmp\espocrm-qa-mariadb-data` | 落在默认临时区（无 `D:\learn-data` 时为 `<repo>\build\.qa-local\.tmp\...`），便于一键重建与销毁 |
 | 安装冒烟目录 | `D:\learn-data\.tmp\espocrm-qa-install-smoke` | 从干净构建包镜像复制后执行独立安装与 HTTP 探活 |
 | 失败现场目录 | `D:\learn-data\.tmp\espocrm-qa-artifacts\<runId>\` | 留存日志、JUnit XML、MariaDB 错误日志与 schema dump |
-| 本地工具链目录 | `D:\learn-data\tools\php` / `composer` / `mariadb` / `node` | 绿色便携部署；其中 `php` / `composer` / `mariadb` 由 `Resolve-QaToolchain` 自动发现，`node` 仅用于前端排查 |
+| 本地工具链目录 | `D:\learn-data\tools\php` / `composer` / `mariadb` | 绿色便携部署，由 `Resolve-QaToolchain` 自动发现；`node` / `npm` / `grunt` / `tar` **非 QA 脚本依赖** |
+
+> **Windows 平台 MariaDB 关键约束：**
+> 1. **MariaDB 11.4+ 必选 `--skip-ssl`**：MariaDB 11.4+ 的 `mariadb.exe` / `mariadb-admin.exe` / `mariadb-dump.exe` 默认启用 `--ssl-verify-server-cert=ON`，直连未配证书的 `127.0.0.1:3307` 会因自签名/无 TLS 报错；`common.ps1` 的 `Get-QaMariaDbSslArgs` 已自动追加 `--skip-ssl`，手工用 `mariadb.exe` 调试时同样必须传 `--no-defaults --skip-ssl`。
+> 2. **`default-time-zone=+00:00` 与 `-UseExistingDb` UTC 要求**：`Start-QaMariaDb` 强制写入 `default-time-zone=+00:00`；若通过 `-UseExistingDb` 复用外部 DB，该实例同样必须运行在 UTC（`default-time-zone=+00:00`）与 `utf8mb4` 下，否则非 UTC 宿主机上时区/日期筛选用例及 `BUG-01` 结果会失真。
+> 3. **Windows Job Object / 单会话生命周期约束**：在自动化执行器、CI Runner 或 Agent Shell 中，每次命令调用通常受 Windows Job Object（`KILL_ON_JOB_CLOSE`）管控，前一条命令后台启动的 `mariadbd.exe` 会在命令退出时被自动终止。因此**必须在同一次 Shell 调用内完成 MariaDB 启动、测试执行与停止**（直接交由 QA 脚本托管即可），勿拆成跨会话后台启动再传 `-UseExistingDb`（除非外部库是独立的 Windows 系统服务）。
 
 当 `tests/integration/config.php` 不存在且 `TEST_DATABASE_NAME` 非空时，`Tester::getTestConfigData()`（L244–247）会自动加载 `tests/integration/config-env.php`（L30–40）：
 
@@ -494,6 +499,8 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 - **必选运行时工具与函数**：
   - `proc_open` 未在 `disable_functions` 中禁用（`check-env.php` 主动校验；用于 `MultiProcessConcurrentWriteRegressionTest` 双进程测试及 `Tester::mirrorWithWindowsRobocopy()`）
   - `robocopy.exe` 在系统 `PATH`（`C:\Windows\System32`）中可用（`check-env.ps1` 主动校验）
+  - `git.exe` 在系统 `PATH` 中可用（`check-env.ps1` 强制校验并通过 `git --version` 报告版本；为 `verify-change.ps1`、`verify-repro.ps1`、`run-live-repros.ps1 -TargetRef`、`.qa-build-meta.json` 构建清单及 `generate-report.ps1` 必选依赖）
+  - **非依赖项**：`Node.js`、`npm`、`Grunt` 与 `tar` 均**不**被任何 `scripts/qa/*.ps1` 脚本需要
 - **关键 `php.ini` 参数**：
   - `date.timezone = UTC`（与 `application/Espo/Resources/defaults/config.php` L58 `'timeZone' => 'UTC'` 对齐，避免时区敏感用例受宿主机本地时区影响）
   - `memory_limit = 1024M`（`systemConfig.php` L298 应用推荐为 `256M`，但 PHPStan Level 8 扫描 `application/` 及批量 PHPUnit 集成测试易触及 256M 上限，QA 环境建议 `1024M`）
@@ -511,12 +518,12 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 - **原因**：虽然 `composer.json`（L8–19）与 `systemConfig.php`（L280–287）均未显式列出 `sodium`，但 `composer.json` L62 依赖 `league/oauth2-server: ^9.4`，锁定链 `composer.lock` L3204（`league/oauth2-server 9.4.1`）→ L2670 & L2685（`lcobucci/jwt 5.6.0`）强要求 `ext-sodium`。Windows 官方 PHP 8.4 zip 已内置 `ext\php_sodium.dll`，但 `php.ini` 默认将其注释（`;extension=sodium`）。
 - **修复与绕法**：在 `D:\learn-data\tools\php\php.ini` 中启用 `extension=sodium`（永久生效，本机已配置并通过 `check-env.ps1` 校验）；若在未改 `php.ini` 的临时环境执行单次 CLI 命令，可传 `php -d extension=sodium composer.phar install`（注：若 `php.ini` 已启用该扩展，切勿重复传 `-d extension=sodium`，否则会输出 `PHP Warning: Module "sodium" is already loaded`）。
 
-上述全部版本、15 项必选扩展（含 `sodium` 与 `fileinfo`）、3 项推荐扩展、`proc_open`、`robocopy.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
+上述全部版本、15 项必选扩展（含 `sodium` 与 `fileinfo`）、3 项推荐扩展、`proc_open`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
 
 ### 5.4 一键验证入口
 
 ```pwsh
-# 1. 环境预检（确认 PowerShell >=7.3、PHP 8.4、15 项必选扩展含 sodium/fileinfo、proc_open、robocopy、Composer、MariaDB 11.4、端口 8081/3307）
+# 1. 环境预检（确认 PowerShell >=7.3、PHP 8.4、15 项必选扩展含 sodium/fileinfo、proc_open、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
 pwsh -File scripts/qa/check-env.ps1
 
 # 2. 仅跑单元测试（无需启动 MariaDB）
@@ -525,8 +532,11 @@ pwsh -File scripts/qa/run-regression.ps1 -Suite unit -SkipInstallSmoke
 # 3. 跑 QA 高频缺陷回归（自动起停独立 MariaDB 3307 + 纯 PS 组装 + 安装与 HTTP 8081 冒烟）
 pwsh -File scripts/qa/run-regression.ps1 -Suite qa-regression
 
-# 4. 全量回归（unit + integration）
+# 4. 活 Bug 真实复现验证（支持 -TargetRef / -Only / -ExpectAllReproduced / -ExpectAllFixed）
+pwsh -File scripts/qa/run-live-repros.ps1 -Only BUG-06-import-acl-bypass
+
+# 5. 全量回归（unit + integration）
 pwsh -File scripts/qa/run-regression.ps1 -Suite all
 ```
 
-完整 QA 回归流水线参数、未修复对比证明（`verify-repro.ps1`）与报告规范，详见 **[`docs/QA.md`](./QA.md)**。
+完整 QA 回归流水线参数、活 Bug 复现（`run-live-repros.ps1`）、一键变更验证（`verify-change.ps1`）、未修复对比证明（`verify-repro.ps1`）与报告规范，详见 **[`docs/QA.md`](./QA.md)**。

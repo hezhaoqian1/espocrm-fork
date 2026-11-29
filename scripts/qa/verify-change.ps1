@@ -174,11 +174,85 @@ function Export-VcGitBlob {
         $proc.WaitForExit()
         $stderrText = $stderrTask.GetAwaiter().GetResult()
         if ($proc.ExitCode -ne 0) {
+            Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
             throw "git show '$GitSpec' failed (exit $($proc.ExitCode)): $($stderrText.Trim())"
         }
     }
     finally {
         $proc.Dispose()
+    }
+}
+
+function Test-VcGitObjectExists {
+    param(
+        [Parameter(Mandatory = $true)][string]$GitSpec
+    )
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $null = & git -C $repoRoot cat-file -e $GitSpec 2>$null
+        return ($LASTEXITCODE -eq 0)
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+}
+
+function Get-VcGitObjectType {
+    param(
+        [Parameter(Mandatory = $true)][string]$GitSpec
+    )
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $out = @(& git -C $repoRoot cat-file -t $GitSpec 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $out.Count -gt 0) {
+            return ([string]$out[0]).Trim().ToLowerInvariant()
+        }
+        return ''
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+}
+
+function Test-VcBaseFailureProof {
+    param(
+        [Parameter(Mandatory = $true)][object]$RunResult,
+        [bool]$AllowError = $false,
+        [string]$ErrorPattern = ''
+    )
+
+    $patternMatched = $false
+    if ($AllowError -and -not [string]::IsNullOrWhiteSpace($ErrorPattern)) {
+        foreach ($fi in @($RunResult.Parsed.Failures)) {
+            if ("$($fi.type) $($fi.message)" -match $ErrorPattern) {
+                $patternMatched = $true
+                break
+            }
+        }
+        if (-not $patternMatched -and $RunResult.OutputExcerpt -match $ErrorPattern) {
+            $patternMatched = $true
+        }
+    }
+
+    $errorsOnlyOnBase = (-not $RunResult.Parsed.ParseError) -and ($RunResult.Parsed.Total -gt 0) -and ($RunResult.Parsed.Errors -gt 0) -and ($RunResult.Parsed.Failed -eq 0)
+    $hasUnexpectedErrors = ($RunResult.Parsed.Errors -gt 0) -and (-not ($AllowError -and $patternMatched))
+
+    $validBaseFailure = (-not $RunResult.Parsed.ParseError) -and ($RunResult.Parsed.Total -gt 0) -and ($RunResult.ExitCode -ne 0) -and $(
+        if ($AllowError) {
+            (($RunResult.Parsed.Failed -gt 0) -and ($RunResult.Parsed.Errors -eq 0)) -or ((($RunResult.Parsed.Failed + $RunResult.Parsed.Errors) -gt 0) -and $patternMatched)
+        }
+        else {
+            ($RunResult.Parsed.Failed -gt 0) -and ($RunResult.Parsed.Errors -eq 0)
+        }
+    )
+
+    return [PSCustomObject]@{
+        ValidBaseFailure    = $validBaseFailure
+        ErrorsOnlyOnBase    = $errorsOnlyOnBase
+        HasUnexpectedErrors = $hasUnexpectedErrors
+        ErrorPatternMatched = $patternMatched
     }
 }
 
@@ -304,34 +378,66 @@ function Build-VcOverlayPackage {
     }
     Invoke-QaRobocopy -SourceDir $BasePackageDir -DestinationDir $DestinationDir -Mirror
 
-    if ($RefSha -eq $HeadSha) {
-        return
-    }
-
-    $diffLines = Invoke-VcGit -GitArgs @('diff', '--name-status', '--no-renames', $HeadSha, $RefSha, '--', 'application/', 'install/')
     $appliedCount = 0
-    foreach ($line in $diffLines) {
-        if ([string]::IsNullOrWhiteSpace($line)) { continue }
-        $parts = $line -split "`t", 2
-        if ($parts.Count -lt 2) { continue }
-        $st = $parts[0].Trim().Substring(0, 1).ToUpperInvariant()
-        $relPath = $parts[1].Trim()
-        $destFile = Join-Path $DestinationDir ($relPath -replace '/', '\')
+    $syncedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
-        if ($st -eq 'D') {
-            if (Test-Path -LiteralPath $destFile -PathType Leaf) {
+    $dirtyInfo = Get-QaDirtyOverlayPaths -RepoRoot $repoRoot
+    if ($dirtyInfo.HasDirty) {
+        $dirtyPreview = ($dirtyInfo.Paths | Select-Object -First 8) -join ', '
+        if ($dirtyInfo.Paths.Count -gt 8) { $dirtyPreview += ", ... (+$($dirtyInfo.Paths.Count - 8) more)" }
+        Write-VcLog "[WARN] Dirty working tree detected under application/, install/, or bootstrap.php ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in isolated overlay to $($RefSha.Substring(0, 10))." 'Yellow'
+        foreach ($dirtyRel in $dirtyInfo.Paths) {
+            $destFile = Join-Path $DestinationDir ($dirtyRel -replace '/', '\')
+            if (Test-VcGitObjectExists -GitSpec "${RefSha}:${dirtyRel}") {
+                Export-VcGitBlob -GitSpec "${RefSha}:${dirtyRel}" -DestinationPath $destFile
+                if ($dirtyRel -ieq 'application/Espo/Resources/defaults/config.php') {
+                    $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.UTF8Encoding]::new($false))
+                    $cfgText = $cfgText.Replace('@@version', $EspoVersion)
+                    [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
+                }
+                [void]$syncedPaths.Add($dirtyRel)
+                $appliedCount++
+            }
+            elseif (Test-Path -LiteralPath $destFile -PathType Leaf) {
                 Remove-Item -LiteralPath $destFile -Force
+                [void]$syncedPaths.Add($dirtyRel)
                 $appliedCount++
             }
         }
-        else {
-            Export-VcGitBlob -GitSpec "${RefSha}:${relPath}" -DestinationPath $destFile
-            if ($relPath -ieq 'application/Espo/Resources/defaults/config.php') {
-                $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.UTF8Encoding]::new($false))
-                $cfgText = $cfgText.Replace('@@version', $EspoVersion)
-                [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
+    }
+
+    if ($RefSha -ne $HeadSha) {
+        $diffLines = Invoke-VcGit -GitArgs @('diff', '--name-status', '--no-renames', $HeadSha, $RefSha, '--', 'application/', 'install/', 'bootstrap.php')
+        foreach ($line in $diffLines) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            $parts = $line -split "`t", 2
+            if ($parts.Count -lt 2) { continue }
+            $st = $parts[0].Trim().Substring(0, 1).ToUpperInvariant()
+            $relPath = $parts[1].Trim().Replace('\', '/')
+            if ($syncedPaths.Contains($relPath)) { continue }
+            $destFile = Join-Path $DestinationDir ($relPath -replace '/', '\')
+
+            if ($st -eq 'D') {
+                if (Test-Path -LiteralPath $destFile -PathType Leaf) {
+                    Remove-Item -LiteralPath $destFile -Force
+                    $appliedCount++
+                }
             }
-            $appliedCount++
+            else {
+                Export-VcGitBlob -GitSpec "${RefSha}:${relPath}" -DestinationPath $destFile
+                if ($relPath -ieq 'application/Espo/Resources/defaults/config.php') {
+                    $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.UTF8Encoding]::new($false))
+                    $cfgText = $cfgText.Replace('@@version', $EspoVersion)
+                    [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
+                }
+                $appliedCount++
+            }
+        }
+
+        # Mark overlay so it can never pass a clean-HEAD manifest freshness check if stranded.
+        $overlayMetaPath = Join-Path $DestinationDir '.qa-build-meta.json'
+        if (Test-Path -LiteralPath $overlayMetaPath -PathType Leaf) {
+            Remove-Item -LiteralPath $overlayMetaPath -Force -ErrorAction SilentlyContinue
         }
     }
 
@@ -342,42 +448,53 @@ function Build-VcOverlayPackage {
     Write-VcLog "Built isolated overlay package for $($RefSha.Substring(0, 10)) ($appliedCount file(s) overlaid vs HEAD)." 'DarkGray'
 }
 
+function Initialize-VcUnitWorkDir {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageSourceDir,
+        [Parameter(Mandatory = $true)][string]$DestinationDir,
+        [Parameter(Mandatory = $true)][string]$RefSha,
+        [Parameter(Mandatory = $true)][string]$HeadSha,
+        [string]$TestOverlayRefSha = ''
+    )
+
+    $null = Invoke-QaRobocopy -SourceDir $PackageSourceDir -DestinationDir $DestinationDir -Mirror
+    $null = Invoke-QaRobocopy -SourceDir (Join-Path $repoRoot 'tests\unit') -DestinationDir (Join-Path $DestinationDir 'tests\unit') -Mirror
+    $integTestClassesSrc = Join-Path $repoRoot 'tests\integration\testClasses'
+    if (Test-Path -LiteralPath $integTestClassesSrc -PathType Container) {
+        $null = Invoke-QaRobocopy -SourceDir $integTestClassesSrc -DestinationDir (Join-Path $DestinationDir 'tests\integration\testClasses') -Mirror
+    }
+    $phpunitXmlSrc = Join-Path $repoRoot 'phpunit.xml'
+    if (Test-Path -LiteralPath $phpunitXmlSrc -PathType Leaf) {
+        Copy-Item -LiteralPath $phpunitXmlSrc -Destination (Join-Path $DestinationDir 'phpunit.xml') -Force
+    }
+
+    $effectiveTestRef = if (-not [string]::IsNullOrWhiteSpace($TestOverlayRefSha)) { $TestOverlayRefSha } else { $RefSha }
+    if ($effectiveTestRef -ne $HeadSha) {
+        $unitDiffLines = Invoke-VcGit -GitArgs @('diff', '--name-status', '--no-renames', $HeadSha, $effectiveTestRef, '--', 'tests/unit/', 'tests/integration/testClasses/')
+        foreach ($ul in $unitDiffLines) {
+            if ([string]::IsNullOrWhiteSpace($ul)) { continue }
+            $up = $ul -split "`t", 2
+            if ($up.Count -lt 2) { continue }
+            $ust = $up[0].Trim().Substring(0, 1).ToUpperInvariant()
+            $urel = $up[1].Trim()
+            $udest = Join-Path $DestinationDir ($urel -replace '/', '\')
+            if ($ust -eq 'D') {
+                if (Test-Path -LiteralPath $udest -PathType Leaf) { Remove-Item -LiteralPath $udest -Force }
+            }
+            else {
+                Export-VcGitBlob -GitSpec "${effectiveTestRef}:${urel}" -DestinationPath $udest
+            }
+        }
+    }
+}
+
 function Test-VcPackageMissingOrStale {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRootPath,
         [Parameter(Mandatory = $true)][string]$PackageDirPath
     )
 
-    $pkgAppDir = Join-Path $PackageDirPath 'application'
-    $requiredFiles = @(
-        'bootstrap.php',
-        'vendor\autoload.php',
-        'install\core\Installer.php',
-        'application\Espo\Resources\defaults\config.php'
-    )
-    if (-not (Test-Path -LiteralPath $pkgAppDir -PathType Container)) {
-        return $true
-    }
-    foreach ($rel in $requiredFiles) {
-        if (-not (Test-Path -LiteralPath (Join-Path $PackageDirPath $rel) -PathType Leaf)) {
-            return $true
-        }
-    }
-
-    $pkgStamp = (Get-Item -LiteralPath $pkgAppDir).LastWriteTimeUtc
-    foreach ($srcRel in @('application', 'install')) {
-        $srcDir = Join-Path $RepoRootPath $srcRel
-        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
-            continue
-        }
-        $newer = Get-ChildItem -LiteralPath $srcDir -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTimeUtc -gt $pkgStamp } |
-            Select-Object -First 1
-        if ($null -ne $newer) {
-            return $true
-        }
-    }
-    return $false
+    return (Test-QaBuildPackageStale -RepoRootPath $RepoRootPath -PackageDirPath $PackageDirPath)
 }
 
 function Resolve-VcImpactMapping {
@@ -617,12 +734,18 @@ function Invoke-VcPhpUnitSingle {
         [string]$WorkingDir = '',
         [string]$DbNameForRun = '',
         [string]$InstallPathForRun = '',
-        [string]$ConfigPathForRun = ''
+        [string]$ConfigPathForRun = '',
+        [string[]]$ExtraPhpArgs = @()
     )
 
     $phpArgs = [System.Collections.Generic.List[string]]::new()
     $phpArgs.Add('-d')
     $phpArgs.Add('memory_limit=1024M')
+    foreach ($ea in @($ExtraPhpArgs)) {
+        if (-not [string]::IsNullOrWhiteSpace($ea)) {
+            $phpArgs.Add($ea)
+        }
+    }
     $phpArgs.Add($PhpUnitBin)
     if (-not [string]::IsNullOrWhiteSpace($BootstrapFile)) {
         $phpArgs.Add('--bootstrap')
@@ -732,7 +855,8 @@ function Invoke-VcIntegrationParallel {
         [Parameter(Mandatory = $true)][string]$PhpUnitBin,
         [Parameter(Mandatory = $true)][string]$BootstrapFile,
         [AllowEmptyString()][string]$OverrideAppDir = '',
-        [Parameter(Mandatory = $true)][string]$WorkRunDir
+        [Parameter(Mandatory = $true)][string]$WorkRunDir,
+        [string[]]$ExtraPhpArgs = @()
     )
 
     if ($TestFiles.Count -eq 0) {
@@ -770,7 +894,8 @@ function Invoke-VcIntegrationParallel {
             -OverrideAppDir $OverrideAppDir `
             -DbNameForRun $TestDbName `
             -InstallPathForRun 'build/test' `
-            -ConfigPathForRun $singleCfg
+            -ConfigPathForRun $singleCfg `
+            -ExtraPhpArgs $ExtraPhpArgs
         $sw.Stop()
         $ok = ($res.ExitCode -eq 0) -and (-not $res.Parsed.ParseError) -and ($res.Parsed.Failed -eq 0) -and ($res.Parsed.Errors -eq 0) -and ($res.Parsed.Skipped -eq 0) -and ($res.Parsed.Total -gt 0)
         return [PSCustomObject]@{
@@ -835,8 +960,14 @@ function Invoke-VcIntegrationParallel {
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
             $psi.CreateNoWindow = $true
+            $psi.ArgumentList.Add('-d')
+            $psi.ArgumentList.Add('memory_limit=1024M')
+            foreach ($ea in @($ExtraPhpArgs)) {
+                if (-not [string]::IsNullOrWhiteSpace($ea)) {
+                    $psi.ArgumentList.Add($ea)
+                }
+            }
             foreach ($arg in @(
-                '-d', 'memory_limit=1024M',
                 $PhpUnitBin,
                 '--bootstrap', $BootstrapFile,
                 '-c', $wShardCfg,
@@ -1038,7 +1169,7 @@ if (-not (Test-Path -LiteralPath $phpunitBin -PathType Leaf)) {
 
 $origPath = $env:PATH
 $mariaDbHandle = $null
-$headBackupDir = Join-Path $defaults.TmpRoot "espocrm-qa-vc-head-backup-$runId"
+$headBackupDir = ''
 $targetPkgDir = Join-Path $defaults.TmpRoot "espocrm-qa-vc-target-$runId"
 $basePkgDir = Join-Path $defaults.TmpRoot "espocrm-qa-vc-base-$runId"
 $unitWorkDir = Join-Path $defaults.TmpRoot "espocrm-qa-vc-unit-$runId"
@@ -1052,8 +1183,14 @@ $buildTestDir = Join-Path $repoRoot 'build\test'
 $overallPass = $false
 
 try {
-    if ($toolchain.PosixTools.Available -and -not $toolchain.PosixTools.InPath -and -not [string]::IsNullOrWhiteSpace($toolchain.PosixTools.Dir)) {
-        $env:PATH = "$env:PATH;$($toolchain.PosixTools.Dir)"
+    $extraPhpArgs = @(Get-QaPhpDisableShellExecArgs -Toolchain $toolchain)
+    if ($toolchain.PosixTools.Available) {
+        if (-not $toolchain.PosixTools.InPath -and -not [string]::IsNullOrWhiteSpace($toolchain.PosixTools.Dir)) {
+            $env:PATH = "$env:PATH;$($toolchain.PosixTools.Dir)"
+        }
+    }
+    elseif ($extraPhpArgs.Count -gt 0) {
+        Write-VcLog 'POSIX rm/cp not found — using -d disable_functions=shell_exec fallback for Tester.php.' 'Yellow'
     }
 
     # Resolve refs
@@ -1089,7 +1226,7 @@ try {
         $rel = $parts[1].Trim().Replace('\', '/')
         $allChangedEntries.Add([PSCustomObject]@{ Status = $st; Path = $rel })
 
-        if ($rel -match '^application/') {
+        if ($rel -match '^application/|^bootstrap\.php$') {
             $changedAppFiles.Add($rel)
         }
         elseif ($rel -match '^tests/unit/.*Test\.php$' -and $st -ne 'D') {
@@ -1125,12 +1262,23 @@ try {
         Write-VcLog "Live-HEAD bug repro checks queued: $($effectiveLiveBugIds -join ', ')" 'Cyan'
     }
 
-    # 2. Prepare clean HEAD build package and isolate MariaDB 3307
+    # 2. Recover any leftover HEAD backup, prepare clean HEAD build package, and isolate MariaDB 3307
     $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
     $liveBuildDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
+    $headBackupDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion.qa-head-backup-$runId"
+
+    $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion
+    if ($recovery.Recovered) {
+        Write-VcLog "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into '$liveBuildDir'." 'Yellow'
+    }
+    if ($recovery.RemovedBackups.Count -gt 0) {
+        Write-VcLog "[RECOVERY] Removed $($recovery.RemovedBackups.Count) stale/incomplete leftover backup(s): $($recovery.RemovedBackups -join ', ')" 'Yellow'
+    }
+
+    $isUnitRepro = (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -and ($ReproTestPath.Replace('\', '/') -match '(^|/)tests/unit(/|$)')
     $needsTargetOverlay = ($targetSha -ne $headSha)
     $needsBaseOverlay = ($effectiveLiveBugIds.Count -gt 0) -or (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -or ($ProveNewTestsFailOnBase -and ($changedUnitTests.Count -gt 0 -or $changedIntegrationTests.Count -gt 0))
-    $needsDb = ($impact.Files.Count -gt 0) -or ($changedIntegrationTests.Count -gt 0) -or (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -or ($effectiveLiveBugIds.Count -gt 0)
+    $needsDb = ($impact.Files.Count -gt 0) -or ($changedIntegrationTests.Count -gt 0) -or ((-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -and (-not $isUnitRepro)) -or ($effectiveLiveBugIds.Count -gt 0)
 
     if (Test-VcPackageMissingOrStale -RepoRootPath $repoRoot -PackageDirPath $liveBuildDir) {
         Write-VcLog "Building/syncing clean HEAD package build/EspoCRM-$espoVersion..." 'Cyan'
@@ -1198,6 +1346,55 @@ try {
         }
     }
 
+    # Export explicit -ReproTestPath from TargetRef when TargetRef != HEAD and the file exists in TargetRef
+    $reproRelPath = ''
+    $effectiveReproTestTarget = $ReproTestPath
+    $reproExportedFromTarget = $false
+    $reproTargetObjType = ''
+    if (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) {
+        if ([System.IO.Path]::IsPathRooted($ReproTestPath)) {
+            $fullReproNorm = [System.IO.Path]::GetFullPath($ReproTestPath)
+            $rootNormSlash = [System.IO.Path]::GetFullPath($repoRoot).TrimEnd('\', '/') + '\'
+            if ($fullReproNorm.StartsWith($rootNormSlash, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $reproRelPath = [System.IO.Path]::GetRelativePath($repoRoot, $fullReproNorm).Replace('\', '/')
+            }
+        }
+        else {
+            $reproRelPath = $ReproTestPath.Trim().Replace('\', '/')
+            while ($reproRelPath.StartsWith('./')) {
+                $reproRelPath = $reproRelPath.Substring(2)
+            }
+        }
+
+        if ($needsTargetOverlay -and -not [string]::IsNullOrWhiteSpace($reproRelPath) -and (Test-VcGitObjectExists -GitSpec "${targetSha}:${reproRelPath}")) {
+            $reproTargetObjType = Get-VcGitObjectType -GitSpec "${targetSha}:${reproRelPath}"
+            if (-not $isUnitRepro) {
+                if ($reproTargetObjType -eq 'blob') {
+                    $destRepro = Join-Path $targetTestsRoot ($reproRelPath -replace '/', '\')
+                    Export-VcGitBlob -GitSpec "${targetSha}:${reproRelPath}" -DestinationPath $destRepro
+                    $effectiveReproTestTarget = $destRepro
+                    $reproExportedFromTarget = $true
+                    Write-VcLog "Exported -ReproTestPath '$reproRelPath' from TargetRef ($targetShort)." 'DarkGray'
+                }
+                elseif ($reproTargetObjType -eq 'tree') {
+                    $treeFiles = Invoke-VcGit -GitArgs @('ls-tree', '-r', '--name-only', $targetSha, '--', $reproRelPath)
+                    foreach ($tf in $treeFiles) {
+                        if ([string]::IsNullOrWhiteSpace($tf)) { continue }
+                        $tfRel = $tf.Trim().Replace('\', '/')
+                        $destTf = Join-Path $targetTestsRoot ($tfRel -replace '/', '\')
+                        Export-VcGitBlob -GitSpec "${targetSha}:${tfRel}" -DestinationPath $destTf
+                    }
+                    $effectiveReproTestTarget = Join-Path $targetTestsRoot ($reproRelPath -replace '/', '\')
+                    $reproExportedFromTarget = $true
+                    Write-VcLog "Exported -ReproTestPath directory '$reproRelPath' from TargetRef ($targetShort)." 'DarkGray'
+                }
+            }
+            else {
+                $reproExportedFromTarget = $true
+            }
+        }
+    }
+
     # Swap TargetRef package into build/EspoCRM-<ver> if TargetRef != HEAD (restored unconditionally in finally)
     $activeAppOverrideDir = ''
     if ($needsTargetOverlay) {
@@ -1224,26 +1421,21 @@ try {
         Failures   = @()
     }
     $unitWorkDirPrepared = $false
-    if ($needsTargetOverlay -and (-not $SkipUnit -or $changedUnitTests.Count -gt 0)) {
-        $null = Invoke-QaRobocopy -SourceDir $liveBuildDir -DestinationDir $unitWorkDir -Mirror
-        $null = Invoke-QaRobocopy -SourceDir (Join-Path $repoRoot 'tests\unit') -DestinationDir (Join-Path $unitWorkDir 'tests\unit') -Mirror
-        $integTestClassesSrc = Join-Path $repoRoot 'tests\integration\testClasses'
-        if (Test-Path -LiteralPath $integTestClassesSrc -PathType Container) {
-            $null = Invoke-QaRobocopy -SourceDir $integTestClassesSrc -DestinationDir (Join-Path $unitWorkDir 'tests\integration\testClasses') -Mirror
-        }
-        $unitDiffLines = Invoke-VcGit -GitArgs @('diff', '--name-status', '--no-renames', $headSha, $targetSha, '--', 'tests/unit/', 'tests/integration/testClasses/')
-        foreach ($ul in $unitDiffLines) {
-            if ([string]::IsNullOrWhiteSpace($ul)) { continue }
-            $up = $ul -split "`t", 2
-            if ($up.Count -lt 2) { continue }
-            $ust = $up[0].Trim().Substring(0, 1).ToUpperInvariant()
-            $urel = $up[1].Trim()
-            $udest = Join-Path $unitWorkDir ($urel -replace '/', '\')
-            if ($ust -eq 'D') {
-                if (Test-Path -LiteralPath $udest -PathType Leaf) { Remove-Item -LiteralPath $udest -Force }
+    if ($needsTargetOverlay -and (-not $SkipUnit -or $changedUnitTests.Count -gt 0 -or $isUnitRepro)) {
+        Initialize-VcUnitWorkDir -PackageSourceDir $liveBuildDir -DestinationDir $unitWorkDir -RefSha $targetSha -HeadSha $headSha -TestOverlayRefSha $targetSha
+        if ($isUnitRepro -and $reproExportedFromTarget -and -not [string]::IsNullOrWhiteSpace($reproRelPath)) {
+            if ($reproTargetObjType -eq 'blob') {
+                Export-VcGitBlob -GitSpec "${targetSha}:${reproRelPath}" -DestinationPath (Join-Path $unitWorkDir ($reproRelPath -replace '/', '\'))
+                Write-VcLog "Exported unit -ReproTestPath '$reproRelPath' from TargetRef ($targetShort) into isolated unit workdir." 'DarkGray'
             }
-            else {
-                Export-VcGitBlob -GitSpec "${targetSha}:${urel}" -DestinationPath $udest
+            elseif ($reproTargetObjType -eq 'tree') {
+                $treeFiles = Invoke-VcGit -GitArgs @('ls-tree', '-r', '--name-only', $targetSha, '--', $reproRelPath)
+                foreach ($tf in $treeFiles) {
+                    if ([string]::IsNullOrWhiteSpace($tf)) { continue }
+                    $tfRel = $tf.Trim().Replace('\', '/')
+                    Export-VcGitBlob -GitSpec "${targetSha}:${tfRel}" -DestinationPath (Join-Path $unitWorkDir ($tfRel -replace '/', '\'))
+                }
+                Write-VcLog "Exported unit -ReproTestPath directory '$reproRelPath' from TargetRef ($targetShort) into isolated unit workdir." 'DarkGray'
             }
         }
         $unitWorkDirPrepared = $true
@@ -1257,10 +1449,11 @@ try {
                 -Label 'full-unit' `
                 -PhpExe $toolchain.PhpBin `
                 -PhpUnitBin (Join-Path $unitWorkDir 'vendor\bin\phpunit') `
-                -TargetArgs @('-c', (Join-Path $repoRoot 'phpunit.xml'), 'tests/unit') `
+                -TargetArgs @('-c', (Join-Path $unitWorkDir 'phpunit.xml'), 'tests/unit') `
                 -JunitPath $unitJunit `
                 -BootstrapFile (Join-Path $unitWorkDir 'vendor\autoload.php') `
-                -WorkingDir $unitWorkDir
+                -WorkingDir $unitWorkDir `
+                -ExtraPhpArgs $extraPhpArgs
         }
         else {
             $unitRun = Invoke-VcPhpUnitSingle `
@@ -1268,7 +1461,8 @@ try {
                 -PhpExe $toolchain.PhpBin `
                 -PhpUnitBin $phpunitBin `
                 -TargetArgs @('tests/unit') `
-                -JunitPath $unitJunit
+                -JunitPath $unitJunit `
+                -ExtraPhpArgs $extraPhpArgs
         }
         $unitOk = ($unitRun.ExitCode -eq 0) -and (-not $unitRun.Parsed.ParseError) -and ($unitRun.Parsed.Failed -eq 0) -and ($unitRun.Parsed.Errors -eq 0) -and ($unitRun.Parsed.Total -gt 0)
         $unitSummary = [PSCustomObject]@{
@@ -1304,10 +1498,11 @@ try {
                 -Label "new-unit-$label" `
                 -PhpExe $toolchain.PhpBin `
                 -PhpUnitBin (Join-Path $unitWorkDir 'vendor\bin\phpunit') `
-                -TargetArgs @('-c', (Join-Path $repoRoot 'phpunit.xml'), $uRel) `
+                -TargetArgs @('-c', (Join-Path $unitWorkDir 'phpunit.xml'), $uRel) `
                 -JunitPath $jPath `
                 -BootstrapFile (Join-Path $unitWorkDir 'vendor\autoload.php') `
-                -WorkingDir $unitWorkDir
+                -WorkingDir $unitWorkDir `
+                -ExtraPhpArgs $extraPhpArgs
         }
         else {
             $r = Invoke-VcPhpUnitSingle `
@@ -1315,7 +1510,8 @@ try {
                 -PhpExe $toolchain.PhpBin `
                 -PhpUnitBin $phpunitBin `
                 -TargetArgs @((Join-Path $repoRoot ($uRel -replace '/', '\'))) `
-                -JunitPath $jPath
+                -JunitPath $jPath `
+                -ExtraPhpArgs $extraPhpArgs
         }
         $ok = ($r.ExitCode -eq 0) -and (-not $r.Parsed.ParseError) -and ($r.Parsed.Failed -eq 0) -and ($r.Parsed.Errors -eq 0) -and ($r.Parsed.Skipped -eq 0) -and ($r.Parsed.Passed -gt 0)
         if (-not $ok) { $reproSectionPass = $false }
@@ -1352,7 +1548,8 @@ try {
             -OverrideAppDir $activeAppOverrideDir `
             -DbNameForRun $TestDbName `
             -InstallPathForRun 'build/test' `
-            -ConfigPathForRun $cfgPath
+            -ConfigPathForRun $cfgPath `
+            -ExtraPhpArgs $extraPhpArgs
         $ok = ($r.ExitCode -eq 0) -and (-not $r.Parsed.ParseError) -and ($r.Parsed.Failed -eq 0) -and ($r.Parsed.Errors -eq 0) -and ($r.Parsed.Skipped -eq 0) -and ($r.Parsed.Passed -gt 0)
         if (-not $ok) { $reproSectionPass = $false }
         $newTestsTargetResults.Add([PSCustomObject]@{
@@ -1388,27 +1585,54 @@ try {
     # 2d. Explicit -ReproTestPath on TargetRef
     $explicitReproTargetRun = $null
     if (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) {
-        $reproTargetArgs = [System.Collections.Generic.List[string]]::new()
-        $reproTargetArgs.Add($ReproTestPath)
-        if (-not [string]::IsNullOrWhiteSpace($ReproFilter)) {
-            $reproTargetArgs.Add('--filter')
-            $reproTargetArgs.Add($ReproFilter)
+        if ($isUnitRepro -and $unitWorkDirPrepared) {
+            $unitReproTarget = if (-not [string]::IsNullOrWhiteSpace($reproRelPath) -and (Test-Path -LiteralPath (Join-Path $unitWorkDir ($reproRelPath -replace '/', '\')))) {
+                $reproRelPath
+            }
+            else {
+                $ReproTestPath
+            }
+            $reproTargetArgs = [System.Collections.Generic.List[string]]::new()
+            $reproTargetArgs.Add('-c')
+            $reproTargetArgs.Add((Join-Path $unitWorkDir 'phpunit.xml'))
+            $reproTargetArgs.Add($unitReproTarget)
+            if (-not [string]::IsNullOrWhiteSpace($ReproFilter)) {
+                $reproTargetArgs.Add('--filter')
+                $reproTargetArgs.Add($ReproFilter)
+            }
+            $explicitReproTargetRun = Invoke-VcPhpUnitSingle `
+                -Label 'repro-target' `
+                -PhpExe $toolchain.PhpBin `
+                -PhpUnitBin (Join-Path $unitWorkDir 'vendor\bin\phpunit') `
+                -TargetArgs @($reproTargetArgs) `
+                -JunitPath (Join-Path $runDir 'junit-repro-target.xml') `
+                -BootstrapFile (Join-Path $unitWorkDir 'vendor\autoload.php') `
+                -WorkingDir $unitWorkDir `
+                -ExtraPhpArgs $extraPhpArgs
         }
-        $isUnitRepro = $ReproTestPath.Replace('\', '/') -match '(^|/)tests/unit(/|$)'
-        if (-not $isUnitRepro) {
-            $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+        else {
+            $reproTargetArgs = [System.Collections.Generic.List[string]]::new()
+            $reproTargetArgs.Add($effectiveReproTestTarget)
+            if (-not [string]::IsNullOrWhiteSpace($ReproFilter)) {
+                $reproTargetArgs.Add('--filter')
+                $reproTargetArgs.Add($ReproFilter)
+            }
+            if (-not $isUnitRepro) {
+                $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+            }
+            $explicitReproTargetRun = Invoke-VcPhpUnitSingle `
+                -Label 'repro-target' `
+                -PhpExe $toolchain.PhpBin `
+                -PhpUnitBin $phpunitBin `
+                -TargetArgs @($reproTargetArgs) `
+                -JunitPath (Join-Path $runDir 'junit-repro-target.xml') `
+                -BootstrapFile $(if ($needsTargetOverlay -and -not $isUnitRepro) { $reproBootstrap } else { '' }) `
+                -OverrideAppDir $(if ($isUnitRepro) { '' } else { $activeAppOverrideDir }) `
+                -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
+                -InstallPathForRun $(if ($isUnitRepro) { '' } else { 'build/test' }) `
+                -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-target.php' }) `
+                -ExtraPhpArgs $extraPhpArgs
         }
-        $explicitReproTargetRun = Invoke-VcPhpUnitSingle `
-            -Label 'repro-target' `
-            -PhpExe $toolchain.PhpBin `
-            -PhpUnitBin $phpunitBin `
-            -TargetArgs @($reproTargetArgs) `
-            -JunitPath (Join-Path $runDir 'junit-repro-target.xml') `
-            -BootstrapFile $(if ($needsTargetOverlay) { $reproBootstrap } else { '' }) `
-            -OverrideAppDir $activeAppOverrideDir `
-            -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
-            -InstallPathForRun $(if ($isUnitRepro) { '' } else { 'build/test' }) `
-            -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-target.php' })
     }
 
     # =========================================================================
@@ -1455,7 +1679,8 @@ try {
         -PhpUnitBin $phpunitBin `
         -BootstrapFile $(if ($needsTargetOverlay) { $reproBootstrap } else { (Join-Path $repoRoot 'vendor\autoload.php') }) `
         -OverrideAppDir $activeAppOverrideDir `
-        -WorkRunDir $runDir
+        -WorkRunDir $runDir `
+        -ExtraPhpArgs $extraPhpArgs
     Write-VcLog "[3/3] Affected Integration: $($affectedIntegSummary.Status) ($($affectedIntegSummary.Passed)/$($affectedIntegSummary.Total), failed=$($affectedIntegSummary.Failed), errors=$($affectedIntegSummary.Errors), wall=$($affectedIntegSummary.WallSec)s)" $(if ($affectedIntegSummary.Status -eq 'PASS' -or $affectedIntegSummary.Status -eq 'SKIPPED') { 'Green' } else { 'Red' })
 
     # =========================================================================
@@ -1541,98 +1766,181 @@ try {
                 $baseAppOverride = Join-Path $liveBuildDir 'application\Espo'
                 if (Test-Path -LiteralPath $buildTestDir) { Remove-QaDirectorySafe -Path $buildTestDir }
 
-                if (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) {
-                    $reproBaseArgs = [System.Collections.Generic.List[string]]::new()
-                    $reproBaseArgs.Add($ReproTestPath)
-                    if (-not [string]::IsNullOrWhiteSpace($ReproFilter)) {
-                        $reproBaseArgs.Add('--filter')
-                        $reproBaseArgs.Add($ReproFilter)
-                    }
-                    $isUnitRepro = $ReproTestPath.Replace('\', '/') -match '(^|/)tests/unit(/|$)'
-                    if (-not $isUnitRepro) {
-                        $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-                    }
-                    $baseReproRun = Invoke-VcPhpUnitSingle `
-                        -Label 'repro-base' `
-                        -PhpExe $toolchain.PhpBin `
-                        -PhpUnitBin $phpunitBin `
-                        -TargetArgs @($reproBaseArgs) `
-                        -JunitPath (Join-Path $runDir 'junit-repro-base.xml') `
-                        -BootstrapFile $reproBootstrap `
-                        -OverrideAppDir $baseAppOverride `
-                        -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
-                        -InstallPathForRun $(if ($isUnitRepro) { '' } else { 'build/test' }) `
-                        -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-base.php' })
-
-                    $patternMatched = $false
-                    if ($AllowUnfixedError) {
-                        foreach ($fi in @($baseReproRun.Parsed.Failures)) {
-                            if ("$($fi.type) $($fi.message)" -match $ExpectedErrorPattern) { $patternMatched = $true; break }
+                # Ensure isolated $unitWorkDir is materialized/synced for BaseRef whenever running unit proofs on a non-HEAD ref (or reusing TargetRef's unitWorkDir)
+                $needsBaseUnitWorkDir = ($isUnitRepro -and -not [string]::IsNullOrWhiteSpace($ReproTestPath)) -or ($ProveNewTestsFailOnBase -and $changedUnitTests.Count -gt 0)
+                if ($needsBaseUnitWorkDir -and ($unitWorkDirPrepared -or ($baseSha -ne $headSha))) {
+                    if ($unitWorkDirPrepared) {
+                        $null = Invoke-QaRobocopy -SourceDir (Join-Path $liveBuildDir 'application') -DestinationDir (Join-Path $unitWorkDir 'application') -Mirror
+                        $baseBootstrapSrc = Join-Path $liveBuildDir 'bootstrap.php'
+                        if (Test-Path -LiteralPath $baseBootstrapSrc -PathType Leaf) {
+                            Copy-Item -LiteralPath $baseBootstrapSrc -Destination (Join-Path $unitWorkDir 'bootstrap.php') -Force
                         }
-                        if (-not $patternMatched -and $baseReproRun.OutputExcerpt -match $ExpectedErrorPattern) { $patternMatched = $true }
                     }
-                    $baseFailedValid = (-not $baseReproRun.Parsed.ParseError) -and ($baseReproRun.ExitCode -ne 0) -and ($baseReproRun.Parsed.Total -gt 0) -and $(
-                        if ($AllowUnfixedError) { (($baseReproRun.Parsed.Failed + $baseReproRun.Parsed.Errors) -gt 0) -and $patternMatched }
-                        else { ($baseReproRun.Parsed.Failed -gt 0) -and ($baseReproRun.Parsed.Errors -eq 0) }
-                    )
+                    else {
+                        Initialize-VcUnitWorkDir -PackageSourceDir $liveBuildDir -DestinationDir $unitWorkDir -RefSha $baseSha -HeadSha $headSha -TestOverlayRefSha $targetSha
+                        $unitWorkDirPrepared = $true
+                    }
+                }
+
+                if (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) {
+                    if ($isUnitRepro -and $unitWorkDirPrepared) {
+                        $unitBaseReproTarget = if (-not [string]::IsNullOrWhiteSpace($reproRelPath) -and (Test-Path -LiteralPath (Join-Path $unitWorkDir ($reproRelPath -replace '/', '\')))) {
+                            $reproRelPath
+                        }
+                        else {
+                            $ReproTestPath
+                        }
+                        $reproBaseArgs = [System.Collections.Generic.List[string]]::new()
+                        $reproBaseArgs.Add('-c')
+                        $reproBaseArgs.Add((Join-Path $unitWorkDir 'phpunit.xml'))
+                        $reproBaseArgs.Add($unitBaseReproTarget)
+                        if (-not [string]::IsNullOrWhiteSpace($ReproFilter)) {
+                            $reproBaseArgs.Add('--filter')
+                            $reproBaseArgs.Add($ReproFilter)
+                        }
+                        $baseReproRun = Invoke-VcPhpUnitSingle `
+                            -Label 'repro-base' `
+                            -PhpExe $toolchain.PhpBin `
+                            -PhpUnitBin (Join-Path $unitWorkDir 'vendor\bin\phpunit') `
+                            -TargetArgs @($reproBaseArgs) `
+                            -JunitPath (Join-Path $runDir 'junit-repro-base.xml') `
+                            -BootstrapFile (Join-Path $unitWorkDir 'vendor\autoload.php') `
+                            -WorkingDir $unitWorkDir `
+                            -ExtraPhpArgs $extraPhpArgs
+                    }
+                    else {
+                        $reproBaseArgs = [System.Collections.Generic.List[string]]::new()
+                        $reproBaseArgs.Add($effectiveReproTestTarget)
+                        if (-not [string]::IsNullOrWhiteSpace($ReproFilter)) {
+                            $reproBaseArgs.Add('--filter')
+                            $reproBaseArgs.Add($ReproFilter)
+                        }
+                        if (-not $isUnitRepro) {
+                            $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+                        }
+                        $baseReproRun = Invoke-VcPhpUnitSingle `
+                            -Label 'repro-base' `
+                            -PhpExe $toolchain.PhpBin `
+                            -PhpUnitBin $phpunitBin `
+                            -TargetArgs @($reproBaseArgs) `
+                            -JunitPath (Join-Path $runDir 'junit-repro-base.xml') `
+                            -BootstrapFile $(if ($isUnitRepro -and ($baseSha -eq $headSha)) { '' } else { $reproBootstrap }) `
+                            -OverrideAppDir $(if ($isUnitRepro -and ($baseSha -eq $headSha)) { '' } else { $baseAppOverride }) `
+                            -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
+                            -InstallPathForRun $(if ($isUnitRepro) { '' } else { 'build/test' }) `
+                            -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-base.php' }) `
+                            -ExtraPhpArgs $extraPhpArgs
+                    }
+
+                    $baseProof = Test-VcBaseFailureProof -RunResult $baseReproRun -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
+                    $baseFailedValid = $baseProof.ValidBaseFailure
                     $targetPassedValid = ($explicitReproTargetRun.ExitCode -eq 0) -and (-not $explicitReproTargetRun.Parsed.ParseError) -and ($explicitReproTargetRun.Parsed.Failed -eq 0) -and ($explicitReproTargetRun.Parsed.Errors -eq 0) -and ($explicitReproTargetRun.Parsed.Skipped -eq 0) -and ($explicitReproTargetRun.Parsed.Passed -gt 0)
                     $countParity = ($baseReproRun.Parsed.Total -eq $explicitReproTargetRun.Parsed.Total) -and ($baseReproRun.Parsed.Total -gt 0)
                     $reproVerified = $baseFailedValid -and $targetPassedValid -and $countParity
                     if (-not $reproVerified) { $reproSectionPass = $false }
 
                     $explicitReproResult = [PSCustomObject]@{
-                        TestPath        = $ReproTestPath
-                        Filter          = $ReproFilter
-                        BaseFailed      = $baseFailedValid
-                        BaseTotal       = $baseReproRun.Parsed.Total
-                        BaseFailedCnt   = $baseReproRun.Parsed.Failed
-                        BaseErrorCnt    = $baseReproRun.Parsed.Errors
-                        BaseTimeSec     = $baseReproRun.ElapsedSec
-                        TargetPassed    = $targetPassedValid
-                        TargetPassedCnt = $explicitReproTargetRun.Parsed.Passed
-                        TargetFailedCnt = $explicitReproTargetRun.Parsed.Failed
-                        TargetErrorCnt  = $explicitReproTargetRun.Parsed.Errors
-                        TargetTotal     = $explicitReproTargetRun.Parsed.Total
-                        TargetTimeSec   = $explicitReproTargetRun.ElapsedSec
-                        CountParity     = $countParity
-                        Verified        = $reproVerified
-                        BaseFailures    = @($baseReproRun.Parsed.Failures)
-                        TargetFailures  = @($explicitReproTargetRun.Parsed.Failures)
+                        TestPath         = $ReproTestPath
+                        Filter           = $ReproFilter
+                        BaseFailed       = $baseFailedValid
+                        BaseErrorsOnly   = $baseProof.ErrorsOnlyOnBase
+                        BaseTotal        = $baseReproRun.Parsed.Total
+                        BaseFailedCnt    = $baseReproRun.Parsed.Failed
+                        BaseErrorCnt     = $baseReproRun.Parsed.Errors
+                        BaseTimeSec      = $baseReproRun.ElapsedSec
+                        TargetPassed     = $targetPassedValid
+                        TargetPassedCnt  = $explicitReproTargetRun.Parsed.Passed
+                        TargetFailedCnt  = $explicitReproTargetRun.Parsed.Failed
+                        TargetErrorCnt   = $explicitReproTargetRun.Parsed.Errors
+                        TargetTotal      = $explicitReproTargetRun.Parsed.Total
+                        TargetTimeSec    = $explicitReproTargetRun.ElapsedSec
+                        CountParity      = $countParity
+                        Verified         = $reproVerified
+                        BaseFailures     = @($baseReproRun.Parsed.Failures)
+                        TargetFailures   = @($explicitReproTargetRun.Parsed.Failures)
                     }
-                    Write-VcLog "  [explicit repro] Base($baseShort): fail=$($baseReproRun.Parsed.Failed)/err=$($baseReproRun.Parsed.Errors) -> Target($targetShort): pass=$($explicitReproTargetRun.Parsed.Passed)/$($explicitReproTargetRun.Parsed.Total) => $(if ($reproVerified) { 'VERIFIED' } else { 'FAILED' })" $(if ($reproVerified) { 'Green' } else { 'Red' })
+                    Write-VcLog "  [explicit repro] Base($baseShort): fail=$($baseReproRun.Parsed.Failed)/err=$($baseReproRun.Parsed.Errors) (errorsOnly=$($baseProof.ErrorsOnlyOnBase)) -> Target($targetShort): pass=$($explicitReproTargetRun.Parsed.Passed)/$($explicitReproTargetRun.Parsed.Total) => $(if ($reproVerified) { 'VERIFIED' } else { 'FAILED' })" $(if ($reproVerified) { 'Green' } else { 'Red' })
                 }
 
                 if ($ProveNewTestsFailOnBase) {
-                    if ($changedUnitTests.Count -gt 0 -and $unitWorkDirPrepared) {
-                        $null = Invoke-QaRobocopy -SourceDir (Join-Path $liveBuildDir 'application') -DestinationDir (Join-Path $unitWorkDir 'application') -Mirror
-                    }
                     for ($uIdx = 0; $uIdx -lt $changedUnitTests.Count; $uIdx++) {
                         $uRel = $changedUnitTests[$uIdx]
                         $lbl = "u$($uIdx + 1)-$([System.IO.Path]::GetFileNameWithoutExtension($uRel))"
                         if ($unitWorkDirPrepared) {
-                            $rb = Invoke-VcPhpUnitSingle -Label "base-unit-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin (Join-Path $unitWorkDir 'vendor\bin\phpunit') -TargetArgs @('-c', (Join-Path $repoRoot 'phpunit.xml'), $uRel) -JunitPath (Join-Path $runDir "junit-base-unit-$lbl.xml") -BootstrapFile (Join-Path $unitWorkDir 'vendor\autoload.php') -WorkingDir $unitWorkDir
+                            $rb = Invoke-VcPhpUnitSingle -Label "base-unit-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin (Join-Path $unitWorkDir 'vendor\bin\phpunit') -TargetArgs @('-c', (Join-Path $unitWorkDir 'phpunit.xml'), $uRel) -JunitPath (Join-Path $runDir "junit-base-unit-$lbl.xml") -BootstrapFile (Join-Path $unitWorkDir 'vendor\autoload.php') -WorkingDir $unitWorkDir -ExtraPhpArgs $extraPhpArgs
                         }
                         else {
                             $uFile = Join-Path $repoRoot ($uRel -replace '/', '\')
-                            $rb = Invoke-VcPhpUnitSingle -Label "base-unit-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($uFile) -JunitPath (Join-Path $runDir "junit-base-unit-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride
+                            $rb = Invoke-VcPhpUnitSingle -Label "base-unit-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($uFile) -JunitPath (Join-Path $runDir "junit-base-unit-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -ExtraPhpArgs $extraPhpArgs
                         }
-                        $failedOnBase = ($rb.ExitCode -ne 0) -and (($rb.Parsed.Failed + $rb.Parsed.Errors) -gt 0)
-                        $newTestsBaseResults.Add([PSCustomObject]@{ Kind = 'unit'; File = $uRel; FailedOnBase = $failedOnBase; Failed = $rb.Parsed.Failed; Errors = $rb.Parsed.Errors; Total = $rb.Parsed.Total; ElapsedSec = $rb.ElapsedSec })
-                        Write-VcLog "  [base new-unit] ${uRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors) ($($rb.ElapsedSec)s)" $(if ($failedOnBase) { 'Green' } else { 'Yellow' })
+                        $uProof = Test-VcBaseFailureProof -RunResult $rb -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
+                        $newTestsBaseResults.Add([PSCustomObject]@{
+                            Kind                = 'unit'
+                            File                = $uRel
+                            FailedOnBase        = $uProof.ValidBaseFailure
+                            ErrorsOnlyOnBase    = $uProof.ErrorsOnlyOnBase
+                            ErrorPatternMatched = $uProof.ErrorPatternMatched
+                            ParseError          = $rb.Parsed.ParseError
+                            Failed              = $rb.Parsed.Failed
+                            Errors              = $rb.Parsed.Errors
+                            Total               = $rb.Parsed.Total
+                            ElapsedSec          = $rb.ElapsedSec
+                        })
+                        $uStatusNote = if ($uProof.ValidBaseFailure) {
+                            'VALID BEFORE-PROOF'
+                        }
+                        elseif ($uProof.ErrorsOnlyOnBase) {
+                            'REJECTED (errors-only on BaseRef; bootstrap/missing-class crash not counted)'
+                        }
+                        elseif ($uProof.HasUnexpectedErrors) {
+                            'REJECTED (unexpected errors on BaseRef; pass -AllowUnfixedError -ExpectedErrorPattern if expected)'
+                        }
+                        else {
+                            'NO VALID FAILURE'
+                        }
+                        Write-VcLog "  [base new-unit] ${uRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), total=$($rb.Parsed.Total) -> $uStatusNote ($($rb.ElapsedSec)s)" $(if ($uProof.ValidBaseFailure) { 'Green' } elseif ($uProof.ErrorsOnlyOnBase -or $uProof.HasUnexpectedErrors) { 'Red' } else { 'Yellow' })
                     }
                     for ($iIdx = 0; $iIdx -lt $exportedIntegFiles.Count; $iIdx++) {
                         $iFile = $exportedIntegFiles[$iIdx]
                         $iRel = $changedIntegrationTests[$iIdx]
                         $lbl = "i$($iIdx + 1)-$([System.IO.Path]::GetFileNameWithoutExtension($iFile))"
                         $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($iFile) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -DbNameForRun $TestDbName -InstallPathForRun 'build/test' -ConfigPathForRun (Join-Path $runDir "integration-config-base-$lbl.php")
-                        $failedOnBase = ($rb.ExitCode -ne 0) -and (($rb.Parsed.Failed + $rb.Parsed.Errors) -gt 0)
-                        $newTestsBaseResults.Add([PSCustomObject]@{ Kind = 'integration'; File = $iRel; FailedOnBase = $failedOnBase; Failed = $rb.Parsed.Failed; Errors = $rb.Parsed.Errors; Total = $rb.Parsed.Total; ElapsedSec = $rb.ElapsedSec })
-                        Write-VcLog "  [base new-integ] ${iRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors) ($($rb.ElapsedSec)s)" $(if ($failedOnBase) { 'Green' } else { 'Yellow' })
+                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($iFile) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -DbNameForRun $TestDbName -InstallPathForRun 'build/test' -ConfigPathForRun (Join-Path $runDir "integration-config-base-$lbl.php") -ExtraPhpArgs $extraPhpArgs
+                        $iProof = Test-VcBaseFailureProof -RunResult $rb -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
+                        $newTestsBaseResults.Add([PSCustomObject]@{
+                            Kind                = 'integration'
+                            File                = $iRel
+                            FailedOnBase        = $iProof.ValidBaseFailure
+                            ErrorsOnlyOnBase    = $iProof.ErrorsOnlyOnBase
+                            ErrorPatternMatched = $iProof.ErrorPatternMatched
+                            ParseError          = $rb.Parsed.ParseError
+                            Failed              = $rb.Parsed.Failed
+                            Errors              = $rb.Parsed.Errors
+                            Total               = $rb.Parsed.Total
+                            ElapsedSec          = $rb.ElapsedSec
+                        })
+                        $iStatusNote = if ($iProof.ValidBaseFailure) {
+                            'VALID BEFORE-PROOF'
+                        }
+                        elseif ($iProof.ErrorsOnlyOnBase) {
+                            'REJECTED (errors-only on BaseRef; bootstrap/missing-class crash not counted)'
+                        }
+                        elseif ($iProof.HasUnexpectedErrors) {
+                            'REJECTED (unexpected errors on BaseRef; pass -AllowUnfixedError -ExpectedErrorPattern if expected)'
+                        }
+                        else {
+                            'NO VALID FAILURE'
+                        }
+                        Write-VcLog "  [base new-integ] ${iRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), total=$($rb.Parsed.Total) -> $iStatusNote ($($rb.ElapsedSec)s)" $(if ($iProof.ValidBaseFailure) { 'Green' } elseif ($iProof.ErrorsOnlyOnBase -or $iProof.HasUnexpectedErrors) { 'Red' } else { 'Yellow' })
                     }
                     if ($newTestsBaseResults.Count -gt 0 -and (@($newTestsBaseResults | Where-Object { $_.FailedOnBase }).Count -eq 0)) {
                         $reproSectionPass = $false
-                        Write-VcLog "  [BEFORE-PROOF] FAIL: -ProveNewTestsFailOnBase was set, but none of the new/modified tests failed on BaseRef ($baseShort)." 'Red'
+                        $errOnlyCount = @($newTestsBaseResults | Where-Object { $_.ErrorsOnlyOnBase }).Count
+                        $errHint = if ($errOnlyCount -gt 0 -and -not $AllowUnfixedError) {
+                            " ($errOnlyCount file(s) had errors-only on BaseRef — pass -AllowUnfixedError -ExpectedErrorPattern <regex> only when an uncaught exception is the genuine unfixed bug.)"
+                        }
+                        else { '' }
+                        Write-VcLog "  [BEFORE-PROOF] FAIL: -ProveNewTestsFailOnBase was set, but none of the new/modified tests produced a valid assertion failure on BaseRef ($baseShort).$errHint" 'Red'
                     }
                 }
             }
@@ -1740,10 +2048,10 @@ try {
         if ($newTestsBaseResults.Count -gt 0) {
             $null = $sb.AppendLine('### Added / Modified Test Files on BaseRef (`-ProveNewTestsFailOnBase`)')
             $null = $sb.AppendLine('')
-            $null = $sb.AppendLine('| Kind | Test File | Failed On Base | Failed | Errors | Total | Time (s) |')
-            $null = $sb.AppendLine('| --- | --- | :---: | ---: | ---: | ---: | ---: |')
+            $null = $sb.AppendLine('| Kind | Test File | Valid Fail On Base | ErrorsOnlyOnBase | Failed | Errors | Total | Time (s) |')
+            $null = $sb.AppendLine('| --- | --- | :---: | :---: | ---: | ---: | ---: | ---: |')
             foreach ($br in $newTestsBaseResults) {
-                $null = $sb.AppendLine("| $($br.Kind) | ``$($br.File)`` | $(if ($br.FailedOnBase) { 'YES' } else { 'NO' }) | $($br.Failed) | $($br.Errors) | $($br.Total) | $($br.ElapsedSec) |")
+                $null = $sb.AppendLine("| $($br.Kind) | ``$($br.File)`` | $(if ($br.FailedOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ErrorsOnlyOnBase) { 'YES' } else { 'NO' }) | $($br.Failed) | $($br.Errors) | $($br.Total) | $($br.ElapsedSec) |")
             }
             $null = $sb.AppendLine('')
         }
@@ -1751,7 +2059,7 @@ try {
             $null = $sb.AppendLine('### Explicit Reproduction Test Proof')
             $null = $sb.AppendLine('')
             $null = $sb.AppendLine("- **Test**: ``$($explicitReproResult.TestPath)`` $(if ($explicitReproResult.Filter) { "(filter: ``$($explicitReproResult.Filter)``)" })")
-            $null = $sb.AppendLine("- **BaseRef (``$baseShort``)**: failed=$($explicitReproResult.BaseFailedCnt), errors=$($explicitReproResult.BaseErrorCnt), total=$($explicitReproResult.BaseTotal) -> **$(if ($explicitReproResult.BaseFailed) { 'FAILED AS EXPECTED' } else { 'UNEXPECTED' })** ($($explicitReproResult.BaseTimeSec)s)")
+            $null = $sb.AppendLine("- **BaseRef (``$baseShort``)**: failed=$($explicitReproResult.BaseFailedCnt), errors=$($explicitReproResult.BaseErrorCnt), errorsOnly=$($explicitReproResult.BaseErrorsOnly), total=$($explicitReproResult.BaseTotal) -> **$(if ($explicitReproResult.BaseFailed) { 'FAILED AS EXPECTED' } else { 'UNEXPECTED' })** ($($explicitReproResult.BaseTimeSec)s)")
             $null = $sb.AppendLine("- **TargetRef (``$targetShort``)**: passed=$($explicitReproResult.TargetPassedCnt)/$($explicitReproResult.TargetTotal), failed=$($explicitReproResult.TargetFailedCnt), errors=$($explicitReproResult.TargetErrorCnt), countParity=$($explicitReproResult.CountParity) -> **$(if ($explicitReproResult.TargetPassed) { 'PASSED' } else { 'FAILED' })** ($($explicitReproResult.TargetTimeSec)s)")
             $null = $sb.AppendLine("- **Verdict**: **$(if ($explicitReproResult.Verified) { 'VERIFIED' } else { 'FAILED' })**")
             $null = $sb.AppendLine('')
@@ -1849,20 +2157,16 @@ finally {
             Write-VcLog "[WARN] Failed stopping isolated QA MariaDB: $($_.Exception.Message)" 'Yellow'
         }
     }
-    if ($headSwapped -and -not [string]::IsNullOrWhiteSpace($liveBuildDir) -and (Test-Path -LiteralPath $headBackupDir -PathType Container)) {
+    if ($headSwapped -and -not [string]::IsNullOrWhiteSpace($liveBuildDir) -and -not [string]::IsNullOrWhiteSpace($headBackupDir) -and (Test-Path -LiteralPath $headBackupDir -PathType Container)) {
         try {
             if (Test-Path -LiteralPath $liveBuildDir) { Remove-QaDirectorySafe -Path $liveBuildDir }
             Move-QaDirectorySafe -SourceDir $headBackupDir -DestinationDir $liveBuildDir
-            $restoredAppDir = Join-Path $liveBuildDir 'application'
-            if (Test-Path -LiteralPath $restoredAppDir -PathType Container) {
-                (Get-Item -LiteralPath $restoredAppDir).LastWriteTimeUtc = [DateTime]::UtcNow
-            }
             if (Test-Path -LiteralPath $buildTestDir) {
                 Remove-QaDirectorySafe -Path $buildTestDir
             }
         }
         catch {
-            Write-VcLog "[WARN] Failed restoring HEAD build package '$liveBuildDir': $($_.Exception.Message)" 'Yellow'
+            Write-VcLog "[WARN] Failed restoring HEAD build package '$liveBuildDir' from '$headBackupDir': $($_.Exception.Message)" 'Yellow'
         }
     }
     foreach ($tmpDir in @($targetPkgDir, $basePkgDir, $unitWorkDir)) {

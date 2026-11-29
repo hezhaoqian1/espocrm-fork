@@ -8,7 +8,7 @@ function Get-QaRepoRoot {
 
 function Get-QaDefaults {
     $repoRoot = Get-QaRepoRoot
-    $defaultBaseRoot = if (Test-Path -LiteralPath 'D:\' -PathType Container) {
+    $defaultBaseRoot = if (Test-Path -LiteralPath 'D:\learn-data' -PathType Container) {
         'D:\learn-data'
     }
     else {
@@ -51,6 +51,7 @@ function Get-QaDefaults {
     }
 
     return [PSCustomObject]@{
+        DefaultBaseRoot  = $defaultBaseRoot
         HttpHost         = '127.0.0.1'
         HttpPort         = 8081
         DbHost           = '127.0.0.1'
@@ -402,6 +403,23 @@ function Resolve-QaToolchain {
         MariaDbAdmin      = $adminRes.Path
         PosixTools        = $gitUsrBin
     }
+}
+
+function Get-QaPhpDisableShellExecArgs {
+    param(
+        [Parameter(Mandatory = $true)]$Toolchain
+    )
+
+    if (
+        $null -ne $Toolchain -and
+        $Toolchain.PSObject.Properties['PosixTools'] -and
+        $null -ne $Toolchain.PosixTools -and
+        $Toolchain.PosixTools.Available
+    ) {
+        return @()
+    }
+
+    return @('-d', 'disable_functions=shell_exec')
 }
 
 function Invoke-QaComposer {
@@ -1180,13 +1198,276 @@ function Build-QaEspoPackage {
         [System.IO.File]::WriteAllText($htaccessPath, $updatedHt, [System.Text.UTF8Encoding]::new($false))
     }
 
-    # Touch application dir mtime so tests/integration/Core/Tester.php detects a fresh build.
+    # Touch application dir mtime so tests/integration/Core/Tester.php detects a fresh build,
+    # and write build manifest (.qa-build-meta.json) for accurate staleness detection.
+    $builtAtUtc = [DateTime]::UtcNow
     $dstAppDir = Join-Path $DestinationDir 'application'
     if (Test-Path -LiteralPath $dstAppDir -PathType Container) {
-        (Get-Item -LiteralPath $dstAppDir).LastWriteTimeUtc = [DateTime]::UtcNow
+        (Get-Item -LiteralPath $dstAppDir).LastWriteTimeUtc = $builtAtUtc
     }
 
+    $fingerprint = Get-QaRepoBuildFingerprint -RepoRoot $RepoRoot
+    $buildMeta = [ordered]@{
+        headSha         = if ($fingerprint.GitAvailable) { $fingerprint.HeadSha } else { 'unknown' }
+        treeHash        = if ($fingerprint.GitAvailable) { $fingerprint.TreeHash } else { 'unknown' }
+        dirtyAppInstall = [bool]$fingerprint.DirtyAppInstall
+        dirtySignature  = [string]$fingerprint.DirtySignature
+        builtAtUtc      = $builtAtUtc.ToString('o')
+    }
+    $metaPath = Join-Path $DestinationDir '.qa-build-meta.json'
+    [System.IO.File]::WriteAllText($metaPath, ($buildMeta | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+
     return (Resolve-Path -LiteralPath $DestinationDir).Path
+}
+
+function Get-QaRepoBuildFingerprint {
+    param(
+        [string]$RepoRoot = (Get-QaRepoRoot)
+    )
+
+    $headSha = ''
+    $treeHash = ''
+    $dirtyLines = @()
+    $gitOk = $false
+
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $headOut = @(& git -C $RepoRoot rev-parse --verify 'HEAD^{commit}' 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $headOut.Count -gt 0) {
+            $headSha = ([string]$headOut[0]).Trim()
+            $gitOk = $true
+        }
+        $treeOut = @(& git -C $RepoRoot rev-parse --verify 'HEAD^{tree}' 2>$null)
+        if ($LASTEXITCODE -eq 0 -and $treeOut.Count -gt 0) {
+            $treeHash = ([string]$treeOut[0]).Trim()
+        }
+        $statusOut = @(& git -C $RepoRoot -c core.quotepath=false status --porcelain -uall -- application/ install/ bootstrap.php public/ 2>$null)
+        if ($LASTEXITCODE -eq 0) {
+            $dirtyLines = @($statusOut | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object)
+        }
+    }
+    catch {
+        $gitOk = $false
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+
+    $dirtyAppInstall = ($dirtyLines.Count -gt 0)
+    $dirtySig = ''
+    if ($dirtyAppInstall) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes(($dirtyLines -join "`n"))
+            $dirtySig = ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-', '').ToLowerInvariant()
+        }
+        finally {
+            $sha.Dispose()
+        }
+    }
+
+    return [PSCustomObject]@{
+        GitAvailable    = $gitOk
+        HeadSha         = $headSha
+        TreeHash        = $treeHash
+        DirtyAppInstall = $dirtyAppInstall
+        DirtySignature  = $dirtySig
+        DirtyPaths      = @($dirtyLines)
+    }
+}
+
+function Get-QaDirtyOverlayPaths {
+    param(
+        [string]$RepoRoot = (Get-QaRepoRoot)
+    )
+
+    $rawLines = [System.Collections.Generic.List[string]]::new()
+    $relPaths = [System.Collections.Generic.List[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $out = @(& git -C $RepoRoot -c core.quotepath=false status --porcelain -uall -- application/ install/ bootstrap.php 2>$null)
+        if ($LASTEXITCODE -eq 0) {
+            foreach ($item in $out) {
+                $line = $item.ToString()
+                if ([string]::IsNullOrWhiteSpace($line) -or $line.Length -lt 4) { continue }
+                $rawLines.Add($line)
+                $pathPart = $line.Substring(3)
+                $candidates = if ($pathPart -match ' -> ') { $pathPart -split ' -> ', 2 } else { @($pathPart) }
+                foreach ($cand in $candidates) {
+                    $p = $cand.Trim().Trim('"').Replace('\', '/')
+                    if ([string]::IsNullOrWhiteSpace($p)) { continue }
+                    if ($p -match '^(application/|install/)' -or $p -ieq 'bootstrap.php') {
+                        if ($seen.Add($p)) {
+                            $relPaths.Add($p)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    catch {
+        # Ignore if git is unavailable.
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+
+    return [PSCustomObject]@{
+        HasDirty = ($relPaths.Count -gt 0)
+        Paths    = @($relPaths)
+        RawLines = @($rawLines)
+    }
+}
+
+function Test-QaBuildPackageStale {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRootPath,
+        [Parameter(Mandatory = $true)][string]$PackageDirPath
+    )
+
+    $pkgAppDir = Join-Path $PackageDirPath 'application'
+    $requiredFiles = @(
+        'bootstrap.php',
+        'vendor\autoload.php',
+        'install\core\Installer.php',
+        'application\Espo\Resources\defaults\config.php'
+    )
+    if (-not (Test-Path -LiteralPath $pkgAppDir -PathType Container)) {
+        return $true
+    }
+    foreach ($rel in $requiredFiles) {
+        if (-not (Test-Path -LiteralPath (Join-Path $PackageDirPath $rel) -PathType Leaf)) {
+            return $true
+        }
+    }
+
+    $metaPath = Join-Path $PackageDirPath '.qa-build-meta.json'
+    if (-not (Test-Path -LiteralPath $metaPath -PathType Leaf)) {
+        return $true
+    }
+
+    $meta = $null
+    try {
+        $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    }
+    catch {
+        return $true
+    }
+
+    if (
+        $null -eq $meta -or
+        -not $meta.PSObject.Properties['headSha'] -or
+        -not $meta.PSObject.Properties['builtAtUtc'] -or
+        -not $meta.PSObject.Properties['dirtyAppInstall']
+    ) {
+        return $true
+    }
+    if ($meta.PSObject.Properties['isOverlay'] -and [bool]$meta.isOverlay) {
+        return $true
+    }
+
+    $builtAtUtc = [DateTime]::MinValue
+    $parsedTime = [DateTime]::TryParse(
+        [string]$meta.builtAtUtc,
+        [System.Globalization.CultureInfo]::InvariantCulture,
+        [System.Globalization.DateTimeStyles]::RoundtripKind,
+        [ref]$builtAtUtc
+    )
+    if (-not $parsedTime) {
+        return $true
+    }
+    $builtAtUtc = $builtAtUtc.ToUniversalTime()
+
+    $currentFp = Get-QaRepoBuildFingerprint -RepoRoot $RepoRootPath
+    if ($currentFp.GitAvailable) {
+        if ([string]$meta.headSha -ne $currentFp.HeadSha) {
+            return $true
+        }
+        if ($meta.PSObject.Properties['treeHash'] -and -not [string]::IsNullOrWhiteSpace($currentFp.TreeHash) -and [string]$meta.treeHash -ne $currentFp.TreeHash) {
+            return $true
+        }
+        if ([bool]$meta.dirtyAppInstall -ne $currentFp.DirtyAppInstall) {
+            return $true
+        }
+        if ($meta.PSObject.Properties['dirtySignature'] -and [string]$meta.dirtySignature -ne $currentFp.DirtySignature) {
+            return $true
+        }
+    }
+
+    foreach ($srcRel in @('application', 'install', 'public')) {
+        $srcDir = Join-Path $RepoRootPath $srcRel
+        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
+            continue
+        }
+        $newer = Get-ChildItem -LiteralPath $srcDir -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTimeUtc -gt $builtAtUtc } |
+            Select-Object -First 1
+        if ($null -ne $newer) {
+            return $true
+        }
+    }
+
+    $bootstrapSrc = Join-Path $RepoRootPath 'bootstrap.php'
+    if (Test-Path -LiteralPath $bootstrapSrc -PathType Leaf) {
+        if ((Get-Item -LiteralPath $bootstrapSrc).LastWriteTimeUtc -gt $builtAtUtc) {
+            return $true
+        }
+    }
+
+    return $false
+}
+
+function Restore-QaInterruptedHeadBackup {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$EspoVersion
+    )
+
+    $buildRoot = Join-Path $RepoRoot 'build'
+    $liveBuildDir = Join-Path $buildRoot "EspoCRM-$EspoVersion"
+    $buildTestDir = Join-Path $buildRoot 'test'
+    $restoredFrom = ''
+    $removedBackups = [System.Collections.Generic.List[string]]::new()
+
+    if (-not (Test-Path -LiteralPath $buildRoot -PathType Container)) {
+        return [PSCustomObject]@{
+            Recovered      = $false
+            RestoredFrom   = ''
+            RemovedBackups = @()
+        }
+    }
+
+    $backups = @(Get-ChildItem -LiteralPath $buildRoot -Directory -Filter "EspoCRM-$EspoVersion.qa-head-backup-*" -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTimeUtc -Descending)
+
+    foreach ($bDir in $backups) {
+        $isValid = (Test-Path -LiteralPath (Join-Path $bDir.FullName 'bootstrap.php') -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $bDir.FullName 'application\Espo\Resources\defaults\config.php') -PathType Leaf)
+        if ([string]::IsNullOrWhiteSpace($restoredFrom) -and $isValid) {
+            if (Test-Path -LiteralPath $liveBuildDir) {
+                Remove-QaDirectorySafe -Path $liveBuildDir
+            }
+            Move-QaDirectorySafe -SourceDir $bDir.FullName -DestinationDir $liveBuildDir
+            if (Test-Path -LiteralPath $buildTestDir) {
+                Remove-QaDirectorySafe -Path $buildTestDir
+            }
+            $restoredFrom = $bDir.Name
+        }
+        else {
+            Remove-QaDirectorySafe -Path $bDir.FullName
+            $removedBackups.Add($bDir.Name)
+        }
+    }
+
+    return [PSCustomObject]@{
+        Recovered      = (-not [string]::IsNullOrWhiteSpace($restoredFrom))
+        RestoredFrom   = $restoredFrom
+        RemovedBackups = @($removedBackups)
+    }
 }
 
 function Save-QaFailureArtifacts {

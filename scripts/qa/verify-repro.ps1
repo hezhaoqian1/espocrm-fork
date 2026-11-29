@@ -82,6 +82,7 @@ function Export-GitBlobToFile {
 
     $proc = [System.Diagnostics.Process]::Start($psi)
     try {
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
         $fs = [System.IO.File]::Create($DestinationPath)
         try {
             $proc.StandardOutput.BaseStream.CopyTo($fs)
@@ -89,11 +90,11 @@ function Export-GitBlobToFile {
         finally {
             $fs.Dispose()
         }
-        $stderr = $proc.StandardError.ReadToEnd()
         $proc.WaitForExit()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
         if ($proc.ExitCode -ne 0) {
             Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
-            throw "git show '$GitSpec' failed (exit $($proc.ExitCode)): $stderr"
+            throw "git show '$GitSpec' failed (exit $($proc.ExitCode)): $($stderr.Trim())"
         }
     }
     finally {
@@ -450,15 +451,9 @@ try {
     }
     $managedIntegrationConfig = $true
 
-    $extraPhpArgs = [System.Collections.Generic.List[string]]::new()
-    if ($toolchain.PosixTools.Available) {
-        if (-not $toolchain.PosixTools.InPath) {
-            $env:PATH = "$env:PATH;$($toolchain.PosixTools.Dir)"
-        }
-    }
-    else {
-        $extraPhpArgs.Add('-d')
-        $extraPhpArgs.Add('disable_functions=shell_exec')
+    $extraPhpArgs = @(Get-QaPhpDisableShellExecArgs -Toolchain $toolchain)
+    if ($toolchain.PosixTools.Available -and -not $toolchain.PosixTools.InPath) {
+        $env:PATH = "$env:PATH;$($toolchain.PosixTools.Dir)"
     }
 
     $env:TEST_DATABASE_PLATFORM = 'Mysql'
@@ -497,6 +492,10 @@ try {
             }
         }
     }
+    $unfixedMeta = Join-Path $unfixedDir '.qa-build-meta.json'
+    if (Test-Path -LiteralPath $unfixedMeta -PathType Leaf) {
+        Remove-Item -LiteralPath $unfixedMeta -Force -ErrorAction SilentlyContinue
+    }
     (Get-Item -LiteralPath (Join-Path $unfixedDir 'application')).LastWriteTimeUtc = [DateTime]::UtcNow
 
     # Phase A: Swap ONLY build/EspoCRM-<version> to unfixed package, test, and ALWAYS restore HEAD build in finally!
@@ -534,9 +533,6 @@ try {
             Move-QaDirectorySafe -SourceDir $headBackupDir -DestinationDir $liveBuildDir
             $headBackedUp = $false
 
-            if (Test-Path -LiteralPath (Join-Path $liveBuildDir 'application')) {
-                (Get-Item -LiteralPath (Join-Path $liveBuildDir 'application')).LastWriteTimeUtc = [DateTime]::UtcNow
-            }
             if (Test-Path -LiteralPath $buildTestDir) {
                 try {
                     Remove-QaDirectorySafe -Path $buildTestDir

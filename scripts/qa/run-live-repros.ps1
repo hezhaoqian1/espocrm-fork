@@ -127,39 +127,53 @@ function Test-QaApplicationNewerThanPackage {
         [Parameter(Mandatory = $true)][string]$PackageDirPath
     )
 
-    $pkgAppDir = Join-Path $PackageDirPath 'application'
-    $requiredFiles = @(
-        'bootstrap.php',
-        'vendor\autoload.php',
-        'install\core\Installer.php',
-        'application\Espo\Resources\defaults\config.php'
+    return (Test-QaBuildPackageStale -RepoRootPath $RepoRootPath -PackageDirPath $PackageDirPath)
+}
+
+function Export-LiveReproGitBlob {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRootPath,
+        [Parameter(Mandatory = $true)][string]$GitSpec,
+        [Parameter(Mandatory = $true)][string]$DestinationPath
     )
-    if (-not (Test-Path -LiteralPath $pkgAppDir -PathType Container)) {
-        return $true
-    }
-    foreach ($rel in $requiredFiles) {
-        if (-not (Test-Path -LiteralPath (Join-Path $PackageDirPath $rel) -PathType Leaf)) {
-            return $true
-        }
+
+    $destParent = Split-Path -Parent $DestinationPath
+    if (-not [string]::IsNullOrWhiteSpace($destParent)) {
+        New-Item -ItemType Directory -Path $destParent -Force | Out-Null
     }
 
-    $pkgStamp = (Get-Item -LiteralPath $pkgAppDir).LastWriteTimeUtc
-    foreach ($srcRel in @('application', 'install')) {
-        $srcDir = Join-Path $RepoRootPath $srcRel
-        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
-            continue
+    $psi = [System.Diagnostics.ProcessStartInfo]::new()
+    $psi.FileName = 'git'
+    $psi.WorkingDirectory = $RepoRootPath
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $psi.ArgumentList.Add('show')
+    $psi.ArgumentList.Add($GitSpec)
+
+    $proc = [System.Diagnostics.Process]::new()
+    $proc.StartInfo = $psi
+    try {
+        [void]$proc.Start()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+        $fs = [System.IO.File]::Create($DestinationPath)
+        try {
+            $proc.StandardOutput.BaseStream.CopyTo($fs)
         }
-
-        $newer = Get-ChildItem -LiteralPath $srcDir -Recurse -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.LastWriteTimeUtc -gt $pkgStamp } |
-            Select-Object -First 1
-
-        if ($null -ne $newer) {
-            return $true
+        finally {
+            $fs.Dispose()
+        }
+        $proc.WaitForExit()
+        $errMsg = $stderrTask.GetAwaiter().GetResult()
+        if ($proc.ExitCode -ne 0) {
+            Remove-Item -LiteralPath $DestinationPath -Force -ErrorAction SilentlyContinue
+            throw "git show '$GitSpec' failed (exit $($proc.ExitCode)): $($errMsg.Trim())"
         }
     }
-
-    return $false
+    finally {
+        $proc.Dispose()
+    }
 }
 
 function Get-QaGitHeadShort {
@@ -209,7 +223,15 @@ try {
     $mariaDbVersion = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT VERSION();' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
     Write-Host "[DB] Connected MariaDB version: $mariaDbVersion" -ForegroundColor DarkGray
 
-    # 2. Ensure build/EspoCRM-<version> exists (or build / sync if stale)
+    # 2. Recover any leftover HEAD backup & ensure build/EspoCRM-<version> exists (or build / sync if stale)
+    $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion
+    if ($recovery.Recovered) {
+        Write-Host "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into build/EspoCRM-$espoVersion." -ForegroundColor Yellow
+    }
+    if ($recovery.RemovedBackups.Count -gt 0) {
+        Write-Host "[RECOVERY] Removed $($recovery.RemovedBackups.Count) stale/incomplete backup dir(s): $($recovery.RemovedBackups -join ', ')" -ForegroundColor Yellow
+    }
+
     $packageExists = (Test-Path -LiteralPath $packageDir -PathType Container) `
         -and (Test-Path -LiteralPath (Join-Path $packageDir 'bootstrap.php') -PathType Leaf) `
         -and (Test-Path -LiteralPath (Join-Path $packageDir 'vendor\autoload.php') -PathType Leaf) `
@@ -230,7 +252,7 @@ try {
         Write-Host "[BUILD] Reusing existing package at $packageDir (-SkipBuild)." -ForegroundColor Yellow
     }
     elseif (Test-QaApplicationNewerThanPackage -RepoRootPath $repoRoot -PackageDirPath $packageDir) {
-        Write-Host "[BUILD] Detected newer files under application/ or install/ — syncing build/EspoCRM-$espoVersion..." -ForegroundColor Cyan
+        Write-Host "[BUILD] Build manifest/source stale (HEAD, dirty state, or application/install/bootstrap.php/public changes) — syncing build/EspoCRM-$espoVersion..." -ForegroundColor Cyan
         Build-QaEspoPackage -RepoRoot $repoRoot -DestinationDir $packageDir | Out-Null
     }
     else {
@@ -257,16 +279,46 @@ try {
             $targetFull = ((& git -C $repoRoot rev-parse --verify "${TargetRef}^{commit}" 2>&1) -join '').Trim()
             if ($LASTEXITCODE -ne 0) { throw "Failed to resolve -TargetRef '$TargetRef': $targetFull" }
             $resolvedTargetSha = $targetFull.Substring(0, 10)
+
+            $dirtyInfo = Get-QaDirtyOverlayPaths -RepoRoot $repoRoot
+            $overlaid = 0
+            $syncedPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+
+            if ($dirtyInfo.HasDirty) {
+                $dirtyPreview = ($dirtyInfo.Paths | Select-Object -First 8) -join ', '
+                if ($dirtyInfo.Paths.Count -gt 8) { $dirtyPreview += ", ... (+$($dirtyInfo.Paths.Count - 8) more)" }
+                Write-Host "[WARN] Dirty working tree detected under application/, install/, or bootstrap.php ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in build/repro-live cleanly to TargetRef '$TargetRef' ($resolvedTargetSha) so uncommitted drift does not contaminate the overlay." -ForegroundColor Yellow
+                foreach ($dirtyRel in $dirtyInfo.Paths) {
+                    $destFile = Join-Path $reproInstallDir ($dirtyRel -replace '/', '\')
+                    $null = & git -C $repoRoot cat-file -e "${targetFull}:${dirtyRel}" 2>$null
+                    if ($LASTEXITCODE -eq 0) {
+                        Export-LiveReproGitBlob -RepoRootPath $repoRoot -GitSpec "${targetFull}:${dirtyRel}" -DestinationPath $destFile
+                        if ($dirtyRel -ieq 'application/Espo/Resources/defaults/config.php') {
+                            $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.UTF8Encoding]::new($false))
+                            $cfgText = $cfgText.Replace('@@version', $espoVersion)
+                            [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
+                        }
+                        [void]$syncedPaths.Add($dirtyRel)
+                        $overlaid++
+                    }
+                    elseif (Test-Path -LiteralPath $destFile -PathType Leaf) {
+                        Remove-Item -LiteralPath $destFile -Force
+                        [void]$syncedPaths.Add($dirtyRel)
+                        $overlaid++
+                    }
+                }
+            }
+
             if ($targetFull -ne $headFull) {
-                $diffLines = @(& git -C $repoRoot -c core.quotepath=false diff --name-status --no-renames $headFull $targetFull -- application/ install/ 2>&1)
+                $diffLines = @(& git -C $repoRoot -c core.quotepath=false diff --name-status --no-renames $headFull $targetFull -- application/ install/ bootstrap.php 2>&1)
                 if ($LASTEXITCODE -ne 0) { throw "git diff failed for -TargetRef '$TargetRef': $($diffLines -join ' ')" }
-                $overlaid = 0
                 foreach ($dl in $diffLines) {
                     if ([string]::IsNullOrWhiteSpace($dl)) { continue }
                     $parts = $dl -split "`t", 2
                     if ($parts.Count -lt 2) { continue }
                     $st = $parts[0].Trim().Substring(0, 1).ToUpperInvariant()
-                    $relPath = $parts[1].Trim()
+                    $relPath = $parts[1].Trim().Replace('\', '/')
+                    if ($syncedPaths.Contains($relPath)) { continue }
                     $destFile = Join-Path $reproInstallDir ($relPath -replace '/', '\')
                     if ($st -eq 'D') {
                         if (Test-Path -LiteralPath $destFile -PathType Leaf) {
@@ -275,31 +327,7 @@ try {
                         }
                     }
                     else {
-                        $destParent = Split-Path -Parent $destFile
-                        if (-not [string]::IsNullOrWhiteSpace($destParent)) {
-                            New-Item -ItemType Directory -Path $destParent -Force | Out-Null
-                        }
-                        $psi = [System.Diagnostics.ProcessStartInfo]::new()
-                        $psi.FileName = 'git'
-                        $psi.WorkingDirectory = $repoRoot
-                        $psi.UseShellExecute = $false
-                        $psi.RedirectStandardOutput = $true
-                        $psi.RedirectStandardError = $true
-                        $psi.CreateNoWindow = $true
-                        $psi.ArgumentList.Add('show')
-                        $psi.ArgumentList.Add("${targetFull}:${relPath}")
-                        $p = [System.Diagnostics.Process]::new()
-                        $p.StartInfo = $psi
-                        try {
-                            [void]$p.Start()
-                            $errTask = $p.StandardError.ReadToEndAsync()
-                            $fs = [System.IO.File]::Create($destFile)
-                            try { $p.StandardOutput.BaseStream.CopyTo($fs) } finally { $fs.Dispose() }
-                            $p.WaitForExit()
-                            $errMsg = $errTask.GetAwaiter().GetResult()
-                            if ($p.ExitCode -ne 0) { throw "git show '${targetFull}:${relPath}' failed: $errMsg" }
-                        }
-                        finally { $p.Dispose() }
+                        Export-LiveReproGitBlob -RepoRootPath $repoRoot -GitSpec "${targetFull}:${relPath}" -DestinationPath $destFile
                         if ($relPath -ieq 'application/Espo/Resources/defaults/config.php') {
                             $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.UTF8Encoding]::new($false))
                             $cfgText = $cfgText.Replace('@@version', $espoVersion)
@@ -308,7 +336,14 @@ try {
                         $overlaid++
                     }
                 }
-                Write-Host "[OVERLAY] Applied TargetRef '$TargetRef' ($($targetFull.Substring(0, 10))) onto build/repro-live ($overlaid file(s), repo untouched)." -ForegroundColor Cyan
+                $reproMetaPath = Join-Path $reproInstallDir '.qa-build-meta.json'
+                if (Test-Path -LiteralPath $reproMetaPath -PathType Leaf) {
+                    Remove-Item -LiteralPath $reproMetaPath -Force -ErrorAction SilentlyContinue
+                }
+                Write-Host "[OVERLAY] Applied TargetRef '$TargetRef' ($resolvedTargetSha) onto build/repro-live ($overlaid file(s), repo untouched)." -ForegroundColor Cyan
+            }
+            elseif ($overlaid -gt 0) {
+                Write-Host "[OVERLAY] TargetRef '$TargetRef' matches HEAD ($($headFull.Substring(0, 10))); cleaned $overlaid dirty working-tree path(s) in build/repro-live." -ForegroundColor Cyan
             }
             else {
                 Write-Host "[OVERLAY] TargetRef '$TargetRef' matches HEAD ($($headFull.Substring(0, 10)))." -ForegroundColor DarkGray

@@ -357,6 +357,58 @@ else {
         -Remediation 'Ensure C:\Windows\System32 is on PATH (required by Invoke-QaRobocopy and Windows Tester fast-path).'
 }
 
+$gitCmd = Get-Command -Name 'git.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($null -eq $gitCmd) {
+    $gitCmd = Get-Command -Name 'git' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+}
+$gitBinPath = if ($null -ne $gitCmd -and -not [string]::IsNullOrWhiteSpace($gitCmd.Source)) { $gitCmd.Source } else { $null }
+if ($gitBinPath) {
+    $gitDetail = $gitBinPath
+    $gitStatus = 'PASS'
+    $gitRemediation = ''
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $gitVerOut = @(& $gitBinPath '--version' 2>&1)
+        $gitExit = $LASTEXITCODE
+        if ($gitExit -eq 0) {
+            $gitVerLine = (@($gitVerOut) | Where-Object { -not [string]::IsNullOrWhiteSpace($_.ToString()) } | Select-Object -First 1)
+            if ($gitVerLine) {
+                $gitDetail = "$($gitVerLine.ToString().Trim()) ($gitBinPath)"
+            }
+        }
+        else {
+            $gitStatus = 'FAIL'
+            $gitDetail = "git --version failed (exit $gitExit) at $gitBinPath"
+            $gitRemediation = 'Reinstall Git for Windows and ensure a working git.exe is on PATH.'
+        }
+    }
+    catch {
+        $gitStatus = 'FAIL'
+        $gitDetail = "git --version error at ${gitBinPath}: $($_.Exception.Message)"
+        $gitRemediation = 'Reinstall Git for Windows and ensure a working git.exe is on PATH.'
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+    Add-EnvCheck `
+        -Name 'Git Binary' `
+        -Category 'toolchain' `
+        -Status $gitStatus `
+        -Value $gitDetail `
+        -Required 'git.exe (in PATH)' `
+        -Remediation $gitRemediation
+}
+else {
+    Add-EnvCheck `
+        -Name 'Git Binary' `
+        -Category 'toolchain' `
+        -Status 'FAIL' `
+        -Value 'Missing (git.exe not found in PATH)' `
+        -Required 'git.exe (in PATH)' `
+        -Remediation 'Install Git for Windows and ensure git.exe (e.g. C:\Program Files\Git\cmd) is on PATH (required by verify-change.ps1, verify-repro.ps1, run-live-repros.ps1 -TargetRef, and generate-report.ps1).'
+}
+
 if ($toolchain.MariaDbDump) {
     Add-EnvCheck `
         -Name 'MariaDB Dump Tool' `
@@ -506,6 +558,7 @@ $resultObj = [ordered]@{
         mariaDbInstallDb = $toolchain.MariaDbInstallDb
         mariaDbDump      = $toolchain.MariaDbDump
         mariaDbAdmin     = $toolchain.MariaDbAdmin
+        gitBin           = $gitBinPath
         posixToolsDir    = $toolchain.PosixTools.Dir
     }
     php       = if ($phpMeta) {
