@@ -47,6 +47,7 @@ use Espo\Core\Authentication\TwoFactor\Email\Util as TwoFactorEmailUtil;
 use Espo\Core\Binding\Binder;
 use Espo\Core\Binding\BindingProcessor;
 use Espo\Core\DataManager;
+use Espo\Core\Exceptions\Error as EspoError;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\Date;
@@ -55,7 +56,6 @@ use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\Job\Status as JobStatus;
 use Espo\Core\Job\QueueUtil;
-use Espo\Core\Mail\EmailSender;
 use Espo\Core\Mail\Sender\TransportPreparator;
 use Espo\Core\Mail\Sender\TransportPreparatorFactory;
 use Espo\Core\Mail\SmtpParams;
@@ -4842,7 +4842,13 @@ function runBug15WebhookDeactivatedApiUserExfil(
             }
         }
 
-        // Deactivate API user and clear ACL cache, then create secret Account B.
+        // Pre-queue a secret Account BEFORE deactivating the API user (simulating in-flight/queued events).
+        $preQueuedSecretName = 'BUG15_SECRET_PREQUEUED_BEFORE_DEACTIVATE';
+        $preQueuedAccount = $adminServices->get(Account::ENTITY_TYPE)->create((object) [
+            'name' => $preQueuedSecretName,
+        ], CreateParams::create())->getEntity();
+
+        // Deactivate API user and clear ACL cache, then create post-deactivation secret Account B.
         /** @var ?User $apiUserLoaded */
         $apiUserLoaded = $em->getRDBRepositoryByClass(User::class)->getById($apiUserId);
         if ($apiUserLoaded === null) {
@@ -4855,23 +4861,32 @@ function runBug15WebhookDeactivatedApiUserExfil(
         $secretAccountName = 'BUG15_SECRET_AFTER_DEACTIVATE_ACCOUNT';
         $secretAccount = $adminServices->get(Account::ENTITY_TYPE)->create((object) [
             'name' => $secretAccountName,
-        ], CreateParams::create());
+        ], CreateParams::create())->getEntity();
 
         $afterDeactivateDeliveries = $runQueueForFreshCron();
+        $exfiltratedPreQueued = false;
         $exfiltratedSecret = false;
         foreach ($afterDeactivateDeliveries as $d) {
+            if (str_contains($d['payloadJson'], $preQueuedSecretName)) {
+                $exfiltratedPreQueued = true;
+            }
             if (str_contains($d['payloadJson'], $secretAccountName)) {
                 $exfiltratedSecret = true;
             }
         }
 
-        $queueRow = $em->getSqlExecutor()
-            ->execute(
-                "SELECT status FROM webhook_queue_item WHERE webhook_id = '{$webhookId}'"
-                . " AND target_id = '{$secretAccount->getId()}' AND deleted = 0 ORDER BY number DESC LIMIT 1"
-            )
-            ->fetch(\PDO::FETCH_ASSOC);
-        $secretQueueStatus = is_array($queueRow) && isset($queueRow['status']) ? (string) $queueRow['status'] : 'deleted';
+        $fetchQueueStatus = static function (string $targetId) use ($em, $webhookId): string {
+            $queueRow = $em->getSqlExecutor()
+                ->execute(
+                    "SELECT status FROM webhook_queue_item WHERE webhook_id = '{$webhookId}'"
+                    . " AND target_id = '{$targetId}' AND deleted = 0 ORDER BY number DESC LIMIT 1"
+                )
+                ->fetch(\PDO::FETCH_ASSOC);
+
+            return is_array($queueRow) && isset($queueRow['status']) ? (string) $queueRow['status'] : 'deleted';
+        };
+        $preQueuedStatus = $fetchQueueStatus($preQueuedAccount->getId());
+        $secretQueueStatus = $fetchQueueStatus($secretAccount->getId());
     } finally {
         // Disable webhook so subsequent tests creating Accounts do not enqueue unrelated webhook items.
         // Guard existence and catch NotFound in case a fix drops/deletes deactivated users' webhooks.
@@ -4884,11 +4899,15 @@ function runBug15WebhookDeactivatedApiUserExfil(
         }
     }
 
+    $blockedStatuses = ['deleted', WebhookQueueItem::STATUS_FAILED];
     if (!$controlDelivered) {
         $status = 'ERROR';
-    } elseif ($exfiltratedSecret) {
+    } elseif ($exfiltratedPreQueued || $exfiltratedSecret) {
         $status = 'REPRODUCED';
-    } elseif ($secretQueueStatus !== WebhookQueueItem::STATUS_SUCCESS) {
+    } elseif (
+        in_array($preQueuedStatus, $blockedStatuses, true)
+        && in_array($secretQueueStatus, $blockedStatuses, true)
+    ) {
         $status = 'FIXED';
     } else {
         $status = 'ERROR';
@@ -4898,20 +4917,26 @@ function runBug15WebhookDeactivatedApiUserExfil(
         'bugId' => BUG_15_ID,
         'status' => $status,
         'expected' => 'Active API user receives Account.create webhook (positive control), while deactivating '
-            . 'the API user stops Webhook\\Queue from delivering subsequent secret Accounts.',
+            . 'the API user stops Webhook\\Queue from delivering BOTH pre-queued and post-deactivation secret '
+            . 'Accounts and purges/fails their queue items (not stuck Pending).',
         'actual' => sprintf(
-            'controlDelivered=%s (count=%d); afterDeactivate: exfiltratedSecret=%s (count=%d, queueStatus=%s).',
+            'controlDelivered=%s (count=%d); afterDeactivate: preQueuedExfil=%s (status=%s), '
+            . 'postDeactivateExfil=%s (status=%s, deliveries=%d).',
             $controlDelivered ? 'YES' : 'NO',
             count($controlDeliveries),
+            $exfiltratedPreQueued ? 'YES' : 'NO',
+            $preQueuedStatus,
             $exfiltratedSecret ? 'YES' : 'NO',
-            count($afterDeactivateDeliveries),
             $secretQueueStatus,
+            count($afterDeactivateDeliveries),
         ),
         'evidence' => [
             'apiUserId' => $apiUserId,
             'webhookId' => $webhookId,
             'controlDelivered' => $controlDelivered,
             'controlDeliveryCount' => count($controlDeliveries),
+            'exfiltratedPreQueued' => $exfiltratedPreQueued,
+            'preQueuedStatus' => $preQueuedStatus,
             'exfiltratedSecret' => $exfiltratedSecret,
             'afterDeactivateDeliveryCount' => count($afterDeactivateDeliveries),
             'secretQueueStatus' => $secretQueueStatus,
@@ -5023,13 +5048,9 @@ function runBug16RemindersDeactivatedAndRevokedAclLeak(
         ]);
     }
 
-    /** @var Config $rootConfig */
-    $rootConfig = $setupApp->getContainer()->getByClass(Config::class);
-    $prevUseWebSocket = (bool) $rootConfig->get('useWebSocket', false);
-    /** @var ConfigWriter $configWriter */
-    $configWriter = $setupApp->getInjectableFactory()->create(ConfigWriter::class);
-    $configWriter->set('useWebSocket', true);
-    $configWriter->save();
+    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug16-system@example.com', [
+        'useWebSocket' => true,
+    ]);
 
     $receivedByUser = [];
     $emailReceivedByAddress = [];
@@ -5069,45 +5090,20 @@ function runBug16RemindersDeactivatedAndRevokedAclLeak(
             }
         }
 
-        // Channel 2: SendEmailReminders -> EmailReminder (outbound email reminders).
-        $recordingEmailSender = new class () extends EmailSender {
-            /** @var list<array{to: list<string>, subject: string, body: string}> */
-            public array $sent = [];
-
-            public function __construct() {}
-
-            public function send(Email $email): void
-            {
-                $this->sent[] = [
-                    'to' => array_values($email->getToAddressList()),
-                    'subject' => (string) ($email->getSubject() ?? ''),
-                    'body' => (string) ($email->getBody() ?? ''),
-                ];
-            }
-        };
-
-        $emailCronParams = new ApplicationParams(
-            noErrorHandler: $applicationParams->noErrorHandler,
-            binding: new class ($recordingEmailSender) implements BindingProcessor {
-                public function __construct(private EmailSender $sender) {}
-
-                public function process(Binder $binder): void
-                {
-                    $binder->bindInstance(EmailSender::class, $this->sender);
-                }
-            },
-        );
-        $emailCronApp = new Application($emailCronParams);
+        // Channel 2: SendEmailReminders -> EmailReminder -> real EmailSender -> real Sender -> TransportInterface capture.
+        $smtpCapture = reproCreateSmtpCapture($applicationParams);
+        $emailCronApp = new Application($smtpCapture['params']);
         $emailCronApp->setupSystemUser();
 
         /** @var SendEmailReminders $emailJob */
         $emailJob = $emailCronApp->getInjectableFactory()->create(SendEmailReminders::class);
         $emailJob->run();
 
-        foreach ($recordingEmailSender->sent as $mail) {
+        foreach (($smtpCapture['getDeliveries'])() as $mail) {
             if (
                 !str_contains($mail['subject'], $secretMeetingName)
-                && !str_contains($mail['body'], $secretMeetingName)
+                && !str_contains($mail['htmlBody'], $secretMeetingName)
+                && !str_contains($mail['textBody'], $secretMeetingName)
             ) {
                 continue;
             }
@@ -5116,8 +5112,7 @@ function runBug16RemindersDeactivatedAndRevokedAclLeak(
             }
         }
     } finally {
-        $configWriter->set('useWebSocket', $prevUseWebSocket);
-        $configWriter->save();
+        $restoreSmtp();
     }
 
     $popupControlReceived = isset($receivedByUser[$authorizedUser->getId()]);
@@ -5352,67 +5347,116 @@ function runBug17EmailPhoneScalarWipeAndAclBypass(
     $ceoEmailAfterArrayControl = $arrayControlRowExists ? (int) $rawArrayControl : -1;
     $arrayAclControlPassed = $arrayControlRowExists && $ceoEmailAfterArrayControl === 0;
 
-    // Sub-check B1 (storePrimaryNotEmpty): scalar emailAddressIsOptedOut & phoneNumberIsInvalid on create.
+    // Positive control: low-priv user CAN toggle all 4 scalar flags on their OWN exclusive Lead.
+    $ownLeadEmail = 'bug17-own-lead@example.com';
+    $ownLeadPhone = '+15550170088';
+    $ownLead = $lowLeadSvc->create((object) [
+        'firstName' => 'Bug17',
+        'lastName' => 'OwnScalarControl',
+        'assignedUserId' => $lowUser->getId(),
+        'emailAddress' => $ownLeadEmail,
+        'phoneNumber' => $ownLeadPhone,
+    ], CreateParams::create()->withSkipDuplicateCheck())->getEntity();
+    $lowLeadSvc->update($ownLead->getId(), (object) [
+        'emailAddressIsOptedOut' => true,
+        'emailAddressIsInvalid' => true,
+        'phoneNumberIsOptedOut' => true,
+        'phoneNumberIsInvalid' => true,
+    ], UpdateParams::create());
+
+    $ownEmailRow = $em->getSqlExecutor()
+        ->execute("SELECT opt_out, invalid FROM email_address WHERE lower = '{$ownLeadEmail}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $ownPhoneRow = $em->getSqlExecutor()
+        ->execute("SELECT opt_out, invalid FROM phone_number WHERE name = '{$ownLeadPhone}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $ownScalarPositivePassed = is_array($ownEmailRow)
+        && (int) $ownEmailRow['opt_out'] === 1
+        && (int) $ownEmailRow['invalid'] === 1
+        && is_array($ownPhoneRow)
+        && (int) $ownPhoneRow['opt_out'] === 1
+        && (int) $ownPhoneRow['invalid'] === 1;
+
+    // Sub-check B1 (storePrimaryNotEmpty): all 4 scalar flags on create against unreadable CEO Contact.
     $lowLeadSvc->create((object) [
         'firstName' => 'Bug17',
         'lastName' => 'ScalarBypass',
         'assignedUserId' => $lowUser->getId(),
         'emailAddress' => $ceoEmail,
         'emailAddressIsOptedOut' => true,
+        'emailAddressIsInvalid' => true,
         'phoneNumber' => $ceoPhone,
+        'phoneNumberIsOptedOut' => true,
         'phoneNumberIsInvalid' => true,
     ], CreateParams::create()->withSkipDuplicateCheck());
 
-    $rawScalarEmail = $em->getSqlExecutor()
-        ->execute("SELECT opt_out FROM email_address WHERE lower = '{$ceoEmail}' AND deleted = 0")
-        ->fetchColumn();
-    $rawScalarPhone = $em->getSqlExecutor()
-        ->execute("SELECT invalid FROM phone_number WHERE name = '{$ceoPhone}' AND deleted = 0")
-        ->fetchColumn();
-    $b1RowsExist = $rawScalarEmail !== false && $rawScalarPhone !== false;
-    $ceoEmailOptOutAfterScalar = $rawScalarEmail !== false ? (int) $rawScalarEmail : -1;
-    $ceoPhoneInvalidAfterScalar = $rawScalarPhone !== false ? (int) $rawScalarPhone : -1;
-    $scalarCreateAclBypassed = $ceoEmailOptOutAfterScalar === 1 || $ceoPhoneInvalidAfterScalar === 1;
+    $b1EmailRow = $em->getSqlExecutor()
+        ->execute("SELECT opt_out, invalid FROM email_address WHERE lower = '{$ceoEmail}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $b1PhoneRow = $em->getSqlExecutor()
+        ->execute("SELECT opt_out, invalid FROM phone_number WHERE name = '{$ceoPhone}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $b1RowsExist = is_array($b1EmailRow) && is_array($b1PhoneRow);
+    $ceoEmailOptOutAfterScalar = is_array($b1EmailRow) ? (int) $b1EmailRow['opt_out'] : -1;
+    $ceoEmailInvalidAfterScalar = is_array($b1EmailRow) ? (int) $b1EmailRow['invalid'] : -1;
+    $ceoPhoneOptOutAfterScalar = is_array($b1PhoneRow) ? (int) $b1PhoneRow['opt_out'] : -1;
+    $ceoPhoneInvalidAfterScalar = is_array($b1PhoneRow) ? (int) $b1PhoneRow['invalid'] : -1;
+    $scalarCreateAclBypassed = $ceoEmailOptOutAfterScalar === 1
+        || $ceoEmailInvalidAfterScalar === 1
+        || $ceoPhoneOptOutAfterScalar === 1
+        || $ceoPhoneInvalidAfterScalar === 1;
 
     // Sub-check B2 (storePrimaryNotChanged): existing Lead already holds CEO #2's email & phone;
-    // low-priv user updates ONLY scalar flags (without changing emailAddress/phoneNumber).
+    // low-priv user updates ALL 4 scalar flags (without changing emailAddress/phoneNumber).
     $existingLead = $lowLeadSvc->create((object) [
         'firstName' => 'Bug17',
         'lastName' => 'ExistingForNotChanged',
         'assignedUserId' => $lowUser->getId(),
         'emailAddress' => $ceoEmail2,
         'phoneNumber' => $ceoPhone2,
-    ], CreateParams::create()->withSkipDuplicateCheck());
+    ], CreateParams::create()->withSkipDuplicateCheck())->getEntity();
 
-    $rawB2InitEmail = $em->getSqlExecutor()
-        ->execute("SELECT opt_out FROM email_address WHERE lower = '{$ceoEmail2}' AND deleted = 0")
-        ->fetchColumn();
-    $rawB2InitPhone = $em->getSqlExecutor()
-        ->execute("SELECT invalid FROM phone_number WHERE name = '{$ceoPhone2}' AND deleted = 0")
-        ->fetchColumn();
-    $setupB2Valid = $rawB2InitEmail !== false && (int) $rawB2InitEmail === 0
-        && $rawB2InitPhone !== false && (int) $rawB2InitPhone === 0;
+    $b2InitEmailRow = $em->getSqlExecutor()
+        ->execute("SELECT opt_out, invalid FROM email_address WHERE lower = '{$ceoEmail2}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $b2InitPhoneRow = $em->getSqlExecutor()
+        ->execute("SELECT opt_out, invalid FROM phone_number WHERE name = '{$ceoPhone2}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $setupB2Valid = is_array($b2InitEmailRow)
+        && (int) $b2InitEmailRow['opt_out'] === 0
+        && (int) $b2InitEmailRow['invalid'] === 0
+        && is_array($b2InitPhoneRow)
+        && (int) $b2InitPhoneRow['opt_out'] === 0
+        && (int) $b2InitPhoneRow['invalid'] === 0;
 
     $lowLeadSvc->update($existingLead->getId(), (object) [
         'emailAddressIsOptedOut' => true,
+        'emailAddressIsInvalid' => true,
+        'phoneNumberIsOptedOut' => true,
         'phoneNumberIsInvalid' => true,
     ], UpdateParams::create());
 
-    $rawUpdateEmail = $em->getSqlExecutor()
-        ->execute("SELECT opt_out FROM email_address WHERE lower = '{$ceoEmail2}' AND deleted = 0")
-        ->fetchColumn();
-    $rawUpdatePhone = $em->getSqlExecutor()
-        ->execute("SELECT invalid FROM phone_number WHERE name = '{$ceoPhone2}' AND deleted = 0")
-        ->fetchColumn();
-    $b2RowsExist = $rawUpdateEmail !== false && $rawUpdatePhone !== false;
-    $ceoEmail2OptOutAfterUpdate = $rawUpdateEmail !== false ? (int) $rawUpdateEmail : -1;
-    $ceoPhone2InvalidAfterUpdate = $rawUpdatePhone !== false ? (int) $rawUpdatePhone : -1;
-    $scalarUpdateAclBypassed = $ceoEmail2OptOutAfterUpdate === 1 || $ceoPhone2InvalidAfterUpdate === 1;
+    $b2EmailRow = $em->getSqlExecutor()
+        ->execute("SELECT opt_out, invalid FROM email_address WHERE lower = '{$ceoEmail2}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $b2PhoneRow = $em->getSqlExecutor()
+        ->execute("SELECT opt_out, invalid FROM phone_number WHERE name = '{$ceoPhone2}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $b2RowsExist = is_array($b2EmailRow) && is_array($b2PhoneRow);
+    $ceoEmail2OptOutAfterUpdate = is_array($b2EmailRow) ? (int) $b2EmailRow['opt_out'] : -1;
+    $ceoEmail2InvalidAfterUpdate = is_array($b2EmailRow) ? (int) $b2EmailRow['invalid'] : -1;
+    $ceoPhone2OptOutAfterUpdate = is_array($b2PhoneRow) ? (int) $b2PhoneRow['opt_out'] : -1;
+    $ceoPhone2InvalidAfterUpdate = is_array($b2PhoneRow) ? (int) $b2PhoneRow['invalid'] : -1;
+    $scalarUpdateAclBypassed = $ceoEmail2OptOutAfterUpdate === 1
+        || $ceoEmail2InvalidAfterUpdate === 1
+        || $ceoPhone2OptOutAfterUpdate === 1
+        || $ceoPhone2InvalidAfterUpdate === 1;
 
     if (
         !$setupAValid
         || !$afterARowsExist
         || !$arrayAclControlPassed
+        || !$ownScalarPositivePassed
         || !$b1RowsExist
         || !$setupB2Valid
         || !$b2RowsExist
@@ -5427,19 +5471,24 @@ function runBug17EmailPhoneScalarWipeAndAclBypass(
     return [
         'bugId' => BUG_17_ID,
         'status' => $status,
-        'expected' => 'Benign scalar emailAddress/phoneNumber PUT preserves existing opt_out=1/invalid=1 flags, '
-            . 'and low-priv user cannot flip unreadable CEO Contact email/phone flags via scalar attributes '
-            . 'in either storePrimaryNotEmpty (create) or storePrimaryNotChanged (flag-only update).',
+        'expected' => 'Benign scalar emailAddress/phoneNumber PUT preserves existing opt_out=1/invalid=1 flags; '
+            . 'authorized user can toggle all 4 scalar flags on their own Lead (positive control); and low-priv '
+            . 'user cannot flip any of the 4 scalar flags on unreadable CEO Contacts in either create or update.',
         'actual' => sprintf(
-            'SubCheckA(scalarWipe): emailWiped=%s, phoneWiped=%s; SubCheckB1(create): '
-            . 'arrayControlBlocked=%s, ceoEmailOptOut=%d, ceoPhoneInvalid=%d; '
-            . 'SubCheckB2(updateNotChanged): ceo2EmailOptOut=%d, ceo2PhoneInvalid=%d.',
+            'SubCheckA(scalarWipe): emailWiped=%s, phoneWiped=%s; ownScalarControl=%s, arrayControlBlocked=%s; '
+            . 'SubCheckB1(create): email[opt=%d,inv=%d], phone[opt=%d,inv=%d]; '
+            . 'SubCheckB2(updateNotChanged): email[opt=%d,inv=%d], phone[opt=%d,inv=%d].',
             $emailWiped ? 'YES' : 'NO',
             $phoneWiped ? 'YES' : 'NO',
+            $ownScalarPositivePassed ? 'YES' : 'NO',
             $arrayAclControlPassed ? 'YES' : 'NO',
             $ceoEmailOptOutAfterScalar,
+            $ceoEmailInvalidAfterScalar,
+            $ceoPhoneOptOutAfterScalar,
             $ceoPhoneInvalidAfterScalar,
             $ceoEmail2OptOutAfterUpdate,
+            $ceoEmail2InvalidAfterUpdate,
+            $ceoPhone2OptOutAfterUpdate,
             $ceoPhone2InvalidAfterUpdate,
         ),
         'evidence' => [
@@ -5449,12 +5498,17 @@ function runBug17EmailPhoneScalarWipeAndAclBypass(
             'phoneAfterA' => $phoneAfterA,
             'emailWiped' => $emailWiped,
             'phoneWiped' => $phoneWiped,
+            'ownScalarPositivePassed' => $ownScalarPositivePassed,
             'arrayAclControlPassed' => $arrayAclControlPassed,
             'ceoEmailOptOutAfterScalar' => $ceoEmailOptOutAfterScalar,
+            'ceoEmailInvalidAfterScalar' => $ceoEmailInvalidAfterScalar,
+            'ceoPhoneOptOutAfterScalar' => $ceoPhoneOptOutAfterScalar,
             'ceoPhoneInvalidAfterScalar' => $ceoPhoneInvalidAfterScalar,
             'scalarCreateAclBypassed' => $scalarCreateAclBypassed,
             'setupB2Valid' => $setupB2Valid,
             'ceoEmail2OptOutAfterUpdate' => $ceoEmail2OptOutAfterUpdate,
+            'ceoEmail2InvalidAfterUpdate' => $ceoEmail2InvalidAfterUpdate,
+            'ceoPhone2OptOutAfterUpdate' => $ceoPhone2OptOutAfterUpdate,
             'ceoPhone2InvalidAfterUpdate' => $ceoPhone2InvalidAfterUpdate,
             'scalarUpdateAclBypassed' => $scalarUpdateAclBypassed,
         ],
@@ -5499,6 +5553,9 @@ function runBug18LinkCheckParentTypeChangeBypass(
             Account::ENTITY_TYPE => [
                 Table::ACTION_READ => Table::LEVEL_ALL,
             ],
+            CaseObj::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
             Opportunity::ENTITY_TYPE => [
                 Table::ACTION_READ => Table::LEVEL_NO,
                 Table::ACTION_EDIT => Table::LEVEL_NO,
@@ -5511,7 +5568,7 @@ function runBug18LinkCheckParentTypeChangeBypass(
     $lowServices = $lowApp->getContainer()->get('recordServiceContainer');
     $taskSvc = $lowServices->get(Task::ENTITY_TYPE);
 
-    // Positive control: direct create with parentType=Opportunity + parentId=secretOppId MUST throw Forbidden.
+    // Positive control 1: direct create with parentType=Opportunity + parentId=secretOppId MUST throw Forbidden.
     $directCreateBlocked = false;
     try {
         $taskSvc->create((object) [
@@ -5523,20 +5580,38 @@ function runBug18LinkCheckParentTypeChangeBypass(
         $directCreateBlocked = true;
     }
 
-    // Create a decoy readable Account sharing the same ID as $secretOppId (separate tables),
-    // then create Task pointing parentType=Account, parentId=$secretOppId, and update ONLY
-    // parentType -> Opportunity so isAttributeChanged('parentId') is false.
+    // Seed decoy readable Account & readable Case sharing $secretOppId (separate tables).
     $em->createEntity(Account::ENTITY_TYPE, [
         'id' => $secretOppId,
         'name' => 'BUG18 Decoy Readable Account',
+    ]);
+    $em->createEntity(CaseObj::ENTITY_TYPE, [
+        'id' => $secretOppId,
+        'name' => 'BUG18 Readable Case Control',
     ]);
     $victimTask = $taskSvc->create((object) [
         'name' => 'BUG18 ParentType Pivot Task',
         'parentType' => Account::ENTITY_TYPE,
         'parentId' => $secretOppId,
-    ], CreateParams::create());
+    ], CreateParams::create())->getEntity();
     $victimTaskId = $victimTask->getId();
 
+    // Positive control 2: legitimate parentType-only change to readable Case sharing $secretOppId MUST succeed
+    // (guards against an over-broad fix that rejects every parentType change unconditionally).
+    $readablePivotSucceeded = false;
+    try {
+        $taskSvc->update($victimTaskId, (object) [
+            'parentType' => CaseObj::ENTITY_TYPE,
+        ], UpdateParams::create());
+        $dbAfterReadable = (string) $em->getSqlExecutor()
+            ->execute("SELECT parent_type FROM task WHERE id = '{$victimTaskId}'")
+            ->fetchColumn();
+        $readablePivotSucceeded = $dbAfterReadable === CaseObj::ENTITY_TYPE;
+    } catch (Forbidden) {
+        $readablePivotSucceeded = false;
+    }
+
+    // Bug check: unauthorized parentType-only pivot from Case -> unreadable Opportunity (parentId unchanged).
     $pivotBlocked = false;
     try {
         $taskSvc->update($victimTaskId, (object) [
@@ -5557,11 +5632,11 @@ function runBug18LinkCheckParentTypeChangeBypass(
         ->execute("SELECT parent_type FROM task WHERE id = '{$victimTaskId}'")
         ->fetchColumn();
 
-    if (!$directCreateBlocked) {
+    if (!$directCreateBlocked || !$readablePivotSucceeded) {
         $status = 'ERROR';
     } elseif (!$pivotBlocked && $dbParentType === Opportunity::ENTITY_TYPE) {
         $status = 'REPRODUCED';
-    } elseif ($pivotBlocked && $dbParentType === Account::ENTITY_TYPE) {
+    } elseif ($pivotBlocked && $dbParentType === CaseObj::ENTITY_TYPE) {
         $status = 'FIXED';
     } else {
         $status = 'ERROR';
@@ -5570,12 +5645,14 @@ function runBug18LinkCheckParentTypeChangeBypass(
     return [
         'bugId' => BUG_18_ID,
         'status' => $status,
-        'expected' => 'Direct linking to unreadable Opportunity throws Forbidden (positive control), and '
-            . 'updating only Task.parentType to Opportunity while reusing parentId also throws Forbidden '
-            . 'without disclosing secret parentName.',
+        'expected' => 'Direct linking to unreadable Opportunity throws Forbidden and parentType-only change '
+            . 'to a readable Case succeeds (positive controls), while updating only Task.parentType to '
+            . 'unreadable Opportunity throws Forbidden without disclosing secret parentName.',
         'actual' => sprintf(
-            'directCreateBlocked=%s; parentTypeOnlyPivotBlocked=%s, dbParentType=%s, disclosedParentName=%s.',
+            'directCreateBlocked=%s, readablePivotSucceeded=%s; unauthPivotBlocked=%s, dbParentType=%s, '
+            . 'disclosedParentName=%s.',
             $directCreateBlocked ? 'YES' : 'NO',
+            $readablePivotSucceeded ? 'YES' : 'NO',
             $pivotBlocked ? 'YES' : 'NO',
             $dbParentType,
             $disclosedParentName ?? 'null',
@@ -5584,6 +5661,7 @@ function runBug18LinkCheckParentTypeChangeBypass(
             'secretOppId' => $secretOppId,
             'victimTaskId' => $victimTaskId,
             'directCreateBlocked' => $directCreateBlocked,
+            'readablePivotSucceeded' => $readablePivotSucceeded,
             'pivotBlocked' => $pivotBlocked,
             'dbParentType' => $dbParentType,
             'disclosedParentName' => $disclosedParentName,
@@ -5635,14 +5713,28 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
         ], CreateParams::create());
         $pipelineId = $pipeline->getId();
 
+        $fetchStageOrderMap = static function () use ($em, $pipelineId): array {
+            $rows = $em->getSqlExecutor()
+                ->execute(
+                    "SELECT id, `order` FROM pipeline_stage WHERE pipeline_id = '{$pipelineId}'"
+                    . " AND deleted = 0 ORDER BY `order` ASC, id ASC"
+                )
+                ->fetchAll(\PDO::FETCH_ASSOC);
+            /** @var array<string, int> $map */
+            $map = [];
+            foreach ($rows as $row) {
+                if (is_array($row) && isset($row['id'], $row['order'])) {
+                    $map[(string) $row['id']] = (int) $row['order'];
+                }
+            }
+
+            return $map;
+        };
+
         // Pipeline::create() for Opportunity auto-populates its default stages; if none were auto-created,
         // seed 6 stages explicitly so the cascade-delete + restore order check is always non-vacuous.
-        $initialOrderRows = $em->getSqlExecutor()
-            ->execute(
-                "SELECT `order` FROM pipeline_stage WHERE pipeline_id = '{$pipelineId}' AND deleted = 0 ORDER BY `order` ASC"
-            )
-            ->fetchAll(\PDO::FETCH_COLUMN);
-        if (count($initialOrderRows) < 4) {
+        $stageOrderMapBefore = $fetchStageOrderMap();
+        if (count($stageOrderMapBefore) < 4) {
             foreach ([0, 1, 2, 3, 4, 5] as $ord) {
                 $stageSvc->create((object) [
                     PipelineStage::ATTR_PIPELINE_ID => $pipelineId,
@@ -5651,16 +5743,14 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
                     PipelineStage::FIELD_ORDER => $ord,
                 ], CreateParams::create());
             }
-            $initialOrderRows = $em->getSqlExecutor()
-                ->execute(
-                    "SELECT `order` FROM pipeline_stage WHERE pipeline_id = '{$pipelineId}' AND deleted = 0 ORDER BY `order` ASC"
-                )
-                ->fetchAll(\PDO::FETCH_COLUMN);
+            $stageOrderMapBefore = $fetchStageOrderMap();
         }
-        $expectedOrders = array_map(static fn (mixed $v): int => (int) $v, $initialOrderRows);
+        $expectedStageIds = array_keys($stageOrderMapBefore);
+        $expectedOrders = array_values($stageOrderMapBefore);
         $expectedStageCount = count($expectedOrders);
 
-        $containsPipelineInFreshProcess = static function () use ($applicationParams, $pipelineId): bool {
+        /** @return ?list<string> */
+        $getCachedStageIdsInFreshProcess = static function () use ($applicationParams, $pipelineId): ?array {
             $freshApp = new Application($applicationParams);
             $freshApp->setupSystemUser();
             /** @var PipelineDataProvider $provider */
@@ -5668,14 +5758,15 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
             $byEntity = $provider->get();
             foreach ($byEntity[Opportunity::ENTITY_TYPE] ?? [] as $pData) {
                 if ($pData->id === $pipelineId) {
-                    return true;
+                    return array_values(array_map(static fn ($s): string => $s->id, $pData->stages));
                 }
             }
 
-            return false;
+            return null;
         };
 
-        $inCacheBeforeDelete = $containsPipelineInFreshProcess();
+        $cachedStageIdsBeforeDelete = $getCachedStageIdsInFreshProcess();
+        $inCacheBeforeDelete = $cachedStageIdsBeforeDelete === $expectedStageIds;
 
         // Soft-delete Pipeline (cascades to PipelineStages) -> verify removed from cache, then restoreDeleted().
         $pipelineSvc->delete($pipelineId, DeleteParams::create());
@@ -5683,18 +5774,14 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
             ->execute("SELECT COUNT(*) FROM pipeline_stage WHERE pipeline_id = '{$pipelineId}' AND deleted = 1")
             ->fetchColumn();
         // Warm fresh cache while deleted so stale cache after restore is observable.
-        $inCacheWhileDeleted = $containsPipelineInFreshProcess();
+        $inCacheWhileDeleted = $getCachedStageIdsInFreshProcess() !== null;
 
         $pipelineSvc->restoreDeleted($pipelineId);
 
-        $rows = $em->getSqlExecutor()
-            ->execute(
-                "SELECT `order` FROM pipeline_stage WHERE pipeline_id = '{$pipelineId}' AND deleted = 0 ORDER BY `order` ASC"
-            )
-            ->fetchAll(\PDO::FETCH_COLUMN);
-        $ordersAfterRestore = array_map(static fn (mixed $v): int => (int) $v, $rows);
-
-        $inCacheAfterRestore = $containsPipelineInFreshProcess();
+        $stageOrderMapAfter = $fetchStageOrderMap();
+        $ordersAfterRestore = array_values($stageOrderMapAfter);
+        $cachedStageIdsAfterRestore = $getCachedStageIdsInFreshProcess();
+        $inCacheAfterRestore = $cachedStageIdsAfterRestore === $expectedStageIds;
     } finally {
         if ($prevPipelinesEnabled === null) {
             $rootMetadata->delete('scopes', Opportunity::ENTITY_TYPE, ['pipelines']);
@@ -5705,7 +5792,7 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
         $rootDataManager->clearCache();
     }
 
-    $ordersIntact = $ordersAfterRestore === $expectedOrders;
+    $ordersIntact = $stageOrderMapAfter === $stageOrderMapBefore;
     $cacheFresh = $inCacheAfterRestore;
 
     if (!$inCacheBeforeDelete || $expectedStageCount < 4 || $deletedStagesCount !== $expectedStageCount || $inCacheWhileDeleted) {
@@ -5719,27 +5806,30 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
     return [
         'bugId' => BUG_19_ID,
         'status' => $status,
-        'expected' => 'Restoring a soft-deleted multi-stage Pipeline preserves stage orders ['
+        'expected' => 'Restoring a soft-deleted multi-stage Pipeline preserves exact stage-ID->order mapping ['
             . implode(',', $expectedOrders)
-            . '] and refreshes PipelineDataProvider cache so fresh processes see the restored Pipeline.',
+            . '] and refreshes PipelineDataProvider cache with all restored stages in identical order.',
         'actual' => sprintf(
-            'inCacheBefore=%s, stageCount=%d, deletedStages=%d, inCacheWhileDeleted=%s; afterRestore: orders=[%s], '
-            . 'inCacheFreshProcess=%s.',
+            'inCacheBefore=%s, stageCount=%d, deletedStages=%d, inCacheWhileDeleted=%s; afterRestore: '
+            . 'stageMapIntact=%s (orders=[%s]), cachedStagesMatch=%s (cachedCount=%d).',
             $inCacheBeforeDelete ? 'YES' : 'NO',
             $expectedStageCount,
             $deletedStagesCount,
             $inCacheWhileDeleted ? 'YES' : 'NO',
+            $ordersIntact ? 'YES' : 'NO',
             implode(',', $ordersAfterRestore),
             $inCacheAfterRestore ? 'YES' : 'NO',
+            $cachedStageIdsAfterRestore !== null ? count($cachedStageIdsAfterRestore) : 0,
         ),
         'evidence' => [
             'pipelineId' => $pipelineId,
             'inCacheBeforeDelete' => $inCacheBeforeDelete,
-            'expectedOrders' => $expectedOrders,
+            'stageOrderMapBefore' => $stageOrderMapBefore,
             'deletedStagesCount' => $deletedStagesCount,
             'inCacheWhileDeleted' => $inCacheWhileDeleted,
-            'ordersAfterRestore' => $ordersAfterRestore,
+            'stageOrderMapAfter' => $stageOrderMapAfter,
             'ordersIntact' => $ordersIntact,
+            'cachedStageIdsAfterRestore' => $cachedStageIdsAfterRestore,
             'inCacheAfterRestore' => $inCacheAfterRestore,
         ],
         'sourceFile' => $sourceFile,
@@ -5839,21 +5929,30 @@ function runBug20ImportRunIdleCreatedBySystem(
         ->run();
     $idleImportId = $idleResult->getId();
 
-    /** @var ?JobEntity $queuedJob */
-    $queuedJob = $em->getRDBRepositoryByClass(JobEntity::class)
-        ->where([
-            'className' => ImportRunIdleJob::class,
-            'status' => JobStatus::PENDING,
-        ])
-        ->order('createdAt', 'DESC')
-        ->findOne();
+    $findPendingRunIdleJobData = static function (?string $targetImportId) use ($em): stdClass {
+        if ($targetImportId === null || $targetImportId === '') {
+            throw new RuntimeException('BUG-20 setup failed: idle ImportResult returned empty importId.');
+        }
+        $rows = $em->getSqlExecutor()
+            ->execute(
+                "SELECT id, data FROM job WHERE class_name = 'Espo\\\\Tools\\\\Import\\\\Jobs\\\\RunIdle'"
+                . " AND status = 'Pending' AND deleted = 0 ORDER BY number DESC"
+            )
+            ->fetchAll(\PDO::FETCH_ASSOC);
+        foreach ($rows as $jr) {
+            if (!is_array($jr)) {
+                continue;
+            }
+            $dec = json_decode((string) ($jr['data'] ?? ''), false);
+            if ($dec instanceof stdClass && isset($dec->importId) && (string) $dec->importId === $targetImportId) {
+                return $dec;
+            }
+        }
 
-    if ($queuedJob === null) {
-        throw new RuntimeException("BUG-20 setup failed: no pending RunIdle job queued for import {$idleImportId}.");
-    }
+        throw new RuntimeException("BUG-20 setup failed: no pending RunIdle job queued for import {$targetImportId}.");
+    };
 
-    $rawJobData = $queuedJob->get('data');
-    $jobDataObj = $rawJobData instanceof stdClass ? $rawJobData : (object) [];
+    $jobDataObj = $findPendingRunIdleJobData($idleImportId);
 
     $cronApp = new Application($applicationParams);
     $cronApp->setupSystemUser();
@@ -5880,12 +5979,49 @@ function runBug20ImportRunIdleCreatedBySystem(
         }
     }
 
+    // Bug check B (ACTION_UPDATE): idle update of the existing $syncName Template via Import\Jobs\RunIdle
+    // must stamp modified_by_id = $ownUserId (not 'system').
+    $updatedBody = 'BUG20_IDLE_UPDATED_BODY';
+    $idleUpdAtt = reproCreateCsvAttachment(
+        $userEm,
+        'bug20-idle-update.csv',
+        "name,entityType,body\n{$syncName},Account,{$updatedBody}\n",
+    );
+    $idleUpdResult = $userApp->getInjectableFactory()->create(ImportTool::class)
+        ->setEntityType(Template::ENTITY_TYPE)
+        ->setAttributeList(['name', 'entityType', 'body'])
+        ->setAttachmentId($idleUpdAtt->getId())
+        ->setParams(
+            ImportParams::create()
+                ->withAction(ImportParams::ACTION_UPDATE)
+                ->withUpdateBy([0])
+                ->withHeaderRow(true)
+                ->withSkipDuplicateChecking(true)
+                ->withIdleMode(true)
+        )
+        ->setUser($ownLoggedInUser)
+        ->run();
+    $idleUpdateImportId = $idleUpdResult->getId();
+
+    $updJobDataObj = $findPendingRunIdleJobData($idleUpdateImportId);
+
+    $cronAppUpd = new Application($applicationParams);
+    $cronAppUpd->setupSystemUser();
+    $cronAppUpd->getInjectableFactory()->create(ImportRunIdleJob::class)->run(JobData::create($updJobDataObj));
+
+    $updRow = $em->getSqlExecutor()
+        ->execute("SELECT body, modified_by_id FROM template WHERE id = '{$syncId}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $idleUpdateBody = is_array($updRow) && isset($updRow['body']) ? (string) $updRow['body'] : '';
+    $idleUpdateModifiedBy = is_array($updRow) && isset($updRow['modified_by_id']) ? (string) $updRow['modified_by_id'] : '';
+    $idleUpdateApplied = $idleUpdateBody === $updatedBody;
+
     $controlPassed = $syncId !== '' && $syncCreatedBy === $ownUserId && $canReadSync;
-    if (!$controlPassed || $idleId === '') {
+    if (!$controlPassed || $idleId === '' || !$idleUpdateApplied) {
         $status = 'ERROR';
-    } elseif ($idleCreatedBy === 'system' || !$canReadIdle) {
+    } elseif ($idleCreatedBy === 'system' || !$canReadIdle || $idleUpdateModifiedBy === 'system') {
         $status = 'REPRODUCED';
-    } elseif ($idleCreatedBy === $ownUserId) {
+    } elseif ($idleCreatedBy === $ownUserId && $idleUpdateModifiedBy === $ownUserId) {
         $status = 'FIXED';
     } else {
         $status = 'ERROR';
@@ -5894,19 +6030,20 @@ function runBug20ImportRunIdleCreatedBySystem(
     return [
         'bugId' => BUG_20_ID,
         'status' => $status,
-        'expected' => 'Synchronous Template import sets created_by_id=userId (positive control), and background '
-            . 'Import\\Jobs\\RunIdle also persists created_by_id=userId (not system) so a read=own user '
-            . 'can read their own idle-imported Template.',
+        'expected' => 'Synchronous Template import sets created_by_id=userId (positive control), background '
+            . 'Import\\Jobs\\RunIdle ACTION_CREATE persists created_by_id=userId (allowing read=own user '
+            . 'to read it), and background ACTION_UPDATE persists modified_by_id=userId (not system).',
         'actual' => sprintf(
-            'syncControl(createdBy=%s, canRead=%s); idleRun(templateId=%s, createdBy=%s, modifiedBy=%s, '
-            . 'canRead=%s, threwForbidden=%s).',
+            'syncControl(createdBy=%s, canRead=%s); idleCreate(templateId=%s, createdBy=%s, canRead=%s, '
+            . 'threwForbidden=%s); idleUpdate(applied=%s, modifiedBy=%s).',
             $syncCreatedBy,
             $canReadSync ? 'YES' : 'NO',
             $idleId,
             $idleCreatedBy,
-            $idleModifiedBy,
             $canReadIdle ? 'YES' : 'NO',
             $readIdleForbidden ? 'YES' : 'NO',
+            $idleUpdateApplied ? 'YES' : 'NO',
+            $idleUpdateModifiedBy,
         ),
         'evidence' => [
             'ownUserId' => $ownUserId,
@@ -5919,6 +6056,9 @@ function runBug20ImportRunIdleCreatedBySystem(
             'idleModifiedBy' => $idleModifiedBy,
             'canReadIdle' => $canReadIdle,
             'readIdleForbidden' => $readIdleForbidden,
+            'idleUpdateImportId' => $idleUpdateImportId,
+            'idleUpdateApplied' => $idleUpdateApplied,
+            'idleUpdateModifiedBy' => $idleUpdateModifiedBy,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -6695,11 +6835,13 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
 
         $ctrlToken = 'BUG24_CTRL_PUBLIC_DESC';
         $noContactToken = 'BUG24_SECRET_NO_CONTACT_TOKEN';
+        $revokedContactToken = 'BUG24_SECRET_REVOKED_POST_SCHEDULE_TOKEN';
         $fieldAclToken = 'BUG24_FORBIDDEN_FIELD_TOKEN';
         $inactiveToken = 'BUG24_DEACTIVATED_CREATOR_TOKEN';
 
         [, $ctrlTl] = $createTarget('Ctrl', 'Target', 'bug24-ctrl@example.com', $ctrlToken);
         [$secretContact, $secretTl] = $createTarget('Secret', 'NoRead', 'bug24-secret@example.com', $noContactToken);
+        [$revokedContact, $revokedTl] = $createTarget('Revoked', 'PostSched', 'bug24-revoked@example.com', $revokedContactToken);
         [$fieldSecretContact, $fieldSecretTl] = $createTarget('Field', 'Hidden', 'bug24-field@example.com', $fieldAclToken);
         [, $inactiveTl] = $createTarget('Inactive', 'Creator', 'bug24-inactive@example.com', $inactiveToken);
 
@@ -6763,6 +6905,17 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
             ],
         );
 
+        $revokedContactUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug24_revoked',
+            $password,
+            array_merge($baseMarketingRole, [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ]),
+        );
+
         $inactiveCreator = reproCreateRegularUserWithRole(
             $setupApp,
             'repro_bug24_inactive',
@@ -6808,14 +6961,21 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
         } catch (Forbidden) {
             $noContactCreateForbidden = true;
         }
+        $revokedContactMe = $createMassEmail('repro_bug24_revoked', 'BUG24 RevokedPostSched ME', $revokedTl->getId());
         $fieldAclMe = $createMassEmail('repro_bug24_fieldacl', 'BUG24 FieldAcl ME', $fieldSecretTl->getId());
         $inactiveMe = $createMassEmail('repro_bug24_inactive', 'BUG24 Inactive ME', $inactiveTl->getId());
-        $massEmailIds = [$ctrlMe->getId(), $fieldAclMe->getId(), $inactiveMe->getId()];
+        $massEmailIds = [$ctrlMe->getId(), $revokedContactMe->getId(), $fieldAclMe->getId(), $inactiveMe->getId()];
         if ($noContactMe !== null) {
             $massEmailIds[] = $noContactMe->getId();
         }
 
-        // Deactivate creator 4 before ProcessMassEmail runs.
+        // Revoke Contact read AFTER scheduling (so a create-time-only fix cannot bypass QueueCreator/SendingProcessor)
+        // and deactivate creator 5 before ProcessMassEmail runs.
+        reproUpdateUserRoleData($setupApp, $revokedContactUser, 'repro_bug24_revoked', array_merge($baseMarketingRole, [
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_NO,
+            ],
+        ]));
         $inactiveCreator->set(User::FIELD_IS_ACTIVE, false);
         $em->saveEntity($inactiveCreator);
         $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($inactiveCreator);
@@ -6824,16 +6984,19 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
         $aclManager = $setupApp->getContainer()->getByClass(AclManager::class);
         /** @var User $noContactUserFetched */
         $noContactUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($noContactUser->getId());
+        /** @var User $revokedContactUserFetched */
+        $revokedContactUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($revokedContactUser->getId());
         /** @var User $fieldAclUserFetched */
         $fieldAclUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($fieldAclUser->getId());
         $noContactCanRead = $aclManager->checkEntityRead($noContactUserFetched, $secretContact);
+        $revokedContactCanRead = $aclManager->checkEntityRead($revokedContactUserFetched, $revokedContact);
         $fieldAclCanRead = $aclManager->checkEntityRead($fieldAclUserFetched, $fieldSecretContact);
         $fieldAclDescForbidden = in_array(
             'description',
             $aclManager->getScopeForbiddenFieldList($fieldAclUserFetched, Contact::ENTITY_TYPE),
             true,
         );
-        $sanityAclOk = !$noContactCanRead && $fieldAclCanRead && $fieldAclDescForbidden;
+        $sanityAclOk = !$noContactCanRead && !$revokedContactCanRead && $fieldAclCanRead && $fieldAclDescForbidden;
 
         $capture = reproCreateSmtpCapture($applicationParams);
         $cronApp = new Application($capture['params']);
@@ -6890,8 +7053,9 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
         };
 
         $noContactQueueSent = $countSentQueueItems($noContactMe);
+        $revokedContactQueueSent = $countSentQueueItems($revokedContactMe);
         $inactiveQueueSent = $countSentQueueItems($inactiveMe);
-        $queueCountsOk = $noContactQueueSent >= 0 && $inactiveQueueSent >= 0;
+        $queueCountsOk = $noContactQueueSent >= 0 && $revokedContactQueueSent >= 0 && $inactiveQueueSent >= 0;
 
         $ctrlDelivered = $hasOutboundToken('bug24-ctrl@example.com', $ctrlToken);
         $noContactAnyOutbound = $hasAnyOutboundTo('bug24-secret@example.com');
@@ -6899,6 +7063,11 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
             || $hasOutboundToken('bug24-secret@example.com', $noContactToken)
             || $noContactQueueSent > 0;
         $noContactStoredLeaked = str_contains($allStoredBodyText, $noContactToken);
+        $revokedContactAnyOutbound = $hasAnyOutboundTo('bug24-revoked@example.com');
+        $revokedContactOutboundLeaked = $revokedContactAnyOutbound
+            || $hasOutboundToken('bug24-revoked@example.com', $revokedContactToken)
+            || $revokedContactQueueSent > 0;
+        $revokedContactStoredLeaked = str_contains($allStoredBodyText, $revokedContactToken);
         $fieldAclDelivered = $hasOutboundToken('bug24-field@example.com', 'Field Hidden');
         $fieldAclOutboundLeaked = $hasOutboundToken('bug24-field@example.com', $fieldAclToken);
         $fieldAclStoredLeaked = str_contains($allStoredBodyText, $fieldAclToken);
@@ -6920,6 +7089,8 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
     } elseif (
         $noContactOutboundLeaked
         || $noContactStoredLeaked
+        || $revokedContactOutboundLeaked
+        || $revokedContactStoredLeaked
         || $fieldAclOutboundLeaked
         || $fieldAclStoredLeaked
         || $inactiveCreatorSent
@@ -6936,9 +7107,11 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
         'status' => $status,
         'expected' => 'Active authorized marketer sends MassEmail with Contact description (positive control); '
             . 'Contact.description read=no user delivers redacted MassEmail WITHOUT forbidden description; '
-            . 'Contact read=no user and deactivated creator send 0 emails and store 0 leaked payloads.',
+            . 'Contact read=no user, post-schedule revoked-Contact user, and deactivated creator send 0 emails '
+            . 'and store 0 leaked payloads.',
         'actual' => sprintf(
             'sanityAclOk=%s, ctrlDelivered=%s; noContact[createForbidden=%s, out=%s, queueSent=%d, stored=%s]; '
+            . 'revokedPostSched[out=%s, queueSent=%d, stored=%s]; '
             . 'fieldAcl[delivered=%s, outLeak=%s, storedLeak=%s]; inactiveCreator[sent=%s, queueSent=%d].',
             $sanityAclOk ? 'YES' : 'NO',
             $ctrlDelivered ? 'YES' : 'NO',
@@ -6946,6 +7119,9 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
             $noContactOutboundLeaked ? 'YES' : 'NO',
             $noContactQueueSent,
             $noContactStoredLeaked ? 'YES' : 'NO',
+            $revokedContactOutboundLeaked ? 'YES' : 'NO',
+            $revokedContactQueueSent,
+            $revokedContactStoredLeaked ? 'YES' : 'NO',
             $fieldAclDelivered ? 'YES' : 'NO',
             $fieldAclOutboundLeaked ? 'YES' : 'NO',
             $fieldAclStoredLeaked ? 'YES' : 'NO',
@@ -6960,6 +7136,10 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
             'noContactQueueSent' => $noContactQueueSent,
             'noContactOutboundLeaked' => $noContactOutboundLeaked,
             'noContactStoredLeaked' => $noContactStoredLeaked,
+            'revokedContactAnyOutbound' => $revokedContactAnyOutbound,
+            'revokedContactQueueSent' => $revokedContactQueueSent,
+            'revokedContactOutboundLeaked' => $revokedContactOutboundLeaked,
+            'revokedContactStoredLeaked' => $revokedContactStoredLeaked,
             'fieldAclDelivered' => $fieldAclDelivered,
             'fieldAclOutboundLeaked' => $fieldAclOutboundLeaked,
             'fieldAclStoredLeaked' => $fieldAclStoredLeaked,
@@ -7320,12 +7500,14 @@ function runBug26SendAccessInfoOverwritesInactiveOrApiPassword(
         /** @var SendAccessInfo $job */
         $job = $cronApp->getInjectableFactory()->create(SendAccessInfo::class);
 
+        // Only catch expected Espo domain exceptions (Error|Forbidden); let unexpected PHP/DB crashes
+        // (\TypeError, \Error, \PDOException) propagate so broken code can never falsely report FIXED.
         $runForUser = static function (string $uid) use ($job): ?string {
             try {
                 $job->run(JobData::create()->withTargetId($uid));
 
                 return null;
-            } catch (Throwable $e) {
+            } catch (EspoError|Forbidden $e) {
                 return get_class($e) . ': ' . $e->getMessage();
             }
         };

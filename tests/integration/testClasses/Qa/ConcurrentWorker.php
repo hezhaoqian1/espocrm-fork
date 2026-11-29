@@ -247,14 +247,14 @@ final class ConcurrentWorker
 
         $this->signalReadyAndWaitForGo($readyFile, $goFile, $barrierTimeoutSeconds);
 
-        $startedAtUs = (int) round(microtime(true) * 1_000_000);
+        $startedAtUs = intdiv(hrtime(true), 1_000);
 
         try {
             $updatedEntity = $recordService
                 ->update($recordId, $updateData, $updateParams)
                 ->getEntity();
 
-            $finishedAtUs = (int) round(microtime(true) * 1_000_000);
+            $finishedAtUs = intdiv(hrtime(true), 1_000);
 
             $returnedVersionRaw = $updatedEntity->has(Field::VERSION_NUMBER)
                 ? $updatedEntity->get(Field::VERSION_NUMBER)
@@ -274,7 +274,7 @@ final class ConcurrentWorker
                 'finishedAtUs' => $finishedAtUs,
             ];
         } catch (Conflict $e) {
-            $finishedAtUs = (int) round(microtime(true) * 1_000_000);
+            $finishedAtUs = intdiv(hrtime(true), 1_000);
 
             return [
                 'status' => 'conflict',
@@ -374,11 +374,11 @@ final class ConcurrentWorker
 
         $this->signalReadyAndWaitForGo($readyFile, $goFile, $barrierTimeoutSeconds);
 
-        $startedAtUs = (int) round(microtime(true) * 1_000_000);
+        $startedAtUs = intdiv(hrtime(true), 1_000);
 
         $result = $import->run();
 
-        $finishedAtUs = (int) round(microtime(true) * 1_000_000);
+        $finishedAtUs = intdiv(hrtime(true), 1_000);
 
         return [
             'status' => 'ok',
@@ -439,9 +439,9 @@ final class ConcurrentWorker
             throw new RuntimeException("Failed to write barrier ready marker '$readyFile'.");
         }
 
-        $deadline = microtime(true) + $timeoutSeconds;
+        $deadlineNs = hrtime(true) + ($timeoutSeconds * 1_000_000_000);
 
-        while (microtime(true) < $deadline) {
+        while (hrtime(true) < $deadlineNs) {
             clearstatcache(true, $goFile);
 
             if (is_file($goFile)) {

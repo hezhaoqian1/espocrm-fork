@@ -1188,11 +1188,23 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             $midLeadAfterFail->getStatus(),
             'Lead must remain status = New when conversion fails mid-way on Contact create ACL.'
         );
+        $this->assertNull($midLeadAfterFail->get('createdAccountId'));
         $this->assertNull($midLeadAfterFail->get('createdContactId'));
         $this->assertSame(
             0,
             $this->queryCount("SELECT COUNT(*) FROM contact WHERE first_name = 'MidBlocked' AND last_name = 'MidConvertLead'"),
             'Rejected mid-conversion Contact creation must persist 0 Contact rows in MariaDB.'
+        );
+        // Note: ConvertService::convert() currently creates Account before checking Contact create ACL
+        // without wrapping conversion in a DB transaction, so 1 unlinked orphan Account row may exist on HEAD
+        // (0 if future transactional rollback is added). Explicitly verify bounded count and zero Lead linkage.
+        $midAccountRows = $this->queryCount(
+            "SELECT COUNT(*) FROM account WHERE name = 'Mid Convert Allowed Corp' AND deleted = 0"
+        );
+        $this->assertContains(
+            $midAccountRows,
+            [0, 1],
+            'Mid-conversion failure must not duplicate Account rows (0 if transactional, 1 on current non-atomic HEAD).'
         );
 
         // (f) Unauthorized link() and unlink() by a read-only user (Account/Contact edit=no) -> Forbidden (403).

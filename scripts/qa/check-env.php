@@ -207,17 +207,27 @@ $checks[] = [
         : 'Enable ' . implode(', ', array_map(static fn (string $e): string => "extension={$e}", $missingRecommended)) . " in {$iniLabel}.",
 ];
 
-// 3b. Required PHP process function: proc_open (used by Symfony Process / multi-process QA suite & Windows robocopy mirror)
-$procOpenEnabled = function_exists('proc_open');
+// 3b. Required PHP process functions (used by Symfony Process / multi-process QA suite & Windows robocopy mirror)
+$requiredProcFunctions = ['proc_open', 'proc_close', 'proc_get_status', 'proc_terminate'];
+$missingProcFunctions = [];
+foreach ($requiredProcFunctions as $fn) {
+    if (!function_exists($fn)) {
+        $missingProcFunctions[] = $fn;
+    }
+}
+$allProcEnabled = count($missingProcFunctions) === 0;
 $checks[] = [
-    'name' => 'PHP proc_open Function',
+    'name' => 'PHP Process Functions (proc_*)',
     'category' => 'php',
-    'status' => $procOpenEnabled ? 'PASS' : 'FAIL',
-    'value' => $procOpenEnabled ? 'Enabled' : 'Disabled (listed in disable_functions)',
-    'required' => 'proc_open enabled',
-    'remediation' => $procOpenEnabled
+    'status' => $allProcEnabled ? 'PASS' : 'FAIL',
+    'value' => $allProcEnabled
+        ? sprintf('All %d enabled (%s)', count($requiredProcFunctions), implode(', ', $requiredProcFunctions))
+        : 'Disabled: ' . implode(', ', $missingProcFunctions),
+    'required' => implode(', ', $requiredProcFunctions) . ' enabled',
+    'remediation' => $allProcEnabled
         ? ''
-        : "Remove proc_open from disable_functions in {$iniLabel} (required by multi-process concurrency tests and Windows Tester robocopy mirror).",
+        : 'Remove ' . implode(', ', $missingProcFunctions)
+            . " from disable_functions in {$iniLabel} (required by Symfony Process / multi-process concurrency tests and Windows Tester robocopy mirror).",
 ];
 
 // 4. php.ini: memory_limit

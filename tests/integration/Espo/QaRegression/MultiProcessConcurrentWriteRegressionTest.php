@@ -782,12 +782,12 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             $procA->start();
             $procB->start();
 
-            $deadline = microtime(true) + self::BARRIER_TIMEOUT_SECONDS;
+            $deadlineNs = hrtime(true) + (self::BARRIER_TIMEOUT_SECONDS * 1_000_000_000);
             $bothReady = false;
             $readyA = false;
             $readyB = false;
 
-            while (microtime(true) < $deadline) {
+            while (hrtime(true) < $deadlineNs) {
                 clearstatcache(true, $readyFileA);
                 clearstatcache(true, $readyFileB);
 

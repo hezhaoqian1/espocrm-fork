@@ -497,7 +497,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   - `bcmath`、`intl`
   - 注：`pcntl` / `posix` 仅支持类 Unix 系统，Windows 未启用属正常现象。
 - **必选运行时工具与函数**：
-  - `proc_open` 未在 `disable_functions` 中禁用（`check-env.php` 主动校验；用于 `MultiProcessConcurrentWriteRegressionTest` 双进程测试及 `Tester::mirrorWithWindowsRobocopy()`）
+  - `proc_open`、`proc_close`、`proc_get_status`、`proc_terminate` 均未在 `disable_functions` 中禁用（`check-env.php` 逐项主动校验；用于 `Symfony\Component\Process` / `MultiProcessConcurrentWriteRegressionTest` 双进程测试及 `Tester::mirrorWithWindowsRobocopy()`）
   - `robocopy.exe` 在系统 `PATH`（`C:\Windows\System32`）中可用（`check-env.ps1` 主动校验）
   - `git.exe` 在系统 `PATH` 中可用（`check-env.ps1` 强制校验并通过 `git --version` 报告版本；为 `verify-change.ps1`、`verify-repro.ps1`、`run-live-repros.ps1 -TargetRef`、`.qa-build-meta.json` 构建清单及 `generate-report.ps1` 必选依赖）
   - **非依赖项**：`Node.js`、`npm`、`Grunt` 与 `tar` 均**不**被任何 `scripts/qa/*.ps1` 脚本需要
@@ -534,12 +534,12 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   ```
   （若在未改 `php.ini` 的临时环境执行单次 CLI 命令，可传 `-d extension=sodium -d extension=sockets`；注意若 `php.ini` 已启用某扩展，切勿重复传 `-d extension=...`，否则会输出 `PHP Warning: Module "..." is already loaded`。）
 
-上述全部版本、64 位架构、17 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`）、2 项推荐扩展、`proc_open`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
+上述全部版本、64 位架构、17 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`）、2 项推荐扩展、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
 
 ### 5.4 一键验证入口
 
 ```pwsh
-# 1. 环境预检（确认 PowerShell >=7.3、64 位 PHP 8.4、17 项必选扩展含 sodium/fileinfo/sockets/xmlwriter、proc_open、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
+# 1. 环境预检（确认 PowerShell >=7.3、64 位 PHP 8.4、17 项必选扩展含 sodium/fileinfo/sockets/xmlwriter、proc_*、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
 pwsh -File scripts/qa/check-env.ps1
 
 # 2. 仅跑单元测试（无需启动 MariaDB）

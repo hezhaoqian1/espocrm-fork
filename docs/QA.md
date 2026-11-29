@@ -44,7 +44,7 @@ QA 流水线与 `crm-core`（端口 `8080` / `3306`）完全隔离，默认根�
 | 文件 | 职责 |
 | --- | --- |
 | `scripts/qa/common.ps1` | 共享函数库：工具链发现、默认根目录解析（`D:\learn-data` 优先，回落 `<repo>\build\.qa-local`）、TCP 端口检测、独立 MariaDB 启停（`default-time-zone=+00:00` + MariaDB 11.4+ `--skip-ssl`）、UTC 时区强校验（`Assert-QaDbUtcTimeZone`）、SQL/库重置、纯 PowerShell 打包 `build/EspoCRM-<version>` 并写入 `.qa-build-meta.json` 清单（含 `composer.lock`/`vendor/composer/installed.json` 哈希及 `client/`/`html/`/`bin/`/根 `*.php` 新鲜度检查）及中断备份自恢复、失败现场归档 |
-| `scripts/qa/check-env.ps1` + `check-env.php` | 环境自检（PowerShell `>= 7.3`、64 位 PHP 8.4–8.5 版本与 `PHP_INT_SIZE === 8`、17 项必选扩展含 `ext-sodium`/`ext-fileinfo`/`ext-sockets`/`ext-xmlwriter`、`proc_open` 可用性、`robocopy.exe`、**必选 `git.exe`**、2 项推荐扩展、`php.ini` 参数、`date.timezone`、Composer、`vendor/`、MariaDB、目录写权限、端口 8081/3307、可选实时 DB 探活与 UTC 时区强拦截） |
+| `scripts/qa/check-env.ps1` + `check-env.php` | 环境自检（PowerShell `>= 7.3`、64 位 PHP 8.4–8.5 版本与 `PHP_INT_SIZE === 8`、17 项必选扩展含 `ext-sodium`/`ext-fileinfo`/`ext-sockets`/`ext-xmlwriter`、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate` 可用性、`robocopy.exe`、**必选 `git.exe`**、2 项推荐扩展、`php.ini` 参数、`date.timezone`、Composer、`vendor/`、MariaDB、目录写权限、端口 8081/3307、可选实时 DB 探活与 UTC 时区强拦截） |
 | `scripts/qa/install-app.php` | 独立 CLI 安装器：调用真实 `install/core/Installer.php` 完成 `saveData -> saveConfig -> rebuild -> createUser -> setSuccess` 并输出结构化 JSON |
 | `scripts/qa/router.php` | `php -S 127.0.0.1:8081 -t public` 轻量路由脚本，模拟 `public/web.config` 规则以支持 `/api/v1/*` 与 `/client/*` 探活 |
 | `scripts/qa/http-smoke.ps1` | 24 项真实 HTTP `127.0.0.1:8081` API 端到端冒烟脚本（含鉴权、CRUD、ACL、导入导出、附件、设置与清理校验，自动启停隔离 MariaDB 3307 与 PHP 内置服务） |
@@ -73,7 +73,7 @@ pwsh -File scripts/qa/check-env.ps1 -CheckLiveDb -DbPort 3307
 - **必选扩展（17 项）**：`json`, `openssl`, `mbstring`, `zip`, `gd`, `iconv`, `xml`, `dom`, `curl`, `exif`, `pdo`, `pdo_mysql`, `ctype`, `sodium`, `fileinfo`, `sockets`, `xmlwriter`（注：Windows 官方 PHP 8.4 zip 默认注释了 `sodium`、`fileinfo` 与 `sockets`——`sodium` 为 `lcobucci/jwt` 强依赖，`sockets` 为 `php-amqplib/php-amqplib` 强依赖，`xmlwriter` 为 `phpoffice/phpspreadsheet` 与 `phpunit` 强依赖，`fileinfo` 为附件真实 MIME 嗅探与 QA 安全回归套件强依赖，`check-env.php` 均会主动 `FAIL` 拦截并提示在 `php.ini` 中补齐）
 - **推荐扩展（2 项）**：`bcmath`, `intl`
 - **必选运行时能力与命令行工具**：
-  - PHP `proc_open` 未被 `disable_functions` 禁用（用于双进程并发回归套件及 Windows `Tester.php` 快速复制）
+  - PHP 进程函数 `proc_open`、`proc_close`、`proc_get_status`、`proc_terminate` 未被 `disable_functions` 禁用（用于 `Symfony\Component\Process` 双进程并发回归套件及 Windows `Tester.php` 快速复制；`check-env.php` 逐项强检）
   - Windows `robocopy.exe` 在 `PATH` 中可用（`C:\Windows\System32`）
   - **`git.exe` 在 `PATH` 中可用**（`check-env.ps1` 强制校验并通过 `git --version` 报告版本；为 `verify-change.ps1`、`verify-repro.ps1`、`run-live-repros.ps1 -TargetRef`、构建清单 `.qa-build-meta.json` 及 `generate-report.ps1` 的强依赖）
   - **无需前端/归档工具**：所有 `scripts/qa/*.ps1` 脚本均**不依赖** `Node.js`、`npm`、`Grunt` 或 `tar`（打包与镜像完全基于纯 PowerShell + `robocopy.exe`）

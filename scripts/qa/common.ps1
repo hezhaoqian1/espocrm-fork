@@ -847,7 +847,7 @@ function Start-QaMariaDb {
             if (-not $retriedWithoutTz -and $combinedErr -match '(?i)unknown variable.*default-time-zone|default-time-zone') {
                 $retriedWithoutTz = $true
                 $includeTz = $false
-                Write-Host '[WARN] Start-QaMariaDb: MariaDB rejected default-time-zone=+00:00; retrying without explicit UTC timezone flag (timezone-sensitive tests may be affected on non-UTC hosts).' -ForegroundColor Yellow
+                Write-Host '[WARN] Start-QaMariaDb: MariaDB rejected default-time-zone=+00:00; retrying startup and enforcing UTC via Assert-QaDbUtcTimeZone.' -ForegroundColor Yellow
                 try { $proc.Dispose() } catch {}
                 $proc = & $startAttempt $includeTz $includePerfTuning
                 Start-Sleep -Milliseconds 300
@@ -865,30 +865,45 @@ function Start-QaMariaDb {
         }
 
         if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $Port -TimeoutMs 300) {
+            $pingOk = $false
             try {
                 $ping = Invoke-QaSql -Toolchain $Toolchain -Sql 'SELECT 1;' -DbHost '127.0.0.1' -DbPort $Port -DbUser $DbUser -DbPassword $DbPassword -Raw
                 $pingText = (@($ping) -join '').Trim()
                 if ($pingText -eq '1') {
-                    return [PSCustomObject]@{
-                        Process           = $proc
-                        Pid               = $proc.Id
-                        Host              = '127.0.0.1'
-                        Port              = $Port
-                        DataDir           = $DataDir
-                        DefaultsFile      = $defaultsFile
-                        ErrorLog          = $errorLog
-                        DbUser            = $DbUser
-                        DbPassword        = $DbPassword
-                        Toolchain         = $Toolchain
-                        Managed           = $true
-                        PerfTuningEnabled = $includePerfTuning
-                    }
+                    $pingOk = $true
                 }
-                $lastPingError = "Unexpected SELECT 1 response: '$pingText'"
+                else {
+                    $lastPingError = "Unexpected SELECT 1 response: '$pingText'"
+                }
             }
             catch {
                 # Server socket is open but still finishing startup.
                 $lastPingError = $_.Exception.Message
+            }
+
+            if ($pingOk) {
+                $readyHandle = [PSCustomObject]@{
+                    Process           = $proc
+                    Pid               = $proc.Id
+                    Host              = '127.0.0.1'
+                    Port              = $Port
+                    DataDir           = $DataDir
+                    DefaultsFile      = $defaultsFile
+                    ErrorLog          = $errorLog
+                    DbUser            = $DbUser
+                    DbPassword        = $DbPassword
+                    Toolchain         = $Toolchain
+                    Managed           = $true
+                    PerfTuningEnabled = $includePerfTuning
+                }
+                try {
+                    $null = Assert-QaDbUtcTimeZone -Toolchain $Toolchain -DbHost '127.0.0.1' -DbPort $Port -DbUser $DbUser -DbPassword $DbPassword
+                }
+                catch {
+                    Stop-QaMariaDb -Handle $readyHandle
+                    throw "Managed MariaDB on 127.0.0.1:$Port failed mandatory UTC timezone check: $($_.Exception.Message)"
+                }
+                return $readyHandle
             }
         }
 

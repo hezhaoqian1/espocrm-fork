@@ -634,8 +634,9 @@ try {
             if ((@($pingRows) -join '').Trim() -ne '1') {
                 throw "Existing database ping failed on ${effectiveDbHost}:${DbPort}."
             }
+            $tzCheck = Assert-QaDbUtcTimeZone -Toolchain $toolchain -DbHost $effectiveDbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
             $dbReady = $true
-            Write-QaSmokeLog "Connected to existing MariaDB at ${effectiveDbHost}:${DbPort}." 'Green'
+            Write-QaSmokeLog "Connected to existing MariaDB at ${effectiveDbHost}:${DbPort} (time_zone=$($tzCheck.SessionTimeZone), offset=$($tzCheck.OffsetSeconds)s)." 'Green'
         }
         else {
             $mariaDbAttempted = $true
