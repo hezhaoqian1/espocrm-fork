@@ -553,19 +553,24 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
     }
 
     /**
-     * Verifies MassAction scope/record ACL enforcement in sync and idle background execution,
-     * plus ControlFollowers internal follower pruning:
-     * 1. Sync MassAction (`isIdle=false`) on disabled scope (`Note` update) throws Forbidden and
-     *    leaves the Note row untouched in MariaDB.
+     * Verifies MassAction scope/record/IDOR ACL enforcement in sync and idle background execution,
+     * plus ControlFollowers internal follower pruning (scope-level and entity-level `stream=own`):
+     * 1. Sync MassAction (`isIdle=false`) on disabled scope (`Note` update) throws Forbidden (403) and
+     *    leaves the Note row untouched; non-admin sync MassDelete (`Account: read=all, delete=no`)
+     *    throws Forbidden (403) and keeps `account.deleted = 0` in MariaDB.
      * 2. Active user with `Account: read=all, delete=all` queueing idle MassDelete and running
      *    `MassAction\Jobs\Process::run()` as `system` deletes ONLY the targeted Account (preserving
      *    unrelated Accounts) and marks the MassAction entity `Success`.
      * 3. Active user with `Account: read=own, delete=own` queueing idle MassDelete targeting another
      *    user's Account MUST NOT delete the foreign Account when `Process::run()` executes under
-     *    `system` worker context (verifying per-record ACL re-binding in background workers).
-     * 4. `ControlFollowers::run()` on an Account keeps the authorized internal follower (`stream=all`),
-     *    removes the unauthorized internal follower (`stream=no`), and excludes an inactive internal
-     *    follower from all active follower/subscriber lists and ACL-checked follow attempts.
+     *    `system` worker context (verifying per-record ACL re-binding in background workers);
+     *    cross-user MassAction IDOR on `getStatusData()` and `subscribeToNotificationOnSuccess()`
+     *    throws Forbidden (403) leaving `notify_on_finish = 0`, while the owning user's `getStatusData()`
+     *    succeeds with `status === 'Success'` and `processedCount === 1`.
+     * 4. `ControlFollowers::run()` keeps the authorized internal follower (`stream=all`), prunes the
+     *    unauthorized internal follower (`stream=no`), prunes an `Account: read=all, stream=own`
+     *    follower from a foreign Account (`COUNT = 0`) while preserving its subscription on an own
+     *    Account (`COUNT = 1`), and excludes an inactive internal follower from all active lists.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -573,7 +578,7 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
     {
         $em = $this->getEntityManager();
 
-        // Part 1: Sync MassAction on disabled scope (Note update) must throw Forbidden and keep Note intact.
+        // Part 1a: Sync MassAction on disabled scope (Note update) must throw Forbidden (403) and keep Note intact.
         $parentAccount = $em->createEntity(Account::ENTITY_TYPE, [
             Field::NAME => 'QA Note Parent Account',
         ]);
@@ -591,7 +596,7 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             MassActionParams::createWithIds(Note::ENTITY_TYPE, [$noteId])
         )->withIsIdle(false);
 
-        $forbiddenCaught = false;
+        $noteUpdateForbidden = null;
 
         try {
             $syncMassActionService->process(
@@ -600,15 +605,72 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
                 $noteUpdateParams,
                 (object) ['post' => 'Tampered note body']
             );
-        } catch (Forbidden) {
-            $forbiddenCaught = true;
+        } catch (Forbidden $e) {
+            $noteUpdateForbidden = $e;
         }
 
-        $this->assertTrue($forbiddenCaught, 'Sync mass update on disabled Note scope must throw Forbidden.');
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $noteUpdateForbidden,
+            'Sync mass update on disabled Note scope must throw Forbidden (403).'
+        );
+        $this->assertSame(403, $noteUpdateForbidden->getCode());
 
         $noteRow = $this->fetchRow("SELECT post, deleted FROM note WHERE id = '{$noteId}'");
         $this->assertSame('Original immutable note body', $noteRow['post']);
         $this->assertSame(0, (int) $noteRow['deleted']);
+
+        // Part 1b: Non-admin sync MassDelete (`isIdle=false`) with Account read=all, delete=no -> Forbidden (403).
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-mass-del-no-delete',
+            'lastName' => 'NoDeleteSync',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $syncDeniedAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA Sync MassDelete Denied Account',
+        ]);
+        $syncDeniedAccountId = $syncDeniedAccount->getId();
+        $this->assertValidId($syncDeniedAccountId);
+
+        $this->authenticate('qa-mass-del-no-delete');
+        $noDeleteMassActionService = $this->getInjectableFactory()->create(MassActionService::class);
+
+        $syncDeleteForbidden = null;
+
+        try {
+            $noDeleteMassActionService->process(
+                Account::ENTITY_TYPE,
+                'delete',
+                MassActionServiceParams::create(
+                    MassActionParams::createWithIds(Account::ENTITY_TYPE, [$syncDeniedAccountId])
+                )->withIsIdle(false),
+                (object) []
+            );
+        } catch (Forbidden $e) {
+            $syncDeleteForbidden = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $syncDeleteForbidden,
+            'Non-admin sync MassDelete with Account delete=no must throw Forbidden (403).'
+        );
+        $this->assertSame(403, $syncDeleteForbidden->getCode());
+        $this->assertSame(
+            0,
+            $this->fetchDeletedFlag('account', $syncDeniedAccountId),
+            'Account must remain deleted = 0 in MariaDB after rejected sync MassDelete.'
+        );
+
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
 
         // Part 2: Active user (Account read=all, delete=all) queueing idle MassDelete -> deletes ONLY target.
         $allDeleteUser = $this->createUser([
@@ -651,9 +713,11 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertFalse($allDeleteResult->hasResult());
         $allDeleteMassActionId = $allDeleteResult->getId();
         $this->assertNotNull($allDeleteMassActionId);
+        $this->assertValidId($allDeleteMassActionId);
 
         // Execute queued MassAction as `system` background worker.
         $this->authenticate(null);
+        $em = $this->getEntityManager();
         $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
 
         $processJob = $this->getInjectableFactory()->create(MassActionProcessJob::class);
@@ -673,7 +737,8 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertSame(MassActionEntity::STATUS_SUCCESS, $allDeleteMassAction->getStatus());
         $this->assertSame(1, $allDeleteMassAction->getProcessedCount());
 
-        // Part 3: Active user (Account read=own, delete=own) queueing idle MassDelete targeting another user's Account.
+        // Part 3: Active user (Account read=own, delete=own) queueing idle MassDelete targeting another user's Account,
+        //         plus cross-user MassAction IDOR checks against `$allDeleteMassActionId`.
         $ownDeleteUser = $this->createUser([
             User::FIELD_USER_NAME => 'qa-mass-del-own',
             'lastName' => 'OwnDeleter',
@@ -702,6 +767,43 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertSame($ownDeleteUser->getId(), $this->getContainer()->getByClass(User::class)->getId());
 
         $ownMassActionService = $this->getInjectableFactory()->create(MassActionService::class);
+
+        // Cross-user MassAction IDOR: non-owner calling getStatusData() and subscribeToNotificationOnSuccess() -> 403.
+        $idorStatusForbidden = null;
+
+        try {
+            $ownMassActionService->getStatusData($allDeleteMassActionId);
+        } catch (Forbidden $e) {
+            $idorStatusForbidden = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $idorStatusForbidden,
+            'Cross-user MassAction::getStatusData() must throw Forbidden (403).'
+        );
+        $this->assertSame(403, $idorStatusForbidden->getCode());
+
+        $idorNotifyForbidden = null;
+
+        try {
+            $ownMassActionService->subscribeToNotificationOnSuccess($allDeleteMassActionId);
+        } catch (Forbidden $e) {
+            $idorNotifyForbidden = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $idorNotifyForbidden,
+            'Cross-user MassAction::subscribeToNotificationOnSuccess() must throw Forbidden (403).'
+        );
+        $this->assertSame(403, $idorNotifyForbidden->getCode());
+        $this->assertSame(
+            0,
+            $this->queryScalarInt("SELECT notify_on_finish FROM mass_action WHERE id = '{$allDeleteMassActionId}'"),
+            'Rejected cross-user subscribeToNotificationOnSuccess() must keep notify_on_finish = 0 in MariaDB.'
+        );
+
         $ownDeleteResult = $ownMassActionService->process(
             Account::ENTITY_TYPE,
             'delete',
@@ -715,8 +817,16 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $ownDeleteMassActionId = $ownDeleteResult->getId();
         $this->assertNotNull($ownDeleteMassActionId);
 
+        // Positive MassAction ownership control: creating user (`qa-mass-del-all`) CAN read its own status data.
+        $this->authenticate('qa-mass-del-all');
+        $ownerMassActionService = $this->getInjectableFactory()->create(MassActionService::class);
+        $ownerStatusData = $ownerMassActionService->getStatusData($allDeleteMassActionId);
+        $this->assertSame(MassActionEntity::STATUS_SUCCESS, $ownerStatusData->status);
+        $this->assertSame(1, $ownerStatusData->processedCount);
+
         // Execute queued MassAction as `system`: must enforce `ownDeleteUser` per-record ACL.
         $this->authenticate(null);
+        $em = $this->getEntityManager();
         $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
 
         $processJobOwn = $this->getInjectableFactory()->create(MassActionProcessJob::class);
@@ -743,7 +853,8 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertSame(MassActionEntity::STATUS_SUCCESS, $ownDeleteMassAction->getStatus());
         $this->assertSame(1, $ownDeleteMassAction->getProcessedCount());
 
-        // Part 4: ControlFollowers on Account with authorized, unauthorized (stream=no), and inactive internal users.
+        // Part 4: ControlFollowers on Account with authorized (stream=all), unauthorized (stream=no),
+        //         entity-level `stream=own` (subscribed to both own and foreign Accounts), and inactive users.
         $streamAccount = $em->createEntity(Account::ENTITY_TYPE, [
             Field::NAME => 'QA ControlFollowers Target Account',
         ]);
@@ -786,12 +897,33 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             ],
         ]);
 
+        $ownStreamFollower = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-follower-own',
+            'lastName' => 'OwnStreamFollower',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
         $authorizedId = $authorizedFollower->getId();
         $unauthorizedId = $unauthorizedFollower->getId();
         $inactiveId = $inactiveFollower->getId();
+        $ownStreamFollowerId = $ownStreamFollower->getId();
         $this->assertValidId($authorizedId);
         $this->assertValidId($unauthorizedId);
         $this->assertValidId($inactiveId);
+        $this->assertValidId($ownStreamFollowerId);
+
+        $ownStreamAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA ControlFollowers Own Account',
+            'assignedUserId' => $ownStreamFollowerId,
+        ]);
+        $ownStreamAccountId = $ownStreamAccount->getId();
+        $this->assertValidId($ownStreamAccountId);
 
         $streamService = $this->getInjectableFactory()->create(StreamService::class);
 
@@ -804,19 +936,22 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertTrue($streamService->followEntity($streamAccount, $unauthorizedId, true));
         // Subscribe while active, then deactivate the internal user.
         $this->assertTrue($streamService->followEntity($streamAccount, $inactiveId));
+        // Entity-level stream=own follower subscribed (skipAcl=true) to BOTH own and foreign Accounts.
+        $this->assertTrue($streamService->followEntity($ownStreamAccount, $ownStreamFollowerId, true));
+        $this->assertTrue($streamService->followEntity($streamAccount, $ownStreamFollowerId, true));
 
         $inactiveFollower->set(User::ATTR_IS_ACTIVE, false);
         $em->saveEntity($inactiveFollower);
 
         // Non-vacuous pre-conditions BEFORE ControlFollowers::run():
-        // verify inactive user is deactivated in DB and all 3 individual stream_subscription rows
-        // (including the inactive user's row) are present in MariaDB.
+        // verify inactive user is deactivated in DB and all individual stream_subscription rows
+        // (including inactive and own-scoped-on-foreign rows) are present in MariaDB.
         $this->assertSame(
             0,
             $this->queryScalarInt("SELECT is_active FROM `user` WHERE id = '{$inactiveId}'"),
             'Inactive follower must be persisted with is_active = 0 before ControlFollowers::run().'
         );
-        $this->assertSame(3, $this->queryCount(
+        $this->assertSame(4, $this->queryCount(
             "SELECT COUNT(*) FROM stream_subscription WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}'"
         ));
         $this->assertSame(
@@ -843,6 +978,22 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             ),
             'Pre-condition: inactive user stream_subscription row must exist in MariaDB before ControlFollowers::run().'
         );
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM stream_subscription " .
+                "WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}' AND user_id = '{$ownStreamFollowerId}'"
+            ),
+            'Pre-condition: stream=own follower subscription on foreign Account must exist before ControlFollowers::run().'
+        );
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM stream_subscription " .
+                "WHERE entity_type = 'Account' AND entity_id = '{$ownStreamAccountId}' AND user_id = '{$ownStreamFollowerId}'"
+            ),
+            'Pre-condition: stream=own follower subscription on own Account must exist before ControlFollowers::run().'
+        );
         $this->assertTrue(
             $streamService->checkIsFollowed($streamAccount, $inactiveId),
             'Pre-condition: Stream\\Service::checkIsFollowed() must see inactive user subscription row before ControlFollowers::run().'
@@ -853,8 +1004,12 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             'entityType' => Account::ENTITY_TYPE,
             'entityId' => $streamAccountId,
         ]));
+        $controlFollowers->run(JobData::create([
+            'entityType' => Account::ENTITY_TYPE,
+            'entityId' => $ownStreamAccountId,
+        ]));
 
-        // Authorized internal follower remains subscribed; unauthorized internal follower is unfollowed in DB.
+        // Authorized internal follower remains subscribed; unauthorized (stream=no) and foreign (stream=own) are unfollowed.
         $this->assertTrue($streamService->checkIsFollowed($streamAccount, $authorizedId));
         $this->assertSame(1, $this->queryCount(
             "SELECT COUNT(*) FROM stream_subscription " .
@@ -866,6 +1021,27 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             "SELECT COUNT(*) FROM stream_subscription " .
             "WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}' AND user_id = '{$unauthorizedId}'"
         ));
+
+        $this->assertFalse($streamService->checkIsFollowed($streamAccount, $ownStreamFollowerId));
+        $this->assertSame(
+            0,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM stream_subscription " .
+                "WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}' AND user_id = '{$ownStreamFollowerId}'"
+            ),
+            'ControlFollowers::run() must prune stream=own follower subscription from foreign Account.'
+        );
+
+        $this->assertTrue($streamService->checkIsFollowed($ownStreamAccount, $ownStreamFollowerId));
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM stream_subscription " .
+                "WHERE entity_type = 'Account' AND entity_id = '{$ownStreamAccountId}' AND user_id = '{$ownStreamFollowerId}'"
+            ),
+            'ControlFollowers::run() must preserve stream=own follower subscription on own Account.'
+        );
+        $this->assertSame([$ownStreamFollowerId], $streamService->getEntityFollowerIdList($ownStreamAccount));
 
         // Note: on 10.1.4 HEAD, Stream\Service::getEntityFollowerIdList() filters `isActive = true` before
         // ControlFollowers::run() checks `!$user->isActive()`, so the inactive user is excluded from every
@@ -912,8 +1088,10 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             Role::FIELD_DATA => [
                 Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
                 Contact::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
                     Table::ACTION_READ => Table::LEVEL_ALL,
                     Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
                 ],
                 Opportunity::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
                 CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
@@ -1056,33 +1234,45 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             $this->extractCollectionIds($contactService->find(SearchParams::create())->getCollection())
         );
 
-        // Non-admin read() throws NotFound, find() hides Contact, and restoreDeleted() throws Forbidden (403).
+        // Non-admin (even with Contact create=yes, read/edit/delete=all) read() throws NotFound (404),
+        // find() hides Contact, and restoreDeleted() throws Forbidden (403, 'Only admin can restore.').
         $this->authenticate('qa-contact-restore-non-admin');
         $nonAdminContactService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(Contact::class);
 
-        $notFoundCaught = false;
+        $readNotFound = null;
 
         try {
             $nonAdminContactService->read($contactId, ReadParams::create());
-        } catch (NotFound) {
-            $notFoundCaught = true;
+        } catch (NotFound $e) {
+            $readNotFound = $e;
         }
 
-        $this->assertTrue($notFoundCaught, 'Non-admin Record\\Service::read() on soft-deleted Contact must throw NotFound.');
+        $this->assertInstanceOf(
+            NotFound::class,
+            $readNotFound,
+            'Non-admin Record\\Service::read() on soft-deleted Contact must throw NotFound (404).'
+        );
+        $this->assertSame(404, $readNotFound->getCode());
         $this->assertNotContains(
             $contactId,
             $this->extractCollectionIds($nonAdminContactService->find(SearchParams::create())->getCollection())
         );
 
-        $forbiddenCaught = false;
+        $restoreForbidden = null;
 
         try {
             $nonAdminContactService->restoreDeleted($contactId);
         } catch (Forbidden $e) {
-            $forbiddenCaught = $e->getCode() === 403;
+            $restoreForbidden = $e;
         }
 
-        $this->assertTrue($forbiddenCaught, 'Non-admin restoreDeleted() must throw Forbidden (403).');
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $restoreForbidden,
+            'Non-admin restoreDeleted() with full Contact CRUD+delete rights must still throw Forbidden (403).'
+        );
+        $this->assertSame(403, $restoreForbidden->getCode());
+        $this->assertSame('Only admin can restore.', $restoreForbidden->getMessage());
         $this->assertSame(1, $this->fetchDeletedFlag('contact', $contactId));
 
         // Step 2: Restore Contact C via Admin Record\Service::restoreDeleted().
@@ -1091,6 +1281,22 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $adminContactService = $adminSc->getByClass(Contact::class);
         $adminOppService = $adminSc->getByClass(Opportunity::class);
         $adminCaseService = $adminSc->getByClass(CaseObj::class);
+
+        // Negative guard: admin restoreDeleted() on nonexistent Contact ID must throw NotFound (404).
+        $missingContactRestoreNotFound = null;
+
+        try {
+            $adminContactService->restoreDeleted('nonexistent-contact-id-qa');
+        } catch (NotFound $e) {
+            $missingContactRestoreNotFound = $e;
+        }
+
+        $this->assertInstanceOf(
+            NotFound::class,
+            $missingContactRestoreNotFound,
+            'Calling restoreDeleted() on a nonexistent Contact ID must throw NotFound (404).'
+        );
+        $this->assertSame(404, $missingContactRestoreNotFound->getCode());
 
         $adminContactService->restoreDeleted($contactId);
 
@@ -1222,8 +1428,10 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         ], [
             Role::FIELD_DATA => [
                 Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
                     Table::ACTION_READ => Table::LEVEL_ALL,
                     Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
                 ],
                 Opportunity::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
                 CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
@@ -1282,29 +1490,41 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $caseDuringDelete = $caseService->read($caseId, ReadParams::create())->getEntity();
         $this->assertNull($caseDuringDelete->get('accountName'));
 
-        // Non-admin restoreDeleted() on soft-deleted Account must throw Forbidden (403) and keep deleted=1.
+        // Non-admin (even with Account create=yes, read/edit/delete=all) restoreDeleted() on soft-deleted Account
+        // must throw Forbidden (403, 'Only admin can restore.') and keep deleted=1.
         $this->authenticate('qa-account-restore-non-admin');
         $nonAdminAccountService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(Account::class);
 
-        $acctNotFound = false;
+        $acctReadNotFound = null;
 
         try {
             $nonAdminAccountService->read($accountId, ReadParams::create());
-        } catch (NotFound) {
-            $acctNotFound = true;
+        } catch (NotFound $e) {
+            $acctReadNotFound = $e;
         }
 
-        $this->assertTrue($acctNotFound, 'Non-admin read() on soft-deleted Account must throw NotFound.');
+        $this->assertInstanceOf(
+            NotFound::class,
+            $acctReadNotFound,
+            'Non-admin read() on soft-deleted Account must throw NotFound (404).'
+        );
+        $this->assertSame(404, $acctReadNotFound->getCode());
 
-        $acctForbidden = false;
+        $acctRestoreForbidden = null;
 
         try {
             $nonAdminAccountService->restoreDeleted($accountId);
         } catch (Forbidden $e) {
-            $acctForbidden = $e->getCode() === 403;
+            $acctRestoreForbidden = $e;
         }
 
-        $this->assertTrue($acctForbidden, 'Non-admin restoreDeleted() on soft-deleted Account must throw Forbidden (403).');
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $acctRestoreForbidden,
+            'Non-admin restoreDeleted() with full Account CRUD+delete rights must still throw Forbidden (403).'
+        );
+        $this->assertSame(403, $acctRestoreForbidden->getCode());
+        $this->assertSame('Only admin can restore.', $acctRestoreForbidden->getMessage());
         $this->assertSame(1, $this->fetchDeletedFlag('account', $accountId));
 
         // Admin restoreDeleted() reconnects Account, Opportunity, Case, and Team without duplicate join rows.
@@ -1407,18 +1627,21 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->authenticate('qa-account-restore-non-admin');
         $nonAdminUserService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(User::class);
 
-        $nonAdminUserRestoreForbidden = false;
+        $nonAdminUserRestoreForbidden = null;
 
         try {
             $nonAdminUserService->restoreDeleted($targetUserId);
         } catch (Forbidden $e) {
-            $nonAdminUserRestoreForbidden = $e->getCode() === 403;
+            $nonAdminUserRestoreForbidden = $e;
         }
 
-        $this->assertTrue(
+        $this->assertInstanceOf(
+            Forbidden::class,
             $nonAdminUserRestoreForbidden,
             'Non-admin restoreDeleted() on a soft-deleted User must throw Forbidden (403).'
         );
+        $this->assertSame(403, $nonAdminUserRestoreForbidden->getCode());
+        $this->assertSame('Only admin can restore.', $nonAdminUserRestoreForbidden->getMessage());
         $this->assertSame(
             1,
             $this->fetchDeletedFlag('`user`', $targetUserId),

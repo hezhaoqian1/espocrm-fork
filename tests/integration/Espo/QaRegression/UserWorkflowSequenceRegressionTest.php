@@ -904,9 +904,16 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
      * (e) Mid-conversion ACL denial: non-admin with Lead(read=all, edit=all), Account(create=yes), and
      *     Contact(create=no) calling ConvertService::convert() with both Account and Contact payloads throws
      *     Forbidden (403), leaves Lead.status = 'New' with createdContactId = null, and creates 0 Contact rows.
-     * (f) Unauthorized Account link() and unlink() by a read-only user (Account/Contact edit=no) throw
-     *     Forbidden (403) while leaving MariaDB account_contact rows completely unchanged.
-     * (g) Linking an active Account to a non-existent foreign Contact ID throws NotFound (404) with 0 junction rows.
+     * (f) Scope-level unauthorized Account link() and unlink() by a read-only user (Account/Contact edit=no)
+     *     throw Forbidden (403) while leaving MariaDB account_contact rows completely unchanged.
+     * (g) Entity-level `own`-scoped ACL (`Account/Contact read=all, edit=own, create=yes; Lead read=all, edit=own`):
+     *     - Account::link(foreignAccount, contacts, ownContact) -> Forbidden (403), 0 rows in account_contact.
+     *     - Account::link(ownAccount, contacts, foreignContact) & unlink(ownAccount, contacts, preLinkedForeignContact)
+     *       -> Forbidden (403, foreign-entity ACTION_EDIT check), account_contact unchanged.
+     *     - ConvertService::convert(foreignLead, ...) -> Forbidden (403) even with Account/Contact create=yes,
+     *       Lead stays New and 0 Account/Contact rows created.
+     *     - Positive control: Account::link(ownAccount, contacts, ownContact) succeeds with 1 active row.
+     * (h) Linking an active Account to a non-existent foreign Contact ID throws NotFound (404) with 0 junction rows.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -983,6 +990,33 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             ],
         ]);
 
+        $ownLinkerUser = $this->createUser([
+            User::FIELD_USER_NAME => 'wf-neg-own-linker',
+            'lastName' => 'NegOwnLinker',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Lead::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+        $ownLinkerUserId = $ownLinkerUser->getId();
+
         $this->createUser([
             User::FIELD_USER_NAME => 'wf-neg-admin',
             'lastName' => 'NegAdmin',
@@ -1036,6 +1070,57 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
         ], CreateParams::create())->getEntity();
         $preLinkedContactId = $preLinkedContact->getId();
 
+        // Entity-level `own`-scoped ACL fixtures for `wf-neg-own-linker`.
+        $ownAccount = $accountService->create((object) [
+            Field::NAME => 'Own Linker Account',
+            'assignedUserId' => $ownLinkerUserId,
+        ], CreateParams::create())->getEntity();
+        $ownAccountId = $ownAccount->getId();
+
+        $ownContact = $contactService->create((object) [
+            'firstName' => 'Own',
+            'lastName' => 'LinkerContact',
+            'assignedUserId' => $ownLinkerUserId,
+        ], CreateParams::create())->getEntity();
+        $ownContactId = $ownContact->getId();
+
+        $foreignAccount = $accountService->create((object) [
+            Field::NAME => 'Foreign Linker Account',
+        ], CreateParams::create())->getEntity();
+        $foreignAccountId = $foreignAccount->getId();
+
+        $foreignContact = $contactService->create((object) [
+            'firstName' => 'Foreign',
+            'lastName' => 'LinkerContact',
+        ], CreateParams::create())->getEntity();
+        $foreignContactId = $foreignContact->getId();
+
+        $preLinkedForeignContact = $contactService->create((object) [
+            'firstName' => 'PreLinkedForeign',
+            'lastName' => 'LinkerContact',
+            Contact::ATTR_ACCOUNT_ID => $ownAccountId,
+            'accountsIds' => [$ownAccountId],
+        ], CreateParams::create())->getEntity();
+        $preLinkedForeignContactId = $preLinkedForeignContact->getId();
+
+        $foreignLead = $leadService->create((object) [
+            'firstName' => 'ForeignOwnAcl',
+            'lastName' => 'LeadConvertTarget',
+            'status' => Lead::STATUS_NEW,
+            'accountName' => 'Foreign OwnConvert Corp',
+            Field::EMAIL_ADDRESS => 'foreign.ownacl.lead@negative.test',
+        ], CreateParams::create())->getEntity();
+        $foreignLeadId = $foreignLead->getId();
+        $this->assertSame(Lead::STATUS_NEW, $foreignLead->getStatus());
+
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM account_contact WHERE account_id = '$ownAccountId' AND contact_id = '$preLinkedForeignContactId' AND deleted = 0"
+            ),
+            'Pre-condition: preLinkedForeignContact must be linked to ownAccount before entity-level ACL checks.'
+        );
+
         $accountCountBeforeConvert = $this->queryCount('SELECT COUNT(*) FROM account');
 
         // Authenticate as non-admin user (Account: read=all, edit=all, create=no; Lead: read=all, edit=all).
@@ -1060,6 +1145,7 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             $nonAdminRestoreException,
             'Non-admin calling restoreDeleted() on a soft-deleted Account must throw Forbidden (403).'
         );
+        $this->assertSame(403, $nonAdminRestoreException->getCode());
         $this->assertSame(
             1,
             $this->fetchDeletedFlag('account', $accountId),
@@ -1080,6 +1166,7 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             $readDeletedException,
             'Calling read() on a soft-deleted Account must throw NotFound (404).'
         );
+        $this->assertSame(404, $readDeletedException->getCode());
 
         $updateDeletedException = null;
 
@@ -1096,6 +1183,7 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             $updateDeletedException,
             'Calling update() on a soft-deleted Account must throw NotFound (404).'
         );
+        $this->assertSame(404, $updateDeletedException->getCode());
         $this->assertSame(1, $this->fetchDeletedFlag('account', $accountId));
         $this->assertSame(
             1,
@@ -1126,6 +1214,7 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             $convertException,
             'Lead conversion creating an Account without Account create ACL must throw Forbidden (403).'
         );
+        $this->assertSame(403, $convertException->getCode());
 
         $leadAfterFailedConvert = $regularLeadService->read($leadId, ReadParams::create())->getEntity();
         $this->assertSame(
@@ -1207,7 +1296,7 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             'Mid-conversion failure must not duplicate Account rows (0 if transactional, 1 on current non-atomic HEAD).'
         );
 
-        // (f) Unauthorized link() and unlink() by a read-only user (Account/Contact edit=no) -> Forbidden (403).
+        // (f) Scope-level unauthorized link() and unlink() by a read-only user (Account/Contact edit=no) -> Forbidden (403).
         $this->authenticate('wf-neg-readonly-linker');
 
         $readOnlyAccountService = $this->getContainer()
@@ -1258,6 +1347,136 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             'Rejected unauthorized unlink() must leave the active account_contact row intact.'
         );
 
+        // (g) Entity-level `own`-scoped ACL checks (`Account/Contact read=all, edit=own, create=yes; Lead read=all, edit=own`).
+        $this->authenticate('wf-neg-own-linker');
+
+        $ownLinkerSc = $this->getContainer()->getByClass(ServiceContainer::class);
+        $ownLinkerAccountService = $ownLinkerSc->getByClass(Account::class);
+        $ownLinkerLeadService = $ownLinkerSc->getByClass(Lead::class);
+        $ownLinkerConvertService = $this->getInjectableFactory()->create(ConvertService::class);
+
+        // (g1) Linking a foreign Account to an own Contact -> Forbidden (403), 0 rows in account_contact.
+        $foreignAccountLinkException = null;
+
+        try {
+            $ownLinkerAccountService->link($foreignAccountId, 'contacts', $ownContactId);
+        } catch (Forbidden $e) {
+            $foreignAccountLinkException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $foreignAccountLinkException,
+            'Linking a foreign Account to an own Contact with Account edit=own must throw Forbidden (403).'
+        );
+        $this->assertSame(403, $foreignAccountLinkException->getCode());
+        $this->assertSame(
+            0,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM account_contact WHERE account_id = '$foreignAccountId' AND contact_id = '$ownContactId'"
+            ),
+            'Rejected link(foreignAccount, ownContact) must persist 0 rows in account_contact.'
+        );
+
+        // (g2) Linking an own Account to a foreign Contact -> Forbidden (403, foreign-entity ACTION_EDIT check).
+        $foreignContactLinkException = null;
+
+        try {
+            $ownLinkerAccountService->link($ownAccountId, 'contacts', $foreignContactId);
+        } catch (Forbidden $e) {
+            $foreignContactLinkException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $foreignContactLinkException,
+            'Linking an own Account to a foreign Contact with Contact edit=own must throw Forbidden (403).'
+        );
+        $this->assertSame(403, $foreignContactLinkException->getCode());
+        $this->assertSame(
+            0,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM account_contact WHERE account_id = '$ownAccountId' AND contact_id = '$foreignContactId'"
+            ),
+            'Rejected link(ownAccount, foreignContact) must persist 0 rows in account_contact.'
+        );
+
+        // (g3) Unlinking a pre-linked foreign Contact from an own Account -> Forbidden (403), junction row intact.
+        $foreignContactUnlinkException = null;
+
+        try {
+            $ownLinkerAccountService->unlink($ownAccountId, 'contacts', $preLinkedForeignContactId);
+        } catch (Forbidden $e) {
+            $foreignContactUnlinkException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $foreignContactUnlinkException,
+            'Unlinking a foreign Contact from an own Account with Contact edit=own must throw Forbidden (403).'
+        );
+        $this->assertSame(403, $foreignContactUnlinkException->getCode());
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM account_contact WHERE account_id = '$ownAccountId' AND contact_id = '$preLinkedForeignContactId' AND deleted = 0"
+            ),
+            'Rejected unlink(ownAccount, preLinkedForeignContact) must leave the active account_contact row intact.'
+        );
+
+        // (g4) Converting a foreign Lead with Lead edit=own (even with Account/Contact create=yes) -> Forbidden (403).
+        $foreignLeadConvertException = null;
+
+        try {
+            $ownLinkerConvertService->convert(
+                $foreignLeadId,
+                ConvertValues::create()
+                    ->with(Account::ENTITY_TYPE, (object) [
+                        Field::NAME => 'Foreign OwnConvert Corp',
+                    ])
+                    ->with(Contact::ENTITY_TYPE, (object) [
+                        'firstName' => 'ForeignOwnAcl',
+                        'lastName' => 'LeadConvertTarget',
+                        Field::EMAIL_ADDRESS => 'foreign.ownacl.lead@negative.test',
+                    ]),
+                new ConvertParams(skipDuplicateCheck: false)
+            );
+        } catch (Forbidden $e) {
+            $foreignLeadConvertException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $foreignLeadConvertException,
+            'Converting a foreign Lead with Lead edit=own must throw Forbidden (403) even with Account/Contact create=yes.'
+        );
+        $this->assertSame(403, $foreignLeadConvertException->getCode());
+
+        $foreignLeadAfterFail = $ownLinkerLeadService->read($foreignLeadId, ReadParams::create())->getEntity();
+        $this->assertSame(Lead::STATUS_NEW, $foreignLeadAfterFail->getStatus());
+        $this->assertNull($foreignLeadAfterFail->get('createdAccountId'));
+        $this->assertNull($foreignLeadAfterFail->get('createdContactId'));
+        $this->assertSame(
+            0,
+            $this->queryCount("SELECT COUNT(*) FROM account WHERE name = 'Foreign OwnConvert Corp'"),
+            'Rejected foreign Lead conversion must create 0 Account rows in MariaDB.'
+        );
+        $this->assertSame(
+            0,
+            $this->queryCount("SELECT COUNT(*) FROM contact WHERE first_name = 'ForeignOwnAcl' AND last_name = 'LeadConvertTarget'"),
+            'Rejected foreign Lead conversion must create 0 Contact rows in MariaDB.'
+        );
+
+        // (g5) Positive entity-level control: linking own Account to own Contact succeeds with 1 active junction row.
+        $ownLinkerAccountService->link($ownAccountId, 'contacts', $ownContactId);
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM account_contact WHERE account_id = '$ownAccountId' AND contact_id = '$ownContactId' AND deleted = 0"
+            ),
+            'Positive own-level control: Account::link(ownAccount, contacts, ownContact) must create 1 active account_contact row.'
+        );
+
         // Authenticate as admin user to test deleting an already-deleted Account, double-restore Conflict,
         // and invalid foreign link handling.
         $this->authenticate('wf-neg-admin');
@@ -1300,9 +1519,10 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             $secondRestoreException,
             'Calling restoreDeleted() a second time on an already-restored Account must throw Conflict (409).'
         );
+        $this->assertSame(409, $secondRestoreException->getCode());
         $this->assertSame(0, $this->fetchDeletedFlag('account', $accountId));
 
-        // (g) Linking an active Account to a non-existent foreign Contact ID throws NotFound (404)
+        // (h) Linking an active Account to a non-existent foreign Contact ID throws NotFound (404)
         //     without inserting any account_contact junction rows.
         $invalidLinkException = null;
 
@@ -1317,6 +1537,7 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             $invalidLinkException,
             'Linking an Account to a non-existent Contact ID must throw NotFound (404).'
         );
+        $this->assertSame(404, $invalidLinkException->getCode());
         $this->assertSame(
             0,
             $this->queryCount("SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId'"),

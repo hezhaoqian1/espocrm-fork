@@ -32,21 +32,26 @@ namespace tests\integration\Espo\QaRegression;
 use Espo\Core\Acl\Table;
 use Espo\Core\Action\Actions\Merge\Merger;
 use Espo\Core\Action\Params as ActionParams;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\ConflictSilent;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
 use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Entities\EmailAddress;
+use Espo\Entities\Note;
 use Espo\Entities\PhoneNumber;
 use Espo\Entities\PortalRole;
 use Espo\Entities\Role;
 use Espo\Entities\Team;
+use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\ORM\Query\Part\Order;
+use PDO;
 use tests\integration\Core\BaseTestCase;
 
 class DuplicateMergeRegressionTest extends BaseTestCase
@@ -182,10 +187,15 @@ class DuplicateMergeRegressionTest extends BaseTestCase
     }
 
     /**
-     * Negative ACL & transaction rollback tests for Merger::process():
-     * 1. Non-admin without edit access on target gets Forbidden; both source and target remain intact.
-     * 2. Non-admin owning target + one source but lacking delete/edit on another source gets Forbidden;
-     *    the transaction rolls back so neither source is deleted and target fields/emails stay untouched.
+     * Upfront ACL pre-write validation, NotFound guards, and own-level positive control for Merger::process():
+     * 1. Non-admin without edit access on target gets Forbidden (403) before any DB writes occur.
+     * 2. Non-admin owning target + one source but lacking edit/delete on another source gets Forbidden (403)
+     *    during upfront source validation (`Merger::fetchSourceEntityList()`), leaving all rows untouched.
+     * 3. Non-admin with `Contact: read=all, edit=all, delete=no` gets Forbidden (403) with zero DB changes,
+     *    proving `Merger.php` requires BOTH edit AND delete access on source records.
+     * 4. Nonexistent target or source ID throws NotFound (404) with zero DB changes.
+     * 5. Positive control: `merge-limited` (`edit=own, delete=own`) successfully merges an own source into
+     *    an own target.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -199,6 +209,16 @@ class DuplicateMergeRegressionTest extends BaseTestCase
                     Table::ACTION_READ => Table::LEVEL_ALL,
                     Table::ACTION_EDIT => Table::LEVEL_OWN,
                     Table::ACTION_DELETE => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $this->createUser('merge-edit-no-delete', [
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
                 ],
             ],
         ]);
@@ -227,46 +247,66 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             'assignedUserId' => $limitedUser->getId(),
         ]);
 
+        $adminTargetId = $adminTarget->getId();
+        $adminSourceId = $adminSource->getId();
+        $ownTargetId = $ownTarget->getId();
+        $ownSourceId = $ownSource->getId();
+
         $this->authenticate('merge-limited');
 
         $merger = $this->getInjectableFactory()->create(Merger::class);
 
-        // 1. Unauthorized target edit must throw Forbidden and leave DB intact.
-        $targetDenied = false;
+        // 1. Upfront target ACL check: unauthorized target edit throws Forbidden (403) before any writes.
+        $targetForbidden = null;
 
         try {
             $merger->process(
-                params: new ActionParams(Contact::ENTITY_TYPE, $adminTarget->getId()),
-                sourceIdList: [$adminSource->getId()],
+                params: new ActionParams(Contact::ENTITY_TYPE, $adminTargetId),
+                sourceIdList: [$adminSourceId],
                 data: (object) [Field::DESCRIPTION => 'Tampered Admin Target'],
             );
-        } catch (Forbidden) {
-            $targetDenied = true;
+        } catch (Forbidden $e) {
+            $targetForbidden = $e;
         }
 
-        $this->assertTrue($targetDenied, 'Expected Forbidden when non-admin merges into an uneditable target.');
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $targetForbidden,
+            'Expected Forbidden when non-admin merges into an uneditable target.'
+        );
+        $this->assertSame(403, $targetForbidden->getCode());
 
-        // 2. Editable own target + mixed [ownSource, uneditable adminSource] must fail atomically.
-        $sourceDenied = false;
+        // 2. Upfront source ACL check: editable own target + mixed [ownSource, adminSource] fails before writes.
+        $sourceForbidden = null;
 
         try {
             $merger->process(
-                params: new ActionParams(Contact::ENTITY_TYPE, $ownTarget->getId()),
-                sourceIdList: [$ownSource->getId(), $adminSource->getId()],
-                data: (object) [Field::DESCRIPTION => 'Should Roll Back'],
+                params: new ActionParams(Contact::ENTITY_TYPE, $ownTargetId),
+                sourceIdList: [$ownSourceId, $adminSourceId],
+                data: (object) [Field::DESCRIPTION => 'Should Fail Upfront'],
             );
-        } catch (Forbidden) {
-            $sourceDenied = true;
+        } catch (Forbidden $e) {
+            $sourceForbidden = $e;
         }
 
-        $this->assertTrue($sourceDenied, 'Expected Forbidden when any source record lacks edit/delete access.');
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $sourceForbidden,
+            'Expected Forbidden when any source record lacks edit/delete access.'
+        );
+        $this->assertSame(403, $sourceForbidden->getCode());
 
-        // Verify zero side effects persisted after both rejected merges.
+        // Verify zero side effects persisted via raw MariaDB SQL and ORM after both upfront ACL rejections.
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $adminTargetId));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $adminSourceId));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $ownTargetId));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $ownSourceId));
+
         $em = $this->getEntityManager();
-        $reloadedAdminTarget = $em->getRDBRepositoryByClass(Contact::class)->getById($adminTarget->getId());
-        $reloadedAdminSource = $em->getRDBRepositoryByClass(Contact::class)->getById($adminSource->getId());
-        $reloadedOwnTarget = $em->getRDBRepositoryByClass(Contact::class)->getById($ownTarget->getId());
-        $reloadedOwnSource = $em->getRDBRepositoryByClass(Contact::class)->getById($ownSource->getId());
+        $reloadedAdminTarget = $em->getRDBRepositoryByClass(Contact::class)->getById($adminTargetId);
+        $reloadedAdminSource = $em->getRDBRepositoryByClass(Contact::class)->getById($adminSourceId);
+        $reloadedOwnTarget = $em->getRDBRepositoryByClass(Contact::class)->getById($ownTargetId);
+        $reloadedOwnSource = $em->getRDBRepositoryByClass(Contact::class)->getById($ownSourceId);
 
         $this->assertNotNull($reloadedAdminTarget);
         $this->assertNotNull($reloadedAdminSource, 'Admin source must remain active after denied merge.');
@@ -284,6 +324,287 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $ownTargetEmails[] = $ea->getAddress();
         }
         $this->assertSame(['own-target@example.com'], $ownTargetEmails);
+
+        // 3. Granular ACL: edit=all without delete (delete=no) must be rejected with Forbidden (403)
+        //    proving Merger::fetchSourceEntityList() requires BOTH edit and delete on source records.
+        $this->authenticate('merge-edit-no-delete');
+        $noDeleteMerger = $this->getInjectableFactory()->create(Merger::class);
+
+        $noDeleteForbidden = null;
+
+        try {
+            $noDeleteMerger->process(
+                params: new ActionParams(Contact::ENTITY_TYPE, $adminTargetId),
+                sourceIdList: [$adminSourceId],
+                data: (object) [Field::DESCRIPTION => 'Tampered Without Delete Access'],
+            );
+        } catch (Forbidden $e) {
+            $noDeleteForbidden = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $noDeleteForbidden,
+            'Expected Forbidden when user has Contact edit=all but delete=no.'
+        );
+        $this->assertSame(403, $noDeleteForbidden->getCode());
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $adminTargetId));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $adminSourceId));
+
+        $adminTargetRow = $this->fetchRow("SELECT description, deleted FROM contact WHERE id = '$adminTargetId'");
+        $this->assertSame('Target Untouched', $adminTargetRow['description']);
+        $this->assertSame(0, (int) $adminTargetRow['deleted']);
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '$adminTargetId' AND deleted = 0"
+        ));
+
+        // 4. Nonexistent target or source ID must throw NotFound (404) with zero DB changes.
+        $this->authenticate('merge-limited');
+        $limitedMerger = $this->getInjectableFactory()->create(Merger::class);
+
+        $missingTargetNotFound = null;
+
+        try {
+            $limitedMerger->process(
+                params: new ActionParams(Contact::ENTITY_TYPE, 'nonexistent-merge-target-qa'),
+                sourceIdList: [$ownSourceId],
+                data: (object) [],
+            );
+        } catch (NotFound $e) {
+            $missingTargetNotFound = $e;
+        }
+
+        $this->assertInstanceOf(NotFound::class, $missingTargetNotFound, 'Expected NotFound for nonexistent target ID.');
+        $this->assertSame(404, $missingTargetNotFound->getCode());
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $ownSourceId));
+
+        $missingSourceNotFound = null;
+
+        try {
+            $limitedMerger->process(
+                params: new ActionParams(Contact::ENTITY_TYPE, $ownTargetId),
+                sourceIdList: ['nonexistent-merge-source-qa'],
+                data: (object) [Field::DESCRIPTION => 'Should Not Apply On Missing Source'],
+            );
+        } catch (NotFound $e) {
+            $missingSourceNotFound = $e;
+        }
+
+        $this->assertInstanceOf(NotFound::class, $missingSourceNotFound, 'Expected NotFound for nonexistent source ID.');
+        $this->assertSame(404, $missingSourceNotFound->getCode());
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $ownTargetId));
+        $this->assertSame(
+            'Own Target Untouched',
+            $this->fetchRow("SELECT description FROM contact WHERE id = '$ownTargetId'")['description']
+        );
+
+        // 5. Positive control: merge-limited (edit=own, delete=own) successfully merges own source into own target.
+        $limitedMerger->process(
+            params: new ActionParams(Contact::ENTITY_TYPE, $ownTargetId),
+            sourceIdList: [$ownSourceId],
+            data: (object) [Field::DESCRIPTION => 'Own Merge Succeeded'],
+        );
+
+        $this->assertSame(1, $this->fetchDeletedFlag('contact', $ownSourceId));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $ownTargetId));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $adminTargetId));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $adminSourceId));
+
+        $em = $this->getEntityManager();
+        $this->assertNull($em->getRDBRepositoryByClass(Contact::class)->getById($ownSourceId));
+
+        $mergedOwnTarget = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Contact::class)
+            ->getEntity($ownTargetId);
+        $this->assertNotNull($mergedOwnTarget);
+        $this->assertSame('Own Merge Succeeded', $mergedOwnTarget->get(Field::DESCRIPTION));
+        $this->assertSame('own-target@example.com', $mergedOwnTarget->get(Field::EMAIL_ADDRESS));
+
+        $mergedOwnEmails = [];
+        /** @var EmailAddress $ea */
+        foreach ($em->getRDBRepositoryByClass(Contact::class)->getRelation($mergedOwnTarget, Link::EMAIL_ADDRESSES)->find() as $ea) {
+            $mergedOwnEmails[] = $ea->getAddress();
+        }
+        $this->assertEqualsCanonicalizing(['own-target@example.com', 'own-source@example.com'], $mergedOwnEmails);
+    }
+
+    /**
+     * Genuine mid-transaction rollback test for Merger::process():
+     * Passing a target update payload with `firstName` exceeding `Contact.json` `maxLength: 100`
+     * passes all upfront ACL/source checks, executes real MariaDB writes in `updateNotes()`,
+     * `mergeLinks()`, and `$service->delete($source)`, then fails validation in `$service->update()`
+     * (`BadRequest`, HTTP 400), triggering `TransactionManager::run()` rollback so every prior write
+     * (Note re-parenting, `account_contact` link creation, source soft-deletion, and target update)
+     * is completely reverted in MariaDB.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testMergeMidTransactionValidationFailureRollsBackPriorWrites(): void
+    {
+        $em = $this->getEntityManager();
+
+        $linkedAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'MidTx Rollback Linked Account',
+        ]);
+
+        $targetContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'OriginalTarget',
+            'lastName' => 'MidTxTarget',
+            Field::DESCRIPTION => 'Target Before Failed Merge',
+            Field::EMAIL_ADDRESS => 'midtx-target@example.com',
+        ]);
+
+        $sourceContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'OriginalSource',
+            'lastName' => 'MidTxSource',
+            Field::EMAIL_ADDRESS => 'midtx-source-primary@example.com',
+            'accountsIds' => [$linkedAccount->getId()],
+        ]);
+        $sourceContact->setMultiple([
+            'emailAddressData' => [
+                (object) [
+                    'emailAddress' => 'midtx-source-primary@example.com',
+                    'primary' => true,
+                ],
+                (object) [
+                    'emailAddress' => 'midtx-source-secondary@example.com',
+                    'primary' => false,
+                ],
+            ],
+        ]);
+        $em->saveEntity($sourceContact);
+
+        $sourceNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'parentType' => Contact::ENTITY_TYPE,
+            'parentId' => $sourceContact->getId(),
+            'post' => 'Source post note that must remain on source after rollback',
+        ]);
+
+        $accountId = $linkedAccount->getId();
+        $targetId = $targetContact->getId();
+        $sourceId = $sourceContact->getId();
+        $noteId = $sourceNote->getId();
+
+        $this->assertSafeId($accountId);
+        $this->assertSafeId($targetId);
+        $this->assertSafeId($sourceId);
+        $this->assertSafeId($noteId);
+
+        // Non-vacuous MariaDB pre-conditions before mid-transaction failure.
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $sourceId));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $targetId));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId' AND contact_id = '$sourceId' AND deleted = 0"
+        ));
+        $this->assertSame(0, $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact WHERE contact_id = '$targetId'"
+        ));
+        $this->assertSame(
+            $sourceId,
+            $this->fetchRow("SELECT parent_id FROM note WHERE id = '$noteId'")['parent_id']
+        );
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '$targetId' AND deleted = 0"
+        ));
+        $this->assertSame(2, $this->queryCount(
+            "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '$sourceId' AND deleted = 0"
+        ));
+
+        $merger = $this->getInjectableFactory()->create(Merger::class);
+
+        $validationException = null;
+
+        try {
+            $merger->process(
+                params: new ActionParams(Contact::ENTITY_TYPE, $targetId),
+                sourceIdList: [$sourceId],
+                data: (object) [
+                    'firstName' => str_repeat('a', 150),
+                    Field::DESCRIPTION => 'Mutated Target Must Roll Back',
+                ],
+            );
+        } catch (BadRequest $e) {
+            $validationException = $e;
+        }
+
+        $this->assertInstanceOf(
+            BadRequest::class,
+            $validationException,
+            'Expected BadRequest (400) when target firstName exceeds maxLength: 100 during Merger::process().'
+        );
+        $this->assertSame(400, $validationException->getCode());
+
+        // Raw MariaDB SQL assertions proving all mid-transaction writes rolled back cleanly.
+        $sourceRow = $this->fetchRow(
+            "SELECT first_name, last_name, deleted FROM contact WHERE id = '$sourceId'"
+        );
+        $this->assertSame(0, (int) $sourceRow['deleted'], 'Source Contact soft-delete must be rolled back (deleted = 0).');
+        $this->assertSame('OriginalSource', $sourceRow['first_name']);
+        $this->assertSame('MidTxSource', $sourceRow['last_name']);
+
+        $noteRow = $this->fetchRow(
+            "SELECT parent_type, parent_id, deleted FROM note WHERE id = '$noteId'"
+        );
+        $this->assertSame(Contact::ENTITY_TYPE, $noteRow['parent_type']);
+        $this->assertSame(
+            $sourceId,
+            $noteRow['parent_id'],
+            'Note re-parenting in Merger::updateNotes() must be rolled back to source Contact.'
+        );
+        $this->assertSame(0, (int) $noteRow['deleted']);
+
+        $this->assertSame(
+            0,
+            $this->queryCount("SELECT COUNT(*) FROM account_contact WHERE contact_id = '$targetId'"),
+            'account_contact row created by Merger::mergeLinks() for target Contact must be rolled back.'
+        );
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId' AND contact_id = '$sourceId' AND deleted = 0"
+            ),
+            'Source Contact account_contact link must remain intact after rollback.'
+        );
+
+        $targetRow = $this->fetchRow(
+            "SELECT first_name, last_name, description, account_id, deleted FROM contact WHERE id = '$targetId'"
+        );
+        $this->assertSame(0, (int) $targetRow['deleted']);
+        $this->assertSame('OriginalTarget', $targetRow['first_name']);
+        $this->assertSame('MidTxTarget', $targetRow['last_name']);
+        $this->assertSame('Target Before Failed Merge', $targetRow['description']);
+        $this->assertNull($targetRow['account_id'], 'Target Contact account_id must remain null after rollback.');
+
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '$targetId' AND deleted = 0"
+            ),
+            'Target Contact must keep only its original EmailAddress after rollback.'
+        );
+
+        $reloadedTarget = $em->getRDBRepositoryByClass(Contact::class)->getById($targetId);
+        $this->assertNotNull($reloadedTarget);
+        $targetEmails = [];
+        /** @var EmailAddress $ea */
+        foreach ($em->getRDBRepositoryByClass(Contact::class)->getRelation($reloadedTarget, Link::EMAIL_ADDRESSES)->find() as $ea) {
+            $targetEmails[] = $ea->getAddress();
+        }
+        $this->assertSame(['midtx-target@example.com'], $targetEmails);
+
+        $reloadedSource = $em->getRDBRepositoryByClass(Contact::class)->getById($sourceId);
+        $this->assertNotNull($reloadedSource);
+        $sourceEmails = [];
+        /** @var EmailAddress $ea */
+        foreach ($em->getRDBRepositoryByClass(Contact::class)->getRelation($reloadedSource, Link::EMAIL_ADDRESSES)->find() as $ea) {
+            $sourceEmails[] = $ea->getAddress();
+        }
+        $this->assertEqualsCanonicalizing(
+            ['midtx-source-primary@example.com', 'midtx-source-secondary@example.com'],
+            $sourceEmails
+        );
     }
 
     /**
@@ -384,12 +705,12 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         $em = $this->getEntityManager();
 
         $entitySpecs = [
-            [Role::class, Role::ENTITY_TYPE, 'Duplicate Checked Role'],
-            [PortalRole::class, PortalRole::ENTITY_TYPE, 'Duplicate Checked PortalRole'],
-            [Team::class, Team::ENTITY_TYPE, 'Duplicate Checked Team'],
+            [Role::class, Role::ENTITY_TYPE, 'role', 'Duplicate Checked Role'],
+            [PortalRole::class, PortalRole::ENTITY_TYPE, 'portal_role', 'Duplicate Checked PortalRole'],
+            [Team::class, Team::ENTITY_TYPE, 'team', 'Duplicate Checked Team'],
         ];
 
-        foreach ($entitySpecs as [$entityClass, $entityType, $name]) {
+        foreach ($entitySpecs as [$entityClass, $entityType, $tableName, $name]) {
             $service = $serviceContainer->getByClass($entityClass);
 
             $created = $service->create(
@@ -413,8 +734,8 @@ class DuplicateMergeRegressionTest extends BaseTestCase
 
             $this->assertSame([$created->getId()], $duplicateIds);
 
-            // Creating a duplicate without skipDuplicateCheck must throw Conflict.
-            $conflictThrown = false;
+            // Creating a duplicate without skipDuplicateCheck must throw ConflictSilent (409).
+            $conflictException = null;
 
             try {
                 $service->create(
@@ -422,11 +743,23 @@ class DuplicateMergeRegressionTest extends BaseTestCase
                     CreateParams::create()
                 );
             } catch (Conflict $e) {
-                $this->assertInstanceOf(ConflictSilent::class, $e);
-                $conflictThrown = true;
+                $conflictException = $e;
             }
 
-            $this->assertTrue($conflictThrown, "Expected Conflict when creating duplicate $entityType '$name'.");
+            $this->assertInstanceOf(
+                ConflictSilent::class,
+                $conflictException,
+                "Expected ConflictSilent when creating duplicate $entityType '$name'."
+            );
+            $this->assertSame(409, $conflictException->getCode());
+
+            // Raw MariaDB SQL check: rejected duplicate creation must leave exactly 1 active row.
+            $this->assertSafeTable($tableName);
+            $this->assertSame(
+                1,
+                $this->queryCount("SELECT COUNT(*) FROM `$tableName` WHERE name = '$name' AND deleted = 0"),
+                "Expected exactly 1 active row in `$tableName` for '$name' after rejected duplicate creation."
+            );
 
             // Creating with skipDuplicateCheck must succeed.
             $skipped = $service->create(
@@ -453,7 +786,8 @@ class DuplicateMergeRegressionTest extends BaseTestCase
      *
      * Verifies:
      * 1. (a803ffa4ca) Updating only scalar emailAddress or phoneNumber to match another Contact
-     *    (without passing *Data) detects the duplicate and throws Conflict.
+     *    (without passing *Data) detects the duplicate and throws ConflictSilent (409) without
+     *    mutating the Contact's persisted emailAddress or phoneNumber in MariaDB.
      * 2. (f93d276e87) When two Contacts already share the same emailAddress and phoneNumber,
      *    updating an unrelated field (description) or clearing emailAddressData/phoneNumberData
      *    to [] does NOT trigger a false-positive Conflict against the stale unchanged scalar.
@@ -497,7 +831,7 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             Field::PHONE_NUMBER => '+15552220002',
         ], CreateParams::create());
 
-        $emailConflict = false;
+        $emailConflictException = null;
 
         try {
             $contactService->update(
@@ -506,13 +840,23 @@ class DuplicateMergeRegressionTest extends BaseTestCase
                 UpdateParams::create()
             );
         } catch (Conflict $e) {
-            $this->assertInstanceOf(ConflictSilent::class, $e);
-            $emailConflict = true;
+            $emailConflictException = $e;
         }
 
-        $this->assertTrue($emailConflict, 'Expected Conflict when updating scalar emailAddress to existing duplicate.');
+        $this->assertInstanceOf(
+            ConflictSilent::class,
+            $emailConflictException,
+            'Expected ConflictSilent when updating scalar emailAddress to existing duplicate.'
+        );
+        $this->assertSame(409, $emailConflictException->getCode());
 
-        $phoneConflict = false;
+        // Reload contact1 from MariaDB and verify original emailAddress and phoneNumber remain unchanged.
+        $reloadedAfterEmailConflict = $contactService->getEntity($contact1->getId());
+        $this->assertNotNull($reloadedAfterEmailConflict);
+        $this->assertSame('alpha-one@example.com', $reloadedAfterEmailConflict->get(Field::EMAIL_ADDRESS));
+        $this->assertSame('+15551110001', $reloadedAfterEmailConflict->get(Field::PHONE_NUMBER));
+
+        $phoneConflictException = null;
 
         try {
             $contactService->update(
@@ -521,11 +865,35 @@ class DuplicateMergeRegressionTest extends BaseTestCase
                 UpdateParams::create()
             );
         } catch (Conflict $e) {
-            $this->assertInstanceOf(ConflictSilent::class, $e);
-            $phoneConflict = true;
+            $phoneConflictException = $e;
         }
 
-        $this->assertTrue($phoneConflict, 'Expected Conflict when updating scalar phoneNumber to existing duplicate.');
+        $this->assertInstanceOf(
+            ConflictSilent::class,
+            $phoneConflictException,
+            'Expected ConflictSilent when updating scalar phoneNumber to existing duplicate.'
+        );
+        $this->assertSame(409, $phoneConflictException->getCode());
+
+        $reloadedAfterPhoneConflict = $contactService->getEntity($contact1->getId());
+        $this->assertNotNull($reloadedAfterPhoneConflict);
+        $this->assertSame('alpha-one@example.com', $reloadedAfterPhoneConflict->get(Field::EMAIL_ADDRESS));
+        $this->assertSame('+15551110001', $reloadedAfterPhoneConflict->get(Field::PHONE_NUMBER));
+
+        $contact1Id = $contact1->getId();
+        $this->assertSafeId($contact1Id);
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '$contact1Id' AND deleted = 0"
+            )
+        );
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM entity_phone_number WHERE entity_type = 'Contact' AND entity_id = '$contact1Id' AND deleted = 0"
+            )
+        );
 
         // Part B (f93d276e87): Shared email/phone must not false-positive when updating unrelated fields
         // or clearing emailAddressData / phoneNumberData to empty arrays.
@@ -577,5 +945,57 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         $this->assertNotNull($reloadedAfterPhoneClear);
         $this->assertNull($reloadedAfterPhoneClear->get(Field::PHONE_NUMBER));
         $this->assertSame([], $reloadedAfterPhoneClear->get('phoneNumberData'));
+    }
+
+    private function fetchDeletedFlag(string $table, string $id): int
+    {
+        $this->assertSafeTable($table);
+        $this->assertSafeId($id);
+
+        $val = $this->getEntityManager()
+            ->getSqlExecutor()
+            ->execute("SELECT deleted FROM `$table` WHERE id = '$id'")
+            ->fetchColumn();
+
+        $this->assertNotFalse($val, "Expected row '$id' to exist in table `$table`.");
+
+        return (int) $val;
+    }
+
+    private function queryCount(string $sql): int
+    {
+        $val = $this->getEntityManager()
+            ->getSqlExecutor()
+            ->execute($sql)
+            ->fetchColumn();
+
+        $this->assertNotFalse($val);
+
+        return (int) $val;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function fetchRow(string $sql): array
+    {
+        $row = $this->getEntityManager()
+            ->getSqlExecutor()
+            ->execute($sql)
+            ->fetch(PDO::FETCH_ASSOC);
+
+        $this->assertIsArray($row, "Expected row for query: $sql");
+
+        return $row;
+    }
+
+    private function assertSafeTable(string $table): void
+    {
+        $this->assertMatchesRegularExpression('/^[a-z_]+$/', $table);
+    }
+
+    private function assertSafeId(string $id): void
+    {
+        $this->assertMatchesRegularExpression('/^[a-zA-Z0-9_-]+$/', $id);
     }
 }

@@ -675,9 +675,12 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
     }
 
     /**
-     * Negative ACL boundary: non-admin users with `Account delete=no` or `delete=own` (on an
-     * admin-owned Account) MUST be rejected with Forbidden before ANY cascade soft-delete occurs,
-     * leaving Account, Opportunity, Task, and junction tables intact (`deleted = 0`) in MariaDB.
+     * Negative ACL boundary with positive `own`-level cascade control: non-admin users with
+     * `Account delete=no` or `delete=own` (on an admin-owned Account) MUST be rejected with
+     * Forbidden (403) before ANY cascade soft-delete occurs, leaving the admin-owned Account,
+     * Opportunity, Task, and junction tables intact (`deleted = 0`) in MariaDB — while
+     * `cascade-delete-own` CAN delete its own assigned Account and cascade `deleted = 1` to
+     * its child Opportunity.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -732,7 +735,7 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             ],
         ]);
 
-        $this->createUser('cascade-delete-own', [
+        $ownDeleteUser = $this->createUser('cascade-delete-own', [
             Role::FIELD_DATA => [
                 Account::ENTITY_TYPE => [
                     Table::ACTION_READ => Table::LEVEL_ALL,
@@ -749,11 +752,29 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             ],
         ]);
 
+        // Positive own-level cascade control fixtures assigned to `cascade-delete-own`.
+        $ownAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Own Cascade Control Account',
+            'assignedUserId' => $ownDeleteUser->getId(),
+        ]);
+
+        $ownOpp = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Own Cascade Control Opportunity',
+            'accountId' => $ownAccount->getId(),
+            'assignedUserId' => $ownDeleteUser->getId(),
+        ]);
+
         $accountId = $account->getId();
         $oppId = $opp->getId();
         $taskId = $task->getId();
         $contactId = $contact->getId();
         $teamId = $team->getId();
+        $ownAccountId = $ownAccount->getId();
+        $ownOppId = $ownOpp->getId();
+
+        // Pre-condition: own control fixtures are active before deletion.
+        $this->assertSame(0, (int) $this->fetchDeletedStateRow('account', $ownAccountId)['deleted']);
+        $this->assertSame(0, (int) $this->fetchDeletedStateRow('opportunity', $ownOppId)['deleted']);
 
         foreach (['cascade-delete-none', 'cascade-delete-own'] as $userName) {
             $this->authenticate($userName);
@@ -762,21 +783,43 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
                 ->getByClass(ServiceContainer::class)
                 ->getByClass(Account::class);
 
-            $caughtForbidden = false;
+            $caughtForbidden = null;
 
             try {
                 $accountService->delete($accountId, DeleteParams::create());
-            } catch (Forbidden) {
-                $caughtForbidden = true;
+            } catch (Forbidden $e) {
+                $caughtForbidden = $e;
             }
 
-            $this->assertTrue(
+            $this->assertInstanceOf(
+                Forbidden::class,
                 $caughtForbidden,
                 "User '$userName' without delete permission must receive Forbidden on Account delete."
             );
+            $this->assertSame(403, $caughtForbidden->getCode());
         }
 
-        // Raw MariaDB SQL verification: zero rows soft-deleted across root, cascaded children, and junctions.
+        // Positive own-level control: `cascade-delete-own` CAN delete its own Account and cascade to child Opportunity.
+        $this->authenticate('cascade-delete-own');
+
+        $ownAccountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $ownAccountService->delete($ownAccountId, DeleteParams::create());
+
+        $this->assertSame(
+            1,
+            (int) $this->fetchDeletedStateRow('account', $ownAccountId)['deleted'],
+            'Own Account delete as cascade-delete-own must soft-delete the own Account.'
+        );
+        $this->assertSame(
+            1,
+            (int) $this->fetchDeletedStateRow('opportunity', $ownOppId)['deleted'],
+            'Own Account delete as cascade-delete-own must cascade soft-delete to child Opportunity.'
+        );
+
+        // Raw MariaDB SQL verification: zero admin-owned rows soft-deleted across root, cascaded children, and junctions.
         $this->assertSame(0, (int) $this->fetchDeletedStateRow('account', $accountId)['deleted']);
         $this->assertSame(0, (int) $this->fetchDeletedStateRow('opportunity', $oppId)['deleted']);
         $this->assertSame(0, (int) $this->fetchDeletedStateRow('task', $taskId)['deleted']);

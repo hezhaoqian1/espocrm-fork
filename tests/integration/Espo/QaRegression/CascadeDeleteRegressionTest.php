@@ -504,11 +504,13 @@ class CascadeDeleteRegressionTest extends BaseTestCase
     }
 
     /**
-     * Non-admin negative ACL coverage: a standard user without admin privileges and with only
-     * `Account edit=own, delete=own` MUST be rejected with Forbidden when attempting to delete an
-     * unreferenced Role or PortalRole, unlink a Contact from an admin-owned Account, or delete an
-     * admin-owned Account with cascade relations enabled — leaving every parent, cascaded child,
-     * and `account_contact` junction row intact (`deleted = 0`) in MariaDB.
+     * Non-admin ACL coverage with positive `own`-level controls: a standard user without admin
+     * privileges and with `Account/Contact edit=own, delete=own` MUST be rejected with Forbidden
+     * (403) when attempting to delete an unreferenced Role or PortalRole, unlink a Contact from an
+     * admin-owned Account, or delete an admin-owned Account with cascade relations enabled — leaving
+     * every admin-owned parent, cascaded child, and `account_contact` junction row intact (`deleted = 0`)
+     * in MariaDB — while succeeding when unlinking an own Contact from an own Account and deleting
+     * that own Account.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -557,7 +559,7 @@ class CascadeDeleteRegressionTest extends BaseTestCase
             Contact::ATTR_ACCOUNT_ID => $account->getId(),
         ]);
 
-        $this->createUser('cascade-nonadmin-acl', [
+        $nonAdminUser = $this->createUser('cascade-nonadmin-acl', [
             Role::FIELD_DATA => [
                 Account::ENTITY_TYPE => [
                     Table::ACTION_READ => Table::LEVEL_ALL,
@@ -580,12 +582,35 @@ class CascadeDeleteRegressionTest extends BaseTestCase
             ],
         ]);
 
+        // Positive own-level control fixtures assigned to `cascade-nonadmin-acl`.
+        $ownAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Own Cascade Control Account',
+            'assignedUserId' => $nonAdminUser->getId(),
+        ]);
+        $ownContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'Own Cascade Control Contact',
+            Contact::ATTR_ACCOUNT_ID => $ownAccount->getId(),
+            'assignedUserId' => $nonAdminUser->getId(),
+        ]);
+
         $roleId = $role->getId();
         $portalRoleId = $portalRole->getId();
         $accountId = $account->getId();
         $oppId = $opp->getId();
         $taskId = $task->getId();
         $contactId = $contact->getId();
+        $ownAccountId = $ownAccount->getId();
+        $ownContactId = $ownContact->getId();
+
+        foreach ([$roleId, $portalRoleId, $accountId, $oppId, $taskId, $contactId, $ownAccountId, $ownContactId] as $id) {
+            $this->assertMatchesRegularExpression('/^[a-zA-Z0-9_-]+$/', $id);
+        }
+
+        // Pre-condition: own Account <-> own Contact junction row exists and is active.
+        $preOwnJoinCount = (int) $em->getSqlExecutor()->execute(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$ownAccountId' AND contact_id = '$ownContactId' AND deleted = 0"
+        )->fetchColumn();
+        $this->assertSame(1, $preOwnJoinCount, 'Expected active account_contact row for own control fixtures.');
 
         $this->authenticate('cascade-nonadmin-acl');
 
@@ -601,6 +626,7 @@ class CascadeDeleteRegressionTest extends BaseTestCase
             }
 
             $this->assertInstanceOf(Forbidden::class, $caught, "Expected Forbidden for: $label");
+            $this->assertSame(403, $caught->getCode(), "Expected HTTP 403 code for: $label");
         };
 
         $assertForbidden(
@@ -620,9 +646,31 @@ class CascadeDeleteRegressionTest extends BaseTestCase
             'non-admin Account::delete() with delete=own on admin-owned Account'
         );
 
-        // Verify raw MariaDB state: zero rows deleted or unlinked.
+        // Positive own-level controls: the same user CAN unlink own Contact from own Account and delete own Account.
+        $sc->getByClass(Account::class)->unlink($ownAccountId, 'contacts', $ownContactId);
+
         $sql = $this->getEntityManager()->getSqlExecutor();
 
+        $ownJoinActiveCount = (int) $sql->execute(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$ownAccountId' AND contact_id = '$ownContactId' AND deleted = 0"
+        )->fetchColumn();
+        $ownJoinDeletedCount = (int) $sql->execute(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$ownAccountId' AND contact_id = '$ownContactId' AND deleted = 1"
+        )->fetchColumn();
+        $this->assertSame(0, $ownJoinActiveCount, 'Own Account::unlink(contacts) must deactivate the account_contact row.');
+        $this->assertSame(1, $ownJoinDeletedCount, 'Own Account::unlink(contacts) must mark account_contact.deleted = 1.');
+
+        $sc->getByClass(Account::class)->delete($ownAccountId, DeleteParams::create());
+
+        $ownAccountRow = $sql->execute("SELECT deleted FROM `account` WHERE id = '$ownAccountId'")->fetch(PDO::FETCH_ASSOC);
+        $this->assertIsArray($ownAccountRow);
+        $this->assertSame(1, (int) $ownAccountRow['deleted'], 'Own Account::delete() must soft-delete the own Account.');
+
+        $ownContactRow = $sql->execute("SELECT deleted FROM `contact` WHERE id = '$ownContactId'")->fetch(PDO::FETCH_ASSOC);
+        $this->assertIsArray($ownContactRow);
+        $this->assertSame(0, (int) $ownContactRow['deleted'], 'Non-cascading own Contact must remain active after own Account delete.');
+
+        // Verify raw MariaDB state for admin-owned & system records: zero rows deleted or unlinked.
         foreach ([
             'role' => $roleId,
             'portal_role' => $portalRoleId,
