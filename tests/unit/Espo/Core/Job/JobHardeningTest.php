@@ -123,6 +123,7 @@ class JobHardeningTest extends TestCase
             $emailAccount = $this->createMock(EmailAccount::class);
             $emailAccount->method('getAssignedUser')->willReturn($userLink);
             $emailAccount->method('isAvailableForFetching')->willReturn($entityAvailable);
+            $emailAccount->method('isAvailableForSending')->willReturn($entityAvailable);
 
             $user = $this->createMock(User::class);
             $user->method('isActive')->willReturn($userActive);
@@ -153,6 +154,17 @@ class JobHardeningTest extends TestCase
             'PersonalAccount must not be available for fetching when assigned user is a portal user.'
         );
         $this->assertFalse($makeAccount(false, true, false)->isAvailableForFetching());
+
+        $this->assertTrue($makeAccount(true, true, false)->isAvailableForSending());
+        $this->assertFalse(
+            $makeAccount(true, false, false)->isAvailableForSending(),
+            'PersonalAccount must not be available for sending when assigned user is inactive.'
+        );
+        $this->assertFalse(
+            $makeAccount(true, true, true)->isAvailableForSending(),
+            'PersonalAccount must not be available for sending when assigned user is a portal user.'
+        );
+        $this->assertFalse($makeAccount(false, true, false)->isAvailableForSending());
     }
 
     public function testSendAccessInfoValidatesUserBeforeMutatingPassword(): void

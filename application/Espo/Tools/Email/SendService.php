@@ -282,7 +282,7 @@ class SendService
         $this->store($messageContainer, $groupAccount, $personalAccount);
 
         if ($parent) {
-            $this->streamService->noteEmailSent($parent, $entity);
+            $this->streamService->noteEmailSent($parent, $entity, $actorUser);
         }
     }
 
@@ -532,7 +532,7 @@ class SendService
         /** @var ?User $user */
         $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-        if (!$user) {
+        if (!$user || !$user->isActive() || $user->isPortal()) {
             return null;
         }
 

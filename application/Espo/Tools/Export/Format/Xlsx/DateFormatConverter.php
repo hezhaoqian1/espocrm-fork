@@ -38,6 +38,8 @@ final class DateFormatConverter
     private const array TOKEN_MAP = [
         'YYYY' => 'yyyy',
         'YY' => 'yy',
+        'MMMM' => 'mmmm',
+        'MMM' => 'mmm',
         'MM' => 'mm',
         'DD' => 'dd',
         'HH' => 'hh',

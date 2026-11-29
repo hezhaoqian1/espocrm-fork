@@ -267,7 +267,9 @@ class Account implements AccountInterface
 
     public function isAvailableForSending(): bool
     {
-        return $this->entity->isAvailableForSending();
+        return $this->user->isActive() &&
+            !$this->user->isPortal() &&
+            $this->entity->isAvailableForSending();
     }
 
     /**

@@ -29,9 +29,12 @@
 
 namespace Espo\Services;
 
+use Espo\Core\Acl;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Record\CreateResult;
 use Espo\Tools\Email\SendService;
 use Espo\Entities\Email as EmailEntity;
+use Espo\Entities\User;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Forbidden;
@@ -47,15 +50,14 @@ class Email extends Record
 {
     protected bool $getEntityBeforeUpdate = true;
 
-    private ?SendService $sendService = null;
-
     private function getSendService(): SendService
     {
-        if (!$this->sendService) {
-            $this->sendService = $this->injectableFactory->create(SendService::class);
-        }
+        $binding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $this->user)
+            ->bindInstance(Acl::class, $this->acl)
+            ->build();
 
-        return $this->sendService;
+        return $this->injectableFactory->createWithBinding(SendService::class, $binding);
     }
 
     /**

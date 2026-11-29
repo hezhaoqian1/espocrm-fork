@@ -50,8 +50,8 @@ use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Email\SendService;
-use Exception;
 use RuntimeException;
+use Throwable;
 
 /**
  * @noinspection PhpUnused
@@ -91,7 +91,7 @@ class SendScheduledEmails implements JobDataLess
 
             try {
                 $this->processEmail($email);
-            } catch (SendingError|Exception $e) {
+            } catch (Throwable $e) {
                 $this->log->error("Scheduled email send, {$email->getId()}." . $e->getMessage(), ['exception' => $e]);
 
                 $this->processFail($email);
@@ -162,11 +162,49 @@ class SendScheduledEmails implements JobDataLess
 
     private function processFail(Email $email): void
     {
-        if ($email->getStatus() === Email::STATUS_SENT) {
+        /** @var ?Email $persisted */
+        $persisted = $this->entityManager
+            ->getRDBRepositoryByClass(Email::class)
+            ->select(['status'])
+            ->where([Attribute::ID => $email->getId()])
+            ->findOne();
+
+        $persistedStatus = $persisted?->getStatus();
+
+        if ($persistedStatus === Email::STATUS_SENT) {
             return;
         }
 
-        $email->setFetched('status', Email::STATUS_SENDING);
+        if ($email->getStatus() === Email::STATUS_SENT && $persistedStatus === Email::STATUS_SENDING) {
+            // SMTP delivery succeeded before post-send saveEntity() failed; finalize DB status
+            // to Sent so the email is neither stuck in Sending nor reverted to Draft (double-send).
+            $markSentQuery = $this->entityManager
+                ->getQueryBuilder()
+                ->update()
+                ->in(Email::ENTITY_TYPE)
+                ->set([
+                    'status' => Email::STATUS_SENT,
+                    'sendAt' => null,
+                ])
+                ->where([
+                    Attribute::ID => $email->getId(),
+                    'status' => Email::STATUS_SENDING,
+                ])
+                ->build();
+
+            $this->entityManager->getQueryExecutor()->execute($markSentQuery);
+
+            return;
+        }
+
+        if (
+            $persistedStatus !== Email::STATUS_SENDING &&
+            $persistedStatus !== Email::STATUS_DRAFT
+        ) {
+            return;
+        }
+
+        $email->setFetched('status', $persistedStatus);
         $email->setStatus(Email::STATUS_DRAFT);
         $email->setSendAt(null);
         $this->entityManager->saveEntity($email);
@@ -219,6 +257,10 @@ class SendScheduledEmails implements JobDataLess
 
         if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_CREATE)) {
             throw new RuntimeException("User $userId don't have access to create emails.");
+        }
+
+        if (!$this->aclManager->checkEntityRead($user, $email)) {
+            throw new RuntimeException("User $userId don't have access to read email.");
         }
 
         if (!$this->aclManager->checkEntityEdit($user, $email)) {

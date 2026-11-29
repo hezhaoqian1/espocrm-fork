@@ -42,6 +42,7 @@ use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\ServiceFactory as CoreServiceFactory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\ClassFinder;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
@@ -149,7 +150,14 @@ class ServiceFactoryBindingTest extends TestCase
         $coreServiceFactory = new CoreServiceFactory($classFinder, $injectableFactory);
 
         $aclManager = $this->createMock(AclManager::class);
-        $aclManager->method('createUserAcl')->with($targetUser)->willReturn($targetAcl);
+        $portalAclManager = $this->createMock(AclManager::class);
+        $portalAclManager->method('createUserAcl')->with($targetUser)->willReturn($targetAcl);
+
+        $userAclManagerProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclManagerProvider->expects($this->once())
+            ->method('get')
+            ->with($targetUser)
+            ->willReturn($portalAclManager);
 
         $recordServiceFactory = new RecordServiceFactory(
             $coreServiceFactory,
@@ -157,6 +165,7 @@ class ServiceFactoryBindingTest extends TestCase
             $systemUser,
             $systemAcl,
             $aclManager,
+            $userAclManagerProvider,
         );
 
         /** @var ConstructorCapturedRecordService $service */
@@ -165,6 +174,7 @@ class ServiceFactoryBindingTest extends TestCase
         $this->assertInstanceOf(ConstructorCapturedRecordService::class, $service);
         $this->assertSame($targetUser, $service->ctorUser, 'Constructor must receive bound target User, not system.');
         $this->assertSame($targetAcl, $service->ctorAcl, 'Constructor must receive bound target Acl, not system.');
+        $this->assertSame($portalAclManager, $service->ctorAclManager, 'Constructor must receive resolved AclManager.');
         $this->assertSame($targetPrefs, $service->ctorPreferences, 'Constructor must receive bound target Preferences.');
         $this->assertSame($targetUser, $service->ctorHelper->user, 'Nested constructor dependency must receive bound User.');
         $this->assertSame($targetAcl, $service->ctorHelper->acl, 'Nested constructor dependency must receive bound Acl.');
@@ -190,6 +200,7 @@ class ConstructorCapturedRecordService extends RecordService
 {
     public User $ctorUser;
     public Acl $ctorAcl;
+    public AclManager $ctorAclManager;
     public Preferences $ctorPreferences;
     public ConstructorCapturedHelper $ctorHelper;
 
@@ -197,6 +208,7 @@ class ConstructorCapturedRecordService extends RecordService
         SelectBuilderFactory $selectBuilderFactory,
         User $user,
         Acl $acl,
+        AclManager $aclManager,
         Preferences $preferences,
         ConstructorCapturedHelper $helper,
         string $entityType = 'ProbeEntity',
@@ -205,6 +217,7 @@ class ConstructorCapturedRecordService extends RecordService
 
         $this->ctorUser = $user;
         $this->ctorAcl = $acl;
+        $this->ctorAclManager = $aclManager;
         $this->ctorPreferences = $preferences;
         $this->ctorHelper = $helper;
     }

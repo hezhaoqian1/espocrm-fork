@@ -62,7 +62,7 @@ class Webhook extends Entity
 
     public function getTargetEntityType(): string
     {
-        return $this->get('entityType');
+        return (string) ($this->get('entityType') ?? '');
     }
 
     public function setSkipOwn(bool $skipOwn): self

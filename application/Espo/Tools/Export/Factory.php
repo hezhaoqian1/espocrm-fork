@@ -33,11 +33,15 @@ use Espo\Core\Acl;
 use Espo\Core\AclManager;
 use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\InjectableFactory;
+use Espo\Core\Portal\Utils\Language as PortalLanguage;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config\ApplicationConfig;
+use Espo\Core\Utils\Config\SystemConfig;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\DateTime\Clock;
 use Espo\Core\Utils\Language;
 use Espo\Core\Utils\Language\LanguageFactory;
+use Espo\Entities\Portal;
 use Espo\Entities\Preferences;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
@@ -47,9 +51,10 @@ class Factory
 {
     public function __construct(
         private InjectableFactory $injectableFactory,
-        private AclManager $aclManager,
+        private UserAclManagerProvider $userAclManagerProvider,
         private EntityManager $entityManager,
         private ApplicationConfig $applicationConfig,
+        private SystemConfig $systemConfig,
         private LanguageFactory $languageFactory,
         private Clock $clock,
     ) {}
@@ -66,70 +71,85 @@ class Factory
             $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId()) :
             null;
 
-        $timeZone = $this->resolvePreferenceString($preferences, 'timeZone', $this->applicationConfig->getTimeZone());
-        $dateFormat = $this->resolvePreferenceString($preferences, 'dateFormat', $this->applicationConfig->getDateFormat());
-        $timeFormat = $this->resolvePreferenceString($preferences, 'timeFormat', $this->applicationConfig->getTimeFormat());
-        $languageName = $this->resolvePreferenceString($preferences, 'language', $this->applicationConfig->getLanguage());
+        /** @var Preferences $resolvedPreferences */
+        $resolvedPreferences = $preferences ?? $this->entityManager->getNewEntity(Preferences::ENTITY_TYPE);
 
-        $userLanguage = $this->languageFactory->create($languageName);
+        $portal = $user->isPortal() ? $this->userAclManagerProvider->resolveActivePortal($user) : null;
+
+        $timeZone = $this->resolveUserSetting($preferences, $portal, 'timeZone', $this->applicationConfig->getTimeZone());
+        $dateFormat = $this->resolveUserSetting($preferences, $portal, 'dateFormat', $this->applicationConfig->getDateFormat());
+        $timeFormat = $this->resolveUserSetting($preferences, $portal, 'timeFormat', $this->applicationConfig->getTimeFormat());
+        $languageName = $this->resolveUserSetting($preferences, $portal, 'language', $this->applicationConfig->getLanguage());
+
+        $userLanguage = $user->isPortal() ?
+            $this->injectableFactory->createWith(PortalLanguage::class, [
+                'language' => $languageName,
+                'useCache' => $this->systemConfig->useCache(),
+            ]) :
+            $this->languageFactory->create($languageName);
+
         $userDateTime = new DateTimeUtil($dateFormat, $timeFormat, $timeZone, $languageName, $this->clock);
-        $userAcl = $this->aclManager->createUserAcl($user);
+        $aclManager = $this->userAclManagerProvider->get($user);
+        $userAcl = $aclManager->createUserAcl($user);
 
-        $baseBuilder = BindingContainerBuilder::create()
+        $baseBinding = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)
             ->bindInstance(Acl::class, $userAcl)
+            ->bindInstance(AclManager::class, $aclManager)
             ->bindInstance(Language::class, $userLanguage)
-            ->bindInstance(DateTimeUtil::class, $userDateTime);
-
-        if ($preferences !== null) {
-            $baseBuilder->bindInstance(Preferences::class, $preferences);
-        }
-
-        $baseBinding = $baseBuilder->build();
+            ->bindInstance(DateTimeUtil::class, $userDateTime)
+            ->bindInstance(Preferences::class, $resolvedPreferences)
+            ->build();
 
         $cellValuePreparatorFactory = $this->injectableFactory->createWith(
             CellValuePreparatorFactory::class,
             ['bindingContainer' => $baseBinding]
         );
 
-        $processorBuilder = BindingContainerBuilder::create()
+        $processorBinding = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)
             ->bindInstance(Acl::class, $userAcl)
+            ->bindInstance(AclManager::class, $aclManager)
             ->bindInstance(Language::class, $userLanguage)
             ->bindInstance(DateTimeUtil::class, $userDateTime)
-            ->bindInstance(CellValuePreparatorFactory::class, $cellValuePreparatorFactory);
-
-        if ($preferences !== null) {
-            $processorBuilder->bindInstance(Preferences::class, $preferences);
-        }
-
-        $processorBinding = $processorBuilder->build();
+            ->bindInstance(Preferences::class, $resolvedPreferences)
+            ->bindInstance(CellValuePreparatorFactory::class, $cellValuePreparatorFactory)
+            ->build();
 
         $processorFactory = $this->injectableFactory->createWith(
             ProcessorFactory::class,
             ['bindingContainer' => $processorBinding]
         );
 
-        $exportBuilder = BindingContainerBuilder::create()
+        $exportBinding = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)
             ->bindInstance(Acl::class, $userAcl)
+            ->bindInstance(AclManager::class, $aclManager)
             ->bindInstance(Language::class, $userLanguage)
             ->bindInstance(DateTimeUtil::class, $userDateTime)
-            ->bindInstance(ProcessorFactory::class, $processorFactory);
+            ->bindInstance(Preferences::class, $resolvedPreferences)
+            ->bindInstance(ProcessorFactory::class, $processorFactory)
+            ->build();
 
-        if ($preferences !== null) {
-            $exportBuilder->bindInstance(Preferences::class, $preferences);
-        }
-
-        return $this->injectableFactory->createWithBinding(Export::class, $exportBuilder->build());
+        return $this->injectableFactory->createWithBinding(Export::class, $exportBinding);
     }
 
-    private function resolvePreferenceString(?Preferences $preferences, string $attribute, string $fallback): string
-    {
+    private function resolveUserSetting(
+        ?Preferences $preferences,
+        ?Portal $portal,
+        string $attribute,
+        string $fallback
+    ): string {
         $value = $preferences?->get($attribute);
 
         if (is_string($value) && $value !== '') {
             return $value;
+        }
+
+        $portalValue = $portal?->get($attribute);
+
+        if (is_string($portalValue) && $portalValue !== '') {
+            return $portalValue;
         }
 
         return $fallback;

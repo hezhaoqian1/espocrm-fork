@@ -34,6 +34,7 @@ use Espo\Core\AclManager;
 use Espo\Core\Binding\BindingContainer;
 use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\ServiceFactory as Factory;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Preferences;
 use Espo\Entities\User;
@@ -61,7 +62,8 @@ class ServiceFactory
         private Metadata $metadata,
         private User $user,
         private Acl $acl,
-        private AclManager $aclManager
+        private AclManager $aclManager,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     /**
@@ -101,7 +103,7 @@ class ServiceFactory
      */
     public function create(string $entityType): Service
     {
-        $bindingContainer = $this->createUserBindingContainer($this->user, $this->acl);
+        $bindingContainer = $this->createUserBindingContainer($this->user, $this->acl, $this->aclManager);
 
         $obj = $this->createInternal($entityType, $bindingContainer);
 
@@ -118,8 +120,9 @@ class ServiceFactory
      */
     public function createForUser(string $entityType, User $user): Service
     {
-        $acl = $this->aclManager->createUserAcl($user);
-        $bindingContainer = $this->createUserBindingContainer($user, $acl);
+        $aclManager = $this->userAclManagerProvider->get($user);
+        $acl = $aclManager->createUserAcl($user);
+        $bindingContainer = $this->createUserBindingContainer($user, $acl, $aclManager);
 
         $obj = $this->createInternal($entityType, $bindingContainer);
 
@@ -129,11 +132,12 @@ class ServiceFactory
         return $obj;
     }
 
-    private function createUserBindingContainer(User $user, Acl $acl): BindingContainer
+    private function createUserBindingContainer(User $user, Acl $acl, AclManager $aclManager): BindingContainer
     {
         $builder = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)
-            ->bindInstance(Acl::class, $acl);
+            ->bindInstance(Acl::class, $acl)
+            ->bindInstance(AclManager::class, $aclManager);
 
         if ($user->hasId()) {
             $userId = $user->getId();
@@ -144,6 +148,14 @@ class ServiceFactory
                     /** @var Preferences */
                     return $entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId) ??
                         $entityManager->getNewEntity(Preferences::ENTITY_TYPE);
+                }
+            );
+        } else {
+            $builder->bindCallback(
+                Preferences::class,
+                static function (EntityManager $entityManager): Preferences {
+                    /** @var Preferences */
+                    return $entityManager->getNewEntity(Preferences::ENTITY_TYPE);
                 }
             );
         }

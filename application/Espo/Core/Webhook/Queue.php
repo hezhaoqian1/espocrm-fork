@@ -196,7 +196,10 @@ class Queue
             }
 
             $eventParts = explode('.', $webhook->getEvent());
-            $targetEntityType = $webhook->getTargetEntityType() ?: ($eventParts[0] ?? '');
+            $rawEntityType = $webhook->get('entityType');
+            $targetEntityType = is_string($rawEntityType) && $rawEntityType !== '' ?
+                $rawEntityType :
+                ($eventParts[0] ?? '');
 
             if (
                 count($eventParts) === 3 &&

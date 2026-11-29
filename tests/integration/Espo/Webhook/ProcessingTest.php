@@ -471,4 +471,99 @@ class ProcessingTest extends BaseTestCase
             ->count();
         $this->assertSame(0, $remainingBlocked);
     }
+
+    public function testNullEntityTypeWebhookDoesNotThrowTypeError(): void
+    {
+        $user = $this->createUser([
+            'userName' => 'wh_null_entity_user',
+        ], [
+            'data' => [
+                'Webhook' => true,
+                'Account' => ['read' => 'all'],
+            ],
+            'fieldData' => [
+                'Account' => [
+                    'description' => ['read' => 'no'],
+                ],
+            ],
+        ]);
+
+        $em = $this->getEntityManager();
+        $whAllowed = $em->createEntity(Webhook::ENTITY_TYPE, [
+            'event' => 'Account.create',
+            'userId' => $user->getId(),
+            'url' => 'https://null-allowed.example.test/hook',
+        ]);
+        $whForbiddenField = $em->createEntity(Webhook::ENTITY_TYPE, [
+            'event' => 'Account.fieldUpdate.description',
+            'userId' => $user->getId(),
+            'url' => 'https://null-forbidden.example.test/hook',
+        ]);
+
+        // Force entity_type = NULL directly in DB (simulating legacy/raw row where hooksDisabled=true).
+        $nullQuery = $em->getQueryBuilder()
+            ->update()
+            ->in(Webhook::ENTITY_TYPE)
+            ->set(['entityType' => null])
+            ->where(['id' => [$whAllowed->getId(), $whForbiddenField->getId()]])
+            ->build();
+        $em->getQueryExecutor()->execute($nullQuery);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Null EntityType Target',
+            'description' => 'Forbidden Desc',
+        ]);
+
+        $em->createEntity(WebhookQueueItem::ENTITY_TYPE, [
+            'webhookId' => $whAllowed->getId(),
+            'event' => 'Account.create',
+            'targetId' => $account->getId(),
+            'targetType' => Account::ENTITY_TYPE,
+            'status' => 'Pending',
+            'data' => (object) ['id' => $account->getId(), 'name' => 'Null EntityType Target', 'description' => 'Forbidden Desc'],
+        ]);
+        $em->createEntity(WebhookQueueItem::ENTITY_TYPE, [
+            'webhookId' => $whForbiddenField->getId(),
+            'event' => 'Account.fieldUpdate.description',
+            'targetId' => $account->getId(),
+            'targetType' => Account::ENTITY_TYPE,
+            'status' => 'Pending',
+            'data' => (object) ['id' => $account->getId(), 'description' => 'Forbidden Desc'],
+        ]);
+
+        $this->authenticate(null);
+
+        $delivered = [];
+        $sender = $this->createMock(Sender::class);
+        $sender->method('send')->willReturnCallback(
+            static function (Webhook $webhook, array $dataList) use (&$delivered): int {
+                $delivered[$webhook->getId()] = $dataList;
+
+                return 200;
+            }
+        );
+
+        $queue = $this->getInjectableFactory()->createWith(Queue::class, [
+            'sender' => $sender,
+        ]);
+
+        $queue->process();
+        $queue->process();
+
+        $this->assertArrayHasKey(
+            $whAllowed->getId(),
+            $delivered,
+            'Webhook with SQL NULL entity_type must fall back to event prefix without TypeError.'
+        );
+        $this->assertArrayNotHasKey(
+            'description',
+            (array) ($delivered[$whAllowed->getId()][0] ?? []),
+            'Forbidden attribute must still be stripped when entity_type is NULL.'
+        );
+        $this->assertArrayNotHasKey(
+            $whForbiddenField->getId(),
+            $delivered,
+            'fieldUpdate webhook on forbidden field with NULL entity_type must be blocked.'
+        );
+    }
 }

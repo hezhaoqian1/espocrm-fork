@@ -49,6 +49,8 @@ use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\Util;
 use Espo\Entities\Attachment;
 use Espo\Entities\Template as TemplateEntity;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Pdf\Data\DataLoaderManager;
@@ -148,6 +150,19 @@ class MassService
                 Attribute::ID => $idList,
             ])
             ->find();
+
+        if ($withAcl) {
+            /** @var list<Entity> $allowedList */
+            $allowedList = [];
+
+            foreach ($collection as $entity) {
+                if ($this->acl->checkEntityRead($entity)) {
+                    $allowedList[] = $entity;
+                }
+            }
+
+            $collection = new EntityCollection($allowedList, $entityType);
+        }
 
         if (count($collection) === 0) {
             throw new NotFound("No records found for printing.");

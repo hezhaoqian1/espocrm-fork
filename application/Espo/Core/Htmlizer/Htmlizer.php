@@ -922,13 +922,18 @@ class Htmlizer
      */
     private function getRestrictedLinks(Entity $entity): array
     {
+        $typeList = [
+            Acl\GlobalRestriction::TYPE_FORBIDDEN,
+            Acl\GlobalRestriction::TYPE_INTERNAL,
+        ];
+
+        if (!$this->user || !$this->aclManager->checkAdmin($this->user)) {
+            $typeList[] = Acl\GlobalRestriction::TYPE_ONLY_ADMIN;
+        }
+
         return $this->aclManager->getScopeRestrictedLinkList(
             $entity->getEntityType(),
-            [
-                Acl\GlobalRestriction::TYPE_FORBIDDEN,
-                Acl\GlobalRestriction::TYPE_INTERNAL,
-                Acl\GlobalRestriction::TYPE_ONLY_ADMIN,
-            ]
+            $typeList
         );
     }
 

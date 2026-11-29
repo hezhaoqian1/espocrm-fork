@@ -140,6 +140,8 @@ class ExportXlsxHardeningTest extends TestCase
         $this->assertSame('dd.mm.yyyy hh:mmAM/PM', DateFormatConverter::convert('DD.MM.YYYY hh:mma'));
         $this->assertSame('yyyy-mm-dd hh:mm', DateFormatConverter::convert('YYYY-MM-DD HH:mm'));
         $this->assertSame('dd/mm/yyyy', DateFormatConverter::convert('DD/MM/YYYY'));
+        $this->assertSame('dd mmm yyyy', DateFormatConverter::convert('DD MMM YYYY'));
+        $this->assertSame('mmmm dd, yyyy', DateFormatConverter::convert('MMMM DD, YYYY'));
     }
 
     public function testFieldHelperReturnsNullForUnknownForeignField(): void

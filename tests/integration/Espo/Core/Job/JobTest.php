@@ -33,6 +33,7 @@ use Espo\Classes\Jobs\SendScheduledEmails;
 use Espo\Core\Acl\Table;
 use Espo\Core\Binding\BindingContainer;
 use Espo\Core\Exceptions\Error as EspoError;
+use Espo\Core\Htmlizer\HtmlizerFactory;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\Job\Status;
@@ -42,19 +43,35 @@ use Espo\Core\Job\PrepareProcessor;
 use Espo\Core\Job\QueueName;
 use Espo\Core\Job\QueueUtil;
 use Espo\Core\Mail\EmailSender;
+use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Mail\Sender as MailSender;
+use Espo\Core\Mail\SenderParams;
+use Espo\Core\Portal\Acl as PortalAcl;
+use Espo\Core\Portal\Utils\Language as PortalLanguage;
+use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
 use Espo\Core\Utils\Config\ConfigWriter;
 use Espo\Entities\Email;
+use Espo\Entities\EmailAccount;
+use Espo\Entities\InboundEmail;
 use Espo\Entities\Job as JobEntity;
 use Espo\Entities\Note;
 use Espo\Entities\Notification;
+use Espo\Entities\Portal;
+use Espo\Entities\PortalRole;
 use Espo\Entities\Role;
 use Espo\Entities\ScheduledJob;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\Modules\Crm\Entities\Contact;
 use Espo\ORM\EntityManager;
+use Espo\Tools\Email\SendService;
+use Espo\Tools\Export\Factory as ExportFactory;
 use Espo\Tools\UserSecurity\Password\Jobs\SendAccessInfo;
+use ReflectionMethod;
+use ReflectionProperty;
 use RuntimeException;
+use TypeError;
 use tests\integration\Core\BaseTestCase;
 use tests\integration\testClasses\Job\Job as TestJob;
 
@@ -382,6 +399,8 @@ class JobTest extends BaseTestCase
         $emailPortal = $makeDraft($portalUser, 'Portal Scheduled Email');
         $emailNoCreate = $makeDraft($noCreateUser, 'NoCreate Scheduled Email');
         $emailCancelled = $makeDraft($activeUser, 'Cancelled Mid-Batch Email');
+        $emailCancelled->set('sendAt', gmdate('Y-m-d H:i:s', time() - 60));
+        $em->saveEntity($emailCancelled);
 
         // Run under genuine system background user context.
         $this->authenticate(null);
@@ -608,6 +627,467 @@ class JobTest extends BaseTestCase
             $origSystemHash,
             $this->getEntityManager()->getEntityById(User::ENTITY_TYPE, $systemUser->getId())?->get('password'),
             'SendAccessInfo must not overwrite system user password.'
+        );
+    }
+
+    public function testAuditFixesScheduledEmailStreamActorEmailServicePortalAclAndHtmlizerAdmin(): void
+    {
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+        $configWriter->set('outboundEmailFromAddress', 'noreply@example.test');
+        $configWriter->set('outboundEmailIsShared', true);
+        $configWriter->set('smtpServer', 'smtp.example.test');
+        $configWriter->save();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+
+        $senderUser = $this->createUser([
+            'userName' => 'audit_sender',
+            'emailAddress' => 'audit-sender@example.test',
+        ], [
+            Role::FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $readableAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Audit Readable Account',
+        ]);
+
+        $saveAsSender = [
+            \Espo\Core\ORM\Repository\Option\SaveOption::CREATED_BY_ID => $senderUser->getId(),
+        ];
+
+        // --- A2a: Post-SMTP save failure (in-memory Sent, DB still Sending) finalizes DB to Sent ---
+        $emailPostSaveFail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Post-SMTP Save Fail Email',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'dest1@example.test',
+            'sendAt' => gmdate('Y-m-d H:i:s', time() - 120),
+            'assignedUserId' => $senderUser->getId(),
+        ], $saveAsSender);
+
+        // --- A2b: Non-Exception Throwable (\TypeError) before SMTP reverts Sending -> Draft ---
+        $emailTypeError = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Pre-SMTP TypeError Email',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'dest2@example.test',
+            'sendAt' => gmdate('Y-m-d H:i:s', time() - 60),
+            'assignedUserId' => $senderUser->getId(),
+        ], $saveAsSender);
+
+        // --- A4a: Scheduled email stream Note must record senderUser as createdById (not system) ---
+        $emailStreamActor = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Scheduled Stream Actor Email',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'dest3@example.test',
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $readableAccount->getId(),
+            'sendAt' => gmdate('Y-m-d H:i:s', time() - 30),
+            'assignedUserId' => $senderUser->getId(),
+        ], $saveAsSender);
+
+        // --- A2c: Real SMTP SendingError inside SendService::send() reverts to Draft AND clears sendAt + notifies ---
+        $emailRealSmtpFail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Real SMTP SendingError Email',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'dest-smtp-fail@example.test',
+            'sendAt' => gmdate('Y-m-d H:i:s', time() - 20),
+            'assignedUserId' => $senderUser->getId(),
+        ], $saveAsSender);
+
+        // --- BUG-21 residual: revoked user with Email create=yes, read=no, edit=no must be blocked ---
+        $revokedReadUser = $this->createUser([
+            'userName' => 'audit_revoked_read',
+            'emailAddress' => 'audit-revoked@example.test',
+        ], [
+            Role::FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+        $emailRevokedRead = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Revoked Read Scheduled Email',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'dest-revoked@example.test',
+            'sendAt' => gmdate('Y-m-d H:i:s', time() - 15),
+            'assignedUserId' => $revokedReadUser->getId(),
+        ], [
+            \Espo\Core\ORM\Repository\Option\SaveOption::CREATED_BY_ID => $revokedReadUser->getId(),
+        ]);
+
+        // --- A4b: Unreadable Case with InboundEmail replyTo for Services\Email::getSendService() ---
+        $inbound = $em->createEntity(InboundEmail::ENTITY_TYPE, [
+            'name' => 'Secret Support Box',
+            'replyToAddress' => 'secret-reply@internal.test',
+            'status' => 'Active',
+        ]);
+        $forbiddenCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Forbidden Secret Case',
+            'inboundEmailId' => $inbound->getId(),
+        ]);
+
+        // --- A3: Portal user with PortalRole denying Case read ---
+        $portalAcc = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Portal A3 Acc']);
+        $portalContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Portal',
+            'lastName' => 'A3',
+            'accountId' => $portalAcc->getId(),
+        ]);
+        $portalRole = $em->createEntity(PortalRole::ENTITY_TYPE, [
+            'name' => 'Portal A3 Deny Role',
+            'data' => (object) [
+                CaseObj::ENTITY_TYPE => (object) [Table::ACTION_READ => Table::LEVEL_NO],
+            ],
+        ]);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'Portal A3 Active',
+            'isActive' => true,
+            'portalRolesIds' => [$portalRole->getId()],
+        ]);
+        $portalUser = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'audit_portal_a3',
+            'type' => User::TYPE_PORTAL,
+            'lastName' => 'PortalA3',
+            'isActive' => true,
+            'contactId' => $portalContact->getId(),
+            'accountsIds' => [$portalAcc->getId()],
+            'portalsIds' => [$portal->getId()],
+        ]);
+
+        // --- A5a: Inactive user with personal EmailAccount must return null from getUserSmtpParams ---
+        $inactiveSmtpUser = $this->createUser([
+            'userName' => 'audit_inactive_smtp',
+            'emailAddress' => 'inactive-smtp@example.test',
+        ], []);
+        $em->createEntity(EmailAccount::ENTITY_TYPE, [
+            'name' => 'Inactive Personal SMTP',
+            'emailAddress' => 'inactive-smtp@example.test',
+            'assignedUserId' => $inactiveSmtpUser->getId(),
+            'status' => 'Active',
+            'useSmtp' => true,
+            'smtpHost' => 'smtp.personal.test',
+            'smtpPort' => 587,
+        ]);
+        $inactiveSmtpUser->set('isActive', false);
+        $em->saveEntity($inactiveSmtpUser);
+
+        // --- A5b: Admin user with a Role for Htmlizer onlyAdmin link test ---
+        $adminRole = $em->createEntity(Role::ENTITY_TYPE, ['name' => 'AUDIT_ADMIN_VISIBLE_ROLE']);
+        $targetRoleUser = $this->createUser([
+            'userName' => 'audit_role_subject',
+            'rolesIds' => [$adminRole->getId()],
+        ], []);
+        $adminUser = $this->createUser([
+            'userName' => 'audit_admin_user',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        // Run all checks from non-portal system/cron context.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $realFactory = $this->getInjectableFactory();
+
+        // Execute A2a, A2b, A2c, A4a through SendScheduledEmails.
+        $smtpFailAttempts = 0;
+        $smtpFailId = $emailRealSmtpFail->getId();
+        $okSmtpSender = $this->createMock(MailSender::class);
+        $okSmtpSender->method('withSmtpParams')->willReturnSelf();
+        $okSmtpSender->method('withParams')->willReturnSelf();
+        $okSmtpSender->method('withMessageContainer')->willReturnSelf();
+        $okSmtpSender->method('send')->willReturnCallback(
+            static function (Email $email) use (&$smtpFailAttempts, $smtpFailId): void {
+                if ($email->getId() === $smtpFailId) {
+                    $smtpFailAttempts++;
+
+                    throw new SendingError('Simulated real SMTP delivery failure');
+                }
+
+                $email->setStatus(Email::STATUS_SENT);
+                $email->setSendAt(null);
+            }
+        );
+        $okEmailSender = $this->createMock(EmailSender::class);
+        $okEmailSender->method('hasSystemSmtp')->willReturn(true);
+        $okEmailSender->method('create')->willReturn($okSmtpSender);
+
+        $proxyFactory = $this->createMock(InjectableFactory::class);
+        $proxyFactory->method('createWithBinding')->willReturnCallback(
+            function (string $className, BindingContainer $binding) use (
+                $realFactory,
+                $okEmailSender,
+                $emailPostSaveFail,
+                $emailTypeError,
+            ): object {
+                $realSendService = $realFactory->createWith(
+                    $className,
+                    ['emailSender' => $okEmailSender],
+                    $binding
+                );
+
+                $wrapper = $this->createMock(SendService::class);
+                $wrapper->method('send')->willReturnCallback(
+                    static function (Email $email, ?User $user = null) use (
+                        $realSendService,
+                        $emailPostSaveFail,
+                        $emailTypeError,
+                    ): void {
+                        if ($email->getId() === $emailPostSaveFail->getId()) {
+                            // Simulate SMTP succeeded (in-memory Sent) followed by DB saveEntity() throwing.
+                            $email->setStatus(Email::STATUS_SENT);
+                            $email->setSendAt(null);
+
+                            throw new RuntimeException('Simulated post-SMTP saveEntity() DB failure');
+                        }
+
+                        if ($email->getId() === $emailTypeError->getId()) {
+                            throw new TypeError('Simulated non-Exception PHP Error before SMTP');
+                        }
+
+                        $realSendService->send($email, $user);
+                    }
+                );
+
+                return $wrapper;
+            }
+        );
+
+        $realJob = $realFactory->createWith(SendScheduledEmails::class, [
+            'injectableFactory' => $proxyFactory,
+        ]);
+        $realJob->run();
+        // Run a second time to verify real SMTP failure cleared sendAt and does NOT infinite-retry.
+        $realJob->run();
+
+        $em->refreshEntity($emailRealSmtpFail);
+        $this->assertSame(
+            Email::STATUS_DRAFT,
+            $emailRealSmtpFail->getStatus(),
+            'A2c: Real SMTP failure inside SendService must leave email in Draft.'
+        );
+        $this->assertNull(
+            $emailRealSmtpFail->getSendAt(),
+            'A2c: Real SMTP failure must clear sendAt so cron does not infinite-retry.'
+        );
+        $this->assertSame(
+            1,
+            $smtpFailAttempts,
+            'A2c: Real SMTP failure must not be retried on subsequent SendScheduledEmails runs.'
+        );
+        $smtpFailNotif = $em->getRDBRepositoryByClass(Notification::class)
+            ->where(['userId' => $senderUser->getId()])
+            ->findOne();
+        $this->assertNotNull(
+            $smtpFailNotif,
+            'A2c: Real SMTP failure must create couldNotSentScheduledEmail failure notification.'
+        );
+
+        $em->refreshEntity($emailPostSaveFail);
+        $this->assertSame(
+            Email::STATUS_SENT,
+            $emailPostSaveFail->getStatus(),
+            'A2: Post-SMTP save failure must finalize DB status Sending -> Sent instead of leaving it stuck in Sending.'
+        );
+        $this->assertNull($emailPostSaveFail->getSendAt());
+
+        $em->refreshEntity($emailTypeError);
+        $this->assertSame(
+            Email::STATUS_DRAFT,
+            $emailTypeError->getStatus(),
+            'A2: Non-Exception Throwable before SMTP must revert Sending -> Draft instead of leaving email stuck.'
+        );
+        $this->assertNull($emailTypeError->getSendAt());
+
+        $em->refreshEntity($emailStreamActor);
+        $this->assertSame(Email::STATUS_SENT, $emailStreamActor->getStatus());
+        $sentNote = $em->getRDBRepositoryByClass(Note::class)
+            ->where([
+                'type' => Note::TYPE_EMAIL_SENT,
+                'parentType' => Account::ENTITY_TYPE,
+                'parentId' => $readableAccount->getId(),
+                'relatedId' => $emailStreamActor->getId(),
+            ])
+            ->findOne();
+        $this->assertNotNull($sentNote, 'A4: Stream EmailSent note must be created for readable parent.');
+        $this->assertSame(
+            $senderUser->getId(),
+            $sentNote->getCreatedById(),
+            'A4: EmailSent stream Note must record acting senderUser as createdById, not system.'
+        );
+
+        // BUG-21: Revoked user (Email create=yes, read=no, edit=no) must be blocked and reset to Draft.
+        $em->refreshEntity($emailRevokedRead);
+        $this->assertSame(
+            Email::STATUS_DRAFT,
+            $emailRevokedRead->getStatus(),
+            'BUG-21: Scheduled email created by user with Email read=no must not be sent.'
+        );
+        $this->assertNull($emailRevokedRead->getSendAt());
+
+        // A4b: Services\Email::getSendService() via Record\ServiceFactory::createForUser() binds user ACL.
+        $capturedReplyTo = null;
+        $captureSmtpSender = $this->createMock(MailSender::class);
+        $captureSmtpSender->method('withSmtpParams')->willReturnSelf();
+        $captureSmtpSender->method('withMessageContainer')->willReturnSelf();
+        $captureSmtpSender->method('withParams')->willReturnCallback(
+            static function (SenderParams $params) use (&$capturedReplyTo, $captureSmtpSender): MailSender {
+                $capturedReplyTo = $params->getReplyToAddress();
+
+                return $captureSmtpSender;
+            }
+        );
+        $captureSmtpSender->method('send')->willReturnCallback(
+            static function (Email $email): void {
+                $email->setStatus(Email::STATUS_SENT);
+            }
+        );
+        $captureEmailSender = $this->createMock(EmailSender::class);
+        $captureEmailSender->method('hasSystemSmtp')->willReturn(true);
+        $captureEmailSender->method('create')->willReturn($captureSmtpSender);
+
+        $emailFactoryProxy = $this->createMock(InjectableFactory::class);
+        $emailFactoryProxy->method('createWithBinding')->willReturnCallback(
+            static fn (string $className, BindingContainer $binding): object =>
+                $className === SendService::class
+                    ? $realFactory->createWith($className, ['emailSender' => $captureEmailSender], $binding)
+                    : $realFactory->createWithBinding($className, $binding)
+        );
+        $emailFactoryProxy->method('createWith')->willReturnCallback(
+            static fn (string $className, array $with = [], ?BindingContainer $binding = null): object =>
+                $realFactory->createWith($className, $with, $binding)
+        );
+        $emailFactoryProxy->method('create')->willReturnCallback(
+            static fn (string $className): object =>
+                $className === SendService::class
+                    ? $realFactory->createWith($className, ['emailSender' => $captureEmailSender])
+                    : $realFactory->create($className)
+        );
+
+        /** @var User $senderFetched */
+        $senderFetched = $em->getRDBRepositoryByClass(User::class)->getById($senderUser->getId());
+        $recordServiceFactory = $realFactory->create(RecordServiceFactory::class);
+        $emailRecordService = $recordServiceFactory->createForUser(Email::ENTITY_TYPE, $senderFetched);
+        $emailRecordService->setInjectableFactory($emailFactoryProxy);
+
+        $createdEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'A4b Forbidden Parent Email',
+            'status' => Email::STATUS_SENDING,
+            'from' => 'noreply@example.test',
+            'to' => 'recipient@example.test',
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $forbiddenCase->getId(),
+        ]);
+
+        $getSendServiceMethod = new ReflectionMethod($emailRecordService, 'getSendService');
+        /** @var SendService $boundSendService */
+        $boundSendService = $getSendServiceMethod->invoke($emailRecordService);
+        $boundSendService->send($createdEmail, $senderFetched);
+
+        $this->assertNull(
+            $capturedReplyTo,
+            'A4: Services\Email::getSendService() must bind requesting user ACL and not leak forbidden parent replyToAddress.'
+        );
+        $forbiddenCaseNotes = $em->getRDBRepositoryByClass(Note::class)
+            ->where([
+                'type' => Note::TYPE_EMAIL_SENT,
+                'parentType' => CaseObj::ENTITY_TYPE,
+                'parentId' => $forbiddenCase->getId(),
+                'relatedId' => $createdEmail->getId(),
+            ])
+            ->count();
+        $this->assertSame(
+            0,
+            $forbiddenCaseNotes,
+            'A4: Services\Email::getSendService() must not inject EmailSent note into unreadable parent stream.'
+        );
+
+        // A3: Portal user ACL and Language in Record\ServiceFactory::createForUser & Export\Factory::createForUser.
+        /** @var User $portalUserFetched */
+        $portalUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($portalUser->getId());
+
+        $portalCaseService = $recordServiceFactory->createForUser(CaseObj::ENTITY_TYPE, $portalUserFetched);
+        $aclProp = new ReflectionProperty($portalCaseService, 'acl');
+        $serviceAcl = $aclProp->getValue($portalCaseService);
+        $this->assertInstanceOf(
+            PortalAcl::class,
+            $serviceAcl,
+            'A3: Record\ServiceFactory::createForUser() must resolve PortalAcl for portal users.'
+        );
+        $this->assertFalse(
+            $serviceAcl->checkScope(CaseObj::ENTITY_TYPE, Table::ACTION_READ),
+            'A3: PortalAcl must enforce PortalRole denial on Case.'
+        );
+
+        $exportFactory = $realFactory->create(ExportFactory::class);
+        $portalExport = $exportFactory->createForUser($portalUserFetched);
+        $exportAclProp = new ReflectionProperty($portalExport, 'acl');
+        $exportProcFactoryProp = new ReflectionProperty($portalExport, 'processorFactory');
+        $procFactory = $exportProcFactoryProp->getValue($portalExport);
+        /** @var BindingContainer $procBinding */
+        $procBinding = (new ReflectionProperty($procFactory, 'bindingContainer'))->getValue($procFactory);
+        $this->assertInstanceOf(
+            PortalAcl::class,
+            $exportAclProp->getValue($portalExport),
+            'A3: Export\Factory::createForUser() must resolve PortalAcl for portal users.'
+        );
+        $this->assertInstanceOf(
+            PortalLanguage::class,
+            $procBinding->getByInterface(\Espo\Core\Utils\Language::class)->getValue(),
+            'A3: Export\Factory::createForUser() must bind Portal\Utils\Language for portal users.'
+        );
+        $this->assertInstanceOf(
+            \Espo\Entities\Preferences::class,
+            $procBinding->getByInterface(\Espo\Entities\Preferences::class)->getValue(),
+            'A3: Export\Factory::createForUser() must unconditionally bind Preferences.'
+        );
+
+        // A5a: SendService::getUserSmtpParams() must return null for inactive user.
+        $sendService = $realFactory->create(SendService::class);
+        $this->assertNull(
+            $sendService->getUserSmtpParams($inactiveSmtpUser->getId()),
+            'A5: SendService::getUserSmtpParams() must not return personal SMTP credentials for inactive user.'
+        );
+
+        // A5b: Htmlizer allows TYPE_ONLY_ADMIN link ('roles') for Admin but still blocks it for regular user.
+        $htmlizerFactory = $realFactory->create(HtmlizerFactory::class);
+        /** @var User $adminFetched */
+        $adminFetched = $em->getRDBRepositoryByClass(User::class)->getById($adminUser->getId());
+        /** @var User $targetRoleUserFetched */
+        $targetRoleUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($targetRoleUser->getId());
+
+        $adminHtml = $htmlizerFactory->createForUser($adminFetched)
+            ->render($targetRoleUserFetched, '{{#each roles}}{{name}}{{/each}}', null, false);
+        $this->assertStringContainsString(
+            'AUDIT_ADMIN_VISIBLE_ROLE',
+            $adminHtml,
+            'A5: Admin Htmlizer must be able to render TYPE_ONLY_ADMIN links like User.roles.'
+        );
+
+        $regularHtml = $htmlizerFactory->createForUser($senderFetched)
+            ->render($targetRoleUserFetched, '{{#each roles}}{{name}}{{/each}}', null, false);
+        $this->assertStringNotContainsString(
+            'AUDIT_ADMIN_VISIBLE_ROLE',
+            $regularHtml,
+            'A5: Non-admin Htmlizer must still block TYPE_ONLY_ADMIN links like User.roles.'
         );
     }
 }
