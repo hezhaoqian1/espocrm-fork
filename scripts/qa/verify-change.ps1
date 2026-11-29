@@ -753,8 +753,12 @@ function Resolve-VcImpactMapping {
         elseif ($norm -match '^application/Espo/Tools/App/Settings|Core/Utils/Config') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings security regression')
         }
-        elseif ($norm -match '^application/Espo/Tools/Stream/|Classes/Acl/Note/') {
+        elseif ($norm -match '^application/Espo/(Tools/Stream/|Classes/Acl(Portal)?/Note/|Classes/RecordHooks/Note/|Controllers/Stream\.php$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Note') $norm 'Note integration tests')
+            if ($norm -match 'AclPortal') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests')
+            }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Stream/Portal regression')
         }
         elseif ($norm -match '^application/Espo/Tools/WorkingTime/') {
@@ -895,6 +899,8 @@ function Invoke-VcPhpUnitSingle {
         'TEST_DATABASE_NAME',
         'TEST_DATABASE_USER',
         'TEST_DATABASE_PASSWORD',
+        'TEST_DATABASE_PLATFORM',
+        'TEST_DATABASE_CHARSET',
         'TEST_INSTALL_PATH',
         'TEST_CONFIG_PATH'
     )
@@ -923,6 +929,8 @@ function Invoke-VcPhpUnitSingle {
             $env:TEST_DATABASE_NAME = $DbNameForRun
             $env:TEST_DATABASE_USER = $DbUser
             $env:TEST_DATABASE_PASSWORD = $DbPassword
+            $env:TEST_DATABASE_PLATFORM = 'Mysql'
+            $env:TEST_DATABASE_CHARSET = 'utf8mb4'
         }
         if (-not [string]::IsNullOrWhiteSpace($InstallPathForRun)) {
             $env:TEST_INSTALL_PATH = $InstallPathForRun
@@ -1109,6 +1117,8 @@ function Invoke-VcIntegrationParallel {
             $psi.Environment['TEST_DATABASE_NAME'] = $wDb
             $psi.Environment['TEST_DATABASE_USER'] = $DbUser
             $psi.Environment['TEST_DATABASE_PASSWORD'] = $DbPassword
+            $psi.Environment['TEST_DATABASE_PLATFORM'] = 'Mysql'
+            $psi.Environment['TEST_DATABASE_CHARSET'] = 'utf8mb4'
             $psi.Environment['TEST_INSTALL_PATH'] = $wInstallRel
             $psi.Environment['TEST_CONFIG_PATH'] = $wConfigAbs
             if (-not [string]::IsNullOrWhiteSpace($OverrideAppDir)) {
@@ -1285,9 +1295,6 @@ function Invoke-VcLiveBugReproOnPackage {
 
 $toolchain = Resolve-QaToolchain -RepoRoot $repoRoot -PhpBin $PhpBin -ComposerBin $ComposerBin -MariaDbBinDir $MariaDbBinDir
 if (-not $toolchain.PhpBin) { throw 'PHP executable not found.' }
-if (-not $toolchain.MariaDbClient -or (-not $UseExistingDb -and -not $toolchain.MariaDbDaemon)) {
-    throw 'MariaDB binaries not found.'
-}
 $phpunitBin = Join-Path $repoRoot 'vendor\bin\phpunit'
 $reproBootstrap = Join-Path $PSScriptRoot 'repro-bootstrap.php'
 $verifyLiveScript = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
@@ -1445,6 +1452,9 @@ try {
     }
     $mariaDbVersion = 'n/a (not required)'
     if ($needsDb) {
+        if (-not $toolchain.MariaDbClient -or (-not $UseExistingDb -and -not $toolchain.MariaDbDaemon)) {
+            throw 'MariaDB binaries not found.'
+        }
         if ($UseExistingDb) {
             $ping = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT 1;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
             if ($ping -ne '1') { throw "Existing MariaDB check failed on ${DbHost}:$DbPort." }
