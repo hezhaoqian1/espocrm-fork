@@ -99,7 +99,12 @@ $knownLiveBugIds = @(
     'BUG-35-user-stream-cross-user-and-own-acl-bypass',
     'BUG-36-global-stream-leaks-read-no-related-and-emails',
     'BUG-37-portal-note-create-stream-no-bypass',
-    'BUG-38-lead-convert-hijacks-unrelated-activities-and-edit-no-acl'
+    'BUG-38-lead-convert-hijacks-unrelated-activities-and-edit-no-acl',
+    'BUG-39-linkcheck-columns-bypass-and-readonly-columns',
+    'BUG-40-batch-spa-portal-acl-avatar-busyranges-ws-sendtest',
+    'BUG-41-portal-notification-live-note-and-attachment-acl-bypass',
+    'BUG-42-scheduled-email-impersonation-bypass',
+    'BUG-43-currency-convert-scientific-negative-and-mass-continue'
 )
 $explicitLiveBugIds = [System.Collections.Generic.List[string]]::new()
 $seenLiveBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -608,7 +613,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..38)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..43)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -722,6 +727,21 @@ function Resolve-VcImpactMapping {
         }
         if ($norm -match 'Modules/Crm/Tools/Lead/ConvertService\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-38-lead-convert-hijacks-unrelated-activities-and-edit-no-acl')
+        }
+        if ($norm -match 'Core/Record/Access/LinkCheck\.php$|Core/Utils/FieldUtil\.php$|Modules/Crm/Resources/metadata/entityDefs/Email\.json$|Classes/FieldValidators/LinkMultipleType\.php$|Core/FieldProcessing/Relation/LinkMultipleSaver\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-39-linkcheck-columns-bypass-and-readonly-columns')
+        }
+        if ($norm -match 'Core/(Portal/)?AclManager\.php$|EntryPoints/Avatar\.php$|Modules/Crm/Tools/Calendar/(Api/GetBusyRanges|Service)\.php$|Core/Console/Commands/AclCheck\.php$|Hooks/Note/WebSocketSubmit\.php$|Tools/Email/(Api/PostSendTest|SendService)\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-40-batch-spa-portal-acl-avatar-busyranges-ws-sendtest')
+        }
+        if ($norm -match 'Tools/Notification/(RecordService|GroupAllService)\.php$|Classes/AclPortal/Attachment/AccessChecker\.php$|EntryPoints/Download\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-41-portal-notification-live-note-and-attachment-acl-bypass')
+        }
+        if ($norm -match 'Classes/Jobs/SendScheduledEmails\.php$|Classes/RecordHooks/Email/CheckFromAddress\.php$|Tools/Email/SendService\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-42-scheduled-email-impersonation-bypass')
+        }
+        if ($norm -match 'Core/Currency/(Converter|Rates)\.php$|Core/Action/Actions/ConvertCurrency\.php$|Core/MassAction/Actions/MassConvertCurrency\.php$|Tools/Currency/Conversion/') {
+            [void]$autoDetectedBugIds.Add('BUG-43-currency-convert-scientific-negative-and-mass-continue')
         }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php
