@@ -4243,8 +4243,10 @@ function runBug09AccountDeleteContactDanglingFk(
 
     $a1 = $accountService->create((object) ['name' => 'BUG09 Primary Deleted Corp'], CreateParams::create())->getEntity();
     $a2 = $accountService->create((object) ['name' => 'BUG09 Secondary Surviving Corp'], CreateParams::create())->getEntity();
+    $a3 = $accountService->create((object) ['name' => 'BUG09 Tertiary Surviving Corp'], CreateParams::create())->getEntity();
     $a1Id = $a1->getId();
     $a2Id = $a2->getId();
+    $a3Id = $a3->getId();
 
     $c1 = $contactService->create((object) [
         'firstName' => 'BUG09',
@@ -4268,15 +4270,18 @@ function runBug09AccountDeleteContactDanglingFk(
 
     $accountService->delete($a1Id, DeleteParams::create());
 
-    // Query raw contact.account_id immediately after deleting A1 (before saving Contact with accountsIds=[A2]).
+    // Query raw contact.account_id immediately after deleting A1 (before saving Contact).
+    // A valid fix must clear or promote contact.account_id during Account::delete() — never leave deleted A1 dangling.
     $rawAccountIdAfterDelete = $em->getSqlExecutor()
         ->execute("SELECT account_id FROM contact WHERE id = '{$c1Id}'")
         ->fetchColumn();
     $rawAccountIdImmediatelyAfterDelete = is_string($rawAccountIdAfterDelete) ? $rawAccountIdAfterDelete : null;
 
-    // User saves Contact explicitly keeping only surviving Account A2.
+    // User saves Contact with a genuine accountsIds change ([A2, A3]) so even if Account::delete() used
+    // ON DELETE SET NULL (clearing account_id=NULL while loadLinkMultipleField already filtered deleted A1),
+    // isAttributeChanged('accountsIds') is true and Hooks\Contact\Accounts::setPrimary() promotes surviving A2.
     $contactService->update($c1Id, (object) [
-        'accountsIds' => [$a2Id],
+        'accountsIds' => [$a2Id, $a3Id],
     ], UpdateParams::create());
 
     $c1AfterEdit = $contactService->read($c1Id, ReadParams::create())->getEntity();
@@ -4286,9 +4291,14 @@ function runBug09AccountDeleteContactDanglingFk(
         ->execute("SELECT account_id FROM contact WHERE id = '{$c1Id}'")
         ->fetchColumn();
 
-    if ($rawAccountId === $a1Id) {
+    $danglingImmediatelyAfterDelete = $rawAccountIdImmediatelyAfterDelete === $a1Id;
+    $danglingAfterEdit = $rawAccountId === $a1Id;
+    $immediateStateValid = $rawAccountIdAfterDelete !== false
+        && ($rawAccountIdImmediatelyAfterDelete === null || $rawAccountIdImmediatelyAfterDelete === $a2Id);
+
+    if ($danglingImmediatelyAfterDelete || $danglingAfterEdit) {
         $status = 'REPRODUCED';
-    } elseif ($rawAccountId === $a2Id && $accountNameAfterEdit === 'BUG09 Secondary Surviving Corp') {
+    } elseif ($immediateStateValid && $rawAccountId === $a2Id && $accountNameAfterEdit === 'BUG09 Secondary Surviving Corp') {
         $status = 'FIXED';
     } else {
         $status = 'ERROR';
@@ -4297,14 +4307,15 @@ function runBug09AccountDeleteContactDanglingFk(
     return [
         'bugId' => BUG_09_ID,
         'status' => $status,
-        'expected' => 'After soft-deleting primary Account A1 and saving Contact with accountsIds=[A2], '
-            . 'contact.account_id must promote surviving A2 (accountName=\'BUG09 Secondary Surviving Corp\') '
-            . 'rather than stay stuck on deleted A1 or remain null.',
+        'expected' => 'Soft-deleting primary Account A1 must immediately clear or promote contact.account_id '
+            . '(never leaving deleted A1 dangling), and subsequently saving Contact with accountsIds=[A2, A3] '
+            . 'must keep/promote surviving A2 (accountName=\'BUG09 Secondary Surviving Corp\').',
         'actual' => sprintf(
-            'A1=%s (deleted), A2=%s (active); immediately after Account::delete(A1) raw contact.account_id=%s; '
-            . 'after saving Contact %s with accountsIds=[A2], raw contact.account_id=%s, read accountId=%s, accountName=%s.',
+            'A1=%s (deleted), A2=%s (active), A3=%s (active); immediately after Account::delete(A1) raw contact.account_id=%s; '
+            . 'after saving Contact %s with accountsIds=[A2, A3], raw contact.account_id=%s, read accountId=%s, accountName=%s.',
             $a1Id,
             $a2Id,
+            $a3Id,
             $rawAccountIdAfterDelete === false
                 ? 'MISSING_ROW'
                 : (is_string($rawAccountIdAfterDelete) ? $rawAccountIdAfterDelete : 'null'),
@@ -4316,9 +4327,12 @@ function runBug09AccountDeleteContactDanglingFk(
         'evidence' => [
             'deletedAccountA1Id' => $a1Id,
             'activeAccountA2Id' => $a2Id,
+            'activeAccountA3Id' => $a3Id,
             'contactId' => $c1Id,
             'rawAccountIdImmediatelyAfterDelete' => $rawAccountIdImmediatelyAfterDelete,
+            'danglingImmediatelyAfterDelete' => $danglingImmediatelyAfterDelete,
             'rawDbAccountIdAfterEdit' => is_string($rawAccountId) ? $rawAccountId : null,
+            'danglingAfterEdit' => $danglingAfterEdit,
             'apiAccountIdAfterEdit' => is_string($accountIdAfterEdit) ? $accountIdAfterEdit : null,
             'apiAccountNameAfterEdit' => is_string($accountNameAfterEdit) ? $accountNameAfterEdit : null,
         ],
@@ -4484,7 +4498,15 @@ function runBug11QueueDedupWipesAllPending(Application $setupApp): array
     }
     $schedId = $cleanupSched->getId();
 
-    $em->getSqlExecutor()->execute("DELETE FROM job WHERE scheduled_job_id = '{$schedId}'");
+    $otherSched = $em->getRDBRepository(ScheduledJob::ENTITY_TYPE)
+        ->where(['id!=' => $schedId])
+        ->findOne();
+    if ($otherSched === null) {
+        throw new RuntimeException('BUG-11 setup failed: secondary unrelated ScheduledJob not found.');
+    }
+    $otherSchedId = $otherSched->getId();
+
+    $em->getSqlExecutor()->execute("DELETE FROM job WHERE scheduled_job_id IN ('{$schedId}', '{$otherSchedId}')");
 
     $jOverdue1 = $em->createEntity(JobEntity::ENTITY_TYPE, [
         'name' => 'BUG11 Cleanup overdue 1',
@@ -4501,6 +4523,20 @@ function runBug11QueueDedupWipesAllPending(Application $setupApp): array
         'scheduledJobId' => $schedId,
         'status' => JobStatus::PENDING,
     ]);
+    // Targeted overdue Pending job on the SAME scheduledJobId (must NOT be wiped by untargeted dedup!).
+    $jTargeted = $em->createEntity(JobEntity::ENTITY_TYPE, [
+        'name' => 'BUG11 Cleanup targeted overdue',
+        'scheduledJobId' => $schedId,
+        'targetId' => 'bug11-target-001',
+        'targetType' => Account::ENTITY_TYPE,
+        'status' => JobStatus::PENDING,
+    ]);
+    // Single overdue Pending job for an unrelated ScheduledJob (positive isolation control).
+    $jUnrelated = $em->createEntity(JobEntity::ENTITY_TYPE, [
+        'name' => 'BUG11 Unrelated single overdue',
+        'scheduledJobId' => $otherSchedId,
+        'status' => JobStatus::PENDING,
+    ]);
 
     $em->getSqlExecutor()->execute(
         "UPDATE job SET execute_time = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 10 MINUTE) WHERE id = '{$jOverdue1->getId()}'"
@@ -4510,6 +4546,12 @@ function runBug11QueueDedupWipesAllPending(Application $setupApp): array
     );
     $em->getSqlExecutor()->execute(
         "UPDATE job SET execute_time = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR) WHERE id = '{$jFuture->getId()}'"
+    );
+    $em->getSqlExecutor()->execute(
+        "UPDATE job SET execute_time = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 8 MINUTE) WHERE id = '{$jTargeted->getId()}'"
+    );
+    $em->getSqlExecutor()->execute(
+        "UPDATE job SET execute_time = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 MINUTE) WHERE id = '{$jUnrelated->getId()}'"
     );
 
     $setupApp->getInjectableFactory()->create(QueueUtil::class)->removePendingJobDuplicates();
@@ -4523,10 +4565,16 @@ function runBug11QueueDedupWipesAllPending(Application $setupApp): array
     $remFuture = (int) $em->getSqlExecutor()
         ->execute("SELECT COUNT(*) FROM job WHERE id = '{$jFuture->getId()}' AND status = 'Pending' AND deleted = 0")
         ->fetchColumn();
+    $remTargeted = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM job WHERE id = '{$jTargeted->getId()}' AND status = 'Pending' AND deleted = 0")
+        ->fetchColumn();
+    $remUnrelated = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM job WHERE id = '{$jUnrelated->getId()}' AND status = 'Pending' AND deleted = 0")
+        ->fetchColumn();
 
-    if ($remOverdue === 0 || $remFuture === 0) {
+    if ($remOverdue === 0 || $remFuture === 0 || $remTargeted === 0 || $remUnrelated === 0) {
         $status = 'REPRODUCED';
-    } elseif ($remOverdue === 1 && $remFuture === 1) {
+    } elseif ($remOverdue === 1 && $remFuture === 1 && $remTargeted === 1 && $remUnrelated === 1) {
         $status = 'FIXED';
     } else {
         $status = 'ERROR';
@@ -4535,20 +4583,31 @@ function runBug11QueueDedupWipesAllPending(Application $setupApp): array
     return [
         'bugId' => BUG_11_ID,
         'status' => $status,
-        'expected' => 'QueueUtil::removePendingJobDuplicates() keeps 1 overdue Pending job to execute '
-            . 'and preserves future-scheduled Pending jobs (overdue=1, future=1).',
+        'expected' => 'QueueUtil::removePendingJobDuplicates() keeps 1 untargeted overdue Pending job to execute '
+            . 'and preserves future-scheduled, targeted (targetId!=null), and unrelated ScheduledJob Pending jobs '
+            . '(overdue=1, future=1, targeted=1, unrelated=1).',
         'actual' => sprintf(
-            'Inserted 2 overdue + 1 future Pending jobs for Cleanup (%s); after dedup: remainingOverdue=%d, remainingFuture=%d.',
+            'Inserted 2 untargeted overdue + 1 future + 1 targeted overdue Pending jobs for Cleanup (%s) '
+            . '+ 1 unrelated (%s); after dedup: remainingOverdue=%d, remainingFuture=%d, '
+            . 'remainingTargeted=%d, remainingUnrelated=%d.',
             $schedId,
+            $otherSchedId,
             $remOverdue,
             $remFuture,
+            $remTargeted,
+            $remUnrelated,
         ),
         'evidence' => [
             'scheduledJobId' => $schedId,
+            'otherScheduledJobId' => $otherSchedId,
             'overdueJobIds' => [$jOverdue1->getId(), $jOverdue2->getId()],
             'futureJobId' => $jFuture->getId(),
+            'targetedJobId' => $jTargeted->getId(),
+            'unrelatedJobId' => $jUnrelated->getId(),
             'remainingOverdue' => $remOverdue,
             'remainingFuture' => $remFuture,
+            'remainingTargeted' => $remTargeted,
+            'remainingUnrelated' => $remUnrelated,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -5955,6 +6014,8 @@ function runBug17EmailPhoneScalarWipeAndAclBypass(
         'evidence' => [
             'setupAValid' => $setupAValid,
             'afterARowsExist' => $afterARowsExist,
+            'contactALinkedToSharedEmail' => $contactALinkedToSharedEmail,
+            'contactALinkedToSharedPhone' => $contactALinkedToSharedPhone,
             'emailAfterA' => $emailAfterA,
             'phoneAfterA' => $phoneAfterA,
             'emailWiped' => $emailWiped,
@@ -6093,11 +6154,79 @@ function runBug18LinkCheckParentTypeChangeBypass(
         ->execute("SELECT parent_type FROM task WHERE id = '{$victimTaskId}'")
         ->fetchColumn();
 
-    if (!$directCreateBlocked || !$readablePivotSucceeded) {
+    // Real zero-collision 2-step production exploit (no colliding IDs in Account/Case tables):
+    // Step 1: POST Task with parentId=<secretOpp2Id>, parentType=null (LinkCheck skips when parentType is null).
+    // Step 2: PUT Task with parentType='Opportunity' only (parentId unchanged) -> leaks secretOpp2Name on unfixed HEAD.
+    $secretOpp2Name = 'BUG18_ZERO_COLLISION_SECRET_OPP';
+    $secretOpp2 = $em->createEntity(Opportunity::ENTITY_TYPE, [
+        'name' => $secretOpp2Name,
+        'stage' => 'Prospecting',
+    ]);
+    $secretOpp2Id = $secretOpp2->getId();
+    $readableCase2Name = 'BUG18 Zero-Collision Readable Case';
+    $readableCase2 = $em->createEntity(CaseObj::ENTITY_TYPE, [
+        'name' => $readableCase2Name,
+    ]);
+
+    // Positive control 3: legitimate zero-collision 2-step null -> readable Case MUST succeed.
+    $twoStepReadableSucceeded = false;
+    try {
+        $twoStepCtrlTask = $taskSvc->create((object) [
+            'name' => 'BUG18 Zero-Collision Positive Control Task',
+            'parentId' => $readableCase2->getId(),
+            'parentType' => null,
+        ], CreateParams::create())->getEntity();
+        $taskSvc->update($twoStepCtrlTask->getId(), (object) [
+            'parentType' => CaseObj::ENTITY_TYPE,
+        ], UpdateParams::create());
+        $twoStepCtrlReloaded = $taskSvc->getEntity($twoStepCtrlTask->getId());
+        $twoStepReadableSucceeded = $twoStepCtrlReloaded !== null
+            && $twoStepCtrlReloaded->get('parentType') === CaseObj::ENTITY_TYPE
+            && $twoStepCtrlReloaded->get('parentName') === $readableCase2Name;
+    } catch (Forbidden|BadRequest) {
+        $twoStepReadableSucceeded = false;
+    }
+
+    $twoStepBlocked = false;
+    $twoStepTaskId = null;
+    $twoStepDbParentType = null;
+    $twoStepDisclosedName = null;
+    try {
+        $twoStepTask = $taskSvc->create((object) [
+            'name' => 'BUG18 Zero-Collision 2-Step Exploit Task',
+            'parentId' => $secretOpp2Id,
+            'parentType' => null,
+        ], CreateParams::create())->getEntity();
+        $twoStepTaskId = $twoStepTask->getId();
+        $taskSvc->update($twoStepTaskId, (object) [
+            'parentType' => Opportunity::ENTITY_TYPE,
+        ], UpdateParams::create());
+    } catch (Forbidden|BadRequest) {
+        $twoStepBlocked = true;
+    }
+
+    if ($twoStepTaskId !== null) {
+        $rawTwoStepType = $em->getSqlExecutor()
+            ->execute("SELECT parent_type FROM task WHERE id = '{$twoStepTaskId}'")
+            ->fetchColumn();
+        $twoStepDbParentType = is_string($rawTwoStepType) ? $rawTwoStepType : null;
+        if (!$twoStepBlocked) {
+            $reloadedTwoStep = $taskSvc->getEntity($twoStepTaskId);
+            $rawTwoStepName = $reloadedTwoStep?->get('parentName');
+            $twoStepDisclosedName = is_string($rawTwoStepName) ? $rawTwoStepName : null;
+        }
+    }
+
+    $collisionReproduced = !$pivotBlocked && $dbParentType === Opportunity::ENTITY_TYPE;
+    $twoStepReproduced = !$twoStepBlocked && $twoStepDbParentType === Opportunity::ENTITY_TYPE;
+    $collisionFixed = $pivotBlocked && $dbParentType === CaseObj::ENTITY_TYPE;
+    $twoStepFixed = $twoStepBlocked && $twoStepDbParentType !== Opportunity::ENTITY_TYPE;
+
+    if (!$directCreateBlocked || !$readablePivotSucceeded || !$twoStepReadableSucceeded) {
         $status = 'ERROR';
-    } elseif (!$pivotBlocked && $dbParentType === Opportunity::ENTITY_TYPE) {
+    } elseif ($collisionReproduced || $twoStepReproduced) {
         $status = 'REPRODUCED';
-    } elseif ($pivotBlocked && $dbParentType === CaseObj::ENTITY_TYPE) {
+    } elseif ($collisionFixed && $twoStepFixed) {
         $status = 'FIXED';
     } else {
         $status = 'ERROR';
@@ -6106,27 +6235,40 @@ function runBug18LinkCheckParentTypeChangeBypass(
     return [
         'bugId' => BUG_18_ID,
         'status' => $status,
-        'expected' => 'Direct linking to unreadable Opportunity throws Forbidden and parentType-only change '
-            . 'to a readable Case succeeds (positive controls), while updating only Task.parentType to '
-            . 'unreadable Opportunity throws Forbidden without disclosing secret parentName.',
+        'expected' => 'Direct linking to unreadable Opportunity throws Forbidden and legitimate parentType-only '
+            . 'updates (both Case pivot and zero-collision null->Case) succeed (positive controls), while BOTH '
+            . 'Case->Opportunity pivot and real zero-collision 2-step null->Opportunity updates throw Forbidden '
+            . 'without disclosing secret parentName.',
         'actual' => sprintf(
-            'directCreateBlocked=%s, readablePivotSucceeded=%s; unauthPivotBlocked=%s, dbParentType=%s, '
-            . 'disclosedParentName=%s.',
+            'controls(directBlocked=%s, readablePivot=%s, twoStepReadable=%s); '
+            . 'collisionPivot(blocked=%s, dbType=%s, leakedName=%s); '
+            . 'zeroCollision2Step(blocked=%s, dbType=%s, leakedName=%s).',
             $directCreateBlocked ? 'YES' : 'NO',
             $readablePivotSucceeded ? 'YES' : 'NO',
+            $twoStepReadableSucceeded ? 'YES' : 'NO',
             $pivotBlocked ? 'YES' : 'NO',
             $dbParentType,
             $disclosedParentName ?? 'null',
+            $twoStepBlocked ? 'YES' : 'NO',
+            $twoStepDbParentType ?? 'null',
+            $twoStepDisclosedName ?? 'null',
         ),
         'evidence' => [
             'secretOppId' => $secretOppId,
+            'secretOpp2Id' => $secretOpp2Id,
             'victimTaskId' => $victimTaskId,
+            'twoStepTaskId' => $twoStepTaskId,
             'directCreateBlocked' => $directCreateBlocked,
             'readablePivotSucceeded' => $readablePivotSucceeded,
+            'twoStepReadableSucceeded' => $twoStepReadableSucceeded,
             'pivotBlocked' => $pivotBlocked,
             'dbParentType' => $dbParentType,
             'disclosedParentName' => $disclosedParentName,
             'leakedSecretName' => $disclosedParentName === $secretOppName,
+            'twoStepBlocked' => $twoStepBlocked,
+            'twoStepDbParentType' => $twoStepDbParentType,
+            'twoStepDisclosedName' => $twoStepDisclosedName,
+            'twoStepLeakedSecretName' => $twoStepDisclosedName === $secretOpp2Name,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -6243,6 +6385,60 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
         $ordersAfterRestore = array_values($stageOrderMapAfter);
         $cachedStageIdsAfterRestore = $getCachedStageIdsInFreshProcess();
         $inCacheAfterRestore = $cachedStageIdsAfterRestore === $expectedStageIds;
+
+        // Positive control: deleting a single middle stage from an ACTIVE (non-deleted) Pipeline
+        // MUST still compact remaining stage orders via Hooks\PipelineStage\Order::afterRemove().
+        // Guards against an over-broad fix that disables/deletes Order::afterRemove() altogether.
+        $ctrlPipeline = $pipelineSvc->create((object) [
+            Pipeline::FIELD_ENTITY_TYPE => Opportunity::ENTITY_TYPE,
+            'name' => 'BUG19 Active Stage-Delete Reorder Control',
+            Pipeline::FIELD_STATUS => Pipeline::STATUS_ACTIVE,
+            Pipeline::FIELD_IS_AVAILABLE_FOR_ALL => true,
+        ], CreateParams::create());
+        $ctrlPipelineId = $ctrlPipeline->getId();
+        $fetchCtrlStageRows = static function () use ($em, $ctrlPipelineId): array {
+            $rows = $em->getSqlExecutor()
+                ->execute(
+                    "SELECT id, `order` FROM pipeline_stage WHERE pipeline_id = '{$ctrlPipelineId}'"
+                    . " AND deleted = 0 ORDER BY `order` ASC, id ASC"
+                )
+                ->fetchAll(\PDO::FETCH_ASSOC);
+            /** @var array<string, int> $map */
+            $map = [];
+            foreach ($rows as $row) {
+                if (is_array($row) && isset($row['id'], $row['order'])) {
+                    $map[(string) $row['id']] = (int) $row['order'];
+                }
+            }
+
+            return $map;
+        };
+        $ctrlBefore = $fetchCtrlStageRows();
+        if (count($ctrlBefore) < 3) {
+            foreach ([0, 1, 2] as $ord) {
+                $stageSvc->create((object) [
+                    PipelineStage::ATTR_PIPELINE_ID => $ctrlPipelineId,
+                    PipelineStage::FIELD_NAME => "BUG19 Ctrl Stage {$ord}",
+                    PipelineStage::FIELD_MAPPED_STATUS => 'Prospecting',
+                    PipelineStage::FIELD_ORDER => $ord,
+                ], CreateParams::create());
+            }
+            $ctrlBefore = $fetchCtrlStageRows();
+        }
+        $ctrlIdsBefore = array_keys($ctrlBefore);
+        $ctrlMiddleStageId = $ctrlIdsBefore[1];
+        $stageSvc->delete($ctrlMiddleStageId, DeleteParams::create());
+        $ctrlAfter = $fetchCtrlStageRows();
+        $ctrlOrdersAfter = array_values($ctrlAfter);
+        $ctrlExpectedLen = count($ctrlBefore) - 1;
+        // MoveService::reOrder() compacts to 1..N (1-indexed), while BeforeSave uses 0..N-1;
+        // accept either contiguous compaction while rejecting gapped orders (e.g. [0,2,3,4,5]) if afterRemove() is disabled.
+        $activeSingleDeleteCompactedOk = count($ctrlBefore) >= 3
+            && count($ctrlAfter) === $ctrlExpectedLen
+            && (
+                $ctrlOrdersAfter === range(1, $ctrlExpectedLen)
+                || $ctrlOrdersAfter === range(0, $ctrlExpectedLen - 1)
+            );
     } finally {
         if ($prevPipelinesEnabled === null) {
             $rootMetadata->delete('scopes', Opportunity::ENTITY_TYPE, ['pipelines']);
@@ -6256,7 +6452,13 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
     $ordersIntact = $stageOrderMapAfter === $stageOrderMapBefore;
     $cacheFresh = $inCacheAfterRestore;
 
-    if (!$inCacheBeforeDelete || $expectedStageCount < 4 || $deletedStagesCount !== $expectedStageCount || $inCacheWhileDeleted) {
+    if (
+        !$inCacheBeforeDelete
+        || $expectedStageCount < 4
+        || $deletedStagesCount !== $expectedStageCount
+        || $inCacheWhileDeleted
+        || !$activeSingleDeleteCompactedOk
+    ) {
         $status = 'ERROR';
     } elseif (!$ordersIntact || !$cacheFresh) {
         $status = 'REPRODUCED';
@@ -6267,16 +6469,19 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
     return [
         'bugId' => BUG_19_ID,
         'status' => $status,
-        'expected' => 'Restoring a soft-deleted multi-stage Pipeline preserves exact stage-ID->order mapping ['
+        'expected' => 'Deleting a single stage on an active Pipeline still compacts stage orders (positive control), '
+            . 'and restoring a soft-deleted multi-stage Pipeline preserves exact stage-ID->order mapping ['
             . implode(',', $expectedOrders)
             . '] and refreshes PipelineDataProvider cache with all restored stages in identical order.',
         'actual' => sprintf(
-            'inCacheBefore=%s, stageCount=%d, deletedStages=%d, inCacheWhileDeleted=%s; afterRestore: '
-            . 'stageMapIntact=%s (orders=[%s]), cachedStagesMatch=%s (cachedCount=%d).',
+            'inCacheBefore=%s, stageCount=%d, deletedStages=%d, inCacheWhileDeleted=%s, activeStageDeleteCompacted=%s([%s]); '
+            . 'afterRestore: stageMapIntact=%s (orders=[%s]), cachedStagesMatch=%s (cachedCount=%d).',
             $inCacheBeforeDelete ? 'YES' : 'NO',
             $expectedStageCount,
             $deletedStagesCount,
             $inCacheWhileDeleted ? 'YES' : 'NO',
+            $activeSingleDeleteCompactedOk ? 'YES' : 'NO',
+            implode(',', $ctrlOrdersAfter),
             $ordersIntact ? 'YES' : 'NO',
             implode(',', $ordersAfterRestore),
             $inCacheAfterRestore ? 'YES' : 'NO',
@@ -6284,6 +6489,9 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
         ),
         'evidence' => [
             'pipelineId' => $pipelineId,
+            'ctrlPipelineId' => $ctrlPipelineId,
+            'activeSingleDeleteCompactedOk' => $activeSingleDeleteCompactedOk,
+            'ctrlOrdersAfter' => $ctrlOrdersAfter,
             'inCacheBeforeDelete' => $inCacheBeforeDelete,
             'stageOrderMapBefore' => $stageOrderMapBefore,
             'deletedStagesCount' => $deletedStagesCount,
@@ -6867,6 +7075,7 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
     ]);
 
     $notifIds = [];
+    $seededNoteIds = [];
     try {
         $authEmail = 'bug22-auth@example.com';
         $revokedEmail = 'bug22-revoked@example.com';
@@ -6994,6 +7203,12 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
                 . "AND user_id IN ('{$quotedTracked}') AND deleted = 0"
             )
             ->fetchAll(\PDO::FETCH_COLUMN);
+        $seededNoteIds = [
+            $postNote->getId(),
+            $mentionNote->getId(),
+            $statusNote->getId(),
+            $emailRecNote->getId(),
+        ];
         $mentionNotifRows = $em->getSqlExecutor()
             ->execute(
                 "SELECT id FROM notification WHERE type = 'MentionInPost' AND related_id = '{$mentionNote->getId()}' "
@@ -7146,6 +7361,12 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
             $quotedNotifs = implode("','", $notifIds);
             $em->getSqlExecutor()->execute(
                 "UPDATE notification SET `read` = 1 WHERE id IN ('{$quotedNotifs}')"
+            );
+        }
+        if ($seededNoteIds !== []) {
+            $quotedSeededNotes = implode("','", $seededNoteIds);
+            $em->getSqlExecutor()->execute(
+                "UPDATE notification SET `read` = 1 WHERE related_id IN ('{$quotedSeededNotes}')"
             );
         }
         $restoreSmtp();
@@ -8655,8 +8876,10 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $genActiveRefreshDb = $countActive($pdo, 'o_auth_refresh_token', $genResetUser->getId());
 
     // Post-change positive control (run after pre-change DB active counts): a freshly minted OAuth2
-    // authorization_code -> token exchange -> Bearer login AFTER password change MUST succeed.
+    // authorization_code -> token exchange -> Bearer login -> refresh_token rotation -> rotated Bearer login
+    // AFTER password change MUST succeed (guards against globally broken OAuth2 refresh returning false-FIXED).
     $selfPostChangeFreshOk = false;
+    $selfPostRefreshRotatedOk = false;
     /** @var ?User $selfUserReloaded */
     $selfUserReloaded = $em->getRDBRepositoryByClass(User::class)->getById($selfUser->getId());
     if ($selfUserReloaded !== null) {
@@ -8677,8 +8900,28 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         $selfPostAccessToken = is_string($selfPostTokenResp['json']['access_token'] ?? null)
             ? $selfPostTokenResp['json']['access_token']
             : '';
-        if ($selfPostTokenResp['status'] === 200 && $selfPostAccessToken !== '') {
-            $selfPostChangeFreshOk = reproTryBearerOAuthLogin($applicationParams, $selfPostAccessToken)['success'];
+        $selfPostRefreshToken = is_string($selfPostTokenResp['json']['refresh_token'] ?? null)
+            ? $selfPostTokenResp['json']['refresh_token']
+            : '';
+        if (
+            $selfPostTokenResp['status'] === 200
+            && $selfPostAccessToken !== ''
+            && $selfPostRefreshToken !== ''
+            && reproTryBearerOAuthLogin($applicationParams, $selfPostAccessToken)['success']
+        ) {
+            $selfPostRefreshResp = reproCallOAuthToken($setupApp, [
+                'grant_type' => 'refresh_token',
+                'client_id' => $clientInfo['identifier'],
+                'client_secret' => $clientInfo['secret'],
+                'refresh_token' => $selfPostRefreshToken,
+            ]);
+            $selfPostRotatedAccess = is_string($selfPostRefreshResp['json']['access_token'] ?? null)
+                ? $selfPostRefreshResp['json']['access_token']
+                : '';
+            $selfPostRefreshRotatedOk = $selfPostRefreshResp['status'] === 200
+                && $selfPostRotatedAccess !== ''
+                && reproTryBearerOAuthLogin($applicationParams, $selfPostRotatedAccess)['success'];
+            $selfPostChangeFreshOk = $selfPostRefreshRotatedOk;
         }
     }
 
@@ -8712,9 +8955,9 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         'expected' => 'Self-service changePasswordWithCheck(), admin User::update(), and admin '
             . 'generateAndSendNewPasswordForUser() must invalidate existing AuthToken (positive control), '
             . 'reject all pre-existing OAuth2 access tokens, refresh tokens, and unredeemed auth codes, '
-            . 'and still allow newly issued post-change OAuth2 tokens (positive control).',
+            . 'and still allow newly issued post-change OAuth2 tokens and refresh_token rotation (positive controls).',
         'actual' => sprintf(
-            'controls(authBefore=%s, selfBearerBefore=%s, adminBearerBefore=%s, genBearerBefore=%s, genMail=%s, authAfter=%s, postFreshOAuth=%s); '
+            'controls(authBefore=%s, selfBearerBefore=%s, adminBearerBefore=%s, genBearerBefore=%s, genMail=%s, authAfter=%s, postFreshOAuthAndRefresh=%s); '
             . 'selfChange[bearerWorks=%s, refreshWorks=%s, preCodeWorks=%s, dbActive=%d/%d]; '
             . 'adminChange[bearerWorks=%s, refreshWorks=%s, dbActive=%d/%d]; '
             . 'genReset[bearerWorks=%s, refreshWorks=%s, dbActive=%d/%d].',
@@ -8747,6 +8990,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
             'genMailDelivered' => $genMailDelivered,
             'selfAuthTokenAfterOk' => $selfAuthTokenAfterOk,
             'selfPostChangeFreshOk' => $selfPostChangeFreshOk,
+            'selfPostRefreshRotatedOk' => $selfPostRefreshRotatedOk,
             'selfBearerStillWorks' => $selfBearerStillWorks,
             'selfRefreshStillWorks' => $selfRefreshStillWorks,
             'selfRefreshStatus' => $selfRefreshAfterResp['status'],
@@ -8912,7 +9156,61 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
         $freshLoginAfterReactivateOk = false;
     }
 
-    $posOk = $authTokenBeforeOk && $bearerBeforeOk && $freshLoginAfterReactivateOk;
+    // Positive control after reactivation: a freshly issued OAuth2 authorization_code -> token pair ->
+    // Bearer login -> refresh_token rotation -> rotated Bearer login MUST succeed for the reactivated user
+    // (guards against sticky OAuth blocks or globally broken refresh_token passing as false-FIXED).
+    $freshOAuthAfterReactivateOk = false;
+    $freshRefreshAfterReactivateOk = false;
+    /** @var ?User $victimReloaded */
+    $victimReloaded = $em->getRDBRepositoryByClass(User::class)->getById($victim->getId());
+    if ($victimReloaded !== null) {
+        $freshCode = reproIssueOAuthAuthCode(
+            $setupApp,
+            $clientInfo['identifier'],
+            $clientInfo['redirectUri'],
+            $victimReloaded
+        );
+        $freshPairResp = reproCallOAuthToken($setupApp, [
+            'grant_type' => 'authorization_code',
+            'client_id' => $clientInfo['identifier'],
+            'client_secret' => $clientInfo['secret'],
+            'redirect_uri' => $clientInfo['redirectUri'],
+            'code' => $freshCode['code'],
+            'code_verifier' => $freshCode['codeVerifier'],
+        ]);
+        $freshAccess = is_string($freshPairResp['json']['access_token'] ?? null)
+            ? $freshPairResp['json']['access_token']
+            : '';
+        $freshRefresh = is_string($freshPairResp['json']['refresh_token'] ?? null)
+            ? $freshPairResp['json']['refresh_token']
+            : '';
+        if (
+            $freshPairResp['status'] === 200
+            && $freshAccess !== ''
+            && $freshRefresh !== ''
+            && reproTryBearerOAuthLogin($applicationParams, $freshAccess)['success']
+        ) {
+            $freshOAuthAfterReactivateOk = true;
+            $freshRotResp = reproCallOAuthToken($setupApp, [
+                'grant_type' => 'refresh_token',
+                'client_id' => $clientInfo['identifier'],
+                'client_secret' => $clientInfo['secret'],
+                'refresh_token' => $freshRefresh,
+            ]);
+            $freshRotAccess = is_string($freshRotResp['json']['access_token'] ?? null)
+                ? $freshRotResp['json']['access_token']
+                : '';
+            $freshRefreshAfterReactivateOk = $freshRotResp['status'] === 200
+                && $freshRotAccess !== ''
+                && reproTryBearerOAuthLogin($applicationParams, $freshRotAccess)['success'];
+        }
+    }
+
+    $posOk = $authTokenBeforeOk
+        && $bearerBeforeOk
+        && $freshLoginAfterReactivateOk
+        && $freshOAuthAfterReactivateOk
+        && $freshRefreshAfterReactivateOk;
     $anyLeak = $refreshMintedWhileInactive
         || $codeMintedWhileInactive
         || $preAuthTokenWorksAfterReactivate
@@ -8935,15 +9233,18 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
         'status' => $status,
         'expected' => 'Deactivating a user rejects refresh_token and authorization_code exchanges while inactive '
             . 'and prevents reusing any pre-deactivation AuthToken, OAuth2 access/refresh token, or authorization_code '
-            . 'after reactivation (while fresh login succeeds).',
+            . 'after reactivation, while fresh login and newly issued post-reactivation OAuth2 + refresh_token '
+            . 'rotation succeed (positive controls).',
         'actual' => sprintf(
-            'controls(authBefore=%s, bearerBefore=%s, freshReactivateLogin=%s); '
+            'controls(authBefore=%s, bearerBefore=%s, freshReactivateLogin=%s, freshReactivateOAuth=%s, freshReactivateRefresh=%s); '
             . 'dbActiveAfterDeact[auth=%d, access=%d, refresh=%d, code=%d]; '
             . 'whileInactive[refreshMinted=%s(%d), codeMinted=%s(%d)]; '
             . 'afterReactivate[oldAuth=%s, oldAccess=%s, oldRefresh=%s, oldCode=%s, mintedRefreshAccess=%s, mintedCodeAccess=%s].',
             $authTokenBeforeOk ? 'YES' : 'NO',
             $bearerBeforeOk ? 'YES' : 'NO',
             $freshLoginAfterReactivateOk ? 'YES' : 'NO',
+            $freshOAuthAfterReactivateOk ? 'YES' : 'NO',
+            $freshRefreshAfterReactivateOk ? 'YES' : 'NO',
             $authTokenActiveAfterDeactDb,
             $accessActiveAfterDeactDb,
             $refreshActiveAfterDeactDb,
@@ -8963,6 +9264,8 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
             'authTokenBeforeOk' => $authTokenBeforeOk,
             'bearerBeforeOk' => $bearerBeforeOk,
             'freshLoginAfterReactivateOk' => $freshLoginAfterReactivateOk,
+            'freshOAuthAfterReactivateOk' => $freshOAuthAfterReactivateOk,
+            'freshRefreshAfterReactivateOk' => $freshRefreshAfterReactivateOk,
             'authTokenActiveAfterDeactDb' => $authTokenActiveAfterDeactDb,
             'accessActiveAfterDeactDb' => $accessActiveAfterDeactDb,
             'refreshActiveAfterDeactDb' => $refreshActiveAfterDeactDb,
@@ -9780,13 +10083,19 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
         'data' => (object) ['emailName' => 'BUG32 Forbidden Executive Email'],
     ]);
 
-    // Separate clean accounts for positive control (valid merge must still move authorized Contact).
+    // Separate clean accounts for positive control (valid merge must still move authorized Contact & readable Post Note).
     $cleanSource = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG32 Clean Source Account']);
     $cleanTarget = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG32 Clean Target Account']);
     $cleanContact = $em->createEntity(Contact::ENTITY_TYPE, [
         'firstName' => 'Bug32',
         'lastName' => 'CleanContact',
         'accountId' => $cleanSource->getId(),
+    ]);
+    $cleanPostNote = $em->createEntity(Note::ENTITY_TYPE, [
+        'type' => Note::TYPE_POST,
+        'parentType' => Account::ENTITY_TYPE,
+        'parentId' => $cleanSource->getId(),
+        'post' => 'BUG32 Readable Public Account Note',
     ]);
 
     $lowUserName = 'repro_bug32_low_user';
@@ -9797,6 +10106,7 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
             'read' => 'all',
             'edit' => 'all',
             'delete' => 'all',
+            'stream' => 'all',
         ],
         Contact::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
         Opportunity::ENTITY_TYPE => ['read' => 'own', 'edit' => 'own'],
@@ -9823,11 +10133,12 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
     $lowCanReadSecretOpp = $lowAcl->checkEntityRead($secretOpp);
     $lowCanEditAccountTeams = $lowAcl->checkField(Account::ENTITY_TYPE, 'teams', Table::ACTION_EDIT);
     $lowCanReadSecretEmailNote = $lowAcl->checkEntityRead($secretEmailNote);
+    $lowCanReadCleanPostNote = $lowAcl->checkEntityRead($cleanPostNote);
 
     /** @var Merger $merger */
     $merger = $lowApp->getInjectableFactory()->create(Merger::class);
 
-    // Positive control: merging clean accounts moves authorized Contact.
+    // Positive control: merging clean accounts moves authorized Contact AND readable Post Note.
     $cleanMergeOk = false;
     try {
         $merger->process(
@@ -9836,8 +10147,13 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
             (object) ['name' => 'BUG32 Clean Target Account']
         );
         $reloadedCleanContact = $em->getEntityById(Contact::ENTITY_TYPE, $cleanContact->getId());
-        $cleanMergeOk = $reloadedCleanContact !== null
-            && $reloadedCleanContact->get('accountId') === $cleanTarget->getId();
+        $stmtCleanNote = $pdo->prepare('SELECT parent_id FROM note WHERE id = ?');
+        $stmtCleanNote->execute([$cleanPostNote->getId()]);
+        $cleanNoteParentAfter = (string) ($stmtCleanNote->fetchColumn() ?: '');
+        $cleanMergeOk = $lowCanReadCleanPostNote
+            && $reloadedCleanContact !== null
+            && $reloadedCleanContact->get('accountId') === $cleanTarget->getId()
+            && $cleanNoteParentAfter === $cleanTarget->getId();
     } catch (Throwable) {
         $cleanMergeOk = false;
     }
