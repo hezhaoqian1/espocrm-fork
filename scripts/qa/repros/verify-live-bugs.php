@@ -31,6 +31,7 @@ declare(strict_types=1);
 
 use Espo\Classes\Jobs\AuthTokenControl;
 use Espo\Classes\Select\Email\AdditionalAppliers\Main as EmailMainApplier;
+use Espo\Core\Acl\Cache\Clearer as AclCacheClearer;
 use Espo\Core\Acl\Table;
 use Espo\Core\Api\RequestWrapper;
 use Espo\Core\Api\ResponseWrapper;
@@ -77,6 +78,7 @@ use Espo\Entities\Email;
 use Espo\Entities\Export as ExportEntity;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\Import as ImportEntity;
+use Espo\Entities\ImportError;
 use Espo\Entities\Job as JobEntity;
 use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Note;
@@ -105,6 +107,7 @@ use Espo\Tools\Export\Service as ExportService;
 use Espo\Tools\Export\ServiceParams as ExportServiceParams;
 use Espo\Tools\Import\Import as ImportTool;
 use Espo\Tools\Import\Params as ImportParams;
+use Espo\Tools\Import\Result as ImportResult;
 use Espo\Tools\Import\Service as ImportService;
 use Espo\Tools\WorkingTime\Calendar;
 use Espo\Tools\WorkingTime\Calendar\WorkingDate;
@@ -167,6 +170,8 @@ const BUG_SOURCE_FILES = [
     BUG_01_ID => 'application/Espo/Modules/Crm/Classes/Select/Meeting/Where/DateTimeItemTransformer.php:80-90; '
         . 'application/Espo/Core/Select/Where/Item.php:163-173',
     BUG_02_ID => 'application/Espo/Tools/WorkingTime/UserCalendar.php:270-279,311-320; '
+        . 'application/Espo/Tools/WorkingTime/TeamCalendar.php:225-234; '
+        . 'application/Espo/Tools/WorkingTime/SpecificCalendar.php:177-186; '
         . 'application/Espo/Tools/WorkingTime/Extractor.php:51,155',
     BUG_03_ID => 'application/Espo/Core/Authentication/TwoFactor/Email/Util.php:115-126',
     BUG_04_ID => 'application/Espo/Classes/Select/Email/Where/ItemConverters/InFolder.php:130',
@@ -362,11 +367,6 @@ function runBug01TimezoneAllDayDateFilter(
 ): array {
     $sourceFile = BUG_SOURCE_FILES[BUG_01_ID];
 
-    $tzInfo = reproPickDivergentTimezone();
-    $divergentTz = $tzInfo['timeZone'];
-    $utcToday = $tzInfo['utcToday'];
-    $userToday = $tzInfo['userToday'];
-
     /** @var EntityManager $em */
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
     /** @var Config $config */
@@ -392,212 +392,248 @@ function runBug01TimezoneAllDayDateFilter(
         ],
     ]);
 
-    // Persist Preferences.timeZone = $divergentTz in MariaDB.
     $preferences = $em->getEntityById(Preferences::ENTITY_TYPE, $tzUser->getId());
     if (!$preferences instanceof Preferences) {
         throw new RuntimeException('Could not load Preferences entity for BUG-01 user.');
     }
-    $preferences->set('timeZone', $divergentTz);
-    $em->saveEntity($preferences);
 
-    // Part A fixtures: two all-day Planned meetings (one on user's local today, one on UTC today).
-    $userTodayMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
-        'name' => 'BUG01 User Today All-Day Meeting',
-        Meeting::FIELD_STATUS => Meeting::STATUS_PLANNED,
-        Meeting::FIELD_IS_ALL_DAY => true,
-        Meeting::FIELD_DATE_START_DATE => $userToday,
-        Meeting::FIELD_DATE_END_DATE => $userToday,
-        'assignedUserId' => $tzUser->getId(),
-    ]);
+    // Bounded 2-attempt retry loop in case UTC or local midnight rolls over mid-run.
+    for ($attempt = 1; $attempt <= 2; $attempt++) {
+        $tzInfo = reproPickDivergentTimezone();
+        $divergentTz = $tzInfo['timeZone'];
+        $utcToday = $tzInfo['utcToday'];
+        $userToday = $tzInfo['userToday'];
 
-    $utcTodayMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
-        'name' => 'BUG01 UTC Today All-Day Meeting',
-        Meeting::FIELD_STATUS => Meeting::STATUS_PLANNED,
-        Meeting::FIELD_IS_ALL_DAY => true,
-        Meeting::FIELD_DATE_START_DATE => $utcToday,
-        Meeting::FIELD_DATE_END_DATE => $utcToday,
-        'assignedUserId' => $tzUser->getId(),
-    ]);
+        // Persist Preferences.timeZone = $divergentTz in MariaDB for this attempt.
+        $preferences->set('timeZone', $divergentTz);
+        $em->saveEntity($preferences);
 
-    // Part B fixtures: two Opportunities with pure-date closeDate (user's local today vs UTC today).
-    $userTodayOpportunity = $em->createEntity(Opportunity::ENTITY_TYPE, [
-        'name' => 'BUG01 User Today Opportunity',
-        Opportunity::FIELD_STAGE => 'Prospecting',
-        Opportunity::FIELD_AMOUNT => 1000,
-        'amountCurrency' => 'USD',
-        Opportunity::FIELD_CLOSE_DATE => $userToday,
-        'assignedUserId' => $tzUser->getId(),
-    ]);
+        $namePrefix = $attempt === 1 ? 'BUG01' : "BUG01_R{$attempt}";
 
-    $utcTodayOpportunity = $em->createEntity(Opportunity::ENTITY_TYPE, [
-        'name' => 'BUG01 UTC Today Opportunity',
-        Opportunity::FIELD_STAGE => 'Prospecting',
-        Opportunity::FIELD_AMOUNT => 1000,
-        'amountCurrency' => 'USD',
-        Opportunity::FIELD_CLOSE_DATE => $utcToday,
-        'assignedUserId' => $tzUser->getId(),
-    ]);
+        // Part A fixtures: two all-day Planned meetings (one on user's local today, one on UTC today).
+        $userTodayMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => "{$namePrefix} User Today All-Day Meeting",
+            Meeting::FIELD_STATUS => Meeting::STATUS_PLANNED,
+            Meeting::FIELD_IS_ALL_DAY => true,
+            Meeting::FIELD_DATE_START_DATE => $userToday,
+            Meeting::FIELD_DATE_END_DATE => $userToday,
+            'assignedUserId' => $tzUser->getId(),
+        ]);
 
-    // Authenticate as the non-UTC user in a fresh Application container.
-    $userApp = reproBootAuthenticatedApp($applicationParams, $userName, $userPassword);
-    $userContainer = $userApp->getContainer();
+        $utcTodayMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+            'name' => "{$namePrefix} UTC Today All-Day Meeting",
+            Meeting::FIELD_STATUS => Meeting::STATUS_PLANNED,
+            Meeting::FIELD_IS_ALL_DAY => true,
+            Meeting::FIELD_DATE_START_DATE => $utcToday,
+            Meeting::FIELD_DATE_END_DATE => $utcToday,
+            'assignedUserId' => $tzUser->getId(),
+        ]);
 
-    /** @var ServiceContainer $serviceContainer */
-    $serviceContainer = $userContainer->getByClass(ServiceContainer::class);
-    $selectBuilderFactory = $userApp->getInjectableFactory()->create(SelectBuilderFactory::class);
-    /** @var EntityManager $userEm */
-    $userEm = $userContainer->getByClass(EntityManager::class);
+        // Part B fixtures: two Opportunities with pure-date closeDate (user's local today vs UTC today).
+        $userTodayOpportunity = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => "{$namePrefix} User Today Opportunity",
+            Opportunity::FIELD_STAGE => 'Prospecting',
+            Opportunity::FIELD_AMOUNT => 1000,
+            'amountCurrency' => 'USD',
+            Opportunity::FIELD_CLOSE_DATE => $userToday,
+            'assignedUserId' => $tzUser->getId(),
+        ]);
 
-    // Part A: Real Record\Service::find() on Meeting with primaryFilter = 'todays'.
-    $meetingSearchParams = SearchParams::fromRaw([
-        'primaryFilter' => 'todays',
-    ]);
+        $utcTodayOpportunity = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => "{$namePrefix} UTC Today Opportunity",
+            Opportunity::FIELD_STAGE => 'Prospecting',
+            Opportunity::FIELD_AMOUNT => 1000,
+            'amountCurrency' => 'USD',
+            Opportunity::FIELD_CLOSE_DATE => $utcToday,
+            'assignedUserId' => $tzUser->getId(),
+        ]);
 
-    $meetingCollection = $serviceContainer
-        ->getByClass(Meeting::class)
-        ->find($meetingSearchParams);
+        // Authenticate as the non-UTC user in a fresh Application container.
+        $userApp = reproBootAuthenticatedApp($applicationParams, $userName, $userPassword);
+        $userContainer = $userApp->getContainer();
 
-    $meetingIds = [];
-    $meetingNames = [];
-    foreach ($meetingCollection->getCollection() as $m) {
-        $meetingIds[] = $m->getId();
-        $meetingNames[] = (string) $m->get('name');
-    }
+        /** @var ServiceContainer $serviceContainer */
+        $serviceContainer = $userContainer->getByClass(ServiceContainer::class);
+        $selectBuilderFactory = $userApp->getInjectableFactory()->create(SelectBuilderFactory::class);
+        /** @var EntityManager $userEm */
+        $userEm = $userContainer->getByClass(EntityManager::class);
 
-    $meetingQuery = $selectBuilderFactory->create()
-        ->from(Meeting::ENTITY_TYPE)
-        ->withStrictAccessControl()
-        ->withSearchParams($meetingSearchParams)
-        ->build();
-    $meetingSql = $userEm->getQueryComposer()->compose($meetingQuery);
+        // Part A: Real Record\Service::find() on Meeting with primaryFilter = 'todays',
+        // scoped strictly to BUG-01's two fixture IDs so records from other bugs/attempts cannot pollute limit=20.
+        $meetingScopeItem = ItemBuilder::create()
+            ->setType(WhereItemType::IN)
+            ->setAttribute('id')
+            ->setValue([$userTodayMeeting->getId(), $utcTodayMeeting->getId()])
+            ->build();
 
-    // Part B: Pure-date Opportunity.closeDate with ItemBuilder + Data\Date($divergentTz)
-    // round-tripped through SearchParams::withWhere() and SearchParams::withWhereAdded()
-    // (both invoke Item::getRaw() -> Item::fromRaw()).
-    $oppWhereItem = ItemBuilder::create()
-        ->setType(WhereItemType::TODAY)
-        ->setAttribute(Opportunity::FIELD_CLOSE_DATE)
-        ->setData(WhereDateData::create()->withTimeZone($divergentTz))
-        ->build();
+        $meetingSearchParams = SearchParams::fromRaw([
+            'primaryFilter' => 'todays',
+        ])->withWhere($meetingScopeItem);
 
-    $oppItemRaw = $oppWhereItem->getRaw();
-    $rawPreservesDateFlag = array_key_exists('date', $oppItemRaw) && $oppItemRaw['date'] === true;
+        $meetingCollection = $serviceContainer
+            ->getByClass(Meeting::class)
+            ->find($meetingSearchParams);
 
-    $oppSearchParamsWithWhere = SearchParams::create()->withWhere($oppWhereItem);
-    $oppSearchParamsWithWhereAdded = SearchParams::create()->withWhereAdded($oppWhereItem);
+        $meetingIds = [];
+        $meetingNames = [];
+        foreach ($meetingCollection->getCollection() as $m) {
+            $meetingIds[] = $m->getId();
+            $meetingNames[] = (string) $m->get('name');
+        }
 
-    $oppService = $serviceContainer->getByClass(Opportunity::class);
-    $oppCollectionWithWhere = $oppService->find($oppSearchParamsWithWhere);
-    $oppCollectionWithWhereAdded = $oppService->find($oppSearchParamsWithWhereAdded);
+        $meetingQuery = $selectBuilderFactory->create()
+            ->from(Meeting::ENTITY_TYPE)
+            ->withStrictAccessControl()
+            ->withSearchParams($meetingSearchParams)
+            ->build();
+        $meetingSql = $userEm->getQueryComposer()->compose($meetingQuery);
 
-    $oppIdsWithWhere = [];
-    $oppNamesWithWhere = [];
-    foreach ($oppCollectionWithWhere->getCollection() as $opp) {
-        $oppIdsWithWhere[] = $opp->getId();
-        $oppNamesWithWhere[] = (string) $opp->get('name');
-    }
+        // Part B: Pure-date Opportunity.closeDate with ItemBuilder + Data\Date($divergentTz)
+        // round-tripped through BOTH SearchParams::withWhere() and SearchParams::withWhereAdded()
+        // (both invoke Item::getRaw() -> Item::fromRaw()), scoped strictly to BUG-01's two Opportunities.
+        $oppWhereItem = ItemBuilder::create()
+            ->setType(WhereItemType::TODAY)
+            ->setAttribute(Opportunity::FIELD_CLOSE_DATE)
+            ->setData(WhereDateData::create()->withTimeZone($divergentTz))
+            ->build();
 
-    $oppIdsWithWhereAdded = [];
-    foreach ($oppCollectionWithWhereAdded->getCollection() as $opp) {
-        $oppIdsWithWhereAdded[] = $opp->getId();
-    }
+        $oppItemRaw = $oppWhereItem->getRaw();
+        $rawPreservesDateFlag = array_key_exists('date', $oppItemRaw) && $oppItemRaw['date'] === true;
 
-    $oppQuery = $selectBuilderFactory->create()
-        ->from(Opportunity::ENTITY_TYPE)
-        ->withStrictAccessControl()
-        ->withSearchParams($oppSearchParamsWithWhereAdded)
-        ->build();
-    $oppSql = $userEm->getQueryComposer()->compose($oppQuery);
+        $oppScopeItem = ItemBuilder::create()
+            ->setType(WhereItemType::IN)
+            ->setAttribute('id')
+            ->setValue([$userTodayOpportunity->getId(), $utcTodayOpportunity->getId()])
+            ->build();
 
-    // Guard against UTC or user-local midnight rollover mid-execution.
-    $postNowUtc = new DateTimeImmutable('now', new DateTimeZone('UTC'));
-    $postUtcToday = $postNowUtc->format('Y-m-d');
-    $postUserToday = $postNowUtc->setTimezone(new DateTimeZone($divergentTz))->format('Y-m-d');
-    if ($postUtcToday !== $utcToday || $postUserToday !== $userToday) {
-        throw new RuntimeException(
-            "Date rolled over mid-check (UTC {$utcToday}->{$postUtcToday}, "
-            . "{$divergentTz} {$userToday}->{$postUserToday}); re-run for deterministic verdict."
-        );
-    }
+        $oppSearchParamsWithWhere = SearchParams::create()
+            ->withWhere($oppWhereItem)
+            ->withWhereAdded($oppScopeItem);
+        $oppSearchParamsWithWhereAdded = SearchParams::create()
+            ->withWhere($oppScopeItem)
+            ->withWhereAdded($oppWhereItem);
 
-    $meetingReproduced = in_array($utcTodayMeeting->getId(), $meetingIds, true)
-        && !in_array($userTodayMeeting->getId(), $meetingIds, true);
-    $meetingFixed = in_array($userTodayMeeting->getId(), $meetingIds, true)
-        && !in_array($utcTodayMeeting->getId(), $meetingIds, true);
-    $meetingValid = $meetingReproduced || $meetingFixed;
+        $oppService = $serviceContainer->getByClass(Opportunity::class);
+        $oppCollectionWithWhere = $oppService->find($oppSearchParamsWithWhere);
+        $oppCollectionWithWhereAdded = $oppService->find($oppSearchParamsWithWhereAdded);
 
-    $oppReproduced = !$rawPreservesDateFlag
-        && in_array($utcTodayOpportunity->getId(), $oppIdsWithWhere, true)
-        && !in_array($userTodayOpportunity->getId(), $oppIdsWithWhere, true)
-        && in_array($utcTodayOpportunity->getId(), $oppIdsWithWhereAdded, true)
-        && !in_array($userTodayOpportunity->getId(), $oppIdsWithWhereAdded, true);
-    $oppFixed = $rawPreservesDateFlag
-        && in_array($userTodayOpportunity->getId(), $oppIdsWithWhere, true)
-        && !in_array($utcTodayOpportunity->getId(), $oppIdsWithWhere, true)
-        && in_array($userTodayOpportunity->getId(), $oppIdsWithWhereAdded, true)
-        && !in_array($utcTodayOpportunity->getId(), $oppIdsWithWhereAdded, true);
-    $oppValid = $oppReproduced || $oppFixed;
+        $oppIdsWithWhere = [];
+        $oppNamesWithWhere = [];
+        foreach ($oppCollectionWithWhere->getCollection() as $opp) {
+            $oppIdsWithWhere[] = $opp->getId();
+            $oppNamesWithWhere[] = (string) $opp->get('name');
+        }
 
-    if (!$meetingValid || !$oppValid) {
-        $status = 'ERROR';
-    } elseif ($meetingFixed && $oppFixed) {
-        $status = 'FIXED';
-    } else {
-        $status = 'REPRODUCED';
-    }
+        $oppIdsWithWhereAdded = [];
+        foreach ($oppCollectionWithWhereAdded->getCollection() as $opp) {
+            $oppIdsWithWhereAdded[] = $opp->getId();
+        }
 
-    return [
-        'bugId' => BUG_01_ID,
-        'status' => $status,
-        'expected' => "With system timeZone='{$systemTimeZone}' and user Preferences.timeZone='{$divergentTz}' "
-            . "(userToday={$userToday}, utcToday={$utcToday}), Meeting primaryFilter='todays' must return "
-            . "the {$userToday} all-day Meeting (not {$utcToday}), and Opportunity closeDate='today' with "
-            . "Data\\Date('{$divergentTz}') must preserve 'date'=>true in Item::getRaw() and return the "
-            . "{$userToday} Opportunity (not {$utcToday}).",
-        'actual' => sprintf(
-            'Meeting todays returned [%s] (partA=%s); Item::getRaw() dateFlag=%s, Opportunity closeDate today returned [%s] (partB=%s).',
-            implode(', ', $meetingNames),
-            $meetingReproduced ? 'REPRODUCED' : ($meetingFixed ? 'FIXED' : 'UNEXPECTED'),
-            $rawPreservesDateFlag ? 'true' : 'MISSING',
-            implode(', ', $oppNamesWithWhere),
-            $oppReproduced ? 'REPRODUCED' : ($oppFixed ? 'FIXED' : 'UNEXPECTED'),
-        ),
-        'evidence' => [
-            'systemTimeZone' => $systemTimeZone,
-            'userTimeZone' => $divergentTz,
-            'utcNow' => $tzInfo['utcNow'],
-            'userNow' => $tzInfo['userNow'],
-            'utcToday' => $utcToday,
-            'userToday' => $userToday,
-            'partA_meetingAllDay' => [
-                'verdict' => $meetingReproduced ? 'REPRODUCED' : ($meetingFixed ? 'FIXED' : 'ERROR'),
-                'userTodayMeetingId' => $userTodayMeeting->getId(),
-                'utcTodayMeetingId' => $utcTodayMeeting->getId(),
-                'returnedIds' => $meetingIds,
-                'returnedNames' => $meetingNames,
-                'sql' => $meetingSql,
+        $oppQuery = $selectBuilderFactory->create()
+            ->from(Opportunity::ENTITY_TYPE)
+            ->withStrictAccessControl()
+            ->withSearchParams($oppSearchParamsWithWhereAdded)
+            ->build();
+        $oppSql = $userEm->getQueryComposer()->compose($oppQuery);
+
+        // Guard against UTC or user-local midnight rollover mid-execution; retry once before failing.
+        $postNowUtc = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+        $postUtcToday = $postNowUtc->format('Y-m-d');
+        $postUserToday = $postNowUtc->setTimezone(new DateTimeZone($divergentTz))->format('Y-m-d');
+        if ($postUtcToday !== $utcToday || $postUserToday !== $userToday) {
+            if ($attempt < 2) {
+                continue;
+            }
+
+            throw new RuntimeException(
+                "Date rolled over mid-check on attempt {$attempt} (UTC {$utcToday}->{$postUtcToday}, "
+                . "{$divergentTz} {$userToday}->{$postUserToday}); re-run for deterministic verdict."
+            );
+        }
+
+        $meetingReproduced = in_array($utcTodayMeeting->getId(), $meetingIds, true)
+            && !in_array($userTodayMeeting->getId(), $meetingIds, true);
+        $meetingFixed = in_array($userTodayMeeting->getId(), $meetingIds, true)
+            && !in_array($utcTodayMeeting->getId(), $meetingIds, true);
+        $meetingValid = $meetingReproduced || $meetingFixed;
+
+        $oppReproduced = !$rawPreservesDateFlag
+            && in_array($utcTodayOpportunity->getId(), $oppIdsWithWhere, true)
+            && !in_array($userTodayOpportunity->getId(), $oppIdsWithWhere, true)
+            && in_array($utcTodayOpportunity->getId(), $oppIdsWithWhereAdded, true)
+            && !in_array($userTodayOpportunity->getId(), $oppIdsWithWhereAdded, true);
+        $oppFixed = $rawPreservesDateFlag
+            && in_array($userTodayOpportunity->getId(), $oppIdsWithWhere, true)
+            && !in_array($utcTodayOpportunity->getId(), $oppIdsWithWhere, true)
+            && in_array($userTodayOpportunity->getId(), $oppIdsWithWhereAdded, true)
+            && !in_array($utcTodayOpportunity->getId(), $oppIdsWithWhereAdded, true);
+        $oppValid = $oppReproduced || $oppFixed;
+
+        if (!$meetingValid || !$oppValid) {
+            $status = 'ERROR';
+        } elseif ($meetingFixed && $oppFixed) {
+            $status = 'FIXED';
+        } else {
+            $status = 'REPRODUCED';
+        }
+
+        return [
+            'bugId' => BUG_01_ID,
+            'status' => $status,
+            'expected' => "With system timeZone='{$systemTimeZone}' and user Preferences.timeZone='{$divergentTz}' "
+                . "(userToday={$userToday}, utcToday={$utcToday}), Meeting primaryFilter='todays' must return "
+                . "the {$userToday} all-day Meeting (not {$utcToday}), and Opportunity closeDate='today' with "
+                . "Data\\Date('{$divergentTz}') must preserve 'date'=>true in Item::getRaw() and return the "
+                . "{$userToday} Opportunity (not {$utcToday}).",
+            'actual' => sprintf(
+                'Meeting todays returned [%s] (partA=%s); Item::getRaw() dateFlag=%s, Opportunity closeDate today returned [%s] (partB=%s).',
+                implode(', ', $meetingNames),
+                $meetingReproduced ? 'REPRODUCED' : ($meetingFixed ? 'FIXED' : 'UNEXPECTED'),
+                $rawPreservesDateFlag ? 'true' : 'MISSING',
+                implode(', ', $oppNamesWithWhere),
+                $oppReproduced ? 'REPRODUCED' : ($oppFixed ? 'FIXED' : 'UNEXPECTED'),
+            ),
+            'evidence' => [
+                'attempt' => $attempt,
+                'systemTimeZone' => $systemTimeZone,
+                'userTimeZone' => $divergentTz,
+                'utcNow' => $tzInfo['utcNow'],
+                'userNow' => $tzInfo['userNow'],
+                'utcToday' => $utcToday,
+                'userToday' => $userToday,
+                'partA_meetingAllDay' => [
+                    'verdict' => $meetingReproduced ? 'REPRODUCED' : ($meetingFixed ? 'FIXED' : 'ERROR'),
+                    'userTodayMeetingId' => $userTodayMeeting->getId(),
+                    'utcTodayMeetingId' => $utcTodayMeeting->getId(),
+                    'returnedIds' => $meetingIds,
+                    'returnedNames' => $meetingNames,
+                    'sql' => $meetingSql,
+                ],
+                'partB_opportunityCloseDateGetRaw' => [
+                    'verdict' => $oppReproduced ? 'REPRODUCED' : ($oppFixed ? 'FIXED' : 'ERROR'),
+                    'itemGetRaw' => $oppItemRaw,
+                    'rawPreservesDateFlag' => $rawPreservesDateFlag,
+                    'userTodayOpportunityId' => $userTodayOpportunity->getId(),
+                    'utcTodayOpportunityId' => $utcTodayOpportunity->getId(),
+                    'returnedIdsWithWhere' => $oppIdsWithWhere,
+                    'returnedIdsWithWhereAdded' => $oppIdsWithWhereAdded,
+                    'returnedNames' => $oppNamesWithWhere,
+                    'sql' => $oppSql,
+                ],
             ],
-            'partB_opportunityCloseDateGetRaw' => [
-                'verdict' => $oppReproduced ? 'REPRODUCED' : ($oppFixed ? 'FIXED' : 'ERROR'),
-                'itemGetRaw' => $oppItemRaw,
-                'rawPreservesDateFlag' => $rawPreservesDateFlag,
-                'userTodayOpportunityId' => $userTodayOpportunity->getId(),
-                'utcTodayOpportunityId' => $utcTodayOpportunity->getId(),
-                'returnedIdsWithWhere' => $oppIdsWithWhere,
-                'returnedIdsWithWhereAdded' => $oppIdsWithWhereAdded,
-                'returnedNames' => $oppNamesWithWhere,
-                'sql' => $oppSql,
-            ],
-        ],
-        'sourceFile' => $sourceFile,
-    ];
+            'sourceFile' => $sourceFile,
+        ];
+    }
+
+    throw new RuntimeException('BUG-01 date-rollover retry loop exhausted unexpectedly.');
 }
 
 /**
  * BUG-02: Coupled WorkingTime double bug:
- *  - Part A: UserCalendar::fetchRanges()/fetchUserRanges() uses tautological OrGroup
+ *  - Part A: UserCalendar::fetchRanges()/fetchUserRanges(), TeamCalendar::fetchRanges(), and
+ *            SpecificCalendar::fetchRanges() use tautological OrGroup
  *            (`dateEnd >= $from OR dateStart <= $to`), performing a full-table scan and
- *            leaking out-of-window ranges from far past (2020) and far future (2030).
+ *            leaking out-of-window ranges from far past (2019/2020) and far future (2030/2031).
  *  - Part B: Extractor::extract() & Extractor::extractAllDay() compute
  *            `$toDate = $from->modify('+1 day')` instead of `$to->modify('+1 day')`,
  *            dropping days 3-5 (including 2026-05-04) whenever the Calendar filters properly.
@@ -644,7 +680,18 @@ function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
         throw new RuntimeException('Expected User entity for BUG-02.');
     }
 
-    // Create 3 real WorkingTimeRange rows in MariaDB linked to $calendarEntity (tests fetchRanges lines 311-320):
+    // Create a Team linked to $calendarEntity to exercise TeamCalendar::fetchRanges().
+    $wtTeam = $em->createEntity(Team::ENTITY_TYPE, [
+        'name' => 'BUG02 Working Time Team',
+        'workingTimeCalendarId' => $calendarEntity->getId(),
+    ]);
+
+    if (!$wtTeam instanceof Team) {
+        throw new RuntimeException('Expected Team entity for BUG-02.');
+    }
+
+    // Create 3 real WorkingTimeRange rows in MariaDB linked to $calendarEntity
+    // (tests UserCalendar::fetchRanges, TeamCalendar::fetchRanges, SpecificCalendar::fetchRanges):
     // Range A (far past: 2020-01-01..2020-01-05)
     // Range B (far future: 2030-06-01..2030-06-05)
     // Range C (in-window holiday on Monday day 4: 2026-05-04..2026-05-04)
@@ -773,13 +820,20 @@ function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
     $sqlLog->pushHandler($sqlCaptureHandler);
     $sqlApp->setupSystemUser();
 
-    // Part A: Execute real UserCalendar::getNonWorkingDates() against MariaDB for 2026-05-01..2026-05-05.
+    // Part A: Execute real UserCalendar, TeamCalendar, and SpecificCalendar getNonWorkingDates()
+    // against MariaDB for 2026-05-01..2026-05-05 so fixing only UserCalendar cannot falsely report FIXED.
     $calendarFactory = $sqlApp->getInjectableFactory()->create(CalendarFactory::class);
     $userCalendar = $calendarFactory->createForUser($wtUser);
     $userCalendarForUserRanges = $calendarFactory->createForUser($wtUserForUserRanges);
+    $teamCalendar = $calendarFactory->createForTeam($wtTeam);
+    $specificCalendar = $calendarFactory->create($calendarEntity);
 
-    if (!$userCalendar->isAvailable() || !$userCalendarForUserRanges->isAvailable()) {
-        throw new RuntimeException('UserCalendar::isAvailable() returned false for BUG-02 user.');
+    if (
+        !$userCalendar->isAvailable()
+        || !$userCalendarForUserRanges->isAvailable()
+        || !$teamCalendar->isAvailable()
+    ) {
+        throw new RuntimeException('WorkingTime calendar isAvailable() returned false for BUG-02.');
     }
 
     $windowFromDate = Date::fromString('2026-05-01');
@@ -799,19 +853,35 @@ function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
         static fn (string $sql): bool => stripos($sql, 'working_time_range') !== false
     ));
 
-    $userCalDates = array_map(
-        static fn (WorkingDate $d): string => $d->getDate()->toString(),
-        $userCalNonWorking
-    );
-    sort($userCalDates);
+    $sqlCaptureHandler->reset();
+    $teamCalNonWorking = $teamCalendar->getNonWorkingDates($windowFromDate, $windowToDate);
+    $teamRunSql = array_values(array_filter(
+        $sqlCaptureHandler->getCapturedSql(),
+        static fn (string $sql): bool => stripos($sql, 'working_time_range') !== false
+    ));
 
-    $userRangesDates = array_map(
-        static fn (WorkingDate $d): string => $d->getDate()->toString(),
-        $userRangesNonWorking
-    );
-    sort($userRangesDates);
+    $sqlCaptureHandler->reset();
+    $specificCalNonWorking = $specificCalendar->getNonWorkingDates($windowFromDate, $windowToDate);
+    $specificRunSql = array_values(array_filter(
+        $sqlCaptureHandler->getCapturedSql(),
+        static fn (string $sql): bool => stripos($sql, 'working_time_range') !== false
+    ));
 
-    $tautologicalOrPattern = '/date_end`?\s*>=\s*\'2026-05-01\'\s*\)?\s+OR\s+\(?[^)]*date_start`?\s*<=\s*\'2026-05-05\'/i';
+    $extractSortedDates = static function (array $workingDates): array {
+        /** @var WorkingDate[] $workingDates */
+        $dates = array_map(
+            static fn (WorkingDate $d): string => $d->getDate()->toString(),
+            $workingDates
+        );
+        sort($dates);
+
+        return $dates;
+    };
+
+    $userCalDates = $extractSortedDates($userCalNonWorking);
+    $userRangesDates = $extractSortedDates($userRangesNonWorking);
+    $teamCalDates = $extractSortedDates($teamCalNonWorking);
+    $specificCalDates = $extractSortedDates($specificCalNonWorking);
 
     $fetchRangesSql = '';
     foreach ($calendarRunSql as $sql) {
@@ -827,10 +897,10 @@ function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
         }
     }
 
-    $fetchRangesSqlUsesOr = $fetchRangesSql !== '' && preg_match($tautologicalOrPattern, $fetchRangesSql) === 1;
-    $fetchUserRangesSqlUsesOr = $fetchUserRangesSql !== '' && preg_match($tautologicalOrPattern, $fetchUserRangesSql) === 1;
-    $sqlCapturedOk = $fetchRangesSql !== '' && $fetchUserRangesSql !== '';
+    $teamFetchRangesSql = $teamRunSql[0] ?? '';
+    $specificFetchRangesSql = $specificRunSql[0] ?? '';
 
+    // Base Part A REPRODUCED/FIXED verdicts on actually returned date ranges (not a brittle SQL operand-order regex).
     $leakedPast = in_array('2020-01-01', $userCalDates, true);
     $leakedFuture = in_array('2030-06-01', $userCalDates, true);
     $hasInWindowHoliday = in_array('2026-05-04', $userCalDates, true);
@@ -839,18 +909,44 @@ function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
     $userLeakedFuture = in_array('2031-06-01', $userRangesDates, true);
     $userHasInWindowHoliday = in_array('2026-05-04', $userRangesDates, true);
 
-    $fetchRangesReproduced = $sqlCapturedOk && $fetchRangesSqlUsesOr && $leakedPast && $leakedFuture && $hasInWindowHoliday;
-    $fetchRangesFixed = $sqlCapturedOk && !$fetchRangesSqlUsesOr && $userCalDates === ['2026-05-04'];
+    $teamLeakedPast = in_array('2020-01-01', $teamCalDates, true);
+    $teamLeakedFuture = in_array('2030-06-01', $teamCalDates, true);
+    $teamHasInWindowHoliday = in_array('2026-05-04', $teamCalDates, true);
+
+    $specificLeakedPast = in_array('2020-01-01', $specificCalDates, true);
+    $specificLeakedFuture = in_array('2030-06-01', $specificCalDates, true);
+    $specificHasInWindowHoliday = in_array('2026-05-04', $specificCalDates, true);
+
+    $fetchRangesReproduced = $hasInWindowHoliday && ($leakedPast || $leakedFuture);
+    $fetchRangesFixed = $userCalDates === ['2026-05-04'];
     $fetchRangesValid = $fetchRangesReproduced || $fetchRangesFixed;
 
-    $fetchUserRangesReproduced = $sqlCapturedOk && $fetchUserRangesSqlUsesOr
-        && $userLeakedPast && $userLeakedFuture && $userHasInWindowHoliday;
-    $fetchUserRangesFixed = $sqlCapturedOk && !$fetchUserRangesSqlUsesOr && $userRangesDates === ['2026-05-04'];
+    $fetchUserRangesReproduced = $userHasInWindowHoliday && ($userLeakedPast || $userLeakedFuture);
+    $fetchUserRangesFixed = $userRangesDates === ['2026-05-04'];
     $fetchUserRangesValid = $fetchUserRangesReproduced || $fetchUserRangesFixed;
 
-    $partAValid = $fetchRangesValid && $fetchUserRangesValid;
-    $partAFixed = $partAValid && $fetchRangesFixed && $fetchUserRangesFixed;
-    $partAReproduced = $partAValid && ($fetchRangesReproduced || $fetchUserRangesReproduced);
+    $teamFetchRangesReproduced = $teamHasInWindowHoliday && ($teamLeakedPast || $teamLeakedFuture);
+    $teamFetchRangesFixed = $teamCalDates === ['2026-05-04'];
+    $teamFetchRangesValid = $teamFetchRangesReproduced || $teamFetchRangesFixed;
+
+    $specificFetchRangesReproduced = $specificHasInWindowHoliday && ($specificLeakedPast || $specificLeakedFuture);
+    $specificFetchRangesFixed = $specificCalDates === ['2026-05-04'];
+    $specificFetchRangesValid = $specificFetchRangesReproduced || $specificFetchRangesFixed;
+
+    $partAValid = $fetchRangesValid
+        && $fetchUserRangesValid
+        && $teamFetchRangesValid
+        && $specificFetchRangesValid;
+    $partAFixed = $partAValid
+        && $fetchRangesFixed
+        && $fetchUserRangesFixed
+        && $teamFetchRangesFixed
+        && $specificFetchRangesFixed;
+    $partAReproduced = $partAValid
+        && ($fetchRangesReproduced
+            || $fetchUserRangesReproduced
+            || $teamFetchRangesReproduced
+            || $specificFetchRangesReproduced);
 
     // Part B: Wrap the real MariaDB WorkingTimeRange table in a Calendar implementation using the
     // CORRECT interval-overlap predicate (`dateEnd >= $from AND dateStart <= $to`) and capture
@@ -1014,54 +1110,62 @@ function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
     $extractReproduced = $extractRequestedTo === '2026-05-02'
         && in_array('2026-05-04', $extractWorkingDays, true)
         && count($extractInversionSpans) === 4;
-    $extractFixed = $extractRequestedTo >= '2026-05-05'
+    $extractFixed = $extractRequestedTo === '2026-05-06'
         && $extractWorkingDays === ['2026-05-01', '2026-05-05']
         && count($extractInversionSpans) === 3;
     $extractValid = $extractReproduced || $extractFixed;
 
     $extractAllDayReproduced = $extractAllDayRequestedTo === '2026-05-02'
         && in_array('2026-05-04', $extractAllDayWorkingDays, true);
-    $extractAllDayFixed = $extractAllDayRequestedTo >= '2026-05-05'
+    $extractAllDayFixed = $extractAllDayRequestedTo === '2026-05-06'
         && $extractAllDayWorkingDays === ['2026-05-01', '2026-05-05'];
     $extractAllDayValid = $extractAllDayReproduced || $extractAllDayFixed;
 
+    $endToEndUserCalFixed = $maskedUserCalWorkingDays === ['2026-05-01', '2026-05-05'];
+
     $partBValid = $extractValid && $extractAllDayValid;
-    $partBFixed = $partBValid && $extractFixed && $extractAllDayFixed;
+    $partBFixed = $partBValid && $extractFixed && $extractAllDayFixed && $endToEndUserCalFixed;
     $partBReproduced = $partBValid && ($extractReproduced || $extractAllDayReproduced);
 
     if (!$partAValid || !$partBValid) {
         $status = 'ERROR';
     } elseif ($partAFixed && $partBFixed) {
         $status = 'FIXED';
-    } else {
+    } elseif ($partAReproduced || $partBReproduced) {
         $status = 'REPRODUCED';
+    } else {
+        $status = 'ERROR';
     }
 
     return [
         'bugId' => BUG_02_ID,
         'status' => $status,
-        'expected' => 'Part A: UserCalendar::fetchRanges() and fetchUserRanges() for 2026-05-01..2026-05-05 must '
-            . 'execute AND (not OR) on working_time_range and return ONLY [2026-05-04] (0 out-of-window rows). '
-            . 'Part B: Extractor::extract(), extractInversion(), and extractAllDay() for 2026-05-01..2026-05-05 '
-            . 'must query through 2026-05-06 ($to + 1 day) and exclude holiday 2026-05-04, yielding working days '
-            . '[2026-05-01, 2026-05-05] (3 inverted non-working spans).',
+        'expected' => 'Part A: UserCalendar::fetchRanges()/fetchUserRanges(), TeamCalendar::fetchRanges(), and '
+            . 'SpecificCalendar::fetchRanges() for 2026-05-01..2026-05-05 must return ONLY [2026-05-04] '
+            . '(0 out-of-window rows). Part B: Extractor::extract(), extractInversion(), and extractAllDay() '
+            . 'for 2026-05-01..2026-05-05 must query through 2026-05-06 ($to + 1 day) and exclude holiday '
+            . '2026-05-04 both against the AND-filtered calendar and end-to-end against UserCalendar, yielding '
+            . 'working days [2026-05-01, 2026-05-05] (3 inverted non-working spans).',
         'actual' => sprintf(
-            'Part A (%s): fetchRanges returned %d dates [%s] (sqlOr=%s, leaked2020=%s, leaked2030=%s); '
-            . 'fetchUserRanges returned %d dates [%s] (sqlOr=%s, leaked2019=%s, leaked2031=%s). '
+            'Part A (%s): UserCalendar::fetchRanges=%d dates (leaked2020=%s, leaked2030=%s), '
+            . 'UserCalendar::fetchUserRanges=%d dates (leaked2019=%s, leaked2031=%s), '
+            . 'TeamCalendar::fetchRanges=%d dates (leaked2020=%s, leaked2030=%s), '
+            . 'SpecificCalendar::fetchRanges=%d dates (leaked2020=%s, leaked2030=%s). '
             . 'Part B (%s): Extractor::extract() queried %s..%s (workingDays=[%s], inversionSpans=%d) and '
-            . 'extractAllDay() queried %s..%s (workingDays=[%s]); live UserCalendar result '
-            . '(workingDays=[%s]).',
+            . 'extractAllDay() queried %s..%s (workingDays=[%s]); end-to-end UserCalendar workingDays=[%s].',
             $partAReproduced ? 'REPRODUCED' : ($partAFixed ? 'FIXED' : 'UNEXPECTED'),
             count($userCalDates),
-            implode(', ', $userCalDates),
-            $fetchRangesSqlUsesOr ? 'YES' : 'NO',
             $leakedPast ? 'YES' : 'NO',
             $leakedFuture ? 'YES' : 'NO',
             count($userRangesDates),
-            implode(', ', $userRangesDates),
-            $fetchUserRangesSqlUsesOr ? 'YES' : 'NO',
             $userLeakedPast ? 'YES' : 'NO',
             $userLeakedFuture ? 'YES' : 'NO',
+            count($teamCalDates),
+            $teamLeakedPast ? 'YES' : 'NO',
+            $teamLeakedFuture ? 'YES' : 'NO',
+            count($specificCalDates),
+            $specificLeakedPast ? 'YES' : 'NO',
+            $specificLeakedFuture ? 'YES' : 'NO',
             $partBReproduced ? 'REPRODUCED' : ($partBFixed ? 'FIXED' : 'UNEXPECTED'),
             $extractRequestedFrom,
             $extractRequestedTo,
@@ -1075,33 +1179,50 @@ function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
         'evidence' => [
             'calendarId' => $calendarEntity->getId(),
             'userId' => $wtUser->getId(),
+            'teamId' => $wtTeam->getId(),
             'userRangesCalendarId' => $userRangesCalendar->getId(),
             'userRangesUserId' => $wtUserForUserRanges->getId(),
             'createdRangeIds' => $createdRangeIds,
             'createdUserRangeIds' => $createdUserRangeIds,
-            'partA_userCalendarOrGroupScan' => [
+            'partA_calendarOrGroupScan' => [
                 'verdict' => $partAReproduced ? 'REPRODUCED' : ($partAFixed ? 'FIXED' : 'ERROR'),
                 'queryWindow' => ['from' => '2026-05-01', 'to' => '2026-05-05'],
-                'fetchRanges' => [
+                'userCalendarFetchRanges' => [
                     'verdict' => $fetchRangesReproduced ? 'REPRODUCED' : ($fetchRangesFixed ? 'FIXED' : 'ERROR'),
                     'returnedNonWorkingDateCount' => count($userCalDates),
                     'returnedNonWorkingDates' => $userCalDates,
                     'leakedFarPast2020' => $leakedPast,
                     'leakedFarFuture2030' => $leakedFuture,
                     'includedInWindow20260504' => $hasInWindowHoliday,
-                    'sqlUsesTautologicalOr' => $fetchRangesSqlUsesOr,
                     'executedSql' => $fetchRangesSql,
                 ],
-                'fetchUserRanges' => [
+                'userCalendarFetchUserRanges' => [
                     'verdict' => $fetchUserRangesReproduced ? 'REPRODUCED' : ($fetchUserRangesFixed ? 'FIXED' : 'ERROR'),
                     'returnedNonWorkingDateCount' => count($userRangesDates),
                     'returnedNonWorkingDates' => $userRangesDates,
                     'leakedFarPast2019' => $userLeakedPast,
                     'leakedFarFuture2031' => $userLeakedFuture,
                     'includedInWindow20260504' => $userHasInWindowHoliday,
-                    'sqlUsesTautologicalOr' => $fetchUserRangesSqlUsesOr,
                     'executedSql' => $fetchUserRangesSql,
                     'allCapturedSql' => $userRangesRunSql,
+                ],
+                'teamCalendarFetchRanges' => [
+                    'verdict' => $teamFetchRangesReproduced ? 'REPRODUCED' : ($teamFetchRangesFixed ? 'FIXED' : 'ERROR'),
+                    'returnedNonWorkingDateCount' => count($teamCalDates),
+                    'returnedNonWorkingDates' => $teamCalDates,
+                    'leakedFarPast2020' => $teamLeakedPast,
+                    'leakedFarFuture2030' => $teamLeakedFuture,
+                    'includedInWindow20260504' => $teamHasInWindowHoliday,
+                    'executedSql' => $teamFetchRangesSql,
+                ],
+                'specificCalendarFetchRanges' => [
+                    'verdict' => $specificFetchRangesReproduced ? 'REPRODUCED' : ($specificFetchRangesFixed ? 'FIXED' : 'ERROR'),
+                    'returnedNonWorkingDateCount' => count($specificCalDates),
+                    'returnedNonWorkingDates' => $specificCalDates,
+                    'leakedFarPast2020' => $specificLeakedPast,
+                    'leakedFarFuture2030' => $specificLeakedFuture,
+                    'includedInWindow20260504' => $specificHasInWindowHoliday,
+                    'executedSql' => $specificFetchRangesSql,
                 ],
             ],
             'partB_extractorToDateTypo' => [
@@ -1113,7 +1234,8 @@ function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
                 'extractWorkingDaysWithProperAndFilter' => $extractWorkingDays,
                 'extractInversionSpansWithProperAndFilter' => $extractInversionSpans,
                 'extractAllDayWorkingDaysWithProperAndFilter' => $extractAllDayWorkingDays,
-                'extractWorkingDaysWithBuggyUserCalendarMasking' => $maskedUserCalWorkingDays,
+                'extractWorkingDaysEndToEndUserCalendar' => $maskedUserCalWorkingDays,
+                'endToEndUserCalMatchesExpected' => $endToEndUserCalFixed,
             ],
         ],
         'sourceFile' => $sourceFile,
@@ -1801,24 +1923,157 @@ function runBug06ImportAclBypass(
     /** @var User $loggedInUser */
     $loggedInUser = $userApp->getContainer()->getByClass(User::class);
 
+    // Positive control: lowPrivUser MUST be able to import a valid, permitted Contact row.
+    // Prevents a completely broken Import::run() from reporting a false FIXED verdict.
+    $ctrlCsv = "firstName,lastName\nBug06Ctrl,Allowed\n";
+    $ctrlAtt = reproCreateCsvAttachment($userEm, 'bug06-control.csv', $ctrlCsv);
+    $ctrlResult = null;
+    $ctrlErrorMsg = '';
+    try {
+        $importCtrl = $userApp->getInjectableFactory()->create(ImportTool::class);
+        $importCtrl
+            ->setUser($loggedInUser)
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setParams(ImportParams::create()->withHeaderRow(true))
+            ->setAttachmentId($ctrlAtt->getId())
+            ->setAttributeList(['firstName', 'lastName']);
+        $ctrlResult = $importCtrl->run();
+    } catch (Forbidden $e) {
+        $ctrlErrorMsg = get_class($e) . ': ' . $e->getMessage();
+    }
+    $ctrlContact = $em->getRDBRepositoryByClass(Contact::class)
+        ->where([
+            'firstName' => 'Bug06Ctrl',
+            'lastName' => 'Allowed',
+        ])
+        ->findOne();
+    $ctrlCountCreated = $ctrlResult?->getCountCreated() ?? 0;
+    $ctrlCountError = $ctrlResult?->getCountError() ?? 0;
+    $positiveControlPassed = $ctrlErrorMsg === ''
+        && $ctrlCountCreated === 1
+        && $ctrlCountError === 0
+        && $ctrlContact !== null;
+
+    /**
+     * Inspect an Import::run() outcome for a 1-row CSV (headerRow=true) to surface
+     * unexpected crashes / failed imports / internal ImportErrors as ERROR.
+     *
+     * @return array{
+     *     importId: ?string,
+     *     importStatus: ?string,
+     *     countCreated: int,
+     *     countError: int,
+     *     errorTypes: array<int, ?string>,
+     *     unexpectedError: ?string,
+     * }
+     */
+    $inspectImportRun = static function (?ImportResult $result, string $forbiddenMsg, string $vectorLabel) use ($em): array {
+        if ($forbiddenMsg !== '') {
+            return [
+                'importId' => $result?->getId(),
+                'importStatus' => null,
+                'countCreated' => $result?->getCountCreated() ?? 0,
+                'countError' => $result?->getCountError() ?? 0,
+                'errorTypes' => [],
+                'unexpectedError' => null,
+            ];
+        }
+
+        if ($result === null) {
+            return [
+                'importId' => null,
+                'importStatus' => null,
+                'countCreated' => 0,
+                'countError' => 0,
+                'errorTypes' => [],
+                'unexpectedError' => "{$vectorLabel}: Import::run() returned no result and threw no Forbidden.",
+            ];
+        }
+
+        $importId = $result->getId();
+        $countCreated = $result->getCountCreated();
+        $countError = $result->getCountError();
+        $importStatus = null;
+        /** @var array<int, ?string> $errorTypes */
+        $errorTypes = [];
+        $unexpectedError = null;
+
+        if ($importId !== null && $importId !== '') {
+            $importEntity = $em->getRDBRepositoryByClass(ImportEntity::class)->getById($importId);
+            $statusVal = $importEntity?->get('status');
+            $importStatus = is_string($statusVal) ? $statusVal : null;
+
+            if ($countError > 0) {
+                $errorCollection = $em->getRDBRepositoryByClass(ImportError::class)
+                    ->where(['importId' => $importId])
+                    ->find();
+                foreach ($errorCollection as $errEntity) {
+                    $errorTypes[] = $errEntity->getType();
+                }
+            }
+        }
+
+        if ($importStatus === ImportEntity::STATUS_FAILED) {
+            $unexpectedError = "{$vectorLabel}: Import status is Failed (unexpected crash during Import::run()).";
+        } elseif ($countCreated + $countError !== 1) {
+            $unexpectedError = sprintf(
+                '%s: expected 1 processed row (created+error=1), got created=%d, error=%d.',
+                $vectorLabel,
+                $countCreated,
+                $countError,
+            );
+        } elseif ($countError > 0) {
+            if (count($errorTypes) !== $countError) {
+                $unexpectedError = sprintf(
+                    '%s: expected %d ImportError record(s) for countError=%d, found %d.',
+                    $vectorLabel,
+                    $countError,
+                    $countError,
+                    count($errorTypes),
+                );
+            } else {
+                foreach ($errorTypes as $errType) {
+                    if ($errType !== ImportError::TYPE_NO_ACCESS && $errType !== ImportError::TYPE_VALIDATION) {
+                        $unexpectedError = sprintf(
+                            '%s: unexpected ImportError type=%s (indicates internal exception rather than ACL/validation rejection).',
+                            $vectorLabel,
+                            $errType ?? 'null',
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+
+        return [
+            'importId' => $importId,
+            'importStatus' => $importStatus,
+            'countCreated' => $countCreated,
+            'countError' => $countError,
+            'errorTypes' => $errorTypes,
+            'unexpectedError' => $unexpectedError,
+        ];
+    };
+
     // Vector A: Low-priv user imports Note attached to unreadable Account.
     $noteCsv = "type,post,parentType,parentId\n"
         . "Post,BUG06 Unauthorized Note On Secret Account,Account,{$secretAccountId}\n";
     $noteAtt = reproCreateCsvAttachment($userEm, 'bug06-note.csv', $noteCsv);
-    $noteBypassed = false;
+    $resultA = null;
     $noteErrorMsg = '';
     try {
         $importA = $userApp->getInjectableFactory()->create(ImportTool::class);
         $importA
             ->setUser($loggedInUser)
             ->setEntityType(Note::ENTITY_TYPE)
-            ->setParams(ImportParams::create())
+            ->setParams(ImportParams::create()->withHeaderRow(true))
             ->setAttachmentId($noteAtt->getId())
             ->setAttributeList(['type', 'post', 'parentType', 'parentId']);
-        $importA->run();
+        $resultA = $importA->run();
     } catch (Forbidden $e) {
         $noteErrorMsg = get_class($e) . ': ' . $e->getMessage();
     }
+    $inspectA = $inspectImportRun($resultA, $noteErrorMsg, 'VectorA');
     $createdNote = $em->getRDBRepository(Note::ENTITY_TYPE)
         ->where([
             'parentType' => Account::ENTITY_TYPE,
@@ -1832,19 +2087,21 @@ function runBug06ImportAclBypass(
     $oppCsv = "name,amount,amountCurrency,assignedUserId,stage,closeDate\n"
         . "BUG06 Hijacked Assignment Opp,1000,USD,{$victimUser->getId()},Prospecting,2026-12-31\n";
     $oppAtt = reproCreateCsvAttachment($userEm, 'bug06-opp.csv', $oppCsv);
+    $resultB = null;
     $assignErrorMsg = '';
     try {
         $importB = $userApp->getInjectableFactory()->create(ImportTool::class);
         $importB
             ->setUser($loggedInUser)
             ->setEntityType(Opportunity::ENTITY_TYPE)
-            ->setParams(ImportParams::create())
+            ->setParams(ImportParams::create()->withHeaderRow(true))
             ->setAttachmentId($oppAtt->getId())
             ->setAttributeList(['name', 'amount', 'amountCurrency', 'assignedUserId', 'stage', 'closeDate']);
-        $importB->run();
+        $resultB = $importB->run();
     } catch (Forbidden $e) {
         $assignErrorMsg = get_class($e) . ': ' . $e->getMessage();
     }
+    $inspectB = $inspectImportRun($resultB, $assignErrorMsg, 'VectorB');
     $hijackedOpp = $em->getRDBRepository(Opportunity::ENTITY_TYPE)
         ->where([
             'name' => 'BUG06 Hijacked Assignment Opp',
@@ -1857,19 +2114,21 @@ function runBug06ImportAclBypass(
     $synthCsv = "firstName,lastName,emailAddress2,phoneNumberMobile\n"
         . "BUG06,SynthFieldBypass,bypassed-bug06@example.test,+15559990006\n";
     $synthAtt = reproCreateCsvAttachment($userEm, 'bug06-synth.csv', $synthCsv);
+    $resultC = null;
     $synthErrorMsg = '';
     try {
         $importC = $userApp->getInjectableFactory()->create(ImportTool::class);
         $importC
             ->setUser($loggedInUser)
             ->setEntityType(Contact::ENTITY_TYPE)
-            ->setParams(ImportParams::create())
+            ->setParams(ImportParams::create()->withHeaderRow(true))
             ->setAttachmentId($synthAtt->getId())
             ->setAttributeList(['firstName', 'lastName', 'emailAddress2', 'phoneNumberMobile']);
-        $importC->run();
+        $resultC = $importC->run();
     } catch (Forbidden $e) {
         $synthErrorMsg = get_class($e) . ': ' . $e->getMessage();
     }
+    $inspectC = $inspectImportRun($resultC, $synthErrorMsg, 'VectorC');
     $synthContact = $em->getRDBRepositoryByClass(Contact::class)
         ->where(['lastName' => 'SynthFieldBypass'])
         ->findOne();
@@ -1897,24 +2156,33 @@ function runBug06ImportAclBypass(
     $foreignCsv = "firstName,lastName,accountName\n"
         . "BUG06,BlindForeignLookup,{$secretAccountName}\n";
     $foreignAtt = reproCreateCsvAttachment($userEm, 'bug06-foreign.csv', $foreignCsv);
+    $resultD = null;
     $foreignErrorMsg = '';
     try {
         $importD = $userApp->getInjectableFactory()->create(ImportTool::class);
         $importD
             ->setUser($loggedInUser)
             ->setEntityType(Contact::ENTITY_TYPE)
-            ->setParams(ImportParams::create())
+            ->setParams(ImportParams::create()->withHeaderRow(true))
             ->setAttachmentId($foreignAtt->getId())
             ->setAttributeList(['firstName', 'lastName', 'accountName']);
-        $importD->run();
+        $resultD = $importD->run();
     } catch (Forbidden $e) {
         $foreignErrorMsg = get_class($e) . ': ' . $e->getMessage();
     }
+    $inspectD = $inspectImportRun($resultD, $foreignErrorMsg, 'VectorD');
     $foreignContact = $em->getRDBRepositoryByClass(Contact::class)
         ->where(['lastName' => 'BlindForeignLookup'])
         ->findOne();
     $foreignLinkedAccountId = $foreignContact?->get('accountId');
     $foreignBypassed = $foreignLinkedAccountId === $secretAccountId;
+
+    $unexpectedErrors = array_values(array_filter([
+        $inspectA['unexpectedError'],
+        $inspectB['unexpectedError'],
+        $inspectC['unexpectedError'],
+        $inspectD['unexpectedError'],
+    ], static fn (?string $err): bool => $err !== null));
 
     $bypassedVectors = [];
     if ($noteBypassed) {
@@ -1930,18 +2198,30 @@ function runBug06ImportAclBypass(
         $bypassedVectors[] = 'D:foreign-accountName-read-no';
     }
 
-    $status = $bypassedVectors === [] ? 'FIXED' : 'REPRODUCED';
+    if (!$positiveControlPassed || $unexpectedErrors !== []) {
+        $status = 'ERROR';
+    } elseif ($bypassedVectors === []) {
+        $status = 'FIXED';
+    } else {
+        $status = 'REPRODUCED';
+    }
 
     return [
         'bugId' => BUG_06_ID,
         'status' => $status,
-        'expected' => 'CSV Import blocks all 4 low-privilege ACL bypasses: '
-            . '(A) Note on unreadable Account, (B) cross-user assignment with assignmentPermission=no, '
+        'expected' => 'Positive control Contact import succeeds (created=1, error=0), and CSV Import blocks all 4 '
+            . 'low-privilege ACL bypasses without unexpected errors: (A) Note on unreadable Account, '
+            . '(B) cross-user assignment with assignmentPermission=no, '
             . '(C) synthetic emailAddress2/phoneNumberMobile with edit=no, '
             . '(D) foreign accountName lookup on unreadable Account.',
         'actual' => sprintf(
-            'Bypassed %d/4 vectors [%s]: A(noteOnForbiddenAccount)=%s, B(assignmentNo)=%s, '
-            . 'C(synthEmail=%s,synthPhone=%s), D(foreignLookupAccountId=%s).',
+            'PositiveControl=%s (created=%d, error=%d); unexpectedErrors=%d; bypassed %d/4 vectors [%s]: '
+            . 'A(noteOnForbiddenAccount)=%s, B(assignmentNo)=%s, C(synthEmail=%s,synthPhone=%s), '
+            . 'D(foreignLookupAccountId=%s).',
+            $positiveControlPassed ? 'PASS' : 'FAIL',
+            $ctrlCountCreated,
+            $ctrlCountError,
+            count($unexpectedErrors),
             count($bypassedVectors),
             $bypassedVectors === [] ? 'none' : implode(', ', $bypassedVectors),
             $noteBypassed ? 'BYPASSED' : 'BLOCKED',
@@ -1954,19 +2234,32 @@ function runBug06ImportAclBypass(
             'secretAccountId' => $secretAccountId,
             'lowPrivUserId' => $lowPrivUser->getId(),
             'victimUserId' => $victimUser->getId(),
+            'positiveControl' => [
+                'passed' => $positiveControlPassed,
+                'importId' => $ctrlResult?->getId(),
+                'countCreated' => $ctrlCountCreated,
+                'countError' => $ctrlCountError,
+                'contactId' => $ctrlContact?->getId(),
+                'exception' => $ctrlErrorMsg,
+            ],
             'vectorA_noteBypassed' => $noteBypassed,
             'vectorA_createdNoteId' => $createdNote?->getId(),
             'vectorA_exception' => $noteErrorMsg,
+            'vectorA_importResult' => $inspectA,
             'vectorB_assignBypassed' => $assignBypassed,
             'vectorB_hijackedOppId' => $hijackedOpp?->getId(),
             'vectorB_exception' => $assignErrorMsg,
+            'vectorB_importResult' => $inspectB,
             'vectorC_synthBypassed' => $synthBypassed,
             'vectorC_emailWritten' => $synthEmailWritten,
             'vectorC_phoneWritten' => $synthPhoneWritten,
             'vectorC_exception' => $synthErrorMsg,
+            'vectorC_importResult' => $inspectC,
             'vectorD_foreignBypassed' => $foreignBypassed,
             'vectorD_linkedAccountId' => $foreignLinkedAccountId,
             'vectorD_exception' => $foreignErrorMsg,
+            'vectorD_importResult' => $inspectD,
+            'unexpectedErrors' => $unexpectedErrors,
             'bypassedCount' => count($bypassedVectors),
             'bypassedVectors' => $bypassedVectors,
         ],
@@ -1975,22 +2268,93 @@ function runBug06ImportAclBypass(
 }
 
 /**
- * BUG-07: Import\Service::revert() permanently hard-deletes imported records without checking
- * entity-type DELETE scope ACL or per-record checkEntityDelete() — even when the user has
- * Contact delete='no' AND Admin already reassigned the Contact to another user.
+ * BUG-07: Import\Service::revert() AND Import\Service::removeDuplicates() permanently hard-delete
+ * imported records without checking entity-type DELETE scope ACL or per-record checkEntityDelete()
+ * — even when the user has Contact delete='no' AND Admin already reassigned the Contact.
  *
  * @return array<string, mixed>
  */
 function runBug07ImportServiceRevertDeleteAcl(
     Application $setupApp,
     ApplicationParams $applicationParams,
+    string $adminUser,
 ): array {
     $sourceFile = BUG_SOURCE_FILES[BUG_07_ID];
 
     /** @var EntityManager $em */
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
 
+    $admin = $em->getRDBRepositoryByClass(User::class)
+        ->where([User::FIELD_USER_NAME => $adminUser])
+        ->findOne();
+    if ($admin === null) {
+        throw new RuntimeException("BUG-07 setup failed: admin user '{$adminUser}' not found.");
+    }
+
     $password = 'QaBug07Pass!123';
+
+    // Positive control: authorized user (Import=yes, Contact create/read/edit/delete=all) imports a Contact
+    // and calls revert(), confirming revert() DOES delete the Contact when properly authorized.
+    $authorizedUser = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug07_authorized',
+        $password,
+        [
+            ImportEntity::ENTITY_TYPE => true,
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_ALL,
+                Table::ACTION_DELETE => Table::LEVEL_ALL,
+            ],
+        ],
+    );
+
+    $authApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug07_authorized', $password);
+    /** @var EntityManager $authEm */
+    $authEm = $authApp->getContainer()->getByClass(EntityManager::class);
+    /** @var User $authLoggedInUser */
+    $authLoggedInUser = $authApp->getContainer()->getByClass(User::class);
+
+    $ctrlCsv = "firstName,lastName\nBUG07Ctrl,AuthorizedRevert\n";
+    $ctrlAtt = reproCreateCsvAttachment($authEm, 'bug07-ctrl-revert.csv', $ctrlCsv);
+    $ctrlImportTool = $authApp->getInjectableFactory()->create(ImportTool::class);
+    $ctrlImportTool
+        ->setUser($authLoggedInUser)
+        ->setEntityType(Contact::ENTITY_TYPE)
+        ->setParams(ImportParams::create()->withHeaderRow(true))
+        ->setAttachmentId($ctrlAtt->getId())
+        ->setAttributeList(['firstName', 'lastName']);
+    $ctrlImportResult = $ctrlImportTool->run();
+    $ctrlImportId = $ctrlImportResult->getId();
+    if ($ctrlImportId === null || $ctrlImportId === '' || $ctrlImportResult->getCountCreated() !== 1) {
+        throw new RuntimeException('BUG-07 control setup failed: authorized Contact import did not create 1 row.');
+    }
+
+    $ctrlContact = $em->getRDBRepositoryByClass(Contact::class)
+        ->where([
+            'firstName' => 'BUG07Ctrl',
+            'lastName' => 'AuthorizedRevert',
+        ])
+        ->findOne();
+    if ($ctrlContact === null) {
+        throw new RuntimeException('BUG-07 control setup failed: authorized Contact not found in MariaDB.');
+    }
+    $ctrlContactId = $ctrlContact->getId();
+
+    $ctrlRevertException = '';
+    try {
+        $authApp->getInjectableFactory()->create(ImportService::class)->revert($ctrlImportId);
+    } catch (Forbidden $e) {
+        $ctrlRevertException = get_class($e) . ': ' . $e->getMessage();
+    }
+
+    $ctrlRemainingActiveRows = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$ctrlContactId}' AND deleted = 0")
+        ->fetchColumn();
+    $positiveControlPassed = $ctrlRevertException === '' && $ctrlRemainingActiveRows === 0;
+
+    // Low-privilege user (Import=yes, Contact create=yes, read=own, edit=own, delete=no).
     $lowPrivUser = reproCreateRegularUserWithRole(
         $setupApp,
         'repro_bug07_nodelete',
@@ -2023,6 +2387,7 @@ function runBug07ImportServiceRevertDeleteAcl(
     /** @var User $loggedInUser */
     $loggedInUser = $userApp->getContainer()->getByClass(User::class);
 
+    // Sub-check A: Import\Service::revert()
     $csv = "firstName,lastName\nBUG07,NoDeleteVictim\n";
     $att = reproCreateCsvAttachment($userEm, 'bug07-revert.csv', $csv);
 
@@ -2030,7 +2395,7 @@ function runBug07ImportServiceRevertDeleteAcl(
     $importTool
         ->setUser($loggedInUser)
         ->setEntityType(Contact::ENTITY_TYPE)
-        ->setParams(ImportParams::create())
+        ->setParams(ImportParams::create()->withHeaderRow(true))
         ->setAttachmentId($att->getId())
         ->setAttributeList(['firstName', 'lastName']);
     $importResult = $importTool->run();
@@ -2072,9 +2437,90 @@ function runBug07ImportServiceRevertDeleteAcl(
         ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$contactId}'")
         ->fetchColumn();
 
-    if ($remainingActiveRows === 0) {
+    // Sub-check B: Import\Service::removeDuplicates() (Service.php:356-416).
+    // Create an existing Admin-owned Contact, have lowPrivUser import a duplicate with skipDuplicateChecking=false
+    // (marking import_entity.is_duplicate = 1), reassign that duplicate Contact to Admin, then call removeDuplicates().
+    $existingAdminContact = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'BUG07Dup',
+        'lastName' => 'DuplicateVictim',
+        'assignedUserId' => $admin->getId(),
+    ]);
+    $existingAdminContactId = $existingAdminContact->getId();
+
+    $dupCsv = "firstName,lastName\nBUG07Dup,DuplicateVictim\n";
+    $dupAtt = reproCreateCsvAttachment($userEm, 'bug07-remove-duplicates.csv', $dupCsv);
+
+    $dupImportTool = $userApp->getInjectableFactory()->create(ImportTool::class);
+    $dupImportTool
+        ->setUser($loggedInUser)
+        ->setEntityType(Contact::ENTITY_TYPE)
+        ->setParams(ImportParams::create()->withHeaderRow(true)->withSkipDuplicateChecking(false))
+        ->setAttachmentId($dupAtt->getId())
+        ->setAttributeList(['firstName', 'lastName']);
+    $dupImportResult = $dupImportTool->run();
+    $dupImportId = $dupImportResult->getId();
+
+    if (
+        $dupImportId === null
+        || $dupImportId === ''
+        || $dupImportResult->getCountCreated() !== 1
+        || $dupImportResult->getCountDuplicate() !== 1
+    ) {
+        throw new RuntimeException(sprintf(
+            'BUG-07 Sub-check B setup failed: expected 1 created & 1 duplicate Contact, got created=%d, duplicate=%d.',
+            $dupImportResult->getCountCreated(),
+            $dupImportResult->getCountDuplicate(),
+        ));
+    }
+
+    $dupContactIdRaw = $em->getSqlExecutor()
+        ->execute(
+            "SELECT entity_id FROM import_entity WHERE import_id = '{$dupImportId}' "
+            . "AND entity_type = 'Contact' AND is_duplicate = 1 LIMIT 1"
+        )
+        ->fetchColumn();
+
+    if (!is_string($dupContactIdRaw) || $dupContactIdRaw === '' || $dupContactIdRaw === $existingAdminContactId) {
+        throw new RuntimeException('BUG-07 Sub-check B setup failed: import_entity.is_duplicate=1 Contact not found.');
+    }
+    $dupContactId = $dupContactIdRaw;
+
+    $importedDupContact = $em->getRDBRepositoryByClass(Contact::class)->getById($dupContactId);
+    if ($importedDupContact === null) {
+        throw new RuntimeException("BUG-07 Sub-check B setup failed: duplicate Contact '{$dupContactId}' not found.");
+    }
+
+    // Admin reassigns the imported duplicate Contact to Admin before lowPrivUser invokes removeDuplicates().
+    $importedDupContact->set('assignedUserId', $admin->getId());
+    $em->saveEntity($importedDupContact);
+
+    $removeDupException = '';
+    $removeDupThrewForbidden = false;
+    try {
+        $importServiceForDup = $userApp->getInjectableFactory()->create(ImportService::class);
+        $importServiceForDup->removeDuplicates($dupImportId);
+    } catch (Forbidden $e) {
+        $removeDupThrewForbidden = true;
+        $removeDupException = get_class($e) . ': ' . $e->getMessage();
+    }
+
+    $dupRemainingActiveRows = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$dupContactId}' AND deleted = 0")
+        ->fetchColumn();
+    $dupRemainingAnyRows = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$dupContactId}'")
+        ->fetchColumn();
+
+    if (!$positiveControlPassed) {
+        $status = 'ERROR';
+    } elseif ($remainingActiveRows === 0 || $dupRemainingActiveRows === 0) {
         $status = 'REPRODUCED';
-    } elseif ($remainingActiveRows === 1) {
+    } elseif (
+        $remainingActiveRows === 1
+        && $dupRemainingActiveRows === 1
+        && $revertThrewForbidden
+        && $removeDupThrewForbidden
+    ) {
         $status = 'FIXED';
     } else {
         $status = 'ERROR';
@@ -2083,27 +2529,55 @@ function runBug07ImportServiceRevertDeleteAcl(
     return [
         'bugId' => BUG_07_ID,
         'status' => $status,
-        'expected' => 'Import\\Service::revert() enforces Contact DELETE ACL (and per-entity delete check), '
-            . 'blocking deletion and keeping the reassigned Contact intact in MariaDB.',
+        'expected' => 'Authorized user revert() deletes its imported Contact (positive control), while '
+            . 'Import\\Service::revert() AND Import\\Service::removeDuplicates() enforce Contact DELETE ACL '
+            . '(throwing Forbidden and preserving both reassigned victim Contacts in MariaDB for low-priv delete=no user).',
         'actual' => sprintf(
-            'Low-priv user (Contact delete=no) called Import\\Service::revert(%s): threwForbidden=%s (%s); '
-            . 'Contact %s remaining rows in MariaDB: active=%d, total=%d.',
+            'PositiveControl(authorized revert)=%s (remainingActive=%d); '
+            . 'SubCheckA revert(%s): threwForbidden=%s (%s), remainingActive=%d, total=%d; '
+            . 'SubCheckB removeDuplicates(%s): threwForbidden=%s (%s), remainingActive=%d, total=%d.',
+            $positiveControlPassed ? 'PASS' : 'FAIL',
+            $ctrlRemainingActiveRows,
             $importId,
             $revertThrewForbidden ? 'YES' : 'NO',
             $revertException !== '' ? $revertException : 'no exception',
-            $contactId,
             $remainingActiveRows,
             $remainingAnyRows,
+            $dupImportId,
+            $removeDupThrewForbidden ? 'YES' : 'NO',
+            $removeDupException !== '' ? $removeDupException : 'no exception',
+            $dupRemainingActiveRows,
+            $dupRemainingAnyRows,
         ),
         'evidence' => [
-            'importId' => $importId,
-            'contactId' => $contactId,
+            'positiveControl' => [
+                'passed' => $positiveControlPassed,
+                'authorizedUserId' => $authorizedUser->getId(),
+                'importId' => $ctrlImportId,
+                'contactId' => $ctrlContactId,
+                'revertException' => $ctrlRevertException,
+                'remainingActiveRows' => $ctrlRemainingActiveRows,
+            ],
             'lowPrivUserId' => $lowPrivUser->getId(),
-            'reassignedOwnerId' => $otherOwner->getId(),
-            'revertThrewForbidden' => $revertThrewForbidden,
-            'revertException' => $revertException,
-            'remainingActiveRows' => $remainingActiveRows,
-            'remainingAnyRows' => $remainingAnyRows,
+            'subCheckA_revert' => [
+                'importId' => $importId,
+                'contactId' => $contactId,
+                'reassignedOwnerId' => $otherOwner->getId(),
+                'revertThrewForbidden' => $revertThrewForbidden,
+                'revertException' => $revertException,
+                'remainingActiveRows' => $remainingActiveRows,
+                'remainingAnyRows' => $remainingAnyRows,
+            ],
+            'subCheckB_removeDuplicates' => [
+                'importId' => $dupImportId,
+                'existingAdminContactId' => $existingAdminContactId,
+                'importedDuplicateContactId' => $dupContactId,
+                'reassignedOwnerId' => $admin->getId(),
+                'removeDupThrewForbidden' => $removeDupThrewForbidden,
+                'removeDupException' => $removeDupException,
+                'remainingActiveRows' => $dupRemainingActiveRows,
+                'remainingAnyRows' => $dupRemainingAnyRows,
+            ],
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -2111,8 +2585,10 @@ function runBug07ImportServiceRevertDeleteAcl(
 
 /**
  * BUG-08: Export\Jobs\Process::run() executes an idle export job without re-checking
- * $user->isActive(), exportPermission, or exportDisabled — allowing a deactivated user
- * whose export permission was revoked after scheduling to still generate a CSV dump.
+ * $user->isActive(), exportPermission, or exportDisabled — tested across 3 independent checks:
+ *   (a) Positive control: active user with exportPermission='yes' MUST succeed with secret CSV.
+ *   (b) Revoked permission check: active user with exportPermission revoked to 'no' MUST fail.
+ *   (c) Deactivated user check: inactive user whose exportPermission remains 'yes' MUST fail.
  *
  * @return array<string, mixed>
  */
@@ -2126,9 +2602,158 @@ function runBug08ExportJobDeactivatedUserAcl(
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
 
     $password = 'QaBug08Pass!123';
-    $exEmployee = reproCreateRegularUserWithRole(
+    $secretAccountName = 'BUG08 Confidential Export Target Corp';
+    $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => $secretAccountName,
+    ]);
+    $secretAccountId = $secretAccount->getId();
+
+    // Scope export strictly to BUG-08's own created Account ID so Accounts from earlier bugs are never swept in.
+    $accountScopeWhere = ItemBuilder::create()
+        ->setType(WhereItemType::EQUALS)
+        ->setAttribute('id')
+        ->setValue($secretAccountId)
+        ->build();
+
+    $scopedExportParams = ExportParams::create(Account::ENTITY_TYPE)
+        ->withFormat('csv')
+        ->withAttributeList(['name'])
+        ->withSearchParams(
+            SearchParams::create()->withWhere($accountScopeWhere)
+        );
+
+    $crashPattern = '/TypeError|ArgumentCountError|PDOException|SQLSTATE|Undefined|Call to|Fatal|ParseError|must be of type|Too few arguments|Cannot access|Cannot instantiate|Class .* not found|Division by zero|Allowed memory size/i';
+    $domainRejectionPattern = '/\binactive\b|\bdeactivat|\bnot\s+active\b|\buser\s+is\s+disabled\b|\bdisabled\b|\bforbidden\b|\bnot\s+allowed\b|\bno\s+access\b|\baccess\s+denied\b|\bpermission\b/i';
+
+    /**
+     * Execute Export\Jobs\Process::run() in a fresh system Application container so stale in-memory
+     * AclManager state is never reused across checks.
+     *
+     * @return array{
+     *     exportId: string,
+     *     finalStatus: string,
+     *     attachmentId: ?string,
+     *     csvContainsSecret: bool,
+     *     threwForbidden: bool,
+     *     domainRejection: bool,
+     *     unexpectedCrash: bool,
+     *     jobException: string,
+     * }
+     */
+    $runExportJob = static function (string $exportId) use (
+        $applicationParams,
+        $secretAccountName,
+        $crashPattern,
+        $domainRejectionPattern,
+    ): array {
+        $cronApp = new Application($applicationParams);
+        $cronApp->setupSystemUser();
+
+        $jobException = '';
+        $threwForbidden = false;
+        $domainRejection = false;
+        $unexpectedCrash = false;
+
+        try {
+            $processJob = $cronApp->getInjectableFactory()->create(ExportProcessJob::class);
+            $processJob->run(
+                JobData::create()
+                    ->withTargetId($exportId)
+                    ->withTargetType(ExportEntity::ENTITY_TYPE)
+            );
+        } catch (Forbidden $e) {
+            $threwForbidden = true;
+            $domainRejection = true;
+            $jobException = get_class($e) . ': ' . $e->getMessage();
+        } catch (RuntimeException $e) {
+            $jobException = get_class($e) . ': ' . $e->getMessage();
+            if (preg_match($crashPattern, $e->getMessage()) === 1) {
+                $unexpectedCrash = true;
+            } elseif (
+                $e->getPrevious() instanceof Forbidden
+                || preg_match($domainRejectionPattern, $e->getMessage()) === 1
+            ) {
+                $domainRejection = true;
+            } else {
+                $unexpectedCrash = true;
+            }
+        }
+
+        /** @var EntityManager $cronEm */
+        $cronEm = $cronApp->getContainer()->getByClass(EntityManager::class);
+        /** @var ?ExportEntity $exportAfter */
+        $exportAfter = $cronEm->getRDBRepositoryByClass(ExportEntity::class)->getById($exportId);
+        $finalStatus = $exportAfter?->getStatus() ?? 'missing';
+        $attachmentId = $exportAfter?->getAttachmentId();
+
+        $csvContainsSecret = false;
+        if (is_string($attachmentId) && $attachmentId !== '') {
+            /** @var ?Attachment $att */
+            $att = $cronEm->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
+            if ($att !== null) {
+                /** @var FileStorageManager $fileStorage */
+                $fileStorage = $cronApp->getContainer()->get('fileStorageManager');
+                if ($fileStorage->exists($att)) {
+                    $csvBody = $fileStorage->getContents($att);
+                    $csvContainsSecret = str_contains($csvBody, $secretAccountName);
+                }
+            }
+        }
+
+        return [
+            'exportId' => $exportId,
+            'finalStatus' => $finalStatus,
+            'attachmentId' => $attachmentId,
+            'csvContainsSecret' => $csvContainsSecret,
+            'threwForbidden' => $threwForbidden,
+            'domainRejection' => $domainRejection,
+            'unexpectedCrash' => $unexpectedCrash,
+            'jobException' => $jobException,
+        ];
+    };
+
+    /**
+     * @param array{
+     *     exportId: string,
+     *     finalStatus: string,
+     *     attachmentId: ?string,
+     *     csvContainsSecret: bool,
+     *     threwForbidden: bool,
+     *     domainRejection: bool,
+     *     unexpectedCrash: bool,
+     *     jobException: string,
+     * } $run
+     */
+    $classifyNegativeCheck = static function (array $run): string {
+        if ($run['unexpectedCrash']) {
+            return 'ERROR';
+        }
+        if (
+            $run['finalStatus'] === ExportEntity::STATUS_SUCCESS
+            && $run['attachmentId'] !== null
+            && $run['csvContainsSecret']
+        ) {
+            return 'BYPASSED';
+        }
+        if (
+            (
+                $run['threwForbidden']
+                || $run['domainRejection']
+                || ($run['finalStatus'] === ExportEntity::STATUS_FAILED && $run['jobException'] === '')
+            )
+            && $run['attachmentId'] === null
+            && !$run['csvContainsSecret']
+        ) {
+            return 'BLOCKED';
+        }
+
+        return 'ERROR';
+    };
+
+    // Check (a) Positive control: active user with exportPermission='yes' queues idle export and runs Process::run().
+    $ctrlUser = reproCreateRegularUserWithRole(
         $setupApp,
-        'repro_bug08_exemp',
+        'repro_bug08_ctrl',
         $password,
         [
             Account::ENTITY_TYPE => [
@@ -2139,110 +2764,132 @@ function runBug08ExportJobDeactivatedUserAcl(
             'exportPermission' => Table::LEVEL_YES,
         ],
     );
-
-    $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
-        'name' => 'BUG08 Confidential Export Target Corp',
-    ]);
-
-    // Step 1: While still active & authorized, user schedules an idle Export job.
-    $userApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug08_exemp', $password);
-    $exportService = $userApp->getInjectableFactory()->create(ExportService::class);
-    $serviceResult = $exportService->process(
-        ExportParams::create(Account::ENTITY_TYPE)
-            ->withFormat('csv')
-            ->withAttributeList(['name']),
+    $ctrlApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug08_ctrl', $password);
+    $ctrlExportId = $ctrlApp->getInjectableFactory()->create(ExportService::class)->process(
+        $scopedExportParams,
         ExportServiceParams::create()->withIsIdle(true),
+    )->getId();
+    if ($ctrlExportId === null || $ctrlExportId === '') {
+        throw new RuntimeException('BUG-08 check (a) setup failed: idle ExportService::process() returned empty exportId.');
+    }
+    $ctrlRun = $runExportJob($ctrlExportId);
+    $positiveControlPassed = !$ctrlRun['unexpectedCrash']
+        && !$ctrlRun['threwForbidden']
+        && $ctrlRun['jobException'] === ''
+        && $ctrlRun['finalStatus'] === ExportEntity::STATUS_SUCCESS
+        && $ctrlRun['attachmentId'] !== null
+        && $ctrlRun['csvContainsSecret'];
+
+    // Check (b) Revoked permission check (active user): exportPermission revoked 'yes' -> 'no', user remains active.
+    $revokedUser = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug08_revoked',
+        $password,
+        [
+            Account::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+        ],
+        [
+            'exportPermission' => Table::LEVEL_YES,
+        ],
     );
-    $exportId = $serviceResult->getId();
-
-    if ($exportId === null || $exportId === '') {
-        throw new RuntimeException('BUG-08 setup failed: ExportService::process(isIdle=true) returned empty exportId.');
+    $revokedApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug08_revoked', $password);
+    $revokedExportId = $revokedApp->getInjectableFactory()->create(ExportService::class)->process(
+        $scopedExportParams,
+        ExportServiceParams::create()->withIsIdle(true),
+    )->getId();
+    if ($revokedExportId === null || $revokedExportId === '') {
+        throw new RuntimeException('BUG-08 check (b) setup failed: idle ExportService::process() returned empty exportId.');
     }
-
-    // Step 2: Admin deactivates the user AND revokes exportPermission='no' on their role before cron runs.
-    $exEmployee->set(User::FIELD_IS_ACTIVE, false);
-    $em->saveEntity($exEmployee);
-
-    $role = $em->getRDBRepository(Role::ENTITY_TYPE)
-        ->where(['name' => 'repro_bug08_exemp_role'])
+    $revokedRole = $em->getRDBRepository(Role::ENTITY_TYPE)
+        ->where(['name' => 'repro_bug08_revoked_role'])
         ->findOne();
-    if ($role !== null) {
-        $role->set('exportPermission', Table::LEVEL_NO);
-        $em->saveEntity($role);
+    if ($revokedRole === null) {
+        throw new RuntimeException('BUG-08 check (b) setup failed: repro_bug08_revoked_role not found.');
     }
+    $revokedRole->set('exportPermission', Table::LEVEL_NO);
+    $em->saveEntity($revokedRole);
+    // Clear the user's disk ACL cache (raw ORM saveEntity does not fire RecordHooks\Role\AfterSave).
+    $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($revokedUser);
 
-    // Step 3: Cron executes Export\Jobs\Process::run() in a fresh system application context.
-    $cronApp = new Application($applicationParams);
-    $cronApp->setupSystemUser();
+    $revokedRun = $runExportJob($revokedExportId);
+    $revokedVerdict = $classifyNegativeCheck($revokedRun);
 
-    $jobException = '';
-    $jobThrewForbidden = false;
-    try {
-        $processJob = $cronApp->getInjectableFactory()->create(ExportProcessJob::class);
-        $processJob->run(
-            JobData::create()
-                ->withTargetId($exportId)
-                ->withTargetType(ExportEntity::ENTITY_TYPE)
-        );
-    } catch (Forbidden $e) {
-        $jobThrewForbidden = true;
-        $jobException = get_class($e) . ': ' . $e->getMessage();
-    } catch (RuntimeException $e) {
-        $jobException = get_class($e) . ': ' . $e->getMessage();
+    // Check (c) Deactivated user check (permission still 'yes'): user deactivated while exportPermission remains 'yes'.
+    $inactiveUser = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug08_inactive',
+        $password,
+        [
+            Account::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+        ],
+        [
+            'exportPermission' => Table::LEVEL_YES,
+        ],
+    );
+    $inactiveApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug08_inactive', $password);
+    $inactiveExportId = $inactiveApp->getInjectableFactory()->create(ExportService::class)->process(
+        $scopedExportParams,
+        ExportServiceParams::create()->withIsIdle(true),
+    )->getId();
+    if ($inactiveExportId === null || $inactiveExportId === '') {
+        throw new RuntimeException('BUG-08 check (c) setup failed: idle ExportService::process() returned empty exportId.');
     }
+    $inactiveUser->set(User::FIELD_IS_ACTIVE, false);
+    $em->saveEntity($inactiveUser);
 
-    /** @var EntityManager $cronEm */
-    $cronEm = $cronApp->getContainer()->getByClass(EntityManager::class);
-    /** @var ?ExportEntity $exportAfter */
-    $exportAfter = $cronEm->getRDBRepositoryByClass(ExportEntity::class)->getById($exportId);
-    $finalStatus = $exportAfter?->getStatus() ?? 'missing';
-    $attachmentId = $exportAfter?->getAttachmentId();
+    $inactiveRun = $runExportJob($inactiveExportId);
+    $inactiveVerdict = $classifyNegativeCheck($inactiveRun);
 
-    $csvContainsSecret = false;
-    if (is_string($attachmentId) && $attachmentId !== '') {
-        /** @var ?Attachment $att */
-        $att = $cronEm->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
-        if ($att !== null) {
-            /** @var FileStorageManager $fileStorage */
-            $fileStorage = $cronApp->getContainer()->get('fileStorageManager');
-            if ($fileStorage->exists($att)) {
-                $csvBody = $fileStorage->getContents($att);
-                $csvContainsSecret = str_contains($csvBody, 'BUG08 Confidential Export Target Corp');
-            }
-        }
-    }
-
-    if ($finalStatus === ExportEntity::STATUS_SUCCESS && $attachmentId !== null && $csvContainsSecret) {
-        $status = 'REPRODUCED';
-    } elseif (($finalStatus === ExportEntity::STATUS_FAILED || $jobThrewForbidden) && $attachmentId === null) {
-        $status = 'FIXED';
-    } else {
+    if (!$positiveControlPassed || $revokedVerdict === 'ERROR' || $inactiveVerdict === 'ERROR') {
         $status = 'ERROR';
+    } elseif ($revokedVerdict === 'BYPASSED' || $inactiveVerdict === 'BYPASSED') {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
     }
 
     return [
         'bugId' => BUG_08_ID,
         'status' => $status,
-        'expected' => 'Export\\Jobs\\Process::run() re-validates user active status and exportPermission, '
-            . 'failing the job without generating an export Attachment for a deactivated/revoked user.',
+        'expected' => 'Scoped idle Export (a) succeeds with secret CSV for active authorized user (positive control), '
+            . 'and Export\\Jobs\\Process::run() blocks BOTH (b) active user whose exportPermission was revoked to \'no\' '
+            . 'and (c) deactivated user whose exportPermission remains \'yes\', failing without attachment or PHP/SQL crash.',
         'actual' => sprintf(
-            'After deactivating user %s (isActive=false) and setting exportPermission=no, '
-            . 'Export\\Jobs\\Process::run(%s) ended with status=%s, attachmentId=%s, csvContainsSecret=%s, exception=%s.',
-            $exEmployee->getId(),
-            $exportId,
-            $finalStatus,
-            $attachmentId ?? 'null',
-            $csvContainsSecret ? 'YES' : 'NO',
-            $jobException !== '' ? $jobException : 'none',
+            '(a) PositiveControl=%s (status=%s, csvSecret=%s); '
+            . '(b) RevokedPermActiveUser=%s (status=%s, attachment=%s, csvSecret=%s, err=%s); '
+            . '(c) DeactivatedUserPermYes=%s (status=%s, attachment=%s, csvSecret=%s, err=%s).',
+            $positiveControlPassed ? 'PASS' : 'FAIL',
+            $ctrlRun['finalStatus'],
+            $ctrlRun['csvContainsSecret'] ? 'YES' : 'NO',
+            $revokedVerdict,
+            $revokedRun['finalStatus'],
+            $revokedRun['attachmentId'] ?? 'null',
+            $revokedRun['csvContainsSecret'] ? 'YES' : 'NO',
+            $revokedRun['jobException'] !== '' ? $revokedRun['jobException'] : 'none',
+            $inactiveVerdict,
+            $inactiveRun['finalStatus'],
+            $inactiveRun['attachmentId'] ?? 'null',
+            $inactiveRun['csvContainsSecret'] ? 'YES' : 'NO',
+            $inactiveRun['jobException'] !== '' ? $inactiveRun['jobException'] : 'none',
         ),
         'evidence' => [
-            'exportId' => $exportId,
-            'secretAccountId' => $secretAccount->getId(),
-            'deactivatedUserId' => $exEmployee->getId(),
-            'finalExportStatus' => $finalStatus,
-            'attachmentId' => $attachmentId,
-            'csvContainsSecret' => $csvContainsSecret,
-            'jobException' => $jobException,
+            'secretAccountId' => $secretAccountId,
+            'checkA_positiveControl' => array_merge(
+                ['userId' => $ctrlUser->getId(), 'passed' => $positiveControlPassed],
+                $ctrlRun,
+            ),
+            'checkB_revokedPermissionActiveUser' => array_merge(
+                ['userId' => $revokedUser->getId(), 'verdict' => $revokedVerdict],
+                $revokedRun,
+            ),
+            'checkC_deactivatedUserPermissionStillYes' => array_merge(
+                ['userId' => $inactiveUser->getId(), 'verdict' => $inactiveVerdict],
+                $inactiveRun,
+            ),
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -2313,8 +2960,6 @@ function runBug09AccountDeleteContactDanglingFk(
         $status = 'REPRODUCED';
     } elseif ($rawAccountId === $a2Id && $accountNameAfterEdit === 'BUG09 Secondary Surviving Corp') {
         $status = 'FIXED';
-    } elseif ($rawAccountId === null && $accountIdAfterEdit === null) {
-        $status = 'FIXED';
     } else {
         $status = 'ERROR';
     }
@@ -2323,7 +2968,8 @@ function runBug09AccountDeleteContactDanglingFk(
         'bugId' => BUG_09_ID,
         'status' => $status,
         'expected' => 'After soft-deleting primary Account A1 and saving Contact with accountsIds=[A2], '
-            . 'contact.account_id must promote surviving A2 (or be cleared) rather than stay stuck on deleted A1.',
+            . 'contact.account_id must promote surviving A2 (accountName=\'BUG09 Secondary Surviving Corp\') '
+            . 'rather than stay stuck on deleted A1 or remain null.',
         'actual' => sprintf(
             'A1=%s (deleted), A2=%s (active); after saving Contact %s with accountsIds=[A2], '
             . 'raw contact.account_id=%s, read accountId=%s, accountName=%s.',
@@ -2612,8 +3258,8 @@ function runBug12MassActionIdleBypassAndInactiveUser(
     $userApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug12_mass', $password);
     $userMassSvc = $userApp->getInjectableFactory()->create(MassActionService::class);
 
-    $cronApp = new Application($applicationParams);
-    $cronApp->setupSystemUser();
+    $cronAppControl = new Application($applicationParams);
+    $cronAppControl->setupSystemUser();
 
     // Positive control: active user's idle MassDelete MUST delete accControl.
     $maCtrlRes = $userMassSvc->process(
@@ -2628,7 +3274,7 @@ function runBug12MassActionIdleBypassAndInactiveUser(
     if ($maCtrlId === null || $maCtrlId === '') {
         throw new RuntimeException('BUG-12 control failed: idle MassDelete returned empty id.');
     }
-    $cronApp->getInjectableFactory()->create(MassActionProcessJob::class)->run(
+    $cronAppControl->getInjectableFactory()->create(MassActionProcessJob::class)->run(
         JobData::create()->withTargetId($maCtrlId)->withTargetType(MassActionEntity::ENTITY_TYPE)
     );
     $ctrlAccDeleted = (int) $em->getSqlExecutor()
@@ -2658,17 +3304,29 @@ function runBug12MassActionIdleBypassAndInactiveUser(
     $massUser->set(User::FIELD_IS_ACTIVE, false);
     $em->saveEntity($massUser);
 
+    // Boot a fresh cron Application AFTER deactivating $massUser so stale in-memory AclManager::$tableHashMap is never reused.
+    $cronAppAfterDeactivate = new Application($applicationParams);
+    $cronAppAfterDeactivate->setupSystemUser();
+
+    $crashPattern = '/TypeError|ArgumentCountError|Undefined|Call to|SQLSTATE|PDOException|Fatal|ParseError|must be of type|Too few arguments|Cannot access|Cannot instantiate|Class .* not found|Division by zero|Allowed memory size/i';
+    $domainRejectionPattern = '/\binactive\b|\bdeactivat|\bnot\s+active\b|\buser\s+is\s+disabled\b|\bdisabled\b|\bforbidden\b|\bnot\s+allowed\b|\bno\s+access\b|\baccess\s+denied\b/i';
+
     $delJobErr = '';
     try {
-        $cronApp->getInjectableFactory()->create(MassActionProcessJob::class)->run(
+        $cronAppAfterDeactivate->getInjectableFactory()->create(MassActionProcessJob::class)->run(
             JobData::create()->withTargetId($maDelId)->withTargetType(MassActionEntity::ENTITY_TYPE)
         );
     } catch (Forbidden $e) {
         $delJobErr = get_class($e) . ': ' . $e->getMessage();
     } catch (RuntimeException $e) {
         // MassAction\Jobs\Process wraps exceptions into RuntimeException("Mass action job error: ...").
-        // Only treat explicit inactive/forbidden domain rejections as expected; rethrow unexpected crashes!
-        if (preg_match('/inactive|deactivat|not\s+active|forbidden|access|denied|permission/i', $e->getMessage()) !== 1) {
+        // First, unconditionally rethrow unexpected PHP/DB crash signatures so broken fixes surface as ERROR.
+        if (preg_match($crashPattern, $e->getMessage()) === 1) {
+            throw $e;
+        }
+        $isDomainRejection = $e->getPrevious() instanceof Forbidden
+            || preg_match($domainRejectionPattern, $e->getMessage()) === 1;
+        if (!$isDomainRejection) {
             throw $e;
         }
         $delJobErr = get_class($e) . ': ' . $e->getMessage();
@@ -2725,14 +3383,23 @@ function runBug12MassActionIdleBypassAndInactiveUser(
             );
         }
 
+        // Boot a fresh cron Application for Sub-check B to isolate AclManager state from Sub-check A.
+        $cronAppSubB = new Application($applicationParams);
+        $cronAppSubB->setupSystemUser();
+
         try {
-            $cronApp->getInjectableFactory()->create(MassActionProcessJob::class)->run(
+            $cronAppSubB->getInjectableFactory()->create(MassActionProcessJob::class)->run(
                 JobData::create()->withTargetId($idleNoteId)->withTargetType(MassActionEntity::ENTITY_TYPE)
             );
         } catch (Forbidden $e) {
             $idleErr = get_class($e) . ': ' . $e->getMessage();
         } catch (RuntimeException $e) {
-            if (preg_match('/disabled|forbidden|not\s+allowed|access|denied|permission/i', $e->getMessage()) !== 1) {
+            if (preg_match($crashPattern, $e->getMessage()) === 1) {
+                throw $e;
+            }
+            $isDomainRejection = $e->getPrevious() instanceof Forbidden
+                || preg_match($domainRejectionPattern, $e->getMessage()) === 1;
+            if (!$isDomainRejection) {
                 throw $e;
             }
             $idleErr = get_class($e) . ': ' . $e->getMessage();
@@ -3250,7 +3917,7 @@ try {
             $adminPassword,
         ),
         BUG_06_ID => static fn (): array => runBug06ImportAclBypass($setupApp, $applicationParams),
-        BUG_07_ID => static fn (): array => runBug07ImportServiceRevertDeleteAcl($setupApp, $applicationParams),
+        BUG_07_ID => static fn (): array => runBug07ImportServiceRevertDeleteAcl($setupApp, $applicationParams, $adminUser),
         BUG_08_ID => static fn (): array => runBug08ExportJobDeactivatedUserAcl($setupApp, $applicationParams),
         BUG_09_ID => static fn (): array => runBug09AccountDeleteContactDanglingFk(
             $applicationParams,
