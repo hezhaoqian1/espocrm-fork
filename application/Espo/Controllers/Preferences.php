@@ -56,7 +56,7 @@ class Preferences
     {
         $userId = $request->getRouteParam('id');
 
-        if (!$userId) {
+        if ($userId === null || $userId === '') {
             throw new BadRequest();
         }
 
@@ -72,7 +72,7 @@ class Preferences
     {
         $userId = $request->getRouteParam('id');
 
-        if (!$userId) {
+        if ($userId === null || $userId === '') {
             throw new BadRequest();
         }
 
@@ -92,7 +92,7 @@ class Preferences
     {
         $userId = $request->getRouteParam('id');
 
-        if (!$userId) {
+        if ($userId === null || $userId === '') {
             throw new BadRequest();
         }
 
@@ -114,7 +114,7 @@ class Preferences
 
         $userId = $data->id ?? null;
 
-        if (!$userId) {
+        if (!is_string($userId) || $userId === '') {
             throw new BadRequest();
         }
 

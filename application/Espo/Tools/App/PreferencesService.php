@@ -31,6 +31,7 @@ namespace Espo\Tools\App;
 
 use Espo\Core\Name\Field;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 
 use Espo\Repositories\Preferences as Repository;
 use Espo\Entities\Preferences;
@@ -77,10 +78,24 @@ class PreferencesService
      */
     protected function processAccessCheck(string $userId): void
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        if (!$this->acl->checkAdmin()) {
             if ($this->user->getId() !== $userId) {
                 throw new Forbidden();
             }
+        }
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    protected function processTargetUserAccessCheck(User $targetUser): void
+    {
+        if ($targetUser->isSystem()) {
+            throw new Forbidden();
+        }
+
+        if ($targetUser->isSuperAdmin() && !$this->user->isSuperAdmin()) {
+            throw new Forbidden();
         }
     }
 
@@ -92,12 +107,23 @@ class PreferencesService
     {
         $this->processAccessCheck($userId);
 
-        /** @var ?Preferences $entity */
-        $entity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+        if ($this->acl->getLevel(Preferences::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_NO) {
+            throw new Forbidden();
+        }
+
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        if (!$entity || !$user) {
+        if (!$user) {
+            throw new NotFound();
+        }
+
+        $this->processTargetUserAccessCheck($user);
+
+        /** @var ?Preferences $entity */
+        $entity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+
+        if (!$entity) {
             throw new NotFound();
         }
 
@@ -130,6 +156,18 @@ class PreferencesService
             throw new Forbidden();
         }
 
+        $data = clone $data;
+
+        if (property_exists($data, Attribute::ID)) {
+            if (!is_string($data->id) || $data->id !== $userId) {
+                throw new Forbidden();
+            }
+
+            unset($data->id);
+        }
+
+        unset($data->{Field::NAME}, $data->isPortalUser);
+
         $forbiddenAttributeList = $this->acl
             ->getScopeForbiddenAttributeList(Preferences::ENTITY_TYPE, Table::ACTION_EDIT);
 
@@ -140,23 +178,38 @@ class PreferencesService
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
+        if (!$user) {
+            throw new NotFound();
+        }
+
+        $this->processTargetUserAccessCheck($user);
+
         /** @var ?Preferences $entity */
         $entity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
 
-        if (!$entity || !$user) {
+        if (!$entity) {
             throw new NotFound();
         }
 
         $entity->set($data);
+        $entity->set(Attribute::ID, $userId);
 
         $this->fieldValidationManager->process($entity, $data);
 
         $this->entityManager->saveEntity($entity);
 
         $entity->set(Field::NAME, $user->getName());
+        $entity->set('isPortalUser', $user->isPortal());
 
         // @todo Remove.
         $entity->clear('smtpPassword');
+
+        $forbiddenReadAttributeList = $this->acl
+            ->getScopeForbiddenAttributeList(Preferences::ENTITY_TYPE, Table::ACTION_READ);
+
+        foreach ($forbiddenReadAttributeList as $attribute) {
+            $entity->clear($attribute);
+        }
 
         return $entity;
     }
@@ -168,6 +221,19 @@ class PreferencesService
     public function resetToDefaults(string $userId): void
     {
         $this->processAccessCheck($userId);
+
+        if ($this->acl->getLevel(Preferences::ENTITY_TYPE, Table::ACTION_EDIT) === Table::LEVEL_NO) {
+            throw new Forbidden();
+        }
+
+        /** @var ?User $user */
+        $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
+
+        if (!$user) {
+            throw new NotFound();
+        }
+
+        $this->processTargetUserAccessCheck($user);
 
         $result = $this->getRepository()->resetToDefaults($userId);
 
@@ -191,11 +257,13 @@ class PreferencesService
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
-
         if (!$user) {
             throw new NotFound();
         }
+
+        $this->processTargetUserAccessCheck($user);
+
+        $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
 
         if (!$preferences) {
             throw new NotFound();

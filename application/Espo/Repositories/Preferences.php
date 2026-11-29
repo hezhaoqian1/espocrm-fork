@@ -105,6 +105,7 @@ class Preferences implements Repository,
         }
 
         $entity->set($this->data[$id]);
+        $entity->set(Attribute::ID, $id);
 
         $this->fetchAutoFollowEntityTypeList($entity);
 
@@ -149,7 +150,10 @@ class Preferences implements Repository,
         }
 
         if ($data) {
-            $this->data[$id] = get_object_vars($data);
+            $loaded = get_object_vars($data);
+            unset($loaded[Attribute::ID]);
+
+            $this->data[$id] = $loaded;
 
             return;
         }
@@ -220,6 +224,10 @@ class Preferences implements Repository,
 
         $entityTypeList = $entity->get('autoFollowEntityTypeList') ?? [];
 
+        if (!is_array($entityTypeList)) {
+            $entityTypeList = [];
+        }
+
         $delete = $this->entityManager
             ->getQueryBuilder()
             ->delete()
@@ -232,7 +240,7 @@ class Preferences implements Repository,
         $this->entityManager->getQueryExecutor()->execute($delete);
 
         $entityTypeList = array_filter($entityTypeList, function ($item) {
-            return (bool) $this->metadata->get(['scopes', $item, 'stream']);
+            return is_string($item) && (bool) $this->metadata->get(['scopes', $item, 'stream']);
         });
 
         foreach ($entityTypeList as $entityType) {
@@ -256,6 +264,10 @@ class Preferences implements Repository,
         $data = [];
 
         foreach ($this->data[$entity->getId()] as $field => $value) {
+            if ($field === Attribute::ID) {
+                continue;
+            }
+
             if (empty($fields[$field][FieldParam::NOT_STORABLE])) {
                 $data[$field] = $value;
             }
