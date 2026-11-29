@@ -37,6 +37,7 @@ use Espo\Core\Exceptions\ConflictSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\ServiceContainer;
@@ -489,12 +490,16 @@ class ConvertService
                 $email->set('parentId', $opportunity->getId());
                 $email->set('parentType', Opportunity::ENTITY_TYPE);
 
-                $this->entityManager->saveEntity($email);
+                $this->entityManager->saveEntity($email, [
+                    SaveOption::SKIP_MODIFIED_BY => true,
+                ]);
             } else if ($account && $account->hasId()) {
                 $email->set('parentId', $account->getId());
                 $email->set('parentType', Account::ENTITY_TYPE);
 
-                $this->entityManager->saveEntity($email);
+                $this->entityManager->saveEntity($email, [
+                    SaveOption::SKIP_MODIFIED_BY => true,
+                ]);
             }
         }
 

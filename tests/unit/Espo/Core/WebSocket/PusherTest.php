@@ -373,7 +373,8 @@ class PusherTest extends TestCase
         $this->assertCount(1, $events, 'Authenticated subscriber must receive events after resubscribing.');
 
         // 2. Pending async AclCheck subscribe:
-        //    - $conn is removed from Topic (no premature broadcasts)
+        //    - $conn stays in Topic so TopicManager::onClose() does not evict Topic on unrelated disconnects
+        //    - onMessageReceive() delivers strictly to authorized subscribers (zero premature broadcasts)
         //    - $topic stays in $conn->WAMP->subscriptions so duplicate SUBSCRIBE is deduplicated (no fork flood)
         //    - mid-flight UNSUBSCRIBE reaches Pusher::onUnSubscribe() and cancels $pendingSubscriptionMap
         //    - late exit(0) after UNSUBSCRIBE does NOT subscribe the connection!
@@ -388,15 +389,19 @@ class PusherTest extends TestCase
         $streamTopic = $topicLookup[$topicId];
 
         $this->assertCount(1, $spawnedCallbacks);
-        $this->assertFalse(
+        $this->assertTrue(
             $streamTopic->has($conn),
-            'Pending connection must be removed from Ratchet Topic while AclCheck is in flight.'
+            'Pending connection must stay in Ratchet Topic so TopicManager::onClose() does not evict Topic on unrelated disconnects.'
         );
         $this->assertTrue(
             $conn->WAMP->subscriptions->contains($streamTopic),
             'Pending Topic must stay in WAMP->subscriptions so TopicManager deduplicates and routes UNSUBSCRIBE.'
         );
         $this->assertSame(1, $seqProp->getValue($pusher));
+
+        // Events arriving while AclCheck is pending must NEVER be delivered to the pending connection.
+        $pusher->onMessageReceive(json_encode(['topicId' => $topicId, 'noteId' => 'pending-secret'], JSON_THROW_ON_ERROR));
+        $this->assertCount(1, $events, 'Pending connection must NOT receive broadcasts before AclCheck succeeds.');
 
         // Duplicate SUBSCRIBE during pending window must be blocked by TopicManager without spawning another process.
         $topicManager->onSubscribe($conn, $topicId);
@@ -439,6 +444,97 @@ class PusherTest extends TestCase
         $this->assertFalse(
             $conn->WAMP->subscriptions->contains($streamTopic2),
             'Denied AclCheck must detach Topic from WAMP->subscriptions so client can resubscribe later.'
+        );
+    }
+
+    public function testTopicManagerUnrelatedDisconnectDuringPendingAclCheckDoesNotEvictTopic(): void
+    {
+        $spawnedCallbacks = [];
+        $pusher = new class (
+            [
+                'streamUpdate' => [
+                    'paramList' => ['scope', 'id'],
+                    'accessCheckCommand' => 'AclCheck --userId=:userId --scope=:scope --id=:id --action=stream',
+                ],
+            ],
+            PHP_BINARY,
+            $spawnedCallbacks,
+        ) extends Pusher {
+            /** @var list<callable(?int): void> */
+            private array $callbacks;
+
+            /**
+             * @param array<string, array<string, mixed>> $categoriesData
+             * @param list<callable(?int): void> $callbacks
+             */
+            public function __construct(array $categoriesData, string $phpExecutablePath, array &$callbacks)
+            {
+                parent::__construct($categoriesData, $phpExecutablePath);
+                $this->callbacks = &$callbacks;
+            }
+
+            protected function runCommandAsync(string $command, callable $onExit): void
+            {
+                $this->callbacks[] = $onExit;
+            }
+        };
+
+        $topicManager = new TopicManager($pusher);
+
+        $eventsA = [];
+        $connA = $this->createWampConnection('conn-a-evict', $eventsA);
+        $connA->WAMP->subscriptions = new \SplObjectStorage();
+
+        $connB = $this->createWampConnection('conn-b-evict');
+        $connB->WAMP->subscriptions = new \SplObjectStorage();
+
+        $subscribeUser = new ReflectionMethod($pusher, 'subscribeUser');
+        $subscribeUser->invoke($pusher, $connA, 'user-a');
+        $subscribeUser->invoke($pusher, $connB, 'user-b');
+
+        $topicId = 'streamUpdate.Case.case-evict-1';
+        $topicManager->onSubscribe($connA, $topicId);
+
+        $this->assertCount(1, $spawnedCallbacks);
+
+        // Unrelated client B disconnects while Conn A's AclCheck is still pending.
+        $topicManager->onClose($connB);
+
+        $topicLookupProp = new ReflectionProperty($topicManager, 'topicLookup');
+        /** @var array<string, Topic<object>> $topicLookupAfterClose */
+        $topicLookupAfterClose = $topicLookupProp->getValue($topicManager);
+
+        $this->assertArrayHasKey(
+            $topicId,
+            $topicLookupAfterClose,
+            'AUDIT-01: Unrelated client disconnect must NOT evict Topic from TopicManager while AclCheck is pending.'
+        );
+
+        // Duplicate SUBSCRIBE by Conn A while pending must NOT fork a second AclCheck process.
+        $topicManager->onSubscribe($connA, $topicId);
+        $this->assertCount(
+            1,
+            $spawnedCallbacks,
+            'AUDIT-01: Duplicate SUBSCRIBE after unrelated disconnect must NOT spawn duplicate AclCheck.'
+        );
+
+        // Broadcast while pending must NOT deliver to Conn A and must NOT evict Conn A from Topic.
+        $pusher->onMessageReceive(json_encode(['topicId' => $topicId, 'noteId' => 'early-secret'], JSON_THROW_ON_ERROR));
+        $this->assertCount(0, $eventsA, 'Pending subscriber must NOT receive broadcasts before AclCheck succeeds.');
+
+        // AclCheck succeeds -> Conn A receives broadcasts -> then UNSUBSCRIBE cleanly removes Conn A!
+        ($spawnedCallbacks[0])(0);
+
+        $pusher->onMessageReceive(json_encode(['topicId' => $topicId, 'noteId' => 'allowed-1'], JSON_THROW_ON_ERROR));
+        $this->assertCount(1, $eventsA, 'Authorized subscriber must receive broadcast after AclCheck succeeds.');
+
+        $topicManager->onUnsubscribe($connA, $topicId);
+
+        $pusher->onMessageReceive(json_encode(['topicId' => $topicId, 'noteId' => 'after-unsub'], JSON_THROW_ON_ERROR));
+        $this->assertCount(
+            1,
+            $eventsA,
+            'AUDIT-01: Post-auth UNSUBSCRIBE via TopicManager must succeed even if an unrelated client disconnected during pending AclCheck.'
         );
     }
 

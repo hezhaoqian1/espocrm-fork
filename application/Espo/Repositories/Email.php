@@ -461,7 +461,9 @@ class Email extends Database implements
                     'parentType' => $entity->getParentType(),
                 ]);
 
-                $this->entityManager->saveEntity($reply);
+                $this->entityManager->saveEntity($reply, [
+                    SaveOption::SKIP_MODIFIED_BY => true,
+                ]);
             }
         }
 
@@ -484,7 +486,10 @@ class Email extends Database implements
             ) {
                 $replied->setIsReplied();
 
-                $this->entityManager->saveEntity($replied, [SaveOption::SILENT => true]);
+                $this->entityManager->saveEntity($replied, [
+                    SaveOption::SILENT => true,
+                    SaveOption::SKIP_MODIFIED_BY => true,
+                ]);
             }
         }
 

@@ -32,6 +32,7 @@ namespace tests\integration\Espo\Core\Job;
 use Espo\Classes\Jobs\SendScheduledEmails;
 use Espo\Core\Acl\Table;
 use Espo\Core\Binding\BindingContainer;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error as EspoError;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Htmlizer\HtmlizerFactory;
@@ -44,6 +45,7 @@ use Espo\Core\Job\PrepareProcessor;
 use Espo\Core\Job\QueueName;
 use Espo\Core\Job\QueueUtil;
 use Espo\Core\Mail\EmailSender;
+use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Mail\Sender as MailSender;
 use Espo\Core\Mail\SenderParams;
@@ -55,8 +57,10 @@ use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Config\ConfigWriter;
+use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAccount;
+use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\InboundEmail;
 use Espo\Entities\Job as JobEntity;
 use Espo\Entities\Note;
@@ -69,7 +73,12 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Lead;
+use Espo\Modules\Crm\Tools\Lead\Convert\Params as LeadConvertParams;
+use Espo\Modules\Crm\Tools\Lead\Convert\Values as LeadConvertValues;
+use Espo\Modules\Crm\Tools\Lead\ConvertService as LeadConvertService;
 use Espo\ORM\EntityManager;
+use Espo\Tools\Email\InboxService;
 use Espo\Tools\Email\SendService;
 use Espo\Tools\Export\Factory as ExportFactory;
 use Espo\Tools\UserSecurity\Password\Jobs\SendAccessInfo;
@@ -1432,5 +1441,465 @@ class JobTest extends BaseTestCase
             $directSpoofEmail->getStatus(),
             'SendService::send() must revert STATUS_SENDING back to Draft when throwing Forbidden.'
         );
+    }
+
+    public function testEmailRevertSendingKeepDirtyAttachmentLinkBypassAndSystemModifiedBy(): void
+    {
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+        $configWriter->set('outboundEmailIsShared', false);
+        $configWriter->set('outboundEmailFromAddress', 'noreply@example.test');
+        $configWriter->save();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+        $adminUser = $this->createUser([
+            'userName' => 'email_audit_b1_admin',
+            'type' => User::TYPE_ADMIN,
+            'emailAddress' => 'admin-private-att@example.test',
+        ], []);
+
+        $stdUser = $this->createUser([
+            'userName' => 'email_audit_b1_std',
+            'emailAddress' => 'b1-std@example.test',
+        ], [
+            'data' => [
+                Email::ENTITY_TYPE => [
+                    'create' => 'yes',
+                    'read' => 'all',
+                    'edit' => 'all',
+                    'delete' => 'no',
+                ],
+            ],
+        ]);
+
+        $noCreateUser = $this->createUser([
+            'userName' => 'email_audit_b1_nocreate',
+            'emailAddress' => 'b1-nocreate@example.test',
+        ], [
+            'data' => [
+                Email::ENTITY_TYPE => [
+                    'create' => 'no',
+                    'read' => 'all',
+                    'edit' => 'all',
+                    'delete' => 'no',
+                ],
+            ],
+        ]);
+
+        // 1. QA-92B-01: PUT /Email/{id} (Service::update with KEEP_DIRTY => true) transitioning Draft -> Sending
+        //    must revert DB status back to Draft on both NoSmtp and BadRequest (empty To), not leave row stuck at Sending!
+        $this->authenticate('email_audit_b1_std');
+        $emailServiceStd = $this->getContainer()->getByClass(ServiceContainer::class)->get(Email::ENTITY_TYPE);
+
+        $draftNoSmtp = $emailServiceStd->create(
+            (object) [
+                'name' => 'KeepDirty NoSmtp Draft',
+                'status' => Email::STATUS_DRAFT,
+                'from' => 'b1-std@example.test',
+                'to' => 'recipient@example.test',
+            ],
+            CreateParams::create()
+        )->getEntity();
+
+        $noSmtpCaught = false;
+        try {
+            $emailServiceStd->update(
+                $draftNoSmtp->getId(),
+                (object) ['status' => Email::STATUS_SENDING],
+                UpdateParams::create()
+            );
+        } catch (NoSmtp) {
+            $noSmtpCaught = true;
+        }
+        $this->assertTrue($noSmtpCaught, 'Expected NoSmtp when outboundEmailIsShared=false and no user/group SMTP exists.');
+        $reloadedNoSmtp = $this->getEntityManager()->getEntityById(Email::ENTITY_TYPE, $draftNoSmtp->getId());
+        $this->assertNotNull($reloadedNoSmtp);
+        $this->assertSame(
+            Email::STATUS_DRAFT,
+            $reloadedNoSmtp->getStatus(),
+            'QA-92B-01: PUT /Email/{id} failing with NoSmtp under KEEP_DIRTY must revert DB status back to Draft.'
+        );
+
+        $draftEmptyTo = $emailServiceStd->create(
+            (object) [
+                'name' => 'KeepDirty Empty To Draft',
+                'status' => Email::STATUS_DRAFT,
+                'from' => 'b1-std@example.test',
+            ],
+            CreateParams::create()
+        )->getEntity();
+
+        $emptyToCaught = false;
+        try {
+            $emailServiceStd->update(
+                $draftEmptyTo->getId(),
+                (object) ['status' => Email::STATUS_SENDING],
+                UpdateParams::create()
+            );
+        } catch (BadRequest) {
+            $emptyToCaught = true;
+        }
+        $this->assertTrue($emptyToCaught, 'Expected BadRequest when sending draft with empty To address.');
+        $reloadedEmptyTo = $this->getEntityManager()->getEntityById(Email::ENTITY_TYPE, $draftEmptyTo->getId());
+        $this->assertNotNull($reloadedEmptyTo);
+        $this->assertSame(
+            Email::STATUS_DRAFT,
+            $reloadedEmptyTo->getStatus(),
+            'QA-92B-01: PUT /Email/{id} failing with empty To under KEEP_DIRTY must revert DB status back to Draft.'
+        );
+
+        // Enable shared system SMTP for QA-92B-02 and QA-92B-03 checks.
+        $this->authenticate('email_audit_b1_admin');
+        $configWriter2 = $this->getInjectableFactory()->create(ConfigWriter::class);
+        $configWriter2->set('outboundEmailIsShared', true);
+        $configWriter2->set('outboundEmailFromAddress', 'noreply@example.test');
+        $configWriter2->save();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+        $pastSendAt = gmdate('Y-m-d H:i:s', time() - 300);
+
+        $adminPrivateDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Admin Private Scheduled Draft For Attachment Link',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'admin-private-att@example.test',
+            'to' => 'victim-att1@example.test',
+            'sendAt' => $pastSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+
+        $adminSharedDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Admin Shared Scheduled Draft For Attachment Link',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'victim-att2@example.test',
+            'sendAt' => $pastSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+
+        $att1 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'evil1.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $noCreateUser->getId(),
+        ]);
+
+        $att2 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'evil2.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $noCreateUser->getId(),
+        ]);
+
+        // 2a. QA-92B-02: POST /Email/{draftId}/attachments on scheduled draft with unauthorized from must throw Forbidden.
+        $this->authenticate('email_audit_b1_nocreate');
+        $emailServiceNoCreate = $this->getContainer()->getByClass(ServiceContainer::class)->get(Email::ENTITY_TYPE);
+
+        $privateLinkBlocked = false;
+        try {
+            $emailServiceNoCreate->link($adminPrivateDraft->getId(), 'attachments', $att1->getId());
+        } catch (Forbidden) {
+            $privateLinkBlocked = true;
+        }
+        $this->assertTrue(
+            $privateLinkBlocked,
+            'QA-92B-02: Linking attachment to scheduled draft with unauthorized from address must throw Forbidden.'
+        );
+
+        // 2b. QA-92B-02: Linking attachment to scheduled draft with shared system from must stamp email.modifiedById
+        //     so SendScheduledEmails blocks it for Email.create=no user!
+        $emailServiceNoCreate->link($adminSharedDraft->getId(), 'attachments', $att2->getId());
+
+        $em = $this->getEntityManager();
+        $reloadedSharedDraft = $em->getEntityById(Email::ENTITY_TYPE, $adminSharedDraft->getId());
+        $this->assertNotNull($reloadedSharedDraft);
+        $this->assertSame(
+            $noCreateUser->getId(),
+            $reloadedSharedDraft->get('modifiedById'),
+            'QA-92B-02: POST /Email/{id}/attachments must stamp email.modifiedById with the acting human user.'
+        );
+
+        // 3. QA-92B-03: System-triggered saves (Repositories/Email reply parent propagation & Lead\ConvertService)
+        //    must NOT overwrite a human modifiedById back to system or admin!
+        $this->authenticate('email_audit_b1_admin');
+        $em = $this->getEntityManager();
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'B1 Reparent Account']);
+        $parentEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Parent Email For Reply Propagation',
+            'status' => Email::STATUS_ARCHIVED,
+            'from' => 'customer@example.test',
+            'to' => 'noreply@example.test',
+        ]);
+        $replyDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Reply Scheduled Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'customer@example.test',
+            'repliedId' => $parentEmail->getId(),
+            'sendAt' => $pastSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $replyDraft->set('name', 'Reply Scheduled Draft Edited By LowPriv');
+        $em->saveEntity($replyDraft, [SaveOption::MODIFIED_BY_ID => $noCreateUser->getId()]);
+        $this->assertSame($noCreateUser->getId(), $replyDraft->get('modifiedById'));
+
+        // Trigger Repositories/Email::afterSave() reply parent propagation under system context.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $parentEmailSys = $em->getEntityById(Email::ENTITY_TYPE, $parentEmail->getId());
+        $this->assertNotNull($parentEmailSys);
+        $parentEmailSys->setMultiple([
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+        ]);
+        $em->saveEntity($parentEmailSys);
+
+        $reloadedReplyDraft = $em->getEntityById(Email::ENTITY_TYPE, $replyDraft->getId());
+        $this->assertNotNull($reloadedReplyDraft);
+        $this->assertSame($account->getId(), $reloadedReplyDraft->get('parentId'));
+        $this->assertSame(
+            $noCreateUser->getId(),
+            $reloadedReplyDraft->get('modifiedById'),
+            'QA-92B-03: Repositories/Email reply parent propagation must preserve human modifiedById.'
+        );
+
+        // Trigger Lead\ConvertService reparenting under admin context -> must preserve low-priv modifiedById!
+        $this->authenticate('email_audit_b1_admin');
+        $em = $this->getEntityManager();
+        $lead = $em->createEntity(Lead::ENTITY_TYPE, [
+            'lastName' => 'ConvertModifiedByLead',
+            'accountName' => 'Converted Account B1',
+        ]);
+        $leadDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Lead Scheduled Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'lead@example.test',
+            'parentType' => Lead::ENTITY_TYPE,
+            'parentId' => $lead->getId(),
+            'sendAt' => $pastSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $leadDraft->set('name', 'Lead Scheduled Draft Edited By LowPriv');
+        $em->saveEntity($leadDraft, [SaveOption::MODIFIED_BY_ID => $noCreateUser->getId()]);
+        $this->assertSame($noCreateUser->getId(), $leadDraft->get('modifiedById'));
+
+        $convertService = $this->getInjectableFactory()->create(LeadConvertService::class);
+        $convertService->convert(
+            $lead->getId(),
+            LeadConvertValues::create()->with(Account::ENTITY_TYPE, (object) ['name' => 'Converted Account B1']),
+            new LeadConvertParams(skipDuplicateCheck: true)
+        );
+
+        $reloadedLeadDraft = $em->getEntityById(Email::ENTITY_TYPE, $leadDraft->getId());
+        $this->assertNotNull($reloadedLeadDraft);
+        $this->assertSame(Account::ENTITY_TYPE, $reloadedLeadDraft->get('parentType'));
+        $this->assertSame(
+            $noCreateUser->getId(),
+            $reloadedLeadDraft->get('modifiedById'),
+            'QA-92B-03: Lead\\ConvertService email reparenting must preserve human modifiedById.'
+        );
+
+        // Trigger Case\AfterCreate recursive reply reparenting under admin -> must preserve low-priv modifiedById!
+        $inboundForCase = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Inbound Email For Case AfterCreate',
+            'status' => Email::STATUS_ARCHIVED,
+            'from' => 'customer-case@example.test',
+            'to' => 'noreply@example.test',
+        ]);
+        $caseReplyDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Case Reply Scheduled Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'customer-case@example.test',
+            'repliedId' => $inboundForCase->getId(),
+            'sendAt' => $pastSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $caseReplyDraft->set('name', 'Case Reply Draft Hijacked');
+        $em->saveEntity($caseReplyDraft, [SaveOption::MODIFIED_BY_ID => $noCreateUser->getId()]);
+        $this->assertSame($noCreateUser->getId(), $caseReplyDraft->get('modifiedById'));
+
+        $caseService = $this->getContainer()->getByClass(ServiceContainer::class)->get(CaseObj::ENTITY_TYPE);
+        $createdCase = $caseService->create((object) [
+            'name' => 'Case From Original Email',
+            'originalEmailId' => $inboundForCase->getId(),
+        ], CreateParams::create())->getEntity();
+
+        $reloadedCaseReplyDraft = $em->getEntityById(Email::ENTITY_TYPE, $caseReplyDraft->getId());
+        $this->assertNotNull($reloadedCaseReplyDraft);
+        $this->assertSame($createdCase->getId(), $reloadedCaseReplyDraft->get('parentId'));
+        $this->assertSame(
+            $noCreateUser->getId(),
+            $reloadedCaseReplyDraft->get('modifiedById'),
+            'B1-R1-F1: Case\\AfterCreate reply reparenting must preserve human modifiedById.'
+        );
+
+        // Trigger InboxService group-folder move & Move to Trash under admin -> must preserve low-priv modifiedById!
+        $groupFolder = $em->createEntity(GroupEmailFolder::ENTITY_TYPE, [
+            'name' => 'Audit B1 Group Folder',
+        ]);
+        $groupFolderDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Group Folder Scheduled Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'customer-gf@example.test',
+            'sendAt' => $pastSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $groupFolderDraft->set('name', 'Group Folder Draft Hijacked');
+        $em->saveEntity($groupFolderDraft, [SaveOption::MODIFIED_BY_ID => $noCreateUser->getId()]);
+        $this->assertSame($noCreateUser->getId(), $groupFolderDraft->get('modifiedById'));
+
+        $inboxService = $this->getInjectableFactory()->create(InboxService::class);
+        $inboxService->moveToFolder($groupFolderDraft->getId(), 'group:' . $groupFolder->getId());
+        $inboxService->moveToTrash($groupFolderDraft->getId());
+
+        $reloadedGroupDraft = $em->getEntityById(Email::ENTITY_TYPE, $groupFolderDraft->getId());
+        $this->assertNotNull($reloadedGroupDraft);
+        $this->assertSame(Email::GROUP_STATUS_FOLDER_TRASH, $reloadedGroupDraft->getGroupStatusFolder());
+        $this->assertSame(
+            $noCreateUser->getId(),
+            $reloadedGroupDraft->get('modifiedById'),
+            'B1-R1-F2: InboxService group-folder/trash triage must preserve human modifiedById.'
+        );
+
+        // B1-R2-F1: ServiceFactory::createForUser() while ApplicationState is Admin must NOT be overwritten
+        // back to Admin by AttachmentsModifiedBy::afterRelate()!
+        $adminSharedDraftForUser = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Admin Shared Draft For createForUser',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'victim-cfu@example.test',
+            'sendAt' => $pastSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $att3 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'cfu.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $noCreateUser->getId(),
+        ]);
+        /** @var User $noCreateUserLoaded */
+        $noCreateUserLoaded = $em->getRDBRepositoryByClass(User::class)->getById($noCreateUser->getId());
+        $emailServiceForNoCreate = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->createForUser(Email::ENTITY_TYPE, $noCreateUserLoaded);
+        $emailServiceForNoCreate->link($adminSharedDraftForUser->getId(), 'attachments', $att3->getId());
+
+        $reloadedCfuDraft = $em->getEntityById(Email::ENTITY_TYPE, $adminSharedDraftForUser->getId());
+        $this->assertNotNull($reloadedCfuDraft);
+        $this->assertSame(
+            $noCreateUser->getId(),
+            $reloadedCfuDraft->get('modifiedById'),
+            'B1-R2-F1: createForUser()->link() under Admin ApplicationState must keep bound user modifiedById (not overwrite with Admin).'
+        );
+
+        // B1-R2-F2: Link and unlink of outgoing content relations on STATUS_SENDING email must throw Forbidden.
+        $sendingEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'In-Flight Sending Email',
+            'status' => Email::STATUS_SENDING,
+            'from' => 'noreply@example.test',
+            'to' => 'victim-sending@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $prelinkedAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'legit.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $sendingEmail->getId(),
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $noCreateUser->getId(),
+        ]);
+        $att4 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'injected-while-sending.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $noCreateUser->getId(),
+        ]);
+
+        $linkWhileSendingBlocked = false;
+        try {
+            $emailServiceForNoCreate->link($sendingEmail->getId(), 'attachments', $att4->getId());
+        } catch (Forbidden) {
+            $linkWhileSendingBlocked = true;
+        }
+        $this->assertTrue(
+            $linkWhileSendingBlocked,
+            'B1-R2-F2: Linking attachment to an email in STATUS_SENDING must throw Forbidden.'
+        );
+        $em->refreshEntity($att4);
+        $this->assertNull($att4->get('parentId'), 'B1-R2-F2: Denied link during STATUS_SENDING must leave attachment unlinked.');
+
+        $unlinkWhileSendingBlocked = false;
+        try {
+            $emailServiceForNoCreate->unlink($sendingEmail->getId(), 'attachments', $prelinkedAtt->getId());
+        } catch (Forbidden) {
+            $unlinkWhileSendingBlocked = true;
+        }
+        $this->assertTrue(
+            $unlinkWhileSendingBlocked,
+            'B1-R2-F2: Unlinking attachment from an email in STATUS_SENDING must throw Forbidden.'
+        );
+        $em->refreshEntity($prelinkedAtt);
+        $this->assertSame($sendingEmail->getId(), $prelinkedAtt->get('parentId'), 'B1-R2-F2: Denied unlink during STATUS_SENDING must keep attachment linked.');
+
+        // Verify SendScheduledEmails blocks all 6 hijacked drafts.
+        $this->authenticate(null);
+        $sentIds = [];
+        $mailSender = $this->createMock(MailSender::class);
+        $mailSender->method('withSmtpParams')->willReturnSelf();
+        $mailSender->method('withParams')->willReturnSelf();
+        $mailSender->method('withMessageContainer')->willReturnSelf();
+        $mailSender->method('send')->willReturnCallback(
+            static function (Email $email) use (&$sentIds): void {
+                $sentIds[] = $email->getId();
+                $email->setStatus(Email::STATUS_SENT);
+                $email->setSendAt(null);
+            }
+        );
+        $emailSender = $this->createMock(EmailSender::class);
+        $emailSender->method('create')->willReturn($mailSender);
+
+        $realFactory = $this->getInjectableFactory();
+        $factoryProxy = $this->createMock(InjectableFactory::class);
+        $factoryProxy->method('createWithBinding')->willReturnCallback(
+            static fn (string $className, BindingContainer $binding): object =>
+                $realFactory->createWith($className, ['emailSender' => $emailSender], $binding)
+        );
+
+        $realFactory->createWith(SendScheduledEmails::class, [
+            'injectableFactory' => $factoryProxy,
+        ])->run();
+
+        $this->assertNotContains($adminSharedDraft->getId(), $sentIds, 'QA-92B-02: Draft with attachment linked by create=no user must not send.');
+        $this->assertNotContains($replyDraft->getId(), $sentIds, 'QA-92B-03: Reply draft modified by create=no user must not send after parent propagation.');
+        $this->assertNotContains($leadDraft->getId(), $sentIds, 'QA-92B-03: Lead draft modified by create=no user must not send after lead conversion.');
+        $this->assertNotContains($caseReplyDraft->getId(), $sentIds, 'B1-R1-F1: Reply draft modified by create=no user must not send after Case\\AfterCreate reparenting.');
+        $this->assertNotContains($groupFolderDraft->getId(), $sentIds, 'B1-R1-F2: Group folder draft moved to trash by admin must not send.');
+        $this->assertNotContains($adminSharedDraftForUser->getId(), $sentIds, 'B1-R2-F1: Draft linked via createForUser() by create=no user under Admin session must not send.');
     }
 }

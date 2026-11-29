@@ -1025,4 +1025,130 @@ class ConverterTest extends TestCase
             'TODAY at America/Havana 2025-11-02 12:00 must start at FIRST midnight (04:00:00 UTC).'
         );
     }
+
+    public function testCalendarPeriodDateTimeFiltersDstTransitionsAndClockSeam(): void
+    {
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnCallback(
+            static fn (string $key, mixed $default = null): mixed => $key === 'fiscalYearShift' ? 9 : $default
+        );
+
+        $applicationConfig = $this->createMock(Config\ApplicationConfig::class);
+        $applicationConfig->method('getTimeZone')->willReturn('UTC');
+
+        $clockTransformer = new class ($config, $applicationConfig) extends DefaultDateTimeItemTransformer {
+            public string $fixedNow = '2037-11-15 12:00:00';
+
+            protected function createNow(DateTimeZone $tz): \DateTime
+            {
+                return new \DateTime($this->fixedNow, $tz);
+            }
+        };
+
+        // 1. America/Havana 2037-11-01 has a midnight fall-back (01:00 -> 00:00, -04:00 -> -05:00).
+        //    CURRENT_MONTH on 2037-11-15 must start at FIRST midnight (04:00:00 UTC), NOT 05:00:00 UTC!
+        $havanaMonth = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::CURRENT_MONTH,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'America/Havana',
+        ]));
+        $this->assertSame(
+            ['2037-11-01 04:00:00', '2037-12-01 04:59:59'],
+            $havanaMonth->getValue(),
+            'AUDIT-06: CURRENT_MONTH on America/Havana 2037-11-15 must start at FIRST midnight (04:00:00 UTC).'
+        );
+
+        // 2. America/Asuncion 2023-10-01 skips midnight (00:00 -> 01:00 -03:00 = 04:00:00 UTC).
+        //    CURRENT_MONTH, CURRENT_QUARTER, CURRENT_FISCAL_YEAR (shift=9 -> Oct 1), CURRENT_FISCAL_QUARTER
+        //    must NOT spill +1 hour into the next period!
+        $clockTransformer->fixedNow = '2023-10-15 12:00:00';
+
+        $asuncionMonth = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::CURRENT_MONTH,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'America/Asuncion',
+        ]));
+        $this->assertSame(
+            ['2023-10-01 04:00:00', '2023-11-01 02:59:59'],
+            $asuncionMonth->getValue(),
+            'AUDIT-06: CURRENT_MONTH on America/Asuncion 2023-10-15 must not spill +1h into November.'
+        );
+
+        $asuncionQuarter = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::CURRENT_QUARTER,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'America/Asuncion',
+        ]));
+        $this->assertSame(
+            ['2023-10-01 04:00:00', '2024-01-01 02:59:59'],
+            $asuncionQuarter->getValue(),
+            'AUDIT-06: CURRENT_QUARTER on America/Asuncion 2023-10-15 must not spill +1h into 2024.'
+        );
+
+        $asuncionFiscalYear = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::CURRENT_FISCAL_YEAR,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'America/Asuncion',
+        ]));
+        $this->assertSame(
+            ['2023-10-01 04:00:00', '2024-10-01 03:59:59'],
+            $asuncionFiscalYear->getValue(),
+            'AUDIT-06: CURRENT_FISCAL_YEAR on America/Asuncion 2023-10-15 must honor createNow() and not spill +1h.'
+        );
+
+        $asuncionFiscalQuarter = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::CURRENT_FISCAL_QUARTER,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'America/Asuncion',
+        ]));
+        $this->assertSame(
+            ['2023-10-01 04:00:00', '2024-01-01 02:59:59'],
+            $asuncionFiscalQuarter->getValue(),
+            'AUDIT-06: CURRENT_FISCAL_QUARTER on America/Asuncion 2023-10-15 must honor createNow() and not spill +1h.'
+        );
+
+        // 3. NEXT_MONTH from America/Asuncion 2023-09-15 = October 2023.
+        $clockTransformer->fixedNow = '2023-09-15 12:00:00';
+        $asuncionNextMonth = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::NEXT_MONTH,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'America/Asuncion',
+        ]));
+        $this->assertSame(
+            ['2023-10-01 04:00:00', '2023-11-01 02:59:59'],
+            $asuncionNextMonth->getValue(),
+            'AUDIT-06: NEXT_MONTH from America/Asuncion 2023-09-15 must match exact October 2023 local bounds.'
+        );
+
+        // 4. CURRENT_YEAR and LAST_YEAR must use createNow() clock seam (2023 / 2022, not wall-clock year).
+        $currentYear = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::CURRENT_YEAR,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'UTC',
+        ]));
+        $this->assertSame(
+            ['2023-01-01 00:00:00', '2023-12-31 23:59:59'],
+            $currentYear->getValue(),
+            'AUDIT-06: CURRENT_YEAR must honor createNow() clock seam.'
+        );
+
+        $lastYear = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::LAST_YEAR,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'UTC',
+        ]));
+        $this->assertSame(
+            ['2022-01-01 00:00:00', '2022-12-31 23:59:59'],
+            $lastYear->getValue(),
+            'AUDIT-06: LAST_YEAR must honor createNow() clock seam.'
+        );
+    }
 }

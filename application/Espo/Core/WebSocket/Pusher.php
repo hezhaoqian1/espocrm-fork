@@ -138,10 +138,20 @@ class Pusher implements WampServerInterface
             $this->connectionIdTopicIdListMap[$connectionId] = [];
         }
 
+        if (
+            isset($this->pendingSubscriptionMap[$connectionId][$topicId]) ||
+            isset($this->topicIdConnectionIdMap[$topicId][$connectionId])
+        ) {
+            return;
+        }
+
         $checkCommand = $this->getAccessCheckCommandForTopic($conn, $topic);
 
         if ($checkCommand) {
-            $this->removeFromTopic($topic, $conn, detachSubscription: false);
+            // Keep $conn inside $topic while AclCheck is pending so Ratchet's TopicManager::onClose()
+            // does not see count() === 0 and evict the Topic when an unrelated client disconnects.
+            // onMessageReceive() only delivers to authorized subscribers in topicIdConnectionIdMap /
+            // connectionIdTopicIdListMap, so pending connections never receive premature broadcasts.
             $token = ++$this->pendingSubscriptionSeq;
             $this->pendingSubscriptionMap[$connectionId][$topicId] = $token;
 
@@ -687,7 +697,10 @@ class Pusher implements WampServerInterface
                 if (
                     $connectionId === '' ||
                     ($this->connections[$connectionId] ?? null) !== $connection ||
-                    !isset($this->topicIdConnectionIdMap[$topicId][$connectionId])
+                    (
+                        !isset($this->topicIdConnectionIdMap[$topicId][$connectionId]) &&
+                        !isset($this->pendingSubscriptionMap[$connectionId][$topicId])
+                    )
                 ) {
                     $unauthorizedList[] = $connection;
                 }

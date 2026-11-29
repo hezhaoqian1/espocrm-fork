@@ -37,9 +37,7 @@ use Espo\Core\Select\Where\Item\Type;
 use DateTime;
 use DateTimeImmutable;
 use DateTimeZone;
-use DateInterval;
 use Exception;
-use RuntimeException;
 
 class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
 {
@@ -388,22 +386,24 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::NEXT_MONTH:
                 $where['type'] = Type::BETWEEN;
 
-                $dtFrom = $dt->modify('first day of this month')->setTime(0, 0);
+                $year = (int) $dt->format('Y');
+                $month = (int) $dt->format('n');
+                $fromUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+                    ->setDate($year, $month, 1)
+                    ->setTime(0, 0);
 
-                if ($type == Type::LAST_MONTH) {
-                    $dtFrom->modify('-1 month');
-                } else if ($type == Type::NEXT_MONTH) {
-                    $dtFrom->modify('+1 month');
+                if ($type === Type::LAST_MONTH) {
+                    $fromUtc = $fromUtc->modify('-1 month');
+                } elseif ($type === Type::NEXT_MONTH) {
+                    $fromUtc = $fromUtc->modify('+1 month');
                 }
 
-                $dtTo = clone $dtFrom;
-                $dtTo->modify('+1 month')->modify('-1 second');
-
-                $dtFrom->setTimezone(new DateTimeZone('UTC'));
-                $dtTo->setTimezone(new DateTimeZone('UTC'));
-
-
-                $where['value'] = [$dtFrom->format($format), $dtTo->format($format)];
+                $where['value'] = $this->buildCalendarRange(
+                    $fromUtc,
+                    $fromUtc->modify('+1 month'),
+                    $tz,
+                    $format
+                );
 
                 break;
 
@@ -411,37 +411,29 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::LAST_QUARTER:
                 $where['type'] = Type::BETWEEN;
 
-                $dt = $this->createNow($tz);
-
-                $quarter = ceil($dt->format('m') / 3);
-
-                $dtFrom = clone $dt;
-                $dtFrom->modify('first day of January this year')->setTime(0, 0);
+                $year = (int) $dt->format('Y');
+                $month = (int) $dt->format('n');
+                $quarter = (int) ceil($month / 3);
 
                 if ($type === Type::LAST_QUARTER) {
                     $quarter--;
 
-                    if ($quarter == 0) {
+                    if ($quarter === 0) {
                         $quarter = 4;
-                        $dtFrom->modify('-1 year');
+                        $year--;
                     }
                 }
 
-                try {
-                    $dtFrom->add(new DateInterval('P' . (($quarter - 1) * 3) . 'M'));
-                } catch (Exception) {
-                    throw new RuntimeException();
-                }
+                $fromUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+                    ->setDate($year, ($quarter - 1) * 3 + 1, 1)
+                    ->setTime(0, 0);
 
-                $dtTo = clone $dtFrom;
-                    $dtTo->add(new DateInterval('P3M'))->modify('-1 second');
-                    $dtFrom->setTimezone(new DateTimeZone('UTC'));
-                    $dtTo->setTimezone(new DateTimeZone('UTC'));
-
-                    $where['value'] = [
-                        $dtFrom->format($format),
-                        $dtTo->format($format),
-                    ];
+                $where['value'] = $this->buildCalendarRange(
+                    $fromUtc,
+                    $fromUtc->modify('+3 months'),
+                    $tz,
+                    $format
+                );
 
                 break;
 
@@ -449,27 +441,22 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::LAST_YEAR:
                 $where['type'] = Type::BETWEEN;
 
-                try {
-                    $dtFrom = new DateTime('now', new DateTimeZone($timeZone));
-                } catch (Exception) {
-                    throw new BadRequest("Bad timezone.");
+                $year = (int) $dt->format('Y');
+
+                if ($type === Type::LAST_YEAR) {
+                    $year--;
                 }
 
-                $dtFrom->modify('first day of January this year')->setTime(0, 0);
+                $fromUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+                    ->setDate($year, 1, 1)
+                    ->setTime(0, 0);
 
-                if ($type == Type::LAST_YEAR) {
-                    $dtFrom->modify('-1 year');
-                }
-
-                $dtTo = clone $dtFrom;
-                $dtTo = $dtTo->modify('+1 year')->modify('-1 second');
-                $dtFrom->setTimezone(new DateTimeZone('UTC'));
-                $dtTo->setTimezone(new DateTimeZone('UTC'));
-
-                $where['value'] = [
-                    $dtFrom->format($format),
-                    $dtTo->format($format),
-                ];
+                $where['value'] = $this->buildCalendarRange(
+                    $fromUtc,
+                    $fromUtc->modify('+1 year'),
+                    $tz,
+                    $format
+                );
 
                 break;
 
@@ -477,39 +464,29 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::LAST_FISCAL_YEAR:
                 $where['type'] = Type::BETWEEN;
 
-                try {
-                    $dtToday = new DateTime('now', new DateTimeZone($timeZone));
-                } catch (Exception) {
-                    throw new BadRequest("Bad timezone.");
-                }
+                $year = (int) $dt->format('Y');
+                $month = (int) $dt->format('n');
+                $fiscalYearShift = (int) $this->config->get('fiscalYearShift', 0);
 
-                $dt = clone $dtToday;
-                $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
-
-                $dt
-                    ->modify('first day of January this year')
-                    ->modify('+' . $fiscalYearShift . ' months')
-                    ->setTime(0, 0);
-
-                if (intval($dtToday->format('m')) < $fiscalYearShift + 1) {
-                    $dt->modify('-1 year');
+                if ($month < $fiscalYearShift + 1) {
+                    $year--;
                 }
 
                 if ($type === Type::LAST_FISCAL_YEAR) {
-                    $dt->modify('-1 year');
+                    $year--;
                 }
 
-                $dtFrom = clone $dt;
-                $dtTo = clone $dt;
-                $dtTo = $dtTo->modify('+1 year')->modify('-1 second');
+                $fromUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+                    ->setDate($year, 1, 1)
+                    ->setTime(0, 0)
+                    ->modify(($fiscalYearShift >= 0 ? '+' : '') . $fiscalYearShift . ' months');
 
-                $dtFrom->setTimezone(new DateTimeZone('UTC'));
-                $dtTo->setTimezone(new DateTimeZone('UTC'));
-
-                $where['value'] = [
-                    $dtFrom->format($format),
-                    $dtTo->format($format),
-                ];
+                $where['value'] = $this->buildCalendarRange(
+                    $fromUtc,
+                    $fromUtc->modify('+1 year'),
+                    $tz,
+                    $format
+                );
 
                 break;
 
@@ -517,58 +494,27 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
             case Type::LAST_FISCAL_QUARTER:
                 $where['type'] = Type::BETWEEN;
 
-                try {
-                    $dtToday = new DateTime('now', new DateTimeZone($timeZone));
-                } catch (Exception) {
-                    throw new BadRequest("Bad timezone.");
-                }
-
-                $dt = clone $dtToday;
-
-                $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
-
-                $dt
-                    ->modify('first day of January this year')
-                    ->modify('+' . $fiscalYearShift . ' months')
-                    ->setTime(0, 0);
-
-                $month = intval($dtToday->format('m'));
-
-                $quarterShift = floor(($month - $fiscalYearShift - 1) / 3);
-
-                if ($quarterShift) {
-                    if ($quarterShift >= 0) {
-                        try {
-                            $dt->add(new DateInterval('P' . ($quarterShift * 3) . 'M'));
-                        } catch (Exception) {
-                            throw new RuntimeException();
-                        }
-                    } else {
-                        $quarterShift *= -1;
-
-                        try {
-                            $dt->sub(new DateInterval('P' . ($quarterShift * 3) . 'M'));
-                        } catch (Exception) {
-                            throw new RuntimeException();
-                        }
-                    }
-                }
+                $year = (int) $dt->format('Y');
+                $month = (int) $dt->format('n');
+                $fiscalYearShift = (int) $this->config->get('fiscalYearShift', 0);
+                $quarterShift = (int) floor(($month - $fiscalYearShift - 1) / 3);
 
                 if ($type === Type::LAST_FISCAL_QUARTER) {
-                    $dt->modify('-3 months');
+                    $quarterShift--;
                 }
 
-                $dtFrom = clone $dt;
-                $dtTo = clone $dt;
-                $dtTo = $dtTo->modify('+3 months')->modify('-1 second');
+                $totalMonthShift = $fiscalYearShift + ($quarterShift * 3);
+                $fromUtc = (new DateTimeImmutable('now', new DateTimeZone('UTC')))
+                    ->setDate($year, 1, 1)
+                    ->setTime(0, 0)
+                    ->modify(($totalMonthShift >= 0 ? '+' : '') . $totalMonthShift . ' months');
 
-                $dtFrom->setTimezone(new DateTimeZone('UTC'));
-                $dtTo->setTimezone(new DateTimeZone('UTC'));
-
-                $where['value'] = [
-                    $dtFrom->format($format),
-                    $dtTo->format($format),
-                ];
+                $where['value'] = $this->buildCalendarRange(
+                    $fromUtc,
+                    $fromUtc->modify('+3 months'),
+                    $tz,
+                    $format
+                );
 
                 break;
 
@@ -583,6 +529,27 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
     protected function createNow(DateTimeZone $tz): DateTime
     {
         return new DateTime('now', $tz);
+    }
+
+    /**
+     * @return array{string, string}
+     */
+    private function buildCalendarRange(
+        DateTimeImmutable $fromDateUtc,
+        DateTimeImmutable $endExclusiveUtc,
+        DateTimeZone $tz,
+        string $format,
+    ): array {
+        $fromDay = $fromDateUtc->format('Y-m-d');
+        $toDay = $endExclusiveUtc->modify('-1 day')->format('Y-m-d');
+
+        $dtFrom = $this->toStartOfLocalDayByDate($fromDay, $tz);
+        $dtTo = $this->toEndOfLocalDayByDate($toDay, $tz);
+
+        $dtFrom->setTimezone(new DateTimeZone('UTC'));
+        $dtTo->setTimezone(new DateTimeZone('UTC'));
+
+        return [$dtFrom->format($format), $dtTo->format($format)];
     }
 
     private function shiftLocalDate(DateTime $dt, int $days): string

@@ -127,12 +127,7 @@ class SendService
         $entity->getToAddressList();
 
         if (!$this->fieldValidationManager->check($entity, 'to', 'required')) {
-            $entity->setStatus(Email::STATUS_DRAFT);
-
-            $this->entityManager->saveEntity($entity, [
-                SaveOption::SILENT => true,
-                SaveOption::SKIP_MODIFIED_BY => true,
-            ]);
+            $this->revertSendingToDraft($entity, onlyIfSending: false);
 
             throw new BadRequest("Empty To address.");
         }
@@ -160,6 +155,8 @@ class SendService
         $originalFromAddress = $entity->getFromAddress();
 
         if (!$originalFromAddress) {
+            $this->revertSendingToDraft($entity);
+
             throw new Error("Email sending: Can't send with empty 'from' address.");
         }
 
@@ -177,21 +174,27 @@ class SendService
         $hasAuthorizedSharedAccount = false;
         $params = SenderParams::create();
 
-        if ($user && $isUserAddress) {
-            [$smtpParams, $personalAccount] = $this->getPersonalAccount($user, $originalFromAddress);
-        }
+        try {
+            if ($user && $isUserAddress) {
+                [$smtpParams, $personalAccount] = $this->getPersonalAccount($user, $originalFromAddress);
+            }
 
-        if ($user && $smtpParams) {
-            $sender->withSmtpParams($smtpParams);
-        }
-
-        if (!$smtpParams) {
-            [$smtpParams, $groupAccount, $hasAuthorizedSharedAccount] =
-                $this->getGroupAccount($user, $originalFromAddress);
-
-            if ($smtpParams) {
+            if ($user && $smtpParams) {
                 $sender->withSmtpParams($smtpParams);
             }
+
+            if (!$smtpParams) {
+                [$smtpParams, $groupAccount, $hasAuthorizedSharedAccount] =
+                    $this->getGroupAccount($user, $originalFromAddress);
+
+                if ($smtpParams) {
+                    $sender->withSmtpParams($smtpParams);
+                }
+            }
+        } catch (Exception $e) {
+            $this->revertSendingToDraft($entity);
+
+            throw $e;
         }
 
         if (!$smtpParams && $isSystemAddress) {
@@ -200,6 +203,8 @@ class SendService
 
         // Otherwise, allow users to send from the system SMTP with their own from-address.
         if (!$smtpParams && !$systemIsShared) {
+            $this->revertSendingToDraft($entity);
+
             if ($isSystemAddress) {
                 throw new NoSmtp("Can not use system SMTP. System SMTP is not shared.");
             }
@@ -244,7 +249,13 @@ class SendService
             }
         }
 
-        $this->validateEmailAddresses($entity);
+        try {
+            $this->validateEmailAddresses($entity);
+        } catch (Exception $e) {
+            $this->revertSendingToDraft($entity);
+
+            throw $e;
+        }
 
         $messageContainer = new Sender\MessageContainer();
 
@@ -262,12 +273,7 @@ class SendService
         try {
             $sender->send($entity);
         } catch (Exception $e) {
-            $entity->setStatus(Email::STATUS_DRAFT);
-
-            $this->entityManager->saveEntity($entity, [
-                SaveOption::SILENT => true,
-                SaveOption::SKIP_MODIFIED_BY => true,
-            ]);
+            $this->revertSendingToDraft($entity, onlyIfSending: false);
 
             $this->log->error("Email sending error.", ['exception' => $e]);
 
@@ -411,10 +417,30 @@ class SendService
         return [$smtpParams, $personalAccount];
     }
 
-    private function revertSendingToDraft(Email $entity): void
+    private function revertSendingToDraft(Email $entity, bool $onlyIfSending = true): void
     {
-        if ($entity->getStatus() !== Email::STATUS_SENDING || $entity->isNew()) {
+        if ($entity->isNew()) {
             return;
+        }
+
+        $currentStatus = $entity->getStatus();
+
+        if ($onlyIfSending && $currentStatus !== Email::STATUS_SENDING) {
+            return;
+        }
+
+        if (
+            $currentStatus === Email::STATUS_DRAFT &&
+            $entity->getFetched('status') === Email::STATUS_DRAFT
+        ) {
+            return;
+        }
+
+        // Core\Record\Service::update() saves with SaveOption::KEEP_DIRTY => true,
+        // leaving fetched('status') at 'Draft' even though the DB row is 'Sending'.
+        // Force fetched('status') to 'Sending' so saveEntity() actually persists the revert.
+        if ($currentStatus === Email::STATUS_SENDING) {
+            $entity->setFetched('status', Email::STATUS_SENDING);
         }
 
         $entity->setStatus(Email::STATUS_DRAFT);
