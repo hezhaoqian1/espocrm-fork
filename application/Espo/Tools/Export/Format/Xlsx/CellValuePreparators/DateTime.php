@@ -30,7 +30,7 @@
 namespace Espo\Tools\Export\Format\Xlsx\CellValuePreparators;
 
 use Espo\Core\Field\DateTime as DateTimeValue;
-use Espo\Core\Utils\Config;
+use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\ORM\Entity;
 use Espo\Tools\Export\Format\CellValuePreparator;
 
@@ -38,11 +38,11 @@ use DateTimeZone;
 
 class DateTime implements CellValuePreparator
 {
-    private string $timezone;
+    private DateTimeZone $timezone;
 
-    public function __construct(Config\ApplicationConfig $applicationConfig)
+    public function __construct(DateTimeUtil $dateTime)
     {
-        $this->timezone = $applicationConfig->getTimeZone();
+        $this->timezone = $dateTime->getTimezone();
     }
 
     public function prepare(Entity $entity, string $name): ?DateTimeValue
@@ -54,8 +54,6 @@ class DateTime implements CellValuePreparator
         }
 
         return DateTimeValue::fromString($value)
-            ->withTimezone(
-                new DateTimeZone($this->timezone)
-            );
+            ->withTimezone($this->timezone);
     }
 }

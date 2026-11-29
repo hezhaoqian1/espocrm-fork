@@ -51,6 +51,10 @@ class Enumeration implements CellValuePreparator
 
         $value = $entity->get($name);
 
+        if ($value === null) {
+            return null;
+        }
+
         $fieldData = $this->fieldHelper->getData($entity->getEntityType(), $name);
 
         if (!$fieldData) {

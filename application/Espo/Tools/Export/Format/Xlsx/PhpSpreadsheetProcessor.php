@@ -63,8 +63,6 @@ use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use PhpOffice\PhpSpreadsheet\Exception as SpreadsheetException;
 use PhpOffice\PhpSpreadsheet\Writer\Exception as WriterException;
 
-use DateTime;
-use DateTimeZone;
 use RuntimeException;
 
 class PhpSpreadsheetProcessor implements ProcessorInterface
@@ -141,21 +139,20 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
             ->setTitle($sheetName)
             ->freezePane('A' . ($headerRowNumber + 1));
 
-        $now = new DateTime();
-        $now->setTimezone(new DateTimeZone($this->config->get('timeZone', 'UTC')));
+        $now = $this->dateTime->getNow()->toDateTime()->setTimezone($this->dateTime->getTimezone());
 
         if ($params->getParam(self::PARAM_TITLE)) {
             $sheet
                 ->setCellValue('A1', $this->sanitizeCellValue($exportName))
                 ->setCellValue('A2',
-                    SharedDate::PHPToExcel(strtotime($now->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT)))
+                    SharedDate::PHPToExcel(strtotime($now->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT) . ' UTC'))
                 );
 
             $sheet->getStyle('A1')->applyFromArray($this->titleStyle);
             $sheet->getStyle('A2')->applyFromArray($this->dateStyle);
             $sheet->getStyle('A2')
                 ->getNumberFormat()
-                ->setFormatCode($this->dateTime->getDateTimeFormat());
+                ->setFormatCode(DateFormatConverter::convert($this->dateTime->getDateTimeFormat()));
         }
 
         $azRange = $this->getColumnsRange($fieldList);
@@ -199,6 +196,7 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
         $sheet->setAutoFilter("A$rowNumber:$col$rowNumber");
 
         $typesCache = [];
+        $recordLinks = (bool) $params->getParam(self::PARAM_RECORD_LINKS);
 
         $rowNumber++;
 
@@ -209,13 +207,14 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
                 $rowNumber,
                 $fieldList,
                 $azRange,
-                $typesCache
+                $typesCache,
+                $recordLinks
             );
 
             $rowNumber++;
         }
 
-        $sheet->getStyle("A$headerRowNumber:A$rowNumber")
+        $sheet->getStyle("A$headerRowNumber:$col$headerRowNumber")
             ->getNumberFormat()
             ->setFormatCode(NumberFormat::FORMAT_TEXT);
 
@@ -257,15 +256,17 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
                 case FieldType::DATE:
                     $sheet->getStyle($coordinate)
                         ->getNumberFormat()
-                        ->setFormatCode($this->dateTime->getDateFormat());
+                        ->setFormatCode(DateFormatConverter::convert($this->dateTime->getDateFormat()));
 
                     break;
 
                 case FieldType::DATETIME_OPTIONAL:
+                    break;
+
                 case FieldType::DATETIME:
                     $sheet->getStyle($coordinate)
                         ->getNumberFormat()
-                        ->setFormatCode($this->dateTime->getDateTimeFormat());
+                        ->setFormatCode(DateFormatConverter::convert($this->dateTime->getDateTimeFormat()));
 
                     break;
 
@@ -354,7 +355,8 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
         int $rowNumber,
         array $fieldList,
         array $azRange,
-        array &$typesCache
+        array &$typesCache,
+        bool $recordLinks
     ): void {
 
         foreach ($fieldList as $i => $name) {
@@ -368,7 +370,8 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
                 $rowNumber,
                 $coordinate,
                 $name,
-                $typesCache
+                $typesCache,
+                $recordLinks
             );
         }
     }
@@ -383,7 +386,8 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
         int $rowNumber,
         string $coordinate,
         string $name,
-        array &$typesCache
+        array &$typesCache,
+        bool $recordLinks
     ): void {
 
         $entityType = $entity->getEntityType();
@@ -426,16 +430,28 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
             $sheet->setCellValue(
                 $coordinate,
                 SharedDate::PHPToExcel(
-                    strtotime($value->toString())
+                    strtotime($value->toString() . ' UTC')
                 )
             );
+
+            if ($type === FieldType::DATETIME_OPTIONAL) {
+                $sheet->getStyle($coordinate)
+                    ->getNumberFormat()
+                    ->setFormatCode(DateFormatConverter::convert($this->dateTime->getDateFormat()));
+            }
         } else if ($value instanceof DateTimeValue) {
             $sheet->setCellValue(
                 $coordinate,
                 SharedDate::PHPToExcel(
-                    strtotime($value->toDateTime()->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT))
+                    strtotime($value->toDateTime()->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT) . ' UTC')
                 )
             );
+
+            if ($type === FieldType::DATETIME_OPTIONAL) {
+                $sheet->getStyle($coordinate)
+                    ->getNumberFormat()
+                    ->setFormatCode(DateFormatConverter::convert($this->dateTime->getDateTimeFormat()));
+            }
         } else if ($value instanceof Currency) {
             $sheet->setCellValue($coordinate, $value->getAmount());
 
@@ -449,7 +465,8 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
             $entity,
             $sheet,
             $coordinate,
-            $name
+            $name,
+            $recordLinks
         );
     }
 
@@ -500,7 +517,8 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
         Entity $entity,
         Worksheet $sheet,
         string $coordinate,
-        string $name
+        string $name,
+        bool $recordLinks
     ): void {
 
         $entityType = $entity->getEntityType();
@@ -516,29 +534,32 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
 
         $siteUrl = $this->applicationConfig->getSiteUrl();
 
-        if ($name === 'name') {
-            if ($entity->hasId()) {
-                $link = "$siteUrl/#$entityType/view/{$entity->getId()}";
-            }
-        } else if ($type === FieldType::URL) {
+        if ($type === FieldType::URL) {
             $value = $entity->get($name);
 
             if ($value) {
                 $link = $this->sanitizeUrl($value);
             }
+        } else if (!$recordLinks) {
+            return;
+        } else if ($name === 'name') {
+            if ($entity->hasId()) {
+                $link = "$siteUrl/#$entityType/view/{$entity->getId()}";
+            }
         } else if ($type === FieldType::LINK) {
             $idValue = $entity->get($name . 'Id');
 
-            if ($idValue && $foreignField) {
-                if (!$foreignLink) {
+            if ($idValue) {
+                if (!$foreignLink || !$foreignField) {
                     $foreignEntity =
                         $this->metadata->get(['entityDefs', $entityType, 'links', $name, RelationParam::ENTITY]);
                 } else {
                     $foreignEntity1 = $this->metadata
                         ->get(['entityDefs', $entityType, 'links', $foreignLink, 'entity']);
 
-                    $foreignEntity = $this->metadata
-                        ->get(['entityDefs', $foreignEntity1, 'links', $foreignField, 'entity']);
+                    $foreignEntity = $foreignEntity1 ?
+                        $this->metadata->get(['entityDefs', $foreignEntity1, 'links', $foreignField, 'entity']) :
+                        null;
                 }
 
                 if ($foreignEntity) {
@@ -631,10 +652,33 @@ class PhpSpreadsheetProcessor implements ProcessorInterface
 
     private function sanitizeUrl(string $value): ?string
     {
-        $link = $value;
+        $link = trim($value);
 
-        if (!preg_match("/[a-z]+:\/\//", $link)) {
+        if ($link === '' || str_starts_with($link, '//')) {
+            return null;
+        }
+
+        if (preg_match('/^([a-zA-Z][a-zA-Z0-9+.\-]*):(.*)$/', $link, $matches)) {
+            $rawScheme = strtolower($matches[1]);
+            $rest = $matches[2];
+
+            $looksLikeHostPort = !str_starts_with($rest, '//')
+                && (str_contains($rawScheme, '.') || $rawScheme === 'localhost')
+                && preg_match('/^\d+(?:[\/?#]|$)/', $rest) === 1;
+
+            if ($looksLikeHostPort) {
+                $link = 'https://' . $link;
+            } else if (!in_array($rawScheme, ['http', 'https'], true) || !str_starts_with($rest, '//')) {
+                return null;
+            }
+        } else {
             $link = 'https://' . $link;
+        }
+
+        $scheme = parse_url($link, PHP_URL_SCHEME);
+
+        if (!is_string($scheme) || !in_array(strtolower($scheme), ['http', 'https'], true)) {
+            return null;
         }
 
         if (filter_var($link, FILTER_VALIDATE_URL)) {

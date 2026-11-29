@@ -34,8 +34,14 @@ use Espo\Tools\Export\Format\CellValuePreparator;
 
 class Floating implements CellValuePreparator
 {
-    public function prepare(Entity $entity, string $name): float
+    public function prepare(Entity $entity, string $name): ?float
     {
-        return $entity->get($name) ?? 0.0;
+        $value = $entity->get($name);
+
+        if ($value === null) {
+            return null;
+        }
+
+        return (float) $value;
     }
 }

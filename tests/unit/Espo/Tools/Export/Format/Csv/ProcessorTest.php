@@ -112,4 +112,29 @@ class ProcessorTest extends TestCase
             (string) $stream
         );
     }
+
+    public function testProcessSanitizesFormulaHeaders(): void
+    {
+        $config = $this->createMock(Config::class);
+        $config->method('get')->with('exportDelimiter')->willReturn(',');
+
+        $preferences = $this->createMock(Preferences::class);
+        $preferences->method('get')->with('exportDelimiter')->willReturn(null);
+
+        $entity = $this->createMock(Entity::class);
+        $entity->method('get')->willReturn('val');
+
+        $collection = $this->createMock(Collection::class);
+        $collection->method('getIterator')->willReturn(new ArrayIterator([$entity]));
+
+        $params = new Params('export.csv', ['=SUM(1,2)', '+1+1'], null);
+
+        $processor = new Processor($config, $preferences);
+        $stream = $processor->process($params, $collection);
+
+        $this->assertSame(
+            "\"'=SUM(1,2)\",'+1+1\nval,val\n",
+            (string) $stream
+        );
+    }
 }
