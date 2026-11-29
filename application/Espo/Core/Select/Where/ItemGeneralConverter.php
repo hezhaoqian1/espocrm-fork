@@ -227,47 +227,47 @@ class ItemGeneralConverter implements ItemConverter
         }
 
         if ($type === Type::CURRENT_MONTH) {
-            return WhereClause::fromRaw($this->processCurrentMonth($attribute));
+            return WhereClause::fromRaw($this->processCurrentMonth($attribute, $item->getData()));
         }
 
         if ($type === Type::LAST_MONTH) {
-            return WhereClause::fromRaw($this->processLastMonth($attribute));
+            return WhereClause::fromRaw($this->processLastMonth($attribute, $item->getData()));
         }
 
         if ($type === Type::NEXT_MONTH) {
-            return WhereClause::fromRaw($this->processNextMonth($attribute));
+            return WhereClause::fromRaw($this->processNextMonth($attribute, $item->getData()));
         }
 
         if ($type === Type::CURRENT_QUARTER) {
-            return WhereClause::fromRaw($this->processCurrentQuarter($attribute));
+            return WhereClause::fromRaw($this->processCurrentQuarter($attribute, $item->getData()));
         }
 
         if ($type === Type::LAST_QUARTER) {
-            return WhereClause::fromRaw($this->processLastQuarter($attribute));
+            return WhereClause::fromRaw($this->processLastQuarter($attribute, $item->getData()));
         }
 
         if ($type === Type::CURRENT_YEAR) {
-            return WhereClause::fromRaw($this->processCurrentYear($attribute));
+            return WhereClause::fromRaw($this->processCurrentYear($attribute, $item->getData()));
         }
 
         if ($type === Type::LAST_YEAR) {
-            return WhereClause::fromRaw($this->processLastYear($attribute));
+            return WhereClause::fromRaw($this->processLastYear($attribute, $item->getData()));
         }
 
         if ($type === Type::CURRENT_FISCAL_YEAR) {
-            return WhereClause::fromRaw($this->processCurrentFiscalYear($attribute));
+            return WhereClause::fromRaw($this->processCurrentFiscalYear($attribute, $item->getData()));
         }
 
         if ($type === Type::LAST_FISCAL_YEAR) {
-            return WhereClause::fromRaw($this->processLastFiscalYear($attribute));
+            return WhereClause::fromRaw($this->processLastFiscalYear($attribute, $item->getData()));
         }
 
         if ($type === Type::CURRENT_FISCAL_QUARTER) {
-            return WhereClause::fromRaw($this->processCurrentFiscalQuarter($attribute));
+            return WhereClause::fromRaw($this->processCurrentFiscalQuarter($attribute, $item->getData()));
         }
 
         if ($type === Type::LAST_FISCAL_QUARTER) {
-            return WhereClause::fromRaw($this->processLastFiscalQuarter($attribute));
+            return WhereClause::fromRaw($this->processLastFiscalQuarter($attribute, $item->getData()));
         }
 
         if ($type === Type::BEFORE) {
@@ -1081,11 +1081,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processCurrentMonth(string $attribute): array
+    private function processCurrentMonth(string $attribute, ?Data $data): array
     {
         $from = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone())
+            ->withTimezone($this->getTimeZone($data))
             ->modify('first day of this month');
 
         $to = $from->addMonths(1);
@@ -1100,11 +1101,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processLastMonth( string $attribute): array
+    private function processLastMonth(string $attribute, ?Data $data): array
     {
         $from = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone())
+            ->withTimezone($this->getTimeZone($data))
             ->modify('first day of last month');
 
         $to = $from->addMonths(1);
@@ -1119,11 +1121,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processNextMonth(string $attribute): array
+    private function processNextMonth(string $attribute, ?Data $data): array
     {
         $from = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone())
+            ->withTimezone($this->getTimeZone($data))
             ->modify('first day of next month');
 
         $to = $from->addMonths(1);
@@ -1138,11 +1141,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processCurrentQuarter(string $attribute): array
+    private function processCurrentQuarter(string $attribute, ?Data $data): array
     {
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $quarter = intval(ceil($now->getMonth() / 3));
 
@@ -1162,11 +1166,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processLastQuarter(string $attribute): array
+    private function processLastQuarter(string $attribute, ?Data $data): array
     {
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $quarter = intval(ceil($now->getMonth() / 3));
 
@@ -1193,11 +1198,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processCurrentYear(string $attribute): array
+    private function processCurrentYear(string $attribute, ?Data $data): array
     {
         $from = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone())
+            ->withTimezone($this->getTimeZone($data))
             ->modify('first day of January this year');
 
         $to = $from->addYears(1);
@@ -1212,11 +1218,12 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processLastYear(string $attribute): array
+    private function processLastYear(string $attribute, ?Data $data): array
     {
         $from = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone())
+            ->withTimezone($this->getTimeZone($data))
             ->modify('first day of January last year');
 
         $to = $from->addYears(1);
@@ -1231,13 +1238,14 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processCurrentFiscalYear(string $attribute): array
+    private function processCurrentFiscalYear(string $attribute, ?Data $data): array
     {
         $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
 
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $from = $now
             ->modify('first day of January this year')
@@ -1259,13 +1267,14 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processLastFiscalYear(string $attribute): array
+    private function processLastFiscalYear(string $attribute, ?Data $data): array
     {
         $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
 
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $from = $now
             ->modify('first day of January this year')
@@ -1288,13 +1297,14 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processCurrentFiscalQuarter(string $attribute): array
+    private function processCurrentFiscalQuarter(string $attribute, ?Data $data): array
     {
         $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
 
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $quarterShift = (int) floor(($now->getMonth() - $fiscalYearShift - 1) / 3);
 
@@ -1315,13 +1325,14 @@ class ItemGeneralConverter implements ItemConverter
 
     /**
      * @return array<string|int, mixed>
+     * @throws BadRequest
      */
-    private function processLastFiscalQuarter(string $attribute): array
+    private function processLastFiscalQuarter(string $attribute, ?Data $data): array
     {
         $fiscalYearShift = $this->config->get('fiscalYearShift', 0);
 
         $now = DateTime::createNow()
-            ->withTimezone($this->getSystemTimeZone());
+            ->withTimezone($this->getTimeZone($data));
 
         $quarterShift = (int) floor(($now->getMonth() - $fiscalYearShift - 1) / 3);
 

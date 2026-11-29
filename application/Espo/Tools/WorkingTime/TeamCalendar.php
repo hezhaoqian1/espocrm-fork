@@ -36,7 +36,7 @@ use Espo\Entities\WorkingTimeRange;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
-use Espo\ORM\Query\Part\Where\OrGroup;
+use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\Tools\WorkingTime\Calendar\WorkingWeekday;
 use Espo\Tools\WorkingTime\Calendar\WorkingDate;
 
@@ -222,7 +222,7 @@ class TeamCalendar implements Calendar
                 )
             )
             ->where(
-                OrGroup::create(
+                AndGroup::create(
                     Condition::greaterOrEqual(
                         Expression::column('dateEnd'),
                         $from->toString()

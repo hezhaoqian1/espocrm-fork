@@ -264,4 +264,55 @@ class ExtractorTest extends \PHPUnit\Framework\TestCase
 
         $this->assertEquals('2022-01-14 15:00:00', $list[count($list) - 1][1]->getString());
     }
+
+    public function testExtractAndExtractAllDayPassFullToDateRangeInCalendarTimezone(): void
+    {
+        $capturedWorkingRanges = [];
+        $capturedNonWorkingRanges = [];
+
+        $calendar = $this->createMock(Calendar::class);
+        $calendar->method('getTimezone')->willReturn(new DateTimeZone('Pacific/Kiritimati'));
+        $calendar->method('getWorkingWeekdays')->willReturn([
+            new WorkingWeekday(1, [new TimeRange(new Time(9, 0), new Time(17, 0))]),
+        ]);
+        $calendar->method('getWorkingDates')->willReturnCallback(
+            function (Date $from, Date $to) use (&$capturedWorkingRanges): array {
+                $capturedWorkingRanges[] = [$from->toString(), $to->toString()];
+
+                return [];
+            }
+        );
+        $calendar->method('getNonWorkingDates')->willReturnCallback(
+            function (Date $from, Date $to) use (&$capturedNonWorkingRanges): array {
+                $capturedNonWorkingRanges[] = [$from->toString(), $to->toString()];
+
+                return [];
+            }
+        );
+
+        $extractor = new Extractor();
+
+        // 2026-06-01 22:00 UTC is 2026-06-02 12:00 Pacific/Kiritimati (+14);
+        // 2026-06-15 22:00 UTC is 2026-06-16 12:00 Pacific/Kiritimati (+14).
+        $from = DateTime::fromString('2026-06-01 22:00:00');
+        $to = DateTime::fromString('2026-06-15 22:00:00');
+
+        $extractor->extract($calendar, $from, $to);
+        $extractor->extractAllDay($calendar, $from, $to);
+        // Explicit $timezone (-11) differs from $calendar->getTimezone() (+14):
+        // 2026-06-01 22:00 UTC is 2026-06-01 11:00 Pacific/Midway -> -1 day = 2026-05-31;
+        // 2026-06-15 22:00 UTC is 2026-06-15 11:00 Pacific/Midway -> +1 day = 2026-06-16.
+        $extractor->extractAllDay($calendar, $from, $to, new DateTimeZone('Pacific/Midway'));
+
+        $this->assertSame([
+            ['2026-06-01', '2026-06-17'],
+            ['2026-06-01', '2026-06-17'],
+            ['2026-05-31', '2026-06-16'],
+        ], $capturedWorkingRanges);
+        $this->assertSame([
+            ['2026-06-01', '2026-06-17'],
+            ['2026-06-01', '2026-06-17'],
+            ['2026-05-31', '2026-06-16'],
+        ], $capturedNonWorkingRanges);
+    }
 }

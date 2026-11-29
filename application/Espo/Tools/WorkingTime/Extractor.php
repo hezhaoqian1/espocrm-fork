@@ -45,10 +45,11 @@ class Extractor
      */
     public function extract(Calendar $calendar, DateTime $from, DateTime $to): array
     {
-        $pointer = $from->withTimezone($calendar->getTimezone());
+        $calendarTimezone = $calendar->getTimezone();
+        $pointer = $from->withTimezone($calendarTimezone);
 
-        $fromDate = Date::fromDateTime($from->modify('-1 day')->toDateTime());
-        $toDate = Date::fromDateTime($from->modify('+1 day')->toDateTime());
+        $fromDate = Date::fromDateTime($pointer->modify('-1 day')->toDateTime());
+        $toDate = Date::fromDateTime($to->withTimezone($calendarTimezone)->modify('+1 day')->toDateTime());
 
         $workingDates = $calendar->getWorkingDates($fromDate, $toDate);
         $nonWorkingDates = $calendar->getNonWorkingDates($fromDate, $toDate);
@@ -56,7 +57,7 @@ class Extractor
 
         $list = [];
 
-        $end = $to->withTimezone($calendar->getTimezone())->withTime(23, 59, 59);
+        $end = $to->withTimezone($calendarTimezone)->withTime(23, 59, 59);
 
         while ($pointer->toTimestamp() < $end->toTimestamp()) {
             $list = array_merge(
@@ -151,8 +152,8 @@ class Extractor
             ->withTimezone($timezone)
             ->withTime(0, 0, 0);
 
-        $fromDate = Date::fromDateTime($from->modify('-1 day')->toDateTime());
-        $toDate = Date::fromDateTime($from->modify('+1 day')->toDateTime());
+        $fromDate = Date::fromDateTime($from->withTimezone($timezone)->modify('-1 day')->toDateTime());
+        $toDate = Date::fromDateTime($to->withTimezone($timezone)->modify('+1 day')->toDateTime());
 
         $workingDates = $calendar->getWorkingDates($fromDate, $toDate);
         $nonWorkingDates = $calendar->getNonWorkingDates($fromDate, $toDate);

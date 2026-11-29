@@ -29,10 +29,14 @@
 
 namespace tests\unit\Espo\Core\Select\Where;
 
+use DateTimeImmutable;
+use DateTimeZone;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Select\Helpers\RandomStringGenerator;
 use Espo\Core\Select\Where\Converter;
 use Espo\Core\Select\Where\DefaultDateTimeItemTransformer;
 use Espo\Core\Select\Where\Item;
+use Espo\Core\Select\Where\Item\Type;
 use Espo\Core\Select\Where\ItemConverter;
 use Espo\Core\Select\Where\ItemConverterFactory;
 use Espo\Core\Select\Where\ItemGeneralConverter;
@@ -443,5 +447,204 @@ class ConverterTest extends TestCase
         ];
 
         $this->assertEquals($expected, $whereClause->getRaw());
+    }
+
+    public function testCalendarPeriodDateFiltersHonorDataTimeZoneAndRejectInvalidTimeZone(): void
+    {
+        $calendarPeriodTypes = [
+            Type::CURRENT_MONTH,
+            Type::LAST_MONTH,
+            Type::NEXT_MONTH,
+            Type::CURRENT_QUARTER,
+            Type::LAST_QUARTER,
+            Type::CURRENT_YEAR,
+            Type::LAST_YEAR,
+            Type::CURRENT_FISCAL_YEAR,
+            Type::LAST_FISCAL_YEAR,
+            Type::CURRENT_FISCAL_QUARTER,
+            Type::LAST_FISCAL_QUARTER,
+        ];
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnCallback(
+            static fn (string $key, mixed $default = null): mixed => $key === 'fiscalYearShift' ? 3 : $default
+        );
+
+        $applicationConfig = $this->createMock(Config\ApplicationConfig::class);
+        $applicationConfig->method('getTimeZone')->willReturn('UTC');
+
+        $metadata = $this->createMock(Metadata::class);
+        $randomStringGenerator = $this->createMock(RandomStringGenerator::class);
+
+        $dateTimeItemTransformer = new DefaultDateTimeItemTransformer($config, $applicationConfig);
+        $itemConverter = new ItemGeneralConverter(
+            $this->entityType,
+            $this->user,
+            $dateTimeItemTransformer,
+            $this->scanner,
+            $this->itemConverterFactory,
+            $randomStringGenerator,
+            $this->ormDefs,
+            $config,
+            $metadata,
+            $applicationConfig,
+        );
+        $converter = new Converter($itemConverter, $this->scanner);
+
+        // 1. Every one of the 11 calendar-period types must invoke getTimeZone($data)
+        //    and reject an invalid timezone with BadRequest.
+        foreach ($calendarPeriodTypes as $type) {
+            $threw = false;
+
+            try {
+                $converter->convert(
+                    $this->queryBuilder,
+                    Item::fromRaw([
+                        'type' => $type,
+                        'attribute' => 'closeDate',
+                        'date' => true,
+                        'timeZone' => 'Invalid/Timezone',
+                    ])
+                );
+            } catch (BadRequest) {
+                $threw = true;
+            }
+
+            $this->assertTrue($threw, "Expected BadRequest for invalid timezone on date filter '$type'.");
+        }
+
+        // 2. Verify exact [from, to) bounds across non-UTC timezones and system fallback (null/omitted).
+        $fiscalYearShift = 3;
+        foreach (['Pacific/Kiritimati', 'Pacific/Midway', 'Asia/Tokyo', null] as $tzName) {
+            $effectiveTz = new DateTimeZone($tzName ?? 'UTC');
+
+            foreach ($calendarPeriodTypes as $type) {
+                $rawSpec = [
+                    'type' => $type,
+                    'attribute' => 'closeDate',
+                    'date' => true,
+                ];
+
+                if ($tzName !== null) {
+                    $rawSpec['timeZone'] = $tzName;
+                }
+
+                $nowBefore = new DateTimeImmutable('now', $effectiveTz);
+                $actual = $converter->convert($this->queryBuilder, Item::fromRaw($rawSpec))->getRaw();
+                $nowAfter = new DateTimeImmutable('now', $effectiveTz);
+
+                if ($nowBefore->format('Y-m-d') !== $nowAfter->format('Y-m-d')) {
+                    $nowBefore = $nowAfter;
+                    $actual = $converter->convert($this->queryBuilder, Item::fromRaw($rawSpec))->getRaw();
+                }
+
+                [$expectedFrom, $expectedTo] = $this->computeExpectedCalendarPeriodBounds(
+                    $type,
+                    $nowBefore,
+                    $fiscalYearShift
+                );
+
+                $this->assertSame(
+                    [
+                        'AND' => [
+                            'closeDate>=' => $expectedFrom,
+                            'closeDate<' => $expectedTo,
+                        ],
+                    ],
+                    $actual,
+                    "Mismatch for type '$type' in timezone '" . ($tzName ?? 'system(UTC)') . "'."
+                );
+            }
+        }
+    }
+
+    /**
+     * @return array{string, string}
+     */
+    private function computeExpectedCalendarPeriodBounds(
+        string $type,
+        DateTimeImmutable $now,
+        int $fiscalYearShift
+    ): array {
+        $year = (int) $now->format('Y');
+        $month = (int) $now->format('n');
+
+        switch ($type) {
+            case Type::CURRENT_MONTH:
+                $from = $now->modify('first day of this month');
+                $to = $from->modify('+1 month');
+                break;
+
+            case Type::LAST_MONTH:
+                $from = $now->modify('first day of last month');
+                $to = $from->modify('+1 month');
+                break;
+
+            case Type::NEXT_MONTH:
+                $from = $now->modify('first day of next month');
+                $to = $from->modify('+1 month');
+                break;
+
+            case Type::CURRENT_QUARTER:
+                $quarter = (int) ceil($month / 3);
+                $from = $now->setDate($year, 1, 1)->modify('+' . (($quarter - 1) * 3) . ' months');
+                $to = $from->modify('+3 months');
+                break;
+
+            case Type::LAST_QUARTER:
+                $quarter = (int) ceil($month / 3) - 1;
+                $qYear = $year;
+                if ($quarter === 0) {
+                    $quarter = 4;
+                    $qYear--;
+                }
+                $from = $now->setDate($qYear, 1, 1)->modify('+' . (($quarter - 1) * 3) . ' months');
+                $to = $from->modify('+3 months');
+                break;
+
+            case Type::CURRENT_YEAR:
+                $from = $now->setDate($year, 1, 1);
+                $to = $from->modify('+1 year');
+                break;
+
+            case Type::LAST_YEAR:
+                $from = $now->setDate($year - 1, 1, 1);
+                $to = $from->modify('+1 year');
+                break;
+
+            case Type::CURRENT_FISCAL_YEAR:
+                $fyYear = $month < ($fiscalYearShift + 1) ? $year - 1 : $year;
+                $from = $now->setDate($fyYear, 1, 1)->modify('+' . $fiscalYearShift . ' months');
+                $to = $from->modify('+1 year');
+                break;
+
+            case Type::LAST_FISCAL_YEAR:
+                $fyYear = ($month < ($fiscalYearShift + 1) ? $year - 1 : $year) - 1;
+                $from = $now->setDate($fyYear, 1, 1)->modify('+' . $fiscalYearShift . ' months');
+                $to = $from->modify('+1 year');
+                break;
+
+            case Type::CURRENT_FISCAL_QUARTER:
+                $qShift = (int) floor(($month - $fiscalYearShift - 1) / 3);
+                $from = $now->setDate($year, 1, 1)
+                    ->modify('+' . $fiscalYearShift . ' months')
+                    ->modify(($qShift >= 0 ? '+' : '') . ($qShift * 3) . ' months');
+                $to = $from->modify('+3 months');
+                break;
+
+            case Type::LAST_FISCAL_QUARTER:
+                $qShift = (int) floor(($month - $fiscalYearShift - 1) / 3);
+                $from = $now->setDate($year, 1, 1)
+                    ->modify('+' . $fiscalYearShift . ' months')
+                    ->modify(($qShift >= 0 ? '+' : '') . ($qShift * 3) . ' months')
+                    ->modify('-3 months');
+                $to = $from->modify('+3 months');
+                break;
+
+            default:
+                throw new \InvalidArgumentException("Unexpected type '$type'.");
+        }
+
+        return [$from->format('Y-m-d'), $to->format('Y-m-d')];
     }
 }

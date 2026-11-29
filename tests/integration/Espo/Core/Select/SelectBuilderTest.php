@@ -29,21 +29,29 @@
 
 namespace tests\integration\Espo\Core\Select;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Espo\Core\Acl\Table;
 use Espo\Core\Application;
 use Espo\Core\Container;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
+use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Classes\Select\Email\AdditionalAppliers\Main as EmailAdditionalApplier;
+use Espo\Core\Select\Where\Item as WhereItem;
+use Espo\Core\Select\Where\Item\Data\Date as WhereDateData;
 use Espo\Core\Select\Where\Item\Type;
 use Espo\Core\Select\Where\ItemBuilder;
+use Espo\Entities\Preferences;
 use Espo\Entities\Role;
 use Espo\Entities\User;
 use Espo\Entities\Email;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\Modules\Crm\Entities\Task;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Query\Part\Join\JoinType;
 use Espo\ORM\Query\Select;
@@ -1161,5 +1169,165 @@ class SelectBuilderTest extends BaseTestCase
             ->relate($emailAddress);
 
         return $emailAddress->getId();
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNonUtcAllDayMeetingDateOnlyTaskAndNestedDateWhereItem(): void
+    {
+        $utcTz = new DateTimeZone('UTC');
+        $selectedTz = null;
+        $localToday = null;
+        $utcToday = null;
+
+        // Pick a timezone whose local calendar date strictly differs from UTC right now
+        // (Pacific/Kiritimati UTC+14 and Pacific/Midway UTC-11 are 25 hours apart, so at least one
+        // is always on a different calendar date than UTC at every instant of the day).
+        $nowUtc = new DateTimeImmutable('now', $utcTz);
+        $utcToday = $nowUtc->format('Y-m-d');
+
+        foreach (['Pacific/Kiritimati', 'Pacific/Midway'] as $candidate) {
+            $candidateDate = $nowUtc->setTimezone(new DateTimeZone($candidate))->format('Y-m-d');
+            if ($candidateDate !== $utcToday) {
+                $selectedTz = $candidate;
+                $localToday = $candidateDate;
+                break;
+            }
+        }
+
+        $this->assertNotNull($selectedTz);
+        $this->assertNotNull($localToday);
+        $this->assertNotNull($utcToday);
+        $this->assertNotSame($utcToday, $localToday);
+
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser('tz_overseas_user', [
+            'data' => [
+                Meeting::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                Task::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                Opportunity::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+            ],
+        ]);
+
+        /** @var Preferences $prefs */
+        $prefs = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $prefs->set('timeZone', $selectedTz);
+        $em->saveEntity($prefs);
+
+        // 1. All-day Meetings: one on local user's today, one on UTC's today.
+        $meetingLocal = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'AllDay Local Today',
+            'isAllDay' => true,
+            'dateStartDate' => $localToday,
+            'dateEndDate' => $localToday,
+        ]);
+        $meetingUtc = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'AllDay UTC Today',
+            'isAllDay' => true,
+            'dateStartDate' => $utcToday,
+            'dateEndDate' => $utcToday,
+        ]);
+
+        // 2. Date-only Tasks: one due on local user's today, one due on UTC's today.
+        $taskLocal = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'DateOnly Task Local Today',
+            'dateStartDate' => $localToday,
+            'dateEndDate' => $localToday,
+            'status' => Task::STATUS_NOT_STARTED,
+        ]);
+        $taskUtc = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'DateOnly Task UTC Today',
+            'dateStartDate' => $utcToday,
+            'dateEndDate' => $utcToday,
+            'status' => Task::STATUS_NOT_STARTED,
+        ]);
+
+        // 3. Opportunities with pure date field closeDate.
+        $oppLocal = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Opp Local Today',
+            'closeDate' => $localToday,
+        ]);
+        $oppUtc = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Opp UTC Today',
+            'closeDate' => $utcToday,
+        ]);
+
+        $this->authenticate('tz_overseas_user');
+
+        $serviceContainer = $this->getContainer()->getByClass(ServiceContainer::class);
+
+        // Check Meeting primary filter 'todays' (uses Meeting\Where\DateTimeItemTransformer).
+        $meetingResult = $serviceContainer->getByClass(Meeting::class)->find(
+            SearchParams::create()
+                ->withPrimaryFilter('todays')
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => Type::IN,
+                    'attribute' => 'id',
+                    'value' => [$meetingLocal->getId(), $meetingUtc->getId()],
+                ]))
+        );
+        $meetingIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($meetingResult->getCollection())
+        );
+        $this->assertSame(
+            [$meetingLocal->getId()],
+            $meetingIds,
+            "All-day Meeting 'todays' filter must use user timezone '$selectedTz' ($localToday), not UTC ($utcToday)."
+        );
+
+        // Check Task primary filter 'todays' (Task also uses Meeting\Where\DateTimeItemTransformer).
+        $taskResult = $serviceContainer->getByClass(Task::class)->find(
+            SearchParams::create()
+                ->withPrimaryFilter('todays')
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => Type::IN,
+                    'attribute' => 'id',
+                    'value' => [$taskLocal->getId(), $taskUtc->getId()],
+                ]))
+        );
+        $taskIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($taskResult->getCollection())
+        );
+        $this->assertSame(
+            [$taskLocal->getId()],
+            $taskIds,
+            "Date-only Task 'todays' filter must use user timezone '$selectedTz' ($localToday), not UTC ($utcToday)."
+        );
+
+        // Check pure date field Opportunity.closeDate nested inside ItemBuilder::setItemList()
+        // (exercises Item::getRaw() -> Item::fromRaw() round-trip for Data\Date).
+        $dateTodayItem = ItemBuilder::create()
+            ->setType(Type::TODAY)
+            ->setAttribute('closeDate')
+            ->setData(WhereDateData::create()->withTimeZone($selectedTz))
+            ->build();
+
+        $idInItem = ItemBuilder::create()
+            ->setType(Type::IN)
+            ->setAttribute('id')
+            ->setValue([$oppLocal->getId(), $oppUtc->getId()])
+            ->build();
+
+        $nestedWhere = ItemBuilder::create()
+            ->setType(Type::AND)
+            ->setItemList([$dateTodayItem, $idInItem])
+            ->build();
+
+        $oppResult = $serviceContainer->getByClass(Opportunity::class)->find(
+            SearchParams::create()->withWhere($nestedWhere)
+        );
+        $oppIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($oppResult->getCollection())
+        );
+        $this->assertSame(
+            [$oppLocal->getId()],
+            $oppIds,
+            "Nested Data\\Date WhereItem must preserve 'date' => true and timeZone '$selectedTz' across getRaw()/fromRaw()."
+        );
     }
 }

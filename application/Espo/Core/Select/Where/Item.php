@@ -83,14 +83,27 @@ class Item
         $obj->attribute = $params['attribute'] ?? $params['field'] ?? null;
         $obj->value = $params['value'] ?? null;
 
-        if ($params['dateTime'] ?? false) {
+        $timeZone = $params['timeZone'] ?? null;
+
+        if ($timeZone !== null && !is_string($timeZone)) {
+            throw new InvalidArgumentException("Bad 'timeZone' in where item.");
+        }
+
+        if ($timeZone === '') {
+            $timeZone = null;
+        }
+
+        $isDateTime = self::parseNullableBoolParam($params['dateTime'] ?? null, 'dateTime');
+        $isDate = self::parseNullableBoolParam($params['date'] ?? null, 'date');
+
+        if ($isDateTime === true) {
             $obj->data = Data\DateTime
                 ::create()
-                ->withTimeZone($params['timeZone'] ?? null);
-        } else if ($params['date'] ?? null) {
+                ->withTimeZone($timeZone);
+        } else if ($isDate === true || ($isDate === null && $timeZone !== null)) {
             $obj->data = Data\Date
                 ::create()
-                ->withTimeZone($params['timeZone'] ?? null);
+                ->withTimeZone($timeZone);
         }
 
         unset($params['field']);
@@ -143,6 +156,7 @@ class Item
      *   value: mixed,
      *   attribute?: string,
      *   dateTime?: bool,
+     *   date?: bool,
      *   timeZone?: string,
      * }
      * {@internal}
@@ -163,6 +177,8 @@ class Item
         if ($this->data instanceof Data\DateTime || $this->data instanceof Data\Date) {
             if ($this->data instanceof Data\DateTime) {
                 $raw['dateTime'] = true;
+            } else {
+                $raw['date'] = true;
             }
 
             $timeZone = $this->data->getTimeZone();
@@ -249,5 +265,38 @@ class Item
         $obj->data = $data;
 
         return $obj;
+    }
+
+    private static function parseNullableBoolParam(mixed $value, string $name): ?bool
+    {
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if ($value === 1) {
+            return true;
+        }
+
+        if ($value === 0) {
+            return false;
+        }
+
+        if (is_string($value)) {
+            $lower = strtolower($value);
+
+            if ($lower === 'true' || $lower === '1') {
+                return true;
+            }
+
+            if ($lower === 'false' || $lower === '0') {
+                return false;
+            }
+        }
+
+        throw new InvalidArgumentException("Bad '$name' in where item.");
     }
 }
