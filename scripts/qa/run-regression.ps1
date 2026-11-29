@@ -347,6 +347,16 @@ if ($SkipBuild) { $commandSummary += ' -SkipBuild' }
 try {
     Write-QaLog "Starting EspoCRM QA regression pipeline (RunId=$runId, Suite=$Suite, Workers=$Workers, Repeat=$Repeat)" 'Cyan'
 
+    # Unconditionally recover any leftover HEAD backup from a killed verify-repro/verify-change run (even with -SkipBuild)
+    $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
+    $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion
+    if ($recovery.Recovered) {
+        Write-QaLog "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into build/EspoCRM-$espoVersion." 'Yellow'
+    }
+    if ($recovery.RemovedBackups.Count -gt 0) {
+        Write-QaLog "[RECOVERY] Removed $($recovery.RemovedBackups.Count) stale/incomplete leftover backup(s): $($recovery.RemovedBackups -join ', ')" 'Yellow'
+    }
+
     # 1. Environment self-check
     Write-QaLog 'Step 1/7: Running environment self-check (check-env.ps1)...' 'Cyan'
     $toolchain = Resolve-QaToolchain -RepoRoot $repoRoot -PhpBin $PhpBin -ComposerBin $ComposerBin -MariaDbBinDir $MariaDbBinDir
@@ -423,7 +433,8 @@ try {
             if ((@($ping) -join '').Trim() -ne '1') {
                 throw "Existing DB check failed on ${DbHost}:$DbPort."
             }
-            Write-QaLog "Using existing MariaDB on ${DbHost}:$DbPort." 'Green'
+            $tzInfo = Assert-QaDbUtcTimeZone -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+            Write-QaLog "Using existing MariaDB on ${DbHost}:$DbPort (time_zone=$($tzInfo.SessionTimeZone), offset=$($tzInfo.OffsetSeconds)s)." 'Green'
         }
         else {
             $mariaDbHandle = Start-QaMariaDb `
@@ -448,11 +459,14 @@ try {
     # 4. Assemble clean build/EspoCRM-<version>
     $packageDir = ''
     if ($needsDb) {
-        $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
         $expectedPackageDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
         if ($SkipBuild -and (Test-Path -LiteralPath $expectedPackageDir -PathType Container)) {
             $packageDir = (Resolve-Path -LiteralPath $expectedPackageDir).Path
             Write-QaLog "Step 4/7: Reusing existing build package at $packageDir (-SkipBuild)." 'Yellow'
+        }
+        elseif (-not $SkipBuild -and (Test-Path -LiteralPath $expectedPackageDir -PathType Container) -and -not (Test-QaBuildPackageStale -RepoRootPath $repoRoot -PackageDirPath $expectedPackageDir)) {
+            $packageDir = (Resolve-Path -LiteralPath $expectedPackageDir).Path
+            Write-QaLog "Step 4/7: Reusing up-to-date build package at $packageDir (manifest & source freshness verified)." 'Green'
         }
         else {
             Write-QaLog "Step 4/7: Assembling clean build/EspoCRM-$espoVersion (pure PowerShell, zero Grunt)..." 'Cyan'

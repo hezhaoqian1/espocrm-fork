@@ -40,12 +40,26 @@ $options = getopt('', [
     'db-port:',
     'db-user:',
     'db-password:',
+    'tools-root:',
 ]);
 
 $checkLiveDb = array_key_exists('check-live-db', $options);
 $dbHost = isset($options['db-host']) && is_string($options['db-host']) ? $options['db-host'] : '127.0.0.1';
 $dbPort = isset($options['db-port']) && is_string($options['db-port']) ? (int) $options['db-port'] : 3307;
 $dbUser = isset($options['db-user']) && is_string($options['db-user']) ? $options['db-user'] : 'root';
+
+$toolsRoot = '';
+if (isset($options['tools-root']) && is_string($options['tools-root']) && trim($options['tools-root']) !== '') {
+    $toolsRoot = rtrim(trim($options['tools-root']), "\\/");
+} elseif (getenv('ESPO_QA_TOOLS_ROOT') !== false && trim((string) getenv('ESPO_QA_TOOLS_ROOT')) !== '') {
+    $toolsRoot = rtrim(trim((string) getenv('ESPO_QA_TOOLS_ROOT')), "\\/");
+} elseif (is_dir('D:\\learn-data')) {
+    $toolsRoot = 'D:\\learn-data\\tools';
+} else {
+    $toolsRoot = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . 'tools';
+}
+$phpToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'php';
+$mariaToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'mariadb';
 
 $dbPassword = '';
 if (isset($options['db-password']) && is_string($options['db-password'])) {
@@ -99,11 +113,25 @@ $checks[] = [
     'required' => '>=8.4.0 <8.6.0',
     'remediation' => $phpVersionOk
         ? ''
-        : 'Install PHP 8.4.x or 8.5.x into D:\learn-data\tools\php (or set $env:ESPO_PHP_BIN).',
+        : "Install 64-bit PHP 8.4.x or 8.5.x into {$phpToolsHint} (or set \$env:ESPO_PHP_BIN / \$env:ESPO_QA_TOOLS_ROOT).",
+];
+
+// 1b. PHP Architecture (64-bit required by composer.lock -> maennchen/zipstream-php php-64bit)
+$is64Bit = PHP_INT_SIZE === 8;
+$checks[] = [
+    'name' => 'PHP Architecture (64-bit)',
+    'category' => 'php',
+    'status' => $is64Bit ? 'PASS' : 'FAIL',
+    'value' => sprintf('%d-bit (PHP_INT_SIZE=%d)', PHP_INT_SIZE * 8, PHP_INT_SIZE),
+    'required' => '64-bit (PHP_INT_SIZE === 8 / php-64bit)',
+    'remediation' => $is64Bit
+        ? ''
+        : "Install a 64-bit (x64) PHP 8.4.x or 8.5.x build into {$phpToolsHint} (or set \$env:ESPO_PHP_BIN / \$env:ESPO_QA_TOOLS_ROOT); required by composer.lock php-64bit.",
 ];
 
 // 2. Required PHP Extensions
-// Aligns with composer.json, systemConfig.php, pdo_mysql, plus ext-sodium (composer.lock -> league/oauth2-server -> lcobucci/jwt).
+// Aligns with composer.json, systemConfig.php, pdo_mysql, plus composer.lock hard requirements
+// (ext-sodium via lcobucci/jwt, ext-sockets via php-amqplib, ext-xmlwriter via phpspreadsheet/phpunit) and ext-fileinfo.
 $requiredExtensions = [
     'json',
     'openssl',
@@ -120,6 +148,8 @@ $requiredExtensions = [
     'ctype',
     'sodium',
     'fileinfo',
+    'sockets',
+    'xmlwriter',
 ];
 
 $missingRequired = [];
@@ -135,6 +165,10 @@ foreach ($missingRequired as $ext) {
         $missingRequiredRemediations[] = "Add extension=sodium to {$iniLabel} — required by composer.lock -> league/oauth2-server -> lcobucci/jwt";
     } elseif ($ext === 'fileinfo') {
         $missingRequiredRemediations[] = "Add extension=fileinfo to {$iniLabel} — disabled by default in Windows PHP zip; required for Attachment MIME sniffing & QA security suites";
+    } elseif ($ext === 'sockets') {
+        $missingRequiredRemediations[] = "Add extension=sockets to {$iniLabel} — disabled by default in Windows PHP zip; required by composer.lock -> php-amqplib/php-amqplib";
+    } elseif ($ext === 'xmlwriter') {
+        $missingRequiredRemediations[] = "Add extension=xmlwriter to {$iniLabel} — required by composer.lock (phpoffice/phpspreadsheet, phpunit/phpunit)";
     } else {
         $missingRequiredRemediations[] = "Enable extension={$ext} in {$iniLabel}";
     }
@@ -152,7 +186,7 @@ $checks[] = [
 ];
 
 // 3. Recommended PHP Extensions
-$recommendedExtensions = ['xmlwriter', 'bcmath', 'intl'];
+$recommendedExtensions = ['bcmath', 'intl'];
 $missingRecommended = [];
 foreach ($recommendedExtensions as $ext) {
     if (!extension_loaded($ext)) {
@@ -289,13 +323,20 @@ if ($checkLiveDb) {
             ]);
 
             $stmt = $pdo->query(
-                'SELECT VERSION() AS ver, @@time_zone AS tz, @@system_time_zone AS sys_tz, ' .
+                'SELECT VERSION() AS ver, @@session.time_zone AS tz, @@global.time_zone AS global_tz, ' .
+                '@@system_time_zone AS sys_tz, TIMEDIFF(NOW(), UTC_TIMESTAMP()) AS tz_diff, ' .
+                'TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()) AS tz_offset_sec, ' .
                 '@@character_set_server AS cs, @@collation_server AS col'
             );
             $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
             $verRaw = (string) ($row['ver'] ?? '');
             $tz = (string) ($row['tz'] ?? '');
+            $globalTz = (string) ($row['global_tz'] ?? '');
             $sysTz = (string) ($row['sys_tz'] ?? '');
+            $tzDiff = (string) ($row['tz_diff'] ?? '');
+            $tzOffsetSec = array_key_exists('tz_offset_sec', $row) && $row['tz_offset_sec'] !== null
+                ? (int) $row['tz_offset_sec']
+                : null;
             $cs = (string) ($row['cs'] ?? '');
             $col = (string) ($row['col'] ?? '');
 
@@ -305,12 +346,21 @@ if ($checkLiveDb) {
             $engine = $isMariaDb ? 'MariaDB' : 'MySQL';
             $verOk = version_compare($verNum, $minVer, '>=');
 
+            $tzUpper = strtoupper(trim($tz));
+            $tzIsUtc = in_array($tzUpper, ['UTC', '+00:00'], true)
+                || (preg_match('/^00:00:00(?:\.0+)?$/', trim($tzDiff)) === 1)
+                || ($tzOffsetSec !== null && $tzOffsetSec === 0);
+
             $dbInfo = [
                 'engine' => $engine,
                 'version' => $verRaw,
                 'numericVersion' => $verNum,
                 'timeZone' => $tz,
+                'globalTimeZone' => $globalTz,
                 'systemTimeZone' => $sysTz,
+                'timeZoneDiff' => $tzDiff,
+                'timeZoneOffsetSeconds' => $tzOffsetSec,
+                'timeZoneIsUtc' => $tzIsUtc,
                 'characterSetServer' => $cs,
                 'collationServer' => $col,
             ];
@@ -323,19 +373,30 @@ if ($checkLiveDb) {
                 'required' => 'MariaDB >=10.6.0 or MySQL >=8.0.0',
                 'remediation' => $verOk
                     ? ''
-                    : "Upgrade {$engine} to >= {$minVer} (expected MariaDB 10.6+ in D:\\learn-data\\tools\\mariadb).",
+                    : "Upgrade {$engine} to >= {$minVer} (expected MariaDB 10.6+ in {$mariaToolsHint}, or set \$env:ESPO_MARIADB_BIN_DIR / \$env:ESPO_QA_TOOLS_ROOT).",
             ];
 
             $csOk = stripos($cs, 'utf8mb4') === 0;
             $checks[] = [
-                'name' => 'Live Database Charset & Timezone',
+                'name' => 'Live Database Charset',
                 'category' => 'database',
                 'status' => $csOk ? 'PASS' : 'WARN',
-                'value' => "charset={$cs}, collation={$col}, tz={$tz} (sys={$sysTz})",
+                'value' => "charset={$cs}, collation={$col}",
                 'required' => 'utf8mb4',
                 'remediation' => $csOk
                     ? ''
                     : 'Start MariaDB with --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci (handled automatically by Start-QaMariaDb).',
+            ];
+
+            $checks[] = [
+                'name' => 'Live Database Timezone',
+                'category' => 'database',
+                'status' => $tzIsUtc ? 'PASS' : 'FAIL',
+                'value' => "tz={$tz}, global={$globalTz}, sys={$sysTz}, diff={$tzDiff}",
+                'required' => 'UTC (+00:00 / offset 00:00:00)',
+                'remediation' => $tzIsUtc
+                    ? ''
+                    : 'Start MariaDB/MySQL with --default-time-zone=+00:00 (or SET GLOBAL time_zone = \'+00:00\'), or omit -UseExistingDb so QA scripts manage an isolated UTC MariaDB instance.',
             ];
         } catch (Throwable $e) {
             $checks[] = [

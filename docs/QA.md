@@ -43,8 +43,8 @@ QA 流水线与 `crm-core`（端口 `8080` / `3306`）完全隔离，默认根�
 
 | 文件 | 职责 |
 | --- | --- |
-| `scripts/qa/common.ps1` | 共享函数库：工具链发现、默认根目录解析（`D:\learn-data` 优先，回落 `<repo>\build\.qa-local`）、TCP 端口检测、独立 MariaDB 启停（`default-time-zone=+00:00` + MariaDB 11.4+ `--skip-ssl`）、SQL/库重置、纯 PowerShell 打包 `build/EspoCRM-<version>` 并写入 `.qa-build-meta.json` 清单及中断备份自恢复、失败现场归档 |
-| `scripts/qa/check-env.ps1` + `check-env.php` | 环境自检（PowerShell `>= 7.3`、PHP 8.4–8.5 版本、15 项必选扩展含 `ext-sodium` 与 `ext-fileinfo`、`proc_open` 可用性、`robocopy.exe`、**必选 `git.exe`**、3 项推荐扩展、`php.ini` 参数、`date.timezone`、Composer、`vendor/`、MariaDB、目录写权限、端口 8081/3307、可选实时 DB 探活） |
+| `scripts/qa/common.ps1` | 共享函数库：工具链发现、默认根目录解析（`D:\learn-data` 优先，回落 `<repo>\build\.qa-local`）、TCP 端口检测、独立 MariaDB 启停（`default-time-zone=+00:00` + MariaDB 11.4+ `--skip-ssl`）、UTC 时区强校验（`Assert-QaDbUtcTimeZone`）、SQL/库重置、纯 PowerShell 打包 `build/EspoCRM-<version>` 并写入 `.qa-build-meta.json` 清单（含 `composer.lock`/`vendor/composer/installed.json` 哈希及 `client/`/`html/`/`bin/`/根 `*.php` 新鲜度检查）及中断备份自恢复、失败现场归档 |
+| `scripts/qa/check-env.ps1` + `check-env.php` | 环境自检（PowerShell `>= 7.3`、64 位 PHP 8.4–8.5 版本与 `PHP_INT_SIZE === 8`、17 项必选扩展含 `ext-sodium`/`ext-fileinfo`/`ext-sockets`/`ext-xmlwriter`、`proc_open` 可用性、`robocopy.exe`、**必选 `git.exe`**、2 项推荐扩展、`php.ini` 参数、`date.timezone`、Composer、`vendor/`、MariaDB、目录写权限、端口 8081/3307、可选实时 DB 探活与 UTC 时区强拦截） |
 | `scripts/qa/install-app.php` | 独立 CLI 安装器：调用真实 `install/core/Installer.php` 完成 `saveData -> saveConfig -> rebuild -> createUser -> setSuccess` 并输出结构化 JSON |
 | `scripts/qa/router.php` | `php -S 127.0.0.1:8081 -t public` 轻量路由脚本，模拟 `public/web.config` 规则以支持 `/api/v1/*` 与 `/client/*` 探活 |
 | `scripts/qa/http-smoke.ps1` | 24 项真实 HTTP `127.0.0.1:8081` API 端到端冒烟脚本（含鉴权、CRUD、ACL、导入导出、附件、设置与清理校验，自动启停隔离 MariaDB 3307 与 PHP 内置服务） |
@@ -69,9 +69,9 @@ pwsh -File scripts/qa/check-env.ps1 -CheckLiveDb -DbPort 3307
 
 **已校验的 EspoCRM 10.1.4 运行要求：**
 - **PowerShell**：`>= 7.3`（脚本使用 `$PSNativeCommandUseErrorActionPreference` 并通过 `#Requires -Version 7.3` 显式声明）
-- **PHP**：`>=8.4.0 <8.6.0`
-- **必选扩展（15 项）**：`json`, `openssl`, `mbstring`, `zip`, `gd`, `iconv`, `xml`, `dom`, `curl`, `exif`, `pdo`, `pdo_mysql`, `ctype`, `sodium`, `fileinfo`（注：Windows PHP zip 默认注释了 `sodium` 与 `fileinfo`——前者为 `lcobucci/jwt` 强依赖，后者为附件真实 MIME 嗅探与 QA 安全回归套件强依赖，`check-env.php` 均会主动拦截并提示补齐）
-- **推荐扩展（3 项）**：`xmlwriter`, `bcmath`, `intl`
+- **PHP**：`>=8.4.0 <8.6.0` 且必须为 **64 位（x64，`PHP_INT_SIZE === 8`）**（匹配 `composer.lock` 中 `maennchen/zipstream-php` 的 `php-64bit` 平台硬约束；`check-env.php` 将非 64 位 PHP 判为 `FAIL`）
+- **必选扩展（17 项）**：`json`, `openssl`, `mbstring`, `zip`, `gd`, `iconv`, `xml`, `dom`, `curl`, `exif`, `pdo`, `pdo_mysql`, `ctype`, `sodium`, `fileinfo`, `sockets`, `xmlwriter`（注：Windows 官方 PHP 8.4 zip 默认注释了 `sodium`、`fileinfo` 与 `sockets`——`sodium` 为 `lcobucci/jwt` 强依赖，`sockets` 为 `php-amqplib/php-amqplib` 强依赖，`xmlwriter` 为 `phpoffice/phpspreadsheet` 与 `phpunit` 强依赖，`fileinfo` 为附件真实 MIME 嗅探与 QA 安全回归套件强依赖，`check-env.php` 均会主动 `FAIL` 拦截并提示在 `php.ini` 中补齐）
+- **推荐扩展（2 项）**：`bcmath`, `intl`
 - **必选运行时能力与命令行工具**：
   - PHP `proc_open` 未被 `disable_functions` 禁用（用于双进程并发回归套件及 Windows `Tester.php` 快速复制）
   - Windows `robocopy.exe` 在 `PATH` 中可用（`C:\Windows\System32`）
@@ -145,7 +145,7 @@ table-definition-cache=1024
 ```
 
 - **MariaDB 11.4+ 必选 `--skip-ssl`**：从 MariaDB `11.4` 起，`mariadb.exe` / `mariadb-admin.exe` / `mariadb-dump.exe` 默认开启 `--ssl-verify-server-cert=ON`，直连未配置 TLS 证书的本地回环 `127.0.0.1:3307` 会直接拒绝连接。`common.ps1` 的 `Get-QaMariaDbSslArgs` 已自动对 `mariadb*` 客户端追加 `--skip-ssl`；手工通过 `mariadb.exe` 调试 3307 实例时同样必须加 `--no-defaults --skip-ssl`。
-- **`-UseExistingDb` 的 UTC 强制要求**：若传入 `-UseExistingDb` 连接外部已运行的 MariaDB/MySQL 实例，该实例必须同样以 `default-time-zone=+00:00`（`SELECT @@global.time_zone` 为 `+00:00` 或 `UTC`）与 `utf8mb4` 启动，否则非 UTC 宿主机上 `TimezoneDateFilterRegressionTest` 与 `BUG-01` 会受本地时区污染。
+- **`-UseExistingDb` 的 UTC 强制要求**：若传入 `-UseExistingDb` 连接外部已运行的 MariaDB/MySQL 实例，该实例必须同样以 `default-time-zone=+00:00`（`@@session.time_zone` 为 `+00:00`/`UTC` 或 `TIMEDIFF(NOW(), UTC_TIMESTAMP()) = '00:00:00'`）与 `utf8mb4` 启动；`check-env.php -CheckLiveDb` 及 `Assert-QaDbUtcTimeZone`（由 `run-regression.ps1`、`verify-change.ps1`、`run-live-repros.ps1` 与 `verify-repro.ps1` 在 `-UseExistingDb` 时调用）会对非 UTC 数据库直接返回 `FAIL` / 抛错拦截，防止非 UTC 宿主机上 `TimezoneDateFilterRegressionTest` 与 `BUG-01` 结果失真。
 - **Windows Job Object / 单会话生命周期约束**：在自动化执行器、CI Runner 或 Agent Shell 中，每次命令调用通常绑定到开启 `KILL_ON_JOB_CLOSE` 的 Windows Job Object——在一次 Shell 调用中后台拉起的 `mariadbd.exe` 会在该次调用退出时被系统自动回收。因此**禁止跨多次独立命令调用持久化后台 `mariadbd.exe` 再传 `-UseExistingDb`**；必须由单个 QA 脚本在**同一次 Shell 调用内**完成“启动 MariaDB → 执行测试 → `finally` 优雅停机”（或将 `-UseExistingDb` 指向独立 Windows 系统服务）。
 - **兼容性回退**：若不同版本数据库二进制不识别其中某项参数或遇到日志尺寸不兼容，`Start-QaMariaDb` 会自动降级关闭调优项并重试启动，绝不阻塞测试执行；且该配置文件仅作用于 3307 临时 QA 实例，严禁用于生产库或 3306 开发库。
 
@@ -214,7 +214,7 @@ pwsh -NoProfile -File scripts/qa/run-live-repros.ps1 -SkipBuild -Only BUG-01-tim
 - `-ExpectAllReproduced`：门禁模式——要求全部所选 Bug 均返回 `REPRODUCED` 且 `ERRORS == 0`，否则以非零退出码失败（不可与 `-ExpectAllFixed` 同用）。
 - `-ExpectAllFixed`：门禁模式——要求全部所选 Bug 均返回 `FIXED` 且 `ERRORS == 0`，否则以非零退出码失败。
 - `-RebuildPackage`：强制以 `-Force` 全量重建 `build/EspoCRM-<version>`（不可与 `-SkipBuild` 同用）。
-- `-SkipBuild`：跳过构建新鲜度校验直接复用已存在的 `build/EspoCRM-<version>`；默认（未传 `-SkipBuild` / `-RebuildPackage`）会读取 `build/EspoCRM-<version>/.qa-build-meta.json` 清单，若清单缺失、`headSha`/`treeHash`/`dirtyAppInstall` 变更或 `application/`、`install/`、`bootstrap.php`、`public/` 存在更新文件，自动同步重建。
+- `-SkipBuild`：跳过构建新鲜度校验直接复用已存在的 `build/EspoCRM-<version>`；默认（未传 `-SkipBuild` / `-RebuildPackage`）会读取 `build/EspoCRM-<version>/.qa-build-meta.json` 清单，若清单缺失、`headSha`/`treeHash`/`dirtyAppInstall`/`composerLockHash`/`vendorInstalledHash` 变更，或 `application/`、`install/`、`public/`、`client/`、`html/`、`bin/`、`composer.lock`、`vendor/composer/installed.json` 及根目录 `*.php` 脚本存在更新文件，自动同步重建。
 - 其他参数：`-OutputJson <path>`、`-UseExistingDb`（需满足 UTC 时区要求）、`-DbHost`、`-DbPort`、`-DbUser`、`-DbPassword`、`-DbName`（默认 `espocrm_qa_repro`）、`-PhpBin`、`-ComposerBin`、`-MariaDbBinDir`。
 
 ### 2.5 一键变更验证（`verify-change.ps1`，核心组“改完之后跑这个”）
@@ -241,8 +241,8 @@ pwsh -NoProfile -File scripts/qa/verify-change.ps1 -BaseRef HEAD~1 -TargetRef HE
 3. **现有全量单元测试（`tests/unit`）**：在隔离目录中运行目标提交（`TargetRef`）的全部现有单元测试（`ai-lab/qa` 基线 `HEAD` 含 `1,848` 个用例；随不同分支/提交增减，如下方 `hardening` 提交含 `1,878` 个用例；耗时 ~2s），确保无回归。
 
 **构建清单（`.qa-build-meta.json`）与异常中断自恢复：**
-- `Build-QaEspoPackage` 会在 `build/EspoCRM-<version>/.qa-build-meta.json` 写入 `{ headSha, treeHash, dirtyAppInstall, dirtySignature, builtAtUtc }`。`run-live-repros.ps1` 与 `verify-change.ps1` 每次复用包前先校验清单，只要清单缺失、标记为覆盖包、`HEAD`/树哈希/脏工作树状态变化或 `application/`、`install/`、`bootstrap.php`、`public/` 存在更新文件，即自动触发同步重建。
-- `verify-change.ps1` 切换目标版本前将原 `HEAD` 构建包同卷原子移动至 `build/EspoCRM-<version>.qa-head-backup-<runId>`，在 `finally` 恢复原包并**保留原始 `.qa-build-meta.json` 与时间戳**（不再用 `UtcNow` 覆写掩盖过期构建）；若上次运行被强杀（`SIGKILL` / `taskkill /F`）遗留了 `build/EspoCRM-<version>.qa-head-backup-*`，下次启动时会自动检测并恢复至 `build/EspoCRM-<version>`。
+- `Build-QaEspoPackage` 会在 `build/EspoCRM-<version>/.qa-build-meta.json` 写入 `{ headSha, treeHash, dirtyAppInstall, dirtySignature, composerLockHash, vendorInstalledHash, builtAtUtc }`。`run-regression.ps1`、`http-smoke.ps1`、`run-live-repros.ps1` 与 `verify-change.ps1` 在未传 `-SkipBuild` 时每次复用包前均先调用 `Test-QaBuildPackageStale` 校验清单，只要清单缺失、标记为覆盖包、`HEAD`/树哈希/脏工作树/`composer.lock`/`vendor/composer/installed.json` 哈希变化，或 `application/`、`install/`、`public/`、`client/`、`html/`、`bin/` 及根目录 `*.php` 脚本存在更新文件，即自动触发重建。
+- `verify-change.ps1` 与 `verify-repro.ps1` 切换目标/未修复版本前均将原 `HEAD` 构建包同卷原子移动至 `build/EspoCRM-<version>.qa-head-backup-<runId>`，在 `finally` 恢复原包并**保留原始 `.qa-build-meta.json` 与时间戳**；若上次运行被强杀（`SIGKILL` / `taskkill /F`）遗留了 `build/EspoCRM-<version>.qa-head-backup-*`，下次启动 `verify-change.ps1`、`verify-repro.ps1`、`run-live-repros.ps1`、`run-regression.ps1` 或 `http-smoke.ps1`（即便传入 `-SkipBuild`）都会在启动阶段无条件调用 `Restore-QaInterruptedHeadBackup` 自动恢复。
 
 **同机实测验证基准（Windows 11 / PHP 8.4.28 / MariaDB 11.4.14，含 `-ProveNewTestsFailOnBase`）：**
 - `403951e5b8`（CSV 导入截断修复）：**`109.33s`（1.8 分钟）**，三段全绿（Affected 8/8 + `ImportTest` 23/23 + Full Unit 1,878/1,878；注：开启严格 `Errors == 0` 校验后，若 Base 侧因新增方法产生 1 条 PHPUnit error，需搭配 `-AllowUnfixedError -ExpectedErrorPattern <regex>`）。
@@ -285,7 +285,7 @@ pwsh -File scripts/qa/generate-report.ps1 `
 
 | 现象 | 原因 | 处理方式 |
 | --- | --- | --- |
-| `composer install` 报错缺 `ext-sodium` | `composer.lock` 中 `lcobucci/jwt` 要求 `ext-sodium`，Windows PHP zip 默认未开启 | 在 `D:\learn-data\tools\php\php.ini` 取消注释 `extension=sodium`，重跑 `check-env.ps1` |
+| `composer install` 报错缺 `ext-sodium` / `ext-sockets` / `ext-xmlwriter` 或 `php-64bit` | `composer.lock` 强要求 64 位 PHP 与 `sodium`（`lcobucci/jwt`）、`sockets`（`php-amqplib`）、`xmlwriter`（`phpspreadsheet`/`phpunit`），且 Windows PHP zip 默认注释了 `sodium`/`fileinfo`/`sockets` | 确认使用 64 位（x64）PHP 8.4/8.5，并在对应 `php.ini` 取消注释 `extension=sodium`、`extension=fileinfo`、`extension=sockets`、`extension=xmlwriter`，重跑 `check-env.ps1` |
 | `Port 3307 is already in use` | 已有进程占用 3307 端口 | 运行 `Get-NetTCPConnection -LocalPort 3307` 排查；若复用已有 QA 实例可传 `-UseExistingDb`，否则换 `-DbPort` |
 | `Port 8081 is already in use` | 已有进程占用 8081 端口 | 停止占用进程或传 `-HttpPort <port>`，或使用 `-SkipInstallSmoke` |
 | 集成测试报 `Could not read bootstrap.php` | 上游 Windows 下 `Tester.php` 误走 `rm -rf`/`cp -r` 分支（详见 [`docs/WINDOWS.md`](WINDOWS.md)） | `ai-lab/qa` 的 `Tester.php` 在 Windows 下优先调用原生 `robocopy.exe /MIR /MT:8`；同时 QA 脚本仍会追加 Git `usr\bin`（或降级 `-d disable_functions=shell_exec`）作为双保险 |
@@ -294,7 +294,7 @@ pwsh -File scripts/qa/generate-report.ps1 `
 | `TLS/SSL error: self-signed certificate`（MariaDB 11.4+） | MariaDB `11.4+` 客户端默认强制校验 TLS 证书 | QA 脚本已通过 `Get-QaMariaDbSslArgs` 自动传 `--skip-ssl`；手工执行 `mariadb.exe` 时需加 `--no-defaults --skip-ssl` |
 | 时区/日期筛选用例失败（配合 `-UseExistingDb`） | 外部 MariaDB 未配置 UTC 时区 | 启动外部 DB 时配置 `default-time-zone=+00:00`，或去掉 `-UseExistingDb` 由 QA 脚本管理 3307 实例 |
 | 后台启动的 `mariadbd` 在下一条命令中消失 | 自动化 Runner 的 Windows Job Object 在命令结束时回收子进程 | 将启动、测试、停机保持在**同一次 Shell 调用**内（让 QA 脚本自动管理 MariaDB），勿跨命令拆分为 `-UseExistingDb` |
-| 上次强杀后 `build/EspoCRM-<ver>` 缺失或残留 `.qa-head-backup-*` | `verify-change.ps1` 在换包期间被强杀 | 重新运行 `verify-change.ps1` 或 `run-live-repros.ps1` 时，`Restore-QaInterruptedHeadBackup` 会自动检测并恢复，再按 `.qa-build-meta.json` 校验新鲜度 |
+| 上次强杀后 `build/EspoCRM-<ver>` 缺失或残留 `.qa-head-backup-*` | `verify-change.ps1` 或 `verify-repro.ps1` 在换包期间被强杀 | 重新运行 `verify-change.ps1`、`verify-repro.ps1`、`run-live-repros.ps1`、`run-regression.ps1` 或 `http-smoke.ps1` 时，`Restore-QaInterruptedHeadBackup` 会在启动阶段无条件检测并恢复，再按 `.qa-build-meta.json` 校验新鲜度 |
 
 ---
 
@@ -303,4 +303,4 @@ pwsh -File scripts/qa/generate-report.ps1 `
 1. **真实数据库铁律**：所有集成与回归测试必须在真实 MariaDB 上执行，禁止 mock 数据库或弱化断言凑绿。
 2. **严禁修改业务代码**：QA 分支只修改 `tests/`、`scripts/qa/`、`docs/QA.md` 及报告文件，绝不改动 `application/`、`client/`、`composer.json`、`package.json`、`Gruntfile.js`、`.gitignore`。若在 `HEAD` 中发现新缺陷，提交最小复现单交由 `crm-core` 修复。
 3. **提交前双门禁**：每个历史缺陷回归测试必须经 `verify-repro.ps1` 证明“未修复版本失败 + 修复版本连跑 3 次稳定通过”，并经只读 Diff 审查通过后方可提交；仅推送到 `github ai-lab/qa`，严禁推送上游 `origin`。
-4. **进程与环境洁癖**：禁止留存孤儿 `mariadbd` 或 `php -S` 进程；所有临时数据与产物必须留在 `D:\learn-data\.tmp\`。
+4. **进程与环境洁癖**：禁止留存孤儿 `mariadbd` 或 `php -S` 进程；所有临时数据与产物必须留在第 1 节约定的隔离临时根目录（优先 `$env:ESPO_QA_TMP_ROOT`，其次在 `D:\learn-data` 目录存在时使用 `D:\learn-data\.tmp\`，否则自动回落至 `<repo>\build\.qa-local\.tmp\`），严禁污染系统盘用户目录或仓库工作树。

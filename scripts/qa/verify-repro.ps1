@@ -310,7 +310,7 @@ $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
 $liveBuildDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
 $buildTestDir = Join-Path $repoRoot 'build\test'
 $unfixedDir = Join-Path $defaults.TmpRoot "espocrm-qa-unfixed-$shortSha"
-$headBackupDir = Join-Path $defaults.TmpRoot "espocrm-qa-head-backup-$shortSha-$runId"
+$headBackupDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion.qa-head-backup-$runId"
 
 $integrationConfigPath = Join-Path $repoRoot 'tests\integration\config.php'
 $integrationConfigBackup = Join-Path $runDir 'integration-config.backup.php'
@@ -416,6 +416,15 @@ function Invoke-ReproPhpUnit {
 }
 
 try {
+    # Recover any leftover HEAD backup from an interrupted verify-repro/verify-change run BEFORE checking/building package
+    $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion
+    if ($recovery.Recovered) {
+        Write-Host "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into '$liveBuildDir'." -ForegroundColor Yellow
+    }
+    if ($recovery.RemovedBackups.Count -gt 0) {
+        Write-Host "[RECOVERY] Removed $($recovery.RemovedBackups.Count) stale/incomplete leftover backup(s): $($recovery.RemovedBackups -join ', ')" -ForegroundColor Yellow
+    }
+
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     try {
         $PSNativeCommandUseErrorActionPreference = $false
@@ -425,12 +434,14 @@ try {
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
     }
 
-    # Start isolated QA MariaDB (or verify existing)
+    # Start isolated QA MariaDB (or verify existing + enforce UTC timezone)
     if ($UseExistingDb) {
         $ping = Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT 1;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw
         if ((@($ping) -join '').Trim() -ne '1') {
             throw "Could not query existing MariaDB on ${DbHost}:$DbPort."
         }
+        $tzInfo = Assert-QaDbUtcTimeZone -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+        Write-Host "Using existing MariaDB on ${DbHost}:$DbPort (time_zone=$($tzInfo.SessionTimeZone), offset=$($tzInfo.OffsetSeconds)s)." -ForegroundColor Green
     }
     else {
         $mariaDbHandle = Start-QaMariaDb `
@@ -554,16 +565,21 @@ try {
         Write-Host "WARNING: 0 tests executed for TestPath='$TestPath' Filter='$Filter'. Check test method name!" -ForegroundColor Red
     }
 
+    $unfixedErrorRecords = @($unfixedRun.Parsed.Failures | Where-Object { $_.kind -eq 'error' })
     $unfixedErrorPatternMatched = $false
-    if ($AllowUnfixedError -and -not [string]::IsNullOrWhiteSpace($ExpectedErrorPattern)) {
-        foreach ($fItem in @($unfixedRun.Parsed.Failures)) {
-            $haystack = "$($fItem.type) $($fItem.message)"
-            if ($haystack -match $ExpectedErrorPattern) {
-                $unfixedErrorPatternMatched = $true
-                break
+    if ($AllowUnfixedError -and -not [string]::IsNullOrWhiteSpace($ExpectedErrorPattern) -and $unfixedRun.Parsed.Errors -gt 0) {
+        if ($unfixedErrorRecords.Count -gt 0) {
+            $allErrorsMatched = $true
+            foreach ($eItem in $unfixedErrorRecords) {
+                $haystack = "$($eItem.type) $($eItem.message)"
+                if ($haystack -notmatch $ExpectedErrorPattern) {
+                    $allErrorsMatched = $false
+                    break
+                }
             }
+            $unfixedErrorPatternMatched = $allErrorsMatched
         }
-        if (-not $unfixedErrorPatternMatched -and $unfixedRun.OutputExcerpt -match $ExpectedErrorPattern) {
+        elseif ($unfixedRun.OutputExcerpt -match $ExpectedErrorPattern) {
             $unfixedErrorPatternMatched = $true
         }
     }
@@ -571,19 +587,23 @@ try {
     # Strict default: unfixed run MUST fail via assertion failure (Failed > 0, Errors == 0) so
     # fatal/bootstrap/undefined-method crashes cannot masquerade as valid reproductions.
     # For bugs whose unfixed behavior is genuinely an uncaught exception, require explicit
-    # -AllowUnfixedError + -ExpectedErrorPattern matching that exception.
+    # -AllowUnfixedError + -ExpectedErrorPattern matching EVERY structured error record.
     $unfixedFailureModeValid = if ($AllowUnfixedError) {
-        (($unfixedRun.Parsed.Failed + $unfixedRun.Parsed.Errors) -gt 0) -and $unfixedErrorPatternMatched
+        (($unfixedRun.Parsed.Failed -gt 0) -and ($unfixedRun.Parsed.Errors -eq 0)) -or
+        (($unfixedRun.Parsed.Errors -gt 0) -and $unfixedErrorPatternMatched)
     }
     else {
         ($unfixedRun.Parsed.Failed -gt 0) -and ($unfixedRun.Parsed.Errors -eq 0)
     }
     $unfixedFailed = (-not $unfixedRun.Parsed.ParseError) -and ($unfixedRun.ExitCode -ne 0) -and ($unfixedRun.Parsed.Total -gt 0) -and $unfixedFailureModeValid
     $unfixedLabel = if ($unfixedFailed) {
-        if ($AllowUnfixedError) { 'FAILED AS EXPECTED (matched error pattern)' } else { 'FAILED AS EXPECTED (assertion failure)' }
+        if ($unfixedRun.Parsed.Errors -gt 0) { 'FAILED AS EXPECTED (all error records matched pattern)' } else { 'FAILED AS EXPECTED (assertion failure)' }
     }
     elseif ($unfixedRun.Parsed.Errors -gt 0 -and -not $AllowUnfixedError) {
         'REJECTED (unexpected PHPUnit error; pass -AllowUnfixedError -ExpectedErrorPattern if uncaught exception is the bug)'
+    }
+    elseif ($unfixedRun.Parsed.Errors -gt 0 -and $AllowUnfixedError -and -not $unfixedErrorPatternMatched) {
+        'REJECTED (one or more PHPUnit error records did not match -ExpectedErrorPattern)'
     }
     else {
         'UNEXPECTED RESULT'

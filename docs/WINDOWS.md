@@ -222,7 +222,7 @@ operable program or batch file.
    - 对照 `copy:backend`（L232–260）与 `copy:frontend`（L214–228）复制后端目录、根 PHP 脚本、`data/.data` 与前端静态目录；
    - 对照 `clean:beforeFinalTest`（L136–145、L174）清理 `custom/Espo/Custom`（保留 `.htaccess`）、`install/config.php` 与 `client/custom` 非 `modules` 内容；
    - 对照 `replace:version`（L270–286）将 `application/Espo/Resources/defaults/config.php`（L57）中的 `'version' => '@@version'` 替换为 `package.json`（L3）的版本号 `10.1.4`，并对照 `replace:dev`（L287–302）剥离 `.htaccess` 中的 `# {#dev}...{/dev}` 块；
-   - 刷新 `application/` 目录时间戳以便 `Tester.php` 识别全新构建，写入 `build/EspoCRM-<version>/.qa-build-meta.json` 清单（记录 `headSha`、`treeHash`、`dirtyAppInstall`、`dirtySignature`、`builtAtUtc`，供 `run-live-repros.ps1` 与 `verify-change.ps1` 精准判定是否过期并配合 `build/EspoCRM-<version>.qa-head-backup-*` 中断自恢复），完全跳过 `chmod-folders` / `chmod-multiple`，且全程不依赖 `Node.js`、`npm`、`Grunt` 或 `tar`。
+   - 刷新 `application/` 目录时间戳以便 `Tester.php` 识别全新构建，写入 `build/EspoCRM-<version>/.qa-build-meta.json` 清单（记录 `headSha`、`treeHash`、`dirtyAppInstall`、`dirtySignature`、`composerLockHash`、`vendorInstalledHash`、`builtAtUtc`，供 `run-regression.ps1`、`http-smoke.ps1`、`run-live-repros.ps1` 与 `verify-change.ps1` 精准判定是否过期并配合 `build/EspoCRM-<version>.qa-head-backup-*` 中断自恢复），完全跳过 `chmod-folders` / `chmod-multiple`，且全程不依赖 `Node.js`、`npm`、`Grunt` 或 `tar`。
 2. **方案 ②（仅当必须执行 `grunt` 时）**：在 Git Bash 中运行，或仅在当前临时 PowerShell 会话将 `C:\Program Files\Git\usr\bin`（本机已确认含 GNU `find.exe` 与 `chmod.exe`）**前置**到 `C:\Windows\System32` 之前：
    ```pwsh
    $env:PATH = "C:\Program Files\Git\usr\bin;$env:PATH"
@@ -482,19 +482,19 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 
 ### 5.3 PHP 8.4 运行时、扩展与 `php.ini` 清单
 
-依据 `composer.json`（L8–19、L62、L68–77）、`composer.lock`（L2670–2685、L3204）、`application/Espo/Resources/defaults/systemConfig.php`（L279–305）及 `scripts/qa/check-env.php`，Windows QA 环境要求如下：
+依据 `composer.json`（L8–19、L62、L68–77）、`composer.lock`（`lcobucci/jwt`、`php-amqplib/php-amqplib`、`phpoffice/phpspreadsheet`、`maennchen/zipstream-php`、`phpunit/phpunit`）、`application/Espo/Resources/defaults/systemConfig.php`（L279–305）及 `scripts/qa/check-env.php`，Windows QA 环境要求如下：
 
-- **版本基线**：
-  - PHP：`>=8.4.0 <8.6.0`（`composer.json` L8；`systemConfig.php` L279 `'requiredPhpVersion' => '8.4.0'`；本机实测 `PHP 8.4.28 NTS VS17 x64`）
-  - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`）或 MySQL `>=8.0.0`（L302）
-- **必选 PHP 扩展（15 项，与 `scripts/qa/check-env.php` `$requiredExtensions` 一致）**：
+- **版本与架构基线**：
+  - PHP：`>=8.4.0 <8.6.0` 且必须为 **64 位（x64，`PHP_INT_SIZE === 8`）**（`composer.json` L8；`systemConfig.php` L279 `'requiredPhpVersion' => '8.4.0'`；`composer.lock` 中 `maennchen/zipstream-php` 强要求 `php-64bit`；本机实测 `PHP 8.4.28 NTS VS17 x64`；`check-env.php` 对 32 位 PHP 直接报 `FAIL`）
+  - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`）或 MySQL `>=8.0.0`（L302），且实时数据库需运行在 UTC（`default-time-zone=+00:00`，`check-env.php -CheckLiveDb` 与 `Assert-QaDbUtcTimeZone` 均强校验）
+- **必选 PHP 扩展（17 项，与 `scripts/qa/check-env.php` `$requiredExtensions` 一致）**：
   - `composer.json`（L9–19）声明：`openssl`、`json`、`zip`、`gd`、`mbstring`、`xml`、`dom`、`curl`、`exif`、`pdo`、`ctype`
   - `systemConfig.php`（L280–287）补充：`iconv`
   - MariaDB / MySQL 集成测试必选：`pdo_mysql`
-  - `composer.lock` 传递依赖强要求：`sodium`（见下方 Windows 实测踩坑说明）
+  - `composer.lock` 传递依赖强要求：`sodium`（`league/oauth2-server` → `lcobucci/jwt`）、`sockets`（`php-amqplib/php-amqplib`，Windows PHP zip 默认注释 `;extension=sockets`）、`xmlwriter`（`phpoffice/phpspreadsheet`、`phpunit/phpunit`、`phar-io/manifest` 等）
   - 附件 MIME 嗅探与 QA 安全回归套件必选：`fileinfo`（Windows 官方 PHP zip 同样默认注释 `;extension=fileinfo`；未启用时 `Attachment\Checker` 会静默跳过真实 MIME 嗅探且 `AttachmentAndSettingsSecurityRegressionTest` 硬失败）
-- **推荐扩展（3 项，与 `scripts/qa/check-env.php` `$recommendedExtensions` 对齐）**：
-  - `xmlwriter`、`bcmath`、`intl`
+- **推荐扩展（2 项，与 `scripts/qa/check-env.php` `$recommendedExtensions` 对齐）**：
+  - `bcmath`、`intl`
   - 注：`pcntl` / `posix` 仅支持类 Unix 系统，Windows 未启用属正常现象。
 - **必选运行时工具与函数**：
   - `proc_open` 未在 `disable_functions` 中禁用（`check-env.php` 主动校验；用于 `MultiProcessConcurrentWriteRegressionTest` 双进程测试及 `Tester::mirrorWithWindowsRobocopy()`）
@@ -506,24 +506,40 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   - `memory_limit = 1024M`（`systemConfig.php` L298 应用推荐为 `256M`，但 PHPStan Level 8 扫描 `application/` 及批量 PHPUnit 集成测试易触及 256M 上限，QA 环境建议 `1024M`）
   - `post_max_size >= 20M`、`upload_max_filesize >= 20M`（`systemConfig.php` L299–300；本机配置为 `50M`），`max_execution_time = 180`、`max_input_time = 180`（L296–297）
 
-#### Windows PHP 8.4 实测踩坑：`ext-sodium` 隐含依赖阻塞 `composer install`
+#### Windows PHP 8.4 实测踩坑：`ext-sodium` / `ext-sockets` / `ext-fileinfo` / `ext-xmlwriter` 与 64 位 PHP 依赖
 
-- **复现现象**：在官方 Windows PHP `8.4.28 NTS VS17 x64` 压缩包（`D:\learn-data\tools\php`）默认配置下执行 `composer install` 会直接失败（`exit=2`）：
+- **复现现象**：在官方 Windows PHP `8.4.28 NTS VS17 x64` 压缩包（`D:\learn-data\tools\php`）默认 `php.ini` 下执行 `composer install` 会直接失败（`exit=2`），因为默认配置注释了 `sodium`、`sockets` 与 `fileinfo`：
   ```text
   Problem 1
     - lcobucci/jwt 5.6.0 requires ext-sodium * -> it is missing from your system. Install or enable PHP's sodium extension.
   Problem 2
     - league/oauth2-server 9.4.1 requires lcobucci/jwt ^5.6 -> satisfiable by lcobucci/jwt[5.6.0].
   ```
-- **原因**：虽然 `composer.json`（L8–19）与 `systemConfig.php`（L280–287）均未显式列出 `sodium`，但 `composer.json` L62 依赖 `league/oauth2-server: ^9.4`，锁定链 `composer.lock` L3204（`league/oauth2-server 9.4.1`）→ L2670 & L2685（`lcobucci/jwt 5.6.0`）强要求 `ext-sodium`。Windows 官方 PHP 8.4 zip 已内置 `ext\php_sodium.dll`，但 `php.ini` 默认将其注释（`;extension=sodium`）。
-- **修复与绕法**：在 `D:\learn-data\tools\php\php.ini` 中启用 `extension=sodium`（永久生效，本机已配置并通过 `check-env.ps1` 校验）；若在未改 `php.ini` 的临时环境执行单次 CLI 命令，可传 `php -d extension=sodium composer.phar install`（注：若 `php.ini` 已启用该扩展，切勿重复传 `-d extension=sodium`，否则会输出 `PHP Warning: Module "sodium" is already loaded`）。
+  同理，若未启用 `sockets`（`php-amqplib/php-amqplib`）、`xmlwriter`（`phpoffice/phpspreadsheet`、`phpunit/phpunit`）或误用了 32 位 PHP（`maennchen/zipstream-php` 要求 `php-64bit`），`composer install` 均会报错阻塞。
+- **原因**：虽然 `composer.json`（L8–19）与 `systemConfig.php`（L280–287）未完整列出所有传递依赖扩展，但 `composer.lock` 硬锁定了 `ext-sodium`（`lcobucci/jwt`）、`ext-sockets`（`php-amqplib`）、`ext-xmlwriter`（`phpspreadsheet` / `phpunit`）与 `php-64bit`（`zipstream-php`）。Windows 官方 PHP 8.4 x64 zip 已内置 `ext\php_sodium.dll`、`ext\php_sockets.dll`、`ext\php_fileinfo.dll`（`xmlwriter` 通常为内置扩展），但 `php.ini` 默认将 `sodium`、`sockets`、`fileinfo` 注释。
+- **修复与绕法**：确认使用 64 位（x64）PHP，并在 `php.ini` 中启用：
+  ```ini
+  extension=curl
+  extension=exif
+  extension=fileinfo
+  extension=gd
+  extension=mbstring
+  extension=openssl
+  extension=pdo_mysql
+  extension=sockets
+  extension=sodium
+  extension=zip
+  ; 若所用发行包中 xmlwriter 为独立动态扩展，同样取消注释：
+  ; extension=xmlwriter
+  ```
+  （若在未改 `php.ini` 的临时环境执行单次 CLI 命令，可传 `-d extension=sodium -d extension=sockets`；注意若 `php.ini` 已启用某扩展，切勿重复传 `-d extension=...`，否则会输出 `PHP Warning: Module "..." is already loaded`。）
 
-上述全部版本、15 项必选扩展（含 `sodium` 与 `fileinfo`）、3 项推荐扩展、`proc_open`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
+上述全部版本、64 位架构、17 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`）、2 项推荐扩展、`proc_open`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
 
 ### 5.4 一键验证入口
 
 ```pwsh
-# 1. 环境预检（确认 PowerShell >=7.3、PHP 8.4、15 项必选扩展含 sodium/fileinfo、proc_open、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
+# 1. 环境预检（确认 PowerShell >=7.3、64 位 PHP 8.4、17 项必选扩展含 sodium/fileinfo/sockets/xmlwriter、proc_open、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
 pwsh -File scripts/qa/check-env.ps1
 
 # 2. 仅跑单元测试（无需启动 MariaDB）

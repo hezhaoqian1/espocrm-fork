@@ -603,6 +603,55 @@ function Reset-QaDatabase {
     Invoke-QaSql -Toolchain $Toolchain -Sql $sql -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw | Out-Null
 }
 
+function Assert-QaDbUtcTimeZone {
+    param(
+        [Parameter(Mandatory = $true)]$Toolchain,
+        [string]$DbHost = '127.0.0.1',
+        [int]$DbPort = 3307,
+        [string]$DbUser = 'root',
+        [string]$DbPassword = ''
+    )
+
+    $rows = @(Invoke-QaSql `
+        -Toolchain $Toolchain `
+        -Sql 'SELECT @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW());' `
+        -DbHost $DbHost `
+        -DbPort $DbPort `
+        -DbUser $DbUser `
+        -DbPassword $DbPassword `
+        -Raw)
+
+    $firstLine = (@($rows | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($firstLine)) {
+        throw "Failed to query database time_zone on ${DbHost}:${DbPort} (empty result)."
+    }
+
+    $parts = $firstLine.Trim() -split "`t"
+    if ($parts.Count -lt 2) {
+        throw "Unexpected database time_zone query output on ${DbHost}:${DbPort}: '$firstLine'"
+    }
+
+    $sessionTz = $parts[0].Trim()
+    $offsetRaw = $parts[1].Trim()
+    $offsetSec = 0
+    $parsedOffset = [int]::TryParse(
+        $offsetRaw,
+        [System.Globalization.NumberStyles]::Integer,
+        [System.Globalization.CultureInfo]::InvariantCulture,
+        [ref]$offsetSec
+    )
+
+    $isUtc = ($sessionTz -iin @('UTC', '+00:00')) -or ($parsedOffset -and $offsetSec -eq 0)
+    if (-not $isUtc) {
+        throw "Database on ${DbHost}:${DbPort} is NOT running in UTC (@@session.time_zone='$sessionTz', offsetSeconds='$offsetRaw'). Start MariaDB/MySQL with --default-time-zone=+00:00 (or SET GLOBAL time_zone = '+00:00'), or omit -UseExistingDb so QA scripts manage an isolated UTC MariaDB instance."
+    }
+
+    return [PSCustomObject]@{
+        SessionTimeZone = $sessionTz
+        OffsetSeconds   = if ($parsedOffset) { $offsetSec } else { 0 }
+    }
+}
+
 function Format-QaProcessArgument {
     param(
         [Parameter(Mandatory = $true, Position = 0)]
@@ -795,9 +844,10 @@ function Start-QaMariaDb {
             $stderrText = if (Test-Path -LiteralPath $stderrLog) { Get-Content -LiteralPath $stderrLog -Raw -ErrorAction SilentlyContinue } else { '' }
             $combinedErr = "$errText`n$stderrText"
 
-            if (-not $retriedWithoutTz -and $combinedErr -match 'time.zone') {
+            if (-not $retriedWithoutTz -and $combinedErr -match '(?i)unknown variable.*default-time-zone|default-time-zone') {
                 $retriedWithoutTz = $true
                 $includeTz = $false
+                Write-Host '[WARN] Start-QaMariaDb: MariaDB rejected default-time-zone=+00:00; retrying without explicit UTC timezone flag (timezone-sensitive tests may be affected on non-UTC hosts).' -ForegroundColor Yellow
                 try { $proc.Dispose() } catch {}
                 $proc = & $startAttempt $includeTz $includePerfTuning
                 Start-Sleep -Milliseconds 300
@@ -1208,11 +1258,13 @@ function Build-QaEspoPackage {
 
     $fingerprint = Get-QaRepoBuildFingerprint -RepoRoot $RepoRoot
     $buildMeta = [ordered]@{
-        headSha         = if ($fingerprint.GitAvailable) { $fingerprint.HeadSha } else { 'unknown' }
-        treeHash        = if ($fingerprint.GitAvailable) { $fingerprint.TreeHash } else { 'unknown' }
-        dirtyAppInstall = [bool]$fingerprint.DirtyAppInstall
-        dirtySignature  = [string]$fingerprint.DirtySignature
-        builtAtUtc      = $builtAtUtc.ToString('o')
+        headSha             = if ($fingerprint.GitAvailable) { $fingerprint.HeadSha } else { 'unknown' }
+        treeHash            = if ($fingerprint.GitAvailable) { $fingerprint.TreeHash } else { 'unknown' }
+        dirtyAppInstall     = [bool]$fingerprint.DirtyAppInstall
+        dirtySignature      = [string]$fingerprint.DirtySignature
+        composerLockHash    = [string]$fingerprint.ComposerLockHash
+        vendorInstalledHash = [string]$fingerprint.VendorInstalledHash
+        builtAtUtc          = $builtAtUtc.ToString('o')
     }
     $metaPath = Join-Path $DestinationDir '.qa-build-meta.json'
     [System.IO.File]::WriteAllText($metaPath, ($buildMeta | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
@@ -1230,6 +1282,27 @@ function Get-QaRepoBuildFingerprint {
     $dirtyLines = @()
     $gitOk = $false
 
+    $statusPathspecs = @(
+        'application/',
+        'install/',
+        'public/',
+        'client/',
+        'html/',
+        'bin/',
+        'composer.lock',
+        'index.php',
+        'cron.php',
+        'command.php',
+        'daemon.php',
+        'rebuild.php',
+        'clear_cache.php',
+        'websocket.php',
+        'bootstrap.php',
+        'preload.php',
+        'upgrade.php',
+        'extension.php'
+    )
+
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     try {
         $PSNativeCommandUseErrorActionPreference = $false
@@ -1242,7 +1315,7 @@ function Get-QaRepoBuildFingerprint {
         if ($LASTEXITCODE -eq 0 -and $treeOut.Count -gt 0) {
             $treeHash = ([string]$treeOut[0]).Trim()
         }
-        $statusOut = @(& git -C $RepoRoot -c core.quotepath=false status --porcelain -uall -- application/ install/ bootstrap.php public/ 2>$null)
+        $statusOut = @(& git -C $RepoRoot -c core.quotepath=false status --porcelain -uall -- @statusPathspecs 2>$null)
         if ($LASTEXITCODE -eq 0) {
             $dirtyLines = @($statusOut | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object)
         }
@@ -1267,13 +1340,44 @@ function Get-QaRepoBuildFingerprint {
         }
     }
 
+    $getFileSha256 = {
+        param([string]$FilePath)
+        if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+            return ''
+        }
+        $hasher = [System.Security.Cryptography.SHA256]::Create()
+        $fs = [System.IO.File]::OpenRead($FilePath)
+        try {
+            return ([System.BitConverter]::ToString($hasher.ComputeHash($fs))).Replace('-', '').ToLowerInvariant()
+        }
+        finally {
+            $fs.Dispose()
+            $hasher.Dispose()
+        }
+    }
+
+    $composerLockPath = Join-Path $RepoRoot 'composer.lock'
+    $vendorInstalledPath = Join-Path $RepoRoot 'vendor\composer\installed.json'
+    $composerLockHash = & $getFileSha256 $composerLockPath
+    $vendorInstalledHash = & $getFileSha256 $vendorInstalledPath
+    $composerLockMtimeUtc = if (Test-Path -LiteralPath $composerLockPath -PathType Leaf) {
+        (Get-Item -LiteralPath $composerLockPath).LastWriteTimeUtc.ToString('o')
+    } else { '' }
+    $vendorInstalledMtimeUtc = if (Test-Path -LiteralPath $vendorInstalledPath -PathType Leaf) {
+        (Get-Item -LiteralPath $vendorInstalledPath).LastWriteTimeUtc.ToString('o')
+    } else { '' }
+
     return [PSCustomObject]@{
-        GitAvailable    = $gitOk
-        HeadSha         = $headSha
-        TreeHash        = $treeHash
-        DirtyAppInstall = $dirtyAppInstall
-        DirtySignature  = $dirtySig
-        DirtyPaths      = @($dirtyLines)
+        GitAvailable            = $gitOk
+        HeadSha                 = $headSha
+        TreeHash                = $treeHash
+        DirtyAppInstall         = $dirtyAppInstall
+        DirtySignature          = $dirtySig
+        DirtyPaths              = @($dirtyLines)
+        ComposerLockHash        = $composerLockHash
+        ComposerLockMtimeUtc    = $composerLockMtimeUtc
+        VendorInstalledHash     = $vendorInstalledHash
+        VendorInstalledMtimeUtc = $vendorInstalledMtimeUtc
     }
 }
 
@@ -1334,7 +1438,8 @@ function Test-QaBuildPackageStale {
         'bootstrap.php',
         'vendor\autoload.php',
         'install\core\Installer.php',
-        'application\Espo\Resources\defaults\config.php'
+        'application\Espo\Resources\defaults\config.php',
+        'public\api\v1\index.php'
     )
     if (-not (Test-Path -LiteralPath $pkgAppDir -PathType Container)) {
         return $true
@@ -1398,7 +1503,20 @@ function Test-QaBuildPackageStale {
         }
     }
 
-    foreach ($srcRel in @('application', 'install', 'public')) {
+    if (
+        -not $meta.PSObject.Properties['composerLockHash'] -or
+        [string]$meta.composerLockHash -ne $currentFp.ComposerLockHash
+    ) {
+        return $true
+    }
+    if (
+        -not $meta.PSObject.Properties['vendorInstalledHash'] -or
+        [string]$meta.vendorInstalledHash -ne $currentFp.VendorInstalledHash
+    ) {
+        return $true
+    }
+
+    foreach ($srcRel in @('application', 'install', 'public', 'client', 'html', 'bin')) {
         $srcDir = Join-Path $RepoRootPath $srcRel
         if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
             continue
@@ -1411,10 +1529,27 @@ function Test-QaBuildPackageStale {
         }
     }
 
-    $bootstrapSrc = Join-Path $RepoRootPath 'bootstrap.php'
-    if (Test-Path -LiteralPath $bootstrapSrc -PathType Leaf) {
-        if ((Get-Item -LiteralPath $bootstrapSrc).LastWriteTimeUtc -gt $builtAtUtc) {
-            return $true
+    $watchedFiles = @(
+        'composer.lock',
+        'vendor\composer\installed.json',
+        'index.php',
+        'cron.php',
+        'command.php',
+        'daemon.php',
+        'rebuild.php',
+        'clear_cache.php',
+        'websocket.php',
+        'bootstrap.php',
+        'preload.php',
+        'upgrade.php',
+        'extension.php'
+    )
+    foreach ($relFile in $watchedFiles) {
+        $fileSrc = Join-Path $RepoRootPath $relFile
+        if (Test-Path -LiteralPath $fileSrc -PathType Leaf) {
+            if ((Get-Item -LiteralPath $fileSrc).LastWriteTimeUtc -gt $builtAtUtc) {
+                return $true
+            }
         }
     }
 

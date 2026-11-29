@@ -200,13 +200,14 @@ try {
     $gitHead = Get-QaGitHeadShort -RepoRootPath $repoRoot
     Write-Host "=== EspoCRM Live-HEAD Bug Reproduction Suite (version=$espoVersion, HEAD=$gitHead) ===" -ForegroundColor Cyan
 
-    # 1. Start isolated MariaDB (or verify existing)
+    # 1. Start isolated MariaDB (or verify existing + enforce UTC timezone)
     if ($UseExistingDb) {
         $ping = Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT 1;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw
         if ((@($ping) -join '').Trim() -ne '1') {
             throw "Existing MariaDB check failed on ${DbHost}:$DbPort."
         }
-        Write-Host "[DB] Using existing MariaDB on ${DbHost}:$DbPort." -ForegroundColor Green
+        $tzInfo = Assert-QaDbUtcTimeZone -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+        Write-Host "[DB] Using existing MariaDB on ${DbHost}:$DbPort (time_zone=$($tzInfo.SessionTimeZone), offset=$($tzInfo.OffsetSeconds)s)." -ForegroundColor Green
     }
     else {
         Write-Host "[DB] Starting isolated QA MariaDB on 127.0.0.1:$DbPort..." -ForegroundColor Cyan
@@ -252,7 +253,7 @@ try {
         Write-Host "[BUILD] Reusing existing package at $packageDir (-SkipBuild)." -ForegroundColor Yellow
     }
     elseif (Test-QaApplicationNewerThanPackage -RepoRootPath $repoRoot -PackageDirPath $packageDir) {
-        Write-Host "[BUILD] Build manifest/source stale (HEAD, dirty state, or application/install/bootstrap.php/public changes) — syncing build/EspoCRM-$espoVersion..." -ForegroundColor Cyan
+        Write-Host "[BUILD] Build manifest/source stale (HEAD, dirty state, composer.lock/vendor, or application/install/public/client/html/bin/root PHP changes) — syncing build/EspoCRM-$espoVersion..." -ForegroundColor Cyan
         Build-QaEspoPackage -RepoRoot $repoRoot -DestinationDir $packageDir | Out-Null
     }
     else {

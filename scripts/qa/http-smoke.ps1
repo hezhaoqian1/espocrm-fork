@@ -587,7 +587,19 @@ try {
         $consoleLogPath = Join-Path $runLogDir 'console.log'
         $srvStdout = Join-Path $runLogDir 'php-server-stdout.log'
         $srvStderr = Join-Path $runLogDir 'php-server-stderr.log'
+    }
 
+    # Unconditionally recover any leftover HEAD backup from a killed verify-repro/verify-change run (even with -SkipBuild)
+    $startupEspoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
+    $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $startupEspoVersion
+    if ($recovery.Recovered) {
+        Write-QaSmokeLog "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into build/EspoCRM-$startupEspoVersion." 'Yellow'
+    }
+    if ($recovery.RemovedBackups.Count -gt 0) {
+        Write-QaSmokeLog "[RECOVERY] Removed $($recovery.RemovedBackups.Count) stale/incomplete leftover backup(s): $($recovery.RemovedBackups -join ', ')" 'Yellow'
+    }
+
+    if ($isSelfHosted) {
         Write-QaSmokeLog "Starting EspoCRM HTTP smoke suite (mode=self-hosted, baseUrl=$effectiveBaseUrl, db=${effectiveDbHost}:${DbPort}/${InstallDbName})" 'Cyan'
 
         # 1. Resolve toolchain (fail fast if PHP or MariaDB binaries are missing).
@@ -648,12 +660,16 @@ try {
             -DbPassword $DbPassword
         Write-QaSmokeLog "Reset clean database '$InstallDbName'." 'DarkGray'
 
-        # 5. Assemble clean build/EspoCRM-<version> unless -SkipBuild and already exists.
-        $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
+        # 5. Assemble clean build/EspoCRM-<version> unless -SkipBuild or existing package is verified up-to-date.
+        $espoVersion = $startupEspoVersion
         $expectedPackageDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
         if ($SkipBuild -and (Test-Path -LiteralPath $expectedPackageDir -PathType Container)) {
             $packageDir = (Resolve-Path -LiteralPath $expectedPackageDir).Path
             Write-QaSmokeLog "Reusing existing build package at $packageDir (-SkipBuild)." 'Yellow'
+        }
+        elseif (-not $SkipBuild -and (Test-Path -LiteralPath $expectedPackageDir -PathType Container) -and -not (Test-QaBuildPackageStale -RepoRootPath $repoRoot -PackageDirPath $expectedPackageDir)) {
+            $packageDir = (Resolve-Path -LiteralPath $expectedPackageDir).Path
+            Write-QaSmokeLog "Reusing up-to-date build package at $packageDir (manifest & source freshness verified)." 'Green'
         }
         else {
             Write-QaSmokeLog "Assembling clean build/EspoCRM-$espoVersion..." 'Cyan'

@@ -84,6 +84,11 @@ function Test-QaDirWritable {
     }
 }
 
+$phpToolsHint = Join-Path $defaults.ToolsRoot 'php'
+$composerToolsHint = Join-Path $defaults.ToolsRoot 'composer'
+$mariaToolsHint = Join-Path $defaults.ToolsRoot 'mariadb'
+$mariaBinHint = if ($toolchain.MariaDbBinDir) { $toolchain.MariaDbBinDir } else { Join-Path $mariaToolsHint 'bin' }
+
 # 1. PHP binary & PHP runtime self-check via check-env.php
 $phpMeta = $null
 if (-not $toolchain.PhpBin) {
@@ -92,8 +97,8 @@ if (-not $toolchain.PhpBin) {
         -Category 'toolchain' `
         -Status 'FAIL' `
         -Value "Missing ($($toolchain.PhpSource))" `
-        -Required 'PHP >=8.4.0 <8.6.0' `
-        -Remediation 'Install PHP 8.4 into D:\learn-data\tools\php (managed by crm-core / docs/DEV_ENV.md), or pass -PhpBin / set $env:ESPO_PHP_BIN.'
+        -Required 'PHP >=8.4.0 <8.6.0 (64-bit)' `
+        -Remediation "Install 64-bit PHP 8.4 into $phpToolsHint (or override via `$env:ESPO_QA_TOOLS_ROOT / `$env:ESPO_PHP_BIN / -PhpBin)."
 }
 else {
     Add-EnvCheck `
@@ -101,11 +106,12 @@ else {
         -Category 'toolchain' `
         -Status 'PASS' `
         -Value "$($toolchain.PhpBin) [$($toolchain.PhpSource)]" `
-        -Required 'PHP >=8.4.0 <8.6.0'
+        -Required 'PHP >=8.4.0 <8.6.0 (64-bit)'
 
     $phpCheckScript = Join-Path $PSScriptRoot 'check-env.php'
     $phpArgs = [System.Collections.Generic.List[string]]::new()
     $phpArgs.Add($phpCheckScript)
+    $phpArgs.Add("--tools-root=$($defaults.ToolsRoot)")
     if ($CheckLiveDb) {
         $phpArgs.Add('--check-live-db')
         $phpArgs.Add("--db-host=$DbHost")
@@ -197,7 +203,7 @@ if (-not $toolchain.ComposerBin) {
         -Status 'FAIL' `
         -Value "Missing ($($toolchain.ComposerSource))" `
         -Required 'Composer 2.x (composer.phar / composer.bat)' `
-        -Remediation 'Install Composer into D:\learn-data\tools\composer (managed by crm-core / docs/DEV_ENV.md), or pass -ComposerBin / set $env:ESPO_COMPOSER_BIN.'
+        -Remediation "Install Composer into $composerToolsHint (or override via `$env:ESPO_QA_TOOLS_ROOT / `$env:ESPO_COMPOSER_BIN / -ComposerBin)."
 }
 else {
     $composerDetail = "$($toolchain.ComposerBin) [$($toolchain.ComposerSource)]"
@@ -273,7 +279,7 @@ if (-not $toolchain.MariaDbDaemon) {
         -Status 'FAIL' `
         -Value "Missing ($($toolchain.MariaDbSource))" `
         -Required 'mariadbd.exe / mysqld.exe (>=MariaDB 10.6 or MySQL 8.0)' `
-        -Remediation 'Install MariaDB >=10.6 into D:\learn-data\tools\mariadb (managed by crm-core / docs/DEV_ENV.md), or pass -MariaDbBinDir / set $env:ESPO_MARIADB_BIN_DIR.'
+        -Remediation "Install MariaDB >=10.6 into $mariaToolsHint (or override via `$env:ESPO_QA_TOOLS_ROOT / `$env:ESPO_MARIADB_BIN_DIR / -MariaDbBinDir)."
 }
 else {
     $daemonDetail = "$($toolchain.MariaDbDaemon) [$($toolchain.MariaDbSource)]"
@@ -309,7 +315,7 @@ if (-not $toolchain.MariaDbClient) {
         -Status 'FAIL' `
         -Value 'Missing (mariadb.exe / mysql.exe)' `
         -Required 'mariadb.exe / mysql.exe' `
-        -Remediation 'Ensure MariaDB bin directory (D:\learn-data\tools\mariadb\bin) contains mariadb.exe or mysql.exe, or set $env:ESPO_MARIADB_BIN_DIR.'
+        -Remediation "Ensure MariaDB bin directory ($mariaBinHint) contains mariadb.exe or mysql.exe, or set `$env:ESPO_MARIADB_BIN_DIR / `$env:ESPO_QA_TOOLS_ROOT."
 }
 else {
     Add-EnvCheck `
@@ -335,7 +341,7 @@ elseif ($toolchain.MariaDbDaemon) {
         -Status 'WARN' `
         -Value 'mariadb-install-db not found (will fall back to --initialize-insecure)' `
         -Required 'mariadb-install-db.exe / mysql_install_db.exe' `
-        -Remediation 'Verify mariadb-install-db.exe exists in D:\learn-data\tools\mariadb\bin if using MariaDB.'
+        -Remediation "Verify mariadb-install-db.exe exists in $mariaBinHint if using MariaDB (or set `$env:ESPO_MARIADB_BIN_DIR / `$env:ESPO_QA_TOOLS_ROOT)."
 }
 
 $robocopyCmd = Get-Command -Name 'robocopy.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -424,7 +430,7 @@ else {
         -Status 'WARN' `
         -Value 'Missing (failure schema dumps disabled)' `
         -Required 'mariadb-dump.exe / mysqldump.exe' `
-        -Remediation 'Ensure mariadb-dump.exe or mysqldump.exe is present in D:\learn-data\tools\mariadb\bin.'
+        -Remediation "Ensure mariadb-dump.exe or mysqldump.exe is present in $mariaBinHint (or set `$env:ESPO_MARIADB_BIN_DIR / `$env:ESPO_QA_TOOLS_ROOT)."
 }
 
 # 4. Windows Tester.php POSIX helper (rm/cp)

@@ -223,15 +223,20 @@ function Test-VcBaseFailureProof {
         [string]$ErrorPattern = ''
     )
 
+    $errorRecords = @($RunResult.Parsed.Failures | Where-Object { $_.kind -eq 'error' })
     $patternMatched = $false
-    if ($AllowError -and -not [string]::IsNullOrWhiteSpace($ErrorPattern)) {
-        foreach ($fi in @($RunResult.Parsed.Failures)) {
-            if ("$($fi.type) $($fi.message)" -match $ErrorPattern) {
-                $patternMatched = $true
-                break
+    if ($AllowError -and -not [string]::IsNullOrWhiteSpace($ErrorPattern) -and $RunResult.Parsed.Errors -gt 0) {
+        if ($errorRecords.Count -gt 0) {
+            $allErrorsMatched = $true
+            foreach ($ei in $errorRecords) {
+                if ("$($ei.type) $($ei.message)" -notmatch $ErrorPattern) {
+                    $allErrorsMatched = $false
+                    break
+                }
             }
+            $patternMatched = $allErrorsMatched
         }
-        if (-not $patternMatched -and $RunResult.OutputExcerpt -match $ErrorPattern) {
+        elseif ($RunResult.OutputExcerpt -match $ErrorPattern) {
             $patternMatched = $true
         }
     }
@@ -241,7 +246,7 @@ function Test-VcBaseFailureProof {
 
     $validBaseFailure = (-not $RunResult.Parsed.ParseError) -and ($RunResult.Parsed.Total -gt 0) -and ($RunResult.ExitCode -ne 0) -and $(
         if ($AllowError) {
-            (($RunResult.Parsed.Failed -gt 0) -and ($RunResult.Parsed.Errors -eq 0)) -or ((($RunResult.Parsed.Failed + $RunResult.Parsed.Errors) -gt 0) -and $patternMatched)
+            (($RunResult.Parsed.Failed -gt 0) -and ($RunResult.Parsed.Errors -eq 0)) -or (($RunResult.Parsed.Errors -gt 0) -and $patternMatched)
         }
         else {
             ($RunResult.Parsed.Failed -gt 0) -and ($RunResult.Parsed.Errors -eq 0)
@@ -454,7 +459,8 @@ function Initialize-VcUnitWorkDir {
         [Parameter(Mandatory = $true)][string]$DestinationDir,
         [Parameter(Mandatory = $true)][string]$RefSha,
         [Parameter(Mandatory = $true)][string]$HeadSha,
-        [string]$TestOverlayRefSha = ''
+        [string]$TestOverlayRefSha = '',
+        [string]$PreserveRelPath = ''
     )
 
     $null = Invoke-QaRobocopy -SourceDir $PackageSourceDir -DestinationDir $DestinationDir -Mirror
@@ -468,6 +474,14 @@ function Initialize-VcUnitWorkDir {
         Copy-Item -LiteralPath $phpunitXmlSrc -Destination (Join-Path $DestinationDir 'phpunit.xml') -Force
     }
 
+    $preserveNorm = ''
+    if (-not [string]::IsNullOrWhiteSpace($PreserveRelPath)) {
+        $preserveNorm = $PreserveRelPath.Trim().Replace('\', '/').TrimEnd('/')
+        while ($preserveNorm.StartsWith('./')) {
+            $preserveNorm = $preserveNorm.Substring(2)
+        }
+    }
+
     $effectiveTestRef = if (-not [string]::IsNullOrWhiteSpace($TestOverlayRefSha)) { $TestOverlayRefSha } else { $RefSha }
     if ($effectiveTestRef -ne $HeadSha) {
         $unitDiffLines = Invoke-VcGit -GitArgs @('diff', '--name-status', '--no-renames', $HeadSha, $effectiveTestRef, '--', 'tests/unit/', 'tests/integration/testClasses/')
@@ -476,9 +490,16 @@ function Initialize-VcUnitWorkDir {
             $up = $ul -split "`t", 2
             if ($up.Count -lt 2) { continue }
             $ust = $up[0].Trim().Substring(0, 1).ToUpperInvariant()
-            $urel = $up[1].Trim()
+            $urel = $up[1].Trim().Replace('\', '/')
             $udest = Join-Path $DestinationDir ($urel -replace '/', '\')
             if ($ust -eq 'D') {
+                if (
+                    -not [string]::IsNullOrWhiteSpace($preserveNorm) -and
+                    ($urel -ieq $preserveNorm -or $urel.StartsWith("$preserveNorm/", [System.StringComparison]::OrdinalIgnoreCase))
+                ) {
+                    Write-VcLog "Preserving local -ReproTestPath '$urel' in isolated unit workdir (not present in $($effectiveTestRef.Substring(0, 10)))." 'DarkGray'
+                    continue
+                }
                 if (Test-Path -LiteralPath $udest -PathType Leaf) { Remove-Item -LiteralPath $udest -Force }
             }
             else {
@@ -693,15 +714,26 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot "Core\$coreSub") $norm "Core/$coreSub integration tests")
         }
 
+        # 3. Cross-cutting QA regression suites (independent so overlapping source paths trigger all relevant suites)
+        if ($norm -match '(^|/)Core/Job/|(^|/)Classes/Jobs/|(^|/)Core/Record/Deleted/|(^|/)Record/User/DeletedRestorer(\.php)?$|(^|/)Core/MassAction/|(^|/)Tools/Stream/Jobs/ControlFollowers(\.php)?$') {
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs & Deleted Restore regression')
+        }
+        if ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|CaseObj)(/|\.php$)|(^|/)Core/Record/Service(\.php)?$') {
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'UserWorkflowSequenceRegressionTest.php') $norm 'QA CRM Workflow Sequence regression')
+        }
+        if ($norm -match '(^|/)Core/ORM/|(^|/)ORM/Repository/|(^|/)Core/Record/Deleted/|(^|/)Hooks/Contact/Accounts(\.php)?$|(^|/)Hooks/Account/') {
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteRegressionTest.php') $norm 'QA Cascade Delete regression')
+        }
+
         if ($matchedAny -eq 0) {
             $unmappedAppCount++
         }
     }
 
-    # Safety fallback: if any application/ files had no specific module mapping, include QaRegression so
-    # an application/ change NEVER runs zero integration checks.
+    # Safety fallback: if any application/ or install/ files had no specific module mapping, include QaRegression so
+    # an application/install change NEVER runs zero integration checks.
     if ($unmappedAppCount -gt 0) {
-        [void](& $addDirFiles $qaRegRoot "($unmappedAppCount unmapped application/ file(s))" 'Safety fallback: QA high-risk regression suite')
+        [void](& $addDirFiles $qaRegRoot "($unmappedAppCount unmapped application/install file(s))" 'Safety fallback: QA high-risk regression suite')
     }
 
     # Also include any existing local integration test files directly touched in the diff.
@@ -1210,6 +1242,24 @@ try {
     Write-VcLog "BaseRef   : $BaseRef ($baseShort) — $baseSubject" 'DarkGray'
     Write-VcLog "TargetRef : $TargetRef ($targetShort) — $targetSubject" 'DarkGray'
 
+    if ($targetSha -eq $headSha) {
+        $prevNativeDirtyCheck = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $wtDirtyLines = @(& git -C $repoRoot -c core.quotepath=false status --porcelain -uall 2>$null | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNativeDirtyCheck
+        }
+        if ($wtDirtyLines.Count -gt 0) {
+            $dirtyPreview = ($wtDirtyLines | Select-Object -First 8 | ForEach-Object { $_.Trim() }) -join ', '
+            if ($wtDirtyLines.Count -gt 8) {
+                $dirtyPreview += ", ... (+$($wtDirtyLines.Count - 8) more)"
+            }
+            Write-VcLog "[WARN] TargetRef '$TargetRef' resolves to HEAD ($targetShort) against a dirty working tree ($($wtDirtyLines.Count) path(s): $dirtyPreview). Uncommitted working-tree files are included in TargetRef test execution (while git diff BaseRef..TargetRef only reflects committed changes)." 'Yellow'
+        }
+    }
+
     # 1. Inspect diff between BaseRef and TargetRef
     $diffRaw = Invoke-VcGit -GitArgs @('diff', '--name-status', '--no-renames', $baseSha, $targetSha)
     $changedAppFiles = [System.Collections.Generic.List[string]]::new()
@@ -1226,7 +1276,7 @@ try {
         $rel = $parts[1].Trim().Replace('\', '/')
         $allChangedEntries.Add([PSCustomObject]@{ Status = $st; Path = $rel })
 
-        if ($rel -match '^application/|^bootstrap\.php$') {
+        if ($rel -match '^application/|^install/|^bootstrap\.php$') {
             $changedAppFiles.Add($rel)
         }
         elseif ($rel -match '^tests/unit/.*Test\.php$' -and $st -ne 'D') {
@@ -1285,13 +1335,25 @@ try {
         $null = Build-QaEspoPackage -RepoRoot $repoRoot -DestinationDir $liveBuildDir
     }
 
-    $phpVersion = ((& $toolchain.PhpBin -r "echo PHP_VERSION;") -join '').Trim()
+    $phpVersion = 'unknown'
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $phpVersionOut = ((& $toolchain.PhpBin -r 'echo PHP_VERSION;' 2>$null) -join '').Trim()
+        if (-not [string]::IsNullOrWhiteSpace($phpVersionOut)) {
+            $phpVersion = $phpVersionOut
+        }
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
     $mariaDbVersion = 'n/a (not required)'
     if ($needsDb) {
         if ($UseExistingDb) {
             $ping = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT 1;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
             if ($ping -ne '1') { throw "Existing MariaDB check failed on ${DbHost}:$DbPort." }
-            Write-VcLog "Using existing MariaDB on ${DbHost}:$DbPort." 'Green'
+            $tzInfo = Assert-QaDbUtcTimeZone -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+            Write-VcLog "Using existing MariaDB on ${DbHost}:$DbPort (time_zone=$($tzInfo.SessionTimeZone), offset=$($tzInfo.OffsetSeconds)s)." 'Green'
         }
         else {
             $mariaDbHandle = Start-QaMariaDb `
@@ -1422,7 +1484,7 @@ try {
     }
     $unitWorkDirPrepared = $false
     if ($needsTargetOverlay -and (-not $SkipUnit -or $changedUnitTests.Count -gt 0 -or $isUnitRepro)) {
-        Initialize-VcUnitWorkDir -PackageSourceDir $liveBuildDir -DestinationDir $unitWorkDir -RefSha $targetSha -HeadSha $headSha -TestOverlayRefSha $targetSha
+        Initialize-VcUnitWorkDir -PackageSourceDir $liveBuildDir -DestinationDir $unitWorkDir -RefSha $targetSha -HeadSha $headSha -TestOverlayRefSha $targetSha -PreserveRelPath $(if ($isUnitRepro) { $reproRelPath } else { '' })
         if ($isUnitRepro -and $reproExportedFromTarget -and -not [string]::IsNullOrWhiteSpace($reproRelPath)) {
             if ($reproTargetObjType -eq 'blob') {
                 Export-VcGitBlob -GitSpec "${targetSha}:${reproRelPath}" -DestinationPath (Join-Path $unitWorkDir ($reproRelPath -replace '/', '\'))
@@ -1777,7 +1839,7 @@ try {
                         }
                     }
                     else {
-                        Initialize-VcUnitWorkDir -PackageSourceDir $liveBuildDir -DestinationDir $unitWorkDir -RefSha $baseSha -HeadSha $headSha -TestOverlayRefSha $targetSha
+                        Initialize-VcUnitWorkDir -PackageSourceDir $liveBuildDir -DestinationDir $unitWorkDir -RefSha $baseSha -HeadSha $headSha -TestOverlayRefSha $targetSha -PreserveRelPath $(if ($isUnitRepro) { $reproRelPath } else { '' })
                         $unitWorkDirPrepared = $true
                     }
                 }
@@ -1863,6 +1925,10 @@ try {
                 }
 
                 if ($ProveNewTestsFailOnBase) {
+                    $targetTotalByFile = @{}
+                    foreach ($nrItem in $newTestsTargetResults) {
+                        $targetTotalByFile["$($nrItem.Kind):$($nrItem.File)"] = [int]$nrItem.Total
+                    }
                     for ($uIdx = 0; $uIdx -lt $changedUnitTests.Count; $uIdx++) {
                         $uRel = $changedUnitTests[$uIdx]
                         $lbl = "u$($uIdx + 1)-$([System.IO.Path]::GetFileNameWithoutExtension($uRel))"
@@ -1874,31 +1940,39 @@ try {
                             $rb = Invoke-VcPhpUnitSingle -Label "base-unit-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($uFile) -JunitPath (Join-Path $runDir "junit-base-unit-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -ExtraPhpArgs $extraPhpArgs
                         }
                         $uProof = Test-VcBaseFailureProof -RunResult $rb -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
+                        $uTargetTotal = if ($targetTotalByFile.ContainsKey("unit:$uRel")) { [int]$targetTotalByFile["unit:$uRel"] } else { 0 }
+                        $uCountParity = (-not $rb.Parsed.ParseError) -and ($rb.Parsed.Total -gt 0) -and ($rb.Parsed.Total -eq $uTargetTotal)
                         $newTestsBaseResults.Add([PSCustomObject]@{
                             Kind                = 'unit'
                             File                = $uRel
                             FailedOnBase        = $uProof.ValidBaseFailure
                             ErrorsOnlyOnBase    = $uProof.ErrorsOnlyOnBase
+                            HasUnexpectedErrors = $uProof.HasUnexpectedErrors
                             ErrorPatternMatched = $uProof.ErrorPatternMatched
                             ParseError          = $rb.Parsed.ParseError
                             Failed              = $rb.Parsed.Failed
                             Errors              = $rb.Parsed.Errors
                             Total               = $rb.Parsed.Total
+                            TargetTotal         = $uTargetTotal
+                            CountParity         = $uCountParity
                             ElapsedSec          = $rb.ElapsedSec
                         })
-                        $uStatusNote = if ($uProof.ValidBaseFailure) {
+                        $uStatusNote = if ($rb.Parsed.ParseError) {
+                            'REJECTED (JUnit parse error on BaseRef)'
+                        }
+                        elseif ($uProof.ValidBaseFailure) {
                             'VALID BEFORE-PROOF'
                         }
                         elseif ($uProof.ErrorsOnlyOnBase) {
                             'REJECTED (errors-only on BaseRef; bootstrap/missing-class crash not counted)'
                         }
                         elseif ($uProof.HasUnexpectedErrors) {
-                            'REJECTED (unexpected errors on BaseRef; pass -AllowUnfixedError -ExpectedErrorPattern if expected)'
+                            'REJECTED (unexpected errors on BaseRef; pass -AllowUnfixedError -ExpectedErrorPattern matching all errors if expected)'
                         }
                         else {
                             'NO VALID FAILURE'
                         }
-                        Write-VcLog "  [base new-unit] ${uRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), total=$($rb.Parsed.Total) -> $uStatusNote ($($rb.ElapsedSec)s)" $(if ($uProof.ValidBaseFailure) { 'Green' } elseif ($uProof.ErrorsOnlyOnBase -or $uProof.HasUnexpectedErrors) { 'Red' } else { 'Yellow' })
+                        Write-VcLog "  [base new-unit] ${uRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), total=$($rb.Parsed.Total)/$uTargetTotal (parity=$uCountParity) -> $uStatusNote ($($rb.ElapsedSec)s)" $(if ($uProof.ValidBaseFailure) { 'Green' } elseif ($rb.Parsed.ParseError -or $uProof.ErrorsOnlyOnBase -or $uProof.HasUnexpectedErrors) { 'Red' } else { 'Yellow' })
                     }
                     for ($iIdx = 0; $iIdx -lt $exportedIntegFiles.Count; $iIdx++) {
                         $iFile = $exportedIntegFiles[$iIdx]
@@ -1907,40 +1981,76 @@ try {
                         $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
                         $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($iFile) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -DbNameForRun $TestDbName -InstallPathForRun 'build/test' -ConfigPathForRun (Join-Path $runDir "integration-config-base-$lbl.php") -ExtraPhpArgs $extraPhpArgs
                         $iProof = Test-VcBaseFailureProof -RunResult $rb -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
+                        $iTargetTotal = if ($targetTotalByFile.ContainsKey("integration:$iRel")) { [int]$targetTotalByFile["integration:$iRel"] } else { 0 }
+                        $iCountParity = (-not $rb.Parsed.ParseError) -and ($rb.Parsed.Total -gt 0) -and ($rb.Parsed.Total -eq $iTargetTotal)
                         $newTestsBaseResults.Add([PSCustomObject]@{
                             Kind                = 'integration'
                             File                = $iRel
                             FailedOnBase        = $iProof.ValidBaseFailure
                             ErrorsOnlyOnBase    = $iProof.ErrorsOnlyOnBase
+                            HasUnexpectedErrors = $iProof.HasUnexpectedErrors
                             ErrorPatternMatched = $iProof.ErrorPatternMatched
                             ParseError          = $rb.Parsed.ParseError
                             Failed              = $rb.Parsed.Failed
                             Errors              = $rb.Parsed.Errors
                             Total               = $rb.Parsed.Total
+                            TargetTotal         = $iTargetTotal
+                            CountParity         = $iCountParity
                             ElapsedSec          = $rb.ElapsedSec
                         })
-                        $iStatusNote = if ($iProof.ValidBaseFailure) {
+                        $iStatusNote = if ($rb.Parsed.ParseError) {
+                            'REJECTED (JUnit parse error on BaseRef)'
+                        }
+                        elseif ($iProof.ValidBaseFailure) {
                             'VALID BEFORE-PROOF'
                         }
                         elseif ($iProof.ErrorsOnlyOnBase) {
                             'REJECTED (errors-only on BaseRef; bootstrap/missing-class crash not counted)'
                         }
                         elseif ($iProof.HasUnexpectedErrors) {
-                            'REJECTED (unexpected errors on BaseRef; pass -AllowUnfixedError -ExpectedErrorPattern if expected)'
+                            'REJECTED (unexpected errors on BaseRef; pass -AllowUnfixedError -ExpectedErrorPattern matching all errors if expected)'
                         }
                         else {
                             'NO VALID FAILURE'
                         }
-                        Write-VcLog "  [base new-integ] ${iRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), total=$($rb.Parsed.Total) -> $iStatusNote ($($rb.ElapsedSec)s)" $(if ($iProof.ValidBaseFailure) { 'Green' } elseif ($iProof.ErrorsOnlyOnBase -or $iProof.HasUnexpectedErrors) { 'Red' } else { 'Yellow' })
+                        Write-VcLog "  [base new-integ] ${iRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), total=$($rb.Parsed.Total)/$iTargetTotal (parity=$iCountParity) -> $iStatusNote ($($rb.ElapsedSec)s)" $(if ($iProof.ValidBaseFailure) { 'Green' } elseif ($rb.Parsed.ParseError -or $iProof.ErrorsOnlyOnBase -or $iProof.HasUnexpectedErrors) { 'Red' } else { 'Yellow' })
                     }
-                    if ($newTestsBaseResults.Count -gt 0 -and (@($newTestsBaseResults | Where-Object { $_.FailedOnBase }).Count -eq 0)) {
-                        $reproSectionPass = $false
-                        $errOnlyCount = @($newTestsBaseResults | Where-Object { $_.ErrorsOnlyOnBase }).Count
-                        $errHint = if ($errOnlyCount -gt 0 -and -not $AllowUnfixedError) {
-                            " ($errOnlyCount file(s) had errors-only on BaseRef — pass -AllowUnfixedError -ExpectedErrorPattern <regex> only when an uncaught exception is the genuine unfixed bug.)"
+                    if ($newTestsBaseResults.Count -gt 0) {
+                        $validBaseFiles = @($newTestsBaseResults | Where-Object { $_.FailedOnBase })
+                        $parseErrFiles = @($newTestsBaseResults | Where-Object { $_.ParseError })
+                        $unmatchedErrOnlyFiles = @($newTestsBaseResults | Where-Object { $_.ErrorsOnlyOnBase -and -not ($AllowUnfixedError -and $_.ErrorPatternMatched) })
+                        $unexpectedErrFiles = @($newTestsBaseResults | Where-Object { $_.HasUnexpectedErrors })
+                        $countMismatchFiles = @($newTestsBaseResults | Where-Object { -not $_.CountParity })
+
+                        if ($countMismatchFiles.Count -gt 0) {
+                            $mmList = ($countMismatchFiles | ForEach-Object { "$($_.File) (base=$($_.Total) vs target=$($_.TargetTotal))" }) -join ', '
+                            Write-VcLog "  [BEFORE-PROOF] WARN: Test count parity mismatch on BaseRef ($baseShort): $mmList" 'Yellow'
                         }
-                        else { '' }
-                        Write-VcLog "  [BEFORE-PROOF] FAIL: -ProveNewTestsFailOnBase was set, but none of the new/modified tests produced a valid assertion failure on BaseRef ($baseShort).$errHint" 'Red'
+                        if ($parseErrFiles.Count -gt 0) {
+                            $reproSectionPass = $false
+                            $peList = ($parseErrFiles | ForEach-Object { $_.File }) -join ', '
+                            Write-VcLog "  [BEFORE-PROOF] FAIL: JUnit ParseError on BaseRef ($baseShort) for modified test file(s): $peList" 'Red'
+                        }
+                        if ($unmatchedErrOnlyFiles.Count -gt 0) {
+                            $reproSectionPass = $false
+                            $eoList = ($unmatchedErrOnlyFiles | ForEach-Object { $_.File }) -join ', '
+                            $errHint = if (-not $AllowUnfixedError) {
+                                ' Pass -AllowUnfixedError -ExpectedErrorPattern <regex> only when an uncaught exception is the genuine unfixed bug.'
+                            }
+                            else {
+                                ' Every error record must match -ExpectedErrorPattern.'
+                            }
+                            Write-VcLog "  [BEFORE-PROOF] FAIL: ErrorsOnlyOnBase detected on BaseRef ($baseShort) for modified test file(s): $eoList.$errHint" 'Red'
+                        }
+                        elseif ($unexpectedErrFiles.Count -gt 0) {
+                            $reproSectionPass = $false
+                            $ueList = ($unexpectedErrFiles | ForEach-Object { $_.File }) -join ', '
+                            Write-VcLog "  [BEFORE-PROOF] FAIL: Unmatched PHPUnit error(s) on BaseRef ($baseShort) for modified test file(s): $ueList." 'Red'
+                        }
+                        if ($validBaseFiles.Count -eq 0) {
+                            $reproSectionPass = $false
+                            Write-VcLog "  [BEFORE-PROOF] FAIL: -ProveNewTestsFailOnBase was set, but none of the new/modified tests produced a valid failure on BaseRef ($baseShort)." 'Red'
+                        }
                     }
                 }
             }
@@ -2048,10 +2158,10 @@ try {
         if ($newTestsBaseResults.Count -gt 0) {
             $null = $sb.AppendLine('### Added / Modified Test Files on BaseRef (`-ProveNewTestsFailOnBase`)')
             $null = $sb.AppendLine('')
-            $null = $sb.AppendLine('| Kind | Test File | Valid Fail On Base | ErrorsOnlyOnBase | Failed | Errors | Total | Time (s) |')
-            $null = $sb.AppendLine('| --- | --- | :---: | :---: | ---: | ---: | ---: | ---: |')
+            $null = $sb.AppendLine('| Kind | Test File | Valid Fail On Base | ErrorsOnlyOnBase | ParseError | CountParity | Failed | Errors | Base / Target Total | Time (s) |')
+            $null = $sb.AppendLine('| --- | --- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: |')
             foreach ($br in $newTestsBaseResults) {
-                $null = $sb.AppendLine("| $($br.Kind) | ``$($br.File)`` | $(if ($br.FailedOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ErrorsOnlyOnBase) { 'YES' } else { 'NO' }) | $($br.Failed) | $($br.Errors) | $($br.Total) | $($br.ElapsedSec) |")
+                $null = $sb.AppendLine("| $($br.Kind) | ``$($br.File)`` | $(if ($br.FailedOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ErrorsOnlyOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ParseError) { 'YES' } else { 'NO' }) | $(if ($br.CountParity) { 'YES' } else { 'NO' }) | $($br.Failed) | $($br.Errors) | $($br.Total) / $($br.TargetTotal) | $($br.ElapsedSec) |")
             }
             $null = $sb.AppendLine('')
         }
