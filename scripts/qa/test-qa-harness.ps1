@@ -22,6 +22,9 @@
       T14 (W7-4):       MultiProcessConcurrentWriteRegressionTest PSR-4 ConcurrentWorker resolution under TargetRef overlay
       T15 (W7-5):       http-smoke.ps1 negative auth/ACL response body non-leakage & S4a DB non-persistence check
       T16 (W7-6):       verify-change.ps1 Parse-VcJunitXml XML root-element validation (rejects non-JUnit XML)
+      T17..T28:         Wave-8..10 ref-isolation, DB requirements, router/install contracts, BUG_SOURCE_FILES parity
+      T29 (W11-1):      http-smoke.ps1 own-level ACL controls, run-scoped names & non-silent external cleanup
+      T30 (W11-2):      verify-repro.ps1 application/install/bootstrap overlay + dirty scrub & verify-change.ps1 phpunit.xml/install sync
 #>
 [CmdletBinding()]
 param(
@@ -940,28 +943,34 @@ try {
     $noBcFullRes = & $invokeCheckEnvJson @('-d', 'disable_functions=bcadd,bcsub,bccomp')
     $noFtRes = & $invokeCheckEnvJson @('-d', 'disable_functions=imagettftext')
     $noPngRes = & $invokeCheckEnvJson @('-d', 'disable_functions=imagepng')
+    $noCurlExecRes = & $invokeCheckEnvJson @('-d', 'disable_functions=curl_exec')
+    $noCurlInitRes = & $invokeCheckEnvJson @('-d', 'disable_functions=curl_init')
 
     $normCap = @($normRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
     $noBcCap = @($noBcRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
     $noBcFullCap = @($noBcFullRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
     $noFtCap = @($noFtRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
     $noPngCap = @($noPngRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $noCurlExecCap = @($noCurlExecRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $noCurlInitCap = @($noCurlInitRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
 
     $normOk = ($normRes.ExitCode -eq 0) -and [bool]$normRes.Json.ok -and ($null -ne $normCap) -and ($normCap.status -eq 'PASS')
     $noBcFailed = ($noBcRes.ExitCode -ne 0) -and (-not [bool]$noBcRes.Json.ok) -and ($null -ne $noBcCap) -and ($noBcCap.status -eq 'FAIL') -and ($noBcCap.value -match 'bcdiv')
     $noBcFullFailed = ($noBcFullRes.ExitCode -ne 0) -and (-not [bool]$noBcFullRes.Json.ok) -and ($null -ne $noBcFullCap) -and ($noBcFullCap.status -eq 'FAIL') -and ($noBcFullCap.value -match 'bcadd') -and ($noBcFullCap.value -match 'bcsub') -and ($noBcFullCap.value -match 'bccomp')
     $noFtFailed = ($noFtRes.ExitCode -ne 0) -and (-not [bool]$noFtRes.Json.ok) -and ($null -ne $noFtCap) -and ($noFtCap.status -eq 'FAIL') -and ($noFtCap.value -match 'imagettftext')
     $noPngFailed = ($noPngRes.ExitCode -ne 0) -and (-not [bool]$noPngRes.Json.ok) -and ($null -ne $noPngCap) -and ($noPngCap.status -eq 'FAIL') -and ($noPngCap.value -match 'imagepng')
+    $noCurlExecFailed = ($noCurlExecRes.ExitCode -ne 0) -and (-not [bool]$noCurlExecRes.Json.ok) -and ($null -ne $noCurlExecCap) -and ($noCurlExecCap.status -eq 'FAIL') -and ($noCurlExecCap.value -match 'curl_exec')
+    $noCurlInitFailed = ($noCurlInitRes.ExitCode -ne 0) -and (-not [bool]$noCurlInitRes.Json.ok) -and ($null -ne $noCurlInitCap) -and ($noCurlInitCap.status -eq 'FAIL') -and ($noCurlInitCap.value -match 'curl_init')
 
-    $ok = $normOk -and $noBcFailed -and $noBcFullFailed -and $noFtFailed -and $noPngFailed
+    $ok = $normOk -and $noBcFailed -and $noBcFullFailed -and $noFtFailed -and $noPngFailed -and $noCurlExecFailed -and $noCurlInitFailed
     Add-HarnessTestResult `
         -Id 'T11-W5-1' `
-        -Name 'check-env.php real bcmath (5 funcs) + GD FreeType/PNG capability enforcement' `
+        -Name 'check-env.php real bcmath (5 funcs) + GD FreeType/PNG + cURL capability enforcement' `
         -Passed $ok `
-        -Detail "normalOk=$normOk, disabledBcdivFails=$noBcFailed, disabledBcaddSubCompFails=$noBcFullFailed, disabledImagettftextFails=$noFtFailed, disabledImagepngFails=$noPngFailed"
+        -Detail "normalOk=$normOk, disabledBcdivFails=$noBcFailed, disabledBcaddSubCompFails=$noBcFullFailed, disabledImagettftextFails=$noFtFailed, disabledImagepngFails=$noPngFailed, disabledCurlExecFails=$noCurlExecFailed, disabledCurlInitFails=$noCurlInitFailed"
 }
 catch {
-    Add-HarnessTestResult -Id 'T11-W5-1' -Name 'check-env.php real bcmath (5 funcs) + GD FreeType/PNG capability enforcement' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T11-W5-1' -Name 'check-env.php real bcmath (5 funcs) + GD FreeType/PNG + cURL capability enforcement' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------
@@ -1245,14 +1254,14 @@ try {
         $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-QaSmokeCheck'
     }, $true))
     $smokeCallTexts = @($smokeCalls | ForEach-Object { $_.Extent.Text })
-    $hasS4aVerify = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4a-verify'" -and $_ -match 'Forbidden%20Acct' }).Count -ge 1
+    $hasS4aVerify = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4a-verify'" -and ($_ -match 'forbiddenAcctName' -or $_ -match 'Forbidden%20Acct') }).Count -ge 1
     $hasS4ePutDeny = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4e'" -and $_ -match "-Method\s+'PUT'" -and $_ -match 'Test-QaSmokeDeniedResponse' }).Count -ge 1
-    $hasS4eVerify = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4e-verify'" -and $_ -match 'Admin Owned Smoke' }).Count -ge 1
+    $hasS4eVerify = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4e-verify'" -and ($_ -match '\$adminAcctName' -or $_ -match 'Admin Owned Smoke') }).Count -ge 1
     $hasS4fDelDeny = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4f'" -and $_ -match "-Method\s+'DELETE'" -and $_ -match 'Test-QaSmokeDeniedResponse' }).Count -ge 1
-    $hasS4fVerify = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4f-verify'" -and $_ -match 'Admin Owned Smoke' }).Count -ge 1
+    $hasS4fVerify = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4f-verify'" -and ($_ -match '\$adminAcctName' -or $_ -match 'Admin Owned Smoke') }).Count -ge 1
     $hasS4gExportDeny = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4g'" -and $_ -match '/api/v1/Export' -and $_ -match 'Test-QaSmokeDeniedResponse' }).Count -ge 1
     $hasS5dFileDeny = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S5d'" -and $_ -match '/api/v1/Attachment/file/' -and $_ -match 'Test-QaSmokeDeniedResponse' }).Count -ge 1
-    $s4dChecksRealName = (@($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4d'" -and $_ -match "-ForbiddenLiterals\s+@\(\`$acctId,\s*'QA Smoke Corp'\)" }).Count -ge 1) `
+    $s4dChecksRealName = (@($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4d'" -and $_ -match "-ForbiddenLiterals\s+@\(\`$acctId,\s*(\`$smokeAcctName|'QA Smoke Corp')\)" }).Count -ge 1) `
         -and (@($httpSmokeAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -eq 'Smoke Updated' }, $true)).Count -eq 0)
 
     $ok = ($null -ne $fnAst) -and $helperOk -and ($wiredCount -ge 11) -and $hasS4aVerify -and $s4dChecksRealName `
@@ -1538,6 +1547,8 @@ $base = [
     'col' => 'utf8mb4_unicode_ci',
     'max_packet' => 67108864,
     'innoDbSupport' => 'DEFAULT',
+    'sql_mode' => 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION',
+    'grants' => ["GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION"],
 ];
 $run = static function (array $override) use ($base): array {
     $res = evaluateLiveDbRequirements(array_merge($base, $override), 'D:\\tools\\mariadb');
@@ -1560,6 +1571,15 @@ echo json_encode([
     'nonUtcEmptyOffset' => $run(['tz' => '+08:00', 'tz_diff' => '08:00:00', 'tz_offset_sec' => '']),
     'smallPkt' => $run(['max_packet' => 4194304]),
     'noInno' => $run(['innoDbSupport' => 'NO']),
+    'ansiQuotes' => $run(['sql_mode' => 'STRICT_TRANS_TABLES,ANSI_QUOTES']),
+    'noBackslash' => $run(['sql_mode' => 'NO_BACKSLASH_ESCAPES']),
+    'goodSqlMode' => $run(['sql_mode' => 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION']),
+    'grantSelectOnly' => $run(['grants' => ["GRANT SELECT ON *.* TO 'qa'@'localhost'"]]),
+    'grantCreateUser' => $run(['grants' => ["GRANT CREATE USER ON *.* TO 'qa'@'localhost'"]]),
+    'grantSplitCreateDrop' => $run(['grants' => ["GRANT CREATE ON *.* TO 'qa'@'localhost'", "GRANT DROP ON *.* TO 'qa'@'localhost'"]]),
+    'grantWildcardQa' => $run(['grants' => ["GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO 'qa'@'localhost'"]]),
+    'grantOtherDb' => $run(['grants' => ["GRANT ALL PRIVILEGES ON `other_db`.* TO 'qa'@'localhost'"]]),
+    'grantEmpty' => $run(['grants' => []]),
 ]);
 '@ | Set-Content -LiteralPath $probeDbEvalPhp -Encoding UTF8
 
@@ -1577,25 +1597,41 @@ echo json_encode([
             if ($s19 -ge 0 -and $e19 -gt $s19) {
                 $dbRes19 = $raw19.Substring($s19, $e19 - $s19 + 1) | ConvertFrom-Json
                 if ($dbRes19.PSObject.Properties['exists'] -and [bool]$dbRes19.exists) {
-                    $allGoodMaria = ($dbRes19.goodMaria.'Live Database Version' -eq 'PASS') `
-                        -and ($dbRes19.goodMaria.'Live Database Charset' -eq 'PASS') `
-                        -and ($dbRes19.goodMaria.'Live Database Timezone' -eq 'PASS') `
-                        -and ($dbRes19.goodMaria.'Live Database Max Allowed Packet' -eq 'PASS') `
-                        -and ($dbRes19.goodMaria.'Live Database InnoDB Engine' -eq 'PASS')
-                    $allGoodMysql = ($dbRes19.goodMysql.'Live Database Version' -eq 'PASS') `
-                        -and ($dbRes19.goodMysql.'Live Database Max Allowed Packet' -eq 'PASS') `
-                        -and ($dbRes19.goodMysql.'Live Database InnoDB Engine' -eq 'PASS')
-                    $good2PartOk = ($dbRes19.goodMaria2Part.'Live Database Version' -eq 'PASS') `
-                        -and ($dbRes19.goodMysql2Part.'Live Database Version' -eq 'PASS')
-                    $oldMariaFail = ($dbRes19.oldMaria.'Live Database Version' -eq 'FAIL')
-                    $oldMysqlFail = ($dbRes19.oldMysql.'Live Database Version' -eq 'FAIL')
-                    $latin1Fail = ($dbRes19.latin1.'Live Database Charset' -eq 'FAIL')
-                    $nonUtcFail = ($dbRes19.nonUtc.'Live Database Timezone' -eq 'FAIL') `
-                        -and ($dbRes19.nonUtcEmptyOffset.'Live Database Timezone' -eq 'FAIL')
-                    $smallPktFail = ($dbRes19.smallPkt.'Live Database Max Allowed Packet' -eq 'FAIL')
-                    $noInnoFail = ($dbRes19.noInno.'Live Database InnoDB Engine' -eq 'FAIL')
-                    $liveDbEvalOk = $allGoodMaria -and $allGoodMysql -and $good2PartOk -and $oldMariaFail -and $oldMysqlFail -and $latin1Fail -and $nonUtcFail -and $smallPktFail -and $noInnoFail
-                    $liveDbDetail = "goodMaria=$allGoodMaria, goodMysql=$allGoodMysql, good2Part=$good2PartOk, oldMariaFail=$oldMariaFail, oldMysqlFail=$oldMysqlFail, latin1Fail=$latin1Fail, nonUtcFail=$nonUtcFail, smallPktFail=$smallPktFail, noInnoFail=$noInnoFail"
+                    $getMapVal = {
+                        param($obj, [string]$key)
+                        if ($null -ne $obj -and $obj.PSObject.Properties[$key]) { return [string]$obj.$key }
+                        return ''
+                    }
+                    $allGoodMaria = (& $getMapVal $dbRes19.goodMaria 'Live Database Version') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.goodMaria 'Live Database Charset') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.goodMaria 'Live Database Timezone') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.goodMaria 'Live Database Max Allowed Packet') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.goodMaria 'Live Database InnoDB Engine') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.goodMaria 'Live Database SQL Mode') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.goodMaria 'Live Database CREATE/DROP Privileges') -eq 'PASS'
+                    $allGoodMysql = (& $getMapVal $dbRes19.goodMysql 'Live Database Version') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.goodMysql 'Live Database Max Allowed Packet') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.goodMysql 'Live Database InnoDB Engine') -eq 'PASS'
+                    $good2PartOk = (& $getMapVal $dbRes19.goodMaria2Part 'Live Database Version') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.goodMysql2Part 'Live Database Version') -eq 'PASS'
+                    $oldMariaFail = (& $getMapVal $dbRes19.oldMaria 'Live Database Version') -eq 'FAIL'
+                    $oldMysqlFail = (& $getMapVal $dbRes19.oldMysql 'Live Database Version') -eq 'FAIL'
+                    $latin1Fail = (& $getMapVal $dbRes19.latin1 'Live Database Charset') -eq 'FAIL'
+                    $nonUtcFail = (& $getMapVal $dbRes19.nonUtc 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.nonUtcEmptyOffset 'Live Database Timezone') -eq 'FAIL'
+                    $smallPktFail = (& $getMapVal $dbRes19.smallPkt 'Live Database Max Allowed Packet') -eq 'FAIL'
+                    $noInnoFail = (& $getMapVal $dbRes19.noInno 'Live Database InnoDB Engine') -eq 'FAIL'
+                    $sqlModeOk = ((& $getMapVal $dbRes19.ansiQuotes 'Live Database SQL Mode') -eq 'FAIL') `
+                        -and ((& $getMapVal $dbRes19.noBackslash 'Live Database SQL Mode') -eq 'FAIL') `
+                        -and ((& $getMapVal $dbRes19.goodSqlMode 'Live Database SQL Mode') -eq 'PASS')
+                    $grantsOk = ((& $getMapVal $dbRes19.grantSelectOnly 'Live Database CREATE/DROP Privileges') -eq 'FAIL') `
+                        -and ((& $getMapVal $dbRes19.grantCreateUser 'Live Database CREATE/DROP Privileges') -eq 'FAIL') `
+                        -and ((& $getMapVal $dbRes19.grantSplitCreateDrop 'Live Database CREATE/DROP Privileges') -eq 'PASS') `
+                        -and ((& $getMapVal $dbRes19.grantWildcardQa 'Live Database CREATE/DROP Privileges') -eq 'PASS') `
+                        -and ((& $getMapVal $dbRes19.grantOtherDb 'Live Database CREATE/DROP Privileges') -eq 'FAIL') `
+                        -and ((& $getMapVal $dbRes19.grantEmpty 'Live Database CREATE/DROP Privileges') -eq 'FAIL')
+                    $liveDbEvalOk = $allGoodMaria -and $allGoodMysql -and $good2PartOk -and $oldMariaFail -and $oldMysqlFail -and $latin1Fail -and $nonUtcFail -and $smallPktFail -and $noInnoFail -and $sqlModeOk -and $grantsOk
+                    $liveDbDetail = "goodMaria=$allGoodMaria, goodMysql=$allGoodMysql, good2Part=$good2PartOk, oldMariaFail=$oldMariaFail, oldMysqlFail=$oldMysqlFail, latin1Fail=$latin1Fail, nonUtcFail=$nonUtcFail, smallPktFail=$smallPktFail, noInnoFail=$noInnoFail, sqlMode=$sqlModeOk, grants=$grantsOk"
                 }
             }
         }
@@ -1608,6 +1644,9 @@ echo json_encode([
     $winDocT19 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
     $docsAligned = ($qaDocT19 -match 'max_allowed_packet') -and ($qaDocT19 -match 'InnoDB') `
         -and ($winDocT19 -match 'max_allowed_packet') -and ($winDocT19 -match 'InnoDB') `
+        -and ($qaDocT19 -match 'ANSI_QUOTES') -and ($qaDocT19 -match 'NO_BACKSLASH_ESCAPES') `
+        -and ($winDocT19 -match 'ANSI_QUOTES') -and ($winDocT19 -match 'NO_BACKSLASH_ESCAPES') `
+        -and ($qaDocT19 -match 'curl_exec') -and ($winDocT19 -match 'curl_exec') `
         -and ($qaDocT19 -match 'Assert-QaDbRequirements') -and ($qaDocT19 -notmatch 'Assert-QaDbUtcTimeZone') `
         -and ($winDocT19 -match 'Assert-QaDbRequirements') -and ($winDocT19 -notmatch 'Assert-QaDbUtcTimeZone') `
         -and ($qaDocT19 -match 'build/test-<DbPort>-p<PID>') -and ($qaDocT19 -match 'build/repro-live-<DbPort>-p<PID>') `
@@ -2041,9 +2080,15 @@ catch {
 try {
     $hasReqFn = $null -ne (Get-Command -Name 'Assert-QaDbRequirements' -ErrorAction SilentlyContinue)
     $hasValFn = $null -ne (Get-Command -Name 'Test-QaDbRequirementsValues' -ErrorAction SilentlyContinue)
+    $hasGrantFn = $null -ne (Get-Command -Name 'Test-QaDbCreateDropGrants' -ErrorAction SilentlyContinue)
     $valOk = $false
+    $grantOk = $false
     $valDetail = 'Test-QaDbRequirementsValues not found'
     if ($hasValFn) {
+        $valCmd = Get-Command -Name 'Test-QaDbRequirementsValues' -ErrorAction Stop
+        $hasSqlModeParam = $valCmd.Parameters.ContainsKey('SqlMode')
+        $hasGrantLinesParam = $valCmd.Parameters.ContainsKey('GrantLines')
+
         $vGoodMaria = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
         $vGoodMaria2Part = Test-QaDbRequirementsValues -VersionRaw '10.6-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
         $vGoodMysql = Test-QaDbRequirementsValues -VersionRaw '8.0.36' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'YES'
@@ -2053,8 +2098,28 @@ try {
         $vLatin1 = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'latin1' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
         $vSmallPkt = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 4194304 -InnoDbSupport 'DEFAULT'
         $vNoInno = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'NO'
-        $valOk = $vGoodMaria.Ok -and $vGoodMaria2Part.Ok -and $vGoodMysql.Ok -and $vGoodMysql2Part.Ok -and (-not $vOldVer.Ok) -and (-not $vNonUtc.Ok) -and (-not $vLatin1.Ok) -and (-not $vSmallPkt.Ok) -and (-not $vNoInno.Ok)
-        $valDetail = "maria=$($vGoodMaria.Ok), maria2Part=$($vGoodMaria2Part.Ok), mysql=$($vGoodMysql.Ok), mysql2Part=$($vGoodMysql2Part.Ok), oldVerFail=$(-not $vOldVer.Ok), nonUtcFail=$(-not $vNonUtc.Ok), latin1Fail=$(-not $vLatin1.Ok), smallPktFail=$(-not $vSmallPkt.Ok), noInnoFail=$(-not $vNoInno.Ok)"
+
+        $sqlModeGrantOk = $false
+        if ($hasSqlModeParam -and $hasGrantLinesParam) {
+            $vGoodModeGrant = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION' -GrantLines @("GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION")
+            $vAnsiQuotes = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_TRANS_TABLES,ANSI_QUOTES'
+            $vNoBackslash = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'NO_BACKSLASH_ESCAPES'
+            $vSelectOnly = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -GrantLines @("GRANT SELECT ON *.* TO 'qa'@'localhost'")
+            $sqlModeGrantOk = $vGoodModeGrant.Ok -and (-not $vAnsiQuotes.Ok) -and (-not $vNoBackslash.Ok) -and (-not $vSelectOnly.Ok)
+        }
+
+        $valOk = $vGoodMaria.Ok -and $vGoodMaria2Part.Ok -and $vGoodMysql.Ok -and $vGoodMysql2Part.Ok -and (-not $vOldVer.Ok) -and (-not $vNonUtc.Ok) -and (-not $vLatin1.Ok) -and (-not $vSmallPkt.Ok) -and (-not $vNoInno.Ok) -and $sqlModeGrantOk
+        $valDetail = "maria=$($vGoodMaria.Ok), maria2Part=$($vGoodMaria2Part.Ok), mysql=$($vGoodMysql.Ok), mysql2Part=$($vGoodMysql2Part.Ok), oldVerFail=$(-not $vOldVer.Ok), nonUtcFail=$(-not $vNonUtc.Ok), latin1Fail=$(-not $vLatin1.Ok), smallPktFail=$(-not $vSmallPkt.Ok), noInnoFail=$(-not $vNoInno.Ok), sqlModeGrant=$sqlModeGrantOk"
+    }
+    if ($hasGrantFn) {
+        $gAll = Test-QaDbCreateDropGrants -GrantLines @("GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION")
+        $gSelect = Test-QaDbCreateDropGrants -GrantLines @("GRANT SELECT ON *.* TO 'qa'@'localhost'")
+        $gCreateUser = Test-QaDbCreateDropGrants -GrantLines @("GRANT CREATE USER ON *.* TO 'qa'@'localhost'")
+        $gSplit = Test-QaDbCreateDropGrants -GrantLines @("GRANT CREATE ON *.* TO 'qa'@'localhost'", "GRANT DROP ON *.* TO 'qa'@'localhost'")
+        $gWild = Test-QaDbCreateDropGrants -GrantLines @('GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO ''qa''@''localhost''')
+        $gOther = Test-QaDbCreateDropGrants -GrantLines @('GRANT ALL PRIVILEGES ON `other_db`.* TO ''qa''@''localhost''')
+        $gEmpty = Test-QaDbCreateDropGrants -GrantLines @()
+        $grantOk = $gAll -and (-not $gSelect) -and (-not $gCreateUser) -and $gSplit -and $gWild -and (-not $gOther) -and (-not $gEmpty)
     }
 
     $missingReqCallers = [System.Collections.Generic.List[string]]::new()
@@ -2069,12 +2134,12 @@ try {
         }
     }
 
-    $ok = $hasReqFn -and $hasValFn -and $valOk -and ($missingReqCallers.Count -eq 0)
+    $ok = $hasReqFn -and $hasValFn -and $hasGrantFn -and $valOk -and $grantOk -and ($missingReqCallers.Count -eq 0)
     Add-HarnessTestResult `
         -Id 'T24-W9-5' `
-        -Name 'Assert-QaDbRequirements enforced on -UseExistingDb across all 5 MariaDB scripts' `
+        -Name 'Assert-QaDbRequirements (incl. sql_mode & CREATE/DROP grants) enforced across all 5 MariaDB scripts' `
         -Passed $ok `
-        -Detail "$valDetail; missingCallers=[$($missingReqCallers -join ', ')]"
+        -Detail "$valDetail, grantHelper=$grantOk; missingCallers=[$($missingReqCallers -join ', ')]"
 }
 catch {
     Add-HarnessTestResult -Id 'T24-W9-5' -Name 'Assert-QaDbRequirements enforced on -UseExistingDb across all 5 MariaDB scripts' -Passed $false -Detail $_.Exception.Message
@@ -2419,6 +2484,257 @@ echo json_encode($map);
 }
 catch {
     Add-HarnessTestResult -Id 'T28-W10-4' -Name '100% parity between verify-live-bugs.php BUG_SOURCE_FILES and verify-change.ps1 Resolve-VcImpactMapping' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T29 (W11-1): http-smoke.ps1 non-silent external cleanup (real HttpListener), own-level ACL & run-scoped names
+# ---------------------------------------------------------------------------
+try {
+    $httpSmokePath29 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+    $fnCleanupItems = Get-AstFunctionDefinition -ScriptPath $httpSmokePath29 -FunctionName 'Invoke-QaExternalCleanupItems'
+    $fnApiReq = Get-AstFunctionDefinition -ScriptPath $httpSmokePath29 -FunctionName 'Invoke-QaApiRequest'
+    $fnHdrVal = Get-AstFunctionDefinition -ScriptPath $httpSmokePath29 -FunctionName 'Get-QaHeaderValue'
+
+    $cleanupHttpOk = $false
+    $cleanupHttpDetail = 'Invoke-QaExternalCleanupItems not found'
+    if ($null -ne $fnCleanupItems -and $null -ne $fnApiReq -and $null -ne $fnHdrVal) {
+        $tcpProbe = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        $tcpProbe.Start()
+        $freePort = ([System.Net.IPEndPoint]$tcpProbe.LocalEndpoint).Port
+        $tcpProbe.Stop()
+
+        $listener = [System.Net.HttpListener]::new()
+        $listener.Prefixes.Add("http://127.0.0.1:$freePort/")
+        $listener.Start()
+
+        $bgPs = [powershell]::Create()
+        $bgHandle = $null
+        try {
+            $null = $bgPs.AddScript({
+                param([System.Net.HttpListener]$Srv)
+                for ($i = 0; $i -lt 4; $i++) {
+                    $ctx = $Srv.GetContext()
+                    $path = $ctx.Request.Url.AbsolutePath
+                    $status = 200
+                    $body = 'true'
+                    if ($path -like '*/gone-404') {
+                        $status = 404
+                        $body = 'Not Found'
+                    }
+                    elseif ($path -like '*/conflict-409') {
+                        $status = 409
+                        $body = 'cannotRemoveUsedByUsers'
+                    }
+                    elseif ($path -like '*/err-500') {
+                        $status = 500
+                        $body = 'Internal Server Error'
+                    }
+                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($body)
+                    $ctx.Response.StatusCode = $status
+                    $ctx.Response.ContentType = 'text/plain; charset=utf-8'
+                    $ctx.Response.ContentLength64 = $bytes.Length
+                    $ctx.Response.OutputStream.Write($bytes, 0, $bytes.Length)
+                    $ctx.Response.OutputStream.Close()
+                    $ctx.Response.Close()
+                }
+            }).AddArgument($listener)
+            $bgHandle = $bgPs.BeginInvoke()
+
+            $cleanupEval = & {
+                Invoke-Expression $fnHdrVal.Extent.Text
+                Invoke-Expression $fnApiReq.Extent.Text
+                Invoke-Expression $fnCleanupItems.Extent.Text
+
+                $base = "http://127.0.0.1:$freePort"
+                $hdrs = @{ 'Authorization' = 'Basic dGVzdDp0ZXN0' }
+                $rPass = Invoke-QaExternalCleanupItems -BaseUrlValue $base -Items @(
+                    @{ Type = 'Account'; Id = 'ok-200' },
+                    @{ Type = 'Account'; Id = 'gone-404' }
+                ) -Headers $hdrs -TimeoutSeconds 5
+                $rFail = Invoke-QaExternalCleanupItems -BaseUrlValue $base -Items @(
+                    @{ Type = 'Role'; Id = 'conflict-409' },
+                    @{ Type = 'User'; Id = 'err-500' }
+                ) -Headers $hdrs -TimeoutSeconds 5
+                return [PSCustomObject]@{ Pass = $rPass; Fail = $rFail }
+            }
+
+            $null = $bgHandle.AsyncWaitHandle.WaitOne(5000)
+            $passOk = [bool]$cleanupEval.Pass.Ok -and ($cleanupEval.Pass.Attempted -eq 2) -and ($cleanupEval.Pass.Succeeded -eq 2) -and (@($cleanupEval.Pass.Failures).Count -eq 0)
+            $failJoined = @($cleanupEval.Fail.Failures) -join '; '
+            $failOk = (-not [bool]$cleanupEval.Fail.Ok) -and ($cleanupEval.Fail.Attempted -eq 2) -and ($cleanupEval.Fail.Succeeded -eq 0) -and (@($cleanupEval.Fail.Failures).Count -eq 2) `
+                -and ($failJoined -match 'HTTP 409') -and ($failJoined -match 'HTTP 500')
+            $cleanupHttpOk = $passOk -and $failOk
+            $cleanupHttpDetail = "passOk=$passOk (att=$($cleanupEval.Pass.Attempted)/ok=$($cleanupEval.Pass.Succeeded)), failOk=$failOk (fails=$(@($cleanupEval.Fail.Failures).Count))"
+        }
+        finally {
+            try { if ($listener.IsListening) { $listener.Stop() } } catch {}
+            try { $listener.Close() } catch {}
+            try {
+                if ($null -ne $bgHandle -and $bgHandle.IsCompleted) {
+                    $null = $bgPs.EndInvoke($bgHandle)
+                }
+            }
+            catch {}
+            try { $bgPs.Dispose() } catch {}
+        }
+    }
+
+    $httpAst29 = Parse-PowerShellAst -ScriptPath $httpSmokePath29
+    $httpSrc29 = Get-Content -LiteralPath $httpSmokePath29 -Raw -Encoding UTF8
+    $smokeCalls29 = @($httpAst29.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-QaSmokeCheck'
+    }, $true) | ForEach-Object { $_.Extent.Text })
+
+    $hasS4cOwn = @($smokeCalls29 | Where-Object { $_ -match "-Id\s+'S4c-own'" -and $_ -match "-Method\s+'GET'" }).Count -ge 1
+    $hasS4eOwn = @($smokeCalls29 | Where-Object { $_ -match "-Id\s+'S4e-own'" -and $_ -match "-Method\s+'PUT'" }).Count -ge 1
+    $hasS4fOwn = @($smokeCalls29 | Where-Object { $_ -match "-Id\s+'S4f-own'" -and $_ -match "-Method\s+'DELETE'" }).Count -ge 1
+    $roleHasOwnAcl = ($httpSrc29 -match "edit\s*=\s*'own'") -and ($httpSrc29 -match "delete\s*=\s*'own'") -and ($httpSrc29 -notmatch "edit\s*=\s*'no'") -and ($httpSrc29 -notmatch "delete\s*=\s*'no'")
+    $hasRunScopedNames = ($httpSrc29 -match '\$runTag\s*=') -and ($httpSrc29 -match '\$smokeAcctName\s*=') -and ($httpSrc29 -match '\$smokeRoleName\s*=') -and ($httpSrc29 -match '\$adminAcctName\s*=') -and ($httpSrc29 -match '\$lowOwnedAcctName\s*=') -and ($httpSrc29 -match '\$lowDisposableAcctName\s*=') -and ($httpSrc29 -match '\$exportAcctName\s*=')
+    $cleanupCalls29 = @($httpAst29.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-QaExternalCleanup'
+    }, $true))
+    $reportAssign29 = $httpAst29.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$reportPayload'
+    }, $true) | Select-Object -First 1
+    $cleanupBeforeReport = ($cleanupCalls29.Count -ge 2) -and ($null -ne $reportAssign29) -and ($cleanupCalls29[0].Extent.StartOffset -lt $reportAssign29.Extent.StartOffset)
+    $hasCleanupReportGate = ($httpSrc29 -match "'S-cleanup'") -and ($httpSrc29 -match 'cleanupFailures\s*=')
+
+    $ok = $cleanupHttpOk -and $hasS4cOwn -and $hasS4eOwn -and $hasS4fOwn -and $roleHasOwnAcl -and $hasRunScopedNames -and $cleanupBeforeReport -and $hasCleanupReportGate
+    Add-HarnessTestResult `
+        -Id 'T29-W11-1' `
+        -Name 'http-smoke.ps1 real HttpListener non-silent cleanup, own-level ACL controls & run-scoped names' `
+        -Passed $ok `
+        -Detail "$cleanupHttpDetail, ownChecks=$hasS4cOwn/$hasS4eOwn/$hasS4fOwn, roleOwn=$roleHasOwnAcl, runScoped=$hasRunScopedNames, cleanupBeforeReport=$cleanupBeforeReport, cleanupGate=$hasCleanupReportGate"
+}
+catch {
+    Add-HarnessTestResult -Id 'T29-W11-1' -Name 'http-smoke.ps1 real HttpListener non-silent cleanup, own-level ACL controls & run-scoped names' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T30 (W11-2): verify-repro.ps1 application/install/bootstrap overlay + dirty scrub & verify-change.ps1 phpunit.xml/install sync
+# ---------------------------------------------------------------------------
+try {
+    $t30Dir = Join-Path $tmpRoot ("qa-harness-t30-" + [guid]::NewGuid().ToString('N'))
+    $fakeRepo30 = Join-Path $t30Dir 'repo'
+    $fakePkg30 = Join-Path $t30Dir 'pkg'
+    $fakeUnitDest30 = Join-Path $t30Dir 'unit-work'
+    New-Item -ItemType Directory -Path $fakeRepo30, $fakePkg30, $fakeUnitDest30 -Force | Out-Null
+    try {
+        $prevNative30 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $null = & git -C $fakeRepo30 init -q 2>&1
+            $null = & git -C $fakeRepo30 config user.email 'qa@example.test' 2>&1
+            $null = & git -C $fakeRepo30 config user.name 'QA Harness' 2>&1
+
+            New-Item -ItemType Directory -Path (Join-Path $fakeRepo30 'application\Espo\Resources\defaults'), (Join-Path $fakeRepo30 'install\core'), (Join-Path $fakeRepo30 'tests\unit'), (Join-Path $fakeRepo30 'tests\integration\testClasses') -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'application\a.php'), "<?php // APP_V1`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'application\Espo\Resources\defaults\config.php'), "<?php return ['version' => '@@version'];`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'install\core\Installer.php'), "<?php // INSTALLER_V1`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'bootstrap.php'), "<?php // BOOTSTRAP_V1`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'phpunit.xml'), "<phpunit name='V1'/>`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'tests\unit\SampleTest.php'), "<?php // UNIT_V1`n", [System.Text.UTF8Encoding]::new($false))
+            $null = & git -C $fakeRepo30 add -A 2>&1
+            $null = & git -C $fakeRepo30 commit -q -m 'c1' 2>&1
+            $c1Sha = ((& git -C $fakeRepo30 rev-parse HEAD 2>&1) -join '').Trim()
+
+            # Commit 2 modifies ONLY install/core/Installer.php, bootstrap.php, and phpunit.xml (NO application/ changes!)
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'install\core\Installer.php'), "<?php // INSTALLER_V2`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'bootstrap.php'), "<?php // BOOTSTRAP_V2`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'phpunit.xml'), "<phpunit name='V2'/>`n", [System.Text.UTF8Encoding]::new($false))
+            $null = & git -C $fakeRepo30 add -A 2>&1
+            $null = & git -C $fakeRepo30 commit -q -m 'c2 install+bootstrap+phpunit' 2>&1
+            $c2Sha = ((& git -C $fakeRepo30 rev-parse HEAD 2>&1) -join '').Trim()
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative30
+        }
+
+        # Introduce dirty tracked edits + untracked file in working tree
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'install\core\Installer.php'), "<?php // DIRTY_INSTALL_EDIT`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'application\Espo\Resources\defaults\config.php'), "<?php // DIRTY_CFG_EDIT`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo30 'install\untracked-leak.php'), "<?php // UNTRACKED_LEAK`n", [System.Text.UTF8Encoding]::new($false))
+
+        # Mirror dirty working tree into fake package dir (simulating Build-QaEspoPackage on dirty tree)
+        $null = Invoke-QaRobocopy -SourceDir (Join-Path $fakeRepo30 'application') -DestinationDir (Join-Path $fakePkg30 'application') -Mirror
+        $null = Invoke-QaRobocopy -SourceDir (Join-Path $fakeRepo30 'install') -DestinationDir (Join-Path $fakePkg30 'install') -Mirror
+        Copy-Item -LiteralPath (Join-Path $fakeRepo30 'bootstrap.php') -Destination (Join-Path $fakePkg30 'bootstrap.php') -Force
+        [System.IO.File]::WriteAllText((Join-Path $fakePkg30 '.qa-build-meta.json'), '{"headSha":"stale"}', [System.Text.UTF8Encoding]::new($false))
+
+        $vrPath30 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $fnTouched30 = Get-AstFunctionDefinition -ScriptPath $vrPath30 -FunctionName 'Get-QaReproTouchedEntries'
+        $fnScrub30 = Get-AstFunctionDefinition -ScriptPath $vrPath30 -FunctionName 'Sync-QaReproOverlayDir'
+
+        $reproTouchedOk = $false
+        $reproScrubOk = $false
+        $reproDetail = 'helpers missing'
+        if ($null -ne $fnTouched30 -and $null -ne $fnScrub30) {
+            $reproEval = & {
+                Invoke-Expression $fnTouched30.Extent.Text
+                Invoke-Expression $fnScrub30.Extent.Text
+                $entries = @(Get-QaReproTouchedEntries -RepoRoot $fakeRepo30 -FullSha $c2Sha)
+                $scrub = Sync-QaReproOverlayDir -RepoRoot $fakeRepo30 -TargetDir $fakePkg30 -RefSha $c2Sha -EspoVersion '10.1.4'
+                return [PSCustomObject]@{ Entries = $entries; Scrub = $scrub }
+            }
+            $entryPaths = @($reproEval.Entries | ForEach-Object { $_.Path })
+            $reproTouchedOk = ($entryPaths.Count -eq 2) -and ($entryPaths -contains 'install/core/Installer.php') -and ($entryPaths -contains 'bootstrap.php')
+
+            $instText = Get-Content -LiteralPath (Join-Path $fakePkg30 'install\core\Installer.php') -Raw -Encoding UTF8
+            $cfgText = Get-Content -LiteralPath (Join-Path $fakePkg30 'application\Espo\Resources\defaults\config.php') -Raw -Encoding UTF8
+            $leakExists = Test-Path -LiteralPath (Join-Path $fakePkg30 'install\untracked-leak.php')
+            $metaExists = Test-Path -LiteralPath (Join-Path $fakePkg30 '.qa-build-meta.json')
+            $reproScrubOk = [bool]$reproEval.Scrub.HasDirty `
+                -and ($instText -match 'INSTALLER_V2') -and ($instText -notmatch 'DIRTY_INSTALL_EDIT') `
+                -and ($cfgText -match '10\.1\.4') -and ($cfgText -notmatch 'DIRTY_CFG_EDIT') -and ($cfgText -notmatch '@@version') `
+                -and (-not $leakExists) -and (-not $metaExists)
+            $reproDetail = "touched=[$($entryPaths -join ', ')], scrubClean=$reproScrubOk"
+        }
+
+        # Verify verify-change.ps1 Initialize-VcUnitWorkDir syncs phpunit.xml when ref != HEAD and BaseRef resync mirrors install/
+        $vcPath30 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnVcGit30 = Get-AstFunctionDefinition -ScriptPath $vcPath30 -FunctionName 'Invoke-VcGit'
+        $fnVcBlob30 = Get-AstFunctionDefinition -ScriptPath $vcPath30 -FunctionName 'Export-VcGitBlob'
+        $fnVcExists30 = Get-AstFunctionDefinition -ScriptPath $vcPath30 -FunctionName 'Test-VcGitObjectExists'
+        $fnVcInitUnit30 = Get-AstFunctionDefinition -ScriptPath $vcPath30 -FunctionName 'Initialize-VcUnitWorkDir'
+
+        $vcPhpunitSynced = $false
+        if ($null -ne $fnVcGit30 -and $null -ne $fnVcBlob30 -and $null -ne $fnVcExists30 -and $null -ne $fnVcInitUnit30) {
+            $vcPhpunitSynced = & {
+                $repoRoot = $fakeRepo30
+                function Write-VcLog { param([string]$Message, [string]$Color = 'White') }
+                Invoke-Expression $fnVcGit30.Extent.Text
+                Invoke-Expression $fnVcBlob30.Extent.Text
+                Invoke-Expression $fnVcExists30.Extent.Text
+                Invoke-Expression $fnVcInitUnit30.Extent.Text
+                Initialize-VcUnitWorkDir `
+                    -PackageSourceDir $fakePkg30 `
+                    -DestinationDir $fakeUnitDest30 `
+                    -RefSha $c1Sha `
+                    -HeadSha $c2Sha
+                $xmlOut = Get-Content -LiteralPath (Join-Path $fakeUnitDest30 'phpunit.xml') -Raw -Encoding UTF8
+                return (($xmlOut -match "name='V1'") -and ($xmlOut -notmatch "name='V2'"))
+            }
+        }
+
+        $vcSrc30 = Get-Content -LiteralPath $vcPath30 -Raw -Encoding UTF8
+        $vcInstallMirrored = ($vcSrc30 -match "Join-Path\s+\`$liveBuildDir\s+'install'") -and ($vcSrc30 -match "Join-Path\s+\`$unitWorkDir\s+'install'")
+
+        $ok = $reproTouchedOk -and $reproScrubOk -and $vcPhpunitSynced -and $vcInstallMirrored
+        Add-HarnessTestResult `
+            -Id 'T30-W11-2' `
+            -Name 'verify-repro.ps1 application/install/bootstrap overlay + dirty scrub & verify-change.ps1 phpunit.xml/install sync' `
+            -Passed $ok `
+            -Detail "$reproDetail, vcPhpunitSynced=$vcPhpunitSynced, vcInstallMirrored=$vcInstallMirrored"
+    }
+    finally {
+        Remove-Item -LiteralPath $t30Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T30-W11-2' -Name 'verify-repro.ps1 application/install/bootstrap overlay + dirty scrub & verify-change.ps1 phpunit.xml/install sync' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

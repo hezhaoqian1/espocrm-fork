@@ -35,8 +35,133 @@ declare(strict_types=1);
  */
 
 /**
+ * Pure evaluator checking whether SHOW GRANTS FOR CURRENT_USER() lines confer CREATE and DROP
+ * privileges covering all QA schemas (espocrm_qa_test[_w1|_w2], espocrm_qa_install, espocrm_qa_repro).
+ *
+ * @param list<string> $grantLines
+ */
+function evaluateDbCreateDropGrants(array $grantLines): bool
+{
+    $requiredSchemas = [
+        'espocrm_qa_test',
+        'espocrm_qa_test_w1',
+        'espocrm_qa_test_w2',
+        'espocrm_qa_install',
+        'espocrm_qa_repro',
+    ];
+
+    $coverage = [];
+    foreach ($requiredSchemas as $schema) {
+        $coverage[$schema] = ['create' => false, 'drop' => false];
+    }
+
+    foreach ($grantLines as $rawLine) {
+        $line = trim($rawLine);
+        if ($line === '') {
+            continue;
+        }
+        if (preg_match('/^GRANT\s+(.+?)\s+ON\s+(.+?)\s+TO\s+/i', $line, $m) !== 1) {
+            continue;
+        }
+
+        $privSection = preg_replace('/\([^)]*\)/', '', $m[1]) ?? $m[1];
+        $targetSection = trim($m[2]);
+
+        $grantsCreate = false;
+        $grantsDrop = false;
+        foreach (explode(',', $privSection) as $rawTok) {
+            $trimmedTok = strtoupper(trim($rawTok));
+            $tok = preg_replace('/\s+/', ' ', $trimmedTok) ?? $trimmedTok;
+            if ($tok === 'ALL PRIVILEGES' || $tok === 'ALL') {
+                $grantsCreate = true;
+                $grantsDrop = true;
+            } elseif ($tok === 'CREATE') {
+                $grantsCreate = true;
+            } elseif ($tok === 'DROP') {
+                $grantsDrop = true;
+            }
+        }
+        if (!$grantsCreate && !$grantsDrop) {
+            continue;
+        }
+
+        if (
+            preg_match(
+                '/^(?:`([^`]+)`|\'([^\']+)\'|([^\s.`\']+))\s*\.\s*(?:`([^`]+)`|\'([^\']+)\'|([^\s.`\']+))$/',
+                $targetSection,
+                $tm
+            ) !== 1
+        ) {
+            continue;
+        }
+
+        $dbPattern = ($tm[1] ?? '') !== ''
+            ? $tm[1]
+            : (($tm[2] ?? '') !== '' ? $tm[2] : ($tm[3] ?? ''));
+        $tablePart = ($tm[4] ?? '') !== ''
+            ? $tm[4]
+            : (($tm[5] ?? '') !== '' ? $tm[5] : ($tm[6] ?? ''));
+
+        if ($tablePart !== '*') {
+            continue;
+        }
+
+        $matchedSchemas = [];
+        if ($dbPattern === '*') {
+            $matchedSchemas = $requiredSchemas;
+        } else {
+            $regex = '/^';
+            $len = strlen($dbPattern);
+            for ($i = 0; $i < $len; $i++) {
+                $ch = $dbPattern[$i];
+                if ($ch === '\\' && ($i + 1) < $len) {
+                    $nextCh = $dbPattern[$i + 1];
+                    if ($nextCh === '_' || $nextCh === '%' || $nextCh === '\\') {
+                        $regex .= preg_quote($nextCh, '/');
+                        $i++;
+                        continue;
+                    }
+                }
+                if ($ch === '%') {
+                    $regex .= '.*';
+                } elseif ($ch === '_') {
+                    $regex .= '.';
+                } else {
+                    $regex .= preg_quote($ch, '/');
+                }
+            }
+            $regex .= '$/i';
+
+            foreach ($requiredSchemas as $schema) {
+                if (preg_match($regex, $schema) === 1) {
+                    $matchedSchemas[] = $schema;
+                }
+            }
+        }
+
+        foreach ($matchedSchemas as $schema) {
+            if ($grantsCreate) {
+                $coverage[$schema]['create'] = true;
+            }
+            if ($grantsDrop) {
+                $coverage[$schema]['drop'] = true;
+            }
+        }
+    }
+
+    foreach ($requiredSchemas as $schema) {
+        if (!$coverage[$schema]['create'] || !$coverage[$schema]['drop']) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/**
  * Pure evaluator for live MariaDB/MySQL requirements (version, charset, UTC timezone,
- * max_allowed_packet >= 16M, and InnoDB engine support). Testable directly without CLI side effects.
+ * max_allowed_packet >= 16M, InnoDB engine support, compatible sql_mode, and CREATE/DROP grants).
+ * Testable directly without CLI side effects.
  *
  * @param array<string, mixed> $probe
  * @return array{
@@ -61,6 +186,27 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint): array
         : 0;
     $innoDbSupport = strtoupper(trim((string) ($probe['innoDbSupport'] ?? 'MISSING')));
     $innoDbOk = in_array($innoDbSupport, ['YES', 'DEFAULT'], true);
+
+    $sqlModeRaw = trim((string) ($probe['sql_mode'] ?? ''));
+    $sqlModeTokens = [];
+    foreach (explode(',', $sqlModeRaw) as $modeTok) {
+        $normMode = strtoupper(trim($modeTok));
+        if ($normMode !== '') {
+            $sqlModeTokens[] = $normMode;
+        }
+    }
+    $badSqlModes = array_values(array_intersect(['ANSI_QUOTES', 'NO_BACKSLASH_ESCAPES'], $sqlModeTokens));
+    $sqlModeOk = count($badSqlModes) === 0;
+
+    $grantLines = [];
+    if (array_key_exists('grants', $probe) && is_array($probe['grants'])) {
+        foreach ($probe['grants'] as $gLine) {
+            if (is_string($gLine) && trim($gLine) !== '') {
+                $grantLines[] = trim($gLine);
+            }
+        }
+    }
+    $hasCreateDropGrants = evaluateDbCreateDropGrants($grantLines);
 
     $isMariaDb = stripos($verRaw, 'mariadb') !== false;
     $verNum = preg_match('/^([0-9]+\.[0-9]+(?:\.[0-9]+)?)/', $verRaw, $vm) ? $vm[1] : '0.0.0';
@@ -92,6 +238,8 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint): array
         'collationServer' => $col,
         'maxAllowedPacket' => $maxPacketBytes,
         'innoDbSupport' => $innoDbSupport,
+        'sqlMode' => $sqlModeRaw,
+        'hasCreateDropGrants' => $hasCreateDropGrants,
     ];
 
     $checks = [
@@ -144,6 +292,30 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint): array
             'remediation' => $innoDbOk
                 ? ''
                 : 'Enable InnoDB storage engine on MariaDB/MySQL (required for transactional integration tests) or omit -UseExistingDb.',
+        ],
+        [
+            'name' => 'Live Database SQL Mode',
+            'category' => 'database',
+            'status' => $sqlModeOk ? 'PASS' : 'FAIL',
+            'value' => $sqlModeRaw !== '' ? $sqlModeRaw : '(empty)',
+            'required' => 'No ANSI_QUOTES or NO_BACKSLASH_ESCAPES',
+            'remediation' => $sqlModeOk
+                ? ''
+                : 'Remove ' . implode(', ', $badSqlModes) . ' from MariaDB/MySQL sql_mode (incompatible with EspoCRM SQL quoting/escaping), or omit -UseExistingDb.',
+        ],
+        [
+            'name' => 'Live Database CREATE/DROP Privileges',
+            'category' => 'database',
+            'status' => $hasCreateDropGrants ? 'PASS' : 'FAIL',
+            'value' => $hasCreateDropGrants
+                ? sprintf('Verified CREATE+DROP on QA schemas (%d grant row(s))', count($grantLines))
+                : (count($grantLines) === 0
+                    ? 'No grant rows returned from SHOW GRANTS FOR CURRENT_USER()'
+                    : 'Missing CREATE/DROP on QA schemas: ' . implode(' | ', array_slice($grantLines, 0, 3))),
+            'required' => 'CREATE & DROP privileges covering espocrm_qa_test[_w1|_w2], espocrm_qa_install, espocrm_qa_repro',
+            'remediation' => $hasCreateDropGrants
+                ? ''
+                : 'Grant CREATE and DROP privileges on *.* or `espocrm_qa_%`.* (covering espocrm_qa_test, espocrm_qa_test_w1, espocrm_qa_test_w2, espocrm_qa_install, espocrm_qa_repro), or omit -UseExistingDb.',
         ],
     ];
 
@@ -327,7 +499,7 @@ $checks[] = [
     'remediation' => implode('; ', $missingRequiredRemediations),
 ];
 
-// 2b. Required PHP Extension Capabilities (BCMath functions + GD FreeType/PNG for Avatar/BUG-40 & Currency/BUG-43)
+// 2b. Required PHP Extension Capabilities (BCMath + GD FreeType/PNG + cURL for Avatar/BUG-40, Currency/BUG-43 & ApiClient)
 $missingCapabilities = [];
 $capabilityRemediations = [];
 $requiredBcMathFuncs = ['bcadd', 'bcsub', 'bcmul', 'bcdiv', 'bccomp'];
@@ -357,15 +529,32 @@ if (!extension_loaded('gd') || !function_exists('imagepng') || !function_exists(
     $missingCapabilities[] = 'gd(PNG/imagepng)';
     $capabilityRemediations[] = "Ensure PHP GD extension is built with PNG (libpng / IMG_PNG) support and imagepng is not in disable_functions in {$iniLabel} (required by EntryPoints\\Avatar & BUG-40 live radar)";
 }
+$requiredCurlFuncs = ['curl_init', 'curl_exec'];
+$missingCurlFuncs = [];
+if (!extension_loaded('curl')) {
+    $missingCurlFuncs = $requiredCurlFuncs;
+} else {
+    foreach ($requiredCurlFuncs as $curlFunc) {
+        /** @phpstan-ignore function.alreadyNarrowedType */
+        if (!function_exists($curlFunc)) {
+            $missingCurlFuncs[] = $curlFunc;
+        }
+    }
+}
+if (count($missingCurlFuncs) > 0) {
+    $missingCurlList = implode('/', $missingCurlFuncs);
+    $missingCapabilities[] = "curl({$missingCurlList})";
+    $capabilityRemediations[] = "Ensure ext-curl is enabled and {$missingCurlList} are not in disable_functions in {$iniLabel} (required by ApiClient.php and HTTP integration tests)";
+}
 
 $checks[] = [
-    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG)',
+    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG + cURL)',
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG (imagepng) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG (imagepng) + curl(curl_init/curl_exec) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG (imagepng/IMG_PNG)',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG (imagepng/IMG_PNG), curl_init, curl_exec',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 
@@ -529,7 +718,7 @@ if ($checkLiveDb) {
                 '@@system_time_zone AS sys_tz, TIMEDIFF(NOW(), UTC_TIMESTAMP()) AS tz_diff, ' .
                 'TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()) AS tz_offset_sec, ' .
                 '@@character_set_server AS cs, @@collation_server AS col, ' .
-                '@@max_allowed_packet AS max_packet'
+                '@@max_allowed_packet AS max_packet, @@session.sql_mode AS sql_mode'
             );
             $row = $stmt !== false ? ($stmt->fetch(PDO::FETCH_ASSOC) ?: []) : [];
 
@@ -544,8 +733,21 @@ if ($checkLiveDb) {
                 }
             }
 
+            $grantLines = [];
+            $grantsStmt = $pdo->query('SHOW GRANTS FOR CURRENT_USER()');
+            if ($grantsStmt !== false) {
+                while (($grantVal = $grantsStmt->fetchColumn(0)) !== false) {
+                    if (is_string($grantVal) && trim($grantVal) !== '') {
+                        $grantLines[] = trim($grantVal);
+                    }
+                }
+            }
+
             $evalDb = evaluateLiveDbRequirements(
-                array_merge($row, ['innoDbSupport' => $innoDbSupport]),
+                array_merge($row, [
+                    'innoDbSupport' => $innoDbSupport,
+                    'grants' => $grantLines,
+                ]),
                 $mariaToolsHint
             );
             $dbInfo = $evalDb['dbInfo'];

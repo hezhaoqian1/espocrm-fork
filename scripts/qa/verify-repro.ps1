@@ -104,6 +104,138 @@ function Export-GitBlobToFile {
     }
 }
 
+function Get-QaReproTouchedEntries {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$FullSha
+    )
+
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $diffRaw = @(& git -C $RepoRoot -c core.quotepath=false diff --name-status --no-renames "${FullSha}~1" $FullSha -- application/ install/ bootstrap.php 2>&1)
+        $code = $LASTEXITCODE
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+    if ($code -ne 0) {
+        throw "git diff --name-status failed (exit $code): $((@($diffRaw) | Out-String).Trim())"
+    }
+
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($item in $diffRaw) {
+        $dl = $item.ToString()
+        if ([string]::IsNullOrWhiteSpace($dl)) { continue }
+        $cols = $dl -split "`t", 2
+        if ($cols.Count -ne 2) { continue }
+        $entries.Add([PSCustomObject]@{
+            Status = $cols[0].Trim()
+            Path   = $cols[1].Trim().Replace('\', '/')
+        })
+    }
+    return @($entries)
+}
+
+function Sync-QaReproOverlayDir {
+    param(
+        [Parameter(Mandatory = $true)][string]$RepoRoot,
+        [Parameter(Mandatory = $true)][string]$TargetDir,
+        [Parameter(Mandatory = $true)][string]$RefSha,
+        [string]$EspoVersion = ''
+    )
+
+    $dirtyInfo = Get-QaDirtyOverlayPaths -RepoRoot $RepoRoot
+    if (-not $dirtyInfo.HasDirty) {
+        return [PSCustomObject]@{
+            HasDirty      = $false
+            DirtyPaths    = @()
+            RestoredPaths = @()
+            RemovedPaths  = @()
+        }
+    }
+
+    $restored = [System.Collections.Generic.List[string]]::new()
+    $removed = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($relPath in @($dirtyInfo.Paths)) {
+        if ([string]::IsNullOrWhiteSpace($relPath)) { continue }
+        $destFile = Join-Path $TargetDir ($relPath.Replace('/', '\'))
+
+        $prevNativePref = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $null = & git -C $RepoRoot cat-file -e "${RefSha}:${relPath}" 2>$null
+            $existsInRef = ($LASTEXITCODE -eq 0)
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNativePref
+        }
+
+        if ($existsInRef) {
+            $parent = Split-Path -Parent $destFile
+            if (-not [string]::IsNullOrWhiteSpace($parent)) {
+                New-Item -ItemType Directory -Path $parent -Force | Out-Null
+            }
+
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = 'git'
+            $psi.ArgumentList.Add('-C')
+            $psi.ArgumentList.Add($RepoRoot)
+            $psi.ArgumentList.Add('show')
+            $psi.ArgumentList.Add("${RefSha}:${relPath}")
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.CreateNoWindow = $true
+
+            $proc = [System.Diagnostics.Process]::Start($psi)
+            try {
+                $stderrTask = $proc.StandardError.ReadToEndAsync()
+                $fs = [System.IO.File]::Create($destFile)
+                try {
+                    $proc.StandardOutput.BaseStream.CopyTo($fs)
+                }
+                finally {
+                    $fs.Dispose()
+                }
+                $proc.WaitForExit()
+                $stderr = $stderrTask.GetAwaiter().GetResult()
+                if ($proc.ExitCode -ne 0) {
+                    Remove-Item -LiteralPath $destFile -Force -ErrorAction SilentlyContinue
+                    throw "git show '${RefSha}:${relPath}' failed (exit $($proc.ExitCode)): $($stderr.Trim())"
+                }
+            }
+            finally {
+                $proc.Dispose()
+            }
+
+            if ($relPath -ieq 'application/Espo/Resources/defaults/config.php' -and -not [string]::IsNullOrWhiteSpace($EspoVersion) -and (Test-Path -LiteralPath $destFile -PathType Leaf)) {
+                $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.Encoding]::UTF8)
+                $cfgText = $cfgText.Replace('@@version', $EspoVersion)
+                [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
+            }
+            $restored.Add($relPath)
+        }
+        elseif (Test-Path -LiteralPath $destFile -PathType Leaf) {
+            Remove-Item -LiteralPath $destFile -Force
+            $removed.Add($relPath)
+        }
+    }
+
+    $metaPath = Join-Path $TargetDir '.qa-build-meta.json'
+    if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
+        Remove-Item -LiteralPath $metaPath -Force -ErrorAction SilentlyContinue
+    }
+
+    return [PSCustomObject]@{
+        HasDirty      = $true
+        DirtyPaths    = @($dirtyInfo.Paths)
+        RestoredPaths = @($restored)
+        RemovedPaths  = @($removed)
+    }
+}
+
 function Parse-QaJunitFile {
     param([string]$JunitFile)
 
@@ -261,28 +393,16 @@ if (-not (Test-Path -LiteralPath $resolvedTestFull)) {
     throw "TestPath not found: '$TestPath' (resolved: '$resolvedTestFull')."
 }
 
-# Resolve fix commit metadata & touched application/ files
+# Resolve fix commit metadata & touched overlay files (application/, install/, bootstrap.php)
+$headSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--verify', 'HEAD^{commit}'))[0]).Trim()
 $fullSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--verify', "${FixCommit}^{commit}"))[0]).Trim()
 $shortSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--short', $fullSha))[0]).Trim()
 $parentSha = (@(Invoke-GitCapture -GitArgs @('rev-parse', '--verify', "${fullSha}~1^{commit}"))[0]).Trim()
 $fixSubject = (@(Invoke-GitCapture -GitArgs @('show', '-s', '--format=%s', $fullSha))[0]).Trim()
 
-$diffLines = @(Invoke-GitCapture -GitArgs @('-c', 'core.quotepath=false', 'diff', '--name-status', '--no-renames', "${fullSha}~1", $fullSha, '--', 'application/') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-if ($diffLines.Count -eq 0) {
-    throw "Commit $shortSha does not modify any files under application/. Cannot construct an unfixed build overlay."
-}
-
-$touchedEntries = [System.Collections.Generic.List[object]]::new()
-foreach ($dl in $diffLines) {
-    $cols = $dl -split "`t", 2
-    if ($cols.Count -ne 2) { continue }
-    $touchedEntries.Add([PSCustomObject]@{
-        Status = $cols[0].Trim()
-        Path   = $cols[1].Trim().Replace('\', '/')
-    })
-}
+$touchedEntries = @(Get-QaReproTouchedEntries -RepoRoot $repoRoot -FullSha $fullSha)
 if ($touchedEntries.Count -eq 0) {
-    throw "Parsed 0 touched application/ files from git diff output for $shortSha."
+    throw "Commit $shortSha does not modify any files under application/, install/, or bootstrap.php. Cannot construct an unfixed build overlay."
 }
 
 $runDir = Join-Path $defaults.RunsRoot "repro-$shortSha-$runId"
@@ -499,12 +619,24 @@ try {
     $env:TEST_DATABASE_USER = $DbUser
     $env:TEST_DATABASE_PASSWORD = $DbPassword
 
-    # Build clean HEAD package
+    # Build clean HEAD package and scrub any uncommitted dirty edits under application/, install/, or bootstrap.php
+    # BEFORE mirroring into $unfixedDir so neither the unfixed phase nor the fixed HEAD phase is contaminated.
     Write-Host "Building clean HEAD package: build/EspoCRM-$espoVersion..." -ForegroundColor Cyan
     Build-QaEspoPackage -RepoRoot $repoRoot -DestinationDir $liveBuildDir -Force | Out-Null
 
+    $scrubRes = Sync-QaReproOverlayDir -RepoRoot $repoRoot -TargetDir $liveBuildDir -RefSha $headSha -EspoVersion $espoVersion
+    if ($scrubRes.HasDirty) {
+        $dirtyPreview = (@($scrubRes.DirtyPaths | Select-Object -First 8) -join ', ')
+        if ($scrubRes.DirtyPaths.Count -gt 8) { $dirtyPreview += ", ... (+$($scrubRes.DirtyPaths.Count - 8) more)" }
+        Write-Host "[WARN] Dirty working tree detected under application/, install/, or bootstrap.php ($($scrubRes.DirtyPaths.Count) path(s): $dirtyPreview). Scrubbed build/EspoCRM-$espoVersion back to clean HEAD ($($headSha.Substring(0, 10))) before mirroring unfixed overlay." -ForegroundColor Yellow
+        $liveAppDir = Join-Path $liveBuildDir 'application'
+        if (Test-Path -LiteralPath $liveAppDir -PathType Container) {
+            (Get-Item -LiteralPath $liveAppDir).LastWriteTimeUtc = [DateTime]::UtcNow
+        }
+    }
+
     # Construct unfixed package in D:\learn-data\.tmp\espocrm-qa-unfixed-<shortSha>
-    Write-Host "Constructing unfixed package for $shortSha ($($touchedEntries.Count) application/ file(s) overlaid from ${shortSha}~1)..." -ForegroundColor Cyan
+    Write-Host "Constructing unfixed package for $shortSha ($($touchedEntries.Count) overlay file(s) from ${shortSha}~1 under application/, install/, or bootstrap.php)..." -ForegroundColor Cyan
     if (Test-Path -LiteralPath $unfixedDir) {
         Remove-QaDirectorySafe -Path $unfixedDir
     }

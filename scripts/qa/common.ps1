@@ -703,6 +703,113 @@ function Assert-QaDbUtcTimeZone {
     }
 }
 
+function Test-QaDbCreateDropGrants {
+    param(
+        [AllowNull()][AllowEmptyCollection()][string[]]$GrantLines
+    )
+
+    $requiredSchemas = @(
+        'espocrm_qa_test',
+        'espocrm_qa_test_w1',
+        'espocrm_qa_test_w2',
+        'espocrm_qa_install',
+        'espocrm_qa_repro'
+    )
+
+    $coverage = @{}
+    foreach ($schema in $requiredSchemas) {
+        $coverage[$schema] = @{ Create = $false; Drop = $false }
+    }
+
+    if ($null -eq $GrantLines) {
+        return $false
+    }
+
+    foreach ($rawLine in @($GrantLines)) {
+        if ([string]::IsNullOrWhiteSpace($rawLine)) { continue }
+        $line = $rawLine.Trim()
+        $m = [regex]::Match($line, '^GRANT\s+(.+?)\s+ON\s+(.+?)\s+TO\s+', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        if (-not $m.Success) { continue }
+
+        $privSection = [regex]::Replace($m.Groups[1].Value, '\([^)]*\)', '')
+        $targetSection = $m.Groups[2].Value.Trim()
+
+        $grantsCreate = $false
+        $grantsDrop = $false
+        foreach ($rawTok in ($privSection -split ',')) {
+            $tok = ([regex]::Replace($rawTok.Trim(), '\s+', ' ')).ToUpperInvariant()
+            if ($tok -eq 'ALL PRIVILEGES' -or $tok -eq 'ALL') {
+                $grantsCreate = $true
+                $grantsDrop = $true
+            }
+            elseif ($tok -eq 'CREATE') {
+                $grantsCreate = $true
+            }
+            elseif ($tok -eq 'DROP') {
+                $grantsDrop = $true
+            }
+        }
+        if (-not $grantsCreate -and -not $grantsDrop) { continue }
+
+        $tm = [regex]::Match($targetSection, '^(?:`([^`]+)`|''([^'']+)''|([^\s.`'']+))\s*\.\s*(?:`([^`]+)`|''([^'']+)''|([^\s.`'']+))$')
+        if (-not $tm.Success) { continue }
+
+        $dbPattern = if ($tm.Groups[1].Success) { $tm.Groups[1].Value } elseif ($tm.Groups[2].Success) { $tm.Groups[2].Value } else { $tm.Groups[3].Value }
+        $tablePart = if ($tm.Groups[4].Success) { $tm.Groups[4].Value } elseif ($tm.Groups[5].Success) { $tm.Groups[5].Value } else { $tm.Groups[6].Value }
+        if ($tablePart -ne '*') { continue }
+
+        $matchedSchemas = [System.Collections.Generic.List[string]]::new()
+        if ($dbPattern -eq '*') {
+            foreach ($schema in $requiredSchemas) {
+                $matchedSchemas.Add($schema)
+            }
+        }
+        else {
+            $sb = [System.Text.StringBuilder]::new('^')
+            for ($idx = 0; $idx -lt $dbPattern.Length; $idx++) {
+                $ch = $dbPattern[$idx]
+                if ($ch -eq '\' -and ($idx + 1) -lt $dbPattern.Length) {
+                    $nextCh = $dbPattern[$idx + 1]
+                    if ($nextCh -eq '_' -or $nextCh -eq '%' -or $nextCh -eq '\') {
+                        [void]$sb.Append([regex]::Escape([string]$nextCh))
+                        $idx++
+                        continue
+                    }
+                }
+                if ($ch -eq '%') {
+                    [void]$sb.Append('.*')
+                }
+                elseif ($ch -eq '_') {
+                    [void]$sb.Append('.')
+                }
+                else {
+                    [void]$sb.Append([regex]::Escape([string]$ch))
+                }
+            }
+            [void]$sb.Append('$')
+            $schemaRegex = [regex]::new($sb.ToString(), [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            foreach ($schema in $requiredSchemas) {
+                if ($schemaRegex.IsMatch($schema)) {
+                    $matchedSchemas.Add($schema)
+                }
+            }
+        }
+
+        foreach ($ms in $matchedSchemas) {
+            if ($grantsCreate) { $coverage[$ms].Create = $true }
+            if ($grantsDrop) { $coverage[$ms].Drop = $true }
+        }
+    }
+
+    foreach ($schema in $requiredSchemas) {
+        if (-not $coverage[$schema].Create -or -not $coverage[$schema].Drop) {
+            return $false
+        }
+    }
+
+    return $true
+}
+
 function Test-QaDbRequirementsValues {
     param(
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$VersionRaw,
@@ -710,7 +817,9 @@ function Test-QaDbRequirementsValues {
         [Parameter(Mandatory = $true)][int]$OffsetSeconds,
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$CharacterSetServer,
         [Parameter(Mandatory = $true)][long]$MaxAllowedPacket,
-        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$InnoDbSupport
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$InnoDbSupport,
+        [AllowEmptyString()][string]$SqlMode = '',
+        [AllowNull()][AllowEmptyCollection()][string[]]$GrantLines = $null
     )
 
     $failures = [System.Collections.Generic.List[string]]::new()
@@ -751,16 +860,39 @@ function Test-QaDbRequirementsValues {
         $failures.Add("InnoDB storage engine support='$innoNorm' (expected YES or DEFAULT)")
     }
 
+    $sqlModeTrim = $SqlMode.Trim()
+    $sqlModeTokens = [System.Collections.Generic.List[string]]::new()
+    foreach ($modePart in ($sqlModeTrim -split ',')) {
+        $normMode = $modePart.Trim().ToUpperInvariant()
+        if (-not [string]::IsNullOrWhiteSpace($normMode)) {
+            $sqlModeTokens.Add($normMode)
+        }
+    }
+    $badSqlModes = @('ANSI_QUOTES', 'NO_BACKSLASH_ESCAPES' | Where-Object { $sqlModeTokens.Contains($_) })
+    if ($badSqlModes.Count -gt 0) {
+        $failures.Add("sql_mode='$sqlModeTrim' contains incompatible mode(s): $($badSqlModes -join ', ')")
+    }
+
+    $hasCreateDropGrants = $true
+    if ($null -ne $GrantLines) {
+        $hasCreateDropGrants = Test-QaDbCreateDropGrants -GrantLines $GrantLines
+        if (-not $hasCreateDropGrants) {
+            $failures.Add('DB user lacks CREATE and DROP privileges covering QA schemas (espocrm_qa_test[_w1|_w2], espocrm_qa_install, espocrm_qa_repro)')
+        }
+    }
+
     return [PSCustomObject]@{
-        Ok                 = ($failures.Count -eq 0)
-        Engine             = $engine
-        Version            = $VersionRaw
-        SessionTimeZone    = $tzTrim
-        OffsetSeconds      = $OffsetSeconds
-        CharacterSetServer = $CharacterSetServer
-        MaxAllowedPacket   = $MaxAllowedPacket
-        InnoDbSupport      = $innoNorm
-        Failures           = @($failures)
+        Ok                  = ($failures.Count -eq 0)
+        Engine              = $engine
+        Version             = $VersionRaw
+        SessionTimeZone     = $tzTrim
+        OffsetSeconds       = $OffsetSeconds
+        CharacterSetServer  = $CharacterSetServer
+        MaxAllowedPacket    = $MaxAllowedPacket
+        InnoDbSupport       = $innoNorm
+        SqlMode             = $sqlModeTrim
+        HasCreateDropGrants = $hasCreateDropGrants
+        Failures            = @($failures)
     }
 }
 
@@ -775,7 +907,7 @@ function Assert-QaDbRequirements {
 
     $rows = @(Invoke-QaSql `
         -Toolchain $Toolchain `
-        -Sql 'SELECT VERSION(), @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()), @@character_set_server, @@max_allowed_packet;' `
+        -Sql 'SELECT VERSION(), @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()), @@character_set_server, @@max_allowed_packet, @@session.sql_mode;' `
         -DbHost $DbHost `
         -DbPort $DbPort `
         -DbUser $DbUser `
@@ -787,8 +919,8 @@ function Assert-QaDbRequirements {
         throw "Failed to query database requirements on ${DbHost}:${DbPort} (empty result)."
     }
 
-    $parts = $firstLine.Trim() -split "`t"
-    if ($parts.Count -lt 5) {
+    $parts = $firstLine.TrimEnd("`r", "`n") -split "`t"
+    if ($parts.Count -lt 6) {
         throw "Unexpected database requirements query output on ${DbHost}:${DbPort}: '$firstLine'"
     }
 
@@ -799,6 +931,7 @@ function Assert-QaDbRequirements {
     $csRaw = $parts[3].Trim()
     $maxPkt = 0L
     [void][long]::TryParse($parts[4].Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$maxPkt)
+    $sqlModeRaw = $parts[5].Trim()
 
     $innoSupport = 'MISSING'
     $engineRows = @(Invoke-QaSql -Toolchain $Toolchain -Sql 'SHOW ENGINES;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw)
@@ -811,16 +944,20 @@ function Assert-QaDbRequirements {
         }
     }
 
+    $grantRows = @(Invoke-QaSql -Toolchain $Toolchain -Sql 'SHOW GRANTS FOR CURRENT_USER();' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+
     $eval = Test-QaDbRequirementsValues `
         -VersionRaw $verRaw `
         -SessionTimeZone $sessionTz `
         -OffsetSeconds $offsetSec `
         -CharacterSetServer $csRaw `
         -MaxAllowedPacket $maxPkt `
-        -InnoDbSupport $innoSupport
+        -InnoDbSupport $innoSupport `
+        -SqlMode $sqlModeRaw `
+        -GrantLines $grantRows
 
     if (-not $eval.Ok) {
-        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, and InnoDB, or omit -UseExistingDb so QA scripts manage an isolated instance."
+        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, InnoDB, compatible sql_mode (no ANSI_QUOTES/NO_BACKSLASH_ESCAPES), and CREATE/DROP privileges on QA schemas, or omit -UseExistingDb so QA scripts manage an isolated instance."
     }
 
     return $eval

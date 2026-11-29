@@ -512,7 +512,7 @@ function Initialize-VcUnitWorkDir {
 
     $effectiveTestRef = if (-not [string]::IsNullOrWhiteSpace($TestOverlayRefSha)) { $TestOverlayRefSha } else { $RefSha }
     if ($effectiveTestRef -ne $HeadSha) {
-        $unitDiffLines = Invoke-VcGit -GitArgs @('diff', '--name-status', '--no-renames', $HeadSha, $effectiveTestRef, '--', 'tests/unit/', 'tests/integration/testClasses/')
+        $unitDiffLines = Invoke-VcGit -GitArgs @('diff', '--name-status', '--no-renames', $HeadSha, $effectiveTestRef, '--', 'tests/unit/', 'tests/integration/testClasses/', 'phpunit.xml')
         foreach ($ul in $unitDiffLines) {
             if ([string]::IsNullOrWhiteSpace($ul)) { continue }
             $up = $ul -split "`t", 2
@@ -2346,6 +2346,10 @@ try {
                 if ($needsBaseUnitWorkDir -and ($unitWorkDirPrepared -or ($baseSha -ne $headSha))) {
                     if ($unitWorkDirPrepared) {
                         $null = Invoke-QaRobocopy -SourceDir (Join-Path $liveBuildDir 'application') -DestinationDir (Join-Path $unitWorkDir 'application') -Mirror
+                        $baseInstallSrc = Join-Path $liveBuildDir 'install'
+                        if (Test-Path -LiteralPath $baseInstallSrc -PathType Container) {
+                            $null = Invoke-QaRobocopy -SourceDir $baseInstallSrc -DestinationDir (Join-Path $unitWorkDir 'install') -Mirror
+                        }
                         $baseBootstrapSrc = Join-Path $liveBuildDir 'bootstrap.php'
                         if (Test-Path -LiteralPath $baseBootstrapSrc -PathType Leaf) {
                             Copy-Item -LiteralPath $baseBootstrapSrc -Destination (Join-Path $unitWorkDir 'bootstrap.php') -Force
