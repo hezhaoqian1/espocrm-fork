@@ -895,4 +895,57 @@ FORMULA;
         $reloaded = $em->getEntityById(Opportunity::ENTITY_TYPE, $opp->getId());
         $this->assertEquals(0.0, $reloaded->get('amountConverted'));
     }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testRateServiceRefreshesWarmedCacheInConfigAndEnforcesRateBounds(): void
+    {
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+
+        $configWriter->set('useCache', true);
+        $configWriter->set('currencyList', ['USD', 'EUR', 'JPY']);
+        $configWriter->set('defaultCurrency', 'USD');
+        $configWriter->set('baseCurrency', 'USD');
+        $configWriter->save();
+
+        $this->reCreateApplication(reuse: false);
+
+        $this->getInjectableFactory()->create(SyncManager::class)->sync();
+
+        $rateService = $this->getInjectableFactory()->create(RateService::class);
+        $rateService->set(Rates::fromAssoc(['EUR' => 0.9, 'JPY' => 0.0067], 'USD'));
+
+        // Warm both disk cache (currencyRates.php) and in-memory DataCacheAccess via RateService::get().
+        $warmed = $rateService->get();
+        $this->assertEquals(0.9, $warmed->getRate('EUR'));
+
+        // Now update EUR to 1.25 and JPY to min boundary 0.0001 in the SAME process with warmed cache.
+        $rateService->set(Rates::fromAssoc(['EUR' => 1.25, 'JPY' => 0.0001], 'USD'));
+
+        // data/config.php currencyRates MUST reflect the new rates (1.25 / 0.0001), NOT stale 0.9.
+        $this->reCreateApplication(reuse: false);
+        $configRates = $this->getApplication()->getContainer()->get('config')->get('currencyRates');
+        $this->assertIsArray($configRates);
+        $this->assertEquals(1.25, $configRates['EUR']);
+        $this->assertEquals(0.0001, $configRates['JPY']);
+
+        // Out-of-range rates (underflow 1e-9 -> 0.00000000 and DECIMAL(20,8) overflow 1e15) must throw BadRequest.
+        $rateService2 = $this->getInjectableFactory()->create(RateService::class);
+
+        foreach ([1e-9, 0.00009, 1e12, 1e15] as $outOfRange) {
+            $threw = false;
+
+            try {
+                $rateService2->set(Rates::fromAssoc(['EUR' => $outOfRange], 'USD'));
+            } catch (BadRequest) {
+                $threw = true;
+            }
+
+            $this->assertTrue($threw, "Expected BadRequest for out-of-range rate $outOfRange.");
+        }
+
+        // Valid EUR rate must remain intact at 1.25.
+        $this->assertEquals(1.25, $rateService2->get()->getRate('EUR'));
+    }
 }

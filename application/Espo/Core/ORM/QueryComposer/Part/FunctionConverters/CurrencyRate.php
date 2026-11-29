@@ -81,7 +81,7 @@ class CurrencyRate implements FunctionConverter
 
         $rate = $rates[$code] ?? 1.0;
 
-        if (!is_finite($rate) || $rate < 0.0) {
+        if (!is_finite($rate) || $rate <= 0.0) {
             return Expression::value(0)->getValue();
         }
 
@@ -115,7 +115,7 @@ class CurrencyRate implements FunctionConverter
         unset($currencyRates[$baseCurrency], $currencyRates[$defaultCurrency]);
 
         foreach ($currencyRates as $code => $rate) {
-            if (!is_finite($rate) || $rate < 0.0) {
+            if (!is_finite($rate) || $rate <= 0.0) {
                 $exchangedRates[$code] = 0.0;
 
                 continue;

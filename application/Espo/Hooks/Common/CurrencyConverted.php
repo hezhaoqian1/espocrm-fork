@@ -127,7 +127,7 @@ class CurrencyConverted implements BeforeSave
 
                 $currencyRate = $rates[$currency] ?? 1.0;
 
-                if (!is_finite($currencyRate) || $currencyRate < 0.0) {
+                if (!is_finite($currencyRate) || $currencyRate <= 0.0) {
                     $entity->set($fieldName, null);
 
                     continue;

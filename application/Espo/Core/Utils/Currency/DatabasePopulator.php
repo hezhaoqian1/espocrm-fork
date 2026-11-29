@@ -87,7 +87,7 @@ class DatabasePopulator
         unset($currencyRates[$baseCurrency], $currencyRates[$defaultCurrency]);
 
         foreach ($currencyRates as $currencyName => $rate) {
-            if (!is_finite($rate) || $rate < 0.0) {
+            if (!is_finite($rate) || $rate <= 0.0) {
                 $exchangedRates[$currencyName] = 0.0;
 
                 continue;
@@ -109,7 +109,7 @@ class DatabasePopulator
         foreach ($this->configDataProvider->getCurrencyList() as $itCode) {
             try {
                 $rate = (float) ($this->rateEntryProvider->getRate($itCode) ?? 1);
-                $currencyRates[$itCode] = (!is_finite($rate) || $rate < 0.0) ? 0.0 : $rate;
+                $currencyRates[$itCode] = (!is_finite($rate) || $rate <= 0.0) ? 0.0 : $rate;
             } catch (NotEnabled) {
                 continue;
             }

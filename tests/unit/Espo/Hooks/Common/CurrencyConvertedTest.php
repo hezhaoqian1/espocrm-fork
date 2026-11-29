@@ -183,6 +183,22 @@ class CurrencyConvertedTest extends TestCase
         $hookUnlisted->beforeSave($oppUnlisted, SaveOptions::fromAssoc([]));
 
         $this->assertSame(0.0, $oppUnlisted->get('amountConverted'));
+
+        // Corrupted 0.0 non-default currency rate must yield null (not silently zero out amountConverted).
+        $hookZeroCurr = $this->createHook(
+            baseCurrency: 'EUR',
+            defaultCurrency: 'USD',
+            ratesAssoc: ['USD' => 0.5, 'GBP' => 0.0],
+        );
+
+        $oppZeroCurr = $this->createOpportunityEntity([
+            'amount' => 100.0,
+            'amountCurrency' => 'GBP',
+        ]);
+
+        $hookZeroCurr->beforeSave($oppZeroCurr, SaveOptions::fromAssoc([]));
+
+        $this->assertNull($oppZeroCurr->get('amountConverted'));
     }
 
     public function testRespectsConfiguredDecimalPlaces(): void

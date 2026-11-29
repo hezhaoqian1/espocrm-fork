@@ -37,20 +37,28 @@ use Espo\Core\Currency\Rates;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Field\Date;
 use Espo\Core\ORM\QueryComposer\Part\FunctionConverters\CurrencyRate;
+use Espo\Core\Utils\Config\ConfigWriter;
+use Espo\Core\Utils\Config\SystemConfig;
 use Espo\Core\Utils\Currency\DatabasePopulator;
+use Espo\Core\Utils\DataCache;
 use Espo\Core\Utils\DateTime;
+use Espo\Core\Utils\Event\EventDispatcher;
 use Espo\Entities\Currency;
 use Espo\Entities\CurrencyRecordRate;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Query\Delete;
 use Espo\ORM\Query\DeleteBuilder;
+use Espo\ORM\Query\Select;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\QueryBuilder;
 use Espo\ORM\TransactionManager;
 use Espo\Tools\Currency\Api\PutUpdate;
+use Espo\Tools\Currency\Events\CurrencyRateUpdate;
 use Espo\Tools\Currency\RateEntryProvider;
 use Espo\Tools\Currency\RateService;
 use Espo\Tools\Currency\SyncManager;
+use PDOStatement;
 use PHPUnit\Framework\TestCase;
 
 class RateServiceAndCurrencyRateTest extends TestCase
@@ -286,7 +294,7 @@ class RateServiceAndCurrencyRateTest extends TestCase
 
         $service = new RateService($acl, $populator, $config, $syncManager, $rateEntryProvider, $dateTime, $em);
 
-        foreach ([0.0, -1.5, NAN, INF] as $badRate) {
+        foreach ([0.0, -1.5, NAN, INF, 0.000000001, 0.00009, 1e12, 1e15] as $badRate) {
             $threw = false;
 
             try {
@@ -295,7 +303,140 @@ class RateServiceAndCurrencyRateTest extends TestCase
                 $threw = true;
             }
 
-            $this->assertTrue($threw, 'Expected BadRequest for invalid currency rate.');
+            $this->assertTrue($threw, 'Expected BadRequest for invalid or out-of-range currency rate.');
         }
+    }
+
+    public function testRateServiceFormatsSmallRateWithoutScientificNotation(): void
+    {
+        $acl = $this->createMock(Acl::class);
+        $acl->method('check')->with('Currency')->willReturn(true);
+        $acl->method('getLevel')->with('Currency', Table::ACTION_EDIT)->willReturn(Table::LEVEL_YES);
+
+        $populator = $this->createMock(DatabasePopulator::class);
+        $populator->expects($this->once())->method('process');
+
+        $config = $this->createMock(ConfigDataProvider::class);
+        $config->method('getCurrencyList')->willReturn(['USD', 'JPY']);
+        $config->method('getBaseCurrency')->willReturn('USD');
+
+        $syncManager = $this->createMock(SyncManager::class);
+        $syncManager->expects($this->once())->method('refreshCache');
+
+        $entry = $this->createMock(CurrencyRecordRate::class);
+        $entry->expects($this->once())->method('setRate')->with('0.0001');
+
+        $today = Date::fromString('2026-11-29');
+
+        $rateEntryProvider = $this->createMock(RateEntryProvider::class);
+        $rateEntryProvider->method('getRateEntryOnDate')->with('JPY', $today)->willReturn($entry);
+
+        $dateTime = $this->createMock(DateTime::class);
+        $dateTime->method('getToday')->willReturn($today);
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->once())->method('run')->willReturnCallback(fn (callable $fn) => $fn());
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($txManager);
+        $em->expects($this->once())->method('saveEntity')->with($entry);
+
+        $service = new RateService($acl, $populator, $config, $syncManager, $rateEntryProvider, $dateTime, $em);
+        $service->set(Rates::fromAssoc(['JPY' => 0.0001], 'USD'));
+    }
+
+    public function testSyncManagerRefreshCacheClearsCacheBeforeReadingAndExecutesForUpdateLock(): void
+    {
+        $events = [];
+
+        $selectQuery = $this->createMock(Select::class);
+        $selectBuilder = $this->createMock(SelectBuilder::class);
+        $selectBuilder->method('from')->willReturnSelf();
+        $selectBuilder->method('select')->willReturnSelf();
+        $selectBuilder->method('where')->willReturnSelf();
+        $selectBuilder->method('order')->willReturnSelf();
+        $selectBuilder->expects($this->once())->method('forUpdate')->willReturnSelf();
+        $selectBuilder->method('build')->willReturn($selectQuery);
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->method('select')->willReturn($selectBuilder);
+
+        $stmt = $this->createMock(PDOStatement::class);
+        $stmt->expects($this->once())->method('fetchAll')->willReturnCallback(function () use (&$events): array {
+            $events[] = 'lockFetchAll';
+
+            return [];
+        });
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->once())->method('execute')->with($selectQuery)->willReturn($stmt);
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->once())->method('run')->willReturnCallback(function (callable $fn) use (&$events): void {
+            $events[] = 'txBegin';
+            $fn();
+            $events[] = 'txEnd';
+        });
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getQueryBuilder')->willReturn($queryBuilder);
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
+        $em->method('getTransactionManager')->willReturn($txManager);
+
+        $configDataProvider = $this->createMock(ConfigDataProvider::class);
+        $configDataProvider->expects($this->once())->method('getCurrencyRates')->willReturnCallback(
+            function () use (&$events): Rates {
+                $events[] = 'readRates';
+
+                return Rates::fromAssoc(['EUR' => 1.25], 'USD');
+            }
+        );
+
+        $configWriter = $this->createMock(ConfigWriter::class);
+        $configWriter->expects($this->once())->method('set')->with('currencyRates', ['EUR' => 1.25, 'USD' => 1.0]);
+        $configWriter->expects($this->once())->method('save')->willReturnCallback(function () use (&$events): void {
+            $events[] = 'saveConfig';
+        });
+
+        $rateEntryProvider = $this->createMock(RateEntryProvider::class);
+
+        $dataCache = $this->createMock(DataCache::class);
+        $dataCache->method('clear')->with('currencyRates')->willReturnCallback(function () use (&$events): void {
+            $events[] = 'clearCache';
+        });
+
+        $systemConfig = $this->createMock(SystemConfig::class);
+        $systemConfig->method('useCache')->willReturn(true);
+
+        $eventDispatcher = $this->createMock(EventDispatcher::class);
+        $eventDispatcher->method('dispatch')->with($this->isInstanceOf(CurrencyRateUpdate::class))
+            ->willReturnCallback(function () use (&$events): void {
+                $events[] = 'dispatchEvent';
+            });
+
+        $syncManager = new SyncManager(
+            $configDataProvider,
+            $em,
+            $configWriter,
+            $rateEntryProvider,
+            $dataCache,
+            $systemConfig,
+            $eventDispatcher
+        );
+
+        $syncManager->refreshCache();
+
+        $readIndex = array_search('readRates', $events, true);
+        $lockIndex = array_search('lockFetchAll', $events, true);
+        $firstClearIndex = array_search('clearCache', $events, true);
+        $firstDispatchIndex = array_search('dispatchEvent', $events, true);
+
+        $this->assertIsInt($readIndex);
+        $this->assertIsInt($lockIndex);
+        $this->assertIsInt($firstClearIndex);
+        $this->assertIsInt($firstDispatchIndex);
+        $this->assertLessThan($readIndex, $lockIndex, 'FOR UPDATE lock must execute eagerly before reading rates.');
+        $this->assertLessThan($readIndex, $firstClearIndex, 'Disk cache must be cleared before reading rates.');
+        $this->assertLessThan($readIndex, $firstDispatchIndex, 'In-memory cache event must fire before reading rates.');
     }
 }
