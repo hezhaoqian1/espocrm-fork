@@ -30,11 +30,14 @@
 namespace Espo\Core\Htmlizer;
 
 use Espo\Core\InjectableFactory;
+use Espo\Core\Portal\Utils\Language as PortalLanguage;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config\ApplicationConfig;
+use Espo\Core\Utils\Config\SystemConfig;
 use Espo\Core\Utils\DateTime;
 use Espo\Core\Utils\DateTime\DateTimeFactory;
 use Espo\Core\Utils\Language\LanguageFactory;
+use Espo\Entities\Portal;
 use Espo\Entities\Preferences;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
@@ -90,27 +93,44 @@ class HtmlizerFactory
             $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId()) :
             null;
 
-        $prefLang = $preferences?->get('language');
-        $languageName = is_string($prefLang) && $prefLang !== '' ?
-            $prefLang :
-            $this->applicationConfig->getLanguage();
+        $portal = $user->isPortal() ? $this->userAclManagerProvider->resolveActivePortal($user) : null;
 
-        $deps['language'] = $this->languageFactory->create($languageName);
+        $languageName = $this->resolveUserSetting(
+            $preferences,
+            $portal,
+            'language',
+            $this->applicationConfig->getLanguage()
+        );
+
+        if ($user->isPortal()) {
+            $systemConfig = $this->injectableFactory->create(SystemConfig::class);
+            $deps['language'] = $this->injectableFactory->createWith(PortalLanguage::class, [
+                'language' => $languageName,
+                'useCache' => $systemConfig->useCache(),
+            ]);
+        } else {
+            $deps['language'] = $this->languageFactory->create($languageName);
+        }
 
         if ($params->useUserTimezone) {
-            $prefTz = $preferences?->get('timeZone');
-            $prefDateFormat = $preferences?->get('dateFormat');
-            $prefTimeFormat = $preferences?->get('timeFormat');
-
-            $timeZone = is_string($prefTz) && $prefTz !== '' ?
-                $prefTz :
-                $this->applicationConfig->getTimeZone();
-            $dateFormat = is_string($prefDateFormat) && $prefDateFormat !== '' ?
-                $prefDateFormat :
-                $this->applicationConfig->getDateFormat();
-            $timeFormat = is_string($prefTimeFormat) && $prefTimeFormat !== '' ?
-                $prefTimeFormat :
-                $this->applicationConfig->getTimeFormat();
+            $timeZone = $this->resolveUserSetting(
+                $preferences,
+                $portal,
+                'timeZone',
+                $this->applicationConfig->getTimeZone()
+            );
+            $dateFormat = $this->resolveUserSetting(
+                $preferences,
+                $portal,
+                'dateFormat',
+                $this->applicationConfig->getDateFormat()
+            );
+            $timeFormat = $this->resolveUserSetting(
+                $preferences,
+                $portal,
+                'timeFormat',
+                $this->applicationConfig->getTimeFormat()
+            );
 
             $deps['dateTime'] = $this->injectableFactory->createWith(DateTime::class, [
                 'dateFormat' => $dateFormat,
@@ -132,5 +152,26 @@ class HtmlizerFactory
         }
 
         return $this->injectableFactory->createWith(Htmlizer::class, $deps);
+    }
+
+    private function resolveUserSetting(
+        ?Preferences $preferences,
+        ?Portal $portal,
+        string $attribute,
+        string $default,
+    ): string {
+        $prefValue = $preferences?->get($attribute);
+
+        if (is_string($prefValue) && $prefValue !== '') {
+            return $prefValue;
+        }
+
+        $portalValue = $portal?->get($attribute);
+
+        if (is_string($portalValue) && $portalValue !== '') {
+            return $portalValue;
+        }
+
+        return $default;
     }
 }

@@ -734,4 +734,146 @@ class ConverterTest extends TestCase
         $this->assertSame(Type::GREATER_THAN, $afterX->getType());
         $this->assertSame($expectedCutoff, $afterX->getValue());
     }
+
+    public function testDateTimeTransformerMidnightDstSpringForwardAndFallBackBoundaries(): void
+    {
+        $config = $this->createMock(Config::class);
+        $applicationConfig = $this->createMock(Config\ApplicationConfig::class);
+        $applicationConfig->method('getTimeZone')->willReturn('UTC');
+
+        $transformer = new DefaultDateTimeItemTransformer($config, $applicationConfig);
+
+        // FINDING-03a: Midnight DST spring-forward (America/Havana 2024-03-10: 00:00 -> 01:00 -04:00).
+        // End of 2024-03-10 is 23:59:59 -04:00 = 2024-03-11 03:59:59 UTC (NOT 04:59:59 UTC).
+        $havanaBetween = $transformer->transform(Item::fromRaw([
+            'type' => Type::BETWEEN,
+            'attribute' => 'dateStart',
+            'value' => ['2024-03-01', '2024-03-10'],
+            'dateTime' => true,
+            'timeZone' => 'America/Havana',
+        ]));
+        $this->assertSame(
+            ['2024-03-01 05:00:00', '2024-03-11 03:59:59'],
+            $havanaBetween->getValue(),
+            'BETWEEN must not spill +1h into next day on midnight spring-forward DST.'
+        );
+
+        $havanaNotOn = $transformer->transform(Item::fromRaw([
+            'type' => Type::NOT_ON,
+            'attribute' => 'dateStart',
+            'value' => ' 2024-03-10 ',
+            'dateTime' => true,
+            'timeZone' => 'America/Havana',
+        ]));
+        $this->assertSame(
+            '2024-03-11 03:59:59',
+            $havanaNotOn->getRaw()['value'][1]['value'],
+            'NOT_ON must trim whitespace and end at 23:59:59 local on midnight spring-forward DST.'
+        );
+
+        // Day before midnight spring-forward (America/Havana 2024-03-09: ends 23:59:59 -05:00 = 2024-03-10 04:59:59 UTC).
+        $havanaDayBefore = $transformer->transform(Item::fromRaw([
+            'type' => Type::ON,
+            'attribute' => 'dateStart',
+            'value' => '2024-03-09',
+            'dateTime' => true,
+            'timeZone' => 'America/Havana',
+        ]));
+        $this->assertSame(
+            ['2024-03-09 05:00:00', '2024-03-10 04:59:59'],
+            $havanaDayBefore->getValue()
+        );
+
+        // FINDING-03b: 23:00 DST fall-back (America/Santiago 2024-04-06: 23:59:59 -03:00 -> 23:00:00 -04:00).
+        // True end of 2024-04-06 is the SECOND 23:59:59 (-04:00) = 2024-04-07 03:59:59 UTC (NOT 02:59:59 UTC).
+        $santiagoBetween = $transformer->transform(Item::fromRaw([
+            'type' => Type::BETWEEN,
+            'attribute' => 'dateStart',
+            'value' => ['2024-04-01', '2024-04-06'],
+            'dateTime' => true,
+            'timeZone' => 'America/Santiago',
+        ]));
+        $this->assertSame(
+            ['2024-04-01 03:00:00', '2024-04-07 03:59:59'],
+            $santiagoBetween->getValue(),
+            'BETWEEN must include the second 23:00-23:59 hour on 23:00 fall-back DST.'
+        );
+
+        $santiagoNotOn = $transformer->transform(Item::fromRaw([
+            'type' => Type::NOT_ON,
+            'attribute' => 'dateStart',
+            'value' => '2024-04-06',
+            'dateTime' => true,
+            'timeZone' => 'America/Santiago',
+        ]));
+        $this->assertSame(
+            '2024-04-07 03:59:59',
+            $santiagoNotOn->getRaw()['value'][1]['value'],
+            'NOT_ON must exclude the second 23:00-23:59 hour on 23:00 fall-back DST.'
+        );
+
+        $santiagoAfter = $transformer->transform(Item::fromRaw([
+            'type' => Type::AFTER,
+            'attribute' => 'dateStart',
+            'value' => '2024-04-06',
+            'dateTime' => true,
+            'timeZone' => 'America/Santiago',
+        ]));
+        $this->assertSame(
+            '2024-04-07 03:59:59',
+            $santiagoAfter->getValue(),
+            'AFTER must start after the second 23:00-23:59 hour on 23:00 fall-back DST.'
+        );
+
+        // BLOCKER-1a: Autumn 01:00 -> 00:00 fall-back (America/Havana 2024-11-02 at 12:00:00, e.g. AFTER_X_DAYS).
+        // True end of 2024-11-02 is 23:59:59 -04:00 = 2024-11-03 03:59:59 UTC (NOT 04:59:59 UTC).
+        $toEndOfDay = new \ReflectionMethod($transformer, 'toEndOfLocalDay');
+        /** @var \DateTime $havanaAutumnEnd */
+        $havanaAutumnEnd = $toEndOfDay->invoke(
+            $transformer,
+            new \DateTime('2024-11-02 12:00:00', new DateTimeZone('America/Havana'))
+        );
+        $havanaAutumnEnd->setTimezone(new DateTimeZone('UTC'));
+        $this->assertSame(
+            '2024-11-03 03:59:59',
+            $havanaAutumnEnd->format('Y-m-d H:i:s'),
+            'toEndOfLocalDay() must not spill +1h into 2024-11-03 on autumn 01:00->00:00 fall-back.'
+        );
+
+        // BLOCKER-1b: 24:00 -> 23:00 fall-back (America/Ciudad_Juarez 2022-11-29).
+        // True end of 2022-11-29 is the second 23:59:59 (-07:00) = 2022-11-30 06:59:59 UTC (NOT 05:59:59 UTC).
+        $juarezBetween = $transformer->transform(Item::fromRaw([
+            'type' => Type::BETWEEN,
+            'attribute' => 'dateStart',
+            'value' => ['2022-11-29', '2022-11-29'],
+            'dateTime' => true,
+            'timeZone' => 'America/Ciudad_Juarez',
+        ]));
+        $this->assertSame(
+            ['2022-11-29 06:00:00', '2022-11-30 06:59:59'],
+            $juarezBetween->getValue(),
+            'BETWEEN must include the repeated 23:00 hour on 24:00->23:00 fall-back DST.'
+        );
+
+        // BLOCKER-1c: NEXT_X_DAYS and AFTER_X_DAYS must share the exact same end-of-local-day boundary.
+        $nextX = $transformer->transform(Item::fromRaw([
+            'type' => Type::NEXT_X_DAYS,
+            'attribute' => 'dateStart',
+            'value' => 3,
+            'dateTime' => true,
+            'timeZone' => 'America/Santiago',
+        ]));
+        $afterXSame = $transformer->transform(Item::fromRaw([
+            'type' => Type::AFTER_X_DAYS,
+            'attribute' => 'dateStart',
+            'value' => 3,
+            'dateTime' => true,
+            'timeZone' => 'America/Santiago',
+        ]));
+        $this->assertSame(
+            $afterXSame->getValue(),
+            $nextX->getValue()[1],
+            'NEXT_X_DAYS upper bound must match AFTER_X_DAYS cutoff with zero gap.'
+        );
+    }
 }

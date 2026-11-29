@@ -177,15 +177,29 @@ class SendScheduledEmails implements JobDataLess
 
         if ($email->getStatus() === Email::STATUS_SENT && $persistedStatus === Email::STATUS_SENDING) {
             // SMTP delivery succeeded before post-send saveEntity() failed; finalize DB status
-            // to Sent so the email is neither stuck in Sending nor reverted to Draft (double-send).
+            // and delivery metadata so the email is neither stuck in Sending nor missing dateSent.
+            $now = DateTime::createNow()->toString();
+            $dateSent = $email->get('dateSent');
+            $set = [
+                'status' => Email::STATUS_SENT,
+                'sendAt' => null,
+                'dateSent' => is_string($dateSent) && $dateSent !== '' ? $dateSent : $now,
+                'modifiedAt' => $now,
+            ];
+
+            if ($email->getFromString() !== null) {
+                $set['fromString'] = $email->getFromString();
+            }
+
+            if ($email->getMessageId() !== null) {
+                $set['messageId'] = $email->getMessageId();
+            }
+
             $markSentQuery = $this->entityManager
                 ->getQueryBuilder()
                 ->update()
                 ->in(Email::ENTITY_TYPE)
-                ->set([
-                    'status' => Email::STATUS_SENT,
-                    'sendAt' => null,
-                ])
+                ->set($set)
                 ->where([
                     Attribute::ID => $email->getId(),
                     'status' => Email::STATUS_SENDING,

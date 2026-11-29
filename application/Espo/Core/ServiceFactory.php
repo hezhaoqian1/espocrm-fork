@@ -96,4 +96,15 @@ class ServiceFactory
     {
         return $this->createWith($name, []);
     }
+
+    /**
+     * @internal
+     * @template T of object
+     * @param class-string<T> $className
+     * @return T
+     */
+    public function createInstance(string $className): object
+    {
+        return $this->injectableFactory->create($className);
+    }
 }

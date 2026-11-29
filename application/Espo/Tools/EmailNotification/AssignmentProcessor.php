@@ -127,14 +127,14 @@ class AssignmentProcessor
             return;
         }
 
-        if ($entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
-            if (!$this->entityManager->getRelation($entity, Field::ASSIGNED_USERS)->isRelated($user)) {
-                return;
-            }
-        } else {
-            if ($entity->get('assignedUserId') !== $userId) {
-                return;
-            }
+        $isAssigned = $entity->get('assignedUserId') === $userId ||
+            (
+                $entity->hasLinkMultipleField(Field::ASSIGNED_USERS) &&
+                $this->entityManager->getRelation($entity, Field::ASSIGNED_USERS)->isRelated($user)
+            );
+
+        if (!$isAssigned) {
+            return;
         }
 
         try {

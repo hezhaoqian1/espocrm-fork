@@ -63,7 +63,7 @@ class ServiceFactory
         private User $user,
         private Acl $acl,
         private AclManager $aclManager,
-        private UserAclManagerProvider $userAclManagerProvider,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
     ) {}
 
     /**
@@ -120,6 +120,8 @@ class ServiceFactory
      */
     public function createForUser(string $entityType, User $user): Service
     {
+        $this->userAclManagerProvider ??= $this->serviceFactory->createInstance(UserAclManagerProvider::class);
+
         $aclManager = $this->userAclManagerProvider->get($user);
         $acl = $aclManager->createUserAcl($user);
         $bindingContainer = $this->createUserBindingContainer($user, $acl, $aclManager);

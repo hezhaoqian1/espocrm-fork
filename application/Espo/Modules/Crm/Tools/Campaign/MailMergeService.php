@@ -31,10 +31,12 @@ namespace Espo\Modules\Crm\Tools\Campaign;
 
 use Espo\Core\Acl;
 use Espo\Core\Binding\Attributes\Qualify;
+use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Language;
 use Espo\Entities\Template;
@@ -47,8 +49,10 @@ use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 
-class MailMergeService
+class MailMergeService implements InjectableFactoryAware
 {
+    private ?InjectableFactory $injectableFactory = null;
+
     /** @var array<string, string[]> */
     protected $entityTypeAddressFieldListMap = [
         'Account' => ['billingAddress', 'shippingAddress'],
@@ -71,8 +75,13 @@ class MailMergeService
         #[Qualify(Language::QUALIFIER_DEFAULT)]
         private Language $defaultLanguage,
         private MailMergeGenerator $generator,
-        private SelectBuilderFactory $selectBuilderFactory,
+        private ?SelectBuilderFactory $selectBuilderFactory = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     /**
      * @return string An attachment ID.
@@ -179,11 +188,16 @@ class MailMergeService
         $targetSelectQuery = null;
 
         if ($checkAcl) {
-            $targetSelectQuery = $this->selectBuilderFactory
-                ->create()
-                ->from($targetEntityType)
-                ->withAccessControlFilter()
-                ->build();
+            $selectBuilderFactory = $this->selectBuilderFactory ??
+                $this->injectableFactory?->create(SelectBuilderFactory::class);
+
+            if ($selectBuilderFactory !== null) {
+                $targetSelectQuery = $selectBuilderFactory
+                    ->create()
+                    ->from($targetEntityType)
+                    ->withAccessControlFilter()
+                    ->build();
+            }
         }
 
         /** @var Collection<TargetList> $targetListCollection */

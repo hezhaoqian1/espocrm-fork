@@ -82,6 +82,8 @@ class Processor
     private $emailNotificationEntityHandlerHash = [];
     /** @var array<string,?Portal> */
     private $userIdPortalCacheMap = [];
+    private UserAclManagerProvider $userAclManagerProvider;
+    private LanguageFactory $languageFactory;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -96,9 +98,14 @@ class Processor
         private Log $log,
         private NoteAccessControl $noteAccessControl,
         private ApplicationConfig $applicationConfig,
-        private UserAclManagerProvider $userAclManagerProvider,
-        private LanguageFactory $languageFactory,
-    ) {}
+        ?UserAclManagerProvider $userAclManagerProvider = null,
+        ?LanguageFactory $languageFactory = null,
+    ) {
+        $this->userAclManagerProvider = $userAclManagerProvider ??
+            $this->injectableFactory->create(UserAclManagerProvider::class);
+        $this->languageFactory = $languageFactory ??
+            $this->injectableFactory->create(LanguageFactory::class);
+    }
 
     public function process(): void
     {
@@ -351,11 +358,13 @@ class Processor
             $data['parentType'] = $parentType;
             $data['parentId'] = $parentId;
         } else {
-            if (!$this->checkNoteAccessWithoutParent($aclManager, $user, $note)) {
+            $matchedPortal = null;
+
+            if (!$this->checkNoteAccessWithoutParent($aclManager, $user, $note, $matchedPortal)) {
                 return;
             }
 
-            $data['url'] = $this->getSiteUrl($user) . '/#Notification';
+            $data['url'] = $this->getSiteUrl($user, $matchedPortal) . '/#Notification';
         }
 
         $data['userName'] = $note->get('createdByName');
@@ -594,11 +603,13 @@ class Processor
                 true
             );
         } else {
-            if (!$this->checkNoteAccessWithoutParent($aclManager, $user, $note)) {
+            $matchedPortal = null;
+
+            if (!$this->checkNoteAccessWithoutParent($aclManager, $user, $note, $matchedPortal)) {
                 return;
             }
 
-            $data['url'] = "{$this->getSiteUrl($user)}/#Notification";
+            $data['url'] = "{$this->getSiteUrl($user, $matchedPortal)}/#Notification";
 
             $subjectTpl = $this->templateFileManager->getTemplate('notePostNoParent', 'subject');
             $bodyTpl = $this->templateFileManager->getTemplate('notePostNoParent', 'body');
@@ -645,12 +656,22 @@ class Processor
         }
     }
 
-    private function getSiteUrl(User $user): string
+    private function getSiteUrl(User $user, ?Portal $preferredPortal = null): string
     {
         $portal = null;
 
         if (!$user->isPortal()) {
             return $this->applicationConfig->getSiteUrl();
+        }
+
+        if ($preferredPortal) {
+            $this->getPortalRepository()->loadUrlField($preferredPortal);
+
+            $preferredUrl = $preferredPortal->get('url');
+
+            if (is_string($preferredUrl) && $preferredUrl !== '') {
+                return rtrim($preferredUrl, '/');
+            }
         }
 
         if (!array_key_exists($user->getId(), $this->userIdPortalCacheMap)) {
@@ -896,7 +917,13 @@ class Processor
             $data['subject'] = $noteData->emailName;
         }
 
-        $data['post'] = Markdown::transform($note->getPost() ?? '');
+        $canReadEmailBody =
+            $aclManager->checkField($user, Email::ENTITY_TYPE, 'body') &&
+            $aclManager->checkField($user, Email::ENTITY_TYPE, 'bodyPlain');
+
+        $data['post'] = $canReadEmailBody ?
+            Markdown::transform($note->getPost() ?? '') :
+            '';
 
         if (!$parentId || !$parentType || !$this->entityManager->hasRepository($parentType)) {
             return;
@@ -1000,6 +1027,14 @@ class Processor
             return $this->languageFactory->create($langName);
         }
 
+        if ($user->isPortal()) {
+            $portalLang = $this->userAclManagerProvider->resolveActivePortal($user)?->get('language');
+
+            if (is_string($portalLang) && $portalLang !== '') {
+                return $this->languageFactory->create($portalLang);
+            }
+        }
+
         return $this->language;
     }
 
@@ -1013,14 +1048,20 @@ class Processor
         }
     }
 
-    private function checkNoteAccessWithoutParent(AclManager $aclManager, User $user, Note $note): bool
-    {
+    private function checkNoteAccessWithoutParent(
+        AclManager $aclManager,
+        User $user,
+        Note $note,
+        ?Portal &$matchedPortal = null,
+    ): bool {
         if ($user->isPortal()) {
             if ($note->isInternal()) {
                 return false;
             }
 
             if ($note->getCreatedById() === $user->getId()) {
+                $matchedPortal = $this->userAclManagerProvider->resolveActivePortal($user);
+
                 return true;
             }
 
@@ -1028,15 +1069,38 @@ class Processor
                 return false;
             }
 
-            $activePortal = $this->userAclManagerProvider->resolveActivePortal($user);
+            $notePortalIdList = $note->getLinkMultipleIdList('portals');
+
+            if ($notePortalIdList === []) {
+                return false;
+            }
+
+            $primaryPortal = $this->userAclManagerProvider->resolveActivePortal($user);
+
+            if ($primaryPortal && in_array($primaryPortal->getId(), $notePortalIdList, true)) {
+                $matchedPortal = $primaryPortal;
+
+                return true;
+            }
+
+            /** @var ?Portal $activePortal */
+            $activePortal = $this->entityManager
+                ->getRDBRepository(User::ENTITY_TYPE)
+                ->getRelation($user, 'portals')
+                ->where([
+                    'id' => $notePortalIdList,
+                    'isActive' => true,
+                ])
+                ->order('id')
+                ->findOne();
 
             if (!$activePortal) {
                 return false;
             }
 
-            $notePortalIdList = $note->getLinkMultipleIdList('portals');
+            $matchedPortal = $activePortal;
 
-            return in_array($activePortal->getId(), $notePortalIdList, true);
+            return true;
         }
 
         return $aclManager->tryCheck($user, $note, Table::ACTION_READ);

@@ -51,7 +51,7 @@ class UserAclManagerProvider
         private AclManager $aclManager,
         private PortalAclManagerContainer $portalAclManagerContainer,
         private ApplicationState $applicationState,
-        private Config $config,
+        private ?Config $config = null,
     ) {}
 
     /**
@@ -77,10 +77,24 @@ class UserAclManagerProvider
         if ($this->applicationState->isPortal()) {
             $portal = $this->applicationState->getPortal();
 
-            return $portal->isActive() ? $portal : null;
+            if (
+                $portal->isActive() &&
+                (
+                    (
+                        $this->applicationState->hasUser() &&
+                        $this->applicationState->getUser()->getId() === $user->getId()
+                    ) ||
+                    $this->entityManager
+                        ->getRDBRepository(User::ENTITY_TYPE)
+                        ->getRelation($user, 'portals')
+                        ->isRelated($portal)
+                )
+            ) {
+                return $portal;
+            }
         }
 
-        $defaultPortalId = $this->config->get('defaultPortalId');
+        $defaultPortalId = $this->config?->get('defaultPortalId');
 
         if (is_string($defaultPortalId) && $defaultPortalId !== '') {
             /** @var ?Portal $defaultPortal */
@@ -112,18 +126,23 @@ class UserAclManagerProvider
      */
     private function load(User $user): AclManager
     {
-        $aclManager = $this->aclManager;
-
-        if ($user->isPortal() && !$this->applicationState->isPortal()) {
-            $portal = $this->resolveActivePortal($user);
-
-            if (!$portal) {
-                throw new NotAvailable("No active portal for portal user '" . $user->getId() . "'.");
-            }
-
-            $aclManager = $this->portalAclManagerContainer->get($portal);
+        if (!$user->isPortal()) {
+            return $this->aclManager;
         }
 
-        return $aclManager;
+        $portal = $this->resolveActivePortal($user);
+
+        if (!$portal) {
+            throw new NotAvailable("No active portal for portal user '" . $user->getId() . "'.");
+        }
+
+        if (
+            $this->applicationState->isPortal() &&
+            $portal->getId() === $this->applicationState->getPortal()->getId()
+        ) {
+            return $this->aclManager;
+        }
+
+        return $this->portalAclManagerContainer->get($portal);
     }
 }

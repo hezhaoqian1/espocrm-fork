@@ -35,6 +35,7 @@ use Espo\Core\Utils\Config;
 use Espo\Core\Select\Where\Item\Type;
 
 use DateTime;
+use DateTimeImmutable;
 use DateTimeZone;
 use DateInterval;
 use Exception;
@@ -104,8 +105,7 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
 
                 $dt->setTime(0, 0);
 
-                $dtTo = clone $dt;
-                $dtTo->modify('+1 day -1 second');
+                $dtTo = $this->toEndOfLocalDay(clone $dt);
                 $dt->setTimezone(new DateTimeZone('UTC'));
                 $dtTo->setTimezone(new DateTimeZone('UTC'));
 
@@ -187,8 +187,7 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
 
                 $number = strval(intval($value));
 
-                $dtTo->modify('+'.$number.' day');
-                $dtTo->setTime(23, 59, 59);
+                $dtTo = $this->toEndOfLocalDay($dtTo->modify('+' . $number . ' day'));
                 $dtTo->setTimezone(new DateTimeZone('UTC'));
 
                 $to = $dtTo->format($format);
@@ -215,8 +214,7 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
 
                 $number = strval(intval($value));
 
-                $dt->modify("+$number day");
-                $dt->setTime(23, 59, 59);
+                $dt = $this->toEndOfLocalDay($dt->modify("+$number day"));
                 $dt->setTimezone(new DateTimeZone('UTC'));
 
                 $where['value'] = $dt->format($format);
@@ -234,8 +232,8 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
 
                 $dtTo = clone $dt;
 
-                if (strlen($value) <= 10) {
-                    $dtTo->modify('+1 day -1 second');
+                if (strlen(trim((string) $value)) <= 10) {
+                    $dtTo = $this->toEndOfLocalDay($dtTo);
                 }
 
                 $dt->setTimezone(new DateTimeZone('UTC'));
@@ -261,8 +259,8 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
 
                 $dtTo = clone $dt;
 
-                if (strlen($value) <= 10) {
-                    $dtTo->modify('+1 day -1 second');
+                if (strlen(trim($value)) <= 10) {
+                    $dtTo = $this->toEndOfLocalDay($dtTo);
                 }
 
                 $dt->setTimezone(new DateTimeZone('UTC'));
@@ -313,8 +311,8 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                     throw new BadRequest("Bad date value or timezone.");
                 }
 
-                if (strlen($value) <= 10) {
-                    $dt->modify('+1 day -1 second');
+                if (strlen(trim((string) $value)) <= 10) {
+                    $dt = $this->toEndOfLocalDay($dt);
                 }
 
                 $dt->setTimezone(new DateTimeZone('UTC'));
@@ -346,8 +344,8 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                     throw new BadRequest("Bad date value or timezone.");
                 }
 
-                if (strlen($value[1]) <= 10) {
-                    $dt->modify('+1 day -1 second');
+                if (strlen(trim((string) $value[1])) <= 10) {
+                    $dt = $this->toEndOfLocalDay($dt);
                 }
 
                 $dt->setTimezone(new DateTimeZone('UTC'));
@@ -557,5 +555,40 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
         }
 
         return Item::fromRaw($where);
+    }
+
+    private function toEndOfLocalDay(DateTime $dt): DateTime
+    {
+        $tz = $dt->getTimezone();
+        $day = $dt->format('Y-m-d');
+        $nextDay = (new DateTimeImmutable($day, new DateTimeZone('UTC')))
+            ->modify('+1 day')
+            ->format('Y-m-d');
+
+        $nextMidnight = new DateTime($nextDay . ' 00:00:00', $tz);
+        $ts = $nextMidnight->getTimestamp() - 1;
+
+        $end = (new DateTime("@$ts"))->setTimezone($tz);
+        $nextSec = (new DateTime('@' . ($ts + 1)))->setTimezone($tz);
+
+        if ($end->format('Y-m-d') === $day && $nextSec->format('Y-m-d') > $day) {
+            return $end;
+        }
+
+        // Transition fallback for ambiguous midnight fall-back transitions (e.g. 01:00->00:00 or 24:00->23:00).
+        $lo = $ts - 14400;
+        $hi = $ts + 14400;
+
+        while ($lo < $hi) {
+            $mid = intdiv($lo + $hi + 1, 2);
+
+            if ((new DateTime("@$mid"))->setTimezone($tz)->format('Y-m-d') <= $day) {
+                $lo = $mid;
+            } else {
+                $hi = $mid - 1;
+            }
+        }
+
+        return (new DateTime("@$lo"))->setTimezone($tz);
     }
 }

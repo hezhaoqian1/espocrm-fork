@@ -852,9 +852,12 @@ class JobTest extends BaseTestCase
                         $emailTypeError,
                     ): void {
                         if ($email->getId() === $emailPostSaveFail->getId()) {
-                            // Simulate SMTP succeeded (in-memory Sent) followed by DB saveEntity() throwing.
+                            // Simulate SMTP succeeded (in-memory Sent + delivery metadata) followed by DB saveEntity() throwing.
                             $email->setStatus(Email::STATUS_SENT);
                             $email->setSendAt(null);
+                            $email->set('dateSent', '2026-11-29 12:34:56');
+                            $email->set('fromString', 'Audit Sender <noreply@example.test>');
+                            $email->set('messageId', '<audit-f05-post-smtp@example.test>');
 
                             throw new RuntimeException('Simulated post-SMTP saveEntity() DB failure');
                         }
@@ -908,6 +911,21 @@ class JobTest extends BaseTestCase
             'A2: Post-SMTP save failure must finalize DB status Sending -> Sent instead of leaving it stuck in Sending.'
         );
         $this->assertNull($emailPostSaveFail->getSendAt());
+        $this->assertSame(
+            '2026-11-29 12:34:56',
+            $emailPostSaveFail->get('dateSent'),
+            'FINDING-05: Post-SMTP recovery UPDATE must persist dateSent so it is not left NULL.'
+        );
+        $this->assertSame(
+            'Audit Sender <noreply@example.test>',
+            $emailPostSaveFail->getFromString(),
+            'FINDING-05: Post-SMTP recovery UPDATE must persist fromString.'
+        );
+        $this->assertSame(
+            '<audit-f05-post-smtp@example.test>',
+            $emailPostSaveFail->getMessageId(),
+            'FINDING-05: Post-SMTP recovery UPDATE must persist messageId.'
+        );
 
         $em->refreshEntity($emailTypeError);
         $this->assertSame(

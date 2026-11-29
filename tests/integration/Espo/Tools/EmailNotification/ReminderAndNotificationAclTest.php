@@ -1150,4 +1150,381 @@ class ReminderAndNotificationAclTest extends BaseTestCase
         $this->assertSame('dateEnd', $taskPayload->dateField, 'SubmitPopupReminders must default Task reminders to dateEnd.');
         $this->assertNull($taskPayload->attributes->dateEnd, 'SubmitPopupReminders must mask forbidden Task.dateEnd.');
     }
+
+    public function testRecentCommitAuditFindingsPortalAclEmailBodyAssignmentMultiPortalAndHtmlizer(): void
+    {
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+        $configWriter->set('siteUrl', 'https://crm.example.test');
+        $configWriter->set('outboundEmailFromAddress', 'noreply@example.test');
+        $configWriter->set('smtpServer', 'smtp.example.test');
+        $configWriter->set('timeZone', 'UTC');
+        $configWriter->set('dateFormat', 'MM/DD/YYYY');
+        $configWriter->set('timeFormat', 'hh:mm a');
+        $configWriter->set('language', 'en_US');
+        $configWriter->set('streamEmailNotifications', true);
+        $configWriter->set('portalStreamEmailNotifications', true);
+        $configWriter->set('streamEmailNotificationsEntityList', [Account::ENTITY_TYPE, CaseObj::ENTITY_TYPE]);
+        $configWriter->set('streamEmailNotificationsTypeList', ['Post', 'Status', 'EmailReceived']);
+        $configWriter->set('streamEmailNotificationsEmailReceivedEntityTypeList', [Account::ENTITY_TYPE, CaseObj::ENTITY_TYPE]);
+        $configWriter->set('emailNotificationsDelay', 0);
+        $configWriter->set('assignmentEmailNotifications', true);
+        $configWriter->set('assignmentEmailNotificationsEntityList', [Email::ENTITY_TYPE, Meeting::ENTITY_TYPE]);
+        $configWriter->save();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Shared Tenant Account']);
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Portal',
+            'lastName' => 'Member',
+            'accountId' => $account->getId(),
+        ]);
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Audit Finding Case',
+            'accountId' => $account->getId(),
+            'contactId' => $contact->getId(),
+        ]);
+
+        // --- FINDING-01: Cross-portal / inactive-portal escalation in UserAclManagerProvider ---
+        $allowCasePortalRole = $em->createEntity(PortalRole::ENTITY_TYPE, [
+            'name' => 'Allow Case Portal Role',
+            'data' => (object) [
+                CaseObj::ENTITY_TYPE => (object) [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+        ]);
+        $denyCasePortalRole = $em->createEntity(PortalRole::ENTITY_TYPE, [
+            'name' => 'Deny Case Portal Role',
+            'data' => (object) [
+                CaseObj::ENTITY_TYPE => (object) [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                    Table::ACTION_STREAM => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $portalA = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'Audit Portal A',
+            'isActive' => true,
+            'customUrl' => 'https://portal-a.example.test',
+            'portalRolesIds' => [$allowCasePortalRole->getId()],
+        ]);
+        $portalBInactive = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'Audit Portal B Inactive',
+            'isActive' => false,
+            'portalRolesIds' => [$allowCasePortalRole->getId()],
+        ]);
+        $portalBRestricted = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'Audit Portal B Restricted',
+            'isActive' => true,
+            'customUrl' => 'https://portal-b.example.test',
+            'timeZone' => 'Europe/Berlin',
+            'dateFormat' => 'DD.MM.YYYY',
+            'timeFormat' => 'HH:mm',
+            'language' => 'de_DE',
+            'portalRolesIds' => [$denyCasePortalRole->getId()],
+        ]);
+
+        $portalUserA = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'f01_portal_a',
+            'type' => User::TYPE_PORTAL,
+            'lastName' => 'PortalA',
+            'isActive' => true,
+            'contactId' => $contact->getId(),
+            'accountsIds' => [$account->getId()],
+            'portalsIds' => [$portalA->getId()],
+        ]);
+        $portalUserBInactive = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'f01_portal_b_inactive',
+            'type' => User::TYPE_PORTAL,
+            'lastName' => 'PortalBInactive',
+            'isActive' => true,
+            'contactId' => $contact->getId(),
+            'accountsIds' => [$account->getId()],
+            'portalsIds' => [$portalBInactive->getId()],
+        ]);
+        $portalUserBRestricted = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'f01_portal_b_restricted',
+            'type' => User::TYPE_PORTAL,
+            'lastName' => 'PortalBRestricted',
+            'isActive' => true,
+            'contactId' => $contact->getId(),
+            'accountsIds' => [$account->getId()],
+            'portalsIds' => [$portalBRestricted->getId()],
+        ]);
+
+        // --- FINDING-06: Multi-portal user linked to Portal A (primary/default) + Portal B Restricted (secondary) ---
+        $multiPortalUser = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'f06_multi_portal',
+            'type' => User::TYPE_PORTAL,
+            'lastName' => 'MultiPortal',
+            'emailAddress' => 'f06-multi@example.test',
+            'isActive' => true,
+            'contactId' => $contact->getId(),
+            'accountsIds' => [$account->getId()],
+            'portalsIds' => [$portalA->getId(), $portalBRestricted->getId()],
+        ]);
+        /** @var Preferences $multiPref */
+        $multiPref = $em->getEntityById(Preferences::ENTITY_TYPE, $multiPortalUser->getId());
+        $multiPref->set('receiveStreamEmailNotifications', true);
+        $em->saveEntity($multiPref);
+
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+        $configWriter->set('defaultPortalId', $portalA->getId());
+        $configWriter->save();
+        $this->reCreateApplication();
+        $em = $this->getEntityManager();
+
+        // --- FINDING-02: EmailReceived notification Email.body / bodyPlain field-level ACL ---
+        $bodyBlockedUser = $this->createUser([
+            'userName' => 'f02_body_blocked',
+            'emailAddress' => 'f02-blocked@example.test',
+        ], [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    'body' => [Table::ACTION_READ => Table::LEVEL_NO],
+                    'bodyPlain' => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+        $bodyAllowedUser = $this->createUser([
+            'userName' => 'f02_body_allowed',
+            'emailAddress' => 'f02-allowed@example.test',
+        ], [
+            Role::FIELD_DATA => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+        foreach ([$bodyBlockedUser, $bodyAllowedUser] as $u) {
+            /** @var Preferences $p */
+            $p = $em->getEntityById(Preferences::ENTITY_TYPE, $u->getId());
+            $p->set('receiveStreamEmailNotifications', true);
+            $p->set('receiveAssignmentEmailNotifications', true);
+            $em->saveEntity($p);
+        }
+
+        $inboundEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Inbound Case Subject',
+            'status' => Email::STATUS_ARCHIVED,
+            'from' => 'customer@external.test',
+            'body' => 'CONFIDENTIAL_INBOUND_BODY_SECRET',
+            'bodyPlain' => 'CONFIDENTIAL_INBOUND_BODY_SECRET',
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+        ]);
+        $emailReceivedNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'post' => 'CONFIDENTIAL_INBOUND_BODY_SECRET',
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $inboundEmail->getId(),
+            'data' => (object) [
+                'emailId' => $inboundEmail->getId(),
+                'emailName' => 'Inbound Case Subject',
+                'fromString' => 'customer@external.test',
+            ],
+        ]);
+        foreach ([$bodyBlockedUser, $bodyAllowedUser] as $u) {
+            $em->createEntity(Notification::ENTITY_TYPE, [
+                'type' => Notification::TYPE_NOTE,
+                'userId' => $u->getId(),
+                'relatedType' => Note::ENTITY_TYPE,
+                'relatedId' => $emailReceivedNote->getId(),
+                'data' => (object) ['noteId' => $emailReceivedNote->getId()],
+            ]);
+        }
+
+        // FINDING-06 fixture: No-parent Note targeting ONLY secondary portal ($portalBRestricted).
+        $secondaryPortalNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => 'SECONDARY_PORTAL_ANNOUNCEMENT',
+            'targetType' => Note::TARGET_PORTALS,
+            'portalsIds' => [$portalBRestricted->getId()],
+        ]);
+        $em->createEntity(Notification::ENTITY_TYPE, [
+            'type' => Notification::TYPE_NOTE,
+            'userId' => $multiPortalUser->getId(),
+            'relatedType' => Note::ENTITY_TYPE,
+            'relatedId' => $secondaryPortalNote->getId(),
+            'data' => (object) ['noteId' => $secondaryPortalNote->getId()],
+        ]);
+
+        // FINDING-04 fixture: Email entity assigned via assignedUserId (Email has both assignedUser and assignedUsers!).
+        $assignedEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Assigned Email Record F04',
+            'status' => Email::STATUS_ARCHIVED,
+            'assignedUserId' => $bodyAllowedUser->getId(),
+        ]);
+
+        // --- Execute FINDING-01 in simulated Portal A HTTP ApplicationState ---
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $portalAFetched = $em->getRDBRepositoryByClass(Portal::class)->getById($portalA->getId());
+        $portalUserAFetched = $em->getRDBRepositoryByClass(User::class)->getById($portalUserA->getId());
+        $portalUserBInactiveFetched = $em->getRDBRepositoryByClass(User::class)->getById($portalUserBInactive->getId());
+        $portalUserBRestrictedFetched = $em->getRDBRepositoryByClass(User::class)->getById($portalUserBRestricted->getId());
+        $caseFetched = $em->getRDBRepositoryByClass(CaseObj::class)->getById($case->getId());
+        $this->assertNotNull($portalAFetched);
+        $this->assertNotNull($portalUserAFetched);
+        $this->assertNotNull($portalUserBInactiveFetched);
+        $this->assertNotNull($portalUserBRestrictedFetched);
+        $this->assertNotNull($caseFetched);
+
+        $portalAclManagerContainer = $this->getInjectableFactory()->create(\Espo\Core\Portal\AclManagerContainer::class);
+        $portalAAclManager = $portalAclManagerContainer->get($portalAFetched);
+        $mockAppState = $this->createMock(\Espo\Core\ApplicationState::class);
+        $mockAppState->method('isPortal')->willReturn(true);
+        $mockAppState->method('getPortal')->willReturn($portalAFetched);
+        $mockAppState->method('hasUser')->willReturn(true);
+        $mockAppState->method('getUser')->willReturn($portalUserAFetched);
+
+        $providerInPortalA = new \Espo\Core\Utils\Acl\UserAclManagerProvider(
+            $em,
+            $portalAAclManager,
+            $portalAclManagerContainer,
+            $mockAppState,
+            $this->getContainer()->getByClass(\Espo\Core\Utils\Config::class),
+        );
+
+        // Positive control: Portal A user gets Portal A and can read Case.
+        $this->assertSame($portalAFetched->getId(), $providerInPortalA->resolveActivePortal($portalUserAFetched)?->getId());
+        $this->assertTrue($providerInPortalA->get($portalUserAFetched)->checkEntityRead($portalUserAFetched, $caseFetched));
+
+        // FINDING-01a: Portal B inactive user must NOT inherit Portal A!
+        $this->assertNull(
+            $providerInPortalA->resolveActivePortal($portalUserBInactiveFetched),
+            'FINDING-01: resolveActivePortal() inside Portal A request must not return Portal A for user of inactive Portal B.'
+        );
+        $threwNotAvailable = false;
+        try {
+            $providerInPortalA->get($portalUserBInactiveFetched);
+        } catch (\Espo\Core\Acl\Exceptions\NotAvailable) {
+            $threwNotAvailable = true;
+        }
+        $this->assertTrue(
+            $threwNotAvailable,
+            'FINDING-01: UserAclManagerProvider::get() inside Portal A request must throw NotAvailable for user with only inactive portal.'
+        );
+
+        // FINDING-01b: Portal B restricted user must get Portal B's ACL (Case read=no), NOT Portal A's ACL!
+        $this->assertSame(
+            $portalBRestricted->getId(),
+            $providerInPortalA->resolveActivePortal($portalUserBRestrictedFetched)?->getId(),
+            'FINDING-01: resolveActivePortal() inside Portal A request must resolve user B own active portal.'
+        );
+        $this->assertFalse(
+            $providerInPortalA->get($portalUserBRestrictedFetched)->checkEntityRead($portalUserBRestrictedFetched, $caseFetched),
+            'FINDING-01: UserAclManagerProvider::get() inside Portal A request must not escalate user B with Portal A roles.'
+        );
+
+        // --- Execute FINDING-02 & FINDING-06 via EmailNotification\Processor ---
+        /** @var array<string, list<array{subject: string, body: string}>> $sent */
+        $sent = [];
+        $mockMailSender = $this->createMock(MailSender::class);
+        $mockMailSender->method('send')->willReturnCallback(
+            static function (Email $email) use (&$sent): void {
+                $to = $email->getToAddressList()[0] ?? '';
+                $sent[$to][] = [
+                    'subject' => (string) $email->getSubject(),
+                    'body' => (string) $email->getBody(),
+                ];
+            }
+        );
+        $mockEmailSender = $this->createMock(EmailSender::class);
+        $mockEmailSender->method('withParams')->willReturn($mockMailSender);
+        $mockEmailSender->method('create')->willReturn($mockMailSender);
+
+        $notifProcessor = $this->getInjectableFactory()->createWithBinding(
+            EmailNotificationProcessor::class,
+            BindingContainerBuilder::create()->bindInstance(EmailSender::class, $mockEmailSender)->build()
+        );
+        $notifProcessor->process();
+
+        $this->assertArrayHasKey('f02-allowed@example.test', $sent);
+        $this->assertStringContainsString(
+            'CONFIDENTIAL_INBOUND_BODY_SECRET',
+            $sent['f02-allowed@example.test'][0]['body'],
+            'FINDING-02 positive control: user with Email.body read access receives email body.'
+        );
+        $this->assertArrayHasKey('f02-blocked@example.test', $sent);
+        $this->assertStringNotContainsString(
+            'CONFIDENTIAL_INBOUND_BODY_SECRET',
+            $sent['f02-blocked@example.test'][0]['body'],
+            'FINDING-02: EmailReceived notification must strip Email.body when field read=no.'
+        );
+
+        $this->assertArrayHasKey(
+            'f06-multi@example.test',
+            $sent,
+            'FINDING-06: Multi-portal user must receive no-parent TARGET_PORTALS email notification for secondary active portal.'
+        );
+        $this->assertStringContainsString(
+            'https://portal-b.example.test',
+            $sent['f06-multi@example.test'][0]['body'],
+            'FINDING-06: Notification link must use the matched secondary portal URL.'
+        );
+
+        // --- Execute FINDING-04 via AssignmentProcessor on Email ---
+        $assignSent = [];
+        $assignEmailSender = $this->createMock(EmailSender::class);
+        $assignEmailSender->method('send')->willReturnCallback(
+            static function (Email $email) use (&$assignSent): void {
+                $to = $email->getToAddressList()[0] ?? '';
+                $assignSent[$to][] = (string) $email->getSubject();
+            }
+        );
+
+        $assignProcessor = $this->getInjectableFactory()->createWithBinding(
+            AssignmentProcessor::class,
+            BindingContainerBuilder::create()->bindInstance(EmailSender::class, $assignEmailSender)->build()
+        );
+        $assignProcessor->process(
+            AssignmentProcessorData::create()
+                ->withUserId($bodyAllowedUser->getId())
+                ->withAssignerUserId($bodyBlockedUser->getId())
+                ->withEntityType(Email::ENTITY_TYPE)
+                ->withEntityId($assignedEmail->getId())
+        );
+        $this->assertArrayHasKey(
+            'f02-allowed@example.test',
+            $assignSent,
+            'FINDING-04: AssignmentProcessor must send assignment email for Email entity assigned via assignedUserId.'
+        );
+
+        // --- Execute FINDING-08 via HtmlizerFactory::createForUser() for portal user inheriting Portal settings ---
+        $htmlizerFactory = $this->getInjectableFactory()->create(HtmlizerFactory::class);
+        $sampleMeeting = $em->getNewEntity(Meeting::ENTITY_TYPE);
+        $sampleMeeting->set('dateStart', '2026-06-15 10:00:00');
+        $portalHtmlParams = new CreateForUserParams();
+        $portalHtmlParams->useUserTimezone = true;
+        $portalHtmlParams->applyAcl = false;
+        $renderedForPortalB = $htmlizerFactory
+            ->createForUser($portalUserBRestrictedFetched, $portalHtmlParams)
+            ->render($sampleMeeting, '{{dateStart}}', null, true);
+
+        $this->assertSame(
+            '15.06.2026 12:00',
+            trim($renderedForPortalB),
+            'FINDING-08: HtmlizerFactory::createForUser() must fall back to active portal timeZone/dateFormat/timeFormat (Europe/Berlin DD.MM.YYYY HH:mm).'
+        );
+    }
 }

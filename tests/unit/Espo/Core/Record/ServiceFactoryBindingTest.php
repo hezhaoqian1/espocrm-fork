@@ -179,6 +179,177 @@ class ServiceFactoryBindingTest extends TestCase
         $this->assertSame($targetUser, $service->ctorHelper->user, 'Nested constructor dependency must receive bound User.');
         $this->assertSame($targetAcl, $service->ctorHelper->acl, 'Nested constructor dependency must receive bound Acl.');
     }
+
+    public function testLegacyConstructorBackwardsCompatibilityForPublicExtensibleServices(): void
+    {
+        $entityManager = $this->createMock(CoreEntityManager::class);
+        $aclManager = $this->createMock(AclManager::class);
+        $portalAclManagerContainer = $this->createMock(\Espo\Core\Portal\AclManagerContainer::class);
+        $applicationState = $this->createMock(\Espo\Core\ApplicationState::class);
+        $injectableFactory = $this->createMock(InjectableFactory::class);
+
+        // 1. UserAclManagerProvider legacy 4-arg constructor (10.1.4 signature).
+        $provider = new UserAclManagerProvider(
+            $entityManager,
+            $aclManager,
+            $portalAclManagerContainer,
+            $applicationState,
+        );
+        $this->assertInstanceOf(UserAclManagerProvider::class, $provider);
+
+        // 2. Record\ServiceFactory legacy 5-arg constructor (10.1.4 signature) + memoization across calls.
+        $coreSvcMock = $this->createMock(CoreServiceFactory::class);
+        $memoizedProvider = $this->createMock(UserAclManagerProvider::class);
+        $userAclForMemo = $this->createMock(Acl::class);
+        $aclManagerForMemo = $this->createMock(AclManager::class);
+        $aclManagerForMemo->method('createUserAcl')->willReturn($userAclForMemo);
+        $memoizedProvider->method('get')->willReturn($aclManagerForMemo);
+        $coreSvcMock->expects($this->once())
+            ->method('createInstance')
+            ->with(UserAclManagerProvider::class)
+            ->willReturn($memoizedProvider);
+        $dummyRecordSvc = $this->createMock(RecordService::class);
+        $coreSvcMock->method('checkExists')->willReturn(true);
+        $coreSvcMock->method('createWith')->willReturn($dummyRecordSvc);
+
+        $memoTargetUser = $this->createMock(User::class);
+        $memoTargetUser->method('hasId')->willReturn(true);
+        $memoTargetUser->method('getId')->willReturn('u-memo-1');
+
+        $metadataMock = $this->createMock(Metadata::class);
+        $metadataMock->method('get')->willReturnCallback(
+            static fn (array $path): mixed => match ($path) {
+                ['scopes', 'Account', 'entity'] => true,
+                default => null,
+            }
+        );
+
+        $recordFactory = new RecordServiceFactory(
+            $coreSvcMock,
+            $metadataMock,
+            $this->createMock(User::class),
+            $this->createMock(Acl::class),
+            $aclManager,
+        );
+        $this->assertInstanceOf(RecordServiceFactory::class, $recordFactory);
+        $recordFactory->createForUser('Account', $memoTargetUser);
+        $recordFactory->createForUser('Account', $memoTargetUser);
+
+        // 3. Export\Factory legacy 2-arg constructor (10.1.4 signature) resolves Preferences & SystemConfig lazily.
+        $exportUser = $this->createMock(User::class);
+        $exportUser->method('hasId')->willReturn(true);
+        $exportUser->method('getId')->willReturn('u-export-legacy');
+        $exportUser->method('isPortal')->willReturn(false);
+
+        $exportPrefs = $this->createMock(Preferences::class);
+        $exportPrefs->method('get')->willReturnCallback(
+            static fn (string $attr): mixed => match ($attr) {
+                'timeZone' => 'Asia/Tokyo',
+                'dateFormat' => 'YYYY-MM-DD',
+                'timeFormat' => 'HH:mm',
+                'language' => 'en_US',
+                default => null,
+            }
+        );
+        $emProxyMock = $this->createMock(\Espo\Core\ORM\EntityManagerProxy::class);
+        $emProxyMock->expects($this->once())
+            ->method('getEntityById')
+            ->with(Preferences::ENTITY_TYPE, 'u-export-legacy')
+            ->willReturn($exportPrefs);
+        $sysConfigMock = $this->createMock(\Espo\Core\Utils\Config\SystemConfig::class);
+        $appConfigMock = $this->createMock(\Espo\Core\Utils\Config\ApplicationConfig::class);
+        $langMock = $this->createMock(\Espo\Core\Utils\Language::class);
+        $langFactoryMock = $this->createMock(\Espo\Core\Utils\Language\LanguageFactory::class);
+        $langFactoryMock->method('create')->with('en_US')->willReturn($langMock);
+        $dtMock = $this->createMock(\Espo\Core\Utils\DateTime::class);
+        $aclForExport = $this->createMock(Acl::class);
+        $aclManager->method('createUserAcl')->with($exportUser)->willReturn($aclForExport);
+        $exportMock = $this->createMock(\Espo\Tools\Export\Export::class);
+
+        $capturedExportBinding = null;
+        $exportInjectable = $this->createMock(InjectableFactory::class);
+        $exportInjectable->method('create')->willReturnCallback(
+            static fn (string $className): object => match ($className) {
+                \Espo\Core\ORM\EntityManagerProxy::class => $emProxyMock,
+                \Espo\Core\Utils\Config\SystemConfig::class => $sysConfigMock,
+                UserAclManagerProvider::class => $provider,
+                \Espo\Core\Utils\Config\ApplicationConfig::class => $appConfigMock,
+                \Espo\Core\Utils\Language\LanguageFactory::class => $langFactoryMock,
+                default => throw new RuntimeException("Unexpected create($className)"),
+            }
+        );
+        $capturedDateTimeWith = null;
+        $exportInjectable->method('createWith')->willReturnCallback(
+            function (string $className, array $with) use ($dtMock, &$capturedDateTimeWith): object {
+                if ($className === \Espo\Core\Utils\DateTime::class) {
+                    $capturedDateTimeWith = $with;
+
+                    return $dtMock;
+                }
+                if ($className === \Espo\Tools\Export\Format\CellValuePreparatorFactory::class) {
+                    return $this->createMock(\Espo\Tools\Export\Format\CellValuePreparatorFactory::class);
+                }
+                if ($className === \Espo\Tools\Export\ProcessorFactory::class) {
+                    return $this->createMock(\Espo\Tools\Export\ProcessorFactory::class);
+                }
+
+                throw new RuntimeException("Unexpected createWith($className)");
+            }
+        );
+        $exportInjectable->method('createWithBinding')->willReturnCallback(
+            static function (string $className, \Espo\Core\Binding\BindingContainer $binding) use ($exportMock, &$capturedExportBinding): object {
+                $capturedExportBinding = $binding;
+
+                return $exportMock;
+            }
+        );
+
+        $exportFactory = new \Espo\Tools\Export\Factory(
+            $exportInjectable,
+            $aclManager,
+        );
+        $this->assertInstanceOf(\Espo\Tools\Export\Factory::class, $exportFactory);
+        $this->assertSame($exportMock, $exportFactory->createForUser($exportUser));
+        $this->assertNotNull($capturedExportBinding);
+        $this->assertSame(
+            $exportPrefs,
+            $capturedExportBinding->getByInterface(Preferences::class)->getValue(),
+            'Legacy 2-arg Export\Factory::createForUser() must resolve and bind user Preferences via EntityManagerProxy.'
+        );
+        $this->assertSame('Asia/Tokyo', $capturedDateTimeWith['timeZone'] ?? null);
+
+        // 4. EmailNotification\Processor legacy 11-arg constructor (10.1.4 signature).
+        $injectableFactory->method('create')->willReturnCallback(
+            fn (string $className): object => match ($className) {
+                UserAclManagerProvider::class => $provider,
+                \Espo\Core\Utils\Language\LanguageFactory::class => $this->createMock(\Espo\Core\Utils\Language\LanguageFactory::class),
+                default => throw new RuntimeException("Unexpected create($className)"),
+            }
+        );
+        $processor = new \Espo\Tools\EmailNotification\Processor(
+            $entityManager,
+            $this->createMock(\Espo\Core\Htmlizer\HtmlizerFactory::class),
+            $this->createMock(\Espo\Core\Mail\EmailSender::class),
+            $this->createMock(\Espo\Core\Utils\Config::class),
+            $injectableFactory,
+            $this->createMock(\Espo\Core\Utils\TemplateFileManager::class),
+            $this->createMock(Metadata::class),
+            $this->createMock(\Espo\Core\Utils\Language::class),
+            $this->createMock(\Espo\Core\Utils\Log::class),
+            $this->createMock(\Espo\Tools\Stream\NoteAccessControl::class),
+            $this->createMock(\Espo\Core\Utils\Config\ApplicationConfig::class),
+        );
+        $this->assertInstanceOf(\Espo\Tools\EmailNotification\Processor::class, $processor);
+
+        // 5. Campaign\MailMergeService legacy 4-arg constructor (10.1.4 signature).
+        $mailMerge = new \Espo\Modules\Crm\Tools\Campaign\MailMergeService(
+            $entityManager,
+            $this->createMock(Acl::class),
+            $this->createMock(\Espo\Core\Utils\Language::class),
+            $this->createMock(\Espo\Modules\Crm\Tools\Campaign\MailMergeGenerator::class),
+        );
+        $this->assertInstanceOf(\Espo\Modules\Crm\Tools\Campaign\MailMergeService::class, $mailMerge);
+    }
 }
 
 /**
