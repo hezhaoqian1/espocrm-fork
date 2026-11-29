@@ -60,6 +60,7 @@ use Espo\Modules\Crm\Tools\Lead\ConvertService;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Stars\StarService;
 use Espo\Tools\Stream\Service as StreamService;
+use integration\Core\NoTransaction;
 use tests\integration\Core\BaseTestCase;
 
 /**
@@ -87,6 +88,10 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    // Physical file removal in RemoveFile defers to TransactionManager::addAfterCommitCallback()
+    // when an outer transaction is active (hardening b8d4f336e1+), so Step 6's physical unlink check
+    // runs outside BaseTestCase's rollback-only outer transaction (matching RemoveDuplicateTest).
+    #[NoTransaction] // @phpstan-ignore attribute.notFound
     public function testContactAccountRenameSoftDeletePostEditRestoreAndCleanupSequence(): void
     {
         $em = $this->getEntityManager();
