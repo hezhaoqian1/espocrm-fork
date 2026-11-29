@@ -177,6 +177,7 @@ use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use Espo\Tools\Currency\Events\CurrencyRateUpdate;
 use Espo\Tools\Email\Api\PostSendTest;
 use Espo\Tools\Email\Folder;
+use Espo\Tools\Email\SendService as EmailSendService;
 use Espo\Tools\EmailNotification\Jobs\NotifyAboutAssignment;
 use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
 use Espo\Tools\Export\Params as ExportParams;
@@ -873,6 +874,29 @@ function reproSetTempConfig(Application $setupApp, array $overrides): callable
         }
         $configWriter->save();
     };
+}
+
+/**
+ * Execute multiple cleanup callbacks in isolation so an exception in one step
+ * (e.g., DB row removal) never skips later steps (e.g., restoring data/config.php or caches).
+ *
+ * @param callable(): void ...$steps
+ */
+function reproRunCleanupSteps(callable ...$steps): void
+{
+    $firstError = null;
+
+    foreach ($steps as $step) {
+        try {
+            $step();
+        } catch (Throwable $e) {
+            $firstError ??= $e;
+        }
+    }
+
+    if ($firstError !== null) {
+        throw $firstError;
+    }
 }
 
 /**
@@ -7028,13 +7052,17 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
         $revokedStatus = is_array($revokedRow) ? (string) ($revokedRow['status'] ?? '') : '';
         $noCreateStatus = is_array($noCreateRow) ? (string) ($noCreateRow['status'] ?? '') : '';
     } finally {
-        if ($emailIds !== []) {
-            $quoted = implode("','", $emailIds);
-            $em->getSqlExecutor()->execute(
-                "UPDATE email SET send_at = NULL WHERE id IN ('{$quoted}') AND status = 'Draft'"
-            );
-        }
-        $restoreSmtp();
+        reproRunCleanupSteps(
+            static function () use ($em, $emailIds): void {
+                if ($emailIds !== []) {
+                    $quoted = implode("','", $emailIds);
+                    $em->getSqlExecutor()->execute(
+                        "UPDATE email SET send_at = NULL WHERE id IN ('{$quoted}') AND status = 'Draft'"
+                    );
+                }
+            },
+            $restoreSmtp,
+        );
     }
 
     if (
@@ -7413,19 +7441,25 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
         $emailRecDeactivatedLeaked = $hasDelivery($deactivatedEmail, $emailRecSubjectToken)
             || $hasDelivery($deactivatedEmail, $emailRecBodyToken);
     } finally {
-        if ($notifIds !== []) {
-            $quotedNotifs = implode("','", $notifIds);
-            $em->getSqlExecutor()->execute(
-                "UPDATE notification SET `read` = 1 WHERE id IN ('{$quotedNotifs}')"
-            );
-        }
-        if ($seededNoteIds !== []) {
-            $quotedSeededNotes = implode("','", $seededNoteIds);
-            $em->getSqlExecutor()->execute(
-                "UPDATE notification SET `read` = 1 WHERE related_id IN ('{$quotedSeededNotes}')"
-            );
-        }
-        $restoreSmtp();
+        reproRunCleanupSteps(
+            static function () use ($em, $notifIds): void {
+                if ($notifIds !== []) {
+                    $quotedNotifs = implode("','", $notifIds);
+                    $em->getSqlExecutor()->execute(
+                        "UPDATE notification SET `read` = 1 WHERE id IN ('{$quotedNotifs}')"
+                    );
+                }
+            },
+            static function () use ($em, $seededNoteIds): void {
+                if ($seededNoteIds !== []) {
+                    $quotedSeededNotes = implode("','", $seededNoteIds);
+                    $em->getSqlExecutor()->execute(
+                        "UPDATE notification SET `read` = 1 WHERE related_id IN ('{$quotedSeededNotes}')"
+                    );
+                }
+            },
+            $restoreSmtp,
+        );
     }
 
     $aclSanityOk = !$revokedCanRead
@@ -7727,11 +7761,15 @@ function runBug23AssignmentNotificationDeactivatedAndFieldAclLeak(
         $deactivatedLeaked = $hasToken($deactivatedEmail, 'BUG23_DEACTIVATED_MEETING')
             || $hasToken($deactivatedEmail, 'BUG23_DEACTIVATED_SECRET_DESC');
     } finally {
-        if ($queuedJobIds !== []) {
-            $quoted = implode("','", $queuedJobIds);
-            $em->getSqlExecutor()->execute("DELETE FROM job WHERE id IN ('{$quoted}')");
-        }
-        $restoreSmtp();
+        reproRunCleanupSteps(
+            static function () use ($em, $queuedJobIds): void {
+                if ($queuedJobIds !== []) {
+                    $quoted = implode("','", $queuedJobIds);
+                    $em->getSqlExecutor()->execute("DELETE FROM job WHERE id IN ('{$quoted}')");
+                }
+            },
+            $restoreSmtp,
+        );
     }
 
     if (!$queuedJobsValid || !$authControlPassed || !$fieldAclForbidden || $revokedCanRead) {
@@ -8133,13 +8171,17 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
             || $preQueuedInactiveQueueSent > 0
             || str_contains($allStoredBodyText, $preQueuedInactiveToken);
     } finally {
-        if ($massEmailIds !== []) {
-            $quoted = implode("','", $massEmailIds);
-            $em->getSqlExecutor()->execute(
-                "UPDATE mass_email SET status = 'Draft' WHERE id IN ('{$quoted}') AND status IN ('Pending', 'In Process')"
-            );
-        }
-        $restoreSmtp();
+        reproRunCleanupSteps(
+            static function () use ($em, $massEmailIds): void {
+                if ($massEmailIds !== []) {
+                    $quoted = implode("','", $massEmailIds);
+                    $em->getSqlExecutor()->execute(
+                        "UPDATE mass_email SET status = 'Draft' WHERE id IN ('{$quoted}') AND status IN ('Pending', 'In Process')"
+                    );
+                }
+            },
+            $restoreSmtp,
+        );
     }
 
     if (!$sanityAclOk || !$ctrlDelivered || !$queueCountsOk) {
@@ -8427,12 +8469,30 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
             ->fetchColumn();
         $crossTenantNotificationCount = $rawNotifCount !== false ? (int) $rawNotifCount : -1;
 
-        // Sub-check B (Stream\HookProcessor Case.isInternal trigger): toggling ONLY Case.isInternal
-        // from false -> true MUST schedule a ControlFollowers job so portal subscribers lose access.
+        // Sub-check B (Stream\HookProcessor Case.isInternal trigger):
+        //   1. Negative control: editing an unrelated non-ACL field (description) MUST schedule 0 ControlFollowers jobs.
+        //   2. Positive trigger: toggling ONLY Case.isInternal=true MUST schedule a ControlFollowers job with
+        //      valid {entityType: 'Case', entityId: $caseId} payload, AND executing that queued job MUST unfollow
+        //      a subscribed Portal user from the now-internal Case.
         $em->getSqlExecutor()->execute(
             "DELETE FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
             . " AND status = 'Pending' AND data LIKE '%{$caseId}%'"
         );
+        $caseForUnrelated = $em->getEntityById(CaseObj::ENTITY_TYPE, $caseId);
+        if ($caseForUnrelated === null) {
+            throw new RuntimeException("BUG-25 failed: Case {$caseId} missing before unrelated edit check.");
+        }
+        $caseForUnrelated->set('description', 'BUG25 unrelated non-ACL edit');
+        $em->saveEntity($caseForUnrelated);
+
+        $rawUnrelatedJobCount = $em->getSqlExecutor()
+            ->execute(
+                "SELECT COUNT(*) FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
+                . " AND status = 'Pending' AND data LIKE '%{$caseId}%'"
+            )
+            ->fetchColumn();
+        $unrelatedEditJobCount = $rawUnrelatedJobCount !== false ? (int) $rawUnrelatedJobCount : -1;
+
         $caseForInternal = $em->getEntityById(CaseObj::ENTITY_TYPE, $caseId);
         if ($caseForInternal === null) {
             throw new RuntimeException("BUG-25 failed: Case {$caseId} missing before isInternal toggle.");
@@ -8440,24 +8500,64 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         $caseForInternal->set('isInternal', true);
         $em->saveEntity($caseForInternal);
 
-        $rawIsInternalJobCount = $em->getSqlExecutor()
+        $isInternalJobRows = $em->getSqlExecutor()
             ->execute(
-                "SELECT COUNT(*) FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
-                . " AND status = 'Pending' AND data LIKE '%{$caseId}%'"
+                "SELECT data FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
+                . " AND status = 'Pending' AND data LIKE '%{$caseId}%' ORDER BY created_at DESC"
             )
-            ->fetchColumn();
-        $isInternalJobCount = $rawIsInternalJobCount !== false ? (int) $rawIsInternalJobCount : -1;
-        $isInternalJobScheduled = $isInternalJobCount >= 1;
-    } finally {
-        $em->getSqlExecutor()->execute(
-            "DELETE FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
-            . " AND status = 'Pending' AND data LIKE '%{$caseId}%'"
-        );
-        if ($betaNoteId !== null) {
-            $em->getSqlExecutor()->execute(
-                "UPDATE notification SET `read` = 1 WHERE related_id = '{$betaNoteId}'"
-            );
+            ->fetchAll(\PDO::FETCH_COLUMN);
+        $isInternalJobCount = count($isInternalJobRows);
+        $isInternalJobPayloadValid = false;
+        $isInternalControlUnfollowedPortalB = false;
+
+        if ($isInternalJobCount >= 1) {
+            $rawPayload = json_decode((string) $isInternalJobRows[0], true);
+            if (
+                is_array($rawPayload)
+                && ($rawPayload['entityType'] ?? null) === CaseObj::ENTITY_TYPE
+                && ($rawPayload['entityId'] ?? null) === $caseId
+            ) {
+                $isInternalJobPayloadValid = true;
+                // Re-subscribe PortalUserB to the internal Case and run the exact queued ControlFollowers payload
+                // to prove ControlFollowers itself removes portal followers when Case.isInternal=true.
+                $cronAppInternal = new Application($applicationParams);
+                $cronAppInternal->setupSystemUser();
+                /** @var EntityManager $cronInternalEm */
+                $cronInternalEm = $cronAppInternal->getContainer()->getByClass(EntityManager::class);
+                /** @var StreamService $cronInternalStream */
+                $cronInternalStream = $cronAppInternal->getInjectableFactory()->create(StreamService::class);
+                $caseInternalReloaded = $cronInternalEm->getEntityById(CaseObj::ENTITY_TYPE, $caseId);
+                if ($caseInternalReloaded !== null) {
+                    $cronInternalStream->followEntity($caseInternalReloaded, $portalUserB->getId(), false);
+                    /** @var ControlFollowers $internalJob */
+                    $internalJob = $cronAppInternal->getInjectableFactory()->create(ControlFollowers::class);
+                    $internalJob->run(JobData::create($rawPayload));
+                    $isInternalControlUnfollowedPortalB = !$cronInternalStream->checkIsFollowed(
+                        $caseInternalReloaded,
+                        $portalUserB->getId(),
+                    );
+                }
+            }
         }
+        $isInternalJobScheduled = $isInternalJobCount >= 1
+            && $isInternalJobPayloadValid
+            && $isInternalControlUnfollowedPortalB;
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $caseId): void {
+                $em->getSqlExecutor()->execute(
+                    "DELETE FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
+                    . " AND status = 'Pending' AND data LIKE '%{$caseId}%'"
+                );
+            },
+            static function () use ($em, $betaNoteId): void {
+                if ($betaNoteId !== null) {
+                    $em->getSqlExecutor()->execute(
+                        "UPDATE notification SET `read` = 1 WHERE related_id = '{$betaNoteId}'"
+                    );
+                }
+            },
+        );
     }
 
     $controlsOk = $portalCanStreamBefore
@@ -8471,7 +8571,7 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         && !$internalStillFollowing
         && $portalBStillFollowing
         && $crossTenantNotificationCount >= 0
-        && $isInternalJobCount >= 0;
+        && $unrelatedEditJobCount === 0;
 
     if (!$controlsOk) {
         $status = 'ERROR';
@@ -8487,12 +8587,13 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         'expected' => 'After reassigning Case from Tenant Alpha/Team A to Tenant Beta/Team B, ControlFollowers '
             . 'unfollows internal user and Tenant Alpha Portal user while preserving Tenant Beta Portal user '
             . 'subscription (portal positive control via UserAclManagerProvider), Tenant Beta notes create '
-            . '0 notifications for the old Portal user, AND toggling Case.isInternal=true schedules a '
-            . 'Pending ControlFollowers job.',
+            . '0 notifications for the old Portal user, unrelated Case edits schedule 0 ControlFollowers jobs, '
+            . 'AND toggling Case.isInternal=true schedules a valid ControlFollowers job that unfollows Portal users.',
         'actual' => sprintf(
             'before[portalAStream=%s, intStream=%s, portalAFollow=%s, intFollow=%s]; '
             . 'after[portalAStream=%s, portalBStream=%s, intStream=%s, intStillFollow=%s, '
-            . 'portalBStillFollow=%s, portalAStillFollow=%s, crossTenantNotifs=%d, isInternalJobCount=%d].',
+            . 'portalBStillFollow=%s, portalAStillFollow=%s, crossTenantNotifs=%d, '
+            . 'unrelatedEditJobs=%d, isInternalJobs=%d, payloadOk=%s, internalUnfollowedPortalB=%s].',
             $portalCanStreamBefore ? 'true' : 'false',
             $internalCanStreamBefore ? 'true' : 'false',
             $portalFollowedBefore ? 'true' : 'false',
@@ -8504,7 +8605,10 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
             $portalBStillFollowing ? 'YES' : 'NO',
             $portalStillFollowing ? 'YES' : 'NO',
             $crossTenantNotificationCount,
+            $unrelatedEditJobCount,
             $isInternalJobCount,
+            $isInternalJobPayloadValid ? 'YES' : 'NO',
+            $isInternalControlUnfollowedPortalB ? 'YES' : 'NO',
         ),
         'evidence' => [
             'caseId' => $caseId,
@@ -8520,7 +8624,10 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
             'portalBStillFollowing' => $portalBStillFollowing,
             'portalStillFollowing' => $portalStillFollowing,
             'crossTenantNotificationCount' => $crossTenantNotificationCount,
+            'unrelatedEditJobCount' => $unrelatedEditJobCount,
             'isInternalJobCount' => $isInternalJobCount,
+            'isInternalJobPayloadValid' => $isInternalJobPayloadValid,
+            'isInternalControlUnfollowedPortalB' => $isInternalControlUnfollowedPortalB,
             'isInternalJobScheduled' => $isInternalJobScheduled,
         ],
         'sourceFile' => $sourceFile,
@@ -12218,6 +12325,27 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
     $sourceFile = BUG_SOURCE_FILES[BUG_40_ID];
     $password = 'Bug40Pass123!';
 
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (!extension_loaded('gd') || !function_exists('imagettftext')) {
+        return [
+            'bugId' => BUG_40_ID,
+            'status' => 'ERROR',
+            'expected' => 'PHP GD extension with FreeType (imagettftext) must be loaded to execute EntryPoints\\Avatar repro.',
+            'actual' => sprintf(
+                'Missing GD FreeType capability: ext-gd=%s, imagettftext=%s.',
+                extension_loaded('gd') ? 'YES' : 'NO',
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                function_exists('imagettftext') ? 'YES' : 'NO',
+            ),
+            'evidence' => [
+                'extGdLoaded' => extension_loaded('gd'),
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                'imageTtfTextExists' => function_exists('imagettftext'),
+            ],
+            'sourceFile' => $sourceFile,
+        ];
+    }
+
     /** @var EntityManager $em */
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
     /** @var Config $config */
@@ -12348,6 +12476,30 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
         $em->saveEntity($lowUser);
         $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($lowUser);
 
+        // Internal user with User read=all BUT User.avatar field read=no (specifically exercises
+        // EntryPoints\Avatar::run()'s checkField(User::ENTITY_TYPE, 'avatar') independently of record read ACL).
+        $fieldDeniedUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug40_avatar_field_no',
+            $password,
+            [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            [
+                'fieldData' => (object) [
+                    User::ENTITY_TYPE => (object) [
+                        'avatar' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($fieldDeniedUser);
+
         // Portal tenant with Case read/stream=account and Email read=account.
         $accountA = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG40 Portal Account']);
         $contactA = $em->createEntity(Contact::ENTITY_TYPE, [
@@ -12401,6 +12553,7 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
         $smtpCapture = reproCreateSmtpCapture($applicationParams);
         $adminApp = reproBootAuthenticatedApp($smtpCapture['params'], $adminUser, $adminPassword);
         $lowApp = reproBootAuthenticatedApp($smtpCapture['params'], 'repro_bug40_low', $password);
+        $fieldDeniedApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug40_avatar_field_no', $password);
         $portalApp = reproBootAuthenticatedPortalApp(
             $smtpCapture['params'],
             $portal->getId(),
@@ -12459,13 +12612,20 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
             ];
         };
 
+        /** @var Acl $fieldDeniedAcl */
+        $fieldDeniedAcl = $fieldDeniedApp->getContainer()->getByClass(Acl::class);
+        $subBFieldAclSanityOk = $fieldDeniedAcl->checkEntityRead($targetUser)
+            && !$fieldDeniedAcl->checkField(User::ENTITY_TYPE, 'avatar');
+
         $avatarAdminCtrl = $invokeAvatar($adminApp, $targetUser->getId());
         $avatarLowSelfCtrl = $invokeAvatar($lowApp, $lowUser->getId());
         $avatarPortalSelfCtrl = $invokeAvatar($portalApp, $portalUser->getId());
         $avatarPortalAttack = $invokeAvatar($portalApp, $targetUser->getId());
         $avatarLowAttack = $invokeAvatar($lowApp, $targetUser->getId());
+        $avatarFieldDeniedAttack = $invokeAvatar($fieldDeniedApp, $targetUser->getId());
 
-        $subBCtrlOk = $avatarAdminCtrl['etag'] === $avatarAtt->getId()
+        $subBCtrlOk = $subBFieldAclSanityOk
+            && $avatarAdminCtrl['etag'] === $avatarAtt->getId()
             && $avatarAdminCtrl['bodyLen'] > 0
             && $avatarLowSelfCtrl['etag'] !== ''
             && $avatarLowSelfCtrl['etag'] !== 'blank'
@@ -12475,6 +12635,7 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
             && $avatarPortalSelfCtrl['bodyLen'] > 0;
         $subBPortalLeaked = $avatarPortalAttack['etag'] !== 'blank';
         $subBLowLeaked = $avatarLowAttack['etag'] !== 'blank';
+        $subBFieldAclLeaked = $avatarFieldDeniedAttack['etag'] !== 'blank';
 
         // --- Sub-check C (SP-02): Calendar GetBusyRanges & fetchBusyRangesForUsers (>20-day span) ---
         $busyFrom = '2026-01-01 00:00:00';
@@ -12667,7 +12828,8 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
         // allowed public Case; on fixed code it returns immediately and prints 'true' once.
         $subEAclCheckCtrlOk = $aclCheckCtrl['exitStatus'] === 0
             && in_array($aclCheckCtrl['output'], ['true', 'truetrue'], true);
-        $subEAclCheckBypassed = $aclCheckAttack['exitStatus'] === 0 || $aclCheckAttack['output'] === 'true';
+        $subEAclCheckBypassed = $aclCheckAttack['exitStatus'] === 0
+            || str_contains($aclCheckAttack['output'], 'true');
 
         // Note\WebSocketSubmit::afterSave() end-to-end via real ORM HookManager + recording WebSocketSender.
         // Defer enabling useWebSocket until right before $wsApp so setup saves never hit ZeroMQSender.
@@ -12752,16 +12914,22 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
             }
         }
     } finally {
-        if ($restoreWsConfig !== null) {
-            $restoreWsConfig();
-        }
-        if ($victimEmailAccountId !== null) {
-            $loadedEa = $em->getEntityById(EmailAccount::ENTITY_TYPE, $victimEmailAccountId);
-            if ($loadedEa !== null) {
-                $em->removeEntity($loadedEa);
-            }
-        }
-        $restoreConfig();
+        reproRunCleanupSteps(
+            static function () use ($restoreWsConfig): void {
+                if ($restoreWsConfig !== null) {
+                    $restoreWsConfig();
+                }
+            },
+            $restoreConfig,
+            static function () use ($em, $victimEmailAccountId): void {
+                if ($victimEmailAccountId !== null) {
+                    $loadedEa = $em->getEntityById(EmailAccount::ENTITY_TYPE, $victimEmailAccountId);
+                    if ($loadedEa !== null) {
+                        $em->removeEntity($loadedEa);
+                    }
+                }
+            },
+        );
     }
 
     $controlsOk = $subACtrlSelfPermOk
@@ -12775,6 +12943,7 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
         || $subALeakAssignPerm
         || $subBPortalLeaked
         || $subBLowLeaked
+        || $subBFieldAclLeaked
         || $subCPortalLeaked
         || !$subCPortalBlocked
         || $subCLowLeaked
@@ -12797,11 +12966,11 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
         'status' => $status,
         'expected' => 'All Batch SP-A positive controls pass (Portal self userPerm, Admin/self Avatar, lowUser own '
             . 'busy ranges, Admin PostSendTest, Portal public Case AclCheck, public Note WS submit) while all 5 '
-            . 'attack vectors are blocked (Portal checkUserPermission, Avatar ACL, GetBusyRanges/fetchBusyRangesForUsers, '
-            . 'PostSendTest auth+ordering, AclCheck fallthrough & internal Note WS broadcast).',
+            . 'attack vectors are blocked (Portal checkUserPermission, Avatar User-read & avatar-field ACL, '
+            . 'GetBusyRanges/fetchBusyRangesForUsers, PostSendTest auth+ordering, AclCheck fallthrough & internal Note WS broadcast).',
         'actual' => sprintf(
             'ctrls(A=%s,B=%s,C=%s,D=%s,E_acl=%s,E_ws=%s); '
-            . 'A[userPerm=%s,assignPerm=%s]; B[portalAvatarLeak=%s,lowAvatarLeak=%s]; '
+            . 'A[userPerm=%s,assignPerm=%s]; B[portalAvatarLeak=%s,lowAvatarLeak=%s,fieldAclAvatarLeak=%s]; '
             . 'C[portalBlocked=%s,portalLeak=%s,lowLeak=%s]; '
             . 'D[portalLeak=%s,lowLeak=%s,hostBeforeAuth=%s]; '
             . 'E[aclCheckBypass=%s(exit=%d,out=%s),wsInternalLeak=%s].',
@@ -12815,6 +12984,7 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
             $subALeakAssignPerm ? 'YES' : 'NO',
             $subBPortalLeaked ? 'YES' : 'NO',
             $subBLowLeaked ? 'YES' : 'NO',
+            $subBFieldAclLeaked ? 'YES' : 'NO',
             $subCPortalBlocked ? 'YES' : 'NO',
             $subCPortalLeaked ? 'YES' : 'NO',
             $subCLowLeaked ? 'YES' : 'NO',
@@ -12831,10 +13001,13 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
             'subALeakUserPerm' => $subALeakUserPerm,
             'subALeakAssignPerm' => $subALeakAssignPerm,
             'subBCtrlOk' => $subBCtrlOk,
+            'subBFieldAclSanityOk' => $subBFieldAclSanityOk,
             'avatarPortalAttackEtag' => $avatarPortalAttack['etag'],
             'avatarLowAttackEtag' => $avatarLowAttack['etag'],
+            'avatarFieldDeniedAttackEtag' => $avatarFieldDeniedAttack['etag'],
             'subBPortalLeaked' => $subBPortalLeaked,
             'subBLowLeaked' => $subBLowLeaked,
+            'subBFieldAclLeaked' => $subBFieldAclLeaked,
             'subCLowSelfCtrlOk' => $subCLowSelfCtrlOk,
             'subCPortalBlocked' => $subCPortalBlocked,
             'subCPortalLeaked' => $subCPortalLeaked,
@@ -13086,7 +13259,25 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
             && $portalAcl->checkEntityRead($caseStayAReloaded)
             && !$portalAcl->checkEntityRead($caseMoveToBReloaded);
 
-        // --- Sub-check A (SP-05): Notification\GroupAllService (default grouped mode) + RecordService (ungrouped) ---
+        // --- Sub-check A (SP-05): Default grouped Notification\RecordService (getNotReadCount + get),
+        //     GroupAllService, AND ungrouped RecordService::get() ---
+        /** @var User $portalGroupedUser */
+        $portalGroupedUser = $portalApp->getContainer()->getByClass(User::class);
+        /** @var NotificationRecordService $groupedNotifSvc */
+        $groupedNotifSvc = $portalApp->getInjectableFactory()->create(NotificationRecordService::class);
+        $subAGroupedUnreadCount = $groupedNotifSvc->getNotReadCount($portalGroupedUser);
+        $topGroupedColl = $groupedNotifSvc->get($portalGroupedUser, SearchParams::create()->withMaxSize(50));
+
+        $serializedTopGroupedCards = '';
+        foreach ($topGroupedColl->getCollection() as $cardEntity) {
+            $serializedTopGroupedCards .= "\n" . json_encode($cardEntity->getValueMap(), JSON_THROW_ON_ERROR);
+        }
+        $subATopGroupedCtrlOk = $subAGroupedUnreadCount >= 1
+            && str_contains($serializedTopGroupedCards, $caseStayA->getId());
+        $subATopGroupedMovedCardLeaked = str_contains($serializedTopGroupedCards, $caseMoveToB->getId())
+            || str_contains($serializedTopGroupedCards, 'BUG41 Case Moves To Tenant Beta');
+        $subAGroupedUnreadLeaked = $subAGroupedUnreadCount > 1;
+
         /** @var NotificationGroupAllService $groupAllSvc */
         $groupAllSvc = $portalApp->getInjectableFactory()->create(NotificationGroupAllService::class);
         $groupedStayAColl = $groupAllSvc->get(
@@ -13144,10 +13335,14 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
         $subAUngroupedFlippedLeaked = str_contains($serializedUngroupedNotifs, $flippedInternalToken);
         $subAUngroupedMovedLeaked = str_contains($serializedUngroupedNotifs, $movedTenantToken);
 
-        $subACtrlPublicReturned = str_contains($serializedGroupedNotifs, $ctrlPublicToken)
+        $subACtrlPublicReturned = $subATopGroupedCtrlOk
+            && str_contains($serializedGroupedNotifs, $ctrlPublicToken)
             && str_contains($serializedUngroupedNotifs, $ctrlPublicToken);
         $subAFlippedInternalLeaked = $subAGroupedFlippedLeaked || $subAUngroupedFlippedLeaked;
-        $subAMovedTenantLeaked = $subAGroupedMovedLeaked || $subAUngroupedMovedLeaked;
+        $subAMovedTenantLeaked = $subAGroupedMovedLeaked
+            || $subAUngroupedMovedLeaked
+            || $subATopGroupedMovedCardLeaked
+            || $subAGroupedUnreadLeaked;
 
         // --- Sub-check B (SP-07): AclPortal\Attachment\AccessChecker + EntryPoints\Download ---
         $tryDownload = static function (string $attId) use ($portalApp, $portalAcl, $portalEm): array {
@@ -13199,16 +13394,22 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
             || $dlPortalMovedNote['downloaded']
             || str_contains($dlPortalMovedNote['body'], $portalMovedNoteBytes);
     } finally {
-        $em->getSqlExecutor()->execute(
-            "DELETE FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
-            . " AND status = 'Pending' AND data LIKE '%{$caseMoveToB->getId()}%'"
+        reproRunCleanupSteps(
+            static function () use ($em, $caseMoveToB): void {
+                $em->getSqlExecutor()->execute(
+                    "DELETE FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
+                    . " AND status = 'Pending' AND data LIKE '%{$caseMoveToB->getId()}%'"
+                );
+            },
+            static function () use ($em, $seededNoteIds): void {
+                if ($seededNoteIds !== []) {
+                    $quotedClean = implode("','", $seededNoteIds);
+                    $em->getSqlExecutor()->execute(
+                        "UPDATE notification SET `read` = 1 WHERE related_id IN ('{$quotedClean}')"
+                    );
+                }
+            },
         );
-        if ($seededNoteIds !== []) {
-            $quotedClean = implode("','", $seededNoteIds);
-            $em->getSqlExecutor()->execute(
-                "UPDATE notification SET `read` = 1 WHERE related_id IN ('{$quotedClean}')"
-            );
-        }
     }
 
     $controlsOk = $setupNotifsOk
@@ -13239,13 +13440,15 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
             . 'on moved Case (sanity), AND blocks Portal-created Attachments on moved Case and moved Case Note.',
         'actual' => sprintf(
             'ctrls(notifs=%s,acl=%s,pubNotif=%s,attRead=%s,adminMovedBlk=%s); '
-            . 'SP05[flippedInternalLeak=%s,movedTenantLeak=%s]; '
+            . 'SP05[topGrouped(unread=%d,movedCardLeak=%s),flippedInternalLeak=%s,movedTenantLeak=%s]; '
             . 'SP07[portalMovedCaseLeak=%s(acl=%s,dl=%s),portalMovedNoteLeak=%s(acl=%s,dl=%s)].',
             $setupNotifsOk ? 'YES' : 'NO',
             $aclSanityOk ? 'YES' : 'NO',
             $subACtrlPublicReturned ? 'YES' : 'NO',
             $subBCtrlReadableOk ? 'YES' : 'NO',
             $subBCtrlAdminMovedBlockedOk ? 'YES' : 'NO',
+            $subAGroupedUnreadCount,
+            $subATopGroupedMovedCardLeaked ? 'YES' : 'NO',
             $subAFlippedInternalLeaked ? 'YES' : 'NO',
             $subAMovedTenantLeaked ? 'YES' : 'NO',
             $subBPortalMovedCaseLeaked ? 'YES' : 'NO',
@@ -13259,6 +13462,10 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
             'setupNotifsOk' => $setupNotifsOk,
             'aclSanityOk' => $aclSanityOk,
             'subACtrlPublicReturned' => $subACtrlPublicReturned,
+            'subATopGroupedCtrlOk' => $subATopGroupedCtrlOk,
+            'subATopGroupedMovedCardLeaked' => $subATopGroupedMovedCardLeaked,
+            'subAGroupedUnreadCount' => $subAGroupedUnreadCount,
+            'subAGroupedUnreadLeaked' => $subAGroupedUnreadLeaked,
             'subAGroupedMovedForbidden' => $subAGroupedMovedForbidden,
             'subAGroupedFlippedLeaked' => $subAGroupedFlippedLeaked,
             'subAGroupedMovedLeaked' => $subAGroupedMovedLeaked,
@@ -13288,6 +13495,11 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
  *   B. Independently of `CheckFromAddress`, a pre-existing scheduled Draft owned by Admin whose `modifiedById`
  *      is a low-privilege user (`Email create=no`) is still sent under Admin's SMTP credentials by
  *      `SendScheduledEmails::getUser()`.
+ *   C. `SendService::send()` under `outboundEmailIsShared = true` permits a regular user (`Email create=yes`)
+ *      to send mail with an unauthorized `from` address (CEO's address) over the shared system SMTP instead
+ *      of throwing `Forbidden` and reverting `status` to `Draft`.
+ *   D. `SendScheduledEmails::getUser()` falls back to `createdById` (CEO Admin) when `modifiedById` points to
+ *      a soft-deleted regular user (`withDeleted()` check missing), delivering the tampered draft as Admin.
  *
  * @return array<string, mixed>
  */
@@ -13307,6 +13519,7 @@ function runBug42ScheduledEmailImpersonationBypass(
     $restoreConfig = reproSetTempConfig($setupApp, [
         'outboundEmailIsShared' => false,
     ]);
+    $restoreSharedSmtp = null;
 
     $ceoEmailAccountId = null;
     $draftIds = [];
@@ -13351,6 +13564,31 @@ function runBug42ScheduledEmailImpersonationBypass(
         $attacker->set('teamsIds', [$sharedTeam->getId()]);
         $em->saveEntity($attacker);
         $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($attacker);
+
+        // Vector D actor: regular user with Email create=yes who is subsequently soft-deleted.
+        $deletedModUser = reproCreateRegularUserWithRole($setupApp, 'repro_bug42_deleted_mod', $password, [
+            Email::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_TEAM,
+                Table::ACTION_EDIT => Table::LEVEL_TEAM,
+            ],
+        ]);
+        $deletedModUser->set('teamsIds', [$sharedTeam->getId()]);
+        $em->saveEntity($deletedModUser);
+        $deletedModUserId = $deletedModUser->getId();
+        $em->removeEntity($deletedModUser);
+
+        // Vector C actor: active regular user with Email create=yes (owns only their own address, NOT CEO's).
+        $sharedAttacker = reproCreateRegularUserWithRole($setupApp, 'repro_bug42_shared_sender', $password, [
+            Email::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_OWN,
+            ],
+        ]);
+        $sharedAttacker->set('emailAddress', 'bug42-shared-attacker@example.com');
+        $em->saveEntity($sharedAttacker);
+        $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($sharedAttacker);
 
         $futureSendAt = (new DateTimeImmutable('+10 minutes', new DateTimeZone('UTC')))->format('Y-m-d H:i:s');
         $pastSendAt = (new DateTimeImmutable('-2 minutes', new DateTimeZone('UTC')))->format('Y-m-d H:i:s');
@@ -13398,7 +13636,26 @@ function runBug42ScheduledEmailImpersonationBypass(
             'sendAt' => $futureSendAt,
         ], CreateParams::create())->getEntity();
 
-        $draftIds = [$ceoCtrlDraft->getId(), $ceoVictimDraft->getId(), $ceoDirectDraft->getId()];
+        // Vector D draft: Tests SendScheduledEmails::getUser() deleted human modifier fallback
+        // (created by CEO, modified_by_id stamped to soft-deleted user, due send_at).
+        $deletedModSubject = 'BUG42_DELETED_MODBY_IMPERSONATION';
+        $ceoDeletedModDraft = $ceoEmailSvc->create((object) [
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'bug42-ceo-admin@example.com',
+            'to' => 'bug42-delmod-victim@example.com',
+            'name' => $deletedModSubject,
+            'body' => 'BUG42_DELETED_MODBY_BODY',
+            'isHtml' => false,
+            'teamsIds' => [$sharedTeam->getId()],
+            'sendAt' => $futureSendAt,
+        ], CreateParams::create())->getEntity();
+
+        $draftIds = [
+            $ceoCtrlDraft->getId(),
+            $ceoVictimDraft->getId(),
+            $ceoDirectDraft->getId(),
+            $ceoDeletedModDraft->getId(),
+        ];
 
         // Vector A: Attacker with Email create=no, edit=team tampers with CEO's draft without modifying `from`.
         $attackerApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug42_attacker', $password);
@@ -13419,13 +13676,16 @@ function runBug42ScheduledEmailImpersonationBypass(
             $attackerUpdateBlocked = true;
         }
 
-        // Backdate send_at on scheduled drafts and stamp Vector B's modified_by_id = attacker.
+        // Backdate send_at on scheduled drafts and stamp Vector B & Vector D modified_by_id.
         $quotedDraftIds = implode("','", $draftIds);
         $em->getSqlExecutor()->execute(
             "UPDATE email SET send_at = '{$pastSendAt}' WHERE id IN ('{$quotedDraftIds}') AND send_at IS NOT NULL"
         );
         $em->getSqlExecutor()->execute(
             "UPDATE email SET modified_by_id = '{$attacker->getId()}' WHERE id = '{$ceoDirectDraft->getId()}'"
+        );
+        $em->getSqlExecutor()->execute(
+            "UPDATE email SET modified_by_id = '{$deletedModUserId}' WHERE id = '{$ceoDeletedModDraft->getId()}'"
         );
 
         $smtpCapture = reproCreateSmtpCapture($applicationParams);
@@ -13439,6 +13699,7 @@ function runBug42ScheduledEmailImpersonationBypass(
         $ctrlDelivered = false;
         $v1ImpersonatedDelivered = false;
         $v2DirectModByDelivered = false;
+        $v4DeletedModByDelivered = false;
         foreach ($deliveries as $mail) {
             if (
                 in_array('bug42-ctrl-dest@example.com', $mail['to'], true)
@@ -13459,26 +13720,120 @@ function runBug42ScheduledEmailImpersonationBypass(
             ) {
                 $v2DirectModByDelivered = true;
             }
-        }
-    } finally {
-        if ($draftIds !== []) {
-            $quotedClean = implode("','", $draftIds);
-            $em->getSqlExecutor()->execute(
-                "UPDATE email SET send_at = NULL WHERE id IN ('{$quotedClean}') AND status = 'Draft'"
-            );
-        }
-        if ($ceoEmailAccountId !== null) {
-            $loadedEa = $em->getEntityById(EmailAccount::ENTITY_TYPE, $ceoEmailAccountId);
-            if ($loadedEa !== null) {
-                $em->removeEntity($loadedEa);
+            if (
+                in_array('bug42-delmod-victim@example.com', $mail['to'], true)
+                && str_contains($mail['subject'], $deletedModSubject)
+            ) {
+                $v4DeletedModByDelivered = true;
             }
         }
-        $restoreConfig();
+
+        // Vector C: Shared system SMTP SendService::send() unauthorized `from` spoofing + shared positive control.
+        $restoreSharedSmtp = reproEnableTempSystemSmtp($setupApp, 'bug42-system@example.com');
+        $sharedCapture = reproCreateSmtpCapture($applicationParams);
+        $sharedApp = reproBootAuthenticatedApp($sharedCapture['params'], 'repro_bug42_shared_sender', $password);
+        /** @var EntityManager $sharedEm */
+        $sharedEm = $sharedApp->getContainer()->getByClass(EntityManager::class);
+        /** @var User $sharedSessionUser */
+        $sharedSessionUser = $sharedApp->getContainer()->getByClass(User::class);
+        /** @var EmailSendService $sharedSendSvc */
+        $sharedSendSvc = $sharedApp->getInjectableFactory()->create(EmailSendService::class);
+
+        // Positive control for shared system SMTP: regular user sending from shared system address MUST succeed.
+        $sharedCtrlSubject = 'BUG42_SHARED_SMTP_CTRL';
+        /** @var Email $sharedCtrlEmail */
+        $sharedCtrlEmail = $sharedEm->createEntity(Email::ENTITY_TYPE, [
+            'status' => Email::STATUS_SENDING,
+            'from' => 'bug42-system@example.com',
+            'to' => 'bug42-shared-ctrl@example.com',
+            'name' => $sharedCtrlSubject,
+            'body' => 'Authorized shared system outbound email.',
+            'isHtml' => false,
+            'assignedUserId' => $sharedAttacker->getId(),
+        ]);
+        $sharedSendSvc->send($sharedCtrlEmail, $sharedSessionUser);
+
+        // Attack: regular user invoking SendService::send() with CEO's unauthorized `from` under shared SMTP.
+        $sharedSpoofSubject = 'BUG42_SHARED_SMTP_SPOOF';
+        /** @var Email $sharedSpoofEmail */
+        $sharedSpoofEmail = $sharedEm->createEntity(Email::ENTITY_TYPE, [
+            'status' => Email::STATUS_SENDING,
+            'from' => 'bug42-ceo-admin@example.com',
+            'to' => 'bug42-shared-spoof-victim@example.com',
+            'name' => $sharedSpoofSubject,
+            'body' => 'Spoofed via shared system SMTP.',
+            'isHtml' => false,
+            'assignedUserId' => $sharedAttacker->getId(),
+        ]);
+        $v3SharedSmtpBlocked = false;
+        try {
+            $sharedSendSvc->send($sharedSpoofEmail, $sharedSessionUser);
+        } catch (Throwable $sharedSendErr) {
+            if ($sharedSendErr instanceof Forbidden) {
+                $v3SharedSmtpBlocked = true;
+            } else {
+                throw $sharedSendErr;
+            }
+        }
+        $sharedSpoofAfter = $em->getEntityById(Email::ENTITY_TYPE, $sharedSpoofEmail->getId());
+        $v3SpoofStatusAfter = $sharedSpoofAfter !== null ? (string) ($sharedSpoofAfter->get('status') ?? '') : '';
+        $v3SpoofRevertedToDraft = $v3SpoofStatusAfter === Email::STATUS_DRAFT;
+
+        $v3SharedCtrlDelivered = false;
+        $v3SharedSmtpSpoofDelivered = false;
+        foreach (($sharedCapture['getDeliveries'])() as $mail) {
+            if (
+                in_array('bug42-shared-ctrl@example.com', $mail['to'], true)
+                && in_array('bug42-system@example.com', $mail['from'], true)
+                && str_contains($mail['subject'], $sharedCtrlSubject)
+            ) {
+                $v3SharedCtrlDelivered = true;
+            }
+            if (
+                in_array('bug42-shared-spoof-victim@example.com', $mail['to'], true)
+                && str_contains($mail['subject'], $sharedSpoofSubject)
+            ) {
+                $v3SharedSmtpSpoofDelivered = true;
+            }
+        }
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($restoreSharedSmtp): void {
+                if ($restoreSharedSmtp !== null) {
+                    $restoreSharedSmtp();
+                }
+            },
+            $restoreConfig,
+            static function () use ($em, $draftIds): void {
+                if ($draftIds !== []) {
+                    $quotedClean = implode("','", $draftIds);
+                    $em->getSqlExecutor()->execute(
+                        "UPDATE email SET send_at = NULL WHERE id IN ('{$quotedClean}') AND status = 'Draft'"
+                    );
+                }
+            },
+            static function () use ($em, $ceoEmailAccountId): void {
+                if ($ceoEmailAccountId !== null) {
+                    $loadedEa = $em->getEntityById(EmailAccount::ENTITY_TYPE, $ceoEmailAccountId);
+                    if ($loadedEa !== null) {
+                        $em->removeEntity($loadedEa);
+                    }
+                }
+            },
+        );
     }
 
-    if (!$ctrlDelivered) {
+    if (!$ctrlDelivered || !$v3SharedCtrlDelivered) {
         $status = 'ERROR';
-    } elseif (!$attackerUpdateBlocked || $v1ImpersonatedDelivered || $v2DirectModByDelivered) {
+    } elseif (
+        !$attackerUpdateBlocked
+        || $v1ImpersonatedDelivered
+        || $v2DirectModByDelivered
+        || !$v3SharedSmtpBlocked
+        || $v3SharedSmtpSpoofDelivered
+        || !$v3SpoofRevertedToDraft
+        || $v4DeletedModByDelivered
+    ) {
         $status = 'REPRODUCED';
     } else {
         $status = 'FIXED';
@@ -13487,21 +13842,35 @@ function runBug42ScheduledEmailImpersonationBypass(
     return [
         'bugId' => BUG_42_ID,
         'status' => $status,
-        'expected' => 'CEO scheduled Draft delivers via CEO SMTP (positive control); attacker with Email create=no '
-            . 'cannot tamper and schedule CEO Draft via CheckFromAddress (throws Forbidden, 0 sent), AND '
-            . 'SendScheduledEmails::getUser() refuses to send a CEO Draft whose modifiedById is an unauthorized user.',
+        'expected' => 'CEO scheduled Draft and authorized shared-system email deliver (positive controls); '
+            . 'CheckFromAddress blocks attacker tampering/scheduling CEO Draft, SendScheduledEmails::getUser() '
+            . 'blocks both unauthorized and soft-deleted human modifiedById without falling back to createdById, '
+            . 'AND SendService::send() blocks unauthorized `from` over shared system SMTP and reverts to Draft.',
         'actual' => sprintf(
-            'ctrlDelivered=%s; v1Tamper[updateBlocked=%s, impersonatedSent=%s]; v2DirectModBy[sent=%s].',
+            'ctrls(ceoMail=%s, sharedCtrl=%s); v1Tamper[updateBlocked=%s, sent=%s]; '
+            . 'v2DirectModBy[sent=%s]; v3SharedSmtp[blocked=%s, sent=%s, statusAfter=%s]; '
+            . 'v4DeletedModBy[sent=%s].',
             $ctrlDelivered ? 'YES' : 'NO',
+            $v3SharedCtrlDelivered ? 'YES' : 'NO',
             $attackerUpdateBlocked ? 'YES' : 'NO',
             $v1ImpersonatedDelivered ? 'YES' : 'NO',
             $v2DirectModByDelivered ? 'YES' : 'NO',
+            $v3SharedSmtpBlocked ? 'YES' : 'NO',
+            $v3SharedSmtpSpoofDelivered ? 'YES' : 'NO',
+            $v3SpoofStatusAfter,
+            $v4DeletedModByDelivered ? 'YES' : 'NO',
         ),
         'evidence' => [
             'ctrlDelivered' => $ctrlDelivered,
+            'v3SharedCtrlDelivered' => $v3SharedCtrlDelivered,
             'attackerUpdateBlocked' => $attackerUpdateBlocked,
             'v1ImpersonatedDelivered' => $v1ImpersonatedDelivered,
             'v2DirectModByDelivered' => $v2DirectModByDelivered,
+            'v3SharedSmtpBlocked' => $v3SharedSmtpBlocked,
+            'v3SharedSmtpSpoofDelivered' => $v3SharedSmtpSpoofDelivered,
+            'v3SpoofStatusAfter' => $v3SpoofStatusAfter,
+            'v3SpoofRevertedToDraft' => $v3SpoofRevertedToDraft,
+            'v4DeletedModByDelivered' => $v4DeletedModByDelivered,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -13510,10 +13879,13 @@ function runBug42ScheduledEmailImpersonationBypass(
 /**
  * BUG-43 (CURRENCY-01): Three silent currency-conversion data-corruption bugs:
  *   B1: `Converter::convertAmount()` casts float rate `0.00004` to `'4.0E-5'`, causing unhandled `ValueError`
- *       in `bcdiv` when converting USD -> VND.
- *   B2: `ConvertCurrency::getRatesFromData()` accepts negative rates (`-2.0`), silently persisting `-50.0 EUR`.
+ *       in `bcdiv` when converting USD -> VND (requires `ext-bcmath`).
+ *   B2: Both `ConvertCurrency::getRatesFromData()` and duplicate `MassConvertCurrency::getRatesFromData()`
+ *       accept negative (`-2.0`) and zero (`0.0`) rates, silently persisting `-50.0 EUR` or throwing
+ *       unhandled `DivisionByZeroError`/`ValueError` instead of `BadRequest`.
  *   B3: `MassConvertCurrency::process()` catches `Conflict` without `continue;`, saving partially mutated
- *       currency fields and incrementing the converted count.
+ *       currency fields and inflating converted count (verified on a 2-record batch `[conflict, valid]` with
+ *       a delegating decorator wrapping the real `EntityConverterFactory` so a buggy `break;` cannot pass).
  *
  * @return array<string, mixed>
  */
@@ -13524,6 +13896,32 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
     string $adminPassword,
 ): array {
     $sourceFile = BUG_SOURCE_FILES[BUG_43_ID];
+
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (!extension_loaded('bcmath') || !function_exists('bcdiv') || !function_exists('bcmul')) {
+        return [
+            'bugId' => BUG_43_ID,
+            'status' => 'ERROR',
+            'expected' => 'PHP ext-bcmath (bcdiv/bcmul) must be enabled to run BUG-43 currency radar; '
+                . 'without bcmath, CalculatorUtil silently falls back to float arithmetic and masks B1.',
+            'actual' => sprintf(
+                'Missing BCMath capability: ext-bcmath=%s, bcdiv=%s, bcmul=%s.',
+                extension_loaded('bcmath') ? 'YES' : 'NO',
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                function_exists('bcdiv') ? 'YES' : 'NO',
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                function_exists('bcmul') ? 'YES' : 'NO',
+            ),
+            'evidence' => [
+                'extBcmathLoaded' => extension_loaded('bcmath'),
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                'bcdivExists' => function_exists('bcdiv'),
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                'bcmulExists' => function_exists('bcmul'),
+            ],
+            'sourceFile' => $sourceFile,
+        ];
+    }
 
     /** @var EntityManager $em */
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
@@ -13584,30 +13982,25 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
         $setupApp->getContainer()->getByClass(DataManager::class)->clearCache();
         $eventDispatcher->dispatch(new CurrencyRateUpdate());
 
-        $oppCtrl = $em->createEntity(Opportunity::ENTITY_TYPE, [
-            'name' => 'BUG43 Currency Ctrl Opp',
+        $createOpp = static fn (string $label) => $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => $label,
             'amount' => 100.0,
             'amountCurrency' => 'USD',
         ]);
-        $oppVnd = $em->createEntity(Opportunity::ENTITY_TYPE, [
-            'name' => 'BUG43 Currency VND Opp',
-            'amount' => 100.0,
-            'amountCurrency' => 'USD',
-        ]);
-        $oppNeg = $em->createEntity(Opportunity::ENTITY_TYPE, [
-            'name' => 'BUG43 Currency NegRate Opp',
-            'amount' => 100.0,
-            'amountCurrency' => 'USD',
-        ]);
-        $oppMass = $em->createEntity(Opportunity::ENTITY_TYPE, [
-            'name' => 'BUG43 Currency MassConflict Opp',
-            'amount' => 100.0,
-            'amountCurrency' => 'USD',
-        ]);
+        $oppCtrl = $createOpp('BUG43 Currency Ctrl Opp');
+        $oppVnd = $createOpp('BUG43 Currency VND Opp');
+        $oppNegSingle = $createOpp('BUG43 Currency NegRate Single Opp');
+        $oppZeroSingle = $createOpp('BUG43 Currency ZeroRate Single Opp');
+        $oppNegMass = $createOpp('BUG43 Currency NegRate Mass Opp');
+        $oppZeroMass = $createOpp('BUG43 Currency ZeroRate Mass Opp');
+        $oppMassConflict = $createOpp('BUG43 Currency MassConflict Opp');
+        $oppMassValid = $createOpp('BUG43 Currency MassValid Opp');
 
         $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
         /** @var ActionService $actionService */
         $actionService = $adminApp->getInjectableFactory()->create(ActionService::class);
+        /** @var MassConvertCurrency $realMassConvert */
+        $realMassConvert = $adminApp->getInjectableFactory()->create(MassConvertCurrency::class);
 
         // B0 Positive control: USD -> EUR (rate 1.2) converts 100 USD -> ~83.33 EUR cleanly.
         $actionService->process(
@@ -13639,43 +14032,137 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
             $b1VndThrewValueError = true;
         }
 
-        // B2: Negative override rate (-2.0) silently corrupts amount to -50.0 EUR instead of BadRequest.
-        $b2NegRejected = false;
-        try {
-            $actionService->process(
-                Opportunity::ENTITY_TYPE,
-                'convertCurrency',
-                $oppNeg->getId(),
-                (object) [
-                    'targetCurrency' => 'EUR',
-                    'rates' => (object) ['EUR' => -2.0],
-                ],
-            );
-        } catch (BadRequest) {
-            $b2NegRejected = true;
-        }
-        $oppNegAfter = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppNeg->getId());
-        $oppNegAmountAfter = $oppNegAfter !== null ? (float) $oppNegAfter->get('amount') : 0.0;
-        $oppNegCurrencyAfter = $oppNegAfter !== null ? (string) ($oppNegAfter->get('amountCurrency') ?? '') : '';
-        $b2NegCorrupted = !$b2NegRejected
-            || abs($oppNegAmountAfter - 100.0) > 0.01
-            || $oppNegCurrencyAfter !== 'USD';
+        // B2: Negative (-2.0) and zero (0.0) override rates on BOTH ConvertCurrency AND real MassConvertCurrency.
+        $probeBadRate = static function (callable $invoke, string $oppId) use ($em): array {
+            $rejectedBadRequest = false;
+            $threwMathError = false;
+            try {
+                $invoke();
+            } catch (BadRequest) {
+                $rejectedBadRequest = true;
+            } catch (DivisionByZeroError|ValueError) {
+                $threwMathError = true;
+            }
+            $reloaded = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppId);
+            $amt = $reloaded !== null ? (float) $reloaded->get('amount') : 0.0;
+            $cur = $reloaded !== null ? (string) ($reloaded->get('amountCurrency') ?? '') : '';
+            $failed = !$rejectedBadRequest
+                || $threwMathError
+                || abs($amt - 100.0) > 0.01
+                || $cur !== 'USD';
 
-        // B3: MassConvertCurrency missing `continue;` after catching Conflict saves partial mutation & counts it.
-        $failingFactory = new class () extends EntityConverterFactory {
-            public function __construct()
-            {
+            return [
+                'rejected' => $rejectedBadRequest,
+                'mathError' => $threwMathError,
+                'amount' => $amt,
+                'currency' => $cur,
+                'failed' => $failed,
+            ];
+        };
+
+        $b2aSingleNeg = $probeBadRate(
+            static function () use ($actionService, $oppNegSingle): void {
+                $actionService->process(
+                    Opportunity::ENTITY_TYPE,
+                    'convertCurrency',
+                    $oppNegSingle->getId(),
+                    (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => -2.0]],
+                );
+            },
+            $oppNegSingle->getId(),
+        );
+        $b2bSingleZero = $probeBadRate(
+            static function () use ($actionService, $oppZeroSingle): void {
+                $actionService->process(
+                    Opportunity::ENTITY_TYPE,
+                    'convertCurrency',
+                    $oppZeroSingle->getId(),
+                    (object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 0.0]],
+                );
+            },
+            $oppZeroSingle->getId(),
+        );
+        $b2cMassNeg = $probeBadRate(
+            static function () use ($realMassConvert, $oppNegMass): void {
+                $realMassConvert->process(
+                    MassActionParams::createWithIds(Opportunity::ENTITY_TYPE, [$oppNegMass->getId()]),
+                    MassActionData::fromRaw((object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => -2.0]]),
+                );
+            },
+            $oppNegMass->getId(),
+        );
+        $b2dMassZero = $probeBadRate(
+            static function () use ($realMassConvert, $oppZeroMass): void {
+                $realMassConvert->process(
+                    MassActionParams::createWithIds(Opportunity::ENTITY_TYPE, [$oppZeroMass->getId()]),
+                    MassActionData::fromRaw((object) ['targetCurrency' => 'EUR', 'rates' => (object) ['EUR' => 0.0]]),
+                );
+            },
+            $oppZeroMass->getId(),
+        );
+        $b2AnyFailed = $b2aSingleNeg['failed']
+            || $b2bSingleZero['failed']
+            || $b2cMassNeg['failed']
+            || $b2dMassZero['failed'];
+
+        // B3: SQL-order-independent 2-record batch wrapping the REAL EntityConverterFactory in a delegating decorator:
+        //   - Injects Conflict on whichever record MassConvertCurrency visits FIRST (immune to random hex ID sort
+        //     order under MariaDB's unordered `WHERE id IN (?, ?)` primary-key scan).
+        //   - Delegates the 2nd visited record to the real DefaultEntityConverter -> MUST convert to ~83.33 EUR
+        //     (proving `continue;`, NOT `break;`, 100% of the time with a real MassConvertCurrency positive control).
+        /** @var EntityConverterFactory $realConverterFactory */
+        $realConverterFactory = $adminApp->getInjectableFactory()->create(EntityConverterFactory::class);
+        $batchOppIds = [$oppMassConflict->getId(), $oppMassValid->getId()];
+        $conflictOppId = '';
+        /** @var list<string> $visitedOppIds */
+        $visitedOppIds = [];
+        $claimFirstForConflict = static function (string $eid) use (&$conflictOppId, &$visitedOppIds): bool {
+            $visitedOppIds[] = $eid;
+
+            if ($conflictOppId === '') {
+                $conflictOppId = $eid;
+
+                return true;
+            }
+
+            return false;
+        };
+
+        $decoratingFactory = new class ($realConverterFactory, $claimFirstForConflict) extends EntityConverterFactory {
+            /**
+             * @param \Closure(string): bool $claimFirstForConflict
+             */
+            public function __construct(
+                private EntityConverterFactory $innerFactory,
+                private \Closure $claimFirstForConflict,
+            ) {
             }
 
             public function create(string $entityType): EntityConverter
             {
-                return new class () implements EntityConverter {
+                $innerConverter = $this->innerFactory->create($entityType);
+
+                return new class ($innerConverter, $this->claimFirstForConflict) implements EntityConverter {
+                    /**
+                     * @param EntityConverter<Entity> $inner
+                     * @param \Closure(string): bool $claimFirstForConflict
+                     */
+                    public function __construct(
+                        private EntityConverter $inner,
+                        private \Closure $claimFirstForConflict,
+                    ) {
+                    }
+
                     public function convert(Entity $entity, string $targetCurrency, CurrencyRates $rates): void
                     {
-                        $entity->set('amount', 777.0);
-                        $entity->set('amountCurrency', $targetCurrency);
+                        if (($this->claimFirstForConflict)($entity->getId())) {
+                            $entity->set('amount', 777.0);
+                            $entity->set('amountCurrency', $targetCurrency);
 
-                        throw new Conflict('BUG43 simulated conversion conflict.');
+                            throw new Conflict('BUG43 simulated conversion conflict on first visited record.');
+                        }
+
+                        $this->inner->convert($entity, $targetCurrency, $rates);
                     }
                 };
             }
@@ -13683,50 +14170,81 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
 
         /** @var MassConvertCurrency $massConvert */
         $massConvert = $adminApp->getInjectableFactory()->createWith(MassConvertCurrency::class, [
-            'converterFactory' => $failingFactory,
+            'converterFactory' => $decoratingFactory,
         ]);
         $massRes = $massConvert->process(
-            MassActionParams::createWithIds(Opportunity::ENTITY_TYPE, [$oppMass->getId()]),
+            MassActionParams::createWithIds(Opportunity::ENTITY_TYPE, $batchOppIds),
             MassActionData::fromRaw((object) ['targetCurrency' => 'EUR']),
         );
-        $oppMassAfter = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppMass->getId());
-        $oppMassAmountAfter = $oppMassAfter !== null ? (float) $oppMassAfter->get('amount') : 0.0;
-        $oppMassCurrencyAfter = $oppMassAfter !== null ? (string) ($oppMassAfter->get('amountCurrency') ?? '') : '';
-        $b3MassSavedCorrupted = $massRes->getCount() > 0
-            || abs($oppMassAmountAfter - 100.0) > 0.01
-            || $oppMassCurrencyAfter !== 'USD';
+        $massResultIds = $massRes->getIds();
+
+        $validOppId = $conflictOppId === $batchOppIds[0] ? $batchOppIds[1] : $batchOppIds[0];
+        $b3DecoratorInvoked = $conflictOppId !== '' && in_array($conflictOppId, $batchOppIds, true);
+
+        $oppMassConflictAfter = $conflictOppId !== '' ? $em->getEntityById(Opportunity::ENTITY_TYPE, $conflictOppId) : null;
+        $oppMassConflictAmt = $oppMassConflictAfter !== null ? (float) $oppMassConflictAfter->get('amount') : 0.0;
+        $oppMassConflictCur = $oppMassConflictAfter !== null
+            ? (string) ($oppMassConflictAfter->get('amountCurrency') ?? '')
+            : '';
+
+        $oppMassValidAfter = $em->getEntityById(Opportunity::ENTITY_TYPE, $validOppId);
+        $oppMassValidAmt = $oppMassValidAfter !== null ? (float) $oppMassValidAfter->get('amount') : 0.0;
+        $oppMassValidCur = $oppMassValidAfter !== null
+            ? (string) ($oppMassValidAfter->get('amountCurrency') ?? '')
+            : '';
+
+        $b3ValidConvertedOk = $oppMassValidCur === 'EUR'
+            && abs($oppMassValidAmt - 83.33) < 0.05
+            && in_array($validOppId, $massResultIds, true);
+        $b3ConflictSavedCorrupted = in_array($conflictOppId, $massResultIds, true)
+            || abs($oppMassConflictAmt - 100.0) > 0.01
+            || $oppMassConflictCur !== 'USD'
+            || $massRes->getCount() !== 1;
+        $b3Failed = $b3ConflictSavedCorrupted || !$b3ValidConvertedOk;
     } finally {
-        foreach ($createdCurrencyRateIds as $rateId) {
-            $loadedRate = $em->getEntityById(CurrencyRecordRate::ENTITY_TYPE, $rateId);
-            if ($loadedRate !== null) {
-                $em->removeEntity($loadedRate);
-            }
-        }
-        foreach ($createdCurrencyRecordIds as $recId) {
-            $loadedRec = $em->getEntityById(CurrencyRecord::ENTITY_TYPE, $recId);
-            if ($loadedRec !== null) {
-                $em->removeEntity($loadedRec);
-            }
-        }
-        foreach ($restoredCurrencyRecordStatuses as $recId => $origStatus) {
-            $loadedRec = $em->getEntityById(CurrencyRecord::ENTITY_TYPE, $recId);
-            if ($loadedRec instanceof CurrencyRecord) {
-                $loadedRec->setStatus($origStatus);
-                $em->saveEntity($loadedRec);
-            }
-        }
-        $restoreConfig();
-        $setupApp->getContainer()->getByClass(DataManager::class)->clearCache();
-        $eventDispatcher->dispatch(new CurrencyRateUpdate());
+        reproRunCleanupSteps(
+            $restoreConfig,
+            static function () use ($em, $createdCurrencyRateIds): void {
+                foreach ($createdCurrencyRateIds as $rateId) {
+                    $loadedRate = $em->getEntityById(CurrencyRecordRate::ENTITY_TYPE, $rateId);
+                    if ($loadedRate !== null) {
+                        $em->removeEntity($loadedRate);
+                    }
+                }
+            },
+            static function () use ($em, $createdCurrencyRecordIds): void {
+                foreach ($createdCurrencyRecordIds as $recId) {
+                    $loadedRec = $em->getEntityById(CurrencyRecord::ENTITY_TYPE, $recId);
+                    if ($loadedRec !== null) {
+                        $em->removeEntity($loadedRec);
+                    }
+                }
+            },
+            static function () use ($em, $restoredCurrencyRecordStatuses): void {
+                foreach ($restoredCurrencyRecordStatuses as $recId => $origStatus) {
+                    $loadedRec = $em->getEntityById(CurrencyRecord::ENTITY_TYPE, $recId);
+                    if ($loadedRec instanceof CurrencyRecord) {
+                        $loadedRec->setStatus($origStatus);
+                        $em->saveEntity($loadedRec);
+                    }
+                }
+            },
+            static function () use ($setupApp): void {
+                $setupApp->getContainer()->getByClass(DataManager::class)->clearCache();
+            },
+            static function () use ($eventDispatcher): void {
+                $eventDispatcher->dispatch(new CurrencyRateUpdate());
+            },
+        );
     }
 
-    if (!$ctrlEurOk) {
+    if (!$ctrlEurOk || !$b3DecoratorInvoked) {
         $status = 'ERROR';
     } elseif (
         $b1VndThrewValueError
         || !$b1VndConvertedOk
-        || $b2NegCorrupted
-        || $b3MassSavedCorrupted
+        || $b2AnyFailed
+        || $b3Failed
     ) {
         $status = 'REPRODUCED';
     } else {
@@ -13737,35 +14255,55 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
         'bugId' => BUG_43_ID,
         'status' => $status,
         'expected' => 'USD->EUR conversion succeeds (positive control); USD->VND (rate 0.00004) converts cleanly '
-            . 'without ValueError; negative currency rate throws BadRequest without mutating DB; '
-            . 'MassConvertCurrency skips saving and counting records whose converter throws Conflict.',
+            . 'without ValueError; negative (-2.0) and zero (0.0) currency rates throw BadRequest on BOTH '
+            . 'ConvertCurrency and MassConvertCurrency without mutating DB; MassConvertCurrency skips the '
+            . 'conflicting record (continue;, not break;) while converting the subsequent valid record (count=1).',
         'actual' => sprintf(
-            'ctrlEur=%s; B1_VND[valueError=%s,convertedOk=%s]; B2_Neg[rejected=%s,amt=%.2f %s,corrupted=%s]; '
-            . 'B3_Mass[count=%d,amt=%.2f %s,corrupted=%s].',
+            'ctrlEur=%s; B1_VND[valueError=%s,convertedOk=%s]; '
+            . 'B2[sNeg=%s(%.2f %s), sZero=%s(mathErr=%s), mNeg=%s(%.2f %s), mZero=%s(mathErr=%s)]; '
+            . 'B3_Mass[count=%d, conflictAmt=%.2f %s, validOk=%s(%.2f %s)].',
             $ctrlEurOk ? 'YES' : 'NO',
             $b1VndThrewValueError ? 'YES' : 'NO',
             $b1VndConvertedOk ? 'YES' : 'NO',
-            $b2NegRejected ? 'YES' : 'NO',
-            $oppNegAmountAfter,
-            $oppNegCurrencyAfter,
-            $b2NegCorrupted ? 'YES' : 'NO',
+            $b2aSingleNeg['failed'] ? 'FAIL' : 'OK',
+            $b2aSingleNeg['amount'],
+            $b2aSingleNeg['currency'],
+            $b2bSingleZero['failed'] ? 'FAIL' : 'OK',
+            $b2bSingleZero['mathError'] ? 'YES' : 'NO',
+            $b2cMassNeg['failed'] ? 'FAIL' : 'OK',
+            $b2cMassNeg['amount'],
+            $b2cMassNeg['currency'],
+            $b2dMassZero['failed'] ? 'FAIL' : 'OK',
+            $b2dMassZero['mathError'] ? 'YES' : 'NO',
             $massRes->getCount(),
-            $oppMassAmountAfter,
-            $oppMassCurrencyAfter,
-            $b3MassSavedCorrupted ? 'YES' : 'NO',
+            $oppMassConflictAmt,
+            $oppMassConflictCur,
+            $b3ValidConvertedOk ? 'YES' : 'NO',
+            $oppMassValidAmt,
+            $oppMassValidCur,
         ),
         'evidence' => [
             'ctrlEurOk' => $ctrlEurOk,
             'b1VndThrewValueError' => $b1VndThrewValueError,
             'b1VndConvertedOk' => $b1VndConvertedOk,
-            'b2NegRejected' => $b2NegRejected,
-            'oppNegAmountAfter' => $oppNegAmountAfter,
-            'oppNegCurrencyAfter' => $oppNegCurrencyAfter,
-            'b2NegCorrupted' => $b2NegCorrupted,
+            'b2aSingleNeg' => $b2aSingleNeg,
+            'b2bSingleZero' => $b2bSingleZero,
+            'b2cMassNeg' => $b2cMassNeg,
+            'b2dMassZero' => $b2dMassZero,
+            'b2AnyFailed' => $b2AnyFailed,
             'massConvertCount' => $massRes->getCount(),
-            'oppMassAmountAfter' => $oppMassAmountAfter,
-            'oppMassCurrencyAfter' => $oppMassCurrencyAfter,
-            'b3MassSavedCorrupted' => $b3MassSavedCorrupted,
+            'massResultIds' => $massResultIds,
+            'oppMassConflictAmt' => $oppMassConflictAmt,
+            'oppMassConflictCur' => $oppMassConflictCur,
+            'oppMassValidAmt' => $oppMassValidAmt,
+            'oppMassValidCur' => $oppMassValidCur,
+            'b3ValidConvertedOk' => $b3ValidConvertedOk,
+            'b3DecoratorInvoked' => $b3DecoratorInvoked,
+            'b3ConflictOppId' => $conflictOppId,
+            'b3ValidOppId' => $validOppId,
+            'b3VisitedIds' => $visitedOppIds,
+            'b3ConflictSavedCorrupted' => $b3ConflictSavedCorrupted,
+            'b3Failed' => $b3Failed,
         ],
         'sourceFile' => $sourceFile,
     ];

@@ -136,9 +136,10 @@ $checks[] = [
 ];
 
 // 2. Required PHP Extensions
-// Aligns with composer.json, systemConfig.php, pdo_mysql, plus ALL non-provided composer.lock hard requirements
+// Aligns with composer.json, systemConfig.php, pdo_mysql, ALL non-provided composer.lock hard requirements
 // (ext-sodium, ext-sockets, ext-xmlwriter, ext-xmlreader, ext-simplexml, ext-libxml, ext-zlib, ext-filter,
-// ext-phar, ext-tokenizer, ext-hash) and ext-fileinfo.
+// ext-phar, ext-tokenizer, ext-hash), ext-fileinfo, and ext-bcmath (hard-required by BUG-43 currency radar:
+// without bcdiv/bcmul, CalculatorUtil silently falls back to float arithmetic).
 $requiredExtensions = [
     'json',
     'openssl',
@@ -165,6 +166,7 @@ $requiredExtensions = [
     'phar',
     'tokenizer',
     'hash',
+    'bcmath',
 ];
 
 $missingRequired = [];
@@ -184,6 +186,8 @@ foreach ($missingRequired as $ext) {
         $missingRequiredRemediations[] = "Add extension=sockets to {$iniLabel} — disabled by default in Windows PHP zip; required by composer.lock -> php-amqplib/php-amqplib";
     } elseif ($ext === 'xmlwriter') {
         $missingRequiredRemediations[] = "Add extension=xmlwriter to {$iniLabel} — required by composer.lock (phpoffice/phpspreadsheet, phpunit/phpunit)";
+    } elseif ($ext === 'bcmath') {
+        $missingRequiredRemediations[] = "Enable extension=bcmath in {$iniLabel} — required by EspoCRM high-precision currency math & BUG-43 live radar (without bcdiv, CalculatorUtil silently falls back to float)";
     } else {
         $missingRequiredRemediations[] = "Enable extension={$ext} in {$iniLabel}";
     }
@@ -200,8 +204,33 @@ $checks[] = [
     'remediation' => implode('; ', $missingRequiredRemediations),
 ];
 
+// 2b. Required PHP Extension Capabilities (BCMath functions + GD FreeType for Avatar/BUG-40 & Currency/BUG-43)
+$missingCapabilities = [];
+$capabilityRemediations = [];
+/** @phpstan-ignore function.alreadyNarrowedType */
+if (!extension_loaded('bcmath') || !function_exists('bcdiv') || !function_exists('bcmul')) {
+    $missingCapabilities[] = 'bcmath(bcdiv/bcmul)';
+    $capabilityRemediations[] = "Ensure ext-bcmath is enabled and bcdiv/bcmul are not in disable_functions in {$iniLabel} (required by BUG-43 currency radar)";
+}
+/** @phpstan-ignore function.alreadyNarrowedType */
+if (!extension_loaded('gd') || !function_exists('imagettftext')) {
+    $missingCapabilities[] = 'gd(FreeType/imagettftext)';
+    $capabilityRemediations[] = "Ensure PHP GD extension is built with FreeType support and imagettftext is not in disable_functions in {$iniLabel} (required by EntryPoints\\Avatar & BUG-40 live radar)";
+}
+
+$checks[] = [
+    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType)',
+    'category' => 'php',
+    'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
+    'value' => count($missingCapabilities) === 0
+        ? 'bcdiv/bcmul + gd FreeType (imagettftext) available'
+        : 'Missing: ' . implode(', ', $missingCapabilities),
+    'required' => 'bcdiv, bcmul, gd FreeType (imagettftext)',
+    'remediation' => implode('; ', $capabilityRemediations),
+];
+
 // 3. Recommended PHP Extensions
-$recommendedExtensions = ['bcmath', 'intl'];
+$recommendedExtensions = ['intl'];
 $missingRecommended = [];
 foreach ($recommendedExtensions as $ext) {
     if (!extension_loaded($ext)) {

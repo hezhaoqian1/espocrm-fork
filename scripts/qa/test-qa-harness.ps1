@@ -16,6 +16,7 @@
       T8  (W4-5):    verify-change.ps1 Resolve-VcImpactMapping CRM/Meeting/Case/LinkCheck/UserSecurity coverage
       T9  (W4-6):    verify-change.ps1 non-*Test.php integration support export + repro-bootstrap.php override
       T10 (W4-8):    Tester::shouldSkipFullReset() missing-installPath guard + docs/QA.md -SkipBuild accuracy
+      T11 (W5-1):    check-env.php real bcmath (bcdiv) + GD FreeType (imagettftext) capability enforcement
 #>
 [CmdletBinding()]
 param(
@@ -170,15 +171,16 @@ try {
     }
     $missing = @($required | Where-Object { -not $checked.Contains($_) } | Sort-Object)
     $rootCorePresent = $required.Contains('curl') -and $required.Contains('exif') -and $required.Contains('pdo')
-    $ok = ($missing.Count -eq 0) -and $rootCorePresent
+    $bcmathRequired = $checked.Contains('bcmath')
+    $ok = ($missing.Count -eq 0) -and $rootCorePresent -and $bcmathRequired
     Add-HarnessTestResult `
         -Id 'T1-M9' `
-        -Name 'composer.json + composer.lock ext-* parity in check-env.php' `
+        -Name 'composer.json + composer.lock + bcmath ext-* parity in check-env.php' `
         -Passed $ok `
-        -Detail $(if ($ok) { "All $($required.Count) non-provided root+lock extensions covered ($($checked.Count) checked; curl/exif/pdo included)." } else { "rootCorePresent=$rootCorePresent; missing=$($missing -join ', ')" })
+        -Detail $(if ($ok) { "All $($required.Count) non-provided root+lock extensions + bcmath covered ($($checked.Count) checked; curl/exif/pdo/bcmath included)." } else { "rootCorePresent=$rootCorePresent; bcmathRequired=$bcmathRequired; missing=$($missing -join ', ')" })
 }
 catch {
-    Add-HarnessTestResult -Id 'T1-M9' -Name 'composer.json + composer.lock ext-* parity in check-env.php' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T1-M9' -Name 'composer.json + composer.lock + bcmath ext-* parity in check-env.php' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------
@@ -821,6 +823,48 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T10-W4-8' -Name 'Tester missing-installPath fullReset guard & docs/QA.md -SkipBuild accuracy' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T11 (W5-1): check-env.php real bcmath (bcdiv) + GD FreeType (imagettftext) enforcement
+# ---------------------------------------------------------------------------
+try {
+    $checkEnvPhpPath = Join-Path $PSScriptRoot 'check-env.php'
+    $prevNative = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $normOut = (& $toolchain.PhpBin $checkEnvPhpPath 2>&1) -join "`n"
+        $normExit = $LASTEXITCODE
+        $noBcOut = (& $toolchain.PhpBin '-d' 'disable_functions=bcdiv' $checkEnvPhpPath 2>&1) -join "`n"
+        $noBcExit = $LASTEXITCODE
+        $noFtOut = (& $toolchain.PhpBin '-d' 'disable_functions=imagettftext' $checkEnvPhpPath 2>&1) -join "`n"
+        $noFtExit = $LASTEXITCODE
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNative
+    }
+
+    $normJson = $normOut | ConvertFrom-Json
+    $noBcJson = $noBcOut | ConvertFrom-Json
+    $noFtJson = $noFtOut | ConvertFrom-Json
+
+    $normCap = @($normJson.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $noBcCap = @($noBcJson.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $noFtCap = @($noFtJson.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+
+    $normOk = ($normExit -eq 0) -and [bool]$normJson.ok -and ($null -ne $normCap) -and ($normCap.status -eq 'PASS')
+    $noBcFailed = ($noBcExit -ne 0) -and (-not [bool]$noBcJson.ok) -and ($null -ne $noBcCap) -and ($noBcCap.status -eq 'FAIL') -and ($noBcCap.value -match 'bcdiv')
+    $noFtFailed = ($noFtExit -ne 0) -and (-not [bool]$noFtJson.ok) -and ($null -ne $noFtCap) -and ($noFtCap.status -eq 'FAIL') -and ($noFtCap.value -match 'imagettftext')
+
+    $ok = $normOk -and $noBcFailed -and $noFtFailed
+    Add-HarnessTestResult `
+        -Id 'T11-W5-1' `
+        -Name 'check-env.php real bcdiv + GD FreeType (imagettftext) capability enforcement' `
+        -Passed $ok `
+        -Detail "normalOk=$normOk, disabledBcdivFails=$noBcFailed, disabledImagettftextFails=$noFtFailed"
+}
+catch {
+    Add-HarnessTestResult -Id 'T11-W5-1' -Name 'check-env.php real bcdiv + GD FreeType (imagettftext) capability enforcement' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
