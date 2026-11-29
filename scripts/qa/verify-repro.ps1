@@ -320,6 +320,7 @@ $managedIntegrationConfig = $false
 $envKeysToSave = @(
     'PATH',
     'ESPO_QA_OVERRIDE_APP_DIR',
+    'ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR',
     'TEST_INSTALL_PATH',
     'TEST_CONFIG_PATH',
     'MYSQL_PWD',
@@ -387,6 +388,7 @@ function Invoke-ReproPhpUnit {
 
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     $prevOverrideApp = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')
+    $prevOverrideInteg = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', 'Process')
     Push-Location -LiteralPath $repoRoot
     try {
         $PSNativeCommandUseErrorActionPreference = $false
@@ -396,11 +398,13 @@ function Invoke-ReproPhpUnit {
         else {
             Remove-Item Env:ESPO_QA_OVERRIDE_APP_DIR -ErrorAction SilentlyContinue
         }
+        Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
         $rawOut = & $toolchain.PhpBin @phpunitArgs 2>&1
         $exitCode = $LASTEXITCODE
     }
     finally {
         [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $prevOverrideApp, 'Process')
+        [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', $prevOverrideInteg, 'Process')
         Pop-Location
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
     }
@@ -423,6 +427,7 @@ try {
     Remove-Item Env:TEST_INSTALL_PATH -ErrorAction SilentlyContinue
     Remove-Item Env:TEST_CONFIG_PATH -ErrorAction SilentlyContinue
     Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
+    Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
 
     # Recover any leftover HEAD backup from an interrupted verify-repro/verify-change run BEFORE checking/building package
     $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion

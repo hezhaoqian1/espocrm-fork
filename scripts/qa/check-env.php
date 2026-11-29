@@ -204,7 +204,7 @@ $checks[] = [
     'remediation' => implode('; ', $missingRequiredRemediations),
 ];
 
-// 2b. Required PHP Extension Capabilities (BCMath functions + GD FreeType for Avatar/BUG-40 & Currency/BUG-43)
+// 2b. Required PHP Extension Capabilities (BCMath functions + GD FreeType/PNG for Avatar/BUG-40 & Currency/BUG-43)
 $missingCapabilities = [];
 $capabilityRemediations = [];
 /** @phpstan-ignore function.alreadyNarrowedType */
@@ -217,15 +217,20 @@ if (!extension_loaded('gd') || !function_exists('imagettftext')) {
     $missingCapabilities[] = 'gd(FreeType/imagettftext)';
     $capabilityRemediations[] = "Ensure PHP GD extension is built with FreeType support and imagettftext is not in disable_functions in {$iniLabel} (required by EntryPoints\\Avatar & BUG-40 live radar)";
 }
+/** @phpstan-ignore function.alreadyNarrowedType */
+if (!extension_loaded('gd') || !function_exists('imagepng') || !function_exists('imagetypes') || (imagetypes() & IMG_PNG) === 0) {
+    $missingCapabilities[] = 'gd(PNG/imagepng)';
+    $capabilityRemediations[] = "Ensure PHP GD extension is built with PNG (libpng / IMG_PNG) support and imagepng is not in disable_functions in {$iniLabel} (required by EntryPoints\\Avatar & BUG-40 live radar)";
+}
 
 $checks[] = [
-    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType)',
+    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG)',
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcdiv/bcmul + gd FreeType (imagettftext) available'
+        ? 'bcdiv/bcmul + gd FreeType (imagettftext) + gd PNG (imagepng) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcdiv, bcmul, gd FreeType (imagettftext)',
+    'required' => 'bcdiv, bcmul, gd FreeType (imagettftext), gd PNG (imagepng/IMG_PNG)',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 

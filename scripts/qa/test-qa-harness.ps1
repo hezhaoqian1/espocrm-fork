@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+﻿#Requires -Version 7.3
 <#
 .SYNOPSIS
     Self-contained regression & contract test suite for EspoCRM QA harness scripts,
@@ -314,6 +314,42 @@ try {
         @{
             Changed = @('application/Espo/Core/Action/Actions/Merge/Merger.php')
             MustContain = @('DuplicateMergeRegressionTest.php', 'Tools\Merge\MergeTest.php', 'Actions\MassActionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Core/Portal/AclManager.php')
+            MustContain = @('Portal\AclTest.php', 'Core\Acl\AclTest.php', 'Role\ServiceTest.php', 'User\AclTest.php', 'AclPermissionRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Core/AclManager.php')
+            MustContain = @('Core\Acl\AclTest.php', 'Role\ServiceTest.php', 'User\AclTest.php', 'AclPermissionRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Classes/AclPortal/Attachment/AccessChecker.php')
+            MustContain = @('Attachment\RemoveDuplicateTest.php', 'Portal\AclTest.php', 'AttachmentAndSettingsSecurityRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Tools/Notification/RecordService.php')
+            MustContain = @('Tools\Notification\RecordServiceTest.php', 'Core\Notification\AssignmentNotificatorTest.php', 'Portal\AclTest.php')
+        },
+        @{
+            Changed = @('application/Espo/EntryPoints/Avatar.php')
+            MustContain = @('Core\EntryPoint\EntryPointTest.php', 'Portal\AclTest.php', 'Attachment\RemoveDuplicateTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Hooks/Note/WebSocketSubmit.php')
+            MustContain = @('Note\AclTest.php', 'Stream\RecordTest.php', 'StreamPortalAndEmailFolderRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Classes/Jobs/SendScheduledEmails.php')
+            MustContain = @('Email\EmailEntityTest.php', 'Core\Job\JobTest.php', 'BackgroundJobsAndRestoreRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Modules/Crm/Tools/Calendar/Api/GetBusyRanges.php')
+            MustContain = @('Event\EventTest.php', 'Tools\Activities\ComposeEmailAddressListTest.php', 'Portal\AclTest.php', 'AclPermissionRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Classes/FieldValidators/LinkMultipleType.php')
+            MustContain = @('Record\FieldValidationTest.php')
         }
     )
 
@@ -331,7 +367,7 @@ try {
         -Id 'T3-M10' `
         -Name 'verify-change.ps1 Resolve-VcImpactMapping coverage' `
         -Passed ($missingMappings.Count -eq 0) `
-        -Detail $(if ($missingMappings.Count -eq 0) { 'All 5 ACL/Select/Config/Merge mapping cases covered.' } else { $missingMappings -join '; ' })
+        -Detail $(if ($missingMappings.Count -eq 0) { "All $($cases.Count) ACL/Select/Config/Merge/Wave-6 security mapping cases covered." } else { $missingMappings -join '; ' })
 }
 catch {
     Add-HarnessTestResult -Id 'T3-M10' -Name 'verify-change.ps1 Resolve-VcImpactMapping coverage' -Passed $false -Detail $_.Exception.Message
@@ -407,7 +443,11 @@ try {
             [void]$savedKeys.Add($s.Value)
         }
     }
-    $hasSaveKeys = $savedKeys.Contains('TEST_INSTALL_PATH') -and $savedKeys.Contains('TEST_CONFIG_PATH') -and $savedKeys.Contains('MYSQL_PWD')
+    $hasSaveKeys = $savedKeys.Contains('TEST_INSTALL_PATH') `
+        -and $savedKeys.Contains('TEST_CONFIG_PATH') `
+        -and $savedKeys.Contains('MYSQL_PWD') `
+        -and $savedKeys.Contains('ESPO_QA_OVERRIDE_APP_DIR') `
+        -and $savedKeys.Contains('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR')
 
     # 2. Verify inside the main TryStatementAst that Remove-Item Env:* commands execute BEFORE Start-QaMariaDb and Invoke-ReproPhpUnit,
     #    and Finally restores $envKeysToSave via SetEnvironmentVariable.
@@ -433,9 +473,10 @@ try {
         $offInstall = Find-RemoveEnvCommandOffset -BlockAst $ts.Body -EnvVarName 'TEST_INSTALL_PATH'
         $offConfig = Find-RemoveEnvCommandOffset -BlockAst $ts.Body -EnvVarName 'TEST_CONFIG_PATH'
         $offMysql = Find-RemoveEnvCommandOffset -BlockAst $ts.Body -EnvVarName 'MYSQL_PWD'
+        $offInteg = Find-RemoveEnvCommandOffset -BlockAst $ts.Body -EnvVarName 'ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR'
 
-        if ($offInstall -ge 0 -and $offConfig -ge 0 -and $offMysql -ge 0 -and
-            $offInstall -lt $firstSinkOffset -and $offConfig -lt $firstSinkOffset -and $offMysql -lt $firstSinkOffset) {
+        if ($offInstall -ge 0 -and $offConfig -ge 0 -and $offMysql -ge 0 -and $offInteg -ge 0 -and
+            $offInstall -lt $firstSinkOffset -and $offConfig -lt $firstSinkOffset -and $offMysql -lt $firstSinkOffset -and $offInteg -lt $firstSinkOffset) {
             $astClearOrderOk = $true
         }
 
@@ -452,12 +493,17 @@ try {
         }
     }
 
-    $ok = $hasSaveKeys -and $astClearOrderOk -and $astFinallyRestoresOk
+    # 3. Also verify verify-change.ps1 Invoke-VcIntegrationParallel explicitly removes ESPO_QA_OVERRIDE_APP_DIR
+    #    when OverrideAppDir is empty (preventing ambient env leakage into parallel workers).
+    $vcParallelFn = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcIntegrationParallel'
+    $vcParallelClearsAppOverride = ($null -ne $vcParallelFn) -and ($vcParallelFn.Extent.Text -match "Environment\.Remove\(\s*'ESPO_QA_OVERRIDE_APP_DIR'\s*\)")
+
+    $ok = $hasSaveKeys -and $astClearOrderOk -and $astFinallyRestoresOk -and $vcParallelClearsAppOverride
     Add-HarnessTestResult `
         -Id 'T5-M6' `
-        -Name 'verify-repro.ps1 AST env isolation & restore ordering' `
+        -Name 'verify-repro.ps1 & verify-change.ps1 AST env isolation & restore ordering' `
         -Passed $ok `
-        -Detail "hasSaveKeys=$hasSaveKeys, astClearBeforeDbAndPhpUnit=$astClearOrderOk, astFinallyRestores=$astFinallyRestoresOk"
+        -Detail "hasSaveKeys=$hasSaveKeys, astClearBeforeDbAndPhpUnit=$astClearOrderOk, astFinallyRestores=$astFinallyRestoresOk, vcParallelClearsAppOverride=$vcParallelClearsAppOverride"
 }
 catch {
     Add-HarnessTestResult -Id 'T5-M6' -Name 'verify-repro.ps1 AST env isolation & restore ordering' -Passed $false -Detail $_.Exception.Message
@@ -826,45 +872,55 @@ catch {
 }
 
 # ---------------------------------------------------------------------------
-# T11 (W5-1): check-env.php real bcmath (bcdiv) + GD FreeType (imagettftext) enforcement
+# T11 (W5-1 / W6-6 / W6-8): check-env.php real bcdiv + GD FreeType (imagettftext) + GD PNG (imagepng) enforcement
 # ---------------------------------------------------------------------------
 try {
     $checkEnvPhpPath = Join-Path $PSScriptRoot 'check-env.php'
-    $prevNative = $PSNativeCommandUseErrorActionPreference
-    try {
-        $PSNativeCommandUseErrorActionPreference = $false
-        $normOut = (& $toolchain.PhpBin $checkEnvPhpPath 2>&1) -join "`n"
-        $normExit = $LASTEXITCODE
-        $noBcOut = (& $toolchain.PhpBin '-d' 'disable_functions=bcdiv' $checkEnvPhpPath 2>&1) -join "`n"
-        $noBcExit = $LASTEXITCODE
-        $noFtOut = (& $toolchain.PhpBin '-d' 'disable_functions=imagettftext' $checkEnvPhpPath 2>&1) -join "`n"
-        $noFtExit = $LASTEXITCODE
+    $invokeCheckEnvJson = {
+        param([string[]]$PhpExtraArgs)
+        $prevNative = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw = @(& $toolchain.PhpBin @PhpExtraArgs $checkEnvPhpPath 2>&1)
+            $code = $LASTEXITCODE
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative
+        }
+        $stdoutText = (@($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n").Trim()
+        $sIdx = $stdoutText.IndexOf('{')
+        $eIdx = $stdoutText.LastIndexOf('}')
+        if ($sIdx -lt 0 -or $eIdx -le $sIdx) {
+            throw "check-env.php produced no parseable JSON payload (exit=$code)."
+        }
+        $parsed = $stdoutText.Substring($sIdx, $eIdx - $sIdx + 1) | ConvertFrom-Json
+        return [PSCustomObject]@{ ExitCode = $code; Json = $parsed }
     }
-    finally {
-        $PSNativeCommandUseErrorActionPreference = $prevNative
-    }
 
-    $normJson = $normOut | ConvertFrom-Json
-    $noBcJson = $noBcOut | ConvertFrom-Json
-    $noFtJson = $noFtOut | ConvertFrom-Json
+    $normRes = & $invokeCheckEnvJson @()
+    $noBcRes = & $invokeCheckEnvJson @('-d', 'disable_functions=bcdiv')
+    $noFtRes = & $invokeCheckEnvJson @('-d', 'disable_functions=imagettftext')
+    $noPngRes = & $invokeCheckEnvJson @('-d', 'disable_functions=imagepng')
 
-    $normCap = @($normJson.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
-    $noBcCap = @($noBcJson.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
-    $noFtCap = @($noFtJson.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $normCap = @($normRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $noBcCap = @($noBcRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $noFtCap = @($noFtRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $noPngCap = @($noPngRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
 
-    $normOk = ($normExit -eq 0) -and [bool]$normJson.ok -and ($null -ne $normCap) -and ($normCap.status -eq 'PASS')
-    $noBcFailed = ($noBcExit -ne 0) -and (-not [bool]$noBcJson.ok) -and ($null -ne $noBcCap) -and ($noBcCap.status -eq 'FAIL') -and ($noBcCap.value -match 'bcdiv')
-    $noFtFailed = ($noFtExit -ne 0) -and (-not [bool]$noFtJson.ok) -and ($null -ne $noFtCap) -and ($noFtCap.status -eq 'FAIL') -and ($noFtCap.value -match 'imagettftext')
+    $normOk = ($normRes.ExitCode -eq 0) -and [bool]$normRes.Json.ok -and ($null -ne $normCap) -and ($normCap.status -eq 'PASS')
+    $noBcFailed = ($noBcRes.ExitCode -ne 0) -and (-not [bool]$noBcRes.Json.ok) -and ($null -ne $noBcCap) -and ($noBcCap.status -eq 'FAIL') -and ($noBcCap.value -match 'bcdiv')
+    $noFtFailed = ($noFtRes.ExitCode -ne 0) -and (-not [bool]$noFtRes.Json.ok) -and ($null -ne $noFtCap) -and ($noFtCap.status -eq 'FAIL') -and ($noFtCap.value -match 'imagettftext')
+    $noPngFailed = ($noPngRes.ExitCode -ne 0) -and (-not [bool]$noPngRes.Json.ok) -and ($null -ne $noPngCap) -and ($noPngCap.status -eq 'FAIL') -and ($noPngCap.value -match 'imagepng')
 
-    $ok = $normOk -and $noBcFailed -and $noFtFailed
+    $ok = $normOk -and $noBcFailed -and $noFtFailed -and $noPngFailed
     Add-HarnessTestResult `
         -Id 'T11-W5-1' `
-        -Name 'check-env.php real bcdiv + GD FreeType (imagettftext) capability enforcement' `
+        -Name 'check-env.php real bcdiv + GD FreeType/PNG capability enforcement' `
         -Passed $ok `
-        -Detail "normalOk=$normOk, disabledBcdivFails=$noBcFailed, disabledImagettftextFails=$noFtFailed"
+        -Detail "normalOk=$normOk, disabledBcdivFails=$noBcFailed, disabledImagettftextFails=$noFtFailed, disabledImagepngFails=$noPngFailed"
 }
 catch {
-    Add-HarnessTestResult -Id 'T11-W5-1' -Name 'check-env.php real bcdiv + GD FreeType (imagettftext) capability enforcement' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T11-W5-1' -Name 'check-env.php real bcdiv + GD FreeType/PNG capability enforcement' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

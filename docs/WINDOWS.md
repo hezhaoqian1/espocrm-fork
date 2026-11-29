@@ -488,7 +488,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   - PHP：`>=8.4.0 <8.6.0` 且必须为 **64 位（x64，`PHP_INT_SIZE === 8`）**（`composer.json` L8；`systemConfig.php` L279 `'requiredPhpVersion' => '8.4.0'`；`composer.lock` 中 `maennchen/zipstream-php` 强要求 `php-64bit`；本机实测 `PHP 8.4.28 NTS VS17 x64`；`check-env.php` 对 32 位 PHP 直接报 `FAIL`）
   - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`）或 MySQL `>=8.0.0`（L302），且实时数据库需运行在 UTC（`default-time-zone=+00:00`，`check-env.php -CheckLiveDb` 与 `Assert-QaDbUtcTimeZone` 均强校验）
 - **必选 PHP 扩展（26 项，与 `scripts/qa/check-env.php` `$requiredExtensions` 及 `composer.lock` 全量非 `provide` 硬依赖一致）**：
-  - `composer.json`（L9–19）声明：`openssl`、`json`、`zip`、`gd`（**需支持 FreeType / `imagettftext`**，供 `EntryPoints\Avatar` 及 `BUG-40` 活雷达渲染首字母头像使用，Windows 官方 PHP zip 的 `php_gd.dll` 默认内置 FreeType；`check-env.php` 会主动校验 `imagettftext` 可用）、`mbstring`、`xml`、`dom`、`curl`、`exif`、`pdo`、`ctype`
+  - `composer.json`（L9–19）声明：`openssl`、`json`、`zip`、`gd`（**需支持 FreeType / `imagettftext` 与 PNG / `imagepng` (`IMG_PNG`)**，供 `EntryPoints\Avatar` 及 `BUG-40` 活雷达渲染首字母头像使用，Windows 官方 PHP zip 的 `php_gd.dll` 默认内置 FreeType 与 libpng；`check-env.php` 会主动校验 `imagettftext`/`imagepng`/`IMG_PNG` 可用）、`mbstring`、`xml`、`dom`、`curl`、`exif`、`pdo`、`ctype`
   - `systemConfig.php`（L280–287）补充：`iconv`
   - MariaDB / MySQL 集成测试必选：`pdo_mysql`
   - `composer.lock` 传递依赖强要求：`sodium`（`league/oauth2-server` → `lcobucci/jwt`）、`sockets`（`php-amqplib/php-amqplib`，Windows PHP zip 默认注释 `;extension=sockets`）、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`（`phpoffice/phpspreadsheet`、`openspout/openspout`、`maennchen/zipstream-php`、`async-aws/core`、`phpunit/phpunit`、`nikic/php-parser` 等）
@@ -535,12 +535,12 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   ```
   （若在未改 `php.ini` 的临时环境执行单次 CLI 命令，可传 `-d extension=sodium -d extension=sockets`；注意若 `php.ini` 已启用某扩展，切勿重复传 `-d extension=...`，否则会输出 `PHP Warning: Module "..." is already loaded`。）
 
-上述全部版本、64 位架构、26 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`、`bcmath`）、`bcdiv`/`bcmul` 与 `gd` FreeType（`imagettftext`）能力、1 项推荐扩展、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
+上述全部版本、64 位架构、26 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`、`bcmath`）、`bcdiv`/`bcmul` 与 `gd` FreeType/PNG（`imagettftext`/`imagepng`/`IMG_PNG`）能力、1 项推荐扩展、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
 
 ### 5.4 一键验证入口
 
 ```pwsh
-# 1. 环境预检（确认 PowerShell >=7.3、64 位 PHP 8.4、26 项必选扩展含全部 composer.lock 硬依赖与 bcmath、GD FreeType、proc_*、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
+# 1. 环境预检（确认 PowerShell >=7.3、64 位 PHP 8.4、26 项必选扩展含全部 composer.lock 硬依赖与 bcmath、GD FreeType/PNG、proc_*、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
 pwsh -File scripts/qa/check-env.ps1
 
 # 2. 仅跑单元测试（无需启动 MariaDB）

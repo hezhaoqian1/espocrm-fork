@@ -810,20 +810,7 @@ function reproEnableTempSystemSmtp(
     }
     $configWriter->save();
 
-    $inboundEmail = $em->createEntity(InboundEmail::ENTITY_TYPE, [
-        'name' => 'QA Temp SMTP ' . $fromAddress,
-        'emailAddress' => $fromAddress,
-        'status' => InboundEmail::STATUS_ACTIVE,
-        'useSmtp' => true,
-        'smtpHost' => '127.0.0.1',
-        'smtpPort' => 2525,
-        'smtpAuth' => false,
-        'smtpSecurity' => '',
-        'useImap' => false,
-    ]);
-    $inboundEmailId = $inboundEmail->getId();
-
-    return static function () use ($em, $configWriter, $saved, $inboundEmailId): void {
+    $restoreConfig = static function () use ($configWriter, $saved): void {
         foreach ($saved as $key => $meta) {
             if ($meta['had']) {
                 $configWriter->set($key, $meta['value']);
@@ -832,11 +819,36 @@ function reproEnableTempSystemSmtp(
             }
         }
         $configWriter->save();
+    };
 
-        $loaded = $em->getEntityById(InboundEmail::ENTITY_TYPE, $inboundEmailId);
-        if ($loaded !== null) {
-            $em->removeEntity($loaded);
-        }
+    try {
+        $inboundEmail = $em->createEntity(InboundEmail::ENTITY_TYPE, [
+            'name' => 'QA Temp SMTP ' . $fromAddress,
+            'emailAddress' => $fromAddress,
+            'status' => InboundEmail::STATUS_ACTIVE,
+            'useSmtp' => true,
+            'smtpHost' => '127.0.0.1',
+            'smtpPort' => 2525,
+            'smtpAuth' => false,
+            'smtpSecurity' => '',
+            'useImap' => false,
+        ]);
+    } catch (Throwable $e) {
+        reproRunCleanupSteps($restoreConfig);
+        throw $e;
+    }
+    $inboundEmailId = $inboundEmail->getId();
+
+    return static function () use ($em, $restoreConfig, $inboundEmailId): void {
+        reproRunCleanupSteps(
+            $restoreConfig,
+            static function () use ($em, $inboundEmailId): void {
+                $loaded = $em->getEntityById(InboundEmail::ENTITY_TYPE, $inboundEmailId);
+                if ($loaded !== null) {
+                    $em->removeEntity($loaded);
+                }
+            },
+        );
     };
 }
 
@@ -4578,9 +4590,17 @@ function runBug11QueueDedupWipesAllPending(Application $setupApp): array
     }
     $schedId = $cleanupSched->getId();
 
+    // Deterministic non-preparable unrelated ScheduledJob (AuthTokenControl is default & non-preparable).
     $otherSched = $em->getRDBRepository(ScheduledJob::ENTITY_TYPE)
-        ->where(['id!=' => $schedId])
+        ->where(['job' => 'AuthTokenControl', 'id!=' => $schedId])
+        ->order('id')
         ->findOne();
+    if ($otherSched === null) {
+        $otherSched = $em->getRDBRepository(ScheduledJob::ENTITY_TYPE)
+            ->where(['id!=' => $schedId])
+            ->order('id')
+            ->findOne();
+    }
     if ($otherSched === null) {
         throw new RuntimeException('BUG-11 setup failed: secondary unrelated ScheduledJob not found.');
     }
@@ -5978,17 +5998,22 @@ function runBug17EmailPhoneScalarWipeAndAclBypass(
         && (int) $ownPhoneRow['invalid'] === 1;
 
     // Sub-check B1 (storePrimaryNotEmpty): all 4 scalar flags on create against unreadable CEO Contact.
-    $lowLeadSvc->create((object) [
-        'firstName' => 'Bug17',
-        'lastName' => 'ScalarBypass',
-        'assignedUserId' => $lowUser->getId(),
-        'emailAddress' => $ceoEmail,
-        'emailAddressIsOptedOut' => true,
-        'emailAddressIsInvalid' => true,
-        'phoneNumber' => $ceoPhone,
-        'phoneNumberIsOptedOut' => true,
-        'phoneNumberIsInvalid' => true,
-    ], CreateParams::create()->withSkipDuplicateCheck());
+    // Catch Forbidden so a strict fix rejecting unauthorized opt-out/invalid flags reports FIXED, not ERROR.
+    try {
+        $lowLeadSvc->create((object) [
+            'firstName' => 'Bug17',
+            'lastName' => 'ScalarBypass',
+            'assignedUserId' => $lowUser->getId(),
+            'emailAddress' => $ceoEmail,
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+            'phoneNumber' => $ceoPhone,
+            'phoneNumberIsOptedOut' => true,
+            'phoneNumberIsInvalid' => true,
+        ], CreateParams::create()->withSkipDuplicateCheck());
+    } catch (Forbidden) {
+        // Strict ACL rejection on unauthorized flag mutation is valid fixed behavior.
+    }
 
     $b1EmailRow = $em->getSqlExecutor()
         ->execute("SELECT opt_out, invalid FROM email_address WHERE lower = '{$ceoEmail}' AND deleted = 0")
@@ -6029,12 +6054,16 @@ function runBug17EmailPhoneScalarWipeAndAclBypass(
         && (int) $b2InitPhoneRow['opt_out'] === 0
         && (int) $b2InitPhoneRow['invalid'] === 0;
 
-    $lowLeadSvc->update($existingLead->getId(), (object) [
-        'emailAddressIsOptedOut' => true,
-        'emailAddressIsInvalid' => true,
-        'phoneNumberIsOptedOut' => true,
-        'phoneNumberIsInvalid' => true,
-    ], UpdateParams::create());
+    try {
+        $lowLeadSvc->update($existingLead->getId(), (object) [
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+            'phoneNumberIsOptedOut' => true,
+            'phoneNumberIsInvalid' => true,
+        ], UpdateParams::create());
+    } catch (Forbidden) {
+        // Strict ACL rejection on unauthorized flag mutation is valid fixed behavior.
+    }
 
     $b2EmailRow = $em->getSqlExecutor()
         ->execute("SELECT opt_out, invalid FROM email_address WHERE lower = '{$ceoEmail2}' AND deleted = 0")
@@ -6377,11 +6406,12 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
     $rootDataManager = $setupApp->getContainer()->get('dataManager');
 
     $prevPipelinesEnabled = $rootMetadata->get(['scopes', Opportunity::ENTITY_TYPE, 'pipelines']);
-    $rootMetadata->set('scopes', Opportunity::ENTITY_TYPE, ['pipelines' => true]);
-    $rootMetadata->save();
-    $rootDataManager->clearCache();
 
     try {
+        $rootMetadata->set('scopes', Opportunity::ENTITY_TYPE, ['pipelines' => true]);
+        $rootMetadata->save();
+        $rootDataManager->clearCache();
+
         $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
         /** @var ServiceContainer $adminServices */
         $adminServices = $adminApp->getContainer()->get('recordServiceContainer');
@@ -6520,13 +6550,19 @@ function runBug19PipelineCascadeRestoreOrderAndCache(
                 || $ctrlOrdersAfter === range(0, $ctrlExpectedLen - 1)
             );
     } finally {
-        if ($prevPipelinesEnabled === null) {
-            $rootMetadata->delete('scopes', Opportunity::ENTITY_TYPE, ['pipelines']);
-        } else {
-            $rootMetadata->set('scopes', Opportunity::ENTITY_TYPE, ['pipelines' => $prevPipelinesEnabled]);
-        }
-        $rootMetadata->save();
-        $rootDataManager->clearCache();
+        reproRunCleanupSteps(
+            static function () use ($rootMetadata, $prevPipelinesEnabled): void {
+                if ($prevPipelinesEnabled === null) {
+                    $rootMetadata->delete('scopes', Opportunity::ENTITY_TYPE, ['pipelines']);
+                } else {
+                    $rootMetadata->set('scopes', Opportunity::ENTITY_TYPE, ['pipelines' => $prevPipelinesEnabled]);
+                }
+                $rootMetadata->save();
+            },
+            static function () use ($rootDataManager): void {
+                $rootDataManager->clearCache();
+            },
+        );
     }
 
     $ordersIntact = $stageOrderMapAfter === $stageOrderMapBefore;
@@ -8488,7 +8524,7 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         $rawUnrelatedJobCount = $em->getSqlExecutor()
             ->execute(
                 "SELECT COUNT(*) FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
-                . " AND status = 'Pending' AND data LIKE '%{$caseId}%'"
+                . " AND status = 'Pending' AND deleted = 0 AND data LIKE '%{$caseId}%'"
             )
             ->fetchColumn();
         $unrelatedEditJobCount = $rawUnrelatedJobCount !== false ? (int) $rawUnrelatedJobCount : -1;
@@ -8503,12 +8539,14 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         $isInternalJobRows = $em->getSqlExecutor()
             ->execute(
                 "SELECT data FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
-                . " AND status = 'Pending' AND data LIKE '%{$caseId}%' ORDER BY created_at DESC"
+                . " AND status = 'Pending' AND deleted = 0 AND data LIKE '%{$caseId}%'"
+                . " ORDER BY number DESC, created_at DESC"
             )
             ->fetchAll(\PDO::FETCH_COLUMN);
         $isInternalJobCount = count($isInternalJobRows);
         $isInternalJobPayloadValid = false;
         $isInternalControlUnfollowedPortalB = false;
+        $isInternalControlPreservedAdmin = true;
 
         if ($isInternalJobCount >= 1) {
             $rawPayload = json_decode((string) $isInternalJobRows[0], true);
@@ -8518,8 +8556,9 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
                 && ($rawPayload['entityId'] ?? null) === $caseId
             ) {
                 $isInternalJobPayloadValid = true;
-                // Re-subscribe PortalUserB to the internal Case and run the exact queued ControlFollowers payload
-                // to prove ControlFollowers itself removes portal followers when Case.isInternal=true.
+                // Re-subscribe PortalUserB AND an authorized internal user (admin) to the internal Case and run
+                // the exact queued ControlFollowers payload: PortalUserB MUST be unfollowed while the authorized
+                // internal user MUST remain subscribed (guards against an over-broad unfollow-all bug).
                 $cronAppInternal = new Application($applicationParams);
                 $cronAppInternal->setupSystemUser();
                 /** @var EntityManager $cronInternalEm */
@@ -8527,8 +8566,12 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
                 /** @var StreamService $cronInternalStream */
                 $cronInternalStream = $cronAppInternal->getInjectableFactory()->create(StreamService::class);
                 $caseInternalReloaded = $cronInternalEm->getEntityById(CaseObj::ENTITY_TYPE, $caseId);
-                if ($caseInternalReloaded !== null) {
+                $adminForInternalCheck = $cronInternalEm->getRDBRepositoryByClass(User::class)
+                    ->where(['userName' => $adminUser])
+                    ->findOne();
+                if ($caseInternalReloaded !== null && $adminForInternalCheck !== null) {
                     $cronInternalStream->followEntity($caseInternalReloaded, $portalUserB->getId(), false);
+                    $cronInternalStream->followEntity($caseInternalReloaded, $adminForInternalCheck->getId(), false);
                     /** @var ControlFollowers $internalJob */
                     $internalJob = $cronAppInternal->getInjectableFactory()->create(ControlFollowers::class);
                     $internalJob->run(JobData::create($rawPayload));
@@ -8536,6 +8579,12 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
                         $caseInternalReloaded,
                         $portalUserB->getId(),
                     );
+                    $isInternalControlPreservedAdmin = $cronInternalStream->checkIsFollowed(
+                        $caseInternalReloaded,
+                        $adminForInternalCheck->getId(),
+                    );
+                } else {
+                    $isInternalControlPreservedAdmin = false;
                 }
             }
         }
@@ -8571,7 +8620,8 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         && !$internalStillFollowing
         && $portalBStillFollowing
         && $crossTenantNotificationCount >= 0
-        && $unrelatedEditJobCount === 0;
+        && $unrelatedEditJobCount === 0
+        && (!$isInternalJobPayloadValid || $isInternalControlPreservedAdmin);
 
     if (!$controlsOk) {
         $status = 'ERROR';
@@ -8588,12 +8638,13 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
             . 'unfollows internal user and Tenant Alpha Portal user while preserving Tenant Beta Portal user '
             . 'subscription (portal positive control via UserAclManagerProvider), Tenant Beta notes create '
             . '0 notifications for the old Portal user, unrelated Case edits schedule 0 ControlFollowers jobs, '
-            . 'AND toggling Case.isInternal=true schedules a valid ControlFollowers job that unfollows Portal users.',
+            . 'AND toggling Case.isInternal=true schedules a valid ControlFollowers job that unfollows Portal '
+            . 'users while preserving authorized internal followers.',
         'actual' => sprintf(
             'before[portalAStream=%s, intStream=%s, portalAFollow=%s, intFollow=%s]; '
             . 'after[portalAStream=%s, portalBStream=%s, intStream=%s, intStillFollow=%s, '
             . 'portalBStillFollow=%s, portalAStillFollow=%s, crossTenantNotifs=%d, '
-            . 'unrelatedEditJobs=%d, isInternalJobs=%d, payloadOk=%s, internalUnfollowedPortalB=%s].',
+            . 'unrelatedEditJobs=%d, isInternalJobs=%d, payloadOk=%s, internalUnfollowedPortalB=%s, internalPreservedAdmin=%s].',
             $portalCanStreamBefore ? 'true' : 'false',
             $internalCanStreamBefore ? 'true' : 'false',
             $portalFollowedBefore ? 'true' : 'false',
@@ -8609,6 +8660,7 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
             $isInternalJobCount,
             $isInternalJobPayloadValid ? 'YES' : 'NO',
             $isInternalControlUnfollowedPortalB ? 'YES' : 'NO',
+            $isInternalControlPreservedAdmin ? 'YES' : 'NO',
         ),
         'evidence' => [
             'caseId' => $caseId,
@@ -12326,21 +12378,29 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
     $password = 'Bug40Pass123!';
 
     /** @phpstan-ignore function.alreadyNarrowedType */
-    if (!extension_loaded('gd') || !function_exists('imagettftext')) {
+    if (!extension_loaded('gd') || !function_exists('imagettftext') || !function_exists('imagepng') || !function_exists('imagetypes') || (imagetypes() & IMG_PNG) === 0) {
         return [
             'bugId' => BUG_40_ID,
             'status' => 'ERROR',
-            'expected' => 'PHP GD extension with FreeType (imagettftext) must be loaded to execute EntryPoints\\Avatar repro.',
+            'expected' => 'PHP GD extension with FreeType (imagettftext) and PNG (imagepng/IMG_PNG) must be loaded to execute EntryPoints\\Avatar repro.',
             'actual' => sprintf(
-                'Missing GD FreeType capability: ext-gd=%s, imagettftext=%s.',
+                'Missing GD FreeType/PNG capability: ext-gd=%s, imagettftext=%s, imagepng=%s, imgPngBit=%s.',
                 extension_loaded('gd') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 function_exists('imagettftext') ? 'YES' : 'NO',
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                function_exists('imagepng') ? 'YES' : 'NO',
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                (function_exists('imagetypes') && (imagetypes() & IMG_PNG) !== 0) ? 'YES' : 'NO',
             ),
             'evidence' => [
                 'extGdLoaded' => extension_loaded('gd'),
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 'imageTtfTextExists' => function_exists('imagettftext'),
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                'imagePngExists' => function_exists('imagepng'),
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                'imgPngSupported' => function_exists('imagetypes') && (imagetypes() & IMG_PNG) !== 0,
             ],
             'sourceFile' => $sourceFile,
         ];
@@ -12600,13 +12660,24 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
             $resp = new ResponseWrapper(new Response());
             /** @var Avatar $ep */
             $ep = $app->getInjectableFactory()->create(Avatar::class);
-            $ep->run($req, $resp);
+            try {
+                $ep->run($req, $resp);
+            } catch (Forbidden) {
+                return [
+                    'forbidden' => true,
+                    'status' => 403,
+                    'etag' => '',
+                    'bodyLen' => 0,
+                ];
+            }
 
             $bodyStream = $resp->getBody();
             $bodyStream->rewind();
             $body = $bodyStream->getContents();
 
             return [
+                'forbidden' => false,
+                'status' => $resp->getStatusCode(),
                 'etag' => (string) ($resp->getHeader('Etag') ?? ''),
                 'bodyLen' => strlen($body),
             ];
@@ -12625,17 +12696,29 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
         $avatarFieldDeniedAttack = $invokeAvatar($fieldDeniedApp, $targetUser->getId());
 
         $subBCtrlOk = $subBFieldAclSanityOk
+            && !$avatarAdminCtrl['forbidden']
+            && $avatarAdminCtrl['status'] === 200
             && $avatarAdminCtrl['etag'] === $avatarAtt->getId()
             && $avatarAdminCtrl['bodyLen'] > 0
+            && !$avatarLowSelfCtrl['forbidden']
+            && $avatarLowSelfCtrl['status'] === 200
             && $avatarLowSelfCtrl['etag'] !== ''
             && $avatarLowSelfCtrl['etag'] !== 'blank'
             && $avatarLowSelfCtrl['bodyLen'] > 0
+            && !$avatarPortalSelfCtrl['forbidden']
+            && $avatarPortalSelfCtrl['status'] === 200
             && $avatarPortalSelfCtrl['etag'] !== ''
             && $avatarPortalSelfCtrl['etag'] !== 'blank'
             && $avatarPortalSelfCtrl['bodyLen'] > 0;
-        $subBPortalLeaked = $avatarPortalAttack['etag'] !== 'blank';
-        $subBLowLeaked = $avatarLowAttack['etag'] !== 'blank';
-        $subBFieldAclLeaked = $avatarFieldDeniedAttack['etag'] !== 'blank';
+        $subBPortalLeaked = !$avatarPortalAttack['forbidden']
+            && $avatarPortalAttack['status'] !== 403
+            && $avatarPortalAttack['etag'] !== 'blank';
+        $subBLowLeaked = !$avatarLowAttack['forbidden']
+            && $avatarLowAttack['status'] !== 403
+            && $avatarLowAttack['etag'] !== 'blank';
+        $subBFieldAclLeaked = !$avatarFieldDeniedAttack['forbidden']
+            && $avatarFieldDeniedAttack['status'] !== 403
+            && $avatarFieldDeniedAttack['etag'] !== 'blank';
 
         // --- Sub-check C (SP-02): Calendar GetBusyRanges & fetchBusyRangesForUsers (>20-day span) ---
         $busyFrom = '2026-01-01 00:00:00';
@@ -12826,10 +12909,13 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
         );
         // On unfixed HEAD, missing `return;` after processPortal() prints 'true' twice ('truetrue') for an
         // allowed public Case; on fixed code it returns immediately and prints 'true' once.
+        // Flag $aclCheckCtrl['output'] !== 'true' as bypassed so a partial fix that still omits `return;`
+        // cannot falsely report FIXED.
         $subEAclCheckCtrlOk = $aclCheckCtrl['exitStatus'] === 0
             && in_array($aclCheckCtrl['output'], ['true', 'truetrue'], true);
         $subEAclCheckBypassed = $aclCheckAttack['exitStatus'] === 0
-            || str_contains($aclCheckAttack['output'], 'true');
+            || str_contains($aclCheckAttack['output'], 'true')
+            || $aclCheckCtrl['output'] !== 'true';
 
         // Note\WebSocketSubmit::afterSave() end-to-end via real ORM HookManager + recording WebSocketSender.
         // Defer enabling useWebSocket until right before $wsApp so setup saves never hit ZeroMQSender.
@@ -13269,13 +13355,19 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
         $topGroupedColl = $groupedNotifSvc->get($portalGroupedUser, SearchParams::create()->withMaxSize(50));
 
         $serializedTopGroupedCards = '';
+        $subATopGroupedStayACount = 0;
         foreach ($topGroupedColl->getCollection() as $cardEntity) {
             $serializedTopGroupedCards .= "\n" . json_encode($cardEntity->getValueMap(), JSON_THROW_ON_ERROR);
+            if ($cardEntity->get('relatedParentId') === $caseStayA->getId()) {
+                $subATopGroupedStayACount = (int) ($cardEntity->get('groupedUnreadCount') ?? 0);
+            }
         }
         $subATopGroupedCtrlOk = $subAGroupedUnreadCount >= 1
-            && str_contains($serializedTopGroupedCards, $caseStayA->getId());
+            && str_contains($serializedTopGroupedCards, $caseStayA->getId())
+            && $subATopGroupedStayACount >= 1;
         $subATopGroupedMovedCardLeaked = str_contains($serializedTopGroupedCards, $caseMoveToB->getId())
             || str_contains($serializedTopGroupedCards, 'BUG41 Case Moves To Tenant Beta');
+        $subATopGroupedInternalBadgeLeaked = $subATopGroupedStayACount > 1;
         $subAGroupedUnreadLeaked = $subAGroupedUnreadCount > 1;
 
         /** @var NotificationGroupAllService $groupAllSvc */
@@ -13338,7 +13430,9 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
         $subACtrlPublicReturned = $subATopGroupedCtrlOk
             && str_contains($serializedGroupedNotifs, $ctrlPublicToken)
             && str_contains($serializedUngroupedNotifs, $ctrlPublicToken);
-        $subAFlippedInternalLeaked = $subAGroupedFlippedLeaked || $subAUngroupedFlippedLeaked;
+        $subAFlippedInternalLeaked = $subAGroupedFlippedLeaked
+            || $subAUngroupedFlippedLeaked
+            || $subATopGroupedInternalBadgeLeaked;
         $subAMovedTenantLeaked = $subAGroupedMovedLeaked
             || $subAUngroupedMovedLeaked
             || $subATopGroupedMovedCardLeaked
@@ -13440,7 +13534,7 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
             . 'on moved Case (sanity), AND blocks Portal-created Attachments on moved Case and moved Case Note.',
         'actual' => sprintf(
             'ctrls(notifs=%s,acl=%s,pubNotif=%s,attRead=%s,adminMovedBlk=%s); '
-            . 'SP05[topGrouped(unread=%d,movedCardLeak=%s),flippedInternalLeak=%s,movedTenantLeak=%s]; '
+            . 'SP05[topGrouped(unread=%d,stayACardUnread=%d,movedCardLeak=%s),flippedInternalLeak=%s,movedTenantLeak=%s]; '
             . 'SP07[portalMovedCaseLeak=%s(acl=%s,dl=%s),portalMovedNoteLeak=%s(acl=%s,dl=%s)].',
             $setupNotifsOk ? 'YES' : 'NO',
             $aclSanityOk ? 'YES' : 'NO',
@@ -13448,6 +13542,7 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
             $subBCtrlReadableOk ? 'YES' : 'NO',
             $subBCtrlAdminMovedBlockedOk ? 'YES' : 'NO',
             $subAGroupedUnreadCount,
+            $subATopGroupedStayACount,
             $subATopGroupedMovedCardLeaked ? 'YES' : 'NO',
             $subAFlippedInternalLeaked ? 'YES' : 'NO',
             $subAMovedTenantLeaked ? 'YES' : 'NO',
@@ -13463,6 +13558,8 @@ function runBug41PortalNotificationLiveNoteAndAttachmentAclBypass(
             'aclSanityOk' => $aclSanityOk,
             'subACtrlPublicReturned' => $subACtrlPublicReturned,
             'subATopGroupedCtrlOk' => $subATopGroupedCtrlOk,
+            'subATopGroupedStayACount' => $subATopGroupedStayACount,
+            'subATopGroupedInternalBadgeLeaked' => $subATopGroupedInternalBadgeLeaked,
             'subATopGroupedMovedCardLeaked' => $subATopGroupedMovedCardLeaked,
             'subAGroupedUnreadCount' => $subAGroupedUnreadCount,
             'subAGroupedUnreadLeaked' => $subAGroupedUnreadLeaked,
