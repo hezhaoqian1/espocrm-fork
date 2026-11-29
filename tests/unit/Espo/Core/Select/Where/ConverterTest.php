@@ -647,4 +647,91 @@ class ConverterTest extends TestCase
 
         return [$from->format('Y-m-d'), $to->format('Y-m-d')];
     }
+
+    public function testDateTimeTransformerBetweenDstNotOnAndAfterXDays(): void
+    {
+        $config = $this->createMock(Config::class);
+        $applicationConfig = $this->createMock(Config\ApplicationConfig::class);
+        $applicationConfig->method('getTimeZone')->willReturn('UTC');
+
+        $transformer = new DefaultDateTimeItemTransformer($config, $applicationConfig);
+
+        // 1. BETWEEN on 25-hour fall-back DST day (America/New_York 2026-11-01):
+        //    00:00:00 EDT = 04:00:00 UTC; 23:59:59 EST = 2026-11-02 04:59:59 UTC (NOT 03:59:59 UTC).
+        $fallBack = $transformer->transform(Item::fromRaw([
+            'type' => Type::BETWEEN,
+            'attribute' => 'dateStart',
+            'value' => ['2026-11-01', '2026-11-01'],
+            'dateTime' => true,
+            'timeZone' => 'America/New_York',
+        ]));
+        $this->assertSame(
+            ['2026-11-01 04:00:00', '2026-11-02 04:59:59'],
+            $fallBack->getValue()
+        );
+
+        // 2. BETWEEN on 23-hour spring-forward DST day (America/New_York 2026-03-08):
+        //    00:00:00 EST = 05:00:00 UTC; 23:59:59 EDT = 2026-03-09 03:59:59 UTC (NOT 04:59:59 UTC).
+        $springForward = $transformer->transform(Item::fromRaw([
+            'type' => Type::BETWEEN,
+            'attribute' => 'dateStart',
+            'value' => ['2026-03-08', '2026-03-08'],
+            'dateTime' => true,
+            'timeZone' => 'America/New_York',
+        ]));
+        $this->assertSame(
+            ['2026-03-08 05:00:00', '2026-03-09 03:59:59'],
+            $springForward->getValue()
+        );
+
+        // 3. NOT_ON must exclude the entire local calendar day in UTC (not dateStart != '2026-03-10').
+        $notOn = $transformer->transform(Item::fromRaw([
+            'type' => Type::NOT_ON,
+            'attribute' => 'dateStart',
+            'value' => '2026-03-10',
+            'dateTime' => true,
+            'timeZone' => 'Asia/Tokyo',
+        ]));
+        $this->assertSame(Type::OR, $notOn->getType());
+        $this->assertSame([
+            [
+                'type' => Type::LESS_THAN,
+                'attribute' => 'dateStart',
+                'value' => '2026-03-09 15:00:00',
+            ],
+            [
+                'type' => Type::GREATER_THAN,
+                'attribute' => 'dateStart',
+                'value' => '2026-03-10 14:59:59',
+            ],
+        ], $notOn->getRaw()['value']);
+
+        // 4. AFTER_X_DAYS must end at (today + X) 23:59:59 in local timezone -> UTC
+        //    (matching ItemGeneralConverter::processAfterXDays and complementing NEXT_X_DAYS).
+        $tokyoTz = new DateTimeZone('Asia/Tokyo');
+        $utcTz = new DateTimeZone('UTC');
+        $nowBefore = new DateTimeImmutable('now', $tokyoTz);
+        $afterX = $transformer->transform(Item::fromRaw([
+            'type' => Type::AFTER_X_DAYS,
+            'attribute' => 'dateStart',
+            'value' => 5,
+            'dateTime' => true,
+            'timeZone' => 'Asia/Tokyo',
+        ]));
+        $nowAfter = new DateTimeImmutable('now', $tokyoTz);
+        if ($nowBefore->format('Y-m-d') !== $nowAfter->format('Y-m-d')) {
+            $nowBefore = $nowAfter;
+            $afterX = $transformer->transform(Item::fromRaw([
+                'type' => Type::AFTER_X_DAYS,
+                'attribute' => 'dateStart',
+                'value' => 5,
+                'dateTime' => true,
+                'timeZone' => 'Asia/Tokyo',
+            ]));
+        }
+
+        $expectedCutoff = $nowBefore->modify('+5 day')->setTime(23, 59, 59)->setTimezone($utcTz)->format('Y-m-d H:i:s');
+        $this->assertSame(Type::GREATER_THAN, $afterX->getType());
+        $this->assertSame($expectedCutoff, $afterX->getValue());
+    }
 }

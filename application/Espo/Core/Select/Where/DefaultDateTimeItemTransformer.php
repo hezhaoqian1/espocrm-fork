@@ -79,6 +79,7 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                 $type,
                 [
                     Type::ON,
+                    Type::NOT_ON,
                     Type::BEFORE,
                     Type::AFTER,
                 ]
@@ -215,7 +216,7 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                 $number = strval(intval($value));
 
                 $dt->modify("+$number day");
-                $dt->setTime(0, 0);
+                $dt->setTime(23, 59, 59);
                 $dt->setTimezone(new DateTimeZone('UTC'));
 
                 $where['value'] = $dt->format($format);
@@ -244,6 +245,47 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                 $to = $dtTo->format($format);
 
                 $where['value'] = [$from, $to];
+
+                break;
+
+            case Type::NOT_ON:
+                if (!is_string($value)) {
+                    throw new BadRequest("Bad where item. Bad value.");
+                }
+
+                try {
+                    $dt = new DateTime($value, new DateTimeZone($timeZone));
+                } catch (Exception) {
+                    throw new BadRequest("Bad date value or timezone.");
+                }
+
+                $dtTo = clone $dt;
+
+                if (strlen($value) <= 10) {
+                    $dtTo->modify('+1 day -1 second');
+                }
+
+                $dt->setTimezone(new DateTimeZone('UTC'));
+                $dtTo->setTimezone(new DateTimeZone('UTC'));
+
+                $from = $dt->format($format);
+                $to = $dtTo->format($format);
+
+                $where = [
+                    'type' => Type::OR,
+                    'value' => [
+                        [
+                            'type' => Type::LESS_THAN,
+                            'attribute' => $attribute,
+                            'value' => $from,
+                        ],
+                        [
+                            'type' => Type::GREATER_THAN,
+                            'attribute' => $attribute,
+                            'value' => $to,
+                        ],
+                    ],
+                ];
 
                 break;
 
@@ -304,11 +346,11 @@ class DefaultDateTimeItemTransformer implements DateTimeItemTransformer
                     throw new BadRequest("Bad date value or timezone.");
                 }
 
-                $dt->setTimezone(new DateTimeZone('UTC'));
-
                 if (strlen($value[1]) <= 10) {
                     $dt->modify('+1 day -1 second');
                 }
+
+                $dt->setTimezone(new DateTimeZone('UTC'));
 
                 $to = $dt->format($format);
 

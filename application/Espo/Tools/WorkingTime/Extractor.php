@@ -46,7 +46,7 @@ class Extractor
     public function extract(Calendar $calendar, DateTime $from, DateTime $to): array
     {
         $calendarTimezone = $calendar->getTimezone();
-        $pointer = $from->withTimezone($calendarTimezone);
+        $pointer = $from->withTimezone($calendarTimezone)->withTime(0, 0, 0);
 
         $fromDate = Date::fromDateTime($pointer->modify('-1 day')->toDateTime());
         $toDate = Date::fromDateTime($to->withTimezone($calendarTimezone)->modify('+1 day')->toDateTime());

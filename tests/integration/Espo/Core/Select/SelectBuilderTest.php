@@ -1330,4 +1330,174 @@ class SelectBuilderTest extends BaseTestCase
             "Nested Data\\Date WhereItem must preserve 'date' => true and timeZone '$selectedTz' across getRaw()/fromRaw()."
         );
     }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testDateTimeBetweenDstNotOnAndAfterXDaysOnMeetings(): void
+    {
+        $em = $this->getEntityManager();
+        $factory = $this->getInjectableFactory()->create(SelectBuilderFactory::class);
+
+        // 1. Fall-back DST day 2026-11-01 in America/New_York:
+        //    23:30:00 EST = 2026-11-02 04:30:00 UTC (must be INCLUDED in BETWEEN ['2026-11-01', '2026-11-01']).
+        $mDstLate = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'DST FallBack 23:30 EST',
+            'dateStart' => '2026-11-02 04:30:00',
+            'dateEnd' => '2026-11-02 05:00:00',
+        ]);
+        //    00:30:00 EST next day 2026-11-02 = 2026-11-02 05:30:00 UTC (must be EXCLUDED).
+        $mNextDay = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'DST Next Day 00:30 EST',
+            'dateStart' => '2026-11-02 05:30:00',
+            'dateEnd' => '2026-11-02 06:00:00',
+        ]);
+
+        $betweenQuery = $factory->create()
+            ->from(Meeting::ENTITY_TYPE)
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::BETWEEN,
+                        'attribute' => 'dateStart',
+                        'value' => ['2026-11-01', '2026-11-01'],
+                        'dateTime' => true,
+                        'timeZone' => 'America/New_York',
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$mDstLate->getId(), $mNextDay->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $betweenIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepositoryByClass(Meeting::class)->clone($betweenQuery)->find())
+        );
+        $this->assertSame(
+            [$mDstLate->getId()],
+            $betweenIds,
+            'BETWEEN on 25-hour fall-back DST day must include 23:30 EST (04:30 UTC next day).'
+        );
+
+        // 2. NOT_ON '2026-03-10' in Asia/Tokyo must exclude BOTH timed and all-day meetings on 2026-03-10.
+        $mTimedOn = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Timed On 2026-03-10 JST',
+            'dateStart' => '2026-03-10 05:00:00', // 14:00 JST
+            'dateEnd' => '2026-03-10 06:00:00',
+        ]);
+        $mAllDayOn = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'AllDay On 2026-03-10',
+            'isAllDay' => true,
+            'dateStartDate' => '2026-03-10',
+            'dateEndDate' => '2026-03-10',
+        ]);
+        $mTimedOther = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Timed On 2026-03-11 JST',
+            'dateStart' => '2026-03-11 05:00:00',
+            'dateEnd' => '2026-03-11 06:00:00',
+        ]);
+
+        $notOnQuery = $factory->create()
+            ->from(Meeting::ENTITY_TYPE)
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::NOT_ON,
+                        'attribute' => 'dateStart',
+                        'value' => '2026-03-10',
+                        'dateTime' => true,
+                        'timeZone' => 'Asia/Tokyo',
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$mTimedOn->getId(), $mAllDayOn->getId(), $mTimedOther->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $notOnIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepositoryByClass(Meeting::class)->clone($notOnQuery)->find())
+        );
+        $this->assertSame(
+            [$mTimedOther->getId()],
+            $notOnIds,
+            'NOT_ON must exclude timed and all-day Meetings occurring on the specified local date.'
+        );
+
+        // 3. AFTER_X_DAYS(5) in Asia/Tokyo must treat timed and all-day meetings identically:
+        //    both on (today+5) are EXCLUDED, both on (today+6) are INCLUDED.
+        $tokyoTz = new DateTimeZone('Asia/Tokyo');
+        $utcTz = new DateTimeZone('UTC');
+        $nowTokyo = new DateTimeImmutable('now', $tokyoTz);
+        $day5Date = $nowTokyo->modify('+5 day')->format('Y-m-d');
+        $day6Date = $nowTokyo->modify('+6 day')->format('Y-m-d');
+
+        $mTimedDay5 = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Timed Day +5',
+            'dateStart' => $nowTokyo->modify('+5 day')->setTime(14, 0, 0)->setTimezone($utcTz)->format('Y-m-d H:i:s'),
+            'dateEnd' => $nowTokyo->modify('+5 day')->setTime(15, 0, 0)->setTimezone($utcTz)->format('Y-m-d H:i:s'),
+        ]);
+        $mAllDayDay5 = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'AllDay Day +5',
+            'isAllDay' => true,
+            'dateStartDate' => $day5Date,
+            'dateEndDate' => $day5Date,
+        ]);
+        $mTimedDay6 = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'Timed Day +6',
+            'dateStart' => $nowTokyo->modify('+6 day')->setTime(10, 0, 0)->setTimezone($utcTz)->format('Y-m-d H:i:s'),
+            'dateEnd' => $nowTokyo->modify('+6 day')->setTime(11, 0, 0)->setTimezone($utcTz)->format('Y-m-d H:i:s'),
+        ]);
+        $mAllDayDay6 = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'AllDay Day +6',
+            'isAllDay' => true,
+            'dateStartDate' => $day6Date,
+            'dateEndDate' => $day6Date,
+        ]);
+
+        $afterXQuery = $factory->create()
+            ->from(Meeting::ENTITY_TYPE)
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::AFTER_X_DAYS,
+                        'attribute' => 'dateStart',
+                        'value' => 5,
+                        'dateTime' => true,
+                        'timeZone' => 'Asia/Tokyo',
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [
+                            $mTimedDay5->getId(),
+                            $mAllDayDay5->getId(),
+                            $mTimedDay6->getId(),
+                            $mAllDayDay6->getId(),
+                        ],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $afterXIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepositoryByClass(Meeting::class)->clone($afterXQuery)->find())
+        );
+        $this->assertEqualsCanonicalizing(
+            [$mTimedDay6->getId(), $mAllDayDay6->getId()],
+            $afterXIds,
+            'AFTER_X_DAYS must exclude day +5 and include day +6 consistently for both timed and all-day Meetings.'
+        );
+    }
 }

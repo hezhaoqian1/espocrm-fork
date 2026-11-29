@@ -315,4 +315,29 @@ class ExtractorTest extends \PHPUnit\Framework\TestCase
             ['2026-05-31', '2026-06-16'],
         ], $capturedNonWorkingRanges);
     }
+
+    public function testExtractDoesNotDropFinalDayWhenFromIsEndOfDay(): void
+    {
+        $calendar = $this->createMock(Calendar::class);
+        $calendar->method('getTimezone')->willReturn(new DateTimeZone('UTC'));
+        $calendar->method('getWorkingDates')->willReturn([]);
+        $calendar->method('getNonWorkingDates')->willReturn([]);
+        $calendar->method('getWorkingWeekdays')->willReturn([
+            new WorkingWeekday(1, [new TimeRange(new Time(9, 0), new Time(17, 0))]),
+            new WorkingWeekday(2, [new TimeRange(new Time(9, 0), new Time(17, 0))]),
+        ]);
+
+        $extractor = new Extractor();
+
+        // Monday 23:59:59 -> Tuesday 17:00:00 must NOT skip Tuesday.
+        $list = $extractor->extract(
+            $calendar,
+            DateTime::fromString('2026-03-09 23:59:59'),
+            DateTime::fromString('2026-03-10 17:00:00')
+        );
+
+        $this->assertCount(1, $list);
+        $this->assertSame('2026-03-10 09:00:00', $list[0][0]->getString());
+        $this->assertSame('2026-03-10 17:00:00', $list[0][1]->getString());
+    }
 }
