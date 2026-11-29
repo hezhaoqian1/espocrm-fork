@@ -48,8 +48,8 @@ QA 流水线与 `crm-core`（端口 `8080` / `3306`）完全隔离，默认根�
 | `scripts/qa/install-app.php` | 独立 CLI 安装器：调用真实 `install/core/Installer.php` 完成 `saveData -> saveConfig -> rebuild -> createUser -> setSuccess` 并输出结构化 JSON |
 | `scripts/qa/router.php` | `php -S 127.0.0.1:8081 -t public` 轻量路由脚本，模拟 `public/web.config` 规则以支持 `/api/v1/*` 与 `/client/*` 探活 |
 | `scripts/qa/http-smoke.ps1` | 24 项真实 HTTP `127.0.0.1:8081` API 端到端冒烟脚本（含鉴权、CRUD、ACL、导入导出、附件、设置与清理校验，自动启停隔离 MariaDB 3307 与 PHP 内置服务） |
-| `scripts/qa/run-live-repros.ps1` + `repros/verify-live-bugs.php` | 当前 `HEAD` / 任意指定提交（`-TargetRef`）活 Bug 真实 MariaDB 复现验证套件（20 项实测：`BUG-01..05` 业务逻辑/时区/WorkingTime/2FA/邮件/Hook + `BUG-06..08` Import/Export × ACL + `BUG-09` 删公司悬空 FK + `BUG-10..12` 定时/后台作业 + `BUG-13..14` Team/User 软删恢复 + `BUG-15..20` Webhook 停用外泄/提醒 ACL 穿透/邮箱电话标量绕过与清零/LinkCheck `parentType` 绕过/Pipeline 级联恢复/RunIdle `created_by_id='system'`，独立安装至 `build/repro-live` + `espocrm_qa_repro`，零 DB Mock，逐条输出 `REPRODUCED` / `FIXED` / `ERROR` 证据，支持 `-ExpectAllReproduced` 与 `-ExpectAllFixed`） |
-| `scripts/qa/verify-change.ps1` | 核心组“改完之后跑这个”一键变更验证脚本：输入 `-BaseRef` + `-TargetRef`（支持远端分支提交，零修改当前工作树），一次性输出三段结果并出 Markdown/JSON 报告——① 受影响集成测试类（`-Workers 2` LPT 并行，真实 MariaDB）、② 新增/改动测试与复现证明（含 `-ProveNewTestsFailOnBase` / `-ReproTestPath` / `BUG-01..20` 活 Bug 前后状态对比）、③ 现有全量单元测试（`tests/unit`，~2s），将单次修复验证从 14 分钟压缩至 2–3 分钟内 |
+| `scripts/qa/run-live-repros.ps1` + `repros/verify-live-bugs.php` | 当前 `HEAD` / 任意指定提交（`-TargetRef`）活 Bug 真实 MariaDB 复现验证套件（26 项实测：`BUG-01..05` 业务逻辑/时区/WorkingTime/2FA/邮件/Hook + `BUG-06..08` Import/Export × ACL + `BUG-09` 删公司悬空 FK + `BUG-10..12` 定时/后台作业 + `BUG-13..14` Team/User 软删恢复 + `BUG-15..20` Webhook 停用外泄/双通道提醒 ACL 穿透/邮箱电话标量绕过与清零/LinkCheck `parentType` 绕过/Pipeline 级联恢复/RunIdle `created_by_id='system'` + `BUG-21..26` ScheduledEmails/EmailNotifications/NotifyAboutAssignment/ProcessMassEmail/ControlFollowers Portal 跨租户/SendAccessInfo 覆写密码，独立安装至 `build/repro-live` + `espocrm_qa_repro`，零 DB Mock，逐条输出 `REPRODUCED` / `FIXED` / `ERROR` 证据，支持 `-ExpectAllReproduced` 与 `-ExpectAllFixed`） |
+| `scripts/qa/verify-change.ps1` | 核心组“改完之后跑这个”一键变更验证脚本：输入 `-BaseRef` + `-TargetRef`（支持远端分支提交，零修改当前工作树），一次性输出三段结果并出 Markdown/JSON 报告——① 受影响集成测试类（`-Workers 2` LPT 并行，真实 MariaDB）、② 新增/改动测试与复现证明（含 `-ProveNewTestsFailOnBase` / `-ReproTestPath` / `BUG-01..26` 活 Bug 前后状态对比）、③ 现有全量单元测试（`tests/unit`，~2s），将单次修复验证从 14 分钟压缩至 2–3 分钟内 |
 | `scripts/qa/run-regression.ps1` | 一键回归流水线：自检 → 依赖检查 → 启动 MariaDB 3307 → 纯 PS 组装构建包 → 真实安装 + HTTP 8081 冒烟（含响应体与 JSON 校验、绕过代理）→ PHPUnit（支持 `-Module`、`-Workers 1..2`、`-Repeat` 反 flaky 校验）→ 生成报告 + 失败留证 |
 | `scripts/qa/generate-report.ps1` | 解析 PHPUnit JUnit XML（及可选 `verify-repro.ps1` Proof JSON），生成 `docs/qa-report-<YYYY-MM-DD>.md` |
 | `scripts/qa/verify-repro.ps1` + `repro-bootstrap.php` | 提交门禁自动化证明：在不修改仓库 `application/` 的前提下构造 `<FixCommit>~1` 未修复构建，并通过 `repro-bootstrap.php` 重定向 Composer PSR-4 `Espo\` 自动加载至切换后的 `build/EspoCRM-<version>/application/Espo`，默认严格要求未修复版本产生**纯断言失败**（`failed > 0 && errors == 0` 且与修复后用例数一致；若缺陷本身表现为未捕获异常，需显式传入 `-AllowUnfixedError -ExpectedErrorPattern <regex>`），再恢复 `HEAD` 连跑 3 次验证**确定性全绿** |
@@ -185,10 +185,10 @@ pwsh -File scripts/qa/verify-repro.ps1 `
 
 ### 2.4 活 Bug 真实复现套件（`run-live-repros.ps1`）
 
-针对当前 `HEAD` 或任意指定提交（`-TargetRef`）在真实 MariaDB（独立 Schema `espocrm_qa_repro` + 隔离安装目录 `build/repro-live`）上验证 `BUG-01..20` 的活复现/已修复状态，零 DB Mock，零改动当前工作树：
+针对当前 `HEAD` 或任意指定提交（`-TargetRef`）在真实 MariaDB（独立 Schema `espocrm_qa_repro` + 隔离安装目录 `build/repro-live`）上验证 `BUG-01..26` 的活复现/已修复状态，零 DB Mock，零改动当前工作树：
 
 ```powershell
-# 1) 报告模式：运行全部 20 项活 Bug 复现并输出 JSON 报告
+# 1) 报告模式：运行全部 26 项活 Bug 复现并输出 JSON 报告
 pwsh -NoProfile -File scripts/qa/run-live-repros.ps1 `
     -OutputJson D:\learn-data\.tmp\espocrm-qa-artifacts\live-repros.json
 
@@ -210,7 +210,7 @@ pwsh -NoProfile -File scripts/qa/run-live-repros.ps1 -SkipBuild -Only BUG-01-tim
 
 **常用参数：**
 - `-TargetRef <git-ref>`：可选，在不改动工作树的前提下将指定提交相对 `HEAD` 的 `application/`、`install/` 与 `bootstrap.php` 差异覆盖到隔离的 `build/repro-live`；若当前工作树在上述目录存在未提交改动，会输出显式告警并在隔离副本中同步为 `-TargetRef` 对应内容，避免脏工作树污染验证结果。
-- `-Only <bugId[,bugId...]>`：按 ID 过滤只跑指定 Bug（支持逗号分隔或数组，校验白名单 `BUG-01..20`）。
+- `-Only <bugId[,bugId...]>`：按 ID 过滤只跑指定 Bug（支持逗号分隔或数组，校验白名单 `BUG-01..26`）。
 - `-ExpectAllReproduced`：门禁模式——要求全部所选 Bug 均返回 `REPRODUCED` 且 `ERRORS == 0`，否则以非零退出码失败（不可与 `-ExpectAllFixed` 同用）。
 - `-ExpectAllFixed`：门禁模式——要求全部所选 Bug 均返回 `FIXED` 且 `ERRORS == 0`，否则以非零退出码失败。
 - `-RebuildPackage`：强制以 `-Force` 全量重建 `build/EspoCRM-<version>`（不可与 `-SkipBuild` 同用）。
@@ -237,7 +237,7 @@ pwsh -NoProfile -File scripts/qa/verify-change.ps1 -BaseRef HEAD~1 -TargetRef HE
 
 **三段输出内容：**
 1. **受影响的集成测试类**：根据 `git diff BaseRef..TargetRef` 精准映射至对应上游模块测试与 QA 回归套件（自动排除阶段 2 已跑的新增/改动用例，避免重复运行），在真实 MariaDB 3307 上以 `-Workers 2` LPT 均衡并行执行（若缺少 Git `usr\bin`，与 `run-regression.ps1` / `verify-repro.ps1` 一致自动追加 `-d disable_functions=shell_exec`）。
-2. **新增/改动测试与复现证明**：运行本提交新增/修改的单元与集成测试；加 `-ProveNewTestsFailOnBase` 可在 `BaseRef` 上反向证明新用例修复前必败——默认严格要求**纯断言失败**（`!ParseError && Total > 0 && ExitCode != 0 && Failed > 0 && Errors == 0`，并显式记录 `ErrorsOnlyOnBase`，防止缺少类/引导崩溃被误算作有效复现；仅当未修复缺陷本身表现为未捕获异常时才可配合 `-AllowUnfixedError -ExpectedErrorPattern <regex>` 放行）；传 `-ReproTestPath` 且 `TargetRef != HEAD` 时若文件存在于 `TargetRef` 则自动从 `TargetRef` 导出，单元测试复现均在隔离 `$unitWorkDir` 中执行以确保 CWD 相对路径 `application/Espo/Resources/` JSON 元数据与目标 ref 严格一致；传 `-ReproBugIds`（或文件命中 `BUG-01..20` 自动触发）可在真实 MariaDB 对比 `BaseRef -> TargetRef` 状态跃迁（`REPRODUCED -> FIXED` 即 `FIXED_VERIFIED`，`FIXED -> REPRODUCED` 即 `REGRESSED`）。
+2. **新增/改动测试与复现证明**：运行本提交新增/修改的单元与集成测试；加 `-ProveNewTestsFailOnBase` 可在 `BaseRef` 上反向证明新用例修复前必败——默认严格要求**纯断言失败**（`!ParseError && Total > 0 && ExitCode != 0 && Failed > 0 && Errors == 0`，并显式记录 `ErrorsOnlyOnBase`，防止缺少类/引导崩溃被误算作有效复现；仅当未修复缺陷本身表现为未捕获异常时才可配合 `-AllowUnfixedError -ExpectedErrorPattern <regex>` 放行）；传 `-ReproTestPath` 且 `TargetRef != HEAD` 时若文件存在于 `TargetRef` 则自动从 `TargetRef` 导出，单元测试复现均在隔离 `$unitWorkDir` 中执行以确保 CWD 相对路径 `application/Espo/Resources/` JSON 元数据与目标 ref 严格一致；传 `-ReproBugIds`（或文件命中 `BUG-01..26` 自动触发）可在真实 MariaDB 对比 `BaseRef -> TargetRef` 状态跃迁（`REPRODUCED -> FIXED` 即 `FIXED_VERIFIED`，`FIXED -> REPRODUCED` 即 `REGRESSED`）。
 3. **现有全量单元测试（`tests/unit`）**：在隔离目录中运行目标提交（`TargetRef`）的全部现有单元测试（`ai-lab/qa` 基线 `HEAD` 含 `1,848` 个用例；随不同分支/提交增减，如下方 `hardening` 提交含 `1,878` 个用例；耗时 ~2s），确保无回归。
 
 **构建清单（`.qa-build-meta.json`）与异常中断自恢复：**

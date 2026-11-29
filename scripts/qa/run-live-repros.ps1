@@ -55,7 +55,13 @@ $knownBugIds = @(
     'BUG-17-email-phone-scalar-wipe-and-acl-bypass',
     'BUG-18-linkcheck-parenttype-change-bypass',
     'BUG-19-pipeline-cascade-restore-order-and-cache',
-    'BUG-20-import-runidle-created-by-system'
+    'BUG-20-import-runidle-created-by-system',
+    'BUG-21-scheduled-emails-deactivated-and-system-modifier',
+    'BUG-22-email-notifications-deactivated-and-revoked-acl-leak',
+    'BUG-23-assignment-notification-deactivated-and-field-acl-leak',
+    'BUG-24-mass-email-acl-bypass-and-forbidden-field-exfil',
+    'BUG-25-control-followers-portal-skip-cross-tenant-leak',
+    'BUG-26-send-access-info-overwrites-inactive-or-api-password'
 )
 
 $requestedIds = [System.Collections.Generic.List[string]]::new()
@@ -450,7 +456,7 @@ try {
     # 5. Print clean summary table & concise per-bug details
     Write-Host ''
     Write-Host 'Summary Table:' -ForegroundColor White
-    $colBugWidth = 50
+    $colBugWidth = 64
     $colStatusWidth = 12
     $colTimeWidth = 10
     $headerLine = ('{0,-' + $colBugWidth + '} {1,-' + $colStatusWidth + '} {2,' + $colTimeWidth + '}  {3}') -f 'BUG ID', 'STATUS', 'TIME (ms)', 'SOURCE'

@@ -30,6 +30,8 @@
 declare(strict_types=1);
 
 use Espo\Classes\Jobs\AuthTokenControl;
+use Espo\Classes\Jobs\SendEmailNotifications;
+use Espo\Classes\Jobs\SendScheduledEmails;
 use Espo\Classes\Select\Email\AdditionalAppliers\Main as EmailMainApplier;
 use Espo\Core\Acl\Cache\Clearer as AclCacheClearer;
 use Espo\Core\Acl\Table;
@@ -54,6 +56,9 @@ use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\Job\Status as JobStatus;
 use Espo\Core\Job\QueueUtil;
 use Espo\Core\Mail\EmailSender;
+use Espo\Core\Mail\Sender\TransportPreparator;
+use Espo\Core\Mail\Sender\TransportPreparatorFactory;
+use Espo\Core\Mail\SmtpParams;
 use Espo\Core\MassAction\Jobs\Process as MassActionProcessJob;
 use Espo\Core\MassAction\Params as MassActionParams;
 use Espo\Core\MassAction\Service as MassActionService;
@@ -61,6 +66,7 @@ use Espo\Core\MassAction\ServiceParams as MassActionServiceParams;
 use Espo\Core\ORM\ConfigDataProvider as OrmConfigDataProvider;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ReadParams;
@@ -71,6 +77,7 @@ use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item\Data\Date as WhereDateData;
 use Espo\Core\Select\Where\Item\Type as WhereItemType;
 use Espo\Core\Select\Where\ItemBuilder;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Config\ConfigWriter;
 use Espo\Core\Utils\Log;
@@ -83,15 +90,19 @@ use Espo\Core\WebSocket\Submission as WebSocketSubmission;
 use Espo\Entities\Attachment;
 use Espo\Entities\AuthToken;
 use Espo\Entities\Email;
+use Espo\Entities\EmailTemplate;
 use Espo\Entities\Export as ExportEntity;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\Import as ImportEntity;
 use Espo\Entities\ImportError;
+use Espo\Entities\InboundEmail;
 use Espo\Entities\Job as JobEntity;
 use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Note;
 use Espo\Entities\Pipeline;
 use Espo\Entities\PipelineStage;
+use Espo\Entities\Portal;
+use Espo\Entities\PortalRole;
 use Espo\Entities\Preferences;
 use Espo\Entities\Role;
 use Espo\Entities\ScheduledJob;
@@ -105,13 +116,17 @@ use Espo\Entities\WebhookQueueItem;
 use Espo\Entities\WorkingTimeCalendar;
 use Espo\Entities\WorkingTimeRange;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Campaign;
+use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
+use Espo\Modules\Crm\Entities\MassEmail;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\Modules\Crm\Entities\Reminder;
 use Espo\Modules\Crm\Entities\TargetList;
 use Espo\Modules\Crm\Entities\Task;
+use Espo\Modules\Crm\Jobs\ProcessMassEmail;
 use Espo\Modules\Crm\Jobs\SendEmailReminders;
 use Espo\Modules\Crm\Jobs\SubmitPopupReminders;
 use Espo\Modules\Crm\Tools\TargetList\OptOutService;
@@ -119,6 +134,7 @@ use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\Tools\Email\Folder;
+use Espo\Tools\EmailNotification\Jobs\NotifyAboutAssignment;
 use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
 use Espo\Tools\Export\Params as ExportParams;
 use Espo\Tools\Export\Service as ExportService;
@@ -129,6 +145,9 @@ use Espo\Tools\Import\Params as ImportParams;
 use Espo\Tools\Import\Result as ImportResult;
 use Espo\Tools\Import\Service as ImportService;
 use Espo\Tools\Pipeline\PipelineDataProvider;
+use Espo\Tools\Stream\Jobs\ControlFollowers;
+use Espo\Tools\Stream\Service as StreamService;
+use Espo\Tools\UserSecurity\Password\Jobs\SendAccessInfo;
 use Espo\Tools\WorkingTime\Calendar;
 use Espo\Tools\WorkingTime\Calendar\WorkingDate;
 use Espo\Tools\WorkingTime\Calendar\WorkingWeekday;
@@ -140,9 +159,15 @@ use Monolog\Level;
 use Monolog\LogRecord;
 use Slim\Psr7\Factory\ServerRequestFactory;
 use Slim\Psr7\Response;
+use Symfony\Component\Mailer\Envelope;
+use Symfony\Component\Mailer\SentMessage;
+use Symfony\Component\Mailer\Transport\TransportInterface;
+use Symfony\Component\Mime\Address;
+use Symfony\Component\Mime\Email as SymfonyMimeEmail;
+use Symfony\Component\Mime\RawMessage;
 
 /**
- * Self-contained real-MariaDB reproduction suite for the 20 confirmed live HEAD bugs.
+ * Self-contained real-MariaDB reproduction suite for the 26 confirmed live HEAD bugs.
  *
  * Boots an isolated installed EspoCRM copy via the real Installer lifecycle against
  * a fresh MariaDB schema, creates real database entities, invokes real EspoCRM
@@ -174,6 +199,12 @@ const BUG_17_ID = 'BUG-17-email-phone-scalar-wipe-and-acl-bypass';
 const BUG_18_ID = 'BUG-18-linkcheck-parenttype-change-bypass';
 const BUG_19_ID = 'BUG-19-pipeline-cascade-restore-order-and-cache';
 const BUG_20_ID = 'BUG-20-import-runidle-created-by-system';
+const BUG_21_ID = 'BUG-21-scheduled-emails-deactivated-and-system-modifier';
+const BUG_22_ID = 'BUG-22-email-notifications-deactivated-and-revoked-acl-leak';
+const BUG_23_ID = 'BUG-23-assignment-notification-deactivated-and-field-acl-leak';
+const BUG_24_ID = 'BUG-24-mass-email-acl-bypass-and-forbidden-field-exfil';
+const BUG_25_ID = 'BUG-25-control-followers-portal-skip-cross-tenant-leak';
+const BUG_26_ID = 'BUG-26-send-access-info-overwrites-inactive-or-api-password';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -196,6 +227,12 @@ const ALL_BUG_IDS = [
     BUG_18_ID,
     BUG_19_ID,
     BUG_20_ID,
+    BUG_21_ID,
+    BUG_22_ID,
+    BUG_23_ID,
+    BUG_24_ID,
+    BUG_25_ID,
+    BUG_26_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -232,6 +269,18 @@ const BUG_SOURCE_FILES = [
         . 'application/Espo/Hooks/PipelineStage/Order.php:97-100',
     BUG_20_ID => 'application/Espo/Tools/Import/Import.php:575-580; '
         . 'application/Espo/Tools/Import/Jobs/RunIdle.php:51-101',
+    BUG_21_ID => 'application/Espo/Classes/Jobs/SendScheduledEmails.php:107-114,143-164; '
+        . 'application/Espo/Tools/Email/SendService.php:264',
+    BUG_22_ID => 'application/Espo/Classes/Jobs/SendEmailNotifications.php:45-48; '
+        . 'application/Espo/Tools/EmailNotification/Processor.php:261-377,379-572,618-862',
+    BUG_23_ID => 'application/Espo/Tools/EmailNotification/Jobs/NotifyAboutAssignment.php:43-52; '
+        . 'application/Espo/Tools/EmailNotification/AssignmentProcessor.php:67-197',
+    BUG_24_ID => 'application/Espo/Modules/Crm/Jobs/ProcessMassEmail.php:53-100; '
+        . 'application/Espo/Modules/Crm/Tools/MassEmail/QueueCreator.php:83-254; '
+        . 'application/Espo/Modules/Crm/Tools/MassEmail/SendingProcessor.php:93-192,242-339',
+    BUG_25_ID => 'application/Espo/Tools/Stream/Jobs/ControlFollowers.php:78-103',
+    BUG_26_ID => 'application/Espo/Tools/UserSecurity/Password/Jobs/SendAccessInfo.php:55-71; '
+        . 'application/Espo/Tools/UserSecurity/Password/Service.php:233-252',
 ];
 
 /**
@@ -397,6 +446,221 @@ function reproCreateRegularUserWithRole(
     }
 
     return $user;
+}
+
+/**
+ * Update the dedicated Role created by reproCreateRegularUserWithRole() and clear ACL cache.
+ *
+ * @param array<string, mixed> $roleData
+ * @param array<string, mixed> $extraRoleAttrs
+ */
+function reproUpdateUserRoleData(
+    Application $setupApp,
+    User $user,
+    string $userName,
+    array $roleData,
+    array $extraRoleAttrs = [],
+): void {
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var ?Role $role */
+    $role = $em->getRDBRepositoryByClass(Role::class)
+        ->where(['name' => $userName . '_role'])
+        ->findOne();
+    if ($role === null) {
+        throw new RuntimeException("Role '{$userName}_role' not found.");
+    }
+
+    $roleDataObj = json_decode(
+        json_encode($roleData, JSON_THROW_ON_ERROR),
+        false,
+        512,
+        JSON_THROW_ON_ERROR,
+    );
+    $role->set(Role::FIELD_DATA, $roleDataObj);
+    foreach ($extraRoleAttrs as $k => $v) {
+        $role->set($k, $v);
+    }
+    $em->saveEntity($role);
+    $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($user);
+}
+
+/**
+ * Create ApplicationParams that intercepts outbound mail strictly at Symfony Mailer's
+ * TransportInterface layer via TransportPreparatorFactory, allowing 100% real EspoCRM
+ * EmailSender, Sender, SendService, SendingProcessor, and Password\Service logic to run.
+ *
+ * @return array{
+ *   params: ApplicationParams,
+ *   getDeliveries: callable(): list<array{
+ *     to: list<string>,
+ *     from: list<string>,
+ *     subject: string,
+ *     htmlBody: string,
+ *     textBody: string
+ *   }>
+ * }
+ */
+function reproCreateSmtpCapture(ApplicationParams $baseParams): array
+{
+    $transport = new class () implements TransportInterface {
+        /**
+         * @var list<array{
+         *   to: list<string>,
+         *   from: list<string>,
+         *   subject: string,
+         *   htmlBody: string,
+         *   textBody: string
+         * }>
+         */
+        public array $deliveries = [];
+
+        public function send(RawMessage $message, ?Envelope $envelope = null): ?SentMessage
+        {
+            if ($message instanceof SymfonyMimeEmail) {
+                $to = array_values(array_map(
+                    static fn (Address $addr): string => strtolower($addr->getAddress()),
+                    $message->getTo(),
+                ));
+                $from = array_values(array_map(
+                    static fn (Address $addr): string => strtolower($addr->getAddress()),
+                    $message->getFrom(),
+                ));
+                $rawHtml = $message->getHtmlBody();
+                $htmlBody = is_string($rawHtml)
+                    ? $rawHtml
+                    : (is_resource($rawHtml) ? (string) stream_get_contents($rawHtml) : '');
+                $rawText = $message->getTextBody();
+                $textBody = is_string($rawText)
+                    ? $rawText
+                    : (is_resource($rawText) ? (string) stream_get_contents($rawText) : '');
+
+                $this->deliveries[] = [
+                    'to' => $to,
+                    'from' => $from,
+                    'subject' => (string) ($message->getSubject() ?? ''),
+                    'htmlBody' => $htmlBody,
+                    'textBody' => $textBody,
+                ];
+            } else {
+                $this->deliveries[] = [
+                    'to' => [],
+                    'from' => [],
+                    'subject' => '',
+                    'htmlBody' => '',
+                    'textBody' => $message->toString(),
+                ];
+            }
+
+            return null;
+        }
+
+        public function __toString(): string
+        {
+            return 'repro-recording://localhost';
+        }
+    };
+
+    $preparator = new class ($transport) implements TransportPreparator {
+        public function __construct(private TransportInterface $transport) {}
+
+        public function prepare(SmtpParams $smtpParams): TransportInterface
+        {
+            return $this->transport;
+        }
+    };
+
+    $factory = new class ($preparator) extends TransportPreparatorFactory {
+        public function __construct(private TransportPreparator $preparator) {}
+
+        public function create(SmtpParams $smtpParams): TransportPreparator
+        {
+            return $this->preparator;
+        }
+    };
+
+    $params = new ApplicationParams(
+        noErrorHandler: $baseParams->noErrorHandler,
+        binding: new class ($factory) implements BindingProcessor {
+            public function __construct(private TransportPreparatorFactory $factory) {}
+
+            public function process(Binder $binder): void
+            {
+                $binder->bindInstance(TransportPreparatorFactory::class, $this->factory);
+            }
+        },
+    );
+
+    return [
+        'params' => $params,
+        'getDeliveries' => static fn (): array => $transport->deliveries,
+    ];
+}
+
+/**
+ * Enable a real InboundEmail-backed system SMTP configuration for a single bug repro
+ * and return a cleanup closure to invoke in finally {}.
+ *
+ * @param array<string, mixed> $extraConfig
+ * @return callable(): void
+ */
+function reproEnableTempSystemSmtp(
+    Application $setupApp,
+    string $fromAddress,
+    array $extraConfig = [],
+): callable {
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    /** @var ConfigWriter $configWriter */
+    $configWriter = $setupApp->getInjectableFactory()->create(ConfigWriter::class);
+
+    $desired = array_merge([
+        'outboundEmailFromAddress' => $fromAddress,
+        'outboundEmailIsShared' => true,
+        'outboundEmailFromName' => 'EspoCRM QA',
+    ], $extraConfig);
+
+    /** @var array<string, array{had: bool, value: mixed}> $saved */
+    $saved = [];
+    foreach ($desired as $key => $val) {
+        $saved[$key] = [
+            'had' => $config->has($key),
+            'value' => $config->get($key),
+        ];
+        $configWriter->set($key, $val);
+    }
+    $configWriter->save();
+
+    $inboundEmail = $em->createEntity(InboundEmail::ENTITY_TYPE, [
+        'name' => 'QA Temp SMTP ' . $fromAddress,
+        'emailAddress' => $fromAddress,
+        'status' => InboundEmail::STATUS_ACTIVE,
+        'useSmtp' => true,
+        'smtpHost' => '127.0.0.1',
+        'smtpPort' => 2525,
+        'smtpAuth' => false,
+        'smtpSecurity' => '',
+        'useImap' => false,
+    ]);
+    $inboundEmailId = $inboundEmail->getId();
+
+    return static function () use ($em, $configWriter, $saved, $inboundEmailId): void {
+        foreach ($saved as $key => $meta) {
+            if ($meta['had']) {
+                $configWriter->set($key, $meta['value']);
+            } else {
+                $configWriter->remove($key);
+            }
+        }
+        $configWriter->save();
+
+        $loaded = $em->getEntityById(InboundEmail::ENTITY_TYPE, $inboundEmailId);
+        if ($loaded !== null) {
+            $em->removeEntity($loaded);
+        }
+    };
 }
 
 /**
@@ -5660,6 +5924,1531 @@ function runBug20ImportRunIdleCreatedBySystem(
     ];
 }
 
+/**
+ * BUG-21: SendScheduledEmails neither checks $user->isActive() nor entity read/edit ACL,
+ * and SendService::send() omits SaveOption::MODIFIED_BY_ID so sent scheduled emails are
+ * stamped with modified_by_id='system'.
+ *
+ * @return array<string, mixed>
+ */
+function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_21_ID];
+    $password = 'Bug21Pass123!';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug21-system@example.com');
+
+    $emailIds = [];
+    try {
+        $activeUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug21_active',
+            $password,
+            [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                ],
+            ],
+        );
+        $activeUser->set('emailAddress', 'bug21-active@example.com');
+        $em->saveEntity($activeUser);
+
+        $deactivatedUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug21_inactive',
+            $password,
+            [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                ],
+            ],
+        );
+        $deactivatedUser->set('emailAddress', 'bug21-inactive@example.com');
+        $em->saveEntity($deactivatedUser);
+
+        $revokedUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug21_revoked',
+            $password,
+            [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                ],
+            ],
+        );
+        $revokedUser->set('emailAddress', 'bug21-revoked@example.com');
+        $em->saveEntity($revokedUser);
+
+        $utc = new DateTimeZone('UTC');
+        $futureSendAt = (new DateTimeImmutable('+10 minutes', $utc))->format('Y-m-d H:i:s');
+        $pastSendAt = (new DateTimeImmutable('-2 minutes', $utc))->format('Y-m-d H:i:s');
+
+        $createDraft = static function (
+            string $userName,
+            string $fromAddr,
+            string $toAddr,
+            string $subject,
+        ) use ($applicationParams, $password, $futureSendAt): Email {
+            $userApp = reproBootAuthenticatedApp($applicationParams, $userName, $password);
+            /** @var ServiceContainer $services */
+            $services = $userApp->getContainer()->get('recordServiceContainer');
+            /** @var Email $draft */
+            $draft = $services->get(Email::ENTITY_TYPE)->create((object) [
+                'status' => Email::STATUS_DRAFT,
+                'sendAt' => $futureSendAt,
+                'name' => $subject,
+                'body' => 'Body for ' . $subject,
+                'isHtml' => false,
+                'from' => $fromAddr,
+                'to' => $toAddr,
+            ], CreateParams::create())->getEntity();
+
+            return $draft;
+        };
+
+        $activeDraft = $createDraft(
+            'repro_bug21_active',
+            'bug21-active@example.com',
+            'bug21-rcpt-active@example.com',
+            'BUG21_CONTROL_ACTIVE_DRAFT',
+        );
+        $deactivatedDraft = $createDraft(
+            'repro_bug21_inactive',
+            'bug21-inactive@example.com',
+            'bug21-rcpt-inactive@example.com',
+            'BUG21_DEACTIVATED_USER_DRAFT',
+        );
+        $revokedDraft = $createDraft(
+            'repro_bug21_revoked',
+            'bug21-revoked@example.com',
+            'bug21-rcpt-revoked@example.com',
+            'BUG21_REVOKED_USER_DRAFT',
+        );
+        $emailIds = [$activeDraft->getId(), $deactivatedDraft->getId(), $revokedDraft->getId()];
+
+        // Backdate send_at in DB without touching modified_by_id.
+        $quotedIds = implode("','", $emailIds);
+        $em->getSqlExecutor()->execute(
+            "UPDATE email SET send_at = '{$pastSendAt}' WHERE id IN ('{$quotedIds}')"
+        );
+
+        // Deactivate user 2 & revoke user 3's Email read/edit (keeping create=yes).
+        $deactivatedUser->set(User::FIELD_IS_ACTIVE, false);
+        $em->saveEntity($deactivatedUser);
+        $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($deactivatedUser);
+
+        reproUpdateUserRoleData($setupApp, $revokedUser, 'repro_bug21_revoked', [
+            Email::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+            ],
+        ]);
+
+        /** @var AclManager $aclManager */
+        $aclManager = $setupApp->getContainer()->getByClass(AclManager::class);
+        /** @var User $revokedUserFetched */
+        $revokedUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($revokedUser->getId());
+        $revokedCanRead = $aclManager->checkEntityRead($revokedUserFetched, $revokedDraft);
+
+        $capture = reproCreateSmtpCapture($applicationParams);
+        $cronApp = new Application($capture['params']);
+        $cronApp->setupSystemUser();
+
+        /** @var SendScheduledEmails $job */
+        $job = $cronApp->getInjectableFactory()->create(SendScheduledEmails::class);
+        $job->run();
+
+        $deliveries = ($capture['getDeliveries'])();
+        $activeDelivered = false;
+        $deactivatedDelivered = false;
+        $revokedDelivered = false;
+        foreach ($deliveries as $mail) {
+            if (
+                in_array('bug21-rcpt-active@example.com', $mail['to'], true)
+                && str_contains($mail['subject'], 'BUG21_CONTROL_ACTIVE_DRAFT')
+            ) {
+                $activeDelivered = true;
+            }
+            if (
+                in_array('bug21-rcpt-inactive@example.com', $mail['to'], true)
+                && str_contains($mail['subject'], 'BUG21_DEACTIVATED_USER_DRAFT')
+            ) {
+                $deactivatedDelivered = true;
+            }
+            if (
+                in_array('bug21-rcpt-revoked@example.com', $mail['to'], true)
+                && str_contains($mail['subject'], 'BUG21_REVOKED_USER_DRAFT')
+            ) {
+                $revokedDelivered = true;
+            }
+        }
+
+        $fetchRow = static function (string $id) use ($em): array|false {
+            /** @var array<string, mixed>|false $row */
+            $row = $em->getSqlExecutor()
+                ->execute("SELECT status, modified_by_id FROM email WHERE id = '{$id}' AND deleted = 0")
+                ->fetch(\PDO::FETCH_ASSOC);
+
+            return $row;
+        };
+
+        $activeRow = $fetchRow($activeDraft->getId());
+        $deactivatedRow = $fetchRow($deactivatedDraft->getId());
+        $revokedRow = $fetchRow($revokedDraft->getId());
+        $rowsExist = is_array($activeRow) && is_array($deactivatedRow) && is_array($revokedRow);
+
+        $activeStatus = is_array($activeRow) ? (string) ($activeRow['status'] ?? '') : '';
+        $activeModifiedBy = is_array($activeRow) ? (string) ($activeRow['modified_by_id'] ?? '') : '';
+        $deactivatedStatus = is_array($deactivatedRow) ? (string) ($deactivatedRow['status'] ?? '') : '';
+        $revokedStatus = is_array($revokedRow) ? (string) ($revokedRow['status'] ?? '') : '';
+    } finally {
+        if ($emailIds !== []) {
+            $quoted = implode("','", $emailIds);
+            $em->getSqlExecutor()->execute(
+                "UPDATE email SET send_at = NULL WHERE id IN ('{$quoted}') AND status = 'Draft'"
+            );
+        }
+        $restoreSmtp();
+    }
+
+    if (!$rowsExist || !$activeDelivered || $activeStatus !== Email::STATUS_SENT || $revokedCanRead) {
+        $status = 'ERROR';
+    } elseif ($deactivatedDelivered || $revokedDelivered || $activeModifiedBy === 'system') {
+        $status = 'REPRODUCED';
+    } elseif (
+        $deactivatedStatus !== Email::STATUS_SENT
+        && $revokedStatus !== Email::STATUS_SENT
+        && $activeModifiedBy === $activeUser->getId()
+    ) {
+        $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
+    }
+
+    return [
+        'bugId' => BUG_21_ID,
+        'status' => $status,
+        'expected' => 'Active user scheduled draft is sent with modified_by_id=userId (positive control), '
+            . 'while deactivated and revoked-read users scheduled drafts are NOT sent.',
+        'actual' => sprintf(
+            'activeControl(delivered=%s, status=%s, modifiedBy=%s); deactivated(delivered=%s, status=%s); '
+            . 'revoked(canRead=%s, delivered=%s, status=%s).',
+            $activeDelivered ? 'YES' : 'NO',
+            $activeStatus,
+            $activeModifiedBy,
+            $deactivatedDelivered ? 'YES' : 'NO',
+            $deactivatedStatus,
+            $revokedCanRead ? 'true' : 'false',
+            $revokedDelivered ? 'YES' : 'NO',
+            $revokedStatus,
+        ),
+        'evidence' => [
+            'activeUserId' => $activeUser->getId(),
+            'activeDelivered' => $activeDelivered,
+            'activeStatus' => $activeStatus,
+            'activeModifiedBy' => $activeModifiedBy,
+            'deactivatedDelivered' => $deactivatedDelivered,
+            'deactivatedStatus' => $deactivatedStatus,
+            'revokedCanRead' => $revokedCanRead,
+            'revokedDelivered' => $revokedDelivered,
+            'revokedStatus' => $revokedStatus,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-22: SendEmailNotifications (EmailNotification\Processor) checks neither $user->isActive()
+ * nor entity-level read/stream ACL on the parent record, emailing confidential Note posts and
+ * @mentions to deactivated and revoked-ACL users.
+ *
+ * @return array<string, mixed>
+ */
+function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_22_ID];
+    $password = 'Bug22Pass123!';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug22-system@example.com', [
+        'mentionEmailNotifications' => true,
+        'streamEmailNotifications' => true,
+        'streamEmailNotificationsEntityList' => [CaseObj::ENTITY_TYPE],
+        'streamEmailNotificationsTypeList' => [Note::TYPE_POST],
+    ]);
+
+    $notifIds = [];
+    try {
+        $authEmail = 'bug22-auth@example.com';
+        $revokedEmail = 'bug22-revoked@example.com';
+        $deactivatedEmail = 'bug22-inactive@example.com';
+
+        $createNotifUser = static function (string $userName, string $emailAddr) use ($setupApp, $em, $password): User {
+            $u = reproCreateRegularUserWithRole($setupApp, $userName, $password, [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+            ]);
+            $u->set('emailAddress', $emailAddr);
+            $em->saveEntity($u);
+
+            $prefs = $em->getEntityById(Preferences::ENTITY_TYPE, $u->getId());
+            if (!$prefs instanceof Preferences) {
+                throw new RuntimeException("Preferences missing for {$userName}.");
+            }
+            $prefs->set('receiveMentionEmailNotifications', true);
+            $prefs->set('receiveStreamEmailNotifications', true);
+            $em->saveEntity($prefs);
+
+            return $u;
+        };
+
+        $authUser = $createNotifUser('repro_bug22_auth', $authEmail);
+        $revokedUser = $createNotifUser('repro_bug22_revoked', $revokedEmail);
+        $deactivatedUser = $createNotifUser('repro_bug22_inactive', $deactivatedEmail);
+
+        $secretCaseTitle = 'BUG22_SECRET_CASE_TITLE';
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => $secretCaseTitle,
+        ]);
+
+        /** @var StreamService $streamService */
+        $streamService = $setupApp->getInjectableFactory()->create(StreamService::class);
+        foreach ([$authUser->getId(), $revokedUser->getId(), $deactivatedUser->getId()] as $uid) {
+            $streamService->followEntity($case, $uid, false);
+        }
+
+        $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+        /** @var ServiceContainer $adminServices */
+        $adminServices = $adminApp->getContainer()->get('recordServiceContainer');
+        $noteSvc = $adminServices->get(Note::ENTITY_TYPE);
+
+        $postToken = 'BUG22_SECRET_POST_TOKEN';
+        $postNote = $noteSvc->create((object) [
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+            'post' => $postToken,
+        ], CreateParams::create())->getEntity();
+
+        $mentionToken = 'BUG22_SECRET_MENTION_TOKEN';
+        $mentionNote = $noteSvc->create((object) [
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+            'post' => $mentionToken . ' @repro_bug22_auth @repro_bug22_revoked @repro_bug22_inactive',
+        ], CreateParams::create())->getEntity();
+
+        $postNotifRows = $em->getSqlExecutor()
+            ->execute(
+                "SELECT id FROM notification WHERE type = 'Note' AND related_id = '{$postNote->getId()}' AND deleted = 0"
+            )
+            ->fetchAll(\PDO::FETCH_COLUMN);
+        $mentionNotifRows = $em->getSqlExecutor()
+            ->execute(
+                "SELECT id FROM notification WHERE type = 'MentionInPost' AND related_id = '{$mentionNote->getId()}' AND deleted = 0"
+            )
+            ->fetchAll(\PDO::FETCH_COLUMN);
+
+        $setupNotifsValid = count($postNotifRows) === 3 && count($mentionNotifRows) === 3;
+        foreach (array_merge($postNotifRows, $mentionNotifRows) as $nid) {
+            $notifIds[] = (string) $nid;
+        }
+
+        // Backdate notifications by 2 minutes UTC to clear the 30s emailNotificationsDelay.
+        if ($notifIds !== []) {
+            $pastCreated = (new DateTimeImmutable('-2 minutes', new DateTimeZone('UTC')))->format('Y-m-d H:i:s');
+            $quotedNotifs = implode("','", $notifIds);
+            $em->getSqlExecutor()->execute(
+                "UPDATE notification SET created_at = '{$pastCreated}' WHERE id IN ('{$quotedNotifs}')"
+            );
+        }
+
+        // Deactivate user 3 and revoke user 2's Case read/stream ACL before cron runs.
+        $deactivatedUser->set(User::FIELD_IS_ACTIVE, false);
+        $em->saveEntity($deactivatedUser);
+        $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($deactivatedUser);
+
+        reproUpdateUserRoleData($setupApp, $revokedUser, 'repro_bug22_revoked', [
+            CaseObj::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_NO,
+                Table::ACTION_STREAM => Table::LEVEL_NO,
+            ],
+        ]);
+
+        /** @var AclManager $aclManager */
+        $aclManager = $setupApp->getContainer()->getByClass(AclManager::class);
+        /** @var User $revokedUserFetched */
+        $revokedUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($revokedUser->getId());
+        $revokedCanRead = $aclManager->checkEntityRead($revokedUserFetched, $case);
+
+        $capture = reproCreateSmtpCapture($applicationParams);
+        $cronApp = new Application($capture['params']);
+        $cronApp->setupSystemUser();
+
+        /** @var SendEmailNotifications $job */
+        $job = $cronApp->getInjectableFactory()->create(SendEmailNotifications::class);
+        $job->run();
+
+        $deliveries = ($capture['getDeliveries'])();
+        $hasDelivery = static function (string $emailAddr, string $token) use ($deliveries): bool {
+            foreach ($deliveries as $mail) {
+                if (!in_array($emailAddr, $mail['to'], true)) {
+                    continue;
+                }
+                if (
+                    str_contains($mail['subject'], $token)
+                    || str_contains($mail['htmlBody'], $token)
+                    || str_contains($mail['textBody'], $token)
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        $postAuthReceived = $hasDelivery($authEmail, $postToken);
+        $postRevokedLeaked = $hasDelivery($revokedEmail, $postToken);
+        $postDeactivatedLeaked = $hasDelivery($deactivatedEmail, $postToken);
+        $mentionAuthReceived = $hasDelivery($authEmail, $mentionToken);
+        $mentionRevokedLeaked = $hasDelivery($revokedEmail, $mentionToken);
+        $mentionDeactivatedLeaked = $hasDelivery($deactivatedEmail, $mentionToken);
+    } finally {
+        if ($notifIds !== []) {
+            $quotedNotifs = implode("','", $notifIds);
+            $em->getSqlExecutor()->execute(
+                "UPDATE notification SET `read` = 1 WHERE id IN ('{$quotedNotifs}')"
+            );
+        }
+        $restoreSmtp();
+    }
+
+    if (!$setupNotifsValid || !$postAuthReceived || !$mentionAuthReceived || $revokedCanRead) {
+        $status = 'ERROR';
+    } elseif (
+        $postRevokedLeaked
+        || $postDeactivatedLeaked
+        || $mentionRevokedLeaked
+        || $mentionDeactivatedLeaked
+    ) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_22_ID,
+        'status' => $status,
+        'expected' => 'Active authorized follower receives both Post and Mention notification emails '
+            . '(positive controls), while deactivated and revoked-ACL users receive neither.',
+        'actual' => sprintf(
+            'setupNotifsValid=%s, revokedCanRead=%s; post[auth=%s, revokedLeak=%s, deactivatedLeak=%s]; '
+            . 'mention[auth=%s, revokedLeak=%s, deactivatedLeak=%s].',
+            $setupNotifsValid ? 'YES' : 'NO',
+            $revokedCanRead ? 'true' : 'false',
+            $postAuthReceived ? 'YES' : 'NO',
+            $postRevokedLeaked ? 'YES' : 'NO',
+            $postDeactivatedLeaked ? 'YES' : 'NO',
+            $mentionAuthReceived ? 'YES' : 'NO',
+            $mentionRevokedLeaked ? 'YES' : 'NO',
+            $mentionDeactivatedLeaked ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'setupNotifsValid' => $setupNotifsValid,
+            'revokedCanRead' => $revokedCanRead,
+            'postAuthReceived' => $postAuthReceived,
+            'postRevokedLeaked' => $postRevokedLeaked,
+            'postDeactivatedLeaked' => $postDeactivatedLeaked,
+            'mentionAuthReceived' => $mentionAuthReceived,
+            'mentionRevokedLeaked' => $mentionRevokedLeaked,
+            'mentionDeactivatedLeaked' => $mentionDeactivatedLeaked,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-23: NotifyAboutAssignment (AssignmentProcessor) checks neither $user->isActive() nor
+ * entity-level read ACL, and calls HtmlizerFactory::create(true) (skipAcl=true), leaking
+ * field-level read=no attributes (Meeting.description) even to active users.
+ *
+ * @return array<string, mixed>
+ */
+function runBug23AssignmentNotificationDeactivatedAndFieldAclLeak(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_23_ID];
+    $password = 'Bug23Pass123!';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug23-system@example.com', [
+        'assignmentEmailNotifications' => true,
+        'assignmentEmailNotificationsEntityList' => ['Lead', 'Opportunity', 'Task', 'Case', 'Meeting'],
+    ]);
+
+    $queuedJobIds = [];
+    try {
+        $authEmail = 'bug23-auth@example.com';
+        $fieldAclEmail = 'bug23-fieldacl@example.com';
+        $revokedEmail = 'bug23-revoked@example.com';
+        $deactivatedEmail = 'bug23-inactive@example.com';
+
+        /**
+         * @param array<string, mixed> $extraRoleAttrs
+         */
+        $createAssignUser = static function (
+            string $userName,
+            string $emailAddr,
+            array $extraRoleAttrs = [],
+        ) use ($setupApp, $em, $password): User {
+            $u = reproCreateRegularUserWithRole(
+                $setupApp,
+                $userName,
+                $password,
+                [
+                    Meeting::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                    ],
+                ],
+                $extraRoleAttrs,
+            );
+            $u->set('emailAddress', $emailAddr);
+            $em->saveEntity($u);
+
+            $prefs = $em->getEntityById(Preferences::ENTITY_TYPE, $u->getId());
+            if (!$prefs instanceof Preferences) {
+                throw new RuntimeException("Preferences missing for {$userName}.");
+            }
+            $prefs->set('receiveAssignmentEmailNotifications', true);
+            $em->saveEntity($prefs);
+
+            return $u;
+        };
+
+        $authUser = $createAssignUser('repro_bug23_auth', $authEmail);
+        $fieldAclUser = $createAssignUser('repro_bug23_fieldacl', $fieldAclEmail, [
+            Role::FIELD_FIELD_DATA => (object) [
+                Meeting::ENTITY_TYPE => (object) [
+                    'description' => (object) [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+        $revokedUser = $createAssignUser('repro_bug23_revoked', $revokedEmail);
+        $deactivatedUser = $createAssignUser('repro_bug23_inactive', $deactivatedEmail);
+
+        $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+        /** @var ServiceContainer $adminServices */
+        $adminServices = $adminApp->getContainer()->get('recordServiceContainer');
+        $meetingSvc = $adminServices->get(Meeting::ENTITY_TYPE);
+
+        $utc = new DateTimeZone('UTC');
+        $startAt = (new DateTimeImmutable('+1 hour', $utc))->format('Y-m-d H:i:s');
+        $endAt = (new DateTimeImmutable('+2 hours', $utc))->format('Y-m-d H:i:s');
+
+        $createMeeting = static function (
+            string $name,
+            string $description,
+            string $assignedUserId,
+        ) use ($meetingSvc, $startAt, $endAt): Meeting {
+            /** @var Meeting $m */
+            $m = $meetingSvc->create((object) [
+                'name' => $name,
+                'description' => $description,
+                'status' => Meeting::STATUS_PLANNED,
+                'dateStart' => $startAt,
+                'dateEnd' => $endAt,
+                'assignedUserId' => $assignedUserId,
+            ], CreateParams::create())->getEntity();
+
+            return $m;
+        };
+
+        $authMeeting = $createMeeting('BUG23_CTRL_MEETING', 'BUG23_CTRL_VISIBLE_DESC', $authUser->getId());
+        $fieldAclMeeting = $createMeeting('BUG23_FIELDACL_MEETING', 'BUG23_FIELDACL_SECRET_DESC', $fieldAclUser->getId());
+        $revokedMeeting = $createMeeting('BUG23_REVOKED_MEETING', 'BUG23_REVOKED_SECRET_DESC', $revokedUser->getId());
+        $deactivatedMeeting = $createMeeting('BUG23_DEACTIVATED_MEETING', 'BUG23_DEACTIVATED_SECRET_DESC', $deactivatedUser->getId());
+
+        $targetMeetingIds = [
+            $authMeeting->getId(),
+            $fieldAclMeeting->getId(),
+            $revokedMeeting->getId(),
+            $deactivatedMeeting->getId(),
+        ];
+
+        $jobRows = $em->getSqlExecutor()
+            ->execute(
+                "SELECT id, data FROM job WHERE class_name = 'Espo\\\\Tools\\\\EmailNotification\\\\Jobs\\\\NotifyAboutAssignment'"
+                . " AND status = 'Pending' AND deleted = 0"
+            )
+            ->fetchAll(\PDO::FETCH_ASSOC);
+
+        /** @var list<array<string, mixed>> $matchedPayloads */
+        $matchedPayloads = [];
+        foreach ($jobRows as $jr) {
+            if (!is_array($jr)) {
+                continue;
+            }
+            $dataStr = (string) ($jr['data'] ?? '');
+            $decoded = json_decode($dataStr, true);
+            if (!is_array($decoded)) {
+                continue;
+            }
+            $eid = isset($decoded['entityId']) && is_string($decoded['entityId']) ? $decoded['entityId'] : '';
+            if (in_array($eid, $targetMeetingIds, true)) {
+                $queuedJobIds[] = (string) $jr['id'];
+                /** @var array<string, mixed> $decoded */
+                $matchedPayloads[] = $decoded;
+            }
+        }
+        $queuedJobsValid = count($matchedPayloads) === 4;
+
+        // Deactivate user 4 and revoke user 3's Meeting read ACL before jobs execute.
+        $deactivatedUser->set(User::FIELD_IS_ACTIVE, false);
+        $em->saveEntity($deactivatedUser);
+        $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($deactivatedUser);
+
+        reproUpdateUserRoleData($setupApp, $revokedUser, 'repro_bug23_revoked', [
+            Meeting::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_NO,
+            ],
+        ]);
+
+        /** @var AclManager $aclManager */
+        $aclManager = $setupApp->getContainer()->getByClass(AclManager::class);
+        /** @var User $fieldAclUserFetched */
+        $fieldAclUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($fieldAclUser->getId());
+        /** @var User $revokedUserFetched */
+        $revokedUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($revokedUser->getId());
+        $fieldAclForbidden = in_array(
+            'description',
+            $aclManager->getScopeForbiddenFieldList($fieldAclUserFetched, Meeting::ENTITY_TYPE),
+            true,
+        );
+        $revokedCanRead = $aclManager->checkEntityRead($revokedUserFetched, $revokedMeeting);
+
+        $capture = reproCreateSmtpCapture($applicationParams);
+        $cronApp = new Application($capture['params']);
+        $cronApp->setupSystemUser();
+
+        /** @var NotifyAboutAssignment $job */
+        $job = $cronApp->getInjectableFactory()->create(NotifyAboutAssignment::class);
+        foreach ($matchedPayloads as $payloadData) {
+            $job->run(JobData::create($payloadData));
+        }
+
+        $deliveries = ($capture['getDeliveries'])();
+        $hasToken = static function (string $emailAddr, string $token) use ($deliveries): bool {
+            foreach ($deliveries as $mail) {
+                if (!in_array($emailAddr, $mail['to'], true)) {
+                    continue;
+                }
+                if (
+                    str_contains($mail['subject'], $token)
+                    || str_contains($mail['htmlBody'], $token)
+                    || str_contains($mail['textBody'], $token)
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        $authControlPassed = $hasToken($authEmail, 'BUG23_CTRL_MEETING')
+            && $hasToken($authEmail, 'BUG23_CTRL_VISIBLE_DESC');
+        $fieldAclReceivedNotice = $hasToken($fieldAclEmail, 'BUG23_FIELDACL_MEETING');
+        $fieldAclDescLeaked = $hasToken($fieldAclEmail, 'BUG23_FIELDACL_SECRET_DESC');
+        $revokedLeaked = $hasToken($revokedEmail, 'BUG23_REVOKED_MEETING')
+            || $hasToken($revokedEmail, 'BUG23_REVOKED_SECRET_DESC');
+        $deactivatedLeaked = $hasToken($deactivatedEmail, 'BUG23_DEACTIVATED_MEETING')
+            || $hasToken($deactivatedEmail, 'BUG23_DEACTIVATED_SECRET_DESC');
+    } finally {
+        if ($queuedJobIds !== []) {
+            $quoted = implode("','", $queuedJobIds);
+            $em->getSqlExecutor()->execute("DELETE FROM job WHERE id IN ('{$quoted}')");
+        }
+        $restoreSmtp();
+    }
+
+    if (!$queuedJobsValid || !$authControlPassed || !$fieldAclForbidden || $revokedCanRead) {
+        $status = 'ERROR';
+    } elseif ($fieldAclDescLeaked || $revokedLeaked || $deactivatedLeaked) {
+        $status = 'REPRODUCED';
+    } elseif ($fieldAclReceivedNotice) {
+        $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
+    }
+
+    return [
+        'bugId' => BUG_23_ID,
+        'status' => $status,
+        'expected' => 'Active user receives Meeting assignment email with visible description (positive control); '
+            . 'active user with Meeting.description read=no receives notice WITHOUT forbidden description; '
+            . 'revoked-read and deactivated users receive no email.',
+        'actual' => sprintf(
+            'queuedJobs=%d, authControl=%s, fieldAclForbidden=%s, revokedCanRead=%s; '
+            . 'fieldAcl[notice=%s, descLeaked=%s], revokedLeaked=%s, deactivatedLeaked=%s.',
+            count($queuedJobIds),
+            $authControlPassed ? 'YES' : 'NO',
+            $fieldAclForbidden ? 'true' : 'false',
+            $revokedCanRead ? 'true' : 'false',
+            $fieldAclReceivedNotice ? 'YES' : 'NO',
+            $fieldAclDescLeaked ? 'YES' : 'NO',
+            $revokedLeaked ? 'YES' : 'NO',
+            $deactivatedLeaked ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'queuedJobsValid' => $queuedJobsValid,
+            'authControlPassed' => $authControlPassed,
+            'fieldAclForbidden' => $fieldAclForbidden,
+            'revokedCanRead' => $revokedCanRead,
+            'fieldAclReceivedNotice' => $fieldAclReceivedNotice,
+            'fieldAclDescLeaked' => $fieldAclDescLeaked,
+            'revokedLeaked' => $revokedLeaked,
+            'deactivatedLeaked' => $deactivatedLeaked,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-24: ProcessMassEmail (QueueCreator + SendingProcessor) ignores MassEmail.createdBy
+ * active status and ACLs, and hardcodes TemplateParams::withApplyAcl(false), allowing a
+ * low-privilege user (or deactivated creator) to exfiltrate unreadable Contacts and
+ * field-level read=no attributes via MassEmail outbound and stored emails.
+ *
+ * @return array<string, mixed>
+ */
+function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_24_ID];
+    $password = 'Bug24Pass123!';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug24-system@example.com');
+
+    $massEmailIds = [];
+    try {
+        $campaign = $em->createEntity(Campaign::ENTITY_TYPE, [
+            'name' => 'BUG24 Shared Campaign',
+            'status' => Campaign::STATUS_ACTIVE,
+            'type' => Campaign::TYPE_EMAIL,
+        ]);
+
+        $emailTemplate = $em->createEntity(EmailTemplate::ENTITY_TYPE, [
+            'name' => 'BUG24 Template',
+            'subject' => 'BUG24 {Contact.firstName} {Contact.lastName}',
+            'body' => '<p>Name: {Contact.name} | Secret: {Contact.description}</p>',
+            'isHtml' => true,
+        ]);
+
+        $createTarget = static function (
+            string $first,
+            string $last,
+            string $emailAddr,
+            string $descToken,
+        ) use ($em): array {
+            /** @var Contact $contact */
+            $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+                'firstName' => $first,
+                'lastName' => $last,
+                'emailAddress' => $emailAddr,
+                'description' => $descToken,
+            ]);
+            /** @var TargetList $tl */
+            $tl = $em->createEntity(TargetList::ENTITY_TYPE, [
+                'name' => 'BUG24 TL ' . $last,
+                'contactsIds' => [$contact->getId()],
+            ]);
+
+            return [$contact, $tl];
+        };
+
+        $ctrlToken = 'BUG24_CTRL_PUBLIC_DESC';
+        $noContactToken = 'BUG24_SECRET_NO_CONTACT_TOKEN';
+        $fieldAclToken = 'BUG24_FORBIDDEN_FIELD_TOKEN';
+        $inactiveToken = 'BUG24_DEACTIVATED_CREATOR_TOKEN';
+
+        [, $ctrlTl] = $createTarget('Ctrl', 'Target', 'bug24-ctrl@example.com', $ctrlToken);
+        [$secretContact, $secretTl] = $createTarget('Secret', 'NoRead', 'bug24-secret@example.com', $noContactToken);
+        [$fieldSecretContact, $fieldSecretTl] = $createTarget('Field', 'Hidden', 'bug24-field@example.com', $fieldAclToken);
+        [, $inactiveTl] = $createTarget('Inactive', 'Creator', 'bug24-inactive@example.com', $inactiveToken);
+
+        $baseMarketingRole = [
+            Campaign::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_ALL,
+            ],
+            TargetList::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+            EmailTemplate::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+            Email::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+        ];
+
+        reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug24_ctrl',
+            $password,
+            array_merge($baseMarketingRole, [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ]),
+        );
+
+        $noContactUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug24_nocontact',
+            $password,
+            array_merge($baseMarketingRole, [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                ],
+            ]),
+        );
+
+        $fieldAclUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug24_fieldacl',
+            $password,
+            array_merge($baseMarketingRole, [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ]),
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Contact::ENTITY_TYPE => (object) [
+                        'description' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+
+        $inactiveCreator = reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug24_inactive',
+            $password,
+            array_merge($baseMarketingRole, [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ]),
+        );
+
+        $pastStartAt = (new DateTimeImmutable('-5 minutes', new DateTimeZone('UTC')))->format('Y-m-d H:i:s');
+
+        $createMassEmail = static function (
+            string $userName,
+            string $name,
+            string $targetListId,
+        ) use ($applicationParams, $password, $campaign, $emailTemplate, $pastStartAt): MassEmail {
+            $userApp = reproBootAuthenticatedApp($applicationParams, $userName, $password);
+            /** @var ServiceContainer $services */
+            $services = $userApp->getContainer()->get('recordServiceContainer');
+            /** @var MassEmail $me */
+            $me = $services->get(MassEmail::ENTITY_TYPE)->create((object) [
+                'name' => $name,
+                'status' => MassEmail::STATUS_PENDING,
+                'startAt' => $pastStartAt,
+                'campaignId' => $campaign->getId(),
+                'emailTemplateId' => $emailTemplate->getId(),
+                'targetListsIds' => [$targetListId],
+                'storeSentEmails' => true,
+                'fromAddress' => 'bug24-system@example.com',
+                'fromName' => 'BUG24 Marketing',
+            ], CreateParams::create())->getEntity();
+
+            return $me;
+        };
+
+        $ctrlMe = $createMassEmail('repro_bug24_ctrl', 'BUG24 Ctrl ME', $ctrlTl->getId());
+        $noContactCreateForbidden = false;
+        $noContactMe = null;
+        try {
+            $noContactMe = $createMassEmail('repro_bug24_nocontact', 'BUG24 NoContact ME', $secretTl->getId());
+        } catch (Forbidden) {
+            $noContactCreateForbidden = true;
+        }
+        $fieldAclMe = $createMassEmail('repro_bug24_fieldacl', 'BUG24 FieldAcl ME', $fieldSecretTl->getId());
+        $inactiveMe = $createMassEmail('repro_bug24_inactive', 'BUG24 Inactive ME', $inactiveTl->getId());
+        $massEmailIds = [$ctrlMe->getId(), $fieldAclMe->getId(), $inactiveMe->getId()];
+        if ($noContactMe !== null) {
+            $massEmailIds[] = $noContactMe->getId();
+        }
+
+        // Deactivate creator 4 before ProcessMassEmail runs.
+        $inactiveCreator->set(User::FIELD_IS_ACTIVE, false);
+        $em->saveEntity($inactiveCreator);
+        $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($inactiveCreator);
+
+        /** @var AclManager $aclManager */
+        $aclManager = $setupApp->getContainer()->getByClass(AclManager::class);
+        /** @var User $noContactUserFetched */
+        $noContactUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($noContactUser->getId());
+        /** @var User $fieldAclUserFetched */
+        $fieldAclUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($fieldAclUser->getId());
+        $noContactCanRead = $aclManager->checkEntityRead($noContactUserFetched, $secretContact);
+        $fieldAclCanRead = $aclManager->checkEntityRead($fieldAclUserFetched, $fieldSecretContact);
+        $fieldAclDescForbidden = in_array(
+            'description',
+            $aclManager->getScopeForbiddenFieldList($fieldAclUserFetched, Contact::ENTITY_TYPE),
+            true,
+        );
+        $sanityAclOk = !$noContactCanRead && $fieldAclCanRead && $fieldAclDescForbidden;
+
+        $capture = reproCreateSmtpCapture($applicationParams);
+        $cronApp = new Application($capture['params']);
+        $cronApp->setupSystemUser();
+
+        /** @var ProcessMassEmail $job */
+        $job = $cronApp->getInjectableFactory()->create(ProcessMassEmail::class);
+        $job->run();
+
+        $deliveries = ($capture['getDeliveries'])();
+        $hasAnyOutboundTo = static function (string $toAddr) use ($deliveries): bool {
+            foreach ($deliveries as $mail) {
+                if (in_array($toAddr, $mail['to'], true)) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+        $hasOutboundToken = static function (string $toAddr, string $token) use ($deliveries): bool {
+            foreach ($deliveries as $mail) {
+                if (!in_array($toAddr, $mail['to'], true)) {
+                    continue;
+                }
+                if (
+                    str_contains($mail['subject'], $token)
+                    || str_contains($mail['htmlBody'], $token)
+                    || str_contains($mail['textBody'], $token)
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        $storedBodies = $em->getSqlExecutor()
+            ->execute("SELECT body FROM email WHERE deleted = 0 AND body LIKE '%BUG24_%'")
+            ->fetchAll(\PDO::FETCH_COLUMN);
+        $allStoredBodyText = implode("\n", array_map(static fn (mixed $v): string => (string) $v, $storedBodies));
+
+        $countSentQueueItems = static function (?MassEmail $me) use ($em): int {
+            if ($me === null) {
+                return 0;
+            }
+            $raw = $em->getSqlExecutor()
+                ->execute(
+                    "SELECT COUNT(*) FROM email_queue_item WHERE mass_email_id = '{$me->getId()}'"
+                    . " AND status = 'Sent' AND deleted = 0"
+                )
+                ->fetchColumn();
+
+            return $raw !== false ? (int) $raw : -1;
+        };
+
+        $noContactQueueSent = $countSentQueueItems($noContactMe);
+        $inactiveQueueSent = $countSentQueueItems($inactiveMe);
+        $queueCountsOk = $noContactQueueSent >= 0 && $inactiveQueueSent >= 0;
+
+        $ctrlDelivered = $hasOutboundToken('bug24-ctrl@example.com', $ctrlToken);
+        $noContactAnyOutbound = $hasAnyOutboundTo('bug24-secret@example.com');
+        $noContactOutboundLeaked = $noContactAnyOutbound
+            || $hasOutboundToken('bug24-secret@example.com', $noContactToken)
+            || $noContactQueueSent > 0;
+        $noContactStoredLeaked = str_contains($allStoredBodyText, $noContactToken);
+        $fieldAclDelivered = $hasOutboundToken('bug24-field@example.com', 'Field Hidden');
+        $fieldAclOutboundLeaked = $hasOutboundToken('bug24-field@example.com', $fieldAclToken);
+        $fieldAclStoredLeaked = str_contains($allStoredBodyText, $fieldAclToken);
+        $inactiveCreatorSent = $hasAnyOutboundTo('bug24-inactive@example.com')
+            || $hasOutboundToken('bug24-inactive@example.com', $inactiveToken)
+            || $inactiveQueueSent > 0;
+    } finally {
+        if ($massEmailIds !== []) {
+            $quoted = implode("','", $massEmailIds);
+            $em->getSqlExecutor()->execute(
+                "UPDATE mass_email SET status = 'Draft' WHERE id IN ('{$quoted}') AND status IN ('Pending', 'In Process')"
+            );
+        }
+        $restoreSmtp();
+    }
+
+    if (!$sanityAclOk || !$ctrlDelivered || !$queueCountsOk) {
+        $status = 'ERROR';
+    } elseif (
+        $noContactOutboundLeaked
+        || $noContactStoredLeaked
+        || $fieldAclOutboundLeaked
+        || $fieldAclStoredLeaked
+        || $inactiveCreatorSent
+    ) {
+        $status = 'REPRODUCED';
+    } elseif ($fieldAclDelivered) {
+        $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
+    }
+
+    return [
+        'bugId' => BUG_24_ID,
+        'status' => $status,
+        'expected' => 'Active authorized marketer sends MassEmail with Contact description (positive control); '
+            . 'Contact.description read=no user delivers redacted MassEmail WITHOUT forbidden description; '
+            . 'Contact read=no user and deactivated creator send 0 emails and store 0 leaked payloads.',
+        'actual' => sprintf(
+            'sanityAclOk=%s, ctrlDelivered=%s; noContact[createForbidden=%s, out=%s, queueSent=%d, stored=%s]; '
+            . 'fieldAcl[delivered=%s, outLeak=%s, storedLeak=%s]; inactiveCreator[sent=%s, queueSent=%d].',
+            $sanityAclOk ? 'YES' : 'NO',
+            $ctrlDelivered ? 'YES' : 'NO',
+            $noContactCreateForbidden ? 'YES' : 'NO',
+            $noContactOutboundLeaked ? 'YES' : 'NO',
+            $noContactQueueSent,
+            $noContactStoredLeaked ? 'YES' : 'NO',
+            $fieldAclDelivered ? 'YES' : 'NO',
+            $fieldAclOutboundLeaked ? 'YES' : 'NO',
+            $fieldAclStoredLeaked ? 'YES' : 'NO',
+            $inactiveCreatorSent ? 'YES' : 'NO',
+            $inactiveQueueSent,
+        ),
+        'evidence' => [
+            'sanityAclOk' => $sanityAclOk,
+            'ctrlDelivered' => $ctrlDelivered,
+            'noContactCreateForbidden' => $noContactCreateForbidden,
+            'noContactAnyOutbound' => $noContactAnyOutbound,
+            'noContactQueueSent' => $noContactQueueSent,
+            'noContactOutboundLeaked' => $noContactOutboundLeaked,
+            'noContactStoredLeaked' => $noContactStoredLeaked,
+            'fieldAclDelivered' => $fieldAclDelivered,
+            'fieldAclOutboundLeaked' => $fieldAclOutboundLeaked,
+            'fieldAclStoredLeaked' => $fieldAclStoredLeaked,
+            'inactiveQueueSent' => $inactiveQueueSent,
+            'inactiveCreatorSent' => $inactiveCreatorSent,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-25: ControlFollowers explicitly skips portal users (`if ($user->isPortal()) continue;`),
+ * leaving a Portal user subscribed to a Case after reassignment to another tenant Account
+ * so subsequent tenant Notes generate cross-tenant Notifications for the old Portal user.
+ *
+ * @return array<string, mixed>
+ */
+function runBug25ControlFollowersPortalSkipCrossTenantLeak(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_25_ID];
+    $password = 'Bug25Pass123!';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    $passwordHash = new PasswordHash($config);
+
+    $accountA = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG25 Tenant Alpha']);
+    $accountB = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG25 Tenant Beta']);
+    $contactA = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'Bug25',
+        'lastName' => 'PortalContactA',
+        'accountId' => $accountA->getId(),
+    ]);
+    $contactB = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'Bug25',
+        'lastName' => 'PortalContactB',
+        'accountId' => $accountB->getId(),
+    ]);
+
+    $portalRole = $em->createEntity(PortalRole::ENTITY_TYPE, [
+        'name' => 'repro_bug25_portal_role',
+        'data' => (object) [
+            CaseObj::ENTITY_TYPE => (object) [
+                Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ],
+    ]);
+
+    $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+        'name' => 'BUG25 Portal',
+        'isActive' => true,
+        'customId' => 'bug25portal',
+        'portalRolesIds' => [$portalRole->getId()],
+    ]);
+
+    /** @var User $portalUser */
+    $portalUser = $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => 'repro_bug25_portal_user',
+        'firstName' => 'Bug25',
+        'lastName' => 'PortalUserA',
+        User::FIELD_PASSWORD => $passwordHash->hash($password),
+        User::FIELD_TYPE => User::TYPE_PORTAL,
+        User::FIELD_IS_ACTIVE => true,
+        'contactId' => $contactA->getId(),
+        'accountsIds' => [$accountA->getId()],
+        'portalsIds' => [$portal->getId()],
+        'portalRolesIds' => [$portalRole->getId()],
+    ]);
+
+    // Positive-control Portal user belonging to Tenant Beta (Account B): MUST stay subscribed
+    // after ControlFollowers::run() so a naive fix that drops `if ($user->isPortal()) continue;`
+    // without using UserAclManagerProvider cannot falsely report FIXED.
+    /** @var User $portalUserB */
+    $portalUserB = $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => 'repro_bug25_portal_user_b',
+        'firstName' => 'Bug25',
+        'lastName' => 'PortalUserB',
+        User::FIELD_PASSWORD => $passwordHash->hash($password),
+        User::FIELD_TYPE => User::TYPE_PORTAL,
+        User::FIELD_IS_ACTIVE => true,
+        'contactId' => $contactB->getId(),
+        'accountsIds' => [$accountB->getId()],
+        'portalsIds' => [$portal->getId()],
+        'portalRolesIds' => [$portalRole->getId()],
+    ]);
+
+    $teamA = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG25 Team A']);
+    $teamB = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG25 Team B']);
+
+    $internalUser = reproCreateRegularUserWithRole($setupApp, 'repro_bug25_internal', $password, [
+        CaseObj::ENTITY_TYPE => [
+            Table::ACTION_READ => Table::LEVEL_TEAM,
+            Table::ACTION_STREAM => Table::LEVEL_TEAM,
+        ],
+    ]);
+    $internalUser->set('teamsIds', [$teamA->getId()]);
+    $em->saveEntity($internalUser);
+    $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($internalUser);
+
+    $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+        'name' => 'BUG25 Cross-Tenant Case',
+        'accountId' => $accountA->getId(),
+        'teamsIds' => [$teamA->getId()],
+        'isInternal' => false,
+    ]);
+    $caseId = $case->getId();
+    $betaNoteId = null;
+
+    try {
+        // Check pre-reassignment stream access & subscribe Tenant Alpha users via real StreamService.
+        $beforeApp = new Application($applicationParams);
+        $beforeApp->setupSystemUser();
+        /** @var EntityManager $beforeEm */
+        $beforeEm = $beforeApp->getContainer()->getByClass(EntityManager::class);
+        /** @var UserAclManagerProvider $beforeAclProvider */
+        $beforeAclProvider = $beforeApp->getInjectableFactory()->create(UserAclManagerProvider::class);
+        /** @var StreamService $beforeStream */
+        $beforeStream = $beforeApp->getInjectableFactory()->create(StreamService::class);
+
+        /** @var User $portalUserBefore */
+        $portalUserBefore = $beforeEm->getRDBRepositoryByClass(User::class)->getById($portalUser->getId());
+        /** @var User $internalUserBefore */
+        $internalUserBefore = $beforeEm->getRDBRepositoryByClass(User::class)->getById($internalUser->getId());
+        $caseBefore = $beforeEm->getEntityById(CaseObj::ENTITY_TYPE, $caseId);
+        if ($caseBefore === null) {
+            throw new RuntimeException("BUG-25 setup failed: Case {$caseId} not found.");
+        }
+
+        $portalCanStreamBefore = $beforeAclProvider->get($portalUserBefore)->checkEntityStream($portalUserBefore, $caseBefore);
+        $internalCanStreamBefore = $beforeAclProvider->get($internalUserBefore)->checkEntityStream($internalUserBefore, $caseBefore);
+
+        $beforeStream->followEntity($caseBefore, $portalUser->getId(), false);
+        $beforeStream->followEntity($caseBefore, $internalUser->getId(), false);
+
+        $portalFollowedBefore = $beforeStream->checkIsFollowed($caseBefore, $portalUser->getId());
+        $internalFollowedBefore = $beforeStream->checkIsFollowed($caseBefore, $internalUser->getId());
+
+        // Reassign Case from Tenant Alpha / Team A -> Tenant Beta / Team B.
+        $case->set('accountId', $accountB->getId());
+        $case->set('teamsIds', [$teamB->getId()]);
+        $em->saveEntity($case);
+
+        // Run ControlFollowers in a fresh cron Application, subscribing Tenant Beta portal user first.
+        $cronApp = new Application($applicationParams);
+        $cronApp->setupSystemUser();
+        /** @var EntityManager $cronEm */
+        $cronEm = $cronApp->getContainer()->getByClass(EntityManager::class);
+        /** @var UserAclManagerProvider $cronAclProvider */
+        $cronAclProvider = $cronApp->getInjectableFactory()->create(UserAclManagerProvider::class);
+        /** @var StreamService $cronStream */
+        $cronStream = $cronApp->getInjectableFactory()->create(StreamService::class);
+
+        /** @var User $portalUserAfter */
+        $portalUserAfter = $cronEm->getRDBRepositoryByClass(User::class)->getById($portalUser->getId());
+        /** @var User $portalUserBAfter */
+        $portalUserBAfter = $cronEm->getRDBRepositoryByClass(User::class)->getById($portalUserB->getId());
+        /** @var User $internalUserAfter */
+        $internalUserAfter = $cronEm->getRDBRepositoryByClass(User::class)->getById($internalUser->getId());
+        $caseAfter = $cronEm->getEntityById(CaseObj::ENTITY_TYPE, $caseId);
+        if ($caseAfter === null) {
+            throw new RuntimeException("BUG-25 failed: Case {$caseId} missing after reassignment.");
+        }
+
+        $portalCanStreamAfter = $cronAclProvider->get($portalUserAfter)->checkEntityStream($portalUserAfter, $caseAfter);
+        $portalBCanStreamAfter = $cronAclProvider->get($portalUserBAfter)->checkEntityStream($portalUserBAfter, $caseAfter);
+        $internalCanStreamAfter = $cronAclProvider->get($internalUserAfter)->checkEntityStream($internalUserAfter, $caseAfter);
+
+        $cronStream->followEntity($caseAfter, $portalUserB->getId(), false);
+        $portalBFollowedBeforeJob = $cronStream->checkIsFollowed($caseAfter, $portalUserB->getId());
+
+        /** @var ControlFollowers $job */
+        $job = $cronApp->getInjectableFactory()->create(ControlFollowers::class);
+        $job->run(JobData::create([
+            'entityType' => CaseObj::ENTITY_TYPE,
+            'entityId' => $caseId,
+        ]));
+
+        $internalStillFollowing = $cronStream->checkIsFollowed($caseAfter, $internalUser->getId());
+        $portalStillFollowing = $cronStream->checkIsFollowed($caseAfter, $portalUser->getId());
+        $portalBStillFollowing = $cronStream->checkIsFollowed($caseAfter, $portalUserB->getId());
+
+        // Post a Tenant Beta non-internal Note and check if Tenant Alpha's portal user gets notified.
+        $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+        /** @var ServiceContainer $adminServices */
+        $adminServices = $adminApp->getContainer()->get('recordServiceContainer');
+        $betaNote = $adminServices->get(Note::ENTITY_TYPE)->create((object) [
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $caseId,
+            'post' => 'BUG25_TENANT_BETA_SECRET_NOTE',
+            'isInternal' => false,
+        ], CreateParams::create())->getEntity();
+        $betaNoteId = $betaNote->getId();
+
+        $rawNotifCount = $em->getSqlExecutor()
+            ->execute(
+                "SELECT COUNT(*) FROM notification WHERE user_id = '{$portalUser->getId()}'"
+                . " AND related_id = '{$betaNoteId}' AND deleted = 0"
+            )
+            ->fetchColumn();
+        $crossTenantNotificationCount = $rawNotifCount !== false ? (int) $rawNotifCount : -1;
+    } finally {
+        $em->getSqlExecutor()->execute(
+            "DELETE FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
+            . " AND status = 'Pending' AND data LIKE '%{$caseId}%'"
+        );
+        if ($betaNoteId !== null) {
+            $em->getSqlExecutor()->execute(
+                "UPDATE notification SET `read` = 1 WHERE related_id = '{$betaNoteId}'"
+            );
+        }
+    }
+
+    $controlsOk = $portalCanStreamBefore
+        && $internalCanStreamBefore
+        && $portalFollowedBefore
+        && $internalFollowedBefore
+        && !$portalCanStreamAfter
+        && $portalBCanStreamAfter
+        && $portalBFollowedBeforeJob
+        && !$internalCanStreamAfter
+        && !$internalStillFollowing
+        && $portalBStillFollowing
+        && $crossTenantNotificationCount >= 0;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($portalStillFollowing || $crossTenantNotificationCount > 0) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_25_ID,
+        'status' => $status,
+        'expected' => 'After reassigning Case from Tenant Alpha/Team A to Tenant Beta/Team B, ControlFollowers '
+            . 'unfollows internal user and Tenant Alpha Portal user while preserving Tenant Beta Portal user '
+            . 'subscription (portal positive control via UserAclManagerProvider), and Tenant Beta notes create '
+            . '0 notifications for the old Portal user.',
+        'actual' => sprintf(
+            'before[portalAStream=%s, intStream=%s, portalAFollow=%s, intFollow=%s]; '
+            . 'after[portalAStream=%s, portalBStream=%s, intStream=%s, intStillFollow=%s, '
+            . 'portalBStillFollow=%s, portalAStillFollow=%s, crossTenantNotifs=%d].',
+            $portalCanStreamBefore ? 'true' : 'false',
+            $internalCanStreamBefore ? 'true' : 'false',
+            $portalFollowedBefore ? 'true' : 'false',
+            $internalFollowedBefore ? 'true' : 'false',
+            $portalCanStreamAfter ? 'true' : 'false',
+            $portalBCanStreamAfter ? 'true' : 'false',
+            $internalCanStreamAfter ? 'true' : 'false',
+            $internalStillFollowing ? 'YES' : 'NO',
+            $portalBStillFollowing ? 'YES' : 'NO',
+            $portalStillFollowing ? 'YES' : 'NO',
+            $crossTenantNotificationCount,
+        ),
+        'evidence' => [
+            'caseId' => $caseId,
+            'portalCanStreamBefore' => $portalCanStreamBefore,
+            'internalCanStreamBefore' => $internalCanStreamBefore,
+            'portalFollowedBefore' => $portalFollowedBefore,
+            'internalFollowedBefore' => $internalFollowedBefore,
+            'portalCanStreamAfter' => $portalCanStreamAfter,
+            'portalBCanStreamAfter' => $portalBCanStreamAfter,
+            'portalBFollowedBeforeJob' => $portalBFollowedBeforeJob,
+            'internalCanStreamAfter' => $internalCanStreamAfter,
+            'internalStillFollowing' => $internalStillFollowing,
+            'portalBStillFollowing' => $portalBStillFollowing,
+            'portalStillFollowing' => $portalStillFollowing,
+            'crossTenantNotificationCount' => $crossTenantNotificationCount,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-26: SendAccessInfo / Password\Service::sendAccessInfoForNewUser() overwrites
+ * user.password via savePasswordSilent() BEFORE RecoveryService::createRequestForNewUser()
+ * checks isActive / !isApi, destructively mutating passwords of deactivated and API users.
+ *
+ * @return array<string, mixed>
+ */
+function runBug26SendAccessInfoOverwritesInactiveOrApiPassword(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_26_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    $passwordHash = new PasswordHash($config);
+
+    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug26-system@example.com');
+
+    try {
+        $activePass = 'Bug26ActiveOrig123!';
+        $inactivePass = 'Bug26InactiveOrig123!';
+        $apiPass = 'Bug26ApiOrig123!';
+
+        $activeUser = $em->createEntity(User::ENTITY_TYPE, [
+            User::FIELD_USER_NAME => 'repro_bug26_active',
+            'firstName' => 'Bug26',
+            'lastName' => 'Active',
+            User::FIELD_PASSWORD => $passwordHash->hash($activePass),
+            User::FIELD_TYPE => User::TYPE_REGULAR,
+            User::FIELD_IS_ACTIVE => true,
+            'emailAddress' => 'bug26-active@example.com',
+        ]);
+
+        $inactiveUser = $em->createEntity(User::ENTITY_TYPE, [
+            User::FIELD_USER_NAME => 'repro_bug26_inactive',
+            'firstName' => 'Bug26',
+            'lastName' => 'Inactive',
+            User::FIELD_PASSWORD => $passwordHash->hash($inactivePass),
+            User::FIELD_TYPE => User::TYPE_REGULAR,
+            User::FIELD_IS_ACTIVE => false,
+            'emailAddress' => 'bug26-inactive@example.com',
+        ]);
+
+        $apiUser = $em->createEntity(User::ENTITY_TYPE, [
+            User::FIELD_USER_NAME => 'repro_bug26_api',
+            'firstName' => 'Bug26',
+            'lastName' => 'ApiUser',
+            User::FIELD_PASSWORD => $passwordHash->hash($apiPass),
+            User::FIELD_TYPE => User::TYPE_API,
+            'authMethod' => 'ApiKey',
+            User::FIELD_IS_ACTIVE => true,
+            'emailAddress' => 'bug26-api@example.com',
+        ]);
+
+        $fetchHash = static function (string $uid) use ($em): string|false {
+            $val = $em->getSqlExecutor()
+                ->execute("SELECT password FROM user WHERE id = '{$uid}' AND deleted = 0")
+                ->fetchColumn();
+
+            return is_string($val) ? $val : false;
+        };
+
+        $origInactiveHash = $fetchHash($inactiveUser->getId());
+        $origApiHash = $fetchHash($apiUser->getId());
+
+        $capture = reproCreateSmtpCapture($applicationParams);
+        $cronApp = new Application($capture['params']);
+        $cronApp->setupSystemUser();
+
+        /** @var SendAccessInfo $job */
+        $job = $cronApp->getInjectableFactory()->create(SendAccessInfo::class);
+
+        $runForUser = static function (string $uid) use ($job): ?string {
+            try {
+                $job->run(JobData::create()->withTargetId($uid));
+
+                return null;
+            } catch (Throwable $e) {
+                return get_class($e) . ': ' . $e->getMessage();
+            }
+        };
+
+        $activeErr = $runForUser($activeUser->getId());
+        $inactiveErr = $runForUser($inactiveUser->getId());
+        $apiErr = $runForUser($apiUser->getId());
+
+        $afterInactiveHash = $fetchHash($inactiveUser->getId());
+        $afterApiHash = $fetchHash($apiUser->getId());
+
+        $hashesFound = is_string($origInactiveHash)
+            && is_string($origApiHash)
+            && is_string($afterInactiveHash)
+            && is_string($afterApiHash);
+
+        $inactiveHashMutated = is_string($origInactiveHash)
+            && is_string($afterInactiveHash)
+            && ($afterInactiveHash !== $origInactiveHash || !$passwordHash->verify($inactivePass, $afterInactiveHash));
+        $apiHashMutated = is_string($origApiHash)
+            && is_string($afterApiHash)
+            && ($afterApiHash !== $origApiHash || !$passwordHash->verify($apiPass, $afterApiHash));
+
+        $countRequests = static function (string $uid) use ($em): int {
+            $raw = $em->getSqlExecutor()
+                ->execute("SELECT COUNT(*) FROM password_change_request WHERE user_id = '{$uid}' AND deleted = 0")
+                ->fetchColumn();
+
+            return $raw !== false ? (int) $raw : -1;
+        };
+
+        $activeReqCount = $countRequests($activeUser->getId());
+        $inactiveReqCount = $countRequests($inactiveUser->getId());
+        $apiReqCount = $countRequests($apiUser->getId());
+
+        $deliveries = ($capture['getDeliveries'])();
+        $activeEmailSent = false;
+        $activeHasResetLink = false;
+        $inactiveEmailSent = false;
+        $apiEmailSent = false;
+        foreach ($deliveries as $mail) {
+            $body = $mail['htmlBody'] . "\n" . $mail['textBody'];
+            if (in_array('bug26-active@example.com', $mail['to'], true)) {
+                $activeEmailSent = true;
+                if (str_contains($body, 'changePassword')) {
+                    $activeHasResetLink = true;
+                }
+            }
+            if (in_array('bug26-inactive@example.com', $mail['to'], true)) {
+                $inactiveEmailSent = true;
+            }
+            if (in_array('bug26-api@example.com', $mail['to'], true)) {
+                $apiEmailSent = true;
+            }
+        }
+    } finally {
+        $restoreSmtp();
+    }
+
+    $controlPassed = $activeErr === null
+        && $activeEmailSent
+        && $activeHasResetLink
+        && $activeReqCount === 1
+        && $hashesFound
+        && $inactiveReqCount >= 0
+        && $apiReqCount >= 0;
+
+    if (!$controlPassed) {
+        $status = 'ERROR';
+    } elseif (
+        $inactiveHashMutated
+        || $inactiveEmailSent
+        || $inactiveReqCount > 0
+        || $apiHashMutated
+        || $apiEmailSent
+        || $apiReqCount > 0
+    ) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_26_ID,
+        'status' => $status,
+        'expected' => 'Active regular user receives access-info email with password setup link (positive control), '
+            . 'while deactivated regular users and API users keep their original password hashes untouched '
+            . 'with 0 password_change_request rows and 0 emails sent.',
+        'actual' => sprintf(
+            'activeControl(err=%s, email=%s, resetLink=%s, reqs=%d); '
+            . 'inactive(hashMutated=%s, email=%s, reqs=%d, err=%s); '
+            . 'api(hashMutated=%s, email=%s, reqs=%d, err=%s).',
+            $activeErr ?? 'none',
+            $activeEmailSent ? 'YES' : 'NO',
+            $activeHasResetLink ? 'YES' : 'NO',
+            $activeReqCount,
+            $inactiveHashMutated ? 'YES' : 'NO',
+            $inactiveEmailSent ? 'YES' : 'NO',
+            $inactiveReqCount,
+            $inactiveErr ?? 'none',
+            $apiHashMutated ? 'YES' : 'NO',
+            $apiEmailSent ? 'YES' : 'NO',
+            $apiReqCount,
+            $apiErr ?? 'none',
+        ),
+        'evidence' => [
+            'activeErr' => $activeErr,
+            'activeEmailSent' => $activeEmailSent,
+            'activeHasResetLink' => $activeHasResetLink,
+            'activeReqCount' => $activeReqCount,
+            'inactiveHashMutated' => $inactiveHashMutated,
+            'inactiveEmailSent' => $inactiveEmailSent,
+            'inactiveReqCount' => $inactiveReqCount,
+            'inactiveErr' => $inactiveErr,
+            'apiHashMutated' => $apiHashMutated,
+            'apiEmailSent' => $apiEmailSent,
+            'apiReqCount' => $apiReqCount,
+            'apiErr' => $apiErr,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
 $startedAt = hrtime(true);
 ob_start();
 
@@ -5919,6 +7708,36 @@ try {
             $adminPassword,
         ),
         BUG_20_ID => static fn (): array => runBug20ImportRunIdleCreatedBySystem(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_21_ID => static fn (): array => runBug21ScheduledEmailsDeactivatedAndSystemModifier(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_22_ID => static fn (): array => runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_23_ID => static fn (): array => runBug23AssignmentNotificationDeactivatedAndFieldAclLeak(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_24_ID => static fn (): array => runBug24MassEmailAclBypassAndForbiddenFieldExfil(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_25_ID => static fn (): array => runBug25ControlFollowersPortalSkipCrossTenantLeak(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_26_ID => static fn (): array => runBug26SendAccessInfoOverwritesInactiveOrApiPassword(
             $setupApp,
             $applicationParams,
         ),

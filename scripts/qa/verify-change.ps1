@@ -81,7 +81,13 @@ $knownLiveBugIds = @(
     'BUG-17-email-phone-scalar-wipe-and-acl-bypass',
     'BUG-18-linkcheck-parenttype-change-bypass',
     'BUG-19-pipeline-cascade-restore-order-and-cache',
-    'BUG-20-import-runidle-created-by-system'
+    'BUG-20-import-runidle-created-by-system',
+    'BUG-21-scheduled-emails-deactivated-and-system-modifier',
+    'BUG-22-email-notifications-deactivated-and-revoked-acl-leak',
+    'BUG-23-assignment-notification-deactivated-and-field-acl-leak',
+    'BUG-24-mass-email-acl-bypass-and-forbidden-field-exfil',
+    'BUG-25-control-followers-portal-skip-cross-tenant-leak',
+    'BUG-26-send-access-info-overwrites-inactive-or-api-password'
 )
 $explicitLiveBugIds = [System.Collections.Generic.List[string]]::new()
 $seenLiveBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -590,7 +596,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..20)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..26)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -650,6 +656,24 @@ function Resolve-VcImpactMapping {
         }
         if ($norm -match 'Tools/Import/(Import|Jobs/RunIdle)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-20-import-runidle-created-by-system')
+        }
+        if ($norm -match 'Classes/Jobs/SendScheduledEmails\.php$|Tools/Email/SendService\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-21-scheduled-emails-deactivated-and-system-modifier')
+        }
+        if ($norm -match 'Classes/Jobs/SendEmailNotifications\.php$|Tools/EmailNotification/Processor\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-22-email-notifications-deactivated-and-revoked-acl-leak')
+        }
+        if ($norm -match 'Tools/EmailNotification/(Jobs/NotifyAboutAssignment|AssignmentProcessor|HookProcessor)\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-23-assignment-notification-deactivated-and-field-acl-leak')
+        }
+        if ($norm -match 'Crm/Jobs/ProcessMassEmail\.php$|Crm/Tools/MassEmail/(QueueCreator|SendingProcessor|Service)\.php$|Crm/Classes/(RecordHooks|Acl)/MassEmail/|Tools/EmailTemplate/Processor\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-24-mass-email-acl-bypass-and-forbidden-field-exfil')
+        }
+        if ($norm -match 'Tools/Stream/(Jobs/ControlFollowers|HookProcessor)\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-25-control-followers-portal-skip-cross-tenant-leak')
+        }
+        if ($norm -match 'Tools/UserSecurity/Password/(Jobs/SendAccessInfo|Service|RecoveryService)\.php$|Formula/Functions/ExtGroup/UserGroup/SendAccessInfoType\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-26-send-access-info-overwrites-inactive-or-api-password')
         }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php
