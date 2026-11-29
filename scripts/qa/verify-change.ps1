@@ -98,7 +98,11 @@ $knownLiveBugIds = @(
     'BUG-40-batch-spa-portal-acl-avatar-busyranges-ws-sendtest',
     'BUG-41-portal-notification-live-note-and-attachment-acl-bypass',
     'BUG-42-scheduled-email-impersonation-bypass',
-    'BUG-43-currency-convert-scientific-negative-and-mass-continue'
+    'BUG-43-currency-convert-scientific-negative-and-mass-continue',
+    'BUG-44-preferences-body-id-cross-user-overwrite',
+    'BUG-45-where-dotted-relation-acl-and-field-bypass',
+    'BUG-46-import-eml-secret-parent-and-acl-bypass',
+    'BUG-47-note-export-list-and-portal-acl-bypass'
 )
 $explicitLiveBugIds = [System.Collections.Generic.List[string]]::new()
 $seenLiveBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -697,7 +701,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..43)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..47)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -827,6 +831,18 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Core/Currency/(Converter|Rates)\.php$|Core/Action/Actions/ConvertCurrency\.php$|Core/MassAction/Actions/MassConvertCurrency\.php$|Tools/Currency/Conversion/') {
             [void]$autoDetectedBugIds.Add('BUG-43-currency-convert-scientific-negative-and-mass-continue')
         }
+        if ($norm -match 'Controllers/Preferences\.php$|Tools/App/PreferencesService\.php$|Repositories/Preferences\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-44-preferences-body-id-cross-user-overwrite')
+        }
+        if ($norm -match 'Core/Select/Where/(Applier|Checker|Converter|ItemGeneralConverter|Scanner)\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-45-where-dotted-relation-acl-and-field-bypass')
+        }
+        if ($norm -match 'Tools/Email/(Api/PostImportEml|ImportEmlService)\.php$|Core/Mail/Importer/(DefaultImporter|(Default)?ParentFinder)\.php$|Classes/Acl/ImportEml/AccessChecker\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-46-import-eml-secret-parent-and-acl-bypass')
+        }
+        if ($norm -match 'Controllers/Note\.php$|Classes/Acl(Portal)?/Note/AccessChecker\.php$|Tools/Stream/(RecordService|NoteAccessControl)\.php$|Tools/Export/(Service|Export)\.php$|Core/Select/AccessControl/Filters/OnlyOwn\.php$|Resources/metadata/(recordDefs|selectDefs)/Note\.json$|Classes/Select/Note/') {
+            [void]$autoDetectedBugIds.Add('BUG-47-note-export-list-and-portal-acl-bypass')
+        }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php
         if ($norm -match '^application/Espo/(.+)\.php$') {
@@ -874,13 +890,20 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\App') $norm 'Tools/App integration tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings security regression')
         }
-        elseif ($norm -match '^application/Espo/(Tools/Stream/|Classes/Acl(Portal)?/Note/|Classes/RecordHooks/Note/|Hooks/Note/|Controllers/Stream\.php$)') {
+        elseif ($norm -match '^application/Espo/(Controllers/Preferences\.php$|Tools/App/PreferencesService\.php$|Repositories/Preferences\.php$)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\App') $norm 'Tools/App integration tests (Preferences)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (Preferences)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (Preferences)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Preferences)')
+        }
+        elseif ($norm -match '^application/Espo/(Tools/Stream/|Classes/Acl(Portal)?/Note/|Classes/RecordHooks/Note/|Hooks/Note/|Controllers/(Stream|Note)\.php$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Note') $norm 'Note integration tests')
             if ($norm -match 'AclPortal') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests')
             }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Stream/Portal regression')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Note/Stream)')
         }
         elseif ($norm -match '^application/Espo/Tools/WorkingTime/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\WorkingTime') $norm 'WorkingTime integration tests')
@@ -986,8 +1009,13 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Actions') $norm 'Actions integration tests (cross-cutting)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (cross-cutting)')
         }
-        if ($norm -match '(^|/)Core/Select/(AccessControl|Text)/') {
+        if ($norm -match '(^|/)Core/Select/(AccessControl|Text|Where)/') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL & Select access-control regression')
+        }
+        if ($norm -match '(^|/)Core/Mail/Importer/|(^|/)Classes/Acl/ImportEml/|(^|/)Tools/Email/(Api/PostImportEml|ImportEmlService)\.php$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Mail') $norm 'Core/Mail integration tests (ImportEml/Importer)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (ImportEml/Importer)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (ImportEml/Importer)')
         }
         if ($norm -match '(^|/)Core/Job/|(^|/)Classes/Jobs/|(^|/)Core/Record/Deleted/|(^|/)Record/User/DeletedRestorer(\.php)?$|(^|/)Core/MassAction/|(^|/)Tools/Stream/Jobs/ControlFollowers(\.php)?$') {
             if ($norm -match '(^|/)Core/Job/|(^|/)Classes/Jobs/') {

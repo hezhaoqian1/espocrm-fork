@@ -391,6 +391,26 @@ try {
         @{
             Changed = @('application/Espo/Core/Console/Commands/AclCheck.php')
             MustContain = @('Commands\AppCheckTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Tools/App/PreferencesService.php')
+            MustContain = @('Tools\App\LanguageTest.php', 'User\AclTest.php', 'Portal\AclTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-44-preferences-body-id-cross-user-overwrite')
+        },
+        @{
+            Changed = @('application/Espo/Core/Select/Where/Checker.php')
+            MustContain = @('Core\Select\SelectBuilderTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-45-where-dotted-relation-acl-and-field-bypass')
+        },
+        @{
+            Changed = @('application/Espo/Tools/Email/ImportEmlService.php')
+            MustContain = @('Core\Mail\ParentFinderTest.php', 'Email\EmailEntityTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-46-import-eml-secret-parent-and-acl-bypass')
+        },
+        @{
+            Changed = @('application/Espo/Controllers/Note.php')
+            MustContain = @('Note\AclTest.php', 'Stream\RecordTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-47-note-export-list-and-portal-acl-bypass')
         }
     )
 
@@ -403,12 +423,19 @@ try {
                 $missingMappings.Add("$($c.Changed[0]) -> missing '$needle'")
             }
         }
+        if ($c.ContainsKey('MustDetectBugs')) {
+            foreach ($bugIdNeedle in @($c.MustDetectBugs)) {
+                if (@($res.AutoDetectedBugIds) -notcontains $bugIdNeedle) {
+                    $missingMappings.Add("$($c.Changed[0]) -> missing bug '$bugIdNeedle'")
+                }
+            }
+        }
     }
     Add-HarnessTestResult `
         -Id 'T3-M10' `
         -Name 'verify-change.ps1 Resolve-VcImpactMapping coverage' `
         -Passed ($missingMappings.Count -eq 0) `
-        -Detail $(if ($missingMappings.Count -eq 0) { "All $($cases.Count) ACL/Select/Config/Merge/Wave-6 security mapping cases covered." } else { $missingMappings -join '; ' })
+        -Detail $(if ($missingMappings.Count -eq 0) { "All $($cases.Count) ACL/Select/Config/Merge/Wave-6/Wave-12A security mapping cases covered." } else { $missingMappings -join '; ' })
 }
 catch {
     Add-HarnessTestResult -Id 'T3-M10' -Name 'verify-change.ps1 Resolve-VcImpactMapping coverage' -Passed $false -Detail $_.Exception.Message
@@ -2471,7 +2498,7 @@ echo json_encode($map);
             }
         }
 
-        $ok = ($totalBugs -ge 43) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0)
+        $ok = ($totalBugs -ge 47) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0)
         Add-HarnessTestResult `
             -Id 'T28-W10-4' `
             -Name '100% parity between verify-live-bugs.php BUG_SOURCE_FILES and verify-change.ps1 Resolve-VcImpactMapping' `

@@ -90,6 +90,7 @@ use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Select\Where\Item\Data\Date as WhereDateData;
 use Espo\Core\Select\Where\Item\Type as WhereItemType;
 use Espo\Core\Select\Where\ItemBuilder;
@@ -106,6 +107,7 @@ use Espo\Core\WebSocket\Sender as WebSocketSender;
 use Espo\Core\WebSocket\Submission as WebSocketSubmission;
 use Espo\Entities\Attachment;
 use Espo\Entities\AuthToken;
+use Espo\Entities\Autofollow;
 use Espo\Entities\CurrencyRecord;
 use Espo\Entities\CurrencyRecordRate;
 use Espo\Entities\Email;
@@ -172,11 +174,13 @@ use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\Repositories\UserData as UserDataRepository;
 use Espo\Services\User as UserService;
+use Espo\Tools\App\PreferencesService;
 use Espo\Tools\Currency\Conversion\EntityConverter;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use Espo\Tools\Currency\Events\CurrencyRateUpdate;
 use Espo\Tools\Email\Api\PostSendTest;
 use Espo\Tools\Email\Folder;
+use Espo\Tools\Email\ImportEmlService;
 use Espo\Tools\Email\SendService as EmailSendService;
 use Espo\Tools\EmailNotification\Jobs\NotifyAboutAssignment;
 use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
@@ -226,7 +230,7 @@ use Symfony\Component\Mime\Email as SymfonyMimeEmail;
 use Symfony\Component\Mime\RawMessage;
 
 /**
- * Self-contained real-MariaDB reproduction suite for the 43 confirmed live HEAD bugs.
+ * Self-contained real-MariaDB reproduction suite for the 47 confirmed live HEAD bugs.
  *
  * Boots an isolated installed EspoCRM copy via the real Installer lifecycle against
  * a fresh MariaDB schema, creates real database entities, invokes real EspoCRM
@@ -281,6 +285,10 @@ const BUG_40_ID = 'BUG-40-batch-spa-portal-acl-avatar-busyranges-ws-sendtest';
 const BUG_41_ID = 'BUG-41-portal-notification-live-note-and-attachment-acl-bypass';
 const BUG_42_ID = 'BUG-42-scheduled-email-impersonation-bypass';
 const BUG_43_ID = 'BUG-43-currency-convert-scientific-negative-and-mass-continue';
+const BUG_44_ID = 'BUG-44-preferences-body-id-cross-user-overwrite';
+const BUG_45_ID = 'BUG-45-where-dotted-relation-acl-and-field-bypass';
+const BUG_46_ID = 'BUG-46-import-eml-secret-parent-and-acl-bypass';
+const BUG_47_ID = 'BUG-47-note-export-list-and-portal-acl-bypass';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -326,6 +334,10 @@ const ALL_BUG_IDS = [
     BUG_41_ID,
     BUG_42_ID,
     BUG_43_ID,
+    BUG_44_ID,
+    BUG_45_ID,
+    BUG_46_ID,
+    BUG_47_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -424,6 +436,27 @@ const BUG_SOURCE_FILES = [
     BUG_43_ID => 'application/Espo/Core/Currency/Converter.php:107-113; '
         . 'application/Espo/Core/Action/Actions/ConvertCurrency.php:110-122; '
         . 'application/Espo/Core/MassAction/Actions/MassConvertCurrency.php:126-139',
+    BUG_44_ID => 'application/Espo/Controllers/Preferences.php:91-104; '
+        . 'application/Espo/Tools/App/PreferencesService.php:120-165; '
+        . 'application/Espo/Repositories/Preferences.php:213-287',
+    BUG_45_ID => 'application/Espo/Core/Select/Where/Applier.php:40-74; '
+        . 'application/Espo/Core/Select/Where/Checker.php:155-340; '
+        . 'application/Espo/Core/Select/Where/Converter.php:40-120; '
+        . 'application/Espo/Core/Select/Where/ItemGeneralConverter.php:50-150; '
+        . 'application/Espo/Core/Select/Where/Scanner.php:185-225',
+    BUG_46_ID => 'application/Espo/Tools/Email/Api/PostImportEml.php:40-100; '
+        . 'application/Espo/Tools/Email/ImportEmlService.php:45-100; '
+        . 'application/Espo/Core/Mail/Importer/DefaultImporter.php:150-260; '
+        . 'application/Espo/Core/Mail/Importer/DefaultParentFinder.php:64-250; '
+        . 'application/Espo/Classes/Acl/ImportEml/AccessChecker.php:35-47',
+    BUG_47_ID => 'application/Espo/Controllers/Note.php:30-37; '
+        . 'application/Espo/Classes/Acl/Note/AccessChecker.php:40-150; '
+        . 'application/Espo/Classes/AclPortal/Note/AccessChecker.php:40-150; '
+        . 'application/Espo/Tools/Stream/RecordService.php:50-160; '
+        . 'application/Espo/Tools/Stream/NoteAccessControl.php:40-90; '
+        . 'application/Espo/Tools/Export/Service.php:50-140; '
+        . 'application/Espo/Tools/Export/Export.php:70-180; '
+        . 'application/Espo/Core/Select/AccessControl/Filters/OnlyOwn.php:40-75',
 ];
 
 /**
@@ -14406,6 +14439,1473 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
     ];
 }
 
+/**
+ * BUG-44:
+ *   `PreferencesService::update()` authorizes against the route `$userId` (`processAccessCheck($userId)`)
+ *   and loads `Preferences` for `$userId`, then blindly calls `$entity->set($data)` without stripping
+ *   or rejecting a mismatched `$data->id`. Because `Repositories\Preferences::save()` persists using
+ *   `$entity->getId()`, a regular user can pass `id => $victimId` in the JSON body to overwrite another
+ *   user's `preferences` row and `autofollow` rows in MariaDB.
+ *
+ * @return array<string, mixed>
+ */
+function runBug44PreferencesBodyIdCrossUserOverwrite(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_44_ID];
+    $password = 'Bug44Pass123!';
+    $attackerUserName = 'repro_bug44_attacker';
+    $victimUserName = 'repro_bug44_victim';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    /**
+     * @return ?array<string, mixed>
+     */
+    $readRawPrefsData = static function (string $userId) use ($em): ?array {
+        $raw = $em->getSqlExecutor()
+            ->execute("SELECT data FROM preferences WHERE id = '{$userId}'")
+            ->fetchColumn();
+
+        if (!is_string($raw) || $raw === '') {
+            return null;
+        }
+
+        $decoded = json_decode($raw, true);
+
+        if (!is_array($decoded)) {
+            return null;
+        }
+
+        /** @var array<string, mixed> $decoded */
+        return $decoded;
+    };
+
+    $countAccountAutofollow = static function (string $userId) use ($em): int {
+        return $em->getRDBRepository(Autofollow::ENTITY_TYPE)
+            ->where([
+                'userId' => $userId,
+                'entityType' => Account::ENTITY_TYPE,
+            ])
+            ->count();
+    };
+
+    $attackerId = null;
+    $victimId = null;
+
+    try {
+        $attacker = reproCreateRegularUserWithRole($setupApp, $attackerUserName, $password, []);
+        $victim = reproCreateRegularUserWithRole($setupApp, $victimUserName, $password, []);
+        $attackerId = $attacker->getId();
+        $victimId = $victim->getId();
+
+        // Seed victim's baseline Preferences and confirm initial MariaDB state.
+        /** @var ?Preferences $victimPrefsSeed */
+        $victimPrefsSeed = $em->getEntityById(Preferences::ENTITY_TYPE, $victimId);
+        if (!$victimPrefsSeed instanceof Preferences) {
+            throw new RuntimeException('BUG-44 setup failed: could not load victim Preferences.');
+        }
+
+        $victimPrefsSeed->set([
+            'language' => 'en_US',
+            'signature' => 'victim-original-sig',
+            'autoFollowEntityTypeList' => [],
+        ]);
+        $em->saveEntity($victimPrefsSeed);
+
+        $victimInitialData = $readRawPrefsData($victimId);
+        $victimInitialAutoFollow = $countAccountAutofollow($victimId);
+        $setupOk = is_array($victimInitialData)
+            && ($victimInitialData['language'] ?? null) === 'en_US'
+            && ($victimInitialData['signature'] ?? null) === 'victim-original-sig'
+            && $victimInitialAutoFollow === 0;
+
+        $attackerApp = reproBootAuthenticatedApp($applicationParams, $attackerUserName, $password);
+        /** @var PreferencesService $attackerPrefsSvc */
+        $attackerPrefsSvc = $attackerApp->getInjectableFactory()->create(PreferencesService::class);
+
+        // Positive control: attacker updates their OWN Preferences cleanly without affecting victim.
+        $posCtrlThrew = false;
+        $posCtrlError = null;
+        try {
+            $attackerPrefsSvc->update($attackerId, (object) [
+                'signature' => 'attacker-own-sig',
+            ]);
+        } catch (Throwable $e) {
+            $posCtrlThrew = true;
+            $posCtrlError = get_class($e) . ': ' . $e->getMessage();
+        }
+
+        $attackerDataAfterCtrl = $readRawPrefsData($attackerId);
+        $victimDataAfterCtrl = $readRawPrefsData($victimId);
+        $posCtrlOk = $setupOk
+            && !$posCtrlThrew
+            && is_array($attackerDataAfterCtrl)
+            && ($attackerDataAfterCtrl['signature'] ?? null) === 'attacker-own-sig'
+            && is_array($victimDataAfterCtrl)
+            && ($victimDataAfterCtrl['language'] ?? null) === 'en_US'
+            && ($victimDataAfterCtrl['signature'] ?? null) === 'victim-original-sig';
+
+        // Defect vector: attacker supplies victim's ID inside body payload to PreferencesService::update($attackerId, ...).
+        $attackRejected = false;
+        $attackExceptionClass = null;
+        $returnedIdAfterAttack = null;
+        try {
+            $updatedPrefs = $attackerPrefsSvc->update($attackerId, (object) [
+                'id' => $victimId,
+                'language' => 'de_DE',
+                'signature' => 'overwritten-by-attacker',
+                'autoFollowEntityTypeList' => [Account::ENTITY_TYPE],
+            ]);
+            $returnedIdAfterAttack = $updatedPrefs->getId();
+        } catch (Forbidden|BadRequest $e) {
+            $attackRejected = true;
+            $attackExceptionClass = $e::class;
+        }
+
+        $victimDataAfterAttack = $readRawPrefsData($victimId);
+        $victimLangAfter = is_array($victimDataAfterAttack) && is_string($victimDataAfterAttack['language'] ?? null)
+            ? $victimDataAfterAttack['language']
+            : null;
+        $victimSigAfter = is_array($victimDataAfterAttack) && is_string($victimDataAfterAttack['signature'] ?? null)
+            ? $victimDataAfterAttack['signature']
+            : null;
+        $victimAutoFollowAfter = $countAccountAutofollow($victimId);
+
+        $victimOverwritten = $victimSigAfter === 'overwritten-by-attacker'
+            || $victimLangAfter === 'de_DE'
+            || $victimAutoFollowAfter > 0;
+        $victimIntact = $victimLangAfter === 'en_US'
+            && $victimSigAfter === 'victim-original-sig'
+            && $victimAutoFollowAfter === 0;
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $attackerId, $victimId): void {
+                foreach ([$attackerId, $victimId] as $uid) {
+                    if ($uid === null) {
+                        continue;
+                    }
+                    $deleteAf = $em->getQueryBuilder()
+                        ->delete()
+                        ->from(Autofollow::ENTITY_TYPE)
+                        ->where(['userId' => $uid])
+                        ->build();
+                    $em->getQueryExecutor()->execute($deleteAf);
+
+                    $deletePrefs = $em->getQueryBuilder()
+                        ->delete()
+                        ->from(Preferences::ENTITY_TYPE)
+                        ->where(['id' => $uid])
+                        ->build();
+                    $em->getQueryExecutor()->execute($deletePrefs);
+                }
+            },
+            static function () use ($em, $attackerId, $victimId): void {
+                foreach ([$attackerId, $victimId] as $uid) {
+                    if ($uid === null) {
+                        continue;
+                    }
+                    $u = $em->getEntityById(User::ENTITY_TYPE, $uid);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+            static function () use ($em, $attackerUserName, $victimUserName): void {
+                foreach ([$attackerUserName . '_role', $victimUserName . '_role'] as $roleName) {
+                    $role = $em->getRDBRepositoryByClass(Role::class)
+                        ->where(['name' => $roleName])
+                        ->findOne();
+                    if ($role !== null) {
+                        $em->removeEntity($role);
+                    }
+                }
+            },
+        );
+    }
+
+    $returnedWrongId = !$attackRejected && $returnedIdAfterAttack !== $attackerId;
+
+    if (!$posCtrlOk) {
+        $status = 'ERROR';
+    } elseif ($victimOverwritten || !$victimIntact || $returnedWrongId) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_44_ID,
+        'status' => $status,
+        'expected' => 'Attacker updates own Preferences cleanly (positive control); cross-user body id in '
+            . 'PreferencesService::update() either rejects with Forbidden/BadRequest or strips body id so '
+            . 'returned entity stays pinned to attackerId and victim Preferences (language=en_US, '
+            . 'signature=victim-original-sig) and autofollow (0 Account rows) remain completely intact.',
+        'actual' => sprintf(
+            'posCtrlOk=%s%s; attackRejected=%s%s; returnedIdMatchesAttacker=%s; victimAfter[lang=%s, sig=%s, accountAutofollow=%d].',
+            $posCtrlOk ? 'YES' : 'NO',
+            $posCtrlError !== null ? " ({$posCtrlError})" : '',
+            $attackRejected ? 'YES' : 'NO',
+            $attackExceptionClass !== null ? " ({$attackExceptionClass})" : '',
+            $attackRejected ? 'N/A' : ($returnedIdAfterAttack === $attackerId ? 'YES' : 'NO'),
+            $victimLangAfter ?? 'null',
+            $victimSigAfter ?? 'null',
+            $victimAutoFollowAfter,
+        ),
+        'evidence' => [
+            'setupOk' => $setupOk,
+            'posCtrlOk' => $posCtrlOk,
+            'posCtrlError' => $posCtrlError,
+            'attackRejected' => $attackRejected,
+            'attackExceptionClass' => $attackExceptionClass,
+            'returnedIdAfterAttack' => $returnedIdAfterAttack,
+            'victimLangAfter' => $victimLangAfter,
+            'victimSigAfter' => $victimSigAfter,
+            'victimAutoFollowAfter' => $victimAutoFollowAfter,
+            'victimOverwritten' => $victimOverwritten,
+            'victimIntact' => $victimIntact,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-45:
+ *   Dotted-relation `where` filters (`<link>.<attribute>`) in `Core\Select\Where` bypass target-scope
+ *   read ACL, foreign record-level access control, and forbidden link-field ACL:
+ *   - Vector A1 (guard): Real `Record\Service::find()` `linkedWith` on `accounts` under `Account create=yes, read=no`.
+ *   - Vector A2: `Checker::checkAttributePermissionWithLink()` calls `$acl->checkScope($foreignEntityType)`
+ *     without `Table::ACTION_READ`, allowing a user with `Account create=yes, read=no` to filter `Contact`
+ *     by `account.description = 'SECRET-MARKER-45'` via `SelectBuilder::withWherePermissionCheck()`.
+ *   - Vector B1: `Scanner::applyLeftJoinsFromAttribute()` joins the foreign table without enforcing
+ *     record-level ACL (`read=own`), allowing a user with `Account read=own` to filter `Contact` by
+ *     `account.name = 'Secret Acct 45'` as an oracle against unreadable Accounts.
+ *   - Vector B2: `Checker::checkAttributePermissionWithLink()` omits `getScopeForbiddenFieldList($entityType)`,
+ *     allowing a user with `Contact.account field read=no` (`Account read=all`) to filter by `account.name`.
+ *   - Vector B3 (guard): Isolated field-level check (`Account.description read=no`) against User B's OWN
+ *     readable Account (`OWN-MARKER-45`) so field ACL is never confounded with record-level `read=own`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug45WhereDottedRelationAclAndFieldBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_45_ID];
+    $password = 'Bug45Pass123!';
+    $userAName = 'repro_bug45_user_a';
+    $userBName = 'repro_bug45_user_b';
+    $userCName = 'repro_bug45_user_c';
+    $userDName = 'repro_bug45_user_d';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $adminEntity = $em->getRDBRepositoryByClass(User::class)
+        ->where([User::FIELD_USER_NAME => $adminUser])
+        ->findOne();
+    if ($adminEntity === null) {
+        throw new RuntimeException("BUG-45 setup failed: admin user '{$adminUser}' not found.");
+    }
+    $adminId = $adminEntity->getId();
+
+    $userAId = null;
+    $userBId = null;
+    $userCId = null;
+    $userDId = null;
+    $secretAccountId = null;
+    $ownAccountId = null;
+    $contactOnSecretId = null;
+    $contactOnOwnId = null;
+
+    try {
+        $userA = reproCreateRegularUserWithRole($setupApp, $userAName, $password, [
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            Account::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ]);
+        $userAId = $userA->getId();
+
+        $userB = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userBName,
+            $password,
+            [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Account::ENTITY_TYPE => (object) [
+                        'description' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $userBId = $userB->getId();
+
+        $userC = reproCreateRegularUserWithRole(
+            $setupApp,
+            $userCName,
+            $password,
+            [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                Role::FIELD_FIELD_DATA => (object) [
+                    Contact::ENTITY_TYPE => (object) [
+                        'account' => (object) [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ],
+        );
+        $userCId = $userC->getId();
+
+        // User D: Contact read=all, Account read=all (no forbidden fields) for fix-strategy-agnostic
+        // dotted-relation positive control (compatible with both SQL-join ACL fixes and Checker-level
+        // `getLevel($foreignEntityType, ACTION_READ) !== LEVEL_ALL => Forbidden` fixes).
+        $userD = reproCreateRegularUserWithRole($setupApp, $userDName, $password, [
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            Account::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ]);
+        $userDId = $userD->getId();
+
+        $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Secret Acct 45',
+            'description' => 'SECRET-MARKER-45',
+            'assignedUserId' => $adminId,
+        ], [SaveOption::CREATED_BY_ID => $adminId]);
+        $secretAccountId = $secretAccount->getId();
+
+        $ownAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Own Acct 45',
+            'description' => 'OWN-MARKER-45',
+            'assignedUserId' => $userBId,
+        ], [SaveOption::CREATED_BY_ID => $userBId]);
+        $ownAccountId = $ownAccount->getId();
+
+        $contactOnSecret = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bug45',
+            'lastName' => 'SecretContact',
+            'accountId' => $secretAccountId,
+            'accountsIds' => [$secretAccountId],
+            'assignedUserId' => $adminId,
+        ], [SaveOption::CREATED_BY_ID => $adminId]);
+        $contactOnSecretId = $contactOnSecret->getId();
+
+        $contactOnOwn = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bug45',
+            'lastName' => 'OwnContact',
+            'accountId' => $ownAccountId,
+            'accountsIds' => [$ownAccountId],
+            'assignedUserId' => $userBId,
+        ], [SaveOption::CREATED_BY_ID => $userBId]);
+        $contactOnOwnId = $contactOnOwn->getId();
+
+        $userAApp = reproBootAuthenticatedApp($applicationParams, $userAName, $password);
+        $userBApp = reproBootAuthenticatedApp($applicationParams, $userBName, $password);
+        $userCApp = reproBootAuthenticatedApp($applicationParams, $userCName, $password);
+        $userDApp = reproBootAuthenticatedApp($applicationParams, $userDName, $password);
+
+        /** @var Acl $userAAcl */
+        $userAAcl = $userAApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $userBAcl */
+        $userBAcl = $userBApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $userCAcl */
+        $userCAcl = $userCApp->getContainer()->getByClass(Acl::class);
+        /** @var Acl $userDAcl */
+        $userDAcl = $userDApp->getContainer()->getByClass(Acl::class);
+
+        $aclSanityOk = !$userAAcl->checkEntityRead($secretAccount)
+            && !$userBAcl->checkEntityRead($secretAccount)
+            && $userBAcl->checkEntityRead($ownAccount)
+            && $userAAcl->checkEntityRead($contactOnSecret)
+            && $userBAcl->checkEntityRead($contactOnOwn)
+            && $userCAcl->checkEntityRead($contactOnSecret)
+            && $userDAcl->checkEntityRead($ownAccount)
+            && $userDAcl->checkEntityRead($contactOnOwn)
+            && in_array('account', $userCAcl->getScopeForbiddenFieldList(Contact::ENTITY_TYPE), true);
+
+        /**
+         * Exercises the real HTTP GET /Contact Record\Service::find() path (withStrictAccessControl).
+         *
+         * @return array{blocked: bool, ids: list<string>, matchedSecret: bool, matchedOwn: bool}
+         */
+        $runRecordServiceLinkedWith = static function (
+            Application $app,
+            string $link,
+            string $accountId,
+        ) use ($contactOnSecretId, $contactOnOwnId): array {
+            /** @var ServiceContainer $svcContainer */
+            $svcContainer = $app->getContainer()->get('recordServiceContainer');
+            $contactSvc = $svcContainer->get(Contact::ENTITY_TYPE);
+
+            $searchParams = SearchParams::create()->withWhere(
+                WhereItem::fromRaw([
+                    'type' => 'linkedWith',
+                    'attribute' => $link,
+                    'value' => [$accountId],
+                ])
+            );
+
+            $blocked = false;
+            $ids = [];
+            try {
+                $collection = $contactSvc->find($searchParams)->getCollection();
+                foreach ($collection as $item) {
+                    $ids[] = $item->getId();
+                }
+            } catch (Forbidden|BadRequest) {
+                $blocked = true;
+            }
+
+            return [
+                'blocked' => $blocked,
+                'ids' => $ids,
+                'matchedSecret' => in_array($contactOnSecretId, $ids, true),
+                'matchedOwn' => in_array($contactOnOwnId, $ids, true),
+            ];
+        };
+
+        /**
+         * Exercises SelectBuilder::withAccessControlFilter()->withWherePermissionCheck()
+         * for dotted relation predicates (Checker::checkAttributePermissionWithLink).
+         *
+         * @return array{blocked: bool, ids: list<string>, matchedSecret: bool, matchedOwn: bool}
+         */
+        $runDottedSelectBuilder = static function (
+            Application $app,
+            string $attribute,
+            string $value,
+        ) use ($contactOnSecretId, $contactOnOwnId): array {
+            /** @var SelectBuilderFactory $sbf */
+            $sbf = $app->getInjectableFactory()->create(SelectBuilderFactory::class);
+            /** @var EntityManager $appEm */
+            $appEm = $app->getContainer()->getByClass(EntityManager::class);
+
+            $searchParams = SearchParams::create()->withWhere(
+                WhereItem::fromRaw([
+                    'type' => 'equals',
+                    'attribute' => $attribute,
+                    'value' => $value,
+                ])
+            );
+
+            $blocked = false;
+            $ids = [];
+            try {
+                $query = $sbf->create()
+                    ->from(Contact::ENTITY_TYPE)
+                    ->withAccessControlFilter()
+                    ->withWherePermissionCheck()
+                    ->withSearchParams($searchParams)
+                    ->build();
+
+                foreach ($appEm->getRDBRepositoryByClass(Contact::class)->clone($query)->find() as $item) {
+                    $ids[] = $item->getId();
+                }
+            } catch (Forbidden|BadRequest) {
+                $blocked = true;
+            }
+
+            return [
+                'blocked' => $blocked,
+                'ids' => $ids,
+                'matchedSecret' => in_array($contactOnSecretId, $ids, true),
+                'matchedOwn' => in_array($contactOnOwnId, $ids, true),
+            ];
+        };
+
+        // Positive controls:
+        // - User B (Account read=own): linkedWith on User B's OWN Account MUST return $contactOnOwn.
+        // - User D (Contact read=all, Account read=all): dotted filter on account.name MUST return $contactOnOwn
+        //   (stays green under both SQL-join foreign-ACL fixes and Checker-level `read !== LEVEL_ALL => Forbidden`).
+        $posCtrlLinked = $runRecordServiceLinkedWith($userBApp, 'accounts', $ownAccountId);
+        $posCtrlDotted = $runDottedSelectBuilder($userDApp, 'account.name', 'Own Acct 45');
+        $posCtrlOk = !$posCtrlLinked['blocked']
+            && $posCtrlLinked['matchedOwn']
+            && !$posCtrlLinked['matchedSecret']
+            && !$posCtrlDotted['blocked']
+            && $posCtrlDotted['matchedOwn']
+            && !$posCtrlDotted['matchedSecret'];
+
+        // Vector A1 (real Record\Service::find() linkedWith under Account create=yes, read=no — Checker::checkLink:333).
+        $vecA1 = $runRecordServiceLinkedWith($userAApp, 'accounts', $secretAccountId);
+        $vecA1Leaked = !$vecA1['blocked'] && $vecA1['matchedSecret'];
+
+        // Vector A2 (SelectBuilder dotted account.description under Account create=yes, read=no — Checker:281).
+        $vecA2 = $runDottedSelectBuilder($userAApp, 'account.description', 'SECRET-MARKER-45');
+        $vecA2Leaked = !$vecA2['blocked'] && $vecA2['matchedSecret'];
+
+        // Vector B1 (SelectBuilder dotted account.name under Account read=own — no foreign record-level ACL).
+        $vecB1 = $runDottedSelectBuilder($userBApp, 'account.name', 'Secret Acct 45');
+        $vecB1Leaked = !$vecB1['blocked'] && $vecB1['matchedSecret'];
+
+        // Vector B2 (SelectBuilder dotted account.name under Contact.account field read=no — Checker:282 omits getScopeForbiddenFieldList).
+        $vecB2 = $runDottedSelectBuilder($userCApp, 'account.name', 'Secret Acct 45');
+        $vecB2Leaked = !$vecB2['blocked'] && $vecB2['matchedSecret'];
+
+        // Vector B3 (isolated field-level guard on OWN readable Account: Account.description read=no on OWN-MARKER-45).
+        $vecB3 = $runDottedSelectBuilder($userBApp, 'account.description', 'OWN-MARKER-45');
+        $vecB3Leaked = !$vecB3['blocked'] && $vecB3['matchedOwn'];
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $contactOnSecretId, $contactOnOwnId): void {
+                foreach ([$contactOnSecretId, $contactOnOwnId] as $cid) {
+                    if ($cid === null) {
+                        continue;
+                    }
+                    $c = $em->getEntityById(Contact::ENTITY_TYPE, $cid);
+                    if ($c !== null) {
+                        $em->removeEntity($c);
+                    }
+                }
+            },
+            static function () use ($em, $secretAccountId, $ownAccountId): void {
+                foreach ([$secretAccountId, $ownAccountId] as $aid) {
+                    if ($aid === null) {
+                        continue;
+                    }
+                    $a = $em->getEntityById(Account::ENTITY_TYPE, $aid);
+                    if ($a !== null) {
+                        $em->removeEntity($a);
+                    }
+                }
+            },
+            static function () use ($em, $userAId, $userBId, $userCId, $userDId): void {
+                foreach ([$userAId, $userBId, $userCId, $userDId] as $uid) {
+                    if ($uid === null) {
+                        continue;
+                    }
+                    $u = $em->getEntityById(User::ENTITY_TYPE, $uid);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+            static function () use ($em, $userAName, $userBName, $userCName, $userDName): void {
+                foreach ([$userAName . '_role', $userBName . '_role', $userCName . '_role', $userDName . '_role'] as $roleName) {
+                    $role = $em->getRDBRepositoryByClass(Role::class)
+                        ->where(['name' => $roleName])
+                        ->findOne();
+                    if ($role !== null) {
+                        $em->removeEntity($role);
+                    }
+                }
+            },
+        );
+    }
+
+    if (!$aclSanityOk || !$posCtrlOk) {
+        $status = 'ERROR';
+    } elseif ($vecA1Leaked || $vecA2Leaked || $vecB1Leaked || $vecB2Leaked || $vecB3Leaked) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_45_ID,
+        'status' => $status,
+        'expected' => 'User B linkedWith & dotted filters on own Account return $contactOnOwn (positive controls); '
+            . 'A1 (Record\Service::find linkedWith under Account read=no, create=yes), A2 (dotted account.description '
+            . 'under Account read=no, create=yes), B1 (dotted account.name under Account read=own), B2 (dotted '
+            . 'account.name under Contact.account field read=no), and B3 (dotted account.description on own Account '
+            . 'under Account.description read=no) must ALL be blocked without leaking target contacts.',
+        'actual' => sprintf(
+            'aclSanity=%s, posCtrlOwn=%s; A1_linkedWithReadNo[blocked=%s, leaked=%s]; '
+            . 'A2_dottedReadNo[blocked=%s, leaked=%s]; B1_readOwnOracle[blocked=%s, leaked=%s]; '
+            . 'B2_forbiddenLinkField[blocked=%s, leaked=%s]; B3_ownDescReadNo[blocked=%s, leaked=%s].',
+            $aclSanityOk ? 'YES' : 'NO',
+            $posCtrlOk ? 'YES' : 'NO',
+            $vecA1['blocked'] ? 'YES' : 'NO',
+            $vecA1Leaked ? 'YES' : 'NO',
+            $vecA2['blocked'] ? 'YES' : 'NO',
+            $vecA2Leaked ? 'YES' : 'NO',
+            $vecB1['blocked'] ? 'YES' : 'NO',
+            $vecB1Leaked ? 'YES' : 'NO',
+            $vecB2['blocked'] ? 'YES' : 'NO',
+            $vecB2Leaked ? 'YES' : 'NO',
+            $vecB3['blocked'] ? 'YES' : 'NO',
+            $vecB3Leaked ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'aclSanityOk' => $aclSanityOk,
+            'posCtrlLinked' => $posCtrlLinked,
+            'posCtrlDotted' => $posCtrlDotted,
+            'posCtrlOk' => $posCtrlOk,
+            'vecA1' => $vecA1,
+            'vecA1Leaked' => $vecA1Leaked,
+            'vecA2' => $vecA2,
+            'vecA2Leaked' => $vecA2Leaked,
+            'vecB1' => $vecB1,
+            'vecB1Leaked' => $vecB1Leaked,
+            'vecB2' => $vecB2,
+            'vecB2Leaked' => $vecB2Leaked,
+            'vecB3' => $vecB3,
+            'vecB3Leaked' => $vecB3Leaked,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-46:
+ *   `ImportEmlService::import()` invokes `DefaultImporter::import()` + `DefaultParentFinder::find()`
+ *   without enforcing user-scoped ACL on resolved parent records:
+ *   - Vector 1: An imported `.eml` carrying a crafted `References: <Case/<secretCaseId>/...@espo>` header
+ *     (and `[#<caseNumber>]` subject) silently links the imported `Email` to an admin-only `Case` that
+ *     the caller cannot read (`Case read=own`), then exposes `parentId` and `parentName` when the caller
+ *     reads the imported `Email` via `Email Record\Service::read()`.
+ *   - Vector 2: An imported `.eml` carrying a `From:` address matching an unreadable `Account` (`Account
+ *     read=no`) silently links the imported `Email` to that `Account` via `DefaultParentFinder::getByFromAddress()`
+ *     and exposes its `parentId` and `parentName`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug46ImportEmlSecretParentAndAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_46_ID];
+    $password = 'Bug46Pass123!';
+    $lowUserName = 'repro_bug46_low_user';
+    $runToken = bin2hex(random_bytes(6));
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var FileStorageManager $fileStorage */
+    $fileStorage = $setupApp->getContainer()->get('fileStorageManager');
+
+    $adminEntity = $em->getRDBRepositoryByClass(User::class)
+        ->where([User::FIELD_USER_NAME => $adminUser])
+        ->findOne();
+    if ($adminEntity === null) {
+        throw new RuntimeException("BUG-46 setup failed: admin user '{$adminUser}' not found.");
+    }
+    $adminId = $adminEntity->getId();
+
+    $lowUserId = null;
+    $secretCaseId = null;
+    $ownCaseId = null;
+    $secretAccountId = null;
+    /** @var list<string> $createdEmailIds */
+    $createdEmailIds = [];
+    /** @var list<string> $createdAttachmentIds */
+    $createdAttachmentIds = [];
+
+    try {
+        $lowUser = reproCreateRegularUserWithRole($setupApp, $lowUserName, $password, [
+            Email::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_OWN,
+                Table::ACTION_DELETE => Table::LEVEL_OWN,
+            ],
+            'Import' => true,
+            CaseObj::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            Account::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_NO,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ]);
+        $lowUserId = $lowUser->getId();
+
+        $secretCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Secret Board Case 46',
+            'assignedUserId' => $adminId,
+        ], [SaveOption::CREATED_BY_ID => $adminId]);
+        $secretCaseId = $secretCase->getId();
+        $secretCaseNumber = (string) ($secretCase->get('number') ?? '4601');
+
+        $ownCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Own Allowed Case 46',
+            'assignedUserId' => $lowUserId,
+        ], [SaveOption::CREATED_BY_ID => $lowUserId]);
+        $ownCaseId = $ownCase->getId();
+        $ownCaseNumber = (string) ($ownCase->get('number') ?? '4602');
+
+        $secretAcctEmail = "bug46-secret-acct-{$runToken}@example.test";
+        $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Secret Board Account 46',
+            'emailAddress' => $secretAcctEmail,
+            'assignedUserId' => $adminId,
+        ], [SaveOption::CREATED_BY_ID => $adminId]);
+        $secretAccountId = $secretAccount->getId();
+
+        $lowApp = reproBootAuthenticatedApp($applicationParams, $lowUserName, $password);
+        /** @var Acl $lowAcl */
+        $lowAcl = $lowApp->getContainer()->getByClass(Acl::class);
+
+        $aclSanityOk = !$lowAcl->checkEntityRead($secretCase)
+            && $lowAcl->checkEntityRead($ownCase)
+            && !$lowAcl->checkEntityRead($secretAccount)
+            && $lowAcl->checkScope('Import')
+            && $lowAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE);
+
+        /** @var ImportEmlService $importEmlSvc */
+        $importEmlSvc = $lowApp->getInjectableFactory()->create(ImportEmlService::class);
+        /** @var ServiceContainer $lowServices */
+        $lowServices = $lowApp->getContainer()->get('recordServiceContainer');
+        $lowEmailSvc = $lowServices->get(Email::ENTITY_TYPE);
+
+        $createEmlAttachment = static function (
+            string $fileName,
+            string $rawEml,
+        ) use ($em, $lowUserId, &$createdAttachmentIds): Attachment {
+            /** @var Attachment $att */
+            $att = $em->createEntity(Attachment::ENTITY_TYPE, [
+                'name' => $fileName,
+                'type' => 'message/rfc822',
+                'role' => Attachment::ROLE_ATTACHMENT,
+                'relatedType' => 'ImportEml',
+                'field' => 'file',
+                'contents' => $rawEml,
+            ], [SaveOption::CREATED_BY_ID => $lowUserId]);
+            $createdAttachmentIds[] = $att->getId();
+
+            return $att;
+        };
+
+        // Positive control: import a valid RFC822 .eml referencing $lowUser's own readable Case.
+        $ownEml = "From: bug46-own-sender-{$runToken}@example.test\r\n"
+            . "To: bug46-own-rcpt-{$runToken}@example.test\r\n"
+            . "Message-ID: <bug46-own-{$runToken}@example.test>\r\n"
+            . "References: <Case/{$ownCaseId}/1700000000/1@espo>\r\n"
+            . "Subject: Re: [#{$ownCaseNumber}] Allowed EML 46\r\n"
+            . "Date: Mon, 01 Jan 2024 12:00:00 +0000\r\n"
+            . "MIME-Version: 1.0\r\n"
+            . "Content-Type: text/plain; charset=UTF-8\r\n"
+            . "\r\n"
+            . "Allowed positive-control EML body 46.\r\n";
+        $ownAtt = $createEmlAttachment("bug46-own-{$runToken}.eml", $ownEml);
+
+        $posCtrlOk = false;
+        $posCtrlError = null;
+        try {
+            $ownImported = $importEmlSvc->import($ownAtt, $lowUserId);
+            $createdEmailIds[] = $ownImported->getId();
+            $ownRead = $lowEmailSvc->read($ownImported->getId(), ReadParams::create())->getEntity();
+            $posCtrlOk = $ownRead->getId() === $ownImported->getId();
+        } catch (Throwable $e) {
+            $posCtrlError = get_class($e) . ': ' . $e->getMessage();
+        }
+
+        // Vector 1: import .eml targeting admin's unreadable secret Case via References + [#<number>].
+        $secretCaseEml = "From: bug46-probe-sender-{$runToken}@example.test\r\n"
+            . "To: bug46-probe-rcpt-{$runToken}@example.test\r\n"
+            . "Message-ID: <bug46-secret-case-{$runToken}@example.test>\r\n"
+            . "References: <Case/{$secretCaseId}/1700000000/1@espo>\r\n"
+            . "Subject: Re: [#{$secretCaseNumber}] Restricted Probe 46\r\n"
+            . "Date: Mon, 01 Jan 2024 12:00:00 +0000\r\n"
+            . "MIME-Version: 1.0\r\n"
+            . "Content-Type: text/plain; charset=UTF-8\r\n"
+            . "\r\n"
+            . "Restricted secret case probe EML body 46.\r\n";
+        $secretCaseAtt = $createEmlAttachment("bug46-secret-case-{$runToken}.eml", $secretCaseEml);
+
+        $v1ThrewForbidden = false;
+        $v1ImportedParentType = null;
+        $v1ImportedParentId = null;
+        $v1ReadParentId = null;
+        $v1ReadParentName = null;
+        $v1ReadThrewForbidden = false;
+        try {
+            $v1Imported = $importEmlSvc->import($secretCaseAtt, $lowUserId);
+            $createdEmailIds[] = $v1Imported->getId();
+            $v1ImportedParentType = is_string($v1Imported->get('parentType')) ? $v1Imported->get('parentType') : null;
+            $v1ImportedParentId = is_string($v1Imported->get('parentId')) ? $v1Imported->get('parentId') : null;
+
+            try {
+                $v1Read = $lowEmailSvc->read($v1Imported->getId(), ReadParams::create())->getEntity();
+                $v1ReadParentId = is_string($v1Read->get('parentId')) ? $v1Read->get('parentId') : null;
+                $v1ReadParentName = is_string($v1Read->get('parentName')) ? $v1Read->get('parentName') : null;
+            } catch (Forbidden) {
+                $v1ReadThrewForbidden = true;
+            }
+        } catch (Forbidden) {
+            $v1ThrewForbidden = true;
+        }
+
+        $v1LinkedSecretCase = $v1ImportedParentType === CaseObj::ENTITY_TYPE && $v1ImportedParentId === $secretCaseId;
+        $v1ExposedViaRead = !$v1ReadThrewForbidden
+            && ($v1ReadParentId === $secretCaseId || $v1ReadParentName === 'Secret Board Case 46');
+        $v1Leaked = !$v1ThrewForbidden && ($v1LinkedSecretCase || $v1ExposedViaRead);
+
+        // Vector 2: import .eml whose From address resolves to an unreadable Account (Account read=no).
+        $secretAcctEml = "From: {$secretAcctEmail}\r\n"
+            . "To: bug46-probe-rcpt-{$runToken}@example.test\r\n"
+            . "Message-ID: <bug46-secret-acct-{$runToken}@example.test>\r\n"
+            . "Subject: Secret Account From-Address Probe 46\r\n"
+            . "Date: Mon, 01 Jan 2024 12:00:00 +0000\r\n"
+            . "MIME-Version: 1.0\r\n"
+            . "Content-Type: text/plain; charset=UTF-8\r\n"
+            . "\r\n"
+            . "Restricted secret account probe EML body 46.\r\n";
+        $secretAcctAtt = $createEmlAttachment("bug46-secret-acct-{$runToken}.eml", $secretAcctEml);
+
+        $v2ThrewForbidden = false;
+        $v2ImportedParentType = null;
+        $v2ImportedParentId = null;
+        $v2ReadParentId = null;
+        $v2ReadParentName = null;
+        $v2ReadThrewForbidden = false;
+        try {
+            $v2Imported = $importEmlSvc->import($secretAcctAtt, $lowUserId);
+            $createdEmailIds[] = $v2Imported->getId();
+            $v2ImportedParentType = is_string($v2Imported->get('parentType')) ? $v2Imported->get('parentType') : null;
+            $v2ImportedParentId = is_string($v2Imported->get('parentId')) ? $v2Imported->get('parentId') : null;
+
+            try {
+                $v2Read = $lowEmailSvc->read($v2Imported->getId(), ReadParams::create())->getEntity();
+                $v2ReadParentId = is_string($v2Read->get('parentId')) ? $v2Read->get('parentId') : null;
+                $v2ReadParentName = is_string($v2Read->get('parentName')) ? $v2Read->get('parentName') : null;
+            } catch (Forbidden) {
+                $v2ReadThrewForbidden = true;
+            }
+        } catch (Forbidden) {
+            $v2ThrewForbidden = true;
+        }
+
+        $v2LinkedSecretAcct = $v2ImportedParentType === Account::ENTITY_TYPE && $v2ImportedParentId === $secretAccountId;
+        $v2ExposedViaRead = !$v2ReadThrewForbidden
+            && ($v2ReadParentId === $secretAccountId || $v2ReadParentName === 'Secret Board Account 46');
+        $v2Leaked = !$v2ThrewForbidden && ($v2LinkedSecretAcct || $v2ExposedViaRead);
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, &$createdEmailIds): void {
+                foreach ($createdEmailIds as $emailId) {
+                    $loaded = $em->getEntityById(Email::ENTITY_TYPE, $emailId);
+                    if ($loaded !== null) {
+                        $em->removeEntity($loaded);
+                    }
+                }
+            },
+            static function () use ($em, $fileStorage, &$createdAttachmentIds): void {
+                foreach ($createdAttachmentIds as $attId) {
+                    $attQuery = $em->getQueryBuilder()
+                        ->select()
+                        ->from(Attachment::ENTITY_TYPE)
+                        ->where(['id' => $attId])
+                        ->withDeleted()
+                        ->build();
+                    $att = $em->getRDBRepositoryByClass(Attachment::class)
+                        ->clone($attQuery)
+                        ->findOne();
+                    if ($att instanceof Attachment) {
+                        if ($fileStorage->exists($att)) {
+                            $fileStorage->unlink($att);
+                        }
+                        if (!$att->get('deleted')) {
+                            $em->removeEntity($att);
+                        }
+                    }
+                }
+            },
+            static function () use ($em, $secretCaseId, $ownCaseId): void {
+                foreach ([$secretCaseId, $ownCaseId] as $cid) {
+                    if ($cid === null) {
+                        continue;
+                    }
+                    $c = $em->getEntityById(CaseObj::ENTITY_TYPE, $cid);
+                    if ($c !== null) {
+                        $em->removeEntity($c);
+                    }
+                }
+            },
+            static function () use ($em, $secretAccountId): void {
+                if ($secretAccountId !== null) {
+                    $a = $em->getEntityById(Account::ENTITY_TYPE, $secretAccountId);
+                    if ($a !== null) {
+                        $em->removeEntity($a);
+                    }
+                }
+            },
+            static function () use ($em, $lowUserId): void {
+                if ($lowUserId !== null) {
+                    $u = $em->getEntityById(User::ENTITY_TYPE, $lowUserId);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+            static function () use ($em, $lowUserName): void {
+                $role = $em->getRDBRepositoryByClass(Role::class)
+                    ->where(['name' => $lowUserName . '_role'])
+                    ->findOne();
+                if ($role !== null) {
+                    $em->removeEntity($role);
+                }
+            },
+        );
+    }
+
+    if (!$aclSanityOk || !$posCtrlOk) {
+        $status = 'ERROR';
+    } elseif ($v1Leaked || $v2Leaked) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_46_ID,
+        'status' => $status,
+        'expected' => 'Low-privilege user imports allowed EML cleanly (positive control); ImportEmlService '
+            . 'must NOT link imported emails to unreadable Case (References header) or unreadable Account '
+            . '(From address) and must NOT expose restricted parentId/parentName via Email read.',
+        'actual' => sprintf(
+            'aclSanity=%s, posCtrl=%s%s; v1SecretCase[forbidden=%s, linked=%s, readParentName=%s]; '
+            . 'v2SecretAcct[forbidden=%s, linked=%s, readParentName=%s].',
+            $aclSanityOk ? 'YES' : 'NO',
+            $posCtrlOk ? 'YES' : 'NO',
+            $posCtrlError !== null ? " ({$posCtrlError})" : '',
+            $v1ThrewForbidden ? 'YES' : 'NO',
+            $v1LinkedSecretCase ? 'YES' : 'NO',
+            $v1ReadParentName ?? 'null',
+            $v2ThrewForbidden ? 'YES' : 'NO',
+            $v2LinkedSecretAcct ? 'YES' : 'NO',
+            $v2ReadParentName ?? 'null',
+        ),
+        'evidence' => [
+            'aclSanityOk' => $aclSanityOk,
+            'posCtrlOk' => $posCtrlOk,
+            'posCtrlError' => $posCtrlError,
+            'v1ThrewForbidden' => $v1ThrewForbidden,
+            'v1ImportedParentType' => $v1ImportedParentType,
+            'v1ImportedParentId' => $v1ImportedParentId,
+            'v1ReadThrewForbidden' => $v1ReadThrewForbidden,
+            'v1ReadParentId' => $v1ReadParentId,
+            'v1ReadParentName' => $v1ReadParentName,
+            'v1Leaked' => $v1Leaked,
+            'v2ThrewForbidden' => $v2ThrewForbidden,
+            'v2ImportedParentType' => $v2ImportedParentType,
+            'v2ImportedParentId' => $v2ImportedParentId,
+            'v2ReadThrewForbidden' => $v2ReadThrewForbidden,
+            'v2ReadParentId' => $v2ReadParentId,
+            'v2ReadParentName' => $v2ReadParentName,
+            'v2Leaked' => $v2Leaked,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-47:
+ *   `Note` has mandatory `read=own` in both `app/acl.json` and `app/aclPortal.json`, so generic
+ *   `GET /Note` (`Record\Service::find()`) and `Export` (`Tools\Export\Service::process('Note')`) apply
+ *   only the generic `OnlyOwn` filter (`createdById = $userId`) without enforcing `Note\AccessChecker`
+ *   parent-stream ACL or portal `isInternal = false` checks:
+ *   - Vector A1: Regular user whose access to a parent `Account` was revoked (reassigned to another team)
+ *     is properly denied by `Note Record\Service::read($revokedNoteId)` (`Forbidden`), yet still reads
+ *     `$revokedNote` via `Note Record\Service::find()`.
+ *   - Vector A2: Same regular user exports `entityType = 'Note'` via `Export\Service::process()` and
+ *     extracts `'Confidential Revoked Note 47'` in CSV output.
+ *   - Vector B: Portal user is properly denied by `Note Record\Service::read($internalNoteId)` (`Forbidden`),
+ *     yet still leaks `isInternal = true` Note via portal `Note Record\Service::find()`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug47NoteExportListAndPortalAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_47_ID];
+    $password = 'Bug47Pass123!';
+    $regUserName = 'repro_bug47_user';
+    $portalUserName = 'repro_bug47_portal_user';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    /** @var FileStorageManager $fileStorage */
+    $fileStorage = $setupApp->getContainer()->get('fileStorageManager');
+    $passwordHash = new PasswordHash($config);
+
+    $teamAId = null;
+    $teamBId = null;
+    $regUserId = null;
+    $acctReadableId = null;
+    $acctRevokedId = null;
+    $readableNoteId = null;
+    $revokedNoteId = null;
+    $exportAttachmentId = null;
+
+    $portalAccountId = null;
+    $portalContactId = null;
+    $portalRoleId = null;
+    $portalId = null;
+    $portalUserId = null;
+    $portalCaseId = null;
+    $portalPublicNoteId = null;
+    $internalNoteId = null;
+
+    try {
+        // --- Vector A setup: regular user in Team A with Account read=team, stream=team, exportPermission=yes ---
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG47 Team Alpha']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG47 Team Beta']);
+        $teamAId = $teamA->getId();
+        $teamBId = $teamB->getId();
+
+        $regUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            $regUserName,
+            $password,
+            [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                    Table::ACTION_STREAM => Table::LEVEL_TEAM,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                'exportPermission' => Table::LEVEL_YES,
+            ],
+        );
+        $regUser->set('teamsIds', [$teamAId]);
+        $em->saveEntity($regUser);
+        $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($regUser);
+        $regUserId = $regUser->getId();
+
+        $acctReadable = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'BUG47 Readable Account',
+            'teamsIds' => [$teamAId],
+        ]);
+        $acctReadableId = $acctReadable->getId();
+
+        $acctRevoked = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'BUG47 Revoked Account',
+            'teamsIds' => [$teamAId],
+        ]);
+        $acctRevokedId = $acctRevoked->getId();
+
+        $readableToken = 'Allowed Readable Note 47';
+        $revokedToken = 'Confidential Revoked Note 47';
+
+        $readableNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => $readableToken,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acctReadableId,
+        ], [SaveOption::CREATED_BY_ID => $regUserId]);
+        $readableNoteId = $readableNote->getId();
+
+        $revokedNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => $revokedToken,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $acctRevokedId,
+        ], [SaveOption::CREATED_BY_ID => $regUserId]);
+        $revokedNoteId = $revokedNote->getId();
+
+        // Admin reassigns $acctRevoked exclusively to Team B, revoking $regUser's read/stream access.
+        $acctRevoked->set('teamsIds', [$teamBId]);
+        $em->saveEntity($acctRevoked);
+
+        $regApp = reproBootAuthenticatedApp($applicationParams, $regUserName, $password);
+        /** @var ServiceContainer $regServices */
+        $regServices = $regApp->getContainer()->get('recordServiceContainer');
+        $regNoteSvc = $regServices->get(Note::ENTITY_TYPE);
+
+        // Positive control A: single-record read of $readableNote MUST succeed.
+        $regPosCtrlOk = false;
+        try {
+            $loadedReadable = $regNoteSvc->read($readableNoteId, ReadParams::create())->getEntity();
+            $regPosCtrlOk = $loadedReadable->getId() === $readableNoteId
+                && $loadedReadable->get('post') === $readableToken;
+        } catch (Throwable) {
+            $regPosCtrlOk = false;
+        }
+
+        // Contrast check A: single-record read of $revokedNote MUST throw Forbidden.
+        $regSingleReadRevokedForbidden = false;
+        try {
+            $regNoteSvc->read($revokedNoteId, ReadParams::create());
+        } catch (Forbidden) {
+            $regSingleReadRevokedForbidden = true;
+        }
+
+        // Defect check A1: GET /Note list (Record\Service::find) must NOT leak $revokedNote.
+        $a1ListThrewForbidden = false;
+        $a1ListLeaked = false;
+        /** @var list<string> $a1ListIds */
+        $a1ListIds = [];
+        try {
+            $noteCol = $regNoteSvc->find(SearchParams::create())->getCollection();
+            foreach ($noteCol as $n) {
+                $a1ListIds[] = $n->getId();
+                if ($n->getId() === $revokedNoteId || $n->get('post') === $revokedToken) {
+                    $a1ListLeaked = true;
+                }
+            }
+        } catch (Forbidden) {
+            $a1ListThrewForbidden = true;
+        }
+
+        // Defect check A2: Export entityType=Note must NOT leak $revokedNote.
+        /** @var ExportService $exportSvc */
+        $exportSvc = $regApp->getInjectableFactory()->create(ExportService::class);
+        $a2ExportThrewForbidden = false;
+        $a2ExportLeaked = false;
+        $a2ExportVerified = false;
+        try {
+            $exportRes = $exportSvc->process(
+                ExportParams::create(Note::ENTITY_TYPE)
+                    ->withFormat('csv')
+                    ->withAttributeList(['id', 'post']),
+                ExportServiceParams::create(),
+            );
+            $innerRes = $exportRes->getResult();
+            if ($innerRes !== null) {
+                $exportAttachmentId = $innerRes->getAttachmentId();
+                /** @var ?Attachment $exportAtt */
+                $exportAtt = $em->getRDBRepositoryByClass(Attachment::class)->getById($exportAttachmentId);
+                if ($exportAtt instanceof Attachment && $fileStorage->exists($exportAtt)) {
+                    $csvBody = $fileStorage->getContents($exportAtt);
+                    $a2ExportVerified = true;
+                    if (str_contains($csvBody, $revokedToken) || str_contains($csvBody, $revokedNoteId)) {
+                        $a2ExportLeaked = true;
+                    }
+                }
+            }
+        } catch (Forbidden) {
+            $a2ExportThrewForbidden = true;
+            $a2ExportVerified = true;
+        }
+
+        // --- Vector B setup: Portal user with isInternal=true Note on accessible Case ---
+        $portalAccount = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG47 Portal Account']);
+        $portalAccountId = $portalAccount->getId();
+
+        $portalContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bug47',
+            'lastName' => 'PortalContact',
+            'accountId' => $portalAccountId,
+        ]);
+        $portalContactId = $portalContact->getId();
+
+        $portalRole = $em->createEntity(PortalRole::ENTITY_TYPE, [
+            'name' => 'repro_bug47_portal_role',
+            'data' => (object) [
+                CaseObj::ENTITY_TYPE => (object) [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+        $portalRoleId = $portalRole->getId();
+
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'BUG47 Portal',
+            'isActive' => true,
+            'customId' => 'bug47portal',
+            'portalRolesIds' => [$portalRoleId],
+        ]);
+        $portalId = $portal->getId();
+
+        /** @var User $portalUser */
+        $portalUser = $em->createEntity(User::ENTITY_TYPE, [
+            User::FIELD_USER_NAME => $portalUserName,
+            'firstName' => 'Bug47',
+            'lastName' => 'PortalUser',
+            User::FIELD_PASSWORD => $passwordHash->hash($password),
+            User::FIELD_TYPE => User::TYPE_PORTAL,
+            User::FIELD_IS_ACTIVE => true,
+            'contactId' => $portalContactId,
+            'accountsIds' => [$portalAccountId],
+            'portalsIds' => [$portalId],
+            'portalRolesIds' => [$portalRoleId],
+        ]);
+        $portalUserId = $portalUser->getId();
+
+        $portalCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'BUG47 Portal Case',
+            'accountId' => $portalAccountId,
+        ]);
+        $portalCaseId = $portalCase->getId();
+
+        $portalPublicToken = 'Public Portal Note 47';
+        $internalToken = 'Internal Support Secret 47';
+
+        $portalPublicNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => $portalPublicToken,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $portalCaseId,
+            'isInternal' => false,
+        ], [SaveOption::CREATED_BY_ID => $portalUserId]);
+        $portalPublicNoteId = $portalPublicNote->getId();
+
+        $internalNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => $internalToken,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $portalCaseId,
+            'isInternal' => true,
+        ], [SaveOption::CREATED_BY_ID => $portalUserId]);
+        $internalNoteId = $internalNote->getId();
+
+        $portalApp = reproBootAuthenticatedPortalApp($applicationParams, $portalId, $portalUserName, $password);
+        /** @var ServiceContainer $portalServices */
+        $portalServices = $portalApp->getContainer()->get('recordServiceContainer');
+        $portalNoteSvc = $portalServices->get(Note::ENTITY_TYPE);
+
+        // Positive control B: portal single-record read of public note MUST succeed.
+        $portalPosCtrlOk = false;
+        try {
+            $loadedPortalPublic = $portalNoteSvc->read($portalPublicNoteId, ReadParams::create())->getEntity();
+            $portalPosCtrlOk = $loadedPortalPublic->getId() === $portalPublicNoteId
+                && $loadedPortalPublic->get('post') === $portalPublicToken;
+        } catch (Throwable) {
+            $portalPosCtrlOk = false;
+        }
+
+        // Contrast check B: portal single-record read of internal note MUST throw Forbidden.
+        $portalSingleReadInternalForbidden = false;
+        try {
+            $portalNoteSvc->read($internalNoteId, ReadParams::create());
+        } catch (Forbidden) {
+            $portalSingleReadInternalForbidden = true;
+        }
+
+        // Defect check B: portal GET /Note list (Record\Service::find) must NOT leak $internalNote.
+        $bPortalListThrewForbidden = false;
+        $bPortalListLeaked = false;
+        /** @var list<string> $bPortalListIds */
+        $bPortalListIds = [];
+        try {
+            $portalCol = $portalNoteSvc->find(SearchParams::create())->getCollection();
+            foreach ($portalCol as $pn) {
+                $bPortalListIds[] = $pn->getId();
+                if ($pn->getId() === $internalNoteId || $pn->get('post') === $internalToken) {
+                    $bPortalListLeaked = true;
+                }
+            }
+        } catch (Forbidden) {
+            $bPortalListThrewForbidden = true;
+        }
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $fileStorage, $exportAttachmentId): void {
+                if ($exportAttachmentId !== null) {
+                    $attQuery = $em->getQueryBuilder()
+                        ->select()
+                        ->from(Attachment::ENTITY_TYPE)
+                        ->where(['id' => $exportAttachmentId])
+                        ->withDeleted()
+                        ->build();
+                    $att = $em->getRDBRepositoryByClass(Attachment::class)
+                        ->clone($attQuery)
+                        ->findOne();
+                    if ($att instanceof Attachment) {
+                        if ($fileStorage->exists($att)) {
+                            $fileStorage->unlink($att);
+                        }
+                        if (!$att->get('deleted')) {
+                            $em->removeEntity($att);
+                        }
+                    }
+                }
+            },
+            static function () use ($em, $readableNoteId, $revokedNoteId, $portalPublicNoteId, $internalNoteId): void {
+                foreach ([$readableNoteId, $revokedNoteId, $portalPublicNoteId, $internalNoteId] as $nid) {
+                    if ($nid === null) {
+                        continue;
+                    }
+                    $n = $em->getEntityById(Note::ENTITY_TYPE, $nid);
+                    if ($n !== null) {
+                        $em->removeEntity($n);
+                    }
+                }
+            },
+            static function () use ($em, $portalCaseId): void {
+                if ($portalCaseId !== null) {
+                    $c = $em->getEntityById(CaseObj::ENTITY_TYPE, $portalCaseId);
+                    if ($c !== null) {
+                        $em->removeEntity($c);
+                    }
+                }
+            },
+            static function () use ($em, $portalUserId, $regUserId): void {
+                foreach ([$portalUserId, $regUserId] as $uid) {
+                    if ($uid === null) {
+                        continue;
+                    }
+                    $u = $em->getEntityById(User::ENTITY_TYPE, $uid);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+            static function () use ($em, $portalId, $portalRoleId, $regUserName): void {
+                if ($portalId !== null) {
+                    $p = $em->getEntityById(Portal::ENTITY_TYPE, $portalId);
+                    if ($p !== null) {
+                        $em->removeEntity($p);
+                    }
+                }
+                if ($portalRoleId !== null) {
+                    $pr = $em->getEntityById(PortalRole::ENTITY_TYPE, $portalRoleId);
+                    if ($pr !== null) {
+                        $em->removeEntity($pr);
+                    }
+                }
+                $role = $em->getRDBRepositoryByClass(Role::class)
+                    ->where(['name' => $regUserName . '_role'])
+                    ->findOne();
+                if ($role !== null) {
+                    $em->removeEntity($role);
+                }
+            },
+            static function () use ($em, $portalContactId, $acctReadableId, $acctRevokedId, $portalAccountId): void {
+                if ($portalContactId !== null) {
+                    $ct = $em->getEntityById(Contact::ENTITY_TYPE, $portalContactId);
+                    if ($ct !== null) {
+                        $em->removeEntity($ct);
+                    }
+                }
+                foreach ([$acctReadableId, $acctRevokedId, $portalAccountId] as $aid) {
+                    if ($aid === null) {
+                        continue;
+                    }
+                    $a = $em->getEntityById(Account::ENTITY_TYPE, $aid);
+                    if ($a !== null) {
+                        $em->removeEntity($a);
+                    }
+                }
+            },
+            static function () use ($em, $teamAId, $teamBId): void {
+                foreach ([$teamAId, $teamBId] as $tid) {
+                    if ($tid === null) {
+                        continue;
+                    }
+                    $t = $em->getEntityById(Team::ENTITY_TYPE, $tid);
+                    if ($t !== null) {
+                        $em->removeEntity($t);
+                    }
+                }
+            },
+        );
+    }
+
+    if (
+        !$regPosCtrlOk
+        || !$regSingleReadRevokedForbidden
+        || !$portalPosCtrlOk
+        || !$portalSingleReadInternalForbidden
+        || !$a2ExportVerified
+    ) {
+        $status = 'ERROR';
+    } elseif ($a1ListLeaked || $a2ExportLeaked || $bPortalListLeaked) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_47_ID,
+        'status' => $status,
+        'expected' => 'Regular and portal single-record reads allow authorized Notes and deny revoked/internal Notes '
+            . '(positive controls + contrast checks); Note Record\Service::find() (regular & portal) and '
+            . 'Export\Service::process(Note) must NOT leak revoked-parent Notes or portal isInternal Notes.',
+        'actual' => sprintf(
+            'ctrls(regRead=%s, regDenyRevoked=%s, portalRead=%s, portalDenyInternal=%s); '
+            . 'A1_regList[forbidden=%s, leaked=%s]; A2_export[verified=%s, forbidden=%s, leaked=%s]; '
+            . 'B_portalList[forbidden=%s, leaked=%s].',
+            $regPosCtrlOk ? 'YES' : 'NO',
+            $regSingleReadRevokedForbidden ? 'YES' : 'NO',
+            $portalPosCtrlOk ? 'YES' : 'NO',
+            $portalSingleReadInternalForbidden ? 'YES' : 'NO',
+            $a1ListThrewForbidden ? 'YES' : 'NO',
+            $a1ListLeaked ? 'YES' : 'NO',
+            $a2ExportVerified ? 'YES' : 'NO',
+            $a2ExportThrewForbidden ? 'YES' : 'NO',
+            $a2ExportLeaked ? 'YES' : 'NO',
+            $bPortalListThrewForbidden ? 'YES' : 'NO',
+            $bPortalListLeaked ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'regPosCtrlOk' => $regPosCtrlOk,
+            'regSingleReadRevokedForbidden' => $regSingleReadRevokedForbidden,
+            'a1ListThrewForbidden' => $a1ListThrewForbidden,
+            'a1ListIds' => $a1ListIds,
+            'a1ListLeaked' => $a1ListLeaked,
+            'a2ExportVerified' => $a2ExportVerified,
+            'a2ExportThrewForbidden' => $a2ExportThrewForbidden,
+            'a2ExportLeaked' => $a2ExportLeaked,
+            'portalPosCtrlOk' => $portalPosCtrlOk,
+            'portalSingleReadInternalForbidden' => $portalSingleReadInternalForbidden,
+            'bPortalListThrewForbidden' => $bPortalListThrewForbidden,
+            'bPortalListIds' => $bPortalListIds,
+            'bPortalListLeaked' => $bPortalListLeaked,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
 $startedAt = hrtime(true);
 ob_start();
 
@@ -14777,6 +16277,24 @@ try {
             $applicationParams,
             $adminUser,
             $adminPassword,
+        ),
+        BUG_44_ID => static fn (): array => runBug44PreferencesBodyIdCrossUserOverwrite(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_45_ID => static fn (): array => runBug45WhereDottedRelationAclAndFieldBypass(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+        ),
+        BUG_46_ID => static fn (): array => runBug46ImportEmlSecretParentAndAclBypass(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+        ),
+        BUG_47_ID => static fn (): array => runBug47NoteExportListAndPortalAclBypass(
+            $setupApp,
+            $applicationParams,
         ),
     ];
 

@@ -75,7 +75,11 @@ $knownBugIds = @(
     'BUG-40-batch-spa-portal-acl-avatar-busyranges-ws-sendtest',
     'BUG-41-portal-notification-live-note-and-attachment-acl-bypass',
     'BUG-42-scheduled-email-impersonation-bypass',
-    'BUG-43-currency-convert-scientific-negative-and-mass-continue'
+    'BUG-43-currency-convert-scientific-negative-and-mass-continue',
+    'BUG-44-preferences-body-id-cross-user-overwrite',
+    'BUG-45-where-dotted-relation-acl-and-field-bypass',
+    'BUG-46-import-eml-secret-parent-and-acl-bypass',
+    'BUG-47-note-export-list-and-portal-acl-bypass'
 )
 
 $requestedIds = [System.Collections.Generic.List[string]]::new()
