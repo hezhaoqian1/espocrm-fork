@@ -44,6 +44,8 @@ use Symfony\Component\Process\PhpExecutableFinder;
 
 use Exception;
 use RuntimeException;
+use SplObjectStorage;
+use stdClass;
 
 class Pusher implements WampServerInterface
 {
@@ -62,6 +64,13 @@ class Pusher implements WampServerInterface
     protected $connections = [];
     /** @var array<string, Topic<object>> */
     protected $topicHash = [];
+    /** @var array<string, array<string, true>> */
+    private array $topicIdConnectionIdMap = [];
+    /** @var array<string, array<string, int>> */
+    private array $pendingSubscriptionMap = [];
+    private int $pendingSubscriptionSeq = 0;
+    /** @var array<string, ConnectionInterface> */
+    private array $pendingOpenConnections = [];
     private string $phpExecutablePath;
 
     /**
@@ -100,19 +109,28 @@ class Pusher implements WampServerInterface
         $topicId = $topic->getId();
 
         if (!$topicId) {
+            $this->removeFromTopic($topic, $conn);
+
             return;
         }
 
         if (!$this->isTopicAllowed($topicId)) {
+            $this->removeFromTopic($topic, $conn);
+
             return;
         }
 
-        /** @var string $connectionId */
-        $connectionId = $conn->resourceId ?? throw new RuntimeException();
+        $connectionId = $this->normalizeConnectionId($conn);
+
+        if ($connectionId === '') {
+            throw new RuntimeException();
+        }
 
         $userId = $this->getUserIdByConnection($conn);
 
         if (!$userId) {
+            $this->removeFromTopic($topic, $conn);
+
             return;
         }
 
@@ -123,26 +141,51 @@ class Pusher implements WampServerInterface
         $checkCommand = $this->getAccessCheckCommandForTopic($conn, $topic);
 
         if ($checkCommand) {
+            $this->removeFromTopic($topic, $conn, detachSubscription: false);
+            $token = ++$this->pendingSubscriptionSeq;
+            $this->pendingSubscriptionMap[$connectionId][$topicId] = $token;
+
             $checkCommand = $checkCommand . ' 2>&1';
 
-            $process = new Process($checkCommand);
-            $process->start();
+            $this->runCommandAsync(
+                $checkCommand,
+                function ($exitCode) use ($conn, $topic, $connectionId, $topicId, $userId, $token): void {
+                    $isMatchingPending = ($this->pendingSubscriptionMap[$connectionId][$topicId] ?? null) === $token;
 
-            $process->on('exit', function ($exitCode) use ($topic, $connectionId, $topicId, $userId) {
-                if ($exitCode !== 0) {
-                    if ($this->isDebugMode) {
-                        $this->log("$connectionId: check access failed for topic $topicId for user $userId");
+                    if ($isMatchingPending) {
+                        unset($this->pendingSubscriptionMap[$connectionId][$topicId]);
+
+                        if (empty($this->pendingSubscriptionMap[$connectionId])) {
+                            unset($this->pendingSubscriptionMap[$connectionId]);
+                        }
                     }
 
-                    return;
-                }
+                    if (
+                        !$isMatchingPending ||
+                        ($this->connections[$connectionId] ?? null) !== $conn ||
+                        ($this->connectionIdUserIdMap[$connectionId] ?? null) !== $userId
+                    ) {
+                        return;
+                    }
 
-                if ($this->isDebugMode) {
-                    $this->log("$connectionId: check access succeed for topic $topicId for user $userId");
-                }
+                    if ($exitCode !== 0) {
+                        $this->removeFromTopic($topic, $conn);
 
-                $this->addTopicForUser($connectionId, $topic, $userId);
-            });
+                        if ($this->isDebugMode) {
+                            $this->log("$connectionId: check access failed for topic $topicId for user $userId");
+                        }
+
+                        return;
+                    }
+
+                    if ($this->isDebugMode) {
+                        $this->log("$connectionId: check access succeed for topic $topicId for user $userId");
+                    }
+
+                    $this->addToTopic($topic, $conn);
+                    $this->addTopicForUser($connectionId, $topic, $userId);
+                }
+            );
 
             return;
         }
@@ -157,17 +200,33 @@ class Pusher implements WampServerInterface
     public function onUnSubscribe(ConnectionInterface $conn, $topic)
     {
         $topicId = $topic->getId();
+        $this->removeFromTopic($topic, $conn);
 
         if (!$topicId) {
             return;
         }
 
-        if (!$this->isTopicAllowed($topicId)) {
+        $connectionId = $this->normalizeConnectionId($conn);
+
+        if ($connectionId === '') {
+            throw new RuntimeException();
+        }
+
+        if (($this->connections[$connectionId] ?? null) !== $conn) {
             return;
         }
 
-        /** @var string $connectionId */
-        $connectionId = $conn->resourceId ?? throw new RuntimeException();
+        unset($this->pendingSubscriptionMap[$connectionId][$topicId]);
+
+        if (empty($this->pendingSubscriptionMap[$connectionId])) {
+            unset($this->pendingSubscriptionMap[$connectionId]);
+        }
+
+        $this->removeTopicConnection($topicId, $connectionId);
+
+        if (!$this->isTopicAllowed($topicId)) {
+            return;
+        }
 
         $userId = $this->getUserIdByConnection($conn);
 
@@ -303,7 +362,15 @@ class Pusher implements WampServerInterface
      */
     private function getUserIdByConnection(ConnectionInterface $conn)
     {
-        $connectionId = $conn->resourceId ?? '';
+        $connectionId = $this->normalizeConnectionId($conn);
+
+        if ($connectionId === '') {
+            return null;
+        }
+
+        if (($this->connections[$connectionId] ?? null) !== $conn) {
+            return null;
+        }
 
         if (!isset($this->connectionIdUserIdMap[$connectionId])) {
             return null;
@@ -318,8 +385,7 @@ class Pusher implements WampServerInterface
      */
     private function subscribeUser(ConnectionInterface $conn, $userId)
     {
-        /** @var string $resourceId */
-        $resourceId = $conn->resourceId ?? '';
+        $resourceId = $this->normalizeConnectionId($conn);
 
         $this->connectionIdUserIdMap[$resourceId] = $userId;
 
@@ -344,7 +410,7 @@ class Pusher implements WampServerInterface
      */
     private function unsubscribeUser(ConnectionInterface $conn, $userId)
     {
-        $resourceId = $conn->resourceId ?? '';
+        $resourceId = $this->normalizeConnectionId($conn);
 
         unset($this->connectionIdUserIdMap[$resourceId]);
 
@@ -354,6 +420,10 @@ class Pusher implements WampServerInterface
             if ($index !== false) {
                 unset($this->userIdConnectionIdListMap[$userId][$index]);
                 $this->userIdConnectionIdListMap[$userId] = array_values($this->userIdConnectionIdListMap[$userId]);
+
+                if ($this->userIdConnectionIdListMap[$userId] === []) {
+                    unset($this->userIdConnectionIdListMap[$userId]);
+                }
             }
         }
 
@@ -367,10 +437,10 @@ class Pusher implements WampServerInterface
      */
     public function onOpen(ConnectionInterface $conn)
     {
-        if ($this->isDebugMode) {
-            $resourceId = $conn->resourceId ?? '';
+        $connectionId = $this->normalizeConnectionId($conn);
 
-            $this->log("$resourceId: open");
+        if ($this->isDebugMode) {
+            $this->log("$connectionId: open");
         }
 
         /** @var RequestInterface $httpRequest */
@@ -380,7 +450,12 @@ class Pusher implements WampServerInterface
 
         $params = Query::parse($query ?: '');
 
-        if (empty($params['userId']) || empty($params['authToken'])) {
+        if (
+            empty($params['userId']) ||
+            empty($params['authToken']) ||
+            !is_string($params['userId']) ||
+            !is_string($params['authToken'])
+        ) {
             $this->closeConnection($conn);
 
             return;
@@ -389,28 +464,40 @@ class Pusher implements WampServerInterface
         $authToken = preg_replace('/[^a-zA-Z0-9\-]+/', '', $params['authToken']);
         $userId = preg_replace('/[^a-zA-Z0-9\-]+/', '', $params['userId']);
 
-        if (!$authToken || !$userId) {
+        if (!$authToken || !$userId || $connectionId === '') {
             $this->closeConnection($conn);
 
             return;
         }
 
+        $this->pendingOpenConnections[$connectionId] = $conn;
+
         $command = "$this->phpExecutablePath command.php AuthTokenCheck $authToken $userId 2>&1";
 
-        $process = new Process($command);
-        $process->start();
+        $this->runCommandAsync(
+            $command,
+            function ($exitCode) use ($conn, $userId, $connectionId): void {
+                $isStillPending = ($this->pendingOpenConnections[$connectionId] ?? null) === $conn;
 
-        $process->on('exit', function ($exitCode) use ($conn, $userId) {
-            if ($exitCode !== 0) {
-                $this->closeConnection($conn);
+                if ($isStillPending) {
+                    unset($this->pendingOpenConnections[$connectionId]);
+                }
 
-                return;
+                if (!$isStillPending) {
+                    return;
+                }
+
+                if ($exitCode !== 0) {
+                    $this->closeConnection($conn);
+
+                    return;
+                }
+
+                $this->subscribeUser($conn, $userId);
+
+                $this->sendWelcome($conn);
             }
-
-            $this->subscribeUser($conn, $userId);
-
-            $this->sendWelcome($conn);
-        });
+        );
     }
 
     /**
@@ -418,11 +505,7 @@ class Pusher implements WampServerInterface
      */
     private function closeConnection(ConnectionInterface $conn)
     {
-        $userId = $this->getUserIdByConnection($conn);
-
-        if ($userId) {
-            $this->unsubscribeUser($conn, $userId);
-        }
+        $this->cleanupConnection($conn);
 
         $conn->close();
     }
@@ -432,10 +515,29 @@ class Pusher implements WampServerInterface
      */
     public function onClose(ConnectionInterface $conn)
     {
-        $connectionId = $conn->resourceId ?? '';
+        $connectionId = $this->normalizeConnectionId($conn);
 
         if ($this->isDebugMode) {
             $this->log("$connectionId: close");
+        }
+
+        $this->cleanupConnection($conn);
+    }
+
+    private function cleanupConnection(ConnectionInterface $conn): void
+    {
+        $connectionId = $this->normalizeConnectionId($conn);
+
+        if ($connectionId === '') {
+            return;
+        }
+
+        if (($this->pendingOpenConnections[$connectionId] ?? null) === $conn) {
+            unset($this->pendingOpenConnections[$connectionId]);
+        }
+
+        if (($this->connections[$connectionId] ?? null) !== $conn) {
+            return;
         }
 
         $userId = $this->getUserIdByConnection($conn);
@@ -444,7 +546,15 @@ class Pusher implements WampServerInterface
             $this->unsubscribeUser($conn, $userId);
         }
 
-        unset($this->connections[$connectionId]);
+        foreach ($this->connectionIdTopicIdListMap[$connectionId] ?? [] as $topicId) {
+            $this->removeTopicConnection($topicId, $connectionId);
+        }
+
+        unset(
+            $this->connections[$connectionId],
+            $this->connectionIdTopicIdListMap[$connectionId],
+            $this->pendingSubscriptionMap[$connectionId],
+        );
     }
 
     /**
@@ -492,14 +602,14 @@ class Pusher implements WampServerInterface
     {
         $data = json_decode($message);
 
-        if (!property_exists($data, 'topicId')) {
+        if (!$data instanceof stdClass || !property_exists($data, 'topicId')) {
             return;
         }
 
         $userId = $data->userId ?? null;
         $topicId = $data->topicId ?? null;
 
-        if (!$topicId) {
+        if (!is_string($topicId) || $topicId === '') {
             return;
         }
 
@@ -507,7 +617,7 @@ class Pusher implements WampServerInterface
             return;
         }
 
-        if ($userId) {
+        if (is_string($userId) && $userId !== '') {
             foreach ($this->getConnectionIdListByUserId($userId) as $connectionId) {
                 if (!isset($this->connections[$connectionId])) {
                     continue;
@@ -520,7 +630,7 @@ class Pusher implements WampServerInterface
                 /** @var WampConnection $connection */
                 $connection = $this->connections[$connectionId];
 
-                if (in_array($topicId, $this->connectionIdTopicIdListMap[$connectionId])) {
+                if (in_array($topicId, $this->connectionIdTopicIdListMap[$connectionId], true)) {
                     if ($this->isDebugMode) {
                         $this->log("send $topicId for connection $connectionId");
                     }
@@ -536,19 +646,135 @@ class Pusher implements WampServerInterface
             return;
         }
 
-        $topic = $this->topicHash[$topicId] ?? null;
+        $subscriberIds = array_keys($this->topicIdConnectionIdMap[$topicId] ?? []);
 
-        if ($topic) {
-            $topic->broadcast($data);
+        if ($subscriberIds !== []) {
+            foreach ($subscriberIds as $connectionId) {
+                $connection = $this->connections[$connectionId] ?? null;
+
+                if (
+                    !$connection instanceof ConnectionInterface ||
+                    !isset($this->connectionIdTopicIdListMap[$connectionId]) ||
+                    !in_array($topicId, $this->connectionIdTopicIdListMap[$connectionId], true)
+                ) {
+                    $this->removeTopicConnection($topicId, $connectionId);
+
+                    continue;
+                }
+
+                if ($connection instanceof WampConnection) {
+                    $connection->event($topicId, $data);
+                }
+            }
 
             if ($this->isDebugMode) {
                 $this->log("send $topicId to all");
             }
         }
 
+        $topic = $this->topicHash[$topicId] ?? null;
+
+        if ($topic) {
+            $unauthorizedList = [];
+
+            foreach ($topic as $connection) {
+                if (!$connection instanceof ConnectionInterface) {
+                    continue;
+                }
+
+                $connectionId = $this->normalizeConnectionId($connection);
+
+                if (
+                    $connectionId === '' ||
+                    ($this->connections[$connectionId] ?? null) !== $connection ||
+                    !isset($this->topicIdConnectionIdMap[$topicId][$connectionId])
+                ) {
+                    $unauthorizedList[] = $connection;
+                }
+            }
+
+            foreach ($unauthorizedList as $unauthorizedConnection) {
+                $this->removeFromTopic($topic, $unauthorizedConnection);
+            }
+        }
+
         if ($this->isDebugMode) {
             $this->log("message $topicId for all");
         }
+    }
+
+    /**
+     * @param Topic<object> $topic
+     */
+    private function removeFromTopic(
+        Topic $topic,
+        ConnectionInterface $conn,
+        bool $detachSubscription = true
+    ): void {
+        if ($conn instanceof WampConnection) {
+            $topic->remove($conn);
+
+            if (
+                $detachSubscription &&
+                isset($conn->WAMP) &&
+                isset($conn->WAMP->subscriptions) &&
+                $conn->WAMP->subscriptions instanceof SplObjectStorage
+            ) {
+                $conn->WAMP->subscriptions->detach($topic);
+            }
+        }
+    }
+
+    /**
+     * @param Topic<object> $topic
+     */
+    private function addToTopic(Topic $topic, ConnectionInterface $conn): void
+    {
+        if ($conn instanceof WampConnection) {
+            $topic->add($conn);
+
+            if (
+                isset($conn->WAMP) &&
+                isset($conn->WAMP->subscriptions) &&
+                $conn->WAMP->subscriptions instanceof SplObjectStorage
+            ) {
+                $conn->WAMP->subscriptions->attach($topic);
+            }
+        }
+    }
+
+    private function removeTopicConnection(string $topicId, string $connectionId): void
+    {
+        unset($this->topicIdConnectionIdMap[$topicId][$connectionId]);
+
+        if (empty($this->topicIdConnectionIdMap[$topicId])) {
+            unset(
+                $this->topicIdConnectionIdMap[$topicId],
+                $this->topicHash[$topicId],
+            );
+        }
+    }
+
+    private function normalizeConnectionId(ConnectionInterface $conn): string
+    {
+        $resourceId = $conn->resourceId ?? null;
+
+        if (is_int($resourceId) || is_string($resourceId)) {
+            return (string) $resourceId;
+        }
+
+        return '';
+    }
+
+    /**
+     * @param callable(?int): void $onExit
+     */
+    protected function runCommandAsync(string $command, callable $onExit): void
+    {
+        $process = new Process($command);
+        $process->start();
+
+        $process->on('exit', $onExit);
     }
 
     private function log(string $msg): void
@@ -564,7 +790,11 @@ class Pusher implements WampServerInterface
             return;
         }
 
-        if (!in_array($topicId, $this->connectionIdTopicIdListMap[$connectionId])) {
+        if (!isset($this->connectionIdTopicIdListMap[$connectionId])) {
+            $this->connectionIdTopicIdListMap[$connectionId] = [];
+        }
+
+        if (!in_array($topicId, $this->connectionIdTopicIdListMap[$connectionId], true)) {
             if ($this->isDebugMode) {
                 $this->log("$connectionId: add topic $topicId for user $userId");
             }
@@ -572,6 +802,7 @@ class Pusher implements WampServerInterface
             $this->connectionIdTopicIdListMap[$connectionId][] = $topicId;
         }
 
+        $this->topicIdConnectionIdMap[$topicId][$connectionId] = true;
         $this->topicHash[$topicId] = $topic;
     }
 

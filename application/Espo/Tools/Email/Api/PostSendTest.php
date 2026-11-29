@@ -43,6 +43,7 @@ use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\SmtpParams;
 use Espo\Core\Utils\Security\HostCheck;
 use Espo\Entities\Email;
+use Espo\Entities\User;
 use Espo\Tools\Email\SendService;
 use Espo\Tools\Email\TestSendData;
 
@@ -56,6 +57,7 @@ class PostSendTest implements Action
         private Acl $acl,
         private HostCheck $hostCheck,
         private AddressUtil $addressUtil,
+        private ?User $user = null,
     ) {}
 
     /**
@@ -67,7 +69,7 @@ class PostSendTest implements Action
      */
     public function process(Request $request): Response
     {
-        if (!$this->acl->checkScope(Email::ENTITY_TYPE)) {
+        if ($this->user?->isPortal() || !$this->acl->checkScope(Email::ENTITY_TYPE)) {
             throw new Forbidden();
         }
 
@@ -99,12 +101,56 @@ class PostSendTest implements Action
             throw new BadRequest("No `emailAddress`.");
         }
 
+        if ($type !== null && !is_string($type)) {
+            throw new BadRequest("Bad `type`.");
+        }
+
+        if ($id !== null && !is_string($id)) {
+            throw new BadRequest("Bad `id`.");
+        }
+
+        if ($userId !== null && !is_string($userId)) {
+            throw new BadRequest("Bad `userId`.");
+        }
+
+        if ($auth !== null && !is_bool($auth)) {
+            throw new BadRequest("Bad `auth`.");
+        }
+
+        if ($username !== null && !is_string($username)) {
+            throw new BadRequest("Bad `username`.");
+        }
+
+        if ($password !== null && !is_string($password)) {
+            throw new BadRequest("Bad `password`.");
+        }
+
+        if ($authMechanism !== null && !is_string($authMechanism)) {
+            throw new BadRequest("Bad `authMechanism`.");
+        }
+
+        if ($security !== null && !is_string($security)) {
+            throw new BadRequest("Bad `security`.");
+        }
+
+        if ($fromAddress !== null && !is_string($fromAddress)) {
+            throw new BadRequest("Bad `fromAddress`.");
+        }
+
+        if ($fromName !== null && !is_string($fromName)) {
+            throw new BadRequest("Bad `fromName`.");
+        }
+
+        $testSendData = new TestSendData($emailAddress, $type, $id, $userId);
+
+        $this->sendService->checkSendTestEmailAccess($testSendData);
+
         $smtpParams = SmtpParams
             ::create($server, $port)
             ->withSecurity($security)
             ->withFromName($fromName)
             ->withFromAddress($fromAddress)
-            ->withAuth($auth);
+            ->withAuth((bool) ($auth ?? false));
 
         if ($auth) {
             $smtpParams = $smtpParams
@@ -120,9 +166,7 @@ class PostSendTest implements Action
             throw new Forbidden("Not allowed internal host.");
         }
 
-        $data = new TestSendData($emailAddress, $type, $id, $userId);
-
-        $this->sendService->sendTestEmail($smtpParams, $data);
+        $this->sendService->sendTestEmail($smtpParams, $testSendData);
 
         return ResponseComposer::json(true);
     }

@@ -668,7 +668,7 @@ class AclManager
             return false;
         }
 
-        if ($permission === Table::LEVEL_YES) {
+        if ($permission === Table::LEVEL_YES || $permission === Table::LEVEL_ALL) {
             return true;
         }
 
@@ -678,12 +678,10 @@ class AclManager
             /** @var \Espo\Repositories\User $userRepository */
             $userRepository = $this->entityManager->getRepository(User::ENTITY_TYPE);
 
-            if (!$userRepository->checkBelongsToAnyOfTeams($userId, $teamIdList)) {
-                return false;
-            }
+            return $userRepository->checkBelongsToAnyOfTeams($userId, $teamIdList);
         }
 
-        return true;
+        return false;
     }
 
     /**

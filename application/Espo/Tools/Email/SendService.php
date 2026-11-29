@@ -407,6 +407,25 @@ class SendService
 
     /**
      * @throws Forbidden
+     * @throws NotFound
+     */
+    public function checkSendTestEmailAccess(TestSendData $data): void
+    {
+        $userId = $data->getUserId();
+
+        if (
+            $userId &&
+            $userId !== $this->user->getId() &&
+            !$this->user->isEffectiveAdmin()
+        ) {
+            throw new Forbidden();
+        }
+
+        $this->assertSendTestEmailAccess($data->getType(), $data->getId());
+    }
+
+    /**
+     * @throws Forbidden
      * @throws Error
      * @throws NotFound
      * @throws NoSmtp
@@ -418,18 +437,20 @@ class SendService
         $type = $data->getType();
         $id = $data->getId();
 
-        if ($params->getPassword() === null) {
-            $params = $params->withPassword(
-                $this->obtainSendTestEmailPassword($type, $id)
-            );
-        }
-
         if (
             $userId &&
             $userId !== $this->user->getId() &&
             !$this->user->isEffectiveAdmin()
         ) {
             throw new Forbidden();
+        }
+
+        $emailAccount = $this->assertSendTestEmailAccess($type, $id);
+
+        if ($params->getPassword() === null) {
+            $params = $params->withPassword(
+                $this->obtainSendTestEmailPassword($type, $id)
+            );
         }
 
         /** @var ?User $user */
@@ -452,9 +473,6 @@ class SendService
         $handlerClassName = null;
 
         if ($type === 'emailAccount' && $id) {
-            /** @var ?EmailAccount $emailAccount */
-            $emailAccount = $this->entityManager->getEntityById(EmailAccount::ENTITY_TYPE, $id);
-
             $handlerClassName = $emailAccount?->getSmtpHandlerClassName();
         }
 
@@ -490,6 +508,56 @@ class SendService
 
             throw ErrorSilent::createWithBody('sendingFail', Json::encode($errorData));
         }
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    private function assertSendTestEmailAccess(?string $type, ?string $id): ?EmailAccount
+    {
+        if ($this->user->isPortal()) {
+            throw new Forbidden();
+        }
+
+        if ($type === 'emailAccount') {
+            if (!$this->acl->checkScope(EmailAccount::ENTITY_TYPE)) {
+                throw new Forbidden();
+            }
+
+            if (!$id) {
+                if (!$this->acl->checkScope(EmailAccount::ENTITY_TYPE, Table::ACTION_CREATE)) {
+                    throw new Forbidden();
+                }
+
+                return null;
+            }
+
+            /** @var ?EmailAccount $emailAccount */
+            $emailAccount = $this->entityManager->getEntityById(EmailAccount::ENTITY_TYPE, $id);
+
+            if (!$emailAccount) {
+                throw $this->user->isEffectiveAdmin() ? new NotFound() : new Forbidden();
+            }
+
+            if (
+                !$this->user->isEffectiveAdmin() &&
+                (
+                    $emailAccount->getAssignedUser()?->getId() !== $this->user->getId() ||
+                    !$this->acl->checkEntityEdit($emailAccount)
+                )
+            ) {
+                throw new Forbidden();
+            }
+
+            return $emailAccount;
+        }
+
+        if (!$this->user->isEffectiveAdmin()) {
+            throw new Forbidden();
+        }
+
+        return null;
     }
 
     /**

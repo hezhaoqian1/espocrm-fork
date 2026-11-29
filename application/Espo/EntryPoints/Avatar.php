@@ -37,6 +37,7 @@ use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Exceptions\NotFoundSilent;
 use Espo\Core\Utils\SystemUser;
+use Espo\Entities\Attachment;
 use Espo\Entities\User;
 
 use GuzzleHttp\Psr7\Utils;
@@ -133,38 +134,69 @@ class Avatar extends Image
             throw new BadRequest();
         }
 
-        $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById( $userId);
+        $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-        if (!$user) {
+        if (!$user || (!$user->isSystem() && !$this->acl->checkEntityRead($user))) {
             $this->renderBlank($request, $response);
 
             return;
         }
 
-        if ($user->getAvatarId()) {
-            if ($this->processEtagMatch($request, $response, $user->getAvatarId())) {
+        if (!$user->isSystem() && !$this->acl->checkField(User::ENTITY_TYPE, 'avatar')) {
+            $this->renderBlank($request, $response);
+
+            return;
+        }
+
+        $sizes = $this->getSizes()[$size] ?? null;
+
+        if (empty($sizes)) {
+            $this->renderBlank($request, $response);
+
+            return;
+        }
+
+        $avatarId = !$user->isSystem() ? $user->getAvatarId() : null;
+
+        if ($avatarId) {
+            $attachment = $this->entityManager
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->getById($avatarId);
+
+            if (!$attachment) {
+                $this->renderBlank($request, $response);
+
+                return;
+            }
+
+            $isOwnedUserAvatar =
+                $attachment->getParentType() === null &&
+                $attachment->getParentId() === null &&
+                $attachment->getRelatedType() === User::ENTITY_TYPE &&
+                $attachment->getRelatedId() === $user->getId() &&
+                ($attachment->getTargetField() === null || $attachment->getTargetField() === 'avatar');
+
+            if (!$isOwnedUserAvatar && !$this->acl->checkEntity($attachment)) {
+                $this->renderBlank($request, $response);
+
+                return;
+            }
+
+            if ($this->processEtagMatch($request, $response, $avatarId)) {
                 return;
             }
 
             $this->show(
                 request: $request,
                 response: $response,
-                id: $user->getAvatarId(),
+                id: $avatarId,
                 size: $size,
-                disableAccessCheck: true,
+                disableAccessCheck: $isOwnedUserAvatar,
                 noCacheHeaders: true,
             );
 
             $response->setHeader('Cache-Control', $this->composeCacheControlHeader());
-            $response->setHeader('Etag', $user->getAvatarId());
-
-            return;
-        }
-
-        $sizes = $this->getSizes()[$size];
-
-        if (empty($sizes)) {
-            $this->renderBlank($request, $response);
+            $response->setHeader('Etag', $avatarId);
 
             return;
         }
@@ -213,7 +245,7 @@ class Avatar extends Image
 
     private function composeCacheControlHeader(): string
     {
-        return "max-age=$this->maxAge, stale-while-revalidate=$this->staleWhileRevalidate";
+        return "private, max-age=$this->maxAge, stale-while-revalidate=$this->staleWhileRevalidate";
     }
 
     /**
