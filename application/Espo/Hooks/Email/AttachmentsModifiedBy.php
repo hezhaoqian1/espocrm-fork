@@ -70,8 +70,11 @@ class AttachmentsModifiedBy implements BeforeSave, AfterRelate, AfterUnrelate, A
         'replyToEmailAddresses',
     ];
 
-    /** @var ?WeakMap<Entity, array<string, true>> */
+    /** @var ?WeakMap<Entity, array<string, ?string>> */
     private static ?WeakMap $preStampedLinks = null;
+
+    /** @var list<list<array{Entity, string}>> */
+    private static array $scopeStack = [];
 
     public function __construct(
         private EntityManager $entityManager,
@@ -80,32 +83,89 @@ class AttachmentsModifiedBy implements BeforeSave, AfterRelate, AfterUnrelate, A
     ) {}
 
     /**
-     * Marks an entity+link mutation as already handled by `Classes\RecordHooks\Email\BeforeLink`
-     * so `afterRelate()`/`afterUnrelate()` does not re-stamp using `ApplicationState`
-     * (which differs from the bound `$user` under `ServiceFactory::createForUser()`).
+     * Begins a scoped `BeforeLink` execution frame (typically in `Services\Email::link()/unlink()`)
+     * so any unconsumed WeakMap marks (e.g., on thrown exceptions or no-op `relate() === false`)
+     * are guaranteed to be cleaned up in `finally`.
      *
      * @internal
      */
-    public static function markLinkHandledByBeforeLink(Entity $entity, string $relationName): void
+    public static function beginBeforeLinkScope(): void
     {
+        self::$scopeStack[] = [];
+    }
+
+    /**
+     * Ends the current `BeforeLink` execution frame and clears any unconsumed marks recorded in it.
+     *
+     * @internal
+     */
+    public static function endBeforeLinkScope(): void
+    {
+        $frame = array_pop(self::$scopeStack);
+
+        if ($frame === null || self::$preStampedLinks === null) {
+            return;
+        }
+
+        foreach ($frame as [$entity, $relationName]) {
+            if (!isset(self::$preStampedLinks[$entity]) || !array_key_exists($relationName, self::$preStampedLinks[$entity])) {
+                continue;
+            }
+
+            $links = self::$preStampedLinks[$entity];
+            unset($links[$relationName]);
+
+            if ($links === []) {
+                unset(self::$preStampedLinks[$entity]);
+            } else {
+                self::$preStampedLinks[$entity] = $links;
+            }
+        }
+    }
+
+    /**
+     * Records the bound user ID (`null` for system user) handled by `Classes\RecordHooks\Email\BeforeLink`
+     * so `afterRelate()`/`afterUnrelate()` stamps the bound actor rather than `ApplicationState`
+     * (which differs under `ServiceFactory::createForUser()`).
+     *
+     * @internal
+     */
+    public static function markLinkHandledByBeforeLink(
+        Entity $entity,
+        string $relationName,
+        ?string $boundUserId = null
+    ): void {
         if (self::$preStampedLinks === null) {
-            /** @var WeakMap<Entity, array<string, true>> $map */
+            /** @var WeakMap<Entity, array<string, ?string>> $map */
             $map = new WeakMap();
             self::$preStampedLinks = $map;
         }
 
         $links = self::$preStampedLinks[$entity] ?? [];
-        $links[$relationName] = true;
+        $links[$relationName] = $boundUserId;
         self::$preStampedLinks[$entity] = $links;
+
+        if (self::$scopeStack !== []) {
+            $topIndex = count(self::$scopeStack) - 1;
+            self::$scopeStack[$topIndex][] = [$entity, $relationName];
+        }
     }
 
-    private static function consumeLinkHandledByBeforeLink(Entity $entity, string $relationName): bool
+    /**
+     * @return array{bool, ?string}
+     */
+    private static function consumeLinkHandledByBeforeLink(Entity $entity, string $relationName): array
     {
-        if (self::$preStampedLinks === null || !isset(self::$preStampedLinks[$entity][$relationName])) {
-            return false;
+        if (
+            self::$preStampedLinks === null ||
+            !isset(self::$preStampedLinks[$entity]) ||
+            !array_key_exists($relationName, self::$preStampedLinks[$entity])
+        ) {
+            return [false, null];
         }
 
         $links = self::$preStampedLinks[$entity];
+        $boundUserId = $links[$relationName];
         unset($links[$relationName]);
 
         if ($links === []) {
@@ -114,7 +174,7 @@ class AttachmentsModifiedBy implements BeforeSave, AfterRelate, AfterUnrelate, A
             self::$preStampedLinks[$entity] = $links;
         }
 
-        return true;
+        return [true, $boundUserId];
     }
 
     public function beforeSave(Entity $entity, SaveOptions $options): void
@@ -163,7 +223,13 @@ class AttachmentsModifiedBy implements BeforeSave, AfterRelate, AfterUnrelate, A
             return;
         }
 
-        if (self::consumeLinkHandledByBeforeLink($entity, $relationName)) {
+        [$handled, $boundUserId] = self::consumeLinkHandledByBeforeLink($entity, $relationName);
+
+        if ($handled) {
+            if ($boundUserId !== null) {
+                $this->stampModifiedByUserId($entity->getId(), $boundUserId);
+            }
+
             return;
         }
 
@@ -184,7 +250,13 @@ class AttachmentsModifiedBy implements BeforeSave, AfterRelate, AfterUnrelate, A
             return;
         }
 
-        if (self::consumeLinkHandledByBeforeLink($entity, $relationName)) {
+        [$handled, $boundUserId] = self::consumeLinkHandledByBeforeLink($entity, $relationName);
+
+        if ($handled) {
+            if ($boundUserId !== null) {
+                $this->stampModifiedByUserId($entity->getId(), $boundUserId);
+            }
+
             return;
         }
 
@@ -220,12 +292,17 @@ class AttachmentsModifiedBy implements BeforeSave, AfterRelate, AfterUnrelate, A
             return;
         }
 
+        $this->stampModifiedByUserId($emailId, $user->getId());
+    }
+
+    private function stampModifiedByUserId(string $emailId, string $userId): void
+    {
         $update = $this->entityManager
             ->getQueryBuilder()
             ->update()
             ->in(Email::ENTITY_TYPE)
             ->set([
-                'modifiedById' => $user->getId(),
+                'modifiedById' => $userId,
                 'modifiedAt' => DateTimeUtil::getSystemNowString(),
             ])
             ->where([

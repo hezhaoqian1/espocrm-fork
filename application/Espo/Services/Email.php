@@ -29,9 +29,14 @@
 
 namespace Espo\Services;
 
+use Espo\Classes\RecordHooks\Email\BeforeLink;
 use Espo\Core\Acl;
 use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Record\CreateResult;
+use Espo\Core\Record\LinkResult;
+use Espo\Core\Record\UnlinkResult;
+use Espo\Hooks\Email\AttachmentsModifiedBy;
 use Espo\Tools\Email\SendService;
 use Espo\Entities\Email as EmailEntity;
 use Espo\Entities\User;
@@ -79,5 +84,49 @@ class Email extends Record
         }
 
         return $result;
+    }
+
+    /**
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function link(string $id, string $link, string $foreignId): LinkResult
+    {
+        if (!BeforeLink::isOutgoingContentLink($link)) {
+            return parent::link($id, $link, $foreignId);
+        }
+
+        AttachmentsModifiedBy::beginBeforeLinkScope();
+
+        try {
+            return $this->entityManager->getTransactionManager()->run(
+                fn (): LinkResult => parent::link($id, $link, $foreignId)
+            );
+        } finally {
+            AttachmentsModifiedBy::endBeforeLinkScope();
+        }
+    }
+
+    /**
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function unlink(string $id, string $link, string $foreignId): UnlinkResult
+    {
+        if (!BeforeLink::isOutgoingContentLink($link)) {
+            return parent::unlink($id, $link, $foreignId);
+        }
+
+        AttachmentsModifiedBy::beginBeforeLinkScope();
+
+        try {
+            return $this->entityManager->getTransactionManager()->run(
+                fn (): UnlinkResult => parent::unlink($id, $link, $foreignId)
+            );
+        } finally {
+            AttachmentsModifiedBy::endBeforeLinkScope();
+        }
     }
 }

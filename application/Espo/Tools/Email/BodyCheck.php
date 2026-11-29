@@ -88,12 +88,36 @@ class BodyCheck
                 continue;
             }
 
+            if ($attachment->isBeingUploaded()) {
+                throw new Forbidden("Not allowed inline attachment '$id'. Attachment is still being uploaded.");
+            }
+
             if ($attachment->getRole() !== Attachment::ROLE_INLINE_ATTACHMENT) {
                 throw new Forbidden("Not allowed inline attachment '$id'. Not inline attachment record.");
             }
 
             if (!$this->acl->checkEntityRead($attachment)) {
                 throw new Forbidden("No access to inline attachment '$id'.");
+            }
+
+            $emailId = $email->hasId() ? $email->getId() : null;
+
+            $boundToOtherEmail =
+                (
+                    $attachment->getParentType() === Email::ENTITY_TYPE &&
+                    $attachment->getParentId() !== null &&
+                    $attachment->getParentId() !== '' &&
+                    $attachment->getParentId() !== $emailId
+                ) ||
+                (
+                    $attachment->getRelatedType() === Email::ENTITY_TYPE &&
+                    $attachment->getRelatedId() !== null &&
+                    $attachment->getRelatedId() !== '' &&
+                    $attachment->getRelatedId() !== $emailId
+                );
+
+            if ($boundToOtherEmail) {
+                throw new Forbidden("Not allowed inline attachment '$id'. Already bound to another email.");
             }
         }
     }

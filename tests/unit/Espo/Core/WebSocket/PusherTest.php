@@ -522,6 +522,31 @@ class PusherTest extends TestCase
         $pusher->onMessageReceive(json_encode(['topicId' => $topicId, 'noteId' => 'early-secret'], JSON_THROW_ON_ERROR));
         $this->assertCount(0, $eventsA, 'Pending subscriber must NOT receive broadcasts before AclCheck succeeds.');
 
+        // Also cover onMessageReceive cleanup loop when an authorized Conn C shares the same Topic with pending Conn A.
+        $eventsC = [];
+        $connC = $this->createWampConnection('conn-c-auth', $eventsC);
+        $connC->WAMP->subscriptions = new \SplObjectStorage();
+        $subscribeUser->invoke($pusher, $connC, 'user-c');
+
+        $topicManager->onSubscribe($connC, $topicId);
+        $this->assertCount(2, $spawnedCallbacks);
+        // Authorize Conn C while Conn A is STILL pending.
+        ($spawnedCallbacks[1])(0);
+
+        $pusher->onMessageReceive(json_encode(['topicId' => $topicId, 'noteId' => 'broadcast-while-a-pending'], JSON_THROW_ON_ERROR));
+        $this->assertCount(1, $eventsC, 'Authorized Conn C must receive broadcast on shared Topic.');
+        $this->assertCount(0, $eventsA, 'Pending Conn A must NOT receive broadcast on shared Topic.');
+
+        // Unsubscribe Conn C while Conn A is STILL pending -> Topic must remain in TopicManager because Conn A is still attached!
+        $topicManager->onUnsubscribe($connC, $topicId);
+        /** @var array<string, Topic<object>> $topicLookupWhileAPending */
+        $topicLookupWhileAPending = $topicLookupProp->getValue($topicManager);
+        $this->assertArrayHasKey(
+            $topicId,
+            $topicLookupWhileAPending,
+            'AUDIT-01: onMessageReceive cleanup loop must NOT detach pending Conn A from Topic.'
+        );
+
         // AclCheck succeeds -> Conn A receives broadcasts -> then UNSUBSCRIBE cleanly removes Conn A!
         ($spawnedCallbacks[0])(0);
 
@@ -545,6 +570,7 @@ class PusherTest extends TestCase
     {
         $inner = new class ($resourceId) implements \Ratchet\ConnectionInterface {
             public string $resourceId;
+            public ?\stdClass $WAMP = null;
 
             public function __construct(string $resourceId)
             {

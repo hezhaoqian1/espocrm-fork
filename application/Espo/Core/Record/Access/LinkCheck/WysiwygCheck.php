@@ -103,6 +103,10 @@ class WysiwygCheck
                 continue;
             }
 
+            if ($attachment->isBeingUploaded()) {
+                throw new Forbidden("Not allowed inline attachment '$id'. Attachment is still being uploaded.");
+            }
+
             if ($attachment->getRole() !== Attachment::ROLE_INLINE_ATTACHMENT) {
                 throw new Forbidden("Not allowed inline attachment '$id'. Not inline attachment record.");
             }

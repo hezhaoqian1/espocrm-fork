@@ -38,6 +38,7 @@ use Espo\Core\Record\Hook\LinkHook;
 use Espo\Core\Record\Hook\UnlinkHook;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\Email;
+use Espo\Entities\EmailAddress;
 use Espo\Entities\User;
 use Espo\Hooks\Email\AttachmentsModifiedBy;
 use Espo\ORM\Entity;
@@ -66,6 +67,11 @@ class BeforeLink implements LinkHook, UnlinkHook
         'replyToEmailAddresses',
     ];
 
+    public static function isOutgoingContentLink(string $link): bool
+    {
+        return in_array($link, self::OUTGOING_CONTENT_LINK_LIST, true);
+    }
+
     public function __construct(
         private User $user,
         private SendingAccountProvider $sendingAccountProvider,
@@ -80,46 +86,91 @@ class BeforeLink implements LinkHook, UnlinkHook
      */
     public function process(Entity $entity, string $link, Entity $foreignEntity): void
     {
-        if (!in_array($link, self::OUTGOING_CONTENT_LINK_LIST, true)) {
+        if (!self::isOutgoingContentLink($link)) {
             return;
         }
 
-        $status = $entity->getStatus();
-
-        if ($status === Email::STATUS_SENDING) {
-            throw new Forbidden("Cannot modify email links while sending.");
-        }
-
-        $isScheduledDraft = $status === Email::STATUS_DRAFT && $entity->getSendAt() !== null;
-
-        if ($isScheduledDraft) {
-            (new CheckFromAddress(
-                $this->user,
-                $this->sendingAccountProvider,
-                $this->acl,
-                $this->configDataProvider,
-            ))->process($entity);
-        }
-
         if (!$entity->hasId()) {
+            $status = $entity->getStatus();
+
+            if ($status === Email::STATUS_SENDING) {
+                throw new Forbidden("Cannot modify email links while sending.");
+            }
+
+            if ($status === Email::STATUS_DRAFT && $entity->getSendAt() !== null) {
+                (new CheckFromAddress(
+                    $this->user,
+                    $this->sendingAccountProvider,
+                    $this->acl,
+                    $this->configDataProvider,
+                ))->process($entity);
+            }
+
             return;
         }
 
         $emailId = $entity->getId();
 
-        if (!$this->user->isSystem()) {
+        // Perform a FOR UPDATE current read on direct email columns only (avoiding
+        // MariaDB LEFT JOIN X-lock amplification on joined user/email_address/account rows)
+        // so we evaluate the latest committed status, sendAt, and fromEmailAddressId,
+        // and hold the email.id PK row lock through relate()/unrelate().
+        $locked = $this->entityManager
+            ->getRDBRepositoryByClass(Email::class)
+            ->select([
+                Attribute::ID,
+                'status',
+                'sendAt',
+                'fromEmailAddressId',
+                'createdById',
+                'assignedUserId',
+            ])
+            ->forUpdate()
+            ->where([
+                Attribute::ID => $emailId,
+                Attribute::DELETED => false,
+            ])
+            ->findOne();
+
+        if (
+            !$locked ||
+            $locked->getStatus() === Email::STATUS_SENDING ||
+            $entity->getStatus() === Email::STATUS_SENDING
+        ) {
+            throw new Forbidden("Cannot modify email links while sending.");
+        }
+
+        $isScheduledDraft = $locked->getStatus() === Email::STATUS_DRAFT && $locked->getSendAt() !== null;
+
+        if ($isScheduledDraft) {
+            $this->hydrateFromAddressCurrentRead($locked);
+
+            (new CheckFromAddress(
+                $this->user,
+                $this->sendingAccountProvider,
+                $this->acl,
+                $this->configDataProvider,
+            ))->process($locked);
+        }
+
+        $boundUserId = $this->user->isSystem() ? null : $this->user->getId();
+
+        if ($boundUserId !== null) {
             $update = $this->entityManager
                 ->getQueryBuilder()
                 ->update()
                 ->in(Email::ENTITY_TYPE)
                 ->set([
-                    'modifiedById' => $this->user->getId(),
+                    'modifiedById' => $boundUserId,
                     'modifiedAt' => DateTimeUtil::getSystemNowString(),
                 ])
                 ->where([
                     Attribute::ID => $emailId,
                     Attribute::DELETED => false,
-                    'status!=' => Email::STATUS_SENDING,
+                    'OR' => [
+                        ['status!=' => Email::STATUS_SENDING],
+                        ['status' => null],
+                    ],
                 ])
                 ->build();
 
@@ -128,11 +179,32 @@ class BeforeLink implements LinkHook, UnlinkHook
             if ($updatedRows === 0) {
                 $this->assertNotSendingInDb($emailId);
             }
-        } else {
-            $this->assertNotSendingInDb($emailId);
         }
 
-        AttachmentsModifiedBy::markLinkHandledByBeforeLink($entity, $link);
+        AttachmentsModifiedBy::markLinkHandledByBeforeLink($entity, $link, $boundUserId);
+    }
+
+    private function hydrateFromAddressCurrentRead(Email $email): void
+    {
+        $fromEmailAddressId = $email->get('fromEmailAddressId');
+        $address = null;
+
+        if (is_string($fromEmailAddressId) && $fromEmailAddressId !== '') {
+            $emailAddress = $this->entityManager
+                ->getRDBRepositoryByClass(EmailAddress::class)
+                ->select([Attribute::ID, 'name'])
+                ->forShare()
+                ->where([
+                    Attribute::ID => $fromEmailAddressId,
+                    Attribute::DELETED => false,
+                ])
+                ->findOne();
+
+            $address = $emailAddress?->getAddress();
+        }
+
+        $email->set('from', $address);
+        $email->setFetched('from', $address);
     }
 
     /**

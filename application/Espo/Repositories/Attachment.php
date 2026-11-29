@@ -36,6 +36,7 @@ use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Di;
 
 use Psr\Http\Message\StreamInterface;
+use RuntimeException;
 
 /**
  * @extends Database<AttachmentEntity>
@@ -89,6 +90,10 @@ class Attachment extends Database implements
      */
     public function getCopiedAttachment(AttachmentEntity $entity, ?string $role = null): AttachmentEntity
     {
+        if ($entity->isBeingUploaded()) {
+            throw new RuntimeException("Cannot copy an attachment that is still being uploaded.");
+        }
+
         $new = $this->getNew();
 
         $new

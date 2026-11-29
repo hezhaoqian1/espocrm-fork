@@ -118,7 +118,7 @@ class SendService
      * @throws NoSmtp No SMTP settings.
      * @throws Error An error.
      */
-    public function send(Email $entity, ?User $user = null): void
+    public function send(Email $entity, ?User $user = null, bool $revertOnError = true): void
     {
         if (in_array($entity->getStatus(), $this->notAllowedStatusList)) {
             throw new Error("Can't send email with status `{$entity->getStatus()}`.");
@@ -127,7 +127,9 @@ class SendService
         $entity->getToAddressList();
 
         if (!$this->fieldValidationManager->check($entity, 'to', 'required')) {
-            $this->revertSendingToDraft($entity, onlyIfSending: false);
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity, onlyIfSending: false);
+            }
 
             throw new BadRequest("Empty To address.");
         }
@@ -155,7 +157,9 @@ class SendService
         $originalFromAddress = $entity->getFromAddress();
 
         if (!$originalFromAddress) {
-            $this->revertSendingToDraft($entity);
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity);
+            }
 
             throw new Error("Email sending: Can't send with empty 'from' address.");
         }
@@ -192,7 +196,9 @@ class SendService
                 }
             }
         } catch (Exception $e) {
-            $this->revertSendingToDraft($entity);
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity);
+            }
 
             throw $e;
         }
@@ -203,7 +209,9 @@ class SendService
 
         // Otherwise, allow users to send from the system SMTP with their own from-address.
         if (!$smtpParams && !$systemIsShared) {
-            $this->revertSendingToDraft($entity);
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity);
+            }
 
             if ($isSystemAddress) {
                 throw new NoSmtp("Can not use system SMTP. System SMTP is not shared.");
@@ -219,7 +227,9 @@ class SendService
             !$isUserAddress &&
             !$isSystemAddress
         ) {
-            $this->revertSendingToDraft($entity);
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity);
+            }
 
             if ($hasAuthorizedSharedAccount) {
                 throw new NoSmtp("No SMTP params for $fromAddress.");
@@ -252,7 +262,9 @@ class SendService
         try {
             $this->validateEmailAddresses($entity);
         } catch (Exception $e) {
-            $this->revertSendingToDraft($entity);
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity);
+            }
 
             throw $e;
         }
@@ -273,7 +285,9 @@ class SendService
         try {
             $sender->send($entity);
         } catch (Exception $e) {
-            $this->revertSendingToDraft($entity, onlyIfSending: false);
+            if ($revertOnError) {
+                $this->revertSendingToDraft($entity, onlyIfSending: false);
+            }
 
             $this->log->error("Email sending error.", ['exception' => $e]);
 
@@ -444,6 +458,12 @@ class SendService
         }
 
         $entity->setStatus(Email::STATUS_DRAFT);
+
+        $sendAt = $entity->getSendAt();
+
+        if ($sendAt !== null && $sendAt->getTimestamp() <= time()) {
+            $entity->setSendAt(null);
+        }
 
         $this->entityManager->saveEntity($entity, [
             SaveOption::SILENT => true,

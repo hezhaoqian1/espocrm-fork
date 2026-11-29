@@ -1150,5 +1150,82 @@ class ConverterTest extends TestCase
             $lastYear->getValue(),
             'AUDIT-06: LAST_YEAR must honor createNow() clock seam.'
         );
+
+        // 5. LAST_MONTH year rollover (Jan -> Dec), LAST_QUARTER Q1 -> Q4, and fiscal year before shift month (month < fiscalYearShift + 1).
+        $clockTransformer->fixedNow = '2024-01-15 12:00:00';
+        $lastMonthJanRollover = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::LAST_MONTH,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'UTC',
+        ]));
+        $this->assertSame(
+            ['2023-12-01 00:00:00', '2023-12-31 23:59:59'],
+            $lastMonthJanRollover->getValue(),
+            'AUDIT-06: LAST_MONTH on January must roll back to December of previous year.'
+        );
+
+        $lastQuarterQ1 = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::LAST_QUARTER,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'UTC',
+        ]));
+        $this->assertSame(
+            ['2023-10-01 00:00:00', '2023-12-31 23:59:59'],
+            $lastQuarterQ1->getValue(),
+            'AUDIT-06: LAST_QUARTER in Q1 must roll back to Q4 of previous year.'
+        );
+
+        // fiscalYearShift=9 => fiscal year starts Oct 1; Jan 2024 belongs to FY 2023-10-01..2024-09-30 (Q2 = Jan-Mar).
+        $currentFyBeforeShift = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::CURRENT_FISCAL_YEAR,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'America/Asuncion',
+        ]));
+        $this->assertSame(
+            ['2023-10-01 04:00:00', '2024-10-01 03:59:59'],
+            $currentFyBeforeShift->getValue(),
+            'AUDIT-06: CURRENT_FISCAL_YEAR when month < fiscalYearShift + 1 must anchor to previous calendar year.'
+        );
+
+        $lastFyBeforeShift = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::LAST_FISCAL_YEAR,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'UTC',
+        ]));
+        $this->assertSame(
+            ['2022-10-01 00:00:00', '2023-09-30 23:59:59'],
+            $lastFyBeforeShift->getValue(),
+            'AUDIT-06: LAST_FISCAL_YEAR when month < fiscalYearShift + 1 must cover prior fiscal year.'
+        );
+
+        $lastFiscalQuarter = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::LAST_FISCAL_QUARTER,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'America/Asuncion',
+        ]));
+        $this->assertSame(
+            ['2023-10-01 04:00:00', '2024-01-01 02:59:59'],
+            $lastFiscalQuarter->getValue(),
+            'AUDIT-06: LAST_FISCAL_QUARTER from Jan 2024 must match Oct-Dec 2023 local bounds without DST spill.'
+        );
+
+        // 6. LAST_MONTH on Mar 31 of a leap year (2024-03-31 -> Feb 1..Feb 29, no March overflow!).
+        $clockTransformer->fixedNow = '2024-03-31 12:00:00';
+        $lastMonthLeapFeb = $clockTransformer->transform(Item::fromRaw([
+            'type' => Type::LAST_MONTH,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'UTC',
+        ]));
+        $this->assertSame(
+            ['2024-02-01 00:00:00', '2024-02-29 23:59:59'],
+            $lastMonthLeapFeb->getValue(),
+            'AUDIT-06: LAST_MONTH on 2024-03-31 must return leap February 1..29 without overflowing.'
+        );
     }
 }

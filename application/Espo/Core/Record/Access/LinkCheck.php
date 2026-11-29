@@ -878,6 +878,10 @@ class LinkCheck
 
     private function checkAttachment(Entity $entity, Attachment $attachment): bool
     {
+        if ($attachment->isBeingUploaded()) {
+            return false;
+        }
+
         $parentType = $attachment->getParentType();
         $parentId = $attachment->getParentId();
 

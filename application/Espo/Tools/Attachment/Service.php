@@ -70,6 +70,10 @@ class Service
             throw new NotFound();
         }
 
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment is still being uploaded.");
+        }
+
         return new FileData(
             $attachment->getName(),
             $attachment->getType(),
@@ -95,6 +99,10 @@ class Service
 
         if (!$attachment) {
             throw new NotFound();
+        }
+
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Cannot copy an attachment that is still being uploaded.");
         }
 
         $copied = $this->getAttachmentRepository()->getCopiedAttachment($attachment);

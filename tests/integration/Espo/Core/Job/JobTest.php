@@ -30,11 +30,15 @@
 namespace tests\integration\Espo\Core\Job;
 
 use Espo\Classes\Jobs\SendScheduledEmails;
+use Espo\Classes\RecordHooks\Email\BeforeLink;
 use Espo\Core\Acl\Table;
 use Espo\Core\Binding\BindingContainer;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error as EspoError;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Field\DateTime as FieldDateTime;
+use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Htmlizer\HtmlizerFactory;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Job\Job\Data as JobData;
@@ -49,6 +53,9 @@ use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Mail\Sender as MailSender;
 use Espo\Core\Mail\SenderParams;
+use Espo\Core\MassAction\Data as MassActionData;
+use Espo\Core\MassAction\MassActionFactory;
+use Espo\Core\MassAction\Params as MassActionParams;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Portal\Acl as PortalAcl;
 use Espo\Core\Portal\Utils\Language as PortalLanguage;
@@ -60,6 +67,7 @@ use Espo\Core\Utils\Config\ConfigWriter;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAccount;
+use Espo\Entities\EmailAddress;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\InboundEmail;
 use Espo\Entities\Job as JobEntity;
@@ -70,6 +78,7 @@ use Espo\Entities\PortalRole;
 use Espo\Entities\Role;
 use Espo\Entities\ScheduledJob;
 use Espo\Entities\User;
+use Espo\Hooks\Attachment\RemoveFile;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
@@ -78,6 +87,10 @@ use Espo\Modules\Crm\Tools\Lead\Convert\Params as LeadConvertParams;
 use Espo\Modules\Crm\Tools\Lead\Convert\Values as LeadConvertValues;
 use Espo\Modules\Crm\Tools\Lead\ConvertService as LeadConvertService;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
+use Espo\Tools\Attachment\FieldData as AttachmentFieldData;
+use Espo\Tools\Attachment\Service as AttachmentToolService;
+use Espo\Tools\Attachment\UploadService;
 use Espo\Tools\Email\InboxService;
 use Espo\Tools\Email\SendService;
 use Espo\Tools\Export\Factory as ExportFactory;
@@ -860,7 +873,7 @@ class JobTest extends BaseTestCase
 
                 $wrapper = $this->createMock(SendService::class);
                 $wrapper->method('send')->willReturnCallback(
-                    static function (Email $email, ?User $user = null) use (
+                    static function (Email $email, ?User $user = null, bool $revertOnError = true) use (
                         $realSendService,
                         $emailPostSaveFail,
                         $emailTypeError,
@@ -880,7 +893,7 @@ class JobTest extends BaseTestCase
                             throw new TypeError('Simulated non-Exception PHP Error before SMTP');
                         }
 
-                        $realSendService->send($email, $user);
+                        $realSendService->send($email, $user, $revertOnError);
                     }
                 );
 
@@ -911,11 +924,14 @@ class JobTest extends BaseTestCase
             'A2c: Real SMTP failure must not be retried on subsequent SendScheduledEmails runs.'
         );
         $smtpFailNotif = $em->getRDBRepositoryByClass(Notification::class)
-            ->where(['userId' => $senderUser->getId()])
+            ->where([
+                'userId' => $senderUser->getId(),
+                'message*' => '%/#Email/view/' . $emailRealSmtpFail->getId() . '%',
+            ])
             ->findOne();
         $this->assertNotNull(
             $smtpFailNotif,
-            'A2c: Real SMTP failure must create couldNotSentScheduledEmail failure notification.'
+            'A2c: Real SMTP failure must create couldNotSentScheduledEmail failure notification referencing the email.'
         );
 
         $em->refreshEntity($emailPostSaveFail);
@@ -1901,5 +1917,937 @@ class JobTest extends BaseTestCase
         $this->assertNotContains($caseReplyDraft->getId(), $sentIds, 'B1-R1-F1: Reply draft modified by create=no user must not send after Case\\AfterCreate reparenting.');
         $this->assertNotContains($groupFolderDraft->getId(), $sentIds, 'B1-R1-F2: Group folder draft moved to trash by admin must not send.');
         $this->assertNotContains($adminSharedDraftForUser->getId(), $sentIds, 'B1-R2-F1: Draft linked via createForUser() by create=no user under Admin session must not send.');
+    }
+
+    public function testEmailLinkTransactionNullStatusScheduledSendConcurrencyAndAttachmentMutationBypass(): void
+    {
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+        $configWriter->set('outboundEmailFromAddress', 'noreply@example.test');
+        $configWriter->set('outboundEmailIsShared', true);
+        $configWriter->set('smtpServer', 'smtp.example.test');
+        $configWriter->save();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+
+        $adminUser = $this->createUser([
+            'userName' => 'b1b_admin',
+            'type' => User::TYPE_ADMIN,
+            'emailAddress' => 'b1b-admin@example.test',
+        ], []);
+
+        $teamEditor = $this->createUser([
+            'userName' => 'b1b_editor',
+            'emailAddress' => 'b1b-editor@example.test',
+        ], [
+            Role::FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $noEmailEditUser = $this->createUser([
+            'userName' => 'b1b_no_email_edit',
+            'emailAddress' => 'b1b-no-edit@example.test',
+        ], [
+            Role::FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $pastSendAt = gmdate('Y-m-d H:i:s', time() - 120);
+        $futureSendAt = gmdate('Y-m-d H:i:s', time() + 3600);
+
+        // =====================================================================
+        // Finding 3: SQL `NULL <> 'Sending'` three-valued logic trap in BeforeLink.
+        // Linking an attachment to an Email row whose DB status is NULL must still stamp modifiedById!
+        // =====================================================================
+        $nullStatusEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Null Status Email',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'dest-null@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+            SaveOption::MODIFIED_BY_ID => $adminUser->getId(),
+        ]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Email::ENTITY_TYPE)
+                ->set(['status' => null, 'modifiedById' => $adminUser->getId()])
+                ->where([Attribute::ID => $nullStatusEmail->getId()])
+                ->build()
+        );
+
+        $nullAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'null-status.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+
+        $this->authenticate('b1b_editor', password: '1');
+        $editorEmailService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Email::class);
+        $editorEmailService->link($nullStatusEmail->getId(), 'attachments', $nullAtt->getId());
+
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $reloadedNullStatus = $em->getEntityById(Email::ENTITY_TYPE, $nullStatusEmail->getId());
+        $this->assertNotNull($reloadedNullStatus);
+        $this->assertSame(
+            $teamEditor->getId(),
+            $reloadedNullStatus->get('modifiedById'),
+            'Finding 3: Linking to an Email with status=NULL must still stamp modifiedById.'
+        );
+
+        // =====================================================================
+        // Finding 1a: BeforeLink must perform FOR UPDATE current read of DB status/sendAt/from
+        // so concurrent Admin scheduling cannot be bypassed using a stale in-memory snapshot.
+        // =====================================================================
+        $toctouDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'TOCTOU Unscheduled Then Scheduled',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'b1b-admin@example.test',
+            'to' => 'dest-toctou@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $toctouAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'toctou.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+
+        // Load stale snapshot in memory BEFORE Admin sets sendAt in DB.
+        $this->authenticate('b1b_editor', password: '1');
+        $staleSnapshot = $this->getEntityManager()->getEntityById(Email::ENTITY_TYPE, $toctouDraft->getId());
+        $this->assertInstanceOf(Email::class, $staleSnapshot);
+        $this->assertNull($staleSnapshot->getSendAt());
+
+        // Concurrently schedule the draft in DB behind the stale snapshot's back.
+        $this->getEntityManager()->getQueryExecutor()->execute(
+            $this->getEntityManager()->getQueryBuilder()
+                ->update()
+                ->in(Email::ENTITY_TYPE)
+                ->set(['sendAt' => $futureSendAt, 'modifiedById' => $adminUser->getId()])
+                ->where([Attribute::ID => $toctouDraft->getId()])
+                ->build()
+        );
+
+        $beforeLink = $this->getInjectableFactory()->create(BeforeLink::class);
+        $toctouBlocked = false;
+        try {
+            $beforeLink->process($staleSnapshot, 'attachments', $toctouAtt);
+        } catch (Forbidden) {
+            $toctouBlocked = true;
+        }
+        $this->assertTrue(
+            $toctouBlocked,
+            'Finding 1a: BeforeLink must inspect fresh FOR UPDATE DB state and reject unauthorized from on concurrently scheduled Draft.'
+        );
+
+        // =====================================================================
+        // Finding 1b: No-op link() (already linked MANY_MANY toEmailAddresses) must NOT leak
+        // WeakMap suppression into subsequent direct relate() calls on the same Email.
+        // =====================================================================
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $noopDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Noop Link WeakMap Check',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'noop-initial@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $ea1 = $em->createEntity(EmailAddress::ENTITY_TYPE, ['name' => 'noop-ea1@example.test']);
+        $ea2 = $em->createEntity(EmailAddress::ENTITY_TYPE, ['name' => 'noop-ea2@example.test']);
+        $em->getRelation($noopDraft, 'toEmailAddresses')->relate($ea1);
+
+        $this->authenticate('b1b_admin', password: '1');
+        $adminEmailService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Email::class);
+        // Second link of already-linked $ea1 is a no-op inside RDBRelation::relate() (afterRelate not fired).
+        $adminEmailService->link($noopDraft->getId(), 'toEmailAddresses', $ea1->getId());
+
+        // Reset modifiedById to teamEditor in DB, then directly relate $ea2 as admin -> must stamp admin!
+        $this->getEntityManager()->getQueryExecutor()->execute(
+            $this->getEntityManager()->getQueryBuilder()
+                ->update()
+                ->in(Email::ENTITY_TYPE)
+                ->set(['modifiedById' => $teamEditor->getId()])
+                ->where([Attribute::ID => $noopDraft->getId()])
+                ->build()
+        );
+        $noopLoaded = $this->getEntityManager()->getEntityById(Email::ENTITY_TYPE, $noopDraft->getId());
+        $this->assertInstanceOf(Email::class, $noopLoaded);
+
+        // Verify scoped cleanup also clears unconsumed system-user marks on the exact same Entity object instance.
+        \Espo\Hooks\Email\AttachmentsModifiedBy::beginBeforeLinkScope();
+        try {
+            \Espo\Hooks\Email\AttachmentsModifiedBy::markLinkHandledByBeforeLink($noopLoaded, 'toEmailAddresses', null);
+        } finally {
+            \Espo\Hooks\Email\AttachmentsModifiedBy::endBeforeLinkScope();
+        }
+        $this->getEntityManager()->getRelation($noopLoaded, 'toEmailAddresses')->relate($ea2);
+
+        $reloadedNoop = $this->getEntityManager()->getEntityById(Email::ENTITY_TYPE, $noopDraft->getId());
+        $this->assertNotNull($reloadedNoop);
+        $this->assertSame(
+            $adminUser->getId(),
+            $reloadedNoop->get('modifiedById'),
+            'Finding 1b: No-op Service::link() and scoped WeakMap cleanup must not suppress subsequent direct relate().'
+        );
+
+        // =====================================================================
+        // Finding 2a & 2b:
+        // - Direct SendService::send() revert on due scheduled Sending email must clear sendAt=null atomically.
+        // - SendScheduledEmails::run() must keep status='Sending' until processFail() atomically reverts
+        //   status='Draft' + sendAt=null, and processFail() must NEVER wipe a user's newly rescheduled future sendAt.
+        // =====================================================================
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+
+        $directDueEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Direct SendService Due Scheduled Revert',
+            'status' => Email::STATUS_SENDING,
+            'from' => 'b1b-admin@example.test',
+            'to' => 'dest-direct-due@example.test',
+            'sendAt' => $pastSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $failingDirectSender = $this->createMock(MailSender::class);
+        $failingDirectSender->method('withSmtpParams')->willReturnSelf();
+        $failingDirectSender->method('withParams')->willReturnSelf();
+        $failingDirectSender->method('withMessageContainer')->willReturnSelf();
+        $failingDirectSender->method('send')->willThrowException(new RuntimeException('Direct SMTP down'));
+        $failingDirectEmailSender = $this->createMock(EmailSender::class);
+        $failingDirectEmailSender->method('create')->willReturn($failingDirectSender);
+
+        $fetchedAdmin = $em->getRDBRepositoryByClass(User::class)->getById($adminUser->getId());
+        $this->assertInstanceOf(User::class, $fetchedAdmin);
+
+        $directSendService = $this->getInjectableFactory()->createWith(SendService::class, [
+            'emailSender' => $failingDirectEmailSender,
+        ]);
+        $directThrew = false;
+        try {
+            $directSendService->send($directDueEmail, $fetchedAdmin);
+        } catch (EspoError) {
+            $directThrew = true;
+        }
+        $this->assertTrue($directThrew);
+        $em->refreshEntity($directDueEmail);
+        $this->assertSame(Email::STATUS_DRAFT, $directDueEmail->getStatus());
+        $this->assertNull(
+            $directDueEmail->getSendAt(),
+            'Finding 2a: Direct SendService::revertSendingToDraft() on a due scheduled email must atomically clear sendAt.'
+        );
+
+        // Finding 2b: During SendScheduledEmails::run() failure, DB stays Sending inside send() and processFail()
+        // never clobbers a newly rescheduled future Draft.
+        $rescheduledDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Rescheduled Future Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'b1b-admin@example.test',
+            'to' => 'dest-resched@example.test',
+            'sendAt' => $futureSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $schedJob = $this->getInjectableFactory()->create(SendScheduledEmails::class);
+        $processFailMethod = new ReflectionMethod($schedJob, 'processFail');
+        $processFailMethod->invoke($schedJob, $rescheduledDraft);
+
+        $em->refreshEntity($rescheduledDraft);
+        $this->assertSame(
+            $futureSendAt,
+            $rescheduledDraft->getSendAt()?->toString(),
+            'Finding 2b: SendScheduledEmails::processFail() must NOT wipe sendAt on an already-Draft rescheduled email.'
+        );
+
+        // Verify SendScheduledEmails::run() still reverts a genuine Sending failure cleanly and sends notification.
+        $schedFailEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Scheduled Fail Atomic Revert',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'b1b-admin@example.test',
+            'to' => 'dest-sched-fail@example.test',
+            'sendAt' => $pastSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $statusSeenWhenSendThrew = null;
+        $realFactory = $this->getInjectableFactory();
+        $factoryProxy = $this->createMock(InjectableFactory::class);
+        $factoryProxy->method('createWithBinding')->willReturnCallback(
+            static function (string $className, BindingContainer $binding) use (
+                $realFactory,
+                $failingDirectEmailSender,
+                $em,
+                $schedFailEmail,
+                &$statusSeenWhenSendThrew
+            ): object {
+                $realSend = $realFactory->createWith($className, ['emailSender' => $failingDirectEmailSender], $binding);
+
+                return new class ($realSend, $em, $schedFailEmail->getId(), $statusSeenWhenSendThrew) extends SendService {
+                    private SendService $inner;
+                    private EntityManager $emRef;
+                    private string $targetId;
+                    private mixed $capturedStatus;
+
+                    public function __construct(SendService $inner, EntityManager $em, string $targetId, mixed &$capturedStatus)
+                    {
+                        $this->inner = $inner;
+                        $this->emRef = $em;
+                        $this->targetId = $targetId;
+                        $this->capturedStatus = &$capturedStatus;
+                    }
+
+                    public function send(Email $entity, ?User $user = null, bool $revertOnError = true): void
+                    {
+                        try {
+                            $this->inner->send($entity, $user, $revertOnError);
+                        } catch (\Throwable $e) {
+                            if ($entity->getId() === $this->targetId) {
+                                $row = $this->emRef->getEntityById(Email::ENTITY_TYPE, $this->targetId);
+                                $this->capturedStatus = $row?->getStatus();
+                            }
+
+                            throw $e;
+                        }
+                    }
+                };
+            }
+        );
+
+        $realFactory->createWith(SendScheduledEmails::class, [
+            'injectableFactory' => $factoryProxy,
+        ])->run();
+
+        $this->assertSame(
+            Email::STATUS_SENDING,
+            $statusSeenWhenSendThrew,
+            'Finding 2b: SendScheduledEmails must keep DB status=Sending until processFail() atomically reverts status+sendAt.'
+        );
+        $em->refreshEntity($schedFailEmail);
+        $this->assertSame(Email::STATUS_DRAFT, $schedFailEmail->getStatus());
+        $this->assertNull($schedFailEmail->getSendAt());
+        $schedFailNotif = $em->getRDBRepositoryByClass(Notification::class)
+            ->where([
+                'userId' => $adminUser->getId(),
+                'message*' => '%/#Email/view/' . $schedFailEmail->getId() . '%',
+            ])
+            ->findOne();
+        $this->assertNotNull(
+            $schedFailNotif,
+            'Finding 2b (L2): SendScheduledEmails::processFail() must create failure notification referencing the failed email.'
+        );
+
+        // =====================================================================
+        // BUG-48 (QA HIGH): Attachment direct PUT/DELETE/uploadChunk & isBeingUploaded bypasses!
+        // =====================================================================
+        $beingUploadedAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'chunked.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'field' => 'attachments',
+            'isBeingUploaded' => true,
+            'storage' => EspoUploadDir::NAME,
+            'size' => 100,
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+        $beingUploadedInline = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'inline-chunked.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'relatedType' => Email::ENTITY_TYPE,
+            'field' => 'body',
+            'isBeingUploaded' => true,
+            'storage' => EspoUploadDir::NAME,
+            'size' => 100,
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+
+        $targetDraftForUpload = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Draft For Incomplete Upload Check',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'dest-up@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+
+        $this->authenticate('b1b_editor', password: '1');
+        $editorEmailService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Email::class);
+
+        // 1. Linking an isBeingUploaded=true attachment via POST /Email/{id}/attachments must throw Forbidden.
+        $linkBeingUploadedBlocked = false;
+        try {
+            $editorEmailService->link($targetDraftForUpload->getId(), 'attachments', $beingUploadedAtt->getId());
+        } catch (Forbidden) {
+            $linkBeingUploadedBlocked = true;
+        }
+        $this->assertTrue(
+            $linkBeingUploadedBlocked,
+            'BUG-48: LinkCheck must reject linking an attachment with isBeingUploaded=true.'
+        );
+
+        // 2. Embedding an isBeingUploaded=true inline attachment in Email.body must throw Forbidden.
+        $inlineBeingUploadedBlocked = false;
+        try {
+            $editorEmailService->update($targetDraftForUpload->getId(), (object) [
+                'isHtml' => true,
+                'body' => '<img src="?entryPoint=attachment&amp;id=' . $beingUploadedInline->getId() . '">',
+            ], UpdateParams::create());
+        } catch (Forbidden) {
+            $inlineBeingUploadedBlocked = true;
+        }
+        $this->assertTrue(
+            $inlineBeingUploadedBlocked,
+            'BUG-48: BodyCheck must reject embedding an inline attachment with isBeingUploaded=true.'
+        );
+
+        // 3. uploadChunk() on an attachment already linked to an Email must throw Forbidden.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $linkedChunkAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'already-linked-chunk.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $targetDraftForUpload->getId(),
+            'field' => 'attachments',
+            'isBeingUploaded' => true,
+            'storage' => EspoUploadDir::NAME,
+            'size' => 100,
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+
+        $this->authenticate('b1b_editor', password: '1');
+        $uploadService = $this->getInjectableFactory()->create(UploadService::class);
+        $chunkBlocked = false;
+        try {
+            $uploadService->uploadChunk($linkedChunkAtt->getId(), 'data:text/plain;base64,' . base64_encode('evil'));
+        } catch (Forbidden) {
+            $chunkBlocked = true;
+        }
+        $this->assertTrue(
+            $chunkBlocked,
+            'BUG-48: UploadService::uploadChunk() must reject attachments already bound to a parent/related record.'
+        );
+
+        // 4. PUT /Attachment/{id} and DELETE /Attachment/{id} on Email-bound attachments (parentType AND relatedType):
+        //    - User with Attachment: edit/delete=own but NO Email: edit must be denied (Forbidden).
+        //    - User with Email: edit on scheduled Draft with unauthorized from must be denied (Forbidden).
+        //    - User with Email: edit on STATUS_SENDING Email must be denied (Forbidden).
+        //    - User with Email: edit on authorized scheduled Draft succeeds, filters field/role/global, and stamps Email.modifiedById!
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+
+        $adminOnlyScheduled = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Admin Only Scheduled Email For Attachment Guard',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'b1b-admin@example.test',
+            'to' => 'dest-att-guard@example.test',
+            'sendAt' => $futureSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $noEditUserAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'no-edit-owner.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $adminOnlyScheduled->getId(),
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $noEmailEditUser->getId(),
+        ]);
+        $noEditUserInlineAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'no-edit-inline.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $adminOnlyScheduled->getId(),
+            'field' => 'body',
+        ], [
+            SaveOption::CREATED_BY_ID => $noEmailEditUser->getId(),
+        ]);
+
+        // 4a. User without Email:edit cannot PUT or DELETE attachments bound to Email (via parent OR related).
+        $this->authenticate('b1b_no_email_edit', password: '1');
+        $noEditAttService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Attachment::class);
+
+        foreach ([$noEditUserAtt, $noEditUserInlineAtt] as $boundAtt) {
+            $putDenied = false;
+            try {
+                $noEditAttService->update($boundAtt->getId(), (object) ['name' => 'tampered.exe'], UpdateParams::create());
+            } catch (Forbidden) {
+                $putDenied = true;
+            }
+            $this->assertTrue($putDenied, 'BUG-48: PUT /Attachment/{id} without Email edit access must throw Forbidden.');
+
+            $delDenied = false;
+            try {
+                $noEditAttService->delete($boundAtt->getId());
+            } catch (Forbidden) {
+                $delDenied = true;
+            }
+            $this->assertTrue($delDenied, 'BUG-48: DELETE /Attachment/{id} without Email edit access must throw Forbidden.');
+        }
+
+        // 4b. User WITH Email:edit cannot PUT or DELETE attachment on scheduled Draft with unauthorized from address.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $editorUnauthAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'editor-unauth.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $adminOnlyScheduled->getId(),
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+
+        $this->authenticate('b1b_editor', password: '1');
+        $editorAttService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Attachment::class);
+
+        $unauthFromPutDenied = false;
+        try {
+            $editorAttService->update($editorUnauthAtt->getId(), (object) ['name' => 'spoof.pdf'], UpdateParams::create());
+        } catch (Forbidden) {
+            $unauthFromPutDenied = true;
+        }
+        $this->assertTrue($unauthFromPutDenied, 'BUG-48: PUT /Attachment/{id} on scheduled Draft with unauthorized from must throw Forbidden.');
+
+        $unauthFromDelDenied = false;
+        try {
+            $editorAttService->delete($editorUnauthAtt->getId());
+        } catch (Forbidden) {
+            $unauthFromDelDenied = true;
+        }
+        $this->assertTrue($unauthFromDelDenied, 'BUG-48: DELETE /Attachment/{id} on scheduled Draft with unauthorized from must throw Forbidden.');
+
+        // 4c. User WITH Email:edit cannot PUT or DELETE attachment on STATUS_SENDING Email.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $sendingForAtt = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Sending Email For Attachment Guard',
+            'status' => Email::STATUS_SENDING,
+            'from' => 'noreply@example.test',
+            'to' => 'dest-sending-att@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $sendingAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'sending-bound.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $sendingForAtt->getId(),
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+
+        $this->authenticate('b1b_editor', password: '1');
+        $editorAttService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Attachment::class);
+
+        $sendingPutDenied = false;
+        try {
+            $editorAttService->update($sendingAtt->getId(), (object) ['name' => 'changed.txt'], UpdateParams::create());
+        } catch (Forbidden) {
+            $sendingPutDenied = true;
+        }
+        $this->assertTrue($sendingPutDenied, 'BUG-48: PUT /Attachment/{id} on STATUS_SENDING email must throw Forbidden.');
+
+        $sendingDelDenied = false;
+        try {
+            $editorAttService->delete($sendingAtt->getId());
+        } catch (Forbidden) {
+            $sendingDelDenied = true;
+        }
+        $this->assertTrue($sendingDelDenied, 'BUG-48: DELETE /Attachment/{id} on STATUS_SENDING email must throw Forbidden.');
+
+        // 4d. Authorized scheduled Draft: PUT /Attachment/{id} filters field/role/global and stamps Email.modifiedById!
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $sharedScheduled = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Shared Scheduled Email For Attachment Guard',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'dest-shared-att@example.test',
+            'sendAt' => $futureSendAt,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $sharedAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'orig.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $sharedScheduled->getId(),
+            'field' => 'attachments',
+            'global' => false,
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+
+        $this->authenticate('b1b_editor', password: '1');
+        $editorAttService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Attachment::class);
+        $updatedAttResult = $editorAttService->update($sharedAtt->getId(), (object) [
+            'name' => 'renamed.txt',
+            'type' => 'text/html',
+            'field' => 'tamperedField',
+            'role' => Attachment::ROLE_EXPORT_FILE,
+            'global' => true,
+        ], UpdateParams::create());
+        $updatedAtt = $updatedAttResult->getEntity();
+        $this->assertSame('renamed.txt', $updatedAtt->getName());
+        $this->assertSame('text/plain', $updatedAtt->getType(), 'BUG-48 (M2): UpdateInputFilter must strip type.');
+        $this->assertSame('attachments', $updatedAtt->getTargetField(), 'BUG-48: UpdateInputFilter must strip field.');
+        $this->assertSame(Attachment::ROLE_ATTACHMENT, $updatedAtt->getRole(), 'BUG-48: UpdateInputFilter must strip role.');
+        $this->assertFalse((bool) $updatedAtt->get('global'), 'BUG-48: UpdateInputFilter must strip global.');
+
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $reloadedShared = $em->getEntityById(Email::ENTITY_TYPE, $sharedScheduled->getId());
+        $this->assertNotNull($reloadedShared);
+        $this->assertSame(
+            $teamEditor->getId(),
+            $reloadedShared->get('modifiedById'),
+            'BUG-48: Updating an Email-bound attachment must stamp Email.modifiedById.'
+        );
+
+        // =====================================================================
+        // Round-2 Regression Guards (H1, H2, H3, M2, L1)
+        // =====================================================================
+
+        // H1a: Attachment\Service::copy() must reject attachments with isBeingUploaded=true.
+        $this->authenticate('b1b_editor', password: '1');
+        $attToolService = $this->getInjectableFactory()->create(AttachmentToolService::class);
+        $copyBeingUploadedBlocked = false;
+        try {
+            $attToolService->copy(
+                $beingUploadedAtt->getId(),
+                new AttachmentFieldData('attachments', Email::ENTITY_TYPE, null)
+            );
+        } catch (Forbidden) {
+            $copyBeingUploadedBlocked = true;
+        }
+        $this->assertTrue(
+            $copyBeingUploadedBlocked,
+            'BUG-48 (H1): Copying an attachment with isBeingUploaded=true must throw Forbidden.'
+        );
+
+        // H1b: UploadService::uploadChunk() must reject attachments whose disk file is referenced by another copy (sourceId).
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $sharedSourceChunkAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'shared-src-orig.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'isBeingUploaded' => true,
+            'storage' => EspoUploadDir::NAME,
+            'size' => 100,
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+        $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'shared-src-copy.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'sourceId' => $sharedSourceChunkAtt->getId(),
+            'isBeingUploaded' => false,
+            'storage' => EspoUploadDir::NAME,
+            'size' => 100,
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+
+        $this->authenticate('b1b_editor', password: '1');
+        $uploadServiceH1 = $this->getInjectableFactory()->create(UploadService::class);
+        $chunkSharedSourceBlocked = false;
+        try {
+            $uploadServiceH1->uploadChunk($sharedSourceChunkAtt->getId(), 'data:text/plain;base64,' . base64_encode('mutate'));
+        } catch (Forbidden) {
+            $chunkSharedSourceBlocked = true;
+        }
+        $this->assertTrue(
+            $chunkSharedSourceBlocked,
+            'BUG-48 (H1): uploadChunk() must reject attachments whose underlying file is referenced via sourceId by another Attachment.'
+        );
+
+        // H2a: Wysiwyg\Saver saving inline attachments under an Admin ApplicationState
+        // must NOT overwrite Email.modifiedById with ambient Admin (neither on create nor on update).
+        $this->authenticate('b1b_admin', password: '1');
+        $em = $this->getEntityManager();
+        $h2InlineAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'h2-inline.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'field' => 'body',
+            'storage' => EspoUploadDir::NAME,
+            'size' => 10,
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+        $h2Email = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'H2 Wysiwyg Actor Preservation',
+            'status' => Email::STATUS_DRAFT,
+            'isHtml' => true,
+            'body' => '<p>hi <img src="?entryPoint=attachment&amp;id=' . $h2InlineAtt->getId() . '"></p>',
+            'from' => 'noreply@example.test',
+            'to' => 'dest-h2@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+        $reloadedH2 = $em->getEntityById(Email::ENTITY_TYPE, $h2Email->getId());
+        $this->assertNotNull($reloadedH2);
+        $this->assertSame($teamEditor->getId(), $reloadedH2->get('createdById'));
+        $this->assertNull(
+            $reloadedH2->get('modifiedById'),
+            'BUG-48 (H2): Wysiwyg\\Saver during Email create under Admin session must not stamp Email.modifiedById with Admin.'
+        );
+
+        $h2InlineAtt2 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'h2-inline-2.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'field' => 'body',
+            'storage' => EspoUploadDir::NAME,
+            'size' => 10,
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+        $reloadedH2->set('body', '<p>updated <img src="?entryPoint=attachment&amp;id=' . $h2InlineAtt->getId() . '"><img src="?entryPoint=attachment&amp;id=' . $h2InlineAtt2->getId() . '"></p>');
+        $em->saveEntity($reloadedH2, [
+            SaveOption::MODIFIED_BY_ID => $teamEditor->getId(),
+        ]);
+        $reloadedH2Updated = $em->getEntityById(Email::ENTITY_TYPE, $h2Email->getId());
+        $this->assertNotNull($reloadedH2Updated);
+        $this->assertSame(
+            $teamEditor->getId(),
+            $reloadedH2Updated->get('modifiedById'),
+            'BUG-48 (H2): Wysiwyg\\Saver during Email update under Admin session must preserve explicit non-admin MODIFIED_BY_ID.'
+        );
+
+        // H2b: Explicit MODIFIED_BY_ID => 'system' on Attachment save under Admin session must NOT fall through to ambient Admin.
+        $h2BoundAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'h2-sys-save.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $h2Email->getId(),
+            'field' => 'attachments',
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+        $h2BoundAtt->set('name', 'h2-sys-save-renamed.txt');
+        $em->saveEntity($h2BoundAtt, [
+            SaveOption::MODIFIED_BY_ID => 'system',
+        ]);
+        $reloadedH2AfterSys = $em->getEntityById(Email::ENTITY_TYPE, $h2Email->getId());
+        $this->assertNotNull($reloadedH2AfterSys);
+        $this->assertSame(
+            $teamEditor->getId(),
+            $reloadedH2AfterSys->get('modifiedById'),
+            'BUG-48 (H2): Explicit MODIFIED_BY_ID=system must not fall through to ambient Admin ApplicationState.'
+        );
+
+        // M2: (a) BodyCheck rejects reusing an inline attachment already bound to another Email;
+        //     (b) Non-admin direct PUT/DELETE on a bound inline attachment throws Forbidden.
+        $this->authenticate('b1b_editor', password: '1');
+        $editorEmailServiceM2 = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Email::class);
+        $reuseOtherEmailInlineBlocked = false;
+        try {
+            $editorEmailServiceM2->create((object) [
+                'name' => 'Draft B Reusing Draft A Inline',
+                'status' => Email::STATUS_DRAFT,
+                'isHtml' => true,
+                'body' => '<p><img src="?entryPoint=attachment&amp;id=' . $h2InlineAtt->getId() . '"></p>',
+                'from' => 'noreply@example.test',
+                'to' => 'dest-m2@example.test',
+            ], CreateParams::create());
+        } catch (Forbidden) {
+            $reuseOtherEmailInlineBlocked = true;
+        }
+        $this->assertTrue(
+            $reuseOtherEmailInlineBlocked,
+            'BUG-48 (M2): BodyCheck must reject embedding an inline attachment already bound to another Email.'
+        );
+
+        $editorAttServiceM2 = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Attachment::class);
+        $inlineDirectPutDenied = false;
+        try {
+            $editorAttServiceM2->update($h2InlineAtt->getId(), (object) ['name' => 'inline-hacked.png'], UpdateParams::create());
+        } catch (Forbidden) {
+            $inlineDirectPutDenied = true;
+        }
+        $this->assertTrue(
+            $inlineDirectPutDenied,
+            'BUG-48 (M2): Non-admin direct PUT /Attachment/{id} on a bound inline attachment must throw Forbidden.'
+        );
+
+        $inlineDirectDelDenied = false;
+        try {
+            $editorAttServiceM2->delete($h2InlineAtt->getId());
+        } catch (Forbidden) {
+            $inlineDirectDelDenied = true;
+        }
+        $this->assertTrue(
+            $inlineDirectDelDenied,
+            'BUG-48 (M2): Non-admin direct DELETE /Attachment/{id} on a bound inline attachment must throw Forbidden.'
+        );
+
+        // H3 + L1: Attachment MassDelete uses transactional Attachment\MassDelete (blocking STATUS_SENDING and
+        // unauth-from scheduled drafts, succeeding on authorized draft while stamping Email.modifiedById and
+        // deferring physical file unlink until post-commit).
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        /** @var FileStorageManager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+        $massDelAllowedAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'mass-del-allowed.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $sharedScheduled->getId(),
+            'field' => 'attachments',
+            'storage' => EspoUploadDir::NAME,
+            'contents' => 'removable-bytes',
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+        $this->assertTrue($fileStorageManager->exists($massDelAllowedAtt));
+
+        $this->authenticate('b1b_editor', password: '1');
+        $fetchedEditor = $this->getEntityManager()->getEntityById(User::ENTITY_TYPE, $teamEditor->getId());
+        $this->assertNotNull($fetchedEditor);
+        $massDeleteAction = $this->getInjectableFactory()
+            ->create(MassActionFactory::class)
+            ->createForUser('delete', Attachment::ENTITY_TYPE, $fetchedEditor);
+        $this->assertInstanceOf(
+            \Espo\Classes\MassAction\Attachment\MassDelete::class,
+            $massDeleteAction,
+            'BUG-48 (H3): recordDefs/Attachment.json must resolve transactional Attachment\\MassDelete.'
+        );
+        $massResult = $massDeleteAction->process(
+            MassActionParams::createWithIds(Attachment::ENTITY_TYPE, [
+                $sendingAtt->getId(),
+                $editorUnauthAtt->getId(),
+                $massDelAllowedAtt->getId(),
+            ]),
+            MassActionData::fromRaw((object) [])
+        );
+        $this->assertSame(
+            [$massDelAllowedAtt->getId()],
+            $massResult->getIds(),
+            'BUG-48 (H3): Attachment MassDelete must reject STATUS_SENDING and unauthorized-from scheduled drafts and only delete allowed attachments.'
+        );
+        $this->assertFalse(
+            $fileStorageManager->exists($massDelAllowedAtt),
+            'BUG-48 (L1): Committed Attachment MassDelete must unlink the physical file after commit.'
+        );
+
+        // L1 rollback proof: aborting a transaction inside RemoveFile deferred scope must NOT unlink the disk file.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        /** @var FileStorageManager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+        $rollbackAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'rollback-keep-file.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'storage' => EspoUploadDir::NAME,
+            'contents' => 'must-survive-rollback',
+        ], [
+            SaveOption::CREATED_BY_ID => $teamEditor->getId(),
+        ]);
+        $this->assertTrue($fileStorageManager->exists($rollbackAtt));
+
+        RemoveFile::beginDeferredScope();
+        $rollbackCommitted = false;
+        try {
+            $em->getTransactionManager()->run(static function () use ($em, $rollbackAtt): void {
+                $em->removeEntity($rollbackAtt);
+
+                throw new RuntimeException('Simulated post-remove rollback');
+            });
+            $rollbackCommitted = true;
+        } catch (RuntimeException) {
+            // Expected rollback.
+        } finally {
+            if ($rollbackCommitted) {
+                RemoveFile::flushDeferredScope();
+            } else {
+                RemoveFile::discardDeferredScope();
+            }
+        }
+        $this->assertFalse($rollbackCommitted);
+        $this->assertNotNull(
+            $em->getEntityById(Attachment::ENTITY_TYPE, $rollbackAtt->getId()),
+            'BUG-48 (L1): Rolled-back attachment row must still exist in DB.'
+        );
+        $this->assertTrue(
+            $fileStorageManager->exists($rollbackAtt),
+            'BUG-48 (L1): Rolled-back attachment transaction must NOT unlink the physical file on disk.'
+        );
+        $this->assertNotNull($em->getEntityById(Attachment::ENTITY_TYPE, $sendingAtt->getId()));
+        $this->assertNotNull($em->getEntityById(Attachment::ENTITY_TYPE, $editorUnauthAtt->getId()));
+
+        // =====================================================================
+        // QA dead-coverage #2: Direct system saveEntity() WITHOUT SKIP_MODIFIED_BY
+        // must exercise AttachmentsModifiedBy::beforeSave() and preserve human modifiedById.
+        // =====================================================================
+        $reloadedShared->set('name', 'System Touch Without SkipModifiedBy');
+        $em->saveEntity($reloadedShared);
+        $reloadedAfterSystemSave = $em->getEntityById(Email::ENTITY_TYPE, $sharedScheduled->getId());
+        $this->assertNotNull($reloadedAfterSystemSave);
+        $this->assertSame(
+            $teamEditor->getId(),
+            $reloadedAfterSystemSave->get('modifiedById'),
+            'AttachmentsModifiedBy::beforeSave() must prevent system saveEntity() from overwriting human modifiedById.'
+        );
     }
 }

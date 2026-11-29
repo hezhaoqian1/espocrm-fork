@@ -43,6 +43,7 @@ use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\File\Manager as FileManager;
 use Espo\Entities\Attachment;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\Jobs\MoveToStorage;
 use Espo\Core\ORM\Type\FieldType;
@@ -100,6 +101,39 @@ class UploadService
 
         if (!$attachment->isBeingUploaded()) {
             throw new Forbidden("Attachment is not being-uploaded.");
+        }
+
+        if (!$this->acl->checkEntityEdit($attachment)) {
+            throw new Forbidden("No edit access to attachment.");
+        }
+
+        $parentId = $attachment->getParentId();
+        $relatedId = $attachment->getRelatedId();
+
+        if (
+            ($parentId !== null && $parentId !== '') ||
+            ($relatedId !== null && $relatedId !== '')
+        ) {
+            throw new Forbidden("Cannot upload chunks to an already linked attachment.");
+        }
+
+        $rawSourceId = $attachment->get('sourceId');
+
+        if (is_string($rawSourceId) && $rawSourceId !== '') {
+            throw new Forbidden("Cannot upload chunks to a copied attachment.");
+        }
+
+        $hasCopiedReference = (bool) $this->entityManager
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->select([Attribute::ID])
+            ->where([
+                'sourceId' => $attachment->getSourceId(),
+                Attribute::ID . '!=' => $attachment->getId(),
+            ])
+            ->findOne();
+
+        if ($hasCopiedReference) {
+            throw new Forbidden("Cannot upload chunks to an attachment referenced by copies.");
         }
 
         if ($attachment->getStorage() !== EspoUploadDir::NAME) {

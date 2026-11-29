@@ -41,7 +41,6 @@ use Espo\Core\Job\JobDataLess;
 use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Name\Field;
-use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Language;
 use Espo\Core\Utils\Log;
@@ -158,7 +157,7 @@ class SendScheduledEmails implements JobDataLess
 
         $sendService = $this->injectableFactory->createWithBinding(SendService::class, $binding);
 
-        $sendService->send($email, $user);
+        $sendService->send($email, $user, revertOnError: false);
     }
 
     private function processFail(Email $email): void
@@ -204,6 +203,7 @@ class SendScheduledEmails implements JobDataLess
                 ->where([
                     Attribute::ID => $email->getId(),
                     'status' => Email::STATUS_SENDING,
+                    Attribute::DELETED => false,
                 ])
                 ->build();
 
@@ -212,19 +212,41 @@ class SendScheduledEmails implements JobDataLess
             return;
         }
 
-        if (
-            $persistedStatus !== Email::STATUS_SENDING &&
-            $persistedStatus !== Email::STATUS_DRAFT
-        ) {
+        if ($persistedStatus !== Email::STATUS_SENDING) {
             return;
         }
 
         $notificationUserId = $this->resolveNotificationUserId($email);
 
-        $email->setFetched('status', $persistedStatus);
+        $revertQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(Email::ENTITY_TYPE)
+            ->set([
+                'status' => Email::STATUS_DRAFT,
+                'sendAt' => null,
+                'modifiedAt' => DateTime::createNow()->toString(),
+            ])
+            ->where([
+                Attribute::ID => $email->getId(),
+                'status' => Email::STATUS_SENDING,
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        $reverted = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($revertQuery)
+            ->rowCount();
+
+        if ($reverted !== 1) {
+            return;
+        }
+
+        $email->setFetched('status', Email::STATUS_DRAFT);
         $email->setStatus(Email::STATUS_DRAFT);
+        $email->setFetched('sendAt', null);
         $email->setSendAt(null);
-        $this->entityManager->saveEntity($email, [SaveOption::SKIP_MODIFIED_BY => true]);
 
         if (!$notificationUserId) {
             return;
