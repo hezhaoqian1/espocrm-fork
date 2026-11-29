@@ -570,6 +570,128 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             $this->assertSame('https://new-corp.example', $newCorpRows[0]['website']);
             $this->assertSame('created-by-import-b', $newCorpRows[0]['description']);
         }
+
+        // Phase 2 (deterministic sequential-barrier cross-process contract):
+        // Eliminates race ambiguity from Phase 1 so broken `updateBy` matching OR broken
+        // `DuplicateFinder` duplicate detection CANNOT pass silently.
+        $this->authenticate('mp-import-worker-a');
+
+        $csvDetA = <<<'CSV'
+        name,website
+        Deterministic Sync Corp,https://det-a.example
+        CSV;
+        $attachmentDetA = $this->createImportAttachment('deterministic-a.csv', $csvDetA);
+
+        $csvDupA = <<<'CSV'
+        name
+        Duplicate Probe Corp
+        CSV;
+        $attachmentDupA = $this->createImportAttachment('dup-probe-a.csv', $csvDupA);
+
+        $this->authenticate('mp-import-worker-b');
+
+        $csvDetB = <<<'CSV'
+        name,description
+        Deterministic Sync Corp,det-b-updated
+        CSV;
+        $attachmentDetB = $this->createImportAttachment('deterministic-b.csv', $csvDetB);
+
+        $csvDupB = <<<'CSV'
+        name
+        Duplicate Probe Corp
+        CSV;
+        $attachmentDupB = $this->createImportAttachment('dup-probe-b.csv', $csvDupB);
+
+        $this->authenticate(null);
+
+        // 2a: Exact cross-process updateBy match (A creates v1, B updates via updateBy -> v2, 0 duplicates).
+        [$detResultA, $detResultB] = $this->runConcurrentWorkers(
+            [
+                'action' => ConcurrentWorker::ACTION_RUN_IMPORT,
+                'username' => 'mp-import-worker-a',
+                'password' => self::DEFAULT_TEST_PASSWORD,
+                'entityType' => Account::ENTITY_TYPE,
+                'attachmentId' => $attachmentDetA->getId(),
+                'attributeList' => [Field::NAME, 'website'],
+                'importAction' => ImportParams::ACTION_CREATE_AND_UPDATE,
+                'updateBy' => [0],
+                'headerRow' => true,
+                'skipDuplicateChecking' => false,
+            ],
+            [
+                'action' => ConcurrentWorker::ACTION_RUN_IMPORT,
+                'username' => 'mp-import-worker-b',
+                'password' => self::DEFAULT_TEST_PASSWORD,
+                'entityType' => Account::ENTITY_TYPE,
+                'attachmentId' => $attachmentDetB->getId(),
+                'attributeList' => [Field::NAME, Field::DESCRIPTION],
+                'importAction' => ImportParams::ACTION_CREATE_AND_UPDATE,
+                'updateBy' => [0],
+                'headerRow' => true,
+                'skipDuplicateChecking' => false,
+            ],
+            sequentialRelease: true,
+        );
+
+        $this->assertSame('ok', $detResultA['status'] ?? null);
+        $this->assertSame('ok', $detResultB['status'] ?? null);
+        $this->assertSame(1, $detResultA['countCreated'] ?? null, 'Deterministic worker A must create exactly 1 Account.');
+        $this->assertSame(0, $detResultA['countUpdated'] ?? null);
+        $this->assertSame(0, $detResultA['countDuplicate'] ?? null);
+        $this->assertSame(0, $detResultB['countCreated'] ?? null, 'Deterministic worker B must match via updateBy, never create a duplicate.');
+        $this->assertSame(1, $detResultB['countUpdated'] ?? null);
+        $this->assertSame(0, $detResultB['countDuplicate'] ?? null);
+
+        $detRows = $this->fetchAccountRowsByName('Deterministic Sync Corp');
+        $this->assertCount(1, $detRows, 'Deterministic updateBy must leave exactly 1 Account row.');
+        $this->assertSame('https://det-a.example', $detRows[0]['website']);
+        $this->assertSame('det-b-updated', $detRows[0]['description']);
+        $this->assertSame(2, (int) $detRows[0]['version_number'], 'Sequential create -> updateBy must reach exact version_number = 2.');
+
+        // 2b: Exact cross-process ACTION_CREATE duplicate detection (A creates original, B flags exact duplicate).
+        [$dupResultA, $dupResultB] = $this->runConcurrentWorkers(
+            [
+                'action' => ConcurrentWorker::ACTION_RUN_IMPORT,
+                'username' => 'mp-import-worker-a',
+                'password' => self::DEFAULT_TEST_PASSWORD,
+                'entityType' => Account::ENTITY_TYPE,
+                'attachmentId' => $attachmentDupA->getId(),
+                'attributeList' => [Field::NAME],
+                'importAction' => ImportParams::ACTION_CREATE,
+                'updateBy' => [],
+                'headerRow' => true,
+                'skipDuplicateChecking' => false,
+            ],
+            [
+                'action' => ConcurrentWorker::ACTION_RUN_IMPORT,
+                'username' => 'mp-import-worker-b',
+                'password' => self::DEFAULT_TEST_PASSWORD,
+                'entityType' => Account::ENTITY_TYPE,
+                'attachmentId' => $attachmentDupB->getId(),
+                'attributeList' => [Field::NAME],
+                'importAction' => ImportParams::ACTION_CREATE,
+                'updateBy' => [],
+                'headerRow' => true,
+                'skipDuplicateChecking' => false,
+            ],
+            sequentialRelease: true,
+        );
+
+        $this->assertSame('ok', $dupResultA['status'] ?? null);
+        $this->assertSame('ok', $dupResultB['status'] ?? null);
+        $this->assertSame(1, $dupResultA['countCreated'] ?? null);
+        $this->assertSame(0, $dupResultA['countDuplicate'] ?? null);
+        $this->assertSame(1, $dupResultB['countCreated'] ?? null);
+        $this->assertSame(
+            1,
+            $dupResultB['countDuplicate'] ?? null,
+            'Cross-process ACTION_CREATE with skipDuplicateChecking=false MUST flag duplicate Account.'
+        );
+
+        $dupImportBId = $dupResultB['importId'] ?? null;
+        $this->assertIsString($dupImportBId);
+        $dupEntityCountsB = $this->fetchImportEntityCounts($dupImportBId);
+        $this->assertSame(1, $dupEntityCountsB['duplicate']);
     }
 
     /**
@@ -631,7 +753,11 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
                 'readyFile' => $readyFileB,
                 'goFile' => $goFileB,
                 'resultFile' => $resultFileB,
-                'barrierTimeoutSeconds' => self::BARRIER_TIMEOUT_SECONDS,
+                // In sequentialRelease mode Process B stays paused at the barrier while Process A
+                // runs to completion; grant Process B a double barrier budget so Process A cannot starve it.
+                'barrierTimeoutSeconds' => $sequentialRelease
+                    ? self::BARRIER_TIMEOUT_SECONDS * 2
+                    : self::BARRIER_TIMEOUT_SECONDS,
             ]);
 
             $this->assertNotFalse(
@@ -651,7 +777,7 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             );
 
             $procA->setTimeout(self::PROCESS_TIMEOUT_SECONDS);
-            $procB->setTimeout(self::PROCESS_TIMEOUT_SECONDS);
+            $procB->setTimeout($sequentialRelease ? self::PROCESS_TIMEOUT_SECONDS * 2 : self::PROCESS_TIMEOUT_SECONDS);
 
             $procA->start();
             $procB->start();
@@ -790,6 +916,29 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             $this->assertNotSame($connA, $connB, 'Child workers must hold distinct MariaDB connections.');
             $this->assertNotSame($parentConnId, $connA, 'Worker A DB session must differ from parent session.');
             $this->assertNotSame($parentConnId, $connB, 'Worker B DB session must differ from parent session.');
+
+            // Validate worker timing telemetry (`startedAtUs` / `finishedAtUs`).
+            $startedA = $resultA['startedAtUs'] ?? null;
+            $finishedA = $resultA['finishedAtUs'] ?? null;
+            $startedB = $resultB['startedAtUs'] ?? null;
+            $finishedB = $resultB['finishedAtUs'] ?? null;
+
+            $this->assertIsInt($startedA);
+            $this->assertIsInt($finishedA);
+            $this->assertIsInt($startedB);
+            $this->assertIsInt($finishedB);
+            $this->assertGreaterThan(0, $startedA);
+            $this->assertGreaterThan(0, $startedB);
+            $this->assertGreaterThanOrEqual($startedA, $finishedA);
+            $this->assertGreaterThanOrEqual($startedB, $finishedB);
+
+            if ($sequentialRelease) {
+                $this->assertGreaterThanOrEqual(
+                    $finishedA,
+                    $startedB,
+                    'In sequentialRelease mode, Worker B post-barrier execution must begin after Worker A finishes.'
+                );
+            }
 
             return [$resultA, $resultB];
         } finally {
@@ -953,6 +1102,7 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
 
         $aclManager = $container->getByClass(AclManager::class);
         $aclManager->getScopeRestrictedAttributeList(Account::ENTITY_TYPE, GlobalRestriction::TYPE_FORBIDDEN);
+        $aclManager->getScopeRestrictedAttributeList(Opportunity::ENTITY_TYPE, GlobalRestriction::TYPE_FORBIDDEN);
 
         $userRepo = $this->getEntityManager()->getRDBRepositoryByClass(User::class);
 

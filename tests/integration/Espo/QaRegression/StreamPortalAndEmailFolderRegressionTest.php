@@ -32,6 +32,7 @@ namespace tests\integration\Espo\QaRegression;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Record\Collection as RecordCollection;
@@ -409,6 +410,51 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
                 $reloadedReadOnly->isPinned(),
                 'Note must remain isPinned === false when user lacks edit access on parent.'
             );
+
+            // Scenario 4: Non-editable system Note (Note::TYPE_UPDATE) MUST be rejected with
+            // Forbidden ("Cannot pin note.") and remain isPinned === false in MariaDB, even when
+            // the editor owns full edit access on the parent Account. Also verify nonexistent ID -> NotFound.
+            $this->authenticate('note-pin-editor');
+            $pinActionEditor2 = $this->getInjectableFactory()->create(PostNotePin::class);
+
+            $systemUpdateNote = $this->getEntityManager()->createEntity(Note::ENTITY_TYPE, [
+                'type' => Note::TYPE_UPDATE,
+                'parentType' => Account::ENTITY_TYPE,
+                'parentId' => $accountReadOnly->getId(),
+                'data' => (object) ['fields' => ['name']],
+                'isPinned' => false,
+            ]);
+            $systemUpdateNoteId = $systemUpdateNote->getId();
+
+            $this->assertForbiddenThrown(
+                function () use ($pinActionEditor2, $systemUpdateNoteId): void {
+                    $pinActionEditor2->process(
+                        $this->createRequest('POST', routeParams: ['id' => $systemUpdateNoteId])
+                    );
+                },
+                'Cannot pin note.'
+            );
+
+            $reloadedSystemNote = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Note::class)
+                ->getById($systemUpdateNoteId);
+            $this->assertNotNull($reloadedSystemNote);
+            $this->assertFalse(
+                $reloadedSystemNote->isPinned(),
+                'Non-editable system Note::TYPE_UPDATE must remain isPinned === false in MariaDB.'
+            );
+
+            $notFoundThrown = false;
+
+            try {
+                $pinActionEditor2->process(
+                    $this->createRequest('POST', routeParams: ['id' => 'nonexistent-note-pin-id'])
+                );
+            } catch (NotFound) {
+                $notFoundThrown = true;
+            }
+
+            $this->assertTrue($notFoundThrown, 'Pinning a nonexistent Note ID must throw NotFound (404).');
         } finally {
             $this->setConfigParams(['notePinnedMaxCount' => $originalMaxCount]);
         }

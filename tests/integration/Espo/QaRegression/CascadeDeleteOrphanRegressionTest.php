@@ -31,6 +31,8 @@ namespace tests\integration\Espo\QaRegression;
 
 use Espo\Classes\Jobs\Cleanup;
 use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\Conflict;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\DeleteParams;
@@ -383,8 +385,55 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             (string) $task2RowAfterAccountDelete['modified_at']
         );
 
+        // Negative guard 1: non-admin user MUST be denied restoreDeleted() with Forbidden (403)
+        // and the soft-deleted Account + children MUST remain deleted in MariaDB.
+        $this->createUser('restore-non-admin', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+        $this->authenticate('restore-non-admin');
+
+        $nonAdminAccountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $restoreForbidden = false;
+
+        try {
+            $nonAdminAccountService->restoreDeleted($accountId);
+        } catch (Forbidden) {
+            $restoreForbidden = true;
+        }
+
+        $this->assertTrue($restoreForbidden, 'Non-admin user calling restoreDeleted() must receive Forbidden.');
+        $this->assertSame(1, (int) $this->fetchDeletedStateRow('account', $accountId)['deleted']);
+        $this->assertSame(1, (int) $this->fetchDeletedStateRow('opportunity', $opp2Id)['deleted']);
+
+        // Switch back to system/admin user to perform legitimate restoration.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $serviceContainer = $this->getContainer()->getByClass(ServiceContainer::class);
+        $accountService = $serviceContainer->getByClass(Account::class);
+
         // Step 3: Restore Account A -> restores Account A, Opp 2, Task 2 ONLY (level-1 & level-2 isolation).
         $accountService->restoreDeleted($accountId);
+
+        // Negative guard 2: calling restoreDeleted() on an ACTIVE (already-restored) record MUST throw Conflict (409).
+        $restoreConflict = false;
+
+        try {
+            $accountService->restoreDeleted($accountId);
+        } catch (Conflict) {
+            $restoreConflict = true;
+        }
+
+        $this->assertTrue($restoreConflict, 'Calling restoreDeleted() on an active record must throw Conflict (409).');
 
         // Restored batch is active via both ORM and raw SQL.
         $this->assertNotNull($em->getRDBRepositoryByClass(Account::class)->getById($accountId));
@@ -566,6 +615,9 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $this->backdateModifiedAt('opportunity', $purgeOppId, '3 DAY');
         $this->backdateModifiedAt('task', $purgeTaskId, '3 DAY');
 
+        $originalCleanupDeletedRecords = $this->getConfig()->get('cleanupDeletedRecords');
+        $originalCleanupDeletedRecordsPeriod = $this->getConfig()->get('cleanupDeletedRecordsPeriod');
+
         $this->setConfigParams([
             'cleanupDeletedRecords' => true,
             'cleanupDeletedRecordsPeriod' => '1 day',
@@ -576,8 +628,8 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             $cleanupJob->run();
         } finally {
             $this->setConfigParams([
-                'cleanupDeletedRecords' => false,
-                'cleanupDeletedRecordsPeriod' => '2 months',
+                'cleanupDeletedRecords' => $originalCleanupDeletedRecords,
+                'cleanupDeletedRecordsPeriod' => $originalCleanupDeletedRecordsPeriod,
             ]);
         }
 

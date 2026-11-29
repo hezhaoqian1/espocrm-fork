@@ -562,29 +562,92 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $this->assertSame('image/png', $reloadedPng->getType());
         $this->assertSame(strlen($validPng), $reloadedPng->getSize());
 
-        // 7. Attachment\AccessChecker rejects disallowed roles, role/field-type mismatches,
-        //    and non-admin targeting Settings.companyLogo.
-        $accessChecker = $this->getInjectableFactory()->create(AttachmentAccessChecker::class);
+        // 7. End-to-end Attachment Record\Service::create() enforces CreateInputFilter +
+        //    Attachment\AccessChecker (disallowed roles, role/field-type mismatches, unauthorized
+        //    scope, and non-admin targeting Settings.companyLogo), persisting ZERO rows on rejection.
+        $validPngDataUri = 'data:image/png;base64,' . self::VALID_1X1_PNG_BASE64;
+        $attachmentCountBeforeEndToEnd = $em->getRDBRepositoryByClass(Attachment::class)->count();
 
         $this->assertForbiddenThrown(
-            static function () use ($accessChecker): void {
-                $accessChecker->check(
-                    new FieldData('attachments', Task::ENTITY_TYPE, null),
-                    Attachment::ROLE_EXPORT_FILE
-                );
+            static function () use ($attachmentService, $validPngDataUri): void {
+                $attachmentService->create((object) [
+                    'name' => 'blocked-export-role.png',
+                    'type' => 'image/png',
+                    'role' => Attachment::ROLE_EXPORT_FILE,
+                    'parentType' => Task::ENTITY_TYPE,
+                    'field' => 'attachments',
+                    'file' => $validPngDataUri,
+                ], CreateParams::create());
             },
             'Role not allowed.'
         );
 
         $this->assertForbiddenThrown(
-            static function () use ($accessChecker): void {
-                $accessChecker->check(
-                    new FieldData('attachments', Task::ENTITY_TYPE, null),
-                    Attachment::ROLE_INLINE_ATTACHMENT
-                );
+            static function () use ($attachmentService, $validPngDataUri): void {
+                $attachmentService->create((object) [
+                    'name' => 'blocked-inline-mismatch.png',
+                    'type' => 'image/png',
+                    'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+                    'parentType' => Task::ENTITY_TYPE,
+                    'field' => 'attachments',
+                    'file' => $validPngDataUri,
+                ], CreateParams::create());
             },
             'is not allowed for Inline Attachment'
         );
+
+        $this->assertForbiddenThrown(
+            static function () use ($attachmentService, $validPngDataUri): void {
+                $attachmentService->create((object) [
+                    'name' => 'blocked-case-scope.png',
+                    'type' => 'image/png',
+                    'role' => Attachment::ROLE_ATTACHMENT,
+                    'parentType' => CaseObj::ENTITY_TYPE,
+                    'field' => 'attachments',
+                    'file' => $validPngDataUri,
+                ], CreateParams::create());
+            },
+            'No access to Case.'
+        );
+
+        // Non-admin targeting Settings.companyLogo end-to-end through Attachment Record\Service::create().
+        // On HEAD, AccessChecker::check() falls through to checkScope('Settings', CREATE/EDIT),
+        // throwing exact Acl\Exceptions\NotImplemented (tracked live bug; must NOT mask with || Forbidden).
+        $settingsCreateException = null;
+
+        try {
+            $attachmentService->create((object) [
+                'name' => 'blocked-nonadmin-settings-logo.png',
+                'type' => 'image/png',
+                'role' => Attachment::ROLE_ATTACHMENT,
+                'relatedType' => Settings::ENTITY_TYPE,
+                'field' => 'companyLogo',
+                'file' => $validPngDataUri,
+            ], CreateParams::create());
+        } catch (Throwable $e) {
+            $settingsCreateException = $e;
+        }
+
+        $this->assertInstanceOf(
+            AclNotImplemented::class,
+            $settingsCreateException,
+            sprintf(
+                'Expected exact %s on HEAD when non-admin uploads Settings.companyLogo via Attachment Record\\Service::create(); got %s.',
+                AclNotImplemented::class,
+                $settingsCreateException !== null
+                    ? $settingsCreateException::class . ': ' . $settingsCreateException->getMessage()
+                    : 'no exception'
+            )
+        );
+
+        $this->assertSame(
+            $attachmentCountBeforeEndToEnd,
+            $em->getRDBRepositoryByClass(Attachment::class)->count(),
+            'All rejected end-to-end Attachment Record\\Service::create() attempts must persist 0 rows.'
+        );
+
+        // Direct Attachment\AccessChecker matrix checks for remaining field-type mismatches.
+        $accessChecker = $this->getInjectableFactory()->create(AttachmentAccessChecker::class);
 
         $this->assertForbiddenThrown(
             static function () use ($accessChecker): void {
@@ -606,36 +669,6 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             'is not allowed for Attachment'
         );
 
-        $this->assertForbiddenThrown(
-            static function () use ($accessChecker): void {
-                $accessChecker->check(
-                    new FieldData('attachments', CaseObj::ENTITY_TYPE, null),
-                    Attachment::ROLE_ATTACHMENT
-                );
-            },
-            'No access to Case.'
-        );
-
-        // Non-admin targeting Settings.companyLogo MUST be rejected (never permitted).
-        // Note: on HEAD AccessChecker::check() falls through to checkScope('Settings'),
-        // throwing Acl\Exceptions\NotImplemented instead of Forbidden; accept either rejection
-        // while strictly failing if non-admin access is ever allowed.
-        $settingsRejected = null;
-
-        try {
-            $accessChecker->check(
-                new FieldData('companyLogo', null, Settings::ENTITY_TYPE),
-                Attachment::ROLE_ATTACHMENT
-            );
-        } catch (Throwable $e) {
-            $settingsRejected = $e;
-        }
-
-        $this->assertTrue(
-            $settingsRejected instanceof Forbidden || $settingsRejected instanceof AclNotImplemented,
-            'Non-admin Attachment\\AccessChecker::check() targeting Settings.companyLogo must be rejected.'
-        );
-
         // Positive controls for regular user on permitted fields and roles.
         $accessChecker->check(
             new FieldData('attachments', Task::ENTITY_TYPE, null),
@@ -646,14 +679,22 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             Attachment::ROLE_INLINE_ATTACHMENT
         );
 
-        // Positive control: admin user IS allowed to target Settings.companyLogo.
+        // Positive control: admin user IS allowed to target Settings.companyLogo end-to-end.
         $this->authenticate('attach-security-admin');
 
-        $adminAccessChecker = $this->getInjectableFactory()->create(AttachmentAccessChecker::class);
-        $adminAccessChecker->check(
-            new FieldData('companyLogo', null, Settings::ENTITY_TYPE),
-            Attachment::ROLE_ATTACHMENT
-        );
+        $adminAttachmentService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Attachment::class);
+        $adminLogo = $adminAttachmentService->create((object) [
+            'name' => 'admin-settings-logo.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'relatedType' => Settings::ENTITY_TYPE,
+            'field' => 'companyLogo',
+            'file' => $validPngDataUri,
+        ], CreateParams::create())->getEntity();
+
+        $this->assertNotNull($em->getRDBRepositoryByClass(Attachment::class)->getById($adminLogo->getId()));
     }
 
     /**
@@ -708,10 +749,17 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $portalId = $portal->getId();
 
         try {
-            // Regular non-admin user must be denied with Forbidden.
+            // Regular non-admin user must be denied with Forbidden and getConfigData() must redact
+            // system/admin-only keys (cryptKey, database, smtpPassword).
             $this->authenticate('settings-non-admin');
 
             $regularSettingsService = $this->getInjectableFactory()->create(SettingsService::class);
+            $regularReadConfig = $regularSettingsService->getConfigData();
+            $this->assertObjectHasProperty('applicationName', $regularReadConfig);
+            $this->assertObjectNotHasProperty('cryptKey', $regularReadConfig);
+            $this->assertObjectNotHasProperty('database', $regularReadConfig);
+            $this->assertObjectNotHasProperty('smtpPassword', $regularReadConfig);
+            $this->assertObjectNotHasProperty('jobMaxPortion', $regularReadConfig);
 
             $this->assertForbiddenThrown(
                 static function () use ($regularSettingsService, $originalExportDisabled): void {
@@ -730,16 +778,27 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $this->assertSame($originalExportDisabled, (bool) $this->getConfig()->get('exportDisabled'));
             $this->assertSame($originalRecordsPerPage, $this->getConfig()->get('recordsPerPage'));
 
-            // Positive control: effective admin can update non-system settings.
+            // Positive control + system-param protection: effective admin can update allowed
+            // settings, while systemItems (`cryptKey`, `restrictedMode`, `database`) MUST be stripped.
             $this->authenticate('settings-real-admin');
+
+            $originalCryptKey = $this->getConfig()->get('cryptKey');
+            $originalRestrictedMode = $this->getConfig()->get('restrictedMode');
+            $originalDatabase = $this->getConfig()->get('database');
 
             $adminSettingsService = $this->getInjectableFactory()->create(SettingsService::class);
             $adminSettingsService->setConfigData((object) [
                 'applicationName' => 'UpdatedByAdminControl',
+                'cryptKey' => 'tampered-crypt-key-should-be-stripped',
+                'restrictedMode' => !$originalRestrictedMode,
+                'database' => ['host' => 'tampered.invalid'],
             ]);
 
             $this->getConfig()->update();
             $this->assertSame('UpdatedByAdminControl', $this->getConfig()->get('applicationName'));
+            $this->assertSame($originalCryptKey, $this->getConfig()->get('cryptKey'));
+            $this->assertSame($originalRestrictedMode, $this->getConfig()->get('restrictedMode'));
+            $this->assertSame($originalDatabase, $this->getConfig()->get('database'));
 
             // Restore original value before checking portal user.
             $adminSettingsService->setConfigData((object) [
@@ -748,7 +807,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $this->getConfig()->update();
             $this->assertSame($originalAppName, $this->getConfig()->get('applicationName'));
 
-            // Portal user must also be denied with Forbidden.
+            // Portal user must also be denied with Forbidden and getConfigData() must redact secrets.
             $this->auth(
                 userName: 'settings-portal-mutator',
                 portalId: $portalId,
@@ -762,6 +821,12 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $this->setApplication($portalApp);
 
             $portalSettingsService = $this->getInjectableFactory()->create(SettingsService::class);
+            $portalReadConfig = $portalSettingsService->getConfigData();
+            $this->assertObjectHasProperty('applicationName', $portalReadConfig);
+            $this->assertObjectNotHasProperty('cryptKey', $portalReadConfig);
+            $this->assertObjectNotHasProperty('database', $portalReadConfig);
+            $this->assertObjectNotHasProperty('smtpPassword', $portalReadConfig);
+            $this->assertObjectNotHasProperty('jobMaxPortion', $portalReadConfig);
 
             $this->assertForbiddenThrown(
                 static function () use ($portalSettingsService): void {

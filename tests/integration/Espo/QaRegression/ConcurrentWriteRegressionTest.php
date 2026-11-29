@@ -32,8 +32,11 @@ namespace tests\integration\Espo\QaRegression;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\ConflictSilent;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ReadParams;
 use Espo\Core\Record\Service;
 use Espo\Core\Record\ServiceContainer;
@@ -181,6 +184,73 @@ class ConcurrentWriteRegressionTest extends BaseTestCase
         $this->assertSame('https://initial.example', $rowAfterB['website']);
         $this->assertSame(3, (int) $rowAfterB['version_number']);
         $this->assertSame($userB->getId(), $rowAfterB['modified_by_id']);
+
+        // Security boundary: an unauthorized user (edit = own) submitting a stale versionNumber
+        // MUST get Forbidden (403) BEFORE OptimisticProcessor runs, never 409 ConflictSilent
+        // leaking current field values in the conflict response body.
+        $this->createUser(
+            [
+                User::FIELD_USER_NAME => 'occ-unauthorized-editor',
+                'lastName' => 'UnauthorizedEditor',
+            ],
+            [
+                Role::FIELD_DATA => [
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_YES,
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_EDIT => Table::LEVEL_OWN,
+                        Table::ACTION_DELETE => Table::LEVEL_NO,
+                    ],
+                ],
+            ]
+        );
+
+        $this->authenticate('occ-unauthorized-editor');
+
+        $unauthCaught = null;
+
+        try {
+            $this->getAccountService()->update(
+                $accountId,
+                (object) [
+                    Field::DESCRIPTION => 'Unauthorized stale probe',
+                ],
+                UpdateParams::create()->withVersionNumber($v1)
+            );
+        } catch (Throwable $e) {
+            $unauthCaught = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $unauthCaught,
+            'Unauthorized user submitting stale versionNumber must receive Forbidden (403), not 409 value leak.'
+        );
+        $this->assertSame('User B merged after refresh', $this->fetchAccountRow($accountId)['description']);
+
+        // Boundary: stale-version update targeting a deleted record MUST throw NotFound (404).
+        $this->authenticate('occ-same-writer-a');
+        $this->getAccountService()->delete($accountId, DeleteParams::create());
+
+        $deletedCaught = null;
+
+        try {
+            $this->getAccountService()->update(
+                $accountId,
+                (object) [
+                    Field::DESCRIPTION => 'Write after delete',
+                ],
+                UpdateParams::create()->withVersionNumber(3)
+            );
+        } catch (Throwable $e) {
+            $deletedCaught = $e;
+        }
+
+        $this->assertInstanceOf(
+            NotFound::class,
+            $deletedCaught,
+            'Stale-version update targeting a soft-deleted record must throw NotFound (404).'
+        );
     }
 
     /**
@@ -397,10 +467,15 @@ class ConcurrentWriteRegressionTest extends BaseTestCase
     }
 
     /**
-     * Real dual-connection MariaDB InnoDB row-level lock (`SELECT ... FOR UPDATE`) serialization:
-     * Connection 1 holds an exclusive row lock inside a transaction; Connection 2 with
-     * `innodb_lock_wait_timeout = 1` MUST block and fail with SQLSTATE HY000 / error 1205 rather than
-     * silently racing, and MUST succeed cleanly once Connection 1 commits.
+     * Real dual-connection MariaDB InnoDB `SELECT ... FOR UPDATE` row-locking semantics via
+     * EspoCRM's ORM `RDBRepository::forUpdate()`: Connection 1 holds an exclusive row lock inside a
+     * transaction while independent PDO Connection 2 (`innodb_lock_wait_timeout = 1`) MUST block
+     * and fail with SQLSTATE HY000 / error 1205 rather than silently racing, and MUST succeed once
+     * Connection 1 commits (reloaded cleanly via EntityManager).
+     *
+     * Scope note: Connection 2 intentionally issues a direct MariaDB UPDATE to isolate InnoDB row-lock
+     * serialization of ORM `forUpdate()`; full two-OS-process `Record\Service::update()` concurrency
+     * is exercised separately in `MultiProcessConcurrentWriteRegressionTest`.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */

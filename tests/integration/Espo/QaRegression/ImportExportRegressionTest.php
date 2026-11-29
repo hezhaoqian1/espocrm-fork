@@ -29,6 +29,8 @@
 
 namespace tests\integration\Espo\QaRegression;
 
+use __PHP_Incomplete_Class;
+use DateTimeImmutable;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
@@ -51,6 +53,7 @@ use Espo\Tools\Import\Import;
 use Espo\Tools\Import\Params as ImportParams;
 use Espo\Tools\Import\Service as ImportService;
 use RuntimeException;
+use TypeError;
 use tests\integration\Core\BaseTestCase;
 
 class ImportExportRegressionTest extends BaseTestCase
@@ -412,7 +415,12 @@ class ImportExportRegressionTest extends BaseTestCase
         $this->assertSame(1, $result->getCountCreated());
         $this->assertSame(1, $result->getCountError());
 
-        // User B must be rejected with Forbidden when exporting User A's import errors.
+        // User B must be rejected with Forbidden when exporting User A's import errors,
+        // and zero new Attachment rows may be created.
+        $attachmentCountBeforeUnauthExport = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->count();
+
         $this->authenticate('import-other-b');
 
         $serviceForB = $this->getInjectableFactory()->create(ImportService::class);
@@ -425,6 +433,11 @@ class ImportExportRegressionTest extends BaseTestCase
         }
 
         $this->assertTrue($forbiddenThrown, 'Expected Forbidden when non-owner calls exportErrors().');
+        $this->assertSame(
+            $attachmentCountBeforeUnauthExport,
+            $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count(),
+            'Rejected exportErrors() call must not create any Attachment row in MariaDB.'
+        );
 
         // User A (owner) can still export errors and receives the failing row CSV.
         $this->authenticate('import-owner-a');
@@ -539,6 +552,48 @@ class ImportExportRegressionTest extends BaseTestCase
             ],
             $rows
         );
+
+        // Security contract: ExportParams::fromSerializedRaw() restricts allowed_classes to
+        // [ExportParams::class, SearchParams::class].
+        // 1) Embed a disallowed object inside a valid ExportParams instance so `: self` succeeds
+        //    and directly proves unserialize() converts disallowed classes to __PHP_Incomplete_Class
+        //    instead of instantiating DateTimeImmutable.
+        $paramsWithDisallowedObj = ExportParams::create(Task::ENTITY_TYPE)
+            ->withParam('disallowedObject', new DateTimeImmutable('2026-01-01'));
+        $restoredWithDisallowedObj = ExportParams::fromSerializedRaw(
+            base64_encode(serialize($paramsWithDisallowedObj))
+        );
+        $disallowedValue = $restoredWithDisallowedObj->getParam('disallowedObject');
+
+        $this->assertNotInstanceOf(
+            DateTimeImmutable::class,
+            $disallowedValue,
+            'Disallowed object embedded in ExportParams must never be instantiated as DateTimeImmutable.'
+        );
+        $this->assertInstanceOf(
+            __PHP_Incomplete_Class::class,
+            $disallowedValue,
+            'Disallowed object embedded in ExportParams must deserialize as __PHP_Incomplete_Class.'
+        );
+
+        // 2) Top-level disallowed object must fail with TypeError naming __PHP_Incomplete_Class
+        //    (not DateTimeImmutable), proving allowed_classes blocked instantiation before return.
+        $topLevelDisallowedPayload = base64_encode(serialize(new DateTimeImmutable('2026-01-01')));
+        $caughtTypeError = null;
+
+        try {
+            ExportParams::fromSerializedRaw($topLevelDisallowedPayload);
+        } catch (TypeError $e) {
+            $caughtTypeError = $e;
+        }
+
+        $this->assertInstanceOf(
+            TypeError::class,
+            $caughtTypeError,
+            'ExportParams::fromSerializedRaw() must reject top-level disallowed serialized objects.'
+        );
+        $this->assertStringContainsString('__PHP_Incomplete_Class', $caughtTypeError->getMessage());
+        $this->assertStringNotContainsString('DateTimeImmutable', $caughtTypeError->getMessage());
     }
 
     private function getFileStorageManager(): FileStorageManager

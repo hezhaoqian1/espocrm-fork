@@ -273,6 +273,19 @@ class AclPermissionRegressionTest extends BaseTestCase
         }
 
         $this->assertTrue($forbiddenThrown, 'Expected Forbidden when adding a new out-of-team user to assignedUsers.');
+
+        // Reload from MariaDB to prove the rejected out-of-team user was NOT persisted to entity_user.
+        $reloadedTask = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Task::class)
+            ->getById($task->getId());
+
+        $this->assertNotNull($reloadedTask);
+        $reloadedTask->loadLinkMultipleField(Field::ASSIGNED_USERS);
+        $this->assertEqualsCanonicalizing(
+            [$outOfTeamUser1->getId(), $teammate->getId()],
+            $reloadedTask->getLinkMultipleIdList(Field::ASSIGNED_USERS),
+            'Rejected out-of-team user must not be persisted to entity_user after Forbidden.'
+        );
     }
 
     /**
