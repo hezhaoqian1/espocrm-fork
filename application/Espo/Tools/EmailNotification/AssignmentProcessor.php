@@ -29,30 +29,32 @@
 
 namespace Espo\Tools\EmailNotification;
 
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Core\Binding\Attributes\Qualify;
+use Espo\Core\Htmlizer\HtmlizerFactory as HtmlizerFactory;
+use Espo\Core\Mail\EmailSender as EmailSender;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity;
 use Espo\Core\ORM\Type\FieldType;
-use Espo\Entities\Email;
-use Espo\Entities\Preferences;
-use Espo\Entities\User;
-use Espo\ORM\EntityManager;
-use Espo\Core\Htmlizer\Htmlizer;
-use Espo\Core\Htmlizer\HtmlizerFactory as HtmlizerFactory;
-use Espo\Core\Mail\EmailSender as EmailSender;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Language;
+use Espo\Core\Utils\Language\LanguageFactory;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\TemplateFileManager;
 use Espo\Core\Utils\Util;
+use Espo\Entities\Email;
+use Espo\Entities\Preferences;
+use Espo\Entities\User;
+use Espo\ORM\EntityManager;
 
 use Exception;
 use LogicException;
 
 class AssignmentProcessor
 {
-    private ?Htmlizer $htmlizer = null;
-
     public function __construct(
         private EntityManager $entityManager,
         private HtmlizerFactory $htmlizerFactory,
@@ -60,8 +62,11 @@ class AssignmentProcessor
         private Config $config,
         private TemplateFileManager $templateFileManager,
         private Metadata $metadata,
+        #[Qualify(Language::QUALIFIER_DEFAULT)]
         private Language $language,
-        private Log $log
+        private Log $log,
+        private AclManager $aclManager,
+        private LanguageFactory $languageFactory,
     ) {}
 
     public function process(AssignmentProcessorData $data): void
@@ -80,13 +85,13 @@ class AssignmentProcessor
             throw new LogicException();
         }
 
-        $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
+        $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-        if (!$user) {
+        if (!$user || !$user->isActive() || $user->isPortal()) {
             return;
         }
 
-        if ($user->isPortal()) {
+        if (!$this->entityManager->hasRepository($entityType)) {
             return;
         }
 
@@ -122,13 +127,27 @@ class AssignmentProcessor
             return;
         }
 
-        $this->loadParentNameFields($entity);
-
-        if (!$entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
+        if ($entity->hasLinkMultipleField(Field::ASSIGNED_USERS)) {
+            if (!$this->entityManager->getRelation($entity, Field::ASSIGNED_USERS)->isRelated($user)) {
+                return;
+            }
+        } else {
             if ($entity->get('assignedUserId') !== $userId) {
                 return;
             }
         }
+
+        try {
+            $hasAccess = $this->aclManager->checkEntityRead($user, $entity);
+        } catch (NotImplemented) {
+            $hasAccess = false;
+        }
+
+        if (!$hasAccess) {
+            return;
+        }
+
+        $this->loadParentNameFields($entity, $user);
 
         $emailAddress = $user->get('emailAddress');
 
@@ -147,23 +166,30 @@ class AssignmentProcessor
         $recordUrl = rtrim($this->config->get('siteUrl'), '/') .
             '/#' . $entity->getEntityType() . '/view/' . $entity->getId();
 
+        $prefLang = $preferences->get('language');
+        $userLanguage = is_string($prefLang) && $prefLang !== '' ?
+            $this->languageFactory->create($prefLang) :
+            $this->language;
+
         $templateData = [
             'userName' => $user->get(Field::NAME),
             'assignerUserName' => $assignerUser->get(Field::NAME),
             'recordUrl' => $recordUrl,
-            'entityType' => $this->language->translateLabel($entity->getEntityType(), 'scopeNames'),
+            'entityType' => $userLanguage->translateLabel($entity->getEntityType(), 'scopeNames'),
         ];
 
         $templateData['entityTypeLowerFirst'] = Util::mbLowerCaseFirst($templateData['entityType']);
 
-        $subject = $this->getHtmlizer()->render(
+        $htmlizer = $this->htmlizerFactory->createForUser($user);
+
+        $subject = $htmlizer->render(
             entity: $entity,
             template: $subjectTpl,
             additionalData: $templateData,
             skipLinks: true
         );
 
-        $body = $this->getHtmlizer()->render(
+        $body = $htmlizer->render(
             entity: $entity,
             template: $bodyTpl,
             additionalData: $templateData,
@@ -187,23 +213,49 @@ class AssignmentProcessor
         }
     }
 
-    private function getHtmlizer(): Htmlizer
-    {
-        if (!$this->htmlizer) {
-            $this->htmlizer = $this->htmlizerFactory->create(true);
-        }
-
-        return $this->htmlizer;
-    }
-
-    private function loadParentNameFields(Entity $entity): void
+    private function loadParentNameFields(Entity $entity, User $user): void
     {
         $fieldDefs = $this->metadata->get(['entityDefs', $entity->getEntityType(), 'fields'], []);
 
         foreach ($fieldDefs as $field => $defs) {
-            if (isset($defs['type']) && $defs['type'] == FieldType::LINK_PARENT) {
-                $entity->loadParentNameField($field);
+            if (!isset($defs['type']) || $defs['type'] != FieldType::LINK_PARENT) {
+                continue;
             }
+
+            if (!$this->aclManager->checkField($user, $entity->getEntityType(), $field)) {
+                $entity->clear($field . 'Name');
+
+                continue;
+            }
+
+            $parentType = $entity->get($field . 'Type');
+            $parentId = $entity->get($field . 'Id');
+
+            if (
+                !is_string($parentType) ||
+                $parentType === '' ||
+                !is_string($parentId) ||
+                $parentId === '' ||
+                !$this->entityManager->hasRepository($parentType)
+            ) {
+                $entity->clear($field . 'Name');
+
+                continue;
+            }
+
+            $parentEntity = $this->entityManager->getEntityById($parentType, $parentId);
+
+            if (
+                !$parentEntity ||
+                !$this->aclManager->tryCheck($user, $parentEntity, Table::ACTION_READ) ||
+                !$this->aclManager->checkField($user, $parentType, Field::NAME)
+            ) {
+                $entity->clear($field . 'Name');
+
+                continue;
+            }
+
+            $entity->loadParentNameField($field);
         }
     }
 }

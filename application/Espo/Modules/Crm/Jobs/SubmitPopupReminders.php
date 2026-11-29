@@ -29,17 +29,22 @@
 
 namespace Espo\Modules\Crm\Jobs;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Job\JobDataLess;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Entity as CoreEntity;
-use Espo\Core\WebSocket\ConfigDataProvider;
-use Espo\Modules\Crm\Entities\Meeting;
-use Espo\Modules\Crm\Entities\Reminder;
-use Espo\Core\Job\JobDataLess;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Log;
+use Espo\Core\WebSocket\ConfigDataProvider;
 use Espo\Core\WebSocket\Submission as WebSocketSubmission;
+use Espo\Entities\User;
+use Espo\Modules\Crm\Entities\Meeting;
+use Espo\Modules\Crm\Entities\Reminder;
+use Espo\Modules\Crm\Entities\Task;
 
 use Throwable;
 use DateTime;
@@ -57,6 +62,7 @@ class SubmitPopupReminders implements JobDataLess
         private WebSocketSubmission $webSocketSubmission,
         private Log $log,
         private ConfigDataProvider $webSocketConfig,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     public function run(): void
@@ -102,9 +108,31 @@ class SubmitPopupReminders implements JobDataLess
                 continue;
             }
 
+            $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
+
+            if (!$user || !$user->isActive() || $user->isPortal()) {
+                $this->deleteReminder($reminder);
+
+                continue;
+            }
+
             $entity = $this->entityManager->getEntityById($entityType, $entityId);
 
             if (!$entity) {
+                $this->deleteReminder($reminder);
+
+                continue;
+            }
+
+            try {
+                $aclManager = $this->userAclManagerProvider->get($user);
+                $hasAccess = $aclManager->checkEntityRead($user, $entity);
+            } catch (NotAvailable|NotImplemented) {
+                $aclManager = null;
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess || !$aclManager) {
                 $this->deleteReminder($reminder);
 
                 continue;
@@ -124,7 +152,9 @@ class SubmitPopupReminders implements JobDataLess
                 }
             }
 
-            $dateField = 'dateStart';
+            $dateField = $entityType === Task::ENTITY_TYPE ?
+                'dateEnd' :
+                'dateStart';
 
             $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
 
@@ -134,6 +164,9 @@ class SubmitPopupReminders implements JobDataLess
                     ->getParam('dateField') ?? $dateField;
             }
 
+            $canReadName = $aclManager->checkField($user, $entityType, Field::NAME);
+            $canReadDate = $aclManager->checkField($user, $entityType, $dateField);
+
             $submitData[$userId] ??= [];
 
             $submitData[$userId][] = [
@@ -141,11 +174,11 @@ class SubmitPopupReminders implements JobDataLess
                 'data' => (object) [
                     'id' => $entity->getId(),
                     'entityType' => $entityType,
-                    'name' => $entity->get(Field::NAME),
+                    'name' => $canReadName ? $entity->get(Field::NAME) : null,
                     'dateField' => $dateField,
                     'attributes' => (object) [
-                        $dateField => $entity->get($dateField),
-                        $dateField . 'Date' => $entity->get($dateField . 'Date'),
+                        $dateField => $canReadDate ? $entity->get($dateField) : null,
+                        $dateField . 'Date' => $canReadDate ? $entity->get($dateField . 'Date') : null,
                     ],
                 ],
             ];
