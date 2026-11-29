@@ -61,7 +61,7 @@ class AccessChecker
                 $e instanceof User &&
                 $e->isPortal() &&
                 $excludeEntity->getEntityType() === 'Contact' &&
-                $e->get('contactId') === $excludeEntity->getEntityType()
+                $e->get('contactId') === $excludeEntity->getId()
             ) {
                 continue;
             }

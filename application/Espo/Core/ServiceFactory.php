@@ -29,6 +29,7 @@
 
 namespace Espo\Core;
 
+use Espo\Core\Binding\BindingContainer;
 use Espo\Core\Utils\ClassFinder;
 
 use RuntimeException;
@@ -70,15 +71,18 @@ class ServiceFactory
     /**
      * @param array<string, mixed> $with
      */
-    public function createWith(string $name, array $with): object
-    {
+    public function createWith(
+        string $name,
+        array $with,
+        ?BindingContainer $bindingContainer = null,
+    ): object {
         $className = $this->getClassName($name);
 
         if (!$className) {
             throw new RuntimeException("Service '{$name}' was not found.");
         }
 
-        $obj = $this->injectableFactory->createWith($className, $with);
+        $obj = $this->injectableFactory->createWith($className, $with, $bindingContainer);
 
         // For backward compatibility.
         if (method_exists($obj, 'prepare')) {

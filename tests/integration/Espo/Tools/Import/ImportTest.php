@@ -31,14 +31,17 @@ namespace integration\Espo\Tools\Import;
 
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Error as EspoError;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Import as ImportEntity;
+use Espo\Entities\ImportEntity as ImportEntityEntity;
 use Espo\Entities\ImportError;
 use Espo\Entities\Job;
 use Espo\Entities\Note;
@@ -3638,6 +3641,356 @@ class ImportTest extends BaseTestCase
             'params' => $rawParams,
         ]));
         $this->assertNotNull($this->findAccount('DynAdminMissingDesc'));
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testRunIdleSetsCreatedByToImportingUserAndPreservesUnchangedUpdateMetadata(): void
+    {
+        $em = $this->getEntityManager();
+
+        $ownUser = $this->createUser('idle_own_importer', [
+            Role::FIELD_DATA => [
+                'Import' => true,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+        $adminUser = $this->createUser([
+            'userName' => 'idle_admin_importer',
+            'type' => User::TYPE_ADMIN,
+        ]);
+        $explicitOwner = $this->createUser('idle_explicit_owner', []);
+
+        $ownCsvAtt = $this->createImportAttachment("name\nIdleOwnCreatedAcc\n", $ownUser->getId());
+        $importOwn = $em->createEntity(ImportEntity::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'status' => ImportEntity::STATUS_PENDING,
+            'fileId' => $ownCsvAtt->getId(),
+        ]);
+
+        $adminCsvAtt = $this->createImportAttachment(
+            "name,assignedUserId\nIdleAdminImportAcc,{$explicitOwner->getId()}\n",
+            $adminUser->getId()
+        );
+        $importAdmin = $em->createEntity(ImportEntity::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'status' => ImportEntity::STATUS_PENDING,
+            'fileId' => $adminCsvAtt->getId(),
+        ]);
+
+        // Run under genuine background 'system' container user.
+        $this->authenticate(null);
+        $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
+
+        $job = $this->getInjectableFactory()->create(RunIdle::class);
+        $rawParams = Params::create()->withHeaderRow()->withSkipDuplicateChecking()->getRaw();
+
+        $job->run(JobData::create((object) [
+            'entityType' => Account::ENTITY_TYPE,
+            'attachmentId' => $ownCsvAtt->getId(),
+            'importId' => $importOwn->getId(),
+            'importAttributeList' => ['name'],
+            'userId' => $ownUser->getId(),
+            'params' => $rawParams,
+        ]));
+
+        $ownAccount = $this->findAccount('IdleOwnCreatedAcc');
+        $this->assertNotNull($ownAccount);
+        $this->assertSame(
+            $ownUser->getId(),
+            $ownAccount->get('createdById'),
+            'RunIdle must stamp createdById with importing user, not system.'
+        );
+
+        // Positive read=own check: importing user must be able to read their newly imported record.
+        $this->authenticate('idle_own_importer');
+        $recordService = $this->getInjectableFactory()->create(RecordServiceFactory::class)
+            ->create(Account::ENTITY_TYPE);
+        $fetchedOwn = $recordService->getEntity($ownAccount->getId());
+        $this->assertNotNull($fetchedOwn);
+        $this->assertSame('IdleOwnCreatedAcc', $fetchedOwn->get('name'));
+
+        // Background update import must stamp modifiedById with importing user, not system.
+        $updateCsvAtt = $this->createImportAttachment(
+            "id,description\n{$ownAccount->getId()},UpdatedByIdleOwn\n",
+            $ownUser->getId()
+        );
+        $importOwnUpdate = $em->createEntity(ImportEntity::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'status' => ImportEntity::STATUS_PENDING,
+            'fileId' => $updateCsvAtt->getId(),
+        ]);
+
+        $this->authenticate(null);
+        $job = $this->getInjectableFactory()->create(RunIdle::class);
+        $job->run(JobData::create((object) [
+            'entityType' => Account::ENTITY_TYPE,
+            'attachmentId' => $updateCsvAtt->getId(),
+            'importId' => $importOwnUpdate->getId(),
+            'importAttributeList' => ['id', 'description'],
+            'userId' => $ownUser->getId(),
+            'params' => Params::create()
+                ->withAction(Params::ACTION_UPDATE)
+                ->withHeaderRow()
+                ->withUpdateBy([0])
+                ->getRaw(),
+        ]));
+
+        $em->refreshEntity($ownAccount);
+        $this->assertSame('UpdatedByIdleOwn', $ownAccount->getDescription());
+        $this->assertSame($ownUser->getId(), $ownAccount->get('modifiedById'));
+
+        // Unchanged ACTION_UPDATE import row must NOT spuriously bump modifiedAt / modifiedById.
+        $sentinelModifiedAt = '2024-01-02 03:04:05';
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Account::ENTITY_TYPE)
+                ->set([
+                    'modifiedAt' => $sentinelModifiedAt,
+                    'modifiedById' => $adminUser->getId(),
+                ])
+                ->where(['id' => $ownAccount->getId()])
+                ->build()
+        );
+
+        $noopUpdateAtt = $this->createImportAttachment(
+            "id,description\n{$ownAccount->getId()},UpdatedByIdleOwn\n",
+            $ownUser->getId()
+        );
+        $importNoopUpdate = $em->createEntity(ImportEntity::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'status' => ImportEntity::STATUS_PENDING,
+            'fileId' => $noopUpdateAtt->getId(),
+        ]);
+
+        $job->run(JobData::create((object) [
+            'entityType' => Account::ENTITY_TYPE,
+            'attachmentId' => $noopUpdateAtt->getId(),
+            'importId' => $importNoopUpdate->getId(),
+            'importAttributeList' => ['id', 'description'],
+            'userId' => $ownUser->getId(),
+            'params' => Params::create()
+                ->withAction(Params::ACTION_UPDATE)
+                ->withHeaderRow()
+                ->withUpdateBy([0])
+                ->getRaw(),
+        ]));
+
+        $em->refreshEntity($ownAccount);
+        $this->assertSame(
+            $sentinelModifiedAt,
+            $ownAccount->get('modifiedAt'),
+            'Unchanged update import row must not spuriously overwrite modifiedAt.'
+        );
+        $this->assertSame(
+            $adminUser->getId(),
+            $ownAccount->get('modifiedById'),
+            'Unchanged update import row must not spuriously overwrite modifiedById.'
+        );
+
+        // Admin background import stamps createdById with adminUser (not system) while preserving imported assignedUserId.
+        $job->run(JobData::create((object) [
+            'entityType' => Account::ENTITY_TYPE,
+            'attachmentId' => $adminCsvAtt->getId(),
+            'importId' => $importAdmin->getId(),
+            'importAttributeList' => ['name', 'assignedUserId'],
+            'userId' => $adminUser->getId(),
+            'params' => $rawParams,
+        ]));
+
+        $adminImportedAccount = $this->findAccount('IdleAdminImportAcc');
+        $this->assertNotNull($adminImportedAccount);
+        $this->assertSame($adminUser->getId(), $adminImportedAccount->get('createdById'));
+        $this->assertSame($explicitOwner->getId(), $adminImportedAccount->get('assignedUserId'));
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testRevertAndRemoveDuplicatesEnforceTargetDeleteAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $noDeleteUser = $this->createUser('import_revert_nodelete', [
+            Role::FIELD_DATA => [
+                'Import' => true,
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+        $ownDeleteUser = $this->createUser('import_revert_owndelete', [
+            Role::FIELD_DATA => [
+                'Import' => true,
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+        $adminUser = $this->createUser([
+            'userName' => 'import_revert_admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        // Seed an existing Contact so a duplicate import flags a duplicate record.
+        $seedContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'DupFirst',
+            'lastName' => 'DupLast',
+        ]);
+
+        // 1. User with Contact delete=no imports a duplicate Contact, then attempts revert() & removeDuplicates().
+        $this->authenticate('import_revert_nodelete');
+        $csvNoDelAtt = $this->createImportAttachment("firstName,lastName\nDupFirst,DupLast\n", $noDeleteUser->getId());
+        $importNoDel = $this->getInjectableFactory()->create(Import::class)
+            ->setUser($this->getContainer()->getByClass(User::class))
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setParams(Params::create()->withHeaderRow())
+            ->setAttachmentId($csvNoDelAtt->getId())
+            ->setAttributeList(['firstName', 'lastName'])
+            ->run();
+
+        $noDelImportId = $importNoDel->getId();
+        $this->assertNotNull($noDelImportId);
+        $this->assertSame(1, $importNoDel->getCountCreated());
+        $this->assertSame(1, $importNoDel->getCountDuplicate());
+
+        $noDelContact = $em->getRDBRepositoryByClass(Contact::class)
+            ->where([
+                'firstName' => 'DupFirst',
+                'lastName' => 'DupLast',
+                'id!=' => $seedContact->getId(),
+            ])
+            ->findOne();
+        $this->assertNotNull($noDelContact);
+        $noDelContactId = $noDelContact->getId();
+
+        $importService = $this->getInjectableFactory()->create(ImportService::class);
+
+        $threwRevert = false;
+        try {
+            $importService->revert($noDelImportId);
+        } catch (Forbidden) {
+            $threwRevert = true;
+        }
+        $this->assertTrue($threwRevert, 'revert() must throw Forbidden when user has Contact delete=no.');
+        $this->assertNotNull(
+            $em->getEntityById(Contact::ENTITY_TYPE, $noDelContactId),
+            'Imported Contact must survive blocked revert().'
+        );
+        $this->assertNotNull(
+            $em->getEntityById(ImportEntity::ENTITY_TYPE, $noDelImportId),
+            'Import record must survive blocked revert().'
+        );
+
+        $threwRemoveDup = false;
+        try {
+            $importService->removeDuplicates($noDelImportId);
+        } catch (Forbidden) {
+            $threwRemoveDup = true;
+        }
+        $this->assertTrue($threwRemoveDup, 'removeDuplicates() must throw Forbidden when user has Contact delete=no.');
+        $this->assertNotNull(
+            $em->getEntityById(Contact::ENTITY_TYPE, $noDelContactId),
+            'Duplicate Contact must survive blocked removeDuplicates().'
+        );
+
+        // 2. User with Contact delete=own imports 2 Contacts; Admin reassigns 1 to Admin.
+        $this->authenticate('import_revert_owndelete');
+        $csvOwnAtt = $this->createImportAttachment(
+            "firstName,lastName\nOwnKeep,ContactOne\nReassigned,ContactTwo\n",
+            $ownDeleteUser->getId()
+        );
+        $importOwn = $this->getInjectableFactory()->create(Import::class)
+            ->setUser($this->getContainer()->getByClass(User::class))
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setParams(Params::create()->withHeaderRow()->withSkipDuplicateChecking())
+            ->setAttachmentId($csvOwnAtt->getId())
+            ->setAttributeList(['firstName', 'lastName'])
+            ->run();
+
+        $ownImportId = $importOwn->getId();
+        $this->assertNotNull($ownImportId);
+        $this->assertSame(2, $importOwn->getCountCreated());
+
+        $ownContact = $em->getRDBRepositoryByClass(Contact::class)
+            ->where(['lastName' => 'ContactOne'])
+            ->findOne();
+        $reassignedContact = $em->getRDBRepositoryByClass(Contact::class)
+            ->where(['lastName' => 'ContactTwo'])
+            ->findOne();
+        $this->assertNotNull($ownContact);
+        $this->assertNotNull($reassignedContact);
+
+        // Admin takes ownership of ContactTwo so ownDeleteUser no longer has delete access on it.
+        $reassignedContact->set([
+            'assignedUserId' => $adminUser->getId(),
+            'createdById' => $adminUser->getId(),
+        ]);
+        $em->saveEntity($reassignedContact);
+
+        // Partial revert: deletes ContactOne (owned), skips ContactTwo (not owned), keeps Import record.
+        $ownImportService = $this->getInjectableFactory()->create(ImportService::class);
+        $ownImportService->revert($ownImportId);
+
+        $this->assertNull($em->getEntityById(Contact::ENTITY_TYPE, $ownContact->getId()));
+        $this->assertNotNull(
+            $em->getEntityById(Contact::ENTITY_TYPE, $reassignedContact->getId()),
+            'Contact reassigned to Admin must not be deleted by delete=own user during revert().'
+        );
+        $this->assertNotNull(
+            $em->getEntityById(ImportEntity::ENTITY_TYPE, $ownImportId),
+            'Import record must remain when some records were skipped due to ACL.'
+        );
+        $this->assertNull(
+            $em->getRDBRepositoryByClass(ImportEntityEntity::class)
+                ->where([
+                    'importId' => $ownImportId,
+                    'entityType' => Contact::ENTITY_TYPE,
+                    'entityId' => $ownContact->getId(),
+                ])
+                ->findOne(),
+            'Partial revert() must remove ImportEntity row for deleted record.'
+        );
+        $this->assertNotNull(
+            $em->getRDBRepositoryByClass(ImportEntityEntity::class)
+                ->where([
+                    'importId' => $ownImportId,
+                    'entityType' => Contact::ENTITY_TYPE,
+                    'entityId' => $reassignedContact->getId(),
+                ])
+                ->findOne(),
+            'Partial revert() must keep ImportEntity row for skipped record.'
+        );
+
+        // Second revert when only un-deletable ContactTwo remains must throw Forbidden.
+        $threwAllSkipped = false;
+        try {
+            $ownImportService->revert($ownImportId);
+        } catch (Forbidden) {
+            $threwAllSkipped = true;
+        }
+        $this->assertTrue($threwAllSkipped, 'revert() must throw Forbidden when all remaining records are forbidden.');
+        $this->assertNotNull($em->getEntityById(Contact::ENTITY_TYPE, $reassignedContact->getId()));
+
+        // Positive control: Admin revert deletes remaining ContactTwo and removes Import record.
+        $this->authenticate('import_revert_admin');
+        $adminImportService = $this->getInjectableFactory()->create(ImportService::class);
+        $adminImportService->revert($ownImportId);
+
+        $this->assertNull($em->getEntityById(Contact::ENTITY_TYPE, $reassignedContact->getId()));
+        $this->assertNull($em->getEntityById(ImportEntity::ENTITY_TYPE, $ownImportId));
     }
 
     private function findAccount(string $name): ?Account

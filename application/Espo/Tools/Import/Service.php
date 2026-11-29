@@ -30,7 +30,6 @@
 namespace Espo\Tools\Import;
 
 use Espo\Core\Name\Field;
-use Espo\ORM\Name\Attribute;
 use Exception;
 use GuzzleHttp\Psr7\Utils as Psr7Utils;
 
@@ -207,6 +206,7 @@ class Service
             throw new Forbidden("No access to Import scope.");
         }
 
+        /** @var ?ImportEntity $import */
         $import = $this->entityManager->getEntityById(ImportEntity::ENTITY_TYPE, $id);
 
         if (!$import) {
@@ -215,6 +215,12 @@ class Service
 
         if (!$this->acl->checkEntityDelete($import)) {
             throw new Forbidden("No access to import record.");
+        }
+
+        $targetEntityType = $import->getTargetEntityType();
+
+        if ($targetEntityType && !$this->acl->check($targetEntityType, Table::ACTION_DELETE)) {
+            throw new Forbidden("No delete access for '$targetEntityType'.");
         }
 
         $importEntityList = $this->entityManager
@@ -246,6 +252,9 @@ class Service
             }
         }
 
+        $deletedCount = 0;
+        $skippedCount = 0;
+
         foreach ($importEntityList as $importEntity) {
             $entityType = $importEntity->get('entityType');
             $entityId = $importEntity->get('entityId');
@@ -258,13 +267,15 @@ class Service
                 continue;
             }
 
-            $entity = $this->entityManager
-                ->getRDBRepository($entityType)
-                ->select([Attribute::ID])
-                ->where([Attribute::ID => $entityId])
-                ->findOne();
+            $entity = $this->entityManager->getEntityById($entityType, $entityId);
 
             if (!$entity) {
+                continue;
+            }
+
+            if (!$this->acl->checkEntityDelete($entity)) {
+                $skippedCount++;
+
                 continue;
             }
 
@@ -284,13 +295,23 @@ class Service
                     ->getRDBRepository($entityType)
                     ->deleteFromDb($entityId);
             }
+
+            $this->deleteImportEntityRecord($import->getId(), $entityType, $entityId);
+
+            $deletedCount++;
         }
 
-        $this->entityManager->removeEntity($import);
+        if ($deletedCount === 0 && $skippedCount > 0) {
+            throw new Forbidden("No delete access to imported records.");
+        }
 
-        $this->recordServiceContainer
-            ->get(ImportEntity::ENTITY_TYPE)
-            ->processActionHistoryRecord(Action::DELETE, $import);
+        if ($skippedCount === 0) {
+            $this->entityManager->removeEntity($import);
+
+            $this->recordServiceContainer
+                ->get(ImportEntity::ENTITY_TYPE)
+                ->processActionHistoryRecord(Action::DELETE, $import);
+        }
     }
 
     private function deleteRelations(Entity $entity): void
@@ -358,6 +379,7 @@ class Service
             throw new Forbidden("No access to Import scope.");
         }
 
+        /** @var ?ImportEntity $import */
         $import = $this->entityManager->getEntityById(ImportEntity::ENTITY_TYPE, $id);
 
         if (!$import) {
@@ -368,6 +390,12 @@ class Service
             throw new Forbidden("No delete access.");
         }
 
+        $targetEntityType = $import->getTargetEntityType();
+
+        if ($targetEntityType && !$this->acl->check($targetEntityType, Table::ACTION_DELETE)) {
+            throw new Forbidden("No delete access for '$targetEntityType'.");
+        }
+
         $importEntityList = $this->entityManager
             ->getRDBRepository(ImportEntityEntity::ENTITY_TYPE)
             ->sth()
@@ -376,6 +404,9 @@ class Service
                 'isDuplicate' => true,
             ])
             ->find();
+
+        $deletedCount = 0;
+        $skippedCount = 0;
 
         foreach ($importEntityList as $importEntity) {
             $entityType = $importEntity->get('entityType');
@@ -389,13 +420,15 @@ class Service
                 continue;
             }
 
-            $entity = $this->entityManager
-                ->getRDBRepository($entityType)
-                ->select([Attribute::ID])
-                ->where([Attribute::ID => $entityId])
-                ->findOne();
+            $entity = $this->entityManager->getEntityById($entityType, $entityId);
 
             if (!$entity) {
+                continue;
+            }
+
+            if (!$this->acl->checkEntityDelete($entity)) {
+                $skippedCount++;
+
                 continue;
             }
 
@@ -411,7 +444,31 @@ class Service
             $this->entityManager
                 ->getRDBRepository($entityType)
                 ->deleteFromDb($entityId);
+
+            $this->deleteImportEntityRecord($import->getId(), $entityType, $entityId);
+
+            $deletedCount++;
         }
+
+        if ($deletedCount === 0 && $skippedCount > 0) {
+            throw new Forbidden("No delete access to duplicate records.");
+        }
+    }
+
+    private function deleteImportEntityRecord(string $importId, string $entityType, string $entityId): void
+    {
+        $delete = $this->entityManager
+            ->getQueryBuilder()
+            ->delete()
+            ->from(ImportEntityEntity::ENTITY_TYPE)
+            ->where([
+                'importId' => $importId,
+                'entityType' => $entityType,
+                'entityId' => $entityId,
+            ])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($delete);
     }
 
     /**

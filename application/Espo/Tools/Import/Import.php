@@ -295,7 +295,13 @@ class Import
             $import->set('attributeList', $attributeList);
         }
 
-        $this->entityManager->saveEntity($import);
+        $importSaveOptions = [];
+
+        if ($import->isNew() && $this->user->hasId()) {
+            $importSaveOptions[SaveOption::CREATED_BY_ID] = $this->user->getId();
+        }
+
+        $this->entityManager->saveEntity($import, $importSaveOptions);
 
         if (!$this->id && $params->isManualMode()) {
             return Result::create()
@@ -673,10 +679,9 @@ class Import
             }
 
             $result = [];
+            $isDuplicate = false;
 
             if ($isNew) {
-                $isDuplicate = false;
-
                 if (!$params->skipDuplicateChecking()) {
                     $isDuplicate = $recordService->checkIsDuplicate($entity);
                 }
@@ -689,12 +694,24 @@ class Import
                     ->deleteFromDb($entity->getId(), true);
             }
 
-            $this->entityManager->saveEntity($entity, [
+            $saveOptions = [
                 SaveOption::NO_STREAM => true,
                 SaveOption::NO_NOTIFICATIONS => true,
                 SaveOption::IMPORT => true,
                 SaveOption::SILENT => $params->isSilentMode(),
-            ]);
+            ];
+
+            if ($this->user->hasId()) {
+                if ($isNew || $this->hasChangedAttributes($entity)) {
+                    $saveOptions[SaveOption::MODIFIED_BY_ID] = $this->user->getId();
+                }
+
+                if ($isNew && !$entity->has('createdById')) {
+                    $saveOptions[SaveOption::CREATED_BY_ID] = $this->user->getId();
+                }
+            }
+
+            $this->entityManager->saveEntity($entity, $saveOptions);
 
             $result['id'] = $entity->getId();
 
@@ -1944,6 +1961,17 @@ class Import
         }
 
         return $this->linkCheck;
+    }
+
+    private function hasChangedAttributes(Entity $entity): bool
+    {
+        foreach ($entity->getAttributeList() as $attribute) {
+            if ($entity->isAttributeChanged($attribute)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
