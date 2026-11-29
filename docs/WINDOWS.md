@@ -8,7 +8,7 @@
 
 | 项目 | 基线说明 |
 |---|---|
-| 操作系统与 Shell | Windows + PowerShell 7（`pwsh`） |
+| 操作系统与 Shell | Windows + PowerShell `>= 7.3`（`pwsh`，所有 `scripts/qa/*.ps1` 均通过 `#Requires -Version 7.3` 显式声明） |
 | 仓库版本与基线 | EspoCRM `10.1.4`（分支 `ai-lab/qa`，基线提交 `059978f78c` / `059978f78c0e30ca4a3be65a4e2fcca7144ba781`） |
 | 本机已验证后端工具链 | PHP `8.4.28` NTS Visual C++ 2022 x64（`D:\learn-data\tools\php\php.exe`）、Composer `2.11.3`（`D:\learn-data\tools\composer\composer.phar`）、MariaDB `11.4.14 LTS`（`D:\learn-data\tools\mariadb\bin\mariadbd.exe`） |
 | 本机已验证前端与辅助工具链 | Node.js `v26.13.1`、npm `11.20.0`（`D:\learn-data\tools\node`）、Git for Windows（`C:\Program Files\Git`，自带 `usr\bin\find.exe`/`chmod.exe`/`rm.exe`/`cp.exe`） |
@@ -482,14 +482,18 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 - **版本基线**：
   - PHP：`>=8.4.0 <8.6.0`（`composer.json` L8；`systemConfig.php` L279 `'requiredPhpVersion' => '8.4.0'`；本机实测 `PHP 8.4.28 NTS VS17 x64`）
   - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`）或 MySQL `>=8.0.0`（L302）
-- **必选 PHP 扩展（14 项，与 `scripts/qa/check-env.php` `$requiredExtensions` 一致）**：
+- **必选 PHP 扩展（15 项，与 `scripts/qa/check-env.php` `$requiredExtensions` 一致）**：
   - `composer.json`（L9–19）声明：`openssl`、`json`、`zip`、`gd`、`mbstring`、`xml`、`dom`、`curl`、`exif`、`pdo`、`ctype`
   - `systemConfig.php`（L280–287）补充：`iconv`
   - MariaDB / MySQL 集成测试必选：`pdo_mysql`
   - `composer.lock` 传递依赖强要求：`sodium`（见下方 Windows 实测踩坑说明）
-- **推荐扩展（4 项，与 `scripts/qa/check-env.php` `$recommendedExtensions` 对齐）**：
-  - `xmlwriter`、`bcmath`、`fileinfo`、`intl`
+  - 附件 MIME 嗅探与 QA 安全回归套件必选：`fileinfo`（Windows 官方 PHP zip 同样默认注释 `;extension=fileinfo`；未启用时 `Attachment\Checker` 会静默跳过真实 MIME 嗅探且 `AttachmentAndSettingsSecurityRegressionTest` 硬失败）
+- **推荐扩展（3 项，与 `scripts/qa/check-env.php` `$recommendedExtensions` 对齐）**：
+  - `xmlwriter`、`bcmath`、`intl`
   - 注：`pcntl` / `posix` 仅支持类 Unix 系统，Windows 未启用属正常现象。
+- **必选运行时工具与函数**：
+  - `proc_open` 未在 `disable_functions` 中禁用（`check-env.php` 主动校验；用于 `MultiProcessConcurrentWriteRegressionTest` 双进程测试及 `Tester::mirrorWithWindowsRobocopy()`）
+  - `robocopy.exe` 在系统 `PATH`（`C:\Windows\System32`）中可用（`check-env.ps1` 主动校验）
 - **关键 `php.ini` 参数**：
   - `date.timezone = UTC`（与 `application/Espo/Resources/defaults/config.php` L58 `'timeZone' => 'UTC'` 对齐，避免时区敏感用例受宿主机本地时区影响）
   - `memory_limit = 1024M`（`systemConfig.php` L298 应用推荐为 `256M`，但 PHPStan Level 8 扫描 `application/` 及批量 PHPUnit 集成测试易触及 256M 上限，QA 环境建议 `1024M`）
@@ -507,12 +511,12 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 - **原因**：虽然 `composer.json`（L8–19）与 `systemConfig.php`（L280–287）均未显式列出 `sodium`，但 `composer.json` L62 依赖 `league/oauth2-server: ^9.4`，锁定链 `composer.lock` L3204（`league/oauth2-server 9.4.1`）→ L2670 & L2685（`lcobucci/jwt 5.6.0`）强要求 `ext-sodium`。Windows 官方 PHP 8.4 zip 已内置 `ext\php_sodium.dll`，但 `php.ini` 默认将其注释（`;extension=sodium`）。
 - **修复与绕法**：在 `D:\learn-data\tools\php\php.ini` 中启用 `extension=sodium`（永久生效，本机已配置并通过 `check-env.ps1` 校验）；若在未改 `php.ini` 的临时环境执行单次 CLI 命令，可传 `php -d extension=sodium composer.phar install`（注：若 `php.ini` 已启用该扩展，切勿重复传 `-d extension=sodium`，否则会输出 `PHP Warning: Module "sodium" is already loaded`）。
 
-上述全部版本、14 项必选扩展（含 `sodium`）、4 项推荐扩展、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（本机已实测 `22 PASS, 0 WARN, 0 FAIL`，`exit=0`）。
+上述全部版本、15 项必选扩展（含 `sodium` 与 `fileinfo`）、3 项推荐扩展、`proc_open`、`robocopy.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
 
 ### 5.4 一键验证入口
 
 ```pwsh
-# 1. 环境预检（确认 PHP 8.4、14 项必选扩展含 sodium、Composer、MariaDB 11.4、端口 8081/3307）
+# 1. 环境预检（确认 PowerShell >=7.3、PHP 8.4、15 项必选扩展含 sodium/fileinfo、proc_open、robocopy、Composer、MariaDB 11.4、端口 8081/3307）
 pwsh -File scripts/qa/check-env.ps1
 
 # 2. 仅跑单元测试（无需启动 MariaDB）

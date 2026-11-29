@@ -1,4 +1,5 @@
-﻿[CmdletBinding()]
+﻿#Requires -Version 7.3
+[CmdletBinding()]
 param(
     [string]$OutputJson = '',
     [string[]]$Only = @(),

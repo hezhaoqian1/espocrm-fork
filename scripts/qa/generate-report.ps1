@@ -1,4 +1,5 @@
-﻿[CmdletBinding()]
+﻿#Requires -Version 7.3
+[CmdletBinding()]
 param(
     [string[]]$JunitFiles = @(),
     [string]$OutputPath = '',
@@ -347,7 +348,13 @@ if (-not [string]::IsNullOrWhiteSpace($InstallSmokeJson) -and (Test-Path -Litera
                 else {
                     "HTTP Probe ``$(Escape-MdCell $p.url)``"
                 }
-                $null = $sb.AppendLine("| $probeLabel | $(if ($p.ok) { 'PASS' } else { 'FAIL' }) (HTTP $($p.statusCode), expected $($p.expected)) |")
+                $bodyErrNote = if ($p.PSObject.Properties['bodyError'] -and -not [string]::IsNullOrWhiteSpace([string]$p.bodyError)) {
+                    "; $(Escape-MdCell ([string]$p.bodyError))"
+                }
+                else {
+                    ''
+                }
+                $null = $sb.AppendLine("| $probeLabel | $(if ($p.ok) { 'PASS' } else { 'FAIL' }) (HTTP $($p.statusCode), expected $($p.expected)$bodyErrNote) |")
             }
         }
         $null = $sb.AppendLine('')
@@ -474,8 +481,9 @@ else {
         $snapshotArtLogs = @($allArtLogs | Where-Object {
             $_.DirectoryName -match '(^|[\\/])failed-logs-'
         })
+        $candidateArtLogs = if ($snapshotArtLogs.Count -gt 0) { $snapshotArtLogs } else { $allArtLogs }
         $artLogs = @(
-            (if ($snapshotArtLogs.Count -gt 0) { $snapshotArtLogs } else { $allArtLogs }) |
+            $candidateArtLogs |
             Sort-Object LastWriteTimeUtc -Descending |
             Select-Object -First 3
         )

@@ -119,6 +119,7 @@ $requiredExtensions = [
     'pdo_mysql',
     'ctype',
     'sodium',
+    'fileinfo',
 ];
 
 $missingRequired = [];
@@ -132,6 +133,8 @@ $missingRequiredRemediations = [];
 foreach ($missingRequired as $ext) {
     if ($ext === 'sodium') {
         $missingRequiredRemediations[] = "Add extension=sodium to {$iniLabel} — required by composer.lock -> league/oauth2-server -> lcobucci/jwt";
+    } elseif ($ext === 'fileinfo') {
+        $missingRequiredRemediations[] = "Add extension=fileinfo to {$iniLabel} — disabled by default in Windows PHP zip; required for Attachment MIME sniffing & QA security suites";
     } else {
         $missingRequiredRemediations[] = "Enable extension={$ext} in {$iniLabel}";
     }
@@ -149,7 +152,7 @@ $checks[] = [
 ];
 
 // 3. Recommended PHP Extensions
-$recommendedExtensions = ['xmlwriter', 'bcmath', 'fileinfo', 'intl'];
+$recommendedExtensions = ['xmlwriter', 'bcmath', 'intl'];
 $missingRecommended = [];
 foreach ($recommendedExtensions as $ext) {
     if (!extension_loaded($ext)) {
@@ -168,6 +171,19 @@ $checks[] = [
     'remediation' => count($missingRecommended) === 0
         ? ''
         : 'Enable ' . implode(', ', array_map(static fn (string $e): string => "extension={$e}", $missingRecommended)) . " in {$iniLabel}.",
+];
+
+// 3b. Required PHP process function: proc_open (used by Symfony Process / multi-process QA suite & Windows robocopy mirror)
+$procOpenEnabled = function_exists('proc_open');
+$checks[] = [
+    'name' => 'PHP proc_open Function',
+    'category' => 'php',
+    'status' => $procOpenEnabled ? 'PASS' : 'FAIL',
+    'value' => $procOpenEnabled ? 'Enabled' : 'Disabled (listed in disable_functions)',
+    'required' => 'proc_open enabled',
+    'remediation' => $procOpenEnabled
+        ? ''
+        : "Remove proc_open from disable_functions in {$iniLabel} (required by multi-process concurrency tests and Windows Tester robocopy mirror).",
 ];
 
 // 4. php.ini: memory_limit

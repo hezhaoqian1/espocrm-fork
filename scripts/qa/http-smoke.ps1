@@ -1,4 +1,5 @@
-﻿[CmdletBinding()]
+﻿#Requires -Version 7.3
+[CmdletBinding()]
 param(
     [string]$BaseUrl = '',
     [ValidateRange(1, 65535)]
@@ -25,7 +26,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Get-QaRepoRoot
 $defaults = Get-QaDefaults
-$runId = Get-Date -Format 'yyyyMMdd-HHmmss'
+$runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $startedAt = Get-Date
 $totalStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 

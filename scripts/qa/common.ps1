@@ -1,3 +1,4 @@
+#Requires -Version 7.3
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -6,6 +7,49 @@ function Get-QaRepoRoot {
 }
 
 function Get-QaDefaults {
+    $repoRoot = Get-QaRepoRoot
+    $defaultBaseRoot = if (Test-Path -LiteralPath 'D:\' -PathType Container) {
+        'D:\learn-data'
+    }
+    else {
+        Join-Path $repoRoot 'build\.qa-local'
+    }
+
+    $tmpRoot = if (-not [string]::IsNullOrWhiteSpace($env:ESPO_QA_TMP_ROOT)) {
+        $env:ESPO_QA_TMP_ROOT.Trim()
+    }
+    else {
+        Join-Path $defaultBaseRoot '.tmp'
+    }
+
+    $toolsRoot = if (-not [string]::IsNullOrWhiteSpace($env:ESPO_QA_TOOLS_ROOT)) {
+        $env:ESPO_QA_TOOLS_ROOT.Trim()
+    }
+    else {
+        Join-Path $defaultBaseRoot 'tools'
+    }
+
+    $cacheRoot = if (-not [string]::IsNullOrWhiteSpace($env:ESPO_QA_CACHE_ROOT)) {
+        $env:ESPO_QA_CACHE_ROOT.Trim()
+    }
+    else {
+        Join-Path $defaultBaseRoot '.cache'
+    }
+
+    $composerCacheDir = if (-not [string]::IsNullOrWhiteSpace($env:COMPOSER_CACHE_DIR)) {
+        $env:COMPOSER_CACHE_DIR.Trim()
+    }
+    else {
+        Join-Path $cacheRoot 'composer'
+    }
+
+    $composerHomeDir = if (-not [string]::IsNullOrWhiteSpace($env:COMPOSER_HOME)) {
+        $env:COMPOSER_HOME.Trim()
+    }
+    else {
+        Join-Path $cacheRoot 'composer-home'
+    }
+
     return [PSCustomObject]@{
         HttpHost         = '127.0.0.1'
         HttpPort         = 8081
@@ -15,15 +59,15 @@ function Get-QaDefaults {
         DbPassword       = ''
         TestDbName       = 'espocrm_qa_test'
         InstallDbName    = 'espocrm_qa_install'
-        TmpRoot          = 'D:\learn-data\.tmp'
-        ToolsRoot        = 'D:\learn-data\tools'
-        MariaDbDataDir   = 'D:\learn-data\.tmp\espocrm-qa-mariadb-data'
-        MariaDbTmpDir    = 'D:\learn-data\.tmp\espocrm-qa-mariadb-tmp'
-        ArtifactsRoot    = 'D:\learn-data\.tmp\espocrm-qa-artifacts'
-        InstallSmokeDir  = 'D:\learn-data\.tmp\espocrm-qa-install-smoke'
-        RunsRoot         = 'D:\learn-data\.tmp\espocrm-qa-runs'
-        ComposerCacheDir = 'D:\learn-data\.cache\composer'
-        ComposerHomeDir  = 'D:\learn-data\.cache\composer-home'
+        TmpRoot          = $tmpRoot
+        ToolsRoot        = $toolsRoot
+        MariaDbDataDir   = Join-Path $tmpRoot 'espocrm-qa-mariadb-data'
+        MariaDbTmpDir    = Join-Path $tmpRoot 'espocrm-qa-mariadb-tmp'
+        ArtifactsRoot    = Join-Path $tmpRoot 'espocrm-qa-artifacts'
+        InstallSmokeDir  = Join-Path $tmpRoot 'espocrm-qa-install-smoke'
+        RunsRoot         = Join-Path $tmpRoot 'espocrm-qa-runs'
+        ComposerCacheDir = $composerCacheDir
+        ComposerHomeDir  = $composerHomeDir
     }
 }
 

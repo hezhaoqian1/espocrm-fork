@@ -1,6 +1,6 @@
 # EspoCRM QA 回归测试与环境工程指南
 
-本文档面向 `ai-lab/qa` 分支，说明如何在 Windows（PowerShell 7）下完成环境自检、独立数据库与端口隔离、无 Grunt 纯 PowerShell 构建、一键回归流水线、未修复版本对比证明及可见报告生成。
+本文档面向 `ai-lab/qa` 分支，说明如何在 Windows（PowerShell `>= 7.3`，所有脚本顶部均声明 `#Requires -Version 7.3`）下完成环境自检、独立数据库与端口隔离、无 Grunt 纯 PowerShell 构建、一键回归流水线、未修复版本对比证明及可见报告生成。
 
 > Windows 平台兼容性阻塞证据与绕法（`npm ci` / `Gruntfile.js` / `tests/integration/Core/Tester.php`）详见 **[`docs/WINDOWS.md`](WINDOWS.md)**。
 
@@ -8,7 +8,7 @@
 
 ## 1. 隔离约定与工具链自动发现
 
-QA 流水线与 `crm-core`（端口 `8080` / `3306`）完全隔离，全部临时文件与数据目录严格落在 `D:\learn-data\.tmp\`（绝不写入 C 盘）：
+QA 流水线与 `crm-core`（端口 `8080` / `3306`）完全隔离，全部临时文件与数据目录默认落在 `D:\learn-data\.tmp\`（绝不写入 C 盘；如宿主机无 `D:` 盘，支持通过环境变量 `ESPO_QA_TMP_ROOT` / `ESPO_QA_TOOLS_ROOT` / `ESPO_QA_CACHE_ROOT` / `COMPOSER_CACHE_DIR` / `COMPOSER_HOME` 覆写，未设置且无 `D:` 时自动回落至 `<repo>\build\.qa-local\`）：
 
 | 项目 | QA 默认值 | 说明 |
 | --- | --- | --- |
@@ -40,13 +40,15 @@ QA 流水线与 `crm-core`（端口 `8080` / `3306`）完全隔离，全部临�
 
 | 文件 | 职责 |
 | --- | --- |
-| `scripts/qa/common.ps1` | 共享函数库：工具链发现、TCP 端口检测、独立 MariaDB 启停、SQL/库重置、纯 PowerShell 打包 `build/EspoCRM-<version>`、失败现场归档 |
-| `scripts/qa/check-env.ps1` + `check-env.php` | 环境自检（PHP 8.4–8.5 版本、必选/推荐扩展含 `ext-sodium`、`php.ini` 参数、`date.timezone`、Composer、`vendor/`、MariaDB、目录写权限、端口 8081/3307、可选实时 DB 探活） |
+| `scripts/qa/common.ps1` | 共享函数库：工具链发现、TCP 端口检测、独立 MariaDB 启停、SQL/库重置、纯 PowerShell 打包 `build/EspoCRM-<version>`、失败现场归档（支持 `ESPO_QA_TMP_ROOT` 等路径覆写） |
+| `scripts/qa/check-env.ps1` + `check-env.php` | 环境自检（PowerShell `>= 7.3`、PHP 8.4–8.5 版本、15 项必选扩展含 `ext-sodium` 与 `ext-fileinfo`、`proc_open` 可用性、`robocopy.exe`、3 项推荐扩展、`php.ini` 参数、`date.timezone`、Composer、`vendor/`、MariaDB、目录写权限、端口 8081/3307、可选实时 DB 探活） |
 | `scripts/qa/install-app.php` | 独立 CLI 安装器：调用真实 `install/core/Installer.php` 完成 `saveData -> saveConfig -> rebuild -> createUser -> setSuccess` 并输出结构化 JSON |
 | `scripts/qa/router.php` | `php -S 127.0.0.1:8081 -t public` 轻量路由脚本，模拟 `public/web.config` 规则以支持 `/api/v1/*` 与 `/client/*` 探活 |
-| `scripts/qa/run-regression.ps1` | 一键回归流水线：自检 → 依赖检查 → 启动 MariaDB 3307 → 纯 PS 组装构建包 → 真实安装 + HTTP 冒烟 → PHPUnit（支持 `-Repeat` 反 flaky 校验）→ 生成报告 + 失败留证 |
+| `scripts/qa/http-smoke.ps1` | 24 项真实 HTTP `127.0.0.1:8081` API 端到端冒烟脚本（含鉴权、CRUD、ACL、导入导出、附件、设置与清理校验，自动启停隔离 MariaDB 3307 与 PHP 内置服务） |
+| `scripts/qa/run-live-repros.ps1` + `repros/verify-live-bugs.php` | 当前 `HEAD` 活 Bug 真实 MariaDB 复现验证套件（独立安装至 `build/repro-live` + `espocrm_qa_repro`，零 DB Mock，逐条输出 `REPRODUCED` / `FIXED` / `ERROR` 证据，支持 `-ExpectAllReproduced` 与 `-ExpectAllFixed`） |
+| `scripts/qa/run-regression.ps1` | 一键回归流水线：自检 → 依赖检查 → 启动 MariaDB 3307 → 纯 PS 组装构建包 → 真实安装 + HTTP 8081 冒烟（含响应体与 JSON 校验、绕过代理）→ PHPUnit（支持 `-Module`、`-Workers 1..2`、`-Repeat` 反 flaky 校验）→ 生成报告 + 失败留证 |
 | `scripts/qa/generate-report.ps1` | 解析 PHPUnit JUnit XML（及可选 `verify-repro.ps1` Proof JSON），生成 `docs/qa-report-<YYYY-MM-DD>.md` |
-| `scripts/qa/verify-repro.ps1` + `repro-bootstrap.php` | 提交门禁自动化证明：在不修改仓库 `application/` 的前提下构造 `<FixCommit>~1` 未修复构建，并通过 `repro-bootstrap.php` 重定向 Composer PSR-4 `Espo\` 自动加载至切换后的 `build/EspoCRM-<version>/application/Espo`，验证未修复版本**真实失败**后再恢复 `HEAD` 连跑 3 次验证**确定性全绿** |
+| `scripts/qa/verify-repro.ps1` + `repro-bootstrap.php` | 提交门禁自动化证明：在不修改仓库 `application/` 的前提下构造 `<FixCommit>~1` 未修复构建，并通过 `repro-bootstrap.php` 重定向 Composer PSR-4 `Espo\` 自动加载至切换后的 `build/EspoCRM-<version>/application/Espo`，默认严格要求未修复版本产生**纯断言失败**（`failed > 0 && errors == 0` 且与修复后用例数一致；若缺陷本身表现为未捕获异常，需显式传入 `-AllowUnfixedError -ExpectedErrorPattern <regex>`），再恢复 `HEAD` 连跑 3 次验证**确定性全绿** |
 
 ### 2.1 环境自检
 
@@ -62,9 +64,11 @@ pwsh -File scripts/qa/check-env.ps1 -CheckLiveDb -DbPort 3307
 ```
 
 **已校验的 EspoCRM 10.1.4 运行要求：**
+- **PowerShell**：`>= 7.3`（脚本使用 `$PSNativeCommandUseErrorActionPreference` 并通过 `#Requires -Version 7.3` 显式声明）
 - **PHP**：`>=8.4.0 <8.6.0`
-- **必选扩展**：`json`, `openssl`, `mbstring`, `zip`, `gd`, `iconv`, `xml`, `dom`, `curl`, `exif`, `pdo`, `pdo_mysql`, `ctype`, `sodium`（注：`composer.lock` 中 `league/oauth2-server` → `lcobucci/jwt` 强依赖 `ext-sodium`，Windows PHP zip 默认注释该项，`check-env.php` 会主动拦截并提示补齐）
-- **推荐扩展**：`xmlwriter`, `bcmath`, `fileinfo`, `intl`
+- **必选扩展（15 项）**：`json`, `openssl`, `mbstring`, `zip`, `gd`, `iconv`, `xml`, `dom`, `curl`, `exif`, `pdo`, `pdo_mysql`, `ctype`, `sodium`, `fileinfo`（注：Windows PHP zip 默认注释了 `sodium` 与 `fileinfo`——前者为 `lcobucci/jwt` 强依赖，后者为附件真实 MIME 嗅探与 QA 安全回归套件强依赖，`check-env.php` 均会主动拦截并提示补齐）
+- **推荐扩展（3 项）**：`xmlwriter`, `bcmath`, `intl`
+- **必选运行时能力**：PHP `proc_open` 未被 `disable_functions` 禁用（用于双进程并发回归套件及 Windows `Tester.php` 快速复制）；Windows `robocopy.exe` 在 `PATH` 中可用（`C:\Windows\System32`）
 - **`php.ini`**：`memory_limit >= 256M`（测试套件建议 `1024M`）、`post_max_size >= 20M`、`upload_max_filesize >= 20M`、`date.timezone` 显式配置有效 IANA 时区（建议 `UTC`）
 - **数据库**：MariaDB `>=10.6.0`（或 MySQL `>=8.0.0`），`utf8mb4`
 

@@ -1,4 +1,5 @@
-﻿[CmdletBinding()]
+﻿#Requires -Version 7.3
+[CmdletBinding()]
 param(
     [ValidateSet('all', 'qa-regression', 'unit', 'integration', 'fast', 'slow')]
     [string]$Suite = 'all',
@@ -32,7 +33,7 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = Get-QaRepoRoot
 $defaults = Get-QaDefaults
-$runId = Get-Date -Format 'yyyyMMdd-HHmmss'
+$runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $runDir = Join-Path $defaults.RunsRoot $runId
 New-Item -ItemType Directory -Path $runDir -Force | Out-Null
 
@@ -177,7 +178,8 @@ function Invoke-QaHttpProbe {
         [string]$Url,
         [int[]]$ExpectedStatusCodes,
         [hashtable]$Headers = @{},
-        [string]$Name = ''
+        [string]$Name = '',
+        [scriptblock]$BodyValidator = $null
     )
 
     $handler = $null
@@ -185,26 +187,47 @@ function Invoke-QaHttpProbe {
     $req = $null
     $resp = $null
     try {
+        $uri = [System.Uri]::new($Url)
         $handler = [System.Net.Http.HttpClientHandler]::new()
         $handler.AllowAutoRedirect = $false
+        $handler.UseCookies = $false
+        if ($uri.IsLoopback) {
+            $handler.UseProxy = $false
+        }
         $client = [System.Net.Http.HttpClient]::new($handler)
         $client.Timeout = [TimeSpan]::FromSeconds(15)
-        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $Url)
+        $req = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $uri)
         foreach ($k in $Headers.Keys) {
             $req.Headers.TryAddWithoutValidation($k, [string]$Headers[$k]) | Out-Null
         }
         $resp = $client.SendAsync($req).GetAwaiter().GetResult()
         $code = [int]$resp.StatusCode
+        $contentType = if ($null -ne $resp.Content -and $null -ne $resp.Content.Headers.ContentType) {
+            [string]$resp.Content.Headers.ContentType.MediaType
+        }
+        else {
+            ''
+        }
         $body = $resp.Content.ReadAsStringAsync().GetAwaiter().GetResult()
-        $ok = $ExpectedStatusCodes -contains $code
+        $statusOk = $ExpectedStatusCodes -contains $code
+        $bodyError = ''
+        if ($statusOk -and $null -ne $BodyValidator) {
+            $validationResult = & $BodyValidator $body $contentType
+            if (-not [string]::IsNullOrWhiteSpace([string]$validationResult)) {
+                $bodyError = [string]$validationResult
+            }
+        }
+        $ok = $statusOk -and [string]::IsNullOrWhiteSpace($bodyError)
 
         return [PSCustomObject]@{
-            name       = $Name
-            url        = $Url
-            statusCode = $code
-            expected   = ($ExpectedStatusCodes -join '/')
-            ok         = $ok
-            bodySample = if ($body.Length -gt 300) { $body.Substring(0, 300) } else { $body }
+            name        = $Name
+            url         = $Url
+            statusCode  = $code
+            expected    = ($ExpectedStatusCodes -join '/')
+            contentType = $contentType
+            ok          = $ok
+            bodyError   = $bodyError
+            bodySample  = if ($body.Length -gt 300) { $body.Substring(0, 300) } else { $body }
         }
     }
     finally {
@@ -521,6 +544,7 @@ try {
             $phpServerProc = Start-Process `
                 -FilePath $toolchain.PhpBin `
                 -ArgumentList (Format-QaProcessArgumentList -Arguments $phpServerArgs) `
+                -WorkingDirectory $smokeDir `
                 -PassThru `
                 -WindowStyle Hidden `
                 -RedirectStandardOutput $srvStdout `
@@ -542,21 +566,66 @@ try {
                 throw "Timed out waiting for PHP built-in server on 127.0.0.1:$HttpPort."
             }
 
-            $probeRoot = Invoke-QaHttpProbe -Url "$siteUrl/" -ExpectedStatusCodes @(200) -Name 'root'
+            $probeRoot = Invoke-QaHttpProbe -Url "$siteUrl/" -ExpectedStatusCodes @(200) -Name 'root' -BodyValidator {
+                param($body, $ct)
+                if ([string]::IsNullOrWhiteSpace($body)) { return 'Empty HTML body on /.' }
+                if ($body -match '(?i)\b(Fatal error|Parse error|Uncaught\s+\w*Error|Uncaught\s+\w*Exception)\b') {
+                    return 'PHP fatal/error output detected in / response body.'
+                }
+                if ($body -notmatch '(?i)espo') {
+                    return 'EspoCRM HTML shell marker missing from / response body.'
+                }
+                if ($body -match '(?i)window\.location\.href\s*=\s*[''"]install/') {
+                    return 'Root / redirected to installer instead of installed EspoCRM app.'
+                }
+                return ''
+            }
             $httpProbes.Add($probeRoot)
-            Write-QaLog "HTTP probe GET / -> $($probeRoot.statusCode) (expected 200)" $(if ($probeRoot.ok) { 'Green' } else { 'Red' })
+            Write-QaLog "HTTP probe GET / -> $($probeRoot.statusCode) (expected 200$(if (-not [string]::IsNullOrWhiteSpace($probeRoot.bodyError)) { "; BODY ERROR: $($probeRoot.bodyError)" }))" $(if ($probeRoot.ok) { 'Green' } else { 'Red' })
 
-            $probeApiUnauth = Invoke-QaHttpProbe -Url "$siteUrl/api/v1/App/user" -ExpectedStatusCodes @(401) -Name 'unauth'
+            $probeApiUnauth = Invoke-QaHttpProbe -Url "$siteUrl/api/v1/App/user" -ExpectedStatusCodes @(401) -Name 'unauth' -BodyValidator {
+                param($body, $ct)
+                if ($body -match '"userName"\s*:' -or $body -match '"token"\s*:') {
+                    return 'Unauthenticated 401 response unexpectedly leaked userName/token fields.'
+                }
+                return ''
+            }
             $httpProbes.Add($probeApiUnauth)
-            Write-QaLog "HTTP probe GET /api/v1/App/user (unauth) -> $($probeApiUnauth.statusCode) (expected 401)" $(if ($probeApiUnauth.ok) { 'Green' } else { 'Red' })
+            Write-QaLog "HTTP probe GET /api/v1/App/user (unauth) -> $($probeApiUnauth.statusCode) (expected 401$(if (-not [string]::IsNullOrWhiteSpace($probeApiUnauth.bodyError)) { "; BODY ERROR: $($probeApiUnauth.bodyError)" }))" $(if ($probeApiUnauth.ok) { 'Green' } else { 'Red' })
 
             $basicToken = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("${smokeAdminUser}:${smokeAdminPass}"))
+            $expectedAdminUser = $smokeAdminUser
             $probeApiAuth = Invoke-QaHttpProbe -Url "$siteUrl/api/v1/App/user" -ExpectedStatusCodes @(200) -Name 'admin auth' -Headers @{
                 'Authorization'      = "Basic $basicToken"
                 'Espo-Authorization' = $basicToken
+            } -BodyValidator {
+                param($body, $ct)
+                if ([string]::IsNullOrWhiteSpace($body)) { return 'Empty JSON body on authenticated /api/v1/App/user.' }
+                try {
+                    $parsed = $body | ConvertFrom-Json
+                }
+                catch {
+                    return "Invalid JSON on authenticated /api/v1/App/user: $($_.Exception.Message)"
+                }
+                if ($null -eq $parsed -or $parsed -isnot [PSCustomObject]) {
+                    return 'Authenticated /api/v1/App/user did not return a JSON object.'
+                }
+                if (
+                    -not $parsed.PSObject.Properties['user'] -or
+                    $null -eq $parsed.user -or
+                    $parsed.user -isnot [PSCustomObject] -or
+                    -not $parsed.user.PSObject.Properties['userName'] -or
+                    [string]$parsed.user.userName -ne $expectedAdminUser
+                ) {
+                    return "Authenticated /api/v1/App/user did not return expected user.userName='$expectedAdminUser'."
+                }
+                if (-not $parsed.PSObject.Properties['token'] -or [string]::IsNullOrWhiteSpace([string]$parsed.token)) {
+                    return 'Authenticated /api/v1/App/user missing non-empty auth token.'
+                }
+                return ''
             }
             $httpProbes.Add($probeApiAuth)
-            Write-QaLog "HTTP probe GET /api/v1/App/user (admin auth) -> $($probeApiAuth.statusCode) (expected 200)" $(if ($probeApiAuth.ok) { 'Green' } else { 'Red' })
+            Write-QaLog "HTTP probe GET /api/v1/App/user (admin auth) -> $($probeApiAuth.statusCode) (expected 200$(if (-not [string]::IsNullOrWhiteSpace($probeApiAuth.bodyError)) { "; BODY ERROR: $($probeApiAuth.bodyError)" }))" $(if ($probeApiAuth.ok) { 'Green' } else { 'Red' })
 
             $failedProbes = @($httpProbes | Where-Object { -not $_.ok })
             $smokeSummary = [ordered]@{
@@ -570,15 +639,24 @@ try {
             [System.IO.File]::WriteAllText($installSmokeJsonPath, ($smokeSummary | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
 
             if ($failedProbes.Count -gt 0) {
-                $detail = ($failedProbes | ForEach-Object { "$($_.url): got $($_.statusCode), expected $($_.expected)" }) -join '; '
+                $detail = ($failedProbes | ForEach-Object { "$($_.url): got $($_.statusCode), expected $($_.expected)$(if (-not [string]::IsNullOrWhiteSpace($_.bodyError)) { " [$($_.bodyError)]" })" }) -join '; '
                 throw "HTTP smoke probe failed: $detail"
             }
         }
         finally {
-            if ($null -ne $phpServerProc -and -not $phpServerProc.HasExited) {
-                Stop-Process -Id $phpServerProc.Id -Force -ErrorAction SilentlyContinue
-                $phpServerProc.WaitForExit(3000) | Out-Null
-                Write-QaLog "Stopped temporary PHP smoke server (PID=$($phpServerProc.Id))." 'DarkGray'
+            if ($null -ne $phpServerProc) {
+                $srvPid = $phpServerProc.Id
+                if (-not $phpServerProc.HasExited) {
+                    try {
+                        $phpServerProc.Kill($true)
+                    }
+                    catch {
+                        Stop-Process -Id $srvPid -Force -ErrorAction SilentlyContinue
+                    }
+                    $phpServerProc.WaitForExit(3000) | Out-Null
+                    Write-QaLog "Stopped temporary PHP smoke server (PID=$srvPid)." 'DarkGray'
+                }
+                $phpServerProc.Dispose()
             }
             $phpServerProc = $null
         }

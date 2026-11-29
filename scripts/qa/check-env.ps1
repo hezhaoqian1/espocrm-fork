@@ -1,3 +1,4 @@
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [switch]$Json,
@@ -335,6 +336,25 @@ elseif ($toolchain.MariaDbDaemon) {
         -Value 'mariadb-install-db not found (will fall back to --initialize-insecure)' `
         -Required 'mariadb-install-db.exe / mysql_install_db.exe' `
         -Remediation 'Verify mariadb-install-db.exe exists in D:\learn-data\tools\mariadb\bin if using MariaDB.'
+}
+
+$robocopyCmd = Get-Command -Name 'robocopy.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($null -ne $robocopyCmd -and -not [string]::IsNullOrWhiteSpace($robocopyCmd.Source)) {
+    Add-EnvCheck `
+        -Name 'Windows Robocopy Utility' `
+        -Category 'toolchain' `
+        -Status 'PASS' `
+        -Value $robocopyCmd.Source `
+        -Required 'robocopy.exe (in System32 / PATH)'
+}
+else {
+    Add-EnvCheck `
+        -Name 'Windows Robocopy Utility' `
+        -Category 'toolchain' `
+        -Status 'FAIL' `
+        -Value 'Missing (robocopy.exe not found in PATH)' `
+        -Required 'robocopy.exe (in System32 / PATH)' `
+        -Remediation 'Ensure C:\Windows\System32 is on PATH (required by Invoke-QaRobocopy and Windows Tester fast-path).'
 }
 
 if ($toolchain.MariaDbDump) {

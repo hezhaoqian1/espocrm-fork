@@ -1,9 +1,12 @@
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$FixCommit,
     [Parameter(Mandatory = $true)][string]$TestPath,
     [string]$Filter = '',
     [ValidateRange(1, 20)][int]$RepeatFixed = 3,
+    [switch]$AllowUnfixedError,
+    [string]$ExpectedErrorPattern = '',
     [string]$OutputJson = '',
     [string]$ReportPath = '',
     [switch]$UseExistingDb,
@@ -20,11 +23,23 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if ($AllowUnfixedError) {
+    if ([string]::IsNullOrWhiteSpace($ExpectedErrorPattern)) {
+        throw '-AllowUnfixedError requires a non-empty -ExpectedErrorPattern regex matching the expected unfixed exception/message.'
+    }
+    try {
+        [void][regex]::new($ExpectedErrorPattern)
+    }
+    catch {
+        throw "Invalid -ExpectedErrorPattern regex '$ExpectedErrorPattern': $($_.Exception.Message)"
+    }
+}
+
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $repoRoot = Get-QaRepoRoot
 $defaults = Get-QaDefaults
-$runId = Get-Date -Format 'yyyyMMdd-HHmmss'
+$runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 
 function Invoke-GitCapture {
     param([string[]]$GitArgs)
@@ -543,8 +558,41 @@ try {
         Write-Host "WARNING: 0 tests executed for TestPath='$TestPath' Filter='$Filter'. Check test method name!" -ForegroundColor Red
     }
 
-    $unfixedFailed = ($unfixedRun.ExitCode -ne 0) -and (($unfixedRun.Parsed.Failed + $unfixedRun.Parsed.Errors) -gt 0)
-    Write-Host ("Unfixed (${shortSha}~1): exit=$($unfixedRun.ExitCode), total=$($unfixedRun.Parsed.Total), failed=$($unfixedRun.Parsed.Failed), errors=$($unfixedRun.Parsed.Errors) -> " + $(if ($unfixedFailed) { 'FAILED AS EXPECTED' } else { 'UNEXPECTED RESULT' })) -ForegroundColor $(if ($unfixedFailed) { 'Green' } else { 'Red' })
+    $unfixedErrorPatternMatched = $false
+    if ($AllowUnfixedError -and -not [string]::IsNullOrWhiteSpace($ExpectedErrorPattern)) {
+        foreach ($fItem in @($unfixedRun.Parsed.Failures)) {
+            $haystack = "$($fItem.type) $($fItem.message)"
+            if ($haystack -match $ExpectedErrorPattern) {
+                $unfixedErrorPatternMatched = $true
+                break
+            }
+        }
+        if (-not $unfixedErrorPatternMatched -and $unfixedRun.OutputExcerpt -match $ExpectedErrorPattern) {
+            $unfixedErrorPatternMatched = $true
+        }
+    }
+
+    # Strict default: unfixed run MUST fail via assertion failure (Failed > 0, Errors == 0) so
+    # fatal/bootstrap/undefined-method crashes cannot masquerade as valid reproductions.
+    # For bugs whose unfixed behavior is genuinely an uncaught exception, require explicit
+    # -AllowUnfixedError + -ExpectedErrorPattern matching that exception.
+    $unfixedFailureModeValid = if ($AllowUnfixedError) {
+        (($unfixedRun.Parsed.Failed + $unfixedRun.Parsed.Errors) -gt 0) -and $unfixedErrorPatternMatched
+    }
+    else {
+        ($unfixedRun.Parsed.Failed -gt 0) -and ($unfixedRun.Parsed.Errors -eq 0)
+    }
+    $unfixedFailed = (-not $unfixedRun.Parsed.ParseError) -and ($unfixedRun.ExitCode -ne 0) -and ($unfixedRun.Parsed.Total -gt 0) -and $unfixedFailureModeValid
+    $unfixedLabel = if ($unfixedFailed) {
+        if ($AllowUnfixedError) { 'FAILED AS EXPECTED (matched error pattern)' } else { 'FAILED AS EXPECTED (assertion failure)' }
+    }
+    elseif ($unfixedRun.Parsed.Errors -gt 0 -and -not $AllowUnfixedError) {
+        'REJECTED (unexpected PHPUnit error; pass -AllowUnfixedError -ExpectedErrorPattern if uncaught exception is the bug)'
+    }
+    else {
+        'UNEXPECTED RESULT'
+    }
+    Write-Host "Unfixed (${shortSha}~1): exit=$($unfixedRun.ExitCode), total=$($unfixedRun.Parsed.Total), failed=$($unfixedRun.Parsed.Failed), errors=$($unfixedRun.Parsed.Errors) -> $unfixedLabel" -ForegroundColor $(if ($unfixedFailed) { 'Green' } else { 'Red' })
 
     # Phase B: Run against clean restored HEAD package $RepeatFixed consecutive times
     $fixedRuns = [System.Collections.Generic.List[object]]::new()
@@ -582,7 +630,11 @@ try {
     $allFixedPassed = ($fixedRuns.Count -gt 0) -and (@($fixedRuns | Where-Object { $_.exitCode -ne 0 -or $_.failed -gt 0 -or $_.errors -gt 0 -or $_.skipped -gt 0 -or $_.passed -le 0 -or $_.parseError }).Count -eq 0)
     $baselineSig = $fixedRuns[0].signature
     $fixedDeterministic = (@($fixedRuns | Where-Object { $_.signature -ne $baselineSig -or $_.passed -ne $fixedRuns[0].passed -or $_.total -ne $fixedRuns[0].total }).Count -eq 0)
-    $verified = $unfixedFailed -and $allFixedPassed -and $fixedDeterministic
+    $testCountParity = ($unfixedRun.Parsed.Total -gt 0) -and ($fixedRuns.Count -gt 0) -and ($unfixedRun.Parsed.Total -eq $fixedRuns[0].total)
+    if (-not $testCountParity) {
+        Write-Host "WARNING: Test count mismatch between unfixed ($($unfixedRun.Parsed.Total)) and fixed ($($fixedRuns[0].total)) runs." -ForegroundColor Red
+    }
+    $verified = $unfixedFailed -and $testCountParity -and $allFixedPassed -and $fixedDeterministic
 
     $proofObj = [ordered]@{
         verified                = $verified
@@ -595,23 +647,27 @@ try {
         testPath                = $TestPath
         filter                  = $Filter
         repeatFixed             = $RepeatFixed
+        allowUnfixedError       = [bool]$AllowUnfixedError
+        expectedErrorPattern    = $ExpectedErrorPattern
+        testCountParity         = $testCountParity
         phpVersion              = $phpVersion
         mariaDbVersion          = $mariaDbVersion
         unfixed                 = [ordered]@{
-            exitCode          = $unfixedRun.ExitCode
-            expectedFailure   = $true
-            actualFailed      = $unfixedFailed
-            total             = $unfixedRun.Parsed.Total
-            passed            = $unfixedRun.Parsed.Passed
-            failed            = $unfixedRun.Parsed.Failed
-            errors            = $unfixedRun.Parsed.Errors
-            skipped           = $unfixedRun.Parsed.Skipped
-            durationSec       = $unfixedRun.Parsed.DurationSec
-            junitFile         = $unfixedJunit
-            parseError        = $unfixedRun.Parsed.ParseError
-            parseErrorMessage = $unfixedRun.Parsed.ParseErrorMessage
-            failures          = @($unfixedRun.Parsed.Failures)
-            outputExcerpt     = $unfixedRun.OutputExcerpt
+            exitCode            = $unfixedRun.ExitCode
+            expectedFailure     = $true
+            actualFailed        = $unfixedFailed
+            errorPatternMatched = $unfixedErrorPatternMatched
+            total               = $unfixedRun.Parsed.Total
+            passed              = $unfixedRun.Parsed.Passed
+            failed              = $unfixedRun.Parsed.Failed
+            errors              = $unfixedRun.Parsed.Errors
+            skipped             = $unfixedRun.Parsed.Skipped
+            durationSec         = $unfixedRun.Parsed.DurationSec
+            junitFile           = $unfixedJunit
+            parseError          = $unfixedRun.Parsed.ParseError
+            parseErrorMessage   = $unfixedRun.Parsed.ParseErrorMessage
+            failures            = @($unfixedRun.Parsed.Failures)
+            outputExcerpt       = $unfixedRun.OutputExcerpt
         }
         fixed                   = [ordered]@{
             allPassed     = $allFixedPassed
@@ -643,11 +699,17 @@ try {
     Write-Host "Proof JSON written: $OutputJson" -ForegroundColor Cyan
 
     if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
+        $allowErrFlags = if ($AllowUnfixedError) {
+            " -AllowUnfixedError -ExpectedErrorPattern '$($ExpectedErrorPattern -replace "'", "''")'"
+        }
+        else {
+            ''
+        }
         & (Join-Path $PSScriptRoot 'generate-report.ps1') `
             -JunitFiles @($fixedJunitFiles) `
             -ProofJson @($OutputJson) `
             -OutputPath $ReportPath `
-            -Command "pwsh -File scripts/qa/verify-repro.ps1 -FixCommit $shortSha -TestPath $TestPath$(if ($Filter) { " -Filter $Filter" }) -RepeatFixed $RepeatFixed" `
+            -Command "pwsh -File scripts/qa/verify-repro.ps1 -FixCommit $shortSha -TestPath $TestPath$(if ($Filter) { " -Filter $Filter" })$allowErrFlags -RepeatFixed $RepeatFixed" `
             -PhpVersion $phpVersion `
             -MariaDbVersion $mariaDbVersion `
             -OverallStatusOverride $(if ($verified) { 'PASS' } else { 'FAIL' })
