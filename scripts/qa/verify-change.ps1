@@ -69,7 +69,13 @@ $knownLiveBugIds = @(
     'BUG-05-targetlist-cancel-optout-wrong-hook-name',
     'BUG-06-import-acl-bypass',
     'BUG-07-import-service-revert-delete-acl',
-    'BUG-08-export-job-deactivated-user-acl'
+    'BUG-08-export-job-deactivated-user-acl',
+    'BUG-09-account-delete-contact-dangling-fk',
+    'BUG-10-authtoken-control-and-vs-or',
+    'BUG-11-queue-dedup-wipes-all-pending',
+    'BUG-12-massaction-idle-bypass-and-inactive-user',
+    'BUG-13-team-delete-restore-stale-acl-cache',
+    'BUG-14-user-delete-restore-2fa-wiped'
 )
 $explicitLiveBugIds = [System.Collections.Generic.List[string]]::new()
 $seenLiveBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -440,7 +446,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..08)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..14)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -464,6 +470,24 @@ function Resolve-VcImpactMapping {
         }
         if ($norm -match 'Tools/Export/Jobs/Process\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-08-export-job-deactivated-user-acl')
+        }
+        if ($norm -match 'Hooks/Contact/Accounts\.php$|Hooks/Account/|RecordHooks/Account/|Repositories/Account\.php$|entityDefs/(Contact|Account)\.json$') {
+            [void]$autoDetectedBugIds.Add('BUG-09-account-delete-contact-dangling-fk')
+        }
+        if ($norm -match 'Classes/Jobs/AuthTokenControl\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-10-authtoken-control-and-vs-or')
+        }
+        if ($norm -match 'Core/Job/QueueUtil\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-11-queue-dedup-wipes-all-pending')
+        }
+        if ($norm -match 'Core/MassAction/(MassActionFactory|Service|Jobs/Process)\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-12-massaction-idle-bypass-and-inactive-user')
+        }
+        if ($norm -match 'recordDefs/Team\.json$|RecordHooks/Team/|Hooks/Team/|Repositories/Team\.php$|Record/Team/|Acl/Table/DefaultTable\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-13-team-delete-restore-stale-acl-cache')
+        }
+        if ($norm -match 'Record/User/DeletedRestorer\.php$|Repositories/User(Data)?\.php$|entityDefs/User\.json$') {
+            [void]$autoDetectedBugIds.Add('BUG-14-user-delete-restore-2fa-wiped')
         }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php

@@ -29,6 +29,7 @@
 
 declare(strict_types=1);
 
+use Espo\Classes\Jobs\AuthTokenControl;
 use Espo\Classes\Select\Email\AdditionalAppliers\Main as EmailMainApplier;
 use Espo\Core\Acl\Table;
 use Espo\Core\Api\RequestWrapper;
@@ -47,28 +48,45 @@ use Espo\Core\Field\Date;
 use Espo\Core\Field\DateTime;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Job\Job\Data as JobData;
+use Espo\Core\Job\Job\Status as JobStatus;
+use Espo\Core\Job\QueueUtil;
+use Espo\Core\MassAction\Jobs\Process as MassActionProcessJob;
+use Espo\Core\MassAction\Params as MassActionParams;
+use Espo\Core\MassAction\Service as MassActionService;
+use Espo\Core\MassAction\ServiceParams as MassActionServiceParams;
 use Espo\Core\ORM\ConfigDataProvider as OrmConfigDataProvider;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\DeleteParams;
+use Espo\Core\Record\ReadParams;
 use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\UpdateParams;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item\Data\Date as WhereDateData;
 use Espo\Core\Select\Where\Item\Type as WhereItemType;
 use Espo\Core\Select\Where\ItemBuilder;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Config\ConfigWriter;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\PasswordHash;
 use Espo\Entities\Attachment;
+use Espo\Entities\AuthToken;
 use Espo\Entities\Email;
 use Espo\Entities\Export as ExportEntity;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\Import as ImportEntity;
+use Espo\Entities\Job as JobEntity;
+use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Note;
 use Espo\Entities\Preferences;
 use Espo\Entities\Role;
+use Espo\Entities\ScheduledJob;
+use Espo\Entities\Team;
 use Espo\Entities\TwoFactorCode;
 use Espo\Entities\User;
+use Espo\Entities\UserData;
 use Espo\Entities\WorkingTimeCalendar;
 use Espo\Entities\WorkingTimeRange;
 use Espo\Modules\Crm\Entities\Account;
@@ -101,7 +119,7 @@ use Slim\Psr7\Factory\ServerRequestFactory;
 use Slim\Psr7\Response;
 
 /**
- * Self-contained real-MariaDB reproduction suite for the 8 confirmed live HEAD bugs.
+ * Self-contained real-MariaDB reproduction suite for the 14 confirmed live HEAD bugs.
  *
  * Boots an isolated installed EspoCRM copy via the real Installer lifecycle against
  * a fresh MariaDB schema, creates real database entities, invokes real EspoCRM
@@ -121,6 +139,12 @@ const BUG_05_ID = 'BUG-05-targetlist-cancel-optout-wrong-hook-name';
 const BUG_06_ID = 'BUG-06-import-acl-bypass';
 const BUG_07_ID = 'BUG-07-import-service-revert-delete-acl';
 const BUG_08_ID = 'BUG-08-export-job-deactivated-user-acl';
+const BUG_09_ID = 'BUG-09-account-delete-contact-dangling-fk';
+const BUG_10_ID = 'BUG-10-authtoken-control-and-vs-or';
+const BUG_11_ID = 'BUG-11-queue-dedup-wipes-all-pending';
+const BUG_12_ID = 'BUG-12-massaction-idle-bypass-and-inactive-user';
+const BUG_13_ID = 'BUG-13-team-delete-restore-stale-acl-cache';
+const BUG_14_ID = 'BUG-14-user-delete-restore-2fa-wiped';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -131,6 +155,12 @@ const ALL_BUG_IDS = [
     BUG_06_ID,
     BUG_07_ID,
     BUG_08_ID,
+    BUG_09_ID,
+    BUG_10_ID,
+    BUG_11_ID,
+    BUG_12_ID,
+    BUG_13_ID,
+    BUG_14_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -144,6 +174,16 @@ const BUG_SOURCE_FILES = [
     BUG_06_ID => 'application/Espo/Tools/Import/Import.php:486-700,1511-1562',
     BUG_07_ID => 'application/Espo/Tools/Import/Service.php:205-295,356-416',
     BUG_08_ID => 'application/Espo/Tools/Export/Jobs/Process.php:55-92,137-152',
+    BUG_09_ID => 'application/Espo/Modules/Crm/Hooks/Contact/Accounts.php:120; '
+        . 'application/Espo/Modules/Crm/Resources/metadata/entityDefs/Contact.json:582-586',
+    BUG_10_ID => 'application/Espo/Classes/Jobs/AuthTokenControl.php:107-126',
+    BUG_11_ID => 'application/Espo/Core/Job/QueueUtil.php:427-457',
+    BUG_12_ID => 'application/Espo/Core/MassAction/MassActionFactory.php:69-83; '
+        . 'application/Espo/Core/MassAction/Jobs/Process.php:134-149',
+    BUG_13_ID => 'application/Espo/Resources/metadata/recordDefs/Team.json:8-20; '
+        . 'application/Espo/Core/Acl/Table/DefaultTable.php:123-138',
+    BUG_14_ID => 'application/Espo/Classes/Record/User/DeletedRestorer.php:42-69; '
+        . 'application/Espo/Repositories/User.php:108-117',
 ];
 
 /**
@@ -2208,6 +2248,803 @@ function runBug08ExportJobDeactivatedUserAcl(
     ];
 }
 
+/**
+ * BUG-09 (WF-01): Deleting primary Account A1 leaves Contact.account_id dangling on deleted A1
+ * and prevents Hooks\Contact\Accounts::setPrimary() from promoting active Account A2 even after
+ * saving Contact with accountsIds=[A2].
+ *
+ * @return array<string, mixed>
+ */
+function runBug09AccountDeleteContactDanglingFk(
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_09_ID];
+
+    $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+    /** @var EntityManager $em */
+    $em = $adminApp->getContainer()->getByClass(EntityManager::class);
+    /** @var ServiceContainer $sc */
+    $sc = $adminApp->getContainer()->getByClass(ServiceContainer::class);
+    $accountService = $sc->getByClass(Account::class);
+    $contactService = $sc->getByClass(Contact::class);
+
+    $a1 = $accountService->create((object) ['name' => 'BUG09 Primary Deleted Corp'], CreateParams::create())->getEntity();
+    $a2 = $accountService->create((object) ['name' => 'BUG09 Secondary Surviving Corp'], CreateParams::create())->getEntity();
+    $a1Id = $a1->getId();
+    $a2Id = $a2->getId();
+
+    $c1 = $contactService->create((object) [
+        'firstName' => 'BUG09',
+        'lastName' => 'DanglingFk',
+        Contact::ATTR_ACCOUNT_ID => $a1Id,
+        'accountsIds' => [$a1Id, $a2Id],
+    ], CreateParams::create())->getEntity();
+    $c1Id = $c1->getId();
+
+    // Positive control: verify Contact persisted primary account_id = A1 before deleting A1.
+    $rawAccountIdBefore = $em->getSqlExecutor()
+        ->execute("SELECT account_id FROM contact WHERE id = '{$c1Id}'")
+        ->fetchColumn();
+    if ($rawAccountIdBefore !== $a1Id) {
+        throw new RuntimeException(sprintf(
+            'BUG-09 setup failed: expected contact.account_id=%s before A1 delete, got %s.',
+            $a1Id,
+            is_string($rawAccountIdBefore) ? $rawAccountIdBefore : var_export($rawAccountIdBefore, true),
+        ));
+    }
+
+    $accountService->delete($a1Id, DeleteParams::create());
+
+    // User saves Contact explicitly keeping only surviving Account A2.
+    $contactService->update($c1Id, (object) [
+        'accountsIds' => [$a2Id],
+    ], UpdateParams::create());
+
+    $c1AfterEdit = $contactService->read($c1Id, ReadParams::create())->getEntity();
+    $accountIdAfterEdit = $c1AfterEdit->get(Contact::ATTR_ACCOUNT_ID);
+    $accountNameAfterEdit = $c1AfterEdit->get('accountName');
+    $rawAccountId = $em->getSqlExecutor()
+        ->execute("SELECT account_id FROM contact WHERE id = '{$c1Id}'")
+        ->fetchColumn();
+
+    if ($rawAccountId === $a1Id) {
+        $status = 'REPRODUCED';
+    } elseif ($rawAccountId === $a2Id && $accountNameAfterEdit === 'BUG09 Secondary Surviving Corp') {
+        $status = 'FIXED';
+    } elseif ($rawAccountId === null && $accountIdAfterEdit === null) {
+        $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
+    }
+
+    return [
+        'bugId' => BUG_09_ID,
+        'status' => $status,
+        'expected' => 'After soft-deleting primary Account A1 and saving Contact with accountsIds=[A2], '
+            . 'contact.account_id must promote surviving A2 (or be cleared) rather than stay stuck on deleted A1.',
+        'actual' => sprintf(
+            'A1=%s (deleted), A2=%s (active); after saving Contact %s with accountsIds=[A2], '
+            . 'raw contact.account_id=%s, read accountId=%s, accountName=%s.',
+            $a1Id,
+            $a2Id,
+            $c1Id,
+            $rawAccountId === false ? 'MISSING_ROW' : (is_string($rawAccountId) ? $rawAccountId : 'null'),
+            is_string($accountIdAfterEdit) ? $accountIdAfterEdit : 'null',
+            is_string($accountNameAfterEdit) ? $accountNameAfterEdit : 'null',
+        ),
+        'evidence' => [
+            'deletedAccountA1Id' => $a1Id,
+            'activeAccountA2Id' => $a2Id,
+            'contactId' => $c1Id,
+            'rawDbAccountIdAfterEdit' => is_string($rawAccountId) ? $rawAccountId : null,
+            'apiAccountIdAfterEdit' => is_string($accountIdAfterEdit) ? $accountIdAfterEdit : null,
+            'apiAccountNameAfterEdit' => is_string($accountNameAfterEdit) ? $accountNameAfterEdit : null,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-10 (JOB-01): AuthTokenControl combines authTokenLifetime and authTokenMaxIdleTime
+ * with SQL AND instead of OR, defeating both session-expiry policies when both are set.
+ *
+ * @return array<string, mixed>
+ */
+function runBug10AuthTokenControlAndVsOr(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_10_ID];
+
+    /** @var Config $origConfig */
+    $origConfig = $setupApp->getContainer()->getByClass(Config::class);
+    $origLifetime = $origConfig->get('authTokenLifetime');
+    $origMaxIdle = $origConfig->get('authTokenMaxIdleTime');
+
+    try {
+        $cw = $setupApp->getInjectableFactory()->create(ConfigWriter::class);
+        $cw->set('authTokenLifetime', 8);
+        $cw->set('authTokenMaxIdleTime', 1);
+        $cw->save();
+
+        $jobApp = new Application($applicationParams);
+        $jobApp->setupSystemUser();
+        /** @var EntityManager $em */
+        $em = $jobApp->getContainer()->getByClass(EntityManager::class);
+        $admin = $em->getRDBRepositoryByClass(User::class)
+            ->where([User::FIELD_USER_NAME => $adminUser])
+            ->findOne();
+        if ($admin === null) {
+            throw new RuntimeException("BUG-10 setup failed: admin user '{$adminUser}' not found.");
+        }
+
+        $tokLifetime = $em->createEntity(AuthToken::ENTITY_TYPE, [
+            'token' => 'bug10_life_' . uniqid(),
+            'hash' => 'bug10_h1',
+            'userId' => $admin->getId(),
+            'isActive' => true,
+        ]);
+        $tokIdle = $em->createEntity(AuthToken::ENTITY_TYPE, [
+            'token' => 'bug10_idle_' . uniqid(),
+            'hash' => 'bug10_h2',
+            'userId' => $admin->getId(),
+            'isActive' => true,
+        ]);
+        $tokControl = $em->createEntity(AuthToken::ENTITY_TYPE, [
+            'token' => 'bug10_ctrl_' . uniqid(),
+            'hash' => 'bug10_h3',
+            'userId' => $admin->getId(),
+            'isActive' => true,
+        ]);
+        $tokBothExpired = $em->createEntity(AuthToken::ENTITY_TYPE, [
+            'token' => 'bug10_both_' . uniqid(),
+            'hash' => 'bug10_h4',
+            'userId' => $admin->getId(),
+            'isActive' => true,
+        ]);
+
+        // Use UTC_TIMESTAMP() so timestamps match EspoCRM's UTC PHP DateTime regardless of DB session TZ.
+        // Lifetime-expired active token (10h old, accessed 5m ago)
+        $em->getSqlExecutor()->execute(
+            "UPDATE auth_token SET created_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 10 HOUR), "
+            . "last_access = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE) WHERE id = '{$tokLifetime->getId()}'"
+        );
+        // Idle-expired young token (2h old, last accessed 90m ago)
+        $em->getSqlExecutor()->execute(
+            "UPDATE auth_token SET created_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 HOUR), "
+            . "last_access = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 90 MINUTE) WHERE id = '{$tokIdle->getId()}'"
+        );
+        // Healthy control token (30m old, accessed 5m ago -> MUST stay active)
+        $em->getSqlExecutor()->execute(
+            "UPDATE auth_token SET created_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 30 MINUTE), "
+            . "last_access = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE) WHERE id = '{$tokControl->getId()}'"
+        );
+        // Both-expired control token (10h old, last accessed 90m ago -> MUST be deactivated even with AND bug,
+        // proving AuthTokenControl::run() actually executed with the 8h/1h config).
+        $em->getSqlExecutor()->execute(
+            "UPDATE auth_token SET created_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 10 HOUR), "
+            . "last_access = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 90 MINUTE) WHERE id = '{$tokBothExpired->getId()}'"
+        );
+
+        $jobApp->getInjectableFactory()->create(AuthTokenControl::class)->run();
+
+        $lifeActive = (int) $em->getSqlExecutor()
+            ->execute("SELECT is_active FROM auth_token WHERE id = '{$tokLifetime->getId()}'")
+            ->fetchColumn();
+        $idleActive = (int) $em->getSqlExecutor()
+            ->execute("SELECT is_active FROM auth_token WHERE id = '{$tokIdle->getId()}'")
+            ->fetchColumn();
+        $ctrlActive = (int) $em->getSqlExecutor()
+            ->execute("SELECT is_active FROM auth_token WHERE id = '{$tokControl->getId()}'")
+            ->fetchColumn();
+        $bothActive = (int) $em->getSqlExecutor()
+            ->execute("SELECT is_active FROM auth_token WHERE id = '{$tokBothExpired->getId()}'")
+            ->fetchColumn();
+
+        if ($ctrlActive !== 1 || $bothActive !== 0) {
+            $status = 'ERROR';
+        } elseif ($lifeActive === 1 || $idleActive === 1) {
+            $status = 'REPRODUCED';
+        } else {
+            $status = 'FIXED';
+        }
+
+        return [
+            'bugId' => BUG_10_ID,
+            'status' => $status,
+            'expected' => 'With authTokenLifetime=8h and authTokenMaxIdleTime=1h, AuthTokenControl::run() '
+                . 'deactivates BOTH lifetime-expired (10h/5m) and idle-expired (2h/90m) tokens while keeping healthy control active (and deactivating both-expired control).',
+            'actual' => sprintf(
+                'After AuthTokenControl::run(): lifetimeExpiredActive=%d, idleExpiredActive=%d, healthyControlActive=%d, bothExpiredControlActive=%d.',
+                $lifeActive,
+                $idleActive,
+                $ctrlActive,
+                $bothActive,
+            ),
+            'evidence' => [
+                'lifetimeTokenId' => $tokLifetime->getId(),
+                'idleTokenId' => $tokIdle->getId(),
+                'controlTokenId' => $tokControl->getId(),
+                'bothExpiredControlTokenId' => $tokBothExpired->getId(),
+                'lifetimeExpiredStillActive' => $lifeActive === 1,
+                'idleExpiredStillActive' => $idleActive === 1,
+                'healthyControlActive' => $ctrlActive === 1,
+                'bothExpiredControlDeactivated' => $bothActive === 0,
+            ],
+            'sourceFile' => $sourceFile,
+        ];
+    } finally {
+        $cwRestore = $setupApp->getInjectableFactory()->create(ConfigWriter::class);
+        $cwRestore->set('authTokenLifetime', $origLifetime);
+        $cwRestore->set('authTokenMaxIdleTime', $origMaxIdle);
+        $cwRestore->save();
+    }
+}
+
+/**
+ * BUG-11 (JOB-02): QueueUtil::removePendingJobDuplicates() uses limit(0, 1000) without keeping
+ * one run and without filtering executeTime <= NOW(), wiping ALL overdue and future Pending jobs.
+ *
+ * @return array<string, mixed>
+ */
+function runBug11QueueDedupWipesAllPending(Application $setupApp): array
+{
+    $sourceFile = BUG_SOURCE_FILES[BUG_11_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $cleanupSched = $em->getRDBRepository(ScheduledJob::ENTITY_TYPE)
+        ->where(['job' => 'Cleanup'])
+        ->findOne();
+    if ($cleanupSched === null) {
+        throw new RuntimeException('BUG-11 setup failed: Cleanup ScheduledJob not found.');
+    }
+    $schedId = $cleanupSched->getId();
+
+    $em->getSqlExecutor()->execute("DELETE FROM job WHERE scheduled_job_id = '{$schedId}'");
+
+    $jOverdue1 = $em->createEntity(JobEntity::ENTITY_TYPE, [
+        'name' => 'BUG11 Cleanup overdue 1',
+        'scheduledJobId' => $schedId,
+        'status' => JobStatus::PENDING,
+    ]);
+    $jOverdue2 = $em->createEntity(JobEntity::ENTITY_TYPE, [
+        'name' => 'BUG11 Cleanup overdue 2',
+        'scheduledJobId' => $schedId,
+        'status' => JobStatus::PENDING,
+    ]);
+    $jFuture = $em->createEntity(JobEntity::ENTITY_TYPE, [
+        'name' => 'BUG11 Cleanup future',
+        'scheduledJobId' => $schedId,
+        'status' => JobStatus::PENDING,
+    ]);
+
+    $em->getSqlExecutor()->execute(
+        "UPDATE job SET execute_time = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 10 MINUTE) WHERE id = '{$jOverdue1->getId()}'"
+    );
+    $em->getSqlExecutor()->execute(
+        "UPDATE job SET execute_time = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE) WHERE id = '{$jOverdue2->getId()}'"
+    );
+    $em->getSqlExecutor()->execute(
+        "UPDATE job SET execute_time = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR) WHERE id = '{$jFuture->getId()}'"
+    );
+
+    $setupApp->getInjectableFactory()->create(QueueUtil::class)->removePendingJobDuplicates();
+
+    $remOverdue = (int) $em->getSqlExecutor()
+        ->execute(
+            "SELECT COUNT(*) FROM job WHERE id IN ('{$jOverdue1->getId()}', '{$jOverdue2->getId()}') "
+            . "AND status = 'Pending' AND deleted = 0"
+        )
+        ->fetchColumn();
+    $remFuture = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM job WHERE id = '{$jFuture->getId()}' AND status = 'Pending' AND deleted = 0")
+        ->fetchColumn();
+
+    if ($remOverdue === 0 || $remFuture === 0) {
+        $status = 'REPRODUCED';
+    } elseif ($remOverdue === 1 && $remFuture === 1) {
+        $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
+    }
+
+    return [
+        'bugId' => BUG_11_ID,
+        'status' => $status,
+        'expected' => 'QueueUtil::removePendingJobDuplicates() keeps 1 overdue Pending job to execute '
+            . 'and preserves future-scheduled Pending jobs (overdue=1, future=1).',
+        'actual' => sprintf(
+            'Inserted 2 overdue + 1 future Pending jobs for Cleanup (%s); after dedup: remainingOverdue=%d, remainingFuture=%d.',
+            $schedId,
+            $remOverdue,
+            $remFuture,
+        ),
+        'evidence' => [
+            'scheduledJobId' => $schedId,
+            'overdueJobIds' => [$jOverdue1->getId(), $jOverdue2->getId()],
+            'futureJobId' => $jFuture->getId(),
+            'remainingOverdue' => $remOverdue,
+            'remainingFuture' => $remFuture,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-12 (JOB-03): Idle MassAction (idle=true) bypasses MassActionFactory::isDisabled()
+ * (allowing tampering with disabled scopes like Note) AND executes queued mass actions for
+ * deactivated users.
+ *
+ * @return array<string, mixed>
+ */
+function runBug12MassActionIdleBypassAndInactiveUser(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_12_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    // Sub-check A: Positive control (active user idle MassDelete succeeds on control Account)
+    // followed by deactivated user still executing queued idle MassDelete on victim Account.
+    $password = 'QaBug12Pass!123';
+    $massUser = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug12_mass',
+        $password,
+        [
+            Account::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_DELETE => Table::LEVEL_ALL,
+            ],
+        ],
+    );
+    $accControl = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG12 MassDelete Active Control']);
+    $accVictim = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG12 MassDelete Victim']);
+
+    $userApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug12_mass', $password);
+    $userMassSvc = $userApp->getInjectableFactory()->create(MassActionService::class);
+
+    $cronApp = new Application($applicationParams);
+    $cronApp->setupSystemUser();
+
+    // Positive control: active user's idle MassDelete MUST delete accControl.
+    $maCtrlRes = $userMassSvc->process(
+        Account::ENTITY_TYPE,
+        'delete',
+        MassActionServiceParams::create(
+            MassActionParams::createWithIds(Account::ENTITY_TYPE, [$accControl->getId()])
+        )->withIsIdle(true),
+        (object) []
+    );
+    $maCtrlId = $maCtrlRes->getId();
+    if ($maCtrlId === null || $maCtrlId === '') {
+        throw new RuntimeException('BUG-12 control failed: idle MassDelete returned empty id.');
+    }
+    $cronApp->getInjectableFactory()->create(MassActionProcessJob::class)->run(
+        JobData::create()->withTargetId($maCtrlId)->withTargetType(MassActionEntity::ENTITY_TYPE)
+    );
+    $ctrlAccDeleted = (int) $em->getSqlExecutor()
+        ->execute("SELECT deleted FROM account WHERE id = '{$accControl->getId()}'")
+        ->fetchColumn();
+    if ($ctrlAccDeleted !== 1) {
+        throw new RuntimeException(sprintf(
+            'BUG-12 control failed: active user idle MassDelete did not delete control Account (deleted=%d).',
+            $ctrlAccDeleted,
+        ));
+    }
+
+    // Queue victim idle MassDelete while user is still active, then deactivate user via ORM.
+    $maDelRes = $userMassSvc->process(
+        Account::ENTITY_TYPE,
+        'delete',
+        MassActionServiceParams::create(
+            MassActionParams::createWithIds(Account::ENTITY_TYPE, [$accVictim->getId()])
+        )->withIsIdle(true),
+        (object) []
+    );
+    $maDelId = $maDelRes->getId();
+    if ($maDelId === null || $maDelId === '') {
+        throw new RuntimeException('BUG-12 setup failed: idle MassDelete returned empty id.');
+    }
+
+    $massUser->set(User::FIELD_IS_ACTIVE, false);
+    $em->saveEntity($massUser);
+
+    $delJobErr = '';
+    try {
+        $cronApp->getInjectableFactory()->create(MassActionProcessJob::class)->run(
+            JobData::create()->withTargetId($maDelId)->withTargetType(MassActionEntity::ENTITY_TYPE)
+        );
+    } catch (Forbidden $e) {
+        $delJobErr = get_class($e) . ': ' . $e->getMessage();
+    } catch (RuntimeException $e) {
+        // MassAction\Jobs\Process wraps exceptions into RuntimeException("Mass action job error: ...").
+        // Only treat explicit inactive/forbidden domain rejections as expected; rethrow unexpected crashes!
+        if (preg_match('/inactive|deactivat|not\s+active|forbidden|access|denied|permission/i', $e->getMessage()) !== 1) {
+            throw $e;
+        }
+        $delJobErr = get_class($e) . ': ' . $e->getMessage();
+    }
+    $accDeleted = (int) $em->getSqlExecutor()
+        ->execute("SELECT deleted FROM account WHERE id = '{$accVictim->getId()}'")
+        ->fetchColumn();
+    $inactiveUserBypassed = $accDeleted === 1;
+
+    // Sub-check B: Sync Note mass update throws Forbidden (control), idle=true bypasses isDisabled().
+    $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+    $adminMassSvc = $adminApp->getInjectableFactory()->create(MassActionService::class);
+    $noteVictim = $em->createEntity(Note::ENTITY_TYPE, [
+        'type' => Note::TYPE_UPDATE,
+        'post' => 'BUG12_ORIGINAL_AUDIT_NOTE',
+    ]);
+
+    $syncBlocked = false;
+    try {
+        $adminMassSvc->process(
+            Note::ENTITY_TYPE,
+            'update',
+            MassActionServiceParams::create(
+                MassActionParams::createWithIds(Note::ENTITY_TYPE, [$noteVictim->getId()])
+            )->withIsIdle(false),
+            (object) ['post' => 'BUG12_SYNC_TAMPER']
+        );
+    } catch (Forbidden) {
+        $syncBlocked = true;
+    }
+
+    $idleErr = '';
+    $idleNoteId = null;
+    $idleBlockedAtSchedule = false;
+    try {
+        $idleNoteRes = $adminMassSvc->process(
+            Note::ENTITY_TYPE,
+            'update',
+            MassActionServiceParams::create(
+                MassActionParams::createWithIds(Note::ENTITY_TYPE, [$noteVictim->getId()])
+            )->withIsIdle(true),
+            (object) ['post' => 'BUG12_IDLE_TAMPER']
+        );
+        $idleNoteId = $idleNoteRes->getId();
+    } catch (Forbidden $e) {
+        $idleBlockedAtSchedule = true;
+        $idleErr = get_class($e) . ': ' . $e->getMessage();
+    }
+
+    if (!$idleBlockedAtSchedule) {
+        if ($idleNoteId === null || $idleNoteId === '') {
+            throw new RuntimeException(
+                'BUG-12 check failed: idle Note mass update returned empty id without throwing Forbidden.'
+            );
+        }
+
+        try {
+            $cronApp->getInjectableFactory()->create(MassActionProcessJob::class)->run(
+                JobData::create()->withTargetId($idleNoteId)->withTargetType(MassActionEntity::ENTITY_TYPE)
+            );
+        } catch (Forbidden $e) {
+            $idleErr = get_class($e) . ': ' . $e->getMessage();
+        } catch (RuntimeException $e) {
+            if (preg_match('/disabled|forbidden|not\s+allowed|access|denied|permission/i', $e->getMessage()) !== 1) {
+                throw $e;
+            }
+            $idleErr = get_class($e) . ': ' . $e->getMessage();
+        }
+    }
+
+    $notePostAfter = (string) $em->getSqlExecutor()
+        ->execute("SELECT post FROM note WHERE id = '{$noteVictim->getId()}'")
+        ->fetchColumn();
+    $disabledBypassed = $notePostAfter === 'BUG12_IDLE_TAMPER';
+
+    if (!$syncBlocked) {
+        $status = 'ERROR';
+    } elseif ($inactiveUserBypassed || $disabledBypassed) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_12_ID,
+        'status' => $status,
+        'expected' => 'Idle MassAction enforces isDisabled() (blocking Note update just like sync mode) '
+            . 'and refuses execution when the scheduling user is deactivated.',
+        'actual' => sprintf(
+            'activeControlAccountDeleted=YES, deactivatedUserDeletedAccount=%s (err=%s); syncNoteBlocked=%s, idleNotePostAfter=%s (err=%s).',
+            $inactiveUserBypassed ? 'YES (BUG)' : 'NO',
+            $delJobErr !== '' ? $delJobErr : 'none',
+            $syncBlocked ? 'YES' : 'NO',
+            $notePostAfter,
+            $idleErr !== '' ? $idleErr : 'none',
+        ),
+        'evidence' => [
+            'activeControlAccountDeleted' => true,
+            'inactiveUserBypassed' => $inactiveUserBypassed,
+            'disabledActionBypassed' => $disabledBypassed,
+            'syncControlBlocked' => $syncBlocked,
+            'notePostAfter' => $notePostAfter,
+            'delJobErr' => $delJobErr,
+            'idleErr' => $idleErr,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-13 (RESTORE-01): Soft-deleting a Team never invalidates per-user disk ACL cache
+ * (`data/cache/application/acl/{userId}.php`) and never clears `user.default_team_id`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug13TeamDeleteRestoreStaleAclCache(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_13_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+    /** @var ServiceContainer $adminSc */
+    $adminSc = $adminApp->getContainer()->getByClass(ServiceContainer::class);
+
+    $role = $em->getNewEntity(Role::ENTITY_TYPE);
+    $role->setMultiple([
+        'name' => 'bug13_team_only_role',
+        Role::FIELD_DATA => json_decode(
+            json_encode([
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ], JSON_THROW_ON_ERROR),
+            false,
+            512,
+            JSON_THROW_ON_ERROR
+        ),
+    ]);
+    $em->saveEntity($role);
+
+    $team = $adminSc->getByClass(Team::class)->create((object) [
+        'name' => 'BUG13 Privileged Team',
+        'rolesIds' => [$role->getId()],
+    ], CreateParams::create())->getEntity();
+    $teamId = $team->getId();
+
+    $password = 'QaBug13Pass!123';
+    $member = $em->getNewEntity(User::ENTITY_TYPE);
+    $member->setMultiple([
+        User::FIELD_USER_NAME => 'repro_bug13_member',
+        'firstName' => 'QA',
+        'lastName' => 'Bug13Member',
+        User::FIELD_PASSWORD => (new PasswordHash($config))->hash($password),
+        User::FIELD_TYPE => User::TYPE_REGULAR,
+        User::FIELD_IS_ACTIVE => true,
+        'teamsIds' => [$teamId],
+        'defaultTeamId' => $teamId,
+    ]);
+    $em->saveEntity($member);
+
+    $targetAcc = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG13 Protected Account']);
+
+    // Control: member can read Account via Team role (populates disk ACL cache).
+    $useCacheEnabled = (bool) $config->get('useCache');
+    $uAppBefore = reproBootAuthenticatedApp($applicationParams, 'repro_bug13_member', $password);
+    $readBeforeOk = $uAppBefore->getContainer()->getByClass(ServiceContainer::class)
+        ->getByClass(Account::class)
+        ->read($targetAcc->getId(), ReadParams::create())
+        ->getEntity()
+        ->getId() === $targetAcc->getId();
+
+    $aclCacheFile = 'data/cache/application/acl/' . $member->getId() . '.php';
+    $aclCachePopulated = is_file($aclCacheFile);
+
+    // Admin soft-deletes Team.
+    $adminSc->getByClass(Team::class)->delete($teamId, DeleteParams::create());
+
+    $defaultTeamAfter = $em->getSqlExecutor()
+        ->execute("SELECT default_team_id FROM `user` WHERE id = '{$member->getId()}'")
+        ->fetchColumn();
+    $defaultTeamDangling = $defaultTeamAfter === $teamId;
+
+    // Fresh request as member AFTER Team soft-delete (on fixed delete, this populates denied ACL cache).
+    $uAppAfter = reproBootAuthenticatedApp($applicationParams, 'repro_bug13_member', $password);
+    $stillReadsAfterDelete = false;
+    try {
+        $uAppAfter->getContainer()->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class)
+            ->read($targetAcc->getId(), ReadParams::create());
+        $stillReadsAfterDelete = true;
+    } catch (Forbidden) {
+        $stillReadsAfterDelete = false;
+    }
+
+    // Admin restores soft-deleted Team; verify member immediately regains Account read access
+    // (catches partial delete-only fixes that forget to clear stale post-delete Forbidden ACL cache on restore).
+    $adminSc->getByClass(Team::class)->restoreDeleted($teamId);
+    $uAppAfterRestore = reproBootAuthenticatedApp($applicationParams, 'repro_bug13_member', $password);
+    $readsAfterRestore = false;
+    try {
+        $readsAfterRestore = $uAppAfterRestore->getContainer()->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class)
+            ->read($targetAcc->getId(), ReadParams::create())
+            ->getEntity()
+            ->getId() === $targetAcc->getId();
+    } catch (Forbidden) {
+        $readsAfterRestore = false;
+    }
+
+    if (!$readBeforeOk || !$useCacheEnabled || !$aclCachePopulated) {
+        $status = 'ERROR';
+    } elseif ($stillReadsAfterDelete || $defaultTeamDangling || !$readsAfterRestore) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_13_ID,
+        'status' => $status,
+        'expected' => 'Deleting a Team immediately invalidates member ACL cache (Account read -> 403) '
+            . 'and clears user.default_team_id; restoring the Team invalidates stale denied ACL cache so member regains read access.',
+        'actual' => sprintf(
+            'useCache=%s, aclCachePopulated=%s, readBeforeDelete=%s; after Team %s soft-delete: '
+            . 'memberStillReads=%s, defaultTeamDangling=%s; after restoreDeleted: memberReadsAfterRestore=%s.',
+            $useCacheEnabled ? 'true' : 'false',
+            $aclCachePopulated ? 'YES' : 'NO',
+            $readBeforeOk ? 'YES' : 'NO',
+            $teamId,
+            $stillReadsAfterDelete ? 'YES (BUG)' : 'NO',
+            $defaultTeamDangling ? 'YES (BUG)' : 'NO',
+            $readsAfterRestore ? 'YES' : 'NO (STALE CACHE)',
+        ),
+        'evidence' => [
+            'teamId' => $teamId,
+            'memberUserId' => $member->getId(),
+            'targetAccountId' => $targetAcc->getId(),
+            'useCacheEnabled' => $useCacheEnabled,
+            'aclCachePopulated' => $aclCachePopulated,
+            'readBeforeDelete' => $readBeforeOk,
+            'stillReadsAfterTeamDelete' => $stillReadsAfterDelete,
+            'defaultTeamIdAfterDelete' => is_string($defaultTeamAfter) ? $defaultTeamAfter : null,
+            'defaultTeamDangling' => $defaultTeamDangling,
+            'readsAfterTeamRestore' => $readsAfterRestore,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-14 (RESTORE-03): Soft-deleting and restoring a User leaves UserData (TOTP 2FA config)
+ * deleted and silently auto-creates a blank UserData row with auth2FA=false.
+ *
+ * @return array<string, mixed>
+ */
+function runBug14UserDeleteRestore2faWiped(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_14_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+    /** @var ServiceContainer $adminSc */
+    $adminSc = $adminApp->getContainer()->getByClass(ServiceContainer::class);
+
+    $user = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug14_2fa',
+        'QaBug14Pass!123',
+        [Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL]],
+    );
+    $userId = $user->getId();
+
+    $origTotpSecret = 'JBSWY3DPEHPK3PXP';
+    /** @var \Espo\Repositories\UserData $udRepo */
+    $udRepo = $em->getRDBRepositoryByClass(UserData::class);
+    $userData = $udRepo->getByUserId($userId);
+    if ($userData === null) {
+        throw new RuntimeException("BUG-14 setup failed: UserData not returned for user '{$userId}'.");
+    }
+    $userData->set([
+        'auth2FA' => true,
+        'auth2FAMethod' => 'Totp',
+        'auth2FATotpSecret' => $origTotpSecret,
+    ]);
+    $em->saveEntity($userData);
+    $origUdId = $userData->getId();
+
+    // Positive control: confirm 2FA fields persisted before deleting User.
+    $udBeforeDelete = $udRepo->getByUserId($userId);
+    if (
+        $udBeforeDelete === null ||
+        !(bool) $udBeforeDelete->get('auth2FA') ||
+        $udBeforeDelete->get('auth2FAMethod') !== 'Totp' ||
+        $udBeforeDelete->get('auth2FATotpSecret') !== $origTotpSecret
+    ) {
+        throw new RuntimeException("BUG-14 setup failed: 2FA configuration did not persist for user '{$userId}'.");
+    }
+
+    $adminSc->getByClass(User::class)->delete($userId, DeleteParams::create());
+    $origUdDeletedOnDelete = (int) $em->getSqlExecutor()
+        ->execute("SELECT deleted FROM user_data WHERE id = '{$origUdId}'")
+        ->fetchColumn();
+
+    $adminSc->getByClass(User::class)->restoreDeleted($userId);
+
+    $freshApp = new Application($applicationParams);
+    $freshApp->setupSystemUser();
+    /** @var EntityManager $freshEm */
+    $freshEm = $freshApp->getContainer()->getByClass(EntityManager::class);
+    /** @var \Espo\Repositories\UserData $freshUdRepo */
+    $freshUdRepo = $freshEm->getRDBRepositoryByClass(UserData::class);
+    $udAfterRestore = $freshUdRepo->getByUserId($userId);
+    if ($udAfterRestore === null) {
+        throw new RuntimeException("BUG-14 check failed: UserData not returned after restore for user '{$userId}'.");
+    }
+
+    $auth2FaAfter = (bool) $udAfterRestore->get('auth2FA');
+    $methodAfter = $udAfterRestore->get('auth2FAMethod');
+    $secretAfter = $udAfterRestore->get('auth2FATotpSecret');
+    $totalUdRows = (int) $freshEm->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM user_data WHERE user_id = '{$userId}'")
+        ->fetchColumn();
+    $activeUdRows = (int) $freshEm->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM user_data WHERE user_id = '{$userId}' AND deleted = 0")
+        ->fetchColumn();
+
+    if (!$auth2FaAfter || $methodAfter !== 'Totp' || $secretAfter !== $origTotpSecret) {
+        $status = 'REPRODUCED';
+    } elseif ($activeUdRows === 1) {
+        $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
+    }
+
+    return [
+        'bugId' => BUG_14_ID,
+        'status' => $status,
+        'expected' => 'Restoring a soft-deleted User also restores their UserData so auth2FA=true, '
+            . 'auth2FAMethod=Totp, and auth2FATotpSecret remain intact (with 1 active user_data row).',
+        'actual' => sprintf(
+            'After delete+restore of User %s: origUserDataDeletedOnDelete=%d, auth2FaAfter=%s, '
+            . 'methodAfter=%s, secretPreserved=%s, userDataRows(total=%d, active=%d).',
+            $userId,
+            $origUdDeletedOnDelete,
+            $auth2FaAfter ? 'true' : 'false',
+            is_string($methodAfter) ? $methodAfter : 'null',
+            $secretAfter === $origTotpSecret ? 'YES' : 'NO',
+            $totalUdRows,
+            $activeUdRows,
+        ),
+        'evidence' => [
+            'userId' => $userId,
+            'origUserDataId' => $origUdId,
+            'origUdDeletedOnDelete' => $origUdDeletedOnDelete === 1,
+            'auth2FaAfterRestore' => $auth2FaAfter,
+            'auth2FaMethodAfterRestore' => is_string($methodAfter) ? $methodAfter : null,
+            'secretPreserved' => $secretAfter === $origTotpSecret,
+            'totalUserDataRows' => $totalUdRows,
+            'activeUserDataRows' => $activeUdRows,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
 $startedAt = hrtime(true);
 ob_start();
 
@@ -2415,6 +3252,31 @@ try {
         BUG_06_ID => static fn (): array => runBug06ImportAclBypass($setupApp, $applicationParams),
         BUG_07_ID => static fn (): array => runBug07ImportServiceRevertDeleteAcl($setupApp, $applicationParams),
         BUG_08_ID => static fn (): array => runBug08ExportJobDeactivatedUserAcl($setupApp, $applicationParams),
+        BUG_09_ID => static fn (): array => runBug09AccountDeleteContactDanglingFk(
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_10_ID => static fn (): array => runBug10AuthTokenControlAndVsOr($setupApp, $applicationParams, $adminUser),
+        BUG_11_ID => static fn (): array => runBug11QueueDedupWipesAllPending($setupApp),
+        BUG_12_ID => static fn (): array => runBug12MassActionIdleBypassAndInactiveUser(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_13_ID => static fn (): array => runBug13TeamDeleteRestoreStaleAclCache(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_14_ID => static fn (): array => runBug14UserDeleteRestore2faWiped(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
     ];
 
     $results = [];

@@ -43,7 +43,13 @@ $knownBugIds = @(
     'BUG-05-targetlist-cancel-optout-wrong-hook-name',
     'BUG-06-import-acl-bypass',
     'BUG-07-import-service-revert-delete-acl',
-    'BUG-08-export-job-deactivated-user-acl'
+    'BUG-08-export-job-deactivated-user-acl',
+    'BUG-09-account-delete-contact-dangling-fk',
+    'BUG-10-authtoken-control-and-vs-or',
+    'BUG-11-queue-dedup-wipes-all-pending',
+    'BUG-12-massaction-idle-bypass-and-inactive-user',
+    'BUG-13-team-delete-restore-stale-acl-cache',
+    'BUG-14-user-delete-restore-2fa-wiped'
 )
 
 $requestedIds = [System.Collections.Generic.List[string]]::new()
