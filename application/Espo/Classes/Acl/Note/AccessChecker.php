@@ -42,6 +42,7 @@ use Espo\Core\Acl\Traits\DefaultAccessCheckerDependency;
 use Espo\Core\AclManager;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Config;
+use Espo\ORM\Repository\RDBRepository;
 
 use DateTime;
 use Exception;
@@ -71,21 +72,22 @@ class AccessChecker implements AccessEntityCREDChecker
         $parentId = $entity->getParentId();
         $parentType = $entity->getParentType();
 
-        if (!$parentId || !$parentType) {
+        if (
+            $parentId === null ||
+            $parentId === '' ||
+            $parentType === null ||
+            $parentType === ''
+        ) {
             return true;
         }
 
-        if (
-            !$this->entityManager->hasRepository($parentType) ||
-            !$this->entityManager->getDefs()->hasEntity($parentType) ||
-            $this->entityManager->getDefs()->getEntity($parentType)->getParam('skipRebuild')
-        ) {
+        if (!$this->isValidRdbParentType($parentType)) {
             return false;
         }
 
         $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
-        if ($parent && $this->aclManager->checkEntityStream($user, $parent)) {
+        if ($parent && $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM)) {
             return true;
         }
 
@@ -101,16 +103,46 @@ class AccessChecker implements AccessEntityCREDChecker
             return true;
         }
 
-        if ($entity->getRelated() && !$this->aclManager->tryCheck($user, $entity->getRelated())) {
-            return false;
-        }
+        $relatedId = $entity->getRelatedId();
+        $relatedType = $entity->getRelatedType();
 
-        if ($entity->getParentId() && $entity->getParentType()) {
-            if (!$entity->getParent()) {
+        if (
+            $relatedId !== null &&
+            $relatedId !== '' &&
+            $relatedType !== null &&
+            $relatedType !== ''
+        ) {
+            if (!$this->isValidRdbParentType($relatedType)) {
                 return false;
             }
 
-            return $this->aclManager->checkEntityStream($user, $entity->getParent());
+            $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+
+            if ($related && !$this->aclManager->tryCheck($user, $related)) {
+                return false;
+            }
+        }
+
+        $parentId = $entity->getParentId();
+        $parentType = $entity->getParentType();
+
+        if (
+            $parentId !== null &&
+            $parentId !== '' &&
+            $parentType !== null &&
+            $parentType !== ''
+        ) {
+            if (!$this->isValidRdbParentType($parentType)) {
+                return false;
+            }
+
+            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+
+            if (!$parent) {
+                return false;
+            }
+
+            return $this->aclManager->tryCheck($user, $parent, Table::ACTION_STREAM);
         }
 
         if ($entity->getType() !== Note::TYPE_POST) {
@@ -228,5 +260,13 @@ class AccessChecker implements AccessEntityCREDChecker
         }
 
         return true;
+    }
+
+    private function isValidRdbParentType(string $parentType): bool
+    {
+        return $this->entityManager->hasRepository($parentType) &&
+            $this->entityManager->getRepository($parentType) instanceof RDBRepository &&
+            $this->entityManager->getDefs()->hasEntity($parentType) &&
+            !$this->entityManager->getDefs()->getEntity($parentType)->getParam('skipRebuild');
     }
 }

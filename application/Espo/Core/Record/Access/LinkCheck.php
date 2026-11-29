@@ -51,6 +51,7 @@ use Espo\ORM\Defs\FieldDefs;
 use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Type\RelationType;
 use stdClass;
@@ -295,6 +296,7 @@ class LinkCheck
         if (
             !is_string($foreignEntityType) ||
             !$this->entityManager->hasRepository($foreignEntityType) ||
+            !$this->entityManager->getRepository($foreignEntityType) instanceof RDBRepository ||
             !$this->entityManager->getDefs()->hasEntity($foreignEntityType) ||
             $this->entityManager->getDefs()->getEntity($foreignEntityType)->getParam('skipRebuild')
         ) {
@@ -683,20 +685,21 @@ class LinkCheck
             $rawId = $entity->get($attribute);
             $rawType = $isBelongsToParent ? $entity->get($typeAttribute) : null;
             $hasIdValue = $rawId !== null && $rawId !== '';
-            $hadIdValue = !$entity->isNew() &&
-                $entity->getFetched($attribute) !== null &&
-                $entity->getFetched($attribute) !== '';
             $hasTypeValue = $isBelongsToParent && $rawType !== null && $rawType !== '';
-            $hadTypeValue = $isBelongsToParent &&
-                !$entity->isNew() &&
-                $entity->getFetched($typeAttribute) !== null &&
-                $entity->getFetched($typeAttribute) !== '';
 
             if (
-                ($isIdChanged && ($hasIdValue || $hadIdValue)) ||
-                ($isParentTypeChanged && ($hasTypeValue || $hadTypeValue))
+                ($isIdChanged && ($rawId !== null || (!$entity->isNew() && $entity->getFetched($attribute) !== null))) ||
+                ($isParentTypeChanged && ($rawType !== null || (!$entity->isNew() && $entity->getFetched($typeAttribute) !== null)))
             ) {
                 $this->processCheckLinkWithoutField($entityDefs, $name, true);
+            }
+
+            if ($hasIdValue && !is_string($rawId)) {
+                throw new ForbiddenSilent("Invalid ID attribute for link '$name'.");
+            }
+
+            if ($hasTypeValue && !is_string($rawType)) {
+                throw new ForbiddenSilent("Invalid type attribute for link '$name'.");
             }
 
             $nameAttributeDefs = $entityDefs->tryGetAttribute($nameAttribute);
@@ -711,10 +714,6 @@ class LinkCheck
                 }
 
                 continue;
-            }
-
-            if (!is_string($rawId)) {
-                throw new ForbiddenSilent("Invalid ID attribute for link '$name'.");
             }
 
             $foreignEntity = $this->processLinkedRecordsCheckItem($entity, $relationDefs, $rawId, true);
@@ -796,7 +795,7 @@ class LinkCheck
         /** @var string[] $defaults */
         $defaults = $this->getDefault($fieldDefs,  $link . 'Ids') ?? [];
 
-        return in_array($foreignEntity->getId(), $defaults);
+        return in_array($foreignEntity->getId(), $defaults, true);
     }
 
     private function checkIsDefault(FieldDefs $fieldDefs, string $link, Entity $foreignEntity): bool
