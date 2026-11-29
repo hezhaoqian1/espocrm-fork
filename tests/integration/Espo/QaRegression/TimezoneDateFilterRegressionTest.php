@@ -182,7 +182,7 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
                     );
                     $pastOneHour = $this->createTimedMeeting(
                         "$tag-past-1h",
-                        $nowLocal->modify('-1 hour')->setTimezone($utc)
+                        $this->subtractRealHoursUtc($nowLocal, 1)
                     );
                     $todayEnd = $this->createTimedMeeting(
                         "$tag-today-235959",
@@ -771,6 +771,62 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             strtolower($invalidTzException->getMessage()),
             'Invalid IANA timezone BadRequest must report a timezone validation error.'
         );
+    }
+
+    /**
+     * Verifies subtractRealHoursUtc() subtracts exact elapsed UTC hours during the America/New_York
+     * DST spring-forward window (2026-03-08 03:00:00..03:59:59 EDT / 07:00:00..07:59:59 UTC),
+     * whereas local DateTimeImmutable::modify('-1 hour') lands in the nonexistent 02:00..02:59 gap
+     * and collapses to delta = 0 seconds.
+     */
+    public function testSubtractRealHoursUtcDoesNotCollapseDuringDstSpringForward(): void
+    {
+        $utc = new DateTimeZone('UTC');
+        $ny = new DateTimeZone('America/New_York');
+
+        $cases = [
+            '2026-03-08 07:00:00' => '2026-03-08 06:00:00',
+            '2026-03-08 07:30:00' => '2026-03-08 06:30:00',
+            '2026-03-08 07:59:59' => '2026-03-08 06:59:59',
+        ];
+
+        foreach ($cases as $utcNowStr => $expectedUtcMinusOneHourStr) {
+            $localNow = (new DateTimeImmutable($utcNowStr, $utc))->setTimezone($ny);
+
+            // Prove why wall-clock local subtraction collapses during the spring-forward gap.
+            $collapsedLocalMinusOne = $localNow->modify('-1 hour')->setTimezone($utc);
+            $this->assertSame(
+                $localNow->getTimestamp(),
+                $collapsedLocalMinusOne->getTimestamp(),
+                "Local modify('-1 hour') during DST spring-forward ($utcNowStr UTC) collapses to delta = 0."
+            );
+            $this->assertSame(
+                $utcNowStr,
+                $collapsedLocalMinusOne->format('Y-m-d H:i:s')
+            );
+
+            // Real elapsed UTC subtraction must always be strictly 3,600 seconds earlier.
+            $realMinusOne = $this->subtractRealHoursUtc($localNow, 1);
+            $this->assertSame('UTC', $realMinusOne->getTimezone()->getName());
+            $this->assertSame(
+                $localNow->getTimestamp() - 3600,
+                $realMinusOne->getTimestamp(),
+                "subtractRealHoursUtc() during DST spring-forward ($utcNowStr UTC) must subtract exactly 3,600 seconds."
+            );
+            $this->assertSame(
+                $expectedUtcMinusOneHourStr,
+                $realMinusOne->format('Y-m-d H:i:s')
+            );
+        }
+    }
+
+    /**
+     * Subtracts an exact number of real elapsed hours in UTC so relative time offsets
+     * never collapse inside a local DST spring-forward gap.
+     */
+    private function subtractRealHoursUtc(DateTimeImmutable $instant, int $hours): DateTimeImmutable
+    {
+        return $instant->setTimezone(new DateTimeZone('UTC'))->modify("-{$hours} hour");
     }
 
     /**

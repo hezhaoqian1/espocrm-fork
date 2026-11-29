@@ -78,6 +78,7 @@ class AclPermissionRegressionTest extends BaseTestCase
             Role::FIELD_DATA => [
                 CaseObj::ENTITY_TYPE => [
                     Table::ACTION_READ => Table::LEVEL_TEAM,
+                    Table::ACTION_EDIT => Table::LEVEL_TEAM,
                 ],
                 Task::ENTITY_TYPE => [
                     Table::ACTION_READ => Table::LEVEL_TEAM,
@@ -109,6 +110,12 @@ class AclPermissionRegressionTest extends BaseTestCase
             'collaboratorsIds' => [$userB->getId()],
         ]);
 
+        // Legitimate in-team Case owned by Team B (positive read + edit control).
+        $teamBCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'Team B Owned Case',
+            'teamsIds' => [$teamB->getId()],
+        ]);
+
         $this->authenticate('team-b-reader');
 
         $query = $this->getInjectableFactory()
@@ -124,7 +131,10 @@ class AclPermissionRegressionTest extends BaseTestCase
             $directIds[] = $case->getId();
         }
 
-        $this->assertSame([$collaboratorCase->getId()], $directIds);
+        $this->assertEqualsCanonicalizing(
+            [$collaboratorCase->getId(), $teamBCase->getId()],
+            $directIds
+        );
         $this->assertNotContains($privateCase->getId(), $directIds);
 
         $serviceResult = $this->getContainer()
@@ -138,14 +148,24 @@ class AclPermissionRegressionTest extends BaseTestCase
             $serviceIds[] = $case->getId();
         }
 
-        $this->assertSame(1, $serviceResult->getTotal());
-        $this->assertSame([$collaboratorCase->getId()], $serviceIds);
+        $this->assertSame(2, $serviceResult->getTotal());
+        $this->assertEqualsCanonicalizing(
+            [$collaboratorCase->getId(), $teamBCase->getId()],
+            $serviceIds
+        );
+        $this->assertNotContains($privateCase->getId(), $serviceIds);
 
-        // Direct entity-level ACL & service checks: read/update on colliding private Case MUST be denied.
+        // Direct entity-level ACL & service checks: scope-level edit=team is enabled so
+        // entity-level denials on privateCase and collaboratorCase are genuinely exercised.
         $acl = $this->getContainer()->getByClass(Acl::class);
         $caseService = $this->getContainer()
             ->getByClass(ServiceContainer::class)
             ->getByClass(CaseObj::class);
+
+        $this->assertTrue(
+            $acl->checkScope(CaseObj::ENTITY_TYPE, Table::ACTION_EDIT),
+            'User B must hold Case edit=team at scope level so entity-level edit checks are non-vacuous.'
+        );
 
         $reloadedPrivateCase = $this->getEntityManager()
             ->getRDBRepositoryByClass(CaseObj::class)
@@ -153,24 +173,50 @@ class AclPermissionRegressionTest extends BaseTestCase
         $reloadedCollabCase = $this->getEntityManager()
             ->getRDBRepositoryByClass(CaseObj::class)
             ->getById($collaboratorCase->getId());
+        $reloadedTeamBCase = $this->getEntityManager()
+            ->getRDBRepositoryByClass(CaseObj::class)
+            ->getById($teamBCase->getId());
 
         $this->assertNotNull($reloadedPrivateCase);
         $this->assertNotNull($reloadedCollabCase);
+        $this->assertNotNull($reloadedTeamBCase);
+
+        // Positive control: User B can read and edit Team B's own Case, and update persists in MariaDB.
+        $this->assertTrue($acl->checkEntityRead($reloadedTeamBCase));
+        $this->assertTrue($acl->checkEntityEdit($reloadedTeamBCase));
+
+        $caseService->update(
+            $teamBCase->getId(),
+            (object) [Field::NAME => 'Team B Updated Case'],
+            UpdateParams::create()
+        );
+
+        $persistedTeamBCase = $this->getEntityManager()
+            ->getRDBRepositoryByClass(CaseObj::class)
+            ->getById($teamBCase->getId());
+        $this->assertNotNull($persistedTeamBCase);
+        $this->assertSame('Team B Updated Case', $persistedTeamBCase->get(Field::NAME));
+
+        // Negative checks on colliding private Case in Team A (entity-level ACL denial).
         $this->assertFalse($acl->checkEntityRead($reloadedPrivateCase));
         $this->assertFalse($acl->checkEntityEdit($reloadedPrivateCase));
-        $this->assertTrue($acl->checkEntityRead($reloadedCollabCase));
 
-        $privateReadForbidden = false;
+        $privateReadException = null;
 
         try {
             $caseService->read($privateCase->getId(), ReadParams::create());
-        } catch (Forbidden) {
-            $privateReadForbidden = true;
+        } catch (Forbidden $e) {
+            $privateReadException = $e;
         }
 
-        $this->assertTrue($privateReadForbidden, 'Direct read() on colliding private Case must throw Forbidden.');
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $privateReadException,
+            'Direct read() on colliding private Case must throw Forbidden.'
+        );
+        $this->assertSame(403, $privateReadException->getCode());
 
-        $privateUpdateForbidden = false;
+        $privateUpdateException = null;
 
         try {
             $caseService->update(
@@ -178,22 +224,55 @@ class AclPermissionRegressionTest extends BaseTestCase
                 (object) [Field::NAME => 'Tampered Private Case'],
                 UpdateParams::create()
             );
-        } catch (Forbidden) {
-            $privateUpdateForbidden = true;
+        } catch (Forbidden $e) {
+            $privateUpdateException = $e;
         }
 
-        $this->assertTrue($privateUpdateForbidden, 'Direct update() on colliding private Case must throw Forbidden.');
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $privateUpdateException,
+            'Direct update() on colliding private Case must throw Forbidden.'
+        );
+        $this->assertSame(403, $privateUpdateException->getCode());
 
-        // Positive control: direct read() on the legitimate collaborator Case succeeds,
-        // and private Case remains unmodified in MariaDB.
+        // Collaborator Case: positive read control + negative edit check (collaborator sharing
+        // grants read visibility without escalating to edit permission).
+        $this->assertTrue($acl->checkEntityRead($reloadedCollabCase));
+        $this->assertFalse($acl->checkEntityEdit($reloadedCollabCase));
+
         $fetchedCollab = $caseService->read($collaboratorCase->getId(), ReadParams::create())->getEntity();
         $this->assertSame($collaboratorCase->getId(), $fetchedCollab->getId());
+
+        $collabUpdateException = null;
+
+        try {
+            $caseService->update(
+                $collaboratorCase->getId(),
+                (object) [Field::NAME => 'Tampered Collab Case'],
+                UpdateParams::create()
+            );
+        } catch (Forbidden $e) {
+            $collabUpdateException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $collabUpdateException,
+            'Direct update() on collaborator-shared Case must throw Forbidden (HTTP 403).'
+        );
+        $this->assertSame(403, $collabUpdateException->getCode());
 
         $persistedPrivate = $this->getEntityManager()
             ->getRDBRepositoryByClass(CaseObj::class)
             ->getById($privateCase->getId());
         $this->assertNotNull($persistedPrivate);
         $this->assertSame('Team A Private Case', $persistedPrivate->get(Field::NAME));
+
+        $persistedCollab = $this->getEntityManager()
+            ->getRDBRepositoryByClass(CaseObj::class)
+            ->getById($collaboratorCase->getId());
+        $this->assertNotNull($persistedCollab);
+        $this->assertSame('Team A Case With User B Collaborator', $persistedCollab->get(Field::NAME));
     }
 
     /**

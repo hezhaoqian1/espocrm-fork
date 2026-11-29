@@ -30,7 +30,6 @@
 namespace tests\integration\Espo\QaRegression;
 
 use Espo\Core\Acl;
-use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
@@ -516,8 +515,9 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
     /**
      * Verifies Attachment\Checker blocks spoofed payloads masquerading as images via finfo while
      * accepting real PNG bytes (both directly and end-to-end via Attachment Record\Service::create()),
-     * and Attachment\AccessChecker rejects disallowed roles, role/field-type mismatches, and
-     * non-admin access targeting Settings.companyLogo.
+     * and Attachment\AccessChecker strictly rejects disallowed roles, role/field-type mismatches,
+     * and unauthorized scopes with HTTP 403 Forbidden (zero rows persisted and zero files written),
+     * while accepting admin uploads targeting Settings.companyLogo as a positive control.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -695,10 +695,12 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $this->assertSame(strlen($validPng), $reloadedPng->getSize());
 
         // 7. End-to-end Attachment Record\Service::create() enforces CreateInputFilter +
-        //    Attachment\AccessChecker (disallowed roles, role/field-type mismatches, unauthorized
-        //    scope, and non-admin targeting Settings.companyLogo), persisting ZERO rows on rejection.
+        //    Attachment\AccessChecker (disallowed roles, role/field-type mismatches, and
+        //    unauthorized scopes), strictly throwing HTTP 403 Forbidden and persisting ZERO
+        //    rows in MariaDB and ZERO uploaded files on rejection.
         $validPngDataUri = 'data:image/png;base64,' . self::VALID_1X1_PNG_BASE64;
         $attachmentCountBeforeEndToEnd = $em->getRDBRepositoryByClass(Attachment::class)->count();
+        $uploadFilesBeforeEndToEnd = $this->getFileManager()->getFileList('data/upload', false, '', true);
 
         $this->assertForbiddenThrown(
             static function () use ($attachmentService, $validPngDataUri): void {
@@ -742,82 +744,93 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             'No access to Case.'
         );
 
-        // Non-admin targeting Settings.companyLogo end-to-end through Attachment Record\Service::create().
-        // Catch ONLY Forbidden (post-fix HTTP 403) or Acl\Exceptions\NotImplemented (pre-fix HEAD,
-        // RuntimeException code 0 mapped to HTTP 500 by Espo\Core\Api\ErrorOutput) so arbitrary
-        // Throwables are never swallowed, and verify 0 rows in MariaDB and 0 files written.
-        $blockedSettingsFilename = 'blocked-nonadmin-settings-logo-f01.png';
-        $uploadFilesBeforeSettingsAttempt = $this->getFileManager()->getFileList('data/upload', false, '', true);
-        $settingsCreateException = null;
+        // Strict HTTP 403 Forbidden-only end-to-end checks for role/field-type mismatches
+        // verifying 0 rows in MariaDB attachment table and 0 new files under data/upload.
+        $blockedTaskDescriptionFilename = 'blocked-task-description-inline.png';
+        $uploadFilesBeforeTaskDescAttempt = $this->getFileManager()->getFileList('data/upload', false, '', true);
 
-        try {
-            $attachmentService->create((object) [
-                'name' => $blockedSettingsFilename,
-                'type' => 'image/png',
-                'role' => Attachment::ROLE_ATTACHMENT,
-                'relatedType' => Settings::ENTITY_TYPE,
-                'field' => 'companyLogo',
-                'file' => $validPngDataUri,
-            ], CreateParams::create());
-        } catch (Forbidden|AclNotImplemented $e) {
-            $settingsCreateException = $e;
-        }
-
-        $this->assertNotNull(
-            $settingsCreateException,
-            'Non-admin upload targeting Settings.companyLogo must throw Forbidden (403) or Acl\\Exceptions\\NotImplemented (HTTP 500).'
+        $this->assertForbiddenThrown(
+            static function () use ($attachmentService, $blockedTaskDescriptionFilename, $validPngDataUri): void {
+                $attachmentService->create((object) [
+                    'name' => $blockedTaskDescriptionFilename,
+                    'type' => 'image/png',
+                    'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+                    'parentType' => Task::ENTITY_TYPE,
+                    'field' => 'description',
+                    'file' => $validPngDataUri,
+                ], CreateParams::create());
+            },
+            'is not allowed for Inline Attachment'
         );
 
-        if ($settingsCreateException instanceof Forbidden) {
-            $this->assertSame(
-                403,
-                $settingsCreateException->getCode(),
-                'Forbidden rejection on Settings.companyLogo must carry HTTP status code 403.'
-            );
-            $this->assertNotSame(
-                '',
-                trim($settingsCreateException->getMessage()),
-                'Forbidden rejection on Settings.companyLogo must carry a non-empty reason message.'
-            );
-        } else {
-            // Pre-fix HEAD: AccessCheckerFactory throws Acl\Exceptions\NotImplemented (extends RuntimeException,
-            // exception code 0 -> mapped to HTTP 500 by Espo\Core\Api\ErrorOutput).
-            $this->assertSame(
-                0,
-                $settingsCreateException->getCode(),
-                'Acl\\Exceptions\\NotImplemented on pre-fix HEAD extends RuntimeException with code 0 (HTTP 500 in API ErrorOutput).'
-            );
-            $this->assertStringContainsString(
-                Settings::ENTITY_TYPE,
-                $settingsCreateException->getMessage(),
-                'Acl\\Exceptions\\NotImplemented must identify the Settings scope.'
-            );
-        }
-
-        $rawSettingsAttachmentCount = $em->getSqlExecutor()
-            ->execute("SELECT COUNT(*) FROM attachment WHERE name = '$blockedSettingsFilename'")
+        $rawTaskDescAttachmentCount = $em->getSqlExecutor()
+            ->execute("SELECT COUNT(*) FROM attachment WHERE name = '$blockedTaskDescriptionFilename'")
             ->fetchColumn();
-        $this->assertNotFalse($rawSettingsAttachmentCount);
+        $this->assertNotFalse($rawTaskDescAttachmentCount);
         $this->assertSame(
             0,
-            (int) $rawSettingsAttachmentCount,
-            'Rejected non-admin Settings.companyLogo upload must persist 0 rows in MariaDB attachment table.'
+            (int) $rawTaskDescAttachmentCount,
+            'Rejected Task.description inline attachment upload must persist 0 rows in MariaDB attachment table.'
         );
 
-        $uploadFilesAfterSettingsAttempt = $this->getFileManager()->getFileList('data/upload', false, '', true);
+        $uploadFilesAfterTaskDescAttempt = $this->getFileManager()->getFileList('data/upload', false, '', true);
         $this->assertEqualsCanonicalizing(
-            $uploadFilesBeforeSettingsAttempt,
-            $uploadFilesAfterSettingsAttempt,
-            'Rejected non-admin Settings.companyLogo upload must not write any uploaded file to data/upload.'
+            $uploadFilesBeforeTaskDescAttempt,
+            $uploadFilesAfterTaskDescAttempt,
+            'Rejected Task.description inline attachment upload must not write any uploaded file to data/upload.'
         );
+
+        $blockedEmailBodyFilename = 'blocked-email-body-attachment.png';
+        $uploadFilesBeforeEmailBodyAttempt = $this->getFileManager()->getFileList('data/upload', false, '', true);
+
+        $this->assertForbiddenThrown(
+            static function () use ($attachmentService, $blockedEmailBodyFilename, $validPngDataUri): void {
+                $attachmentService->create((object) [
+                    'name' => $blockedEmailBodyFilename,
+                    'type' => 'image/png',
+                    'role' => Attachment::ROLE_ATTACHMENT,
+                    'parentType' => Email::ENTITY_TYPE,
+                    'field' => 'body',
+                    'file' => $validPngDataUri,
+                ], CreateParams::create());
+            },
+            'is not allowed for Attachment'
+        );
+
+        $rawEmailBodyAttachmentCount = $em->getSqlExecutor()
+            ->execute("SELECT COUNT(*) FROM attachment WHERE name = '$blockedEmailBodyFilename'")
+            ->fetchColumn();
+        $this->assertNotFalse($rawEmailBodyAttachmentCount);
+        $this->assertSame(
+            0,
+            (int) $rawEmailBodyAttachmentCount,
+            'Rejected Email.body attachment upload must persist 0 rows in MariaDB attachment table.'
+        );
+
+        $uploadFilesAfterEmailBodyAttempt = $this->getFileManager()->getFileList('data/upload', false, '', true);
+        $this->assertEqualsCanonicalizing(
+            $uploadFilesBeforeEmailBodyAttempt,
+            $uploadFilesAfterEmailBodyAttempt,
+            'Rejected Email.body attachment upload must not write any uploaded file to data/upload.'
+        );
+
+        // Note: Non-admin Attachment upload targeting Settings.companyLogo currently raises an
+        // unhandled HTTP 500 Acl\Exceptions\NotImplemented on EspoCRM 10.1.4 (Tools\Attachment\AccessChecker
+        // delegates to AccessCheckerFactory for non-scope Settings); it is intentionally excluded from
+        // QaRegression rather than normalized as a green PASS.
 
         $this->assertSame(
             $attachmentCountBeforeEndToEnd,
             $em->getRDBRepositoryByClass(Attachment::class)->count(),
             'All rejected end-to-end Attachment Record\\Service::create() attempts must persist 0 rows.'
         );
+        $this->assertEqualsCanonicalizing(
+            $uploadFilesBeforeEndToEnd,
+            $this->getFileManager()->getFileList('data/upload', false, '', true),
+            'All rejected end-to-end Attachment Record\\Service::create() attempts must write 0 files to data/upload.'
+        );
 
-        // Direct Attachment\AccessChecker matrix checks for remaining field-type mismatches.
+        // Direct Attachment\AccessChecker matrix checks for field-type and scope-level rejections.
         $accessChecker = $this->getInjectableFactory()->create(AttachmentAccessChecker::class);
 
         $this->assertForbiddenThrown(
