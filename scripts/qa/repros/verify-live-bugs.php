@@ -30,6 +30,7 @@
 declare(strict_types=1);
 
 use Espo\Classes\Select\Email\AdditionalAppliers\Main as EmailMainApplier;
+use Espo\Core\Acl\Table;
 use Espo\Core\Api\RequestWrapper;
 use Espo\Core\Api\ResponseWrapper;
 use Espo\Core\Application;
@@ -41,8 +42,11 @@ use Espo\Core\Authentication\TwoFactor\Email\Util as TwoFactorEmailUtil;
 use Espo\Core\Binding\Binder;
 use Espo\Core\Binding\BindingProcessor;
 use Espo\Core\DataManager;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\Date;
 use Espo\Core\Field\DateTime;
+use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\ORM\ConfigDataProvider as OrmConfigDataProvider;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Repository\Option\SaveOption;
@@ -55,14 +59,19 @@ use Espo\Core\Select\Where\ItemBuilder;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\PasswordHash;
+use Espo\Entities\Attachment;
 use Espo\Entities\Email;
+use Espo\Entities\Export as ExportEntity;
 use Espo\Entities\GroupEmailFolder;
+use Espo\Entities\Import as ImportEntity;
+use Espo\Entities\Note;
 use Espo\Entities\Preferences;
 use Espo\Entities\Role;
 use Espo\Entities\TwoFactorCode;
 use Espo\Entities\User;
 use Espo\Entities\WorkingTimeCalendar;
 use Espo\Entities\WorkingTimeRange;
+use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
@@ -72,6 +81,13 @@ use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\Tools\Email\Folder;
+use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
+use Espo\Tools\Export\Params as ExportParams;
+use Espo\Tools\Export\Service as ExportService;
+use Espo\Tools\Export\ServiceParams as ExportServiceParams;
+use Espo\Tools\Import\Import as ImportTool;
+use Espo\Tools\Import\Params as ImportParams;
+use Espo\Tools\Import\Service as ImportService;
 use Espo\Tools\WorkingTime\Calendar;
 use Espo\Tools\WorkingTime\Calendar\WorkingDate;
 use Espo\Tools\WorkingTime\Calendar\WorkingWeekday;
@@ -85,7 +101,7 @@ use Slim\Psr7\Factory\ServerRequestFactory;
 use Slim\Psr7\Response;
 
 /**
- * Self-contained real-MariaDB reproduction suite for the 5 confirmed live HEAD bugs.
+ * Self-contained real-MariaDB reproduction suite for the 8 confirmed live HEAD bugs.
  *
  * Boots an isolated installed EspoCRM copy via the real Installer lifecycle against
  * a fresh MariaDB schema, creates real database entities, invokes real EspoCRM
@@ -102,6 +118,9 @@ const BUG_02_ID = 'BUG-02-workingtime-coupled-double-bug';
 const BUG_03_ID = 'BUG-03-email-2fa-final-attempt-off-by-one';
 const BUG_04_ID = 'BUG-04-email-sent-folder-group-trash-column';
 const BUG_05_ID = 'BUG-05-targetlist-cancel-optout-wrong-hook-name';
+const BUG_06_ID = 'BUG-06-import-acl-bypass';
+const BUG_07_ID = 'BUG-07-import-service-revert-delete-acl';
+const BUG_08_ID = 'BUG-08-export-job-deactivated-user-acl';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -109,6 +128,9 @@ const ALL_BUG_IDS = [
     BUG_03_ID,
     BUG_04_ID,
     BUG_05_ID,
+    BUG_06_ID,
+    BUG_07_ID,
+    BUG_08_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -119,6 +141,9 @@ const BUG_SOURCE_FILES = [
     BUG_03_ID => 'application/Espo/Core/Authentication/TwoFactor/Email/Util.php:115-126',
     BUG_04_ID => 'application/Espo/Classes/Select/Email/Where/ItemConverters/InFolder.php:130',
     BUG_05_ID => 'application/Espo/Modules/Crm/Tools/TargetList/OptOutService.php:121',
+    BUG_06_ID => 'application/Espo/Tools/Import/Import.php:486-700,1511-1562',
+    BUG_07_ID => 'application/Espo/Tools/Import/Service.php:205-295,356-416',
+    BUG_08_ID => 'application/Espo/Tools/Export/Jobs/Process.php:55-92,137-152',
 ];
 
 /**
@@ -233,12 +258,14 @@ function reproBootAuthenticatedApp(
  * Create a real regular User in MariaDB with a dedicated Role.
  *
  * @param array<string, mixed> $roleData
+ * @param array<string, mixed> $extraRoleAttrs
  */
 function reproCreateRegularUserWithRole(
     Application $setupApp,
     string $userName,
     string $password,
     array $roleData,
+    array $extraRoleAttrs = [],
 ): User {
     $container = $setupApp->getContainer();
 
@@ -254,11 +281,13 @@ function reproCreateRegularUserWithRole(
         JSON_THROW_ON_ERROR
     );
 
-    $role = $em->getNewEntity(Role::ENTITY_TYPE);
-    $role->setMultiple([
+    $rolePayload = array_merge([
         'name' => $userName . '_role',
         Role::FIELD_DATA => $roleDataObj,
-    ]);
+    ], $extraRoleAttrs);
+
+    $role = $em->getNewEntity(Role::ENTITY_TYPE);
+    $role->setMultiple($rolePayload);
     $em->saveEntity($role);
 
     $passwordHash = new PasswordHash($config);
@@ -1628,6 +1657,557 @@ PHP;
     }
 }
 
+/**
+ * Helper to create a real CSV Import Attachment persisted in MariaDB + disk.
+ */
+function reproCreateCsvAttachment(EntityManager $em, string $name, string $csvContent): Attachment
+{
+    $attachment = $em->getRDBRepositoryByClass(Attachment::class)->getNew();
+    $attachment
+        ->setName($name)
+        ->setType('text/csv')
+        ->setRole(ImportTool::FILE_ROLE)
+        ->setContents($csvContent);
+    $em->saveEntity($attachment);
+
+    return $attachment;
+}
+
+/**
+ * BUG-06: CSV Import ACL bypasses across 4 real MariaDB vectors:
+ *   (A) Note creation attached to an unreadable Account (checkEntityCreate + LinkCheck)
+ *   (B) Cross-user Opportunity assignment despite assignmentPermission='no' (AssignmentChecker)
+ *   (C) Synthetic multi-column emailAddress2 / phoneNumberMobile bypassing field edit='no'
+ *   (D) Foreign attribute accountName resolving unreadable Account ID (processForeignAttribute read ACL)
+ *
+ * @return array<string, mixed>
+ */
+function runBug06ImportAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_06_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $password = 'QaBug06Pass!123';
+    $fieldDataObj = json_decode(
+        json_encode([
+            Contact::ENTITY_TYPE => [
+                'emailAddress' => [Table::ACTION_READ => Table::LEVEL_YES, Table::ACTION_EDIT => Table::LEVEL_NO],
+                'phoneNumber' => [Table::ACTION_READ => Table::LEVEL_YES, Table::ACTION_EDIT => Table::LEVEL_NO],
+            ],
+        ], JSON_THROW_ON_ERROR),
+        false,
+        512,
+        JSON_THROW_ON_ERROR
+    );
+
+    $lowPrivUser = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug06_lowpriv',
+        $password,
+        [
+            ImportEntity::ENTITY_TYPE => true,
+            Account::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_READ => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+                Table::ACTION_STREAM => Table::LEVEL_NO,
+            ],
+            Opportunity::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_OWN,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_OWN,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ],
+        [
+            'assignmentPermission' => Table::LEVEL_NO,
+            Role::FIELD_FIELD_DATA => $fieldDataObj,
+        ],
+    );
+
+    $victimUser = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug06_victim',
+        $password,
+        [
+            Opportunity::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+        ],
+    );
+
+    // Admin creates a secret Account that lowPrivUser has read=no, stream=no on.
+    $secretAccountName = 'BUG06 Secret Admin Account';
+    $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => $secretAccountName,
+        'assignedUserId' => $victimUser->getId(),
+    ]);
+    $secretAccountId = $secretAccount->getId();
+
+    $userApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug06_lowpriv', $password);
+    /** @var EntityManager $userEm */
+    $userEm = $userApp->getContainer()->getByClass(EntityManager::class);
+    /** @var User $loggedInUser */
+    $loggedInUser = $userApp->getContainer()->getByClass(User::class);
+
+    // Vector A: Low-priv user imports Note attached to unreadable Account.
+    $noteCsv = "type,post,parentType,parentId\n"
+        . "Post,BUG06 Unauthorized Note On Secret Account,Account,{$secretAccountId}\n";
+    $noteAtt = reproCreateCsvAttachment($userEm, 'bug06-note.csv', $noteCsv);
+    $noteBypassed = false;
+    $noteErrorMsg = '';
+    try {
+        $importA = $userApp->getInjectableFactory()->create(ImportTool::class);
+        $importA
+            ->setUser($loggedInUser)
+            ->setEntityType(Note::ENTITY_TYPE)
+            ->setParams(ImportParams::create())
+            ->setAttachmentId($noteAtt->getId())
+            ->setAttributeList(['type', 'post', 'parentType', 'parentId']);
+        $importA->run();
+    } catch (Forbidden $e) {
+        $noteErrorMsg = get_class($e) . ': ' . $e->getMessage();
+    }
+    $createdNote = $em->getRDBRepository(Note::ENTITY_TYPE)
+        ->where([
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $secretAccountId,
+            'post' => 'BUG06 Unauthorized Note On Secret Account',
+        ])
+        ->findOne();
+    $noteBypassed = $createdNote !== null;
+
+    // Vector B: Low-priv user with assignmentPermission='no' imports Opportunity assigned to victimUser.
+    $oppCsv = "name,amount,amountCurrency,assignedUserId,stage,closeDate\n"
+        . "BUG06 Hijacked Assignment Opp,1000,USD,{$victimUser->getId()},Prospecting,2026-12-31\n";
+    $oppAtt = reproCreateCsvAttachment($userEm, 'bug06-opp.csv', $oppCsv);
+    $assignErrorMsg = '';
+    try {
+        $importB = $userApp->getInjectableFactory()->create(ImportTool::class);
+        $importB
+            ->setUser($loggedInUser)
+            ->setEntityType(Opportunity::ENTITY_TYPE)
+            ->setParams(ImportParams::create())
+            ->setAttachmentId($oppAtt->getId())
+            ->setAttributeList(['name', 'amount', 'amountCurrency', 'assignedUserId', 'stage', 'closeDate']);
+        $importB->run();
+    } catch (Forbidden $e) {
+        $assignErrorMsg = get_class($e) . ': ' . $e->getMessage();
+    }
+    $hijackedOpp = $em->getRDBRepository(Opportunity::ENTITY_TYPE)
+        ->where([
+            'name' => 'BUG06 Hijacked Assignment Opp',
+            'assignedUserId' => $victimUser->getId(),
+        ])
+        ->findOne();
+    $assignBypassed = $hijackedOpp !== null;
+
+    // Vector C: Low-priv user with Contact emailAddress/phoneNumber edit='no' uses synthetic multi-columns.
+    $synthCsv = "firstName,lastName,emailAddress2,phoneNumberMobile\n"
+        . "BUG06,SynthFieldBypass,bypassed-bug06@example.test,+15559990006\n";
+    $synthAtt = reproCreateCsvAttachment($userEm, 'bug06-synth.csv', $synthCsv);
+    $synthErrorMsg = '';
+    try {
+        $importC = $userApp->getInjectableFactory()->create(ImportTool::class);
+        $importC
+            ->setUser($loggedInUser)
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setParams(ImportParams::create())
+            ->setAttachmentId($synthAtt->getId())
+            ->setAttributeList(['firstName', 'lastName', 'emailAddress2', 'phoneNumberMobile']);
+        $importC->run();
+    } catch (Forbidden $e) {
+        $synthErrorMsg = get_class($e) . ': ' . $e->getMessage();
+    }
+    $synthContact = $em->getRDBRepositoryByClass(Contact::class)
+        ->where(['lastName' => 'SynthFieldBypass'])
+        ->findOne();
+    $synthEmailWritten = false;
+    $synthPhoneWritten = false;
+    if ($synthContact !== null) {
+        $synthEmailCount = (int) $em->getSqlExecutor()
+            ->execute(
+                "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '"
+                . $synthContact->getId() . "' AND deleted = 0"
+            )
+            ->fetchColumn();
+        $synthPhoneCount = (int) $em->getSqlExecutor()
+            ->execute(
+                "SELECT COUNT(*) FROM entity_phone_number WHERE entity_type = 'Contact' AND entity_id = '"
+                . $synthContact->getId() . "' AND deleted = 0"
+            )
+            ->fetchColumn();
+        $synthEmailWritten = $synthEmailCount > 0;
+        $synthPhoneWritten = $synthPhoneCount > 0;
+    }
+    $synthBypassed = $synthEmailWritten || $synthPhoneWritten;
+
+    // Vector D: Low-priv user with Account read='no' resolves unreadable Account by name via accountName.
+    $foreignCsv = "firstName,lastName,accountName\n"
+        . "BUG06,BlindForeignLookup,{$secretAccountName}\n";
+    $foreignAtt = reproCreateCsvAttachment($userEm, 'bug06-foreign.csv', $foreignCsv);
+    $foreignErrorMsg = '';
+    try {
+        $importD = $userApp->getInjectableFactory()->create(ImportTool::class);
+        $importD
+            ->setUser($loggedInUser)
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setParams(ImportParams::create())
+            ->setAttachmentId($foreignAtt->getId())
+            ->setAttributeList(['firstName', 'lastName', 'accountName']);
+        $importD->run();
+    } catch (Forbidden $e) {
+        $foreignErrorMsg = get_class($e) . ': ' . $e->getMessage();
+    }
+    $foreignContact = $em->getRDBRepositoryByClass(Contact::class)
+        ->where(['lastName' => 'BlindForeignLookup'])
+        ->findOne();
+    $foreignLinkedAccountId = $foreignContact?->get('accountId');
+    $foreignBypassed = $foreignLinkedAccountId === $secretAccountId;
+
+    $bypassedVectors = [];
+    if ($noteBypassed) {
+        $bypassedVectors[] = 'A:note-on-forbidden-account';
+    }
+    if ($assignBypassed) {
+        $bypassedVectors[] = 'B:assignment-permission-no';
+    }
+    if ($synthBypassed) {
+        $bypassedVectors[] = 'C:synthetic-email-phone-edit-no';
+    }
+    if ($foreignBypassed) {
+        $bypassedVectors[] = 'D:foreign-accountName-read-no';
+    }
+
+    $status = $bypassedVectors === [] ? 'FIXED' : 'REPRODUCED';
+
+    return [
+        'bugId' => BUG_06_ID,
+        'status' => $status,
+        'expected' => 'CSV Import blocks all 4 low-privilege ACL bypasses: '
+            . '(A) Note on unreadable Account, (B) cross-user assignment with assignmentPermission=no, '
+            . '(C) synthetic emailAddress2/phoneNumberMobile with edit=no, '
+            . '(D) foreign accountName lookup on unreadable Account.',
+        'actual' => sprintf(
+            'Bypassed %d/4 vectors [%s]: A(noteOnForbiddenAccount)=%s, B(assignmentNo)=%s, '
+            . 'C(synthEmail=%s,synthPhone=%s), D(foreignLookupAccountId=%s).',
+            count($bypassedVectors),
+            $bypassedVectors === [] ? 'none' : implode(', ', $bypassedVectors),
+            $noteBypassed ? 'BYPASSED' : 'BLOCKED',
+            $assignBypassed ? 'BYPASSED' : 'BLOCKED',
+            $synthEmailWritten ? 'BYPASSED' : 'BLOCKED',
+            $synthPhoneWritten ? 'BYPASSED' : 'BLOCKED',
+            is_string($foreignLinkedAccountId) ? $foreignLinkedAccountId : 'null',
+        ),
+        'evidence' => [
+            'secretAccountId' => $secretAccountId,
+            'lowPrivUserId' => $lowPrivUser->getId(),
+            'victimUserId' => $victimUser->getId(),
+            'vectorA_noteBypassed' => $noteBypassed,
+            'vectorA_createdNoteId' => $createdNote?->getId(),
+            'vectorA_exception' => $noteErrorMsg,
+            'vectorB_assignBypassed' => $assignBypassed,
+            'vectorB_hijackedOppId' => $hijackedOpp?->getId(),
+            'vectorB_exception' => $assignErrorMsg,
+            'vectorC_synthBypassed' => $synthBypassed,
+            'vectorC_emailWritten' => $synthEmailWritten,
+            'vectorC_phoneWritten' => $synthPhoneWritten,
+            'vectorC_exception' => $synthErrorMsg,
+            'vectorD_foreignBypassed' => $foreignBypassed,
+            'vectorD_linkedAccountId' => $foreignLinkedAccountId,
+            'vectorD_exception' => $foreignErrorMsg,
+            'bypassedCount' => count($bypassedVectors),
+            'bypassedVectors' => $bypassedVectors,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-07: Import\Service::revert() permanently hard-deletes imported records without checking
+ * entity-type DELETE scope ACL or per-record checkEntityDelete() — even when the user has
+ * Contact delete='no' AND Admin already reassigned the Contact to another user.
+ *
+ * @return array<string, mixed>
+ */
+function runBug07ImportServiceRevertDeleteAcl(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_07_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $password = 'QaBug07Pass!123';
+    $lowPrivUser = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug07_nodelete',
+        $password,
+        [
+            ImportEntity::ENTITY_TYPE => true,
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_OWN,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ],
+    );
+
+    $otherOwner = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug07_other_owner',
+        $password,
+        [
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+        ],
+    );
+
+    $userApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug07_nodelete', $password);
+    /** @var EntityManager $userEm */
+    $userEm = $userApp->getContainer()->getByClass(EntityManager::class);
+    /** @var User $loggedInUser */
+    $loggedInUser = $userApp->getContainer()->getByClass(User::class);
+
+    $csv = "firstName,lastName\nBUG07,NoDeleteVictim\n";
+    $att = reproCreateCsvAttachment($userEm, 'bug07-revert.csv', $csv);
+
+    $importTool = $userApp->getInjectableFactory()->create(ImportTool::class);
+    $importTool
+        ->setUser($loggedInUser)
+        ->setEntityType(Contact::ENTITY_TYPE)
+        ->setParams(ImportParams::create())
+        ->setAttachmentId($att->getId())
+        ->setAttributeList(['firstName', 'lastName']);
+    $importResult = $importTool->run();
+    $importId = $importResult->getId();
+
+    if ($importId === null || $importId === '') {
+        throw new RuntimeException('BUG-07 setup failed: ImportTool::run() did not produce an importId.');
+    }
+
+    $importedContact = $em->getRDBRepositoryByClass(Contact::class)
+        ->where(['lastName' => 'NoDeleteVictim'])
+        ->findOne();
+
+    if ($importedContact === null) {
+        throw new RuntimeException('BUG-07 setup failed: Imported Contact was not created.');
+    }
+
+    $contactId = $importedContact->getId();
+
+    // Admin reassigns the imported Contact to another owner so lowPrivUser has neither delete nor own read/edit.
+    $importedContact->set('assignedUserId', $otherOwner->getId());
+    $em->saveEntity($importedContact);
+
+    // Low-privilege user (Contact delete='no') invokes Import\Service::revert($importId).
+    $revertException = '';
+    $revertThrewForbidden = false;
+    try {
+        $importService = $userApp->getInjectableFactory()->create(ImportService::class);
+        $importService->revert($importId);
+    } catch (Forbidden $e) {
+        $revertThrewForbidden = true;
+        $revertException = get_class($e) . ': ' . $e->getMessage();
+    }
+
+    $remainingActiveRows = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$contactId}' AND deleted = 0")
+        ->fetchColumn();
+    $remainingAnyRows = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$contactId}'")
+        ->fetchColumn();
+
+    if ($remainingActiveRows === 0) {
+        $status = 'REPRODUCED';
+    } elseif ($remainingActiveRows === 1) {
+        $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
+    }
+
+    return [
+        'bugId' => BUG_07_ID,
+        'status' => $status,
+        'expected' => 'Import\\Service::revert() enforces Contact DELETE ACL (and per-entity delete check), '
+            . 'blocking deletion and keeping the reassigned Contact intact in MariaDB.',
+        'actual' => sprintf(
+            'Low-priv user (Contact delete=no) called Import\\Service::revert(%s): threwForbidden=%s (%s); '
+            . 'Contact %s remaining rows in MariaDB: active=%d, total=%d.',
+            $importId,
+            $revertThrewForbidden ? 'YES' : 'NO',
+            $revertException !== '' ? $revertException : 'no exception',
+            $contactId,
+            $remainingActiveRows,
+            $remainingAnyRows,
+        ),
+        'evidence' => [
+            'importId' => $importId,
+            'contactId' => $contactId,
+            'lowPrivUserId' => $lowPrivUser->getId(),
+            'reassignedOwnerId' => $otherOwner->getId(),
+            'revertThrewForbidden' => $revertThrewForbidden,
+            'revertException' => $revertException,
+            'remainingActiveRows' => $remainingActiveRows,
+            'remainingAnyRows' => $remainingAnyRows,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-08: Export\Jobs\Process::run() executes an idle export job without re-checking
+ * $user->isActive(), exportPermission, or exportDisabled — allowing a deactivated user
+ * whose export permission was revoked after scheduling to still generate a CSV dump.
+ *
+ * @return array<string, mixed>
+ */
+function runBug08ExportJobDeactivatedUserAcl(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_08_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $password = 'QaBug08Pass!123';
+    $exEmployee = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug08_exemp',
+        $password,
+        [
+            Account::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+        ],
+        [
+            'exportPermission' => Table::LEVEL_YES,
+        ],
+    );
+
+    $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG08 Confidential Export Target Corp',
+    ]);
+
+    // Step 1: While still active & authorized, user schedules an idle Export job.
+    $userApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug08_exemp', $password);
+    $exportService = $userApp->getInjectableFactory()->create(ExportService::class);
+    $serviceResult = $exportService->process(
+        ExportParams::create(Account::ENTITY_TYPE)
+            ->withFormat('csv')
+            ->withAttributeList(['name']),
+        ExportServiceParams::create()->withIsIdle(true),
+    );
+    $exportId = $serviceResult->getId();
+
+    if ($exportId === null || $exportId === '') {
+        throw new RuntimeException('BUG-08 setup failed: ExportService::process(isIdle=true) returned empty exportId.');
+    }
+
+    // Step 2: Admin deactivates the user AND revokes exportPermission='no' on their role before cron runs.
+    $exEmployee->set(User::FIELD_IS_ACTIVE, false);
+    $em->saveEntity($exEmployee);
+
+    $role = $em->getRDBRepository(Role::ENTITY_TYPE)
+        ->where(['name' => 'repro_bug08_exemp_role'])
+        ->findOne();
+    if ($role !== null) {
+        $role->set('exportPermission', Table::LEVEL_NO);
+        $em->saveEntity($role);
+    }
+
+    // Step 3: Cron executes Export\Jobs\Process::run() in a fresh system application context.
+    $cronApp = new Application($applicationParams);
+    $cronApp->setupSystemUser();
+
+    $jobException = '';
+    $jobThrewForbidden = false;
+    try {
+        $processJob = $cronApp->getInjectableFactory()->create(ExportProcessJob::class);
+        $processJob->run(
+            JobData::create()
+                ->withTargetId($exportId)
+                ->withTargetType(ExportEntity::ENTITY_TYPE)
+        );
+    } catch (Forbidden $e) {
+        $jobThrewForbidden = true;
+        $jobException = get_class($e) . ': ' . $e->getMessage();
+    } catch (RuntimeException $e) {
+        $jobException = get_class($e) . ': ' . $e->getMessage();
+    }
+
+    /** @var EntityManager $cronEm */
+    $cronEm = $cronApp->getContainer()->getByClass(EntityManager::class);
+    /** @var ?ExportEntity $exportAfter */
+    $exportAfter = $cronEm->getRDBRepositoryByClass(ExportEntity::class)->getById($exportId);
+    $finalStatus = $exportAfter?->getStatus() ?? 'missing';
+    $attachmentId = $exportAfter?->getAttachmentId();
+
+    $csvContainsSecret = false;
+    if (is_string($attachmentId) && $attachmentId !== '') {
+        /** @var ?Attachment $att */
+        $att = $cronEm->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
+        if ($att !== null) {
+            /** @var FileStorageManager $fileStorage */
+            $fileStorage = $cronApp->getContainer()->get('fileStorageManager');
+            if ($fileStorage->exists($att)) {
+                $csvBody = $fileStorage->getContents($att);
+                $csvContainsSecret = str_contains($csvBody, 'BUG08 Confidential Export Target Corp');
+            }
+        }
+    }
+
+    if ($finalStatus === ExportEntity::STATUS_SUCCESS && $attachmentId !== null && $csvContainsSecret) {
+        $status = 'REPRODUCED';
+    } elseif (($finalStatus === ExportEntity::STATUS_FAILED || $jobThrewForbidden) && $attachmentId === null) {
+        $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
+    }
+
+    return [
+        'bugId' => BUG_08_ID,
+        'status' => $status,
+        'expected' => 'Export\\Jobs\\Process::run() re-validates user active status and exportPermission, '
+            . 'failing the job without generating an export Attachment for a deactivated/revoked user.',
+        'actual' => sprintf(
+            'After deactivating user %s (isActive=false) and setting exportPermission=no, '
+            . 'Export\\Jobs\\Process::run(%s) ended with status=%s, attachmentId=%s, csvContainsSecret=%s, exception=%s.',
+            $exEmployee->getId(),
+            $exportId,
+            $finalStatus,
+            $attachmentId ?? 'null',
+            $csvContainsSecret ? 'YES' : 'NO',
+            $jobException !== '' ? $jobException : 'none',
+        ),
+        'evidence' => [
+            'exportId' => $exportId,
+            'secretAccountId' => $secretAccount->getId(),
+            'deactivatedUserId' => $exEmployee->getId(),
+            'finalExportStatus' => $finalStatus,
+            'attachmentId' => $attachmentId,
+            'csvContainsSecret' => $csvContainsSecret,
+            'jobException' => $jobException,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
 $startedAt = hrtime(true);
 ob_start();
 
@@ -1832,6 +2412,9 @@ try {
             $adminUser,
             $adminPassword,
         ),
+        BUG_06_ID => static fn (): array => runBug06ImportAclBypass($setupApp, $applicationParams),
+        BUG_07_ID => static fn (): array => runBug07ImportServiceRevertDeleteAcl($setupApp, $applicationParams),
+        BUG_08_ID => static fn (): array => runBug08ExportJobDeactivatedUserAcl($setupApp, $applicationParams),
     ];
 
     $results = [];

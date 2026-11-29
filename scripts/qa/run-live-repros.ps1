@@ -3,6 +3,7 @@
 param(
     [string]$OutputJson = '',
     [string[]]$Only = @(),
+    [string]$TargetRef = '',
     [switch]$ExpectAllReproduced,
     [switch]$ExpectAllFixed,
     [switch]$UseExistingDb,
@@ -39,7 +40,10 @@ $knownBugIds = @(
     'BUG-02-workingtime-coupled-double-bug',
     'BUG-03-email-2fa-final-attempt-off-by-one',
     'BUG-04-email-sent-folder-group-trash-column',
-    'BUG-05-targetlist-cancel-optout-wrong-hook-name'
+    'BUG-05-targetlist-cancel-optout-wrong-hook-name',
+    'BUG-06-import-acl-bypass',
+    'BUG-07-import-service-revert-delete-acl',
+    'BUG-08-export-job-deactivated-user-acl'
 )
 
 $requestedIds = [System.Collections.Generic.List[string]]::new()
@@ -236,6 +240,79 @@ try {
     }
     Invoke-QaRobocopy -SourceDir $packageDir -DestinationDir $reproInstallDir -Mirror
 
+    # Optional: overlay a target git commit (e.g., crm-core's b3c895a663) onto build/repro-live without mutating repo
+    $resolvedTargetSha = ''
+    if (-not [string]::IsNullOrWhiteSpace($TargetRef)) {
+        $prevNativeGit = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $headFull = ((& git -C $repoRoot rev-parse --verify 'HEAD^{commit}' 2>&1) -join '').Trim()
+            if ($LASTEXITCODE -ne 0) { throw "Failed to resolve HEAD: $headFull" }
+            $targetFull = ((& git -C $repoRoot rev-parse --verify "${TargetRef}^{commit}" 2>&1) -join '').Trim()
+            if ($LASTEXITCODE -ne 0) { throw "Failed to resolve -TargetRef '$TargetRef': $targetFull" }
+            $resolvedTargetSha = $targetFull.Substring(0, 10)
+            if ($targetFull -ne $headFull) {
+                $diffLines = @(& git -C $repoRoot -c core.quotepath=false diff --name-status --no-renames $headFull $targetFull -- application/ install/ 2>&1)
+                if ($LASTEXITCODE -ne 0) { throw "git diff failed for -TargetRef '$TargetRef': $($diffLines -join ' ')" }
+                $overlaid = 0
+                foreach ($dl in $diffLines) {
+                    if ([string]::IsNullOrWhiteSpace($dl)) { continue }
+                    $parts = $dl -split "`t", 2
+                    if ($parts.Count -lt 2) { continue }
+                    $st = $parts[0].Trim().Substring(0, 1).ToUpperInvariant()
+                    $relPath = $parts[1].Trim()
+                    $destFile = Join-Path $reproInstallDir ($relPath -replace '/', '\')
+                    if ($st -eq 'D') {
+                        if (Test-Path -LiteralPath $destFile -PathType Leaf) {
+                            Remove-Item -LiteralPath $destFile -Force
+                            $overlaid++
+                        }
+                    }
+                    else {
+                        $destParent = Split-Path -Parent $destFile
+                        if (-not [string]::IsNullOrWhiteSpace($destParent)) {
+                            New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+                        }
+                        $psi = [System.Diagnostics.ProcessStartInfo]::new()
+                        $psi.FileName = 'git'
+                        $psi.WorkingDirectory = $repoRoot
+                        $psi.UseShellExecute = $false
+                        $psi.RedirectStandardOutput = $true
+                        $psi.RedirectStandardError = $true
+                        $psi.CreateNoWindow = $true
+                        $psi.ArgumentList.Add('show')
+                        $psi.ArgumentList.Add("${targetFull}:${relPath}")
+                        $p = [System.Diagnostics.Process]::new()
+                        $p.StartInfo = $psi
+                        try {
+                            [void]$p.Start()
+                            $errTask = $p.StandardError.ReadToEndAsync()
+                            $fs = [System.IO.File]::Create($destFile)
+                            try { $p.StandardOutput.BaseStream.CopyTo($fs) } finally { $fs.Dispose() }
+                            $p.WaitForExit()
+                            $errMsg = $errTask.GetAwaiter().GetResult()
+                            if ($p.ExitCode -ne 0) { throw "git show '${targetFull}:${relPath}' failed: $errMsg" }
+                        }
+                        finally { $p.Dispose() }
+                        if ($relPath -ieq 'application/Espo/Resources/defaults/config.php') {
+                            $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.UTF8Encoding]::new($false))
+                            $cfgText = $cfgText.Replace('@@version', $espoVersion)
+                            [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
+                        }
+                        $overlaid++
+                    }
+                }
+                Write-Host "[OVERLAY] Applied TargetRef '$TargetRef' ($($targetFull.Substring(0, 10))) onto build/repro-live ($overlaid file(s), repo untouched)." -ForegroundColor Cyan
+            }
+            else {
+                Write-Host "[OVERLAY] TargetRef '$TargetRef' matches HEAD ($($headFull.Substring(0, 10)))." -ForegroundColor DarkGray
+            }
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNativeGit
+        }
+    }
+
     # 4. Run verify-live-bugs.php against real MariaDB & isolated build/repro-live
     $env:ESPO_QA_DB_PASSWORD = $DbPassword
     $env:ESPO_QA_ADMIN_PASSWORD = 'QaRepro123!'
@@ -384,6 +461,8 @@ try {
             gatePassed     = $gatePassed
             expectMode     = $expectMode
             gitHead        = $gitHead
+            targetRef      = if (-not [string]::IsNullOrWhiteSpace($TargetRef)) { $TargetRef } else { 'HEAD' }
+            targetSha      = if (-not [string]::IsNullOrWhiteSpace($resolvedTargetSha)) { $resolvedTargetSha } else { $gitHead }
             timestamp      = if ($report.PSObject.Properties['timestamp']) { [string]$report.timestamp } else { (Get-Date).ToString('o') }
             espoVersion    = if ($report.PSObject.Properties['espoVersion']) { [string]$report.espoVersion } else { '' }
             phpVersion     = if ($report.PSObject.Properties['phpVersion']) { [string]$report.phpVersion } else { '' }
