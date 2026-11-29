@@ -45,7 +45,8 @@ QA 流水线与 `crm-core`（端口 `8080` / `3306`）完全隔离，全部临�
 | `scripts/qa/install-app.php` | 独立 CLI 安装器：调用真实 `install/core/Installer.php` 完成 `saveData -> saveConfig -> rebuild -> createUser -> setSuccess` 并输出结构化 JSON |
 | `scripts/qa/router.php` | `php -S 127.0.0.1:8081 -t public` 轻量路由脚本，模拟 `public/web.config` 规则以支持 `/api/v1/*` 与 `/client/*` 探活 |
 | `scripts/qa/http-smoke.ps1` | 24 项真实 HTTP `127.0.0.1:8081` API 端到端冒烟脚本（含鉴权、CRUD、ACL、导入导出、附件、设置与清理校验，自动启停隔离 MariaDB 3307 与 PHP 内置服务） |
-| `scripts/qa/run-live-repros.ps1` + `repros/verify-live-bugs.php` | 当前 `HEAD` 活 Bug 真实 MariaDB 复现验证套件（独立安装至 `build/repro-live` + `espocrm_qa_repro`，零 DB Mock，逐条输出 `REPRODUCED` / `FIXED` / `ERROR` 证据，支持 `-ExpectAllReproduced` 与 `-ExpectAllFixed`） |
+| `scripts/qa/run-live-repros.ps1` + `repros/verify-live-bugs.php` | 当前 `HEAD` / 任意指定提交（`-TargetRef`）活 Bug 真实 MariaDB 复现验证套件（8 项实测：`BUG-01..05` 业务逻辑/时区/WorkingTime/2FA/邮件/Hook + `BUG-06..08` Import/Export × ACL 越权，独立安装至 `build/repro-live` + `espocrm_qa_repro`，零 DB Mock，逐条输出 `REPRODUCED` / `FIXED` / `ERROR` 证据，支持 `-ExpectAllReproduced` 与 `-ExpectAllFixed`） |
+| `scripts/qa/verify-change.ps1` | 核心组“改完之后跑这个”一键变更验证脚本：输入 `-BaseRef` + `-TargetRef`（支持远端分支提交，零修改当前工作树），一次性输出三段结果并出 Markdown/JSON 报告——① 受影响集成测试类（`-Workers 2` LPT 并行，真实 MariaDB）、② 新增/改动测试与复现证明（含 `-ProveNewTestsFailOnBase` / `-ReproTestPath` / `BUG-01..08` 活 Bug 前后状态对比）、③ 现有全量单元测试（`tests/unit`，~2s），将单次修复验证从 14 分钟压缩至 2–3 分钟内 |
 | `scripts/qa/run-regression.ps1` | 一键回归流水线：自检 → 依赖检查 → 启动 MariaDB 3307 → 纯 PS 组装构建包 → 真实安装 + HTTP 8081 冒烟（含响应体与 JSON 校验、绕过代理）→ PHPUnit（支持 `-Module`、`-Workers 1..2`、`-Repeat` 反 flaky 校验）→ 生成报告 + 失败留证 |
 | `scripts/qa/generate-report.ps1` | 解析 PHPUnit JUnit XML（及可选 `verify-repro.ps1` Proof JSON），生成 `docs/qa-report-<YYYY-MM-DD>.md` |
 | `scripts/qa/verify-repro.ps1` + `repro-bootstrap.php` | 提交门禁自动化证明：在不修改仓库 `application/` 的前提下构造 `<FixCommit>~1` 未修复构建，并通过 `repro-bootstrap.php` 重定向 Composer PSR-4 `Espo\` 自动加载至切换后的 `build/EspoCRM-<version>/application/Espo`，默认严格要求未修复版本产生**纯断言失败**（`failed > 0 && errors == 0` 且与修复后用例数一致；若缺陷本身表现为未捕获异常，需显式传入 `-AllowUnfixedError -ExpectedErrorPattern <regex>`），再恢复 `HEAD` 连跑 3 次验证**确定性全绿** |
@@ -171,7 +172,34 @@ pwsh -File scripts/qa/verify-repro.ps1 `
 
 > 说明：`verify-repro.ps1` 通过替换 `build/EspoCRM-<version>` 实现零侵入验证，因此仅适用于集成测试（`tests/integration/...`）；若传入 `tests/unit/...` 会立即报错防止误判。
 
-### 2.4 单独生成可见报告
+### 2.4 一键变更验证（`verify-change.ps1`，核心组“改完之后跑这个”）
+
+针对核心组每次修复提交，只需传入“上一个提交 + 当前提交”，一条命令即可在 **2–3 分钟内**（对比顺序全量 826s）完成三段验证并生成 Markdown/JSON 报告（支持验证远端 `github/ai-lab/hardening` 任意提交且**零改动当前工作树**）：
+
+```powershell
+# 示例 1：验证一次修复提交（含自动影响映射 + 双 Worker 集成 + 新用例 Base 失败证明 + 全量单测）
+pwsh -NoProfile -File scripts/qa/verify-change.ps1 `
+    -BaseRef b3c895a663~1 `
+    -TargetRef b3c895a663 `
+    -Workers 2 `
+    -ProveNewTestsFailOnBase `
+    -ReproBugIds BUG-06-import-acl-bypass `
+    -ReportPath D:\learn-data\.tmp\espocrm-qa-artifacts\verify-change-b3c895a663.md
+
+# 示例 2：本地开发验证当前 HEAD 相对上一提交的改动
+pwsh -NoProfile -File scripts/qa/verify-change.ps1 -BaseRef HEAD~1 -TargetRef HEAD -Workers 2
+```
+
+**三段输出内容：**
+1. **受影响的集成测试类**：根据 `git diff BaseRef..TargetRef` 精准映射至对应上游模块测试与 QA 回归套件（自动排除阶段 2 已跑的新增/改动用例，避免重复运行），在真实 MariaDB 3307 上以 `-Workers 2` LPT 均衡并行执行。
+2. **新增/改动测试与复现证明**：运行本提交新增/修改的单元与集成测试；加 `-ProveNewTestsFailOnBase` 可在 `BaseRef` 上自动反向证明新用例修复前必败；传 `-ReproBugIds`（或文件命中 `BUG-01..08` 自动触发）可在真实 MariaDB 对比 `BaseRef -> TargetRef` 状态跃迁（`REPRODUCED -> FIXED` 即 `FIXED_VERIFIED`，`FIXED -> REPRODUCED` 即 `REGRESSED`）。
+3. **现有全量单元测试（`tests/unit`）**：在隔离目录中运行全部 1,878 个现有单元测试（~2s），确保无回归。
+
+**同机实测验证基准（Windows 11 / PHP 8.4.28 / MariaDB 11.4.14，含 `-ProveNewTestsFailOnBase`）：**
+- `403951e5b8`（CSV 导入截断修复）：**`109.33s`（1.8 分钟）**，三段全绿（Affected 8/8 + `ImportTest` 23/23 且 Base 失败 15 fail/1 err + Full Unit 1,878/1,878）。
+- `b3c895a663`（CSV 导入 ACL-01 修复）：**`141.62s`（2.4 分钟）**，三段全绿（Affected 8/8 + `ImportTest` 36/36 且 Base 失败 13 fail + `BUG-06` `REPRODUCED -> FIXED` + Full Unit 1,878/1,878）。
+
+### 2.5 单独生成可见报告
 
 ```powershell
 pwsh -File scripts/qa/generate-report.ps1 `
@@ -212,7 +240,7 @@ pwsh -File scripts/qa/generate-report.ps1 `
 | `Port 3307 is already in use` | 已有进程占用 3307 端口 | 运行 `Get-NetTCPConnection -LocalPort 3307` 排查；若复用已有 QA 实例可传 `-UseExistingDb`，否则换 `-DbPort` |
 | `Port 8081 is already in use` | 已有进程占用 8081 端口 | 停止占用进程或传 `-HttpPort <port>`，或使用 `-SkipInstallSmoke` |
 | 集成测试报 `Could not read bootstrap.php` | 上游 Windows 下 `Tester.php` 误走 `rm -rf`/`cp -r` 分支（详见 [`docs/WINDOWS.md`](WINDOWS.md)） | `ai-lab/qa` 的 `Tester.php` 在 Windows 下优先调用原生 `robocopy.exe /MIR /MT:8`；同时 QA 脚本仍会追加 Git `usr\bin`（或降级 `-d disable_functions=shell_exec`）作为双保险 |
-| 集成测试连接到了旧库/错误端口 | 仓库中残留 `tests/integration/config.php` 优先级高于 `TEST_DATABASE_*` 环境变量 | `run-regression.ps1` 与 `verify-repro.ps1` 会自动备份/清理并在 `finally` 还原 |
+| 集成测试连接到了旧库/错误端口 | 仓库中残留 `tests/integration/config.php` 优先级高于 `TEST_DATABASE_*` 环境变量 | `run-regression.ps1`、`verify-repro.ps1` 与 `verify-change.ps1` 会自动备份/清理并在 `finally` 还原 |
 | `MariaDB exited prematurely` | 数据目录损坏或参数不兼容 | 查看 `D:\learn-data\.tmp\espocrm-qa-mariadb-3307-error.log`；可删除 `D:\learn-data\.tmp\espocrm-qa-mariadb-data` 后重跑自动重建 |
 
 ---
