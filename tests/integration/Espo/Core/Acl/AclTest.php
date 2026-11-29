@@ -36,6 +36,7 @@ use Espo\Entities\Role;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Call;
+use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Task;
 use RuntimeException;
@@ -345,6 +346,55 @@ class AclTest extends BaseTestCase
         $aclManager = $this->getInjectableFactory()->create(AclManager::class);
 
         $this->assertEquals($hash1, $aclManager->getHash($this->reFetchUser($user1)));
+    }
+
+    public function testAclManagerIsolatesOAuthScopesInMemoryCacheAcrossSequentialChecks(): void
+    {
+        $roleData = [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                ],
+            ],
+        ];
+
+        $user1 = $this->createUser('scope_cache_user_1', $roleData);
+        $user2 = $this->createUser('scope_cache_user_2', $roleData);
+
+        $aclManager = $this->getContainer()->getByClass(AclManager::class);
+
+        // Direction 1 (Privilege escalation prevention): unscoped first -> scoped second.
+        $u1Unscoped = $this->reFetchUser($user1);
+        $this->assertTrue($aclManager->checkScope($u1Unscoped, Account::ENTITY_TYPE));
+        $this->assertTrue($aclManager->checkScope($u1Unscoped, Contact::ENTITY_TYPE));
+
+        $u1ScopedContactOnly = $this->reFetchUser($user1);
+        $u1ScopedContactOnly->setScopes([Contact::ENTITY_TYPE]);
+        $this->assertFalse(
+            $aclManager->checkScope($u1ScopedContactOnly, Account::ENTITY_TYPE),
+            'Scoped OAuth2 user must NOT inherit unscoped cached ACL table from earlier job in same process.'
+        );
+        $this->assertTrue($aclManager->checkScope($u1ScopedContactOnly, Contact::ENTITY_TYPE));
+
+        // Empty scopes [] must also be isolated from null scopes.
+        $u1EmptyScopes = $this->reFetchUser($user1);
+        $u1EmptyScopes->setScopes([]);
+        $this->assertFalse($aclManager->checkScope($u1EmptyScopes, Contact::ENTITY_TYPE));
+
+        // Direction 2 (Silent denial / poisoning prevention): scoped first -> unscoped second.
+        $u2ScopedContactOnly = $this->reFetchUser($user2);
+        $u2ScopedContactOnly->setScopes([Contact::ENTITY_TYPE]);
+        $this->assertFalse($aclManager->checkScope($u2ScopedContactOnly, Account::ENTITY_TYPE));
+        $this->assertTrue($aclManager->checkScope($u2ScopedContactOnly, Contact::ENTITY_TYPE));
+
+        $u2Unscoped = $this->reFetchUser($user2);
+        $this->assertTrue(
+            $aclManager->checkScope($u2Unscoped, Account::ENTITY_TYPE),
+            'Unscoped background job must NOT inherit stripped OAuth2 scope cache from an earlier job.'
+        );
     }
 
     private function reFetchUser(User $user): User

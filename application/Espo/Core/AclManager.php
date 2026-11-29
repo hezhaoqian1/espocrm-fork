@@ -157,9 +157,44 @@ class AclManager
         return $this->ownershipCheckerHashMap[$scope];
     }
 
+    protected function getUserCacheKey(User $user): string
+    {
+        $baseKey = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $scopes = $user->getScopes();
+
+        if ($scopes === null) {
+            return $baseKey;
+        }
+
+        $normalized = array_values(array_unique($scopes));
+        sort($normalized, SORT_STRING);
+
+        return $baseKey . ':scopes:' . hash('xxh128', implode("\0", $normalized));
+    }
+
+    protected function clearUserCache(string $userId): void
+    {
+        $prefix = $userId . ':scopes:';
+
+        unset($this->tableHashMap[$userId]);
+        unset($this->mapHashMap[$userId]);
+
+        foreach (array_keys($this->tableHashMap) as $key) {
+            if (str_starts_with($key, $prefix)) {
+                unset($this->tableHashMap[$key]);
+            }
+        }
+
+        foreach (array_keys($this->mapHashMap) as $key) {
+            if (str_starts_with($key, $prefix)) {
+                unset($this->mapHashMap[$key]);
+            }
+        }
+    }
+
     protected function getTable(User $user): Table
     {
-        $key = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $key = $this->getUserCacheKey($user);
 
         if (!array_key_exists($key, $this->tableHashMap)) {
             $this->tableHashMap[$key] = $this->tableFactory->create($user);
@@ -170,7 +205,7 @@ class AclManager
 
     protected function getMap(User $user): Map
     {
-        $key = $user->hasId() ? $user->getId() : spl_object_hash($user);
+        $key = $this->getUserCacheKey($user);
 
         if (!array_key_exists($key, $this->mapHashMap)) {
             $this->mapHashMap[$key] = $this->mapFactory->create($user, $this->getTable($user));
@@ -802,10 +837,7 @@ class AclManager
     protected function initEventHandling(): void
     {
         $this->eventDispatcher->subscribe(UserRoleUpdate::class, function (UserRoleUpdate $event) {
-            $userId = $event->userId;
-
-            unset($this->tableHashMap[$userId]);
-            unset($this->mapHashMap[$userId]);
+            $this->clearUserCache($event->userId);
         });
     }
 
