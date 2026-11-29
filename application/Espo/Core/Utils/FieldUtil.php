@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Utils;
 
+use Espo\Core\ORM\Type\FieldType;
 use Espo\ORM\Defs\Params\FieldParam;
 
 class FieldUtil
@@ -117,14 +118,23 @@ class FieldUtil
     public function getAdditionalActualAttributeList(string $entityType, string $name): array
     {
         $list = $this->metadata->get(['entityDefs', $entityType, 'fields', $name, 'additionalAttributeList']);
-
-        if (!$list) {
-            return [];
-        }
+        $list = is_array($list) ? $list : [];
 
         $type = $this->metadata->get(['entityDefs', $entityType, 'fields', $name, FieldParam::TYPE]);
 
         if (!$type) {
+            return [];
+        }
+
+        if (
+            $type === FieldType::LINK_MULTIPLE &&
+            !in_array('columns', $list, true) &&
+            $this->metadata->get(['entityDefs', $entityType, 'fields', $name, 'columns'])
+        ) {
+            $list[] = 'columns';
+        }
+
+        if ($list === []) {
             return [];
         }
 

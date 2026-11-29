@@ -75,6 +75,14 @@ class AccessChecker implements AccessEntityCREDChecker
             return true;
         }
 
+        if (
+            !$this->entityManager->hasRepository($parentType) ||
+            !$this->entityManager->getDefs()->hasEntity($parentType) ||
+            $this->entityManager->getDefs()->getEntity($parentType)->getParam('skipRebuild')
+        ) {
+            return false;
+        }
+
         $parent = $this->entityManager->getEntityById($parentType, $parentId);
 
         if ($parent && $this->aclManager->checkEntityStream($user, $parent)) {

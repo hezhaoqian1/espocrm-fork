@@ -33,12 +33,14 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\Date;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Record\Access\LinkCheck;
 use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
+use Espo\Entities\Note;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
@@ -649,5 +651,311 @@ class LinkTest extends BaseTestCase
         }
 
         $this->assertTrue($throw, 'Should not allow to link already linked attachments.');
+    }
+
+    public function testLinkCheckParentTypeOnlyUpdateCannotBypassForeignAcl(): void
+    {
+        $user = $this->createUser('link_parent_type_user', [
+            'data' => [
+                'Opportunity' => [
+                    'create' => 'no',
+                    'read' => 'own',
+                    'edit' => 'no',
+                    'delete' => 'no',
+                ],
+                'Task' => [
+                    'create' => 'yes',
+                    'read' => 'own',
+                    'edit' => 'own',
+                    'delete' => 'no',
+                ],
+            ],
+        ]);
+
+        $em = $this->getEntityManager();
+
+        $ownOpp = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => 'OWN_READABLE_OPP',
+            'assignedUserId' => $user->getId(),
+            'amount' => 100.0,
+            'amountCurrency' => 'USD',
+            'probability' => 50,
+            'closeDate' => Date::createToday()->toString(),
+        ]);
+
+        $secretAdminOpp = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => 'SECRET_ADMIN_OPPORTUNITY_NAME',
+            'amount' => 99999.0,
+            'amountCurrency' => 'USD',
+            'probability' => 90,
+            'closeDate' => Date::createToday()->toString(),
+        ]);
+
+        $this->authenticate('link_parent_type_user');
+
+        $taskService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Task::class);
+
+        // Step 1 (BUG-18 repro): Create Task with parentId set to secret Admin Opportunity ID and parentType=null.
+        $task = $taskService->create((object) [
+            'name' => 'Two-Step ParentType Probe',
+            'parentId' => $secretAdminOpp->getId(),
+            'parentType' => null,
+            'assignedUserId' => $user->getId(),
+        ], CreateParams::create())->getEntity();
+
+        // Step 2 (BUG-18 repro): Update ONLY parentType='Opportunity' (parentId unchanged!).
+        // Must throw Forbidden and must NOT leak SECRET_ADMIN_OPPORTUNITY_NAME.
+        $threwForbidden = false;
+        try {
+            $taskService->update($task->getId(), (object) [
+                'parentType' => Opportunity::ENTITY_TYPE,
+            ], UpdateParams::create());
+        } catch (Forbidden) {
+            $threwForbidden = true;
+        }
+        $this->assertTrue(
+            $threwForbidden,
+            'BUG-18: Updating only parentType on a Task with pre-set parentId must enforce foreign read ACL.'
+        );
+
+        $reloadedTask = $this->getEntityManager()->getEntityById(Task::ENTITY_TYPE, $task->getId());
+        $this->assertNotNull($reloadedTask);
+        $this->assertNull($reloadedTask->get('parentType'));
+
+        // Positive control: Same 2-step parentType-only update pointing to user's OWN readable Opportunity succeeds.
+        $ownTask = $taskService->create((object) [
+            'name' => 'Own Two-Step Task',
+            'parentId' => $ownOpp->getId(),
+            'parentType' => null,
+            'assignedUserId' => $user->getId(),
+        ], CreateParams::create())->getEntity();
+
+        $updatedOwn = $taskService->update($ownTask->getId(), (object) [
+            'parentType' => Opportunity::ENTITY_TYPE,
+        ], UpdateParams::create())->getEntity();
+        $this->assertSame(Opportunity::ENTITY_TYPE, $updatedOwn->get('parentType'));
+        $this->assertSame('OWN_READABLE_OPP', $updatedOwn->get('parentName'));
+
+        // Clearing parentType back to null must remain allowed AND clear stale/spoofed parentName (BLOCKER-2).
+        $cleared = $taskService->update($ownTask->getId(), (object) [
+            'parentType' => null,
+            'parentName' => 'SPOOFED_NAME',
+        ], UpdateParams::create())->getEntity();
+        $this->assertNull($cleared->get('parentType'));
+        $this->assertNull(
+            $cleared->get('parentName'),
+            'BLOCKER-2: Clearing parentType to null must clear stale/spoofed parentName.'
+        );
+    }
+
+    public function testLinkCheckColumnsBypassLinksWithoutFieldInvalidTypesAndNonStringIds(): void
+    {
+        $user = $this->createUser([
+            'userName' => 'link_hardening_user',
+            'emailAddress' => 'sender@example.test',
+        ], [
+            'data' => [
+                'Account' => [
+                    'create' => 'no',
+                    'read' => 'own',
+                    'edit' => 'no',
+                    'delete' => 'no',
+                ],
+                'Contact' => [
+                    'create' => 'yes',
+                    'read' => 'own',
+                    'edit' => 'own',
+                    'delete' => 'no',
+                ],
+                'Email' => [
+                    'create' => 'yes',
+                    'read' => 'own',
+                    'edit' => 'own',
+                    'delete' => 'no',
+                ],
+                'Task' => [
+                    'create' => 'yes',
+                    'read' => 'own',
+                    'edit' => 'own',
+                    'delete' => 'no',
+                ],
+                'Note' => [
+                    'create' => 'yes',
+                    'read' => 'own',
+                    'edit' => 'own',
+                    'delete' => 'no',
+                ],
+            ],
+        ]);
+
+        $em = $this->getEntityManager();
+
+        $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'SECRET_ADMIN_ACCOUNT_COLUMNS',
+        ]);
+        $ownAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'OWN_ACCOUNT_COLUMNS',
+            'assignedUserId' => $user->getId(),
+        ]);
+        $secretTask = $em->createEntity(Task::ENTITY_TYPE, [
+            'name' => 'SECRET_ADMIN_TASK_COLUMNS',
+        ]);
+        $linkedEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Linked Email For Task',
+            'status' => Email::STATUS_ARCHIVED,
+            'assignedUserId' => $user->getId(),
+        ]);
+        $ownTaskWithEmail = $em->createEntity(Task::ENTITY_TYPE, [
+            'name' => 'Task With System Email Link',
+            'assignedUserId' => $user->getId(),
+            'emailId' => $linkedEmail->getId(),
+        ]);
+
+        $this->authenticate('link_hardening_user');
+
+        $serviceContainer = $this->getContainer()->getByClass(ServiceContainer::class);
+        $contactService = $serviceContainer->getByClass(Contact::class);
+        $emailService = $serviceContainer->getByClass(Email::class);
+        $taskService = $serviceContainer->getByClass(Task::class);
+        $noteService = $serviceContainer->getByClass(Note::class);
+
+        // BLOCKER-1a: Contact.accountsColumns without accountsIds MUST enforce foreign Account read ACL.
+        $threwColumns = false;
+        try {
+            $contactService->create((object) [
+                'lastName' => 'ColumnsProbe',
+                'assignedUserId' => $user->getId(),
+                'accountsColumns' => (object) [
+                    $secretAccount->getId() => (object) [],
+                ],
+            ], CreateParams::create());
+        } catch (Forbidden) {
+            $threwColumns = true;
+        }
+        $this->assertTrue(
+            $threwColumns,
+            'BLOCKER-1: Contact.accountsColumns-only create must not bypass LinkCheck ACL.'
+        );
+
+        // Positive control: accountsColumns pointing to OWN readable Account succeeds.
+        $ownContact = $contactService->create((object) [
+            'lastName' => 'ColumnsOwn',
+            'assignedUserId' => $user->getId(),
+            'accountsColumns' => (object) [
+                $ownAccount->getId() => (object) [],
+            ],
+        ], CreateParams::create())->getEntity();
+        $this->assertContains($ownAccount->getId(), $ownContact->getLinkMultipleIdList('accounts'));
+
+        // BLOCKER-1b: Read-only Email.tasks must strip tasksColumns via FieldUtil/GlobalRestriction (must not hijack secretTask.emailId).
+        $createdEmail = $emailService->create((object) [
+            'name' => 'Email Tasks Columns Probe',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'sender@example.test',
+            'to' => 'recipient@example.test',
+            'assignedUserId' => $user->getId(),
+            'tasksColumns' => (object) [
+                $secretTask->getId() => (object) [],
+            ],
+        ], CreateParams::create())->getEntity();
+        $this->assertNotNull($createdEmail->getId());
+        $reloadedSecretTask = $this->getEntityManager()->getEntityById(Task::ENTITY_TYPE, $secretTask->getId());
+        $this->assertNotNull($reloadedSecretTask);
+        $this->assertNull(
+            $reloadedSecretTask->get('emailId'),
+            'BLOCKER-1: Read-only Email.tasks must not allow hijacking Task.emailId via tasksColumns.'
+        );
+
+        // BLOCKER-3a: Setting superParentType on Note (link without field) with superParentId=null must throw Forbidden.
+        $threwSuperParent = false;
+        try {
+            $noteService->create((object) [
+                'type' => Note::TYPE_POST,
+                'post' => 'SuperParentType probe',
+                'superParentType' => CaseObj::ENTITY_TYPE,
+            ], CreateParams::create());
+        } catch (Forbidden) {
+            $threwSuperParent = true;
+        }
+        $this->assertTrue(
+            $threwSuperParent,
+            'BLOCKER-3: Setting superParentType on Note (no link field) must throw Forbidden even when superParentId is null.'
+        );
+
+        // BLOCKER-3b: Clearing Task.emailId (link without field) to null on update must throw Forbidden.
+        $threwClearEmail = false;
+        try {
+            $taskService->update($ownTaskWithEmail->getId(), (object) [
+                'emailId' => null,
+            ], UpdateParams::create());
+        } catch (Forbidden) {
+            $threwClearEmail = true;
+        }
+        $this->assertTrue(
+            $threwClearEmail,
+            'BLOCKER-3: Clearing Task.emailId (no link field) to null must throw Forbidden.'
+        );
+
+        // Secondary #2: Linking Note.parent to non-RDB repository 'Settings' must throw Forbidden (not HTTP 500 RuntimeException).
+        $threwSettings = false;
+        try {
+            $noteService->create((object) [
+                'type' => Note::TYPE_POST,
+                'post' => 'Settings parent probe',
+                'parentType' => 'Settings',
+                'parentId' => '1',
+            ], CreateParams::create());
+        } catch (Forbidden) {
+            $threwSettings = true;
+        }
+        $this->assertTrue(
+            $threwSettings,
+            'Secondary #2: Relating to non-RDB repository Settings must throw Forbidden instead of RuntimeException.'
+        );
+
+        // BLOCKER-4 & Secondary #2: Direct LinkCheck guards against non-RDB 'Settings', falsy parentType ('0'), non-string parentId, and malformed *Ids array.
+        $linkCheck = $this->getInjectableFactory()->create(LinkCheck::class);
+
+        $settingsNote = $this->getEntityManager()->getNewEntity(Note::ENTITY_TYPE);
+        $settingsNote->set(['parentType' => 'Settings', 'parentId' => '1']);
+        $threwSettingsDirect = false;
+        try {
+            $linkCheck->processFields($settingsNote);
+        } catch (Forbidden) {
+            $threwSettingsDirect = true;
+        }
+        $this->assertTrue($threwSettingsDirect, 'Secondary #2: LinkCheck::processFields() must reject non-RDB Settings with Forbidden.');
+
+        $badTypeTask = $this->getEntityManager()->getNewEntity(Task::ENTITY_TYPE);
+        $badTypeTask->set(['parentType' => '0', 'parentId' => '1']);
+        $threwFalsyType = false;
+        try {
+            $linkCheck->processFields($badTypeTask);
+        } catch (Forbidden) {
+            $threwFalsyType = true;
+        }
+        $this->assertTrue($threwFalsyType, 'BLOCKER-4: Falsy non-empty parentType "0" must throw Forbidden.');
+
+        $badIdTask = $this->getEntityManager()->getNewEntity(Task::ENTITY_TYPE);
+        $badIdTask->set(['parentType' => Account::ENTITY_TYPE, 'parentId' => 123]);
+        $threwNonStringId = false;
+        try {
+            $linkCheck->processFields($badIdTask);
+        } catch (Forbidden) {
+            $threwNonStringId = true;
+        }
+        $this->assertTrue($threwNonStringId, 'BLOCKER-4: Non-string parentId must throw Forbidden (not TypeError).');
+
+        $badIdsContact = $this->getEntityManager()->getNewEntity(Contact::ENTITY_TYPE);
+        $badIdsContact->set('accountsIds', [['nested']]);
+        $threwMalformedIds = false;
+        try {
+            $linkCheck->processFields($badIdsContact);
+        } catch (Forbidden) {
+            $threwMalformedIds = true;
+        }
+        $this->assertTrue($threwMalformedIds, 'BLOCKER-4: Non-string elements in *Ids must throw Forbidden (not warning/TypeError).');
     }
 }
