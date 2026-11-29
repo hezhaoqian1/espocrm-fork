@@ -69,7 +69,11 @@ $knownBugIds = @(
     'BUG-31-activities-upcoming-cross-user-acl-bypass',
     'BUG-32-merge-links-bypass-acl-and-portal-cross-tenant',
     'BUG-33-meeting-call-get-attendees-swapped-acl-args',
-    'BUG-34-fulltext-and-globalsearch-bypass-field-read-acl'
+    'BUG-34-fulltext-and-globalsearch-bypass-field-read-acl',
+    'BUG-35-user-stream-cross-user-and-own-acl-bypass',
+    'BUG-36-global-stream-leaks-read-no-related-and-emails',
+    'BUG-37-portal-note-create-stream-no-bypass',
+    'BUG-38-lead-convert-hijacks-unrelated-activities-and-edit-no-acl'
 )
 
 $requestedIds = [System.Collections.Generic.List[string]]::new()

@@ -95,7 +95,11 @@ $knownLiveBugIds = @(
     'BUG-31-activities-upcoming-cross-user-acl-bypass',
     'BUG-32-merge-links-bypass-acl-and-portal-cross-tenant',
     'BUG-33-meeting-call-get-attendees-swapped-acl-args',
-    'BUG-34-fulltext-and-globalsearch-bypass-field-read-acl'
+    'BUG-34-fulltext-and-globalsearch-bypass-field-read-acl',
+    'BUG-35-user-stream-cross-user-and-own-acl-bypass',
+    'BUG-36-global-stream-leaks-read-no-related-and-emails',
+    'BUG-37-portal-note-create-stream-no-bypass',
+    'BUG-38-lead-convert-hijacks-unrelated-activities-and-edit-no-acl'
 )
 $explicitLiveBugIds = [System.Collections.Generic.List[string]]::new()
 $seenLiveBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -604,7 +608,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..34)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..38)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -706,6 +710,18 @@ function Resolve-VcImpactMapping {
         }
         if ($norm -match 'Core/Select/Text/(Applier|FullTextSearch/DefaultDataComposer|FullTextSearch/DataComposerFactory)\.php$|Tools/GlobalSearch/Service\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-34-fulltext-and-globalsearch-bypass-field-read-acl')
+        }
+        if ($norm -match 'Tools/Stream/(UserRecordService|NoteAccessControl|RecordService/QueryHelper|Api/GetOwn)\.php$|Controllers/Stream\.php$|Core/(Portal/)?AclManager\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-35-user-stream-cross-user-and-own-acl-bypass')
+        }
+        if ($norm -match 'Tools/Stream/(GlobalRecordService|RecordService/(QueryHelper|Helper))\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-36-global-stream-leaks-read-no-related-and-emails')
+        }
+        if ($norm -match 'Classes/AclPortal/Note/AccessChecker\.php$|Classes/RecordHooks/Note/BeforeCreate\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-37-portal-note-create-stream-no-bypass')
+        }
+        if ($norm -match 'Modules/Crm/Tools/Lead/ConvertService\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-38-lead-convert-hijacks-unrelated-activities-and-edit-no-acl')
         }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php
