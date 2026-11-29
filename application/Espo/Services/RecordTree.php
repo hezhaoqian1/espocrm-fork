@@ -29,12 +29,17 @@
 
 namespace Espo\Services;
 
+use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\LinkResult;
 use Espo\Core\Record\UpdateResult;
+use Espo\Core\Select\SelectBuilder;
+use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Templates\Entities\CategoryTree;
+use Espo\Entities\User;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
@@ -113,8 +118,7 @@ class RecordTree extends Record
             $searchParams = $searchParams->withWhere($params->where);
         }
 
-        $selectBuilder = $this->selectBuilderFactory
-            ->create()
+        $selectBuilder = $this->createUserSelectBuilder()
             ->from($this->entityType)
             ->withStrictAccessControl()
             ->withSearchParams($searchParams)
@@ -178,6 +182,15 @@ class RecordTree extends Record
      */
     protected function checkItemIsEmpty(Entity $entity): bool
     {
+        return $this->checkItemIsEmptyInternal($entity, applyAccessControl: true);
+    }
+
+    /**
+     * @throws BadRequest
+     * @throws Forbidden
+     */
+    private function checkItemIsEmptyInternal(Entity $entity, bool $applyAccessControl): bool
+    {
         $entityType = $this->getSubjectEntityType();
 
         // If used without an actual subject entity.
@@ -185,10 +198,14 @@ class RecordTree extends Record
             return true;
         }
 
-        $query = $this->selectBuilderFactory
-            ->create()
-            ->from($entityType)
-            ->withStrictAccessControl()
+        $builder = $this->createUserSelectBuilder()
+            ->from($entityType);
+
+        if ($applyAccessControl) {
+            $builder->withStrictAccessControl();
+        }
+
+        $query = $builder
             ->withWhere(
                 WhereItem::fromRaw([
                     'type' => 'inCategory',
@@ -209,6 +226,19 @@ class RecordTree extends Record
         }
 
         return true;
+    }
+
+    private function createUserSelectBuilder(): SelectBuilder
+    {
+        return $this->injectableFactory
+            ->createWithBinding(
+                SelectBuilderFactory::class,
+                BindingContainerBuilder::create()
+                    ->bindInstance(User::class, $this->user)
+                    ->bindInstance(Acl::class, $this->acl)
+                    ->build()
+            )
+            ->create();
     }
 
     /**
@@ -335,7 +365,7 @@ class RecordTree extends Record
             );
         }
 
-        if (!$this->checkItemIsEmpty($entity)) {
+        if (!$this->checkItemIsEmptyInternal($entity, applyAccessControl: false)) {
             throw Forbidden::createWithBody(
                 'cannotRemoveNotEmptyCategory',
                 Error\Body::create()->withMessageTranslation('cannotRemoveNotEmptyCategory')
@@ -364,10 +394,16 @@ class RecordTree extends Record
 
             $parent = $this->entityManager->getEntityById($this->entityType, $parentId);
 
-            if ($parent) {
-                $this->injectableFactory->create(LoopReferenceChecker::class)
-                    ->check($entity, $parent);
+            if (!$parent) {
+                throw new Forbidden("Tried to move tree item entity to not existing parent.");
             }
+
+            if (!$this->acl->check($parent, Table::ACTION_EDIT)) {
+                throw new Forbidden("No edit access to parent.");
+            }
+
+            $this->injectableFactory->create(LoopReferenceChecker::class)
+                ->check($entity, $parent);
         }
     }
 
@@ -400,8 +436,7 @@ class RecordTree extends Record
             throw new Forbidden();
         }
 
-        $query = $this->selectBuilderFactory
-            ->create()
+        $query = $this->createUserSelectBuilder()
             ->from($this->entityType)
             ->withStrictAccessControl()
             ->buildQueryBuilder()
@@ -424,8 +459,7 @@ class RecordTree extends Record
             ->find();
 
         foreach ($collection as $entity) {
-            $subQuery = $this->selectBuilderFactory
-                ->create()
+            $subQuery = $this->createUserSelectBuilder()
                 ->from($this->entityType)
                 ->withStrictAccessControl()
                 ->buildQueryBuilder()

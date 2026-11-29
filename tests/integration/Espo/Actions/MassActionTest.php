@@ -44,6 +44,7 @@ use Espo\Core\Select\SearchParams;
 use Espo\Core\Api\ResponseWrapper;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Webhook\Manager as WebhookManager;
 use Espo\Entities\ActionHistoryRecord;
 use Espo\Entities\Attachment;
@@ -52,14 +53,18 @@ use Espo\Entities\EmailAccount;
 use Espo\Entities\EmailFolder;
 use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Role;
+use Espo\Entities\Team;
 use Espo\Entities\Webhook;
 use Espo\Entities\WebhookEventQueueItem;
 use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Document;
 use Espo\Modules\Crm\Entities\DocumentFolder;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\ORM\EntityManager;
 use Espo\Tools\MassUpdate\Data as MassUpdateData;
 use Espo\Tools\MassUpdate\Processor;
+use PDO;
+use PDOException;
 use RuntimeException;
 use tests\integration\Core\BaseTestCase;
 
@@ -874,6 +879,216 @@ class MassActionTest extends BaseTestCase
             MassActionEntity::STATUS_SUCCESS,
             $regularMassAction->getStatus(),
             'Rejecting a non-Pending MassAction must NOT overwrite STATUS_SUCCESS with STATUS_FAILED.'
+        );
+    }
+
+    public function testCategoryTreeReparentSubtreeClosureParentEditAclNonEmptyDeleteAndForUpdateLock(): void
+    {
+        $em = $this->getEntityManager();
+
+        $team1 = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Tree Team 1']);
+        $team2 = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'Tree Team 2']);
+
+        $this->createUser(['userName' => 'tree_admin', 'type' => User::TYPE_ADMIN]);
+        $user1 = $this->createUser([
+            'userName' => 'tree_user_1',
+            'teamsIds' => [$team1->getId()],
+        ], [
+            'massUpdatePermission' => 'yes',
+            'data' => [
+                DocumentFolder::ENTITY_TYPE => [
+                    'create' => 'yes',
+                    'read' => 'all',
+                    'edit' => 'team',
+                    'delete' => 'all',
+                ],
+                Document::ENTITY_TYPE => [
+                    'create' => 'yes',
+                    'read' => 'own',
+                    'edit' => 'own',
+                    'delete' => 'own',
+                ],
+            ],
+        ]);
+        $user2 = $this->createUser([
+            'userName' => 'tree_user_2',
+            'teamsIds' => [$team2->getId()],
+        ], [
+            'data' => [
+                Document::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own'],
+            ],
+        ]);
+
+        // 1. Reparenting non-leaf subtree Root -> A -> B to NewRoot must clean (Root, A) AND (Root, B).
+        $root = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'Root']);
+        $newRoot = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'NewRoot']);
+        $nodeA = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'Node A', 'parentId' => $root->getId()]);
+        $nodeB = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'Node B', 'parentId' => $nodeA->getId()]);
+
+        $pathRepo = $em->getRDBRepository('DocumentFolderPath');
+        $this->assertSame(
+            1,
+            $pathRepo->where(['ascendorId' => $root->getId(), 'descendorId' => $nodeB->getId()])->count()
+        );
+
+        $this->authenticate('tree_admin');
+        $adminMassService = $this->getInjectableFactory()->create(Service::class);
+
+        $moveRes = $adminMassService->process(
+            DocumentFolder::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(DocumentFolder::ENTITY_TYPE, [$nodeA->getId()])),
+            (object) ['parentId' => $newRoot->getId()]
+        );
+        $this->assertSame(1, $moveRes->getResult()->getCount());
+
+        // Old ancestor paths (Root, A) and (Root, B) must be gone!
+        $this->assertSame(
+            0,
+            $pathRepo->where(['ascendorId' => $root->getId(), 'descendorId' => $nodeA->getId()])->count()
+        );
+        $this->assertSame(
+            0,
+            $pathRepo->where(['ascendorId' => $root->getId(), 'descendorId' => $nodeB->getId()])->count(),
+            'Reparenting non-leaf folder A must delete stale (Root, B) closure path.'
+        );
+        // New ancestor paths and internal subtree paths must exist.
+        $this->assertSame(
+            1,
+            $pathRepo->where(['ascendorId' => $newRoot->getId(), 'descendorId' => $nodeA->getId()])->count()
+        );
+        $this->assertSame(
+            1,
+            $pathRepo->where(['ascendorId' => $newRoot->getId(), 'descendorId' => $nodeB->getId()])->count()
+        );
+        $this->assertSame(
+            1,
+            $pathRepo->where(['ascendorId' => $nodeA->getId(), 'descendorId' => $nodeB->getId()])->count()
+        );
+
+        // Moving A back under Root must succeed cleanly with zero duplicate-key errors.
+        $moveBackRes = $adminMassService->process(
+            DocumentFolder::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(DocumentFolder::ENTITY_TYPE, [$nodeA->getId()])),
+            (object) ['parentId' => $root->getId()]
+        );
+        $this->assertSame(1, $moveBackRes->getResult()->getCount());
+        $this->assertSame(
+            0,
+            $pathRepo->where(['ascendorId' => $newRoot->getId(), 'descendorId' => $nodeB->getId()])->count()
+        );
+        $this->assertSame(
+            1,
+            $pathRepo->where(['ascendorId' => $root->getId(), 'descendorId' => $nodeB->getId()])->count()
+        );
+
+        // 2. User1 cannot reparent Team1 folder under Team2 folder (READ-only parent) via single update or MassUpdate,
+        //    and cannot delete Team1 folder containing User2's unreadable Document via single delete or MassDelete.
+        $folderT1 = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            'name' => 'Team1 Folder',
+            'teamsIds' => [$team1->getId()],
+        ]);
+        $folderT2 = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            'name' => 'Team2 ReadOnly Folder',
+            'teamsIds' => [$team2->getId()],
+        ]);
+        $user2Doc = $em->createEntity(Document::ENTITY_TYPE, [
+            'name' => 'User2 Private Doc',
+            'folderId' => $folderT1->getId(),
+            'assignedUserId' => $user2->getId(),
+            'createdById' => $user2->getId(),
+        ]);
+
+        $this->authenticate('tree_user_1');
+        $user1RecordService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->get(DocumentFolder::ENTITY_TYPE);
+        $user1MassService = $this->getInjectableFactory()->create(Service::class);
+
+        $threwUpdateParentAcl = false;
+        try {
+            $user1RecordService->update($folderT1->getId(), (object) ['parentId' => $folderT2->getId()]);
+        } catch (Forbidden) {
+            $threwUpdateParentAcl = true;
+        }
+        $this->assertTrue($threwUpdateParentAcl, 'Moving folder under read-only parent must throw Forbidden.');
+
+        $massMoveAclRes = $user1MassService->process(
+            DocumentFolder::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(DocumentFolder::ENTITY_TYPE, [$folderT1->getId()])),
+            (object) ['parentId' => $folderT2->getId()]
+        );
+        $this->assertSame(0, $massMoveAclRes->getResult()->getCount());
+        $em->refreshEntity($folderT1);
+        $this->assertNull($folderT1->get('parentId'));
+
+        $threwDeleteNonEmpty = false;
+        try {
+            $user1RecordService->delete($folderT1->getId());
+        } catch (Forbidden) {
+            $threwDeleteNonEmpty = true;
+        }
+        $this->assertTrue(
+            $threwDeleteNonEmpty,
+            'Deleting folder containing another user\'s unreadable Document must throw Forbidden.'
+        );
+
+        $massDelNonEmptyRes = $user1MassService->process(
+            DocumentFolder::ENTITY_TYPE,
+            'delete',
+            ServiceParams::create(MassActionParams::createWithIds(DocumentFolder::ENTITY_TYPE, [$folderT1->getId()])),
+            (object) []
+        );
+        $this->assertSame(0, $massDelNonEmptyRes->getResult()->getCount());
+        $this->assertNotNull($em->getEntityById(DocumentFolder::ENTITY_TYPE, $folderT1->getId()));
+        $em->refreshEntity($user2Doc);
+        $this->assertSame($folderT1->getId(), $user2Doc->get('folderId'));
+
+        // 3. Real MariaDB 2-connection FOR UPDATE NOWAIT proof that CategoryTree::save() eagerly executes FOR UPDATE.
+        $dbParams = $this->getContainer()->get('config')->get('database');
+        $dsn = sprintf(
+            'mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4',
+            $dbParams['host'],
+            $dbParams['port'] ?? 3306,
+            $dbParams['dbname']
+        );
+        $secondPdo = new PDO($dsn, $dbParams['user'], $dbParams['password'], [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        ]);
+
+        $txManager = $em->getTransactionManager();
+        $txManager->start();
+        $lockBlockedSecondConn = false;
+
+        try {
+            $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+                'name' => 'Locked Child Under NewRoot',
+                'parentId' => $newRoot->getId(),
+            ]);
+
+            $secondPdo->beginTransaction();
+            try {
+                $stmt = $secondPdo->prepare(
+                    'SELECT id FROM document_folder_path WHERE descendor_id = :id FOR UPDATE NOWAIT'
+                );
+                $stmt->execute([':id' => $newRoot->getId()]);
+                $stmt->fetchAll();
+            } catch (PDOException) {
+                $lockBlockedSecondConn = true;
+            } finally {
+                if ($secondPdo->inTransaction()) {
+                    $secondPdo->rollBack();
+                }
+            }
+        } finally {
+            $txManager->rollback();
+        }
+
+        $this->assertTrue(
+            $lockBlockedSecondConn,
+            'CategoryTree::save() must eagerly execute SELECT ... FOR UPDATE locking parent closure rows.'
         );
     }
 }

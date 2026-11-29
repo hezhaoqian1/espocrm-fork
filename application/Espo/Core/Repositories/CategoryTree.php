@@ -54,8 +54,23 @@ class CategoryTree extends Database
         $this->entityManager
             ->getTransactionManager()
             ->run(function () use ($entity, $options) {
+                $parentId = $entity->get(self::ATTR_PARENT_ID);
+                $lockIds = [];
+
                 if (!$entity->isNew() && $entity->isAttributeChanged(self::ATTR_PARENT_ID)) {
-                    $this->lockPathEntries($entity);
+                    $lockIds[] = $entity->getId();
+                }
+
+                if (
+                    ($entity->isNew() || $entity->isAttributeChanged(self::ATTR_PARENT_ID)) &&
+                    is_string($parentId) &&
+                    $parentId !== ''
+                ) {
+                    $lockIds[] = $parentId;
+                }
+
+                if ($lockIds !== []) {
+                    $this->lockPathEntries($lockIds);
                 }
 
                 parent::save($entity, $options);
@@ -70,26 +85,39 @@ class CategoryTree extends Database
         $this->entityManager
             ->getTransactionManager()
             ->run(function () use ($entity, $options) {
-                $this->lockPathEntries($entity);
+                $this->lockPathEntries([$entity->getId()]);
 
                 parent::remove($entity, $options);
             });
     }
 
-    private function lockPathEntries(Entity $entity): void
+    /**
+     * @param string[] $idList
+     */
+    private function lockPathEntries(array $idList): void
     {
-        $this->entityManager
-            ->getRDBRepository($this->getPathEntityType())
-            ->sth()
-            ->select(Attribute::ID)
+        $idList = array_values(array_unique($idList));
+
+        if ($idList === []) {
+            return;
+        }
+
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from($this->getPathEntityType())
+            ->select([Attribute::ID])
             ->where([
                 'OR' => [
-                    self::PATH_ATTR_ASCENDOR_ID => $entity->getId(),
-                    self::PATH_ATTR_DESCENDOR_ID => $entity->getId(),
-                ]
+                    self::PATH_ATTR_ASCENDOR_ID => $idList,
+                    self::PATH_ATTR_DESCENDOR_ID => $idList,
+                ],
             ])
+            ->order(Attribute::ID)
             ->forUpdate()
-            ->find();
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($query)->fetchAll();
     }
 
     protected function beforeSave(Entity $entity, array $options = [])
@@ -183,12 +211,12 @@ class CategoryTree extends Database
                 $pathEntityType,
                 'x',
                 [
-                    'x.ascendorId:' => 'd.descendorId',
+                    'x.ascendorId:' => 'd.ascendorId',
                     'x.descendorId:' => 'a.ascendorId',
                 ]
             )
             ->where([
-                'd.descendorId' => $entity->getId(),
+                'd.ascendorId' => $entity->getId(),
                 'x.ascendorId' => null,
             ])
             ->build();
