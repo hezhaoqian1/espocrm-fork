@@ -3354,6 +3354,136 @@ class ImportTest extends BaseTestCase
         $this->assertNotNull($this->findAccount('NonStringAttrAcc'));
     }
 
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testExportErrorsPreservesLogicalRowsAcrossMultilineAndCrEndings(): void
+    {
+        $this->createImportUser();
+
+        /** @var FileStorageManager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+        $service = $this->getInjectableFactory()->create(ImportService::class);
+        $em = $this->getEntityManager();
+
+        $exportErrorsContent = function (Result $result) use ($service, $em, $fileStorageManager): string {
+            $importId = $result->getId();
+            $this->assertNotNull($importId);
+
+            $exportAttachmentId = $service->exportErrors($importId);
+            $this->assertNotNull($exportAttachmentId);
+
+            $exportAttachment = $em->getRDBRepositoryByClass(Attachment::class)->getById($exportAttachmentId);
+            $this->assertNotNull($exportAttachment);
+
+            return $fileStorageManager->getContents($exportAttachment);
+        };
+
+        // 1. Multi-line quoted cell BEFORE an error row must not shift seek or leak prior valid record.
+        $csvMultilineCell =
+            "name,description,website\n" .
+            "\"Acme\",\"Line 1\nLine 2\",https://example.com\n" .
+            "Bad Row,Desc,not a url\n";
+
+        $res1 = $this->runAccountImport($csvMultilineCell, ['name', 'description', 'website']);
+        $this->assertEquals(1, $res1->getCountCreated());
+        $this->assertEquals(1, $res1->getCountError());
+        $this->assertEquals(
+            "name,description,website\nBad Row,Desc,not a url\n",
+            $exportErrorsContent($res1)
+        );
+
+        // 2. Multi-line quoted header must be exported intact along with the failed row.
+        $csvMultilineHeader =
+            "\"Account\nName\",website\n" .
+            "Bad Header Row,not a url\n";
+
+        $res2 = $this->runAccountImport($csvMultilineHeader, ['name', 'website']);
+        $this->assertEquals(0, $res2->getCountCreated());
+        $this->assertEquals(1, $res2->getCountError());
+        $this->assertEquals(
+            "\"Account\nName\",website\nBad Header Row,not a url\n",
+            $exportErrorsContent($res2)
+        );
+
+        // 3. Classic CR (\r) line endings must export ONLY header + failed row (never leak valid rows).
+        $csvCr =
+            "name,website\r" .
+            "GoodCr,https://example.com\r" .
+            "BadCr,not a url\r";
+
+        $res3 = $this->runAccountImport($csvCr, ['name', 'website']);
+        $this->assertEquals(1, $res3->getCountCreated());
+        $this->assertEquals(1, $res3->getCountError());
+        $this->assertEquals(
+            "name,website\nBadCr,not a url\n",
+            $exportErrorsContent($res3)
+        );
+
+        // 4. Error row itself containing a newline inside a quoted field must be exported complete.
+        $csvMultilineErrorRow =
+            "name,description,website\n" .
+            "\"Bad\nName\",\"Error\nDetail\",not a url";
+
+        $res4 = $this->runAccountImport($csvMultilineErrorRow, ['name', 'description', 'website']);
+        $this->assertEquals(0, $res4->getCountCreated());
+        $this->assertEquals(1, $res4->getCountError());
+        $this->assertEquals(
+            "name,description,website\n\"Bad\nName\",\"Error\nDetail\",not a url\n",
+            $exportErrorsContent($res4)
+        );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testCsvExportAndReimportRoundTripWithNulBeforeQuote(): void
+    {
+        $em = $this->getEntityManager();
+
+        $source = $em->getRDBRepositoryByClass(Account::class)->getNew();
+        $source->setMultiple([
+            'name' => "Acme\0\",Injected",
+            'billingAddressCity' => 'Berlin',
+        ]);
+        $em->saveEntity($source);
+
+        $exportResult = $this->getInjectableFactory()
+            ->create(ExportFactory::class)
+            ->create()
+            ->setParams(
+                ExportParams::create(Account::ENTITY_TYPE)
+                    ->withFormat('csv')
+                    ->withAttributeList(['name', 'billingAddressCity'])
+            )
+            ->run();
+
+        $exportAttachment = $em->getRDBRepositoryByClass(Attachment::class)
+            ->getById($exportResult->getAttachmentId());
+        $this->assertNotNull($exportAttachment);
+
+        /** @var FileStorageManager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+        $exportedCsv = $fileStorageManager->getContents($exportAttachment);
+
+        $this->assertSame(
+            "name,billingAddressCity\n\"Acme\0\"\",Injected\",Berlin\n",
+            $exportedCsv
+        );
+
+        $em->removeEntity($source);
+
+        $this->createImportUser();
+
+        $importResult = $this->runAccountImport($exportedCsv, ['name', 'billingAddressCity']);
+        $this->assertEquals(1, $importResult->getCountCreated());
+        $this->assertEquals(0, $importResult->getCountError());
+
+        $reimported = $this->findAccount("Acme\0\",Injected");
+        $this->assertNotNull($reimported);
+        $this->assertEquals('Berlin', $reimported->get('billingAddressCity'));
+    }
+
     private function findAccount(string $name): ?Account
     {
         return $this->getEntityManager()

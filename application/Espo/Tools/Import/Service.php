@@ -54,7 +54,6 @@ use Espo\Entities\Import as ImportEntity;
 use Espo\Entities\Attachment;
 
 use DateTime;
-use SplFileObject;
 use RuntimeException;
 
 class Service
@@ -478,9 +477,27 @@ class Service
             throw new RuntimeException("No import attachment.");
         }
 
-        $filePath = $this->fileStorageManager->getLocalFilePath($importAttachment);
+        $rawContents = $this->fileStorageManager->getContents($importAttachment);
+        $contentsPrepared = CsvRowReader::prepareContents($rawContents);
 
-        $file = new SplFileObject($filePath);
+        $importParams = $import->getParams();
+        $delimiter = CsvRowReader::resolveDelimiter($importParams);
+        $enclosure = CsvRowReader::resolveEnclosure($importParams);
+
+        if (strlen($delimiter) !== 1 || $delimiter === "\n" || $delimiter === "\r") {
+            $delimiter = CsvRowReader::DEFAULT_DELIMITER;
+        }
+
+        if (
+            strlen($enclosure) !== 1 ||
+            $enclosure === "\n" ||
+            $enclosure === "\r" ||
+            $enclosure === $delimiter
+        ) {
+            $enclosure = $delimiter === CsvRowReader::DEFAULT_TEXT_QUALIFIER ?
+                "'" :
+                CsvRowReader::DEFAULT_TEXT_QUALIFIER;
+        }
 
         $resource = fopen('php://temp', 'w+');
 
@@ -499,30 +516,49 @@ class Service
             ->order('rowIndex')
             ->find();
 
-        if ($import->getParams()->headerRow()) {
-            $file->seek(0);
-
-            /** @var string|false $line */
-            $line = $file->current();
-
-            if ($line === false) {
-                throw new RuntimeException();
-            }
-
-            $stream->write($line);
-        }
+        $errorRowIndexMap = [];
+        $maxErrorRowIndex = -1;
 
         foreach ($errorList as $error) {
-            $file->seek($error->getRowIndex());
+            $idx = $error->getRowIndex();
+            $errorRowIndexMap[$idx] = true;
 
-            /** @var string|false $line */
-            $line = $file->current();
+            if ($idx > $maxErrorRowIndex) {
+                $maxErrorRowIndex = $idx;
+            }
+        }
 
-            if ($line === false) {
-                throw new RuntimeException();
+        $hasHeader = $importParams->headerRow();
+        $offset = 0;
+        $contentsLength = strlen($contentsPrepared);
+        $rowIndex = -1;
+
+        while (
+            ($rawRecord = CsvRowReader::readRawRecord(
+                $contentsPrepared,
+                $offset,
+                $contentsLength,
+                $delimiter,
+                $enclosure
+            )) !== null
+        ) {
+            $rowIndex++;
+
+            $shouldWrite =
+                ($hasHeader && $rowIndex === 0) ||
+                isset($errorRowIndexMap[$rowIndex]);
+
+            if ($shouldWrite) {
+                if (!str_ends_with($rawRecord, "\n")) {
+                    $rawRecord .= "\n";
+                }
+
+                $stream->write($rawRecord);
             }
 
-            $stream->write($line);
+            if ($rowIndex >= $maxErrorRowIndex) {
+                break;
+            }
         }
 
         $name = 'Errors_' . substr($importAttachment->getName() ?? '', 0, -4) . '.csv';

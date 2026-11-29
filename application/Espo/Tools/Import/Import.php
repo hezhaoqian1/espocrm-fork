@@ -84,8 +84,6 @@ use PDOException;
 
 class Import
 {
-    private const string DEFAULT_DELIMITER = ',';
-    private const string DEFAULT_TEXT_QUALIFIER = '"';
     private const string DEFAULT_ACTION = Params::ACTION_CREATE;
     private const string DEFAULT_DECIMAL_MARK = '.';
     private const string DEFAULT_DATE_FORMAT = 'YYYY-MM-DD';
@@ -333,19 +331,22 @@ class Import
         try {
             $i = -1;
 
-            $contentsPrepared = str_replace(["\r\n", "\r"], "\n", $contents);
-
-            if (str_starts_with($contentsPrepared, "\xEF\xBB\xBF")) {
-                $contentsPrepared = substr($contentsPrepared, 3);
-            }
+            $contentsPrepared = CsvRowReader::prepareContents($contents);
 
             $offset = 0;
             $contentsLength = strlen($contentsPrepared);
 
             $errorIndex = $params->headerRow() ? 1 : 0;
 
+            if ($startFromIndex !== null) {
+                $errorIndex += $this->entityManager
+                    ->getRDBRepositoryByClass(ImportError::class)
+                    ->where(['importId' => $import->getId()])
+                    ->count();
+            }
+
             while (
-                ($row = $this->readCsvRow(
+                ($row = CsvRowReader::readRow(
                     $contentsPrepared,
                     $offset,
                     $contentsLength,
@@ -1198,95 +1199,6 @@ class Import
     }
 
     /**
-     * @return ?string[]
-     */
-    private function readCsvRow(
-        string $contents,
-        int &$offset,
-        int $length,
-        string $separator,
-        string $enclosure,
-    ): ?array {
-
-        if ($offset >= $length) {
-            return null;
-        }
-
-        $row = [];
-        $stopChars = $separator . "\n";
-
-        while (true) {
-            if ($offset >= $length) {
-                $row[] = '';
-
-                return $row;
-            }
-
-            if ($contents[$offset] === $enclosure) {
-                $offset++;
-                $field = '';
-
-                while ($offset < $length) {
-                    $pos = strpos($contents, $enclosure, $offset);
-
-                    if ($pos === false) {
-                        $field .= substr($contents, $offset);
-                        $offset = $length;
-
-                        break;
-                    }
-
-                    if ($pos > $offset) {
-                        $field .= substr($contents, $offset, $pos - $offset);
-                    }
-
-                    $offset = $pos + 1;
-
-                    if ($offset < $length && $contents[$offset] === $enclosure) {
-                        $field .= $enclosure;
-                        $offset++;
-
-                        continue;
-                    }
-
-                    break;
-                }
-
-                if (
-                    $offset < $length &&
-                    $contents[$offset] !== $separator &&
-                    $contents[$offset] !== "\n"
-                ) {
-                    $span = strcspn($contents, $stopChars, $offset);
-
-                    if ($span > 0) {
-                        $field .= substr($contents, $offset, $span);
-                        $offset += $span;
-                    }
-                }
-
-                $row[] = $field;
-            } else {
-                $span = strcspn($contents, $stopChars, $offset);
-                $row[] = $span === 0 ? '' : substr($contents, $offset, $span);
-                $offset += $span;
-            }
-
-            if ($offset < $length && $contents[$offset] === $separator) {
-                $offset++;
-
-                continue;
-            }
-
-            if ($offset < $length && $contents[$offset] === "\n") {
-                $offset++;
-            }
-
-            return $row;
-        }
-    }
-
-    /**
      * @param string[] $row
      */
     private function isEmptyRow(array $row): bool
@@ -2123,24 +2035,12 @@ class Import
 
     private function prepareDelimiter(Params $params): string
     {
-        $delimiter = str_replace('\t', "\t", $params->getDelimiter() ?? self::DEFAULT_DELIMITER);
-
-        if ($delimiter === '') {
-            return self::DEFAULT_DELIMITER;
-        }
-
-        return $delimiter;
+        return CsvRowReader::resolveDelimiter($params);
     }
 
     private function prepareEnclosure(Params $params): string
     {
-        $enclosure = $params->getTextQualifier() ?? self::DEFAULT_TEXT_QUALIFIER;
-
-        if ($enclosure === '') {
-            return self::DEFAULT_TEXT_QUALIFIER;
-        }
-
-        return $enclosure;
+        return CsvRowReader::resolveEnclosure($params);
     }
 
     /**

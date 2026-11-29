@@ -83,4 +83,33 @@ class ProcessorTest extends TestCase
             (string) $stream
         );
     }
+
+    public function testProcessUsesRfc4180EmptyEscapeForNulFollowedByQuote(): void
+    {
+        $config = $this->createMock(Config::class);
+        $config->method('get')->with('exportDelimiter')->willReturn(',');
+
+        $preferences = $this->createMock(Preferences::class);
+        $preferences->method('get')->with('exportDelimiter')->willReturn(null);
+
+        $entity = $this->createMock(Entity::class);
+        $entity->method('get')->willReturnMap([
+            ['name', "Acme\0\",Injected"],
+            ['billingAddressCity', 'Berlin'],
+        ]);
+
+        $collection = $this->createMock(Collection::class);
+        $collection->method('getIterator')->willReturn(new ArrayIterator([$entity]));
+
+        $params = new Params('export.csv', ['name', 'billingAddressCity'], null);
+
+        $processor = new Processor($config, $preferences);
+        $stream = $processor->process($params, $collection);
+
+        // Strict RFC 4180 must double the quote even after NUL byte (escape = '').
+        $this->assertSame(
+            "name,billingAddressCity\n\"Acme\0\"\",Injected\",Berlin\n",
+            (string) $stream
+        );
+    }
 }
