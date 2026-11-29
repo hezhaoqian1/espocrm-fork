@@ -224,10 +224,12 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             "SELECT COUNT(*) FROM stream_subscription WHERE entity_type = 'Task' AND entity_id = '$taskId'"
         ));
 
-        // Soft-delete preserves junction and note/attachment rows for `restoreDeleted()` reversibility,
-        // while ORM relations and lookups MUST expose ZERO ghost links to the soft-deleted Account.
+        // Soft-delete preserves non-BUG-09 junction and note/attachment rows for `restoreDeleted()` reversibility,
+        // while `account_contact` may either remain `deleted = 0` (stock 10.1.4) or transition to `deleted = 1`
+        // if an ORM-based BUG-09 fix clears `Contact.accountId` (triggering `Hooks\Contact\Accounts::afterSave()`).
+        // In all cases, ORM relations and lookups MUST expose ZERO ghost links to the soft-deleted Account.
         $this->assertSame(1, $this->queryCount(
-            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId' AND contact_id = '$contactId' AND deleted = 0"
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId' AND contact_id = '$contactId' AND deleted IN (0, 1)"
         ));
         $this->assertSame(1, $this->queryCount(
             "SELECT COUNT(*) FROM entity_team WHERE entity_type = 'Account' AND entity_id = '$accountId' AND team_id = '$teamId' AND deleted = 0"

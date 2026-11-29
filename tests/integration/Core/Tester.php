@@ -258,15 +258,22 @@ class Tester
         return $data;
     }
 
-    private function setLastModifiedTime($time): void
+    private function setLastModifiedTime($time, ?string $buildToken = null): void
     {
         $configData = $this->getTestConfigData();
 
-        if (array_key_exists('lastModifiedTime', $configData) && $configData['lastModifiedTime'] === $time) {
+        $sameTime = array_key_exists('lastModifiedTime', $configData) && $configData['lastModifiedTime'] === $time;
+        $sameToken = $buildToken === null
+            || (array_key_exists('lastBuildToken', $configData) && $configData['lastBuildToken'] === $buildToken);
+
+        if ($sameTime && $sameToken) {
             return;
         }
 
         $configData['lastModifiedTime'] = $time;
+        if ($buildToken !== null) {
+            $configData['lastBuildToken'] = $buildToken;
+        }
 
         (new FileManager())->putPhpContents($this->configPath, $configData);
     }
@@ -490,19 +497,32 @@ class Tester
         }
     }
 
+    private function computeBuildFreshnessToken(string $latestEspoDir): string
+    {
+        $appPath = $latestEspoDir . '/application';
+        $metaPath = $latestEspoDir . '/.qa-build-meta.json';
+
+        clearstatcache(true, $appPath);
+        clearstatcache(true, $metaPath);
+
+        $appMtime = file_exists($appPath) ? (string) filemtime($appPath) : '0';
+        $metaHash = is_file($metaPath) ? (string) (@hash_file('sha256', $metaPath) ?: 'unreadable') : 'none';
+
+        return $appMtime . '|' . $metaHash;
+    }
+
     /**
      * @param array<string, mixed> $configData
      */
     private function buildCleanSnapshotKey(string $latestEspoDir, array $configData): string
     {
-        $appPath = $latestEspoDir . '/application';
-        $appMtime = file_exists($appPath) ? (string) filemtime($appPath) : '0';
+        $buildToken = $this->computeBuildFreshnessToken($latestEspoDir);
 
         $normalizedConfig = $configData;
-        unset($normalizedConfig['lastModifiedTime']);
+        unset($normalizedConfig['lastModifiedTime'], $normalizedConfig['lastBuildToken']);
         ksort($normalizedConfig);
 
-        return hash('sha256', $this->installPath . '|' . $latestEspoDir . '|' . $appMtime . '|' . json_encode($normalizedConfig));
+        return hash('sha256', $this->installPath . '|' . $latestEspoDir . '|' . $buildToken . '|' . json_encode($normalizedConfig));
     }
 
     /**
@@ -681,16 +701,19 @@ class Tester
 
         if (file_exists($latestEspoDir . '/application')) {
             $modifiedTime = filemtime($latestEspoDir . '/application');
+            $buildToken = $this->computeBuildFreshnessToken($latestEspoDir);
 
             if (
                 !$this->getParam('fullReset') &&
                 isset($configData['lastModifiedTime']) &&
-                $configData['lastModifiedTime'] == $modifiedTime
+                $configData['lastModifiedTime'] == $modifiedTime &&
+                isset($configData['lastBuildToken']) &&
+                $configData['lastBuildToken'] === $buildToken
             ) {
                 $fullReset = false;
             }
 
-            $this->setLastModifiedTime($modifiedTime);
+            $this->setLastModifiedTime($modifiedTime, $buildToken);
         }
 
         if ($fullReset) {

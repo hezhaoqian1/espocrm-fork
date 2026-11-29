@@ -40,6 +40,7 @@ $options = getopt('', [
     'db-port:',
     'db-user:',
     'db-password:',
+    'no-db-password',
     'tools-root:',
 ]);
 
@@ -64,6 +65,11 @@ $mariaToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'mariadb';
 $dbPassword = '';
 if (isset($options['db-password']) && is_string($options['db-password'])) {
     $dbPassword = $options['db-password'];
+} elseif (
+    array_key_exists('no-db-password', $options)
+    || (isset($argv) && in_array('--db-password=', $argv, true))
+) {
+    $dbPassword = '';
 } elseif (getenv('ESPO_QA_DB_PASSWORD') !== false) {
     $dbPassword = (string) getenv('ESPO_QA_DB_PASSWORD');
 } elseif (getenv('MYSQL_PWD') !== false) {
@@ -99,7 +105,7 @@ function parseIniBytes(string $raw): ?int
 }
 
 $phpIniPath = php_ini_loaded_file();
-$iniLabel = is_string($phpIniPath) && $phpIniPath !== '' ? $phpIniPath : 'php.ini';
+$iniLabel = is_string($phpIniPath) ? $phpIniPath : 'php.ini';
 
 $checks = [];
 
@@ -130,8 +136,9 @@ $checks[] = [
 ];
 
 // 2. Required PHP Extensions
-// Aligns with composer.json, systemConfig.php, pdo_mysql, plus composer.lock hard requirements
-// (ext-sodium via lcobucci/jwt, ext-sockets via php-amqplib, ext-xmlwriter via phpspreadsheet/phpunit) and ext-fileinfo.
+// Aligns with composer.json, systemConfig.php, pdo_mysql, plus ALL non-provided composer.lock hard requirements
+// (ext-sodium, ext-sockets, ext-xmlwriter, ext-xmlreader, ext-simplexml, ext-libxml, ext-zlib, ext-filter,
+// ext-phar, ext-tokenizer, ext-hash) and ext-fileinfo.
 $requiredExtensions = [
     'json',
     'openssl',
@@ -150,6 +157,14 @@ $requiredExtensions = [
     'fileinfo',
     'sockets',
     'xmlwriter',
+    'xmlreader',
+    'simplexml',
+    'libxml',
+    'zlib',
+    'filter',
+    'phar',
+    'tokenizer',
+    'hash',
 ];
 
 $missingRequired = [];
@@ -211,6 +226,7 @@ $checks[] = [
 $requiredProcFunctions = ['proc_open', 'proc_close', 'proc_get_status', 'proc_terminate'];
 $missingProcFunctions = [];
 foreach ($requiredProcFunctions as $fn) {
+    /** @phpstan-ignore function.alreadyNarrowedType */
     if (!function_exists($fn)) {
         $missingProcFunctions[] = $fn;
     }
@@ -338,7 +354,7 @@ if ($checkLiveDb) {
                 'TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()) AS tz_offset_sec, ' .
                 '@@character_set_server AS cs, @@collation_server AS col'
             );
-            $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
+            $row = $stmt !== false ? ($stmt->fetch(PDO::FETCH_ASSOC) ?: []) : [];
             $verRaw = (string) ($row['ver'] ?? '');
             $tz = (string) ($row['tz'] ?? '');
             $globalTz = (string) ($row['global_tz'] ?? '');
@@ -438,7 +454,7 @@ $payload = [
     'ok' => !$hasFail,
     'phpVersion' => PHP_VERSION,
     'phpBinary' => PHP_BINARY,
-    'phpIniPath' => is_string($phpIniPath) && $phpIniPath !== '' ? $phpIniPath : null,
+    'phpIniPath' => is_string($phpIniPath) ? $phpIniPath : null,
     'sapi' => PHP_SAPI,
     'database' => $dbInfo,
     'checks' => $checks,

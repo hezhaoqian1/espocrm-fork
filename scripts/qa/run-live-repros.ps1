@@ -154,6 +154,73 @@ function Test-QaApplicationNewerThanPackage {
     return (Test-QaBuildPackageStale -RepoRootPath $RepoRootPath -PackageDirPath $PackageDirPath)
 }
 
+function Test-LiveReproSkipBuildPackageValid {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageDir,
+        [Parameter(Mandatory = $true)][string]$CurrentHeadSha
+    )
+
+    $metaPath = Join-Path $PackageDir '.qa-build-meta.json'
+    if (-not (Test-Path -LiteralPath $metaPath -PathType Leaf)) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = "Missing '.qa-build-meta.json' in '$PackageDir' — cannot verify package HEAD matches '$CurrentHeadSha'."
+        }
+    }
+    try {
+        $meta = Get-Content -LiteralPath $metaPath -Raw | ConvertFrom-Json
+    }
+    catch {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = "Unreadable '.qa-build-meta.json' in '$PackageDir': $($_.Exception.Message)"
+        }
+    }
+
+    if ($null -eq $meta) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = "Empty or null '.qa-build-meta.json' in '$PackageDir'."
+        }
+    }
+
+    $metaHeadProp = $meta.PSObject.Properties['headSha']
+    $metaHead = if ($null -ne $metaHeadProp -and $null -ne $metaHeadProp.Value) { [string]$metaHeadProp.Value } else { '' }
+    if ([string]::IsNullOrWhiteSpace($metaHead) -or $metaHead -ine $CurrentHeadSha) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = "Package HEAD '$metaHead' does not match current HEAD '$CurrentHeadSha'."
+        }
+    }
+
+    $overlayProp = $meta.PSObject.Properties['isOverlay']
+    if ($null -ne $overlayProp -and [bool]$overlayProp.Value) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = 'Package is marked as an overlay build (isOverlay=true).'
+        }
+    }
+
+    $dirtyProp = $meta.PSObject.Properties['dirtyAppInstall']
+    if ($null -eq $dirtyProp -or $null -eq $dirtyProp.Value) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = "Manifest '.qa-build-meta.json' is missing required 'dirtyAppInstall' field."
+        }
+    }
+    if ([bool]$dirtyProp.Value) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = 'Package was built from a dirty working tree (dirtyAppInstall=true).'
+        }
+    }
+
+    return [PSCustomObject]@{
+        Valid  = $true
+        Reason = ''
+    }
+}
+
 function Export-LiveReproGitBlob {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRootPath,
@@ -274,6 +341,21 @@ try {
         Build-QaEspoPackage -RepoRoot $repoRoot -DestinationDir $packageDir -Force | Out-Null
     }
     elseif ($SkipBuild) {
+        if (-not [string]::IsNullOrWhiteSpace($TargetRef)) {
+            $prevNativeHead = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $curHeadFull = ((& git -C $repoRoot rev-parse --verify 'HEAD^{commit}' 2>&1) -join '').Trim()
+                if ($LASTEXITCODE -ne 0) { throw "Failed to resolve HEAD: $curHeadFull" }
+            }
+            finally {
+                $PSNativeCommandUseErrorActionPreference = $prevNativeHead
+            }
+            $skipCheck = Test-LiveReproSkipBuildPackageValid -PackageDir $packageDir -CurrentHeadSha $curHeadFull
+            if (-not $skipCheck.Valid) {
+                throw "Refusing -SkipBuild with -TargetRef '$TargetRef': $($skipCheck.Reason) Omit -SkipBuild or pass -RebuildPackage to rebuild build/EspoCRM-$espoVersion cleanly."
+            }
+        }
         Write-Host "[BUILD] Reusing existing package at $packageDir (-SkipBuild)." -ForegroundColor Yellow
     }
     elseif (Test-QaApplicationNewerThanPackage -RepoRootPath $repoRoot -PackageDirPath $packageDir) {

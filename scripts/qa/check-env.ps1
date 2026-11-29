@@ -117,11 +117,16 @@ else {
         $phpArgs.Add("--db-host=$DbHost")
         $phpArgs.Add("--db-port=$DbPort")
         $phpArgs.Add("--db-user=$DbUser")
+        if ([string]::IsNullOrEmpty($DbPassword)) {
+            $phpArgs.Add('--no-db-password')
+        }
     }
 
     $prevDbPwd = $env:ESPO_QA_DB_PASSWORD
+    $prevMysqlPwd = $env:MYSQL_PWD
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     try {
+        Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
         if (-not [string]::IsNullOrEmpty($DbPassword)) {
             $env:ESPO_QA_DB_PASSWORD = $DbPassword
         }
@@ -143,6 +148,12 @@ else {
         }
         else {
             $env:ESPO_QA_DB_PASSWORD = $prevDbPwd
+        }
+        if ($null -eq $prevMysqlPwd) {
+            Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:MYSQL_PWD = $prevMysqlPwd
         }
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
     }

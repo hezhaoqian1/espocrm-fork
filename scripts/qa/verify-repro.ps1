@@ -320,6 +320,9 @@ $managedIntegrationConfig = $false
 $envKeysToSave = @(
     'PATH',
     'ESPO_QA_OVERRIDE_APP_DIR',
+    'TEST_INSTALL_PATH',
+    'TEST_CONFIG_PATH',
+    'MYSQL_PWD',
     'TEST_DATABASE_PLATFORM',
     'TEST_DATABASE_CHARSET',
     'TEST_DATABASE_HOST',
@@ -416,6 +419,11 @@ function Invoke-ReproPhpUnit {
 }
 
 try {
+    # Immediately isolate ambient shell env vars before any DB or Tester operations
+    Remove-Item Env:TEST_INSTALL_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:TEST_CONFIG_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
+
     # Recover any leftover HEAD backup from an interrupted verify-repro/verify-change run BEFORE checking/building package
     $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $espoVersion
     if ($recovery.Recovered) {
