@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.3
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [string]$BaseRef = 'HEAD~1',
@@ -53,12 +53,6 @@ if ($TestDbName -notmatch '^[A-Za-z0-9_]+$') {
 }
 if ($ReproDbName -notmatch '^[A-Za-z0-9_]+$') {
     throw "Invalid -ReproDbName '$ReproDbName': only [A-Za-z0-9_] allowed."
-}
-if ($DbHost -notmatch '^[A-Za-z0-9.\-]+$') {
-    throw "Invalid -DbHost '$DbHost'."
-}
-if (-not $UseExistingDb -and $DbHost -ne '127.0.0.1') {
-    throw "Isolated QA MariaDB binds 127.0.0.1; pass -UseExistingDb to target DbHost='$DbHost'."
 }
 
 $knownLiveBugIds = @(
@@ -131,6 +125,8 @@ if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
 }
 
 . (Join-Path $PSScriptRoot 'common.ps1')
+
+$DbHost = Resolve-QaManagedDbHost -DbHost $DbHost -UseExistingDb:$UseExistingDb
 
 $repoRoot = Get-QaRepoRoot
 $defaults = Get-QaDefaults -DbPort $DbPort
@@ -538,6 +534,91 @@ function Initialize-VcUnitWorkDir {
                 Export-VcGitBlob -GitSpec "${effectiveTestRef}:${urel}" -DestinationPath $udest
             }
         }
+    }
+
+    # Scrub any uncommitted tracked edits or untracked local files copied from the working tree
+    # so ref-isolated unit runs never get contaminated by dirty local workspace changes.
+    $dirtyStatusLines = Invoke-VcGit -GitArgs @('status', '--porcelain=v1', '-uall', '--', 'tests/unit/', 'tests/integration/testClasses/', 'phpunit.xml')
+    foreach ($dl in $dirtyStatusLines) {
+        if ([string]::IsNullOrWhiteSpace($dl) -or $dl.Length -lt 4) { continue }
+        $rawPath = $dl.Substring(3).Trim()
+        $candidatePaths = [System.Collections.Generic.List[string]]::new()
+        if ($rawPath -match '^(.+?)\s+->\s+(.+)$') {
+            $candidatePaths.Add($Matches[1].Trim().Trim('"').Replace('\', '/'))
+            $candidatePaths.Add($Matches[2].Trim().Trim('"').Replace('\', '/'))
+        }
+        else {
+            $candidatePaths.Add($rawPath.Trim('"').Replace('\', '/'))
+        }
+        foreach ($drel in $candidatePaths) {
+            if ([string]::IsNullOrWhiteSpace($drel)) { continue }
+            if (
+                -not [string]::IsNullOrWhiteSpace($preserveNorm) -and
+                ($drel -ieq $preserveNorm -or $drel.StartsWith("$preserveNorm/", [System.StringComparison]::OrdinalIgnoreCase))
+            ) {
+                Write-VcLog "Preserving local dirty -ReproTestPath '$drel' in isolated unit workdir." 'DarkGray'
+                continue
+            }
+            $ddest = Join-Path $DestinationDir ($drel -replace '/', '\')
+            if (Test-VcGitObjectExists -GitSpec "${effectiveTestRef}:${drel}") {
+                Export-VcGitBlob -GitSpec "${effectiveTestRef}:${drel}" -DestinationPath $ddest
+            }
+            elseif (Test-Path -LiteralPath $ddest -PathType Leaf) {
+                Remove-Item -LiteralPath $ddest -Force
+            }
+        }
+    }
+}
+
+function Select-VcCheck3IntegrationFiles {
+    param(
+        [string[]]$ImpactFiles,
+        [Parameter(Mandatory = $true)][string]$RepoRootPath,
+        [string[]]$AlreadyRunRelPaths = @(),
+        [bool]$NeedsTargetOverlay = $false,
+        [string[]]$HeadToTargetModifiedRelPaths = @(),
+        [string[]]$HeadToTargetDeletedRelPaths = @()
+    )
+
+    $alreadySet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @($AlreadyRunRelPaths)) {
+        if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$alreadySet.Add($p.Replace('\', '/')) }
+    }
+    $modSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @($HeadToTargetModifiedRelPaths)) {
+        if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$modSet.Add($p.Replace('\', '/')) }
+    }
+    $delSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @($HeadToTargetDeletedRelPaths)) {
+        if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$delSet.Add($p.Replace('\', '/')) }
+    }
+
+    $localFiles = [System.Collections.Generic.List[string]]::new()
+    $exportRelPaths = [System.Collections.Generic.List[string]]::new()
+    $skippedDeleted = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($impFile in @($ImpactFiles)) {
+        if ([string]::IsNullOrWhiteSpace($impFile)) { continue }
+        $impRel = [System.IO.Path]::GetRelativePath($RepoRootPath, $impFile).Replace('\', '/')
+        if ($alreadySet.Contains($impRel)) {
+            continue
+        }
+        if ($NeedsTargetOverlay -and $delSet.Contains($impRel)) {
+            $skippedDeleted.Add($impRel)
+            continue
+        }
+        if ($NeedsTargetOverlay -and $modSet.Contains($impRel)) {
+            $exportRelPaths.Add($impRel)
+        }
+        else {
+            $localFiles.Add($impFile)
+        }
+    }
+
+    return [PSCustomObject]@{
+        LocalFiles             = @($localFiles)
+        ExportRelPaths         = @($exportRelPaths)
+        SkippedDeletedRelPaths = @($skippedDeleted)
     }
 }
 
@@ -1430,10 +1511,17 @@ function Invoke-VcLiveBugReproOnPackage {
         [Parameter(Mandatory = $true)][string]$PackageDirPath,
         [Parameter(Mandatory = $true)][string[]]$BugIds,
         [Parameter(Mandatory = $true)][object]$ToolchainObj,
-        [Parameter(Mandatory = $true)][string]$VerifyLiveScript
+        [Parameter(Mandatory = $true)][string]$VerifyLiveScript,
+        [string]$RunTag = ''
     )
 
-    $installDir = Join-Path $repoRoot "build\repro-vc-$RefLabel"
+    $effectiveRunTag = if (-not [string]::IsNullOrWhiteSpace($RunTag)) {
+        $RunTag
+    }
+    else {
+        "p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
+    }
+    $installDir = Join-Path $repoRoot "build\repro-vc-$RefLabel-$effectiveRunTag"
     $savedDbPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
     $savedAdmPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
@@ -1688,12 +1776,19 @@ try {
     $exportedIntegFiles = [System.Collections.Generic.List[string]]::new()
     $targetTestsRoot = Join-Path $runDir 'target-tests'
     $headToTargetIntegDiffSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $headToTargetIntegDeletedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $activeIntegTestsOverrideDir = ''
     if ($needsTargetOverlay) {
         $h2tLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=AM', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
         foreach ($h2t in $h2tLines) {
             if (-not [string]::IsNullOrWhiteSpace($h2t)) {
                 [void]$headToTargetIntegDiffSet.Add($h2t.Trim().Replace('\', '/'))
+            }
+        }
+        $h2tDelLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=D', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
+        foreach ($h2tDel in $h2tDelLines) {
+            if (-not [string]::IsNullOrWhiteSpace($h2tDel)) {
+                [void]$headToTargetIntegDeletedSet.Add($h2tDel.Trim().Replace('\', '/'))
             }
         }
         $supportPaths = @(Get-VcTargetIntegrationSupportPaths -RelativePaths @($headToTargetIntegDiffSet))
@@ -1972,7 +2067,8 @@ try {
             -PackageDirPath $liveBuildDir `
             -BugIds @($effectiveLiveBugIds) `
             -ToolchainObj $toolchain `
-            -VerifyLiveScript $verifyLiveScript
+            -VerifyLiveScript $verifyLiveScript `
+            -RunTag $runId
         foreach ($item in @($liveTargetReport.results)) {
             $liveTargetMap[[string]$item.bugId] = $item
         }
@@ -2038,24 +2134,24 @@ try {
     # Exclude files already executed in Check 2b (new/modified integration tests) to avoid
     # duplicate runs and guarantee Check 3 never runs a stale HEAD copy of a modified test.
     # For any remaining impacted file modified between HEAD and TargetRef, export TargetRef's copy.
-    $alreadyRunIntegRelSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($iRel in $changedIntegrationTests) {
-        [void]$alreadyRunIntegRelSet.Add($iRel.Replace('\', '/'))
+    $check3Selection = Select-VcCheck3IntegrationFiles `
+        -ImpactFiles @($impact.Files) `
+        -RepoRootPath $repoRoot `
+        -AlreadyRunRelPaths @($changedIntegrationTests) `
+        -NeedsTargetOverlay $needsTargetOverlay `
+        -HeadToTargetModifiedRelPaths @($headToTargetIntegDiffSet) `
+        -HeadToTargetDeletedRelPaths @($headToTargetIntegDeletedSet)
+    if ($check3Selection.SkippedDeletedRelPaths.Count -gt 0) {
+        Write-VcLog "Skipping $($check3Selection.SkippedDeletedRelPaths.Count) integration test file(s) deleted in TargetRef ($targetShort): $($check3Selection.SkippedDeletedRelPaths -join ', ')" 'DarkGray'
     }
     $check3Files = [System.Collections.Generic.List[string]]::new()
-    foreach ($impFile in @($impact.Files)) {
-        $impRel = [System.IO.Path]::GetRelativePath($repoRoot, $impFile).Replace('\', '/')
-        if ($alreadyRunIntegRelSet.Contains($impRel)) {
-            continue
-        }
-        if ($needsTargetOverlay -and $headToTargetIntegDiffSet.Contains($impRel)) {
-            $dest = Join-Path $targetTestsRoot ($impRel -replace '/', '\')
-            Export-VcGitBlob -GitSpec "${targetSha}:${impRel}" -DestinationPath $dest
-            $check3Files.Add($dest)
-        }
-        else {
-            $check3Files.Add($impFile)
-        }
+    foreach ($localImp in @($check3Selection.LocalFiles)) {
+        $check3Files.Add($localImp)
+    }
+    foreach ($expRel in @($check3Selection.ExportRelPaths)) {
+        $dest = Join-Path $targetTestsRoot ($expRel -replace '/', '\')
+        Export-VcGitBlob -GitSpec "${targetSha}:${expRel}" -DestinationPath $dest
+        $check3Files.Add($dest)
     }
 
     Write-VcLog "[3/3] Running affected integration test classes ($($check3Files.Count) file(s), Workers=$Workers) against $targetShort..." 'Cyan'
@@ -2086,7 +2182,8 @@ try {
                 -PackageDirPath $basePkgDir `
                 -BugIds @($effectiveLiveBugIds) `
                 -ToolchainObj $toolchain `
-                -VerifyLiveScript $verifyLiveScript
+                -VerifyLiveScript $verifyLiveScript `
+                -RunTag $runId
             $liveBaseMap = @{}
             foreach ($item in @($liveBaseReport.results)) {
                 $liveBaseMap[[string]$item.bugId] = $item

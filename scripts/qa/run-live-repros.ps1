@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.3
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [string]$OutputJson = '',
@@ -30,9 +30,6 @@ if ($SkipBuild -and $RebuildPackage) {
 }
 if ($DbName -notmatch '^[A-Za-z0-9_]+$') {
     throw "Unsafe database name '$DbName'. Only [A-Za-z0-9_] characters are allowed."
-}
-if (-not $UseExistingDb -and $DbHost -ne '127.0.0.1') {
-    throw "Isolated QA MariaDB binds 127.0.0.1; pass -UseExistingDb to target DbHost='$DbHost'."
 }
 
 $knownBugIds = @(
@@ -111,6 +108,8 @@ if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 
+$DbHost = Resolve-QaManagedDbHost -DbHost $DbHost -UseExistingDb:$UseExistingDb
+
 $repoRoot = Get-QaRepoRoot
 $defaults = Get-QaDefaults -DbPort $DbPort
 $verifyScript = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
@@ -134,7 +133,7 @@ if (-not (Test-Path -LiteralPath $vendorAutoload -PathType Leaf)) {
 
 $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
 $packageDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
-$reproInstallDir = Join-Path $repoRoot 'build\repro-live'
+$reproInstallDir = Join-Path $repoRoot "build\repro-live-$DbPort-p$PID"
 
 $envKeysToSave = @(
     'ESPO_QA_DB_PASSWORD',
@@ -683,7 +682,7 @@ finally {
 
     if (Test-Path -LiteralPath $reproInstallDir) {
         try {
-            Write-Host '[CLEANUP] Removing isolated build/repro-live directory...' -ForegroundColor DarkGray
+            Write-Host "[CLEANUP] Removing isolated repro directory '$reproInstallDir'..." -ForegroundColor DarkGray
             Remove-QaDirectorySafe -Path $reproInstallDir
         }
         catch {

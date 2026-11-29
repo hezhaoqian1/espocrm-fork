@@ -8,7 +8,8 @@ function Get-QaRepoRoot {
 
 function Get-QaDefaults {
     param(
-        [int]$DbPort = 3307
+        [int]$DbPort = 3307,
+        [int]$HttpPort = 8081
     )
 
     $repoRoot = Get-QaRepoRoot
@@ -55,11 +56,12 @@ function Get-QaDefaults {
     }
 
     $portSuffix = if ($DbPort -eq 3307) { '' } else { "-$DbPort" }
+    $httpSuffix = if ($HttpPort -eq 8081) { '' } else { "-$HttpPort" }
 
     return [PSCustomObject]@{
         DefaultBaseRoot  = $defaultBaseRoot
         HttpHost         = '127.0.0.1'
-        HttpPort         = 8081
+        HttpPort         = $HttpPort
         DbHost           = '127.0.0.1'
         DbPort           = $DbPort
         DbUser           = 'root'
@@ -71,11 +73,34 @@ function Get-QaDefaults {
         MariaDbDataDir   = Join-Path $tmpRoot "espocrm-qa-mariadb-data$portSuffix"
         MariaDbTmpDir    = Join-Path $tmpRoot "espocrm-qa-mariadb-tmp$portSuffix"
         ArtifactsRoot    = Join-Path $tmpRoot 'espocrm-qa-artifacts'
-        InstallSmokeDir  = Join-Path $tmpRoot 'espocrm-qa-install-smoke'
+        InstallSmokeDir  = Join-Path $tmpRoot "espocrm-qa-install-smoke$httpSuffix"
         RunsRoot         = Join-Path $tmpRoot 'espocrm-qa-runs'
         ComposerCacheDir = $composerCacheDir
         ComposerHomeDir  = $composerHomeDir
     }
+}
+
+function Resolve-QaManagedDbHost {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$DbHost,
+        [switch]$UseExistingDb
+    )
+
+    $trimmed = if ($null -eq $DbHost) { '' } else { $DbHost.Trim() }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        throw 'Parameter -DbHost must not be empty.'
+    }
+    if ($trimmed -notmatch '^[A-Za-z0-9.:\-\[\]]+$') {
+        throw "Invalid -DbHost '$DbHost'."
+    }
+    if (-not $UseExistingDb) {
+        if ($trimmed -iin @('127.0.0.1', 'localhost')) {
+            # Managed QA MariaDB binds IPv4 127.0.0.1 only; normalize 'localhost' to avoid Windows IPv6 ::1 resolution failures.
+            return '127.0.0.1'
+        }
+        throw "Managed QA MariaDB binds to 127.0.0.1. Pass -UseExistingDb when targeting external -DbHost '$DbHost'."
+    }
+    return $trimmed
 }
 
 function Test-QaSuiteSummaryPassed {

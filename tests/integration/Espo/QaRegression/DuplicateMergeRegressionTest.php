@@ -29,10 +29,12 @@
 
 namespace tests\integration\Espo\QaRegression;
 
+use Espo\Core\Acl\Table;
 use Espo\Core\Action\Actions\Merge\Merger;
 use Espo\Core\Action\Params as ActionParams;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\ConflictSilent;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
 use Espo\Core\Record\CreateParams;
@@ -176,6 +178,194 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         $this->assertEqualsCanonicalizing(
             ['+15559999999', '+15550000001', '+15557777777'],
             $mergedPhones
+        );
+    }
+
+    /**
+     * Negative ACL & transaction rollback tests for Merger::process():
+     * 1. Non-admin without edit access on target gets Forbidden; both source and target remain intact.
+     * 2. Non-admin owning target + one source but lacking delete/edit on another source gets Forbidden;
+     *    the transaction rolls back so neither source is deleted and target fields/emails stay untouched.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testMergeRejectsUnauthorizedUserAndRollsBack(): void
+    {
+        $em = $this->getEntityManager();
+
+        $limitedUser = $this->createUser('merge-limited', [
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                    Table::ACTION_DELETE => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $adminTarget = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'AdminMergeTarget',
+            Field::DESCRIPTION => 'Target Untouched',
+            Field::EMAIL_ADDRESS => 'admin-target@example.com',
+        ]);
+
+        $adminSource = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'AdminMergeSource',
+            Field::EMAIL_ADDRESS => 'admin-source@example.com',
+        ]);
+
+        $ownTarget = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'OwnMergeTarget',
+            Field::DESCRIPTION => 'Own Target Untouched',
+            Field::EMAIL_ADDRESS => 'own-target@example.com',
+            'assignedUserId' => $limitedUser->getId(),
+        ]);
+
+        $ownSource = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'OwnMergeSource',
+            Field::EMAIL_ADDRESS => 'own-source@example.com',
+            'assignedUserId' => $limitedUser->getId(),
+        ]);
+
+        $this->authenticate('merge-limited');
+
+        $merger = $this->getInjectableFactory()->create(Merger::class);
+
+        // 1. Unauthorized target edit must throw Forbidden and leave DB intact.
+        $targetDenied = false;
+
+        try {
+            $merger->process(
+                params: new ActionParams(Contact::ENTITY_TYPE, $adminTarget->getId()),
+                sourceIdList: [$adminSource->getId()],
+                data: (object) [Field::DESCRIPTION => 'Tampered Admin Target'],
+            );
+        } catch (Forbidden) {
+            $targetDenied = true;
+        }
+
+        $this->assertTrue($targetDenied, 'Expected Forbidden when non-admin merges into an uneditable target.');
+
+        // 2. Editable own target + mixed [ownSource, uneditable adminSource] must fail atomically.
+        $sourceDenied = false;
+
+        try {
+            $merger->process(
+                params: new ActionParams(Contact::ENTITY_TYPE, $ownTarget->getId()),
+                sourceIdList: [$ownSource->getId(), $adminSource->getId()],
+                data: (object) [Field::DESCRIPTION => 'Should Roll Back'],
+            );
+        } catch (Forbidden) {
+            $sourceDenied = true;
+        }
+
+        $this->assertTrue($sourceDenied, 'Expected Forbidden when any source record lacks edit/delete access.');
+
+        // Verify zero side effects persisted after both rejected merges.
+        $em = $this->getEntityManager();
+        $reloadedAdminTarget = $em->getRDBRepositoryByClass(Contact::class)->getById($adminTarget->getId());
+        $reloadedAdminSource = $em->getRDBRepositoryByClass(Contact::class)->getById($adminSource->getId());
+        $reloadedOwnTarget = $em->getRDBRepositoryByClass(Contact::class)->getById($ownTarget->getId());
+        $reloadedOwnSource = $em->getRDBRepositoryByClass(Contact::class)->getById($ownSource->getId());
+
+        $this->assertNotNull($reloadedAdminTarget);
+        $this->assertNotNull($reloadedAdminSource, 'Admin source must remain active after denied merge.');
+        $this->assertSame('Target Untouched', $reloadedAdminTarget->get(Field::DESCRIPTION));
+        $this->assertSame('admin-target@example.com', $reloadedAdminTarget->get(Field::EMAIL_ADDRESS));
+
+        $this->assertNotNull($reloadedOwnTarget);
+        $this->assertNotNull($reloadedOwnSource, 'Own source must remain active when batch merge fails on another source.');
+        $this->assertSame('Own Target Untouched', $reloadedOwnTarget->get(Field::DESCRIPTION));
+        $this->assertSame('own-target@example.com', $reloadedOwnTarget->get(Field::EMAIL_ADDRESS));
+
+        $ownTargetEmails = [];
+        /** @var EmailAddress $ea */
+        foreach ($em->getRDBRepositoryByClass(Contact::class)->getRelation($reloadedOwnTarget, Link::EMAIL_ADDRESSES)->find() as $ea) {
+            $ownTargetEmails[] = $ea->getAddress();
+        }
+        $this->assertSame(['own-target@example.com'], $ownTargetEmails);
+    }
+
+    /**
+     * Boundary test: merging a multi-email/phone source (whose secondary entries were inserted
+     * earlier than its primary entries) into a target with no email/phone must promote the
+     * source's primary email & phone rather than the earlier-inserted secondary entries.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testMergePromotesSourcePrimaryEmailAndPhoneWhenTargetEmpty(): void
+    {
+        $em = $this->getEntityManager();
+
+        $emptyTarget = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'EmptyEmailTarget',
+        ]);
+
+        $richSource = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'RichPrimarySource',
+            Field::EMAIL_ADDRESS => 'aaa-src-secondary@example.com',
+            Field::PHONE_NUMBER => '+15550000011',
+        ]);
+        $richSource->setMultiple([
+            'emailAddressData' => [
+                (object) [
+                    'emailAddress' => 'aaa-src-secondary@example.com',
+                    'primary' => false,
+                ],
+                (object) [
+                    'emailAddress' => 'zzz-src-primary@example.com',
+                    'primary' => true,
+                ],
+            ],
+            'phoneNumberData' => [
+                (object) [
+                    'phoneNumber' => '+15550000011',
+                    'primary' => false,
+                ],
+                (object) [
+                    'phoneNumber' => '+15559999911',
+                    'primary' => true,
+                ],
+            ],
+        ]);
+        $em->saveEntity($richSource);
+
+        $adminMerger = $this->getInjectableFactory()->create(Merger::class);
+        $adminMerger->process(
+            params: new ActionParams(Contact::ENTITY_TYPE, $emptyTarget->getId()),
+            sourceIdList: [$richSource->getId()],
+            data: (object) [],
+        );
+
+        $this->assertNull($em->getEntityById(Contact::ENTITY_TYPE, $richSource->getId()));
+
+        $contactService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Contact::class);
+        $promoted = $contactService->getEntity($emptyTarget->getId());
+
+        $this->assertNotNull($promoted);
+        $this->assertSame('zzz-src-primary@example.com', $promoted->get(Field::EMAIL_ADDRESS));
+        $this->assertSame('+15559999911', $promoted->get(Field::PHONE_NUMBER));
+
+        $promotedEmails = [];
+        /** @var EmailAddress $ea */
+        foreach ($em->getRDBRepositoryByClass(Contact::class)->getRelation($promoted, Link::EMAIL_ADDRESSES)->find() as $ea) {
+            $promotedEmails[] = $ea->getAddress();
+        }
+        $this->assertEqualsCanonicalizing(
+            ['zzz-src-primary@example.com', 'aaa-src-secondary@example.com'],
+            $promotedEmails
+        );
+
+        $promotedPhones = [];
+        /** @var PhoneNumber $pn */
+        foreach ($em->getRDBRepositoryByClass(Contact::class)->getRelation($promoted, Link::PHONE_NUMBERS)->find() as $pn) {
+            $promotedPhones[] = $pn->getNumber();
+        }
+        $this->assertEqualsCanonicalizing(
+            ['+15559999911', '+15550000011'],
+            $promotedPhones
         );
     }
 

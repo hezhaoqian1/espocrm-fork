@@ -348,17 +348,24 @@ $checks[] = [
     'remediation' => $uploadOk ? '' : "Set upload_max_filesize = 50M (minimum 20M) in {$iniLabel}.",
 ];
 
-// 7. php.ini: date.timezone (explicitly set and valid IANA identifier)
+// 7. php.ini: date.timezone (explicitly set, valid IANA identifier, UTC recommended)
 $rawTimezone = trim((string) ini_get('date.timezone'));
-$validIdentifiers = DateTimeZone::listIdentifiers();
+$validIdentifiers = DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC);
 if ($rawTimezone === '') {
     $tzStatus = 'WARN';
     $tzValue = sprintf('(unset; effective=%s)', date_default_timezone_get());
-    $tzRemediation = "Explicitly set date.timezone = UTC in {$iniLabel}.";
+    $tzRemediation = "Explicitly set date.timezone = UTC in {$iniLabel} (see docs/WINDOWS.md).";
 } elseif (in_array($rawTimezone, $validIdentifiers, true)) {
-    $tzStatus = 'PASS';
-    $tzValue = $rawTimezone;
-    $tzRemediation = '';
+    $isUtcTz = in_array(strtoupper($rawTimezone), ['UTC', 'ETC/UTC'], true);
+    if ($isUtcTz) {
+        $tzStatus = 'PASS';
+        $tzValue = $rawTimezone;
+        $tzRemediation = '';
+    } else {
+        $tzStatus = 'WARN';
+        $tzValue = "{$rawTimezone} (non-UTC)";
+        $tzRemediation = "Set date.timezone = UTC in {$iniLabel} (see docs/WINDOWS.md) to avoid timezone-sensitive test drift.";
+    }
 } else {
     $tzStatus = 'FAIL';
     $tzValue = $rawTimezone;
@@ -370,11 +377,11 @@ $checks[] = [
     'category' => 'php-ini',
     'status' => $tzStatus,
     'value' => $tzValue,
-    'required' => 'Explicit valid IANA timezone (e.g. UTC)',
+    'required' => 'UTC (explicit valid IANA timezone; non-UTC warns)',
     'remediation' => $tzRemediation,
 ];
 
-// 8. Optional Live DB connectivity, version, charset, and timezone check
+// 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check
 $dbInfo = null;
 if ($checkLiveDb) {
     if (!extension_loaded('pdo_mysql')) {
@@ -398,7 +405,8 @@ if ($checkLiveDb) {
                 'SELECT VERSION() AS ver, @@session.time_zone AS tz, @@global.time_zone AS global_tz, ' .
                 '@@system_time_zone AS sys_tz, TIMEDIFF(NOW(), UTC_TIMESTAMP()) AS tz_diff, ' .
                 'TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()) AS tz_offset_sec, ' .
-                '@@character_set_server AS cs, @@collation_server AS col'
+                '@@character_set_server AS cs, @@collation_server AS col, ' .
+                '@@max_allowed_packet AS max_packet'
             );
             $row = $stmt !== false ? ($stmt->fetch(PDO::FETCH_ASSOC) ?: []) : [];
             $verRaw = (string) ($row['ver'] ?? '');
@@ -411,6 +419,21 @@ if ($checkLiveDb) {
                 : null;
             $cs = (string) ($row['cs'] ?? '');
             $col = (string) ($row['col'] ?? '');
+            $maxPacketBytes = array_key_exists('max_packet', $row) && $row['max_packet'] !== null
+                ? (int) $row['max_packet']
+                : 0;
+
+            $innoDbSupport = 'MISSING';
+            $enginesStmt = $pdo->query('SHOW ENGINES');
+            if ($enginesStmt !== false) {
+                while (($engineRow = $enginesStmt->fetch(PDO::FETCH_ASSOC)) !== false) {
+                    if (is_array($engineRow) && strcasecmp((string) ($engineRow['Engine'] ?? ''), 'InnoDB') === 0) {
+                        $innoDbSupport = strtoupper(trim((string) ($engineRow['Support'] ?? '')));
+                        break;
+                    }
+                }
+            }
+            $innoDbOk = in_array($innoDbSupport, ['YES', 'DEFAULT'], true);
 
             $isMariaDb = stripos($verRaw, 'mariadb') !== false;
             $verNum = preg_match('/^([0-9]+\.[0-9]+(?:\.[0-9]+)?)/', $verRaw, $vm) ? $vm[1] : '0.0.0';
@@ -422,6 +445,9 @@ if ($checkLiveDb) {
             $tzIsUtc = in_array($tzUpper, ['UTC', '+00:00'], true)
                 || (preg_match('/^00:00:00(?:\.0+)?$/', trim($tzDiff)) === 1)
                 || ($tzOffsetSec !== null && $tzOffsetSec === 0);
+
+            $minMaxPacketBytes = 16 * 1024 * 1024;
+            $maxPacketOk = $maxPacketBytes >= $minMaxPacketBytes;
 
             $dbInfo = [
                 'engine' => $engine,
@@ -435,6 +461,8 @@ if ($checkLiveDb) {
                 'timeZoneIsUtc' => $tzIsUtc,
                 'characterSetServer' => $cs,
                 'collationServer' => $col,
+                'maxAllowedPacket' => $maxPacketBytes,
+                'innoDbSupport' => $innoDbSupport,
             ];
 
             $checks[] = [
@@ -452,12 +480,12 @@ if ($checkLiveDb) {
             $checks[] = [
                 'name' => 'Live Database Charset',
                 'category' => 'database',
-                'status' => $csOk ? 'PASS' : 'WARN',
+                'status' => $csOk ? 'PASS' : 'FAIL',
                 'value' => "charset={$cs}, collation={$col}",
                 'required' => 'utf8mb4',
                 'remediation' => $csOk
                     ? ''
-                    : 'Start MariaDB with --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci (handled automatically by Start-QaMariaDb).',
+                    : 'Start MariaDB/MySQL with --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci (handled automatically by Start-QaMariaDb when -UseExistingDb is omitted).',
             ];
 
             $checks[] = [
@@ -469,6 +497,28 @@ if ($checkLiveDb) {
                 'remediation' => $tzIsUtc
                     ? ''
                     : 'Start MariaDB/MySQL with --default-time-zone=+00:00 (or SET GLOBAL time_zone = \'+00:00\'), or omit -UseExistingDb so QA scripts manage an isolated UTC MariaDB instance.',
+            ];
+
+            $checks[] = [
+                'name' => 'Live Database Max Allowed Packet',
+                'category' => 'database',
+                'status' => $maxPacketOk ? 'PASS' : 'FAIL',
+                'value' => sprintf('%d bytes (%.1fM)', $maxPacketBytes, $maxPacketBytes / (1024 * 1024)),
+                'required' => '>=16M (16777216 bytes)',
+                'remediation' => $maxPacketOk
+                    ? ''
+                    : 'Configure max_allowed_packet >= 16M (QA managed MariaDB uses 64M) in my.ini/my.cnf or omit -UseExistingDb.',
+            ];
+
+            $checks[] = [
+                'name' => 'Live Database InnoDB Engine',
+                'category' => 'database',
+                'status' => $innoDbOk ? 'PASS' : 'FAIL',
+                'value' => "InnoDB={$innoDbSupport}",
+                'required' => 'YES or DEFAULT',
+                'remediation' => $innoDbOk
+                    ? ''
+                    : 'Enable InnoDB storage engine on MariaDB/MySQL (required for transactional integration tests) or omit -UseExistingDb.',
             ];
         } catch (Throwable $e) {
             $checks[] = [

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.3
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [string]$BaseUrl = '',
@@ -25,7 +25,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $repoRoot = Get-QaRepoRoot
-$defaults = Get-QaDefaults -DbPort $DbPort
+$defaults = Get-QaDefaults -DbPort $DbPort -HttpPort $HttpPort
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $startedAt = Get-Date
 $totalStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -506,21 +506,12 @@ if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
 $effectiveBaseUrl = ''
 $effectiveDbHost = $DbHost.Trim()
 if ($isSelfHosted) {
-    if ([string]::IsNullOrWhiteSpace($effectiveDbHost)) {
-        throw 'Parameter -DbHost must not be empty.'
-    }
+    $effectiveDbHost = Resolve-QaManagedDbHost -DbHost $DbHost -UseExistingDb:$UseExistingDb
     if ([string]::IsNullOrWhiteSpace($DbUser)) {
         throw 'Parameter -DbUser must not be empty.'
     }
     if ([string]::IsNullOrWhiteSpace($InstallDbName) -or $InstallDbName -notmatch '^[A-Za-z0-9_]+$') {
         throw "Invalid -InstallDbName '$InstallDbName'. Only [A-Za-z0-9_] characters are allowed."
-    }
-    if (-not $UseExistingDb) {
-        if ($effectiveDbHost -notin @('127.0.0.1', 'localhost')) {
-            throw "Managed QA MariaDB always binds to 127.0.0.1. Pass -UseExistingDb when targeting external -DbHost '$DbHost'."
-        }
-        # Managed QA MariaDB binds IPv4 127.0.0.1 only; normalize 'localhost' to avoid Windows IPv6 ::1 resolution failures.
-        $effectiveDbHost = '127.0.0.1'
     }
     $effectiveBaseUrl = "http://127.0.0.1:$HttpPort"
 }
@@ -1471,7 +1462,7 @@ try {
                         -Response $r `
                         -ExpectedStatus 404 `
                         -ForbiddenPatterns @('"name"\s*:') `
-                        -ForbiddenLiterals @($acctId, 'Smoke Updated') `
+                        -ForbiddenLiterals @($acctId, 'QA Smoke Corp') `
                         -SuccessMessage 'Non-admin GET of soft-deleted Account returned 404 (no record body leak)'
                 }
         }

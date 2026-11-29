@@ -1023,12 +1023,14 @@ catch {
 }
 
 # ---------------------------------------------------------------------------
-# T13 (W7-2): Port-scoped MariaDB data/tmp/init dirs & http-smoke.ps1 port-scoped smokeDir
+# T13 (W7-2 / W8-2): Port- & run-scoped MariaDB, smoke, and repro scratch dirs
 # ---------------------------------------------------------------------------
 try {
     $defCmd = Get-Command -Name 'Get-QaDefaults' -ErrorAction Stop
     $hasDbPortParam = $defCmd.Parameters.ContainsKey('DbPort')
+    $hasHttpPortParam = $defCmd.Parameters.ContainsKey('HttpPort')
     $portIsolationOk = $false
+    $httpSmokeIsolationOk = $false
     if ($hasDbPortParam) {
         $d3307 = Get-QaDefaults -DbPort 3307
         $d3308 = Get-QaDefaults -DbPort 3308
@@ -1036,6 +1038,15 @@ try {
             -and ($d3308.MariaDbDataDir -like '*espocrm-qa-mariadb-data-3308') `
             -and ($d3307.MariaDbTmpDir -ne $d3308.MariaDbTmpDir) `
             -and ($d3308.MariaDbTmpDir -like '*espocrm-qa-mariadb-tmp-3308')
+    }
+    if ($hasDbPortParam -and $hasHttpPortParam) {
+        $dHttp8081 = Get-QaDefaults -DbPort 3307 -HttpPort 8081
+        $dHttp8082 = Get-QaDefaults -DbPort 3308 -HttpPort 8082
+        $httpSmokeIsolationOk = ($dHttp8081.HttpPort -eq 8081) `
+            -and ($dHttp8082.HttpPort -eq 8082) `
+            -and ($dHttp8081.InstallSmokeDir -like '*espocrm-qa-install-smoke') `
+            -and ($dHttp8082.InstallSmokeDir -like '*espocrm-qa-install-smoke-8082') `
+            -and ($dHttp8081.InstallSmokeDir -ne $dHttp8082.InstallSmokeDir)
     }
 
     $startDbAst = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'common.ps1') -FunctionName 'Start-QaMariaDb'
@@ -1048,8 +1059,21 @@ try {
             $callersMissingPort.Add($scriptName)
         }
     }
+    $rrSrcT13 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
+    $rrPassesHttpPort = $rrSrcT13 -match 'Get-QaDefaults\s+-DbPort\s+\$DbPort\s+-HttpPort\s+\$HttpPort'
+
     $httpSmokeSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'http-smoke.ps1') -Raw -Encoding UTF8
     $smokeDirPortScoped = $httpSmokeSrc -match 'espocrm-qa-http-smoke-\$HttpPort'
+
+    $rlrSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-live-repros.ps1') -Raw -Encoding UTF8
+    $rlrDirScoped = ($rlrSrc -match 'build\\repro-live-\$DbPort-p\$PID') -and ($rlrSrc -notmatch "Join-Path\s+\`$repoRoot\s+'build\\repro-live'")
+
+    $vrSrcT13 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
+    $vrUnfixedScoped = $vrSrcT13 -match 'espocrm-qa-unfixed-\$shortSha-\$runId'
+
+    $vcReproFnAst = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcLiveBugReproOnPackage'
+    $vcReproDirScoped = ($null -ne $vcReproFnAst) -and ($vcReproFnAst.Extent.Text -match 'build\\repro-vc-\$RefLabel-\$')
+
     $legacyInitLogRefs = [System.Collections.Generic.List[string]]::new()
     foreach ($psFile in (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File)) {
         if ($psFile.Name -ieq 'test-qa-harness.ps1') { continue }
@@ -1059,15 +1083,18 @@ try {
         }
     }
 
-    $ok = $hasDbPortParam -and $portIsolationOk -and $startDbPortInitLog -and ($callersMissingPort.Count -eq 0) -and $smokeDirPortScoped -and ($legacyInitLogRefs.Count -eq 0)
+    $ok = $hasDbPortParam -and $hasHttpPortParam -and $portIsolationOk -and $httpSmokeIsolationOk `
+        -and $startDbPortInitLog -and ($callersMissingPort.Count -eq 0) -and $rrPassesHttpPort `
+        -and $smokeDirPortScoped -and $rlrDirScoped -and $vrUnfixedScoped -and $vcReproDirScoped `
+        -and ($legacyInitLogRefs.Count -eq 0)
     Add-HarnessTestResult `
         -Id 'T13-W7-2' `
-        -Name 'Port-scoped MariaDB data/tmp/init dirs & http-smoke.ps1 smokeDir isolation' `
+        -Name 'Port- & run-scoped MariaDB, smoke, and repro scratch dir isolation' `
         -Passed $ok `
-        -Detail "hasDbPortParam=$hasDbPortParam, portIsolationOk=$portIsolationOk, startDbPortInitLog=$startDbPortInitLog, missingCallers=[$($callersMissingPort -join ', ')], smokeDirPortScoped=$smokeDirPortScoped, legacyInitLogRefs=[$($legacyInitLogRefs -join ', ')]"
+        -Detail "hasDbPort=$hasDbPortParam, hasHttpPort=$hasHttpPortParam, portIso=$portIsolationOk, httpIso=$httpSmokeIsolationOk, rrHttpPort=$rrPassesHttpPort, rlrScoped=$rlrDirScoped, vrScoped=$vrUnfixedScoped, vcReproScoped=$vcReproDirScoped, missingCallers=[$($callersMissingPort -join ', ')], legacyInit=[$($legacyInitLogRefs -join ', ')]"
 }
 catch {
-    Add-HarnessTestResult -Id 'T13-W7-2' -Name 'Port-scoped MariaDB data/tmp/init dirs & http-smoke.ps1 smokeDir isolation' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T13-W7-2' -Name 'Port- & run-scoped MariaDB, smoke, and repro scratch dir isolation' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------
@@ -1174,13 +1201,14 @@ try {
     $wiredCount = $wiredCalls.Count
     $httpSmokeSrc = Get-Content -LiteralPath $httpSmokePath -Raw -Encoding UTF8
     $hasS4aVerify = ($httpSmokeSrc -match 'S4a-verify') -and ($httpSmokeSrc -match 'Forbidden%20Acct')
+    $s4dChecksRealName = ($httpSmokeSrc -match "-ForbiddenLiterals\s+@\(\`$acctId,\s*'QA Smoke Corp'\)") -and ($httpSmokeSrc -notmatch "'Smoke Updated'")
 
-    $ok = ($null -ne $fnAst) -and $helperOk -and ($wiredCount -ge 7) -and $hasS4aVerify
+    $ok = ($null -ne $fnAst) -and $helperOk -and ($wiredCount -ge 7) -and $hasS4aVerify -and $s4dChecksRealName
     Add-HarnessTestResult `
         -Id 'T15-W7-5' `
-        -Name 'http-smoke.ps1 negative auth/ACL body non-leakage & S4a DB non-persistence' `
+        -Name 'http-smoke.ps1 negative auth/ACL body non-leakage, S4d literal & S4a DB check' `
         -Passed $ok `
-        -Detail "hasHelper=$($null -ne $fnAst), helperOk=$helperOk, wiredChecks=$wiredCount, hasS4aVerify=$hasS4aVerify"
+        -Detail "hasHelper=$($null -ne $fnAst), helperOk=$helperOk, wiredChecks=$wiredCount, hasS4aVerify=$hasS4aVerify, s4dChecksRealName=$s4dChecksRealName"
 }
 catch {
     Add-HarnessTestResult -Id 'T15-W7-5' -Name 'http-smoke.ps1 negative auth/ACL body non-leakage & S4a DB non-persistence' -Passed $false -Detail $_.Exception.Message
@@ -1222,6 +1250,232 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T16-W7-6' -Name 'verify-change.ps1 Parse-VcJunitXml XML root-element validation' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T17 (W8-3): verify-change.ps1 ref-isolation (unit dirty-tree scrub & Check-3 deleted-test exclusion)
+# ---------------------------------------------------------------------------
+try {
+    $t17Dir = Join-Path $tmpRoot ("qa-harness-t17-" + [guid]::NewGuid().ToString('N'))
+    $fakeRepo = Join-Path $t17Dir 'repo'
+    $fakePkg = Join-Path $t17Dir 'pkg'
+    $fakeDest = Join-Path $t17Dir 'unit-work'
+    New-Item -ItemType Directory -Path $fakeRepo, $fakePkg, $fakeDest -Force | Out-Null
+    try {
+        $vcPath = Join-Path $PSScriptRoot 'verify-change.ps1'
+
+        # Part A: Real git repo dirty-tree scrub test for Initialize-VcUnitWorkDir
+        $prevNative = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $null = & git -C $fakeRepo init -q 2>&1
+            $null = & git -C $fakeRepo config user.email 'qa@example.test' 2>&1
+            $null = & git -C $fakeRepo config user.name 'QA Harness' 2>&1
+            New-Item -ItemType Directory -Path (Join-Path $fakeRepo 'tests\unit'), (Join-Path $fakeRepo 'tests\integration\testClasses') -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo 'tests\unit\TrackedTest.php'), "<?php // COMMITTED_V1`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo 'tests\integration\testClasses\Helper.php'), "<?php // HELPER_V1`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo 'phpunit.xml'), "<phpunit/>`n", [System.Text.UTF8Encoding]::new($false))
+            $null = & git -C $fakeRepo add -A 2>&1
+            $null = & git -C $fakeRepo commit -q -m 'v1' 2>&1
+            $headShaFake = ((& git -C $fakeRepo rev-parse HEAD 2>&1) -join '').Trim()
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative
+        }
+
+        # Introduce dirty local edit + untracked leak + preserved local repro test in working tree
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo 'tests\unit\TrackedTest.php'), "<?php // DIRTY_LOCAL_EDIT`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo 'tests\integration\testClasses\Helper.php'), "<?php // DIRTY_HELPER_EDIT`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo 'tests\unit\UntrackedLeakTest.php'), "<?php // UNTRACKED_LEAK`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo 'tests\unit\LocalReproTest.php'), "<?php // PRESERVED_LOCAL_REPRO`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePkg 'marker.txt'), "pkg`n", [System.Text.UTF8Encoding]::new($false))
+
+        # Run Initialize-VcUnitWorkDir in a clean child scope bound to $fakeRepo
+        $fnInvokeGit = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Invoke-VcGit'
+        $fnExportBlob = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Export-VcGitBlob'
+        $fnTestObj = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Test-VcGitObjectExists'
+        $fnInitUnit = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Initialize-VcUnitWorkDir'
+        if ($null -eq $fnInvokeGit -or $null -eq $fnExportBlob -or $null -eq $fnTestObj -or $null -eq $fnInitUnit) {
+            throw 'Required verify-change.ps1 unit-workdir helper functions not found.'
+        }
+
+        $unitScrubResult = & {
+            $repoRoot = $fakeRepo
+            function Write-VcLog { param([string]$Message, [string]$Color = 'White') }
+            Invoke-Expression $fnInvokeGit.Extent.Text
+            Invoke-Expression $fnExportBlob.Extent.Text
+            Invoke-Expression $fnTestObj.Extent.Text
+            Invoke-Expression $fnInitUnit.Extent.Text
+            Initialize-VcUnitWorkDir `
+                -PackageSourceDir $fakePkg `
+                -DestinationDir $fakeDest `
+                -RefSha $headShaFake `
+                -HeadSha $headShaFake `
+                -PreserveRelPath 'tests/unit/LocalReproTest.php'
+            $trackedOut = Get-Content -LiteralPath (Join-Path $fakeDest 'tests\unit\TrackedTest.php') -Raw -Encoding UTF8
+            $helperOut = Get-Content -LiteralPath (Join-Path $fakeDest 'tests\integration\testClasses\Helper.php') -Raw -Encoding UTF8
+            $untrackedPresent = Test-Path -LiteralPath (Join-Path $fakeDest 'tests\unit\UntrackedLeakTest.php')
+            $preservedPresent = Test-Path -LiteralPath (Join-Path $fakeDest 'tests\unit\LocalReproTest.php')
+            return [PSCustomObject]@{
+                TrackedClean     = ($trackedOut -match 'COMMITTED_V1') -and ($trackedOut -notmatch 'DIRTY_LOCAL_EDIT')
+                HelperClean      = ($helperOut -match 'HELPER_V1') -and ($helperOut -notmatch 'DIRTY_HELPER_EDIT')
+                UntrackedRemoved = (-not $untrackedPresent)
+                ReproPreserved   = $preservedPresent
+            }
+        }
+        $partAOk = $unitScrubResult.TrackedClean -and $unitScrubResult.HelperClean -and $unitScrubResult.UntrackedRemoved -and $unitScrubResult.ReproPreserved
+
+        # Part B: Check-3 deleted integration test exclusion when TargetRef != HEAD
+        $fnSelectCheck3 = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Select-VcCheck3IntegrationFiles'
+        $partBOk = $false
+        $partBDetail = 'Select-VcCheck3IntegrationFiles not found'
+        if ($null -ne $fnSelectCheck3) {
+            Invoke-Expression $fnSelectCheck3.Extent.Text
+            $impKeep = Join-Path $repoRoot 'tests\integration\Espo\Core\KeepTest.php'
+            $impMod = Join-Path $repoRoot 'tests\integration\Espo\Core\ModTest.php'
+            $impDel = Join-Path $repoRoot 'tests\integration\Espo\Core\DeletedInTargetTest.php'
+            $impDup = Join-Path $repoRoot 'tests\integration\Espo\Core\AlreadyRunTest.php'
+            $sel = Select-VcCheck3IntegrationFiles `
+                -ImpactFiles @($impKeep, $impMod, $impDel, $impDup) `
+                -RepoRootPath $repoRoot `
+                -AlreadyRunRelPaths @('tests/integration/Espo/Core/AlreadyRunTest.php') `
+                -NeedsTargetOverlay $true `
+                -HeadToTargetModifiedRelPaths @('tests/integration/Espo/Core/ModTest.php') `
+                -HeadToTargetDeletedRelPaths @('tests/integration/Espo/Core/DeletedInTargetTest.php')
+            $vcSrcT17 = Get-Content -LiteralPath $vcPath -Raw -Encoding UTF8
+            $wiredDiffD = ($vcSrcT17 -match '--diff-filter=D') -and ($vcSrcT17 -match 'Select-VcCheck3IntegrationFiles')
+            $partBOk = ($sel.LocalFiles.Count -eq 1) -and ($sel.LocalFiles[0] -eq $impKeep) `
+                -and ($sel.ExportRelPaths.Count -eq 1) -and ($sel.ExportRelPaths[0] -eq 'tests/integration/Espo/Core/ModTest.php') `
+                -and ($sel.SkippedDeletedRelPaths.Count -eq 1) -and ($sel.SkippedDeletedRelPaths[0] -eq 'tests/integration/Espo/Core/DeletedInTargetTest.php') `
+                -and $wiredDiffD
+            $partBDetail = "local=$($sel.LocalFiles.Count), export=$($sel.ExportRelPaths.Count), skippedDel=$($sel.SkippedDeletedRelPaths.Count), wiredDiffD=$wiredDiffD"
+        }
+
+        $ok = $partAOk -and $partBOk
+        Add-HarnessTestResult `
+            -Id 'T17-W8-3' `
+            -Name 'verify-change.ps1 unit dirty-tree scrub & Check-3 deleted-test exclusion' `
+            -Passed $ok `
+            -Detail "partA(trackedClean=$($unitScrubResult.TrackedClean), helperClean=$($unitScrubResult.HelperClean), untrackedRemoved=$($unitScrubResult.UntrackedRemoved), reproPreserved=$($unitScrubResult.ReproPreserved)); partB($partBDetail)"
+    }
+    finally {
+        Remove-Item -LiteralPath $t17Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T17-W8-3' -Name 'verify-change.ps1 unit dirty-tree scrub & Check-3 deleted-test exclusion' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T18 (W8-4): Shared Resolve-QaManagedDbHost validation & localhost->127.0.0.1 normalization across all 5 scripts
+# ---------------------------------------------------------------------------
+try {
+    $hasHelper = $null -ne (Get-Command -Name 'Resolve-QaManagedDbHost' -ErrorAction SilentlyContinue)
+    $behaviorOk = $false
+    $behaviorDetail = 'Resolve-QaManagedDbHost not found'
+    if ($hasHelper) {
+        $normLocal = Resolve-QaManagedDbHost -DbHost 'localhost'
+        $normUpper = Resolve-QaManagedDbHost -DbHost '  LOCALHOST  '
+        $normIp = Resolve-QaManagedDbHost -DbHost '127.0.0.1'
+        $extAllowed = Resolve-QaManagedDbHost -DbHost 'db.internal.test' -UseExistingDb
+        $extRejected = $false
+        try {
+            $null = Resolve-QaManagedDbHost -DbHost '10.0.0.5'
+        }
+        catch {
+            $extRejected = ($_.Exception.Message -match 'UseExistingDb')
+        }
+        $emptyRejected = $false
+        try {
+            $null = Resolve-QaManagedDbHost -DbHost '   '
+        }
+        catch {
+            $emptyRejected = $true
+        }
+        $behaviorOk = ($normLocal -eq '127.0.0.1') -and ($normUpper -eq '127.0.0.1') -and ($normIp -eq '127.0.0.1') `
+            -and ($extAllowed -eq 'db.internal.test') -and $extRejected -and $emptyRejected
+        $behaviorDetail = "local=$normLocal, upper=$normUpper, ip=$normIp, extAllowed=$extAllowed, extRejected=$extRejected, emptyRejected=$emptyRejected"
+    }
+
+    $missingCallers = [System.Collections.Generic.List[string]]::new()
+    foreach ($scriptName in @('run-regression.ps1', 'verify-repro.ps1', 'http-smoke.ps1', 'verify-change.ps1', 'run-live-repros.ps1')) {
+        $astObj = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $scriptName)
+        $calls = @($astObj.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Resolve-QaManagedDbHost'
+        }, $true))
+        if ($calls.Count -lt 1) {
+            $missingCallers.Add($scriptName)
+        }
+    }
+
+    $ok = $hasHelper -and $behaviorOk -and ($missingCallers.Count -eq 0)
+    Add-HarnessTestResult `
+        -Id 'T18-W8-4' `
+        -Name 'Resolve-QaManagedDbHost validation & localhost normalization across all 5 scripts' `
+        -Passed $ok `
+        -Detail "$behaviorDetail; missingCallers=[$($missingCallers -join ', ')]"
+}
+catch {
+    Add-HarnessTestResult -Id 'T18-W8-4' -Name 'Resolve-QaManagedDbHost validation & localhost normalization across all 5 scripts' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T19 (W8-6): check-env.php non-UTC date.timezone WARN, strict -CheckLiveDb checks & docs parity
+# ---------------------------------------------------------------------------
+try {
+    $checkEnvPhpPath = Join-Path $PSScriptRoot 'check-env.php'
+    $invokeCheckEnvTz = {
+        param([string[]]$PhpExtraArgs)
+        $prevNative = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw = @(& $toolchain.PhpBin @PhpExtraArgs $checkEnvPhpPath 2>&1)
+            $code = $LASTEXITCODE
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative
+        }
+        $stdoutText = (@($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n").Trim()
+        $sIdx = $stdoutText.IndexOf('{')
+        $eIdx = $stdoutText.LastIndexOf('}')
+        if ($sIdx -lt 0 -or $eIdx -le $sIdx) {
+            throw "check-env.php ($($PhpExtraArgs -join ' ')) produced no parseable JSON (exit=$code)."
+        }
+        $parsed = $stdoutText.Substring($sIdx, $eIdx - $sIdx + 1) | ConvertFrom-Json
+        $tzCheck = @($parsed.checks | Where-Object { $_.name -eq 'PHP date.timezone' }) | Select-Object -First 1
+        return [PSCustomObject]@{ ExitCode = $code; Ok = [bool]$parsed.ok; Check = $tzCheck }
+    }
+
+    $rUtc = & $invokeCheckEnvTz @('-d', 'date.timezone=UTC')
+    $rEtcUtc = & $invokeCheckEnvTz @('-d', 'date.timezone=Etc/UTC')
+    $rNonUtcAsia = & $invokeCheckEnvTz @('-d', 'date.timezone=Asia/Shanghai')
+    $rNonUtcNy = & $invokeCheckEnvTz @('-d', 'date.timezone=America/New_York')
+
+    $utcOk = ($rUtc.ExitCode -eq 0) -and ($null -ne $rUtc.Check) -and ($rUtc.Check.status -eq 'PASS') `
+        -and ($rEtcUtc.ExitCode -eq 0) -and ($null -ne $rEtcUtc.Check) -and ($rEtcUtc.Check.status -eq 'PASS')
+    $nonUtcWarns = ($rNonUtcAsia.ExitCode -eq 0) -and ($null -ne $rNonUtcAsia.Check) -and ($rNonUtcAsia.Check.status -eq 'WARN') -and ($rNonUtcAsia.Check.remediation -match 'UTC') `
+        -and ($rNonUtcNy.ExitCode -eq 0) -and ($null -ne $rNonUtcNy.Check) -and ($rNonUtcNy.Check.status -eq 'WARN') -and ($rNonUtcNy.Check.value -match 'non-UTC')
+
+    $checkEnvSrc = Get-Content -LiteralPath $checkEnvPhpPath -Raw -Encoding UTF8
+    $charsetStrictFail = $checkEnvSrc -match '''name''\s*=>\s*''Live Database Charset''[\s\S]{0,200}''status''\s*=>\s*\$csOk\s*\?\s*''PASS''\s*:\s*''FAIL'''
+    $hasMaxPacketCheck = ($checkEnvSrc -match '@@max_allowed_packet') -and ($checkEnvSrc -match 'Live Database Max Allowed Packet')
+    $hasInnoDbCheck = ($checkEnvSrc -match 'SHOW ENGINES') -and ($checkEnvSrc -match 'Live Database InnoDB Engine')
+
+    $qaDocT19 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+    $winDocT19 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+    $docsAligned = ($qaDocT19 -match 'max_allowed_packet') -and ($qaDocT19 -match 'InnoDB') `
+        -and ($winDocT19 -match 'max_allowed_packet') -and ($winDocT19 -match 'InnoDB')
+
+    $ok = $utcOk -and $nonUtcWarns -and $charsetStrictFail -and $hasMaxPacketCheck -and $hasInnoDbCheck -and $docsAligned
+    Add-HarnessTestResult `
+        -Id 'T19-W8-6' `
+        -Name 'check-env.php non-UTC date.timezone WARN, strict -CheckLiveDb & docs parity' `
+        -Passed $ok `
+        -Detail "utcOk=$utcOk, nonUtcWarns=$nonUtcWarns (asia=$($rNonUtcAsia.Check.status), ny=$($rNonUtcNy.Check.status)), charsetFail=$charsetStrictFail, maxPacket=$hasMaxPacketCheck, innoDb=$hasInnoDbCheck, docsAligned=$docsAligned"
+}
+catch {
+    Add-HarnessTestResult -Id 'T19-W8-6' -Name 'check-env.php non-UTC date.timezone WARN, strict -CheckLiveDb & docs parity' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

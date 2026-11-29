@@ -42,6 +42,7 @@ use Espo\Core\Select\Where\Item\Type as WhereType;
 use Espo\Entities\Attachment;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\Export as ExportEntity;
+use Espo\Entities\ImportError;
 use Espo\Entities\Role;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
@@ -364,6 +365,206 @@ class ImportExportRegressionTest extends BaseTestCase
             ['primary-two@example.com', 'secondary-two@example.com'],
             $this->getLinkedEmailAddressList($reloaded2)
         );
+    }
+
+    /**
+     * Negative & mixed-action import-update coverage:
+     * 1. ACTION_UPDATE under edit=own rejects other users' records with ImportError::TYPE_NO_ACCESS
+     *    (leaving DB row & linked emails untouched) and unmatched rows with ImportError::TYPE_NOT_FOUND
+     *    (creating zero new records), while updating owned rows cleanly.
+     * 2. ACTION_CREATE_AND_UPDATE updates owned matches without wiping secondary emails, rejects
+     *    uneditable matches with TYPE_NO_ACCESS, and creates unmatched rows.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testImportUpdateEnforcesNotFoundNoAccessAndMixedCreateUpdate(): void
+    {
+        $otherOwner = $this->createUser('import-other-owner', [
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $ownUpdater = $this->createUser('import-own-updater', [
+            Role::FIELD_DATA => [
+                'Import' => true,
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $em = $this->getEntityManager();
+
+        $ownContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'OwnImportTarget',
+            Field::DESCRIPTION => 'Own Before',
+            'assignedUserId' => $ownUpdater->getId(),
+            'emailAddressData' => [
+                (object) [
+                    'emailAddress' => 'own-import-primary@example.com',
+                    'primary' => true,
+                ],
+                (object) [
+                    'emailAddress' => 'own-import-secondary@example.com',
+                    'primary' => false,
+                ],
+            ],
+        ]);
+
+        $protectedContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'ProtectedImportTarget',
+            Field::DESCRIPTION => 'Protected Before',
+            'assignedUserId' => $otherOwner->getId(),
+            'emailAddressData' => [
+                (object) [
+                    'emailAddress' => 'protected-import-primary@example.com',
+                    'primary' => true,
+                ],
+                (object) [
+                    'emailAddress' => 'protected-import-secondary@example.com',
+                    'primary' => false,
+                ],
+            ],
+        ]);
+
+        $this->authenticate('import-own-updater');
+
+        // 1. ACTION_UPDATE: 1 own update + 1 TYPE_NO_ACCESS + 1 TYPE_NOT_FOUND
+        $updateCsv = <<<'CSV'
+        emailAddress,description
+        own-import-primary@example.com,Own Updated Via Update
+        protected-import-primary@example.com,Tampered Protected
+        missing-import-row@example.com,Should Not Create
+        CSV;
+
+        $updateAttachment = $this->createImportAttachment($updateCsv);
+
+        $updateResult = $this->getInjectableFactory()->create(Import::class)
+            ->setUser($this->getContainer()->getByClass(User::class))
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setParams(
+                ImportParams::create()
+                    ->withAction(ImportParams::ACTION_UPDATE)
+                    ->withUpdateBy([0])
+                    ->withHeaderRow(true)
+            )
+            ->setAttachmentId($updateAttachment->getId())
+            ->setAttributeList(['emailAddress', Field::DESCRIPTION])
+            ->run();
+
+        $this->assertSame(0, $updateResult->getCountCreated());
+        $this->assertSame(1, $updateResult->getCountUpdated());
+        $this->assertSame(2, $updateResult->getCountError());
+
+        $em = $this->getEntityManager();
+
+        /** @var iterable<ImportError> $updateErrors */
+        $updateErrors = $em->getRDBRepositoryByClass(ImportError::class)
+            ->where(['importId' => $updateResult->getId()])
+            ->order('rowIndex', 'ASC')
+            ->find();
+
+        $updateErrorPairs = [];
+        foreach ($updateErrors as $err) {
+            $updateErrorPairs[] = [$err->getRowIndex(), $err->getType()];
+        }
+
+        $this->assertSame(
+            [
+                [2, ImportError::TYPE_NO_ACCESS],
+                [3, ImportError::TYPE_NOT_FOUND],
+            ],
+            $updateErrorPairs
+        );
+
+        $reloadedOwn = $em->getRDBRepositoryByClass(Contact::class)->getById($ownContact->getId());
+        $reloadedProtected = $em->getRDBRepositoryByClass(Contact::class)->getById($protectedContact->getId());
+        $missingCreated = $em->getRDBRepositoryByClass(Contact::class)
+            ->where(['emailAddress' => 'missing-import-row@example.com'])
+            ->findOne();
+
+        $this->assertNotNull($reloadedOwn);
+        $this->assertSame('Own Updated Via Update', $reloadedOwn->get(Field::DESCRIPTION));
+        $this->assertSame('own-import-primary@example.com', $reloadedOwn->get('emailAddress'));
+        $this->assertEqualsCanonicalizing(
+            ['own-import-primary@example.com', 'own-import-secondary@example.com'],
+            $this->getLinkedEmailAddressList($reloadedOwn)
+        );
+
+        $this->assertNotNull($reloadedProtected);
+        $this->assertSame('Protected Before', $reloadedProtected->get(Field::DESCRIPTION));
+        $this->assertSame('protected-import-primary@example.com', $reloadedProtected->get('emailAddress'));
+        $this->assertEqualsCanonicalizing(
+            ['protected-import-primary@example.com', 'protected-import-secondary@example.com'],
+            $this->getLinkedEmailAddressList($reloadedProtected)
+        );
+        $this->assertNull($missingCreated, 'ACTION_UPDATE must not create unmatched rows.');
+
+        // 2. ACTION_CREATE_AND_UPDATE: updates owned secondary match, rejects protected, creates new row.
+        $mixedCsv = <<<'CSV'
+        emailAddress,lastName,description
+        own-import-secondary@example.com,OwnImportTarget,Mixed Updated Own
+        protected-import-primary@example.com,ProtectedImportTarget,Mixed Tamper Denied
+        brand-new-mixed@example.com,BrandNewMixed,Mixed Created Row
+        CSV;
+
+        $mixedAttachment = $this->createImportAttachment($mixedCsv);
+
+        $mixedResult = $this->getInjectableFactory()->create(Import::class)
+            ->setUser($this->getContainer()->getByClass(User::class))
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setParams(
+                ImportParams::create()
+                    ->withAction(ImportParams::ACTION_CREATE_AND_UPDATE)
+                    ->withUpdateBy([0])
+                    ->withHeaderRow(true)
+            )
+            ->setAttachmentId($mixedAttachment->getId())
+            ->setAttributeList(['emailAddress', 'lastName', Field::DESCRIPTION])
+            ->run();
+
+        $this->assertSame(1, $mixedResult->getCountCreated());
+        $this->assertSame(1, $mixedResult->getCountUpdated());
+        $this->assertSame(1, $mixedResult->getCountError());
+
+        /** @var iterable<ImportError> $mixedErrors */
+        $mixedErrors = $em->getRDBRepositoryByClass(ImportError::class)
+            ->where(['importId' => $mixedResult->getId()])
+            ->order('rowIndex', 'ASC')
+            ->find();
+
+        $mixedErrorPairs = [];
+        foreach ($mixedErrors as $err) {
+            $mixedErrorPairs[] = [$err->getRowIndex(), $err->getType()];
+        }
+
+        $this->assertSame([[2, ImportError::TYPE_NO_ACCESS]], $mixedErrorPairs);
+
+        $reloadedOwnAfterMixed = $em->getRDBRepositoryByClass(Contact::class)->getById($ownContact->getId());
+        $reloadedProtectedAfterMixed = $em->getRDBRepositoryByClass(Contact::class)->getById($protectedContact->getId());
+        $createdMixed = $em->getRDBRepositoryByClass(Contact::class)
+            ->where(['emailAddress' => 'brand-new-mixed@example.com'])
+            ->findOne();
+
+        $this->assertNotNull($reloadedOwnAfterMixed);
+        $this->assertSame('Mixed Updated Own', $reloadedOwnAfterMixed->get(Field::DESCRIPTION));
+        $this->assertSame('own-import-primary@example.com', $reloadedOwnAfterMixed->get('emailAddress'));
+        $this->assertEqualsCanonicalizing(
+            ['own-import-primary@example.com', 'own-import-secondary@example.com'],
+            $this->getLinkedEmailAddressList($reloadedOwnAfterMixed)
+        );
+
+        $this->assertNotNull($reloadedProtectedAfterMixed);
+        $this->assertSame('Protected Before', $reloadedProtectedAfterMixed->get(Field::DESCRIPTION));
+
+        $this->assertNotNull($createdMixed);
+        $this->assertSame('BrandNewMixed', $createdMixed->get('lastName'));
+        $this->assertSame('Mixed Created Row', $createdMixed->get(Field::DESCRIPTION));
     }
 
     /**

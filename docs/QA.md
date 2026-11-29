@@ -78,8 +78,8 @@ pwsh -File scripts/qa/check-env.ps1 -CheckLiveDb -DbPort 3307
   - Windows `robocopy.exe` 在 `PATH` 中可用（`C:\Windows\System32`）
   - **`git.exe` 在 `PATH` 中可用**（`check-env.ps1` 强制校验并通过 `git --version` 报告版本；为 `verify-change.ps1`、`verify-repro.ps1`、`run-live-repros.ps1 -TargetRef`、构建清单 `.qa-build-meta.json` 及 `generate-report.ps1` 的强依赖）
   - **无需前端/归档工具**：所有 `scripts/qa/*.ps1` 脚本均**不依赖** `Node.js`、`npm`、`Grunt` 或 `tar`（打包与镜像完全基于纯 PowerShell + `robocopy.exe`）
-- **`php.ini`**：`memory_limit >= 256M`（测试套件建议 `1024M`）、`post_max_size >= 20M`、`upload_max_filesize >= 20M`、`date.timezone` 显式配置有效 IANA 时区（建议 `UTC`）
-- **数据库**：MariaDB `>=10.6.0`（或 MySQL `>=8.0.0`），`utf8mb4` + `default-time-zone=+00:00`（MariaDB `11.4+` 客户端连接本地非加密实例必须传 `--skip-ssl`，QA 脚本已自动注入）
+- **`php.ini`**：`memory_limit >= 256M`（测试套件建议 `1024M`）、`post_max_size >= 20M`、`upload_max_filesize >= 20M`、`date.timezone = UTC`（显式配置有效非 UTC IANA 时区会触发 `check-env.php` `WARN`，非法时区报 `FAIL`）
+- **数据库**：MariaDB `>=10.6.0`（或 MySQL `>=8.0.0`），`character-set-server=utf8mb4`、`default-time-zone=+00:00`、`max_allowed_packet >= 16M`（托管实例自动配置 `64M`）且启用 `InnoDB` 存储引擎（MariaDB `11.4+` 客户端连接本地非加密实例必须传 `--skip-ssl`，QA 脚本已自动注入；`-CheckLiveDb` 对上述 5 项均做 `FAIL` 级强制校验）
 
 ### 2.2 一键回归流水线
 
@@ -123,7 +123,7 @@ pwsh -File scripts/qa/run-regression.ps1 -Suite all -Workers 2 -ReportPath docs/
 - `-Filter <pattern>`: 透传给 PHPUnit `--filter`（启用 `-Filter` 时自动保持单 Worker 执行以避免空分片）
 - `-Repeat <1..20>`: 连续运行次数，>1 时自动校验跨轮次确定性
 - `-SkipInstallSmoke`: 跳过 `espocrm_qa_install` 全新安装与 HTTP 8081 冒烟
-- `-UseExistingDb`: 复用已在 `-DbHost:-DbPort` 运行的 MariaDB（不自动启停；**强制要求**：外部数据库必须配置 `default-time-zone=+00:00`（UTC）与 `utf8mb4`，否则非 UTC 宿主机上时区/日期筛选相关用例及 `BUG-01` 会产生偏移）
+- `-UseExistingDb`: 复用已在 `-DbHost:-DbPort` 运行的 MariaDB（不自动启停；**强制要求**：外部数据库必须满足 MariaDB `>=10.6.0` / MySQL `>=8.0.0`、`default-time-zone=+00:00`（UTC）、`character-set-server=utf8mb4`、`max_allowed_packet >= 16M` 且启用 `InnoDB` 引擎；省略 `-UseExistingDb` 时 `Resolve-QaManagedDbHost` 会自动拒绝非回环 `-DbHost` 并将 `localhost` 规范为 `127.0.0.1` 规避 Windows IPv6 `::1` 解析问题）
 - `-SkipBuild`: 复用已存在的 `build/EspoCRM-<version>`
 - `-ReportPath <path>`: 自定义 Markdown 报告输出路径（默认 `docs/qa-report-<YYYY-MM-DD>.md`）
 - `-DbHost`, `-DbPort`, `-DbUser`, `-DbPassword`, `-TestDbName`, `-InstallDbName`, `-HttpPort`

@@ -37,6 +37,8 @@ if ($AllowUnfixedError) {
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 
+$DbHost = Resolve-QaManagedDbHost -DbHost $DbHost -UseExistingDb:$UseExistingDb
+
 $repoRoot = Get-QaRepoRoot
 $defaults = Get-QaDefaults -DbPort $DbPort
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
@@ -309,7 +311,7 @@ if (-not (Test-Path -LiteralPath $vendorAutoload -PathType Leaf) -or -not (Test-
 $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
 $liveBuildDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
 $buildTestDir = Join-Path $repoRoot 'build\test'
-$unfixedDir = Join-Path $defaults.TmpRoot "espocrm-qa-unfixed-$shortSha"
+$unfixedDir = Join-Path $defaults.TmpRoot "espocrm-qa-unfixed-$shortSha-$runId"
 $headBackupDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion.qa-head-backup-$runId"
 
 $integrationConfigPath = Join-Path $repoRoot 'tests\integration\config.php'

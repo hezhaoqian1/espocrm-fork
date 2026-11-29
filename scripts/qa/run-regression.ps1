@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.3
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [ValidateSet('all', 'qa-regression', 'unit', 'integration', 'fast', 'slow')]
@@ -31,8 +31,10 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'common.ps1')
 
+$DbHost = Resolve-QaManagedDbHost -DbHost $DbHost -UseExistingDb:$UseExistingDb
+
 $repoRoot = Get-QaRepoRoot
-$defaults = Get-QaDefaults -DbPort $DbPort
+$defaults = Get-QaDefaults -DbPort $DbPort -HttpPort $HttpPort
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $runDir = Join-Path $defaults.RunsRoot $runId
 New-Item -ItemType Directory -Path $runDir -Force | Out-Null

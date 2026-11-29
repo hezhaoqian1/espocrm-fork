@@ -486,7 +486,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 
 - **版本与架构基线**：
   - PHP：`>=8.4.0 <8.6.0` 且必须为 **64 位（x64，`PHP_INT_SIZE === 8`）**（`composer.json` L8；`systemConfig.php` L279 `'requiredPhpVersion' => '8.4.0'`；`composer.lock` 中 `maennchen/zipstream-php` 强要求 `php-64bit`；本机实测 `PHP 8.4.28 NTS VS17 x64`；`check-env.php` 对 32 位 PHP 直接报 `FAIL`）
-  - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`）或 MySQL `>=8.0.0`（L302），且实时数据库需运行在 UTC（`default-time-zone=+00:00`，`check-env.php -CheckLiveDb` 与 `Assert-QaDbUtcTimeZone` 均强校验）
+  - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`）或 MySQL `>=8.0.0`（L302）；若传 `-UseExistingDb` 连接外部实例，必须满足 `default-time-zone=+00:00`（UTC）、`character-set-server=utf8mb4`、`max_allowed_packet >= 16M` 且启用 `InnoDB` 存储引擎（`check-env.php -CheckLiveDb` 对上述 5 项均报 `FAIL` 拦截，`Assert-QaDbUtcTimeZone` 同步强校验 UTC；省略 `-UseExistingDb` 时由 `Start-QaMariaDb` 自动配齐 `64M` / `utf8mb4` / UTC / `InnoDB`）
 - **必选 PHP 扩展（26 项，与 `scripts/qa/check-env.php` `$requiredExtensions` 及 `composer.lock` 全量非 `provide` 硬依赖一致）**：
   - `composer.json`（L9–19）声明：`openssl`、`json`、`zip`、`gd`（**需支持 FreeType / `imagettftext` 与 PNG / `imagepng` (`IMG_PNG`)**，供 `EntryPoints\Avatar` 及 `BUG-40` 活雷达渲染首字母头像使用，Windows 官方 PHP zip 的 `php_gd.dll` 默认内置 FreeType 与 libpng；`check-env.php` 会主动校验 `imagettftext`/`imagepng`/`IMG_PNG` 可用）、`mbstring`、`xml`、`dom`、`curl`、`exif`、`pdo`、`ctype`
   - `systemConfig.php`（L280–287）补充：`iconv`

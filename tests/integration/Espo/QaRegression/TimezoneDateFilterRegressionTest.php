@@ -149,6 +149,115 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
     }
 
     /**
+     * Verifies nextXDays lower-bound exclusion of past timestamps and the nextXDays=0 boundary
+     * across UTC, Asia/Tokyo, and America/New_York:
+     * - Timestamps in the past (-1 day 23:59:59 and -1 hour) are excluded by both nextXDays=2 and nextXDays=0.
+     * - nextXDays=0 matches today 23:59:59 (local) while excluding tomorrow 00:00:00 and tomorrow 12:00:00.
+     * - nextXDays=2 matches today 23:59:59, tomorrow 00:00:00, and tomorrow 12:00:00 while excluding past rows.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNextXDaysExcludesPastTimestampsAndHandlesZeroDaysBoundary(): void
+    {
+        $utc = new DateTimeZone('UTC');
+
+        foreach (self::TARGET_TIMEZONES as $tzName) {
+            $tz = new DateTimeZone($tzName);
+
+            // Avoid running inside the final 3 seconds before local midnight where today 23:59:59 could elapse.
+            $nowProbe = new DateTimeImmutable('now', $tz);
+            $secUntilMidnight = $nowProbe->setTime(23, 59, 59)->getTimestamp() - $nowProbe->getTimestamp();
+            if ($secUntilMidnight >= 0 && $secUntilMidnight < 4) {
+                sleep($secUntilMidnight + 2);
+            }
+
+            [$matchedZero, $matchedTwo, $pastIds, $todayEndId, $tomorrowIds] = $this->runWithoutMidnightRollover(
+                $tz,
+                function (DateTimeImmutable $nowLocal) use ($tzName, $utc): array {
+                    $tag = 'next0-lb-' . preg_replace('/[^a-zA-Z0-9]/', '-', $tzName);
+
+                    $pastYesterday = $this->createTimedMeeting(
+                        "$tag-past-yesterday",
+                        $nowLocal->modify('-1 day')->setTime(23, 59, 59)->setTimezone($utc)
+                    );
+                    $pastOneHour = $this->createTimedMeeting(
+                        "$tag-past-1h",
+                        $nowLocal->modify('-1 hour')->setTimezone($utc)
+                    );
+                    $todayEnd = $this->createTimedMeeting(
+                        "$tag-today-235959",
+                        $nowLocal->setTime(23, 59, 59)->setTimezone($utc)
+                    );
+                    $tomorrowMidnight = $this->createTimedMeeting(
+                        "$tag-tomorrow-000000",
+                        $nowLocal->modify('+1 day')->setTime(0, 0, 0)->setTimezone($utc)
+                    );
+                    $tomorrowMidday = $this->createTimedMeeting(
+                        "$tag-tomorrow-120000",
+                        $nowLocal->modify('+1 day')->setTime(12, 0, 0)->setTimezone($utc)
+                    );
+
+                    $allCreatedIds = [
+                        $pastYesterday->getId(),
+                        $pastOneHour->getId(),
+                        $todayEnd->getId(),
+                        $tomorrowMidnight->getId(),
+                        $tomorrowMidday->getId(),
+                    ];
+
+                    $queryNext = fn (int $days): array => $this->findMeetingIdsByWhere(
+                        WhereItem::fromRaw([
+                            'type' => WhereType::AND,
+                            'value' => [
+                                [
+                                    'type' => WhereType::IN,
+                                    'attribute' => 'id',
+                                    'value' => $allCreatedIds,
+                                ],
+                                [
+                                    'type' => WhereType::NEXT_X_DAYS,
+                                    'attribute' => 'dateStart',
+                                    'value' => $days,
+                                    'dateTime' => true,
+                                    'timeZone' => $tzName,
+                                ],
+                            ],
+                        ])
+                    );
+
+                    return [
+                        $queryNext(0),
+                        $queryNext(2),
+                        [$pastYesterday->getId(), $pastOneHour->getId()],
+                        $todayEnd->getId(),
+                        [$tomorrowMidnight->getId(), $tomorrowMidday->getId()],
+                    ];
+                }
+            );
+
+            $this->assertSame(
+                [$todayEndId],
+                $matchedZero,
+                "nextXDays=0 in timezone $tzName must include today 23:59:59 only (excluding past and tomorrow)."
+            );
+
+            $this->assertEqualsCanonicalizing(
+                array_merge([$todayEndId], $tomorrowIds),
+                $matchedTwo,
+                "nextXDays=2 in timezone $tzName must include today 23:59:59 and tomorrow while excluding past timestamps."
+            );
+
+            foreach ($pastIds as $pastId) {
+                $this->assertNotContains($pastId, $matchedZero, "nextXDays=0 in $tzName must exclude past timestamps.");
+                $this->assertNotContains($pastId, $matchedTwo, "nextXDays=2 in $tzName must exclude past timestamps.");
+            }
+            foreach ($tomorrowIds as $tomorrowId) {
+                $this->assertNotContains($tomorrowId, $matchedZero, "nextXDays=0 in $tzName must exclude tomorrow timestamps.");
+            }
+        }
+    }
+
+    /**
      * Regression test for commit 1df6b81468 and timezone-aware afterXDays boundaries.
      *
      * Closes the entire 24-hour day +3 window across UTC, Asia/Tokyo (UTC+9), and
