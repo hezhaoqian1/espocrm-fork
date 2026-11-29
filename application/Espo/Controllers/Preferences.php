@@ -76,6 +76,7 @@ class Preferences
             throw new BadRequest();
         }
 
+        $this->service->read($userId);
         $this->service->resetToDefaults($userId);
 
         return $this->service

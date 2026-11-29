@@ -44,6 +44,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Json;
 use Espo\Core\Utils\Metadata;
 
 use stdClass;
@@ -114,7 +115,7 @@ class PreferencesService
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $userId) {
             throw new NotFound();
         }
 
@@ -178,7 +179,7 @@ class PreferencesService
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $userId) {
             throw new NotFound();
         }
 
@@ -229,17 +230,85 @@ class PreferencesService
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $userId) {
             throw new NotFound();
         }
 
         $this->processTargetUserAccessCheck($user);
 
-        $result = $this->getRepository()->resetToDefaults($userId);
+        $forbiddenAttributeList = $this->acl
+            ->getScopeForbiddenAttributeList(Preferences::ENTITY_TYPE, Table::ACTION_EDIT);
 
-        if (!$result) {
-            throw new NotFound();
+        $preservedValues = [];
+
+        if ($forbiddenAttributeList !== []) {
+            /** @var ?Preferences $currentEntity */
+            $currentEntity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+
+            if (!$currentEntity) {
+                throw new NotFound();
+            }
+
+            /** @var array<string, array<string, mixed>> $fields */
+            $fields = $this->metadata->get(['entityDefs', Preferences::ENTITY_TYPE, 'fields']) ?? [];
+
+            foreach ($forbiddenAttributeList as $attribute) {
+                if (
+                    $attribute === Attribute::ID ||
+                    $attribute === 'data' ||
+                    $attribute === Field::NAME ||
+                    $attribute === 'isPortalUser' ||
+                    $attribute === 'autoFollowEntityTypeList' ||
+                    !empty($fields[$attribute]['notStorable'])
+                ) {
+                    continue;
+                }
+
+                if ($currentEntity->has($attribute)) {
+                    $preservedValues[$attribute] = $currentEntity->get($attribute);
+                }
+            }
         }
+
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($userId, $preservedValues): void {
+                $result = $this->getRepository()->resetToDefaults($userId);
+
+                if (!$result) {
+                    throw new NotFound();
+                }
+
+                if ($preservedValues === []) {
+                    return;
+                }
+
+                /** @var ?Preferences $resetEntity */
+                $resetEntity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+
+                if (!$resetEntity) {
+                    return;
+                }
+
+                $needsRestore = false;
+
+                foreach ($preservedValues as $attribute => $value) {
+                    if (
+                        !$resetEntity->has($attribute) ||
+                        Json::encode($resetEntity->get($attribute)) !== Json::encode($value)
+                    ) {
+                        $needsRestore = true;
+
+                        break;
+                    }
+                }
+
+                if ($needsRestore) {
+                    $resetEntity->set($preservedValues);
+                    $resetEntity->set(Attribute::ID, $userId);
+                    $this->entityManager->saveEntity($resetEntity);
+                }
+            }
+        );
     }
 
     /**
@@ -257,7 +326,7 @@ class PreferencesService
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $userId) {
             throw new NotFound();
         }
 
@@ -276,7 +345,10 @@ class PreferencesService
         $forbiddenAttributeList = $this->acl
             ->getScopeForbiddenAttributeList(Preferences::ENTITY_TYPE, Table::ACTION_EDIT);
 
-        if (in_array('dashboardLayout', $forbiddenAttributeList)) {
+        if (
+            in_array('dashboardLayout', $forbiddenAttributeList) ||
+            in_array('dashletsOptions', $forbiddenAttributeList)
+        ) {
             throw new Forbidden();
         }
 

@@ -37,15 +37,23 @@ use Espo\Entities\Preferences;
 use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\Core\Acl;
 use Espo\ORM\EntityManager;
 
 class Service
 {
     private EntityManager $entityManager;
+    private ?User $user;
+    private ?Acl $acl;
 
-    public function __construct(EntityManager $entityManager)
-    {
+    public function __construct(
+        EntityManager $entityManager,
+        ?User $user = null,
+        ?Acl $acl = null,
+    ) {
         $this->entityManager = $entityManager;
+        $this->user = $user;
+        $this->acl = $acl;
     }
 
     /**
@@ -55,6 +63,8 @@ class Service
      */
     public function deployTemplateToUsers(string $id, array $userIdList, bool $append = false): void
     {
+        $this->assertAdminAccess();
+
         $template = $this->entityManager->getEntityById(DashboardTemplate::ENTITY_TYPE, $id);
 
         if (!$template) {
@@ -65,11 +75,11 @@ class Service
             /** @var ?User $user */
             $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-            if (!$user) {
+            if (!$user || $user->getId() !== $userId) {
                 throw new NotFound("User not found.");
             }
 
-            if ($user->isPortal() || $user->isApi()) {
+            if (!$this->isTargetUserAllowed($user)) {
                 throw new Forbidden("Not allowed user type.");
             }
         }
@@ -88,10 +98,13 @@ class Service
     }
 
     /**
+     * @throws Forbidden
      * @throws NotFound
      */
     public function deployTemplateToTeam(string $id, string $teamId, bool $append = false): void
     {
+        $this->assertAdminAccess();
+
         /** @var ?DashboardTemplate $template */
         $template = $this->entityManager->getEntityById(DashboardTemplate::ENTITY_TYPE, $id);
 
@@ -115,6 +128,10 @@ class Service
             ->find();
 
         foreach ($userList as $user) {
+            if (!$user instanceof User || !$this->isTargetUserAllowed($user)) {
+                continue;
+            }
+
             $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
 
             if (!$preferences) {
@@ -127,6 +144,37 @@ class Service
         }
     }
 
+    /**
+     * @throws Forbidden
+     */
+    private function assertAdminAccess(): void
+    {
+        if ($this->acl !== null) {
+            if (!$this->acl->checkAdmin()) {
+                throw new Forbidden();
+            }
+
+            return;
+        }
+
+        if ($this->user !== null && !$this->user->isEffectiveAdmin()) {
+            throw new Forbidden();
+        }
+    }
+
+    private function isTargetUserAllowed(User $user): bool
+    {
+        if ($user->isPortal() || $user->isApi() || $user->isSystem()) {
+            return false;
+        }
+
+        if ($user->isSuperAdmin() && $this->user !== null && !$this->user->isSuperAdmin()) {
+            return false;
+        }
+
+        return true;
+    }
+
     private function applyTemplate(Entity $preferences, DashboardTemplate $template, bool $append): void
     {
         if (!$append) {
@@ -137,35 +185,45 @@ class Service
         } else {
             $dashletsOptions = $preferences->get('dashletsOptions');
 
-            if (!$dashletsOptions) {
+            if (!is_object($dashletsOptions)) {
                 $dashletsOptions = (object) [];
+            } else {
+                $dashletsOptions = clone $dashletsOptions;
             }
 
             $dashboardLayout = $preferences->get('dashboardLayout');
 
-            if (!$dashboardLayout) {
+            if (!is_array($dashboardLayout)) {
                 $dashboardLayout = [];
             }
 
-            foreach ($template->get('layout') as $item) {
-                $exists = false;
+            $templateLayout = $template->get('layout');
 
-                foreach ($dashboardLayout as $k => $item2) {
-                    if (isset($item->id) && isset($item2->id)) {
-                        if ($item->id === $item2->id) {
-                            $exists = true;
-                            $dashboardLayout[$k] = $item;
+            if (is_array($templateLayout)) {
+                foreach ($templateLayout as $item) {
+                    $exists = false;
+
+                    foreach ($dashboardLayout as $k => $item2) {
+                        if (isset($item->id) && isset($item2->id)) {
+                            if ($item->id === $item2->id) {
+                                $exists = true;
+                                $dashboardLayout[$k] = $item;
+                            }
                         }
                     }
-                }
 
-                if (!$exists) {
-                    $dashboardLayout[] = $item;
+                    if (!$exists) {
+                        $dashboardLayout[] = $item;
+                    }
                 }
             }
 
-            foreach ($template->get('dashletsOptions') as $id => $item) {
-                $dashletsOptions->$id = $item;
+            $templateDashletsOptions = $template->get('dashletsOptions');
+
+            if (is_object($templateDashletsOptions)) {
+                foreach (get_object_vars($templateDashletsOptions) as $id => $item) {
+                    $dashletsOptions->$id = $item;
+                }
             }
 
             $preferences->setMultiple([

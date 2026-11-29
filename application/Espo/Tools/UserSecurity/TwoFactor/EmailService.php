@@ -32,6 +32,7 @@ namespace Espo\Tools\UserSecurity\TwoFactor;
 use Espo\Core\Authentication\TwoFactor\Email\EmailLogin;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Acl;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Utils\Config;
 use Espo\Core\Authentication\TwoFactor\Email\Util;
@@ -44,7 +45,8 @@ class EmailService
         private Util $util,
         private User $user,
         private EntityManager $entityManager,
-        private Config $config
+        private Config $config,
+        private ?Acl $acl = null,
     ) {}
 
     /**
@@ -54,8 +56,16 @@ class EmailService
      */
     public function sendCode(string $userId, string $emailAddress): void
     {
-        if (!$this->user->isEffectiveAdmin() && $userId !== $this->user->getId()) {
+        $isAdmin = $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+
+        if (!$isAdmin && $userId !== $this->user->getId()) {
             throw new Forbidden();
+        }
+
+        if ($this->user->getScopes() !== null) {
+            throw new Forbidden("Allowed only for an interactive user.");
         }
 
         $this->checkAllowed();
@@ -63,8 +73,24 @@ class EmailService
         /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $userId) {
             throw new NotFound();
+        }
+
+        if ($user->isSystem() || $user->isApi()) {
+            throw new Forbidden();
+        }
+
+        if ($user->isSuperAdmin() && !$this->user->isSuperAdmin()) {
+            throw new Forbidden();
+        }
+
+        if ($user->isPortal() && !$this->config->get('auth2FAInPortal')) {
+            throw new Forbidden("2FA is not enabled in portals.");
+        }
+
+        if (!$user->isAdmin() && !$user->isRegular() && !$user->isPortal()) {
+            throw new Forbidden();
         }
 
         $this->util->sendCode($user, $emailAddress);

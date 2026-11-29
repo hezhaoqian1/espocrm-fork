@@ -29,6 +29,10 @@
 
 namespace tests\integration\Espo\User;
 
+use Espo\Controllers\Preferences as PreferencesController;
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Utils\Json;
@@ -342,5 +346,193 @@ class PreferencesTest extends BaseTestCase
         $superService->resetToDefaults($superAdmin->getId());
         $superAfterReset = $superService->read($superAdmin->getId());
         $this->assertNotSame('Asia/Seoul', $superAfterReset->get('timeZone'));
+    }
+
+    public function testF8PreferencesResetPreservesEditForbiddenFieldsReadCheckAndCorruptJsonHandling(): void
+    {
+        $em = $this->getEntityManager();
+
+        // 1. Repository save hygiene (no 'name' persisted) & autofollow deduplication.
+        $regularUser = $this->createUser([
+            'userName' => 'pref_f8_regular',
+            'type' => User::TYPE_REGULAR,
+        ], []);
+
+        $regPrefs = $em->getEntityById(Preferences::ENTITY_TYPE, $regularUser->getId());
+        $regPrefs->set([
+            'timeZone' => 'Europe/Berlin',
+            'name' => 'DerivedNameShouldNotPersist',
+            'autoFollowEntityTypeList' => [Account::ENTITY_TYPE, Account::ENTITY_TYPE],
+        ]);
+        $em->saveEntity($regPrefs);
+
+        $afCount = $em->getRDBRepository(Autofollow::ENTITY_TYPE)
+            ->where(['userId' => $regularUser->getId(), 'entityType' => Account::ENTITY_TYPE])
+            ->count();
+        $this->assertSame(
+            1,
+            $afCount,
+            'F8: storeAutoFollowEntityTypeList() must deduplicate entityType entries.'
+        );
+
+        $rawRow = $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->select()
+                ->from(Preferences::ENTITY_TYPE)
+                ->select(['data'])
+                ->where([Attribute::ID => $regularUser->getId()])
+                ->build()
+        )->fetch();
+        $decodedRaw = Json::decode($rawRow['data']);
+        $this->assertFalse(
+            property_exists($decodedRaw, 'name'),
+            'F8: Repositories\\Preferences::save() must not persist non-storable attribute "name".'
+        );
+
+        // 2. Real portal user (aclPortal.json forbids editing signature/dashboardLayout/dashletsOptions):
+        //    resetToDefaults() MUST preserve ACTION_EDIT-forbidden fields while resetting editable timeZone.
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'Pref F8 Portal',
+            'isActive' => true,
+        ]);
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'PrefF8PortalContact',
+        ]);
+        $portalUser = $this->createUser([
+            'userName' => 'pref_f8_portal',
+            'portalsIds' => [$portal->getId()],
+            'contactId' => $contact->getId(),
+        ], [], true);
+
+        $customLayout = [(object) ['name' => 'AdminLockedDashboard', 'layout' => []]];
+        $customDashlets = (object) ['d1' => (object) ['title' => 'Pinned']];
+
+        $portalPrefs = $em->getEntityById(Preferences::ENTITY_TYPE, $portalUser->getId());
+        $portalPrefs->set([
+            'timeZone' => 'Asia/Tokyo',
+            'signature' => 'PortalAdminPinnedSignature',
+            'dashboardLayout' => $customLayout,
+            'dashletsOptions' => $customDashlets,
+        ]);
+        $em->saveEntity($portalPrefs);
+
+        $this->auth(
+            userName: 'pref_f8_portal',
+            portalId: $portal->getId(),
+        );
+        $portalApp = $this->createApplication(
+            portalId: $portal->getId(),
+            reuse: true,
+        );
+        $this->setApplication($portalApp);
+
+        $portalService = $this->getInjectableFactory()->create(PreferencesService::class);
+        $portalService->resetToDefaults($portalUser->getId());
+
+        // Inspect persisted DB values as system user (portal user cannot read forbidden fields).
+        $this->authenticate(null);
+        $reloadedPortalPrefs = $this->getEntityManager()->getEntityById(Preferences::ENTITY_TYPE, $portalUser->getId());
+        $this->assertSame(
+            'PortalAdminPinnedSignature',
+            $reloadedPortalPrefs->get('signature'),
+            'F8: resetToDefaults() must preserve ACTION_EDIT-forbidden signature.'
+        );
+        $this->assertSame(
+            'AdminLockedDashboard',
+            $reloadedPortalPrefs->get('dashboardLayout')[0]->name ?? null,
+            'F8: resetToDefaults() must preserve ACTION_EDIT-forbidden dashboardLayout.'
+        );
+        $this->assertSame(
+            'Pinned',
+            $reloadedPortalPrefs->get('dashletsOptions')->d1->title ?? null,
+            'F8: resetToDefaults() must preserve ACTION_EDIT-forbidden dashletsOptions.'
+        );
+        $this->assertNotSame(
+            'Asia/Tokyo',
+            $reloadedPortalPrefs->get('timeZone'),
+            'F8: Editable timeZone must still be reset to default.'
+        );
+
+        // 3. Regular user with dashletsOptions edit-forbidden in ACL must be blocked from resetDashboard().
+        $this->authenticate('pref_f8_regular', password: '1');
+        $dashletsLockedAcl = $this->createMock(Acl::class);
+        $dashletsLockedAcl->method('checkAdmin')->willReturn(false);
+        $dashletsLockedAcl->method('getLevel')->willReturn(Table::LEVEL_OWN);
+        $dashletsLockedAcl->method('getScopeForbiddenAttributeList')->willReturn(['dashletsOptions']);
+
+        $dashletsLockedService = $this->getInjectableFactory()->createWithBinding(
+            PreferencesService::class,
+            BindingContainerBuilder::create()->bindInstance(Acl::class, $dashletsLockedAcl)->build()
+        );
+        $resetDashBlocked = false;
+        try {
+            $dashletsLockedService->resetDashboard($regularUser->getId());
+        } catch (Forbidden) {
+            $resetDashBlocked = true;
+        }
+        $this->assertTrue(
+            $resetDashBlocked,
+            'F8: resetDashboard() must check dashletsOptions in ACTION_EDIT forbidden list.'
+        );
+
+        // 4. DELETE /Preferences/{ownId} when Preferences.read=no & edit=own must NOT wipe DB before read() fails.
+        $noReadAcl = $this->createMock(Acl::class);
+        $noReadAcl->method('checkAdmin')->willReturn(false);
+        $noReadAcl->method('getLevel')->willReturnCallback(
+            static fn (string $scope, string $action): string =>
+                $action === Table::ACTION_READ ? Table::LEVEL_NO : Table::LEVEL_OWN
+        );
+        $noReadAcl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $noReadService = $this->getInjectableFactory()->createWithBinding(
+            PreferencesService::class,
+            BindingContainerBuilder::create()->bindInstance(Acl::class, $noReadAcl)->build()
+        );
+        $prefController = $this->getInjectableFactory()->createWithBinding(
+            PreferencesController::class,
+            BindingContainerBuilder::create()->bindInstance(PreferencesService::class, $noReadService)->build()
+        );
+
+        $deleteBlocked = false;
+        try {
+            $prefController->deleteActionDelete(
+                $this->createRequest('DELETE', routeParams: ['id' => $regularUser->getId()])
+            );
+        } catch (Forbidden) {
+            $deleteBlocked = true;
+        }
+        $this->assertTrue($deleteBlocked, 'F8: DELETE /Preferences/:id with read=no must throw Forbidden.');
+
+        $this->authenticate(null);
+        $reloadedReg = $this->getEntityManager()->getEntityById(Preferences::ENTITY_TYPE, $regularUser->getId());
+        $this->assertSame(
+            'Europe/Berlin',
+            $reloadedReg->get('timeZone'),
+            'F8: DELETE /Preferences/:id must NOT mutate DB before checking read() access.'
+        );
+
+        // 5. Corrupt JSON, SQL NULL, and non-object JSON in preferences.data must fall back cleanly
+        //    to defaults (using reCreateApplication() so Repositories\Preferences::$data cache is truly cleared).
+        foreach (['{corrupt-json', null, '[1,2]'] as $badJson) {
+            $em = $this->getEntityManager();
+            $em->getQueryExecutor()->execute(
+                $em->getQueryBuilder()
+                    ->update()
+                    ->in(Preferences::ENTITY_TYPE)
+                    ->set(['data' => $badJson])
+                    ->where([Attribute::ID => $regularUser->getId()])
+                    ->build()
+            );
+
+            $this->reCreateApplication();
+            $recoveredPrefs = $this->getEntityManager()->getEntityById(Preferences::ENTITY_TYPE, $regularUser->getId());
+            $this->assertInstanceOf(Preferences::class, $recoveredPrefs);
+            $this->assertSame($regularUser->getId(), $recoveredPrefs->getId());
+            $this->assertNotSame(
+                'Europe/Berlin',
+                $recoveredPrefs->get('timeZone'),
+                'F8: Corrupt/NULL/non-object JSON in preferences.data must genuinely reload from DB and fall back to defaults.'
+            );
+        }
     }
 }

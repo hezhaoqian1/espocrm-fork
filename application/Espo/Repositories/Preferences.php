@@ -29,6 +29,7 @@
 
 namespace Espo\Repositories;
 
+use Espo\Core\Name\Field;
 use Espo\Entities\Autofollow;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\Entity;
@@ -41,6 +42,7 @@ use Espo\Core\Utils\Json;
 use Espo\Entities\Preferences as PreferencesEntity;
 use Espo\Entities\User;
 
+use JsonException;
 use RuntimeException;
 use stdClass;
 
@@ -144,7 +146,19 @@ class Preferences implements Repository,
         $sth = $this->entityManager->getQueryExecutor()->execute($select);
 
         while ($row = $sth->fetch()) {
-            $data = Json::decode($row['data']);
+            $rawData = $row['data'] ?? null;
+
+            if (is_string($rawData) && $rawData !== '') {
+                try {
+                    $decoded = Json::decode($rawData);
+
+                    if ($decoded instanceof stdClass) {
+                        $data = $decoded;
+                    }
+                } catch (JsonException) {
+                    $data = null;
+                }
+            }
 
             break;
         }
@@ -239,9 +253,10 @@ class Preferences implements Repository,
 
         $this->entityManager->getQueryExecutor()->execute($delete);
 
-        $entityTypeList = array_filter($entityTypeList, function ($item) {
-            return is_string($item) && (bool) $this->metadata->get(['scopes', $item, 'stream']);
-        });
+        $entityTypeList = array_values(array_unique(array_filter(
+            $entityTypeList,
+            fn ($item): bool => is_string($item) && (bool) $this->metadata->get(['scopes', $item, 'stream'])
+        )));
 
         foreach ($entityTypeList as $entityType) {
             $this->entityManager->createEntity(Autofollow::ENTITY_TYPE, [
@@ -249,6 +264,9 @@ class Preferences implements Repository,
                 'entityType' => $entityType,
             ]);
         }
+
+        $this->data[$id]['autoFollowEntityTypeList'] = $entityTypeList;
+        $entity->set('autoFollowEntityTypeList', $entityTypeList);
     }
 
     public function save(Entity $entity, array $options = []): void
@@ -264,13 +282,16 @@ class Preferences implements Repository,
         $data = [];
 
         foreach ($this->data[$entity->getId()] as $field => $value) {
-            if ($field === Attribute::ID) {
+            if (
+                $field === Attribute::ID ||
+                $field === 'data' ||
+                $field === Field::NAME ||
+                !empty($fields[$field][FieldParam::NOT_STORABLE])
+            ) {
                 continue;
             }
 
-            if (empty($fields[$field][FieldParam::NOT_STORABLE])) {
-                $data[$field] = $value;
-            }
+            $data[$field] = $value;
         }
 
         $dataString = Json::encode($data, \JSON_PRETTY_PRINT);

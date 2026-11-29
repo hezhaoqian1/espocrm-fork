@@ -47,6 +47,7 @@ use Espo\Entities\User;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\EntityManager;
 use Espo\Tools\UserSecurity\RevokeAuthenticationTokensService;
+use Espo\Core\Acl;
 use SensitiveParameter;
 use Throwable;
 
@@ -67,6 +68,7 @@ class Service
         private AuthenticationMethodProvider $authenticationMethodProvider,
         private ApplicationState $applicationState,
         private RevokeAuthenticationTokensService $revokeAuthenticationTokensService,
+        private ?Acl $acl = null,
     ) {}
 
     /**
@@ -78,18 +80,22 @@ class Service
      */
     public function createAndSendPasswordRecovery(string $id): void
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        if (!$this->isAdmin()) {
             throw new Forbidden();
         }
 
         $user = $this->entityManager->getRepositoryByClass(User::class)->getById($id);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $id) {
             throw new NotFound();
         }
 
         if (!$user->isActive()) {
             throw new Forbidden("User is not active.");
+        }
+
+        if ($user->isSuperAdmin() || $user->isSystem()) {
+            throw new Forbidden();
         }
 
         if (
@@ -267,13 +273,13 @@ class Service
      */
     public function generateAndSendNewPasswordForUser(string $id): void
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        if (!$this->isAdmin()) {
             throw new Forbidden();
         }
 
         $user = $this->serviceContainer->getByClass(User::class)->getEntity($id);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $id) {
             throw new NotFound();
         }
 
@@ -320,6 +326,13 @@ class Service
         $this->setPassword($user, $password);
 
         $this->entityManager->saveEntity($user, [SaveOption::SILENT => true]);
+    }
+
+    private function isAdmin(): bool
+    {
+        return $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
     }
 
     private function isSmtpConfigured(): bool
