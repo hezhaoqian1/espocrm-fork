@@ -45,11 +45,20 @@ if (str_contains($uriPath, '..')) {
     return true;
 }
 
+$uriBaseName = strtolower(basename(rtrim($uriPath, '/')));
+if ($uriBaseName === 'web.config' || $uriBaseName === '.htaccess') {
+    http_response_code(403);
+    echo 'Forbidden';
+
+    return true;
+}
+
 if (isset($_SERVER['HTTP_AUTHORIZATION']) && !isset($_SERVER['HTTP_ESPO_CGI_AUTH'])) {
     $_SERVER['HTTP_ESPO_CGI_AUTH'] = $_SERVER['HTTP_AUTHORIZATION'];
 }
 
-$docRoot = realpath($_SERVER['DOCUMENT_ROOT'] ?? getcwd()) ?: getcwd();
+$cwd = getcwd() ?: '.';
+$docRoot = realpath((string) ($_SERVER['DOCUMENT_ROOT'] ?? $cwd)) ?: $cwd;
 $appRoot = dirname($docRoot);
 
 $dispatch = static function (string $scriptName, string $targetPath): bool {
@@ -90,6 +99,20 @@ if (preg_match('#^/portal(?:/|$)#', $uriPath) === 1) {
     );
 }
 
+if (preg_match('#^/oauth(?:/|$)#', $uriPath) === 1) {
+    return $dispatch(
+        '/oauth/index.php',
+        $docRoot . DIRECTORY_SEPARATOR . 'oauth' . DIRECTORY_SEPARATOR . 'index.php'
+    );
+}
+
+if (preg_match('#^/\.well-known(?:/|$)#', $uriPath) === 1) {
+    return $dispatch(
+        '/.well-known/index.php',
+        $docRoot . DIRECTORY_SEPARATOR . '.well-known' . DIRECTORY_SEPARATOR . 'index.php'
+    );
+}
+
 if (str_starts_with($uriPath, '/client/')) {
     $clientBase = realpath($appRoot . DIRECTORY_SEPARATOR . 'client');
     $candidate = realpath($appRoot . str_replace('/', DIRECTORY_SEPARATOR, $uriPath));
@@ -120,6 +143,11 @@ if (str_starts_with($uriPath, '/client/')) {
 
         return true;
     }
+
+    http_response_code(404);
+    echo 'Not Found';
+
+    return true;
 }
 
 $docRootPrefix = rtrim($docRoot, '\\/') . DIRECTORY_SEPARATOR;

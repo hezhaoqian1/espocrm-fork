@@ -1335,20 +1335,22 @@ try {
             $impMod = Join-Path $repoRoot 'tests\integration\Espo\Core\ModTest.php'
             $impDel = Join-Path $repoRoot 'tests\integration\Espo\Core\DeletedInTargetTest.php'
             $impDup = Join-Path $repoRoot 'tests\integration\Espo\Core\AlreadyRunTest.php'
+            $impQaReg = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\AclPermissionRegressionTest.php'
             $sel = Select-VcCheck3IntegrationFiles `
-                -ImpactFiles @($impKeep, $impMod, $impDel, $impDup) `
+                -ImpactFiles @($impKeep, $impMod, $impDel, $impDup, $impQaReg) `
                 -RepoRootPath $repoRoot `
                 -AlreadyRunRelPaths @('tests/integration/Espo/Core/AlreadyRunTest.php') `
                 -NeedsTargetOverlay $true `
                 -HeadToTargetModifiedRelPaths @('tests/integration/Espo/Core/ModTest.php') `
-                -HeadToTargetDeletedRelPaths @('tests/integration/Espo/Core/DeletedInTargetTest.php')
+                -HeadToTargetDeletedRelPaths @('tests/integration/Espo/Core/DeletedInTargetTest.php', 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php')
             $vcSrcT17 = Get-Content -LiteralPath $vcPath -Raw -Encoding UTF8
             $wiredDiffD = ($vcSrcT17 -match '--diff-filter=D') -and ($vcSrcT17 -match 'Select-VcCheck3IntegrationFiles')
-            $partBOk = ($sel.LocalFiles.Count -eq 1) -and ($sel.LocalFiles[0] -eq $impKeep) `
+            $qaRegPreserved = ($sel.LocalFiles -contains $impQaReg) -and ($sel.SkippedDeletedRelPaths -notcontains 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php')
+            $partBOk = ($sel.LocalFiles.Count -eq 2) -and ($sel.LocalFiles -contains $impKeep) -and $qaRegPreserved `
                 -and ($sel.ExportRelPaths.Count -eq 1) -and ($sel.ExportRelPaths[0] -eq 'tests/integration/Espo/Core/ModTest.php') `
                 -and ($sel.SkippedDeletedRelPaths.Count -eq 1) -and ($sel.SkippedDeletedRelPaths[0] -eq 'tests/integration/Espo/Core/DeletedInTargetTest.php') `
                 -and $wiredDiffD
-            $partBDetail = "local=$($sel.LocalFiles.Count), export=$($sel.ExportRelPaths.Count), skippedDel=$($sel.SkippedDeletedRelPaths.Count), wiredDiffD=$wiredDiffD"
+            $partBDetail = "local=$($sel.LocalFiles.Count), qaRegPreserved=$qaRegPreserved, export=$($sel.ExportRelPaths.Count), skippedDel=$($sel.SkippedDeletedRelPaths.Count), wiredDiffD=$wiredDiffD"
         }
 
         $ok = $partAOk -and $partBOk
@@ -1476,6 +1478,512 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T19-W8-6' -Name 'check-env.php non-UTC date.timezone WARN, strict -CheckLiveDb & docs parity' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T20 (W9-1): Port/PID-scoped TEST_INSTALL_PATH & per-run TEST_CONFIG_PATH across run-regression, verify-change & verify-repro
+# ---------------------------------------------------------------------------
+try {
+    $rrSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
+    $vcSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
+    $vrSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
+
+    $rrScoped = ($rrSrc -match 'build/test-\$DbPort-p\$PID') -and ($rrSrc -match 'build/test-\$DbPort-p\$PID-w\$\{wIdx\}') `
+        -and ($rrSrc -notmatch "Join-Path\s+\`$repoRoot\s+'build\\test(?:\\|')") `
+        -and ($rrSrc -notmatch '"build/test-w\$\{wIdx\}"') `
+        -and ($rrSrc -match 'snapshotLogDir\s+\(Join-Path\s+\$singleInstallAbs') `
+        -and ($rrSrc -match '\$env:TEST_INSTALL_PATH\s*=') -and ($rrSrc -match '\$env:TEST_CONFIG_PATH\s*=')
+    $vcScoped = ($vcSrc -match 'build/test-\$DbPort-p\$PID') -and ($vcSrc -match 'build/test-\$DbPort-p\$PID-w\$\{wIdx\}') `
+        -and ($vcSrc -notmatch "-InstallPathForRun\s+'build/test'") `
+        -and ($vcSrc -notmatch '"build/test-w\$\{wIdx\}"') `
+        -and ($vcSrc -notmatch "Join-Path\s+\`$repoRoot\s+'build\\test(?:\\|')")
+    $vrScoped = ($vrSrc -match 'build/test-\$DbPort-p\$PID') `
+        -and ($vrSrc -notmatch "Join-Path\s+\`$repoRoot\s+'build\\test(?:\\|')") `
+        -and ($vrSrc -match '-ExtraLogDirs\s+@\(\(Join-Path\s+\$buildTestDir') `
+        -and ($vrSrc -match '\$env:TEST_INSTALL_PATH\s*=') -and ($vrSrc -match '\$env:TEST_CONFIG_PATH\s*=')
+
+    $ok = $rrScoped -and $vcScoped -and $vrScoped
+    Add-HarnessTestResult `
+        -Id 'T20-W9-1' `
+        -Name 'Port/PID-scoped TEST_INSTALL_PATH & per-run TEST_CONFIG_PATH across 3 runners' `
+        -Passed $ok `
+        -Detail "runRegression=$rrScoped, verifyChange=$vcScoped, verifyRepro=$vrScoped"
+}
+catch {
+    Add-HarnessTestResult -Id 'T20-W9-1' -Name 'Port/PID-scoped TEST_INSTALL_PATH & per-run TEST_CONFIG_PATH across 3 runners' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T21 (W9-2): Restore-QaInterruptedHeadBackup refuses to clobber active swap owned by live PID
+# ---------------------------------------------------------------------------
+try {
+    $t21Dir = Join-Path $tmpRoot ("qa-harness-t21-" + [guid]::NewGuid().ToString('N'))
+    $fakeBuildRoot = Join-Path $t21Dir 'build'
+    $fakeLive = Join-Path $fakeBuildRoot 'EspoCRM-10.1.4'
+    $fakeActiveBak = Join-Path $fakeBuildRoot "EspoCRM-10.1.4.qa-head-backup-20260101-000000-p$PID-abc123"
+    $fakeDeadBak = Join-Path $fakeBuildRoot 'EspoCRM-10.1.4.qa-head-backup-20260101-000000-p999998-dead00'
+    New-Item -ItemType Directory -Path (Join-Path $fakeLive 'application\Espo\Resources\defaults'), (Join-Path $fakeActiveBak 'application\Espo\Resources\defaults') -Force | Out-Null
+    try {
+        [System.IO.File]::WriteAllText((Join-Path $fakeLive 'bootstrap.php'), "<?php // SWAPPED_IN_FLIGHT`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeLive 'application\Espo\Resources\defaults\config.php'), "<?php return [];`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeActiveBak 'bootstrap.php'), "<?php // HEAD_BACKUP`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeActiveBak 'application\Espo\Resources\defaults\config.php'), "<?php return [];`n", [System.Text.UTF8Encoding]::new($false))
+
+        $restoreCmd = Get-Command -Name 'Restore-QaInterruptedHeadBackup' -ErrorAction Stop
+        $hasCurrentPidParam = $restoreCmd.Parameters.ContainsKey('CurrentPid')
+
+        $activeBlocked = $false
+        $livePreserved = $false
+        if ($hasCurrentPidParam) {
+            try {
+                $null = Restore-QaInterruptedHeadBackup -RepoRoot $t21Dir -EspoVersion '10.1.4' -CurrentPid 999999
+            }
+            catch {
+                $activeBlocked = ($_.Exception.Message -match "PID\s+$PID")
+            }
+            $liveContent = if (Test-Path -LiteralPath (Join-Path $fakeLive 'bootstrap.php')) { Get-Content -LiteralPath (Join-Path $fakeLive 'bootstrap.php') -Raw } else { '' }
+            $livePreserved = ($liveContent -match 'SWAPPED_IN_FLIGHT') -and (Test-Path -LiteralPath $fakeActiveBak -PathType Container)
+        }
+
+        # Now replace active backup with dead-PID backup and confirm recovery succeeds cleanly.
+        Remove-Item -LiteralPath $fakeActiveBak -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Path (Join-Path $fakeDeadBak 'application\Espo\Resources\defaults') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $fakeDeadBak 'bootstrap.php'), "<?php // RECOVERED_FROM_DEAD_PID`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeDeadBak 'application\Espo\Resources\defaults\config.php'), "<?php return [];`n", [System.Text.UTF8Encoding]::new($false))
+        $deadRec = Restore-QaInterruptedHeadBackup -RepoRoot $t21Dir -EspoVersion '10.1.4'
+        $recoveredContent = if (Test-Path -LiteralPath (Join-Path $fakeLive 'bootstrap.php')) { Get-Content -LiteralPath (Join-Path $fakeLive 'bootstrap.php') -Raw } else { '' }
+        $deadRecoveredOk = [bool]$deadRec.Recovered -and ($recoveredContent -match 'RECOVERED_FROM_DEAD_PID')
+
+        $ok = $hasCurrentPidParam -and $activeBlocked -and $livePreserved -and $deadRecoveredOk
+        Add-HarnessTestResult `
+            -Id 'T21-W9-2' `
+            -Name 'Restore-QaInterruptedHeadBackup owner-PID lock prevents clobbering active swap' `
+            -Passed $ok `
+            -Detail "hasCurrentPidParam=$hasCurrentPidParam, activeBlocked=$activeBlocked, livePreserved=$livePreserved, deadRecoveredOk=$deadRecoveredOk"
+    }
+    finally {
+        Remove-Item -LiteralPath $t21Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T21-W9-2' -Name 'Restore-QaInterruptedHeadBackup owner-PID lock prevents clobbering active swap' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T22 (W9-3): repro-bootstrap.php prepended autoloader beats eager class-aliases.php & optimized classmap
+# ---------------------------------------------------------------------------
+try {
+    $t22Dir = Join-Path $tmpRoot ("qa-harness-t22-" + [guid]::NewGuid().ToString('N'))
+    $overrideApp = Join-Path $t22Dir 'override-app\Espo'
+    $decoyDir = Join-Path $t22Dir 'decoy'
+    New-Item -ItemType Directory -Path (Join-Path $overrideApp 'ORM\Repository\Option'), (Join-Path $overrideApp 'QaProbeW9'), $decoyDir -Force | Out-Null
+    try {
+        $origSaveCtx = Join-Path $repoRoot 'application\Espo\ORM\Repository\Option\SaveContext.php'
+        Copy-Item -LiteralPath $origSaveCtx -Destination (Join-Path $overrideApp 'ORM\Repository\Option\SaveContext.php') -Force
+        [System.IO.File]::WriteAllText((Join-Path $overrideApp 'QaProbeW9\ClassMapTarget.php'), @'
+<?php
+declare(strict_types=1);
+namespace Espo\QaProbeW9;
+final class ClassMapTarget { public static function source(): string { return 'OVERRIDE_APP'; } }
+'@, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $decoyDir 'ClassMapTarget.php'), @'
+<?php
+declare(strict_types=1);
+namespace Espo\QaProbeW9;
+final class ClassMapTarget { public static function source(): string { return 'DECOY_CLASSMAP'; } }
+'@, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $decoyDir 'AbsentOnlyInRepo.php'), @'
+<?php
+declare(strict_types=1);
+namespace Espo\QaProbeW9;
+final class AbsentOnlyInRepo { public static function source(): string { return 'LEAKED_FROM_REPO'; } }
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $probePhp = Join-Path $t22Dir 'probe-w9-3.php'
+        @'
+<?php
+declare(strict_types=1);
+$bootstrap = $argv[1];
+$decoyFile = $argv[2];
+require $bootstrap;
+
+// 1. SaveContext was eagerly loaded by class-aliases.php during require vendor/autoload.php!
+$saveCtxFile = (new ReflectionClass(\Espo\ORM\Repository\Option\SaveContext::class))->getFileName();
+
+// 2. Simulate an optimized Composer classmap (-o / --classmap-authoritative) pointing to a decoy file!
+foreach (\Composer\Autoload\ClassLoader::getRegisteredLoaders() as $loader) {
+    $loader->addClassMap([\Espo\QaProbeW9\ClassMapTarget::class => $decoyFile]);
+}
+$targetSrc = \Espo\QaProbeW9\ClassMapTarget::source();
+$targetFile = (new ReflectionClass(\Espo\QaProbeW9\ClassMapTarget::class))->getFileName();
+
+echo json_encode([
+    'saveCtxFile' => $saveCtxFile,
+    'targetSrc' => $targetSrc,
+    'targetFile' => $targetFile,
+]);
+'@ | Set-Content -LiteralPath $probePhp -Encoding UTF8
+
+        $probeClassMapPhp = Join-Path $t22Dir 'probe-w9-3-classmap.php'
+        @'
+<?php
+declare(strict_types=1);
+$vendorAutoload = $argv[1];
+$bootstrap = $argv[2];
+$decoyTarget = $argv[3];
+$decoyAbsent = $argv[4];
+
+$warnings = [];
+set_error_handler(static function (int $severity, string $message) use (&$warnings): bool {
+    $warnings[] = $message;
+    return true;
+});
+
+// Pre-seed Composer's ClassLoader with an authoritative optimized classmap BEFORE requiring repro-bootstrap.php
+$loader = require $vendorAutoload;
+$loader->addClassMap([
+    'Espo\\QaProbeW9\\ClassMapTarget' => $decoyTarget,
+    'Espo\\QaProbeW9\\AbsentOnlyInRepo' => $decoyAbsent,
+]);
+$loader->setClassMapAuthoritative(true);
+
+require $bootstrap;
+
+$cm = $loader->getClassMap();
+$remappedTargetPath = $cm['Espo\\QaProbeW9\\ClassMapTarget'] ?? null;
+$absentRemovedFromMap = !array_key_exists('Espo\\QaProbeW9\\AbsentOnlyInRepo', $cm);
+$absentExists = class_exists('Espo\\QaProbeW9\\AbsentOnlyInRepo');
+$targetSrc = \Espo\QaProbeW9\ClassMapTarget::source();
+
+echo json_encode([
+    'targetSrc' => $targetSrc,
+    'remappedTargetPath' => $remappedTargetPath,
+    'absentRemovedFromMap' => $absentRemovedFromMap,
+    'absentExists' => $absentExists,
+    'warnings' => $warnings,
+]);
+'@ | Set-Content -LiteralPath $probeClassMapPhp -Encoding UTF8
+
+        $bootstrapPath = Join-Path $PSScriptRoot 'repro-bootstrap.php'
+        $vendorAutoloadPath = Join-Path $repoRoot 'vendor\autoload.php'
+        $expectedSaveCtx = (Resolve-Path (Join-Path $overrideApp 'ORM\Repository\Option\SaveContext.php')).Path
+        $expectedTarget = (Resolve-Path (Join-Path $overrideApp 'QaProbeW9\ClassMapTarget.php')).Path
+
+        $prevAppEnv = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')
+        $prevIntegEnv = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', 'Process')
+        $prevNative = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $env:ESPO_QA_OVERRIDE_APP_DIR = $overrideApp
+            Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
+            $raw = (@(& $toolchain.PhpBin $probePhp $bootstrapPath (Join-Path $decoyDir 'ClassMapTarget.php') 2>&1) -join "`n").Trim()
+            $code = $LASTEXITCODE
+            $rawCm = (@(& $toolchain.PhpBin $probeClassMapPhp $vendorAutoloadPath $bootstrapPath (Join-Path $decoyDir 'ClassMapTarget.php') (Join-Path $decoyDir 'AbsentOnlyInRepo.php') 2>&1) -join "`n").Trim()
+            $codeCm = $LASTEXITCODE
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $prevAppEnv, 'Process')
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', $prevIntegEnv, 'Process')
+            $PSNativeCommandUseErrorActionPreference = $prevNative
+        }
+
+        $parsed = if ($code -eq 0) { $raw | ConvertFrom-Json } else { $null }
+        $parsedCm = if ($codeCm -eq 0) { $rawCm | ConvertFrom-Json } else { $null }
+        $saveCtxOk = ($null -ne $parsed) -and ([string]$parsed.saveCtxFile -ieq $expectedSaveCtx)
+        $classMapOk = ($null -ne $parsed) -and ([string]$parsed.targetSrc -eq 'OVERRIDE_APP') -and ([string]$parsed.targetFile -ieq $expectedTarget)
+        $absentCleanOk = ($null -ne $parsedCm) `
+            -and ([string]$parsedCm.targetSrc -eq 'OVERRIDE_APP') `
+            -and ([string]$parsedCm.remappedTargetPath -ieq $expectedTarget) `
+            -and ([bool]$parsedCm.absentRemovedFromMap) `
+            -and (-not [bool]$parsedCm.absentExists) `
+            -and (@($parsedCm.warnings).Count -eq 0)
+        $ok = $saveCtxOk -and $classMapOk -and $absentCleanOk
+        Add-HarnessTestResult `
+            -Id 'T22-W9-3' `
+            -Name 'repro-bootstrap.php beats eager class-aliases.php & Composer optimized classmap (incl. absent classes)' `
+            -Passed $ok `
+            -Detail "saveCtxFromOverride=$saveCtxOk, classMapBeaten=$classMapOk, absentClassClean=$absentCleanOk (warnings=$(@($parsedCm.warnings).Count))"
+    }
+    finally {
+        Remove-Item -LiteralPath $t22Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T22-W9-3' -Name 'repro-bootstrap.php beats eager class-aliases.php & Composer optimized classmap' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T23 (W9-4): generate-report.ps1 rejects empty suites, failing/missing/corrupt smoke/proof JSON & lists skipped details
+# ---------------------------------------------------------------------------
+try {
+    $t23Dir = Join-Path $tmpRoot ("qa-harness-t23-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t23Dir -Force | Out-Null
+    try {
+        $genReportPath = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $passXml = Join-Path $t23Dir 'pass.xml'
+        $emptyXml = Join-Path $t23Dir 'empty.xml'
+        $skipXml = Join-Path $t23Dir 'skip.xml'
+        '<testsuites><testsuite name="good" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.01"><testcase classname="Good" name="testOk" assertions="1" time="0.01"/></testsuite></testsuites>' | Set-Content -LiteralPath $passXml -Encoding UTF8
+        '<testsuites><testsuite name="emptySuite" tests="0" assertions="0" errors="0" failures="0" skipped="0" time="0.0"></testsuite></testsuites>' | Set-Content -LiteralPath $emptyXml -Encoding UTF8
+        '<testsuites><testsuite name="skipSuite" tests="1" assertions="0" errors="0" failures="0" skipped="1" time="0.01"><testcase classname="Skip" name="testSkippedOne" time="0.01"><skipped message="db missing"/></testcase></testsuite></testsuites>' | Set-Content -LiteralPath $skipXml -Encoding UTF8
+
+        $failSmokeJson = Join-Path $t23Dir 'smoke-fail.json'
+        '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":100,"httpProbes":[{"name":"root","url":"http://127.0.0.1:8081/","statusCode":500,"expected":"200","ok":false}]}' | Set-Content -LiteralPath $failSmokeJson -Encoding UTF8
+        $corruptJson = Join-Path $t23Dir 'corrupt.json'
+        '{not-valid-json' | Set-Content -LiteralPath $corruptJson -Encoding UTF8
+        $emptyObjJson = Join-Path $t23Dir 'empty-obj.json'
+        '{}' | Set-Content -LiteralPath $emptyObjJson -Encoding UTF8
+        $nullJson = Join-Path $t23Dir 'null.json'
+        'null' | Set-Content -LiteralPath $nullJson -Encoding UTF8
+        $partialSmokeJson = Join-Path $t23Dir 'partial-smoke.json'
+        '{"installed":true,"httpProbes":[{}]}' | Set-Content -LiteralPath $partialSmokeJson -Encoding UTF8
+        $partialProofEmptyJson = Join-Path $t23Dir 'partial-proof-empty.json'
+        '{"verified":true,"fixShortSha":"abc1234","unfixed":{},"fixed":{}}' | Set-Content -LiteralPath $partialProofEmptyJson -Encoding UTF8
+        $partialProofNullJson = Join-Path $t23Dir 'partial-proof-null.json'
+        '{"verified":true,"fixShortSha":"abc1234","unfixed":null,"fixed":null}' | Set-Content -LiteralPath $partialProofNullJson -Encoding UTF8
+        $failProofJson = Join-Path $t23Dir 'proof-fail.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":false,"unfixed":{"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"durationSec":0.1,"actualFailed":false,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $failProofJson -Encoding UTF8
+
+        $mdEmpty = Join-Path $t23Dir 'out-empty.md'
+        $mdSmokeFail = Join-Path $t23Dir 'out-smoke-fail.md'
+        $mdSmokeMiss = Join-Path $t23Dir 'out-smoke-miss.md'
+        $mdSmokeEmptyObj = Join-Path $t23Dir 'out-smoke-empty-obj.md'
+        $mdSmokeNull = Join-Path $t23Dir 'out-smoke-null.md'
+        $mdSmokePartial = Join-Path $t23Dir 'out-smoke-partial.md'
+        $mdProofFail = Join-Path $t23Dir 'out-proof-fail.md'
+        $mdProofCorrupt = Join-Path $t23Dir 'out-proof-corrupt.md'
+        $mdProofEmptyObj = Join-Path $t23Dir 'out-proof-empty-obj.md'
+        $mdProofNull = Join-Path $t23Dir 'out-proof-null.md'
+        $mdProofPartialEmpty = Join-Path $t23Dir 'out-proof-partial-empty.md'
+        $mdProofPartialNull = Join-Path $t23Dir 'out-proof-partial-null.md'
+        $mdSkip = Join-Path $t23Dir 'out-skip.md'
+
+        & $genReportPath -JunitFiles @($passXml, $emptyXml) -OutputPath $mdEmpty | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $failSmokeJson -OutputPath $mdSmokeFail | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson (Join-Path $t23Dir 'missing-smoke.json') -OutputPath $mdSmokeMiss | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $emptyObjJson -OutputPath $mdSmokeEmptyObj | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $nullJson -OutputPath $mdSmokeNull | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $partialSmokeJson -OutputPath $mdSmokePartial | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($failProofJson) -OutputPath $mdProofFail | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($corruptJson) -OutputPath $mdProofCorrupt | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($emptyObjJson) -OutputPath $mdProofEmptyObj | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($nullJson) -OutputPath $mdProofNull | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($partialProofEmptyJson) -OutputPath $mdProofPartialEmpty | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($partialProofNullJson) -OutputPath $mdProofPartialNull | Out-Null
+        & $genReportPath -JunitFiles @($skipXml) -OutputPath $mdSkip | Out-Null
+
+        $cEmpty = (Get-Content -LiteralPath $mdEmpty -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $cSmokeFail = (Get-Content -LiteralPath $mdSmokeFail -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $cSmokeMiss = (Get-Content -LiteralPath $mdSmokeMiss -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $tSmokeEmptyObj = Get-Content -LiteralPath $mdSmokeEmptyObj -Raw
+        $cSmokeEmptyObj = ($tSmokeEmptyObj -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeEmptyObj -match '> Error: \S+')
+        $tSmokeNull = Get-Content -LiteralPath $mdSmokeNull -Raw
+        $cSmokeNull = ($tSmokeNull -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeNull -match '> Error: \S+')
+        $cSmokePartial = (Get-Content -LiteralPath $mdSmokePartial -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $cProofFail = (Get-Content -LiteralPath $mdProofFail -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $cProofCorrupt = (Get-Content -LiteralPath $mdProofCorrupt -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $tProofEmptyObj = Get-Content -LiteralPath $mdProofEmptyObj -Raw
+        $cProofEmptyObj = ($tProofEmptyObj -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofEmptyObj -match '> Error: \S+')
+        $tProofNull = Get-Content -LiteralPath $mdProofNull -Raw
+        $cProofNull = ($tProofNull -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofNull -match '> Error: \S+')
+        $tProofPartialEmpty = Get-Content -LiteralPath $mdProofPartialEmpty -Raw
+        $cProofPartialEmpty = ($tProofPartialEmpty -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofPartialEmpty -match '> Error: \S+')
+        $tProofPartialNull = Get-Content -LiteralPath $mdProofPartialNull -Raw
+        $cProofPartialNull = ($tProofPartialNull -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofPartialNull -match '> Error: \S+')
+        $skipText = Get-Content -LiteralPath $mdSkip -Raw
+        $cSkipDetail = ($skipText -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
+            -and ($skipText -match '### \[SKIPPED\] `Skip::testSkippedOne`') `
+            -and ($skipText -match 'db missing') `
+            -and ($skipText -notmatch '_No failures, errors, or skipped tests\._')
+
+        $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull -and $cSkipDetail
+        Add-HarnessTestResult `
+            -Id 'T23-W9-4' `
+            -Name 'generate-report.ps1 rejects empty suites, bad/partial/empty/null smoke/proof JSON & lists skipped details' `
+            -Passed $ok `
+            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull), skip=$cSkipDetail"
+    }
+    finally {
+        Remove-Item -LiteralPath $t23Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T23-W9-4' -Name 'generate-report.ps1 rejects empty suites, bad smoke/proof JSON & lists skipped details' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T24 (W9-5): Assert-QaDbRequirements & Test-QaDbRequirementsValues wired across all 5 MariaDB scripts
+# ---------------------------------------------------------------------------
+try {
+    $hasReqFn = $null -ne (Get-Command -Name 'Assert-QaDbRequirements' -ErrorAction SilentlyContinue)
+    $hasValFn = $null -ne (Get-Command -Name 'Test-QaDbRequirementsValues' -ErrorAction SilentlyContinue)
+    $valOk = $false
+    $valDetail = 'Test-QaDbRequirementsValues not found'
+    if ($hasValFn) {
+        $vGoodMaria = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+        $vGoodMaria2Part = Test-QaDbRequirementsValues -VersionRaw '10.6-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+        $vGoodMysql = Test-QaDbRequirementsValues -VersionRaw '8.0.36' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'YES'
+        $vGoodMysql2Part = Test-QaDbRequirementsValues -VersionRaw '8.0' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'YES'
+        $vOldVer = Test-QaDbRequirementsValues -VersionRaw '10.5.9-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+        $vNonUtc = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+08:00' -OffsetSeconds 28800 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+        $vLatin1 = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'latin1' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+        $vSmallPkt = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 4194304 -InnoDbSupport 'DEFAULT'
+        $vNoInno = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'NO'
+        $valOk = $vGoodMaria.Ok -and $vGoodMaria2Part.Ok -and $vGoodMysql.Ok -and $vGoodMysql2Part.Ok -and (-not $vOldVer.Ok) -and (-not $vNonUtc.Ok) -and (-not $vLatin1.Ok) -and (-not $vSmallPkt.Ok) -and (-not $vNoInno.Ok)
+        $valDetail = "maria=$($vGoodMaria.Ok), maria2Part=$($vGoodMaria2Part.Ok), mysql=$($vGoodMysql.Ok), mysql2Part=$($vGoodMysql2Part.Ok), oldVerFail=$(-not $vOldVer.Ok), nonUtcFail=$(-not $vNonUtc.Ok), latin1Fail=$(-not $vLatin1.Ok), smallPktFail=$(-not $vSmallPkt.Ok), noInnoFail=$(-not $vNoInno.Ok)"
+    }
+
+    $missingReqCallers = [System.Collections.Generic.List[string]]::new()
+    foreach ($scriptName in @('run-regression.ps1', 'http-smoke.ps1', 'run-live-repros.ps1', 'verify-repro.ps1', 'verify-change.ps1')) {
+        $astObj = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $scriptName)
+        $calls = @($astObj.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Assert-QaDbRequirements'
+        }, $true))
+        if ($calls.Count -lt 1) {
+            $missingReqCallers.Add($scriptName)
+        }
+    }
+
+    $ok = $hasReqFn -and $hasValFn -and $valOk -and ($missingReqCallers.Count -eq 0)
+    Add-HarnessTestResult `
+        -Id 'T24-W9-5' `
+        -Name 'Assert-QaDbRequirements enforced on -UseExistingDb across all 5 MariaDB scripts' `
+        -Passed $ok `
+        -Detail "$valDetail; missingCallers=[$($missingReqCallers -join ', ')]"
+}
+catch {
+    Add-HarnessTestResult -Id 'T24-W9-5' -Name 'Assert-QaDbRequirements enforced on -UseExistingDb across all 5 MariaDB scripts' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T25 (W9-6): router.php (/client 404, /oauth & /.well-known dispatch, web.config/.htaccess 403) & install-app.php negative contract
+# ---------------------------------------------------------------------------
+try {
+    $t25Dir = Join-Path $tmpRoot ("qa-harness-t25-" + [guid]::NewGuid().ToString('N'))
+    $docRoot = Join-Path $t25Dir 'public'
+    New-Item -ItemType Directory -Path (Join-Path $docRoot 'oauth'), (Join-Path $docRoot '.well-known'), (Join-Path $t25Dir 'client') -Force | Out-Null
+    try {
+        [System.IO.File]::WriteAllText((Join-Path $docRoot 'index.php'), "<?php echo 'INDEX_FALLBACK';", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $docRoot 'web.config'), "<configuration/>", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $docRoot '.htaccess'), "Deny from all", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $docRoot 'oauth\index.php'), "<?php echo 'OAUTH_DISPATCHED';", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $docRoot '.well-known\index.php'), "<?php echo 'WELLKNOWN_DISPATCHED';", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $t25Dir 'client\ok.js'), "console.log('ok');", [System.Text.UTF8Encoding]::new($false))
+
+        $routerProbe = Join-Path $t25Dir 'probe-router.php'
+        @'
+<?php
+declare(strict_types=1);
+$_SERVER['DOCUMENT_ROOT'] = $argv[2];
+$_SERVER['REQUEST_URI'] = $argv[3];
+http_response_code(200);
+ob_start();
+$ret = require $argv[1];
+$body = ob_get_clean();
+echo json_encode(['status' => http_response_code(), 'returned' => $ret, 'body' => $body]);
+'@ | Set-Content -LiteralPath $routerProbe -Encoding UTF8
+
+        $routerScript = Join-Path $PSScriptRoot 'router.php'
+        $callRouter = {
+            param([string]$Uri)
+            $out = (@(& $toolchain.PhpBin $routerProbe $routerScript $docRoot $Uri) -join "`n").Trim()
+            return ($out | ConvertFrom-Json)
+        }
+
+        $rTraversal = & $callRouter '/client/../public/index.php'
+        $rClientMiss = & $callRouter '/client/does-not-exist.js'
+        $rClientOk = & $callRouter '/client/ok.js'
+        $rWebCfg = & $callRouter '/web.config'
+        $rHtaccess = & $callRouter '/.htaccess'
+        $rOauth = & $callRouter '/oauth/token'
+        $rWellKnown = & $callRouter '/.well-known/oauth-authorization-server'
+
+        $routerOk = ($rTraversal.status -eq 400) `
+            -and ($rClientMiss.status -eq 404) -and ($rClientMiss.body -notmatch 'INDEX_FALLBACK') `
+            -and ($rClientOk.status -eq 200) -and ($rClientOk.body -match 'console\.log') `
+            -and ($rWebCfg.status -eq 403) `
+            -and ($rHtaccess.status -eq 403) `
+            -and ($rOauth.status -eq 200) -and ($rOauth.body -eq 'OAUTH_DISPATCHED') `
+            -and ($rWellKnown.status -eq 200) -and ($rWellKnown.body -eq 'WELLKNOWN_DISPATCHED')
+
+        # install-app.php negative contract: non-existent --target-dir -> exit 1 + valid JSON installed=false
+        $installScript = Join-Path $PSScriptRoot 'install-app.php'
+        $prevNative = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $instRaw = @(& $toolchain.PhpBin $installScript "--target-dir=$(Join-Path $t25Dir 'nonexistent-target')" 2>&1)
+            $instCode = $LASTEXITCODE
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative
+        }
+        $instStdout = (@($instRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n").Trim()
+        $instJson = $instStdout | ConvertFrom-Json
+        $installNegOk = ($instCode -ne 0) -and (-not [bool]$instJson.installed) -and (-not [string]::IsNullOrWhiteSpace([string]$instJson.error))
+
+        $ok = $routerOk -and $installNegOk
+        Add-HarnessTestResult `
+            -Id 'T25-W9-6' `
+            -Name 'router.php (/client 404, /oauth & /.well-known, 403 config) & install-app.php negative contract' `
+            -Passed $ok `
+            -Detail "trav=$($rTraversal.status), clientMiss=$($rClientMiss.status), clientOk=$($rClientOk.status), webCfg=$($rWebCfg.status), ht=$($rHtaccess.status), oauth=$($rOauth.body), wk=$($rWellKnown.body), installNeg=$installNegOk"
+    }
+    finally {
+        Remove-Item -LiteralPath $t25Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T25-W9-6' -Name 'router.php (/client 404, /oauth & /.well-known, 403 config) & install-app.php negative contract' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T26 (W9-8): verify-change.ps1 live-repro exit-code/error propagation & run-regression.ps1 install-app credential env cleanup
+# ---------------------------------------------------------------------------
+try {
+    $vcSrcT26 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
+    $vcLiveFn = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcLiveBugReproOnPackage'
+    $vcStateFn = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Get-VcLiveReproRunnerState'
+    $vcStateBehOk = $false
+    if ($null -ne $vcStateFn) {
+        Invoke-Expression $vcStateFn.Extent.Text
+        $stPass = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 0; ok = $true; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'FIXED' }) }) -RefDescription 'TargetRef(abc)'
+        $stMixed = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = $false; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'FIXED' }, [PSCustomObject]@{ bugId = 'BUG-2'; status = 'ERROR' }) }) -RefDescription 'TargetRef(abc)'
+        $stCrash = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = $false; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'FIXED' }) }) -RefDescription 'TargetRef(abc)'
+        $stTopErr = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = $false; error = 'fatal boot'; results = @() }) -RefDescription 'BaseRef(def)'
+        $stNoRes = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = $false; error = 'missing results' }) -RefDescription 'BaseRef(def)'
+        $stNullRes = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = $false; results = $null }) -RefDescription 'BaseRef(def)'
+        $vcStateBehOk = ([string]::IsNullOrWhiteSpace($stPass.RunnerError) -and (-not $stPass.HasFailureSignal)) `
+            -and ([string]::IsNullOrWhiteSpace($stMixed.RunnerError) -and $stMixed.HasFailureSignal -and ($stMixed.BugErrorCount -eq 1)) `
+            -and (-not [string]::IsNullOrWhiteSpace($stCrash.RunnerError) -and $stCrash.HasFailureSignal) `
+            -and (-not [string]::IsNullOrWhiteSpace($stTopErr.RunnerError) -and ($stTopErr.RunnerError -match 'fatal boot')) `
+            -and (-not [string]::IsNullOrWhiteSpace($stNoRes.RunnerError) -and ($stNoRes.ResultCount -eq 0)) `
+            -and (-not [string]::IsNullOrWhiteSpace($stNullRes.RunnerError) -and ($stNullRes.ResultCount -eq 0))
+    }
+    $vcPropagatesExit = ($null -ne $vcLiveFn) -and ($vcLiveFn.Extent.Text -match '_exitCode') `
+        -and $vcStateBehOk -and ($vcSrcT26 -match 'Get-VcLiveReproRunnerState') -and ($vcSrcT26 -match 'liveBaseError') -and ($vcSrcT26 -match 'liveTargetError')
+
+    $rrAstT26 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'run-regression.ps1')
+    $installCleanupOk = $false
+    foreach ($ts in @($rrAstT26.FindAll({ param($n) $n -is [System.Management.Automation.Language.TryStatementAst] }, $true))) {
+        if ($ts.Body.Extent.Text -match '\$installScript' -and $null -ne $ts.Finally) {
+            $finTxt = $ts.Finally.Extent.Text
+            if ($finTxt -match 'ESPO_QA_DB_PASSWORD' -and $finTxt -match 'ESPO_QA_ADMIN_PASSWORD') {
+                $installCleanupOk = $true
+                break
+            }
+        }
+    }
+
+    $ok = $vcPropagatesExit -and $installCleanupOk
+    Add-HarnessTestResult `
+        -Id 'T26-W9-8' `
+        -Name 'verify-change.ps1 live-repro exit/error propagation & run-regression.ps1 credential cleanup' `
+        -Passed $ok `
+        -Detail "vcPropagatesExit=$vcPropagatesExit, installCleanupOk=$installCleanupOk"
+}
+catch {
+    Add-HarnessTestResult -Id 'T26-W9-8' -Name 'verify-change.ps1 live-repro exit/error propagation & run-regression.ps1 credential cleanup' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

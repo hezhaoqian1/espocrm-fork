@@ -603,7 +603,7 @@ function Select-VcCheck3IntegrationFiles {
         if ($alreadySet.Contains($impRel)) {
             continue
         }
-        if ($NeedsTargetOverlay -and $delSet.Contains($impRel)) {
+        if ($NeedsTargetOverlay -and $delSet.Contains($impRel) -and ($impRel -notmatch '^tests/integration/Espo/QaRegression/')) {
             $skippedDeleted.Add($impRel)
             continue
         }
@@ -1295,7 +1295,7 @@ function Invoke-VcIntegrationParallel {
             -OverrideAppDir $OverrideAppDir `
             -OverrideIntegrationTestsDir $OverrideIntegrationTestsDir `
             -DbNameForRun $TestDbName `
-            -InstallPathForRun 'build/test' `
+            -InstallPathForRun $vcInstallRel `
             -ConfigPathForRun $singleCfg `
             -ExtraPhpArgs $ExtraPhpArgs
         $sw.Stop()
@@ -1341,8 +1341,8 @@ function Invoke-VcIntegrationParallel {
         foreach ($shard in $nonEmptyShards) {
             $wIdx = $shard.Index
             $wDb = "${TestDbName}_w${wIdx}"
-            $wInstallRel = "build/test-w${wIdx}"
-            $wInstallAbs = Join-Path $repoRoot "build\test-w${wIdx}"
+            $wInstallRel = "build/test-$DbPort-p$PID-w${wIdx}"
+            $wInstallAbs = Join-Path $repoRoot "build\test-$DbPort-p$PID-w${wIdx}"
             $wConfigAbs = Join-Path $WorkRunDir "integration-config-${Label}-w${wIdx}.php"
             $wShardCfg = Join-Path $WorkRunDir "phpunit-${Label}-w${wIdx}.xml"
             $wJunit = Join-Path $WorkRunDir "junit-${Label}-w${wIdx}.xml"
@@ -1563,6 +1563,7 @@ function Invoke-VcLiveBugReproOnPackage {
         if ($null -eq $obj -or $obj -isnot [PSCustomObject]) {
             throw "verify-live-bugs.php ($RefLabel) returned non-object JSON (exit=$code)."
         }
+        $obj | Add-Member -NotePropertyName '_exitCode' -NotePropertyValue $code -Force
         return $obj
     }
     finally {
@@ -1572,6 +1573,58 @@ function Invoke-VcLiveBugReproOnPackage {
         if (Test-Path -LiteralPath $installDir) {
             try { Remove-QaDirectorySafe -Path $installDir } catch { }
         }
+    }
+}
+
+function Get-VcLiveReproRunnerState {
+    param(
+        [AllowNull()][object]$Report,
+        [Parameter(Mandatory = $true)][string]$RefDescription
+    )
+
+    if ($null -eq $Report) {
+        return [PSCustomObject]@{
+            RunnerError       = "$RefDescription runner error: verify-live-bugs.php returned null report."
+            HasFailureSignal  = $true
+            BugErrorCount     = 0
+            ResultCount       = 0
+        }
+    }
+
+    $exitCode = if ($Report.PSObject.Properties['_exitCode']) { [int]$Report._exitCode } else { 0 }
+    $okFlag = if ($Report.PSObject.Properties['ok']) { [bool]$Report.ok } else { $false }
+    $topErr = if ($Report.PSObject.Properties['error'] -and -not [string]::IsNullOrWhiteSpace([string]$Report.error)) {
+        [string]$Report.error
+    }
+    else {
+        ''
+    }
+    $items = @(if ($Report.PSObject.Properties['results'] -and $null -ne $Report.results) { $Report.results })
+    $bugErrCount = @($items | Where-Object {
+        $null -ne $_ -and $_.PSObject.Properties['status'] -and ([string]$_.status -eq 'ERROR')
+    }).Count
+
+    $hasFailureSignal = ($exitCode -ne 0) -or (-not $okFlag) -or (-not [string]::IsNullOrWhiteSpace($topErr)) -or ($items.Count -eq 0) -or ($bugErrCount -gt 0)
+
+    # Distinguish a whole-runner failure (top-level error, empty results, or non-zero/ok=false with 0 per-bug ERROR entries)
+    # from a multi-bug batch where verify-live-bugs.php exited 1 solely because 1+ individual bug(s) recorded status='ERROR'
+    # while other bugs in the same batch produced valid REPRODUCED/FIXED results.
+    $runnerError = ''
+    if (-not [string]::IsNullOrWhiteSpace($topErr)) {
+        $runnerError = "$RefDescription runner error (exit=$exitCode): $topErr"
+    }
+    elseif ($items.Count -eq 0) {
+        $runnerError = "$RefDescription runner error (exit=$exitCode): verify-live-bugs.php returned 0 results (ok=$okFlag)"
+    }
+    elseif (($exitCode -ne 0 -or -not $okFlag) -and $bugErrCount -eq 0) {
+        $runnerError = "$RefDescription runner error (exit=$exitCode): verify-live-bugs.php exited with code $exitCode (ok=$okFlag) without per-bug ERROR status"
+    }
+
+    return [PSCustomObject]@{
+        RunnerError      = $runnerError
+        HasFailureSignal = $hasFailureSignal
+        BugErrorCount    = $bugErrCount
+        ResultCount      = $items.Count
     }
 }
 
@@ -1595,7 +1648,8 @@ $integrationConfigPath = Join-Path $repoRoot 'tests\integration\config.php'
 $integrationConfigBackup = Join-Path $runDir 'integration-config-backup.php'
 $hadIntegrationConfig = $false
 $liveBuildDir = ''
-$buildTestDir = Join-Path $repoRoot 'build\test'
+$vcInstallRel = "build/test-$DbPort-p$PID"
+$buildTestDir = Join-Path $repoRoot "build\test-$DbPort-p$PID"
 
 $overallPass = $false
 
@@ -1740,8 +1794,8 @@ try {
         if ($UseExistingDb) {
             $ping = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT 1;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
             if ($ping -ne '1') { throw "Existing MariaDB check failed on ${DbHost}:$DbPort." }
-            $tzInfo = Assert-QaDbUtcTimeZone -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-            Write-VcLog "Using existing MariaDB on ${DbHost}:$DbPort (time_zone=$($tzInfo.SessionTimeZone), offset=$($tzInfo.OffsetSeconds)s)." 'Green'
+            $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+            Write-VcLog "Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." 'Green'
         }
         else {
             $mariaDbHandle = Start-QaMariaDb `
@@ -2038,7 +2092,7 @@ try {
             -OverrideAppDir $activeAppOverrideDir `
             -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir `
             -DbNameForRun $TestDbName `
-            -InstallPathForRun 'build/test' `
+            -InstallPathForRun $vcInstallRel `
             -ConfigPathForRun $cfgPath `
             -ExtraPhpArgs $extraPhpArgs
         $ok = ($r.ExitCode -eq 0) -and (-not $r.Parsed.ParseError) -and ($r.Parsed.Failed -eq 0) -and ($r.Parsed.Errors -eq 0) -and ($r.Parsed.Skipped -eq 0) -and ($r.Parsed.Passed -gt 0)
@@ -2060,6 +2114,7 @@ try {
 
     # 2c. Live-HEAD bug repro checks on TargetRef (and BaseRef below)
     $liveTargetMap = @{}
+    $liveTargetError = ''
     if ($effectiveLiveBugIds.Count -gt 0) {
         Write-VcLog "  [live-repro TargetRef=$targetShort] Running verify-live-bugs.php ($($effectiveLiveBugIds -join ', '))..." 'Cyan'
         $liveTargetReport = Invoke-VcLiveBugReproOnPackage `
@@ -2069,8 +2124,22 @@ try {
             -ToolchainObj $toolchain `
             -VerifyLiveScript $verifyLiveScript `
             -RunTag $runId
-        foreach ($item in @($liveTargetReport.results)) {
-            $liveTargetMap[[string]$item.bugId] = $item
+        $liveTargetState = Get-VcLiveReproRunnerState -Report $liveTargetReport -RefDescription "TargetRef($targetShort)"
+        if (-not [string]::IsNullOrWhiteSpace($liveTargetState.RunnerError)) {
+            $liveTargetError = $liveTargetState.RunnerError
+            Write-VcLog "  [live-repro ERROR] $liveTargetError" 'Red'
+            $reproSectionPass = $false
+        }
+        elseif ($liveTargetState.HasFailureSignal) {
+            Write-VcLog "  [live-repro ERROR] TargetRef($targetShort) reported $($liveTargetState.BugErrorCount) per-bug ERROR(s) in batch of $($liveTargetState.ResultCount) bug(s)." 'Red'
+            $reproSectionPass = $false
+        }
+        if ($null -ne $liveTargetReport -and $liveTargetReport.PSObject.Properties['results'] -and $null -ne $liveTargetReport.results) {
+            foreach ($item in @($liveTargetReport.results)) {
+                if ($null -ne $item -and $item.PSObject.Properties['bugId'] -and -not [string]::IsNullOrWhiteSpace([string]$item.bugId)) {
+                    $liveTargetMap[[string]$item.bugId] = $item
+                }
+            }
         }
     }
 
@@ -2122,7 +2191,7 @@ try {
                 -OverrideAppDir $(if ($isUnitRepro) { '' } else { $activeAppOverrideDir }) `
                 -OverrideIntegrationTestsDir $(if ($isUnitRepro) { '' } else { $activeIntegTestsOverrideDir }) `
                 -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
-                -InstallPathForRun $(if ($isUnitRepro) { '' } else { 'build/test' }) `
+                -InstallPathForRun $(if ($isUnitRepro) { '' } else { $vcInstallRel }) `
                 -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-target.php' }) `
                 -ExtraPhpArgs $extraPhpArgs
         }
@@ -2176,6 +2245,7 @@ try {
         Write-VcLog "[BEFORE-PROOF] Verifying unfixed behavior on BaseRef $baseShort..." 'Cyan'
 
         # 2c-base: Live-HEAD bug repro on BaseRef
+        $liveBaseError = ''
         if ($effectiveLiveBugIds.Count -gt 0) {
             $liveBaseReport = Invoke-VcLiveBugReproOnPackage `
                 -RefLabel "base-$baseShort" `
@@ -2184,15 +2254,31 @@ try {
                 -ToolchainObj $toolchain `
                 -VerifyLiveScript $verifyLiveScript `
                 -RunTag $runId
+            $liveBaseState = Get-VcLiveReproRunnerState -Report $liveBaseReport -RefDescription "BaseRef($baseShort)"
+            if (-not [string]::IsNullOrWhiteSpace($liveBaseState.RunnerError)) {
+                $liveBaseError = $liveBaseState.RunnerError
+                Write-VcLog "  [live-repro ERROR] $liveBaseError" 'Red'
+                $reproSectionPass = $false
+            }
+            elseif ($liveBaseState.HasFailureSignal) {
+                Write-VcLog "  [live-repro ERROR] BaseRef($baseShort) reported $($liveBaseState.BugErrorCount) per-bug ERROR(s) in batch of $($liveBaseState.ResultCount) bug(s)." 'Red'
+                $reproSectionPass = $false
+            }
             $liveBaseMap = @{}
-            foreach ($item in @($liveBaseReport.results)) {
-                $liveBaseMap[[string]$item.bugId] = $item
+            if ($null -ne $liveBaseReport -and $liveBaseReport.PSObject.Properties['results'] -and $null -ne $liveBaseReport.results) {
+                foreach ($item in @($liveBaseReport.results)) {
+                    if ($null -ne $item -and $item.PSObject.Properties['bugId'] -and -not [string]::IsNullOrWhiteSpace([string]$item.bugId)) {
+                        $liveBaseMap[[string]$item.bugId] = $item
+                    }
+                }
             }
             foreach ($bugId in $effectiveLiveBugIds) {
                 $bItem = if ($liveBaseMap.ContainsKey($bugId)) { $liveBaseMap[$bugId] } else { $null }
                 $tItem = if ($liveTargetMap.ContainsKey($bugId)) { $liveTargetMap[$bugId] } else { $null }
-                $bStatus = if ($null -ne $bItem) { [string]$bItem.status } else { 'ERROR' }
-                $tStatus = if ($null -ne $tItem) { [string]$tItem.status } else { 'ERROR' }
+                $bStatusRaw = if ($null -ne $bItem -and $bItem.PSObject.Properties['status']) { [string]$bItem.status } else { '' }
+                $tStatusRaw = if ($null -ne $tItem -and $tItem.PSObject.Properties['status']) { [string]$tItem.status } else { '' }
+                $bStatus = if (-not [string]::IsNullOrWhiteSpace($liveBaseError) -or [string]::IsNullOrWhiteSpace($bStatusRaw)) { 'ERROR' } else { $bStatusRaw }
+                $tStatus = if (-not [string]::IsNullOrWhiteSpace($liveTargetError) -or [string]::IsNullOrWhiteSpace($tStatusRaw)) { 'ERROR' } else { $tStatusRaw }
                 $isExplicitBug = $seenLiveBugIds.Contains($bugId)
 
                 if ($bStatus -eq 'ERROR' -or $tStatus -eq 'ERROR') {
@@ -2224,14 +2310,16 @@ try {
                 }
 
                 if (-not $transitionOk) { $reproSectionPass = $false }
+                $bActualRaw = if ($null -ne $bItem -and $bItem.PSObject.Properties['actual']) { [string]$bItem.actual } else { '' }
+                $tActualRaw = if ($null -ne $tItem -and $tItem.PSObject.Properties['actual']) { [string]$tItem.actual } else { '' }
                 $liveBugCompareResults.Add([PSCustomObject]@{
                     BugId        = $bugId
                     Explicit     = $isExplicitBug
                     BaseStatus   = $bStatus
                     TargetStatus = $tStatus
                     Verdict      = $verdict
-                    BaseActual   = if ($null -ne $bItem) { [string]$bItem.actual } else { '' }
-                    TargetActual = if ($null -ne $tItem) { [string]$tItem.actual } else { '' }
+                    BaseActual   = if (-not [string]::IsNullOrWhiteSpace($bActualRaw)) { $bActualRaw } elseif (-not [string]::IsNullOrWhiteSpace($liveBaseError)) { $liveBaseError } else { '' }
+                    TargetActual = if (-not [string]::IsNullOrWhiteSpace($tActualRaw)) { $tActualRaw } elseif (-not [string]::IsNullOrWhiteSpace($liveTargetError)) { $liveTargetError } else { '' }
                 })
                 $logColor = if (-not $transitionOk) { 'Red' } elseif ($verdict -eq 'STILL_OPEN') { 'Yellow' } else { 'Green' }
                 Write-VcLog "  [live-repro] ${bugId}: Base($baseShort)=$bStatus -> Target($targetShort)=$tStatus => $verdict" $logColor
@@ -2315,7 +2403,7 @@ try {
                             -OverrideAppDir $(if ($isUnitRepro -and ($baseSha -eq $headSha)) { '' } else { $baseAppOverride }) `
                             -OverrideIntegrationTestsDir $(if ($isUnitRepro) { '' } else { $activeIntegTestsOverrideDir }) `
                             -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
-                            -InstallPathForRun $(if ($isUnitRepro) { '' } else { 'build/test' }) `
+                            -InstallPathForRun $(if ($isUnitRepro) { '' } else { $vcInstallRel }) `
                             -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-base.php' }) `
                             -ExtraPhpArgs $extraPhpArgs
                     }
@@ -2408,7 +2496,7 @@ try {
                         $iRel = $changedIntegrationTests[$iIdx]
                         $lbl = "i$($iIdx + 1)-$([System.IO.Path]::GetFileNameWithoutExtension($iFile))"
                         $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($iFile) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir -DbNameForRun $TestDbName -InstallPathForRun 'build/test' -ConfigPathForRun (Join-Path $runDir "integration-config-base-$lbl.php") -ExtraPhpArgs $extraPhpArgs
+                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($iFile) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir -DbNameForRun $TestDbName -InstallPathForRun $vcInstallRel -ConfigPathForRun (Join-Path $runDir "integration-config-base-$lbl.php") -ExtraPhpArgs $extraPhpArgs
                         $iProof = Test-VcBaseFailureProof -RunResult $rb -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
                         $iTargetTotal = if ($targetTotalByFile.ContainsKey("integration:$iRel")) { [int]$targetTotalByFile["integration:$iRel"] } else { 0 }
                         $iCountParity = (-not $rb.Parsed.ParseError) -and ($rb.Parsed.Total -gt 0) -and ($rb.Parsed.Total -eq $iTargetTotal)
@@ -2693,15 +2781,12 @@ finally {
         try {
             if (Test-Path -LiteralPath $liveBuildDir) { Remove-QaDirectorySafe -Path $liveBuildDir }
             Move-QaDirectorySafe -SourceDir $headBackupDir -DestinationDir $liveBuildDir
-            if (Test-Path -LiteralPath $buildTestDir) {
-                Remove-QaDirectorySafe -Path $buildTestDir
-            }
         }
         catch {
             Write-VcLog "[WARN] Failed restoring HEAD build package '$liveBuildDir' from '$headBackupDir': $($_.Exception.Message)" 'Yellow'
         }
     }
-    foreach ($tmpDir in @($targetPkgDir, $basePkgDir, $unitWorkDir)) {
+    foreach ($tmpDir in @($buildTestDir, $targetPkgDir, $basePkgDir, $unitWorkDir)) {
         if (-not [string]::IsNullOrWhiteSpace($tmpDir) -and (Test-Path -LiteralPath $tmpDir)) {
             try { Remove-QaDirectorySafe -Path $tmpDir }
             catch { Write-VcLog "[WARN] Failed removing temp dir '$tmpDir': $($_.Exception.Message)" 'Yellow' }

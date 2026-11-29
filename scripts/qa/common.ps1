@@ -703,6 +703,129 @@ function Assert-QaDbUtcTimeZone {
     }
 }
 
+function Test-QaDbRequirementsValues {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$VersionRaw,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$SessionTimeZone,
+        [Parameter(Mandatory = $true)][int]$OffsetSeconds,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$CharacterSetServer,
+        [Parameter(Mandatory = $true)][long]$MaxAllowedPacket,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$InnoDbSupport
+    )
+
+    $failures = [System.Collections.Generic.List[string]]::new()
+
+    $isMariaDb = $VersionRaw -match '(?i)mariadb'
+    $engine = if ($isMariaDb) { 'MariaDB' } else { 'MySQL' }
+    $minVerStr = if ($isMariaDb) { '10.6.0' } else { '8.0.0' }
+    $verMatch = [regex]::Match($VersionRaw, '^([0-9]+\.[0-9]+(?:\.[0-9]+)?)')
+    $verNumStr = if ($verMatch.Success) { $verMatch.Groups[1].Value } else { '0.0.0' }
+    if ($verNumStr -match '^[0-9]+\.[0-9]+$') {
+        $verNumStr += '.0'
+    }
+    $verObj = $null
+    $minVerObj = [version]$minVerStr
+    $verOk = [version]::TryParse($verNumStr, [ref]$verObj) -and ($verObj -ge $minVerObj)
+    if (-not $verOk) {
+        $failures.Add("version '$VersionRaw' is below required $engine >= $minVerStr")
+    }
+
+    $tzTrim = $SessionTimeZone.Trim()
+    $tzIsUtc = ($tzTrim -iin @('UTC', '+00:00')) -or ($OffsetSeconds -eq 0)
+    if (-not $tzIsUtc) {
+        $failures.Add("time_zone='$tzTrim' (offset=${OffsetSeconds}s) is not UTC (+00:00)")
+    }
+
+    $csOk = $CharacterSetServer.Trim() -match '(?i)^utf8mb4'
+    if (-not $csOk) {
+        $failures.Add("character_set_server='$CharacterSetServer' must be utf8mb4")
+    }
+
+    $minPacketBytes = 16L * 1024L * 1024L
+    if ($MaxAllowedPacket -lt $minPacketBytes) {
+        $failures.Add("max_allowed_packet=$MaxAllowedPacket bytes (<16M / $minPacketBytes bytes)")
+    }
+
+    $innoNorm = $InnoDbSupport.Trim().ToUpperInvariant()
+    if ($innoNorm -notin @('YES', 'DEFAULT')) {
+        $failures.Add("InnoDB storage engine support='$innoNorm' (expected YES or DEFAULT)")
+    }
+
+    return [PSCustomObject]@{
+        Ok                 = ($failures.Count -eq 0)
+        Engine             = $engine
+        Version            = $VersionRaw
+        SessionTimeZone    = $tzTrim
+        OffsetSeconds      = $OffsetSeconds
+        CharacterSetServer = $CharacterSetServer
+        MaxAllowedPacket   = $MaxAllowedPacket
+        InnoDbSupport      = $innoNorm
+        Failures           = @($failures)
+    }
+}
+
+function Assert-QaDbRequirements {
+    param(
+        [Parameter(Mandatory = $true)]$Toolchain,
+        [string]$DbHost = '127.0.0.1',
+        [int]$DbPort = 3307,
+        [string]$DbUser = 'root',
+        [string]$DbPassword = ''
+    )
+
+    $rows = @(Invoke-QaSql `
+        -Toolchain $Toolchain `
+        -Sql 'SELECT VERSION(), @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()), @@character_set_server, @@max_allowed_packet;' `
+        -DbHost $DbHost `
+        -DbPort $DbPort `
+        -DbUser $DbUser `
+        -DbPassword $DbPassword `
+        -Raw)
+
+    $firstLine = (@($rows | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($firstLine)) {
+        throw "Failed to query database requirements on ${DbHost}:${DbPort} (empty result)."
+    }
+
+    $parts = $firstLine.Trim() -split "`t"
+    if ($parts.Count -lt 5) {
+        throw "Unexpected database requirements query output on ${DbHost}:${DbPort}: '$firstLine'"
+    }
+
+    $verRaw = $parts[0].Trim()
+    $sessionTz = $parts[1].Trim()
+    $offsetSec = 999999
+    [void][int]::TryParse($parts[2].Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$offsetSec)
+    $csRaw = $parts[3].Trim()
+    $maxPkt = 0L
+    [void][long]::TryParse($parts[4].Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$maxPkt)
+
+    $innoSupport = 'MISSING'
+    $engineRows = @(Invoke-QaSql -Toolchain $Toolchain -Sql 'SHOW ENGINES;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw)
+    foreach ($er in $engineRows) {
+        if ([string]::IsNullOrWhiteSpace($er)) { continue }
+        $ep = $er.Trim() -split "`t"
+        if ($ep.Count -ge 2 -and $ep[0].Trim() -ieq 'InnoDB') {
+            $innoSupport = $ep[1].Trim().ToUpperInvariant()
+            break
+        }
+    }
+
+    $eval = Test-QaDbRequirementsValues `
+        -VersionRaw $verRaw `
+        -SessionTimeZone $sessionTz `
+        -OffsetSeconds $offsetSec `
+        -CharacterSetServer $csRaw `
+        -MaxAllowedPacket $maxPkt `
+        -InnoDbSupport $innoSupport
+
+    if (-not $eval.Ok) {
+        throw "Existing database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, and InnoDB, or omit -UseExistingDb so QA scripts manage an isolated instance."
+    }
+
+    return $eval
+}
+
 function Format-QaProcessArgument {
     param(
         [Parameter(Mandatory = $true, Position = 0)]
@@ -1631,12 +1754,12 @@ function Test-QaBuildPackageStale {
 function Restore-QaInterruptedHeadBackup {
     param(
         [Parameter(Mandatory = $true)][string]$RepoRoot,
-        [Parameter(Mandatory = $true)][string]$EspoVersion
+        [Parameter(Mandatory = $true)][string]$EspoVersion,
+        [int]$CurrentPid = $PID
     )
 
     $buildRoot = Join-Path $RepoRoot 'build'
     $liveBuildDir = Join-Path $buildRoot "EspoCRM-$EspoVersion"
-    $buildTestDir = Join-Path $buildRoot 'test'
     $restoredFrom = ''
     $removedBackups = [System.Collections.Generic.List[string]]::new()
 
@@ -1651,6 +1774,20 @@ function Restore-QaInterruptedHeadBackup {
     $backups = @(Get-ChildItem -LiteralPath $buildRoot -Directory -Filter "EspoCRM-$EspoVersion.qa-head-backup-*" -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTimeUtc -Descending)
 
+    # First pass: fail fast if any backup belongs to an active concurrent QA process so we never clobber an in-flight swap.
+    foreach ($bDir in $backups) {
+        $ownerPid = 0
+        if ($bDir.Name -match '-p(\d+)-') {
+            [void][int]::TryParse($Matches[1], [ref]$ownerPid)
+        }
+        if ($ownerPid -gt 0 -and $ownerPid -ne $CurrentPid) {
+            $ownerProc = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
+            if ($null -ne $ownerProc) {
+                throw "Active QA build swap in progress by PID $ownerPid ('$($bDir.Name)'). Refusing to overwrite '$liveBuildDir' concurrently; wait for that run to finish."
+            }
+        }
+    }
+
     foreach ($bDir in $backups) {
         $isValid = (Test-Path -LiteralPath (Join-Path $bDir.FullName 'bootstrap.php') -PathType Leaf) -and
             (Test-Path -LiteralPath (Join-Path $bDir.FullName 'application\Espo\Resources\defaults\config.php') -PathType Leaf)
@@ -1659,9 +1796,6 @@ function Restore-QaInterruptedHeadBackup {
                 Remove-QaDirectorySafe -Path $liveBuildDir
             }
             Move-QaDirectorySafe -SourceDir $bDir.FullName -DestinationDir $liveBuildDir
-            if (Test-Path -LiteralPath $buildTestDir) {
-                Remove-QaDirectorySafe -Path $buildTestDir
-            }
             $restoredFrom = $bDir.Name
         }
         else {

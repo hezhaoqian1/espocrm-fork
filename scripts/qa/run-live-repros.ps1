@@ -301,8 +301,8 @@ try {
         if ((@($ping) -join '').Trim() -ne '1') {
             throw "Existing MariaDB check failed on ${DbHost}:$DbPort."
         }
-        $tzInfo = Assert-QaDbUtcTimeZone -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-        Write-Host "[DB] Using existing MariaDB on ${DbHost}:$DbPort (time_zone=$($tzInfo.SessionTimeZone), offset=$($tzInfo.OffsetSeconds)s)." -ForegroundColor Green
+        $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+        Write-Host "[DB] Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." -ForegroundColor Green
     }
     else {
         Write-Host "[DB] Starting isolated QA MariaDB on 127.0.0.1:$DbPort..." -ForegroundColor Cyan

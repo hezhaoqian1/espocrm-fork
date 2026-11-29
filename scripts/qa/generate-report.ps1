@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.3
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [string[]]$JunitFiles = @(),
@@ -290,14 +290,149 @@ $totalErrors = @($allCases | Where-Object { $_.Status -eq 'ERROR' }).Count
 $totalSkipped = @($allCases | Where-Object { $_.Status -eq 'SKIPPED' }).Count
 $totalCases = $allCases.Count
 $totalTime = if ($suites.Count -gt 0) { [double](($suites | Measure-Object -Property Time -Sum).Sum) } else { 0.0 }
+$hasEmptySuite = (@($suites | Where-Object { $_.Status -eq 'EMPTY' }).Count -gt 0)
+
+# Pre-parse optional Install & HTTP Smoke JSON before finalizing Overall Status
+$smokeRequested = -not [string]::IsNullOrWhiteSpace($InstallSmokeJson)
+$smokeData = $null
+$smokeFailed = $false
+$smokeErrorMsg = ''
+if ($smokeRequested) {
+    if (-not (Test-Path -LiteralPath $InstallSmokeJson -PathType Leaf)) {
+        $smokeFailed = $true
+        $smokeErrorMsg = "Install smoke JSON not found: '$InstallSmokeJson'."
+        $parseErrors.Add($smokeErrorMsg)
+    }
+    else {
+        try {
+            $parsedSmoke = Get-Content -LiteralPath $InstallSmokeJson -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($null -eq $parsedSmoke -or $parsedSmoke -isnot [PSCustomObject]) {
+                $smokeFailed = $true
+                $smokeErrorMsg = "Install smoke JSON '$InstallSmokeJson' is empty or not a JSON object."
+                $parseErrors.Add($smokeErrorMsg)
+            }
+            elseif (-not $parsedSmoke.PSObject.Properties['installed']) {
+                $smokeFailed = $true
+                $smokeErrorMsg = "Install smoke JSON '$InstallSmokeJson' is missing required property 'installed'."
+                $parseErrors.Add($smokeErrorMsg)
+            }
+            else {
+                $smokeData = $parsedSmoke
+                if (-not [bool]$smokeData.installed) {
+                    $smokeFailed = $true
+                }
+                elseif ($smokeData.PSObject.Properties['httpProbes']) {
+                    foreach ($p in @($smokeData.httpProbes)) {
+                        if ($null -eq $p -or -not ($p -is [PSCustomObject]) -or -not $p.PSObject.Properties['ok'] -or -not [bool]$p.ok) {
+                            $smokeFailed = $true
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        catch {
+            $smokeData = $null
+            $smokeFailed = $true
+            $smokeErrorMsg = "Could not parse install smoke JSON '$InstallSmokeJson': $($_.Exception.Message)"
+            $parseErrors.Add($smokeErrorMsg)
+        }
+    }
+}
+
+# Pre-parse optional Commit-Gate Proof JSON files before finalizing Overall Status
+$validProofFiles = @($ProofJson | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+$parsedProofEntries = [System.Collections.Generic.List[object]]::new()
+$proofFailed = $false
+foreach ($pf in $validProofFiles) {
+    if (-not (Test-Path -LiteralPath $pf -PathType Leaf)) {
+        $proofFailed = $true
+        $msg = "Proof JSON not found: '$pf'."
+        $parseErrors.Add($msg)
+        $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; Error = $msg })
+        continue
+    }
+    try {
+        $proofObj = Get-Content -LiteralPath $pf -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -eq $proofObj -or $proofObj -isnot [PSCustomObject]) {
+            $proofFailed = $true
+            $msg = "Proof JSON '$pf' is empty or not a JSON object."
+            $parseErrors.Add($msg)
+            $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; Error = $msg })
+            continue
+        }
+        $missingProofProps = @('verified', 'fixShortSha', 'unfixed', 'fixed' | Where-Object { -not $proofObj.PSObject.Properties[$_] })
+        if ($missingProofProps.Count -gt 0) {
+            $proofFailed = $true
+            $msg = "Proof JSON '$pf' is missing required property(ies): $($missingProofProps -join ', ')."
+            $parseErrors.Add($msg)
+            $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; Error = $msg })
+            continue
+        }
+        $uObj = $proofObj.unfixed
+        $fObj = $proofObj.fixed
+        $schemaIssues = [System.Collections.Generic.List[string]]::new()
+        if ($null -eq $uObj -or $uObj -isnot [PSCustomObject]) {
+            $schemaIssues.Add("'unfixed' must be a JSON object")
+        }
+        else {
+            $missU = @('exitCode', 'total', 'passed', 'failed', 'errors', 'durationSec', 'actualFailed' | Where-Object { -not $uObj.PSObject.Properties[$_] })
+            if ($missU.Count -gt 0) {
+                $schemaIssues.Add("'unfixed' missing: $($missU -join ', ')")
+            }
+        }
+        if ($null -eq $fObj -or $fObj -isnot [PSCustomObject]) {
+            $schemaIssues.Add("'fixed' must be a JSON object")
+        }
+        else {
+            $missF = @('runs', 'allPassed', 'deterministic' | Where-Object { -not $fObj.PSObject.Properties[$_] })
+            if ($missF.Count -gt 0) {
+                $schemaIssues.Add("'fixed' missing: $($missF -join ', ')")
+            }
+            elseif ($null -eq $fObj.runs) {
+                $schemaIssues.Add("'fixed.runs' must not be null")
+            }
+            else {
+                foreach ($runItem in @($fObj.runs)) {
+                    if ($null -eq $runItem -or $runItem -isnot [PSCustomObject]) {
+                        $schemaIssues.Add("'fixed.runs' contains a non-object entry")
+                        break
+                    }
+                    $missR = @('run', 'exitCode', 'total', 'passed', 'failed', 'errors', 'skipped', 'durationSec' | Where-Object { -not $runItem.PSObject.Properties[$_] })
+                    if ($missR.Count -gt 0) {
+                        $schemaIssues.Add("'fixed.runs' entry missing: $($missR -join ', ')")
+                        break
+                    }
+                }
+            }
+        }
+        if ($schemaIssues.Count -gt 0) {
+            $proofFailed = $true
+            $msg = "Proof JSON '$pf' has invalid schema ($($schemaIssues -join '; '))."
+            $parseErrors.Add($msg)
+            $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; Error = $msg })
+            continue
+        }
+        if (-not [bool]$proofObj.verified) {
+            $proofFailed = $true
+        }
+        $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $proofObj; Error = '' })
+    }
+    catch {
+        $proofFailed = $true
+        $msg = "Failed to parse proof JSON '$pf': $($_.Exception.Message)"
+        $parseErrors.Add($msg)
+        $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; Error = $msg })
+    }
+}
 
 $overallStatus = if (-not [string]::IsNullOrWhiteSpace($OverallStatusOverride)) {
     $OverallStatusOverride
 }
-elseif ($parseErrors.Count -gt 0 -or $totalFailed -gt 0 -or $totalErrors -gt 0 -or $totalSkipped -gt 0 -or ($totalCases -gt 0 -and $totalPassed -eq 0)) {
+elseif ($parseErrors.Count -gt 0 -or $totalFailed -gt 0 -or $totalErrors -gt 0 -or $totalSkipped -gt 0 -or $hasEmptySuite -or $smokeFailed -or $proofFailed -or ($totalCases -gt 0 -and $totalPassed -eq 0)) {
     'FAIL'
 }
-elseif ($totalCases -eq 0) {
+elseif ($totalCases -eq 0 -and (-not $smokeRequested) -and ($parsedProofEntries.Count -eq 0)) {
     'EMPTY'
 }
 else {
@@ -332,35 +467,51 @@ if (-not [string]::IsNullOrWhiteSpace($ArtifactDir)) {
 $null = $sb.AppendLine('')
 
 # Optional Install & HTTP Smoke section
-if (-not [string]::IsNullOrWhiteSpace($InstallSmokeJson) -and (Test-Path -LiteralPath $InstallSmokeJson -PathType Leaf)) {
-    try {
-        $smoke = Get-Content -LiteralPath $InstallSmokeJson -Raw -Encoding UTF8 | ConvertFrom-Json
-        $null = $sb.AppendLine('## Install & HTTP Smoke Verification')
-        $null = $sb.AppendLine('')
-        $null = $sb.AppendLine('| Check | Result |')
-        $null = $sb.AppendLine('| --- | --- |')
-        $null = $sb.AppendLine("| Fresh Install (``install-app.php``) | $(if ($smoke.installed) { 'PASS' } else { 'FAIL' }) (version=$($smoke.version), adminUserId=$($smoke.adminUserId), elapsed=$($smoke.elapsedMs)ms) |")
-        if ($smoke.PSObject.Properties['httpProbes']) {
-            foreach ($p in @($smoke.httpProbes)) {
-                $probeLabel = if ($p.PSObject.Properties['name'] -and -not [string]::IsNullOrWhiteSpace([string]$p.name)) {
-                    "HTTP Probe ``$(Escape-MdCell $p.url)`` ($(Escape-MdCell ([string]$p.name)))"
+if ($smokeRequested) {
+    $null = $sb.AppendLine('## Install & HTTP Smoke Verification')
+    $null = $sb.AppendLine('')
+    if ($null -ne $smokeData) {
+        try {
+            $sVersion = if ($smokeData.PSObject.Properties['version']) { [string]$smokeData.version } else { 'unknown' }
+            $sAdminId = if ($smokeData.PSObject.Properties['adminUserId']) { [string]$smokeData.adminUserId } else { 'unknown' }
+            $sElapsed = if ($smokeData.PSObject.Properties['elapsedMs']) { [string]$smokeData.elapsedMs } else { 'n/a' }
+            $null = $sb.AppendLine('| Check | Result |')
+            $null = $sb.AppendLine('| --- | --- |')
+            $null = $sb.AppendLine("| Fresh Install (``install-app.php``) | $(if ([bool]$smokeData.installed) { 'PASS' } else { 'FAIL' }) (version=$(Escape-MdCell $sVersion), adminUserId=$(Escape-MdCell $sAdminId), elapsed=$(Escape-MdCell $sElapsed)ms) |")
+            if ($smokeData.PSObject.Properties['httpProbes']) {
+                foreach ($p in @($smokeData.httpProbes)) {
+                    if ($null -eq $p -or $p -isnot [PSCustomObject]) {
+                        $null = $sb.AppendLine('| HTTP Probe (malformed entry) | FAIL (probe entry is null or not an object) |')
+                        continue
+                    }
+                    $pUrl = if ($p.PSObject.Properties['url']) { [string]$p.url } else { '(missing url)' }
+                    $pOk = if ($p.PSObject.Properties['ok']) { [bool]$p.ok } else { $false }
+                    $pStatusCode = if ($p.PSObject.Properties['statusCode']) { [string]$p.statusCode } else { 'n/a' }
+                    $pExpected = if ($p.PSObject.Properties['expected']) { [string]$p.expected } else { 'n/a' }
+                    $probeLabel = if ($p.PSObject.Properties['name'] -and -not [string]::IsNullOrWhiteSpace([string]$p.name)) {
+                        "HTTP Probe ``$(Escape-MdCell $pUrl)`` ($(Escape-MdCell ([string]$p.name)))"
+                    }
+                    else {
+                        "HTTP Probe ``$(Escape-MdCell $pUrl)``"
+                    }
+                    $bodyErrNote = if ($p.PSObject.Properties['bodyError'] -and -not [string]::IsNullOrWhiteSpace([string]$p.bodyError)) {
+                        "; $(Escape-MdCell ([string]$p.bodyError))"
+                    }
+                    else {
+                        ''
+                    }
+                    $null = $sb.AppendLine("| $probeLabel | $(if ($pOk) { 'PASS' } else { 'FAIL' }) (HTTP $(Escape-MdCell $pStatusCode), expected $(Escape-MdCell $pExpected)$bodyErrNote) |")
                 }
-                else {
-                    "HTTP Probe ``$(Escape-MdCell $p.url)``"
-                }
-                $bodyErrNote = if ($p.PSObject.Properties['bodyError'] -and -not [string]::IsNullOrWhiteSpace([string]$p.bodyError)) {
-                    "; $(Escape-MdCell ([string]$p.bodyError))"
-                }
-                else {
-                    ''
-                }
-                $null = $sb.AppendLine("| $probeLabel | $(if ($p.ok) { 'PASS' } else { 'FAIL' }) (HTTP $($p.statusCode), expected $($p.expected)$bodyErrNote) |")
             }
+            $null = $sb.AppendLine('')
         }
-        $null = $sb.AppendLine('')
+        catch {
+            $null = $sb.AppendLine("> Error: Failed to render install smoke JSON '$InstallSmokeJson': $($_.Exception.Message)")
+            $null = $sb.AppendLine('')
+        }
     }
-    catch {
-        $null = $sb.AppendLine("> Warning: Could not parse install smoke JSON ``$InstallSmokeJson``: $($_.Exception.Message)")
+    else {
+        $null = $sb.AppendLine("> Error: $smokeErrorMsg")
         $null = $sb.AppendLine('')
     }
 }
@@ -430,12 +581,12 @@ else {
 }
 $null = $sb.AppendLine('')
 
-# Failure Details + EspoCRM Log Tail
-$failedCases = @($allCases | Where-Object { $_.Status -in @('FAIL', 'ERROR') })
+# Failure Details + EspoCRM Log Tail (includes SKIPPED cases since skipped tests fail overall gate)
+$failedCases = @($allCases | Where-Object { $_.Status -in @('FAIL', 'ERROR', 'SKIPPED') })
 $null = $sb.AppendLine('## Failure Details')
 $null = $sb.AppendLine('')
 if ($failedCases.Count -eq 0) {
-    $null = $sb.AppendLine('_No failures or errors._')
+    $null = $sb.AppendLine('_No failures, errors, or skipped tests._')
     $null = $sb.AppendLine('')
 }
 else {
@@ -519,26 +670,32 @@ else {
 }
 
 # Optional Commit-Gate Proof Section (unfixed FAIL vs fixed 3x PASS)
-$validProofFiles = @($ProofJson | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-if ($validProofFiles.Count -gt 0) {
+if ($parsedProofEntries.Count -gt 0) {
     $null = $sb.AppendLine('## Commit-Gate Proof (Unfixed Fail vs Fixed Consecutive Passes)')
     $null = $sb.AppendLine('')
 
-    foreach ($pf in $validProofFiles) {
-        if (-not (Test-Path -LiteralPath $pf -PathType Leaf)) {
-            $null = $sb.AppendLine("> Proof JSON not found: ``$pf``")
+    foreach ($pEntry in $parsedProofEntries) {
+        $pf = $pEntry.Path
+        if ($null -eq $pEntry.Data) {
+            $null = $sb.AppendLine("> Error: $($pEntry.Error)")
             $null = $sb.AppendLine('')
             continue
         }
 
         try {
-            $proof = Get-Content -LiteralPath $pf -Raw -Encoding UTF8 | ConvertFrom-Json
-            $verdict = if ($proof.verified) { 'VERIFIED' } else { 'FAILED' }
-            $null = $sb.AppendLine("### Fix Commit ``$($proof.fixShortSha)`` — $($proof.fixSubject) (**$verdict**)")
+            $proof = $pEntry.Data
+            $verdict = if ([bool]$proof.verified) { 'VERIFIED' } else { 'FAILED' }
+            $pSubject = if ($proof.PSObject.Properties['fixSubject']) { [string]$proof.fixSubject } else { '' }
+            $pTestPath = if ($proof.PSObject.Properties['testPath']) { [string]$proof.testPath } else { '' }
+            $pFilter = if ($proof.PSObject.Properties['filter']) { [string]$proof.filter } else { '' }
+            $pParentCommit = if ($proof.PSObject.Properties['parentCommit']) { [string]$proof.parentCommit } else { '' }
+            $pTouchedCount = if ($proof.PSObject.Properties['touchedApplicationFiles'] -and $null -ne $proof.touchedApplicationFiles) { @($proof.touchedApplicationFiles).Count } else { 0 }
+            $pRepeatFixed = if ($proof.PSObject.Properties['repeatFixed']) { [string]$proof.repeatFixed } else { [string]@($proof.fixed.runs).Count }
+            $null = $sb.AppendLine("### Fix Commit ``$($proof.fixShortSha)`` — $pSubject (**$verdict**)")
             $null = $sb.AppendLine('')
-            $null = $sb.AppendLine("- **Test Path**: ``$($proof.testPath)``" + $(if (-not [string]::IsNullOrWhiteSpace($proof.filter)) { " (filter: ``$($proof.filter)``)" } else { '' }))
-            $null = $sb.AppendLine("- **Parent Commit Tested (Unfixed)**: ``$($proof.parentCommit)``")
-            $null = $sb.AppendLine("- **Touched ``application/`` Files**: $(@($proof.touchedApplicationFiles).Count)")
+            $null = $sb.AppendLine("- **Test Path**: ``$pTestPath``" + $(if (-not [string]::IsNullOrWhiteSpace($pFilter)) { " (filter: ``$pFilter``)" } else { '' }))
+            $null = $sb.AppendLine("- **Parent Commit Tested (Unfixed)**: ``$pParentCommit``")
+            $null = $sb.AppendLine("- **Touched ``application/`` Files**: $pTouchedCount")
             $null = $sb.AppendLine('')
 
             $null = $sb.AppendLine('#### Unfixed Version Result (Expected: FAIL)')
@@ -548,15 +705,16 @@ if ($validProofFiles.Count -gt 0) {
             $null = $sb.AppendLine('| ---: | ---: | ---: | ---: | ---: | ---: | --- |')
             $null = $sb.AppendLine(
                 ("| {0} | {1} | {2} | {3} | {4} | {5} | {6} |" -f
-                    $u.exitCode, $u.total, $u.passed, $u.failed, $u.errors, (Format-QaSec ([double]$u.durationSec)), $(if ($u.actualFailed) { 'YES (Failed as expected)' } else { 'NO' }))
+                    $u.exitCode, $u.total, $u.passed, $u.failed, $u.errors, (Format-QaSec ([double]$u.durationSec)), $(if ([bool]$u.actualFailed) { 'YES (Failed as expected)' } else { 'NO' }))
             )
-            if (-not [string]::IsNullOrWhiteSpace($u.outputExcerpt)) {
+            $uExcerpt = if ($u.PSObject.Properties['outputExcerpt']) { [string]$u.outputExcerpt } else { '' }
+            if (-not [string]::IsNullOrWhiteSpace($uExcerpt)) {
                 $null = $sb.AppendLine('')
-                Append-MdCodeBlock -Builder $sb -Language 'text' -Text $u.outputExcerpt.Trim()
+                Append-MdCodeBlock -Builder $sb -Language 'text' -Text $uExcerpt.Trim()
             }
             $null = $sb.AppendLine('')
 
-            $null = $sb.AppendLine("#### Fixed Version (HEAD) Consecutive Runs (x$($proof.repeatFixed))")
+            $null = $sb.AppendLine("#### Fixed Version (HEAD) Consecutive Runs (x$pRepeatFixed)")
             $null = $sb.AppendLine('')
             $null = $sb.AppendLine('| Run | Exit Code | Total | Passed | Failed | Errors | Skipped | Duration (s) |')
             $null = $sb.AppendLine('| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
@@ -567,11 +725,12 @@ if ($validProofFiles.Count -gt 0) {
                 )
             }
             $null = $sb.AppendLine('')
-            $null = $sb.AppendLine("- **All Passed**: $(if ($proof.fixed.allPassed) { 'YES' } else { 'NO' })")
-            $null = $sb.AppendLine("- **Deterministic Across Runs**: $(if ($proof.fixed.deterministic) { 'YES' } else { 'NO' })")
-            if (-not [string]::IsNullOrWhiteSpace($proof.fixed.outputExcerpt)) {
+            $null = $sb.AppendLine("- **All Passed**: $(if ([bool]$proof.fixed.allPassed) { 'YES' } else { 'NO' })")
+            $null = $sb.AppendLine("- **Deterministic Across Runs**: $(if ([bool]$proof.fixed.deterministic) { 'YES' } else { 'NO' })")
+            $fExcerpt = if ($proof.fixed.PSObject.Properties['outputExcerpt']) { [string]$proof.fixed.outputExcerpt } else { '' }
+            if (-not [string]::IsNullOrWhiteSpace($fExcerpt)) {
                 $null = $sb.AppendLine('')
-                Append-MdCodeBlock -Builder $sb -Language 'text' -Text $proof.fixed.outputExcerpt.Trim()
+                Append-MdCodeBlock -Builder $sb -Language 'text' -Text $fExcerpt.Trim()
             }
             $null = $sb.AppendLine('')
         }

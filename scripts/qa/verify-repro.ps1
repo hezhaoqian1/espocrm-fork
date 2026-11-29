@@ -310,7 +310,8 @@ if (-not (Test-Path -LiteralPath $vendorAutoload -PathType Leaf) -or -not (Test-
 
 $espoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
 $liveBuildDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
-$buildTestDir = Join-Path $repoRoot 'build\test'
+$buildTestRel = "build/test-$DbPort-p$PID"
+$buildTestDir = Join-Path $repoRoot "build\test-$DbPort-p$PID"
 $unfixedDir = Join-Path $defaults.TmpRoot "espocrm-qa-unfixed-$shortSha-$runId"
 $headBackupDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion.qa-head-backup-$runId"
 
@@ -358,8 +359,10 @@ function Invoke-ReproPhpUnit {
     )
 
     Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-    if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
-        Remove-Item -LiteralPath $integrationConfigPath -Force
+    $safeLabel = $Label -replace '[^A-Za-z0-9._-]', '_'
+    $runConfigPath = Join-Path $runDir "integration-config-$safeLabel.php"
+    if (Test-Path -LiteralPath $runConfigPath -PathType Leaf) {
+        Remove-Item -LiteralPath $runConfigPath -Force
     }
     if (Test-Path -LiteralPath $buildTestDir) {
         Remove-QaDirectorySafe -Path $buildTestDir
@@ -391,8 +394,12 @@ function Invoke-ReproPhpUnit {
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     $prevOverrideApp = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')
     $prevOverrideInteg = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', 'Process')
+    $prevTestInstall = [Environment]::GetEnvironmentVariable('TEST_INSTALL_PATH', 'Process')
+    $prevTestConfig = [Environment]::GetEnvironmentVariable('TEST_CONFIG_PATH', 'Process')
     Push-Location -LiteralPath $repoRoot
     try {
+        $env:TEST_INSTALL_PATH = $buildTestRel
+        $env:TEST_CONFIG_PATH = $runConfigPath
         $PSNativeCommandUseErrorActionPreference = $false
         if (-not [string]::IsNullOrWhiteSpace($OverrideAppDir)) {
             $env:ESPO_QA_OVERRIDE_APP_DIR = $OverrideAppDir
@@ -407,6 +414,8 @@ function Invoke-ReproPhpUnit {
     finally {
         [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $prevOverrideApp, 'Process')
         [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', $prevOverrideInteg, 'Process')
+        [Environment]::SetEnvironmentVariable('TEST_INSTALL_PATH', $prevTestInstall, 'Process')
+        [Environment]::SetEnvironmentVariable('TEST_CONFIG_PATH', $prevTestConfig, 'Process')
         Pop-Location
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
     }
@@ -455,8 +464,8 @@ try {
         if ((@($ping) -join '').Trim() -ne '1') {
             throw "Could not query existing MariaDB on ${DbHost}:$DbPort."
         }
-        $tzInfo = Assert-QaDbUtcTimeZone -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-        Write-Host "Using existing MariaDB on ${DbHost}:$DbPort (time_zone=$($tzInfo.SessionTimeZone), offset=$($tzInfo.OffsetSeconds)s)." -ForegroundColor Green
+        $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+        Write-Host "Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." -ForegroundColor Green
     }
     else {
         $mariaDbHandle = Start-QaMariaDb `
@@ -759,6 +768,7 @@ finally {
                 -JunitFiles @($allJunitFiles) `
                 -ConsoleLogPath $consoleLogPath `
                 -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+                -ExtraLogDirs @((Join-Path $buildTestDir 'data\logs')) `
                 -Toolchain $toolchain `
                 -DbHost $DbHost `
                 -DbPort $DbPort `
@@ -792,6 +802,14 @@ finally {
         }
         catch {
             # Best-effort cleanup of temporary unfixed directory.
+        }
+    }
+    if (Test-Path -LiteralPath $buildTestDir) {
+        try {
+            Remove-QaDirectorySafe -Path $buildTestDir
+        }
+        catch {
+            # Best-effort cleanup of run-scoped build/test directory.
         }
     }
     if (-not $headBackedUp -and (Test-Path -LiteralPath $headBackupDir)) {

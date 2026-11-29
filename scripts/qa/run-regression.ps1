@@ -435,8 +435,8 @@ try {
             if ((@($ping) -join '').Trim() -ne '1') {
                 throw "Existing DB check failed on ${DbHost}:$DbPort."
             }
-            $tzInfo = Assert-QaDbUtcTimeZone -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-            Write-QaLog "Using existing MariaDB on ${DbHost}:$DbPort (time_zone=$($tzInfo.SessionTimeZone), offset=$($tzInfo.OffsetSeconds)s)." 'Green'
+            $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+            Write-QaLog "Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." 'Green'
         }
         else {
             $mariaDbHandle = Start-QaMariaDb `
@@ -514,6 +514,8 @@ try {
             $installExit = $LASTEXITCODE
         }
         finally {
+            Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue
+            Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
             $PSNativeCommandUseErrorActionPreference = $prevNativePref
         }
 
@@ -849,8 +851,8 @@ try {
                     $wIdx = $shard.Index
                     $workerLabel = "${runLabel}-w${wIdx}"
                     $workerDbName = "${TestDbName}_w${wIdx}"
-                    $workerInstallRel = "build/test-w${wIdx}"
-                    $workerInstallAbs = Join-Path $repoRoot "build\test-w${wIdx}"
+                    $workerInstallRel = "build/test-$DbPort-p$PID-w${wIdx}"
+                    $workerInstallAbs = Join-Path $repoRoot "build\test-$DbPort-p$PID-w${wIdx}"
                     $workerConfigPath = Join-Path $runDir "integration-config-${workerLabel}.php"
                     $workerXmlPath = Join-Path $runDir "phpunit-${runLabel}-shard-${wIdx}.xml"
                     $workerJunitPath = Join-Path $runDir "junit-${workerLabel}.xml"
@@ -1121,13 +1123,19 @@ try {
                 if ($st.NeedsDb) {
                     $usedDefaultTestDb = $true
                     Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-                    if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
-                        Remove-Item -LiteralPath $integrationConfigPath -Force
+                    $singleInstallRel = "build/test-$DbPort-p$PID"
+                    $singleInstallAbs = Join-Path $repoRoot "build\test-$DbPort-p$PID"
+                    $singleConfigPath = Join-Path $runDir "integration-config-$runLabel.php"
+                    $null = $usedWorkerInstallDirs.Add($singleInstallAbs)
+                    $null = $snapshottedLogSources.Remove((Join-Path $singleInstallAbs 'data\logs'))
+                    if (Test-Path -LiteralPath $singleConfigPath -PathType Leaf) {
+                        Remove-Item -LiteralPath $singleConfigPath -Force
                     }
-                    $buildTestDir = Join-Path $repoRoot 'build\test'
-                    if (Test-Path -LiteralPath $buildTestDir) {
-                        Remove-QaDirectorySafe -Path $buildTestDir
+                    if (Test-Path -LiteralPath $singleInstallAbs) {
+                        Remove-QaDirectorySafe -Path $singleInstallAbs
                     }
+                    $env:TEST_INSTALL_PATH = $singleInstallRel
+                    $env:TEST_CONFIG_PATH = $singleConfigPath
                 }
 
                 $phpunitArgs = [System.Collections.Generic.List[string]]::new()
@@ -1233,7 +1241,7 @@ try {
 
                     # Preserve failing iteration's EspoCRM logs immediately before any subsequent repeat wipes build/test
                     if ($st.NeedsDb) {
-                        & $snapshotLogDir (Join-Path $repoRoot 'build\test\data\logs') "failed-logs-$runLabel"
+                        & $snapshotLogDir (Join-Path $singleInstallAbs 'data\logs') "failed-logs-$runLabel"
                     }
                 }
                 else {
