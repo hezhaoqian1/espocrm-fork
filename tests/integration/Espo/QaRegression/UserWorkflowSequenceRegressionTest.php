@@ -573,6 +573,257 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
     }
 
     /**
+     * Branching multi-contact workflow on a shared Account:
+     * Shared Account A1 linked to TWO Contacts (C1 and C2) + shared Opportunity O1 + shared Meeting M1 ->
+     * delete Contact C1 -> verify C2, A1, O1, M1 and all C2 relations/emails remain 100% intact while
+     * A1->contacts / O1->contacts / M1->contacts hide C1 -> rename A1 while C1 is deleted ->
+     * restore C1 -> verify BOTH C1 and C2 are linked to the renamed A1 with zero ghost loss.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testSharedAccountTwoContactsDeleteOnePreservesOtherAndRestoreSequence(): void
+    {
+        $sc = $this->getContainer()->getByClass(ServiceContainer::class);
+        $accountService = $sc->getByClass(Account::class);
+        $contactService = $sc->getByClass(Contact::class);
+        $oppService = $sc->getByClass(Opportunity::class);
+        $meetingService = $sc->getByClass(Meeting::class);
+
+        $owner = $this->createUser([
+            User::FIELD_USER_NAME => 'wf-branch-owner',
+            'lastName' => 'BranchOwner',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $a1 = $accountService->create((object) [
+            Field::NAME => 'Shared Branch Corp',
+            'type' => 'Customer',
+        ], CreateParams::create())->getEntity();
+        $a1Id = $a1->getId();
+
+        $c1 = $contactService->create((object) [
+            'firstName' => 'Alice',
+            'lastName' => 'BranchOne',
+            'title' => 'CTO',
+            Field::EMAIL_ADDRESS => 'alice.branch1@shared.test',
+            Contact::ATTR_ACCOUNT_ID => $a1Id,
+            'accountsIds' => [$a1Id],
+            'accountsColumns' => (object) [
+                $a1Id => (object) ['role' => 'CTO', 'isInactive' => false],
+            ],
+        ], CreateParams::create())->getEntity();
+        $c1Id = $c1->getId();
+
+        $c2 = $contactService->create((object) [
+            'firstName' => 'Bob',
+            'lastName' => 'BranchTwo',
+            'title' => 'CFO',
+            Field::EMAIL_ADDRESS => 'bob.branch2@shared.test',
+            Contact::ATTR_ACCOUNT_ID => $a1Id,
+            'accountsIds' => [$a1Id],
+            'accountsColumns' => (object) [
+                $a1Id => (object) ['role' => 'CFO', 'isInactive' => false],
+            ],
+        ], CreateParams::create())->getEntity();
+        $c2Id = $c2->getId();
+
+        $o1 = $oppService->create((object) [
+            Field::NAME => 'Shared Branch Deal',
+            'accountId' => $a1Id,
+            'contactsIds' => [$c1Id, $c2Id],
+            'amount' => 30000.0,
+            'amountCurrency' => 'USD',
+            'stage' => 'Proposal',
+            'closeDate' => '2026-12-31',
+        ], CreateParams::create())->getEntity();
+        $o1Id = $o1->getId();
+
+        $m1 = $meetingService->create((object) [
+            Field::NAME => 'Shared Branch Review',
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $a1Id,
+            'dateStart' => '2026-07-10 09:00:00',
+            'dateEnd' => '2026-07-10 10:00:00',
+            'assignedUserId' => $owner->getId(),
+            'contactsIds' => [$c1Id, $c2Id],
+        ], CreateParams::create())->getEntity();
+        $m1Id = $m1->getId();
+
+        // Pre-check: Account A1 lists both C1 and C2.
+        $linkedBefore = $this->extractCollectionIds(
+            $accountService->findLinked($a1Id, 'contacts', SearchParams::create())->getCollection()
+        );
+        $this->assertEqualsCanonicalizing([$c1Id, $c2Id], $linkedBefore);
+
+        // Branch Step 1: Soft-delete Contact C1 ONLY.
+        $contactService->delete($c1Id, DeleteParams::create());
+
+        $this->assertSame(1, $this->fetchDeletedFlag('contact', $c1Id));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $c2Id), 'Sibling Contact C2 must not be deleted.');
+        $this->assertSame(0, $this->fetchDeletedFlag('account', $a1Id), 'Shared Account A1 must remain active.');
+        $this->assertSame(0, $this->fetchDeletedFlag('opportunity', $o1Id), 'Shared Opportunity O1 must remain active.');
+        $this->assertSame(0, $this->fetchDeletedFlag('meeting', $m1Id), 'Shared Meeting M1 must remain active.');
+
+        // Sibling Contact C2 preserves primary accountId, accountsIds, role column, and email address completely.
+        $c2AfterC1Delete = $contactService->read($c2Id, ReadParams::create())->getEntity();
+        $this->assertSame($a1Id, $c2AfterC1Delete->get(Contact::ATTR_ACCOUNT_ID));
+        $this->assertSame('Shared Branch Corp', $c2AfterC1Delete->get('accountName'));
+        $this->assertSame([$a1Id], $c2AfterC1Delete->get('accountsIds'));
+        $this->assertSame('bob.branch2@shared.test', $c2AfterC1Delete->get(Field::EMAIL_ADDRESS));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$a1Id' AND contact_id = '$c2Id' AND role = 'CFO' AND deleted = 0"
+        ));
+
+        // Account A1, Opportunity O1, and Meeting M1 linked queries hide deleted C1 and retain C2.
+        $this->assertSame(
+            [$c2Id],
+            $this->extractCollectionIds(
+                $accountService->findLinked($a1Id, 'contacts', SearchParams::create())->getCollection()
+            )
+        );
+        $this->assertSame([$c2Id], $oppService->read($o1Id, ReadParams::create())->getEntity()->get('contactsIds'));
+        $this->assertSame([$c2Id], $meetingService->read($m1Id, ReadParams::create())->getEntity()->get('contactsIds'));
+
+        // Branch Step 2: Rename Account A1 while C1 is soft-deleted -> C2 updates immediately.
+        $renamedName = 'Shared Branch Renamed Ltd';
+        $accountService->update($a1Id, (object) [Field::NAME => $renamedName], UpdateParams::create());
+        $this->assertSame(
+            $renamedName,
+            $contactService->read($c2Id, ReadParams::create())->getEntity()->get('accountName')
+        );
+
+        // Branch Step 3: Restore Contact C1 -> C1 reconnects to renamed A1 alongside untouched C2.
+        $contactService->restoreDeleted($c1Id);
+
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $c1Id));
+        $c1Restored = $contactService->read($c1Id, ReadParams::create())->getEntity();
+        $this->assertSame($a1Id, $c1Restored->get(Contact::ATTR_ACCOUNT_ID));
+        $this->assertSame($renamedName, $c1Restored->get('accountName'));
+        $this->assertSame([$a1Id], $c1Restored->get('accountsIds'));
+        $this->assertSame('alice.branch1@shared.test', $c1Restored->get(Field::EMAIL_ADDRESS));
+
+        $linkedAfterRestore = $this->extractCollectionIds(
+            $accountService->findLinked($a1Id, 'contacts', SearchParams::create())->getCollection()
+        );
+        $this->assertEqualsCanonicalizing([$c1Id, $c2Id], $linkedAfterRestore);
+        $this->assertEqualsCanonicalizing(
+            [$c1Id, $c2Id],
+            $oppService->read($o1Id, ReadParams::create())->getEntity()->get('contactsIds')
+        );
+        $this->assertEqualsCanonicalizing(
+            [$c1Id, $c2Id],
+            $meetingService->read($m1Id, ReadParams::create())->getEntity()->get('contactsIds')
+        );
+    }
+
+    /**
+     * Branching Account deletion with single-account Contact (C2), multi-account Contact (C1 -> A1+A2),
+     * and unrelated control Contact (C3 -> A2 only):
+     * Delete A1 -> verify zero collateral deletes, exact service visibility (accountName=null, C1 retains
+     * accountsIds=[A2], C2 has accountsIds=[], C3 unaffected with accountId=A2) -> edit C1 while A1 is
+     * deleted -> restore A1 -> verify untouched C2 cleanly reconnects to A1 while C3 & A2 remain intact.
+     *
+     * Note: Dangling raw `contact.account_id` (WF-01) and post-Cleanup orphan FKs (WF-02) are tracked as
+     * live-HEAD defects rather than asserted as desired behavior so this regression suite stays green
+     * both before and after core fixes WF-01/WF-02.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testSharedAccountDeletedTwoContactsBranchingStateAndRestoreSequence(): void
+    {
+        $sc = $this->getContainer()->getByClass(ServiceContainer::class);
+        $accountService = $sc->getByClass(Account::class);
+        $contactService = $sc->getByClass(Contact::class);
+
+        $a1 = $accountService->create((object) [Field::NAME => 'Primary Branch Corp'], CreateParams::create())->getEntity();
+        $a2 = $accountService->create((object) [Field::NAME => 'Backup Branch Corp'], CreateParams::create())->getEntity();
+        $a1Id = $a1->getId();
+        $a2Id = $a2->getId();
+
+        // C1: linked to BOTH A1 (primary) and A2 (secondary).
+        $c1 = $contactService->create((object) [
+            'firstName' => 'Multi',
+            'lastName' => 'AccountContact',
+            Contact::ATTR_ACCOUNT_ID => $a1Id,
+            'accountsIds' => [$a1Id, $a2Id],
+            'accountsColumns' => (object) [
+                $a1Id => (object) ['role' => 'VP Sales', 'isInactive' => false],
+                $a2Id => (object) ['role' => 'Advisor', 'isInactive' => false],
+            ],
+        ], CreateParams::create())->getEntity();
+        $c1Id = $c1->getId();
+
+        // C2: linked ONLY to A1.
+        $c2 = $contactService->create((object) [
+            'firstName' => 'Single',
+            'lastName' => 'AccountContact',
+            Contact::ATTR_ACCOUNT_ID => $a1Id,
+            'accountsIds' => [$a1Id],
+            'accountsColumns' => (object) [
+                $a1Id => (object) ['role' => 'Director', 'isInactive' => false],
+            ],
+        ], CreateParams::create())->getEntity();
+        $c2Id = $c2->getId();
+
+        // C3: unrelated control linked ONLY to A2.
+        $c3 = $contactService->create((object) [
+            'firstName' => 'Control',
+            'lastName' => 'BackupOnlyContact',
+            Contact::ATTR_ACCOUNT_ID => $a2Id,
+            'accountsIds' => [$a2Id],
+        ], CreateParams::create())->getEntity();
+        $c3Id = $c3->getId();
+
+        // Step 1: Soft-delete A1.
+        $accountService->delete($a1Id, DeleteParams::create());
+
+        $this->assertSame(1, $this->fetchDeletedFlag('account', $a1Id));
+        $this->assertSame(0, $this->fetchDeletedFlag('account', $a2Id));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $c1Id));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $c2Id));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $c3Id));
+
+        // C1 (multi-account): accountName hidden for deleted A1 (or promoted to A2 if WF-01 fixed); accountsIds=[A2].
+        $c1AfterDel = $contactService->read($c1Id, ReadParams::create())->getEntity();
+        $this->assertSame([$a2Id], $c1AfterDel->get('accountsIds'));
+        $this->assertNotSame('Primary Branch Corp', $c1AfterDel->get('accountName'));
+
+        // C2 (single-account): accountsIds becomes empty and accountName is null.
+        $c2AfterDel = $contactService->read($c2Id, ReadParams::create())->getEntity();
+        $this->assertSame([], $c2AfterDel->get('accountsIds'));
+        $this->assertNull($c2AfterDel->get('accountName'));
+
+        // C3 (unrelated control on A2): 100% untouched.
+        $c3AfterDel = $contactService->read($c3Id, ReadParams::create())->getEntity();
+        $this->assertSame($a2Id, $c3AfterDel->get(Contact::ATTR_ACCOUNT_ID));
+        $this->assertSame('Backup Branch Corp', $c3AfterDel->get('accountName'));
+        $this->assertSame([$a2Id], $c3AfterDel->get('accountsIds'));
+
+        // Step 2: Edit C1 description while A1 is deleted (must succeed cleanly without error).
+        $contactService->update($c1Id, (object) [
+            Field::DESCRIPTION => 'Updated while A1 deleted',
+        ], UpdateParams::create());
+
+        $c1Edited = $contactService->read($c1Id, ReadParams::create())->getEntity();
+        $this->assertSame('Updated while A1 deleted', $c1Edited->get(Field::DESCRIPTION));
+        $this->assertSame([$a2Id], $c1Edited->get('accountsIds'));
+
+        // Step 3: Restore A1 -> verify untouched C2 reconnects to A1 cleanly and C3 stays untouched.
+        $accountService->restoreDeleted($a1Id);
+
+        $this->assertSame(0, $this->fetchDeletedFlag('account', $a1Id));
+        $c2AfterRestore = $contactService->read($c2Id, ReadParams::create())->getEntity();
+        $this->assertSame([$a1Id], $c2AfterRestore->get('accountsIds'));
+        $this->assertSame(1, $this->queryCount(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$a1Id' AND contact_id = '$c2Id' AND role = 'Director' AND deleted = 0"
+        ));
+
+        $c3AfterRestore = $contactService->read($c3Id, ReadParams::create())->getEntity();
+        $this->assertSame($a2Id, $c3AfterRestore->get(Contact::ATTR_ACCOUNT_ID));
+        $this->assertSame([$a2Id], $c3AfterRestore->get('accountsIds'));
+    }
+
+    /**
      * @param iterable<\Espo\ORM\Entity> $collection
      * @return string[]
      */
