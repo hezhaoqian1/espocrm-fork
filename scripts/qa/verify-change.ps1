@@ -75,7 +75,13 @@ $knownLiveBugIds = @(
     'BUG-11-queue-dedup-wipes-all-pending',
     'BUG-12-massaction-idle-bypass-and-inactive-user',
     'BUG-13-team-delete-restore-stale-acl-cache',
-    'BUG-14-user-delete-restore-2fa-wiped'
+    'BUG-14-user-delete-restore-2fa-wiped',
+    'BUG-15-webhook-deactivated-api-user-exfil',
+    'BUG-16-reminders-deactivated-and-revoked-acl-leak',
+    'BUG-17-email-phone-scalar-wipe-and-acl-bypass',
+    'BUG-18-linkcheck-parenttype-change-bypass',
+    'BUG-19-pipeline-cascade-restore-order-and-cache',
+    'BUG-20-import-runidle-created-by-system'
 )
 $explicitLiveBugIds = [System.Collections.Generic.List[string]]::new()
 $seenLiveBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -584,7 +590,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..14)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..20)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -626,6 +632,24 @@ function Resolve-VcImpactMapping {
         }
         if ($norm -match 'Record/User/DeletedRestorer\.php$|Repositories/User(Data)?\.php$|entityDefs/User\.json$') {
             [void]$autoDetectedBugIds.Add('BUG-14-user-delete-restore-2fa-wiped')
+        }
+        if ($norm -match 'Core/Webhook/(Queue|Manager|Sender)\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-15-webhook-deactivated-api-user-exfil')
+        }
+        if ($norm -match 'Crm/Jobs/(SubmitPopupReminders|SendEmailReminders)\.php$|Crm/Tools/Reminder/Sender/EmailReminder\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-16-reminders-deactivated-and-revoked-acl-leak')
+        }
+        if ($norm -match 'Core/FieldProcessing/(EmailAddress|PhoneNumber)/Saver\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-17-email-phone-scalar-wipe-and-acl-bypass')
+        }
+        if ($norm -match 'Core/Record/Access/LinkCheck\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-18-linkcheck-parenttype-change-bypass')
+        }
+        if ($norm -match 'Core/Record/Deleted/DefaultRestorer\.php$|Hooks/PipelineStage/Order\.php$|Record/Hooks/Pipeline/|Record/Pipeline/|recordDefs/Pipeline\.json$|Tools/Pipeline/(CacheClearer|MoveService|PipelineDataProvider)\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-19-pipeline-cascade-restore-order-and-cache')
+        }
+        if ($norm -match 'Tools/Import/(Import|Jobs/RunIdle)\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-20-import-runidle-created-by-system')
         }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php
