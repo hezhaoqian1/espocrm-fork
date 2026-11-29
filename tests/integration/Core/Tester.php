@@ -64,6 +64,8 @@ use Slim\Psr7\Response;
 
 class Tester
 {
+    private const INSTALL_STATE_FILE = '.qa-install-state.json';
+
     private string $configPath = 'tests/integration/config.php';
     private string $envConfigPath = 'tests/integration/config-env.php';
 
@@ -258,24 +260,106 @@ class Tester
         return $data;
     }
 
-    private function setLastModifiedTime($time, ?string $buildToken = null): void
+    private function getInstallStatePath(): string
     {
-        $configData = $this->getTestConfigData();
+        return rtrim($this->installPath, "/\\") . '/' . self::INSTALL_STATE_FILE;
+    }
 
-        $sameTime = array_key_exists('lastModifiedTime', $configData) && $configData['lastModifiedTime'] === $time;
-        $sameToken = $buildToken === null
-            || (array_key_exists('lastBuildToken', $configData) && $configData['lastBuildToken'] === $buildToken);
+    /**
+     * @return ?array{lastModifiedTime: int, lastBuildToken: string}
+     */
+    private function readInstallState(): ?array
+    {
+        $statePath = $this->getInstallStatePath();
+        clearstatcache(true, $statePath);
 
-        if ($sameTime && $sameToken) {
+        if (!is_file($statePath)) {
+            return null;
+        }
+
+        $raw = @file_get_contents($statePath);
+
+        if ($raw === false || $raw === '') {
+            return null;
+        }
+
+        $decoded = json_decode($raw, true);
+
+        if (!is_array($decoded)) {
+            return null;
+        }
+
+        $lastModifiedTime = $decoded['lastModifiedTime'] ?? null;
+        $lastBuildToken = $decoded['lastBuildToken'] ?? null;
+
+        if (!is_int($lastModifiedTime) || !is_string($lastBuildToken) || $lastBuildToken === '') {
+            return null;
+        }
+
+        return [
+            'lastModifiedTime' => $lastModifiedTime,
+            'lastBuildToken' => $lastBuildToken,
+        ];
+    }
+
+    private function clearInstallState(): void
+    {
+        $statePath = $this->getInstallStatePath();
+        clearstatcache(true, $statePath);
+
+        if (!is_file($statePath)) {
             return;
         }
 
-        $configData['lastModifiedTime'] = $time;
-        if ($buildToken !== null) {
-            $configData['lastBuildToken'] = $buildToken;
+        if (!@unlink($statePath)) {
+            clearstatcache(true, $statePath);
+
+            if (is_file($statePath)) {
+                throw new RuntimeException("Failed to remove install state file '$statePath'.");
+            }
         }
 
-        (new FileManager())->putPhpContents($this->configPath, $configData);
+        clearstatcache(true, $statePath);
+    }
+
+    private function writeInstallState(int $lastModifiedTime, string $lastBuildToken): void
+    {
+        $statePath = $this->getInstallStatePath();
+        $payload = json_encode(
+            [
+                'lastModifiedTime' => $lastModifiedTime,
+                'lastBuildToken' => $lastBuildToken,
+            ],
+            JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES
+        );
+
+        if ($payload === false) {
+            throw new RuntimeException("Failed to encode install state for '$this->installPath'.");
+        }
+
+        $payload .= "\n";
+        $pid = getmypid();
+        $tmpPath = $statePath . '.tmp.' . ($pid === false ? '0' : (string) $pid) . '.' . bin2hex(random_bytes(4));
+
+        if (@file_put_contents($tmpPath, $payload, LOCK_EX) === false) {
+            @unlink($tmpPath);
+
+            throw new RuntimeException("Failed to write temporary install state file '$tmpPath'.");
+        }
+
+        if (!@rename($tmpPath, $statePath)) {
+            @unlink($statePath);
+
+            if (!@rename($tmpPath, $statePath)) {
+                @unlink($tmpPath);
+
+                if (@file_put_contents($statePath, $payload, LOCK_EX) === false) {
+                    throw new RuntimeException("Failed to persist install state file '$statePath'.");
+                }
+            }
+        }
+
+        clearstatcache(true, $statePath);
     }
 
     public function auth(
@@ -378,7 +462,7 @@ class Tester
         $this->changeDirToBase();
 
         if ($this->getParam('fullReset')) {
-            $this->setLastModifiedTime(null);
+            $this->clearInstallState();
             Registry::$isCleanAndReady = false;
             Registry::$cleanSnapshot = null;
         }
@@ -693,57 +777,99 @@ class Tester
         }
     }
 
-    /**
-     * @param array<string, mixed> $configData
-     */
-    private function shouldSkipFullReset(array $configData, int $modifiedTime, string $buildToken): bool
+    private function shouldSkipFullReset(int $modifiedTime, string $buildToken): bool
     {
+        if ($this->getParam('fullReset')) {
+            return false;
+        }
+
         $bootstrapPath = $this->installPath . '/bootstrap.php';
         $appDirPath = $this->installPath . '/application';
         clearstatcache(true, $bootstrapPath);
         clearstatcache(true, $appDirPath);
 
-        return !$this->getParam('fullReset')
-            && isset($configData['lastModifiedTime'])
-            && $configData['lastModifiedTime'] == $modifiedTime
-            && isset($configData['lastBuildToken'])
-            && $configData['lastBuildToken'] === $buildToken
-            && is_file($bootstrapPath)
-            && is_dir($appDirPath);
+        if (!is_file($bootstrapPath) || !is_dir($appDirPath)) {
+            return false;
+        }
+
+        $state = $this->readInstallState();
+
+        return $state !== null
+            && $state['lastModifiedTime'] === $modifiedTime
+            && $state['lastBuildToken'] === $buildToken;
     }
 
     private function reset(FileManager $fileManager, string $latestEspoDir): void
     {
-        $configData = $this->getTestConfigData();
+        $this->changeDirToBase();
 
         $fullReset = true;
+        $rawModifiedTime = null;
+        $buildToken = null;
 
         $latestAppDir = $latestEspoDir . '/application';
         clearstatcache(true, $latestAppDir);
+
         if (file_exists($latestAppDir)) {
             $buildToken = $this->computeBuildFreshnessToken($latestEspoDir);
-            $rawModifiedTime = filemtime($latestAppDir);
+            $mtime = filemtime($latestAppDir);
 
-            if ($rawModifiedTime !== false) {
-                if ($this->shouldSkipFullReset($configData, $rawModifiedTime, $buildToken)) {
+            if ($mtime !== false) {
+                $rawModifiedTime = $mtime;
+
+                if ($this->shouldSkipFullReset($rawModifiedTime, $buildToken)) {
                     $fullReset = false;
                 }
-
-                $this->setLastModifiedTime($rawModifiedTime, $buildToken);
             }
         }
 
         if ($fullReset) {
+            $this->clearInstallState();
+
+            $copySucceeded = false;
+
             if ($this->mirrorWithWindowsRobocopy($latestEspoDir, $this->installPath)) {
-                return;
+                $copySucceeded = true;
+            } elseif ($this->isShellEnabled()) {
+                $rmOutput = [];
+                $rmExitCode = 0;
+                exec('rm -rf ' . escapeshellarg($this->installPath), $rmOutput, $rmExitCode);
+
+                $cpOutput = [];
+                $cpExitCode = 0;
+
+                if ($rmExitCode === 0) {
+                    exec(
+                        'cp -r ' . escapeshellarg($latestEspoDir) . ' ' . escapeshellarg($this->installPath),
+                        $cpOutput,
+                        $cpExitCode
+                    );
+                }
+
+                $copySucceeded = $rmExitCode === 0 && $cpExitCode === 0;
+            } else {
+                $removed = $fileManager->removeInDir($this->installPath);
+                $copySucceeded = $removed && $fileManager->copy($latestEspoDir, $this->installPath, true);
             }
 
-            if ($this->isShellEnabled()) {
-                shell_exec('rm -rf "' . $this->installPath . '"');
-                shell_exec('cp -r "' . $latestEspoDir . '" "' . $this->installPath . '"');
-            } else {
-                $fileManager->removeInDir($this->installPath);
-                $fileManager->copy($latestEspoDir, $this->installPath, true);
+            if (!$copySucceeded) {
+                throw new RuntimeException(
+                    "Failed to reset install directory '$this->installPath' from '$latestEspoDir'."
+                );
+            }
+
+            $bootstrapPath = $this->installPath . '/bootstrap.php';
+            $appDirPath = $this->installPath . '/application';
+            clearstatcache(true, $bootstrapPath);
+            clearstatcache(true, $appDirPath);
+
+            if (
+                $rawModifiedTime !== null &&
+                $buildToken !== null &&
+                is_file($bootstrapPath) &&
+                is_dir($appDirPath)
+            ) {
+                $this->writeInstallState($rawModifiedTime, $buildToken);
             }
 
             return;

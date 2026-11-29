@@ -25,6 +25,7 @@
       T17..T28:         Wave-8..10 ref-isolation, DB requirements, router/install contracts, BUG_SOURCE_FILES parity
       T29 (W11-1):      http-smoke.ps1 own-level ACL controls, run-scoped names & non-silent external cleanup
       T30 (W11-2):      verify-repro.ps1 application/install/bootstrap overlay + dirty scrub & verify-change.ps1 phpunit.xml/install sync
+      T31 (W13-1):      Tester.php zero config.php credential leak, post-copy freshness & per-installPath .qa-install-state.json scoping
 #>
 [CmdletBinding()]
 param(
@@ -880,19 +881,20 @@ $propParams = $refClass->getProperty('params');
 $propParams->setValue($tester, []);
 
 $m = $refClass->getMethod('shouldSkipFullReset');
-$cfg = ['lastModifiedTime' => 1700000000, 'lastBuildToken' => 'tok-abc'];
+$mWrite = $refClass->getMethod('writeInstallState');
 
 // Case 1: installPath does NOT exist -> MUST return false (force fullReset)
-$skipWhenMissing = $m->invoke($tester, $cfg, 1700000000, 'tok-abc');
+$skipWhenMissing = $m->invoke($tester, 1700000000, 'tok-abc');
 
-// Case 2: installPath exists with bootstrap.php + application/ -> MUST return true
+// Case 2: installPath exists with bootstrap.php + application/ + matching .qa-install-state.json -> MUST return true
 mkdir($installDir . '/application', 0777, true);
 file_put_contents($installDir . '/bootstrap.php', "<?php\n");
-$skipWhenPresent = $m->invoke($tester, $cfg, 1700000000, 'tok-abc');
+$mWrite->invoke($tester, 1700000000, 'tok-abc');
+$skipWhenPresent = $m->invoke($tester, 1700000000, 'tok-abc');
 
-// Case 3: bootstrap.php deleted while dir remains -> MUST return false
+// Case 3: bootstrap.php deleted while dir + state remain -> MUST return false
 unlink($installDir . '/bootstrap.php');
-$skipWhenNoBootstrap = $m->invoke($tester, $cfg, 1700000000, 'tok-abc');
+$skipWhenNoBootstrap = $m->invoke($tester, 1700000000, 'tok-abc');
 
 echo json_encode([
     'hasMethod' => true,
@@ -2965,6 +2967,384 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T30-W11-2' -Name 'verify-repro.ps1 application/install/bootstrap overlay + dirty scrub & verify-change.ps1 phpunit.xml/install sync' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T31 (W13-1): Tester.php zero config.php hijacking/credential leak, post-copy freshness & per-installPath scoping
+# ---------------------------------------------------------------------------
+try {
+    $t31Dir = Join-Path $tmpRoot ("qa-harness-t31-" + [guid]::NewGuid().ToString('N'))
+    $tmpPkg31 = Join-Path $t31Dir 'pkg'
+    $tmpInstallA31 = Join-Path $t31Dir 'install-a'
+    $tmpInstallB31 = Join-Path $t31Dir 'install-b'
+    $tmpInstallAbort31 = Join-Path $t31Dir 'install-abort'
+    $tmpConfigEnv31 = Join-Path $t31Dir 'env-mode-config.php'
+    $tmpSharedConfig31 = Join-Path $t31Dir 'shared-config.php'
+    $probeMain31 = Join-Path $t31Dir 'probe-main.php'
+    $probeAbort31 = Join-Path $t31Dir 'probe-abort.php'
+    New-Item -ItemType Directory -Path (Join-Path $tmpPkg31 'application'), $tmpInstallB31, $tmpInstallAbort31 -Force | Out-Null
+
+    try {
+        [System.IO.File]::WriteAllText((Join-Path $tmpPkg31 'bootstrap.php'), "<?php\n// t31 bootstrap\n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $tmpPkg31 'application\marker.txt'), "t31-app\n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $tmpPkg31 '.qa-build-meta.json'), '{"headSha":"t31-sha-1","version":"10.1.4"}', [System.Text.UTF8Encoding]::new($false))
+
+        # Stale install-b already has bootstrap.php + application/ (no fresh .qa-install-state.json)
+        New-Item -ItemType Directory -Path (Join-Path $tmpInstallB31 'application') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $tmpInstallB31 'bootstrap.php'), "<?php\n// stale b\n", [System.Text.UTF8Encoding]::new($false))
+
+        $probeMainPhp = @'
+<?php
+declare(strict_types=1);
+
+$repoRoot = $argv[1];
+$pkgDir = $argv[2];
+$installA = $argv[3];
+$installB = $argv[4];
+$envCfgPath = $argv[5];
+$sharedCfgPath = $argv[6];
+
+chdir($repoRoot);
+require $repoRoot . '/vendor/autoload.php';
+
+use Espo\Core\Utils\File\Manager as FileManager;
+use tests\integration\Core\Tester;
+
+$refClass = new ReflectionClass(Tester::class);
+$propInstall = $refClass->getProperty('installPath');
+$mGetCfg = $refClass->getMethod('getTestConfigData');
+$mToken = $refClass->getMethod('computeBuildFreshnessToken');
+$mSkip = $refClass->getMethod('shouldSkipFullReset');
+$mReset = $refClass->getMethod('reset');
+
+$invokeSkip = static function (Tester $t, array $cfg, int $mtime, string $token) use ($mSkip): bool {
+    if ($mSkip->getNumberOfRequiredParameters() >= 3) {
+        return (bool) $mSkip->invoke($t, $cfg, $mtime, $token);
+    }
+    return (bool) $mSkip->invoke($t, $mtime, $token);
+};
+
+// Part 1: Env-var mode with nonexistent TEST_CONFIG_PATH -> reset() MUST NOT create config.php or leak credentials!
+putenv('TEST_DATABASE_NAME=espocrm_qa_t31');
+putenv('TEST_DATABASE_PASSWORD=super-secret-qa-pass');
+putenv('TEST_DATABASE_HOST=127.0.0.1');
+putenv('TEST_DATABASE_PORT=3307');
+putenv('TEST_DATABASE_USER=root');
+putenv('TEST_CONFIG_PATH=' . $envCfgPath);
+putenv('TEST_INSTALL_PATH=build/qa-t31-virtual');
+
+$testerA = new Tester(['className' => 'tests\\integration\\Espo\\QaT31ProbeTest']);
+$propInstall->setValue($testerA, $installA);
+
+$loadedCfg = $mGetCfg->invoke($testerA);
+$envPasswordLoaded = is_array($loadedCfg) && (($loadedCfg['database']['password'] ?? null) === 'super-secret-qa-pass');
+
+$appDir = $pkgDir . '/application';
+clearstatcache(true, $appDir);
+$rawMtime = (int) filemtime($appDir);
+$buildToken = (string) $mToken->invoke($testerA, $pkgDir);
+
+$mReset->invoke($testerA, new FileManager(), $pkgDir);
+
+$configNotCreated = !file_exists($envCfgPath);
+$noSecretLeaked = $configNotCreated || !str_contains((string) @file_get_contents($envCfgPath), 'super-secret-qa-pass');
+
+$statePathA = rtrim($installA, "/\\") . '/.qa-install-state.json';
+$stateFileCreated = is_file($statePathA);
+$stateNoSecret = !$stateFileCreated || !str_contains((string) @file_get_contents($statePathA), 'super-secret-qa-pass');
+
+$cfgForSkip = file_exists($envCfgPath) ? (array) include($envCfgPath) : $loadedCfg;
+$skipAAfterReset = $invokeSkip($testerA, $cfgForSkip, $rawMtime, $buildToken);
+$sigZeroConfigDep = ($mSkip->getNumberOfRequiredParameters() === 2);
+
+// Part 4 (inline with env-mode): terminate() with fullReset=true clears install state without creating config.php
+$testerA->setParam('fullReset', true);
+$testerA->terminate();
+$testerA->setParam('fullReset', false);
+$terminateNoConfigLeak = !file_exists($envCfgPath);
+$terminateClearedState = !file_exists($statePathA);
+$skipAAfterTerminate = $invokeSkip($testerA, $cfgForSkip, $rawMtime, $buildToken);
+
+// Re-run reset on installA so installA is fresh again for Part 3 scoping check
+$mReset->invoke($testerA, new FileManager(), $pkgDir);
+$skipAFreshAgain = $invokeSkip($testerA, $cfgForSkip, $rawMtime, $buildToken);
+
+// Part 3: Per-installPath scoping even when sharing the exact same TEST_CONFIG_PATH containing matching keys
+$sharedConfigContent = "<?php\nreturn " . var_export([
+    'database' => ['dbname' => 'espocrm_qa_t31'],
+    'lastModifiedTime' => $rawMtime,
+    'lastBuildToken' => $buildToken,
+], true) . ";\n";
+file_put_contents($sharedCfgPath, $sharedConfigContent);
+$sharedCfgBefore = file_get_contents($sharedCfgPath);
+
+putenv('TEST_CONFIG_PATH=' . $sharedCfgPath);
+$testerSharedA = new Tester(['className' => 'tests\\integration\\Espo\\QaT31ProbeTest']);
+$propInstall->setValue($testerSharedA, $installA);
+$mReset->invoke($testerSharedA, new FileManager(), $pkgDir);
+
+$testerSharedB = new Tester(['className' => 'tests\\integration\\Espo\\QaT31ProbeTest']);
+$propInstall->setValue($testerSharedB, $installB);
+$sharedCfgArr = (array) include($sharedCfgPath);
+
+$skipAShared = $invokeSkip($testerSharedA, $sharedCfgArr, $rawMtime, $buildToken);
+$skipBMissingState = $invokeSkip($testerSharedB, $sharedCfgArr, $rawMtime, $buildToken);
+
+// Stale state in installB -> MUST still return false
+$statePathB = rtrim($installB, "/\\") . '/.qa-install-state.json';
+file_put_contents($statePathB, json_encode(['lastModifiedTime' => $rawMtime - 10, 'lastBuildToken' => 'stale-token']));
+$skipBStaleState = $invokeSkip($testerSharedB, $sharedCfgArr, $rawMtime, $buildToken);
+
+// Corrupt JSON in installB -> MUST return false safely
+file_put_contents($statePathB, '{corrupt-json');
+$skipBCorruptState = $invokeSkip($testerSharedB, $sharedCfgArr, $rawMtime, $buildToken);
+
+$sharedCfgUntouched = (file_get_contents($sharedCfgPath) === $sharedCfgBefore);
+
+// Static PHP token-level check on Tester.php:
+// - no putPhpContents() call anywhere in Tester.php
+// - in reset(), clearInstallState runs BEFORE mirrorWithWindowsRobocopy/copy, and writeInstallState runs AFTER copy
+$testerSrc = (string) file_get_contents($repoRoot . '/tests/integration/Core/Tester.php');
+$tokens = token_get_all($testerSrc);
+$hasPutPhpContents = false;
+$inReset = false;
+$braceDepth = 0;
+$seenResetBrace = false;
+$resetCalls = [];
+
+for ($i = 0, $n = count($tokens); $i < $n; $i++) {
+    $tok = $tokens[$i];
+    if (is_array($tok) && $tok[0] === T_STRING && $tok[1] === 'putPhpContents') {
+        $hasPutPhpContents = true;
+    }
+    if (is_array($tok) && $tok[0] === T_FUNCTION) {
+        for ($j = $i + 1; $j < $n; $j++) {
+            if (is_array($tokens[$j]) && $tokens[$j][0] === T_WHITESPACE) {
+                continue;
+            }
+            if (is_array($tokens[$j]) && $tokens[$j][0] === T_STRING && $tokens[$j][1] === 'reset') {
+                $inReset = true;
+                $braceDepth = 0;
+                $seenResetBrace = false;
+            }
+            break;
+        }
+    }
+    if ($inReset) {
+        if ($tok === '{') {
+            $braceDepth++;
+            $seenResetBrace = true;
+        } elseif ($tok === '}') {
+            $braceDepth--;
+            if ($seenResetBrace && $braceDepth === 0) {
+                $inReset = false;
+            }
+        } elseif (is_array($tok) && $tok[0] === T_STRING) {
+            if (in_array($tok[1], ['clearInstallState', 'mirrorWithWindowsRobocopy', 'copy', 'writeInstallState'], true)) {
+                $resetCalls[$tok[1]][] = $i;
+            }
+        }
+    }
+}
+
+$orderCheckOk = !$hasPutPhpContents
+    && !empty($resetCalls['clearInstallState'])
+    && !empty($resetCalls['mirrorWithWindowsRobocopy'])
+    && !empty($resetCalls['copy'])
+    && !empty($resetCalls['writeInstallState'])
+    && min($resetCalls['clearInstallState']) < min($resetCalls['mirrorWithWindowsRobocopy'])
+    && max($resetCalls['mirrorWithWindowsRobocopy']) < min($resetCalls['writeInstallState'])
+    && max($resetCalls['copy']) < min($resetCalls['writeInstallState']);
+
+echo json_encode([
+    'envPasswordLoaded' => $envPasswordLoaded,
+    'configNotCreated' => $configNotCreated,
+    'noSecretLeaked' => $noSecretLeaked,
+    'stateFileCreated' => $stateFileCreated,
+    'stateNoSecret' => $stateNoSecret,
+    'skipAAfterReset' => $skipAAfterReset,
+    'sigZeroConfigDep' => $sigZeroConfigDep,
+    'terminateNoConfigLeak' => $terminateNoConfigLeak,
+    'terminateClearedState' => $terminateClearedState,
+    'skipAAfterTerminate' => $skipAAfterTerminate,
+    'skipAFreshAgain' => $skipAFreshAgain,
+    'skipAShared' => $skipAShared,
+    'skipBMissingState' => $skipBMissingState,
+    'skipBStaleState' => $skipBStaleState,
+    'skipBCorruptState' => $skipBCorruptState,
+    'sharedCfgUntouched' => $sharedCfgUntouched,
+    'orderCheckOk' => $orderCheckOk,
+]);
+'@
+
+        $probeAbortPhp = @'
+<?php
+declare(strict_types=1);
+
+$repoRoot = $argv[1];
+$pkgDir = $argv[2];
+$installAbort = $argv[3];
+$abortCfgPath = $argv[4];
+
+chdir($repoRoot);
+require $repoRoot . '/vendor/autoload.php';
+
+use Espo\Core\Utils\File\Manager as FileManager;
+use tests\integration\Core\Tester;
+
+putenv('TEST_DATABASE_NAME=espocrm_qa_t31_abort');
+putenv('TEST_DATABASE_PASSWORD=super-secret-abort-pass');
+putenv('TEST_CONFIG_PATH=' . $abortCfgPath);
+putenv('TEST_INSTALL_PATH=build/qa-t31-abort-virtual');
+
+$refClass = new ReflectionClass(Tester::class);
+$propInstall = $refClass->getProperty('installPath');
+$mToken = $refClass->getMethod('computeBuildFreshnessToken');
+$mSkip = $refClass->getMethod('shouldSkipFullReset');
+$mReset = $refClass->getMethod('reset');
+
+$invokeSkip = static function (Tester $t, array $cfg, int $mtime, string $token) use ($mSkip): bool {
+    if ($mSkip->getNumberOfRequiredParameters() >= 3) {
+        return (bool) $mSkip->invoke($t, $cfg, $mtime, $token);
+    }
+    return (bool) $mSkip->invoke($t, $mtime, $token);
+};
+
+$tester = new Tester(['className' => 'tests\\integration\\Espo\\QaT31AbortTest']);
+$propInstall->setValue($tester, $installAbort);
+
+$appDir = $pkgDir . '/application';
+clearstatcache(true, $appDir);
+$rawMtime = (int) filemtime($appDir);
+$buildToken = (string) $mToken->invoke($tester, $pkgDir);
+
+// Seed a previously-fresh install with matching .qa-install-state.json + fullReset=true,
+// then abort mid-copy AFTER bootstrap.php + application/ exist in installAbort.
+mkdir($installAbort . '/application', 0777, true);
+file_put_contents($installAbort . '/bootstrap.php', "<?php\n// pre-existing\n");
+$statePath = rtrim($installAbort, "/\\") . '/.qa-install-state.json';
+file_put_contents($statePath, json_encode(['lastModifiedTime' => $rawMtime, 'lastBuildToken' => $buildToken]));
+
+$throwingFm = new class extends FileManager {
+    public function removeInDir(string $path, bool $removeWithDir = false): bool
+    {
+        return true;
+    }
+
+    public function copy(
+        string $sourcePath,
+        string $destPath,
+        bool $recursively = false,
+        ?array $fileList = null,
+        bool $copyOnlyFiles = false
+    ): bool {
+        if (!is_dir($destPath . '/application')) {
+            mkdir($destPath . '/application', 0777, true);
+        }
+        file_put_contents($destPath . '/bootstrap.php', "<?php\n// half-copied\n");
+        throw new \RuntimeException('simulated mid-copy abort');
+    }
+};
+
+$tester->setParam('fullReset', true);
+$threwOnAbort = false;
+try {
+    $mReset->invoke($tester, $throwingFm, $pkgDir);
+} catch (\RuntimeException $e) {
+    $threwOnAbort = str_contains($e->getMessage(), 'simulated mid-copy abort');
+}
+$tester->setParam('fullReset', false);
+
+$cfgAfterAbort = file_exists($abortCfgPath) ? (array) include($abortCfgPath) : [];
+$stateClearedOnAbort = !file_exists($statePath);
+$skipAfterAbort = $invokeSkip($tester, $cfgAfterAbort, $rawMtime, $buildToken);
+
+// Case 2b: FileManager::copy() returns false (non-throwing failure) -> MUST throw & NOT mark fresh!
+$falseFm = new class extends FileManager {
+    public function removeInDir(string $path, bool $removeWithDir = false): bool
+    {
+        return true;
+    }
+
+    public function copy(
+        string $sourcePath,
+        string $destPath,
+        bool $recursively = false,
+        ?array $fileList = null,
+        bool $copyOnlyFiles = false
+    ): bool {
+        return false;
+    }
+};
+
+$threwOnFalse = false;
+try {
+    $mReset->invoke($tester, $falseFm, $pkgDir);
+} catch (\RuntimeException $e) {
+    $threwOnFalse = true;
+}
+$cfgAfterFalse = file_exists($abortCfgPath) ? (array) include($abortCfgPath) : [];
+$stateAbsentOnFalse = !file_exists($statePath);
+$skipAfterFalse = $invokeSkip($tester, $cfgAfterFalse, $rawMtime, $buildToken);
+$abortConfigNotCreated = !file_exists($abortCfgPath);
+
+echo json_encode([
+    'threwOnAbort' => $threwOnAbort,
+    'stateClearedOnAbort' => $stateClearedOnAbort,
+    'skipAfterAbort' => $skipAfterAbort,
+    'threwOnFalse' => $threwOnFalse,
+    'stateAbsentOnFalse' => $stateAbsentOnFalse,
+    'skipAfterFalse' => $skipAfterFalse,
+    'abortConfigNotCreated' => $abortConfigNotCreated,
+]);
+'@
+
+        [System.IO.File]::WriteAllText($probeMain31, $probeMainPhp, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($probeAbort31, $probeAbortPhp, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNative31 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $rawMain31 = (@(& $toolchain.PhpBin $probeMain31 $repoRoot $tmpPkg31 $tmpInstallA31 $tmpInstallB31 $tmpConfigEnv31 $tmpSharedConfig31 2>&1) -join "`n").Trim()
+            $codeMain31 = $LASTEXITCODE
+            $rawAbort31 = (@(& $toolchain.PhpBin -d 'disable_functions=proc_open,shell_exec' $probeAbort31 $repoRoot $tmpPkg31 $tmpInstallAbort31 (Join-Path $t31Dir 'abort-config.php') 2>&1) -join "`n").Trim()
+            $codeAbort31 = $LASTEXITCODE
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative31
+        }
+
+        if ($codeMain31 -ne 0) { throw "probe-main failed (exit=$codeMain31): $rawMain31" }
+        if ($codeAbort31 -ne 0) { throw "probe-abort failed (exit=$codeAbort31): $rawAbort31" }
+
+        $sM = $rawMain31.IndexOf('{'); $eM = $rawMain31.LastIndexOf('}')
+        $resMain = $rawMain31.Substring($sM, $eM - $sM + 1) | ConvertFrom-Json
+        $sA = $rawAbort31.IndexOf('{'); $eA = $rawAbort31.LastIndexOf('}')
+        $resAbort = $rawAbort31.Substring($sA, $eA - $sA + 1) | ConvertFrom-Json
+
+        $part1Ok = [bool]$resMain.envPasswordLoaded -and [bool]$resMain.configNotCreated -and [bool]$resMain.noSecretLeaked `
+            -and [bool]$resMain.stateFileCreated -and [bool]$resMain.stateNoSecret -and [bool]$resMain.skipAAfterReset -and [bool]$resMain.sigZeroConfigDep
+        $part2Ok = [bool]$resAbort.threwOnAbort -and [bool]$resAbort.stateClearedOnAbort -and (-not [bool]$resAbort.skipAfterAbort) `
+            -and [bool]$resAbort.threwOnFalse -and [bool]$resAbort.stateAbsentOnFalse -and (-not [bool]$resAbort.skipAfterFalse) `
+            -and [bool]$resAbort.abortConfigNotCreated -and [bool]$resMain.orderCheckOk
+        $part3Ok = [bool]$resMain.skipAShared -and (-not [bool]$resMain.skipBMissingState) -and (-not [bool]$resMain.skipBStaleState) `
+            -and (-not [bool]$resMain.skipBCorruptState) -and [bool]$resMain.sharedCfgUntouched
+        $part4Ok = [bool]$resMain.terminateNoConfigLeak -and [bool]$resMain.terminateClearedState `
+            -and (-not [bool]$resMain.skipAAfterTerminate) -and [bool]$resMain.skipAFreshAgain
+
+        $ok = $part1Ok -and $part2Ok -and $part3Ok -and $part4Ok
+        Add-HarnessTestResult `
+            -Id 'T31-W13-1' `
+            -Name 'Tester.php zero config.php credential leak, post-copy freshness & per-installPath .qa-install-state.json scoping' `
+            -Passed $ok `
+            -Detail "noCfgLeak=$part1Ok(cfgAbsent=$($resMain.configNotCreated),state=$($resMain.stateFileCreated),sig=$($resMain.sigZeroConfigDep)), postCopyFailSafe=$part2Ok(abortSkip=$($resAbort.skipAfterAbort),falseThrow=$($resAbort.threwOnFalse),order=$($resMain.orderCheckOk)), perInstallScope=$part3Ok(a=$($resMain.skipAShared),bMiss=$($resMain.skipBMissingState),bStale=$($resMain.skipBStaleState),bCorrupt=$($resMain.skipBCorruptState)), terminateOk=$part4Ok"
+    }
+    finally {
+        Remove-Item -LiteralPath $t31Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T31-W13-1' -Name 'Tester.php zero config.php credential leak, post-copy freshness & per-installPath .qa-install-state.json scoping' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
