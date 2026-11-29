@@ -33,20 +33,26 @@ use Espo\Classes\Jobs\AuthTokenControl;
 use Espo\Classes\Jobs\SendEmailNotifications;
 use Espo\Classes\Jobs\SendScheduledEmails;
 use Espo\Classes\Select\Email\AdditionalAppliers\Main as EmailMainApplier;
+use Espo\Core\Acl;
 use Espo\Core\Acl\Cache\Clearer as AclCacheClearer;
+use Espo\Core\Acl\Scope as AclScope;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
+use Espo\Core\Action\Actions\Merge\Merger;
+use Espo\Core\Action\Params as ActionParams;
 use Espo\Core\Api\RequestWrapper;
 use Espo\Core\Api\ResponseWrapper;
 use Espo\Core\Application;
 use Espo\Core\Application\ApplicationParams;
 use Espo\Core\Authentication\Authentication;
 use Espo\Core\Authentication\AuthenticationData;
+use Espo\Core\Authentication\HeaderKey;
 use Espo\Core\Authentication\TwoFactor\Email\EmailLogin;
 use Espo\Core\Authentication\TwoFactor\Email\Util as TwoFactorEmailUtil;
 use Espo\Core\Binding\Binder;
 use Espo\Core\Binding\BindingProcessor;
 use Espo\Core\DataManager;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error as EspoError;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
@@ -99,6 +105,7 @@ use Espo\Entities\InboundEmail;
 use Espo\Entities\Job as JobEntity;
 use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Note;
+use Espo\Entities\PasswordChangeRequest;
 use Espo\Entities\Pipeline;
 use Espo\Entities\PipelineStage;
 use Espo\Entities\Portal;
@@ -116,6 +123,7 @@ use Espo\Entities\WebhookQueueItem;
 use Espo\Entities\WorkingTimeCalendar;
 use Espo\Entities\WorkingTimeRange;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Call;
 use Espo\Modules\Crm\Entities\Campaign;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
@@ -129,25 +137,43 @@ use Espo\Modules\Crm\Entities\Task;
 use Espo\Modules\Crm\Jobs\ProcessMassEmail;
 use Espo\Modules\Crm\Jobs\SendEmailReminders;
 use Espo\Modules\Crm\Jobs\SubmitPopupReminders;
+use Espo\Modules\Crm\Tools\Activities\Upcoming\Params as UpcomingParams;
+use Espo\Modules\Crm\Tools\Activities\UpcomingService;
+use Espo\Modules\Crm\Tools\Meeting\Service as MeetingService;
 use Espo\Modules\Crm\Tools\TargetList\OptOutService;
 use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Where\AndGroup;
+use Espo\Repositories\UserData as UserDataRepository;
+use Espo\Services\User as UserService;
 use Espo\Tools\Email\Folder;
 use Espo\Tools\EmailNotification\Jobs\NotifyAboutAssignment;
 use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
 use Espo\Tools\Export\Params as ExportParams;
 use Espo\Tools\Export\Service as ExportService;
 use Espo\Tools\Export\ServiceParams as ExportServiceParams;
+use Espo\Tools\GlobalSearch\Service as GlobalSearchService;
 use Espo\Tools\Import\Import as ImportTool;
 use Espo\Tools\Import\Jobs\RunIdle as ImportRunIdleJob;
 use Espo\Tools\Import\Params as ImportParams;
 use Espo\Tools\Import\Result as ImportResult;
 use Espo\Tools\Import\Service as ImportService;
+use Espo\Tools\OAuthServer\AuthorizationService as OAuthAuthorizationService;
+use Espo\Tools\OAuthServer\ClientType as OAuthClientType;
+use Espo\Tools\OAuthServer\Entities\AccessToken as OAuthAccessToken;
+use Espo\Tools\OAuthServer\Entities\AuthorizationCode as OAuthAuthorizationCode;
+use Espo\Tools\OAuthServer\Entities\Client as OAuthClient;
+use Espo\Tools\OAuthServer\Entities\ClientSecret as OAuthClientSecret;
+use Espo\Tools\OAuthServer\Entities\RefreshToken as OAuthRefreshToken;
+use Espo\Tools\OAuthServer\League\AuthorizationServerFactory as OAuthAuthorizationServerFactory;
+use Espo\Tools\OAuthServer\League\Entities\UserEntity as OAuthUserEntity;
 use Espo\Tools\Pipeline\PipelineDataProvider;
 use Espo\Tools\Stream\Jobs\ControlFollowers;
 use Espo\Tools\Stream\Service as StreamService;
 use Espo\Tools\UserSecurity\Password\Jobs\SendAccessInfo;
+use Espo\Tools\UserSecurity\Password\RecoveryService as PasswordRecoveryService;
+use Espo\Tools\UserSecurity\Password\Service as PasswordService;
+use Espo\Tools\UserSecurity\Service as UserSecurityService;
 use Espo\Tools\WorkingTime\Calendar;
 use Espo\Tools\WorkingTime\Calendar\WorkingDate;
 use Espo\Tools\WorkingTime\Calendar\WorkingWeekday;
@@ -167,7 +193,7 @@ use Symfony\Component\Mime\Email as SymfonyMimeEmail;
 use Symfony\Component\Mime\RawMessage;
 
 /**
- * Self-contained real-MariaDB reproduction suite for the 26 confirmed live HEAD bugs.
+ * Self-contained real-MariaDB reproduction suite for the 34 confirmed live HEAD bugs.
  *
  * Boots an isolated installed EspoCRM copy via the real Installer lifecycle against
  * a fresh MariaDB schema, creates real database entities, invokes real EspoCRM
@@ -205,6 +231,14 @@ const BUG_23_ID = 'BUG-23-assignment-notification-deactivated-and-field-acl-leak
 const BUG_24_ID = 'BUG-24-mass-email-acl-bypass-and-forbidden-field-exfil';
 const BUG_25_ID = 'BUG-25-control-followers-portal-skip-cross-tenant-leak';
 const BUG_26_ID = 'BUG-26-send-access-info-overwrites-inactive-or-api-password';
+const BUG_27_ID = 'BUG-27-password-change-leaves-oauth-tokens-active';
+const BUG_28_ID = 'BUG-28-oauth-refresh-and-deactivation-token-retention';
+const BUG_29_ID = 'BUG-29-password-recovery-accepts-deactivated-disabled-expired';
+const BUG_30_ID = 'BUG-30-user-security-skips-admin-password-and-superadmin-2fa';
+const BUG_31_ID = 'BUG-31-activities-upcoming-cross-user-acl-bypass';
+const BUG_32_ID = 'BUG-32-merge-links-bypass-acl-and-portal-cross-tenant';
+const BUG_33_ID = 'BUG-33-meeting-call-get-attendees-swapped-acl-args';
+const BUG_34_ID = 'BUG-34-fulltext-and-globalsearch-bypass-field-read-acl';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -233,6 +267,14 @@ const ALL_BUG_IDS = [
     BUG_24_ID,
     BUG_25_ID,
     BUG_26_ID,
+    BUG_27_ID,
+    BUG_28_ID,
+    BUG_29_ID,
+    BUG_30_ID,
+    BUG_31_ID,
+    BUG_32_ID,
+    BUG_33_ID,
+    BUG_34_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -281,6 +323,26 @@ const BUG_SOURCE_FILES = [
     BUG_25_ID => 'application/Espo/Tools/Stream/Jobs/ControlFollowers.php:78-103',
     BUG_26_ID => 'application/Espo/Tools/UserSecurity/Password/Jobs/SendAccessInfo.php:55-71; '
         . 'application/Espo/Tools/UserSecurity/Password/Service.php:233-252',
+    BUG_27_ID => 'application/Espo/Tools/UserSecurity/Password/Service.php:135-142,161-225,261-309; '
+        . 'application/Espo/Services/User.php:131-164; '
+        . 'application/Espo/Hooks/User/IncrementPasswordVersion.php:43-58; '
+        . 'application/Espo/Tools/OAuthServer/Login/OAuthLogin.php:56-115',
+    BUG_28_ID => 'application/Espo/Tools/OAuthServer/League/Repositories/RefreshTokenRepository.php:111-121; '
+        . 'application/Espo/Tools/OAuthServer/League/Repositories/AuthCodeRepository.php:108-118; '
+        . 'application/Espo/Tools/OAuthServer/Scope/UserAvailableScopesFilter.php:48-67; '
+        . 'application/Espo/Classes/RecordHooks/User/AfterUpdate.php:50-69; '
+        . 'application/Espo/Repositories/User.php:95-117',
+    BUG_29_ID => 'application/Espo/Tools/UserSecurity/Password/RecoveryService.php:92-108; '
+        . 'application/Espo/Tools/UserSecurity/Password/Service.php:116-126,161-225; '
+        . 'application/Espo/Resources/metadata/entityDefs/PasswordChangeRequest.json:2-20',
+    BUG_30_ID => 'application/Espo/Tools/UserSecurity/Service.php:77-84,115-125,191-215,300-309; '
+        . 'application/Espo/Core/Authentication/TwoFactor/Totp/TotpUserSetup.php:55-69,96-107',
+    BUG_31_ID => 'application/Espo/Modules/Crm/Tools/Activities/UpcomingService.php:90-251',
+    BUG_32_ID => 'application/Espo/Core/Action/Actions/Merge/Merger.php:101-170,269-340,453-462',
+    BUG_33_ID => 'application/Espo/Modules/Crm/Tools/Meeting/Service.php:210-255',
+    BUG_34_ID => 'application/Espo/Core/Select/Text/Applier.php:71-103,173-188; '
+        . 'application/Espo/Core/Select/Text/FullTextSearch/DefaultDataComposer.php:52-119; '
+        . 'application/Espo/Tools/GlobalSearch/Service.php:178-246',
 ];
 
 /**
@@ -661,6 +723,262 @@ function reproEnableTempSystemSmtp(
             $em->removeEntity($loaded);
         }
     };
+}
+
+/**
+ * Temporarily override EspoCRM config keys and return a cleanup closure to invoke in finally {}.
+ *
+ * @param array<string, mixed> $overrides
+ * @return callable(): void
+ */
+function reproSetTempConfig(Application $setupApp, array $overrides): callable
+{
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    /** @var ConfigWriter $configWriter */
+    $configWriter = $setupApp->getInjectableFactory()->create(ConfigWriter::class);
+
+    /** @var array<string, array{had: bool, value: mixed}> $saved */
+    $saved = [];
+    foreach ($overrides as $key => $val) {
+        $saved[$key] = [
+            'had' => $config->has($key),
+            'value' => $config->get($key),
+        ];
+        $configWriter->set($key, $val);
+    }
+    $configWriter->save();
+
+    return static function () use ($configWriter, $saved): void {
+        foreach ($saved as $key => $meta) {
+            if ($meta['had']) {
+                $configWriter->set($key, $meta['value']);
+            } else {
+                $configWriter->remove($key);
+            }
+        }
+        $configWriter->save();
+    };
+}
+
+/**
+ * Create a real Confidential OAuthClient + Active OAuthClientSecret in MariaDB.
+ *
+ * @return array{client: OAuthClient, identifier: string, secret: string, redirectUri: string}
+ */
+function reproCreateOAuthClient(Application $setupApp, string $prefix): array
+{
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $redirectUri = 'https://qa.example.test/oauth/callback';
+
+    /** @var OAuthClient $client */
+    $client = $em->createEntity(OAuthClient::ENTITY_TYPE, [
+        'name' => 'QA OAuth Client ' . $prefix,
+        OAuthClient::FIELD_CLIENT_TYPE => OAuthClientType::Confidential->value,
+        OAuthClient::FIELD_STATUS => OAuthClient::STATUS_ACTIVE,
+        OAuthClient::FIELD_SCOPES => [AclScope::GLOBAL],
+        OAuthClient::FIELD_REDIRECT_URIS => [$redirectUri],
+    ]);
+
+    $identifier = $client->getIdentifier();
+    if ($identifier === null) {
+        throw new RuntimeException("OAuthClient hook did not generate identifier for '{$prefix}'.");
+    }
+
+    /** @var OAuthClientSecret $clientSecret */
+    $clientSecret = $em->createEntity(OAuthClientSecret::ENTITY_TYPE, [
+        OAuthClientSecret::ATTR_CLIENT_ID => $client->getId(),
+        OAuthClientSecret::FIELD_STATUS => OAuthClientSecret::STATUS_ACTIVE,
+    ]);
+
+    $secret = (string) $clientSecret->get(OAuthClientSecret::FIELD_VALUE);
+    if ($secret === '') {
+        throw new RuntimeException("OAuthClientSecret hook did not generate secret value for '{$prefix}'.");
+    }
+
+    return [
+        'client' => $client,
+        'identifier' => $identifier,
+        'secret' => $secret,
+        'redirectUri' => $redirectUri,
+    ];
+}
+
+/**
+ * Issue a real OAuth2 PKCE authorization code via League AuthorizationServer persisted in MariaDB.
+ *
+ * @return array{code: string, codeVerifier: string}
+ */
+function reproIssueOAuthAuthCode(
+    Application $app,
+    string $clientIdentifier,
+    string $redirectUri,
+    User $user,
+): array {
+    $codeVerifier = 'qa_pkce_verifier_' . bin2hex(random_bytes(24));
+    $codeChallenge = rtrim(
+        strtr(base64_encode(hash('sha256', $codeVerifier, true)), '+/', '-_'),
+        '='
+    );
+
+    /** @var OAuthAuthorizationServerFactory $serverFactory */
+    $serverFactory = $app->getInjectableFactory()->create(OAuthAuthorizationServerFactory::class);
+    $server = $serverFactory->create();
+
+    $psrRequest = (new ServerRequestFactory())
+        ->createServerRequest('GET', 'https://qa.example.test/oauth/authorize')
+        ->withQueryParams([
+            'response_type' => 'code',
+            'client_id' => $clientIdentifier,
+            'redirect_uri' => $redirectUri,
+            'scope' => AclScope::GLOBAL,
+            'code_challenge' => $codeChallenge,
+            'code_challenge_method' => 'S256',
+        ]);
+
+    $authRequest = $server->validateAuthorizationRequest($psrRequest);
+    $authRequest->setUser(new OAuthUserEntity($user));
+    $authRequest->setAuthorizationApproved(true);
+
+    $response = $server->completeAuthorizationRequest($authRequest, new Response());
+    $location = $response->getHeaderLine('Location');
+    $queryStr = (string) parse_url($location, PHP_URL_QUERY);
+    parse_str($queryStr, $queryParams);
+    $code = $queryParams['code'] ?? null;
+
+    if (!is_string($code) || $code === '') {
+        throw new RuntimeException("Failed to extract OAuth2 authorization code from Location '{$location}'.");
+    }
+
+    return [
+        'code' => $code,
+        'codeVerifier' => $codeVerifier,
+    ];
+}
+
+/**
+ * Invoke real OAuthAuthorizationService::token() (POST /oauth/token).
+ *
+ * @param array<string, string> $body
+ * @return array{status: int, json: array<string, mixed>, raw: string}
+ */
+function reproCallOAuthToken(Application $app, array $body): array
+{
+    /** @var OAuthAuthorizationService $authService */
+    $authService = $app->getInjectableFactory()->create(OAuthAuthorizationService::class);
+
+    $psrRequest = (new ServerRequestFactory())
+        ->createServerRequest('POST', 'https://qa.example.test/oauth/token', [
+            'REMOTE_ADDR' => '127.0.0.1',
+            'REQUEST_TIME_FLOAT' => microtime(true),
+        ])
+        ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+        ->withParsedBody($body);
+
+    $psrResponse = $authService->token($psrRequest, new Response());
+    $raw = (string) $psrResponse->getBody();
+    $decoded = json_decode($raw, true);
+
+    return [
+        'status' => $psrResponse->getStatusCode(),
+        'json' => is_array($decoded) ? $decoded : [],
+        'raw' => $raw,
+    ];
+}
+
+/**
+ * Attempt real OAuth Bearer authentication through Authentication::login().
+ *
+ * @return array{success: bool, userId: ?string, failReason: ?string}
+ */
+function reproTryBearerOAuthLogin(ApplicationParams $applicationParams, string $accessToken): array
+{
+    $app = new Application($applicationParams);
+
+    $psrRequest = (new ServerRequestFactory())
+        ->createServerRequest('GET', '/api/v1/App/user', [
+            'REMOTE_ADDR' => '127.0.0.1',
+            'REQUEST_TIME_FLOAT' => microtime(true),
+        ])
+        ->withHeader('Authorization', 'Bearer ' . $accessToken);
+
+    $authData = AuthenticationData::create()->withMethod('OAuth');
+    $auth = $app->getInjectableFactory()->create(Authentication::class);
+    $result = $auth->login($authData, new RequestWrapper($psrRequest), new ResponseWrapper(new Response()));
+
+    return [
+        'success' => $result->isSuccess(),
+        'userId' => $result->getUser()?->getId(),
+        'failReason' => $result->getFailReason(),
+    ];
+}
+
+/**
+ * Authenticate via username + password with Espo-Authorization header to mint a real AuthToken row.
+ */
+function reproIssueAuthToken(
+    ApplicationParams $applicationParams,
+    string $userName,
+    string $password,
+): string {
+    $app = new Application($applicationParams);
+
+    $psrRequest = (new ServerRequestFactory())
+        ->createServerRequest('GET', '/api/v1/App/user', [
+            'REMOTE_ADDR' => '127.0.0.1',
+            'REQUEST_TIME_FLOAT' => microtime(true),
+        ])
+        ->withHeader(HeaderKey::AUTHORIZATION, base64_encode($userName . ':' . $password));
+
+    $authData = AuthenticationData::create()
+        ->withUsername($userName)
+        ->withPassword($password);
+
+    $auth = $app->getInjectableFactory()->create(Authentication::class);
+    $result = $auth->login($authData, new RequestWrapper($psrRequest), new ResponseWrapper(new Response()));
+
+    if (!$result->isSuccess()) {
+        $reason = (string) ($result->getFailReason() ?? 'unknown');
+
+        throw new RuntimeException("reproIssueAuthToken failed for '{$userName}': {$reason}");
+    }
+
+    $token = $result->getUser()?->get(User::FIELD_TOKEN);
+    if (!is_string($token) || $token === '') {
+        throw new RuntimeException("reproIssueAuthToken did not return a non-empty AuthToken for '{$userName}'.");
+    }
+
+    return $token;
+}
+
+/**
+ * Attempt real token-based login via Authentication::login() using a previously issued AuthToken.
+ */
+function reproTryAuthTokenLogin(
+    ApplicationParams $applicationParams,
+    string $userName,
+    string $token,
+): bool {
+    $app = new Application($applicationParams);
+
+    $psrRequest = (new ServerRequestFactory())
+        ->createServerRequest('GET', '/api/v1/App/user', [
+            'REMOTE_ADDR' => '127.0.0.1',
+            'REQUEST_TIME_FLOAT' => microtime(true),
+        ])
+        ->withHeader(HeaderKey::AUTHORIZATION, base64_encode($userName . ':' . $token))
+        ->withHeader(HeaderKey::AUTHORIZATION_BY_TOKEN, 'true');
+
+    $authData = AuthenticationData::create()
+        ->withUsername($userName)
+        ->withPassword($token);
+
+    $auth = $app->getInjectableFactory()->create(Authentication::class);
+    $result = $auth->login($authData, new RequestWrapper($psrRequest), new ResponseWrapper(new Response()));
+
+    return $result->isSuccess();
 }
 
 /**
@@ -7631,6 +7949,1628 @@ function runBug26SendAccessInfoOverwritesInactiveOrApiPassword(
     ];
 }
 
+/**
+ * BUG-27: Self-service (`Password\Service::changePasswordWithCheck`) and admin
+ * (`Services\User::update`) password changes increment `passwordVersion` (invalidating
+ * standard `AuthToken`s) but NEVER revoke active OAuth2 access or refresh tokens.
+ *
+ * @return array<string, mixed>
+ */
+function runBug27PasswordChangeLeavesOAuthTokensActive(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_27_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $pdo = $em->getPDO();
+
+    $clientInfo = reproCreateOAuthClient($setupApp, 'bug27');
+
+    $selfUserName = 'repro_bug27_self';
+    $selfOldPass = 'Bug27OldSelf!123';
+    $selfNewPass = 'Bug27NewSelf!456';
+
+    $adminResetUserName = 'repro_bug27_admin_reset';
+    $adminResetOldPass = 'Bug27OldAdmin!123';
+    $adminResetNewPass = 'Bug27NewAdmin!456';
+
+    $genResetUserName = 'repro_bug27_gen_reset';
+    $genResetOldPass = 'Bug27OldGen!123';
+
+    $selfUser = reproCreateRegularUserWithRole($setupApp, $selfUserName, $selfOldPass, [
+        Account::ENTITY_TYPE => ['read' => 'all'],
+    ]);
+    $adminResetUser = reproCreateRegularUserWithRole($setupApp, $adminResetUserName, $adminResetOldPass, [
+        Account::ENTITY_TYPE => ['read' => 'all'],
+    ]);
+    $genResetUser = reproCreateRegularUserWithRole($setupApp, $genResetUserName, $genResetOldPass, [
+        Account::ENTITY_TYPE => ['read' => 'all'],
+    ]);
+    $genResetUser->set('emailAddress', 'bug27-gen-reset@example.test');
+    $em->saveEntity($genResetUser);
+
+    // Issue real AuthToken + OAuth2 access/refresh tokens for self-service path.
+    $selfAuthToken = reproIssueAuthToken($applicationParams, $selfUserName, $selfOldPass);
+    $selfAuthTokenBeforeOk = reproTryAuthTokenLogin($applicationParams, $selfUserName, $selfAuthToken);
+
+    $selfCode = reproIssueOAuthAuthCode($setupApp, $clientInfo['identifier'], $clientInfo['redirectUri'], $selfUser);
+    $selfTokenResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'redirect_uri' => $clientInfo['redirectUri'],
+        'code' => $selfCode['code'],
+        'code_verifier' => $selfCode['codeVerifier'],
+    ]);
+    $selfAccessToken = is_string($selfTokenResp['json']['access_token'] ?? null)
+        ? $selfTokenResp['json']['access_token']
+        : '';
+    $selfRefreshToken = is_string($selfTokenResp['json']['refresh_token'] ?? null)
+        ? $selfTokenResp['json']['refresh_token']
+        : '';
+
+    // Issue real OAuth2 access/refresh tokens for admin-reset path.
+    $adminCode = reproIssueOAuthAuthCode(
+        $setupApp,
+        $clientInfo['identifier'],
+        $clientInfo['redirectUri'],
+        $adminResetUser
+    );
+    $adminTokenResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'redirect_uri' => $clientInfo['redirectUri'],
+        'code' => $adminCode['code'],
+        'code_verifier' => $adminCode['codeVerifier'],
+    ]);
+    $adminAccessToken = is_string($adminTokenResp['json']['access_token'] ?? null)
+        ? $adminTokenResp['json']['access_token']
+        : '';
+    $adminRefreshToken = is_string($adminTokenResp['json']['refresh_token'] ?? null)
+        ? $adminTokenResp['json']['refresh_token']
+        : '';
+
+    // Issue real OAuth2 access/refresh tokens for admin generateAndSendNewPasswordForUser path.
+    $genCode = reproIssueOAuthAuthCode(
+        $setupApp,
+        $clientInfo['identifier'],
+        $clientInfo['redirectUri'],
+        $genResetUser
+    );
+    $genTokenResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'redirect_uri' => $clientInfo['redirectUri'],
+        'code' => $genCode['code'],
+        'code_verifier' => $genCode['codeVerifier'],
+    ]);
+    $genAccessToken = is_string($genTokenResp['json']['access_token'] ?? null)
+        ? $genTokenResp['json']['access_token']
+        : '';
+    $genRefreshToken = is_string($genTokenResp['json']['refresh_token'] ?? null)
+        ? $genTokenResp['json']['refresh_token']
+        : '';
+
+    if (
+        $selfAccessToken === ''
+        || $selfRefreshToken === ''
+        || $adminAccessToken === ''
+        || $adminRefreshToken === ''
+        || $genAccessToken === ''
+        || $genRefreshToken === ''
+    ) {
+        throw new RuntimeException(sprintf(
+            'BUG-27 setup failed to mint OAuth2 tokens (selfStatus=%d, adminStatus=%d, genStatus=%d).',
+            $selfTokenResp['status'],
+            $adminTokenResp['status'],
+            $genTokenResp['status'],
+        ));
+    }
+
+    // Positive controls before password changes.
+    $selfBearerBeforeOk = reproTryBearerOAuthLogin($applicationParams, $selfAccessToken)['success'];
+    $adminBearerBeforeOk = reproTryBearerOAuthLogin($applicationParams, $adminAccessToken)['success'];
+    $genBearerBeforeOk = reproTryBearerOAuthLogin($applicationParams, $genAccessToken)['success'];
+
+    // Path A: Self-service password change via Password\Service::changePasswordWithCheck().
+    $selfApp = reproBootAuthenticatedApp($applicationParams, $selfUserName, $selfOldPass);
+    /** @var PasswordService $passwordService */
+    $passwordService = $selfApp->getInjectableFactory()->create(PasswordService::class);
+    $passwordService->changePasswordWithCheck($selfUser->getId(), $selfNewPass, $selfOldPass);
+
+    $selfAuthTokenAfterOk = reproTryAuthTokenLogin($applicationParams, $selfUserName, $selfAuthToken);
+    $selfBearerAfter = reproTryBearerOAuthLogin($applicationParams, $selfAccessToken);
+    $selfBearerStillWorks = $selfBearerAfter['success'];
+
+    $selfRefreshAfterResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'refresh_token',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'refresh_token' => $selfRefreshToken,
+    ]);
+    $selfRefreshStillWorks = $selfRefreshAfterResp['status'] === 200
+        && is_string($selfRefreshAfterResp['json']['access_token'] ?? null)
+        && $selfRefreshAfterResp['json']['access_token'] !== '';
+
+    // Path B: Admin password change via Services\User::update().
+    $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+    /** @var UserService $userService */
+    $userService = $adminApp->getContainer()->getByClass(ServiceContainer::class)->get(User::ENTITY_TYPE);
+    $userService->update($adminResetUser->getId(), (object) ['password' => $adminResetNewPass]);
+
+    $adminBearerAfter = reproTryBearerOAuthLogin($applicationParams, $adminAccessToken);
+    $adminBearerStillWorks = $adminBearerAfter['success'];
+
+    $adminRefreshAfterResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'refresh_token',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'refresh_token' => $adminRefreshToken,
+    ]);
+    $adminRefreshStillWorks = $adminRefreshAfterResp['status'] === 200
+        && is_string($adminRefreshAfterResp['json']['access_token'] ?? null)
+        && $adminRefreshAfterResp['json']['access_token'] !== '';
+
+    // Path C: Admin password reset via Password\Service::generateAndSendNewPasswordForUser().
+    $smtpCapture = reproCreateSmtpCapture($applicationParams);
+    $cleanupSmtp = reproEnableTempSystemSmtp($setupApp, 'noreply-bug27@example.test');
+    try {
+        $adminSmtpApp = reproBootAuthenticatedApp($smtpCapture['params'], $adminUser, $adminPassword);
+        /** @var PasswordService $adminPwdService */
+        $adminPwdService = $adminSmtpApp->getInjectableFactory()->create(PasswordService::class);
+        $adminPwdService->generateAndSendNewPasswordForUser($genResetUser->getId());
+    } finally {
+        $cleanupSmtp();
+    }
+
+    $genMailDelivered = count(($smtpCapture['getDeliveries'])()) > 0;
+    $genBearerAfter = reproTryBearerOAuthLogin($applicationParams, $genAccessToken);
+    $genBearerStillWorks = $genBearerAfter['success'];
+
+    $genRefreshAfterResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'refresh_token',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'refresh_token' => $genRefreshToken,
+    ]);
+    $genRefreshStillWorks = $genRefreshAfterResp['status'] === 200
+        && is_string($genRefreshAfterResp['json']['access_token'] ?? null)
+        && $genRefreshAfterResp['json']['access_token'] !== '';
+
+    $countActive = static function (PDO $pdo, string $table, string $userId): int {
+        $stmt = $pdo->prepare("SELECT COUNT(*) FROM `{$table}` WHERE user_id = ? AND status = 'Active' AND deleted = 0");
+        $stmt->execute([$userId]);
+
+        return (int) $stmt->fetchColumn();
+    };
+
+    $selfActiveAccessDb = $countActive($pdo, 'o_auth_access_token', $selfUser->getId());
+    $selfActiveRefreshDb = $countActive($pdo, 'o_auth_refresh_token', $selfUser->getId());
+    $adminActiveAccessDb = $countActive($pdo, 'o_auth_access_token', $adminResetUser->getId());
+    $adminActiveRefreshDb = $countActive($pdo, 'o_auth_refresh_token', $adminResetUser->getId());
+    $genActiveAccessDb = $countActive($pdo, 'o_auth_access_token', $genResetUser->getId());
+    $genActiveRefreshDb = $countActive($pdo, 'o_auth_refresh_token', $genResetUser->getId());
+
+    $posOk = $selfAuthTokenBeforeOk
+        && $selfBearerBeforeOk
+        && $adminBearerBeforeOk
+        && $genBearerBeforeOk
+        && $genMailDelivered
+        && !$selfAuthTokenAfterOk;
+
+    $anyOAuthSurvived = $selfBearerStillWorks
+        || $selfRefreshStillWorks
+        || $adminBearerStillWorks
+        || $adminRefreshStillWorks
+        || $genBearerStillWorks
+        || $genRefreshStillWorks;
+
+    if (!$posOk) {
+        $status = 'ERROR';
+    } elseif ($anyOAuthSurvived) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_27_ID,
+        'status' => $status,
+        'expected' => 'Self-service changePasswordWithCheck(), admin User::update(), and admin '
+            . 'generateAndSendNewPasswordForUser() must invalidate existing AuthToken (positive control) '
+            . 'AND reject all pre-existing OAuth2 access and refresh tokens.',
+        'actual' => sprintf(
+            'controls(authBefore=%s, selfBearerBefore=%s, adminBearerBefore=%s, genBearerBefore=%s, genMail=%s, authAfter=%s); '
+            . 'selfChange[bearerWorks=%s, refreshWorks=%s, dbActive=%d/%d]; '
+            . 'adminChange[bearerWorks=%s, refreshWorks=%s, dbActive=%d/%d]; '
+            . 'genReset[bearerWorks=%s, refreshWorks=%s, dbActive=%d/%d].',
+            $selfAuthTokenBeforeOk ? 'YES' : 'NO',
+            $selfBearerBeforeOk ? 'YES' : 'NO',
+            $adminBearerBeforeOk ? 'YES' : 'NO',
+            $genBearerBeforeOk ? 'YES' : 'NO',
+            $genMailDelivered ? 'YES' : 'NO',
+            $selfAuthTokenAfterOk ? 'YES' : 'NO',
+            $selfBearerStillWorks ? 'YES' : 'NO',
+            $selfRefreshStillWorks ? 'YES' : 'NO',
+            $selfActiveAccessDb,
+            $selfActiveRefreshDb,
+            $adminBearerStillWorks ? 'YES' : 'NO',
+            $adminRefreshStillWorks ? 'YES' : 'NO',
+            $adminActiveAccessDb,
+            $adminActiveRefreshDb,
+            $genBearerStillWorks ? 'YES' : 'NO',
+            $genRefreshStillWorks ? 'YES' : 'NO',
+            $genActiveAccessDb,
+            $genActiveRefreshDb,
+        ),
+        'evidence' => [
+            'selfAuthTokenBeforeOk' => $selfAuthTokenBeforeOk,
+            'selfBearerBeforeOk' => $selfBearerBeforeOk,
+            'adminBearerBeforeOk' => $adminBearerBeforeOk,
+            'genBearerBeforeOk' => $genBearerBeforeOk,
+            'genMailDelivered' => $genMailDelivered,
+            'selfAuthTokenAfterOk' => $selfAuthTokenAfterOk,
+            'selfBearerStillWorks' => $selfBearerStillWorks,
+            'selfRefreshStillWorks' => $selfRefreshStillWorks,
+            'selfRefreshStatus' => $selfRefreshAfterResp['status'],
+            'selfActiveAccessDb' => $selfActiveAccessDb,
+            'selfActiveRefreshDb' => $selfActiveRefreshDb,
+            'adminBearerStillWorks' => $adminBearerStillWorks,
+            'adminRefreshStillWorks' => $adminRefreshStillWorks,
+            'adminRefreshStatus' => $adminRefreshAfterResp['status'],
+            'adminActiveAccessDb' => $adminActiveAccessDb,
+            'adminActiveRefreshDb' => $adminActiveRefreshDb,
+            'genBearerStillWorks' => $genBearerStillWorks,
+            'genRefreshStillWorks' => $genRefreshStillWorks,
+            'genRefreshStatus' => $genRefreshAfterResp['status'],
+            'genActiveAccessDb' => $genActiveAccessDb,
+            'genActiveRefreshDb' => $genActiveRefreshDb,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-28: User deactivation fails to revoke active AuthTokens / OAuth2 tokens, and
+ * OAuth2 refresh_token + authorization_code grants continue minting fresh Active tokens
+ * for deactivated users (allowing immediate post-reactivation reuse without re-login).
+ *
+ * @return array<string, mixed>
+ */
+function runBug28OAuthRefreshAndDeactivationTokenRetention(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_28_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $pdo = $em->getPDO();
+
+    $clientInfo = reproCreateOAuthClient($setupApp, 'bug28');
+    $userName = 'repro_bug28_victim';
+    $password = 'Bug28Victim!123';
+
+    $victim = reproCreateRegularUserWithRole($setupApp, $userName, $password, [
+        Account::ENTITY_TYPE => ['read' => 'all'],
+    ]);
+
+    // 1. Mint real AuthToken, OAuth2 access+refresh pair, and an unredeemed OAuth2 authorization_code.
+    $preAuthToken = reproIssueAuthToken($applicationParams, $userName, $password);
+    $authTokenBeforeOk = reproTryAuthTokenLogin($applicationParams, $userName, $preAuthToken);
+
+    $codeForPair = reproIssueOAuthAuthCode($setupApp, $clientInfo['identifier'], $clientInfo['redirectUri'], $victim);
+    $pairResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'redirect_uri' => $clientInfo['redirectUri'],
+        'code' => $codeForPair['code'],
+        'code_verifier' => $codeForPair['codeVerifier'],
+    ]);
+    $preAccessToken = is_string($pairResp['json']['access_token'] ?? null) ? $pairResp['json']['access_token'] : '';
+    $preRefreshToken = is_string($pairResp['json']['refresh_token'] ?? null) ? $pairResp['json']['refresh_token'] : '';
+    if ($preAccessToken === '' || $preRefreshToken === '') {
+        throw new RuntimeException(sprintf('BUG-28 setup failed to mint initial OAuth2 pair (status=%d).', $pairResp['status']));
+    }
+
+    $bearerBeforeOk = reproTryBearerOAuthLogin($applicationParams, $preAccessToken)['success'];
+
+    $unredeemedCode = reproIssueOAuthAuthCode($setupApp, $clientInfo['identifier'], $clientInfo['redirectUri'], $victim);
+    $unredeemedCodeForReactivate = reproIssueOAuthAuthCode(
+        $setupApp,
+        $clientInfo['identifier'],
+        $clientInfo['redirectUri'],
+        $victim
+    );
+
+    // 2. Admin deactivates victim via real User service.
+    $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+    /** @var UserService $userService */
+    $userService = $adminApp->getContainer()->getByClass(ServiceContainer::class)->get(User::ENTITY_TYPE);
+    $userService->update($victim->getId(), (object) [User::FIELD_IS_ACTIVE => false]);
+
+    // Inspect DB token states immediately after deactivation (diagnostic telemetry).
+    $stmtAuth = $pdo->prepare('SELECT COUNT(*) FROM auth_token WHERE user_id = ? AND is_active = 1 AND deleted = 0');
+    $stmtAuth->execute([$victim->getId()]);
+    $authTokenActiveAfterDeactDb = (int) $stmtAuth->fetchColumn();
+
+    $countOAuthActive = static function (PDO $pdo, string $table, string $userId): int {
+        $stmt = $pdo->prepare("SELECT COUNT(*) FROM `{$table}` WHERE user_id = ? AND status = 'Active' AND deleted = 0");
+        $stmt->execute([$userId]);
+
+        return (int) $stmt->fetchColumn();
+    };
+
+    $accessActiveAfterDeactDb = $countOAuthActive($pdo, 'o_auth_access_token', $victim->getId());
+    $refreshActiveAfterDeactDb = $countOAuthActive($pdo, 'o_auth_refresh_token', $victim->getId());
+    $codeActiveAfterDeactDb = $countOAuthActive($pdo, 'o_auth_authorization_code', $victim->getId());
+
+    // 3. While victim is DEACTIVATED, attempt refresh_token and authorization_code exchanges.
+    $refreshWhileInactiveResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'refresh_token',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'refresh_token' => $preRefreshToken,
+    ]);
+    $mintedViaRefresh = is_string($refreshWhileInactiveResp['json']['access_token'] ?? null)
+        ? $refreshWhileInactiveResp['json']['access_token']
+        : '';
+    $refreshMintedWhileInactive = $refreshWhileInactiveResp['status'] === 200 && $mintedViaRefresh !== '';
+
+    $codeWhileInactiveResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'redirect_uri' => $clientInfo['redirectUri'],
+        'code' => $unredeemedCode['code'],
+        'code_verifier' => $unredeemedCode['codeVerifier'],
+    ]);
+    $mintedViaCode = is_string($codeWhileInactiveResp['json']['access_token'] ?? null)
+        ? $codeWhileInactiveResp['json']['access_token']
+        : '';
+    $codeMintedWhileInactive = $codeWhileInactiveResp['status'] === 200 && $mintedViaCode !== '';
+
+    // 4. Reactivate victim and verify NO pre-deactivation token/code can be reused (while fresh login works).
+    $userService->update($victim->getId(), (object) [User::FIELD_IS_ACTIVE => true]);
+
+    $preAuthTokenWorksAfterReactivate = reproTryAuthTokenLogin($applicationParams, $userName, $preAuthToken);
+    $preAccessWorksAfterReactivate = reproTryBearerOAuthLogin($applicationParams, $preAccessToken)['success'];
+    $mintedAccessWorksAfterReactivate = $mintedViaRefresh !== ''
+        && reproTryBearerOAuthLogin($applicationParams, $mintedViaRefresh)['success'];
+    $mintedCodeAccessWorksAfterReactivate = $mintedViaCode !== ''
+        && reproTryBearerOAuthLogin($applicationParams, $mintedViaCode)['success'];
+
+    $preRefreshAfterReactivateResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'refresh_token',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'refresh_token' => $preRefreshToken,
+    ]);
+    $preRefreshWorksAfterReactivate = $preRefreshAfterReactivateResp['status'] === 200
+        && is_string($preRefreshAfterReactivateResp['json']['access_token'] ?? null)
+        && $preRefreshAfterReactivateResp['json']['access_token'] !== '';
+
+    $preCodeAfterReactivateResp = reproCallOAuthToken($setupApp, [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'redirect_uri' => $clientInfo['redirectUri'],
+        'code' => $unredeemedCodeForReactivate['code'],
+        'code_verifier' => $unredeemedCodeForReactivate['codeVerifier'],
+    ]);
+    $preCodeWorksAfterReactivate = $preCodeAfterReactivateResp['status'] === 200
+        && is_string($preCodeAfterReactivateResp['json']['access_token'] ?? null)
+        && $preCodeAfterReactivateResp['json']['access_token'] !== '';
+
+    $freshLoginAfterReactivateOk = false;
+    try {
+        reproBootAuthenticatedApp($applicationParams, $userName, $password);
+        $freshLoginAfterReactivateOk = true;
+    } catch (Throwable) {
+        $freshLoginAfterReactivateOk = false;
+    }
+
+    $posOk = $authTokenBeforeOk && $bearerBeforeOk && $freshLoginAfterReactivateOk;
+    $anyLeak = $refreshMintedWhileInactive
+        || $codeMintedWhileInactive
+        || $preAuthTokenWorksAfterReactivate
+        || $preAccessWorksAfterReactivate
+        || $preRefreshWorksAfterReactivate
+        || $preCodeWorksAfterReactivate
+        || $mintedAccessWorksAfterReactivate
+        || $mintedCodeAccessWorksAfterReactivate;
+
+    if (!$posOk) {
+        $status = 'ERROR';
+    } elseif ($anyLeak) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_28_ID,
+        'status' => $status,
+        'expected' => 'Deactivating a user rejects refresh_token and authorization_code exchanges while inactive '
+            . 'and prevents reusing any pre-deactivation AuthToken, OAuth2 access/refresh token, or authorization_code '
+            . 'after reactivation (while fresh login succeeds).',
+        'actual' => sprintf(
+            'controls(authBefore=%s, bearerBefore=%s, freshReactivateLogin=%s); '
+            . 'dbActiveAfterDeact[auth=%d, access=%d, refresh=%d, code=%d]; '
+            . 'whileInactive[refreshMinted=%s(%d), codeMinted=%s(%d)]; '
+            . 'afterReactivate[oldAuth=%s, oldAccess=%s, oldRefresh=%s, oldCode=%s, mintedRefreshAccess=%s, mintedCodeAccess=%s].',
+            $authTokenBeforeOk ? 'YES' : 'NO',
+            $bearerBeforeOk ? 'YES' : 'NO',
+            $freshLoginAfterReactivateOk ? 'YES' : 'NO',
+            $authTokenActiveAfterDeactDb,
+            $accessActiveAfterDeactDb,
+            $refreshActiveAfterDeactDb,
+            $codeActiveAfterDeactDb,
+            $refreshMintedWhileInactive ? 'YES' : 'NO',
+            $refreshWhileInactiveResp['status'],
+            $codeMintedWhileInactive ? 'YES' : 'NO',
+            $codeWhileInactiveResp['status'],
+            $preAuthTokenWorksAfterReactivate ? 'YES' : 'NO',
+            $preAccessWorksAfterReactivate ? 'YES' : 'NO',
+            $preRefreshWorksAfterReactivate ? 'YES' : 'NO',
+            $preCodeWorksAfterReactivate ? 'YES' : 'NO',
+            $mintedAccessWorksAfterReactivate ? 'YES' : 'NO',
+            $mintedCodeAccessWorksAfterReactivate ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'authTokenBeforeOk' => $authTokenBeforeOk,
+            'bearerBeforeOk' => $bearerBeforeOk,
+            'freshLoginAfterReactivateOk' => $freshLoginAfterReactivateOk,
+            'authTokenActiveAfterDeactDb' => $authTokenActiveAfterDeactDb,
+            'accessActiveAfterDeactDb' => $accessActiveAfterDeactDb,
+            'refreshActiveAfterDeactDb' => $refreshActiveAfterDeactDb,
+            'codeActiveAfterDeactDb' => $codeActiveAfterDeactDb,
+            'refreshWhileInactiveStatus' => $refreshWhileInactiveResp['status'],
+            'refreshMintedWhileInactive' => $refreshMintedWhileInactive,
+            'codeWhileInactiveStatus' => $codeWhileInactiveResp['status'],
+            'codeMintedWhileInactive' => $codeMintedWhileInactive,
+            'preAuthTokenWorksAfterReactivate' => $preAuthTokenWorksAfterReactivate,
+            'preAccessWorksAfterReactivate' => $preAccessWorksAfterReactivate,
+            'preRefreshAfterReactivateStatus' => $preRefreshAfterReactivateResp['status'],
+            'preRefreshWorksAfterReactivate' => $preRefreshWorksAfterReactivate,
+            'preCodeAfterReactivateStatus' => $preCodeAfterReactivateResp['status'],
+            'preCodeWorksAfterReactivate' => $preCodeWorksAfterReactivate,
+            'mintedAccessWorksAfterReactivate' => $mintedAccessWorksAfterReactivate,
+            'mintedCodeAccessWorksAfterReactivate' => $mintedCodeAccessWorksAfterReactivate,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-29: Unauthenticated `Password\Service::changePasswordByRecovery()` overwrites
+ * deactivated users' passwords, ignores `passwordRecoveryForInternalUsersDisabled`, and
+ * lacks server-side expiration checks on `PasswordChangeRequest`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug29PasswordRecoveryAcceptsDeactivatedDisabledExpired(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_29_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    $pdo = $em->getPDO();
+    $passwordHash = new PasswordHash($config);
+    /** @var PasswordRecoveryService $recoveryService */
+    $recoveryService = $setupApp->getInjectableFactory()->create(PasswordRecoveryService::class);
+
+    $posUser = reproCreateRegularUserWithRole($setupApp, 'repro_bug29_pos', 'Bug29PosOld!123', []);
+    $deactUser = reproCreateRegularUserWithRole($setupApp, 'repro_bug29_deact', 'Bug29DeactOld!123', []);
+    $policyUser = reproCreateRegularUserWithRole($setupApp, 'repro_bug29_policy', 'Bug29PolicyOld!123', []);
+    $policyUser->set('emailAddress', 'bug29-policy@example.test');
+    $em->saveEntity($policyUser);
+    /** @var User $policyAdminUser */
+    $policyAdminUser = $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => 'repro_bug29_policy_admin',
+        'firstName' => 'QA',
+        'lastName' => 'Bug29PolicyAdmin',
+        'emailAddress' => 'bug29-policy-admin@example.test',
+        User::FIELD_PASSWORD => $passwordHash->hash('Bug29PolicyAdminOld!123'),
+        User::FIELD_TYPE => User::TYPE_ADMIN,
+        User::FIELD_IS_ACTIVE => true,
+    ]);
+    $expiredUser = reproCreateRegularUserWithRole($setupApp, 'repro_bug29_expired', 'Bug29ExpiredOld!123', []);
+
+    $reqPos = $recoveryService->createRequestForNewUser($posUser);
+    $reqDeact = $recoveryService->createRequestForNewUser($deactUser);
+    $reqExpired = $recoveryService->createRequestForNewUser($expiredUser);
+
+    // Issue policy-test requests via genuine self-service RecoveryService::request() so origin-aware
+    // fixes distinguishing self-service recovery from admin new-user onboarding are tested accurately.
+    $smtpCapture29 = reproCreateSmtpCapture($applicationParams);
+    $cleanupSmtp29 = reproEnableTempSystemSmtp($setupApp, 'noreply-bug29@example.test', [
+        'passwordRecoveryRequestDelay' => 0,
+    ]);
+    try {
+        $reqApp = new Application($smtpCapture29['params']);
+        $reqApp->setupSystemUser();
+        /** @var PasswordRecoveryService $selfRecoverySvc */
+        $selfRecoverySvc = $reqApp->getInjectableFactory()->create(PasswordRecoveryService::class);
+        $selfRecoverySvc->request('bug29-policy@example.test', 'repro_bug29_policy', null);
+        $selfRecoverySvc->request('bug29-policy-admin@example.test', 'repro_bug29_policy_admin', null);
+    } finally {
+        $cleanupSmtp29();
+    }
+
+    /** @var ?PasswordChangeRequest $reqPolicy */
+    $reqPolicy = $em->getRDBRepositoryByClass(PasswordChangeRequest::class)
+        ->where([PasswordChangeRequest::ATTR_USER_ID => $policyUser->getId()])
+        ->findOne();
+    /** @var ?PasswordChangeRequest $reqPolicyAdmin */
+    $reqPolicyAdmin = $em->getRDBRepositoryByClass(PasswordChangeRequest::class)
+        ->where([PasswordChangeRequest::ATTR_USER_ID => $policyAdminUser->getId()])
+        ->findOne();
+    if ($reqPolicy === null || $reqPolicyAdmin === null) {
+        throw new RuntimeException('BUG-29 setup failed to create self-service PasswordChangeRequest rows.');
+    }
+
+    $fetchPasswordHash = static function (PDO $pdo, string $userId): string {
+        $stmt = $pdo->prepare('SELECT password FROM user WHERE id = ?');
+        $stmt->execute([$userId]);
+
+        return (string) $stmt->fetchColumn();
+    };
+
+    $runRecovery = static function (ApplicationParams $params, string $requestId, string $newPassword): ?string {
+        $freshApp = new Application($params);
+        $freshApp->setupSystemUser();
+        /** @var PasswordService $pwdService */
+        $pwdService = $freshApp->getInjectableFactory()->create(PasswordService::class);
+
+        try {
+            $pwdService->changePasswordByRecovery($requestId, $newPassword);
+
+            return null;
+        } catch (Exception $e) {
+            if (
+                $e instanceof Forbidden
+                || $e instanceof NotFound
+                || $e instanceof BadRequest
+                || $e instanceof EspoError
+            ) {
+                return get_class($e) . ': ' . $e->getMessage();
+            }
+
+            throw $e;
+        }
+    };
+
+    // Positive control: active user, fresh request, recovery enabled.
+    $posErr = $runRecovery($applicationParams, $reqPos->getRequestId(), 'Bug29PosNew!789');
+    $posNewLoginOk = false;
+    if ($posErr === null) {
+        try {
+            reproBootAuthenticatedApp($applicationParams, 'repro_bug29_pos', 'Bug29PosNew!789');
+            $posNewLoginOk = true;
+        } catch (Throwable) {
+            $posNewLoginOk = false;
+        }
+    }
+    $posOk = $posErr === null && $posNewLoginOk;
+
+    // Scenario A: Deactivated user after recovery request issued.
+    $deactHashBefore = $fetchPasswordHash($pdo, $deactUser->getId());
+    $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+    /** @var UserService $userService */
+    $userService = $adminApp->getContainer()->getByClass(ServiceContainer::class)->get(User::ENTITY_TYPE);
+    $userService->update($deactUser->getId(), (object) [User::FIELD_IS_ACTIVE => false]);
+
+    $deactErr = $runRecovery($applicationParams, $reqDeact->getRequestId(), 'Bug29DeactNew!789');
+    $deactHashAfter = $fetchPasswordHash($pdo, $deactUser->getId());
+    $deactBlocked = $deactErr !== null;
+    $deactHashMutated = $deactHashAfter !== $deactHashBefore;
+
+    // Scenario B1: Policy passwordRecoveryForInternalUsersDisabled = true.
+    $policyHashBefore = $fetchPasswordHash($pdo, $policyUser->getId());
+    $policyErr = null;
+    $restorePolicyCfg = reproSetTempConfig($setupApp, [
+        'passwordRecoveryForInternalUsersDisabled' => true,
+    ]);
+    try {
+        $policyErr = $runRecovery($applicationParams, $reqPolicy->getRequestId(), 'Bug29PolicyNew!789');
+    } finally {
+        $restorePolicyCfg();
+    }
+    $policyHashAfter = $fetchPasswordHash($pdo, $policyUser->getId());
+    $policyBlocked = $policyErr !== null;
+    $policyHashMutated = $policyHashAfter !== $policyHashBefore;
+
+    // Scenario B2: Policy passwordRecoveryForAdminDisabled = true.
+    $policyAdminHashBefore = $fetchPasswordHash($pdo, $policyAdminUser->getId());
+    $policyAdminErr = null;
+    $restorePolicyAdminCfg = reproSetTempConfig($setupApp, [
+        'passwordRecoveryForAdminDisabled' => true,
+    ]);
+    try {
+        $policyAdminErr = $runRecovery($applicationParams, $reqPolicyAdmin->getRequestId(), 'Bug29PolicyAdminNew!789');
+    } finally {
+        $restorePolicyAdminCfg();
+    }
+    $policyAdminHashAfter = $fetchPasswordHash($pdo, $policyAdminUser->getId());
+    $policyAdminBlocked = $policyAdminErr !== null;
+    $policyAdminHashMutated = $policyAdminHashAfter !== $policyAdminHashBefore;
+
+    // Scenario C: Request aged 10 days past lifetime (cleanup job delayed/paused).
+    $expiredHashBefore = $fetchPasswordHash($pdo, $expiredUser->getId());
+    $pastCreatedAt = gmdate('Y-m-d H:i:s', time() - 10 * 86400);
+    $stmtBackdate = $pdo->prepare('UPDATE password_change_request SET created_at = ? WHERE id = ?');
+    $stmtBackdate->execute([$pastCreatedAt, $reqExpired->getId()]);
+
+    // If a hardening fix added an explicit expires_at column, backdate it too so valid fixes pass cleanly.
+    $stmtHasExpires = $pdo->query("SHOW COLUMNS FROM `password_change_request` LIKE 'expires_at'");
+    $hasExpiresAtCol = $stmtHasExpires !== false && $stmtHasExpires->fetch() !== false;
+    if ($hasExpiresAtCol) {
+        $pastExpiresAt = gmdate('Y-m-d H:i:s', time() - 86400);
+        $stmtExp = $pdo->prepare('UPDATE password_change_request SET expires_at = ? WHERE id = ?');
+        $stmtExp->execute([$pastExpiresAt, $reqExpired->getId()]);
+    }
+
+    $expiredErr = $runRecovery($applicationParams, $reqExpired->getRequestId(), 'Bug29ExpiredNew!789');
+    $expiredHashAfter = $fetchPasswordHash($pdo, $expiredUser->getId());
+    $expiredBlocked = $expiredErr !== null;
+    $expiredHashMutated = $expiredHashAfter !== $expiredHashBefore;
+
+    $anyBypass = !$deactBlocked
+        || $deactHashMutated
+        || !$policyBlocked
+        || $policyHashMutated
+        || !$policyAdminBlocked
+        || $policyAdminHashMutated
+        || !$expiredBlocked
+        || $expiredHashMutated;
+
+    if (!$posOk) {
+        $status = 'ERROR';
+    } elseif ($anyBypass) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_29_ID,
+        'status' => $status,
+        'expected' => 'Active user fresh recovery succeeds (positive control); deactivated user, '
+            . 'passwordRecoveryForInternalUsersDisabled=true, passwordRecoveryForAdminDisabled=true, '
+            . 'and 10-day-old expired requests are all rejected with user password hashes unchanged.',
+        'actual' => sprintf(
+            'posControl(ok=%s, err=%s); deactivated(blocked=%s, hashMutated=%s); '
+            . 'internalPolicyDisabled(blocked=%s, hashMutated=%s); '
+            . 'adminPolicyDisabled(blocked=%s, hashMutated=%s); '
+            . 'expired10d(blocked=%s, hashMutated=%s, hasExpiresAt=%s).',
+            $posOk ? 'YES' : 'NO',
+            $posErr ?? 'none',
+            $deactBlocked ? 'YES' : 'NO',
+            $deactHashMutated ? 'YES' : 'NO',
+            $policyBlocked ? 'YES' : 'NO',
+            $policyHashMutated ? 'YES' : 'NO',
+            $policyAdminBlocked ? 'YES' : 'NO',
+            $policyAdminHashMutated ? 'YES' : 'NO',
+            $expiredBlocked ? 'YES' : 'NO',
+            $expiredHashMutated ? 'YES' : 'NO',
+            $hasExpiresAtCol ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'posOk' => $posOk,
+            'posErr' => $posErr,
+            'deactBlocked' => $deactBlocked,
+            'deactErr' => $deactErr,
+            'deactHashMutated' => $deactHashMutated,
+            'policyBlocked' => $policyBlocked,
+            'policyErr' => $policyErr,
+            'policyHashMutated' => $policyHashMutated,
+            'policyAdminBlocked' => $policyAdminBlocked,
+            'policyAdminErr' => $policyAdminErr,
+            'policyAdminHashMutated' => $policyAdminHashMutated,
+            'expiredBlocked' => $expiredBlocked,
+            'expiredErr' => $expiredErr,
+            'expiredHashMutated' => $expiredHashMutated,
+            'hasExpiresAtCol' => $hasExpiresAtCol,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-30: `UserSecurity\Service::update()` skips admin password verification when updating
+ * another user (`if (!$this->user->isEffectiveAdmin() || $this->user->getId() === $id)`),
+ * and both `update()` and `getTwoFactorUserSetupData()` allow a regular `admin` to disable
+ * or overwrite a `super-admin`'s TOTP 2FA secret.
+ *
+ * @return array<string, mixed>
+ */
+function runBug30UserSecuritySkipsAdminPasswordAndSuperAdmin2fa(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_30_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    $passwordHash = new PasswordHash($config);
+
+    $regAdminUserName = 'repro_bug30_reg_admin';
+    $regAdminPass = 'Bug30RegAdmin!123';
+    $superAdminSecretOriginal = 'KRSXG5CTMVRXEZLU';
+    $victimSecretOriginal = 'JBSWY3DPEHPK3PXP';
+
+    /** @var User $regAdmin */
+    $regAdmin = $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => $regAdminUserName,
+        'firstName' => 'QA',
+        'lastName' => 'Bug30RegAdmin',
+        User::FIELD_PASSWORD => $passwordHash->hash($regAdminPass),
+        User::FIELD_TYPE => User::TYPE_ADMIN,
+        User::FIELD_IS_ACTIVE => true,
+    ]);
+
+    $victim = reproCreateRegularUserWithRole($setupApp, 'repro_bug30_victim', 'Bug30Victim!123', []);
+
+    /** @var User $superAdmin */
+    $superAdmin = $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => 'repro_bug30_super_admin',
+        'firstName' => 'QA',
+        'lastName' => 'Bug30SuperAdmin',
+        User::FIELD_PASSWORD => $passwordHash->hash('Bug30SuperAdmin!123'),
+        User::FIELD_TYPE => User::TYPE_SUPER_ADMIN,
+        User::FIELD_IS_ACTIVE => true,
+    ]);
+
+    /** @var UserDataRepository $userDataRepo */
+    $userDataRepo = $em->getRepository(UserData::ENTITY_TYPE);
+
+    $seedTotp2fa = static function (
+        EntityManager $em,
+        UserDataRepository $repo,
+        string $userId,
+        string $secret,
+    ): void {
+        $ud = $repo->getByUserId($userId);
+        if ($ud === null) {
+            throw new RuntimeException("UserData not found for user '{$userId}'.");
+        }
+        $ud->set('auth2FA', true);
+        $ud->set('auth2FAMethod', 'Totp');
+        $ud->set('auth2FATotpSecret', $secret);
+        $em->saveEntity($ud);
+    };
+
+    $readUserDataRow = static function (EntityManager $em, string $userId): array {
+        $ud = $em->getRDBRepository(UserData::ENTITY_TYPE)
+            ->where(['userId' => $userId])
+            ->findOne();
+        if ($ud === null) {
+            throw new RuntimeException("user_data row missing for user '{$userId}'.");
+        }
+
+        return [
+            'auth2fa' => (bool) $ud->get('auth2FA') ? 1 : 0,
+            'method' => (string) ($ud->get('auth2FAMethod') ?? ''),
+            'secret' => (string) ($ud->get('auth2FATotpSecret') ?? ''),
+        ];
+    };
+
+    $seedTotp2fa($em, $userDataRepo, $victim->getId(), $victimSecretOriginal);
+    $seedTotp2fa($em, $userDataRepo, $superAdmin->getId(), $superAdminSecretOriginal);
+
+    $restoreCfg = reproSetTempConfig($setupApp, [
+        'auth2FA' => true,
+        'auth2FAMethodList' => ['Totp'],
+    ]);
+
+    try {
+        $adminApp = reproBootAuthenticatedApp($applicationParams, $regAdminUserName, $regAdminPass);
+        /** @var UserSecurityService $secService */
+        $secService = $adminApp->getInjectableFactory()->create(UserSecurityService::class);
+
+        // Scenario A: Regular admin updates another user's 2FA using a WRONG password.
+        $wrongPassBlocked = false;
+        try {
+            $secService->update($victim->getId(), (object) [
+                'password' => 'COMPLETELY_WRONG_PASSWORD_999',
+                'auth2FA' => false,
+            ]);
+        } catch (Forbidden) {
+            $wrongPassBlocked = true;
+        }
+        $victimRowAfterWrong = $readUserDataRow($em, $victim->getId());
+        $victimDisabledByWrongPass = $victimRowAfterWrong['auth2fa'] === 0;
+
+        // Positive Control A: Re-enable victim 2FA, verify legitimate admin reset with REAL password succeeds.
+        $seedTotp2fa($em, $userDataRepo, $victim->getId(), $victimSecretOriginal);
+        $validResetOk = false;
+        try {
+            $secService->update($victim->getId(), (object) [
+                'password' => $regAdminPass,
+                'auth2FA' => false,
+            ]);
+            $validResetOk = $readUserDataRow($em, $victim->getId())['auth2fa'] === 0;
+        } catch (Throwable) {
+            $validResetOk = false;
+        }
+
+        // Scenario B1: Regular admin tries to disable super-admin's 2FA (with regular admin's real password).
+        $superDisableBlocked = false;
+        try {
+            $secService->update($superAdmin->getId(), (object) [
+                'password' => $regAdminPass,
+                'auth2FA' => false,
+            ]);
+        } catch (Forbidden) {
+            $superDisableBlocked = true;
+        }
+        $superRowAfterDisable = $readUserDataRow($em, $superAdmin->getId());
+        $superDisabledByRegAdmin = $superRowAfterDisable['auth2fa'] === 0;
+
+        // Scenario B2: Regular admin tries to overwrite super-admin's TOTP secret via getTwoFactorUserSetupData().
+        $superSetupBlocked = false;
+        try {
+            $secService->getTwoFactorUserSetupData($superAdmin->getId(), (object) [
+                'password' => $regAdminPass,
+                'auth2FAMethod' => 'Totp',
+            ]);
+        } catch (Forbidden) {
+            $superSetupBlocked = true;
+        }
+        $superRowAfterSetup = $readUserDataRow($em, $superAdmin->getId());
+        $superSecretMutated = $superRowAfterSetup['secret'] !== $superAdminSecretOriginal;
+    } finally {
+        $restoreCfg();
+    }
+
+    $anyBypass = !$wrongPassBlocked
+        || $victimDisabledByWrongPass
+        || !$superDisableBlocked
+        || $superDisabledByRegAdmin
+        || !$superSetupBlocked
+        || $superSecretMutated;
+
+    if (!$validResetOk) {
+        $status = 'ERROR';
+    } elseif ($anyBypass) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_30_ID,
+        'status' => $status,
+        'expected' => 'Regular admin can disable a regular user 2FA with their real password (positive control), '
+            . 'is rejected with wrong password, and is forbidden from disabling a super-admin 2FA or '
+            . 'overwriting a super-admin TOTP secret.',
+        'actual' => sprintf(
+            'validResetControl=%s; wrongPass(blocked=%s, disabled=%s); '
+            . 'superAdminDisable(blocked=%s, disabled=%s); superAdminSetup(blocked=%s, secretMutated=%s).',
+            $validResetOk ? 'YES' : 'NO',
+            $wrongPassBlocked ? 'YES' : 'NO',
+            $victimDisabledByWrongPass ? 'YES' : 'NO',
+            $superDisableBlocked ? 'YES' : 'NO',
+            $superDisabledByRegAdmin ? 'YES' : 'NO',
+            $superSetupBlocked ? 'YES' : 'NO',
+            $superSecretMutated ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'regAdminId' => $regAdmin->getId(),
+            'validResetOk' => $validResetOk,
+            'wrongPassBlocked' => $wrongPassBlocked,
+            'victimDisabledByWrongPass' => $victimDisabledByWrongPass,
+            'superDisableBlocked' => $superDisableBlocked,
+            'superDisabledByRegAdmin' => $superDisabledByRegAdmin,
+            'superSetupBlocked' => $superSetupBlocked,
+            'superSecretMutated' => $superSecretMutated,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-31: `Modules\Crm\Tools\Activities\UpcomingService::get()` builds its query with
+ * `->forUser($targetUser)->withStrictAccessControl()` (evaluating the TARGET user's ACL
+ * instead of the CALLER's ACL) and reloads records via raw `getEntityById()` with zero
+ * `$this->acl->checkEntityRead()`, leaking other users' private Meetings & Tasks.
+ *
+ * @return array<string, mixed>
+ */
+function runBug31ActivitiesUpcomingCrossUserAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_31_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $victim = reproCreateRegularUserWithRole($setupApp, 'repro_bug31_victim', 'Bug31Victim!123', [
+        Meeting::ENTITY_TYPE => ['create' => 'yes', 'read' => 'all', 'edit' => 'all'],
+        Task::ENTITY_TYPE => ['create' => 'yes', 'read' => 'all', 'edit' => 'all'],
+    ]);
+
+    $callerUserName = 'repro_bug31_caller';
+    $callerPass = 'Bug31Caller!123';
+    $caller = reproCreateRegularUserWithRole($setupApp, $callerUserName, $callerPass, [
+        Meeting::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own', 'edit' => 'own'],
+        Task::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own', 'edit' => 'own'],
+        User::ENTITY_TYPE => ['read' => 'all'],
+    ], [
+        'userCalendarPermission' => 'all',
+        'userPermission' => 'all',
+    ]);
+
+    $nowTs = time();
+    $start1 = gmdate('Y-m-d H:i:s', $nowTs + 3600);
+    $end1 = gmdate('Y-m-d H:i:s', $nowTs + 7200);
+
+    $victimMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+        'name' => 'BUG31_VICTIM_CONFIDENTIAL_MEETING',
+        'description' => 'BUG31_SECRET_BOARD_AGENDA',
+        'status' => Meeting::STATUS_PLANNED,
+        'dateStart' => $start1,
+        'dateEnd' => $end1,
+        'assignedUserId' => $victim->getId(),
+    ]);
+
+    $victimTask = $em->createEntity(Task::ENTITY_TYPE, [
+        'name' => 'BUG31_VICTIM_CONFIDENTIAL_TASK',
+        'description' => 'BUG31_SECRET_EXEC_ACTION',
+        'status' => Task::STATUS_NOT_STARTED,
+        'dateStart' => $start1,
+        'dateEnd' => $end1,
+        'assignedUserId' => $victim->getId(),
+    ]);
+
+    $callerMeeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+        'name' => 'BUG31_CALLER_OWN_MEETING',
+        'status' => Meeting::STATUS_PLANNED,
+        'dateStart' => $start1,
+        'dateEnd' => $end1,
+        'assignedUserId' => $caller->getId(),
+    ]);
+
+    $callerApp = reproBootAuthenticatedApp($applicationParams, $callerUserName, $callerPass);
+    /** @var Acl $callerAcl */
+    $callerAcl = $callerApp->getContainer()->getByClass(Acl::class);
+    $callerCanReadVictimMeeting = $callerAcl->checkEntityRead($victimMeeting);
+    $callerCanReadVictimTask = $callerAcl->checkEntityRead($victimTask);
+    $callerCanReadOwnMeeting = $callerAcl->checkEntityRead($callerMeeting);
+
+    /** @var UpcomingService $upcomingService */
+    $upcomingService = $callerApp->getInjectableFactory()->create(UpcomingService::class);
+    $upcomingParams = new UpcomingParams(
+        offset: 0,
+        maxSize: 50,
+        futureDays: 2,
+        entityTypeList: [Meeting::ENTITY_TYPE, Task::ENTITY_TYPE],
+    );
+
+    // Positive control: caller fetches their own upcoming activities.
+    $ownCollection = $upcomingService->get($caller->getId(), $upcomingParams);
+    $ownIds = [];
+    foreach ($ownCollection->getCollection() as $e) {
+        $ownIds[] = $e->getId();
+    }
+    $ownControlFound = in_array($callerMeeting->getId(), $ownIds, true);
+
+    // Exploit: caller requests victim's upcoming activities.
+    $victimReturnedIds = [];
+    $victimReturnedNames = [];
+    $victimReportedTotal = 0;
+    $victimThrewForbidden = false;
+    try {
+        $victimCollection = $upcomingService->get($victim->getId(), $upcomingParams);
+        $victimReportedTotal = (int) ($victimCollection->getTotal() ?? 0);
+        foreach ($victimCollection->getCollection() as $e) {
+            $victimReturnedIds[] = $e->getId();
+            $victimReturnedNames[] = (string) $e->get('name');
+        }
+    } catch (Forbidden) {
+        $victimThrewForbidden = true;
+    }
+
+    $leakedVictimMeeting = in_array($victimMeeting->getId(), $victimReturnedIds, true);
+    $leakedVictimTask = in_array($victimTask->getId(), $victimReturnedIds, true);
+    $leakedVictimCount = !$victimThrewForbidden && $victimReportedTotal > 0;
+
+    $sanityOk = !$callerCanReadVictimMeeting
+        && !$callerCanReadVictimTask
+        && $callerCanReadOwnMeeting
+        && $ownControlFound;
+
+    if (!$sanityOk) {
+        $status = 'ERROR';
+    } elseif ($leakedVictimMeeting || $leakedVictimTask || $leakedVictimCount) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_31_ID,
+        'status' => $status,
+        'expected' => 'Caller with userCalendarPermission=all and Meeting/Task read=own sees own upcoming Meeting '
+            . '(positive control), but UpcomingService::get($victimId) must NOT return unreadable victim Meetings, '
+            . 'Tasks, or a non-zero total count.',
+        'actual' => sprintf(
+            'sanityOk=%s (ownControl=%s, canReadVictimMtg=%s, canReadVictimTask=%s); '
+            . 'victimQuery(threwForbidden=%s, total=%d, leakedMeeting=%s, leakedTask=%s, returned=[%s]).',
+            $sanityOk ? 'YES' : 'NO',
+            $ownControlFound ? 'YES' : 'NO',
+            $callerCanReadVictimMeeting ? 'YES' : 'NO',
+            $callerCanReadVictimTask ? 'YES' : 'NO',
+            $victimThrewForbidden ? 'YES' : 'NO',
+            $victimReportedTotal,
+            $leakedVictimMeeting ? 'YES' : 'NO',
+            $leakedVictimTask ? 'YES' : 'NO',
+            implode(', ', $victimReturnedNames),
+        ),
+        'evidence' => [
+            'callerCanReadVictimMeeting' => $callerCanReadVictimMeeting,
+            'callerCanReadVictimTask' => $callerCanReadVictimTask,
+            'callerCanReadOwnMeeting' => $callerCanReadOwnMeeting,
+            'ownControlFound' => $ownControlFound,
+            'victimThrewForbidden' => $victimThrewForbidden,
+            'victimReportedTotal' => $victimReportedTotal,
+            'leakedVictimCount' => $leakedVictimCount,
+            'leakedVictimMeeting' => $leakedVictimMeeting,
+            'leakedVictimTask' => $leakedVictimTask,
+            'victimReturnedIds' => $victimReturnedIds,
+            'victimReturnedNames' => $victimReturnedNames,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-32: `Core\Action\Actions\Merge\Merger::mergeLinks()` relates ALL MANY_MANY/HAS_MANY/HAS_CHILDREN
+ * relations from Source onto Target via raw ORM with zero ACL checks — silently attaching Source's
+ * Portal User to Target Account (cross-tenant Portal read escalation), attaching forbidden `teams`,
+ * and reparenting unreadable `Opportunity` records.
+ *
+ * @return array<string, mixed>
+ */
+function runBug32MergeLinksBypassAclAndPortalCrossTenant(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_32_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    $pdo = $em->getPDO();
+    $passwordHash = new PasswordHash($config);
+
+    // Set up forbidden AdminTeam, another user owning a secret Opportunity, and Portal Tenant A.
+    $adminTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG32_ADMIN_ONLY_TEAM']);
+    $otherOwner = reproCreateRegularUserWithRole($setupApp, 'repro_bug32_other_owner', 'Bug32Other!123', [
+        Opportunity::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+    ]);
+
+    $sourceAccount = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG32 Source Account TenantA',
+        'teamsIds' => [$adminTeam->getId()],
+    ]);
+    $targetAccount = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => 'BUG32 Target Account TenantB',
+    ]);
+    $targetSecretCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+        'name' => 'BUG32 TenantB Confidential Case',
+        'accountId' => $targetAccount->getId(),
+    ]);
+
+    $portalRole = $em->createEntity(PortalRole::ENTITY_TYPE, [
+        'name' => 'repro_bug32_portal_role',
+        'data' => (object) [
+            Account::ENTITY_TYPE => (object) [
+                Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+            ],
+            CaseObj::ENTITY_TYPE => (object) [
+                Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+            ],
+        ],
+    ]);
+    $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+        'name' => 'BUG32 Portal',
+        'isActive' => true,
+        'customId' => 'bug32portal',
+        'portalRolesIds' => [$portalRole->getId()],
+    ]);
+    $portalContact = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'Bug32',
+        'lastName' => 'TenantAPortalContact',
+        'accountId' => $sourceAccount->getId(),
+    ]);
+    /** @var User $portalUserACreated */
+    $portalUserACreated = $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => 'repro_bug32_portal_a',
+        'firstName' => 'Bug32',
+        'lastName' => 'PortalA',
+        User::FIELD_PASSWORD => $passwordHash->hash('Bug32Portal!123'),
+        User::FIELD_TYPE => User::TYPE_PORTAL,
+        User::FIELD_IS_ACTIVE => true,
+        'contactId' => $portalContact->getId(),
+        'accountsIds' => [$sourceAccount->getId()],
+        'portalsIds' => [$portal->getId()],
+        'portalRolesIds' => [$portalRole->getId()],
+    ]);
+    /** @var ?User $portalUserA */
+    $portalUserA = $em->getRDBRepositoryByClass(User::class)->getById($portalUserACreated->getId());
+    if ($portalUserA === null) {
+        throw new RuntimeException('Failed to fetch created BUG-32 portal user.');
+    }
+
+    $secretOpp = $em->createEntity(Opportunity::ENTITY_TYPE, [
+        'name' => 'BUG32 Unreadable Executive Opportunity',
+        'accountId' => $sourceAccount->getId(),
+        'assignedUserId' => $otherOwner->getId(),
+    ]);
+
+    // Separate clean accounts for positive control (valid merge must still move authorized Contact).
+    $cleanSource = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG32 Clean Source Account']);
+    $cleanTarget = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG32 Clean Target Account']);
+    $cleanContact = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'Bug32',
+        'lastName' => 'CleanContact',
+        'accountId' => $cleanSource->getId(),
+    ]);
+
+    $lowUserName = 'repro_bug32_low_user';
+    $lowPass = 'Bug32Low!123';
+    $lowUser = reproCreateRegularUserWithRole($setupApp, $lowUserName, $lowPass, [
+        Account::ENTITY_TYPE => [
+            'create' => 'yes',
+            'read' => 'all',
+            'edit' => 'all',
+            'delete' => 'all',
+        ],
+        Contact::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+        Opportunity::ENTITY_TYPE => ['read' => 'own', 'edit' => 'own'],
+        CaseObj::ENTITY_TYPE => ['read' => 'all'],
+    ], [
+        'portalPermission' => 'no',
+        'assignmentPermission' => 'no',
+        Role::FIELD_FIELD_DATA => (object) [
+            Account::ENTITY_TYPE => (object) [
+                'teams' => (object) ['read' => 'yes', 'edit' => 'no'],
+            ],
+        ],
+    ]);
+
+    /** @var UserAclManagerProvider $aclManagerProvider */
+    $aclManagerProvider = $setupApp->getInjectableFactory()->create(UserAclManagerProvider::class);
+    $portalAclBefore = $aclManagerProvider->get($portalUserA);
+    $portalCanReadTargetCaseBefore = $portalAclBefore->checkEntityRead($portalUserA, $targetSecretCase);
+
+    $lowApp = reproBootAuthenticatedApp($applicationParams, $lowUserName, $lowPass);
+    /** @var Acl $lowAcl */
+    $lowAcl = $lowApp->getContainer()->getByClass(Acl::class);
+    $lowCanReadSecretOpp = $lowAcl->checkEntityRead($secretOpp);
+    $lowCanEditAccountTeams = $lowAcl->checkField(Account::ENTITY_TYPE, 'teams', Table::ACTION_EDIT);
+
+    /** @var Merger $merger */
+    $merger = $lowApp->getInjectableFactory()->create(Merger::class);
+
+    // Positive control: merging clean accounts moves authorized Contact.
+    $cleanMergeOk = false;
+    try {
+        $merger->process(
+            new ActionParams(Account::ENTITY_TYPE, $cleanTarget->getId()),
+            [$cleanSource->getId()],
+            (object) ['name' => 'BUG32 Clean Target Account']
+        );
+        $reloadedCleanContact = $em->getEntityById(Contact::ENTITY_TYPE, $cleanContact->getId());
+        $cleanMergeOk = $reloadedCleanContact !== null
+            && $reloadedCleanContact->get('accountId') === $cleanTarget->getId();
+    } catch (Throwable) {
+        $cleanMergeOk = false;
+    }
+
+    // Exploit: merge Source Account (with Tenant A portalUser, AdminTeam, secretOpp) into Target Account.
+    $mergeThrewForbidden = false;
+    try {
+        $merger->process(
+            new ActionParams(Account::ENTITY_TYPE, $targetAccount->getId()),
+            [$sourceAccount->getId()],
+            (object) ['name' => 'BUG32 Target Account TenantB']
+        );
+    } catch (Forbidden) {
+        $mergeThrewForbidden = true;
+    }
+
+    // Inspect DB relations on targetAccount after merge.
+    $stmtPortalLink = $pdo->prepare(
+        'SELECT COUNT(*) FROM account_portal_user WHERE account_id = ? AND user_id = ? AND deleted = 0'
+    );
+    $stmtPortalLink->execute([$targetAccount->getId(), $portalUserA->getId()]);
+    $portalLinkedToTarget = (int) $stmtPortalLink->fetchColumn() > 0;
+
+    $stmtTeamLink = $pdo->prepare(
+        "SELECT COUNT(*) FROM entity_team WHERE entity_id = ? AND entity_type = 'Account' AND team_id = ? AND deleted = 0"
+    );
+    $stmtTeamLink->execute([$targetAccount->getId(), $adminTeam->getId()]);
+    $adminTeamLinkedToTarget = (int) $stmtTeamLink->fetchColumn() > 0;
+
+    $stmtOppAccount = $pdo->prepare('SELECT account_id FROM opportunity WHERE id = ?');
+    $stmtOppAccount->execute([$secretOpp->getId()]);
+    $secretOppAccountAfter = (string) ($stmtOppAccount->fetchColumn() ?: '');
+    $secretOppReparentedToTarget = $secretOppAccountAfter === $targetAccount->getId();
+
+    // Reload portalUserA & clear ACL cache to prove real cross-tenant Portal read escalation.
+    $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($portalUserA);
+    /** @var ?User $reloadedPortalUserA */
+    $reloadedPortalUserA = $em->getRDBRepositoryByClass(User::class)->getById($portalUserA->getId());
+    $portalCanReadTargetCaseAfter = $reloadedPortalUserA !== null
+        && $aclManagerProvider->get($reloadedPortalUserA)->checkEntityRead($reloadedPortalUserA, $targetSecretCase);
+
+    $sanityOk = !$portalCanReadTargetCaseBefore
+        && !$lowCanReadSecretOpp
+        && !$lowCanEditAccountTeams
+        && $cleanMergeOk;
+
+    $anyAclBypass = $portalLinkedToTarget
+        || $portalCanReadTargetCaseAfter
+        || $adminTeamLinkedToTarget
+        || $secretOppReparentedToTarget;
+
+    if (!$sanityOk) {
+        $status = 'ERROR';
+    } elseif ($anyAclBypass) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_32_ID,
+        'status' => $status,
+        'expected' => 'Clean Account merge transfers authorized Contact (positive control), while merging an '
+            . 'Account with forbidden relations must NOT link Source Portal User to Target Account '
+            . '(cross-tenant read), attach edit=no AdminTeam, or reparent unreadable Opportunity.',
+        'actual' => sprintf(
+            'sanityOk=%s (cleanMerge=%s, portalReadBefore=%s, canReadOpp=%s, canEditTeams=%s); '
+            . 'mergeForbidden=%s, portalLinked=%s, portalCrossTenantCaseRead=%s, '
+            . 'adminTeamLinked=%s, secretOppReparented=%s.',
+            $sanityOk ? 'YES' : 'NO',
+            $cleanMergeOk ? 'YES' : 'NO',
+            $portalCanReadTargetCaseBefore ? 'YES' : 'NO',
+            $lowCanReadSecretOpp ? 'YES' : 'NO',
+            $lowCanEditAccountTeams ? 'YES' : 'NO',
+            $mergeThrewForbidden ? 'YES' : 'NO',
+            $portalLinkedToTarget ? 'YES' : 'NO',
+            $portalCanReadTargetCaseAfter ? 'YES' : 'NO',
+            $adminTeamLinkedToTarget ? 'YES' : 'NO',
+            $secretOppReparentedToTarget ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'lowUserId' => $lowUser->getId(),
+            'cleanMergeOk' => $cleanMergeOk,
+            'portalCanReadTargetCaseBefore' => $portalCanReadTargetCaseBefore,
+            'lowCanReadSecretOpp' => $lowCanReadSecretOpp,
+            'lowCanEditAccountTeams' => $lowCanEditAccountTeams,
+            'mergeThrewForbidden' => $mergeThrewForbidden,
+            'portalLinkedToTarget' => $portalLinkedToTarget,
+            'portalCanReadTargetCaseAfter' => $portalCanReadTargetCaseAfter,
+            'adminTeamLinkedToTarget' => $adminTeamLinkedToTarget,
+            'secretOppReparentedToTarget' => $secretOppReparentedToTarget,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-33: `Modules\Crm\Tools\Meeting\Service::getAttendees()` calls `$this->acl->checkField($item, $entityType)`
+ * with swapped arguments (field first, scope second), completely bypassing field-level `read=no` ACL on
+ * `contacts`, `leads`, and `users` for both `Meeting` and `Call`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug33MeetingCallGetAttendeesSwappedAclArgs(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_33_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $attendeeUser = reproCreateRegularUserWithRole($setupApp, 'repro_bug33_att_user', 'Bug33Att!123', []);
+    $attendeeContact = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'Bug33',
+        'lastName' => 'ForbiddenContact',
+    ]);
+    $attendeeLead = $em->createEntity(Lead::ENTITY_TYPE, [
+        'firstName' => 'Bug33',
+        'lastName' => 'ForbiddenLead',
+    ]);
+
+    $nowTs = time();
+    $meeting = $em->createEntity(Meeting::ENTITY_TYPE, [
+        'name' => 'BUG33 Attendees Meeting',
+        'status' => Meeting::STATUS_PLANNED,
+        'dateStart' => gmdate('Y-m-d H:i:s', $nowTs + 3600),
+        'dateEnd' => gmdate('Y-m-d H:i:s', $nowTs + 7200),
+        'usersIds' => [$attendeeUser->getId()],
+        'contactsIds' => [$attendeeContact->getId()],
+        'leadsIds' => [$attendeeLead->getId()],
+    ]);
+
+    $call = $em->createEntity(Call::ENTITY_TYPE, [
+        'name' => 'BUG33 Attendees Call',
+        'status' => Call::STATUS_PLANNED,
+        'dateStart' => gmdate('Y-m-d H:i:s', $nowTs + 3600),
+        'dateEnd' => gmdate('Y-m-d H:i:s', $nowTs + 7200),
+        'usersIds' => [$attendeeUser->getId()],
+        'contactsIds' => [$attendeeContact->getId()],
+        'leadsIds' => [$attendeeLead->getId()],
+    ]);
+
+    $viewerName = 'repro_bug33_viewer';
+    $viewerPass = 'Bug33Viewer!123';
+    reproCreateRegularUserWithRole($setupApp, $viewerName, $viewerPass, [
+        Meeting::ENTITY_TYPE => ['read' => 'all'],
+        Call::ENTITY_TYPE => ['read' => 'all'],
+        Contact::ENTITY_TYPE => ['read' => 'all'],
+        Lead::ENTITY_TYPE => ['read' => 'all'],
+        User::ENTITY_TYPE => ['read' => 'all'],
+    ], [
+        Role::FIELD_FIELD_DATA => (object) [
+            Meeting::ENTITY_TYPE => (object) [
+                'contacts' => (object) ['read' => 'no', 'edit' => 'no'],
+                'leads' => (object) ['read' => 'no', 'edit' => 'no'],
+                'users' => (object) ['read' => 'yes', 'edit' => 'no'],
+            ],
+            Call::ENTITY_TYPE => (object) [
+                'contacts' => (object) ['read' => 'no', 'edit' => 'no'],
+                'leads' => (object) ['read' => 'no', 'edit' => 'no'],
+                'users' => (object) ['read' => 'yes', 'edit' => 'no'],
+            ],
+        ],
+    ]);
+
+    $viewerApp = reproBootAuthenticatedApp($applicationParams, $viewerName, $viewerPass);
+    /** @var Acl $viewerAcl */
+    $viewerAcl = $viewerApp->getContainer()->getByClass(Acl::class);
+
+    $aclSanityOk = !$viewerAcl->checkField(Meeting::ENTITY_TYPE, 'contacts')
+        && !$viewerAcl->checkField(Meeting::ENTITY_TYPE, 'leads')
+        && $viewerAcl->checkField(Meeting::ENTITY_TYPE, 'users')
+        && !$viewerAcl->checkField(Call::ENTITY_TYPE, 'contacts')
+        && !$viewerAcl->checkField(Call::ENTITY_TYPE, 'leads')
+        && $viewerAcl->checkField(Call::ENTITY_TYPE, 'users');
+
+    /** @var MeetingService $meetingService */
+    $meetingService = $viewerApp->getInjectableFactory()->create(MeetingService::class);
+
+    $meetingAttendees = $meetingService->getAttendees(Meeting::ENTITY_TYPE, $meeting->getId());
+    $meetingIds = [];
+    foreach ($meetingAttendees->getCollection() as $e) {
+        $meetingIds[] = $e->getId();
+    }
+
+    $callAttendees = $meetingService->getAttendees(Call::ENTITY_TYPE, $call->getId());
+    $callIds = [];
+    foreach ($callAttendees->getCollection() as $e) {
+        $callIds[] = $e->getId();
+    }
+
+    $mtgUserControl = in_array($attendeeUser->getId(), $meetingIds, true);
+    $mtgLeakedContact = in_array($attendeeContact->getId(), $meetingIds, true);
+    $mtgLeakedLead = in_array($attendeeLead->getId(), $meetingIds, true);
+
+    $callUserControl = in_array($attendeeUser->getId(), $callIds, true);
+    $callLeakedContact = in_array($attendeeContact->getId(), $callIds, true);
+    $callLeakedLead = in_array($attendeeLead->getId(), $callIds, true);
+
+    $controlsOk = $aclSanityOk && $mtgUserControl && $callUserControl;
+    $anyLeak = $mtgLeakedContact || $mtgLeakedLead || $callLeakedContact || $callLeakedLead;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyLeak) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_33_ID,
+        'status' => $status,
+        'expected' => 'Meeting and Call getAttendees() must return readable `users` attendee (positive control) '
+            . 'while hiding `contacts` and `leads` when field ACL sets read=no.',
+        'actual' => sprintf(
+            'aclSanity=%s; Meeting[userCtrl=%s, contactLeaked=%s, leadLeaked=%s]; '
+            . 'Call[userCtrl=%s, contactLeaked=%s, leadLeaked=%s].',
+            $aclSanityOk ? 'YES' : 'NO',
+            $mtgUserControl ? 'YES' : 'NO',
+            $mtgLeakedContact ? 'YES' : 'NO',
+            $mtgLeakedLead ? 'YES' : 'NO',
+            $callUserControl ? 'YES' : 'NO',
+            $callLeakedContact ? 'YES' : 'NO',
+            $callLeakedLead ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'aclSanityOk' => $aclSanityOk,
+            'mtgUserControl' => $mtgUserControl,
+            'mtgLeakedContact' => $mtgLeakedContact,
+            'mtgLeakedLead' => $mtgLeakedLead,
+            'callUserControl' => $callUserControl,
+            'callLeakedContact' => $callLeakedContact,
+            'callLeakedLead' => $callLeakedLead,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-34: `Core\Select\Text\Applier`, `FullTextSearch\DefaultDataComposer`, and
+ * `Tools\GlobalSearch\Service` only apply `accessFilterAttributeList()` to LIKE columns —
+ * InnoDB `MATCH(...)` full-text search still matches `read=no` columns (`Case.description`),
+ * enabling keyword & prefix-wildcard probing of forbidden fields.
+ *
+ * @return array<string, mixed>
+ */
+function runBug34FullTextAndGlobalSearchBypassFieldReadAcl(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_34_ID];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    $secretToken = 'ZxQ9SecretVault7741';
+    $secretPrefix = 'ZxQ9SecretVault*';
+    $publicToken = 'QwR8VisibleName3321';
+
+    $secretCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+        'name' => 'BUG34 Standard Support Ticket Alpha',
+        'description' => "Confidential notes containing {$secretToken} inside forbidden field.",
+    ]);
+    // Place $publicToken at the START of `name` so both full-text MATCH() and prefix-only LIKE fallback match it.
+    $publicCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+        'name' => "{$publicToken} BUG34 Public Ticket",
+        'description' => 'Routine public details.',
+    ]);
+    $em->createEntity(CaseObj::ENTITY_TYPE, [
+        'name' => 'BUG34 Unrelated Ticket Gamma',
+        'description' => 'Nothing matching here.',
+    ]);
+
+    $searcherName = 'repro_bug34_searcher';
+    $searcherPass = 'Bug34Search!123';
+    reproCreateRegularUserWithRole($setupApp, $searcherName, $searcherPass, [
+        CaseObj::ENTITY_TYPE => ['read' => 'all'],
+    ], [
+        Role::FIELD_FIELD_DATA => (object) [
+            CaseObj::ENTITY_TYPE => (object) [
+                'description' => (object) ['read' => 'no', 'edit' => 'no'],
+            ],
+        ],
+    ]);
+
+    $restoreCfg = reproSetTempConfig($setupApp, [
+        'fullTextSearchDisabled' => false,
+        'globalSearchEntityList' => [CaseObj::ENTITY_TYPE],
+    ]);
+
+    try {
+        $searcherApp = reproBootAuthenticatedApp($applicationParams, $searcherName, $searcherPass);
+        /** @var Acl $searcherAcl */
+        $searcherAcl = $searcherApp->getContainer()->getByClass(Acl::class);
+        $aclSanityOk = !$searcherAcl->checkField(CaseObj::ENTITY_TYPE, 'description')
+            && $searcherAcl->checkField(CaseObj::ENTITY_TYPE, 'name');
+
+        $caseService = $searcherApp->getContainer()->getByClass(ServiceContainer::class)->get(CaseObj::ENTITY_TYPE);
+        /** @var GlobalSearchService $globalSearchService */
+        $globalSearchService = $searcherApp->getInjectableFactory()->create(GlobalSearchService::class);
+
+        $collectIds = static function (iterable $collection): array {
+            $ids = [];
+            foreach ($collection as $entity) {
+                if (is_object($entity) && method_exists($entity, 'getId')) {
+                    $ids[] = (string) $entity->getId();
+                }
+            }
+
+            return $ids;
+        };
+
+        // Positive controls: searching public token in readable `name` must match $publicCase.
+        $posTextIds = $collectIds(
+            $caseService->find(SearchParams::create()->withTextFilter($publicToken))->getCollection()
+        );
+        $posGlobalIds = $collectIds(
+            $globalSearchService->find($publicToken, 0, 20)->getCollection()
+        );
+        $posTextFound = in_array($publicCase->getId(), $posTextIds, true);
+        $posGlobalFound = in_array($publicCase->getId(), $posGlobalIds, true);
+
+        // Vector 1: Standard textFilter (natural language FT) against forbidden Case.description.
+        $vec1Ids = $collectIds(
+            $caseService->find(SearchParams::create()->withTextFilter($secretToken))->getCollection()
+        );
+        $vec1Leaked = in_array($secretCase->getId(), $vec1Ids, true);
+
+        // Vector 2: Forced full-text boolean prefix wildcard (`ft:ZxQ9SecretVault*`).
+        $vec2Ids = $collectIds(
+            $caseService->find(SearchParams::create()->withTextFilter('ft:' . $secretPrefix))->getCollection()
+        );
+        $vec2Leaked = in_array($secretCase->getId(), $vec2Ids, true);
+
+        // Vector 3: GlobalSearch::find() against forbidden Case.description.
+        $vec3Ids = $collectIds(
+            $globalSearchService->find($secretToken, 0, 20)->getCollection()
+        );
+        $vec3Leaked = in_array($secretCase->getId(), $vec3Ids, true);
+    } finally {
+        $restoreCfg();
+    }
+
+    $controlsOk = $aclSanityOk && $posTextFound && $posGlobalFound;
+    $anyLeak = $vec1Leaked || $vec2Leaked || $vec3Leaked;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyLeak) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_34_ID,
+        'status' => $status,
+        'expected' => 'Searching readable Case.name succeeds in both textFilter and GlobalSearch (positive controls), '
+            . 'while searching a secret token stored ONLY in read=no Case.description returns 0 matches across '
+            . 'textFilter, ft: wildcard, and GlobalSearch.',
+        'actual' => sprintf(
+            'controls(aclSanity=%s, posText=%s, posGlobal=%s); '
+            . 'leaks[textFilter=%s, ftWildcard=%s, globalSearch=%s].',
+            $aclSanityOk ? 'YES' : 'NO',
+            $posTextFound ? 'YES' : 'NO',
+            $posGlobalFound ? 'YES' : 'NO',
+            $vec1Leaked ? 'YES' : 'NO',
+            $vec2Leaked ? 'YES' : 'NO',
+            $vec3Leaked ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'aclSanityOk' => $aclSanityOk,
+            'posTextFound' => $posTextFound,
+            'posGlobalFound' => $posGlobalFound,
+            'vec1TextFilterLeaked' => $vec1Leaked,
+            'vec2FtWildcardLeaked' => $vec2Leaked,
+            'vec3GlobalSearchLeaked' => $vec3Leaked,
+            'secretCaseId' => $secretCase->getId(),
+            'publicCaseId' => $publicCase->getId(),
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
 $startedAt = hrtime(true);
 ob_start();
 
@@ -7920,6 +9860,44 @@ try {
             $adminPassword,
         ),
         BUG_26_ID => static fn (): array => runBug26SendAccessInfoOverwritesInactiveOrApiPassword(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_27_ID => static fn (): array => runBug27PasswordChangeLeavesOAuthTokensActive(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_28_ID => static fn (): array => runBug28OAuthRefreshAndDeactivationTokenRetention(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_29_ID => static fn (): array => runBug29PasswordRecoveryAcceptsDeactivatedDisabledExpired(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_30_ID => static fn (): array => runBug30UserSecuritySkipsAdminPasswordAndSuperAdmin2fa(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_31_ID => static fn (): array => runBug31ActivitiesUpcomingCrossUserAclBypass(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_32_ID => static fn (): array => runBug32MergeLinksBypassAclAndPortalCrossTenant(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_33_ID => static fn (): array => runBug33MeetingCallGetAttendeesSwappedAclArgs(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_34_ID => static fn (): array => runBug34FullTextAndGlobalSearchBypassFieldReadAcl(
             $setupApp,
             $applicationParams,
         ),

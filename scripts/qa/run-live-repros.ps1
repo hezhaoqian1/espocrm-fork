@@ -61,7 +61,15 @@ $knownBugIds = @(
     'BUG-23-assignment-notification-deactivated-and-field-acl-leak',
     'BUG-24-mass-email-acl-bypass-and-forbidden-field-exfil',
     'BUG-25-control-followers-portal-skip-cross-tenant-leak',
-    'BUG-26-send-access-info-overwrites-inactive-or-api-password'
+    'BUG-26-send-access-info-overwrites-inactive-or-api-password',
+    'BUG-27-password-change-leaves-oauth-tokens-active',
+    'BUG-28-oauth-refresh-and-deactivation-token-retention',
+    'BUG-29-password-recovery-accepts-deactivated-disabled-expired',
+    'BUG-30-user-security-skips-admin-password-and-superadmin-2fa',
+    'BUG-31-activities-upcoming-cross-user-acl-bypass',
+    'BUG-32-merge-links-bypass-acl-and-portal-cross-tenant',
+    'BUG-33-meeting-call-get-attendees-swapped-acl-args',
+    'BUG-34-fulltext-and-globalsearch-bypass-field-read-acl'
 )
 
 $requestedIds = [System.Collections.Generic.List[string]]::new()
