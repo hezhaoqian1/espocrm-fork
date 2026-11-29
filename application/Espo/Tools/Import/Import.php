@@ -29,13 +29,23 @@
 
 namespace Espo\Tools\Import;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\AssignmentChecker;
+use Espo\Core\Acl\AssignmentChecker\AssignmentCheckerManager;
+use Espo\Core\Acl\AssignmentChecker\Helper as AssignmentCheckerHelper;
+use Espo\Core\Acl\Exceptions\Restricted;
+use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\SystemRestriction;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Currency\ConfigDataProvider as CurrencyConfig;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\PhoneNumber\Sanitizer as PhoneNumberSanitizer;
 use Espo\Core\FieldValidation\Exceptions\ValidationError;
 use Espo\Core\Job\JobSchedulerFactory;
+use Espo\Core\Record\Access\LinkCheck;
+use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Entities\Attachment;
 use Espo\Entities\ImportError;
 use Espo\ORM\Defs\Params\AttributeParam;
@@ -84,12 +94,28 @@ class Import
     public const string FILE_ROLE = 'Import File';
 
     /** @var string[] */
+    private const array SYSTEM_RESTRICTED_ATTRIBUTE_LIST = [
+        Attribute::DELETED,
+        'deleteId',
+        'versionNumber',
+    ];
+
+    /** @var string[] */
+    private const array USER_RESTRICTED_ATTRIBUTE_LIST = [
+        User::FIELD_PASSWORD,
+        'passwordConfirm',
+    ];
+
+    /** @var string[] */
     private array $attributeList = [];
     private Params $params;
 
     private ?string $id = null;
     private ?string $attachmentId = null;
     private ?string $entityType = null;
+    private ?LinkCheck $linkCheck = null;
+    /** @var array<string, AssignmentChecker<Entity>> */
+    private array $customAssignmentCheckerCache = [];
 
     public function __construct(
         private AclManager $aclManager,
@@ -104,7 +130,10 @@ class Import
         private PhoneNumberSanitizer $phoneNumberSanitizer,
         private CurrencyConfig $currencyConfig,
         private SystemRestriction $systemRestriction,
-
+        private AssignmentCheckerManager $assignmentCheckerManager,
+        private AssignmentCheckerHelper $assignmentCheckerHelper,
+        private InjectableFactory $injectableFactory,
+        private SelectBuilderFactory $selectBuilderFactory,
     ) {
         $this->params = Params::create();
     }
@@ -115,6 +144,8 @@ class Import
     public function setUser(User $user): self
     {
         $this->user = $user;
+        $this->linkCheck = null;
+        $this->customAssignmentCheckerCache = [];
 
         return $this;
     }
@@ -430,7 +461,7 @@ class Import
 
         $action = $params->getAction() ?? self::DEFAULT_ACTION;
 
-        if (empty($attributeList)) {
+        if (array_filter($attributeList, fn (string $it): bool => $it !== '') === []) {
             return null;
         }
 
@@ -442,7 +473,11 @@ class Import
 
             if (count($updateBy)) {
                 foreach ($updateBy as $i) {
-                    if (array_key_exists($i, $attributeList)) {
+                    if (
+                        array_key_exists($i, $attributeList) &&
+                        $attributeList[$i] !== '' &&
+                        array_key_exists($i, $row)
+                    ) {
                         $updateByAttributeList[] = $attributeList[$i];
 
                         $whereClause[$attributeList[$i]] = $row[$i];
@@ -510,12 +545,20 @@ class Import
 
         $isNew = $entity->isNew();
 
-        $entity->setMultiple($this->filterValuesMap($params->getDefaultValues()));
+        $failureList = [];
+
+        $defaultValues = $this->filterValuesMap($params->getDefaultValues());
+
+        if (!$isNew) {
+            $this->loadUpdatedLinkMultipleFields($entity, $attributeList, $defaultValues);
+        }
+
+        $this->sanitizeDefaultValues($entity, $defaultValues, $failureList);
+
+        $entity->setMultiple($defaultValues);
 
         // Values are not supposed to be sanitized with the field Sanitizer.
         $valueMap = $this->prepareRowValueMap($attributeList, $row);
-
-        $failureList = [];
 
         foreach ($attributeList as $i => $attribute) {
             if (
@@ -562,6 +605,11 @@ class Import
 
         $this->processForeignNames($attributeList, $entity);
         $this->processForeignFields($attributeList, $entity);
+        $this->syncLinkMultipleIdsFromColumns($entity);
+
+        if ($isNew) {
+            $this->populateDefaultAssignment($entity);
+        }
 
         try {
             $failureList = array_merge(
@@ -577,6 +625,45 @@ class Import
                     import: $import,
                     errorIndex: $errorIndex,
                     failureList: $failureList,
+                );
+
+                return ['isError' => true];
+            }
+
+            if ($isNew && !$this->aclManager->tryCheck($this->user, $entity, Table::ACTION_CREATE)) {
+                $this->createError(
+                    type: ImportError::TYPE_NO_ACCESS,
+                    index: $index,
+                    row: $row,
+                    import: $import,
+                    errorIndex: $errorIndex,
+                );
+
+                return ['isError' => true];
+            }
+
+            if (!$this->checkAssignment($entity)) {
+                $this->createError(
+                    type: ImportError::TYPE_NO_ACCESS,
+                    index: $index,
+                    row: $row,
+                    import: $import,
+                    errorIndex: $errorIndex,
+                );
+
+                return ['isError' => true];
+            }
+
+            try {
+                $this->getLinkCheck()->processFields($entity);
+                $this->checkNonRelationLinkFields($entity);
+            } catch (Forbidden) {
+                $this->createError(
+                    type: ImportError::TYPE_NO_ACCESS,
+                    index: $index,
+                    row: $row,
+                    import: $import,
+                    errorIndex: $errorIndex,
                 );
 
                 return ['isError' => true];
@@ -657,11 +744,15 @@ class Import
         $foreignAttribute = $entity->getAttributeParam($attribute, AttributeParam::FOREIGN);
         $relation = $entity->getAttributeParam($attribute, AttributeParam::RELATION);
 
-        if (!$relation) {
+        if (!$relation || !is_string($foreignAttribute) || $foreignAttribute === '') {
             return;
         }
 
         $idAttribute = $relation . 'Id';
+
+        if (in_array($idAttribute, $this->getEditForbiddenAttributeList(), true)) {
+            return;
+        }
 
         if ($entity->isNew() && $entity->has($idAttribute)) {
             return;
@@ -699,31 +790,68 @@ class Import
             return;
         }
 
+        if (!$this->aclManager->tryCheck($this->user, $foreignEntityType, Table::ACTION_READ)) {
+            return;
+        }
+
+        $foreignForbiddenAttributeList = $this->aclManager->getScopeForbiddenAttributeList(
+            $this->user,
+            $foreignEntityType,
+            Table::ACTION_READ
+        );
+
+        if (in_array($foreignAttribute, $foreignForbiddenAttributeList, true)) {
+            return;
+        }
+
         $where = [$foreignAttribute => $value];
 
         if (
             $foreignAttribute === 'name' &&
             $this->getFieldType($foreignEntityType, $foreignAttribute) === FieldType::PERSON_NAME
         ) {
+            if (!is_string($value)) {
+                return;
+            }
+
             $where = $this->parsePersonName($value, $this->params->getPersonNameFormat() ?? '');
+        }
+
+        foreach (array_keys($where) as $whereAttribute) {
+            if (in_array($whereAttribute, $foreignForbiddenAttributeList, true)) {
+                return;
+            }
+        }
+
+        try {
+            $query = $this->selectBuilderFactory
+                ->create()
+                ->forUser($this->user)
+                ->from($foreignEntityType)
+                ->withAccessControlFilter()
+                ->build();
+        } catch (Forbidden) {
+            return;
         }
 
         $found = $this->entityManager
             ->getRDBRepository($foreignEntityType)
-            ->select([Attribute::ID, $foreignAttribute])
+            ->clone($query)
+            ->select([Attribute::ID])
             ->where($where)
             ->findOne();
 
-        if ($found) {
-            $entity->set($idAttribute, $found->getId());
-            //$entity->set($relation . 'Name', $found->get($foreignAttribute));
-
-            //return;
+        if (!$found) {
+            return;
         }
 
-        //if (!in_array($foreignEntityType, ['User', 'Team'])) {
-            // @todo Create related record with name $name and relate.
-        //}
+        $fullFound = $this->entityManager->getEntityById($foreignEntityType, $found->getId());
+
+        if (!$fullFound || !$this->aclManager->tryCheck($this->user, $fullFound, Table::ACTION_READ)) {
+            return;
+        }
+
+        $entity->set($idAttribute, $found->getId());
     }
 
     /**
@@ -1354,9 +1482,15 @@ class Import
         $lastNameAttribute = 'last' . ucfirst($attribute);
         $middleNameAttribute = 'middle' . ucfirst($attribute);
 
+        $forbiddenAttributeList = $this->getEditForbiddenAttributeList();
+
         $personNameData = $this->parsePersonName($value, $params->getPersonNameFormat() ?? '');
 
-        if (!$entity->get($firstNameAttribute) && isset($personNameData['firstName'])) {
+        if (
+            !in_array($firstNameAttribute, $forbiddenAttributeList, true) &&
+            !$entity->get($firstNameAttribute) &&
+            isset($personNameData['firstName'])
+        ) {
             $personNameData['firstName'] = $this->prepareAttributeValue(
                 $entity,
                 $firstNameAttribute,
@@ -1366,7 +1500,10 @@ class Import
             $entity->set($firstNameAttribute, $personNameData['firstName']);
         }
 
-        if (!$entity->get($lastNameAttribute)) {
+        if (
+            !in_array($lastNameAttribute, $forbiddenAttributeList, true) &&
+            !$entity->get($lastNameAttribute)
+        ) {
             $personNameData['lastName'] = $this->prepareAttributeValue(
                 $entity,
                 $lastNameAttribute,
@@ -1376,7 +1513,11 @@ class Import
             $entity->set($lastNameAttribute, $personNameData['lastName']);
         }
 
-        if (!$entity->get($middleNameAttribute) && isset($personNameData['middleName'])) {
+        if (
+            !in_array($middleNameAttribute, $forbiddenAttributeList, true) &&
+            !$entity->get($middleNameAttribute) &&
+            isset($personNameData['middleName'])
+        ) {
             $personNameData['middleName'] = $this->prepareAttributeValue(
                 $entity,
                 $middleNameAttribute,
@@ -1429,6 +1570,15 @@ class Import
     ): bool {
 
         assert(is_string($this->entityType));
+
+        $forbiddenAttributeList = $this->getEditForbiddenAttributeList();
+
+        if (
+            in_array('phoneNumber', $forbiddenAttributeList, true) ||
+            in_array('phoneNumberData', $forbiddenAttributeList, true)
+        ) {
+            return false;
+        }
 
         $phoneFieldList = [];
 
@@ -1484,13 +1634,19 @@ class Import
         stdClass $valueMap,
     ): void {
 
+        $forbiddenAttributeList = $this->getEditForbiddenAttributeList();
+
         if (
-            str_starts_with($attribute, 'emailAddress') && $attribute !== 'emailAddress' &&
+            in_array('emailAddress', $forbiddenAttributeList, true) ||
+            in_array('emailAddressData', $forbiddenAttributeList, true)
+        ) {
+            return;
+        }
+
+        if (
+            $this->isSyntheticEmailMultiAttribute($attribute) &&
             $entity->hasAttribute('emailAddress') &&
             $entity->hasAttribute('emailAddressData') &&
-            is_numeric(substr($attribute, 12)) &&
-            intval(substr($attribute, 12)) >= 2 &&
-            intval(substr($attribute, 12)) <= 4 &&
             !empty($value)
         ) {
             $emailAddressData = $entity->get('emailAddressData');
@@ -1524,16 +1680,27 @@ class Import
         ImportEntity $import,
         $row,
         int $index,
-        int $errorIndex,
+        int &$errorIndex,
     ): void {
 
         $noAccess = false;
 
         if (
             $entity instanceof User &&
-            $entity->getType() === User::TYPE_SUPER_ADMIN
+            (
+                in_array($entity->getType(), [User::TYPE_SUPER_ADMIN, User::TYPE_SYSTEM], true) ||
+                in_array($entity->getFetched(User::ATTR_TYPE), [User::TYPE_SUPER_ADMIN, User::TYPE_SYSTEM], true)
+            )
         ) {
             $noAccess = true;
+        }
+
+        if (!$noAccess) {
+            try {
+                $this->systemRestriction->assertUpdate($entity);
+            } catch (Restricted) {
+                $noAccess = true;
+            }
         }
 
         if (!$noAccess) {
@@ -1551,8 +1718,323 @@ class Import
         throw new Forbidden();
     }
 
+    private function populateDefaultAssignment(CoreEntity $entity): void
+    {
+        if ($this->user->isPortal() || $this->user->isApi()) {
+            return;
+        }
+
+        $entityType = $entity->getEntityType();
+        $assignmentPermission = $this->aclManager->getPermissionLevel($this->user, Permission::ASSIGNMENT);
+
+        if ($this->assignmentCheckerHelper->hasAssignedUsersField($entityType)) {
+            $assignedUsersIds = $entity->get(Field::ASSIGNED_USERS . 'Ids');
+
+            if (
+                (
+                    $assignmentPermission === Table::LEVEL_NO ||
+                    !$this->aclManager->checkField($this->user, $entityType, Field::ASSIGNED_USERS, Table::ACTION_EDIT)
+                ) &&
+                ($assignedUsersIds === null || $assignedUsersIds === [])
+            ) {
+                $entity->set(Field::ASSIGNED_USERS . 'Ids', [$this->user->getId()]);
+            }
+        } else if ($this->assignmentCheckerHelper->hasAssignedUserField($entityType)) {
+            if (
+                (
+                    $assignmentPermission === Table::LEVEL_NO ||
+                    !$this->aclManager->checkField($this->user, $entityType, Field::ASSIGNED_USER, Table::ACTION_EDIT)
+                ) &&
+                !$entity->get(Field::ASSIGNED_USER . 'Id') &&
+                !$entity->get(Field::ASSIGNED_USER . 'Name')
+            ) {
+                $entity->set(Field::ASSIGNED_USER . 'Id', $this->user->getId());
+            }
+        }
+
+        $defaultTeam = $this->user->getDefaultTeam();
+
+        if (
+            $defaultTeam &&
+            $entity->hasLinkMultipleField(Field::TEAMS) &&
+            in_array($defaultTeam->getId(), $this->user->getTeamIdList(), true)
+        ) {
+            $teamsIds = $entity->get(Field::TEAMS . 'Ids');
+
+            if (
+                ($teamsIds === null || $teamsIds === []) &&
+                (
+                    $assignmentPermission === Table::LEVEL_NO ||
+                    !$this->aclManager->checkField($this->user, $entityType, Field::TEAMS, Table::ACTION_EDIT)
+                )
+            ) {
+                $entity->setLinkMultipleIdList(Field::TEAMS, [$defaultTeam->getId()]);
+            }
+        }
+    }
+
+    private function checkAssignment(CoreEntity $entity): bool
+    {
+        $entityType = $entity->getEntityType();
+
+        /** @var ?class-string<AssignmentChecker<Entity>> $className */
+        $className = $this->metadata->get(['aclDefs', $entityType, 'assignmentCheckerClassName']);
+
+        if (!$className) {
+            return $this->assignmentCheckerManager->check($this->user, $entity);
+        }
+
+        if (!array_key_exists($entityType, $this->customAssignmentCheckerCache)) {
+            $this->customAssignmentCheckerCache[$entityType] = $this->injectableFactory->createWithBinding(
+                $className,
+                BindingContainerBuilder::create()
+                    ->bindInstance(Acl::class, $this->aclManager->createUserAcl($this->user))
+                    ->bindInstance(User::class, $this->user)
+                    ->build()
+            );
+        }
+
+        return $this->customAssignmentCheckerCache[$entityType]->check($this->user, $entity);
+    }
+
     /**
      * @param string[] $attributeList
+     */
+    private function loadUpdatedLinkMultipleFields(
+        CoreEntity $entity,
+        array $attributeList,
+        stdClass $defaultValues,
+    ): void {
+
+        $candidateList = array_unique(array_merge(
+            $attributeList,
+            array_keys(get_object_vars($defaultValues)),
+        ));
+
+        foreach ($candidateList as $attribute) {
+            if ($attribute === '') {
+                continue;
+            }
+
+            $field = null;
+
+            if (str_ends_with($attribute, 'Ids')) {
+                $field = substr($attribute, 0, -3);
+            } else if (str_ends_with($attribute, 'Columns')) {
+                $field = substr($attribute, 0, -7);
+            }
+
+            if ($field === null || $field === '' || !$entity->hasLinkMultipleField($field)) {
+                continue;
+            }
+
+            $idsAttribute = $field . 'Ids';
+
+            if (!$entity->hasFetched($idsAttribute)) {
+                $entity->loadLinkMultipleField($field);
+            }
+        }
+    }
+
+    private function syncLinkMultipleIdsFromColumns(CoreEntity $entity): void
+    {
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entity->getEntityType());
+
+        foreach ($entityDefs->getFieldList() as $fieldDefs) {
+            if ($fieldDefs->getType() !== FieldType::LINK_MULTIPLE) {
+                continue;
+            }
+
+            $field = $fieldDefs->getName();
+            $idsAttribute = $field . 'Ids';
+            $columnsAttribute = $field . 'Columns';
+
+            if (
+                !$entityDefs->hasAttribute($idsAttribute) ||
+                !$entityDefs->hasAttribute($columnsAttribute) ||
+                !$entity->isAttributeChanged($columnsAttribute) ||
+                $entity->isAttributeChanged($idsAttribute)
+            ) {
+                continue;
+            }
+
+            $columns = $entity->get($columnsAttribute);
+
+            if (!$columns instanceof stdClass) {
+                continue;
+            }
+
+            $columnIds = array_map(
+                static fn (int|string $key): string => (string) $key,
+                array_keys(get_object_vars($columns))
+            );
+
+            if ($columnIds === []) {
+                continue;
+            }
+
+            $existingIds = $entity->getFetched($idsAttribute);
+            $mergedIds = array_values(array_unique(array_merge(
+                is_array($existingIds) ? $existingIds : [],
+                $columnIds
+            )));
+
+            $entity->set($idsAttribute, $mergedIds);
+        }
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function checkNonRelationLinkFields(CoreEntity $entity): void
+    {
+        $entityType = $entity->getEntityType();
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        foreach ($entityDefs->getFieldList() as $fieldDefs) {
+            if ($fieldDefs->getType() !== FieldType::LINK) {
+                continue;
+            }
+
+            $fieldName = $fieldDefs->getName();
+
+            if ($entityDefs->hasRelation($fieldName)) {
+                continue;
+            }
+
+            $idAttribute = $fieldName . 'Id';
+
+            if (!$entityDefs->hasAttribute($idAttribute) || !$entity->isAttributeChanged($idAttribute)) {
+                continue;
+            }
+
+            $id = $entity->get($idAttribute);
+
+            if ($id === null || $id === '') {
+                continue;
+            }
+
+            if (!is_string($id)) {
+                throw new Forbidden("Invalid link ID for '$fieldName'.");
+            }
+
+            if ($fieldDefs->getParam('importDisabled')) {
+                throw new Forbidden("Field '$fieldName' is disabled for import.");
+            }
+
+            $foreignEntityType = $fieldDefs->getParam('entity');
+
+            if (!is_string($foreignEntityType) || $foreignEntityType === '') {
+                continue;
+            }
+
+            if (
+                $fieldName === 'targetList' &&
+                $entityDefs->hasRelation('targetLists') &&
+                (
+                    !$this->aclManager->checkField($this->user, $entityType, 'targetLists', Table::ACTION_EDIT) ||
+                    !$this->aclManager->checkLink($this->user, $entityType, 'targetLists', Table::ACTION_EDIT)
+                )
+            ) {
+                throw new Forbidden("No edit access to 'targetLists'.");
+            }
+
+            $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $id);
+
+            if (!$foreignEntity || !$this->aclManager->tryCheck($this->user, $foreignEntity, Table::ACTION_READ)) {
+                throw new Forbidden("No access to foreign record for '$fieldName'.");
+            }
+        }
+    }
+
+    private function isSyntheticEmailMultiAttribute(string $attribute): bool
+    {
+        return str_starts_with($attribute, 'emailAddress') &&
+            $attribute !== 'emailAddress' &&
+            is_numeric(substr($attribute, 12)) &&
+            intval(substr($attribute, 12)) >= 2 &&
+            intval(substr($attribute, 12)) <= 4;
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getSyntheticPhoneMultiAttributeList(string $entityType): array
+    {
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        if (
+            !$entityDefs->hasAttribute('phoneNumber') ||
+            $entityDefs->getAttribute('phoneNumber')->getParam('fieldType') !== FieldType::PHONE
+        ) {
+            return [];
+        }
+
+        $typeList = $this->metadata->get(['entityDefs', $entityType, 'fields', 'phoneNumber', 'typeList']) ?? [];
+        $list = [];
+
+        foreach ($typeList as $type) {
+            if (is_string($type)) {
+                $list[] = 'phoneNumber' . str_replace(' ', '_', ucfirst($type));
+            }
+        }
+
+        return $list;
+    }
+
+    /**
+     * @param Failure[] $failureList
+     */
+    private function sanitizeDefaultValues(CoreEntity $entity, stdClass $values, array &$failureList): void
+    {
+        $stringRequiredTypes = [
+            AttributeType::FOREIGN_ID,
+            AttributeType::FOREIGN_TYPE,
+            AttributeType::DATE,
+            AttributeType::DATETIME,
+        ];
+
+        foreach (get_object_vars($values) as $attribute => $value) {
+            if ($value === null || !$entity->hasAttribute($attribute)) {
+                continue;
+            }
+
+            $type = $entity->getAttributeType($attribute);
+
+            if (in_array($type, $stringRequiredTypes, true) && !is_string($value)) {
+                unset($values->$attribute);
+
+                $field = $attribute;
+
+                if ($type === AttributeType::FOREIGN_ID && str_ends_with($attribute, 'Id')) {
+                    $field = substr($attribute, 0, -2);
+                } else if ($type === AttributeType::FOREIGN_TYPE && str_ends_with($attribute, 'Type')) {
+                    $field = substr($attribute, 0, -4);
+                }
+
+                $failureList[] = new Failure($entity->getEntityType(), $field, 'valid');
+            }
+        }
+    }
+
+    private function getLinkCheck(): LinkCheck
+    {
+        if (!$this->linkCheck) {
+            $this->linkCheck = $this->injectableFactory->createWithBinding(
+                LinkCheck::class,
+                BindingContainerBuilder::create()
+                    ->bindInstance(Acl::class, $this->aclManager->createUserAcl($this->user))
+                    ->bindInstance(User::class, $this->user)
+                    ->build()
+            );
+        }
+
+        return $this->linkCheck;
+    }
+
+    /**
+     * @param array<int|string, mixed> $attributeList
+     * @param-out string[] $attributeList
      * @throws Forbidden
      */
     private function applyAcl(array &$attributeList): void
@@ -1561,11 +2043,51 @@ class Import
 
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
 
-        $forbiddenAttributeList =
-            $this->aclManager->getScopeForbiddenAttributeList($this->user, $entityType, Table::ACTION_EDIT);
+        $forbiddenAttributeList = $this->getEditForbiddenAttributeList();
+
+        $emailForbidden =
+            in_array('emailAddress', $forbiddenAttributeList, true) ||
+            in_array('emailAddressData', $forbiddenAttributeList, true);
+
+        $phoneForbidden =
+            in_array('phoneNumber', $forbiddenAttributeList, true) ||
+            in_array('phoneNumberData', $forbiddenAttributeList, true);
+
+        $phoneMultiAttributeList = $phoneForbidden ?
+            $this->getSyntheticPhoneMultiAttributeList($entityType) :
+            [];
+
+        /** @var string[] $sanitizedAttributeList */
+        $sanitizedAttributeList = [];
 
         foreach ($attributeList as $k => $attribute) {
-            if (!in_array($attribute, $forbiddenAttributeList)) {
+            if (!is_string($attribute)) {
+                $sanitizedAttributeList[$k] = '';
+
+                continue;
+            }
+
+            if (in_array($attribute, self::SYSTEM_RESTRICTED_ATTRIBUTE_LIST, true)) {
+                $sanitizedAttributeList[$k] = '';
+
+                continue;
+            }
+
+            if ($emailForbidden && $this->isSyntheticEmailMultiAttribute($attribute)) {
+                $sanitizedAttributeList[$k] = '';
+
+                continue;
+            }
+
+            if ($phoneForbidden && in_array($attribute, $phoneMultiAttributeList, true)) {
+                $sanitizedAttributeList[$k] = '';
+
+                continue;
+            }
+
+            if (!in_array($attribute, $forbiddenAttributeList, true)) {
+                $sanitizedAttributeList[$k] = $attribute;
+
                 continue;
             }
 
@@ -1576,11 +2098,15 @@ class Import
                 $entityDefs->tryGetField($attribute)?->getParam('relateOnImport') &&
                 $this->aclManager->checkField($this->user, $entityType, $attribute)
             ) {
+                $sanitizedAttributeList[$k] = $attribute;
+
                 continue;
             }
 
-            unset($attributeList[$k]);
+            $sanitizedAttributeList[$k] = '';
         }
+
+        $attributeList = $sanitizedAttributeList;
 
         if ($entityType === User::ENTITY_TYPE) {
             $this->unsetUserAttributeList($attributeList);
@@ -1622,12 +2148,10 @@ class Import
      */
     private function unsetUserAttributeList(array &$attributeList): void
     {
-        $restrictedAttributes = [
-            User::FIELD_PASSWORD,
-        ];
-
-        foreach ($restrictedAttributes as $attribute) {
-            unset($attributeList[$attribute]);
+        foreach ($attributeList as $k => $attribute) {
+            if (in_array($attribute, self::USER_RESTRICTED_ATTRIBUTE_LIST, true)) {
+                $attributeList[$k] = '';
+            }
         }
     }
 
@@ -1638,7 +2162,10 @@ class Import
         $output = (object) [];
 
         foreach (get_object_vars($values) as $attribute => $value) {
-            if (in_array($attribute, $forbiddenAttributeList)) {
+            if (
+                $attribute === Attribute::ID ||
+                in_array($attribute, $forbiddenAttributeList, true)
+            ) {
                 continue;
             }
 
@@ -1655,7 +2182,29 @@ class Import
     {
         $entityType = $this->entityType ?? throw new LogicException();
 
-        return $this->aclManager->getScopeForbiddenAttributeList($this->user, $entityType, Table::ACTION_EDIT);
+        $list = array_merge(
+            $this->aclManager->getScopeForbiddenAttributeList($this->user, $entityType, Table::ACTION_EDIT),
+            self::SYSTEM_RESTRICTED_ATTRIBUTE_LIST,
+        );
+
+        if ($entityType === User::ENTITY_TYPE) {
+            $list = array_merge($list, self::USER_RESTRICTED_ATTRIBUTE_LIST);
+        }
+
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+
+        foreach ($entityDefs->getFieldList() as $fieldDefs) {
+            if (
+                $fieldDefs->getType() === FieldType::LINK &&
+                $fieldDefs->getParam('importDisabled') &&
+                !$entityDefs->hasRelation($fieldDefs->getName())
+            ) {
+                $list[] = $fieldDefs->getName() . 'Id';
+                $list[] = $fieldDefs->getName() . 'Name';
+            }
+        }
+
+        return $list;
     }
 
     /**
