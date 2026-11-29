@@ -113,6 +113,7 @@ class SendService
      * @params ?User $user A user from what to send.
      *
      * @throws BadRequest If not valid.
+     * @throws Forbidden If sender is not allowed to use the from address.
      * @throws SendingError On error while sending.
      * @throws NoSmtp No SMTP settings.
      * @throws Error An error.
@@ -128,7 +129,10 @@ class SendService
         if (!$this->fieldValidationManager->check($entity, 'to', 'required')) {
             $entity->setStatus(Email::STATUS_DRAFT);
 
-            $this->entityManager->saveEntity($entity, [SaveOption::SILENT => true]);
+            $this->entityManager->saveEntity($entity, [
+                SaveOption::SILENT => true,
+                SaveOption::SKIP_MODIFIED_BY => true,
+            ]);
 
             throw new BadRequest("Empty To address.");
         }
@@ -162,11 +166,15 @@ class SendService
         $fromAddress = strtolower($originalFromAddress);
 
         $isUserAddress = in_array($fromAddress, $userAddressList);
-        $isSystemAddress = $fromAddress === strtolower($systemFromAddress ?? '');
+        $isSystemAddress =
+            $systemFromAddress !== null &&
+            $systemFromAddress !== '' &&
+            $fromAddress === strtolower($systemFromAddress);
 
         $smtpParams = null;
         $personalAccount = null;
         $groupAccount = null;
+        $hasAuthorizedSharedAccount = false;
         $params = SenderParams::create();
 
         if ($user && $isUserAddress) {
@@ -178,7 +186,8 @@ class SendService
         }
 
         if (!$smtpParams) {
-            [$smtpParams, $groupAccount] = $this->getGroupAccount($user, $originalFromAddress);
+            [$smtpParams, $groupAccount, $hasAuthorizedSharedAccount] =
+                $this->getGroupAccount($user, $originalFromAddress);
 
             if ($smtpParams) {
                 $sender->withSmtpParams($smtpParams);
@@ -196,6 +205,22 @@ class SendService
             }
 
             throw new NoSmtp("No SMTP params for $fromAddress.");
+        }
+
+        if (
+            !$smtpParams &&
+            $user &&
+            !$user->isEffectiveAdmin() &&
+            !$isUserAddress &&
+            !$isSystemAddress
+        ) {
+            $this->revertSendingToDraft($entity);
+
+            if ($hasAuthorizedSharedAccount) {
+                throw new NoSmtp("No SMTP params for $fromAddress.");
+            }
+
+            throw new Forbidden("Not allowed 'from' address.");
         }
 
         if (
@@ -239,7 +264,10 @@ class SendService
         } catch (Exception $e) {
             $entity->setStatus(Email::STATUS_DRAFT);
 
-            $this->entityManager->saveEntity($entity, [SaveOption::SILENT => true]);
+            $this->entityManager->saveEntity($entity, [
+                SaveOption::SILENT => true,
+                SaveOption::SKIP_MODIFIED_BY => true,
+            ]);
 
             $this->log->error("Email sending error.", ['exception' => $e]);
 
@@ -383,8 +411,22 @@ class SendService
         return [$smtpParams, $personalAccount];
     }
 
+    private function revertSendingToDraft(Email $entity): void
+    {
+        if ($entity->getStatus() !== Email::STATUS_SENDING || $entity->isNew()) {
+            return;
+        }
+
+        $entity->setStatus(Email::STATUS_DRAFT);
+
+        $this->entityManager->saveEntity($entity, [
+            SaveOption::SILENT => true,
+            SaveOption::SKIP_MODIFIED_BY => true,
+        ]);
+    }
+
     /**
-     * @return array{?SmtpParams, ?Account}
+     * @return array{?SmtpParams, ?Account, bool}
      */
     private function getGroupAccount(?User $user, string $emailAddress): array
     {
@@ -393,16 +435,16 @@ class SendService
             $this->accountProvider->getGroup($emailAddress);
 
         if (!$groupAccount) {
-            return [null, null];
+            return [null, null, false];
         }
 
         $smtpParams = $groupAccount->getSmtpParams();
 
         if (!$smtpParams) {
-            return [null, null];
+            return [null, null, $user !== null];
         }
 
-        return [$smtpParams, $groupAccount];
+        return [$smtpParams, $groupAccount, $user !== null];
     }
 
     /**

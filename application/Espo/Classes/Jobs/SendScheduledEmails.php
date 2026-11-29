@@ -41,6 +41,7 @@ use Espo\Core\Job\JobDataLess;
 use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Language;
 use Espo\Core\Utils\Log;
@@ -218,12 +219,14 @@ class SendScheduledEmails implements JobDataLess
             return;
         }
 
+        $notificationUserId = $this->resolveNotificationUserId($email);
+
         $email->setFetched('status', $persistedStatus);
         $email->setStatus(Email::STATUS_DRAFT);
         $email->setSendAt(null);
-        $this->entityManager->saveEntity($email);
+        $this->entityManager->saveEntity($email, [SaveOption::SKIP_MODIFIED_BY => true]);
 
-        if (!$email->getCreatedBy()) {
+        if (!$notificationUserId) {
             return;
         }
 
@@ -234,7 +237,7 @@ class SendScheduledEmails implements JobDataLess
 
         $notification
             ->setType(Notification::TYPE_MESSAGE)
-            ->setUserId($email->getCreatedBy()->getId())
+            ->setUserId($notificationUserId)
             ->setMessage($message);
 
         $this->entityManager->saveEntity($notification);
@@ -245,20 +248,95 @@ class SendScheduledEmails implements JobDataLess
         return rtrim($this->applicationConfig->getSiteUrl(), '/') . '/#Email/view/' . $email->getId();
     }
 
-    private function getUser(Email $email): User
+    private function findUserWithDeleted(string $userId): ?User
     {
-        if (!$email->getCreatedBy()) {
-            throw new RuntimeException("No createdBy in email.");
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(User::ENTITY_TYPE)
+            ->withDeleted()
+            ->where([Attribute::ID => $userId])
+            ->build();
+
+        return $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->clone($query)
+            ->findOne();
+    }
+
+    private function resolveNotificationUserId(Email $email): ?string
+    {
+        $modifiedById = $email->get('modifiedById');
+
+        if (is_string($modifiedById) && $modifiedById !== '') {
+            $modifiedUser = $this->findUserWithDeleted($modifiedById);
+
+            if (!$modifiedUser || $modifiedUser->get(Attribute::DELETED)) {
+                return null;
+            }
+
+            if (!$modifiedUser->isSystem()) {
+                return $modifiedById;
+            }
         }
 
-        $userId = $email->getCreatedBy()->getId();
+        $createdById = $email->getCreatedBy()?->getId();
 
-        $user = $this->entityManager
+        if ($createdById === null || $createdById === '') {
+            return null;
+        }
+
+        $createdUser = $this->entityManager
             ->getRDBRepositoryByClass(User::class)
-            ->getById($userId);
+            ->getById($createdById);
+
+        if (!$createdUser || $createdUser->isSystem()) {
+            return null;
+        }
+
+        return $createdById;
+    }
+
+    private function getUser(Email $email): User
+    {
+        $user = null;
+        $userId = null;
+
+        $modifiedById = $email->get('modifiedById');
+
+        if (is_string($modifiedById) && $modifiedById !== '') {
+            $modifiedUser = $this->findUserWithDeleted($modifiedById);
+
+            if (!$modifiedUser) {
+                throw new RuntimeException("User $modifiedById not found.");
+            }
+
+            $isDeleted = (bool) $modifiedUser->get(Attribute::DELETED);
+
+            if (!$modifiedUser->isSystem() || $isDeleted) {
+                if ($isDeleted) {
+                    throw new RuntimeException("User $modifiedById not found.");
+                }
+
+                $user = $modifiedUser;
+                $userId = $modifiedById;
+            }
+        }
 
         if (!$user) {
-            throw new RuntimeException("User $userId not found.");
+            if (!$email->getCreatedBy()) {
+                throw new RuntimeException("No createdBy in email.");
+            }
+
+            $userId = $email->getCreatedBy()->getId();
+
+            $user = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->getById($userId);
+
+            if (!$user) {
+                throw new RuntimeException("User $userId not found.");
+            }
         }
 
         if (!$user->isActive()) {

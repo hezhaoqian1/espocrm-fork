@@ -33,6 +33,7 @@ use Espo\Classes\Jobs\SendScheduledEmails;
 use Espo\Core\Acl\Table;
 use Espo\Core\Binding\BindingContainer;
 use Espo\Core\Exceptions\Error as EspoError;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Htmlizer\HtmlizerFactory;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Job\Job\Data as JobData;
@@ -46,9 +47,13 @@ use Espo\Core\Mail\EmailSender;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Mail\Sender as MailSender;
 use Espo\Core\Mail\SenderParams;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Portal\Acl as PortalAcl;
 use Espo\Core\Portal\Utils\Language as PortalLanguage;
+use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
+use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Config\ConfigWriter;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAccount;
@@ -393,14 +398,14 @@ class JobTest extends BaseTestCase
             'parentType' => Account::ENTITY_TYPE,
             'parentId' => $secretAccount->getId(),
         ]);
-        $em->saveEntity($emailActive);
+        $em->saveEntity($emailActive, [SaveOption::SKIP_MODIFIED_BY => true]);
         $emailCreateOnly = $makeDraft($createOnlyUser, 'CreateOnly Own Draft');
         $emailInactive = $makeDraft($deactivatedUser, 'Inactive Scheduled Email');
         $emailPortal = $makeDraft($portalUser, 'Portal Scheduled Email');
         $emailNoCreate = $makeDraft($noCreateUser, 'NoCreate Scheduled Email');
         $emailCancelled = $makeDraft($activeUser, 'Cancelled Mid-Batch Email');
         $emailCancelled->set('sendAt', gmdate('Y-m-d H:i:s', time() - 60));
-        $em->saveEntity($emailCancelled);
+        $em->saveEntity($emailCancelled, [SaveOption::SKIP_MODIFIED_BY => true]);
 
         // Run under genuine system background user context.
         $this->authenticate(null);
@@ -525,7 +530,7 @@ class JobTest extends BaseTestCase
             'parentType' => Account::ENTITY_TYPE,
             'parentId' => $readableAccount->getId(),
         ]);
-        $em->saveEntity($emailPostSmtpFail);
+        $em->saveEntity($emailPostSmtpFail, [SaveOption::SKIP_MODIFIED_BY => true]);
 
         $postSmtpSender = $this->createMock(MailSender::class);
         $postSmtpSender->method('withSmtpParams')->willReturnSelf();
@@ -1106,6 +1111,326 @@ class JobTest extends BaseTestCase
             'AUDIT_ADMIN_VISIBLE_ROLE',
             $regularHtml,
             'A5: Non-admin Htmlizer must still block TYPE_ONLY_ADMIN links like User.roles.'
+        );
+    }
+
+    public function testScheduledEmailModifiedBySpoofAndCheckFromAddressAndSendServiceHardening(): void
+    {
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+        $configWriter->set('outboundEmailFromAddress', 'noreply@example.test');
+        $configWriter->set('outboundEmailIsShared', true);
+        $configWriter->set('smtpServer', 'smtp.example.test');
+        $configWriter->set('siteUrl', 'https://crm.example.test');
+        $configWriter->save();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+
+        $adminUser = $this->createUser([
+            'userName' => 'sched_hijack_admin',
+            'type' => User::TYPE_ADMIN,
+            'emailAddress' => 'admin-private@example.test',
+        ], []);
+
+        $lowPrivNoCreate = $this->createUser([
+            'userName' => 'sched_hijack_nocreate',
+            'emailAddress' => 'low-nocreate@example.test',
+        ], [
+            Role::FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $lowPrivWithImport = $this->createUser([
+            'userName' => 'sched_hijack_import',
+            'emailAddress' => 'low-import@example.test',
+        ], [
+            Role::FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                'Import' => true,
+            ],
+        ]);
+
+        $lowPrivStandard = $this->createUser([
+            'userName' => 'sched_hijack_std',
+            'emailAddress' => 'low-std@example.test',
+        ], [
+            Role::FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $deletedModifier = $this->createUser([
+            'userName' => 'sched_hijack_deleted_mod',
+            'emailAddress' => 'deleted-mod@example.test',
+        ], [
+            Role::FIELD_DATA => [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+        $em->removeEntity($deletedModifier);
+
+        $pastSendAt = gmdate('Y-m-d H:i:s', time() - 180);
+
+        // 1a. Admin created draft, then lowPrivNoCreate modified & scheduled it -> must NOT send as admin!
+        $hijackedNoCreate = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Hijacked Draft NoCreate',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'victim1@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $hijackedNoCreate->set('sendAt', $pastSendAt);
+        $em->saveEntity($hijackedNoCreate, [
+            SaveOption::MODIFIED_BY_ID => $lowPrivNoCreate->getId(),
+        ]);
+        $this->assertSame($lowPrivNoCreate->getId(), $hijackedNoCreate->get('modifiedById'));
+
+        // 1b. Admin created draft with admin's private from, lowPrivStandard modified & scheduled it ->
+        // must NOT send as admin or spoof admin-private@example.test via shared system SMTP!
+        $hijackedSpoofFrom = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Hijacked Draft Spoof From',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'admin-private@example.test',
+            'to' => 'victim2@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $hijackedSpoofFrom->set('sendAt', $pastSendAt);
+        $em->saveEntity($hijackedSpoofFrom, [
+            SaveOption::MODIFIED_BY_ID => $lowPrivStandard->getId(),
+        ]);
+        $this->assertSame($lowPrivStandard->getId(), $hijackedSpoofFrom->get('modifiedById'));
+
+        // 1c. Admin created draft, deleted human user modified it -> must NOT fall back to admin createdById!
+        $hijackedDeletedMod = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Hijacked Draft Deleted Modifier',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'victim3@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $hijackedDeletedMod->set('sendAt', $pastSendAt);
+        $em->saveEntity($hijackedDeletedMod, [
+            SaveOption::MODIFIED_BY_ID => $deletedModifier->getId(),
+        ]);
+        $this->assertSame($deletedModifier->getId(), $hijackedDeletedMod->get('modifiedById'));
+
+        // 1d. Positive control: lowPrivStandard created draft, system touched modifiedById -> must fall back to creator & send!
+        $systemTouchedValid = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'System Touched Valid Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'low-std@example.test',
+            'to' => 'legit@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $lowPrivStandard->getId(),
+        ]);
+        $systemTouchedValid->set('sendAt', $pastSendAt);
+        $em->saveEntity($systemTouchedValid, [
+            SaveOption::MODIFIED_BY_ID => 'system',
+        ]);
+        $this->assertSame('system', $systemTouchedValid->get('modifiedById'));
+
+        // Run SendScheduledEmails under genuine system background user context.
+        $this->authenticate(null);
+        $sentIds = [];
+        $mailSender = $this->createMock(MailSender::class);
+        $mailSender->method('withSmtpParams')->willReturnSelf();
+        $mailSender->method('withParams')->willReturnSelf();
+        $mailSender->method('withMessageContainer')->willReturnSelf();
+        $mailSender->method('send')->willReturnCallback(
+            static function (Email $email) use (&$sentIds): void {
+                $sentIds[] = $email->getId();
+                $email->setStatus(Email::STATUS_SENT);
+                $email->setSendAt(null);
+            }
+        );
+        $emailSender = $this->createMock(EmailSender::class);
+        $emailSender->method('create')->willReturn($mailSender);
+
+        $realFactory = $this->getInjectableFactory();
+        $factoryProxy = $this->createMock(InjectableFactory::class);
+        $factoryProxy->method('createWithBinding')->willReturnCallback(
+            static fn (string $className, BindingContainer $binding): object =>
+                $realFactory->createWith($className, ['emailSender' => $emailSender], $binding)
+        );
+
+        $realFactory->createWith(SendScheduledEmails::class, [
+            'injectableFactory' => $factoryProxy,
+        ])->run();
+
+        $em = $this->getEntityManager();
+        $em->refreshEntity($hijackedNoCreate);
+        $em->refreshEntity($hijackedSpoofFrom);
+        $em->refreshEntity($hijackedDeletedMod);
+        $em->refreshEntity($systemTouchedValid);
+
+        $this->assertSame(
+            [$systemTouchedValid->getId()],
+            $sentIds,
+            'SendScheduledEmails must authorize non-system modifiedById (blocking no-create, spoofed-from, and deleted modifiers) while falling back to createdById for system modifier.'
+        );
+
+        $this->assertSame(Email::STATUS_DRAFT, $hijackedNoCreate->getStatus());
+        $this->assertNull($hijackedNoCreate->getSendAt());
+        $this->assertSame(
+            $lowPrivNoCreate->getId(),
+            $hijackedNoCreate->get('modifiedById'),
+            'processFail() must preserve human modifiedById rather than overwriting it with system.'
+        );
+
+        $this->assertSame(Email::STATUS_DRAFT, $hijackedSpoofFrom->getStatus());
+        $this->assertNull($hijackedSpoofFrom->getSendAt());
+        $this->assertSame(
+            $lowPrivStandard->getId(),
+            $hijackedSpoofFrom->get('modifiedById'),
+            'processFail() must preserve human modifiedById after spoofed-from rejection.'
+        );
+
+        $this->assertSame(Email::STATUS_DRAFT, $hijackedDeletedMod->getStatus());
+        $this->assertNull($hijackedDeletedMod->getSendAt());
+        $this->assertSame(Email::STATUS_SENT, $systemTouchedValid->getStatus());
+
+        // 2. CheckFromAddress: unchanged unauthorized `from` on existing admin draft must be blocked on schedule/send.
+        $adminDraftForSpoof = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Admin Draft For Unchanged From Check',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'admin-private@example.test',
+            'to' => 'target@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+
+        $this->authenticate('sched_hijack_std');
+        $emailServiceStd = $this->getContainer()->getByClass(ServiceContainer::class)->get(Email::ENTITY_TYPE);
+
+        $scheduleBlocked = false;
+        try {
+            $emailServiceStd->update(
+                $adminDraftForSpoof->getId(),
+                (object) ['sendAt' => gmdate('Y-m-d H:i:s', time() + 3600)],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $scheduleBlocked = true;
+        }
+        $this->assertTrue(
+            $scheduleBlocked,
+            'CheckFromAddress must block scheduling an existing draft whose unchanged from address is unauthorized for the acting user.'
+        );
+
+        $sendBlocked = false;
+        try {
+            $emailServiceStd->update(
+                $adminDraftForSpoof->getId(),
+                (object) ['status' => Email::STATUS_SENDING],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $sendBlocked = true;
+        }
+        $this->assertTrue(
+            $sendBlocked,
+            'CheckFromAddress must block sending an existing draft whose unchanged from address is unauthorized for the acting user.'
+        );
+
+        // Positive control: standard user CAN schedule a draft using shared system outbound address.
+        $sharedSystemDraft = $emailServiceStd->create(
+            (object) [
+                'name' => 'Valid Shared System Scheduled Draft',
+                'status' => Email::STATUS_DRAFT,
+                'from' => 'noreply@example.test',
+                'to' => 'customer@example.test',
+                'sendAt' => gmdate('Y-m-d H:i:s', time() + 3600),
+            ],
+            CreateParams::create()
+        )->getEntity();
+        $this->assertSame('noreply@example.test', $sharedSystemDraft->getFromAddress());
+
+        // 3. CheckFromAddress: Import scope must NOT bypass from validation for Draft/Sending, ONLY for Archived.
+        $this->authenticate('sched_hijack_import');
+        $emailServiceImport = $this->getContainer()->getByClass(ServiceContainer::class)->get(Email::ENTITY_TYPE);
+
+        $importDraftSpoofBlocked = false;
+        try {
+            $emailServiceImport->create(
+                (object) [
+                    'name' => 'Import User Spoofed Draft',
+                    'status' => Email::STATUS_DRAFT,
+                    'from' => 'ceo-spoof@example.test',
+                    'to' => 'victim@example.test',
+                    'sendAt' => gmdate('Y-m-d H:i:s', time() + 3600),
+                ],
+                CreateParams::create()
+            );
+        } catch (Forbidden) {
+            $importDraftSpoofBlocked = true;
+        }
+        $this->assertTrue(
+            $importDraftSpoofBlocked,
+            'CheckFromAddress must not allow Import scope to spoof from address on non-Archived Draft/Sending emails.'
+        );
+
+        $archivedEmail = $emailServiceImport->create(
+            (object) [
+                'name' => 'Legitimate Archived External Email',
+                'status' => Email::STATUS_ARCHIVED,
+                'from' => 'external-customer@example.test',
+                'to' => 'low-import@example.test',
+            ],
+            CreateParams::create()
+        )->getEntity();
+        $this->assertSame(Email::STATUS_ARCHIVED, $archivedEmail->getStatus());
+
+        // 4. SendService::send() direct check: shared system SMTP must reject spoofed from for non-admin user.
+        $this->authenticate('sched_hijack_std');
+        $em = $this->getEntityManager();
+        /** @var User $stdUserLoaded */
+        $stdUserLoaded = $em->getRDBRepositoryByClass(User::class)->getById($lowPrivStandard->getId());
+        $directSpoofEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Direct SendService Spoof',
+            'status' => Email::STATUS_SENDING,
+            'from' => 'ceo-spoof@example.test',
+            'to' => 'victim@example.test',
+        ]);
+
+        $directSendService = $this->getInjectableFactory()->createWith(SendService::class, [
+            'emailSender' => $emailSender,
+        ]);
+
+        $directSpoofBlocked = false;
+        try {
+            $directSendService->send($directSpoofEmail, $stdUserLoaded);
+        } catch (Forbidden) {
+            $directSpoofBlocked = true;
+        }
+        $this->assertTrue(
+            $directSpoofBlocked,
+            'SendService::send() must throw Forbidden when a non-admin user sends with an unauthorized from address over shared system SMTP.'
+        );
+        $em->refreshEntity($directSpoofEmail);
+        $this->assertSame(
+            Email::STATUS_DRAFT,
+            $directSpoofEmail->getStatus(),
+            'SendService::send() must revert STATUS_SENDING back to Draft when throwing Forbidden.'
         );
     }
 }

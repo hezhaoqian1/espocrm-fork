@@ -58,9 +58,14 @@ class CheckFromAddress implements SaveHook
         }
 
         $fromAddress = $entity->getFromAddress();
+        $status = $entity->getStatus();
+
+        $isOutgoing =
+            $status === Email::STATUS_SENDING ||
+            ($status === Email::STATUS_DRAFT && $entity->getSendAt() !== null);
 
         // Should be after 'getFromAddress'.
-        if (!$entity->isAttributeChanged('from')) {
+        if (!$entity->isAttributeChanged('from') && !$isOutgoing) {
             return;
         }
 
@@ -68,7 +73,7 @@ class CheckFromAddress implements SaveHook
             throw new BadRequest("No 'from' address");
         }
 
-        if ($this->acl->checkScope('Import')) {
+        if ($status === Email::STATUS_ARCHIVED && $this->acl->checkScope('Import')) {
             return;
         }
 
@@ -84,15 +89,22 @@ class CheckFromAddress implements SaveHook
             return;
         }
 
-        $system = $this->sendingAccountProvider->getSystem();
+        if ($this->configDataProvider->isSystemOutboundAddressShared()) {
+            $systemAddress = $this->configDataProvider->getSystemOutboundAddress();
 
-        if (
-            $system &&
-            $this->configDataProvider->isSystemOutboundAddressShared() &&
-            $system->getEmailAddress() &&
-            $fromAddress === strtolower($system->getEmailAddress())
-        ) {
-            return;
+            if ($systemAddress && $fromAddress === strtolower($systemAddress)) {
+                return;
+            }
+
+            $system = $this->sendingAccountProvider->getSystem();
+
+            if (
+                $system &&
+                $system->getEmailAddress() &&
+                $fromAddress === strtolower($system->getEmailAddress())
+            ) {
+                return;
+            }
         }
 
         throw new Forbidden("Not allowed 'from' address.");
