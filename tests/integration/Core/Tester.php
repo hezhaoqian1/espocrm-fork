@@ -693,27 +693,44 @@ class Tester
         }
     }
 
+    /**
+     * @param array<string, mixed> $configData
+     */
+    private function shouldSkipFullReset(array $configData, int $modifiedTime, string $buildToken): bool
+    {
+        $bootstrapPath = $this->installPath . '/bootstrap.php';
+        $appDirPath = $this->installPath . '/application';
+        clearstatcache(true, $bootstrapPath);
+        clearstatcache(true, $appDirPath);
+
+        return !$this->getParam('fullReset')
+            && isset($configData['lastModifiedTime'])
+            && $configData['lastModifiedTime'] == $modifiedTime
+            && isset($configData['lastBuildToken'])
+            && $configData['lastBuildToken'] === $buildToken
+            && is_file($bootstrapPath)
+            && is_dir($appDirPath);
+    }
+
     private function reset(FileManager $fileManager, string $latestEspoDir): void
     {
         $configData = $this->getTestConfigData();
 
         $fullReset = true;
 
-        if (file_exists($latestEspoDir . '/application')) {
-            $modifiedTime = filemtime($latestEspoDir . '/application');
+        $latestAppDir = $latestEspoDir . '/application';
+        clearstatcache(true, $latestAppDir);
+        if (file_exists($latestAppDir)) {
             $buildToken = $this->computeBuildFreshnessToken($latestEspoDir);
+            $rawModifiedTime = filemtime($latestAppDir);
 
-            if (
-                !$this->getParam('fullReset') &&
-                isset($configData['lastModifiedTime']) &&
-                $configData['lastModifiedTime'] == $modifiedTime &&
-                isset($configData['lastBuildToken']) &&
-                $configData['lastBuildToken'] === $buildToken
-            ) {
-                $fullReset = false;
+            if ($rawModifiedTime !== false) {
+                if ($this->shouldSkipFullReset($configData, $rawModifiedTime, $buildToken)) {
+                    $fullReset = false;
+                }
+
+                $this->setLastModifiedTime($rawModifiedTime, $buildToken);
             }
-
-            $this->setLastModifiedTime($modifiedTime, $buildToken);
         }
 
         if ($fullReset) {

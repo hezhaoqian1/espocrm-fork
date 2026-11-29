@@ -74,3 +74,41 @@ if ($overrideAppDir !== false && trim($overrideAppDir) !== '') {
         throw new RuntimeException('Failed to locate any registered Composer ClassLoader to override Espo\\ PSR-4.');
     }
 }
+
+$overrideIntegDir = getenv('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR');
+if ($overrideIntegDir !== false && trim($overrideIntegDir) !== '') {
+    $realOverrideIntegDir = realpath($overrideIntegDir);
+    if ($realOverrideIntegDir === false || !is_dir($realOverrideIntegDir)) {
+        throw new RuntimeException(
+            "ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR does not point to an existing directory: '{$overrideIntegDir}'."
+        );
+    }
+
+    $repoIntegDir = $repoRoot . DIRECTORY_SEPARATOR . 'tests' . DIRECTORY_SEPARATOR . 'integration';
+    $overrideIntegEspoDir = $realOverrideIntegDir . DIRECTORY_SEPARATOR . 'Espo';
+    $repoIntegEspoDir = $repoIntegDir . DIRECTORY_SEPARATOR . 'Espo';
+
+    $integPaths = [$realOverrideIntegDir, $repoIntegDir];
+    $integEspoPaths = is_dir($overrideIntegEspoDir)
+        ? [$overrideIntegEspoDir, $repoIntegEspoDir]
+        : [$repoIntegEspoDir];
+
+    $remappedInteg = false;
+    if ($primaryLoader instanceof ClassLoader) {
+        $primaryLoader->setPsr4('tests\\integration\\', $integPaths);
+        $primaryLoader->setPsr4('tests\\integration\\Espo\\', $integEspoPaths);
+        $remappedInteg = true;
+    }
+
+    foreach (ClassLoader::getRegisteredLoaders() as $loader) {
+        $loader->setPsr4('tests\\integration\\', $integPaths);
+        $loader->setPsr4('tests\\integration\\Espo\\', $integEspoPaths);
+        $remappedInteg = true;
+    }
+
+    if (!$remappedInteg) {
+        throw new RuntimeException(
+            'Failed to locate any registered Composer ClassLoader to override tests\\integration\\ PSR-4.'
+        );
+    }
+}

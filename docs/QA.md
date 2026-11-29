@@ -215,7 +215,7 @@ pwsh -NoProfile -File scripts/qa/run-live-repros.ps1 -SkipBuild -Only BUG-01-tim
 - `-ExpectAllReproduced`：门禁模式——要求全部所选 Bug 均返回 `REPRODUCED` 且 `ERRORS == 0`，否则以非零退出码失败（不可与 `-ExpectAllFixed` 同用）。
 - `-ExpectAllFixed`：门禁模式——要求全部所选 Bug 均返回 `FIXED` 且 `ERRORS == 0`，否则以非零退出码失败。
 - `-RebuildPackage`：强制以 `-Force` 全量重建 `build/EspoCRM-<version>`（不可与 `-SkipBuild` 同用）。
-- `-SkipBuild`：跳过构建新鲜度校验直接复用已存在的 `build/EspoCRM-<version>`；默认（未传 `-SkipBuild` / `-RebuildPackage`）会读取 `build/EspoCRM-<version>/.qa-build-meta.json` 清单，若清单缺失、`headSha`/`treeHash`/`dirtyAppInstall`/`composerLockHash`/`vendorInstalledHash` 变更，或 `application/`、`install/`、`public/`、`client/`、`html/`、`bin/`、`composer.lock`、`vendor/composer/installed.json` 及根目录 `*.php` 脚本存在更新文件，自动同步重建。
+- `-SkipBuild`：复用已存在的 `build/EspoCRM-<version>`（不自动重建）；当与 `-TargetRef` 联用时，**仍强制校验** `build/EspoCRM-<version>/.qa-build-meta.json`（要求清单存在、`headSha === HEAD`、`dirtyAppInstall === false` 且非 overlay 包，不满足时直接报错退出，防止陈旧/脏基线污染覆盖结果）。默认（未传 `-SkipBuild` / `-RebuildPackage`）同样会检查 `.qa-build-meta.json` 清单及 `application/`、`install/`、`public/`、`client/`、`html/`、`bin/`、`composer.lock`、`vendor/composer/installed.json` 与根目录 `*.php` 脚本的时间戳，发现过旧即自动同步重建。
 - 其他参数：`-OutputJson <path>`、`-UseExistingDb`（需满足 UTC 时区要求）、`-DbHost`、`-DbPort`、`-DbUser`、`-DbPassword`、`-DbName`（默认 `espocrm_qa_repro`）、`-PhpBin`、`-ComposerBin`、`-MariaDbBinDir`。
 
 ### 2.5 一键变更验证（`verify-change.ps1`，核心组“改完之后跑这个”）

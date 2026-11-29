@@ -781,6 +781,10 @@ function Resolve-VcImpactMapping {
         }
         elseif ($norm -match '^application/Espo/Core/Record/|Core/ORM/|ORM/Mapper/|Classes/Jobs/Cleanup\.php$') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record service integration tests')
+            if ($norm -match '^application/Espo/Core/Record/Access/') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Record/Access)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Record/Access)')
+            }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency/OCC regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteOrphanRegressionTest.php') $norm 'QA Cascade/Orphan regression')
         }
@@ -802,16 +806,29 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Actions') $norm 'Actions integration tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression')
         }
-        elseif ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|CaseObj|Meeting|Task|Call)/') {
+        elseif ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj|Meeting|Task|Call|Activities)/') {
             $ent = $Matches[1]
             $entDir = if ($ent -eq 'CaseObj') { 'Case' } else { $ent }
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $entDir) $norm "CRM $entDir integration tests")
-            if ($ent -in @('Meeting', 'Task')) {
+            if ($ent -in @('Meeting', 'Call', 'Activities')) {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Event') $norm "CRM $entDir -> Event integration tests")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Activities') $norm "CRM $entDir -> Tools/Activities integration tests")
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm "QA ACL regression (CRM $entDir)")
+            }
+            if ($ent -in @('Meeting', 'Task', 'Call')) {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'TimezoneDateFilterRegressionTest.php') $norm 'QA Date/TZ regression')
             }
             if ($ent -in @('Account', 'Contact', 'Opportunity')) {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteOrphanRegressionTest.php') $norm 'QA Cascade/Orphan regression')
             }
+        }
+        elseif ($norm -match '^application/Espo/Tools/UserSecurity/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\UserSecurity') $norm 'Tools/UserSecurity integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Password') $norm 'Password integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (UserSecurity)')
         }
         elseif ($norm -match '^application/Espo/Tools/([A-Za-z0-9_]+)/') {
             $toolSub = $Matches[1]
@@ -830,7 +847,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match '(^|/)Core/Job/|(^|/)Classes/Jobs/|(^|/)Core/Record/Deleted/|(^|/)Record/User/DeletedRestorer(\.php)?$|(^|/)Core/MassAction/|(^|/)Tools/Stream/Jobs/ControlFollowers(\.php)?$') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs & Deleted Restore regression')
         }
-        if ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|CaseObj)(/|\.php$)|(^|/)Core/Record/Service(\.php)?$') {
+        if ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj)(/|\.php$)|(^|/)Core/Record/Service(\.php)?$') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'UserWorkflowSequenceRegressionTest.php') $norm 'QA CRM Workflow Sequence regression')
         }
         if ($norm -match '(^|/)Core/ORM/|(^|/)ORM/Repository/|(^|/)Core/Record/Deleted/|(^|/)Hooks/Contact/Accounts(\.php)?$|(^|/)Hooks/Account/') {
@@ -919,6 +936,32 @@ function Test-VcNewTestsBaseProofGate {
     }
 }
 
+function Get-VcTargetIntegrationSupportPaths {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$RelativePaths
+    )
+    $excludedCorePaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($ex in @(
+        'tests/integration/config.php',
+        'tests/integration/config-env.php',
+        'tests/integration/Core/Tester.php',
+        'tests/integration/Core/Registry.php',
+        'tests/integration/Core/BaseTestCase.php'
+    )) {
+        [void]$excludedCorePaths.Add($ex)
+    }
+    $selected = [System.Collections.Generic.List[string]]::new()
+    foreach ($raw in @($RelativePaths)) {
+        if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+        $norm = $raw.Trim().Replace('\', '/')
+        if ($norm -notmatch '^tests/integration/') { continue }
+        if ($norm -match 'Test\.php$') { continue }
+        if ($excludedCorePaths.Contains($norm)) { continue }
+        $selected.Add($norm)
+    }
+    return @($selected)
+}
+
 function Invoke-VcPhpUnitSingle {
     param(
         [Parameter(Mandatory = $true)][string]$Label,
@@ -928,6 +971,7 @@ function Invoke-VcPhpUnitSingle {
         [Parameter(Mandatory = $true)][string]$JunitPath,
         [string]$BootstrapFile = '',
         [string]$OverrideAppDir = '',
+        [string]$OverrideIntegrationTestsDir = '',
         [string]$WorkingDir = '',
         [string]$DbNameForRun = '',
         [string]$InstallPathForRun = '',
@@ -959,6 +1003,7 @@ function Invoke-VcPhpUnitSingle {
 
     $envKeys = @(
         'ESPO_QA_OVERRIDE_APP_DIR',
+        'ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR',
         'TEST_DATABASE_HOST',
         'TEST_DATABASE_PORT',
         'TEST_DATABASE_NAME',
@@ -986,6 +1031,12 @@ function Invoke-VcPhpUnitSingle {
         }
         else {
             Remove-Item Env:ESPO_QA_OVERRIDE_APP_DIR -ErrorAction SilentlyContinue
+        }
+        if (-not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) {
+            $env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR = $OverrideIntegrationTestsDir
+        }
+        else {
+            Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
         }
 
         if (-not [string]::IsNullOrWhiteSpace($DbNameForRun)) {
@@ -1056,6 +1107,7 @@ function Invoke-VcIntegrationParallel {
         [Parameter(Mandatory = $true)][string]$PhpUnitBin,
         [Parameter(Mandatory = $true)][string]$BootstrapFile,
         [AllowEmptyString()][string]$OverrideAppDir = '',
+        [AllowEmptyString()][string]$OverrideIntegrationTestsDir = '',
         [Parameter(Mandatory = $true)][string]$WorkRunDir,
         [string[]]$ExtraPhpArgs = @()
     )
@@ -1093,6 +1145,7 @@ function Invoke-VcIntegrationParallel {
             -JunitPath $junit `
             -BootstrapFile $BootstrapFile `
             -OverrideAppDir $OverrideAppDir `
+            -OverrideIntegrationTestsDir $OverrideIntegrationTestsDir `
             -DbNameForRun $TestDbName `
             -InstallPathForRun 'build/test' `
             -ConfigPathForRun $singleCfg `
@@ -1188,6 +1241,12 @@ function Invoke-VcIntegrationParallel {
             $psi.Environment['TEST_CONFIG_PATH'] = $wConfigAbs
             if (-not [string]::IsNullOrWhiteSpace($OverrideAppDir)) {
                 $psi.Environment['ESPO_QA_OVERRIDE_APP_DIR'] = $OverrideAppDir
+            }
+            if (-not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) {
+                $psi.Environment['ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR'] = $OverrideIntegrationTestsDir
+            }
+            else {
+                [void]$psi.Environment.Remove('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR')
             }
 
             $proc = [System.Diagnostics.Process]::new()
@@ -1554,10 +1613,36 @@ try {
         Build-VcOverlayPackage -RefSha $targetSha -HeadSha $headSha -BasePackageDir $liveBuildDir -DestinationDir $targetPkgDir -EspoVersion $espoVersion
     }
 
-    # Export any added/modified test files from TargetRef if TargetRef != HEAD so we run TargetRef's exact new tests
+    # Export any added/modified test files and non-*Test.php integration support files from TargetRef if TargetRef != HEAD
     $exportedUnitFiles = [System.Collections.Generic.List[string]]::new()
     $exportedIntegFiles = [System.Collections.Generic.List[string]]::new()
     $targetTestsRoot = Join-Path $runDir 'target-tests'
+    $headToTargetIntegDiffSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $activeIntegTestsOverrideDir = ''
+    if ($needsTargetOverlay) {
+        $h2tLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=AM', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
+        foreach ($h2t in $h2tLines) {
+            if (-not [string]::IsNullOrWhiteSpace($h2t)) {
+                [void]$headToTargetIntegDiffSet.Add($h2t.Trim().Replace('\', '/'))
+            }
+        }
+        $supportPaths = @(Get-VcTargetIntegrationSupportPaths -RelativePaths @($headToTargetIntegDiffSet))
+        if ($supportPaths.Count -gt 0) {
+            $testDataChanged = [System.Collections.Generic.List[string]]::new()
+            foreach ($sRel in $supportPaths) {
+                $sDest = Join-Path $targetTestsRoot ($sRel -replace '/', '\')
+                Export-VcGitBlob -GitSpec "${targetSha}:${sRel}" -DestinationPath $sDest
+                if ($sRel -match '^tests/integration/testData/') {
+                    $testDataChanged.Add($sRel)
+                }
+            }
+            $activeIntegTestsOverrideDir = Join-Path $targetTestsRoot 'tests\integration'
+            Write-VcLog "Exported $($supportPaths.Count) non-*Test.php integration support file(s) from TargetRef ($targetShort) into isolated PSR-4 override." 'DarkGray'
+            if ($testDataChanged.Count -gt 0) {
+                Write-VcLog "[WARN] TargetRef modifies $($testDataChanged.Count) tests/integration/testData/ fixture file(s) ($($testDataChanged -join ', ')); note Tester::loadData() resolves testData/ relative to repo working tree." 'Yellow'
+            }
+        }
+    }
     foreach ($uRel in $changedUnitTests) {
         if ($needsTargetOverlay) {
             $dest = Join-Path $targetTestsRoot ($uRel -replace '/', '\')
@@ -1779,6 +1864,7 @@ try {
             -JunitPath $jPath `
             -BootstrapFile $(if ($needsTargetOverlay) { $reproBootstrap } else { '' }) `
             -OverrideAppDir $activeAppOverrideDir `
+            -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir `
             -DbNameForRun $TestDbName `
             -InstallPathForRun 'build/test' `
             -ConfigPathForRun $cfgPath `
@@ -1861,6 +1947,7 @@ try {
                 -JunitPath (Join-Path $runDir 'junit-repro-target.xml') `
                 -BootstrapFile $(if ($needsTargetOverlay -and -not $isUnitRepro) { $reproBootstrap } else { '' }) `
                 -OverrideAppDir $(if ($isUnitRepro) { '' } else { $activeAppOverrideDir }) `
+                -OverrideIntegrationTestsDir $(if ($isUnitRepro) { '' } else { $activeIntegTestsOverrideDir }) `
                 -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
                 -InstallPathForRun $(if ($isUnitRepro) { '' } else { 'build/test' }) `
                 -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-target.php' }) `
@@ -1877,15 +1964,6 @@ try {
     $alreadyRunIntegRelSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($iRel in $changedIntegrationTests) {
         [void]$alreadyRunIntegRelSet.Add($iRel.Replace('\', '/'))
-    }
-    $headToTargetIntegDiffSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    if ($needsTargetOverlay) {
-        $h2tLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=AM', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
-        foreach ($h2t in $h2tLines) {
-            if (-not [string]::IsNullOrWhiteSpace($h2t)) {
-                [void]$headToTargetIntegDiffSet.Add($h2t.Trim().Replace('\', '/'))
-            }
-        }
     }
     $check3Files = [System.Collections.Generic.List[string]]::new()
     foreach ($impFile in @($impact.Files)) {
@@ -1912,6 +1990,7 @@ try {
         -PhpUnitBin $phpunitBin `
         -BootstrapFile $(if ($needsTargetOverlay) { $reproBootstrap } else { (Join-Path $repoRoot 'vendor\autoload.php') }) `
         -OverrideAppDir $activeAppOverrideDir `
+        -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir `
         -WorkRunDir $runDir `
         -ExtraPhpArgs $extraPhpArgs
     Write-VcLog "[3/3] Affected Integration: $($affectedIntegSummary.Status) ($($affectedIntegSummary.Passed)/$($affectedIntegSummary.Total), failed=$($affectedIntegSummary.Failed), errors=$($affectedIntegSummary.Errors), wall=$($affectedIntegSummary.WallSec)s)" $(if ($affectedIntegSummary.Status -eq 'PASS' -or $affectedIntegSummary.Status -eq 'SKIPPED') { 'Green' } else { 'Red' })
@@ -2060,6 +2139,7 @@ try {
                             -JunitPath (Join-Path $runDir 'junit-repro-base.xml') `
                             -BootstrapFile $(if ($isUnitRepro -and ($baseSha -eq $headSha)) { '' } else { $reproBootstrap }) `
                             -OverrideAppDir $(if ($isUnitRepro -and ($baseSha -eq $headSha)) { '' } else { $baseAppOverride }) `
+                            -OverrideIntegrationTestsDir $(if ($isUnitRepro) { '' } else { $activeIntegTestsOverrideDir }) `
                             -DbNameForRun $(if ($isUnitRepro) { '' } else { $TestDbName }) `
                             -InstallPathForRun $(if ($isUnitRepro) { '' } else { 'build/test' }) `
                             -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-base.php' }) `
@@ -2154,7 +2234,7 @@ try {
                         $iRel = $changedIntegrationTests[$iIdx]
                         $lbl = "i$($iIdx + 1)-$([System.IO.Path]::GetFileNameWithoutExtension($iFile))"
                         $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($iFile) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -DbNameForRun $TestDbName -InstallPathForRun 'build/test' -ConfigPathForRun (Join-Path $runDir "integration-config-base-$lbl.php") -ExtraPhpArgs $extraPhpArgs
+                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($iFile) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir -DbNameForRun $TestDbName -InstallPathForRun 'build/test' -ConfigPathForRun (Join-Path $runDir "integration-config-base-$lbl.php") -ExtraPhpArgs $extraPhpArgs
                         $iProof = Test-VcBaseFailureProof -RunResult $rb -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
                         $iTargetTotal = if ($targetTotalByFile.ContainsKey("integration:$iRel")) { [int]$targetTotalByFile["integration:$iRel"] } else { 0 }
                         $iCountParity = (-not $rb.Parsed.ParseError) -and ($rb.Parsed.Total -gt 0) -and ($rb.Parsed.Total -eq $iTargetTotal)
