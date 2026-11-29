@@ -32,13 +32,15 @@ namespace Espo\Tools\Stream\Jobs;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
 
-use Espo\Core\AclManager;
+use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 
 use Espo\ORM\EntityManager;
 
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Stream\Service as Service;
+use Espo\Entities\StreamSubscription;
 use Espo\Entities\User;
 
 /**
@@ -46,11 +48,10 @@ use Espo\Entities\User;
  */
 class ControlFollowers implements Job
 {
-
     public function __construct(
         private Service $service,
-        private AclManager $aclManager,
-        private EntityManager $entityManager
+        private UserAclManagerProvider $userAclManagerProvider,
+        private EntityManager $entityManager,
     ) {}
 
     public function run(Data $data): void
@@ -58,7 +59,13 @@ class ControlFollowers implements Job
         $entityType = $data->get('entityType');
         $entityId = $data->get('entityId');
 
-        if (!$entityId || !$entityType) {
+        if (
+            !is_string($entityId) ||
+            $entityId === '' ||
+            !is_string($entityType) ||
+            $entityType === '' ||
+            !$this->entityManager->hasRepository($entityType)
+        ) {
             return;
         }
 
@@ -68,16 +75,44 @@ class ControlFollowers implements Job
             return;
         }
 
-        $idList = $this->service->getEntityFollowerIdList($entity);
+        // Query StreamSubscription directly so inactive and soft-deleted/missing users
+        // are also evaluated and unfollowed (getEntityFollowerIdList() filters isActive=true).
+        $subscriptions = $this->entityManager
+            ->getRDBRepository(StreamSubscription::ENTITY_TYPE)
+            ->select(['userId'])
+            ->where([
+                'entityType' => $entity->getEntityType(),
+                'entityId' => $entity->getId(),
+            ])
+            ->find();
+
+        /** @var string[] $idList */
+        $idList = [];
+
+        foreach ($subscriptions as $subscription) {
+            $followerId = $subscription->get('userId');
+
+            if (is_string($followerId) && $followerId !== '') {
+                $idList[] = $followerId;
+            }
+        }
+
+        $idList = array_values(array_unique($idList));
+
+        if ($idList === []) {
+            return;
+        }
 
         $userList = $this->entityManager
-            ->getRDBRepository(User::ENTITY_TYPE)
+            ->getRDBRepositoryByClass(User::class)
             ->where([Attribute::ID => $idList])
             ->find();
 
+        $foundUserIdMap = [];
+
         foreach ($userList as $user) {
-            /** @var string $userId */
             $userId = $user->getId();
+            $foundUserIdMap[$userId] = true;
 
             if (!$user->isActive()) {
                 $this->service->unfollowEntity($entity, $userId);
@@ -85,13 +120,11 @@ class ControlFollowers implements Job
                 continue;
             }
 
-            if ($user->isPortal()) {
-                continue;
-            }
-
             try {
-                $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
-            } catch (AclNotImplemented) {
+                $aclManager = $this->userAclManagerProvider->get($user);
+                $hasAccess = $aclManager->checkEntityStream($user, $entity) &&
+                    $aclManager->checkEntityRead($user, $entity);
+            } catch (NotAvailable|AclNotImplemented) {
                 $hasAccess = false;
             }
 
@@ -100,6 +133,12 @@ class ControlFollowers implements Job
             }
 
             $this->service->unfollowEntity($entity, $userId);
+        }
+
+        foreach ($idList as $followerId) {
+            if (!isset($foundUserIdMap[$followerId])) {
+                $this->service->unfollowEntity($entity, $followerId);
+            }
         }
     }
 }

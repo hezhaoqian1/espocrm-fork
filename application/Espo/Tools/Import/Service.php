@@ -178,7 +178,8 @@ class Service
         }
 
         $params = $import->getParams()
-            ->withStartFromLastIndex($startFromLastIndex);
+            ->withStartFromLastIndex($startFromLastIndex)
+            ->withIdleMode(false);
 
         $attachmentId = $import->getFileId();
 

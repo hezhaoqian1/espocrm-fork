@@ -29,10 +29,11 @@
 
 namespace Espo\Tools\Stream\Jobs;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
-use Espo\Core\AclManager;
-use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Util;
 use Espo\Entities\Note;
 use Espo\ORM\EntityManager;
@@ -49,7 +50,7 @@ class AutoFollow implements Job
     public function __construct(
         private Service $service,
         private NotificationService $notificationService,
-        private AclManager $aclManager,
+        private UserAclManagerProvider $userAclManagerProvider,
         private EntityManager $entityManager,
     ) {}
 
@@ -60,7 +61,13 @@ class AutoFollow implements Job
         $entityType = $data->get('entityType');
         $entityId = $data->get('entityId');
 
-        if (!$entityId || !$entityType) {
+        if (
+            !is_string($entityId) ||
+            $entityId === '' ||
+            !is_string($entityType) ||
+            $entityType === '' ||
+            !$this->entityManager->hasRepository($entityType)
+        ) {
             return;
         }
 
@@ -73,15 +80,17 @@ class AutoFollow implements Job
         foreach ($userIdList as $i => $userId) {
             $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-            if (!$user) {
+            if (!$user || !$user->isActive()) {
                 unset($userIdList[$i]);
 
                 continue;
             }
 
             try {
-                $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
-            } catch (AclNotImplemented) {
+                $aclManager = $this->userAclManagerProvider->get($user);
+                $hasAccess = $aclManager->checkEntityStream($user, $entity) &&
+                    $aclManager->checkEntityRead($user, $entity);
+            } catch (NotAvailable|AclNotImplemented) {
                 $hasAccess = false;
             }
 

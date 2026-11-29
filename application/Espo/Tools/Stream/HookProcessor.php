@@ -526,7 +526,11 @@ class HookProcessor
                     $entity->isAttributeChanged('assignedUserId') ||
                     $entity->isAttributeChanged('teamsIds') ||
                     $entity->isAttributeChanged('assignedUsersIds') ||
-                    $entity->isAttributeChanged('collaboratorsIds')
+                    $entity->isAttributeChanged('collaboratorsIds') ||
+                    $entity->isAttributeChanged('accountId') ||
+                    $entity->isAttributeChanged('accountsIds') ||
+                    $entity->isAttributeChanged('contactId') ||
+                    $entity->isAttributeChanged('contactsIds')
                 )
             )
         ) {

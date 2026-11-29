@@ -29,9 +29,12 @@
 
 namespace Espo\Tools\EmailTemplate;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\AclManager;
 use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
@@ -48,6 +51,7 @@ class EntityMapProvider
         private AclManager $aclManager,
         private ServiceContainer $serviceContainer,
         private Metadata $metadata,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     /**
@@ -55,6 +59,16 @@ class EntityMapProvider
      */
     public function get(Entity $entity, User $user, bool $applyAcl): array
     {
+        $aclManager = null;
+
+        if ($applyAcl) {
+            try {
+                $aclManager = $this->userAclManagerProvider->get($user);
+            } catch (NotAvailable) {
+                return [];
+            }
+        }
+
         /** @var array<string, string> $map */
         $map = $this->metadata->get("app.emailTemplate.entityLinkMapping.{$entity->getEntityType()}") ?? [];
 
@@ -66,6 +80,7 @@ class EntityMapProvider
                 link: $link,
                 user: $user,
                 applyAcl: $applyAcl,
+                aclManager: $aclManager,
             );
 
             if ($related) {
@@ -81,11 +96,13 @@ class EntityMapProvider
         string $link,
         User $user,
         bool $applyAcl,
+        ?AclManager $aclManager = null,
     ): ?Entity {
 
         $entityDefs = $this->entityManager->getDefs()->getEntity($entity->getEntityType());
+        $effectiveAclManager = $aclManager ?? $this->aclManager;
 
-        $forbiddenLinkList = $this->aclManager->getScopeRestrictedLinkList(
+        $forbiddenLinkList = $effectiveAclManager->getScopeRestrictedLinkList(
             $entity->getEntityType(),
             [
                 GlobalRestriction::TYPE_FORBIDDEN,
@@ -97,7 +114,7 @@ class EntityMapProvider
         if ($applyAcl) {
             if (
                 $entityDefs->hasField($link) &&
-                !$this->aclManager->checkField($user, $entity->getEntityType(), $link)
+                !$effectiveAclManager->checkField($user, $entity->getEntityType(), $link)
             ) {
                 return null;
             }
@@ -115,11 +132,16 @@ class EntityMapProvider
             return null;
         }
 
-        if (
-            $applyAcl &&
-            !$this->aclManager->checkEntityRead($user, $related)
-        ) {
-            return null;
+        if ($applyAcl) {
+            try {
+                $hasAccess = $effectiveAclManager->checkEntityRead($user, $related);
+            } catch (NotImplemented) {
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess) {
+                return null;
+            }
         }
 
         $this->serviceContainer

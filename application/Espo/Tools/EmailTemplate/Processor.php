@@ -35,14 +35,17 @@ use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Entity;
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\AclManager;
 use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Entities\Person;
 use Espo\Core\Htmlizer\HtmlizerFactory as HtmlizerFactory;
 use Espo\Core\Htmlizer\Htmlizer;
-use Espo\Core\Acl\GlobalRestriction;
 use Espo\Entities\EmailTemplate;
 use Espo\Entities\User;
 use Espo\Entities\Attachment;
@@ -74,6 +77,7 @@ class Processor
         private HtmlizerFactory $htmlizerFactory,
         private PlaceholdersProvider $placeholdersProvider,
         private EntityMapProvider $entityMapProvider,
+        private UserAclManagerProvider $userAclManagerProvider,
     ) {}
 
     public function process(EmailTemplate $template, Params $params, Data $data): Result
@@ -176,7 +180,9 @@ class Processor
 
         $attributeList = $entity->getAttributeList();
 
-        $forbiddenAttributeList = $this->aclManager->getScopeRestrictedAttributeList(
+        $aclManager = $this->getUserAclManager($user);
+
+        $forbiddenAttributeList = ($aclManager ?? $this->aclManager)->getScopeRestrictedAttributeList(
             $entity->getEntityType(),
             [
                 GlobalRestriction::TYPE_FORBIDDEN,
@@ -186,9 +192,13 @@ class Processor
         );
 
         if (!$skipAcl) {
+            if (!$aclManager) {
+                return $text;
+            }
+
             $forbiddenAttributeList = array_merge(
                 $forbiddenAttributeList,
-                $this->aclManager->getScopeForbiddenAttributeList($user, $entity->getEntityType()),
+                $aclManager->getScopeForbiddenAttributeList($user, $entity->getEntityType()),
             );
         }
 
@@ -256,7 +266,13 @@ class Processor
 
         $entityDefs = $this->entityManager->getDefs()->getEntity($entity->getEntityType());
 
-        $forbiddenLinkList = $this->aclManager->getScopeRestrictedLinkList(
+        $aclManager = $this->getUserAclManager($user);
+
+        if (!$skipAcl && !$aclManager) {
+            return $text;
+        }
+
+        $forbiddenLinkList = ($aclManager ?? $this->aclManager)->getScopeRestrictedLinkList(
             $entity->getEntityType(),
             [
                 GlobalRestriction::TYPE_FORBIDDEN,
@@ -282,8 +298,9 @@ class Processor
 
             if (
                 !$skipAcl &&
+                $aclManager &&
                 $entityDefs->hasField($relation) &&
-                !$this->aclManager->checkField($user, $entity->getEntityType(), $relation)
+                !$aclManager->checkField($user, $entity->getEntityType(), $relation)
             ) {
                 continue;
             }
@@ -296,9 +313,9 @@ class Processor
                 continue;
             }
 
-            if (!$skipAcl) {
+            if (!$skipAcl && $aclManager) {
                 try {
-                    $hasAccess = $this->aclManager->checkEntityRead($user, $relatedEntity);
+                    $hasAccess = $aclManager->checkEntityRead($user, $relatedEntity);
                 } catch (Exception) {
                     continue;
                 }
@@ -383,6 +400,18 @@ class Processor
     {
         $entityHash = $data->getEntityHash();
 
+        if ($params->applyAcl()) {
+            foreach ($entityHash as $key => $hashEntity) {
+                if ($hashEntity === $user) {
+                    continue;
+                }
+
+                if (!$this->checkEntityRead($user, $hashEntity)) {
+                    unset($entityHash[$key]);
+                }
+            }
+        }
+
         if (!isset($entityHash[User::ENTITY_TYPE])) {
             $entityHash[User::ENTITY_TYPE] = $user;
         }
@@ -404,7 +433,7 @@ class Processor
             if (
                 $foundByAddressEntity &&
                 $params->applyAcl() &&
-                !$this->aclManager->checkEntityRead($this->user, $foundByAddressEntity)
+                !$this->checkEntityRead($user, $foundByAddressEntity)
             ) {
                 $foundByAddressEntity = null;
             }
@@ -434,7 +463,7 @@ class Processor
 
                 if (
                     $params->applyAcl() &&
-                    !$this->aclManager->checkEntityRead($this->user, $parent)
+                    !$this->checkEntityRead($user, $parent)
                 ) {
                     $parent = null;
                 }
@@ -446,14 +475,18 @@ class Processor
         if ($data->getParent()) {
             $parent = $data->getParent();
 
-            $entityHash[$parent->getEntityType()] = $parent;
-            $entityHash[self::KEY_PARENT] = $parent;
+            if ($params->applyAcl() && !$this->checkEntityRead($user, $parent)) {
+                $data = $data->withParent(null);
+            } else {
+                $entityHash[$parent->getEntityType()] = $parent;
+                $entityHash[self::KEY_PARENT] = $parent;
 
-            if (
-                !isset($entityHash[PersonTemplate::TEMPLATE_TYPE]) &&
-                $parent instanceof Person
-            ) {
-                $entityHash[PersonTemplate::TEMPLATE_TYPE] = $parent;
+                if (
+                    !isset($entityHash[PersonTemplate::TEMPLATE_TYPE]) &&
+                    $parent instanceof Person
+                ) {
+                    $entityHash[PersonTemplate::TEMPLATE_TYPE] = $parent;
+                }
             }
         }
 
@@ -472,7 +505,7 @@ class Processor
             if (
                 $related &&
                 $params->applyAcl() &&
-                !$this->aclManager->checkEntityRead($this->user, $related)
+                !$this->checkEntityRead($user, $related)
             ) {
                 $related = null;
             }
@@ -483,6 +516,30 @@ class Processor
         }
 
         return [$entityHash, $data];
+    }
+
+    private function getUserAclManager(User $user): ?AclManager
+    {
+        try {
+            return $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            return null;
+        }
+    }
+
+    private function checkEntityRead(User $user, Entity $entity): bool
+    {
+        $aclManager = $this->getUserAclManager($user);
+
+        if (!$aclManager) {
+            return false;
+        }
+
+        try {
+            return $aclManager->checkEntityRead($user, $entity);
+        } catch (NotImplemented) {
+            return false;
+        }
     }
 
     /**

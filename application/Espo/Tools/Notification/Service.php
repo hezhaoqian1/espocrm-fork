@@ -29,17 +29,22 @@
 
 namespace Espo\Tools\Notification;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Field\LinkParent;
 use Espo\Core\Name\Field;
+use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Id\RecordIdGenerator;
 use Espo\Entities\Note;
 use Espo\Entities\Notification;
+use Espo\Entities\Portal;
 use Espo\Entities\User;
 use Espo\Entities\Email;
-use Espo\Core\AclManager;
 use Espo\Core\WebSocket\Submission;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Notification\HookProcessor\Params;
@@ -49,7 +54,7 @@ class Service
 {
     public function __construct(
         private EntityManager $entityManager,
-        private AclManager $aclManager,
+        private UserAclManagerProvider $userAclManagerProvider,
         private Submission $webSocketSubmission,
         private RecordIdGenerator $idGenerator,
     ) {}
@@ -78,30 +83,46 @@ class Service
         ?Params $params = null,
         ?NoteNotifyParams $notifyParams = null,
     ): void {
-        $related = null;
+        if ($userIdList === []) {
+            return;
+        }
 
-        if ($note->getRelatedType() === Email::ENTITY_TYPE) {
-            $related = $this->entityManager
-                ->getRDBRepository(Email::ENTITY_TYPE)
-                ->select([
-                    Attribute::ID,
-                    'sentById',
-                    'createdById',
-                ])
-                ->where([Attribute::ID => $note->getRelatedId()])
-                ->findOne();
+        $related = null;
+        $relatedType = $note->getRelatedType();
+        $relatedId = $note->getRelatedId();
+
+        if ($relatedType && $relatedId && $this->entityManager->hasRepository($relatedType)) {
+            $related = $this->entityManager->getEntityById($relatedType, $relatedId);
+        }
+
+        $parent = null;
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+
+        if ($parentType && $parentId && $this->entityManager->hasRepository($parentType)) {
+            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+        }
+
+        $superParent = null;
+        $isSuper = (bool) $notifyParams?->isSuper;
+
+        if ($isSuper) {
+            $superParentType = $note->getSuperParentType();
+            $superParentId = $note->getSuperParentId();
+
+            if ($superParentType && $superParentId && $this->entityManager->hasRepository($superParentType)) {
+                $superParent = $this->entityManager->getEntityById($superParentType, $superParentId);
+            }
         }
 
         $now = date(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT);
 
         $collection = $this->entityManager->getCollectionFactory()->create();
+        /** @var string[] $notifiedUserIdList */
+        $notifiedUserIdList = [];
 
         $users = $this->entityManager
             ->getRDBRepositoryByClass(User::class)
-            ->select([
-                Attribute::ID,
-                User::ATTR_TYPE,
-            ])
             ->where([
                 User::ATTR_IS_ACTIVE => true,
                 Attribute::ID => $userIdList,
@@ -109,7 +130,7 @@ class Service
             ->find();
 
         foreach ($users as $user) {
-            if (!$this->checkUserNoteAccess($user, $note)) {
+            if (!$this->checkUserNoteAccess($user, $note, $parent, $related, $isSuper, $superParent)) {
                 continue;
             }
 
@@ -124,7 +145,7 @@ class Service
                 continue;
             }
 
-            if ($related && $related->get('createdById') === $user->getId()) {
+            if ($related instanceof Email && $related->get('createdById') === $user->getId()) {
                 continue;
             }
 
@@ -139,8 +160,8 @@ class Service
                 $actionId = null;
             }
 
-            $relatedParent = $note->getParentType() && $note->getParentId() ?
-                LinkParent::create($note->getParentType(), $note->getParentId()) : null;
+            $relatedParent = $parentType && $parentId ?
+                LinkParent::create($parentType, $parentId) : null;
 
             if ($notifyParams?->isSuper) {
                 $relatedParent = $note->getSuperParentType() && $note->getSuperParentId() ?
@@ -161,6 +182,7 @@ class Service
                 ->setIsFeatured($isFeatured);
 
             $collection[] = $notification;
+            $notifiedUserIdList[] = $user->getId();
         }
 
         if (!count($collection)) {
@@ -169,30 +191,139 @@ class Service
 
         $this->entityManager->getMapper()->massInsert($collection);
 
-        foreach ($userIdList as $userId) {
+        foreach ($notifiedUserIdList as $userId) {
             $this->webSocketSubmission->submit('newNotification', $userId);
         }
     }
 
-    private function checkUserNoteAccess(User $user, Note $note): bool
-    {
-        if ($user->isPortal()) {
-            if ($note->getRelatedType()) {
-                /** @todo Revise. */
-                return
-                    $note->getRelatedType() === Email::ENTITY_TYPE &&
-                    $note->getParentType() === CaseObj::ENTITY_TYPE;
+    private function checkUserNoteAccess(
+        User $user,
+        Note $note,
+        ?Entity $parent,
+        ?Entity $related,
+        bool $isSuper = false,
+        ?Entity $superParent = null,
+    ): bool {
+        try {
+            $aclManager = $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            return false;
+        }
+
+        if ($isSuper) {
+            if (!$superParent) {
+                return false;
             }
 
-            return true;
+            try {
+                if (
+                    !$aclManager->checkEntityStream($user, $superParent) ||
+                    !$aclManager->checkEntityRead($user, $superParent)
+                ) {
+                    return false;
+                }
+            } catch (AclNotImplemented) {
+                return false;
+            }
         }
 
-        if ($note->getRelatedType() && !$this->aclManager->checkScope($user, $note->getRelatedType())) {
-            return false;
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+        $relatedType = $note->getRelatedType();
+        $relatedId = $note->getRelatedId();
+
+        if ($user->isPortal()) {
+            if ($note->isInternal()) {
+                return false;
+            }
+
+            if ($relatedType) {
+                if (
+                    $relatedType !== Email::ENTITY_TYPE ||
+                    $parentType !== CaseObj::ENTITY_TYPE ||
+                    !$relatedId ||
+                    !$related ||
+                    !$aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ) ||
+                    !$aclManager->tryCheck($user, $related, Table::ACTION_READ)
+                ) {
+                    return false;
+                }
+            }
+
+            if ($parentType && $parentId) {
+                if (!$parent) {
+                    return false;
+                }
+
+                try {
+                    return $aclManager->checkEntityStream($user, $parent) &&
+                        $aclManager->checkEntityRead($user, $parent);
+                } catch (AclNotImplemented) {
+                    return false;
+                }
+            }
+
+            if ($note->get('targetType') !== Note::TARGET_PORTALS) {
+                return false;
+            }
+
+            $notePortalIdList = $note->getLinkMultipleIdList('portals');
+
+            if ($notePortalIdList === []) {
+                return false;
+            }
+
+            $activeMatchedPortal = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->getRelation($user, 'portals')
+                ->where([
+                    Attribute::ID => $notePortalIdList,
+                    'isActive' => true,
+                ])
+                ->findOne();
+
+            return $activeMatchedPortal instanceof Portal;
         }
 
-        if ($note->getParentType() && !$this->aclManager->checkScope($user, $note->getParentType())) {
-            return false;
+        if (!$parentType && !$relatedType) {
+            return $aclManager->tryCheck($user, $note, Table::ACTION_READ);
+        }
+
+        if ($relatedType) {
+            if (!$aclManager->checkScope($user, $relatedType)) {
+                return false;
+            }
+
+            if (
+                $relatedId &&
+                $this->entityManager->hasRepository($relatedType) &&
+                (!$related || !$aclManager->tryCheck($user, $related, Table::ACTION_READ))
+            ) {
+                return false;
+            }
+        }
+
+        if ($parentType) {
+            if (!$aclManager->checkScope($user, $parentType)) {
+                return false;
+            }
+
+            if ($parentId && $this->entityManager->hasRepository($parentType)) {
+                if (!$parent) {
+                    return false;
+                }
+
+                try {
+                    if (
+                        !$aclManager->checkEntityStream($user, $parent) ||
+                        !$aclManager->checkEntityRead($user, $parent)
+                    ) {
+                        return false;
+                    }
+                } catch (AclNotImplemented) {
+                    return false;
+                }
+            }
         }
 
         return true;

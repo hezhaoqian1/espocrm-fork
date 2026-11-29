@@ -33,6 +33,7 @@ use Espo\Core\AclManager;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
 use Espo\Entities\Import as ImportEntity;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\Import\ImportFactory;
 use Espo\Tools\Import\Params as ImportParams;
 use Espo\ORM\EntityManager;
@@ -47,7 +48,7 @@ class RunIdle implements Job
     public function __construct(
         private ImportFactory $factory,
         private EntityManager $entityManager,
-        private ?AclManager $aclManager = null,
+        private AclManager $aclManager,
     ) {}
 
     public function run(Data $data): void
@@ -60,15 +61,37 @@ class RunIdle implements Job
         $importAttributeList = $raw->importAttributeList ?? throw new RuntimeException();
         $userId = $raw->userId ?? throw new RuntimeException();
 
+        $importEntity = $this->entityManager
+            ->getRDBRepositoryByClass(ImportEntity::class)
+            ->getById($importId);
+
+        if (!$importEntity) {
+            throw new RuntimeException("Import '{$importId}' not found.");
+        }
+
+        if (
+            !$this->claimImport($importId)
+        ) {
+            return;
+        }
+
         try {
+            $storedEntityType = $importEntity->get('entityType');
+            $storedFileId = $importEntity->get('fileId');
+
+            if (is_string($storedEntityType) && $storedEntityType !== '' && $storedEntityType !== $entityType) {
+                throw new RuntimeException("Import: Entity type mismatch.");
+            }
+
+            if (is_string($storedFileId) && $storedFileId !== '' && $storedFileId !== $attachmentId) {
+                throw new RuntimeException("Import: Attachment mismatch.");
+            }
+
             $params = ImportParams::fromRaw($raw->params);
 
             $user = $this->getUser($userId, $data);
 
-            if (
-                $this->aclManager !== null &&
-                !$this->aclManager->checkScope($user, ImportEntity::ENTITY_TYPE)
-            ) {
+            if (!$this->aclManager->checkScope($user, ImportEntity::ENTITY_TYPE)) {
                 throw new RuntimeException("Import: No access to 'Import' scope.");
             }
 
@@ -83,13 +106,33 @@ class RunIdle implements Job
 
             $import->run();
         } catch (Throwable $e) {
-            $this->markFailedIfPending($importId);
+            $this->markFailedIfInProcess($importId);
 
             throw new RuntimeException("Import error: " . $e->getMessage(), previous: $e);
         }
     }
 
-    private function markFailedIfPending(string $importId): void
+    private function claimImport(string $importId): bool
+    {
+        $claimQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(ImportEntity::ENTITY_TYPE)
+            ->set(['status' => ImportEntity::STATUS_IN_PROCESS])
+            ->where([
+                Attribute::ID => $importId,
+                'status' => ImportEntity::STATUS_PENDING,
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        return $this->entityManager
+            ->getQueryExecutor()
+            ->execute($claimQuery)
+            ->rowCount() === 1;
+    }
+
+    private function markFailedIfInProcess(string $importId): void
     {
         $importEntity = $this->entityManager
             ->getRDBRepositoryByClass(ImportEntity::class)

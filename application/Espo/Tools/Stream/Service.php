@@ -161,11 +161,6 @@ class Service
             foreach ($userIdList as $i => $userId) {
                 $user = $this->entityManager
                     ->getRDBRepositoryByClass(User::class)
-                    ->select([
-                        Attribute::ID,
-                        User::FIELD_TYPE,
-                        User::ATTR_IS_ACTIVE,
-                    ])
                     ->where([
                         Attribute::ID => $userId,
                         User::ATTR_IS_ACTIVE => true,
@@ -178,8 +173,17 @@ class Service
                     continue;
                 }
 
+                $aclManager = $this->getUserAclManager($user);
+
+                if (!$aclManager) {
+                    unset($userIdList[$i]);
+
+                    continue;
+                }
+
                 try {
-                    $hasAccess = $this->aclManager->checkEntityStream($user, $entity);
+                    $hasAccess = $aclManager->checkEntityStream($user, $entity) &&
+                        $aclManager->checkEntityRead($user, $entity);
                 } catch (AclNotImplemented) {
                     $hasAccess = false;
                 }
@@ -240,7 +244,7 @@ class Service
                 ->getRDBRepositoryByClass(User::class)
                 ->where([
                     Attribute::ID => $userId,
-                    User::ATTR_IS_ACTIVE,
+                    User::ATTR_IS_ACTIVE => true,
                 ])
                 ->findOne();
 
@@ -254,7 +258,14 @@ class Service
                 return false;
             }
 
-            if (!$aclManager->check($user, $entity, Table::ACTION_STREAM)) {
+            try {
+                $hasAccess = $aclManager->check($user, $entity, Table::ACTION_STREAM) &&
+                    $aclManager->check($user, $entity, Table::ACTION_READ);
+            } catch (AclNotImplemented) {
+                $hasAccess = false;
+            }
+
+            if (!$hasAccess) {
                 return false;
             }
         }

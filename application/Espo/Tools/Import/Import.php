@@ -271,7 +271,10 @@ class Import
                 $startFromIndex = $import->get('lastIndex');
             }
 
-            $import->set('status', ImportEntity::STATUS_IN_PROCESS);
+            $import->set(
+                'status',
+                $params->isIdleMode() ? ImportEntity::STATUS_PENDING : ImportEntity::STATUS_IN_PROCESS
+            );
         } else {
             /** @var ImportEntity $import */
             $import = $this->entityManager->getNewEntity(ImportEntity::ENTITY_TYPE);
