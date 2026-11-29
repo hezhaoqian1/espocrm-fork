@@ -39,6 +39,7 @@ use Espo\Core\Mail\ConfigDataProvider;
 use Espo\Core\Record\Hook\UpdateHook;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
+use Espo\Core\Utils\SystemUser;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAddress;
@@ -135,6 +136,19 @@ class BeforeUpdate implements UpdateHook
                     throw new Forbidden("Cannot modify attachment of an email while sending.");
                 }
 
+                if (!$this->acl->checkAdmin() && !$this->user->isSystem()) {
+                    if ($lockedEmail->getStatus() === Email::STATUS_SENT) {
+                        throw new Forbidden("Cannot modify attachment of a sent email.");
+                    }
+
+                    if (
+                        $lockedEmail->getStatus() === Email::STATUS_ARCHIVED &&
+                        !$this->isEmailManuallyArchived($lockedEmail)
+                    ) {
+                        throw new Forbidden("Cannot modify attachment of an imported email.");
+                    }
+                }
+
                 $isScheduledDraft = $lockedEmail->getStatus() === Email::STATUS_DRAFT &&
                     $lockedEmail->getSendAt() !== null;
 
@@ -191,7 +205,7 @@ class BeforeUpdate implements UpdateHook
                     ($lockedAttachment->getRelatedId() !== null && $lockedAttachment->getRelatedId() !== '')
                 );
 
-            if ($isBoundInline && !$this->user->isEffectiveAdmin() && !$this->user->isSystem()) {
+            if ($isBoundInline && !$this->acl->checkAdmin() && !$this->user->isSystem()) {
                 throw new Forbidden("Cannot directly modify or delete a bound inline attachment.");
             }
         }
@@ -221,6 +235,30 @@ class BeforeUpdate implements UpdateHook
         if ($emailIdList !== []) {
             EmailModifiedBy::markAttachmentHandled($entity, $boundUserId);
         }
+    }
+
+    private function isEmailManuallyArchived(Email $email): bool
+    {
+        $userId = $email->getCreatedBy()?->getId();
+
+        if (!$userId) {
+            return false;
+        }
+
+        $user = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->select([Attribute::ID, 'userName'])
+            ->where([
+                Attribute::ID => $userId,
+                Attribute::DELETED => false,
+            ])
+            ->findOne();
+
+        if (!$user) {
+            return true;
+        }
+
+        return $user->getUserName() !== SystemUser::NAME;
     }
 
     private function hydrateFromAddressCurrentRead(Email $email): void

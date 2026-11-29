@@ -187,7 +187,7 @@ class ConvertService
                 if (in_array($type, [FieldType::FILE, FieldType::IMAGE])) {
                     $attachment = $this->getRelatedOne($lead, $leadField);
 
-                    if ($attachment instanceof Attachment) {
+                    if ($attachment instanceof Attachment && !$attachment->isBeingUploaded()) {
                         $attachment = $this->getAttachmentRepository()->getCopiedAttachment($attachment);
 
                         $idAttribute = $field . 'Id';
@@ -216,6 +216,10 @@ class ConvertService
                         $typeHash = (object) [];
 
                         foreach ($attachmentList as $attachment) {
+                            if ($attachment->isBeingUploaded()) {
+                                continue;
+                            }
+
                             $attachment = $this->getAttachmentRepository()->getCopiedAttachment($attachment);
 
                             $idList[] = $attachment->getId();

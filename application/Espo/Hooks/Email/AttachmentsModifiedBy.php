@@ -308,6 +308,10 @@ class AttachmentsModifiedBy implements BeforeSave, AfterRelate, AfterUnrelate, A
             ->where([
                 Attribute::ID => $emailId,
                 Attribute::DELETED => false,
+                'OR' => [
+                    ['status!=' => Email::STATUS_SENDING],
+                    ['status' => null],
+                ],
             ])
             ->build();
 

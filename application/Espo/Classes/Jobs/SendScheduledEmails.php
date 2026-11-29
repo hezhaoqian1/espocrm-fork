@@ -157,7 +157,7 @@ class SendScheduledEmails implements JobDataLess
 
         $sendService = $this->injectableFactory->createWithBinding(SendService::class, $binding);
 
-        $sendService->send($email, $user, revertOnError: false);
+        $sendService->withRevertOnError(false)->send($email, $user);
     }
 
     private function processFail(Email $email): void

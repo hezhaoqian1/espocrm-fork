@@ -29,6 +29,7 @@
 
 namespace Espo\Services;
 
+use Espo\Classes\RecordHooks\Email\AfterUpdate;
 use Espo\Classes\RecordHooks\Email\BeforeLink;
 use Espo\Core\Acl;
 use Espo\Core\Binding\BindingContainerBuilder;
@@ -36,6 +37,8 @@ use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Record\CreateResult;
 use Espo\Core\Record\LinkResult;
 use Espo\Core\Record\UnlinkResult;
+use Espo\Core\Record\UpdateParams;
+use Espo\Core\Record\UpdateResult;
 use Espo\Hooks\Email\AttachmentsModifiedBy;
 use Espo\Tools\Email\SendService;
 use Espo\Entities\Email as EmailEntity;
@@ -47,6 +50,7 @@ use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Record\CreateParams;
 use stdClass;
+use Throwable;
 
 /**
  * @extends Record<EmailEntity>
@@ -87,9 +91,74 @@ class Email extends Record
     }
 
     /**
+     * Wraps Email update DB persistence in a transaction so `BeforeUpdate` holds
+     * a FOR UPDATE lock on the Email row (serializing against `SendScheduledEmails`),
+     * while deferring any SMTP sending in `AfterUpdate` until AFTER DB commit.
+     *
      * @throws BadRequest
      * @throws Forbidden
      * @throws NotFound
+     * @throws Conflict
+     * @throws Error
+     * @throws SendingError
+     */
+    public function update(string $id, stdClass $data, UpdateParams $params = new UpdateParams()): UpdateResult
+    {
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $sentState = new stdClass();
+        $sentState->sent = false;
+
+        $result = $transactionManager->run(
+            function () use ($id, $data, $params, $transactionManager, $sentState): UpdateResult {
+                $sentState->sent = false;
+                AfterUpdate::beginDeferredSendScope();
+
+                try {
+                    $result = parent::update($id, $data, $params);
+                    $callbacks = AfterUpdate::popDeferredSendScope();
+                } catch (Throwable $e) {
+                    AfterUpdate::discardDeferredSendScope();
+
+                    throw $e;
+                }
+
+                foreach ($callbacks as $callback) {
+                    $transactionManager->addAfterCommitCallback(
+                        static function () use ($callback, $sentState): void {
+                            $sentState->sent = true;
+                            $callback();
+                        }
+                    );
+                }
+
+                return $result;
+            }
+        );
+
+        if ($this->isSent($sentState)) {
+            $entity = $result->getEntity();
+            $entity->updateFetchedValues();
+
+            if ($this->metadata->get(['recordDefs', $this->entityType, 'loadAdditionalFieldsAfterUpdate'])) {
+                $this->loadAdditionalFields($entity);
+            }
+
+            $this->prepareEntityForOutput($entity);
+        }
+
+        return $result;
+    }
+
+    private function isSent(stdClass $sentState): bool
+    {
+        return (bool) ($sentState->sent ?? false);
+    }
+
+    /**
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws NotFound
+     * @throws Conflict
      */
     public function link(string $id, string $link, string $foreignId): LinkResult
     {
@@ -97,21 +166,24 @@ class Email extends Record
             return parent::link($id, $link, $foreignId);
         }
 
-        AttachmentsModifiedBy::beginBeforeLinkScope();
+        return $this->entityManager->getTransactionManager()->run(
+            function () use ($id, $link, $foreignId): LinkResult {
+                AttachmentsModifiedBy::beginBeforeLinkScope();
 
-        try {
-            return $this->entityManager->getTransactionManager()->run(
-                fn (): LinkResult => parent::link($id, $link, $foreignId)
-            );
-        } finally {
-            AttachmentsModifiedBy::endBeforeLinkScope();
-        }
+                try {
+                    return parent::link($id, $link, $foreignId);
+                } finally {
+                    AttachmentsModifiedBy::endBeforeLinkScope();
+                }
+            }
+        );
     }
 
     /**
      * @throws BadRequest
      * @throws Forbidden
      * @throws NotFound
+     * @throws Conflict
      */
     public function unlink(string $id, string $link, string $foreignId): UnlinkResult
     {
@@ -119,14 +191,16 @@ class Email extends Record
             return parent::unlink($id, $link, $foreignId);
         }
 
-        AttachmentsModifiedBy::beginBeforeLinkScope();
+        return $this->entityManager->getTransactionManager()->run(
+            function () use ($id, $link, $foreignId): UnlinkResult {
+                AttachmentsModifiedBy::beginBeforeLinkScope();
 
-        try {
-            return $this->entityManager->getTransactionManager()->run(
-                fn (): UnlinkResult => parent::unlink($id, $link, $foreignId)
-            );
-        } finally {
-            AttachmentsModifiedBy::endBeforeLinkScope();
-        }
+                try {
+                    return parent::unlink($id, $link, $foreignId);
+                } finally {
+                    AttachmentsModifiedBy::endBeforeLinkScope();
+                }
+            }
+        );
     }
 }

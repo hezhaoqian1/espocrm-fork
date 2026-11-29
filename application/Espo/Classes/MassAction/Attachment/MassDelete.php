@@ -44,8 +44,8 @@ use Espo\Core\Record\ServiceFactory;
 use Espo\Core\Utils\Log;
 use Espo\Entities\User;
 use Espo\Hooks\Attachment\EmailModifiedBy;
-use Espo\Hooks\Attachment\RemoveFile;
 use Exception;
+use stdClass;
 
 /**
  * Wraps each Attachment mass-delete item in a DB transaction with scoped
@@ -99,17 +99,22 @@ class MassDelete implements MassAction
                 continue;
             }
 
-            RemoveFile::beginDeferredScope();
-
-            $committed = false;
+            $commitState = new stdClass();
+            $commitState->committed = false;
 
             try {
                 $this->entityManager->getTransactionManager()->run(
-                    function () use ($service, $repository, $entity): void {
-                        RemoveFile::resetTopDeferredScope();
+                    function () use ($service, $repository, $entity, $commitState): void {
+                        $commitState->committed = false;
                         EmailModifiedBy::beginHookScope();
 
                         try {
+                            $this->entityManager->getTransactionManager()->addAfterCommitCallback(
+                                static function () use ($commitState): void {
+                                    $commitState->committed = true;
+                                }
+                            );
+
                             $service->processBeforeMassDelete($entity);
 
                             $repository->remove($entity, [
@@ -122,21 +127,20 @@ class MassDelete implements MassAction
                         }
                     }
                 );
-
-                $committed = true;
             } catch (Exception $e) {
-                $this->log->info("Mass delete exception. Record: {id}.", [
+                if (!$this->isCommitted($commitState)) {
+                    $this->log->info("Mass delete exception. Record: {id}.", [
+                        'exception' => $e,
+                        'id' => $entity->getId(),
+                    ]);
+
+                    continue;
+                }
+
+                $this->log->warning("Mass delete post-commit file cleanup exception. Record: {id}.", [
                     'exception' => $e,
                     'id' => $entity->getId(),
                 ]);
-
-                continue;
-            } finally {
-                if ($committed) {
-                    RemoveFile::flushDeferredScope();
-                } else {
-                    RemoveFile::discardDeferredScope();
-                }
             }
 
             try {
@@ -158,5 +162,10 @@ class MassDelete implements MassAction
         }
 
         return new Result($count, $ids);
+    }
+
+    private function isCommitted(stdClass $commitState): bool
+    {
+        return (bool) ($commitState->committed ?? false);
     }
 }

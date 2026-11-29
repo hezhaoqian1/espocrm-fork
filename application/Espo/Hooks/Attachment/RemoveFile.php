@@ -117,6 +117,18 @@ class RemoveFile implements AfterRemove
      */
     public function afterRemove(Entity $entity, RemoveOptions $options): void
     {
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        if ($transactionManager->isStarted()) {
+            $transactionManager->addAfterCommitCallback(
+                function () use ($entity): void {
+                    $this->removeFileIfUnreferenced($entity);
+                }
+            );
+
+            return;
+        }
+
         if (self::$deferredStack !== []) {
             $topIndex = count(self::$deferredStack) - 1;
             self::$deferredStack[$topIndex][] = function () use ($entity): void {

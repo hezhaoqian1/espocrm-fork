@@ -349,4 +349,142 @@ class TransactionManagerTest extends TestCase
         $this->assertTrue($thrown);
         $this->assertEquals($expectedCount, $counter);
     }
+
+    public function testAfterCommitDeadlockDoesNotRetryCommittedTransaction(): void
+    {
+        $this->pdo
+            ->expects($this->once())
+            ->method('beginTransaction');
+
+        $this->pdo
+            ->expects($this->once())
+            ->method('commit');
+
+        $this->pdo
+            ->expects($this->never())
+            ->method('rollBack');
+
+        $runs = 0;
+        $secondCallbackRan = false;
+        $caughtDeadlock = false;
+
+        try {
+            $this->manager->run(function () use (&$runs, &$secondCallbackRan): void {
+                $runs++;
+
+                $this->manager->addAfterCommitCallback(function (): void {
+                    throw new DeadlockException(previous: new PDOException());
+                });
+
+                $this->manager->addAfterCommitCallback(function () use (&$secondCallbackRan): void {
+                    $secondCallbackRan = true;
+                });
+            });
+        } catch (DeadlockException) {
+            $caughtDeadlock = true;
+        }
+
+        $this->assertTrue($caughtDeadlock);
+        $this->assertSame(1, $runs, 'Post-commit DeadlockException must NOT retry an already-committed transaction.');
+        $this->assertTrue($secondCallbackRan, 'Subsequent after-commit callbacks must still execute when an earlier callback throws.');
+        $this->assertSame(0, $this->manager->getLevel());
+    }
+
+    public function testNestedReleaseSavepointFailureDoesNotRollbackOuterTransaction(): void
+    {
+        $this->pdo
+            ->expects($this->once())
+            ->method('beginTransaction');
+
+        $this->pdo
+            ->expects($this->once())
+            ->method('commit');
+
+        $this->pdo
+            ->expects($this->never())
+            ->method('rollBack');
+
+        $this->pdo
+            ->method('exec')
+            ->willReturnCallback(function (string $sql): int {
+                if ($sql === 'RELEASE SAVEPOINT POINT_1') {
+                    throw new RuntimeException('Simulated savepoint release failure');
+                }
+
+                return 1;
+            });
+
+        $outerCallbackRan = false;
+        $nestedFailed = false;
+
+        $this->manager->run(function () use (&$outerCallbackRan, &$nestedFailed): void {
+            $this->manager->addAfterCommitCallback(function () use (&$outerCallbackRan): void {
+                $outerCallbackRan = true;
+            });
+
+            try {
+                $this->manager->run(function (): void {});
+            } catch (RuntimeException) {
+                $nestedFailed = true;
+            }
+
+            $this->assertSame(1, $this->manager->getLevel(), 'Outer transaction level must remain active after nested releaseSavepoint() error.');
+        });
+
+        $this->assertTrue($nestedFailed);
+        $this->assertTrue($outerCallbackRan, 'Outer transaction callbacks must still commit and run.');
+        $this->assertSame(0, $this->manager->getLevel());
+    }
+
+    public function testNestedSavepointRollbackDiscardsInnerCallbacksAndPreservesOuter(): void
+    {
+        $this->pdo
+            ->expects($this->once())
+            ->method('beginTransaction');
+
+        $this->pdo
+            ->expects($this->once())
+            ->method('commit');
+
+        $this->pdo
+            ->expects($this->never())
+            ->method('rollBack');
+
+        $this->pdo
+            ->method('exec')
+            ->willReturn(1);
+
+        $outerRan = false;
+        $innerCommittedRan = false;
+        $innerRolledBackRan = false;
+
+        $this->manager->run(function () use (&$outerRan, &$innerCommittedRan, &$innerRolledBackRan): void {
+            $this->manager->addAfterCommitCallback(function () use (&$outerRan): void {
+                $outerRan = true;
+            });
+
+            $this->manager->run(function () use (&$innerCommittedRan): void {
+                $this->manager->addAfterCommitCallback(function () use (&$innerCommittedRan): void {
+                    $innerCommittedRan = true;
+                });
+            });
+
+            try {
+                $this->manager->run(function () use (&$innerRolledBackRan): void {
+                    $this->manager->addAfterCommitCallback(function () use (&$innerRolledBackRan): void {
+                        $innerRolledBackRan = true;
+                    });
+
+                    throw new RuntimeException('Abort inner savepoint');
+                });
+            } catch (RuntimeException) {}
+
+            $this->assertFalse($outerRan, 'Callbacks must not run before outermost commit.');
+            $this->assertFalse($innerCommittedRan, 'Promoted inner callbacks must not run before outermost commit.');
+        });
+
+        $this->assertTrue($outerRan);
+        $this->assertTrue($innerCommittedRan);
+        $this->assertFalse($innerRolledBackRan);
+    }
 }

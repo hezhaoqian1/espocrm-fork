@@ -112,6 +112,10 @@ class Image implements EntryPoint
             throw new ForbiddenSilent("No access to attachment.");
         }
 
+        if ($attachment->isBeingUploaded()) {
+            throw new ForbiddenSilent("Attachment is being uploaded.");
+        }
+
         $fileType = $attachment->getType();
 
         if (!in_array($fileType, $this->getAllowedFileTypeList())) {

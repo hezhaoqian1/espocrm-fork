@@ -39,14 +39,13 @@ use Espo\Core\Record\UpdateParams;
 use Espo\Core\Record\UpdateResult;
 use Espo\Entities\Attachment as AttachmentEntity;
 use Espo\Hooks\Attachment\EmailModifiedBy;
-use Espo\Hooks\Attachment\RemoveFile;
 use stdClass;
 
 /**
  * Wraps Attachment update and delete operations in a transaction with scoped WeakMap
- * cleanup and deferred post-commit file unlinking so `BeforeUpdate`/`BeforeDelete`
- * hold the linked `Email` and `Attachment` FOR UPDATE row locks across the entire
- * mutation until commit without prematurely unlinking files on rollback.
+ * cleanup so `BeforeUpdate`/`BeforeDelete` hold the linked `Email` and `Attachment`
+ * FOR UPDATE row locks across the entire mutation until commit (while `RemoveFile`
+ * defers physical file unlinking via `TransactionManager::addAfterCommitCallback()`).
  *
  * @extends Record<AttachmentEntity>
  */
@@ -81,33 +80,16 @@ class Attachment extends Record
      */
     public function delete(string $id, DeleteParams $params = new DeleteParams()): DeleteResult
     {
-        RemoveFile::beginDeferredScope();
+        return $this->entityManager->getTransactionManager()->run(
+            function () use ($id, $params): DeleteResult {
+                EmailModifiedBy::beginHookScope();
 
-        $committed = false;
-
-        try {
-            $result = $this->entityManager->getTransactionManager()->run(
-                function () use ($id, $params): DeleteResult {
-                    RemoveFile::resetTopDeferredScope();
-                    EmailModifiedBy::beginHookScope();
-
-                    try {
-                        return parent::delete($id, $params);
-                    } finally {
-                        EmailModifiedBy::endHookScope();
-                    }
+                try {
+                    return parent::delete($id, $params);
+                } finally {
+                    EmailModifiedBy::endHookScope();
                 }
-            );
-
-            $committed = true;
-
-            return $result;
-        } finally {
-            if ($committed) {
-                RemoveFile::flushDeferredScope();
-            } else {
-                RemoveFile::discardDeferredScope();
             }
-        }
+        );
     }
 }

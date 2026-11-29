@@ -1194,7 +1194,8 @@ class MassActionTest extends BaseTestCase
         $em->refreshEntity($mismatchMass);
         $this->assertSame(MassActionEntity::STATUS_FAILED, $mismatchMass->getStatus());
 
-        // 5. MassUpdate on an Email in STATUS_SENDING must NOT overwrite its existing messageId.
+        // 5. MassUpdate on an Email in STATUS_SENDING must be rejected (count = 0),
+        //    preserving its existing messageId, status, and parentId.
         $this->authenticate('dynlogic_mass_admin');
         $originalMessageId = '<preserved-msg-12345@example.invalid>';
         $sendingEmail = $em->createEntity(Email::ENTITY_TYPE, [
@@ -1212,8 +1213,14 @@ class MassActionTest extends BaseTestCase
                 'parentId' => $accountForAdmin->getId(),
             ]
         );
-        $this->assertSame(1, $emailMassRes->getResult()->getCount());
+        $this->assertSame(
+            0,
+            $emailMassRes->getResult()->getCount(),
+            'MassUpdate on an Email in Sending status must be rejected by Email\\BeforeUpdate.'
+        );
         $em->refreshEntity($sendingEmail);
+        $this->assertSame(Email::STATUS_SENDING, $sendingEmail->getStatus());
+        $this->assertNull($sendingEmail->get('parentId'));
         $this->assertSame(
             $originalMessageId,
             $sendingEmail->get('messageId'),

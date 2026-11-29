@@ -31,12 +31,15 @@ namespace Espo\Classes\RecordHooks\Email;
 
 use Espo\Core\Acl;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Mail\Account\SendingAccountProvider;
 use Espo\Core\Mail\ConfigDataProvider;
 use Espo\Core\Record\Hook\LinkHook;
 use Espo\Core\Record\Hook\UnlinkHook;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
+use Espo\Core\Utils\SystemUser;
+use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\User;
@@ -82,6 +85,7 @@ class BeforeLink implements LinkHook, UnlinkHook
 
     /**
      * @throws BadRequest
+     * @throws Conflict
      * @throws Forbidden
      */
     public function process(Entity $entity, string $link, Entity $foreignEntity): void
@@ -140,6 +144,19 @@ class BeforeLink implements LinkHook, UnlinkHook
             throw new Forbidden("Cannot modify email links while sending.");
         }
 
+        if (!$this->acl->checkAdmin() && !$this->user->isSystem()) {
+            if ($locked->getStatus() === Email::STATUS_SENT) {
+                throw new Forbidden("Cannot modify email links of a sent email.");
+            }
+
+            if (
+                $locked->getStatus() === Email::STATUS_ARCHIVED &&
+                !$this->isEmailManuallyArchived($locked)
+            ) {
+                throw new Forbidden("Cannot modify email links of an imported email.");
+            }
+        }
+
         $isScheduledDraft = $locked->getStatus() === Email::STATUS_DRAFT && $locked->getSendAt() !== null;
 
         if ($isScheduledDraft) {
@@ -151,6 +168,62 @@ class BeforeLink implements LinkHook, UnlinkHook
                 $this->acl,
                 $this->configDataProvider,
             ))->process($locked);
+        }
+
+        // Preserve global `email -> attachment` lock order: acquire FOR UPDATE on
+        // the foreign Attachment row to prevent cross-Email stealing and phantom
+        // modifiedById stamps on concurrently deleted or incomplete uploads.
+        if (
+            $link === 'attachments' &&
+            $foreignEntity instanceof Attachment &&
+            $foreignEntity->hasId()
+        ) {
+            $lockedAttachment = $this->entityManager
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->select([
+                    Attribute::ID,
+                    'parentType',
+                    'parentId',
+                    'relatedType',
+                    'relatedId',
+                    'isBeingUploaded',
+                    'role',
+                ])
+                ->forUpdate()
+                ->where([
+                    Attribute::ID => $foreignEntity->getId(),
+                    Attribute::DELETED => false,
+                ])
+                ->findOne();
+
+            if (!$lockedAttachment) {
+                throw new Conflict("Attachment no longer exists.");
+            }
+
+            if ($lockedAttachment->isBeingUploaded()) {
+                throw new Forbidden("Attachment is still being uploaded.");
+            }
+
+            $attParentType = $lockedAttachment->getParentType();
+            $attParentId = $lockedAttachment->getParentId();
+            $attRelatedType = $lockedAttachment->getRelatedType();
+            $attRelatedId = $lockedAttachment->getRelatedId();
+
+            $boundElsewhere =
+                (
+                    $attParentId !== null &&
+                    $attParentId !== '' &&
+                    ($attParentType !== Email::ENTITY_TYPE || $attParentId !== $emailId)
+                ) ||
+                (
+                    $attRelatedId !== null &&
+                    $attRelatedId !== '' &&
+                    ($attRelatedType !== Email::ENTITY_TYPE || $attRelatedId !== $emailId)
+                );
+
+            if ($boundElsewhere) {
+                throw new Conflict("Attachment is already linked to another record.");
+            }
         }
 
         $boundUserId = $this->user->isSystem() ? null : $this->user->getId();
@@ -182,6 +255,30 @@ class BeforeLink implements LinkHook, UnlinkHook
         }
 
         AttachmentsModifiedBy::markLinkHandledByBeforeLink($entity, $link, $boundUserId);
+    }
+
+    private function isEmailManuallyArchived(Email $email): bool
+    {
+        $userId = $email->getCreatedBy()?->getId();
+
+        if (!$userId) {
+            return false;
+        }
+
+        $user = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->select([Attribute::ID, 'userName'])
+            ->where([
+                Attribute::ID => $userId,
+                Attribute::DELETED => false,
+            ])
+            ->findOne();
+
+        if (!$user) {
+            return true;
+        }
+
+        return $user->getUserName() !== SystemUser::NAME;
     }
 
     private function hydrateFromAddressCurrentRead(Email $email): void

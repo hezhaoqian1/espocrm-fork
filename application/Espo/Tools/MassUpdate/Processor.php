@@ -50,6 +50,8 @@ use Espo\ORM\Entity;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Entities\User;
 use Espo\Entities\Attachment;
+use Espo\Entities\Email;
+use Espo\Hooks\Attachment\EmailModifiedBy;
 use Espo\Core\ORM\Type\FieldType;
 
 use Exception;
@@ -210,32 +212,74 @@ class Processor
             return false;
         }
 
-        try {
-            $this->linkCheck->processFields($entity);
-            $service->processBeforeMassUpdate($entity, $values);
-        } catch (Exception $e) {
-            $this->log->info("Mass update before-update exception. Record: {id}.", [
-                'exception' => $e,
-                'id' => $entity->getId(),
-            ]);
+        $entityType = $entity->getEntityType();
 
-            return false;
-        }
+        if (
+            $entityType === Email::ENTITY_TYPE ||
+            $entityType === Attachment::ENTITY_TYPE
+        ) {
+            try {
+                $this->entityManager->getTransactionManager()->run(
+                    function () use ($entity, $values, $service, $entityType): void {
+                        $useAttachmentScope = $entityType === Attachment::ENTITY_TYPE;
 
-        try {
-            $this->entityManager->saveEntity($entity, [
-                SaveOption::MASS_UPDATE => true,
-                SaveOption::MODIFIED_BY_ID => $this->user->getId(),
-                SaveOption::KEEP_DIRTY => true,
-                'skipStreamNotesAcl' => true,
-            ]);
-        } catch (Exception $e) {
-            $this->log->info("Mass update save exception. Record: {id}.", [
-                'exception' => $e,
-                'id' => $entity->getId(),
-            ]);
+                        if ($useAttachmentScope) {
+                            EmailModifiedBy::beginHookScope();
+                        }
 
-            return false;
+                        try {
+                            $this->linkCheck->processFields($entity);
+                            $service->processBeforeMassUpdate($entity, $values);
+
+                            $this->entityManager->saveEntity($entity, [
+                                SaveOption::MASS_UPDATE => true,
+                                SaveOption::MODIFIED_BY_ID => $this->user->getId(),
+                                SaveOption::KEEP_DIRTY => true,
+                                'skipStreamNotesAcl' => true,
+                            ]);
+                        } finally {
+                            if ($useAttachmentScope) {
+                                EmailModifiedBy::endHookScope();
+                            }
+                        }
+                    }
+                );
+            } catch (Exception $e) {
+                $this->log->info("Mass update save exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
+
+                return false;
+            }
+        } else {
+            try {
+                $this->linkCheck->processFields($entity);
+                $service->processBeforeMassUpdate($entity, $values);
+            } catch (Exception $e) {
+                $this->log->info("Mass update before-update exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
+
+                return false;
+            }
+
+            try {
+                $this->entityManager->saveEntity($entity, [
+                    SaveOption::MASS_UPDATE => true,
+                    SaveOption::MODIFIED_BY_ID => $this->user->getId(),
+                    SaveOption::KEEP_DIRTY => true,
+                    'skipStreamNotesAcl' => true,
+                ]);
+            } catch (Exception $e) {
+                $this->log->info("Mass update save exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
+
+                return false;
+            }
         }
 
         try {
@@ -321,6 +365,10 @@ class Processor
             throw new Forbidden("No access to attachment $id.");
         }
 
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment $id is still being uploaded.");
+        }
+
         /** @var AttachmentRepository $attachmentRepository */
         $attachmentRepository = $this->entityManager->getRepository(Attachment::ENTITY_TYPE);
 
@@ -360,6 +408,10 @@ class Processor
 
             if (!$this->acl->checkEntityRead($attachment)) {
                 throw new Forbidden("No access to attachment $id.");
+            }
+
+            if ($attachment->isBeingUploaded()) {
+                throw new Forbidden("Attachment $id is still being uploaded.");
             }
 
             $copiedIds[] = $attachmentRepository

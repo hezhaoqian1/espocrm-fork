@@ -29,6 +29,13 @@
 
 namespace Espo\Classes\RecordHooks\Email;
 
+use Espo\Core\Acl;
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Conflict;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Mail\Account\SendingAccountProvider;
+use Espo\Core\Mail\ConfigDataProvider;
 use Espo\Core\Mail\EmailSender;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
@@ -38,9 +45,11 @@ use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\SystemUser;
 use Espo\Entities\Email;
+use Espo\Entities\EmailAddress;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 
 /**
  * @implements UpdateHook<Email>
@@ -59,52 +68,166 @@ class BeforeUpdate implements UpdateHook
         private EntityManager $entityManager,
         private FieldUtil $fieldUtil,
         private Metadata $metadata,
+        private ?Acl $acl = null,
+        private ?InjectableFactory $injectableFactory = null,
+        private ?SendingAccountProvider $sendingAccountProvider = null,
+        private ?ConfigDataProvider $configDataProvider = null,
     ) {}
 
+    /**
+     * @throws BadRequest
+     * @throws Conflict
+     * @throws Forbidden
+     */
     public function process(Entity $entity, UpdateParams $params = new UpdateParams()): void
     {
         $isMassUpdate = $params->isMassUpdate();
+
+        // Perform a direct-column FOR UPDATE current read so we evaluate the latest
+        // committed status/sendAt/fromEmailAddressId and serialize against SendScheduledEmails.
+        $locked = $entity->hasId() ?
+            $this->entityManager
+                ->getRDBRepositoryByClass(Email::class)
+                ->select([
+                    Attribute::ID,
+                    'status',
+                    'sendAt',
+                    'fromEmailAddressId',
+                    'createdById',
+                ])
+                ->forUpdate()
+                ->where([
+                    Attribute::ID => $entity->getId(),
+                    Attribute::DELETED => false,
+                ])
+                ->findOne() :
+            null;
+
+        if ($entity->hasId() && $locked === null) {
+            throw new Conflict("Email has been deleted.");
+        }
+
+        $persistedStatus = $locked ? $locked->getStatus() : $entity->getFetched('status');
+
+        if (
+            $persistedStatus === Email::STATUS_SENDING ||
+            $entity->getFetched('status') === Email::STATUS_SENDING
+        ) {
+            throw new Forbidden("Cannot update an email while sending.");
+        }
+
+        if (
+            $persistedStatus === Email::STATUS_SENT &&
+            $entity->getStatus() === Email::STATUS_SENDING
+        ) {
+            throw new Forbidden("Cannot re-send an already sent email.");
+        }
 
         if (
             $isMassUpdate &&
             $entity->isAttributeChanged('status') &&
             $entity->getStatus() === Email::STATUS_SENDING
         ) {
-            $entity->setStatus($entity->getFetched('status'));
+            $entity->setStatus($persistedStatus);
+        }
+
+        $isAdmin = $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+
+        $isManuallyArchived = $this->isEmailManuallyArchived($locked ?? $entity, $persistedStatus);
+
+        if (!$isAdmin) {
+            if (
+                $persistedStatus === Email::STATUS_SENT ||
+                $persistedStatus === Email::STATUS_ARCHIVED
+            ) {
+                if ($entity->isAttributeChanged('status') || $entity->getStatus() !== $persistedStatus) {
+                    $entity->setStatus($persistedStatus);
+                }
+            } elseif (
+                $persistedStatus === Email::STATUS_DRAFT &&
+                $entity->getStatus() === Email::STATUS_SENT
+            ) {
+                $entity->setStatus(Email::STATUS_DRAFT);
+            }
         }
 
         $skipFilter = false;
 
-        if ($this->user->isEffectiveAdmin()) {
+        if ($isAdmin) {
             $skipFilter = true;
         }
 
-        if ($this->isEmailManuallyArchived($entity)) {
+        if ($isManuallyArchived) {
             $skipFilter = true;
         } else if ($entity->isAttributeChanged('dateSent')) {
             $entity->set('dateSent', $entity->getFetched('dateSent'));
         }
 
-        if ($entity->getStatus() === Email::STATUS_DRAFT) {
-            $skipFilter = true;
-        }
-
-        if (
-            $entity->getStatus() === Email::STATUS_SENDING &&
-            $entity->getFetched('status') === Email::STATUS_DRAFT
-        ) {
+        if ($persistedStatus === Email::STATUS_DRAFT) {
             $skipFilter = true;
         }
 
         if (
             $entity->isAttributeChanged('status') &&
-            $entity->getFetched('status') === Email::STATUS_ARCHIVED
+            $persistedStatus === Email::STATUS_ARCHIVED
         ) {
             $entity->setStatus(Email::STATUS_ARCHIVED);
         }
 
         if (!$skipFilter) {
             $this->clearEntityForUpdate($entity);
+
+            if (
+                $persistedStatus !== null &&
+                $entity->getStatus() !== $persistedStatus
+            ) {
+                $entity->setStatus($persistedStatus);
+            }
+        }
+
+        // Guard against concurrent scheduling behind a stale MVCC snapshot:
+        // if the persisted row is now a scheduled Draft and this update does not clear sendAt,
+        // enforce CheckFromAddress against the current committed from address.
+        // Note: InjectableFactory is bound in Binding.php and resolved non-null in production DI
+        // (unlike unbound nullable classes which InjectableFactory::resolve() short-circuits to null).
+        $acl = $this->acl;
+        $sendingAccountProvider = $this->sendingAccountProvider;
+        $configDataProvider = $this->configDataProvider;
+
+        if ($sendingAccountProvider === null && $this->injectableFactory !== null) {
+            $sendingAccountProvider = $this->sendingAccountProvider =
+                $this->injectableFactory->create(SendingAccountProvider::class);
+        }
+
+        if ($configDataProvider === null && $this->injectableFactory !== null) {
+            $configDataProvider = $this->configDataProvider =
+                $this->injectableFactory->create(ConfigDataProvider::class);
+        }
+
+        if (
+            !$isAdmin &&
+            $locked &&
+            $persistedStatus === Email::STATUS_DRAFT &&
+            $locked->getSendAt() !== null &&
+            (!$entity->isAttributeChanged('sendAt') || $entity->getSendAt() !== null) &&
+            $acl !== null &&
+            $sendingAccountProvider !== null &&
+            $configDataProvider !== null
+        ) {
+            if ($entity->isAttributeChanged('from')) {
+                $locked->set('from', $entity->getFromAddress());
+            } else {
+                $this->hydrateFromAddressCurrentRead($locked);
+            }
+
+            (new CheckFromAddress(
+                $this->user,
+                $sendingAccountProvider,
+                $acl,
+                $configDataProvider,
+            ))->process($locked);
         }
 
         if (!$isMassUpdate && $entity->getStatus() == Email::STATUS_SENDING) {
@@ -114,9 +237,9 @@ class BeforeUpdate implements UpdateHook
         }
     }
 
-    private function isEmailManuallyArchived(Email $email): bool
+    private function isEmailManuallyArchived(Email $email, ?string $status): bool
     {
-        if ($email->getStatus() !== Email::STATUS_ARCHIVED) {
+        if ($status !== Email::STATUS_ARCHIVED) {
             return false;
         }
 
@@ -135,6 +258,29 @@ class BeforeUpdate implements UpdateHook
         }
 
         return $user->getUserName() !== SystemUser::NAME;
+    }
+
+    private function hydrateFromAddressCurrentRead(Email $email): void
+    {
+        $fromEmailAddressId = $email->get('fromEmailAddressId');
+        $address = null;
+
+        if (is_string($fromEmailAddressId) && $fromEmailAddressId !== '') {
+            $emailAddress = $this->entityManager
+                ->getRDBRepositoryByClass(EmailAddress::class)
+                ->select([Attribute::ID, 'name'])
+                ->forShare()
+                ->where([
+                    Attribute::ID => $fromEmailAddressId,
+                    Attribute::DELETED => false,
+                ])
+                ->findOne();
+
+            $address = $emailAddress?->getAddress();
+        }
+
+        $email->set('from', $address);
+        $email->setFetched('from', $address);
     }
 
     private function clearEntityForUpdate(Email $email): void

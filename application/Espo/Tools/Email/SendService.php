@@ -36,6 +36,7 @@ use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\ErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Field\DateTime;
 use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\Mail\Account\Account;
 use Espo\Core\Mail\Account\GroupAccount\Account as GroupAccount;
@@ -67,6 +68,7 @@ use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\Stream\Service as StreamService;
 use Exception;
 use LogicException;
@@ -106,6 +108,22 @@ class SendService
         private GroupFolderApplier $groupFolderApplier,
     ) {}
 
+    private bool $revertOnError = true;
+
+    /**
+     * Returns a clone with error-revert behavior configured (used by SendScheduledEmails
+     * to keep DB status=Sending until processFail() atomically reverts status + sendAt).
+     *
+     * @internal
+     */
+    public function withRevertOnError(bool $revertOnError): self
+    {
+        $clone = clone $this;
+        $clone->revertOnError = $revertOnError;
+
+        return $clone;
+    }
+
     /**
      * Send an email entity.
      *
@@ -118,8 +136,9 @@ class SendService
      * @throws NoSmtp No SMTP settings.
      * @throws Error An error.
      */
-    public function send(Email $entity, ?User $user = null, bool $revertOnError = true): void
+    public function send(Email $entity, ?User $user = null): void
     {
+        $revertOnError = $this->revertOnError;
         if (in_array($entity->getStatus(), $this->notAllowedStatusList)) {
             throw new Error("Can't send email with status `{$entity->getStatus()}`.");
         }
@@ -433,7 +452,7 @@ class SendService
 
     private function revertSendingToDraft(Email $entity, bool $onlyIfSending = true): void
     {
-        if ($entity->isNew()) {
+        if ($entity->isNew() || !$entity->hasId()) {
             return;
         }
 
@@ -450,25 +469,54 @@ class SendService
             return;
         }
 
-        // Core\Record\Service::update() saves with SaveOption::KEEP_DIRTY => true,
-        // leaving fetched('status') at 'Draft' even though the DB row is 'Sending'.
-        // Force fetched('status') to 'Sending' so saveEntity() actually persists the revert.
-        if ($currentStatus === Email::STATUS_SENDING) {
-            $entity->setFetched('status', Email::STATUS_SENDING);
-        }
-
-        $entity->setStatus(Email::STATUS_DRAFT);
-
         $sendAt = $entity->getSendAt();
+        $clearSendAt = $sendAt !== null && $sendAt->toTimestamp() <= time();
 
-        if ($sendAt !== null && $sendAt->getTimestamp() <= time()) {
-            $entity->setSendAt(null);
+        $set = [
+            'status' => Email::STATUS_DRAFT,
+            'modifiedAt' => DateTime::createNow()->toString(),
+        ];
+
+        if ($clearSendAt) {
+            $set['sendAt'] = null;
         }
 
-        $this->entityManager->saveEntity($entity, [
-            SaveOption::SILENT => true,
-            SaveOption::SKIP_MODIFIED_BY => true,
-        ]);
+        $where = [
+            Attribute::ID => $entity->getId(),
+            Attribute::DELETED => false,
+        ];
+
+        if ($onlyIfSending || $currentStatus === Email::STATUS_SENDING) {
+            $where['status'] = Email::STATUS_SENDING;
+        } else {
+            $where['OR'] = [
+                ['status!=' => [Email::STATUS_SENT, Email::STATUS_ARCHIVED]],
+                ['status' => null],
+            ];
+        }
+
+        $update = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(Email::ENTITY_TYPE)
+            ->set($set)
+            ->where($where)
+            ->build();
+
+        $updated = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($update)
+            ->rowCount();
+
+        if ($updated === 1) {
+            $entity->setFetched('status', Email::STATUS_DRAFT);
+            $entity->setStatus(Email::STATUS_DRAFT);
+
+            if ($clearSendAt) {
+                $entity->setFetched('sendAt', null);
+                $entity->setSendAt(null);
+            }
+        }
     }
 
     /**
