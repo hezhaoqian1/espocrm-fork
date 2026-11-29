@@ -50,6 +50,8 @@ use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Task;
 use Espo\Tools\Export\Factory as ExportFactory;
 use Espo\Tools\Export\Params as ExportParams;
+use Espo\Tools\Export\Service as ExportService;
+use Espo\Tools\Export\ServiceParams as ExportServiceParams;
 use Espo\Tools\Import\Import;
 use Espo\Tools\Import\Params as ImportParams;
 use Espo\Tools\Import\Service as ImportService;
@@ -127,6 +129,140 @@ class ImportExportRegressionTest extends BaseTestCase
             $this->assertArrayHasKey($id, $actualById);
             $this->assertSame($expectedExported, $actualById[$id]);
         }
+    }
+
+    /**
+     * Authenticated CSV export ACL verification:
+     * 1. A user with `exportPermission = no` MUST receive Forbidden from `Export\Service::process()`
+     *    and leave zero newly created Attachment rows in MariaDB.
+     * 2. A user with `exportPermission = yes`, `Task read = own`, and `fieldData.Task.description.read = no`
+     *    MUST export ONLY their own Task (never another user's Task), omit/redact the forbidden
+     *    `description` field, and still sanitize leading-whitespace formula payloads in CSV output.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testAuthenticatedCsvExportEnforcesExportPermissionRecordAclAndFieldAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->createUser('export-denied-user', [
+            Role::FIELD_DATA => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            'exportPermission' => Table::LEVEL_NO,
+        ]);
+
+        $limitedUser = $this->createUser('export-limited-user', [
+            Role::FIELD_DATA => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Task::ENTITY_TYPE => [
+                    Field::DESCRIPTION => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+            'exportPermission' => Table::LEVEL_YES,
+        ]);
+
+        $ownTask = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => ' =1+1 Own Formula Task',
+            Field::DESCRIPTION => 'secret-own-task-desc-8821',
+            'assignedUserId' => $limitedUser->getId(),
+        ]);
+
+        $otherTask = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'Admin Private Foreign Task',
+            Field::DESCRIPTION => 'secret-admin-task-desc-9932',
+            'assignedUserId' => '1',
+        ]);
+
+        // 1. Denied user (exportPermission = no) -> Forbidden and zero Attachment rows persisted.
+        $attachmentCountBefore = (int) $em->getSqlExecutor()
+            ->execute('SELECT COUNT(*) FROM attachment')
+            ->fetchColumn();
+
+        $this->authenticate('export-denied-user');
+
+        $deniedExportService = $this->getInjectableFactory()->create(ExportService::class);
+        $caughtDenied = null;
+
+        try {
+            $deniedExportService->process(
+                ExportParams::create(Task::ENTITY_TYPE)
+                    ->withFormat('csv')
+                    ->withFieldList([Field::NAME, Field::DESCRIPTION])
+                    ->withAccessControl(true),
+                ExportServiceParams::create()
+            );
+        } catch (Forbidden $e) {
+            $caughtDenied = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $caughtDenied,
+            'User with exportPermission=no must receive Forbidden from Export\Service::process().'
+        );
+
+        $attachmentCountAfterDenied = (int) $this->getEntityManager()
+            ->getSqlExecutor()
+            ->execute('SELECT COUNT(*) FROM attachment')
+            ->fetchColumn();
+        $this->assertSame(
+            $attachmentCountBefore,
+            $attachmentCountAfterDenied,
+            'Denied export must not persist any Attachment row in MariaDB.'
+        );
+
+        // 2. Limited user (exportPermission = yes, Task read = own, description read = no):
+        //    only own Task exported, forbidden description omitted, formula sanitized.
+        $this->authenticate('export-limited-user');
+
+        $limitedExportService = $this->getInjectableFactory()->create(ExportService::class);
+        $exportResult = $limitedExportService->process(
+            ExportParams::create(Task::ENTITY_TYPE)
+                ->withFormat('csv')
+                ->withFieldList([Field::NAME, Field::DESCRIPTION])
+                ->withAccessControl(true),
+            ExportServiceParams::create()
+        );
+
+        $syncResult = $exportResult->getResult();
+        $this->assertNotNull($syncResult);
+        $attachmentId = $syncResult->getAttachmentId();
+        $this->assertNotNull($attachmentId);
+
+        $attachment = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->getById($attachmentId);
+        $this->assertNotNull($attachment);
+
+        $csvContents = $this->getFileStorageManager()->getContents($attachment);
+
+        $this->assertStringNotContainsString('Admin Private Foreign Task', $csvContents);
+        $this->assertStringNotContainsString($otherTask->getId(), $csvContents);
+        $this->assertStringNotContainsString('secret-own-task-desc-8821', $csvContents);
+        $this->assertStringNotContainsString('secret-admin-task-desc-9932', $csvContents);
+
+        $rows = $this->parseCsv($csvContents);
+        $this->assertCount(2, $rows, 'CSV export with Task read=own must contain header + only the caller own Task.');
+        $this->assertSame([Field::NAME], $rows[0] ?? null);
+        $this->assertSame(["' =1+1 Own Formula Task"], $rows[1] ?? null);
+
+        // Positive control: both tasks and their descriptions remain intact in MariaDB.
+        $reloadedOwn = $this->getEntityManager()->getRDBRepositoryByClass(Task::class)->getById($ownTask->getId());
+        $reloadedOther = $this->getEntityManager()->getRDBRepositoryByClass(Task::class)->getById($otherTask->getId());
+        $this->assertNotNull($reloadedOwn);
+        $this->assertNotNull($reloadedOther);
+        $this->assertSame('secret-own-task-desc-8821', $reloadedOwn->get(Field::DESCRIPTION));
+        $this->assertSame('secret-admin-task-desc-9932', $reloadedOther->get(Field::DESCRIPTION));
     }
 
     /**

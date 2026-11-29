@@ -29,6 +29,7 @@
 
 namespace tests\integration\Espo\QaRegression;
 
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
@@ -500,6 +501,145 @@ class CascadeDeleteRegressionTest extends BaseTestCase
                 ->findOne()
                 ?->getId()
         );
+    }
+
+    /**
+     * Non-admin negative ACL coverage: a standard user without admin privileges and with only
+     * `Account edit=own, delete=own` MUST be rejected with Forbidden when attempting to delete an
+     * unreferenced Role or PortalRole, unlink a Contact from an admin-owned Account, or delete an
+     * admin-owned Account with cascade relations enabled — leaving every parent, cascaded child,
+     * and `account_contact` junction row intact (`deleted = 0`) in MariaDB.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNonAdminDeleteAndUnlinkEnforceRolePortalRoleAndAccountAcl(): void
+    {
+        $metadata = $this->getMetadata();
+        $metadata->set('entityDefs', Account::ENTITY_TYPE, [
+            'links' => [
+                'opportunities' => [
+                    RelationParam::CASCADE_REMOVAL => true,
+                ],
+            ],
+        ]);
+        $metadata->set('entityDefs', Opportunity::ENTITY_TYPE, [
+            'links' => [
+                'tasks' => [
+                    RelationParam::CASCADE_REMOVAL => true,
+                ],
+            ],
+        ]);
+        $metadata->save();
+
+        $this->getDataManager()->clearCache();
+        $this->getDataManager()->rebuildMetadata();
+        $this->reCreateApplication();
+
+        $em = $this->getEntityManager();
+
+        $role = $em->createEntity(Role::ENTITY_TYPE, [Field::NAME => 'NonAdmin Protected Role']);
+        $portalRole = $em->createEntity(PortalRole::ENTITY_TYPE, [Field::NAME => 'NonAdmin Protected PortalRole']);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Admin Owned Cascade Guard Account',
+        ]);
+        $opp = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            Field::NAME => 'Admin Owned Cascade Guard Opp',
+            'accountId' => $account->getId(),
+        ]);
+        $task = $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'Admin Owned Cascade Guard Task',
+            'parentType' => Opportunity::ENTITY_TYPE,
+            'parentId' => $opp->getId(),
+        ]);
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'Admin Owned Cascade Guard Contact',
+            Contact::ATTR_ACCOUNT_ID => $account->getId(),
+        ]);
+
+        $this->createUser('cascade-nonadmin-acl', [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                    Table::ACTION_DELETE => Table::LEVEL_OWN,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                    Table::ACTION_DELETE => Table::LEVEL_OWN,
+                ],
+                Opportunity::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $roleId = $role->getId();
+        $portalRoleId = $portalRole->getId();
+        $accountId = $account->getId();
+        $oppId = $opp->getId();
+        $taskId = $task->getId();
+        $contactId = $contact->getId();
+
+        $this->authenticate('cascade-nonadmin-acl');
+
+        $sc = $this->getContainer()->getByClass(ServiceContainer::class);
+
+        $assertForbidden = function (callable $fn, string $label): void {
+            $caught = null;
+
+            try {
+                $fn();
+            } catch (Forbidden $e) {
+                $caught = $e;
+            }
+
+            $this->assertInstanceOf(Forbidden::class, $caught, "Expected Forbidden for: $label");
+        };
+
+        $assertForbidden(
+            static fn () => $sc->getByClass(Role::class)->delete($roleId, DeleteParams::create()),
+            'non-admin Role::delete()'
+        );
+        $assertForbidden(
+            static fn () => $sc->getByClass(PortalRole::class)->delete($portalRoleId, DeleteParams::create()),
+            'non-admin PortalRole::delete()'
+        );
+        $assertForbidden(
+            static fn () => $sc->getByClass(Account::class)->unlink($accountId, 'contacts', $contactId),
+            'non-admin Account::unlink(contacts) on admin-owned Account'
+        );
+        $assertForbidden(
+            static fn () => $sc->getByClass(Account::class)->delete($accountId, DeleteParams::create()),
+            'non-admin Account::delete() with delete=own on admin-owned Account'
+        );
+
+        // Verify raw MariaDB state: zero rows deleted or unlinked.
+        $sql = $this->getEntityManager()->getSqlExecutor();
+
+        foreach ([
+            'role' => $roleId,
+            'portal_role' => $portalRoleId,
+            'account' => $accountId,
+            'opportunity' => $oppId,
+            'task' => $taskId,
+            'contact' => $contactId,
+        ] as $table => $id) {
+            $row = $sql->execute("SELECT deleted FROM `$table` WHERE id = '$id'")->fetch(PDO::FETCH_ASSOC);
+            $this->assertIsArray($row, "Expected row '$id' to remain in `$table`.");
+            $this->assertSame(0, (int) $row['deleted'], "Row '$id' in `$table` must remain active (deleted=0).");
+        }
+
+        $joinCount = (int) $sql->execute(
+            "SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId' AND contact_id = '$contactId' AND deleted = 0"
+        )->fetchColumn();
+        $this->assertSame(1, $joinCount, 'account_contact junction row must remain active after denied unlink/delete.');
     }
 
     private function assertSoftDeleted(string $entityType, string $id): void
