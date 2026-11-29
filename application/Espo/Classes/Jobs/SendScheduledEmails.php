@@ -29,11 +29,14 @@
 
 namespace Espo\Classes\Jobs;
 
+use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Field\DateTime;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Job\JobDataLess;
 use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\Exceptions\SendingError;
@@ -45,6 +48,7 @@ use Espo\Entities\Email;
 use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Tools\Email\SendService;
 use Exception;
 use RuntimeException;
@@ -60,7 +64,7 @@ class SendScheduledEmails implements JobDataLess
         private EntityManager $entityManager,
         private Config $config,
         private Log $log,
-        private SendService $sendService,
+        private InjectableFactory $injectableFactory,
         private Language $language,
         private AclManager $aclManager,
         private Config\ApplicationConfig $applicationConfig,
@@ -78,10 +82,13 @@ class SendScheduledEmails implements JobDataLess
             ->order('sendAt')
             ->order(Field::CREATED_AT)
             ->limit(0, $this->getPortion())
-            ->sth()
             ->find();
 
         foreach ($emails as $email) {
+            if (!$this->claimEmail($email)) {
+                continue;
+            }
+
             try {
                 $this->processEmail($email);
             } catch (SendingError|Exception $e) {
@@ -97,6 +104,35 @@ class SendScheduledEmails implements JobDataLess
         return $this->config->get('emailScheduledBatchCount') ?? self::BATCH_COUNT;
     }
 
+    private function claimEmail(Email $email): bool
+    {
+        $claimQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(Email::ENTITY_TYPE)
+            ->set(['status' => Email::STATUS_SENDING])
+            ->where([
+                Attribute::ID => $email->getId(),
+                'status' => Email::STATUS_DRAFT,
+                'sendAt!=' => null,
+                'sendAt<' => DateTime::createNow()->toString(),
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        $claimed = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($claimQuery)
+            ->rowCount();
+
+        if ($claimed !== 1) {
+            return false;
+        }
+
+        $this->entityManager->refreshEntity($email);
+
+        return true;
+    }
 
     /**
      * @throws BadRequest
@@ -106,15 +142,32 @@ class SendScheduledEmails implements JobDataLess
      */
     private function processEmail(Email $email): void
     {
-        $user = $this->getUser($email);
+        $draftView = clone $email;
+        $draftView->setStatus(Email::STATUS_DRAFT);
 
-        $this->sendService->send($email, $user);
+        $user = $this->getUser($draftView);
 
-        $this->entityManager->saveEntity($email);
+        $email->setStatus(Email::STATUS_SENDING);
+        $email->setFetched('status', Email::STATUS_SENDING);
+
+        $binding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $user)
+            ->bindInstance(Acl::class, $this->aclManager->createUserAcl($user))
+            ->build();
+
+        $sendService = $this->injectableFactory->createWithBinding(SendService::class, $binding);
+
+        $sendService->send($email, $user);
     }
 
     private function processFail(Email $email): void
     {
+        if ($email->getStatus() === Email::STATUS_SENT) {
+            return;
+        }
+
+        $email->setFetched('status', Email::STATUS_SENDING);
+        $email->setStatus(Email::STATUS_DRAFT);
         $email->setSendAt(null);
         $this->entityManager->saveEntity($email);
 
@@ -137,7 +190,7 @@ class SendScheduledEmails implements JobDataLess
 
     private function getEmailLink(Email $email): string
     {
-        return rtrim($this->applicationConfig->getSiteUrl()) . '#Email/view/' . $email->getId();
+        return rtrim($this->applicationConfig->getSiteUrl(), '/') . '/#Email/view/' . $email->getId();
     }
 
     private function getUser(Email $email): User
@@ -156,8 +209,20 @@ class SendScheduledEmails implements JobDataLess
             throw new RuntimeException("User $userId not found.");
         }
 
+        if (!$user->isActive()) {
+            throw new RuntimeException("User $userId is not active.");
+        }
+
+        if ($user->isPortal()) {
+            throw new RuntimeException("Scheduled emails are not allowed for portal user $userId.");
+        }
+
         if (!$this->aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_CREATE)) {
             throw new RuntimeException("User $userId don't have access to create emails.");
+        }
+
+        if (!$this->aclManager->checkEntityEdit($user, $email)) {
+            throw new RuntimeException("User $userId don't have access to edit email.");
         }
 
         return $user;

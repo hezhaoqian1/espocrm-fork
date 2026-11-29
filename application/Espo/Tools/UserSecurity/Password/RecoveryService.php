@@ -322,6 +322,8 @@ class RecoveryService
     {
         if (
             !$user->isActive() ||
+            $user->isSystem() ||
+            $user->isSuperAdmin() ||
             !(
                 $user->isAdmin() ||
                 $user->isRegular() ||

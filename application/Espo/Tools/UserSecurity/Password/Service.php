@@ -48,6 +48,7 @@ use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\EntityManager;
 use Espo\Tools\UserSecurity\RevokeAuthenticationTokensService;
 use SensitiveParameter;
+use Throwable;
 
 class Service
 {
@@ -242,11 +243,17 @@ class Service
             throw new Error("Can't send access info. SMTP is not configured.");
         }
 
+        $request = $this->recovery->createRequestForNewUser($user);
+
         $stubPassword = $this->generator->generate();
 
-        $this->savePasswordSilent($user, $stubPassword);
+        try {
+            $this->savePasswordSilent($user, $stubPassword);
+        } catch (Throwable $e) {
+            $this->entityManager->removeEntity($request);
 
-        $request = $this->recovery->createRequestForNewUser($user);
+            throw $e;
+        }
 
         $this->sender->sendAccessInfo($user, $request);
     }

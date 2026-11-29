@@ -394,6 +394,8 @@ class QueueUtil
      */
     public function removePendingJobDuplicates(): void
     {
+        $now = DateTimeUtil::getSystemNowString();
+
         $duplicateJobList = $this->entityManager
             ->getRDBRepositoryByClass(JobEntity::class)
             ->select(['scheduledJobId'])
@@ -401,7 +403,7 @@ class QueueUtil
             ->where([
                 'scheduledJobId!=' => null,
                 'status' => Status::PENDING,
-                'executeTime<=' => DateTimeUtil::getSystemNowString(),
+                'executeTime<=' => $now,
                 'scheduledJob.job!=' => $this->metadataProvider->getPreparableJobNameList(),
                 'targetId' => null,
             ])
@@ -431,9 +433,12 @@ class QueueUtil
                 ->where([
                     'scheduledJobId' => $scheduledJobId,
                     'status' => Status::PENDING,
+                    'executeTime<=' => $now,
+                    'targetId' => null,
                 ])
                 ->order('executeTime')
-                ->limit(0, 1000)
+                ->order('number')
+                ->limit(1, 1000)
                 ->find();
 
             $jobIdList = [];
@@ -450,7 +455,10 @@ class QueueUtil
                 ->getQueryBuilder()
                 ->delete()
                 ->from(JobEntity::ENTITY_TYPE)
-                ->where([Attribute::ID => $jobIdList])
+                ->where([
+                    Attribute::ID => $jobIdList,
+                    'status' => Status::PENDING,
+                ])
                 ->build();
 
             $this->entityManager->getQueryExecutor()->execute($delete);

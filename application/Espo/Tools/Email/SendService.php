@@ -30,6 +30,7 @@
 namespace Espo\Tools\Email;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\ErrorSilent;
@@ -122,6 +123,8 @@ class SendService
             throw new Error("Can't send email with status `{$entity->getStatus()}`.");
         }
 
+        $entity->getToAddressList();
+
         if (!$this->fieldValidationManager->check($entity, 'to', 'required')) {
             $entity->setStatus(Email::STATUS_DRAFT);
 
@@ -208,9 +211,12 @@ class SendService
         $parentType = $entity->getParentType();
 
         if ($parentType && $parentId) {
-            $parent = $this->entityManager->getEntityById($parentType, $parentId);
+            $parentEntity = $this->entityManager->getEntityById($parentType, $parentId);
 
-            $params = $this->applyParent($parent, $params);
+            if ($parentEntity && $this->acl->tryCheck($parentEntity, Table::ACTION_READ)) {
+                $parent = $parentEntity;
+                $params = $this->applyParent($parent, $params);
+            }
         }
 
         $this->validateEmailAddresses($entity);
@@ -261,7 +267,17 @@ class SendService
             }
         }
 
-        $this->entityManager->saveEntity($entity, [Email::SAVE_OPTION_IS_JUST_SENT => true]);
+        $saveOptions = [
+            Email::SAVE_OPTION_IS_JUST_SENT => true,
+        ];
+
+        $actorUser = $user ?? $this->user;
+
+        if ($actorUser->hasId()) {
+            $saveOptions[SaveOption::MODIFIED_BY_ID] = $actorUser->getId();
+        }
+
+        $this->entityManager->saveEntity($entity, $saveOptions);
 
         $this->store($messageContainer, $groupAccount, $personalAccount);
 
