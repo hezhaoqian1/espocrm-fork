@@ -31,6 +31,7 @@ namespace Espo\Tools\Pdf;
 
 use DateTime;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Binding\Attributes\Qualify;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
@@ -52,6 +53,7 @@ use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Pdf\Data\DataLoaderManager;
 use Espo\Tools\Pdf\Jobs\RemoveMassFile;
+use Throwable;
 
 class MassService
 {
@@ -90,13 +92,27 @@ class MassService
         bool $withAcl = true
     ): string {
 
-        $service = $this->serviceContainer->get($entityType);
-
         $maxCount = $this->config->get('massPrintPdfMaxCount');
 
         if ($maxCount && count($idList) > $maxCount) {
             throw new Error("Mass print to PDF max count exceeded.");
         }
+
+        $params = Params::create();
+
+        if ($withAcl) {
+            if (!$this->acl->check(TemplateEntity::ENTITY_TYPE, Table::ACTION_READ)) {
+                throw new Forbidden();
+            }
+
+            if (!$this->acl->check($entityType, Table::ACTION_READ)) {
+                throw new Forbidden();
+            }
+
+            $params = $params->withAcl();
+        }
+
+        $service = $this->serviceContainer->get($entityType);
 
         /** @var ?TemplateEntity $template */
         $template = $this->entityManager->getEntityById(TemplateEntity::ENTITY_TYPE, $templateId);
@@ -105,18 +121,16 @@ class MassService
             throw new NotFound();
         }
 
-        $params = Params::create();
+        if ($withAcl && !$this->acl->checkEntityRead($template)) {
+            throw new Forbidden();
+        }
 
-        if ($withAcl) {
-            if (!$this->acl->check($template)) {
-                throw new Forbidden();
-            }
+        if (!$template->isActive()) {
+            throw new Forbidden("Template is not active.");
+        }
 
-            if (!$this->acl->checkScope($entityType)) {
-                throw new Forbidden();
-            }
-
-            $params = $params->withAcl();
+        if ($template->getTargetEntityType() !== $entityType) {
+            throw new Error("Not matching entity types.");
         }
 
         $selectBuilder = $this->selectBuilderFactory
@@ -134,6 +148,10 @@ class MassService
                 Attribute::ID => $idList,
             ])
             ->find();
+
+        if (count($collection) === 0) {
+            throw new NotFound("No records found for printing.");
+        }
 
         $idDataMap = IdDataMap::create();
 
@@ -179,15 +197,27 @@ class MassService
         /** @var Attachment $attachment */
         $attachment = $this->entityManager->getNewEntity(Attachment::ENTITY_TYPE);
 
-        $attachment
-            ->setName($filename)
-            ->setType($type)
-            ->setRole(self::ATTACHMENT_MASS_PDF_ROLE)
-            ->setSize($contents->getStream()->getSize());
+        $stream = $contents->getStream();
 
-        $this->entityManager->saveEntity($attachment);
+        try {
+            $attachment
+                ->setName($filename)
+                ->setType($type)
+                ->setRole(self::ATTACHMENT_MASS_PDF_ROLE)
+                ->setSize($stream->getSize());
 
-        $this->fileStorageManager->putStream($attachment, $contents->getStream());
+            $this->entityManager->saveEntity($attachment);
+
+            try {
+                $this->fileStorageManager->putStream($attachment, $stream);
+            } catch (Throwable $e) {
+                $this->entityManager->removeEntity($attachment);
+
+                throw $e;
+            }
+        } finally {
+            $stream->close();
+        }
 
         $this->jobSchedulerFactory
             ->create()

@@ -180,8 +180,25 @@ class Htmlizer
      */
     private function loadRelatedCollections(Entity $entity, ?string $template, array &$data, array $skipList): void
     {
+        $entityType = $entity->getEntityType();
+        $restrictedLinkList = $this->getRestrictedLinks($entity);
+
         foreach ($entity->getRelationList() as $relation) {
-            if (in_array($relation, $skipList)) {
+            if (in_array($relation, $skipList, true)) {
+                continue;
+            }
+
+            if (in_array($relation, $restrictedLinkList, true)) {
+                continue;
+            }
+
+            if (
+                $this->acl &&
+                (
+                    !$this->acl->checkLink($entityType, $relation) ||
+                    !$this->acl->checkField($entityType, $relation)
+                )
+            ) {
                 continue;
             }
 
@@ -206,21 +223,14 @@ class Htmlizer
             ->getDefs()
             ->getEntity($entity->getEntityType());
 
-        if (
+        $isAutoLoadLinkMultiple =
             $entity instanceof CoreEntity &&
             $entity->hasLinkMultipleField($relation) &&
             $entityDefs->hasField($relation) &&
-            !$entityDefs->getField($relation)->getParam('noLoad')
-        ) {
-            return $this->entityManager
-                ->getRDBRepository($entity->getEntityType())
-                ->getRelation($entity, $relation)
-                ->limit(0, $limit)
-                ->order($orderData)
-                ->find();
-        }
+            !$entityDefs->getField($relation)->getParam('noLoad');
 
-        if (
+        $isTemplateEachRelation =
+            !$isAutoLoadLinkMultiple &&
             $template &&
             in_array(
                 $entity->getRelationType($relation),
@@ -230,32 +240,37 @@ class Htmlizer
                     Entity::HAS_CHILDREN,
                 ]
             ) &&
-            mb_stripos($template, '{{#each ' . $relation . '}}') !== false
-        ) {
-            $foreignEntityType = $this->entityManager
-                ->getDefs()
-                ->getEntity($entity->getEntityType())
-                ->getRelation($relation)
-                ->getForeignEntityType();
+            mb_stripos($template, '{{#each ' . $relation . '}}') !== false;
+
+        if (!$isAutoLoadLinkMultiple && !$isTemplateEachRelation) {
+            return null;
+        }
+
+        $relationDefs = $entityDefs->getRelation($relation);
+
+        if (!$this->acl) {
+            if ($isAutoLoadLinkMultiple) {
+                return $this->entityManager
+                    ->getRDBRepository($entity->getEntityType())
+                    ->getRelation($entity, $relation)
+                    ->limit(0, $limit)
+                    ->order($orderData)
+                    ->find();
+            }
+
+            if (!$relationDefs->hasForeignEntityType()) {
+                return null;
+            }
+
+            $foreignEntityType = $relationDefs->getForeignEntityType();
 
             // Using lazy loading as the factory depends on the 'user' service.
             $selectBuilderFactory = $this->injectableFactory->create(SelectBuilderFactory::class);
 
-            $selectBuilder = $selectBuilderFactory->create()
-                ->from($foreignEntityType);
-
-            if ($this->acl) {
-                if (!$this->user) {
-                    throw new RuntimeException("No 'user' passed.");
-                }
-
-                $selectBuilder
-                    ->forUser($this->user)
-                    ->withAccessControlFilter();
-            }
-
             try {
-                $query = $selectBuilder->build();
+                $query = $selectBuilderFactory->create()
+                    ->from($foreignEntityType)
+                    ->build();
             } catch (BadRequest|Forbidden $e) {
                 throw new RuntimeException($e->getMessage(), 0, $e);
             }
@@ -269,7 +284,52 @@ class Htmlizer
                 ->find();
         }
 
-        return null;
+        if (!$this->user) {
+            throw new RuntimeException("No 'user' passed.");
+        }
+
+        if (!$relationDefs->hasForeignEntityType()) {
+            return null;
+        }
+
+        $foreignEntityType = $relationDefs->getForeignEntityType();
+
+        if (!$this->acl->tryCheck($foreignEntityType, Acl\Table::ACTION_READ)) {
+            return null;
+        }
+
+        // Attachment read ACL is resolved per-entity via parent record access in Attachment\AccessChecker
+        // (checked in applyCollections); applying onlyOwn SQL filter would hide valid parent attachments.
+        if ($foreignEntityType === Attachment::ENTITY_TYPE) {
+            return $this->entityManager
+                ->getRDBRepository($entity->getEntityType())
+                ->getRelation($entity, $relation)
+                ->limit(0, $limit)
+                ->order($orderData)
+                ->find();
+        }
+
+        // Using lazy loading as the factory depends on the 'user' service.
+        $selectBuilderFactory = $this->injectableFactory->create(SelectBuilderFactory::class);
+
+        $selectBuilder = $selectBuilderFactory->create()
+            ->from($foreignEntityType)
+            ->forUser($this->user)
+            ->withAccessControlFilter();
+
+        try {
+            $query = $selectBuilder->build();
+        } catch (BadRequest|Forbidden $e) {
+            throw new RuntimeException($e->getMessage(), 0, $e);
+        }
+
+        return $this->entityManager
+            ->getRDBRepository($entity->getEntityType())
+            ->getRelation($entity, $relation)
+            ->clone($query)
+            ->limit(0, $limit)
+            ->order($orderData)
+            ->find();
     }
 
     /**
@@ -442,6 +502,10 @@ class Htmlizer
 
                 if (!$context instanceof HelperOptions) {
                     throw new RuntimeException();
+                }
+
+                if (!is_string($dateValue) || $dateValue === '') {
+                    return '';
                 }
 
                 $format = $context->hash['format'] ?? null;
@@ -873,10 +937,21 @@ class Htmlizer
      */
     private function applyOneLinks(Entity $entity, int $level, array &$data): void
     {
+        $entityType = $entity->getEntityType();
         $forbiddenLinkList = $this->getRestrictedLinks($entity);
 
         foreach ($entity->getRelationList() as $relation) {
-            if (in_array($relation, $forbiddenLinkList)) {
+            if (in_array($relation, $forbiddenLinkList, true)) {
+                continue;
+            }
+
+            if (
+                $this->acl &&
+                (
+                    !$this->acl->checkLink($entityType, $relation) ||
+                    !$this->acl->checkField($entityType, $relation)
+                )
+            ) {
                 continue;
             }
 
@@ -1025,7 +1100,7 @@ class Htmlizer
 
             $fieldType = $this->getFieldType($entity->getEntityType(), $attribute);
 
-            if ($fieldType === FieldType::ENUM) {
+            if ($fieldType === FieldType::ENUM && $data[$attribute] !== null) {
                 $data[$attribute] = $this->language->translateOption(
                     $data[$attribute], $attribute, $entity->getEntityType()
                 );
@@ -1073,6 +1148,10 @@ class Htmlizer
             $list = [];
 
             foreach ($collection as $item) {
+                if ($this->acl && !$this->acl->tryCheck($item, Acl\Table::ACTION_READ)) {
+                    continue;
+                }
+
                 $list[] = $this->getDataFromEntity($item, $skipLinks, $level + 1);
             }
 

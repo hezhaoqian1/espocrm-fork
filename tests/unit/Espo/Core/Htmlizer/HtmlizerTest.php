@@ -325,4 +325,75 @@ class HtmlizerTest extends TestCase
 
         $this->assertEquals('test t1 v1 v2 ', $html);
     }
+
+    public function testDateFormatWithNullAndEmptyDateReturnsEmptyString(): void
+    {
+        $entity = new Entity(
+            entityType: 'Test',
+            defs: [
+                'attributes' => $this->entityAttributes,
+            ],
+            entityManager: $this->entityManager,
+        );
+
+        $entity->setMultiple([
+            'name' => 'NoDate',
+            'date' => null,
+            'dateTime' => '',
+        ]);
+
+        $html = $this->htmlizer->render(
+            $entity,
+            '[{{dateFormat date}}][{{dateFormat dateTime}}]'
+        );
+
+        $this->assertSame('[][]', $html);
+    }
+
+    public function testNullEnumValueSkipsTranslateOption(): void
+    {
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->willReturnCallback(static function (array|string $path) {
+                if ($path === ['entityDefs', 'Test', 'fields', 'status', 'type']) {
+                    return 'enum';
+                }
+
+                return null;
+            });
+
+        $language = $this->createMock(Language::class);
+        $language->expects($this->never())
+            ->method('translateOption');
+
+        $htmlizer = new Htmlizer(
+            dateTime: $this->dateTime,
+            number: $this->number,
+            user: $this->createMock(User::class),
+            entityManager: $this->entityManager,
+            metadata: $metadata,
+            language: $language,
+            config: $this->createMock(Config::class),
+            log: $this->createMock(Log::class),
+            injectableFactory: $this->createMock(InjectableFactory::class),
+            precisionProvider: $this->createMock(PrecisionProvider::class),
+            aclManager: $this->createMock(AclManager::class),
+        );
+
+        $entity = new Entity(
+            entityType: 'Test',
+            defs: [
+                'attributes' => array_merge($this->entityAttributes, [
+                    'status' => ['type' => EntityAlias::VARCHAR],
+                ]),
+            ],
+            entityManager: $this->entityManager,
+        );
+
+        $entity->set('status', null);
+
+        $html = $htmlizer->render($entity, '[{{status}}]');
+
+        $this->assertSame('[]', $html);
+    }
 }

@@ -34,6 +34,8 @@ use Espo\Core\Binding\Attributes\Qualify;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Language;
 use Espo\Entities\Template;
 use Espo\Modules\Crm\Entities\Campaign as CampaignEntity;
@@ -43,6 +45,7 @@ use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 
 class MailMergeService
 {
@@ -68,6 +71,7 @@ class MailMergeService
         #[Qualify(Language::QUALIFIER_DEFAULT)]
         private Language $defaultLanguage,
         private MailMergeGenerator $generator,
+        private SelectBuilderFactory $selectBuilderFactory,
     ) {}
 
     /**
@@ -75,11 +79,24 @@ class MailMergeService
      * @throws BadRequest
      * @throws Error
      * @throws Forbidden
+     * @throws NotFound
      */
     public function generate(string $campaignId, string $link, bool $checkAcl = true): string
     {
-        /** @var CampaignEntity $campaign */
+        if (!in_array($link, $this->targetLinkList, true)) {
+            throw new BadRequest();
+        }
+
+        if ($checkAcl && !$this->acl->check(CampaignEntity::ENTITY_TYPE, Acl\Table::ACTION_READ)) {
+            throw new Forbidden();
+        }
+
+        /** @var ?CampaignEntity $campaign */
         $campaign = $this->entityManager->getEntityById(CampaignEntity::ENTITY_TYPE, $campaignId);
+
+        if (!$campaign) {
+            throw new NotFound();
+        }
 
         if ($checkAcl && !$this->acl->checkEntityRead($campaign)) {
             throw new Forbidden();
@@ -92,10 +109,6 @@ class MailMergeService
             throw new Forbidden("Could not mail merge campaign because access to target entity type is forbidden.");
         }
 
-        if (!in_array($link, $this->targetLinkList)) {
-            throw new BadRequest();
-        }
-
         if ($campaign->getType() !== CampaignEntity::TYPE_MAIL) {
             throw new Error("Could not mail merge campaign not of Mail type.");
         }
@@ -106,11 +119,23 @@ class MailMergeService
             throw new Error("Could not mail merge campaign w/o specified template.");
         }
 
+        if ($checkAcl && !$this->acl->check(Template::ENTITY_TYPE, Acl\Table::ACTION_READ)) {
+            throw new Forbidden("No access to template.");
+        }
+
         /** @var ?Template $template */
         $template = $this->entityManager->getEntityById(Template::ENTITY_TYPE, $templateId);
 
         if (!$template) {
             throw new Error("Template not found.");
+        }
+
+        if ($checkAcl && !$this->acl->checkEntityRead($template)) {
+            throw new Forbidden("No access to template.");
+        }
+
+        if (!$template->isActive()) {
+            throw new Forbidden("Template is not active.");
         }
 
         if ($template->getTargetEntityType() !== $targetEntityType) {
@@ -131,12 +156,16 @@ class MailMergeService
         $excludingTargetListList = $this->entityManager
             ->getRDBRepository(CampaignEntity::ENTITY_TYPE)
             ->getRelation($campaign, 'excludingTargetLists')
+            ->select([Attribute::ID])
+            ->sth()
             ->find();
 
         foreach ($excludingTargetListList as $excludingTargetList) {
             $recordList = $this->entityManager
                 ->getRDBRepository(TargetList::ENTITY_TYPE)
                 ->getRelation($excludingTargetList, $link)
+                ->select([Attribute::ID])
+                ->sth()
                 ->find();
 
             foreach ($recordList as $excludingTarget) {
@@ -147,6 +176,16 @@ class MailMergeService
 
         $addressFieldList = $this->entityTypeAddressFieldListMap[$targetEntityType];
 
+        $targetSelectQuery = null;
+
+        if ($checkAcl) {
+            $targetSelectQuery = $this->selectBuilderFactory
+                ->create()
+                ->from($targetEntityType)
+                ->withAccessControlFilter()
+                ->build();
+        }
+
         /** @var Collection<TargetList> $targetListCollection */
         $targetListCollection = $this->entityManager
             ->getRDBRepository(CampaignEntity::ENTITY_TYPE)
@@ -154,20 +193,35 @@ class MailMergeService
             ->find();
 
         foreach ($targetListCollection as $targetList) {
+            if ($checkAcl && !$this->acl->checkEntityRead($targetList)) {
+                continue;
+            }
+
             if (!$campaign->get($link . 'TemplateId')) {
                 continue;
             }
 
-            $entityList = $this->entityManager
+            $relation = $this->entityManager
                 ->getRDBRepository(TargetList::ENTITY_TYPE)
-                ->getRelation($targetList, $link)
+                ->getRelation($targetList, $link);
+
+            $relationFinder = $targetSelectQuery !== null ?
+                $relation->clone($targetSelectQuery) :
+                $relation->createBuilder();
+
+            $entityList = $relationFinder
                 ->where([
                     '@relation.optedOut' => false,
                 ])
+                ->sth()
                 ->find();
 
             foreach ($entityList as $e) {
-                $hashId = $e->getEntityType() . '-'. $e->getId();
+                if ($checkAcl && !$this->acl->checkEntityRead($e)) {
+                    continue;
+                }
+
+                $hashId = $e->getEntityType() . '-' . $e->getId();
 
                 if (!empty($metTargetHash[$hashId])) {
                     continue;

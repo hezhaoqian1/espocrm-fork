@@ -30,6 +30,7 @@
 namespace Espo\Tools\Pdf;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
@@ -83,6 +84,14 @@ class Service
 
         $applyAcl = $params->applyAcl();
 
+        if ($applyAcl && !$this->acl->check($entityType, Table::ACTION_READ)) {
+            throw new Forbidden("No access to record.");
+        }
+
+        if ($applyAcl && !$this->acl->check(TemplateEntity::ENTITY_TYPE, Table::ACTION_READ)) {
+            throw new Forbidden("No access to template.");
+        }
+
         $entity = $this->entityManager->getEntityById($entityType, $id);
 
         if (!$entity) {
@@ -97,16 +106,16 @@ class Service
             throw new NotFound("Template not found.");
         }
 
-        if (!$template->isActive()) {
-            throw new Forbidden("Template is not active.");
-        }
-
         if ($applyAcl && !$this->acl->checkEntityRead($entity)) {
             throw new Forbidden("No access to record.");
         }
 
         if ($applyAcl && !$this->acl->checkEntityRead($template)) {
             throw new Forbidden("No access to template.");
+        }
+
+        if (!$template->isActive()) {
+            throw new Forbidden("Template is not active.");
         }
 
         $service = $this->serviceContainer->get($entityType);
