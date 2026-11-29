@@ -34,25 +34,40 @@ use Espo\Core\Job\Job\Data;
 
 use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
+use Espo\Core\AclManager;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 
+use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Stream\Service as Service;
+use Espo\Entities\Portal;
 use Espo\Entities\StreamSubscription;
 use Espo\Entities\User;
 
 /**
  * Unfollows users that don't have access.
  */
-class ControlFollowers implements Job
+class ControlFollowers implements Job, InjectableFactoryAware
 {
+    private ?InjectableFactory $injectableFactory = null;
+    private ?PortalAclManagerContainer $portalAclManagerContainer = null;
+
     public function __construct(
         private Service $service,
-        private UserAclManagerProvider $userAclManagerProvider,
+        private AclManager $aclManager,
         private EntityManager $entityManager,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     public function run(Data $data): void
     {
@@ -120,13 +135,7 @@ class ControlFollowers implements Job
                 continue;
             }
 
-            try {
-                $aclManager = $this->userAclManagerProvider->get($user);
-                $hasAccess = $aclManager->checkEntityStream($user, $entity) &&
-                    $aclManager->checkEntityRead($user, $entity);
-            } catch (NotAvailable|AclNotImplemented) {
-                $hasAccess = false;
-            }
+            $hasAccess = $this->checkUserAccess($user, $entity);
 
             if ($hasAccess) {
                 continue;
@@ -140,5 +149,85 @@ class ControlFollowers implements Job
                 $this->service->unfollowEntity($entity, $followerId);
             }
         }
+    }
+
+    private function checkUserAccess(User $user, Entity $entity): bool
+    {
+        if ($user->isPortal()) {
+            return $this->checkPortalUserAccess($user, $entity);
+        }
+
+        try {
+            $aclManager = $this->resolveUserAclManager($user);
+
+            return $aclManager->checkEntityStream($user, $entity) &&
+                $aclManager->checkEntityRead($user, $entity);
+        } catch (NotAvailable|AclNotImplemented) {
+            return false;
+        }
+    }
+
+    private function checkPortalUserAccess(User $user, Entity $entity): bool
+    {
+        if ($this->portalAclManagerContainer === null && $this->injectableFactory !== null) {
+            $this->portalAclManagerContainer = $this->injectableFactory->create(PortalAclManagerContainer::class);
+        }
+
+        if ($this->portalAclManagerContainer !== null) {
+            /** @var iterable<Portal> $activePortalList */
+            $activePortalList = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->getRelation($user, 'portals')
+                ->where(['isActive' => true])
+                ->find();
+
+            foreach ($activePortalList as $portal) {
+                try {
+                    $aclManager = $this->portalAclManagerContainer->get($portal);
+                    $portalUser = clone $user;
+                    $portalUser->set('portalId', $portal->getId());
+
+                    if (
+                        $aclManager->checkEntityStream($portalUser, $entity) &&
+                        $aclManager->checkEntityRead($portalUser, $entity)
+                    ) {
+                        return true;
+                    }
+                } catch (AclNotImplemented) {
+                    continue;
+                }
+            }
+
+            return false;
+        }
+
+        try {
+            $aclManager = $this->resolveUserAclManager($user);
+
+            return $aclManager->checkEntityStream($user, $entity) &&
+                $aclManager->checkEntityRead($user, $entity);
+        } catch (NotAvailable|AclNotImplemented) {
+            return false;
+        }
+    }
+
+    /**
+     * @throws NotAvailable
+     */
+    private function resolveUserAclManager(User $user): AclManager
+    {
+        if ($this->userAclManagerProvider === null && $this->injectableFactory !== null) {
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        if ($this->userAclManagerProvider !== null) {
+            return $this->userAclManagerProvider->get($user);
+        }
+
+        if ($user->isPortal()) {
+            throw new NotAvailable('UserAclManagerProvider is not available for portal user.');
+        }
+
+        return $this->aclManager;
     }
 }

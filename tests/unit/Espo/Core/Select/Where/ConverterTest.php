@@ -827,11 +827,12 @@ class ConverterTest extends TestCase
 
         // BLOCKER-1a: Autumn 01:00 -> 00:00 fall-back (America/Havana 2024-11-02 at 12:00:00, e.g. AFTER_X_DAYS).
         // True end of 2024-11-02 is 23:59:59 -04:00 = 2024-11-03 03:59:59 UTC (NOT 04:59:59 UTC).
-        $toEndOfDay = new \ReflectionMethod($transformer, 'toEndOfLocalDay');
+        $toEndOfDay = new \ReflectionMethod($transformer, 'toEndOfLocalDayByDate');
         /** @var \DateTime $havanaAutumnEnd */
         $havanaAutumnEnd = $toEndOfDay->invoke(
             $transformer,
-            new \DateTime('2024-11-02 12:00:00', new DateTimeZone('America/Havana'))
+            '2024-11-02',
+            new DateTimeZone('America/Havana')
         );
         $havanaAutumnEnd->setTimezone(new DateTimeZone('UTC'));
         $this->assertSame(
@@ -874,6 +875,154 @@ class ConverterTest extends TestCase
             $afterXSame->getValue(),
             $nextX->getValue()[1],
             'NEXT_X_DAYS upper bound must match AFTER_X_DAYS cutoff with zero gap.'
+        );
+    }
+
+    public function testConvertDateTimeDstStartOfDayAndNonMonotonicFallbackAndNuukOverflow(): void
+    {
+        $config = $this->createMock(Config::class);
+        $applicationConfig = $this->createMock(Config\ApplicationConfig::class);
+        $applicationConfig->method('getTimeZone')->willReturn('UTC');
+
+        $transformer = new DefaultDateTimeItemTransformer($config, $applicationConfig);
+
+        // 1. FINDING-05a: Start-of-local-day black hole on midnight fall-back transitions:
+        //    Asia/Amman 2021-10-29 (00:59:59 +03:00 -> 00:00:00 +02:00):
+        //    True start of 2021-10-29 is FIRST 00:00:00 (+03:00) = 2021-10-28 21:00:00 UTC (NOT 22:00:00 UTC!).
+        $ammanOn = $transformer->transform(Item::fromRaw([
+            'type' => Type::ON,
+            'attribute' => 'dateStart',
+            'value' => '2021-10-29',
+            'dateTime' => true,
+            'timeZone' => 'Asia/Amman',
+        ]));
+        $this->assertSame(
+            ['2021-10-28 21:00:00', '2021-10-29 21:59:59'],
+            $ammanOn->getValue(),
+            'ON must start at the FIRST midnight (21:00:00 UTC) on Asia/Amman 2021-10-29 fall-back.'
+        );
+
+        $ammanPrev = $transformer->transform(Item::fromRaw([
+            'type' => Type::ON,
+            'attribute' => 'dateStart',
+            'value' => '2021-10-28',
+            'dateTime' => true,
+            'timeZone' => 'Asia/Amman',
+        ]));
+        $this->assertSame(
+            '2021-10-28 20:59:59',
+            $ammanPrev->getValue()[1],
+            'Adjacent days must partition UTC with zero gap on midnight fall-back.'
+        );
+
+        //    America/Havana 2025-11-02 (00:59:59 -04:00 -> 00:00:00 -05:00):
+        //    True start is FIRST 00:00:00 (-04:00) = 2025-11-02 04:00:00 UTC (NOT 05:00:00 UTC!).
+        $havanaFallOn = $transformer->transform(Item::fromRaw([
+            'type' => Type::ON,
+            'attribute' => 'dateStart',
+            'value' => '2025-11-02',
+            'dateTime' => true,
+            'timeZone' => 'America/Havana',
+        ]));
+        $this->assertSame(
+            ['2025-11-02 04:00:00', '2025-11-03 04:59:59'],
+            $havanaFallOn->getValue(),
+            'ON must start at FIRST midnight (04:00:00 UTC) on America/Havana 2025-11-02.'
+        );
+
+        $havanaBefore = $transformer->transform(Item::fromRaw([
+            'type' => Type::BEFORE,
+            'attribute' => 'dateStart',
+            'value' => '2025-11-02',
+            'dateTime' => true,
+            'timeZone' => 'America/Havana',
+        ]));
+        $this->assertSame(
+            '2025-11-02 04:00:00',
+            $havanaBefore->getValue(),
+            'BEFORE date-only on midnight fall-back must align with FIRST midnight.'
+        );
+
+        //    Antarctica/Vostok 2023-12-18 (+07:00 -> +05:00 at 02:00 -> 00:00):
+        //    True start is FIRST midnight (2023-12-18 00:00:00 +07:00) = 2023-12-17 17:00:00 UTC (NOT 19:00:00 UTC!).
+        $vostokOn = $transformer->transform(Item::fromRaw([
+            'type' => Type::ON,
+            'attribute' => 'dateStart',
+            'value' => '2023-12-18',
+            'dateTime' => true,
+            'timeZone' => 'Antarctica/Vostok',
+        ]));
+        $this->assertSame(
+            ['2023-12-17 17:00:00', '2023-12-18 18:59:59'],
+            $vostokOn->getValue(),
+            'ON must start at FIRST midnight (17:00:00 UTC) on Antarctica/Vostok 2023-12-18 (+07 -> +05).'
+        );
+
+        // 2. FINDING-05b: Non-monotonic 00:01 -> 23:01 fall-back (America/Goose_Bay 2010-11-06 & St_Johns):
+        //    Clocks reach 2010-11-07 00:00 -03:00 for 1 minute then jump back to 2010-11-06 23:01 -04:00.
+        //    True end of 2010-11-06 is 2010-11-06 23:59:59 -04:00 = 2010-11-07 03:59:59 UTC (NOT 02:59:59 UTC!).
+        $gooseBayOn = $transformer->transform(Item::fromRaw([
+            'type' => Type::ON,
+            'attribute' => 'dateStart',
+            'value' => '2010-11-06',
+            'dateTime' => true,
+            'timeZone' => 'America/Goose_Bay',
+        ]));
+        $this->assertSame(
+            ['2010-11-06 03:00:00', '2010-11-07 03:59:59'],
+            $gooseBayOn->getValue(),
+            'ON must capture repeated 23:01..23:59 -04:00 on America/Goose_Bay 2010-11-06.'
+        );
+
+        // 3. FINDING-05c: America/Nuuk 2026-03-27 23:30:00 -02:00 + 1 day (NEXT_X_DAYS & AFTER_X_DAYS)
+        //    must target 2026-03-28 (ends 2026-03-29 00:59:59 UTC), NOT overflow to 2026-03-29!
+        //    And America/Havana 2025-11-02 12:00:00 -05:00 TODAY must start at 04:00:00 UTC (NOT 05:00:00 UTC)!
+        $nuukClock = new class ($config, $applicationConfig) extends DefaultDateTimeItemTransformer {
+            public string $fixedNow = '2026-03-27 23:30:00';
+
+            protected function createNow(DateTimeZone $tz): \DateTime
+            {
+                return new \DateTime($this->fixedNow, $tz);
+            }
+        };
+
+        $nuukNext1 = $nuukClock->transform(Item::fromRaw([
+            'type' => Type::NEXT_X_DAYS,
+            'attribute' => 'dateStart',
+            'value' => 1,
+            'dateTime' => true,
+            'timeZone' => 'America/Nuuk',
+        ]));
+        $this->assertSame(
+            '2026-03-29 00:59:59',
+            $nuukNext1->getValue()[1],
+            'NEXT_X_DAYS=1 from America/Nuuk 2026-03-27 23:30 must end at 2026-03-28 22:59:59 -02:00 (00:59:59 UTC), not +24h.'
+        );
+
+        $nuukAfter1 = $nuukClock->transform(Item::fromRaw([
+            'type' => Type::AFTER_X_DAYS,
+            'attribute' => 'dateStart',
+            'value' => 1,
+            'dateTime' => true,
+            'timeZone' => 'America/Nuuk',
+        ]));
+        $this->assertSame(
+            '2026-03-29 00:59:59',
+            $nuukAfter1->getValue(),
+            'AFTER_X_DAYS=1 from America/Nuuk 2026-03-27 23:30 must end at 2026-03-29 00:59:59 UTC.'
+        );
+
+        $nuukClock->fixedNow = '2025-11-02 12:00:00';
+        $havanaToday = $nuukClock->transform(Item::fromRaw([
+            'type' => Type::TODAY,
+            'attribute' => 'dateStart',
+            'dateTime' => true,
+            'timeZone' => 'America/Havana',
+        ]));
+        $this->assertSame(
+            ['2025-11-02 04:00:00', '2025-11-03 04:59:59'],
+            $havanaToday->getValue(),
+            'TODAY at America/Havana 2025-11-02 12:00 must start at FIRST midnight (04:00:00 UTC).'
         );
     }
 }

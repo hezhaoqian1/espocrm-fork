@@ -40,6 +40,7 @@ use Espo\Core\InjectableFactory;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Language;
 use Espo\Entities\Template;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Campaign as CampaignEntity;
 use Espo\Modules\Crm\Entities\TargetList;
 use Espo\ORM\Collection;
@@ -76,6 +77,7 @@ class MailMergeService implements InjectableFactoryAware
         private Language $defaultLanguage,
         private MailMergeGenerator $generator,
         private ?SelectBuilderFactory $selectBuilderFactory = null,
+        private ?User $user = null,
     ) {}
 
     public function setInjectableFactory(InjectableFactory $injectableFactory): void
@@ -192,9 +194,15 @@ class MailMergeService implements InjectableFactoryAware
                 $this->injectableFactory?->create(SelectBuilderFactory::class);
 
             if ($selectBuilderFactory !== null) {
-                $targetSelectQuery = $selectBuilderFactory
+                $builder = $selectBuilderFactory
                     ->create()
-                    ->from($targetEntityType)
+                    ->from($targetEntityType);
+
+                if ($this->user !== null) {
+                    $builder->forUser($this->user);
+                }
+
+                $targetSelectQuery = $builder
                     ->withAccessControlFilter()
                     ->build();
             }

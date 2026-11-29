@@ -39,6 +39,8 @@ use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\AclManager;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
@@ -54,9 +56,11 @@ use Espo\Repositories\EmailAddress as EmailAddressRepository;
 
 use Exception;
 
-class Processor
+class Processor implements InjectableFactoryAware
 {
     private const string KEY_PARENT = 'Parent';
+
+    private ?InjectableFactory $injectableFactory = null;
 
     /** @var string[] */
     private array $stripPlaceholderList = [
@@ -77,8 +81,13 @@ class Processor
         private HtmlizerFactory $htmlizerFactory,
         private PlaceholdersProvider $placeholdersProvider,
         private EntityMapProvider $entityMapProvider,
-        private UserAclManagerProvider $userAclManagerProvider,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     public function process(EmailTemplate $template, Params $params, Data $data): Result
     {
@@ -520,11 +529,23 @@ class Processor
 
     private function getUserAclManager(User $user): ?AclManager
     {
-        try {
-            return $this->userAclManagerProvider->get($user);
-        } catch (NotAvailable) {
+        if ($this->userAclManagerProvider === null && $this->injectableFactory !== null) {
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        if ($this->userAclManagerProvider !== null) {
+            try {
+                return $this->userAclManagerProvider->get($user);
+            } catch (NotAvailable) {
+                return null;
+            }
+        }
+
+        if ($user->isPortal()) {
             return null;
         }
+
+        return $this->aclManager;
     }
 
     private function checkEntityRead(User $user, Entity $entity): bool

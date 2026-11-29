@@ -349,6 +349,214 @@ class ServiceFactoryBindingTest extends TestCase
             $this->createMock(\Espo\Modules\Crm\Tools\Campaign\MailMergeGenerator::class),
         );
         $this->assertInstanceOf(\Espo\Modules\Crm\Tools\Campaign\MailMergeService::class, $mailMerge);
+
+        // 6. FINDING-07: Restore 10.1.4 constructor BC on all 8 public classes from a3ff83aa40.
+        $massEmailQueueCreator = new \Espo\Modules\Crm\Tools\MassEmail\QueueCreator(
+            $entityManager,
+            $this->createMock(Metadata::class),
+            $this->createMock(\Espo\Core\Utils\Log::class),
+        );
+        $this->assertInstanceOf(\Espo\Modules\Crm\Tools\MassEmail\QueueCreator::class, $massEmailQueueCreator);
+
+        $massEmailSendingProcessor = new \Espo\Modules\Crm\Tools\MassEmail\SendingProcessor(
+            $this->createMock(Config::class),
+            $entityManager,
+            $this->createMock(\Espo\Core\Utils\Language::class),
+            $this->createMock(\Espo\Core\Mail\EmailSender::class),
+            $this->createMock(\Espo\Core\Utils\Log::class),
+            $this->createMock(\Espo\Core\Mail\Account\GroupAccount\AccountFactory::class),
+            $this->createMock(\Espo\Modules\Crm\Tools\Campaign\LogService::class),
+            $this->createMock(\Espo\Modules\Crm\Tools\MassEmail\MessageHeadersPreparator::class),
+            $this->createMock(\Espo\Tools\EmailTemplate\Processor::class),
+            $this->createMock(\Espo\Core\Mail\ConfigDataProvider::class),
+            $this->createMock(\Espo\Core\Utils\Config\ApplicationConfig::class),
+        );
+        $this->assertInstanceOf(\Espo\Modules\Crm\Tools\MassEmail\SendingProcessor::class, $massEmailSendingProcessor);
+
+        $massEmailService = new \Espo\Modules\Crm\Tools\MassEmail\Service(
+            $entityManager,
+            $this->createMock(Acl::class),
+            $massEmailQueueCreator,
+            $massEmailSendingProcessor,
+        );
+        $this->assertInstanceOf(\Espo\Modules\Crm\Tools\MassEmail\Service::class, $massEmailService);
+
+        $emailTemplateProcessor = new \Espo\Tools\EmailTemplate\Processor(
+            $this->createMock(\Espo\Tools\EmailTemplate\Formatter::class),
+            $entityManager,
+            $aclManager,
+            $this->createMock(ServiceContainer::class),
+            $this->createMock(Config::class),
+            $this->createMock(\Espo\Core\FileStorage\Manager::class),
+            $this->createMock(User::class),
+            $this->createMock(\Espo\Core\Htmlizer\HtmlizerFactory::class),
+            $this->createMock(\Espo\Tools\EmailTemplate\PlaceholdersProvider::class),
+            $this->createMock(\Espo\Tools\EmailTemplate\EntityMapProvider::class),
+        );
+        $this->assertInstanceOf(\Espo\Tools\EmailTemplate\Processor::class, $emailTemplateProcessor);
+
+        $notificationService = new \Espo\Tools\Notification\Service(
+            $entityManager,
+            $aclManager,
+            $this->createMock(\Espo\Core\WebSocket\Submission::class),
+            $this->createMock(\Espo\Core\Utils\Id\RecordIdGenerator::class),
+        );
+        $this->assertInstanceOf(\Espo\Tools\Notification\Service::class, $notificationService);
+
+        $autoFollow = new \Espo\Tools\Stream\Jobs\AutoFollow(
+            $this->createMock(\Espo\Tools\Stream\Service::class),
+            $notificationService,
+            $aclManager,
+            $entityManager,
+        );
+        $this->assertInstanceOf(\Espo\Tools\Stream\Jobs\AutoFollow::class, $autoFollow);
+
+        $controlFollowers = new \Espo\Tools\Stream\Jobs\ControlFollowers(
+            $this->createMock(\Espo\Tools\Stream\Service::class),
+            $aclManager,
+            $entityManager,
+        );
+        $this->assertInstanceOf(\Espo\Tools\Stream\Jobs\ControlFollowers::class, $controlFollowers);
+
+        $runIdle = new \Espo\Tools\Import\Jobs\RunIdle(
+            $this->createMock(\Espo\Tools\Import\ImportFactory::class),
+            $entityManager,
+        );
+        $this->assertInstanceOf(\Espo\Tools\Import\Jobs\RunIdle::class, $runIdle);
+    }
+
+    public function testMailMergeServiceBindsUserToSelectBuilderUnderCreateWithBinding(): void
+    {
+        $ambientUser = $this->createMock(User::class);
+        $ambientUser->method('getId')->willReturn('ambient-user');
+        $boundUser = $this->createMock(User::class);
+        $boundUser->method('getId')->willReturn('bound-user');
+
+        $boundAcl = $this->createMock(Acl::class);
+        $boundAcl->method('check')->willReturn(true);
+        $boundAcl->method('checkEntityRead')->willReturn(true);
+
+        $forUserCaptured = null;
+        $selectBuilder = $this->createMock(\Espo\Core\Select\SelectBuilder::class);
+        $selectBuilder->method('from')->willReturnSelf();
+        $selectBuilder->method('forUser')->willReturnCallback(
+            function (User $u) use (&$forUserCaptured, $selectBuilder) {
+                $forUserCaptured = $u;
+
+                return $selectBuilder;
+            }
+        );
+        $selectBuilder->method('withAccessControlFilter')->willReturnSelf();
+        $selectBuilder->method('build')->willReturn(
+            \Espo\ORM\Query\SelectBuilder::create()->from('Contact')->build()
+        );
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturn($selectBuilder);
+
+        $campaign = $this->createMock(\Espo\Modules\Crm\Entities\Campaign::class);
+        $campaign->method('getRelationParam')->willReturn('Contact');
+        $campaign->method('getType')->willReturn(\Espo\Modules\Crm\Entities\Campaign::TYPE_MAIL);
+        $campaign->method('get')->willReturnCallback(
+            static fn (string $attr): mixed => $attr === 'contactsTemplateId' ? 'tpl-1' : null
+        );
+        $campaign->method('getLinkMultipleIdList')->willReturn(['tl-1']);
+
+        $template = $this->createMock(\Espo\Entities\Template::class);
+        $template->method('isActive')->willReturn(true);
+        $template->method('getTargetEntityType')->willReturn('Contact');
+
+        $relBuilder = $this->createMock(\Espo\ORM\Repository\RDBRelationSelectBuilder::class);
+        $relBuilder->method('sth')->willReturnSelf();
+        $relBuilder->method('find')->willReturn(new \Espo\ORM\EntityCollection([]));
+
+        $emptyRel = $this->createMock(\Espo\ORM\Repository\RDBRelation::class);
+        $emptyRel->method('select')->willReturn($relBuilder);
+        $emptyRel->method('find')->willReturn(new \Espo\ORM\EntityCollection([]));
+
+        $repo = $this->createMock(\Espo\ORM\Repository\RDBRepository::class);
+        $repo->method('getRelation')->willReturn($emptyRel);
+
+        $em = $this->createMock(CoreEntityManager::class);
+        $em->method('getEntityById')->willReturnCallback(
+            static fn (string $type, string $id): ?Entity => match ($type) {
+                \Espo\Modules\Crm\Entities\Campaign::ENTITY_TYPE => $campaign,
+                \Espo\Entities\Template::ENTITY_TYPE => $template,
+                default => null,
+            }
+        );
+        $em->method('getRDBRepository')->willReturn($repo);
+
+        $defaultLanguage = $this->createMock(\Espo\Core\Utils\Language::class);
+        $generator = $this->createMock(\Espo\Modules\Crm\Tools\Campaign\MailMergeGenerator::class);
+
+        $container = $this->createMock(Container::class);
+        $rootFactory = null;
+        $container->method('get')->willReturnCallback(
+            static function (string $name) use (
+                $ambientUser,
+                $em,
+                $defaultLanguage,
+                $generator,
+                &$rootFactory,
+            ): object {
+                return match ($name) {
+                    'user' => $ambientUser,
+                    'entityManager' => $em,
+                    'defaultLanguage' => $defaultLanguage,
+                    'injectableFactory' => $rootFactory ?? throw new RuntimeException('Not initialized'),
+                    default => throw new RuntimeException("Unexpected service '$name'"),
+                };
+            }
+        );
+
+        $baseBinding = BindingContainerBuilder::create()
+            ->bindService(User::class, 'user')
+            ->bindService(EntityManager::class, 'entityManager')
+            ->bindService(CoreEntityManager::class, 'entityManager')
+            ->bindService(\Espo\Core\Utils\Language::class, 'defaultLanguage')
+            ->bindInstance(\Espo\Modules\Crm\Tools\Campaign\MailMergeGenerator::class, $generator)
+            ->bindInstance(SelectBuilderFactory::class, $selectBuilderFactory)
+            ->build();
+
+        // Simulate real container where SelectBuilderFactory is NOT bound in baseBinding (resolved via rootFactory->create)
+        $rootFactoryMock = $this->createMock(InjectableFactory::class);
+        $rootFactoryMock->method('create')
+            ->with(SelectBuilderFactory::class)
+            ->willReturn($selectBuilderFactory);
+        $rootFactory = $rootFactoryMock;
+
+        $baseBindingNoSbf = BindingContainerBuilder::create()
+            ->bindService(User::class, 'user')
+            ->bindService(EntityManager::class, 'entityManager')
+            ->bindService(CoreEntityManager::class, 'entityManager')
+            ->bindService(\Espo\Core\Utils\Language::class, 'defaultLanguage')
+            ->bindInstance(\Espo\Modules\Crm\Tools\Campaign\MailMergeGenerator::class, $generator)
+            ->build();
+
+        $injectableFactory = new InjectableFactory($container, $baseBindingNoSbf);
+
+        $userBinding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $boundUser)
+            ->bindInstance(Acl::class, $boundAcl)
+            ->build();
+
+        $mailMergeService = $injectableFactory->createWithBinding(
+            \Espo\Modules\Crm\Tools\Campaign\MailMergeService::class,
+            $userBinding
+        );
+
+        try {
+            $mailMergeService->generate('camp-1', 'contacts', true);
+        } catch (\Espo\Core\Exceptions\Error) {
+            // Expected "No targets available for mail merge." after building targetSelectQuery.
+        }
+
+        $this->assertSame(
+            $boundUser,
+            $forUserCaptured,
+            'FINDING-03: MailMergeService created via createWithBinding(User) must call SelectBuilder::forUser($boundUser).'
+        );
     }
 }
 

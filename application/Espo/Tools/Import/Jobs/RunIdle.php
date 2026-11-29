@@ -30,6 +30,8 @@
 namespace Espo\Tools\Import\Jobs;
 
 use Espo\Core\AclManager;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
 use Espo\Entities\Import as ImportEntity;
@@ -41,15 +43,22 @@ use Espo\Entities\User;
 use RuntimeException;
 use Throwable;
 
-class RunIdle implements Job
+class RunIdle implements Job, InjectableFactoryAware
 {
     public const string PARAM_USER_SCOPES = 'userScopes';
+
+    private ?InjectableFactory $injectableFactory = null;
 
     public function __construct(
         private ImportFactory $factory,
         private EntityManager $entityManager,
-        private AclManager $aclManager,
+        private ?AclManager $aclManager = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     public function run(Data $data): void
     {
@@ -91,7 +100,9 @@ class RunIdle implements Job
 
             $user = $this->getUser($userId, $data);
 
-            if (!$this->aclManager->checkScope($user, ImportEntity::ENTITY_TYPE)) {
+            $aclManager = $this->aclManager ?? $this->injectableFactory?->create(AclManager::class);
+
+            if (!$aclManager || !$aclManager->checkScope($user, ImportEntity::ENTITY_TYPE)) {
                 throw new RuntimeException("Import: No access to 'Import' scope.");
             }
 

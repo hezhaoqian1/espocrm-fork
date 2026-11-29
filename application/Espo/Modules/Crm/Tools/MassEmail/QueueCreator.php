@@ -33,6 +33,8 @@ use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
+use Espo\Core\Di\InjectableFactoryAware;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\SelectBuilderFactory;
@@ -50,12 +52,15 @@ use Espo\Modules\Crm\Entities\EmailQueueItem;
 use Espo\Core\Exceptions\Error;
 use Espo\ORM\EntityManager;
 use Espo\Core\Utils\Metadata;
+use RuntimeException;
 use stdClass;
 use Throwable;
 
-class QueueCreator
+class QueueCreator implements InjectableFactoryAware
 {
     private const ERASED_PREFIX = 'ERASED:';
+
+    private ?InjectableFactory $injectableFactory = null;
 
     /** @var string[] */
     protected array $targetLinkList;
@@ -64,10 +69,15 @@ class QueueCreator
         protected EntityManager $entityManager,
         private Metadata $metadata,
         private Log $log,
-        private UserAclManagerProvider $userAclManagerProvider,
-        private SelectBuilderFactory $selectBuilderFactory,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
+        private ?SelectBuilderFactory $selectBuilderFactory = null,
     ) {
         $this->targetLinkList = $this->metadata->get(['scopes', 'TargetList', 'targetLinkList']) ?? [];
+    }
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
     }
 
     private function cleanupQueueItems(MassEmail $massEmail): void
@@ -206,7 +216,7 @@ class QueueCreator
     public function createForTest(
         MassEmail $massEmail,
         iterable $additionalTargetList,
-        User $user,
+        ?User $user = null,
     ): array {
         return $this->createTestItems($massEmail, $additionalTargetList, $user);
     }
@@ -379,7 +389,7 @@ class QueueCreator
         }
 
         try {
-            $aclManager = $this->userAclManagerProvider->get($user);
+            $aclManager = $this->getUserAclManagerProvider()->get($user);
 
             if (!$aclManager->checkEntityRead($user, $massEmail)) {
                 return null;
@@ -413,6 +423,32 @@ class QueueCreator
         } catch (NotImplemented) {
             return false;
         }
+    }
+
+    private function getUserAclManagerProvider(): UserAclManagerProvider
+    {
+        if ($this->userAclManagerProvider === null) {
+            if ($this->injectableFactory === null) {
+                throw new RuntimeException('UserAclManagerProvider is not initialized.');
+            }
+
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        return $this->userAclManagerProvider;
+    }
+
+    private function getSelectBuilderFactory(): SelectBuilderFactory
+    {
+        if ($this->selectBuilderFactory === null) {
+            if ($this->injectableFactory === null) {
+                throw new RuntimeException('SelectBuilderFactory is not initialized.');
+            }
+
+            $this->selectBuilderFactory = $this->injectableFactory->create(SelectBuilderFactory::class);
+        }
+
+        return $this->selectBuilderFactory;
     }
 
     private function getEmailAddressRepository(): EmailAddressRepository
@@ -496,7 +532,7 @@ class QueueCreator
                     $where = ['@relation.optedOut' => false];
                 }
 
-                $targetSelectQuery = $this->selectBuilderFactory
+                $targetSelectQuery = $this->getSelectBuilderFactory()
                     ->create()
                     ->from($targetEntityType)
                     ->forUser($user)

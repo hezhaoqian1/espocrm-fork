@@ -34,7 +34,9 @@ use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Binding\Attributes\Qualify;
+use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Entities\User;
@@ -60,6 +62,7 @@ use Espo\Core\Mail\EmailSender;
 use Espo\Core\Mail\Sender;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Language;
 use Espo\Core\Utils\Log;
 use Espo\Entities\Email;
@@ -73,12 +76,15 @@ use Espo\Tools\EmailTemplate\Data as TemplateData;
 use Espo\Tools\EmailTemplate\Params as TemplateParams;
 use Espo\Tools\EmailTemplate\Processor as TemplateProcessor;
 
+use RuntimeException;
 use Throwable;
 
-class SendingProcessor
+class SendingProcessor implements InjectableFactoryAware
 {
     private const int MAX_ATTEMPT_COUNT = 3;
     private const int MAX_PER_HOUR_COUNT = 10000;
+
+    private ?InjectableFactory $injectableFactory = null;
 
     public function __construct(
         private Config $config,
@@ -93,8 +99,13 @@ class SendingProcessor
         private TemplateProcessor $templateProcessor,
         private ConfigDataProvider $configDataProvider,
         private Config\ApplicationConfig $applicationConfig,
-        private UserAclManagerProvider $userAclManagerProvider,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     /**
      * @param ?string[] $queueItemIdList
@@ -233,7 +244,7 @@ class SendingProcessor
         }
 
         try {
-            $aclManager = $this->userAclManagerProvider->get($user);
+            $aclManager = $this->getUserAclManagerProvider()->get($user);
 
             if (
                 !$aclManager->checkEntityRead($user, $massEmail) ||
@@ -332,11 +343,24 @@ class SendingProcessor
         }
     }
 
+    private function getUserAclManagerProvider(): UserAclManagerProvider
+    {
+        if ($this->userAclManagerProvider === null) {
+            if ($this->injectableFactory === null) {
+                throw new RuntimeException('UserAclManagerProvider is not initialized.');
+            }
+
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        return $this->userAclManagerProvider;
+    }
+
     private function setFailed(MassEmail $massEmail): void
     {
-        $massEmail->setStatus(MassEmail::STATUS_FAILED);
-
-        $this->entityManager->saveEntity($massEmail, [SaveOption::SKIP_MODIFIED_BY => true]);
+        if (!$this->transitionMassEmailStatus($massEmail, MassEmail::STATUS_FAILED)) {
+            return;
+        }
 
         $queueItemList = $this->entityManager
             ->getRDBRepositoryByClass(EmailQueueItem::class)
@@ -669,9 +693,39 @@ class SendingProcessor
 
     private function setComplete(MassEmail $massEmail): void
     {
-        $massEmail->setStatus(MassEmail::STATUS_COMPLETE);
+        $this->transitionMassEmailStatus($massEmail, MassEmail::STATUS_COMPLETE);
+    }
 
-        $this->entityManager->saveEntity($massEmail, [SaveOption::SKIP_MODIFIED_BY => true]);
+    private function transitionMassEmailStatus(MassEmail $massEmail, string $newStatus): bool
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(MassEmail::ENTITY_TYPE)
+            ->set([
+                'status' => $newStatus,
+                'modifiedAt' => DateTimeUtil::getSystemNowString(),
+            ])
+            ->where([
+                Attribute::ID => $massEmail->getId(),
+                'status' => MassEmail::STATUS_IN_PROCESS,
+                Attribute::DELETED => false,
+            ])
+            ->build();
+
+        $updated = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($query)
+            ->rowCount();
+
+        if ($updated === 1) {
+            $massEmail->setFetched('status', $newStatus);
+            $massEmail->setStatus($newStatus);
+
+            return true;
+        }
+
+        return false;
     }
 
     private function setItemFailed(EmailQueueItem $queueItem): void

@@ -51,9 +51,9 @@ class Service
     public function __construct(
         private EntityManager $entityManager,
         private Acl $acl,
-        private User $user,
         private QueueCreator $queueCreator,
         private SendingProcessor $sendingProcessor,
+        private ?User $user = null,
     ) {}
 
     /**

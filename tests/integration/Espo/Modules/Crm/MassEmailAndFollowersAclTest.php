@@ -1195,4 +1195,415 @@ class MassEmailAndFollowersAclTest extends BaseTestCase
             ->count();
         $this->assertSame(1, $resumedCount);
     }
+
+    public function testMassEmailRelationLinkUnlinkAndSystemSaveCannotEscalateToAdmin(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'userName' => 'me_rel_admin',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        $restrictedEditor = $this->createUser([
+            'userName' => 'me_rel_editor',
+            'password' => '1',
+        ], [
+            'data' => [
+                MassEmail::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                Campaign::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                TargetList::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                EmailTemplate::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+        ]);
+
+        $secretContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Secret',
+            'lastName' => 'Vip',
+            'emailAddress' => 'vip.rel@example.test',
+            'assignedUserId' => $admin->getId(),
+        ]);
+
+        $secretList = $em->createEntity(TargetList::ENTITY_TYPE, [
+            'name' => 'Secret VIP List',
+            'contactsIds' => [$secretContact->getId()],
+        ]);
+
+        $campaign = $em->createEntity(Campaign::ENTITY_TYPE, [
+            'name' => 'Rel Esc Campaign',
+            'type' => Campaign::TYPE_EMAIL,
+            'status' => Campaign::STATUS_ACTIVE,
+        ], [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        $template = $em->createEntity(EmailTemplate::ENTITY_TYPE, [
+            'name' => 'Rel Esc Template',
+            'subject' => 'Hi',
+            'body' => 'Hello',
+        ], [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        /** @var MassEmail $massEmail */
+        $massEmail = $em->createEntity(MassEmail::ENTITY_TYPE, [
+            'name' => 'Admin Pending MassEmail',
+            'status' => MassEmail::STATUS_PENDING,
+            'campaignId' => $campaign->getId(),
+            'emailTemplateId' => $template->getId(),
+            'startAt' => date('Y-m-d H:i:s', time() + 3600),
+        ], [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        // Also test reverse link from TargetList -> massEmails AND unlink excludingTargetLists.
+        $secondList = $em->createEntity(TargetList::ENTITY_TYPE, ['name' => 'Reverse Link List']);
+        $massEmail2 = $em->createEntity(MassEmail::ENTITY_TYPE, [
+            'name' => 'Admin Pending MassEmail 2',
+            'status' => MassEmail::STATUS_PENDING,
+            'campaignId' => $campaign->getId(),
+            'emailTemplateId' => $template->getId(),
+            'excludingTargetListsIds' => [$secondList->getId()],
+            'startAt' => date('Y-m-d H:i:s', time() + 3600),
+        ], [SaveOption::CREATED_BY_ID => $admin->getId()]);
+
+        $this->authenticate('me_rel_editor', password: '1');
+        $rsc2 = $this->getContainer()->getByClass(\Espo\Core\Record\ServiceContainer::class);
+        $rsc2->get(TargetList::ENTITY_TYPE)->link($secondList->getId(), 'massEmails', $massEmail2->getId());
+        $em = $this->getEntityManager();
+        $em->refreshEntity($massEmail2);
+        $this->assertSame(
+            $restrictedEditor->getId(),
+            $massEmail2->get('modifiedById'),
+            'FINDING-01: Reverse link TargetList->massEmails must stamp MassEmail.modifiedById.'
+        );
+
+        // Reset modifiedById back to null via SQL and prove unlink excludingTargetLists stamps modifiedById too.
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(MassEmail::ENTITY_TYPE)
+                ->set(['modifiedById' => null])
+                ->where(['id' => $massEmail2->getId()])
+                ->build()
+        );
+        $rsc2->get(MassEmail::ENTITY_TYPE)->unlink($massEmail2->getId(), 'excludingTargetLists', $secondList->getId());
+        $em->refreshEntity($massEmail2);
+        $this->assertSame(
+            $restrictedEditor->getId(),
+            $massEmail2->get('modifiedById'),
+            'FINDING-01: Unlinking excludingTargetLists must stamp MassEmail.modifiedById.'
+        );
+
+        // Restricted editor links TargetList via standard relation endpoint POST /MassEmail/{id}/targetLists.
+        $this->authenticate('me_rel_editor', password: '1');
+        $recordServiceContainer = $this->getContainer()->getByClass(\Espo\Core\Record\ServiceContainer::class);
+        $recordServiceContainer->get(MassEmail::ENTITY_TYPE)->link($massEmail->getId(), 'targetLists', $secretList->getId());
+
+        $em = $this->getEntityManager();
+        $em->refreshEntity($massEmail);
+        $this->assertSame(
+            $restrictedEditor->getId(),
+            $massEmail->get('modifiedById'),
+            'FINDING-01: Linking targetLists on MassEmail must stamp modifiedById to the acting user.'
+        );
+
+        // Secondary vector: system save without SKIP_MODIFIED_BY must NOT wipe human modifiedById back to system -> Admin!
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $em->refreshEntity($massEmail);
+        $massEmail->set('name', 'Workflow Touched MassEmail');
+        $em->saveEntity($massEmail);
+
+        $em->refreshEntity($massEmail);
+        $this->assertSame(
+            $restrictedEditor->getId(),
+            $massEmail->get('modifiedById'),
+            'FINDING-01: System save on MassEmail must preserve existing non-system modifiedById.'
+        );
+
+        // QueueCreator must run under restrictedEditor's ACL (Contact: read=own) -> 0 items enqueued for admin's Contact!
+        $queueCreator = $this->getInjectableFactory()->create(QueueCreator::class);
+        $queueCreator->create($massEmail);
+
+        $queuedCount = $em->getRDBRepositoryByClass(EmailQueueItem::class)
+            ->where(['massEmailId' => $massEmail->getId()])
+            ->count();
+        $this->assertSame(
+            0,
+            $queuedCount,
+            'FINDING-01: Restricted editor must not escalate to Admin ACL via relation link + QueueCreator.'
+        );
+    }
+
+    public function testStreamHookProcessorSchedulesControlFollowersOnUnrelateAndIsInternal(): void
+    {
+        $em = $this->getEntityManager();
+
+        $accountA = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Unrel Tenant A']);
+        $contactA = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Alice',
+            'lastName' => 'TenantA',
+            'accountId' => $accountA->getId(),
+        ]);
+
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Subpanel Unrelate Case',
+            'accountId' => $accountA->getId(),
+            'contactsIds' => [$contactA->getId()],
+            'isInternal' => false,
+        ]);
+
+        $clearJobs = function () use ($em): void {
+            $del = $em->getQueryBuilder()
+                ->delete()
+                ->from(JobEntity::ENTITY_TYPE)
+                ->where(['className' => ControlFollowers::class])
+                ->build();
+            $em->getQueryExecutor()->execute($del);
+        };
+
+        $hasCfJobForCase = function () use ($em, $case): bool {
+            $jobs = $em->getRDBRepositoryByClass(JobEntity::class)
+                ->where(['className' => ControlFollowers::class])
+                ->find();
+
+            foreach ($jobs as $job) {
+                $d = $job->getData();
+                if (($d->entityType ?? null) === CaseObj::ENTITY_TYPE && ($d->entityId ?? null) === $case->getId()) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+
+        // 1. Reverse subpanel unlink: DELETE /Contact/{id}/cases (does NOT invoke Case afterSave!).
+        $clearJobs();
+        $em->getRDBRepository(Contact::ENTITY_TYPE)
+            ->getRelation($contactA, 'cases')
+            ->unrelate($case);
+        $this->assertTrue(
+            $hasCfJobForCase(),
+            'FINDING-02: Unlinking Case from Contact subpanel must schedule ControlFollowers for the Case.'
+        );
+
+        // 2. Direct subpanel unlink: DELETE /Account/{id}/cases.
+        $clearJobs();
+        $em->getRDBRepository(Account::ENTITY_TYPE)
+            ->getRelation($accountA, 'cases')
+            ->unrelate($case);
+        $this->assertTrue(
+            $hasCfJobForCase(),
+            'FINDING-02: Unlinking Case from Account subpanel must schedule ControlFollowers for the Case.'
+        );
+
+        // 3. Flipping Case.isInternal=true must schedule ControlFollowers via afterSaveStreamNotNew2().
+        $clearJobs();
+        $em->refreshEntity($case);
+        $case->set('isInternal', true);
+        $em->saveEntity($case);
+        $this->assertTrue(
+            $hasCfJobForCase(),
+            'QA Finding #2: Flipping isInternal=true on a stream entity must schedule ControlFollowers.'
+        );
+    }
+
+    public function testSendingProcessorSetCompleteCannotClobberFailedOrDraftStatus(): void
+    {
+        $em = $this->getEntityManager();
+
+        $senderUser = $this->createUser([
+            'userName' => 'race_sender_u',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Race',
+            'lastName' => 'Recipient',
+            'emailAddress' => 'race.recipient@example.test',
+        ]);
+
+        $campaign = $em->createEntity(Campaign::ENTITY_TYPE, [
+            'name' => 'Race Campaign',
+            'type' => Campaign::TYPE_EMAIL,
+            'status' => Campaign::STATUS_ACTIVE,
+        ], [SaveOption::CREATED_BY_ID => $senderUser->getId()]);
+
+        $template = $em->createEntity(EmailTemplate::ENTITY_TYPE, [
+            'name' => 'Race Template',
+            'subject' => 'Race Subj',
+            'body' => 'Race Body',
+        ], [SaveOption::CREATED_BY_ID => $senderUser->getId()]);
+
+        /** @var MassEmail $massEmail */
+        $massEmail = $em->createEntity(MassEmail::ENTITY_TYPE, [
+            'name' => 'Race MassEmail',
+            'status' => MassEmail::STATUS_IN_PROCESS,
+            'campaignId' => $campaign->getId(),
+            'emailTemplateId' => $template->getId(),
+            'fromAddress' => 'noreply@example.test',
+            'fromName' => 'NoReply',
+        ], [SaveOption::CREATED_BY_ID => $senderUser->getId()]);
+
+        $em->createEntity(EmailQueueItem::ENTITY_TYPE, [
+            'massEmailId' => $massEmail->getId(),
+            'status' => EmailQueueItem::STATUS_PENDING,
+            'targetType' => Contact::ENTITY_TYPE,
+            'targetId' => $contact->getId(),
+            'isTest' => false,
+        ]);
+
+        // Simulate concurrent Worker B marking MassEmail Failed while Worker A is mid-SMTP on Item 1.
+        $senderMock = $this->createMock(\Espo\Core\Mail\Sender::class);
+        $senderMock->method('withSmtpParams')->willReturnSelf();
+        $senderMock->method('withParams')->willReturnSelf();
+        $senderMock->method('withAttachments')->willReturnSelf();
+        $senderMock->method('withAddedHeader')->willReturnSelf();
+        $senderMock->method('withEnvelopeFromAddress')->willReturnSelf();
+        $senderMock->method('send')->willReturnCallback(function () use ($em, $massEmail): void {
+            $update = $em->getQueryBuilder()
+                ->update()
+                ->in(MassEmail::ENTITY_TYPE)
+                ->set(['status' => MassEmail::STATUS_FAILED])
+                ->where(['id' => $massEmail->getId()])
+                ->build();
+            $em->getQueryExecutor()->execute($update);
+        });
+
+        $emailSenderMock = $this->createMock(EmailSender::class);
+        $emailSenderMock->method('create')->willReturn($senderMock);
+
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+
+        $sendingProcessor = $this->getInjectableFactory()->createWithBinding(
+            SendingProcessor::class,
+            BindingContainerBuilder::create()->bindInstance(EmailSender::class, $emailSenderMock)->build()
+        );
+
+        $sendingProcessor->process($massEmail);
+
+        $fresh = $em->getEntityById(MassEmail::ENTITY_TYPE, $massEmail->getId());
+        $this->assertNotNull($fresh);
+        $this->assertSame(
+            MassEmail::STATUS_FAILED,
+            $fresh->get('status'),
+            'FINDING-04: Worker A finishing last item must NOT clobber concurrent Failed status back to Complete.'
+        );
+    }
+
+    public function testMultiPortalUserPreservedByControlFollowersAndNotifiedByNotificationService(): void
+    {
+        $em = $this->getEntityManager();
+
+        $accountX = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Multi-Portal Account X']);
+        $contactX = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Multi',
+            'lastName' => 'Portal',
+            'accountId' => $accountX->getId(),
+        ]);
+
+        // Portal A (lower ID) grants NO Case access; Portal B (higher ID) grants Case read+stream=account.
+        $portalRoleA = $em->createEntity('PortalRole', [
+            'name' => 'Portal Role No Case',
+            'data' => (object) [
+                CaseObj::ENTITY_TYPE => false,
+            ],
+        ]);
+        $portalRoleB = $em->createEntity('PortalRole', [
+            'name' => 'Portal Role With Case',
+            'data' => (object) [
+                CaseObj::ENTITY_TYPE => (object) [
+                    Table::ACTION_READ => 'account',
+                    Table::ACTION_STREAM => 'account',
+                ],
+            ],
+        ]);
+
+        $portalA = $em->createEntity('Portal', [
+            'id' => '000000000000000pa',
+            'name' => 'Portal A NoCase',
+            'isActive' => true,
+            'portalRolesIds' => [$portalRoleA->getId()],
+        ]);
+        $portalB = $em->createEntity('Portal', [
+            'id' => 'zzzzzzzzzzzzzzzpb',
+            'name' => 'Portal B WithCase',
+            'isActive' => true,
+            'portalRolesIds' => [$portalRoleB->getId()],
+        ]);
+
+        $multiPortalUser = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'multi_portal_user_f06',
+            'type' => User::TYPE_PORTAL,
+            'isActive' => true,
+            'contactId' => $contactX->getId(),
+            'accountsIds' => [$accountX->getId()],
+            'portalsIds' => [$portalA->getId(), $portalB->getId()],
+        ]);
+
+        $case = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Multi-Portal Case',
+            'accountId' => $accountX->getId(),
+            'contactId' => $contactX->getId(),
+            'isInternal' => false,
+        ]);
+
+        $em->createEntity(StreamSubscription::ENTITY_TYPE, [
+            'entityType' => CaseObj::ENTITY_TYPE,
+            'entityId' => $case->getId(),
+            'userId' => $multiPortalUser->getId(),
+        ]);
+
+        $publicNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => 'Hello multi-portal customer',
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+            'isInternal' => false,
+        ], [SaveOption::SKIP_HOOKS => true]);
+
+        // Run in system/internal context (outside portal HTTP request).
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+
+        $controlFollowers = $this->getInjectableFactory()->create(ControlFollowers::class);
+        $controlFollowers->run(JobData::create([
+            'entityType' => CaseObj::ENTITY_TYPE,
+            'entityId' => $case->getId(),
+        ]));
+
+        $streamService = $this->getInjectableFactory()->create(StreamService::class);
+        $followers = $streamService->getEntityFollowerIdList($case);
+        $this->assertContains(
+            $multiPortalUser->getId(),
+            $followers,
+            'FINDING-06: ControlFollowers must keep multi-portal user when ANY active portal grants Case read+stream.'
+        );
+
+        $notificationService = $this->getInjectableFactory()->create(NotificationService::class);
+        $notificationService->notifyAboutNote([$multiPortalUser->getId()], $publicNote);
+
+        $notifCount = $em->getRDBRepositoryByClass(Notification::class)
+            ->where([
+                'userId' => $multiPortalUser->getId(),
+                'type' => Notification::TYPE_NOTE,
+                'relatedId' => $publicNote->getId(),
+            ])
+            ->count();
+        $this->assertSame(
+            1,
+            $notifCount,
+            'FINDING-06: Notification\Service must notify multi-portal user when ANY active portal grants Case access.'
+        );
+    }
 }

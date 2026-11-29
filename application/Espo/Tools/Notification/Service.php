@@ -32,7 +32,11 @@ namespace Espo\Tools\Notification;
 use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Acl\Table;
+use Espo\Core\AclManager;
+use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\Field\LinkParent;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Portal\AclManagerContainer as PortalAclManagerContainer;
 use Espo\Core\Name\Field;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Id\RecordIdGenerator;
@@ -50,14 +54,23 @@ use Espo\ORM\Name\Attribute;
 use Espo\Tools\Notification\HookProcessor\Params;
 use stdClass;
 
-class Service
+class Service implements InjectableFactoryAware
 {
+    private ?InjectableFactory $injectableFactory = null;
+    private ?PortalAclManagerContainer $portalAclManagerContainer = null;
+
     public function __construct(
         private EntityManager $entityManager,
-        private UserAclManagerProvider $userAclManagerProvider,
+        private AclManager $aclManager,
         private Submission $webSocketSubmission,
         private RecordIdGenerator $idGenerator,
+        private ?UserAclManagerProvider $userAclManagerProvider = null,
     ) {}
+
+    public function setInjectableFactory(InjectableFactory $injectableFactory): void
+    {
+        $this->injectableFactory = $injectableFactory;
+    }
 
     public function notifyAboutMentionInPost(string $userId, Note $note): void
     {
@@ -196,6 +209,197 @@ class Service
         }
     }
 
+    /**
+     * @throws NotAvailable
+     */
+    private function resolveUserAclManager(User $user): AclManager
+    {
+        if ($this->userAclManagerProvider === null && $this->injectableFactory !== null) {
+            $this->userAclManagerProvider = $this->injectableFactory->create(UserAclManagerProvider::class);
+        }
+
+        if ($this->userAclManagerProvider !== null) {
+            return $this->userAclManagerProvider->get($user);
+        }
+
+        if ($user->isPortal()) {
+            throw new NotAvailable('UserAclManagerProvider is not available for portal user.');
+        }
+
+        return $this->aclManager;
+    }
+
+    private function checkPortalUserNoteAccess(
+        User $user,
+        Note $note,
+        ?Entity $parent,
+        ?Entity $related,
+        bool $isSuper,
+        ?Entity $superParent,
+    ): bool {
+        if ($note->isInternal()) {
+            return false;
+        }
+
+        if ($isSuper && !$superParent) {
+            return false;
+        }
+
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+        $relatedType = $note->getRelatedType();
+        $relatedId = $note->getRelatedId();
+
+        if ($relatedType) {
+            if (
+                $relatedType !== Email::ENTITY_TYPE ||
+                $parentType !== CaseObj::ENTITY_TYPE ||
+                !$relatedId ||
+                !$related
+            ) {
+                return false;
+            }
+        }
+
+        if ($parentType && $parentId && !$parent) {
+            return false;
+        }
+
+        if ($this->portalAclManagerContainer === null && $this->injectableFactory !== null) {
+            $this->portalAclManagerContainer = $this->injectableFactory->create(PortalAclManagerContainer::class);
+        }
+
+        /** @var iterable<Portal> $activePortalList */
+        $activePortalList = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->getRelation($user, 'portals')
+            ->where(['isActive' => true])
+            ->find();
+
+        if ($this->portalAclManagerContainer !== null) {
+            $notePortalIdList = (!$parentType || !$parentId) && $note->get('targetType') === Note::TARGET_PORTALS
+                ? $note->getLinkMultipleIdList('portals')
+                : [];
+
+            foreach ($activePortalList as $portal) {
+                $aclManager = $this->portalAclManagerContainer->get($portal);
+                $portalUser = clone $user;
+                $portalUser->set('portalId', $portal->getId());
+
+                if (
+                    $this->checkPortalUserNoteAccessWithAclManager(
+                        $portalUser,
+                        $aclManager,
+                        $note,
+                        $parent,
+                        $related,
+                        $isSuper,
+                        $superParent,
+                        $portal->getId(),
+                        $notePortalIdList,
+                    )
+                ) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        try {
+            $aclManager = $this->resolveUserAclManager($user);
+        } catch (NotAvailable) {
+            return false;
+        }
+
+        $notePortalIdList = (!$parentType || !$parentId) && $note->get('targetType') === Note::TARGET_PORTALS
+            ? $note->getLinkMultipleIdList('portals')
+            : [];
+
+        $hasActivePortal = false;
+        $matchedPortalId = null;
+
+        foreach ($activePortalList as $portal) {
+            $hasActivePortal = true;
+
+            if (in_array($portal->getId(), $notePortalIdList, true)) {
+                $matchedPortalId = $portal->getId();
+            }
+        }
+
+        if (!$hasActivePortal) {
+            return false;
+        }
+
+        return $this->checkPortalUserNoteAccessWithAclManager(
+            $user,
+            $aclManager,
+            $note,
+            $parent,
+            $related,
+            $isSuper,
+            $superParent,
+            $matchedPortalId,
+            $notePortalIdList,
+        );
+    }
+
+    /**
+     * @param string[] $notePortalIdList
+     */
+    private function checkPortalUserNoteAccessWithAclManager(
+        User $user,
+        AclManager $aclManager,
+        Note $note,
+        ?Entity $parent,
+        ?Entity $related,
+        bool $isSuper,
+        ?Entity $superParent,
+        ?string $portalId,
+        array $notePortalIdList,
+    ): bool {
+        if ($isSuper && $superParent) {
+            try {
+                if (
+                    !$aclManager->checkEntityStream($user, $superParent) ||
+                    !$aclManager->checkEntityRead($user, $superParent)
+                ) {
+                    return false;
+                }
+            } catch (AclNotImplemented) {
+                return false;
+            }
+        }
+
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+        $relatedType = $note->getRelatedType();
+
+        if ($relatedType && $related) {
+            if (
+                !$aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ) ||
+                !$aclManager->tryCheck($user, $related, Table::ACTION_READ)
+            ) {
+                return false;
+            }
+        }
+
+        if ($parentType && $parentId && $parent) {
+            try {
+                return $aclManager->checkEntityStream($user, $parent) &&
+                    $aclManager->checkEntityRead($user, $parent);
+            } catch (AclNotImplemented) {
+                return false;
+            }
+        }
+
+        if ($note->get('targetType') !== Note::TARGET_PORTALS) {
+            return false;
+        }
+
+        return $portalId !== null && in_array($portalId, $notePortalIdList, true);
+    }
+
     private function checkUserNoteAccess(
         User $user,
         Note $note,
@@ -204,8 +408,12 @@ class Service
         bool $isSuper = false,
         ?Entity $superParent = null,
     ): bool {
+        if ($user->isPortal()) {
+            return $this->checkPortalUserNoteAccess($user, $note, $parent, $related, $isSuper, $superParent);
+        }
+
         try {
-            $aclManager = $this->userAclManagerProvider->get($user);
+            $aclManager = $this->resolveUserAclManager($user);
         } catch (NotAvailable) {
             return false;
         }
@@ -231,59 +439,6 @@ class Service
         $parentId = $note->getParentId();
         $relatedType = $note->getRelatedType();
         $relatedId = $note->getRelatedId();
-
-        if ($user->isPortal()) {
-            if ($note->isInternal()) {
-                return false;
-            }
-
-            if ($relatedType) {
-                if (
-                    $relatedType !== Email::ENTITY_TYPE ||
-                    $parentType !== CaseObj::ENTITY_TYPE ||
-                    !$relatedId ||
-                    !$related ||
-                    !$aclManager->checkScope($user, Email::ENTITY_TYPE, Table::ACTION_READ) ||
-                    !$aclManager->tryCheck($user, $related, Table::ACTION_READ)
-                ) {
-                    return false;
-                }
-            }
-
-            if ($parentType && $parentId) {
-                if (!$parent) {
-                    return false;
-                }
-
-                try {
-                    return $aclManager->checkEntityStream($user, $parent) &&
-                        $aclManager->checkEntityRead($user, $parent);
-                } catch (AclNotImplemented) {
-                    return false;
-                }
-            }
-
-            if ($note->get('targetType') !== Note::TARGET_PORTALS) {
-                return false;
-            }
-
-            $notePortalIdList = $note->getLinkMultipleIdList('portals');
-
-            if ($notePortalIdList === []) {
-                return false;
-            }
-
-            $activeMatchedPortal = $this->entityManager
-                ->getRDBRepositoryByClass(User::class)
-                ->getRelation($user, 'portals')
-                ->where([
-                    Attribute::ID => $notePortalIdList,
-                    'isActive' => true,
-                ])
-                ->findOne();
-
-            return $activeMatchedPortal instanceof Portal;
-        }
 
         if (!$parentType && !$relatedType) {
             return $aclManager->tryCheck($user, $note, Table::ACTION_READ);
