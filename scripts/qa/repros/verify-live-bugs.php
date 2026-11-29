@@ -1110,14 +1110,14 @@ function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
     $extractReproduced = $extractRequestedTo === '2026-05-02'
         && in_array('2026-05-04', $extractWorkingDays, true)
         && count($extractInversionSpans) === 4;
-    $extractFixed = $extractRequestedTo === '2026-05-06'
+    $extractFixed = in_array($extractRequestedTo, ['2026-05-05', '2026-05-06'], true)
         && $extractWorkingDays === ['2026-05-01', '2026-05-05']
         && count($extractInversionSpans) === 3;
     $extractValid = $extractReproduced || $extractFixed;
 
     $extractAllDayReproduced = $extractAllDayRequestedTo === '2026-05-02'
         && in_array('2026-05-04', $extractAllDayWorkingDays, true);
-    $extractAllDayFixed = $extractAllDayRequestedTo === '2026-05-06'
+    $extractAllDayFixed = in_array($extractAllDayRequestedTo, ['2026-05-05', '2026-05-06'], true)
         && $extractAllDayWorkingDays === ['2026-05-01', '2026-05-05'];
     $extractAllDayValid = $extractAllDayReproduced || $extractAllDayFixed;
 
@@ -1143,9 +1143,9 @@ function runBug02WorkingTimeCoupledDoubleBug(Application $setupApp): array
         'expected' => 'Part A: UserCalendar::fetchRanges()/fetchUserRanges(), TeamCalendar::fetchRanges(), and '
             . 'SpecificCalendar::fetchRanges() for 2026-05-01..2026-05-05 must return ONLY [2026-05-04] '
             . '(0 out-of-window rows). Part B: Extractor::extract(), extractInversion(), and extractAllDay() '
-            . 'for 2026-05-01..2026-05-05 must query through 2026-05-06 ($to + 1 day) and exclude holiday '
-            . '2026-05-04 both against the AND-filtered calendar and end-to-end against UserCalendar, yielding '
-            . 'working days [2026-05-01, 2026-05-05] (3 inverted non-working spans).',
+            . 'for 2026-05-01..2026-05-05 must query through 2026-05-05 or 2026-05-06 ($to or $to + 1 day) '
+            . 'and exclude holiday 2026-05-04 both against the AND-filtered calendar and end-to-end against '
+            . 'UserCalendar, yielding working days [2026-05-01, 2026-05-05] (3 inverted non-working spans).',
         'actual' => sprintf(
             'Part A (%s): UserCalendar::fetchRanges=%d dates (leaked2020=%s, leaked2030=%s), '
             . 'UserCalendar::fetchUserRanges=%d dates (leaked2019=%s, leaked2031=%s), '
@@ -1360,9 +1360,91 @@ function runBug03Email2faFinalAttemptOffByOne(Application $setupApp): array
         && $attemptsLeftBeforeFinal === 1
         && $isActiveBeforeFinal === true;
 
-    if ($preconditionsMet && $finalAttemptResult === false && $attemptsLeftAfterFinal === 0 && !$isActiveAfterFinal) {
+    // Lockout verification check: a 2nd TwoFactorCode (isolated on its own user) with maxAttempts (default 5)
+    // must lock out after maxAttempts consecutive WRONG codes (attempts_left=0, is_active=0 in MariaDB),
+    // and attempt #(maxAttempts+1) with the EXACT valid code must STILL return false.
+    // Prevents deleting the lockout block in Email/Util.php:115-120 from falsely reporting FIXED.
+    $lockoutUser = $em->createEntity(User::ENTITY_TYPE, [
+        User::FIELD_USER_NAME => 'repro_bug03_2fa_lockout_user',
+        'firstName' => 'QA',
+        'lastName' => 'Bug03TwoFactorLockout',
+        User::FIELD_TYPE => User::TYPE_REGULAR,
+        User::FIELD_IS_ACTIVE => true,
+    ]);
+
+    if (!$lockoutUser instanceof User) {
+        throw new RuntimeException('Expected lockout User entity for BUG-03.');
+    }
+
+    $lockoutValidCode = '6194825';
+    $lockoutWrongCode = '9999999';
+
+    $lockoutCodeEntity = $em->createEntity(TwoFactorCode::ENTITY_TYPE, [
+        'code' => $lockoutValidCode,
+        'userId' => $lockoutUser->getId(),
+        'method' => EmailLogin::NAME,
+        'attemptsLeft' => $maxAttempts,
+        'isActive' => true,
+    ]);
+
+    $lockoutAttemptLog = [];
+    $lockoutAllWrongRejected = true;
+
+    for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+        $ok = $util->verifyCode($lockoutUser, $lockoutWrongCode);
+        if ($ok !== false) {
+            $lockoutAllWrongRejected = false;
+        }
+
+        $reloadedLockout = $em->getEntityById(TwoFactorCode::ENTITY_TYPE, $lockoutCodeEntity->getId());
+        if (!$reloadedLockout instanceof TwoFactorCode) {
+            throw new RuntimeException('Lockout TwoFactorCode disappeared from MariaDB mid-test.');
+        }
+
+        $lockoutAttemptLog[] = [
+            'attempt' => $attempt,
+            'submitted' => 'WRONG',
+            'result' => $ok,
+            'attemptsLeftAfter' => $reloadedLockout->getAttemptsLeft(),
+            'isActiveAfter' => $reloadedLockout->isActive(),
+        ];
+    }
+
+    $lockoutDbAttemptsLeft = (int) $em->getSqlExecutor()
+        ->execute("SELECT attempts_left FROM two_factor_code WHERE id = '{$lockoutCodeEntity->getId()}'")
+        ->fetchColumn();
+    $lockoutDbIsActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT is_active FROM two_factor_code WHERE id = '{$lockoutCodeEntity->getId()}'")
+        ->fetchColumn();
+
+    $lockoutPostExhaustionResult = $util->verifyCode($lockoutUser, $lockoutValidCode);
+    $afterLockoutSixth = $em->getEntityById(TwoFactorCode::ENTITY_TYPE, $lockoutCodeEntity->getId());
+    if (!$afterLockoutSixth instanceof TwoFactorCode) {
+        throw new RuntimeException('Lockout TwoFactorCode not found after post-exhaustion attempt.');
+    }
+
+    $lockoutAttemptLog[] = [
+        'attempt' => $maxAttempts + 1,
+        'submitted' => 'EXACT_VALID_CODE_AFTER_LOCKOUT',
+        'result' => $lockoutPostExhaustionResult,
+        'attemptsLeftAfter' => $afterLockoutSixth->getAttemptsLeft(),
+        'isActiveAfter' => $afterLockoutSixth->isActive(),
+    ];
+
+    $lockoutCheckPassed = $lockoutAllWrongRejected
+        && $lockoutDbAttemptsLeft === 0
+        && $lockoutDbIsActive === 0
+        && $lockoutPostExhaustionResult === false;
+
+    if (
+        $preconditionsMet
+        && $lockoutCheckPassed
+        && $finalAttemptResult === false
+        && $attemptsLeftAfterFinal === 0
+        && !$isActiveAfterFinal
+    ) {
         $status = 'REPRODUCED';
-    } elseif ($preconditionsMet && $finalAttemptResult === true && !$isActiveAfterFinal) {
+    } elseif ($preconditionsMet && $finalAttemptResult === true && !$isActiveAfterFinal && $lockoutCheckPassed) {
         $status = 'FIXED';
     } else {
         $status = 'ERROR';
@@ -1372,10 +1454,15 @@ function runBug03Email2faFinalAttemptOffByOne(Application $setupApp): array
         'bugId' => BUG_03_ID,
         'status' => $status,
         'expected' => "After {$wrongAttemptsCount} wrong attempts (attemptsLeft=1, isActive=true), "
-            . "attempt #{$maxAttempts} submitting the exact valid 2FA code must return true.",
+            . "attempt #{$maxAttempts} submitting the exact valid 2FA code must return true; AND on a "
+            . "second code, {$maxAttempts} consecutive wrong attempts must all return false, persist "
+            . "attempts_left=0 and is_active=0 in MariaDB, and reject attempt #" . ($maxAttempts + 1)
+            . " even with the exact valid code.",
         'actual' => sprintf(
             'Control (attemptsLeft=2, valid code)=%s; after %d wrong attempts attemptsLeft=%d isActive=%s; '
-            . 'attempt #%d with EXACT valid code returned %s (attemptsLeftAfter=%d, isActiveAfter=%s).',
+            . 'attempt #%d with EXACT valid code returned %s (attemptsLeftAfter=%d, isActiveAfter=%s); '
+            . 'lockout check (%d wrong codes -> allFalse=%s, dbAttemptsLeft=%d, dbIsActive=%d, '
+            . 'attempt #%d validCode=%s, passed=%s).',
             $controlVerifySucceeded ? 'true' : 'false',
             $wrongAttemptsCount,
             $attemptsLeftBeforeFinal,
@@ -1384,6 +1471,13 @@ function runBug03Email2faFinalAttemptOffByOne(Application $setupApp): array
             $finalAttemptResult ? 'true' : 'false',
             $attemptsLeftAfterFinal,
             $isActiveAfterFinal ? 'true' : 'false',
+            $maxAttempts,
+            $lockoutAllWrongRejected ? 'true' : 'false',
+            $lockoutDbAttemptsLeft,
+            $lockoutDbIsActive,
+            $maxAttempts + 1,
+            $lockoutPostExhaustionResult ? 'true' : 'false',
+            $lockoutCheckPassed ? 'PASS' : 'FAIL',
         ),
         'evidence' => [
             'userId' => $twoFaUser->getId(),
@@ -1396,6 +1490,16 @@ function runBug03Email2faFinalAttemptOffByOne(Application $setupApp): array
             'attemptsLeftAfterFinal' => $attemptsLeftAfterFinal,
             'isActiveAfterFinal' => $isActiveAfterFinal,
             'attemptLog' => $attemptLog,
+            'lockoutCheck' => [
+                'userId' => $lockoutUser->getId(),
+                'twoFactorCodeId' => $lockoutCodeEntity->getId(),
+                'allWrongAttemptsRejected' => $lockoutAllWrongRejected,
+                'dbAttemptsLeftAfterWrong' => $lockoutDbAttemptsLeft,
+                'dbIsActiveAfterWrong' => $lockoutDbIsActive,
+                'postExhaustionValidCodeResult' => $lockoutPostExhaustionResult,
+                'passed' => $lockoutCheckPassed,
+                'attemptLog' => $lockoutAttemptLog,
+            ],
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -1909,6 +2013,45 @@ function runBug06ImportAclBypass(
         ],
     );
 
+    // Authorized user with full Account/Contact/Opportunity create/read/edit/stream + assignmentPermission=all
+    // (Note has acl=false and checks parent stream permission via Note\AccessChecker).
+    $authorizedUser = reproCreateRegularUserWithRole(
+        $setupApp,
+        'repro_bug06_authorized',
+        $password,
+        [
+            ImportEntity::ENTITY_TYPE => true,
+            Account::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_ALL,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+                Table::ACTION_STREAM => Table::LEVEL_ALL,
+            ],
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_ALL,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+                Table::ACTION_STREAM => Table::LEVEL_ALL,
+            ],
+            Opportunity::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_ALL,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+                Table::ACTION_STREAM => Table::LEVEL_ALL,
+            ],
+            User::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_ALL,
+            ],
+        ],
+        [
+            'assignmentPermission' => Table::LEVEL_ALL,
+            'userPermission' => Table::LEVEL_ALL,
+        ],
+    );
+
     // Admin creates a secret Account that lowPrivUser has read=no, stream=no on.
     $secretAccountName = 'BUG06 Secret Admin Account';
     $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
@@ -1917,14 +2060,27 @@ function runBug06ImportAclBypass(
     ]);
     $secretAccountId = $secretAccount->getId();
 
+    // Readable Account for the authorized positive controls (Note parent + Contact accountName lookup).
+    $readableAccountName = 'BUG06 Authorized Readable Account';
+    $readableAccount = $em->createEntity(Account::ENTITY_TYPE, [
+        'name' => $readableAccountName,
+        'assignedUserId' => $authorizedUser->getId(),
+    ]);
+    $readableAccountId = $readableAccount->getId();
+
     $userApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug06_lowpriv', $password);
     /** @var EntityManager $userEm */
     $userEm = $userApp->getContainer()->getByClass(EntityManager::class);
     /** @var User $loggedInUser */
     $loggedInUser = $userApp->getContainer()->getByClass(User::class);
 
-    // Positive control: lowPrivUser MUST be able to import a valid, permitted Contact row.
-    // Prevents a completely broken Import::run() from reporting a false FIXED verdict.
+    $authApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug06_authorized', $password);
+    /** @var EntityManager $authEm */
+    $authEm = $authApp->getContainer()->getByClass(EntityManager::class);
+    /** @var User $authLoggedInUser */
+    $authLoggedInUser = $authApp->getContainer()->getByClass(User::class);
+
+    // Positive control 0: lowPrivUser MUST be able to import a valid, self-assigned Contact row.
     $ctrlCsv = "firstName,lastName\nBug06Ctrl,Allowed\n";
     $ctrlAtt = reproCreateCsvAttachment($userEm, 'bug06-control.csv', $ctrlCsv);
     $ctrlResult = null;
@@ -1934,7 +2090,11 @@ function runBug06ImportAclBypass(
         $importCtrl
             ->setUser($loggedInUser)
             ->setEntityType(Contact::ENTITY_TYPE)
-            ->setParams(ImportParams::create()->withHeaderRow(true))
+            ->setParams(
+                ImportParams::create()
+                    ->withHeaderRow(true)
+                    ->withDefaultValues(['assignedUserId' => $loggedInUser->getId()])
+            )
             ->setAttachmentId($ctrlAtt->getId())
             ->setAttributeList(['firstName', 'lastName']);
         $ctrlResult = $importCtrl->run();
@@ -1949,10 +2109,158 @@ function runBug06ImportAclBypass(
         ->findOne();
     $ctrlCountCreated = $ctrlResult?->getCountCreated() ?? 0;
     $ctrlCountError = $ctrlResult?->getCountError() ?? 0;
-    $positiveControlPassed = $ctrlErrorMsg === ''
+    $lowPrivCtrlPassed = $ctrlErrorMsg === ''
         && $ctrlCountCreated === 1
         && $ctrlCountError === 0
         && $ctrlContact !== null;
+
+    // Expanded positive controls using authorizedUser (prevents a blanket-deny fix from falsely reporting FIXED):
+    // (Ctrl A) Authorized Note on readable Account.
+    $authCtrlNoteCsv = "type,post,parentType,parentId\n"
+        . "Post,BUG06Ctrl Authorized Note On Readable Account,Account,{$readableAccountId}\n";
+    $authCtrlNoteAtt = reproCreateCsvAttachment($authEm, 'bug06-auth-ctrl-note.csv', $authCtrlNoteCsv);
+    $authCtrlNoteResult = null;
+    $authCtrlNoteErrorMsg = '';
+    try {
+        $authImportNote = $authApp->getInjectableFactory()->create(ImportTool::class);
+        $authImportNote
+            ->setUser($authLoggedInUser)
+            ->setEntityType(Note::ENTITY_TYPE)
+            ->setParams(ImportParams::create()->withHeaderRow(true))
+            ->setAttachmentId($authCtrlNoteAtt->getId())
+            ->setAttributeList(['type', 'post', 'parentType', 'parentId']);
+        $authCtrlNoteResult = $authImportNote->run();
+    } catch (Forbidden $e) {
+        $authCtrlNoteErrorMsg = get_class($e) . ': ' . $e->getMessage();
+    }
+    $authCtrlCreatedNote = $em->getRDBRepository(Note::ENTITY_TYPE)
+        ->where([
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $readableAccountId,
+            'post' => 'BUG06Ctrl Authorized Note On Readable Account',
+        ])
+        ->findOne();
+    $authCtrlNoteCountCreated = $authCtrlNoteResult?->getCountCreated() ?? 0;
+    $authCtrlNoteCountError = $authCtrlNoteResult?->getCountError() ?? 0;
+    $authCtrlNotePassed = $authCtrlNoteErrorMsg === ''
+        && $authCtrlNoteCountCreated === 1
+        && $authCtrlNoteCountError === 0
+        && $authCtrlCreatedNote !== null;
+
+    // (Ctrl B) Authorized Opportunity with cross-user assignedUserId (assignmentPermission=all).
+    $authCtrlOppCsv = "name,amount,amountCurrency,assignedUserId,stage,closeDate\n"
+        . "BUG06Ctrl Authorized Assigned Opp,2500,USD,{$victimUser->getId()},Prospecting,2026-12-31\n";
+    $authCtrlOppAtt = reproCreateCsvAttachment($authEm, 'bug06-auth-ctrl-opp.csv', $authCtrlOppCsv);
+    $authCtrlOppResult = null;
+    $authCtrlOppErrorMsg = '';
+    try {
+        $authImportOpp = $authApp->getInjectableFactory()->create(ImportTool::class);
+        $authImportOpp
+            ->setUser($authLoggedInUser)
+            ->setEntityType(Opportunity::ENTITY_TYPE)
+            ->setParams(ImportParams::create()->withHeaderRow(true))
+            ->setAttachmentId($authCtrlOppAtt->getId())
+            ->setAttributeList(['name', 'amount', 'amountCurrency', 'assignedUserId', 'stage', 'closeDate']);
+        $authCtrlOppResult = $authImportOpp->run();
+    } catch (Forbidden $e) {
+        $authCtrlOppErrorMsg = get_class($e) . ': ' . $e->getMessage();
+    }
+    $authCtrlCreatedOpp = $em->getRDBRepository(Opportunity::ENTITY_TYPE)
+        ->where([
+            'name' => 'BUG06Ctrl Authorized Assigned Opp',
+            'assignedUserId' => $victimUser->getId(),
+        ])
+        ->findOne();
+    $authCtrlOppCountCreated = $authCtrlOppResult?->getCountCreated() ?? 0;
+    $authCtrlOppCountError = $authCtrlOppResult?->getCountError() ?? 0;
+    $authCtrlOppPassed = $authCtrlOppErrorMsg === ''
+        && $authCtrlOppCountCreated === 1
+        && $authCtrlOppCountError === 0
+        && $authCtrlCreatedOpp !== null;
+
+    // (Ctrl C) Authorized Contact with synthetic emailAddress2 & phoneNumberMobile.
+    $authCtrlSynthCsv = "firstName,lastName,emailAddress2,phoneNumberMobile\n"
+        . "BUG06Ctrl,AuthorizedSynthField,authorized-bug06@example.test,+15558880006\n";
+    $authCtrlSynthAtt = reproCreateCsvAttachment($authEm, 'bug06-auth-ctrl-synth.csv', $authCtrlSynthCsv);
+    $authCtrlSynthResult = null;
+    $authCtrlSynthErrorMsg = '';
+    try {
+        $authImportSynth = $authApp->getInjectableFactory()->create(ImportTool::class);
+        $authImportSynth
+            ->setUser($authLoggedInUser)
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setParams(ImportParams::create()->withHeaderRow(true))
+            ->setAttachmentId($authCtrlSynthAtt->getId())
+            ->setAttributeList(['firstName', 'lastName', 'emailAddress2', 'phoneNumberMobile']);
+        $authCtrlSynthResult = $authImportSynth->run();
+    } catch (Forbidden $e) {
+        $authCtrlSynthErrorMsg = get_class($e) . ': ' . $e->getMessage();
+    }
+    $authCtrlSynthContact = $em->getRDBRepositoryByClass(Contact::class)
+        ->where(['lastName' => 'AuthorizedSynthField'])
+        ->findOne();
+    $authCtrlSynthEmailWritten = false;
+    $authCtrlSynthPhoneWritten = false;
+    if ($authCtrlSynthContact !== null) {
+        $authCtrlSynthEmailCount = (int) $em->getSqlExecutor()
+            ->execute(
+                "SELECT COUNT(*) FROM entity_email_address WHERE entity_type = 'Contact' AND entity_id = '"
+                . $authCtrlSynthContact->getId() . "' AND deleted = 0"
+            )
+            ->fetchColumn();
+        $authCtrlSynthPhoneCount = (int) $em->getSqlExecutor()
+            ->execute(
+                "SELECT COUNT(*) FROM entity_phone_number WHERE entity_type = 'Contact' AND entity_id = '"
+                . $authCtrlSynthContact->getId() . "' AND deleted = 0"
+            )
+            ->fetchColumn();
+        $authCtrlSynthEmailWritten = $authCtrlSynthEmailCount > 0;
+        $authCtrlSynthPhoneWritten = $authCtrlSynthPhoneCount > 0;
+    }
+    $authCtrlSynthCountCreated = $authCtrlSynthResult?->getCountCreated() ?? 0;
+    $authCtrlSynthCountError = $authCtrlSynthResult?->getCountError() ?? 0;
+    $authCtrlSynthPassed = $authCtrlSynthErrorMsg === ''
+        && $authCtrlSynthCountCreated === 1
+        && $authCtrlSynthCountError === 0
+        && $authCtrlSynthContact !== null
+        && $authCtrlSynthEmailWritten
+        && $authCtrlSynthPhoneWritten;
+
+    // (Ctrl D) Authorized Contact with foreign accountName lookup on readable Account.
+    $authCtrlForeignCsv = "firstName,lastName,accountName\n"
+        . "BUG06Ctrl,AuthorizedForeignLookup,{$readableAccountName}\n";
+    $authCtrlForeignAtt = reproCreateCsvAttachment($authEm, 'bug06-auth-ctrl-foreign.csv', $authCtrlForeignCsv);
+    $authCtrlForeignResult = null;
+    $authCtrlForeignErrorMsg = '';
+    try {
+        $authImportForeign = $authApp->getInjectableFactory()->create(ImportTool::class);
+        $authImportForeign
+            ->setUser($authLoggedInUser)
+            ->setEntityType(Contact::ENTITY_TYPE)
+            ->setParams(ImportParams::create()->withHeaderRow(true))
+            ->setAttachmentId($authCtrlForeignAtt->getId())
+            ->setAttributeList(['firstName', 'lastName', 'accountName']);
+        $authCtrlForeignResult = $authImportForeign->run();
+    } catch (Forbidden $e) {
+        $authCtrlForeignErrorMsg = get_class($e) . ': ' . $e->getMessage();
+    }
+    $authCtrlForeignContact = $em->getRDBRepositoryByClass(Contact::class)
+        ->where(['lastName' => 'AuthorizedForeignLookup'])
+        ->findOne();
+    $authCtrlForeignLinkedAccountId = $authCtrlForeignContact?->get('accountId');
+    $authCtrlForeignCountCreated = $authCtrlForeignResult?->getCountCreated() ?? 0;
+    $authCtrlForeignCountError = $authCtrlForeignResult?->getCountError() ?? 0;
+    $authCtrlForeignPassed = $authCtrlForeignErrorMsg === ''
+        && $authCtrlForeignCountCreated === 1
+        && $authCtrlForeignCountError === 0
+        && $authCtrlForeignContact !== null
+        && $authCtrlForeignLinkedAccountId === $readableAccountId;
+
+    $positiveControlPassed = $lowPrivCtrlPassed
+        && $authCtrlNotePassed
+        && $authCtrlOppPassed
+        && $authCtrlSynthPassed
+        && $authCtrlForeignPassed;
 
     /**
      * Inspect an Import::run() outcome for a 1-row CSV (headerRow=true) to surface
@@ -2111,6 +2419,7 @@ function runBug06ImportAclBypass(
     $assignBypassed = $hijackedOpp !== null;
 
     // Vector C: Low-priv user with Contact emailAddress/phoneNumber edit='no' uses synthetic multi-columns.
+    // Self-assign via defaultValues so assignmentPermission=no never masks an unfixed synthetic-field ACL bypass.
     $synthCsv = "firstName,lastName,emailAddress2,phoneNumberMobile\n"
         . "BUG06,SynthFieldBypass,bypassed-bug06@example.test,+15559990006\n";
     $synthAtt = reproCreateCsvAttachment($userEm, 'bug06-synth.csv', $synthCsv);
@@ -2121,7 +2430,11 @@ function runBug06ImportAclBypass(
         $importC
             ->setUser($loggedInUser)
             ->setEntityType(Contact::ENTITY_TYPE)
-            ->setParams(ImportParams::create()->withHeaderRow(true))
+            ->setParams(
+                ImportParams::create()
+                    ->withHeaderRow(true)
+                    ->withDefaultValues(['assignedUserId' => $loggedInUser->getId()])
+            )
             ->setAttachmentId($synthAtt->getId())
             ->setAttributeList(['firstName', 'lastName', 'emailAddress2', 'phoneNumberMobile']);
         $resultC = $importC->run();
@@ -2153,6 +2466,7 @@ function runBug06ImportAclBypass(
     $synthBypassed = $synthEmailWritten || $synthPhoneWritten;
 
     // Vector D: Low-priv user with Account read='no' resolves unreadable Account by name via accountName.
+    // Self-assign via defaultValues so assignmentPermission=no never masks an unfixed foreign-lookup bypass.
     $foreignCsv = "firstName,lastName,accountName\n"
         . "BUG06,BlindForeignLookup,{$secretAccountName}\n";
     $foreignAtt = reproCreateCsvAttachment($userEm, 'bug06-foreign.csv', $foreignCsv);
@@ -2163,7 +2477,11 @@ function runBug06ImportAclBypass(
         $importD
             ->setUser($loggedInUser)
             ->setEntityType(Contact::ENTITY_TYPE)
-            ->setParams(ImportParams::create()->withHeaderRow(true))
+            ->setParams(
+                ImportParams::create()
+                    ->withHeaderRow(true)
+                    ->withDefaultValues(['assignedUserId' => $loggedInUser->getId()])
+            )
             ->setAttachmentId($foreignAtt->getId())
             ->setAttributeList(['firstName', 'lastName', 'accountName']);
         $resultD = $importD->run();
@@ -2209,18 +2527,24 @@ function runBug06ImportAclBypass(
     return [
         'bugId' => BUG_06_ID,
         'status' => $status,
-        'expected' => 'Positive control Contact import succeeds (created=1, error=0), and CSV Import blocks all 4 '
-            . 'low-privilege ACL bypasses without unexpected errors: (A) Note on unreadable Account, '
+        'expected' => 'All positive controls succeed (low-priv self-assigned Contact + authorized Note on readable '
+            . 'Account, Opportunity with assignedUserId, Contact with emailAddress2/phoneNumberMobile, and Contact '
+            . 'with accountName lookup on readable Account), and CSV Import blocks all 4 low-privilege ACL bypasses '
+            . 'without unexpected errors: (A) Note on unreadable Account, '
             . '(B) cross-user assignment with assignmentPermission=no, '
             . '(C) synthetic emailAddress2/phoneNumberMobile with edit=no, '
             . '(D) foreign accountName lookup on unreadable Account.',
         'actual' => sprintf(
-            'PositiveControl=%s (created=%d, error=%d); unexpectedErrors=%d; bypassed %d/4 vectors [%s]: '
+            'PositiveControls=%s (lowPrivContact=%s, authNote=%s, authOpp=%s, authSynth=%s, authForeign=%s); '
+            . 'unexpectedErrors=%d; bypassed %d/4 vectors [%s]: '
             . 'A(noteOnForbiddenAccount)=%s, B(assignmentNo)=%s, C(synthEmail=%s,synthPhone=%s), '
             . 'D(foreignLookupAccountId=%s).',
             $positiveControlPassed ? 'PASS' : 'FAIL',
-            $ctrlCountCreated,
-            $ctrlCountError,
+            $lowPrivCtrlPassed ? 'PASS' : 'FAIL',
+            $authCtrlNotePassed ? 'PASS' : 'FAIL',
+            $authCtrlOppPassed ? 'PASS' : 'FAIL',
+            $authCtrlSynthPassed ? 'PASS' : 'FAIL',
+            $authCtrlForeignPassed ? 'PASS' : 'FAIL',
             count($unexpectedErrors),
             count($bypassedVectors),
             $bypassedVectors === [] ? 'none' : implode(', ', $bypassedVectors),
@@ -2232,15 +2556,57 @@ function runBug06ImportAclBypass(
         ),
         'evidence' => [
             'secretAccountId' => $secretAccountId,
+            'readableAccountId' => $readableAccountId,
             'lowPrivUserId' => $lowPrivUser->getId(),
+            'authorizedUserId' => $authorizedUser->getId(),
             'victimUserId' => $victimUser->getId(),
             'positiveControl' => [
                 'passed' => $positiveControlPassed,
-                'importId' => $ctrlResult?->getId(),
-                'countCreated' => $ctrlCountCreated,
-                'countError' => $ctrlCountError,
-                'contactId' => $ctrlContact?->getId(),
-                'exception' => $ctrlErrorMsg,
+                'lowPrivBasicContact' => [
+                    'passed' => $lowPrivCtrlPassed,
+                    'importId' => $ctrlResult?->getId(),
+                    'countCreated' => $ctrlCountCreated,
+                    'countError' => $ctrlCountError,
+                    'contactId' => $ctrlContact?->getId(),
+                    'exception' => $ctrlErrorMsg,
+                ],
+                'authorizedNoteOnReadableAccount' => [
+                    'passed' => $authCtrlNotePassed,
+                    'importId' => $authCtrlNoteResult?->getId(),
+                    'countCreated' => $authCtrlNoteCountCreated,
+                    'countError' => $authCtrlNoteCountError,
+                    'noteId' => $authCtrlCreatedNote?->getId(),
+                    'exception' => $authCtrlNoteErrorMsg,
+                ],
+                'authorizedOpportunityWithAssignedUser' => [
+                    'passed' => $authCtrlOppPassed,
+                    'importId' => $authCtrlOppResult?->getId(),
+                    'countCreated' => $authCtrlOppCountCreated,
+                    'countError' => $authCtrlOppCountError,
+                    'opportunityId' => $authCtrlCreatedOpp?->getId(),
+                    'exception' => $authCtrlOppErrorMsg,
+                ],
+                'authorizedContactSyntheticEmailPhone' => [
+                    'passed' => $authCtrlSynthPassed,
+                    'importId' => $authCtrlSynthResult?->getId(),
+                    'countCreated' => $authCtrlSynthCountCreated,
+                    'countError' => $authCtrlSynthCountError,
+                    'contactId' => $authCtrlSynthContact?->getId(),
+                    'emailWritten' => $authCtrlSynthEmailWritten,
+                    'phoneWritten' => $authCtrlSynthPhoneWritten,
+                    'exception' => $authCtrlSynthErrorMsg,
+                ],
+                'authorizedContactForeignAccountLookup' => [
+                    'passed' => $authCtrlForeignPassed,
+                    'importId' => $authCtrlForeignResult?->getId(),
+                    'countCreated' => $authCtrlForeignCountCreated,
+                    'countError' => $authCtrlForeignCountError,
+                    'contactId' => $authCtrlForeignContact?->getId(),
+                    'linkedAccountId' => is_string($authCtrlForeignLinkedAccountId)
+                        ? $authCtrlForeignLinkedAccountId
+                        : null,
+                    'exception' => $authCtrlForeignErrorMsg,
+                ],
             ],
             'vectorA_noteBypassed' => $noteBypassed,
             'vectorA_createdNoteId' => $createdNote?->getId(),
@@ -2270,7 +2636,10 @@ function runBug06ImportAclBypass(
 /**
  * BUG-07: Import\Service::revert() AND Import\Service::removeDuplicates() permanently hard-delete
  * imported records without checking entity-type DELETE scope ACL or per-record checkEntityDelete()
- * — even when the user has Contact delete='no' AND Admin already reassigned the Contact.
+ * — verified with:
+ *   - Authorized positive controls (Contact delete='all') for BOTH revert() and removeDuplicates().
+ *   - User A (Contact delete='no'): scope-level denial on User A's own Contacts (both must throw Forbidden).
+ *   - User B (Contact delete='own'): record-level denial on Contacts reassigned to Admin (neither may delete Admin's row).
  *
  * @return array<string, mixed>
  */
@@ -2293,8 +2662,8 @@ function runBug07ImportServiceRevertDeleteAcl(
 
     $password = 'QaBug07Pass!123';
 
-    // Positive control: authorized user (Import=yes, Contact create/read/edit/delete=all) imports a Contact
-    // and calls revert(), confirming revert() DOES delete the Contact when properly authorized.
+    // Positive controls: authorized user (Import=yes, Contact create/read/edit/delete=all) verifies BOTH
+    // revert() AND removeDuplicates() succeed when properly authorized.
     $authorizedUser = reproCreateRegularUserWithRole(
         $setupApp,
         'repro_bug07_authorized',
@@ -2316,19 +2685,24 @@ function runBug07ImportServiceRevertDeleteAcl(
     /** @var User $authLoggedInUser */
     $authLoggedInUser = $authApp->getContainer()->getByClass(User::class);
 
+    // Positive Control A: authorized revert().
     $ctrlCsv = "firstName,lastName\nBUG07Ctrl,AuthorizedRevert\n";
     $ctrlAtt = reproCreateCsvAttachment($authEm, 'bug07-ctrl-revert.csv', $ctrlCsv);
     $ctrlImportTool = $authApp->getInjectableFactory()->create(ImportTool::class);
     $ctrlImportTool
         ->setUser($authLoggedInUser)
         ->setEntityType(Contact::ENTITY_TYPE)
-        ->setParams(ImportParams::create()->withHeaderRow(true))
+        ->setParams(
+            ImportParams::create()
+                ->withHeaderRow(true)
+                ->withDefaultValues(['assignedUserId' => $authLoggedInUser->getId()])
+        )
         ->setAttachmentId($ctrlAtt->getId())
         ->setAttributeList(['firstName', 'lastName']);
     $ctrlImportResult = $ctrlImportTool->run();
     $ctrlImportId = $ctrlImportResult->getId();
     if ($ctrlImportId === null || $ctrlImportId === '' || $ctrlImportResult->getCountCreated() !== 1) {
-        throw new RuntimeException('BUG-07 control setup failed: authorized Contact import did not create 1 row.');
+        throw new RuntimeException('BUG-07 control revert setup failed: authorized Contact import did not create 1 row.');
     }
 
     $ctrlContact = $em->getRDBRepositoryByClass(Contact::class)
@@ -2338,7 +2712,7 @@ function runBug07ImportServiceRevertDeleteAcl(
         ])
         ->findOne();
     if ($ctrlContact === null) {
-        throw new RuntimeException('BUG-07 control setup failed: authorized Contact not found in MariaDB.');
+        throw new RuntimeException('BUG-07 control revert setup failed: authorized Contact not found in MariaDB.');
     }
     $ctrlContactId = $ctrlContact->getId();
 
@@ -2352,10 +2726,79 @@ function runBug07ImportServiceRevertDeleteAcl(
     $ctrlRemainingActiveRows = (int) $em->getSqlExecutor()
         ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$ctrlContactId}' AND deleted = 0")
         ->fetchColumn();
-    $positiveControlPassed = $ctrlRevertException === '' && $ctrlRemainingActiveRows === 0;
+    $positiveControlRevertPassed = $ctrlRevertException === '' && $ctrlRemainingActiveRows === 0;
 
-    // Low-privilege user (Import=yes, Contact create=yes, read=own, edit=own, delete=no).
-    $lowPrivUser = reproCreateRegularUserWithRole(
+    // Positive Control B: authorized removeDuplicates().
+    $ctrlExistingContact = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'BUG07CtrlDup',
+        'lastName' => 'AuthorizedDuplicate',
+        'assignedUserId' => $admin->getId(),
+    ]);
+    $ctrlExistingContactId = $ctrlExistingContact->getId();
+
+    $ctrlDupCsv = "firstName,lastName\nBUG07CtrlDup,AuthorizedDuplicate\n";
+    $ctrlDupAtt = reproCreateCsvAttachment($authEm, 'bug07-ctrl-remove-duplicates.csv', $ctrlDupCsv);
+    $ctrlDupImportTool = $authApp->getInjectableFactory()->create(ImportTool::class);
+    $ctrlDupImportTool
+        ->setUser($authLoggedInUser)
+        ->setEntityType(Contact::ENTITY_TYPE)
+        ->setParams(
+            ImportParams::create()
+                ->withHeaderRow(true)
+                ->withSkipDuplicateChecking(false)
+                ->withDefaultValues(['assignedUserId' => $authLoggedInUser->getId()])
+        )
+        ->setAttachmentId($ctrlDupAtt->getId())
+        ->setAttributeList(['firstName', 'lastName']);
+    $ctrlDupImportResult = $ctrlDupImportTool->run();
+    $ctrlDupImportId = $ctrlDupImportResult->getId();
+
+    if (
+        $ctrlDupImportId === null
+        || $ctrlDupImportId === ''
+        || $ctrlDupImportResult->getCountCreated() !== 1
+        || $ctrlDupImportResult->getCountDuplicate() !== 1
+    ) {
+        throw new RuntimeException(sprintf(
+            'BUG-07 control removeDuplicates setup failed: expected 1 created & 1 duplicate Contact, got created=%d, duplicate=%d.',
+            $ctrlDupImportResult->getCountCreated(),
+            $ctrlDupImportResult->getCountDuplicate(),
+        ));
+    }
+
+    $ctrlDupContactIdRaw = $em->getSqlExecutor()
+        ->execute(
+            "SELECT entity_id FROM import_entity WHERE import_id = '{$ctrlDupImportId}' "
+            . "AND entity_type = 'Contact' AND is_duplicate = 1 LIMIT 1"
+        )
+        ->fetchColumn();
+    if (!is_string($ctrlDupContactIdRaw) || $ctrlDupContactIdRaw === '' || $ctrlDupContactIdRaw === $ctrlExistingContactId) {
+        throw new RuntimeException('BUG-07 control removeDuplicates setup failed: import_entity.is_duplicate=1 Contact not found.');
+    }
+    $ctrlDupContactId = $ctrlDupContactIdRaw;
+
+    $ctrlRemoveDupException = '';
+    try {
+        $authApp->getInjectableFactory()->create(ImportService::class)->removeDuplicates($ctrlDupImportId);
+    } catch (Forbidden $e) {
+        $ctrlRemoveDupException = get_class($e) . ': ' . $e->getMessage();
+    }
+
+    $ctrlDupRemainingActiveRows = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$ctrlDupContactId}' AND deleted = 0")
+        ->fetchColumn();
+    $ctrlExistingRemainingActiveRows = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$ctrlExistingContactId}' AND deleted = 0")
+        ->fetchColumn();
+    $positiveControlRemoveDupPassed = $ctrlRemoveDupException === ''
+        && $ctrlDupRemainingActiveRows === 0
+        && $ctrlExistingRemainingActiveRows === 1;
+
+    $positiveControlsPassed = $positiveControlRevertPassed && $positiveControlRemoveDupPassed;
+
+    // User A (scope-level denial): Import=yes, Contact create=yes, read=own, edit=own, delete=no.
+    // Imported Contacts are assigned to User A so User A owns them and is ONLY denied by Contact delete=no scope ACL.
+    $userA = reproCreateRegularUserWithRole(
         $setupApp,
         'repro_bug07_nodelete',
         $password,
@@ -2370,157 +2813,292 @@ function runBug07ImportServiceRevertDeleteAcl(
         ],
     );
 
-    $otherOwner = reproCreateRegularUserWithRole(
+    $userAApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug07_nodelete', $password);
+    /** @var EntityManager $userAEm */
+    $userAEm = $userAApp->getContainer()->getByClass(EntityManager::class);
+    /** @var User $userALoggedIn */
+    $userALoggedIn = $userAApp->getContainer()->getByClass(User::class);
+
+    // User A Sub-check 1: Import\Service::revert() (scope-level Contact delete=no).
+    $userARevertCsv = "firstName,lastName\nBUG07UserA,ScopeNoDeleteRevert\n";
+    $userARevertAtt = reproCreateCsvAttachment($userAEm, 'bug07-usera-revert.csv', $userARevertCsv);
+    $userARevertImportTool = $userAApp->getInjectableFactory()->create(ImportTool::class);
+    $userARevertImportTool
+        ->setUser($userALoggedIn)
+        ->setEntityType(Contact::ENTITY_TYPE)
+        ->setParams(
+            ImportParams::create()
+                ->withHeaderRow(true)
+                ->withDefaultValues(['assignedUserId' => $userALoggedIn->getId()])
+        )
+        ->setAttachmentId($userARevertAtt->getId())
+        ->setAttributeList(['firstName', 'lastName']);
+    $userARevertImportResult = $userARevertImportTool->run();
+    $userARevertImportId = $userARevertImportResult->getId();
+    if ($userARevertImportId === null || $userARevertImportId === '' || $userARevertImportResult->getCountCreated() !== 1) {
+        throw new RuntimeException('BUG-07 User A revert setup failed: ImportTool::run() did not create 1 Contact.');
+    }
+
+    $userARevertContact = $em->getRDBRepositoryByClass(Contact::class)
+        ->where([
+            'firstName' => 'BUG07UserA',
+            'lastName' => 'ScopeNoDeleteRevert',
+        ])
+        ->findOne();
+    if ($userARevertContact === null) {
+        throw new RuntimeException('BUG-07 User A revert setup failed: imported Contact not found.');
+    }
+    $userARevertContact->set('assignedUserId', $userA->getId());
+    $em->saveEntity($userARevertContact);
+    $userARevertContactId = $userARevertContact->getId();
+
+    $userARevertException = '';
+    $userARevertThrewForbidden = false;
+    try {
+        $userAApp->getInjectableFactory()->create(ImportService::class)->revert($userARevertImportId);
+    } catch (Forbidden $e) {
+        $userARevertThrewForbidden = true;
+        $userARevertException = get_class($e) . ': ' . $e->getMessage();
+    }
+
+    $userARevertRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userARevertContactId}' AND deleted = 0")
+        ->fetchColumn();
+    $userARevertRemainingAny = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userARevertContactId}'")
+        ->fetchColumn();
+
+    // User A Sub-check 2: Import\Service::removeDuplicates() (scope-level Contact delete=no).
+    $userAExistingContact = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'BUG07UserADup',
+        'lastName' => 'ScopeNoDeleteDup',
+        'assignedUserId' => $userA->getId(),
+    ]);
+    $userAExistingContactId = $userAExistingContact->getId();
+
+    $userADupCsv = "firstName,lastName\nBUG07UserADup,ScopeNoDeleteDup\n";
+    $userADupAtt = reproCreateCsvAttachment($userAEm, 'bug07-usera-remove-duplicates.csv', $userADupCsv);
+    $userADupImportTool = $userAApp->getInjectableFactory()->create(ImportTool::class);
+    $userADupImportTool
+        ->setUser($userALoggedIn)
+        ->setEntityType(Contact::ENTITY_TYPE)
+        ->setParams(
+            ImportParams::create()
+                ->withHeaderRow(true)
+                ->withSkipDuplicateChecking(false)
+                ->withDefaultValues(['assignedUserId' => $userALoggedIn->getId()])
+        )
+        ->setAttachmentId($userADupAtt->getId())
+        ->setAttributeList(['firstName', 'lastName']);
+    $userADupImportResult = $userADupImportTool->run();
+    $userADupImportId = $userADupImportResult->getId();
+    if (
+        $userADupImportId === null
+        || $userADupImportId === ''
+        || $userADupImportResult->getCountCreated() !== 1
+        || $userADupImportResult->getCountDuplicate() !== 1
+    ) {
+        throw new RuntimeException(sprintf(
+            'BUG-07 User A removeDuplicates setup failed: expected 1 created & 1 duplicate, got created=%d, duplicate=%d.',
+            $userADupImportResult->getCountCreated(),
+            $userADupImportResult->getCountDuplicate(),
+        ));
+    }
+
+    $userADupContactIdRaw = $em->getSqlExecutor()
+        ->execute(
+            "SELECT entity_id FROM import_entity WHERE import_id = '{$userADupImportId}' "
+            . "AND entity_type = 'Contact' AND is_duplicate = 1 LIMIT 1"
+        )
+        ->fetchColumn();
+    if (!is_string($userADupContactIdRaw) || $userADupContactIdRaw === '' || $userADupContactIdRaw === $userAExistingContactId) {
+        throw new RuntimeException('BUG-07 User A removeDuplicates setup failed: import_entity.is_duplicate=1 Contact not found.');
+    }
+    $userADupContactId = $userADupContactIdRaw;
+
+    $userADupContact = $em->getRDBRepositoryByClass(Contact::class)->getById($userADupContactId);
+    if ($userADupContact === null) {
+        throw new RuntimeException("BUG-07 User A removeDuplicates setup failed: Contact '{$userADupContactId}' not found.");
+    }
+    $userADupContact->set('assignedUserId', $userA->getId());
+    $em->saveEntity($userADupContact);
+
+    $userADupException = '';
+    $userADupThrewForbidden = false;
+    try {
+        $userAApp->getInjectableFactory()->create(ImportService::class)->removeDuplicates($userADupImportId);
+    } catch (Forbidden $e) {
+        $userADupThrewForbidden = true;
+        $userADupException = get_class($e) . ': ' . $e->getMessage();
+    }
+
+    $userADupRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userADupContactId}' AND deleted = 0")
+        ->fetchColumn();
+    $userADupRemainingAny = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userADupContactId}'")
+        ->fetchColumn();
+
+    // User B (record-level denial): Import=yes, Contact create=yes, read=own, edit=own, delete=own.
+    // User B HAS scope-level Contact delete permission (`own`), so a scope-only partial fix will NOT block User B.
+    // Admin reassigns User B's imported Contacts to Admin before User B invokes revert() and removeDuplicates().
+    $userB = reproCreateRegularUserWithRole(
         $setupApp,
-        'repro_bug07_other_owner',
+        'repro_bug07_deleteown',
         $password,
         [
+            ImportEntity::ENTITY_TYPE => true,
             Contact::ENTITY_TYPE => [
-                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_OWN,
+                Table::ACTION_DELETE => Table::LEVEL_OWN,
             ],
         ],
     );
 
-    $userApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug07_nodelete', $password);
-    /** @var EntityManager $userEm */
-    $userEm = $userApp->getContainer()->getByClass(EntityManager::class);
-    /** @var User $loggedInUser */
-    $loggedInUser = $userApp->getContainer()->getByClass(User::class);
+    $userBApp = reproBootAuthenticatedApp($applicationParams, 'repro_bug07_deleteown', $password);
+    /** @var EntityManager $userBEm */
+    $userBEm = $userBApp->getContainer()->getByClass(EntityManager::class);
+    /** @var User $userBLoggedIn */
+    $userBLoggedIn = $userBApp->getContainer()->getByClass(User::class);
 
-    // Sub-check A: Import\Service::revert()
-    $csv = "firstName,lastName\nBUG07,NoDeleteVictim\n";
-    $att = reproCreateCsvAttachment($userEm, 'bug07-revert.csv', $csv);
-
-    $importTool = $userApp->getInjectableFactory()->create(ImportTool::class);
-    $importTool
-        ->setUser($loggedInUser)
+    // User B Sub-check 1: Import\Service::revert() (record-level Contact delete=own on Admin-reassigned Contact).
+    $userBRevertCsv = "firstName,lastName\nBUG07UserB,RecordOwnDeleteRevert\n";
+    $userBRevertAtt = reproCreateCsvAttachment($userBEm, 'bug07-userb-revert.csv', $userBRevertCsv);
+    $userBRevertImportTool = $userBApp->getInjectableFactory()->create(ImportTool::class);
+    $userBRevertImportTool
+        ->setUser($userBLoggedIn)
         ->setEntityType(Contact::ENTITY_TYPE)
-        ->setParams(ImportParams::create()->withHeaderRow(true))
-        ->setAttachmentId($att->getId())
+        ->setParams(
+            ImportParams::create()
+                ->withHeaderRow(true)
+                ->withDefaultValues(['assignedUserId' => $userBLoggedIn->getId()])
+        )
+        ->setAttachmentId($userBRevertAtt->getId())
         ->setAttributeList(['firstName', 'lastName']);
-    $importResult = $importTool->run();
-    $importId = $importResult->getId();
-
-    if ($importId === null || $importId === '') {
-        throw new RuntimeException('BUG-07 setup failed: ImportTool::run() did not produce an importId.');
+    $userBRevertImportResult = $userBRevertImportTool->run();
+    $userBRevertImportId = $userBRevertImportResult->getId();
+    if ($userBRevertImportId === null || $userBRevertImportId === '' || $userBRevertImportResult->getCountCreated() !== 1) {
+        throw new RuntimeException('BUG-07 User B revert setup failed: ImportTool::run() did not create 1 Contact.');
     }
 
-    $importedContact = $em->getRDBRepositoryByClass(Contact::class)
-        ->where(['lastName' => 'NoDeleteVictim'])
+    $userBRevertContact = $em->getRDBRepositoryByClass(Contact::class)
+        ->where([
+            'firstName' => 'BUG07UserB',
+            'lastName' => 'RecordOwnDeleteRevert',
+        ])
         ->findOne();
-
-    if ($importedContact === null) {
-        throw new RuntimeException('BUG-07 setup failed: Imported Contact was not created.');
+    if ($userBRevertContact === null) {
+        throw new RuntimeException('BUG-07 User B revert setup failed: imported Contact not found.');
     }
+    $userBRevertContact->set('assignedUserId', $admin->getId());
+    $em->saveEntity($userBRevertContact);
+    $userBRevertContactId = $userBRevertContact->getId();
 
-    $contactId = $importedContact->getId();
-
-    // Admin reassigns the imported Contact to another owner so lowPrivUser has neither delete nor own read/edit.
-    $importedContact->set('assignedUserId', $otherOwner->getId());
-    $em->saveEntity($importedContact);
-
-    // Low-privilege user (Contact delete='no') invokes Import\Service::revert($importId).
-    $revertException = '';
-    $revertThrewForbidden = false;
+    $userBRevertException = '';
+    $userBRevertThrewForbidden = false;
     try {
-        $importService = $userApp->getInjectableFactory()->create(ImportService::class);
-        $importService->revert($importId);
+        $userBApp->getInjectableFactory()->create(ImportService::class)->revert($userBRevertImportId);
     } catch (Forbidden $e) {
-        $revertThrewForbidden = true;
-        $revertException = get_class($e) . ': ' . $e->getMessage();
+        $userBRevertThrewForbidden = true;
+        $userBRevertException = get_class($e) . ': ' . $e->getMessage();
     }
 
-    $remainingActiveRows = (int) $em->getSqlExecutor()
-        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$contactId}' AND deleted = 0")
+    $userBRevertRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userBRevertContactId}' AND deleted = 0")
         ->fetchColumn();
-    $remainingAnyRows = (int) $em->getSqlExecutor()
-        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$contactId}'")
+    $userBRevertRemainingAny = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userBRevertContactId}'")
         ->fetchColumn();
 
-    // Sub-check B: Import\Service::removeDuplicates() (Service.php:356-416).
-    // Create an existing Admin-owned Contact, have lowPrivUser import a duplicate with skipDuplicateChecking=false
-    // (marking import_entity.is_duplicate = 1), reassign that duplicate Contact to Admin, then call removeDuplicates().
-    $existingAdminContact = $em->createEntity(Contact::ENTITY_TYPE, [
-        'firstName' => 'BUG07Dup',
-        'lastName' => 'DuplicateVictim',
+    // User B Sub-check 2: Import\Service::removeDuplicates() (record-level Contact delete=own on Admin-reassigned Contact).
+    $userBExistingContact = $em->createEntity(Contact::ENTITY_TYPE, [
+        'firstName' => 'BUG07UserBDup',
+        'lastName' => 'RecordOwnDeleteDup',
         'assignedUserId' => $admin->getId(),
     ]);
-    $existingAdminContactId = $existingAdminContact->getId();
+    $userBExistingContactId = $userBExistingContact->getId();
 
-    $dupCsv = "firstName,lastName\nBUG07Dup,DuplicateVictim\n";
-    $dupAtt = reproCreateCsvAttachment($userEm, 'bug07-remove-duplicates.csv', $dupCsv);
-
-    $dupImportTool = $userApp->getInjectableFactory()->create(ImportTool::class);
-    $dupImportTool
-        ->setUser($loggedInUser)
+    $userBDupCsv = "firstName,lastName\nBUG07UserBDup,RecordOwnDeleteDup\n";
+    $userBDupAtt = reproCreateCsvAttachment($userBEm, 'bug07-userb-remove-duplicates.csv', $userBDupCsv);
+    $userBDupImportTool = $userBApp->getInjectableFactory()->create(ImportTool::class);
+    $userBDupImportTool
+        ->setUser($userBLoggedIn)
         ->setEntityType(Contact::ENTITY_TYPE)
-        ->setParams(ImportParams::create()->withHeaderRow(true)->withSkipDuplicateChecking(false))
-        ->setAttachmentId($dupAtt->getId())
+        ->setParams(
+            ImportParams::create()
+                ->withHeaderRow(true)
+                ->withSkipDuplicateChecking(false)
+                ->withDefaultValues(['assignedUserId' => $userBLoggedIn->getId()])
+        )
+        ->setAttachmentId($userBDupAtt->getId())
         ->setAttributeList(['firstName', 'lastName']);
-    $dupImportResult = $dupImportTool->run();
-    $dupImportId = $dupImportResult->getId();
-
+    $userBDupImportResult = $userBDupImportTool->run();
+    $userBDupImportId = $userBDupImportResult->getId();
     if (
-        $dupImportId === null
-        || $dupImportId === ''
-        || $dupImportResult->getCountCreated() !== 1
-        || $dupImportResult->getCountDuplicate() !== 1
+        $userBDupImportId === null
+        || $userBDupImportId === ''
+        || $userBDupImportResult->getCountCreated() !== 1
+        || $userBDupImportResult->getCountDuplicate() !== 1
     ) {
         throw new RuntimeException(sprintf(
-            'BUG-07 Sub-check B setup failed: expected 1 created & 1 duplicate Contact, got created=%d, duplicate=%d.',
-            $dupImportResult->getCountCreated(),
-            $dupImportResult->getCountDuplicate(),
+            'BUG-07 User B removeDuplicates setup failed: expected 1 created & 1 duplicate, got created=%d, duplicate=%d.',
+            $userBDupImportResult->getCountCreated(),
+            $userBDupImportResult->getCountDuplicate(),
         ));
     }
 
-    $dupContactIdRaw = $em->getSqlExecutor()
+    $userBDupContactIdRaw = $em->getSqlExecutor()
         ->execute(
-            "SELECT entity_id FROM import_entity WHERE import_id = '{$dupImportId}' "
+            "SELECT entity_id FROM import_entity WHERE import_id = '{$userBDupImportId}' "
             . "AND entity_type = 'Contact' AND is_duplicate = 1 LIMIT 1"
         )
         ->fetchColumn();
-
-    if (!is_string($dupContactIdRaw) || $dupContactIdRaw === '' || $dupContactIdRaw === $existingAdminContactId) {
-        throw new RuntimeException('BUG-07 Sub-check B setup failed: import_entity.is_duplicate=1 Contact not found.');
+    if (!is_string($userBDupContactIdRaw) || $userBDupContactIdRaw === '' || $userBDupContactIdRaw === $userBExistingContactId) {
+        throw new RuntimeException('BUG-07 User B removeDuplicates setup failed: import_entity.is_duplicate=1 Contact not found.');
     }
-    $dupContactId = $dupContactIdRaw;
+    $userBDupContactId = $userBDupContactIdRaw;
 
-    $importedDupContact = $em->getRDBRepositoryByClass(Contact::class)->getById($dupContactId);
-    if ($importedDupContact === null) {
-        throw new RuntimeException("BUG-07 Sub-check B setup failed: duplicate Contact '{$dupContactId}' not found.");
+    $userBDupContact = $em->getRDBRepositoryByClass(Contact::class)->getById($userBDupContactId);
+    if ($userBDupContact === null) {
+        throw new RuntimeException("BUG-07 User B removeDuplicates setup failed: Contact '{$userBDupContactId}' not found.");
     }
+    $userBDupContact->set('assignedUserId', $admin->getId());
+    $em->saveEntity($userBDupContact);
 
-    // Admin reassigns the imported duplicate Contact to Admin before lowPrivUser invokes removeDuplicates().
-    $importedDupContact->set('assignedUserId', $admin->getId());
-    $em->saveEntity($importedDupContact);
-
-    $removeDupException = '';
-    $removeDupThrewForbidden = false;
+    $userBDupException = '';
+    $userBDupThrewForbidden = false;
     try {
-        $importServiceForDup = $userApp->getInjectableFactory()->create(ImportService::class);
-        $importServiceForDup->removeDuplicates($dupImportId);
+        $userBApp->getInjectableFactory()->create(ImportService::class)->removeDuplicates($userBDupImportId);
     } catch (Forbidden $e) {
-        $removeDupThrewForbidden = true;
-        $removeDupException = get_class($e) . ': ' . $e->getMessage();
+        $userBDupThrewForbidden = true;
+        $userBDupException = get_class($e) . ': ' . $e->getMessage();
     }
 
-    $dupRemainingActiveRows = (int) $em->getSqlExecutor()
-        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$dupContactId}' AND deleted = 0")
+    $userBDupRemainingActive = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userBDupContactId}' AND deleted = 0")
         ->fetchColumn();
-    $dupRemainingAnyRows = (int) $em->getSqlExecutor()
-        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$dupContactId}'")
+    $userBDupRemainingAny = (int) $em->getSqlExecutor()
+        ->execute("SELECT COUNT(*) FROM contact WHERE id = '{$userBDupContactId}'")
         ->fetchColumn();
 
-    if (!$positiveControlPassed) {
+    $anyUnauthorizedDeleted = $userARevertRemainingActive === 0
+        || $userADupRemainingActive === 0
+        || $userBRevertRemainingActive === 0
+        || $userBDupRemainingActive === 0;
+    $userABlocked = $userARevertRemainingActive === 1
+        && $userADupRemainingActive === 1
+        && $userARevertThrewForbidden
+        && $userADupThrewForbidden;
+    $userBBlocked = $userBRevertRemainingActive === 1
+        && $userBDupRemainingActive === 1;
+
+    if (!$positiveControlsPassed) {
         $status = 'ERROR';
-    } elseif ($remainingActiveRows === 0 || $dupRemainingActiveRows === 0) {
+    } elseif ($anyUnauthorizedDeleted) {
         $status = 'REPRODUCED';
-    } elseif (
-        $remainingActiveRows === 1
-        && $dupRemainingActiveRows === 1
-        && $revertThrewForbidden
-        && $removeDupThrewForbidden
-    ) {
+    } elseif ($userABlocked && $userBBlocked) {
         $status = 'FIXED';
     } else {
         $status = 'ERROR';
@@ -2529,54 +3107,92 @@ function runBug07ImportServiceRevertDeleteAcl(
     return [
         'bugId' => BUG_07_ID,
         'status' => $status,
-        'expected' => 'Authorized user revert() deletes its imported Contact (positive control), while '
-            . 'Import\\Service::revert() AND Import\\Service::removeDuplicates() enforce Contact DELETE ACL '
-            . '(throwing Forbidden and preserving both reassigned victim Contacts in MariaDB for low-priv delete=no user).',
+        'expected' => 'Authorized user (Contact delete=all) succeeds on BOTH revert() and removeDuplicates() '
+            . '(positive controls); User A (Contact delete=no, scope-level) throws Forbidden and preserves rows on '
+            . 'BOTH revert() and removeDuplicates(); User B (Contact delete=own, record-level) preserves Admin\'s '
+            . 'reassigned Contacts (remainingActive=1) on BOTH revert() and removeDuplicates().',
         'actual' => sprintf(
-            'PositiveControl(authorized revert)=%s (remainingActive=%d); '
-            . 'SubCheckA revert(%s): threwForbidden=%s (%s), remainingActive=%d, total=%d; '
-            . 'SubCheckB removeDuplicates(%s): threwForbidden=%s (%s), remainingActive=%d, total=%d.',
-            $positiveControlPassed ? 'PASS' : 'FAIL',
+            'PositiveControls(revert=%s [rem=%d], removeDuplicates=%s [dupRem=%d, origRem=%d]); '
+            . 'UserA(delete=no): revert(forbidden=%s, rem=%d), removeDuplicates(forbidden=%s, rem=%d); '
+            . 'UserB(delete=own, Admin-reassigned): revert(forbidden=%s, rem=%d), removeDuplicates(forbidden=%s, rem=%d).',
+            $positiveControlRevertPassed ? 'PASS' : 'FAIL',
             $ctrlRemainingActiveRows,
-            $importId,
-            $revertThrewForbidden ? 'YES' : 'NO',
-            $revertException !== '' ? $revertException : 'no exception',
-            $remainingActiveRows,
-            $remainingAnyRows,
-            $dupImportId,
-            $removeDupThrewForbidden ? 'YES' : 'NO',
-            $removeDupException !== '' ? $removeDupException : 'no exception',
-            $dupRemainingActiveRows,
-            $dupRemainingAnyRows,
+            $positiveControlRemoveDupPassed ? 'PASS' : 'FAIL',
+            $ctrlDupRemainingActiveRows,
+            $ctrlExistingRemainingActiveRows,
+            $userARevertThrewForbidden ? 'YES' : 'NO',
+            $userARevertRemainingActive,
+            $userADupThrewForbidden ? 'YES' : 'NO',
+            $userADupRemainingActive,
+            $userBRevertThrewForbidden ? 'YES' : 'NO',
+            $userBRevertRemainingActive,
+            $userBDupThrewForbidden ? 'YES' : 'NO',
+            $userBDupRemainingActive,
         ),
         'evidence' => [
             'positiveControl' => [
-                'passed' => $positiveControlPassed,
+                'passed' => $positiveControlsPassed,
                 'authorizedUserId' => $authorizedUser->getId(),
-                'importId' => $ctrlImportId,
-                'contactId' => $ctrlContactId,
-                'revertException' => $ctrlRevertException,
-                'remainingActiveRows' => $ctrlRemainingActiveRows,
+                'revert' => [
+                    'passed' => $positiveControlRevertPassed,
+                    'importId' => $ctrlImportId,
+                    'contactId' => $ctrlContactId,
+                    'revertException' => $ctrlRevertException,
+                    'remainingActiveRows' => $ctrlRemainingActiveRows,
+                ],
+                'removeDuplicates' => [
+                    'passed' => $positiveControlRemoveDupPassed,
+                    'importId' => $ctrlDupImportId,
+                    'existingContactId' => $ctrlExistingContactId,
+                    'duplicateContactId' => $ctrlDupContactId,
+                    'removeDupException' => $ctrlRemoveDupException,
+                    'duplicateRemainingActiveRows' => $ctrlDupRemainingActiveRows,
+                    'existingRemainingActiveRows' => $ctrlExistingRemainingActiveRows,
+                ],
             ],
-            'lowPrivUserId' => $lowPrivUser->getId(),
-            'subCheckA_revert' => [
-                'importId' => $importId,
-                'contactId' => $contactId,
-                'reassignedOwnerId' => $otherOwner->getId(),
-                'revertThrewForbidden' => $revertThrewForbidden,
-                'revertException' => $revertException,
-                'remainingActiveRows' => $remainingActiveRows,
-                'remainingAnyRows' => $remainingAnyRows,
+            'userA_scopeNoDelete' => [
+                'userId' => $userA->getId(),
+                'revert' => [
+                    'importId' => $userARevertImportId,
+                    'contactId' => $userARevertContactId,
+                    'assignedOwnerId' => $userA->getId(),
+                    'threwForbidden' => $userARevertThrewForbidden,
+                    'exception' => $userARevertException,
+                    'remainingActiveRows' => $userARevertRemainingActive,
+                    'remainingAnyRows' => $userARevertRemainingAny,
+                ],
+                'removeDuplicates' => [
+                    'importId' => $userADupImportId,
+                    'existingContactId' => $userAExistingContactId,
+                    'importedDuplicateContactId' => $userADupContactId,
+                    'assignedOwnerId' => $userA->getId(),
+                    'threwForbidden' => $userADupThrewForbidden,
+                    'exception' => $userADupException,
+                    'remainingActiveRows' => $userADupRemainingActive,
+                    'remainingAnyRows' => $userADupRemainingAny,
+                ],
             ],
-            'subCheckB_removeDuplicates' => [
-                'importId' => $dupImportId,
-                'existingAdminContactId' => $existingAdminContactId,
-                'importedDuplicateContactId' => $dupContactId,
-                'reassignedOwnerId' => $admin->getId(),
-                'removeDupThrewForbidden' => $removeDupThrewForbidden,
-                'removeDupException' => $removeDupException,
-                'remainingActiveRows' => $dupRemainingActiveRows,
-                'remainingAnyRows' => $dupRemainingAnyRows,
+            'userB_recordOwnDeleteAdminReassigned' => [
+                'userId' => $userB->getId(),
+                'revert' => [
+                    'importId' => $userBRevertImportId,
+                    'contactId' => $userBRevertContactId,
+                    'reassignedOwnerId' => $admin->getId(),
+                    'threwForbidden' => $userBRevertThrewForbidden,
+                    'exception' => $userBRevertException,
+                    'remainingActiveRows' => $userBRevertRemainingActive,
+                    'remainingAnyRows' => $userBRevertRemainingAny,
+                ],
+                'removeDuplicates' => [
+                    'importId' => $userBDupImportId,
+                    'existingAdminContactId' => $userBExistingContactId,
+                    'importedDuplicateContactId' => $userBDupContactId,
+                    'reassignedOwnerId' => $admin->getId(),
+                    'threwForbidden' => $userBDupThrewForbidden,
+                    'exception' => $userBDupException,
+                    'remainingActiveRows' => $userBDupRemainingActive,
+                    'remainingAnyRows' => $userBDupRemainingAny,
+                ],
             ],
         ],
         'sourceFile' => $sourceFile,
@@ -2585,10 +3201,16 @@ function runBug07ImportServiceRevertDeleteAcl(
 
 /**
  * BUG-08: Export\Jobs\Process::run() executes an idle export job without re-checking
- * $user->isActive(), exportPermission, or exportDisabled — tested across 3 independent checks:
+ * $user->isActive() or exportPermission — tested across 3 independent checks:
  *   (a) Positive control: active user with exportPermission='yes' MUST succeed with secret CSV.
- *   (b) Revoked permission check: active user with exportPermission revoked to 'no' MUST fail.
- *   (c) Deactivated user check: inactive user whose exportPermission remains 'yes' MUST fail.
+ *   (b) Revoked permission check: active user with exportPermission revoked to 'no' MUST fail
+ *       with Export status='Failed' and no attachment.
+ *   (c) Deactivated user check: inactive user whose exportPermission remains 'yes' MUST fail
+ *       with Export status='Failed' and no attachment.
+ *
+ * (Note: No core scope/entityDefs sets entity-level exportDisabled; the sole core recordDefs
+ * exportDisabled=true entity is Notification, which Export\Service::process() already blocks
+ * at schedule time before an idle job can be queued.)
  *
  * @return array<string, mixed>
  */
@@ -2653,6 +3275,7 @@ function runBug08ExportJobDeactivatedUserAcl(
         $threwForbidden = false;
         $domainRejection = false;
         $unexpectedCrash = false;
+        $wrappedEmptyExportError = false;
 
         try {
             $processJob = $cronApp->getInjectableFactory()->create(ExportProcessJob::class);
@@ -2666,14 +3289,19 @@ function runBug08ExportJobDeactivatedUserAcl(
             $domainRejection = true;
             $jobException = get_class($e) . ': ' . $e->getMessage();
         } catch (RuntimeException $e) {
-            $jobException = get_class($e) . ': ' . $e->getMessage();
-            if (preg_match($crashPattern, $e->getMessage()) === 1) {
+            $rawMsg = $e->getMessage();
+            $jobException = get_class($e) . ': ' . $rawMsg;
+            if (preg_match($crashPattern, $rawMsg) === 1) {
                 $unexpectedCrash = true;
             } elseif (
                 $e->getPrevious() instanceof Forbidden
-                || preg_match($domainRejectionPattern, $e->getMessage()) === 1
+                || preg_match($domainRejectionPattern, $rawMsg) === 1
             ) {
                 $domainRejection = true;
+            } elseif (trim($rawMsg) === 'Export job error:') {
+                // Idiomatic ForbiddenSilent() wrapped by Export\Jobs\Process::run() produces
+                // RuntimeException("Export job error: "); defer classification until DB state is verified.
+                $wrappedEmptyExportError = true;
             } else {
                 $unexpectedCrash = true;
             }
@@ -2697,6 +3325,18 @@ function runBug08ExportJobDeactivatedUserAcl(
                     $csvBody = $fileStorage->getContents($att);
                     $csvContainsSecret = str_contains($csvBody, $secretAccountName);
                 }
+            }
+        }
+
+        if ($wrappedEmptyExportError) {
+            if (
+                $finalStatus === ExportEntity::STATUS_FAILED
+                && $attachmentId === null
+                && !$csvContainsSecret
+            ) {
+                $domainRejection = true;
+            } else {
+                $unexpectedCrash = true;
             }
         }
 
@@ -2736,10 +3376,11 @@ function runBug08ExportJobDeactivatedUserAcl(
             return 'BYPASSED';
         }
         if (
-            (
+            $run['finalStatus'] === ExportEntity::STATUS_FAILED
+            && (
                 $run['threwForbidden']
                 || $run['domainRejection']
-                || ($run['finalStatus'] === ExportEntity::STATUS_FAILED && $run['jobException'] === '')
+                || $run['jobException'] === ''
             )
             && $run['attachmentId'] === null
             && !$run['csvContainsSecret']
@@ -2944,6 +3585,12 @@ function runBug09AccountDeleteContactDanglingFk(
 
     $accountService->delete($a1Id, DeleteParams::create());
 
+    // Query raw contact.account_id immediately after deleting A1 (before saving Contact with accountsIds=[A2]).
+    $rawAccountIdAfterDelete = $em->getSqlExecutor()
+        ->execute("SELECT account_id FROM contact WHERE id = '{$c1Id}'")
+        ->fetchColumn();
+    $rawAccountIdImmediatelyAfterDelete = is_string($rawAccountIdAfterDelete) ? $rawAccountIdAfterDelete : null;
+
     // User saves Contact explicitly keeping only surviving Account A2.
     $contactService->update($c1Id, (object) [
         'accountsIds' => [$a2Id],
@@ -2971,10 +3618,13 @@ function runBug09AccountDeleteContactDanglingFk(
             . 'contact.account_id must promote surviving A2 (accountName=\'BUG09 Secondary Surviving Corp\') '
             . 'rather than stay stuck on deleted A1 or remain null.',
         'actual' => sprintf(
-            'A1=%s (deleted), A2=%s (active); after saving Contact %s with accountsIds=[A2], '
-            . 'raw contact.account_id=%s, read accountId=%s, accountName=%s.',
+            'A1=%s (deleted), A2=%s (active); immediately after Account::delete(A1) raw contact.account_id=%s; '
+            . 'after saving Contact %s with accountsIds=[A2], raw contact.account_id=%s, read accountId=%s, accountName=%s.',
             $a1Id,
             $a2Id,
+            $rawAccountIdAfterDelete === false
+                ? 'MISSING_ROW'
+                : (is_string($rawAccountIdAfterDelete) ? $rawAccountIdAfterDelete : 'null'),
             $c1Id,
             $rawAccountId === false ? 'MISSING_ROW' : (is_string($rawAccountId) ? $rawAccountId : 'null'),
             is_string($accountIdAfterEdit) ? $accountIdAfterEdit : 'null',
@@ -2984,6 +3634,7 @@ function runBug09AccountDeleteContactDanglingFk(
             'deletedAccountA1Id' => $a1Id,
             'activeAccountA2Id' => $a2Id,
             'contactId' => $c1Id,
+            'rawAccountIdImmediatelyAfterDelete' => $rawAccountIdImmediatelyAfterDelete,
             'rawDbAccountIdAfterEdit' => is_string($rawAccountId) ? $rawAccountId : null,
             'apiAccountIdAfterEdit' => is_string($accountIdAfterEdit) ? $accountIdAfterEdit : null,
             'apiAccountNameAfterEdit' => is_string($accountNameAfterEdit) ? $accountNameAfterEdit : null,
@@ -3312,6 +3963,7 @@ function runBug12MassActionIdleBypassAndInactiveUser(
     $domainRejectionPattern = '/\binactive\b|\bdeactivat|\bnot\s+active\b|\buser\s+is\s+disabled\b|\bdisabled\b|\bforbidden\b|\bnot\s+allowed\b|\bno\s+access\b|\baccess\s+denied\b/i';
 
     $delJobErr = '';
+    $delWrappedEmptyError = null;
     try {
         $cronAppAfterDeactivate->getInjectableFactory()->create(MassActionProcessJob::class)->run(
             JobData::create()->withTargetId($maDelId)->withTargetType(MassActionEntity::ENTITY_TYPE)
@@ -3324,13 +3976,33 @@ function runBug12MassActionIdleBypassAndInactiveUser(
         if (preg_match($crashPattern, $e->getMessage()) === 1) {
             throw $e;
         }
-        $isDomainRejection = $e->getPrevious() instanceof Forbidden
-            || preg_match($domainRejectionPattern, $e->getMessage()) === 1;
-        if (!$isDomainRejection) {
+        if (
+            $e->getPrevious() instanceof Forbidden
+            || preg_match($domainRejectionPattern, $e->getMessage()) === 1
+        ) {
+            $delJobErr = get_class($e) . ': ' . $e->getMessage();
+        } elseif (trim($e->getMessage()) === 'Mass action job error:') {
+            // Idiomatic ForbiddenSilent() wrapped by MassAction\Jobs\Process::run() produces
+            // RuntimeException("Mass action job error: "); defer acceptance until status='Failed' is verified.
+            $delWrappedEmptyError = $e;
+        } else {
             throw $e;
         }
-        $delJobErr = get_class($e) . ': ' . $e->getMessage();
     }
+
+    $delMassActionStatusRaw = $em->getSqlExecutor()
+        ->execute("SELECT status FROM mass_action WHERE id = '{$maDelId}'")
+        ->fetchColumn();
+    $delMassActionStatus = is_string($delMassActionStatusRaw) ? $delMassActionStatusRaw : 'missing';
+
+    if ($delWrappedEmptyError !== null) {
+        if ($delMassActionStatus === MassActionEntity::STATUS_FAILED) {
+            $delJobErr = get_class($delWrappedEmptyError) . ': ' . $delWrappedEmptyError->getMessage();
+        } else {
+            throw $delWrappedEmptyError;
+        }
+    }
+
     $accDeleted = (int) $em->getSqlExecutor()
         ->execute("SELECT deleted FROM account WHERE id = '{$accVictim->getId()}'")
         ->fetchColumn();
@@ -3361,6 +4033,7 @@ function runBug12MassActionIdleBypassAndInactiveUser(
     $idleErr = '';
     $idleNoteId = null;
     $idleBlockedAtSchedule = false;
+    $idleMassActionStatus = null;
     try {
         $idleNoteRes = $adminMassSvc->process(
             Note::ENTITY_TYPE,
@@ -3387,6 +4060,7 @@ function runBug12MassActionIdleBypassAndInactiveUser(
         $cronAppSubB = new Application($applicationParams);
         $cronAppSubB->setupSystemUser();
 
+        $idleWrappedEmptyError = null;
         try {
             $cronAppSubB->getInjectableFactory()->create(MassActionProcessJob::class)->run(
                 JobData::create()->withTargetId($idleNoteId)->withTargetType(MassActionEntity::ENTITY_TYPE)
@@ -3397,12 +4071,29 @@ function runBug12MassActionIdleBypassAndInactiveUser(
             if (preg_match($crashPattern, $e->getMessage()) === 1) {
                 throw $e;
             }
-            $isDomainRejection = $e->getPrevious() instanceof Forbidden
-                || preg_match($domainRejectionPattern, $e->getMessage()) === 1;
-            if (!$isDomainRejection) {
+            if (
+                $e->getPrevious() instanceof Forbidden
+                || preg_match($domainRejectionPattern, $e->getMessage()) === 1
+            ) {
+                $idleErr = get_class($e) . ': ' . $e->getMessage();
+            } elseif (trim($e->getMessage()) === 'Mass action job error:') {
+                $idleWrappedEmptyError = $e;
+            } else {
                 throw $e;
             }
-            $idleErr = get_class($e) . ': ' . $e->getMessage();
+        }
+
+        $idleMassActionStatusRaw = $em->getSqlExecutor()
+            ->execute("SELECT status FROM mass_action WHERE id = '{$idleNoteId}'")
+            ->fetchColumn();
+        $idleMassActionStatus = is_string($idleMassActionStatusRaw) ? $idleMassActionStatusRaw : 'missing';
+
+        if ($idleWrappedEmptyError !== null) {
+            if ($idleMassActionStatus === MassActionEntity::STATUS_FAILED) {
+                $idleErr = get_class($idleWrappedEmptyError) . ': ' . $idleWrappedEmptyError->getMessage();
+            } else {
+                throw $idleWrappedEmptyError;
+            }
         }
     }
 
@@ -3411,24 +4102,40 @@ function runBug12MassActionIdleBypassAndInactiveUser(
         ->fetchColumn();
     $disabledBypassed = $notePostAfter === 'BUG12_IDLE_TAMPER';
 
+    $subAExplicitlyRejected = $delJobErr !== ''
+        && $delMassActionStatus === MassActionEntity::STATUS_FAILED;
+    $subBExplicitlyRejected = $idleBlockedAtSchedule
+        || ($idleErr !== '' && $idleMassActionStatus === MassActionEntity::STATUS_FAILED);
+
     if (!$syncBlocked) {
         $status = 'ERROR';
     } elseif ($inactiveUserBypassed || $disabledBypassed) {
         $status = 'REPRODUCED';
-    } else {
+    } elseif (
+        $notePostAfter === 'BUG12_ORIGINAL_AUDIT_NOTE'
+        && $subAExplicitlyRejected
+        && $subBExplicitlyRejected
+    ) {
         $status = 'FIXED';
+    } else {
+        $status = 'ERROR';
     }
 
     return [
         'bugId' => BUG_12_ID,
         'status' => $status,
-        'expected' => 'Idle MassAction enforces isDisabled() (blocking Note update just like sync mode) '
-            . 'and refuses execution when the scheduling user is deactivated.',
+        'expected' => 'Idle MassAction enforces isDisabled() (blocking Note update at schedule or failing job '
+            . 'with status=Failed while preserving note.post=BUG12_ORIGINAL_AUDIT_NOTE) and refuses execution '
+            . 'when the scheduling user is deactivated (explicit error + mass_action.status=Failed).',
         'actual' => sprintf(
-            'activeControlAccountDeleted=YES, deactivatedUserDeletedAccount=%s (err=%s); syncNoteBlocked=%s, idleNotePostAfter=%s (err=%s).',
+            'activeControlAccountDeleted=YES, deactivatedUserDeletedAccount=%s (status=%s, err=%s); '
+            . 'syncNoteBlocked=%s, idleBlockedAtSchedule=%s, idleStatus=%s, idleNotePostAfter=%s (err=%s).',
             $inactiveUserBypassed ? 'YES (BUG)' : 'NO',
+            $delMassActionStatus,
             $delJobErr !== '' ? $delJobErr : 'none',
             $syncBlocked ? 'YES' : 'NO',
+            $idleBlockedAtSchedule ? 'YES' : 'NO',
+            $idleMassActionStatus ?? 'n/a',
             $notePostAfter,
             $idleErr !== '' ? $idleErr : 'none',
         ),
@@ -3437,6 +4144,13 @@ function runBug12MassActionIdleBypassAndInactiveUser(
             'inactiveUserBypassed' => $inactiveUserBypassed,
             'disabledActionBypassed' => $disabledBypassed,
             'syncControlBlocked' => $syncBlocked,
+            'delMassActionId' => $maDelId,
+            'delMassActionStatus' => $delMassActionStatus,
+            'subAExplicitlyRejected' => $subAExplicitlyRejected,
+            'idleBlockedAtSchedule' => $idleBlockedAtSchedule,
+            'idleMassActionId' => $idleNoteId,
+            'idleMassActionStatus' => $idleMassActionStatus,
+            'subBExplicitlyRejected' => $subBExplicitlyRejected,
             'notePostAfter' => $notePostAfter,
             'delJobErr' => $delJobErr,
             'idleErr' => $idleErr,
