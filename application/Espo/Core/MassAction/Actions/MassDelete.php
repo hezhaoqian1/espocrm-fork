@@ -92,6 +92,8 @@ class MassDelete implements MassAction
             }
 
             try {
+                $service->processBeforeMassDelete($entity);
+
                 $repository->remove($entity, [
                     RemoveOption::MASS_REMOVE => true,
                     RemoveOption::MODIFIED_BY_ID => $this->user->getId(),
@@ -104,6 +106,15 @@ class MassDelete implements MassAction
                 ]);
 
                 continue;
+            }
+
+            try {
+                $service->processAfterMassDelete($entity);
+            } catch (Exception $e) {
+                $this->log->info("Mass delete after-delete exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
             }
 
             $id = $entity->getId();

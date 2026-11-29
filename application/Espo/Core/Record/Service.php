@@ -192,7 +192,10 @@ class Service implements Crud,
     private function getActionLogger(): ActionLogger
     {
         if (!$this->actionLogger) {
-            $this->actionLogger = $this->injectableFactory->createResolved(ActionLogger::class);
+            $this->actionLogger = $this->injectableFactory->createResolved(
+                ActionLogger::class,
+                $this->createBinding()
+            );
         }
 
         return $this->actionLogger;
@@ -1387,7 +1390,8 @@ class Service implements Crud,
     private function getDuplicateFinder(): DuplicateFinder
     {
         if (!$this->duplicateFinder) {
-            $this->duplicateFinder = $this->injectableFactory->create(DuplicateFinder::class);
+            $this->duplicateFinder =
+                $this->injectableFactory->createWithBinding(DuplicateFinder::class, $this->createBinding());
         }
 
         return $this->duplicateFinder;
@@ -1467,8 +1471,9 @@ class Service implements Crud,
     private function getOutputFilterList(): array
     {
         if ($this->outputFilterList === null) {
-            $this->outputFilterList =
-                $this->injectableFactory->create(Output\FilterProvider::class)->get($this->entityType);
+            $this->outputFilterList = $this->injectableFactory
+                ->createWithBinding(Output\FilterProvider::class, $this->createBinding())
+                ->get($this->entityType);
         }
 
         return $this->outputFilterList;
@@ -1633,7 +1638,7 @@ class Service implements Crud,
      */
     private function processApiBeforeCreateApiScript(Entity $entity, CreateParams $params): void
     {
-        $processor = $this->injectableFactory->create(FormulaProcessor::class);
+        $processor = $this->injectableFactory->createWithBinding(FormulaProcessor::class, $this->createBinding());
 
         $processor->processBeforeCreate($entity, $params);
     }
@@ -1646,7 +1651,7 @@ class Service implements Crud,
      */
     private function processApiBeforeUpdateApiScript(Entity $entity, UpdateParams $params): void
     {
-        $processor = $this->injectableFactory->create(FormulaProcessor::class);
+        $processor = $this->injectableFactory->createWithBinding(FormulaProcessor::class, $this->createBinding());
 
         $processor->processBeforeUpdate($entity, $params);
     }
@@ -1741,8 +1746,97 @@ class Service implements Crud,
      */
     public function filterInputReadOnlySaved(Entity $entity, stdClass $data): void
     {
-        $processor = $this->injectableFactory->create(InputFilterProcessor::class);
+        $processor = $this->injectableFactory->createWithBinding(InputFilterProcessor::class, $this->createBinding());
 
         $processor->process($entity, $data);
+    }
+
+    /**
+     * @param TEntity $entity
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @internal
+     */
+    public function processEarlyBeforeMassUpdate(Entity $entity): void
+    {
+        $this->getRecordHookManager()->processEarlyBeforeUpdate(
+            $entity,
+            UpdateParams::create()->withIsMassUpdate()
+        );
+    }
+
+    /**
+     * @param TEntity $entity
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @throws DuplicateConflict
+     * @internal
+     */
+    public function processBeforeMassUpdate(Entity $entity, stdClass $data): void
+    {
+        $params = UpdateParams::create()->withIsMassUpdate();
+
+        $checkForDuplicates =
+            $this->metadata->get(['recordDefs', $this->entityType, 'updateDuplicateCheck']) ?? false;
+
+        if ($checkForDuplicates) {
+            $this->processDuplicateCheck($entity);
+        }
+
+        $this->processApiBeforeUpdateApiScript($entity, $params);
+        $this->getRecordHookManager()->processBeforeUpdate($entity, $params);
+        $this->beforeUpdateEntity($entity, $data);
+    }
+
+    /**
+     * @param TEntity $entity
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @internal
+     */
+    public function processAfterMassUpdate(Entity $entity, stdClass $data): void
+    {
+        $params = UpdateParams::create()->withIsMassUpdate();
+
+        try {
+            $this->getRecordHookManager()->processAfterUpdate($entity, $params);
+        } finally {
+            $entity->updateFetchedValues();
+        }
+
+        $this->afterUpdateEntity($entity, $data);
+    }
+
+    /**
+     * @param TEntity $entity
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @internal
+     */
+    public function processBeforeMassDelete(Entity $entity): void
+    {
+        $params = DeleteParams::create();
+
+        $this->getRecordHookManager()->processBeforeDelete($entity, $params);
+        $this->beforeDeleteEntity($entity);
+    }
+
+    /**
+     * @param TEntity $entity
+     * @throws BadRequest
+     * @throws Forbidden
+     * @throws Conflict
+     * @internal
+     */
+    public function processAfterMassDelete(Entity $entity): void
+    {
+        $params = DeleteParams::create();
+
+        $this->afterDeleteEntity($entity);
+        $this->getRecordHookManager()->processAfterDelete($entity, $params);
     }
 }

@@ -195,8 +195,14 @@ class Processor
         $entity->setMultiple($values);
 
         try {
+            $service->processEarlyBeforeMassUpdate($entity);
             $service->processValidation($entity, $values);
-        } catch (Exception) {
+        } catch (Exception $e) {
+            $this->log->info("Mass update validation or early-before-update exception. Record: {id}.", [
+                'exception' => $e,
+                'id' => $entity->getId(),
+            ]);
+
             return false;
         }
 
@@ -206,7 +212,13 @@ class Processor
 
         try {
             $this->linkCheck->processFields($entity);
-        } catch (Forbidden) {
+            $service->processBeforeMassUpdate($entity, $values);
+        } catch (Exception $e) {
+            $this->log->info("Mass update before-update exception. Record: {id}.", [
+                'exception' => $e,
+                'id' => $entity->getId(),
+            ]);
+
             return false;
         }
 
@@ -214,6 +226,7 @@ class Processor
             $this->entityManager->saveEntity($entity, [
                 SaveOption::MASS_UPDATE => true,
                 SaveOption::MODIFIED_BY_ID => $this->user->getId(),
+                SaveOption::KEEP_DIRTY => true,
                 'skipStreamNotesAcl' => true,
             ]);
         } catch (Exception $e) {
@@ -223,6 +236,15 @@ class Processor
             ]);
 
             return false;
+        }
+
+        try {
+            $service->processAfterMassUpdate($entity, $values);
+        } catch (Exception $e) {
+            $this->log->info("Mass update after-update exception. Record: {id}.", [
+                'exception' => $e,
+                'id' => $entity->getId(),
+            ]);
         }
 
         $service->processActionHistoryRecord(RecordAction::UPDATE, $entity);

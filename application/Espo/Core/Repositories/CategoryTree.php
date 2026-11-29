@@ -225,12 +225,61 @@ class CategoryTree extends Database
         $pathEntityType = $this->getPathEntityType();
 
         $em = $this->entityManager;
+        $pathRepository = $em->getRDBRepository($pathEntityType);
+
+        $ancestorCollection = $pathRepository
+            ->sth()
+            ->select([self::PATH_ATTR_ASCENDOR_ID])
+            ->where([self::PATH_ATTR_DESCENDOR_ID => $entity->getId()])
+            ->find();
+
+        $ancestorIdList = [];
+
+        foreach ($ancestorCollection as $item) {
+            $ancestorId = $item->get(self::PATH_ATTR_ASCENDOR_ID);
+
+            if (is_string($ancestorId) && $ancestorId !== '') {
+                $ancestorIdList[] = $ancestorId;
+            }
+        }
+
+        $descendantCollection = $pathRepository
+            ->sth()
+            ->select([self::PATH_ATTR_DESCENDOR_ID])
+            ->where([self::PATH_ATTR_ASCENDOR_ID => $entity->getId()])
+            ->find();
+
+        $descendantIdList = [];
+
+        foreach ($descendantCollection as $item) {
+            $descendantId = $item->get(self::PATH_ATTR_DESCENDOR_ID);
+
+            if (is_string($descendantId) && $descendantId !== '') {
+                $descendantIdList[] = $descendantId;
+            }
+        }
+
+        if ($ancestorIdList !== [] && $descendantIdList !== []) {
+            $deleteTransitive = $em->getQueryBuilder()
+                ->delete()
+                ->from($pathEntityType)
+                ->where([
+                    self::PATH_ATTR_ASCENDOR_ID => array_values(array_unique($ancestorIdList)),
+                    self::PATH_ATTR_DESCENDOR_ID => array_values(array_unique($descendantIdList)),
+                ])
+                ->build();
+
+            $em->getQueryExecutor()->execute($deleteTransitive);
+        }
 
         $delete = $em->getQueryBuilder()
             ->delete()
             ->from($pathEntityType)
             ->where([
-                'descendorId' => $entity->getId(),
+                'OR' => [
+                    self::PATH_ATTR_DESCENDOR_ID => $entity->getId(),
+                    self::PATH_ATTR_ASCENDOR_ID => $entity->getId(),
+                ],
             ])
             ->build();
 

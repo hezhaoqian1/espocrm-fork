@@ -29,10 +29,12 @@
 
 namespace Espo\Core\Formula;
 
+use Espo\Core\Acl;
 use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Formula\Exceptions\UnknownFunction;
 use Espo\Core\Formula\Functions\Base;
 use Espo\Core\Formula\Functions\BaseFunction;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\Core\InjectableFactory;
 
@@ -51,7 +53,9 @@ class FunctionFactory
         private Processor $processor,
         private InjectableFactory $injectableFactory,
         private AttributeFetcher $attributeFetcher,
-        ?array $classNameMap = null
+        ?array $classNameMap = null,
+        private ?User $user = null,
+        private ?Acl $acl = null,
     ) {
         $this->classNameMap = $classNameMap ?? [];
     }
@@ -98,6 +102,14 @@ class FunctionFactory
 
             if ($entity) {
                 $binding->bindInstance(Entity::class, $entity);
+            }
+
+            if ($this->user) {
+                $binding->bindInstance(User::class, $this->user);
+            }
+
+            if ($this->acl) {
+                $binding->bindInstance(Acl::class, $this->acl);
             }
 
             return $this->injectableFactory->createWithBinding($className, $binding->build());

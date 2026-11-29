@@ -33,16 +33,17 @@ use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\Exceptions\SendingError;
-use Espo\Core\Record\Hook\SaveHook;
+use Espo\Core\Record\Hook\UpdateHook;
+use Espo\Core\Record\UpdateParams;
 use Espo\Entities\Email;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\Tools\Email\SendService;
 
 /**
- * @implements SaveHook<Email>
+ * @implements UpdateHook<Email>
  */
-class AfterUpdate implements SaveHook
+class AfterUpdate implements UpdateHook
 {
     public function __construct(
         private User $user,
@@ -55,8 +56,12 @@ class AfterUpdate implements SaveHook
      * @throws NoSmtp
      * @throws SendingError
      */
-    public function process(Entity $entity): void
+    public function process(Entity $entity, UpdateParams $params): void
     {
+        if ($params->isMassUpdate()) {
+            return;
+        }
+
         if ($entity->getStatus() === Email::STATUS_SENDING) {
             $this->sendService->send($entity, $this->user);
         }

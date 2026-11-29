@@ -29,22 +29,27 @@
 
 namespace Espo\Classes\RecordHooks\Email;
 
-use Espo\Core\Record\Hook\SaveHook;
+use Espo\Core\Record\Hook\UpdateHook;
+use Espo\Core\Record\UpdateParams;
 use Espo\Entities\Email;
 use Espo\ORM\Entity;
 use Espo\Tools\Email\InboxService;
 
 /**
- * @implements SaveHook<Email>
+ * @implements UpdateHook<Email>
  */
-class MarkAsReadBeforeUpdate implements SaveHook
+class MarkAsReadBeforeUpdate implements UpdateHook
 {
     public function __construct(
         private InboxService $inboxService
     ) {}
 
-    public function process(Entity $entity): void
+    public function process(Entity $entity, UpdateParams $params): void
     {
+        if ($params->isMassUpdate()) {
+            return;
+        }
+
         if ($entity->isRead()) {
             return;
         }

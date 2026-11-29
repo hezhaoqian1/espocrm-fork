@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Record\Formula;
 
+use Espo\Core\Acl;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Forbidden;
@@ -38,6 +39,7 @@ use Espo\Core\Formula\Manager as FormulaManager;
 use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Metadata;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
 use RuntimeException;
 use stdClass;
@@ -50,6 +52,8 @@ class Processor
     public function __construct(
         private FormulaManager $formulaManager,
         private Metadata $metadata,
+        private ?User $user = null,
+        private ?Acl $acl = null,
     ) {}
 
     /**
@@ -106,7 +110,7 @@ class Processor
     private function run(string $script, Entity $entity, stdClass $variables): void
     {
         try {
-            $this->formulaManager->run($script, $entity, $variables);
+            $this->formulaManager->run($script, $entity, $variables, $this->user, $this->acl);
         } catch (WrapperException $e) {
             throw $e->getWrappedException();
         } catch (FormulaError $e) {

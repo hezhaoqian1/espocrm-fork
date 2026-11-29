@@ -29,6 +29,7 @@
 
 namespace Espo\Core\MassAction\Jobs;
 
+use Espo\Core\AclManager;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\MassAction\MassActionFactory;
@@ -49,7 +50,8 @@ class Process implements Job
     public function __construct(
         private EntityManager $entityManager,
         private MassActionFactory $factory,
-        private Language $language
+        private Language $language,
+        private ?AclManager $aclManager = null,
     ) {}
 
     public function run(JobData $data): void
@@ -66,11 +68,25 @@ class Process implements Job
             throw new RuntimeException("MassAction '$id' not found.");
         }
 
-        $user = $this->getUser($entity, $data);
-
-        $params = $entity->getParams();
+        if ($entity->getStatus() !== MassActionEntity::STATUS_PENDING) {
+            throw new RuntimeException(
+                "MassAction '$id' has status '{$entity->getStatus()}', expected '" .
+                MassActionEntity::STATUS_PENDING . "'."
+            );
+        }
 
         try {
+            $user = $this->getUser($entity, $data);
+
+            $params = $entity->getParams();
+
+            if (
+                $this->aclManager !== null &&
+                !$this->aclManager->checkScope($user, $params->getEntityType())
+            ) {
+                throw new RuntimeException("No access to scope '{$params->getEntityType()}'.");
+            }
+
             $massAction = $this->factory->createForUser($entity->getAction(), $params->getEntityType(), $user);
 
             $this->setRunning($entity);
@@ -82,7 +98,7 @@ class Process implements Job
         } catch (Throwable $e) {
             $this->setFailed($entity);
 
-            throw new RuntimeException("Mass action job error: " . $e->getMessage());
+            throw new RuntimeException("Mass action job error: " . $e->getMessage(), previous: $e);
         }
 
         $this->setSuccess($entity, $result);
@@ -137,6 +153,14 @@ class Process implements Job
 
         if (!$user) {
             throw new RuntimeException("MassAction '{$entity->getId()}', user not found.");
+        }
+
+        if (!$user->isActive()) {
+            throw new RuntimeException("MassAction '{$entity->getId()}', user is not active.");
+        }
+
+        if ($user->isPortal()) {
+            throw new RuntimeException("MassAction '{$entity->getId()}', idle mass actions are not allowed for portal users.");
         }
 
         $userScopes = $data->get(self::PARAM_USER_SCOPES);

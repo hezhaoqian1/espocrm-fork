@@ -358,6 +358,10 @@ class RecordTree extends Record
         ) {
             $parentId = $entity->get('parentId');
 
+            if ($parentId === $entity->getId()) {
+                throw new Forbidden();
+            }
+
             $parent = $this->entityManager->getEntityById($this->entityType, $parentId);
 
             if ($parent) {

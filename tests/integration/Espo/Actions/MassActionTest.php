@@ -44,9 +44,20 @@ use Espo\Core\Select\SearchParams;
 use Espo\Core\Api\ResponseWrapper;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
-use Espo\ORM\EntityManager;
+use Espo\Core\Webhook\Manager as WebhookManager;
+use Espo\Entities\ActionHistoryRecord;
+use Espo\Entities\Attachment;
+use Espo\Entities\Email;
+use Espo\Entities\EmailAccount;
+use Espo\Entities\EmailFolder;
+use Espo\Entities\MassAction as MassActionEntity;
+use Espo\Entities\Role;
+use Espo\Entities\Webhook;
+use Espo\Entities\WebhookEventQueueItem;
 use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\DocumentFolder;
 use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\ORM\EntityManager;
 use Espo\Tools\MassUpdate\Data as MassUpdateData;
 use Espo\Tools\MassUpdate\Processor;
 use RuntimeException;
@@ -345,5 +356,524 @@ class MassActionTest extends BaseTestCase
             ->with('contactsIds', [$contact2->getId()]);
         $result = $processor->process($params, $data);
         $this->assertEquals(0, $result->getCount());
+    }
+
+    public function testIdleMassActionRejectsDisabledActionAtScheduleAndJobExecution(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser('idle_attacker', [
+            'massUpdatePermission' => 'yes',
+            'data' => [
+                'Account' => [
+                    'create' => 'yes',
+                    'read' => 'all',
+                    'edit' => 'all',
+                    'delete' => 'no',
+                ],
+            ],
+        ]);
+
+        $attachment = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'doc.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'createdById' => $user->getId(),
+        ]);
+
+        // 1. Scheduling idle disabled mass action ('update' on Attachment) must be rejected synchronously.
+        $this->authenticate('idle_attacker');
+
+        $service = $this->getInjectableFactory()->create(Service::class);
+        $threwSync = false;
+        try {
+            $service->process(
+                Attachment::ENTITY_TYPE,
+                'update',
+                ServiceParams::create(MassActionParams::createWithIds(Attachment::ENTITY_TYPE, [$attachment->getId()]))
+                    ->withIsIdle(),
+                (object) ['role' => Attachment::ROLE_EXPORT_FILE]
+            );
+        } catch (Forbidden) {
+            $threwSync = true;
+        }
+        $this->assertTrue($threwSync, 'Scheduling idle MassUpdate on disabled scope Attachment must throw Forbidden.');
+
+        // 2. Even if a stale/crafted MassAction record exists in DB, JobProcess::run() must refuse it via createForUser().
+        $this->authenticate(null);
+
+        $craftedParams = MassActionParams::createWithIds(Attachment::ENTITY_TYPE, [$attachment->getId()]);
+        $massActionEntity = $em->createEntity(MassActionEntity::ENTITY_TYPE, [
+            'entityType' => Attachment::ENTITY_TYPE,
+            'action' => 'update',
+            'params' => base64_encode(serialize($craftedParams)),
+            'data' => (object) ['role' => Attachment::ROLE_EXPORT_FILE],
+            'status' => MassActionEntity::STATUS_PENDING,
+            'createdById' => $user->getId(),
+        ]);
+
+        $process = $this->getInjectableFactory()->create(JobProcess::class);
+        $threwJob = false;
+        try {
+            $process->run(JobData::create()->withTargetId($massActionEntity->getId()));
+        } catch (RuntimeException) {
+            $threwJob = true;
+        }
+        $this->assertTrue($threwJob, 'JobProcess::run() must refuse disabled mass action via MassActionFactory::createForUser().');
+
+        $em->refreshEntity($massActionEntity);
+        $em->refreshEntity($attachment);
+        $this->assertSame(MassActionEntity::STATUS_FAILED, $massActionEntity->getStatus());
+        $this->assertSame(Attachment::ROLE_ATTACHMENT, $attachment->getRole());
+    }
+
+    public function testIdleMassActionRejectsDeactivatedUserAndLogsInitiatingUser(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser('idle_worker_user', [
+            'massUpdatePermission' => 'yes',
+            'data' => [
+                'Account' => [
+                    'create' => 'yes',
+                    'read' => 'all',
+                    'edit' => 'all',
+                    'delete' => 'no',
+                ],
+            ],
+        ]);
+
+        $account1 = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Idle Account 1']);
+        $account2 = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Idle Account 2']);
+
+        $this->authenticate('idle_worker_user');
+
+        $service = $this->getInjectableFactory()->create(Service::class);
+        $res1 = $service->process(
+            Account::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(Account::ENTITY_TYPE, [$account1->getId()]))
+                ->withIsIdle(),
+            (object) ['type' => 'Customer']
+        );
+        $res2 = $service->process(
+            Account::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(Account::ENTITY_TYPE, [$account2->getId()]))
+                ->withIsIdle(),
+            (object) ['type' => 'Partner']
+        );
+
+        // Run first job while user is active -> ActionHistoryRecord must attribute userId to the initiating user, not 'system'.
+        $this->authenticate(null);
+        $this->getInjectableFactory()->create(JobProcess::class)
+            ->run(JobData::create()->withTargetId($res1->getId()));
+
+        $em->refreshEntity($account1);
+        $this->assertSame('Customer', $account1->get('type'));
+
+        $historyRecord = $em->getRDBRepositoryByClass(ActionHistoryRecord::class)
+            ->where([
+                'targetType' => Account::ENTITY_TYPE,
+                'targetId' => $account1->getId(),
+                'action' => 'update',
+            ])
+            ->findOne();
+        $this->assertNotNull($historyRecord);
+        $this->assertSame($user->getId(), $historyRecord->get('userId'));
+
+        // Now deactivate user BEFORE second idle job runs -> must fail, mark MassAction Failed, and leave Account 2 untouched.
+        $userReloaded = $em->getRDBRepositoryByClass(User::class)->getById($user->getId());
+        $this->assertNotNull($userReloaded);
+        $userReloaded->set('isActive', false);
+        $em->saveEntity($userReloaded);
+
+        $threwInactive = false;
+        try {
+            $this->getInjectableFactory()->create(JobProcess::class)
+                ->run(JobData::create()->withTargetId($res2->getId()));
+        } catch (RuntimeException) {
+            $threwInactive = true;
+        }
+        $this->assertTrue($threwInactive, 'Idle MassAction job must refuse execution for a deactivated user.');
+
+        $massAction2 = $em->getRDBRepositoryByClass(MassActionEntity::class)->getById($res2->getId());
+        $this->assertNotNull($massAction2);
+        $this->assertSame(MassActionEntity::STATUS_FAILED, $massAction2->getStatus());
+
+        $em->refreshEntity($account2);
+        $this->assertNull($account2->get('type'));
+    }
+
+    public function testMassDeleteEnforcesRecordTreeRoleAndWebhookHooks(): void
+    {
+        $em = $this->getEntityManager();
+
+        $parent = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'Parent Folder']);
+        $child = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            'name' => 'Child Folder',
+            'parentId' => $parent->getId(),
+        ]);
+        $emptyLeaf = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'Empty Leaf']);
+
+        $assignedRole = $em->createEntity(Role::ENTITY_TYPE, ['name' => 'In-Use Role']);
+        $this->createUser([
+            'userName' => 'role_holder',
+            'rolesIds' => [$assignedRole->getId()],
+        ]);
+
+        $this->createUser(['userName' => 'mass_del_admin', 'type' => User::TYPE_ADMIN]);
+        $this->authenticate('mass_del_admin');
+
+        $service = $this->getInjectableFactory()->create(Service::class);
+
+        // 1. MassDelete on Parent (has child) + EmptyLeaf -> Parent must be blocked, EmptyLeaf deleted.
+        $folderResult = $service->process(
+            DocumentFolder::ENTITY_TYPE,
+            'delete',
+            ServiceParams::create(
+                MassActionParams::createWithIds(DocumentFolder::ENTITY_TYPE, [$parent->getId(), $emptyLeaf->getId()])
+            ),
+            (object) []
+        );
+        $this->assertSame(1, $folderResult->getResult()->getCount());
+        $this->assertSame([$emptyLeaf->getId()], $folderResult->getResult()->getIds());
+        $this->assertNotNull($em->getEntityById(DocumentFolder::ENTITY_TYPE, $parent->getId()));
+        $this->assertNotNull($em->getEntityById(DocumentFolder::ENTITY_TYPE, $child->getId()));
+        $this->assertNull($em->getEntityById(DocumentFolder::ENTITY_TYPE, $emptyLeaf->getId()));
+
+        // 2. MassDelete on in-use Role must be blocked by Role\BeforeDelete hook.
+        $roleResult = $service->process(
+            Role::ENTITY_TYPE,
+            'delete',
+            ServiceParams::create(MassActionParams::createWithIds(Role::ENTITY_TYPE, [$assignedRole->getId()])),
+            (object) []
+        );
+        $this->assertSame(0, $roleResult->getResult()->getCount());
+        $this->assertNotNull($em->getEntityById(Role::ENTITY_TYPE, $assignedRole->getId()));
+
+        // 3. MassDelete on Webhook must execute Webhook\AfterDelete to clear cached event.
+        $webhook = $em->createEntity(Webhook::ENTITY_TYPE, [
+            'event' => 'Account.create',
+            'url' => 'https://example.invalid/hook',
+            'isActive' => true,
+        ]);
+        $webhookManager = $this->getInjectableFactory()->create(WebhookManager::class);
+        $webhookManager->addEvent('Account.create');
+
+        $webhookResult = $service->process(
+            Webhook::ENTITY_TYPE,
+            'delete',
+            ServiceParams::create(MassActionParams::createWithIds(Webhook::ENTITY_TYPE, [$webhook->getId()])),
+            (object) []
+        );
+        $this->assertSame(1, $webhookResult->getResult()->getCount());
+        $this->assertNull($em->getEntityById(Webhook::ENTITY_TYPE, $webhook->getId()));
+
+        $accountAfter = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'After Webhook MassDelete']);
+        $queuedCount = $em->getRDBRepositoryByClass(WebhookEventQueueItem::class)
+            ->where(['targetId' => $accountAfter->getId()])
+            ->count();
+        $this->assertSame(0, $queuedCount, 'MassDelete on Webhook must clear webhook event cache via AfterDelete hook.');
+    }
+
+    public function testMassUpdateEnforcesRecordTreeCyclesEmailAccountAclAndUserEmailAddressDataBlocklist(): void
+    {
+        $em = $this->getEntityManager();
+
+        // Setup users BEFORE authenticate()
+        $user1 = $this->createUser('ea_user_1', [
+            'massUpdatePermission' => 'yes',
+            'data' => [
+                EmailAccount::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own', 'edit' => 'own', 'delete' => 'own'],
+                EmailFolder::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own', 'edit' => 'own', 'delete' => 'own'],
+            ],
+        ]);
+        $user2 = $this->createUser('ea_user_2', [
+            'data' => [
+                EmailFolder::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own', 'edit' => 'own', 'delete' => 'own'],
+            ],
+        ]);
+        $targetUser = $this->createUser('mass_target_user', []);
+        $this->createUser(['userName' => 'mass_upd_admin', 'type' => User::TYPE_ADMIN]);
+
+        $emailAccount1 = $em->createEntity(EmailAccount::ENTITY_TYPE, [
+            'name' => 'User1 Mail',
+            'assignedUserId' => $user1->getId(),
+            'status' => 'Inactive',
+        ]);
+        $privateFolder2 = $em->createEntity(EmailFolder::ENTITY_TYPE, [
+            'name' => 'User2 Private Folder',
+            'assignedUserId' => $user2->getId(),
+        ]);
+
+        // 1. Cross-user EmailAccount.folderMap ACL bypass via MassUpdate must be blocked.
+        $this->authenticate('ea_user_1');
+        $user1Service = $this->getInjectableFactory()->create(Service::class);
+        $eaRes = $user1Service->process(
+            EmailAccount::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(EmailAccount::ENTITY_TYPE, [$emailAccount1->getId()])),
+            (object) [
+                'folderMap' => (object) ['INBOX' => $privateFolder2->getId()],
+            ]
+        );
+        $this->assertSame(0, $eaRes->getResult()->getCount());
+        $em->refreshEntity($emailAccount1);
+        $this->assertNull($emailAccount1->get('folderMap'));
+
+        // 2. DocumentFolder self-loop & ancestor cycle via MassUpdate must be blocked.
+        $this->authenticate('mass_upd_admin');
+        $adminService = $this->getInjectableFactory()->create(Service::class);
+
+        $folderA = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'Folder A']);
+        $folderB = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            'name' => 'Folder B',
+            'parentId' => $folderA->getId(),
+        ]);
+
+        $selfLoopRes = $adminService->process(
+            DocumentFolder::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(DocumentFolder::ENTITY_TYPE, [$folderA->getId()])),
+            (object) ['parentId' => $folderA->getId()]
+        );
+        $this->assertSame(0, $selfLoopRes->getResult()->getCount());
+        $em->refreshEntity($folderA);
+        $this->assertNull($folderA->get('parentId'));
+
+        $cycleRes = $adminService->process(
+            DocumentFolder::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(DocumentFolder::ENTITY_TYPE, [$folderA->getId()])),
+            (object) ['parentId' => $folderB->getId()]
+        );
+        $this->assertSame(0, $cycleRes->getResult()->getCount());
+        $em->refreshEntity($folderA);
+        $this->assertNull($folderA->get('parentId'));
+
+        // 3. User MassUpdate must reject emailAddressData, email flags, authMethod, and passwordConfirm.
+        foreach ([
+            'emailAddressData' => [
+                (object) ['emailAddress' => 'hijacked@example.invalid', 'primary' => true],
+            ],
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+            'authMethod' => 'Hmac',
+            'passwordConfirm' => 'secret123',
+        ] as $attr => $val) {
+            $threwForbidden = false;
+            try {
+                $adminService->process(
+                    User::ENTITY_TYPE,
+                    'update',
+                    ServiceParams::create(MassActionParams::createWithIds(User::ENTITY_TYPE, [$targetUser->getId()])),
+                    (object) [$attr => $val]
+                );
+            } catch (Forbidden) {
+                $threwForbidden = true;
+            }
+            $this->assertTrue($threwForbidden, "User MassUpdate must block '$attr' attribute.");
+        }
+    }
+
+    public function testMassUpdateEmailDoesNotMarkUnreadAsRead(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser('email_mass_user', [
+            'massUpdatePermission' => 'yes',
+            'data' => [
+                Email::ENTITY_TYPE => ['create' => 'yes', 'read' => 'all', 'edit' => 'all', 'delete' => 'all'],
+                Account::ENTITY_TYPE => ['read' => 'all'],
+            ],
+        ]);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Mass Email Parent']);
+        $email = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Unread Subject',
+            'status' => Email::STATUS_ARCHIVED,
+            'usersIds' => [$user->getId()],
+        ]);
+
+        $em->getRDBRepository(Email::ENTITY_TYPE)
+            ->getRelation($email, 'users')
+            ->updateColumns($user, ['isRead' => false]);
+
+        $this->authenticate('email_mass_user');
+        $service = $this->getInjectableFactory()->create(Service::class);
+
+        $res = $service->process(
+            Email::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(Email::ENTITY_TYPE, [$email->getId()])),
+            (object) [
+                'parentType' => Account::ENTITY_TYPE,
+                'parentId' => $account->getId(),
+            ]
+        );
+
+        $this->assertSame(1, $res->getResult()->getCount());
+
+        $isRead = $em->getRDBRepository(Email::ENTITY_TYPE)
+            ->getRelation($email, 'users')
+            ->getColumn($user, 'isRead');
+
+        $this->assertFalse((bool) $isRead, 'MassUpdate on unread Email must NOT mark it as read.');
+    }
+
+    public function testCategoryTreeDirectRemovalCleansTransitiveClosure(): void
+    {
+        $em = $this->getEntityManager();
+
+        $folderA = $em->createEntity(DocumentFolder::ENTITY_TYPE, ['name' => 'Tree A']);
+        $folderB = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            'name' => 'Tree B',
+            'parentId' => $folderA->getId(),
+        ]);
+        $folderC = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            'name' => 'Tree C',
+            'parentId' => $folderB->getId(),
+        ]);
+
+        $pathRepo = $em->getRDBRepository('DocumentFolderPath');
+
+        // Sanity: (A, C) transitive path exists before removal of B.
+        $this->assertSame(
+            1,
+            $pathRepo->where(['ascendorId' => $folderA->getId(), 'descendorId' => $folderC->getId()])->count()
+        );
+
+        // Directly remove middle node B via ORM.
+        $em->removeEntity($folderB);
+
+        // (A, C) transitive path and all paths touching B must be removed.
+        $this->assertSame(
+            0,
+            $pathRepo->where(['ascendorId' => $folderA->getId(), 'descendorId' => $folderC->getId()])->count(),
+            'Removing middle node B must delete transitive (A, C) closure entry.'
+        );
+        $this->assertSame(
+            0,
+            $pathRepo->where([
+                'OR' => [
+                    'ascendorId' => $folderB->getId(),
+                    'descendorId' => $folderB->getId(),
+                ],
+            ])->count()
+        );
+
+        // Self-paths (A, A) and (C, C) must remain intact.
+        $this->assertSame(
+            1,
+            $pathRepo->where(['ascendorId' => $folderA->getId(), 'descendorId' => $folderA->getId()])->count()
+        );
+        $this->assertSame(
+            1,
+            $pathRepo->where(['ascendorId' => $folderC->getId(), 'descendorId' => $folderC->getId()])->count()
+        );
+    }
+
+    public function testIdleMassUpdateFormulaUsesInitiatingUserAndJobRejectsNonPendingStatus(): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->createUser('formula_mass_user', [
+            'massUpdatePermission' => 'yes',
+            'data' => [
+                Account::ENTITY_TYPE => ['create' => 'yes', 'read' => 'all', 'edit' => 'all', 'delete' => 'all'],
+            ],
+        ]);
+        $this->createUser(['userName' => 'formula_mass_admin', 'type' => User::TYPE_ADMIN]);
+
+        $accountForRegular = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Formula Guard Regular']);
+        $accountForAdmin = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Formula Guard Admin']);
+
+        // Configure beforeSaveApiScript allowing only 'admin' or 'system' via env\userAttribute('type').
+        // If 'system' leaks into the formula during idle MassUpdate, regular user's update would falsely succeed.
+        $metadata = $this->getContainer()->get('metadata');
+        $metadata->set('formula', Account::ENTITY_TYPE, [
+            'beforeSaveApiScript' =>
+                "ifThen(env\\userAttribute('type') != 'admin' && env\\userAttribute('type') != 'system', " .
+                "recordService\\throwForbidden('Admin only'));",
+        ]);
+        $metadata->save();
+
+        $this->getContainer()->get('dataManager')->clearCache();
+        $this->getContainer()->get('dataManager')->rebuildMetadata();
+        $this->reCreateApplication(reuse: false);
+
+        // 1. Enqueue idle MassUpdate as regular user.
+        $this->authenticate('formula_mass_user');
+        $regularService = $this->getInjectableFactory()->create(Service::class);
+        $regularIdle = $regularService->process(
+            Account::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(Account::ENTITY_TYPE, [$accountForRegular->getId()]))
+                ->withIsIdle(true),
+            (object) ['type' => 'Customer']
+        );
+        $regularMassActionId = $regularIdle->getId();
+        $this->assertNotNull($regularMassActionId);
+
+        // 2. Enqueue idle MassUpdate as admin user (positive control proving the formula allows admins).
+        $this->authenticate('formula_mass_admin');
+        $adminService = $this->getInjectableFactory()->create(Service::class);
+        $adminIdle = $adminService->process(
+            Account::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(Account::ENTITY_TYPE, [$accountForAdmin->getId()]))
+                ->withIsIdle(true),
+            (object) ['type' => 'Partner']
+        );
+        $adminMassActionId = $adminIdle->getId();
+        $this->assertNotNull($adminMassActionId);
+
+        // 3. Switch container user to genuine 'system' user (simulating background cron worker).
+        $this->authenticate(null);
+        $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
+
+        $job = $this->getInjectableFactory()->create(JobProcess::class);
+        $job->run(JobData::create()->withTargetId($regularMassActionId));
+        $job->run(JobData::create()->withTargetId($adminMassActionId));
+
+        $em = $this->getEntityManager();
+        $regularMassAction = $em->getRDBRepositoryByClass(MassActionEntity::class)->getById($regularMassActionId);
+        $this->assertNotNull($regularMassAction);
+        $this->assertSame(MassActionEntity::STATUS_SUCCESS, $regularMassAction->getStatus());
+        $this->assertSame(
+            0,
+            $regularMassAction->getProcessedCount(),
+            'beforeSaveApiScript env\\userAttribute(type) must see initiating regular user, not system.'
+        );
+
+        $accountRegularReloaded = $em->getEntityById(Account::ENTITY_TYPE, $accountForRegular->getId());
+        $this->assertNotNull($accountRegularReloaded);
+        $this->assertNull($accountRegularReloaded->get('type'));
+
+        $adminMassAction = $em->getRDBRepositoryByClass(MassActionEntity::class)->getById($adminMassActionId);
+        $this->assertNotNull($adminMassAction);
+        $this->assertSame(MassActionEntity::STATUS_SUCCESS, $adminMassAction->getStatus());
+        $this->assertSame(1, $adminMassAction->getProcessedCount());
+
+        $accountAdminReloaded = $em->getEntityById(Account::ENTITY_TYPE, $accountForAdmin->getId());
+        $this->assertNotNull($accountAdminReloaded);
+        $this->assertSame('Partner', $accountAdminReloaded->get('type'));
+
+        // 4. Re-running JobProcess on an already-Success MassAction must throw and preserve STATUS_SUCCESS.
+        $threwNonPending = false;
+        try {
+            $job->run(JobData::create()->withTargetId($regularMassActionId));
+        } catch (RuntimeException) {
+            $threwNonPending = true;
+        }
+        $this->assertTrue($threwNonPending, 'JobProcess::run() must reject non-Pending MassAction.');
+
+        $em->refreshEntity($regularMassAction);
+        $this->assertSame(
+            MassActionEntity::STATUS_SUCCESS,
+            $regularMassAction->getStatus(),
+            'Rejecting a non-Pending MassAction must NOT overwrite STATUS_SUCCESS with STATUS_FAILED.'
+        );
     }
 }

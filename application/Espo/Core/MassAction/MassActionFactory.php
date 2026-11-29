@@ -48,10 +48,12 @@ class MassActionFactory
     ) {}
 
     /**
+     * Validate that a mass action exists and is enabled for the given entity type.
+     *
      * @throws Forbidden
      * @throws NotFound
      */
-    public function create(string $action, string $entityType): MassAction
+    public function check(string $action, string $entityType): void
     {
         $className = $this->getClassName($action, $entityType);
 
@@ -62,17 +64,32 @@ class MassActionFactory
         if ($this->isDisabled($action, $entityType)) {
             throw new Forbidden("Mass action '{$action}' is disabled for '{$entityType}'.");
         }
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    public function create(string $action, string $entityType): MassAction
+    {
+        $this->check($action, $entityType);
+
+        /** @var class-string<MassAction> $className */
+        $className = $this->getClassName($action, $entityType);
 
         return $this->injectableFactory->create($className);
     }
 
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
     public function createForUser(string $action, string $entityType, User $user): MassAction
     {
-        $className = $this->getClassName($action, $entityType);
+        $this->check($action, $entityType);
 
-        if (!$className) {
-            throw new NotFound("Mass action '{$action}' not found.");
-        }
+        /** @var class-string<MassAction> $className */
+        $className = $this->getClassName($action, $entityType);
 
         $bindingContainer = BindingContainerBuilder::create()
             ->bindInstance(User::class, $user)

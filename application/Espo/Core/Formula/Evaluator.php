@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Formula;
 
+use Espo\Core\Acl;
 use Espo\Core\Formula\Exceptions\Error;
 use Espo\Core\Formula\Exceptions\ExecutionException;
 use Espo\Core\Formula\Exceptions\GeneralError;
@@ -42,6 +43,7 @@ use Espo\Core\Formula\Parser\Ast\Value;
 use Espo\Core\Formula\Parser\Ast\Variable;
 use Espo\Core\Formula\Utils\PositionUtil;
 use Espo\Core\Utils\Log;
+use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\Core\InjectableFactory;
 
@@ -83,9 +85,14 @@ class Evaluator
      * @throws SyntaxError
      * @throws Error
      */
-    public function process(string $expression, ?Entity $entity = null, ?stdClass $variables = null): mixed
-    {
-        return $this->processInternal($expression, $entity, $variables, false);
+    public function process(
+        string $expression,
+        ?Entity $entity = null,
+        ?stdClass $variables = null,
+        ?User $user = null,
+        ?Acl $acl = null,
+    ): mixed {
+        return $this->processInternal($expression, $entity, $variables, false, $user, $acl);
     }
 
     /**
@@ -94,9 +101,14 @@ class Evaluator
      * @throws SyntaxError
      * @throws Error
      */
-    public function processSafe(string $expression, ?Entity $entity = null, ?stdClass $variables = null): mixed
-    {
-        return $this->processInternal($expression, $entity, $variables, true);
+    public function processSafe(
+        string $expression,
+        ?Entity $entity = null,
+        ?stdClass $variables = null,
+        ?User $user = null,
+        ?Acl $acl = null,
+    ): mixed {
+        return $this->processInternal($expression, $entity, $variables, true, $user, $acl);
     }
 
     /**
@@ -108,6 +120,8 @@ class Evaluator
         ?Entity $entity,
         ?stdClass $variables,
         bool $safeMode,
+        ?User $user = null,
+        ?Acl $acl = null,
     ): mixed {
 
         $processor = new Processor(
@@ -115,7 +129,9 @@ class Evaluator
             $this->attributeFetcher,
             $this->functionClassNameMap,
             $entity,
-            $variables
+            $variables,
+            $user,
+            $acl,
         );
 
         $item = $this->getParsedExpression($expression);
