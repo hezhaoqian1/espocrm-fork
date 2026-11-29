@@ -112,6 +112,7 @@ class Import
     private ?string $attachmentId = null;
     private ?string $entityType = null;
     private ?LinkCheck $linkCheck = null;
+    private ?FieldValidationManager $userFieldValidationManager = null;
     /** @var array<string, AssignmentChecker<Entity>> */
     private array $customAssignmentCheckerCache = [];
 
@@ -143,6 +144,7 @@ class Import
     {
         $this->user = $user;
         $this->linkCheck = null;
+        $this->userFieldValidationManager = null;
         $this->customAssignmentCheckerCache = [];
 
         return $this;
@@ -615,7 +617,7 @@ class Import
         try {
             $failureList = array_merge(
                 $failureList,
-                $this->fieldValidationManager->processAll($entity)
+                $this->getUserFieldValidationManager()->processAll($entity)
             );
 
             if ($failureList !== []) {
@@ -2024,6 +2026,10 @@ class Import
             $this->unsetUserAttributeList($attributeList);
         }
 
+        if (!$this->aclManager->checkScope($this->user, ImportEntity::ENTITY_TYPE)) {
+            throw new Forbidden("Import scope is forbidden.");
+        }
+
         if (!$this->systemRestriction->checkEntityTypeWrite($entityType)) {
             throw new Forbidden("Import is restricted for '$entityType'.");
         }
@@ -2031,6 +2037,21 @@ class Import
         if (!$this->aclManager->checkScope($this->user, $entityType, Table::ACTION_CREATE)) {
             throw new Forbidden("Create is forbidden for '$entityType'.");
         }
+    }
+
+    private function getUserFieldValidationManager(): FieldValidationManager
+    {
+        if (!$this->userFieldValidationManager) {
+            $this->userFieldValidationManager = $this->injectableFactory->createWithBinding(
+                FieldValidationManager::class,
+                BindingContainerBuilder::create()
+                    ->bindInstance(User::class, $this->user)
+                    ->bindInstance(Acl::class, $this->aclManager->createUserAcl($this->user))
+                    ->build()
+            );
+        }
+
+        return $this->userFieldValidationManager;
     }
 
     private function prepareDelimiter(Params $params): string

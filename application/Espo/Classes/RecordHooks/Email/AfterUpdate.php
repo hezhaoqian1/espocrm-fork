@@ -56,7 +56,7 @@ class AfterUpdate implements UpdateHook
      * @throws NoSmtp
      * @throws SendingError
      */
-    public function process(Entity $entity, UpdateParams $params): void
+    public function process(Entity $entity, UpdateParams $params = new UpdateParams()): void
     {
         if ($params->isMassUpdate()) {
             return;

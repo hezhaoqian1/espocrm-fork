@@ -32,7 +32,8 @@ namespace Espo\Classes\RecordHooks\Email;
 use Espo\Core\Mail\EmailSender;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
-use Espo\Core\Record\Hook\SaveHook;
+use Espo\Core\Record\Hook\UpdateHook;
+use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\SystemUser;
@@ -42,9 +43,9 @@ use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 
 /**
- * @implements SaveHook<Email>
+ * @implements UpdateHook<Email>
  */
-class BeforeUpdate implements SaveHook
+class BeforeUpdate implements UpdateHook
 {
     /** @var string[] */
     private $allowedForUpdateFieldList = [
@@ -60,8 +61,18 @@ class BeforeUpdate implements SaveHook
         private Metadata $metadata,
     ) {}
 
-    public function process(Entity $entity): void
+    public function process(Entity $entity, UpdateParams $params = new UpdateParams()): void
     {
+        $isMassUpdate = $params->isMassUpdate();
+
+        if (
+            $isMassUpdate &&
+            $entity->isAttributeChanged('status') &&
+            $entity->getStatus() === Email::STATUS_SENDING
+        ) {
+            $entity->setStatus($entity->getFetched('status'));
+        }
+
         $skipFilter = false;
 
         if ($this->user->isEffectiveAdmin()) {
@@ -96,7 +107,7 @@ class BeforeUpdate implements SaveHook
             $this->clearEntityForUpdate($entity);
         }
 
-        if ($entity->getStatus() == Email::STATUS_SENDING) {
+        if (!$isMassUpdate && $entity->getStatus() == Email::STATUS_SENDING) {
             $messageId = EmailSender::generateMessageId($entity);
 
             $entity->setMessageId('<' . $messageId . '>');

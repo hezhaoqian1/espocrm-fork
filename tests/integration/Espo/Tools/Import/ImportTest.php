@@ -3484,6 +3484,162 @@ class ImportTest extends BaseTestCase
         $this->assertEquals('Berlin', $reimported->get('billingAddressCity'));
     }
 
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testRunIdleMarksFailedOnRevokedScopeOrPortalAndEnforcesDynamicLogicRequired(): void
+    {
+        $em = $this->getEntityManager();
+
+        $userNoImport = $this->createUser('idle_revoked_import', [
+            Role::FIELD_DATA => [
+                'Import' => false,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $portalUser = $this->createUser([
+            'userName' => 'idle_portal_user',
+            'type' => User::TYPE_PORTAL,
+        ]);
+
+        $dynUser = $this->createUser('idle_dynlogic_user', [
+            Role::FIELD_DATA => [
+                'Import' => true,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+        $adminUser = $this->createUser(['userName' => 'idle_dynlogic_admin', 'type' => User::TYPE_ADMIN]);
+
+        // Dynamic logic: description is required ONLY for $dynUser (NOT system, NOT admin).
+        $metadata = $this->getContainer()->get('metadata');
+        $metadata->set('logicDefs', Account::ENTITY_TYPE, [
+            'fields' => [
+                'description' => [
+                    'required' => [
+                        'conditionGroup' => [
+                            (object) [
+                                'type' => 'equals',
+                                'attribute' => '$user.id',
+                                'value' => $dynUser->getId(),
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+        $metadata->save();
+
+        $this->getContainer()->get('dataManager')->clearCache();
+        $this->getContainer()->get('dataManager')->rebuildMetadata();
+        $this->reCreateApplication(reuse: false);
+
+        $em = $this->getEntityManager();
+        $csvAtt1 = $this->createImportAttachment("name\nRevokedScopeAcc\n");
+        $csvAtt2 = $this->createImportAttachment("name\nPortalAcc\n");
+        $csvAtt3 = $this->createImportAttachment("name\nDynUserMissingDesc\n");
+        $csvAtt3->set('createdById', $dynUser->getId());
+        $em->saveEntity($csvAtt3);
+        $csvAtt4 = $this->createImportAttachment("name\nDynAdminMissingDesc\n");
+
+        $importRevoked = $em->createEntity(ImportEntity::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'status' => ImportEntity::STATUS_PENDING,
+            'fileId' => $csvAtt1->getId(),
+        ]);
+        $importPortal = $em->createEntity(ImportEntity::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'status' => ImportEntity::STATUS_PENDING,
+            'fileId' => $csvAtt2->getId(),
+        ]);
+        $importDynUser = $em->createEntity(ImportEntity::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'status' => ImportEntity::STATUS_PENDING,
+            'fileId' => $csvAtt3->getId(),
+        ]);
+        $importDynAdmin = $em->createEntity(ImportEntity::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'status' => ImportEntity::STATUS_PENDING,
+            'fileId' => $csvAtt4->getId(),
+        ]);
+
+        // Run under genuine 'system' container user (background job context).
+        $this->authenticate(null);
+        $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
+
+        $job = $this->getInjectableFactory()->create(RunIdle::class);
+        $rawParams = Params::create()->withHeaderRow()->withSkipDuplicateChecking()->getRaw();
+
+        // 1. Revoked Import scope -> RunIdle throws AND marks Import record Failed (not stuck Pending).
+        $threwRevoked = false;
+        try {
+            $job->run(\Espo\Core\Job\Job\Data::create((object) [
+                'entityType' => Account::ENTITY_TYPE,
+                'attachmentId' => $csvAtt1->getId(),
+                'importId' => $importRevoked->getId(),
+                'importAttributeList' => ['name'],
+                'userId' => $userNoImport->getId(),
+                'params' => $rawParams,
+            ]));
+        } catch (\RuntimeException) {
+            $threwRevoked = true;
+        }
+        $this->assertTrue($threwRevoked, 'RunIdle must reject user without Import scope.');
+        $em->refreshEntity($importRevoked);
+        $this->assertSame(ImportEntity::STATUS_FAILED, $importRevoked->get('status'));
+        $this->assertNull($this->findAccount('RevokedScopeAcc'));
+
+        // 2. Portal user -> RunIdle throws AND marks Import record Failed.
+        $threwPortal = false;
+        try {
+            $job->run(\Espo\Core\Job\Job\Data::create((object) [
+                'entityType' => Account::ENTITY_TYPE,
+                'attachmentId' => $csvAtt2->getId(),
+                'importId' => $importPortal->getId(),
+                'importAttributeList' => ['name'],
+                'userId' => $portalUser->getId(),
+                'params' => $rawParams,
+            ]));
+        } catch (\RuntimeException) {
+            $threwPortal = true;
+        }
+        $this->assertTrue($threwPortal, 'RunIdle must reject portal users.');
+        $em->refreshEntity($importPortal);
+        $this->assertSame(ImportEntity::STATUS_FAILED, $importPortal->get('status'));
+
+        // 3. Dynamic logic required on $user.id: dynUser row fails validation; adminUser positive control succeeds.
+        $job->run(\Espo\Core\Job\Job\Data::create((object) [
+            'entityType' => Account::ENTITY_TYPE,
+            'attachmentId' => $csvAtt3->getId(),
+            'importId' => $importDynUser->getId(),
+            'importAttributeList' => ['name'],
+            'userId' => $dynUser->getId(),
+            'params' => $rawParams,
+        ]));
+        $this->assertNull(
+            $this->findAccount('DynUserMissingDesc'),
+            'Idle import must evaluate dynamic-logic required against importing user, not system.'
+        );
+
+        $job->run(\Espo\Core\Job\Job\Data::create((object) [
+            'entityType' => Account::ENTITY_TYPE,
+            'attachmentId' => $csvAtt4->getId(),
+            'importId' => $importDynAdmin->getId(),
+            'importAttributeList' => ['name'],
+            'userId' => $adminUser->getId(),
+            'params' => $rawParams,
+        ]));
+        $this->assertNotNull($this->findAccount('DynAdminMissingDesc'));
+    }
+
     private function findAccount(string $name): ?Account
     {
         return $this->getEntityManager()

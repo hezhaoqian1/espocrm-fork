@@ -507,9 +507,9 @@ class LinkCheck
             return null;
         }
 
-        $checker = $this->linkCheckerFactory->create($entityType, $link);
+        $checker = $this->linkCheckerFactory->create($entityType, $link, $this->user, $this->acl);
 
-        $this->linkCheckerCache[$link] = $checker;
+        $this->linkCheckerCache[$key] = $checker;
 
         return $checker;
     }

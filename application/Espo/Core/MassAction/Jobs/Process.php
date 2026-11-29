@@ -36,6 +36,7 @@ use Espo\Core\MassAction\MassActionFactory;
 use Espo\Core\MassAction\Result;
 use Espo\Core\Utils\Language;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Notification;
 use Espo\Entities\User;
@@ -75,10 +76,44 @@ class Process implements Job
             );
         }
 
+        $claimQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(MassActionEntity::ENTITY_TYPE)
+            ->set(['status' => MassActionEntity::STATUS_RUNNING])
+            ->where([
+                Attribute::ID => $id,
+                'status' => MassActionEntity::STATUS_PENDING,
+            ])
+            ->build();
+
+        $claimed = $this->entityManager->getQueryExecutor()->execute($claimQuery)->rowCount();
+
+        if ($claimed !== 1) {
+            throw new RuntimeException(
+                "MassAction '$id' could not be claimed from '" . MassActionEntity::STATUS_PENDING . "' status."
+            );
+        }
+
+        $entity->setStatus(MassActionEntity::STATUS_RUNNING);
+        $entity->setFetched('status', MassActionEntity::STATUS_RUNNING);
+
         try {
             $user = $this->getUser($entity, $data);
 
             $params = $entity->getParams();
+
+            $storedEntityType = $entity->get('entityType');
+
+            if (
+                is_string($storedEntityType) &&
+                $storedEntityType !== '' &&
+                $params->getEntityType() !== $storedEntityType
+            ) {
+                throw new RuntimeException(
+                    "MassAction '$id' entityType mismatch: '{$params->getEntityType()}' vs '{$storedEntityType}'."
+                );
+            }
 
             if (
                 $this->aclManager !== null &&
@@ -88,8 +123,6 @@ class Process implements Job
             }
 
             $massAction = $this->factory->createForUser($entity->getAction(), $params->getEntityType(), $user);
-
-            $this->setRunning($entity);
 
             $result = $massAction->process(
                 $params,
@@ -127,13 +160,6 @@ class Process implements Job
     private function setFailed(MassActionEntity $entity): void
     {
         $entity->setStatus(MassActionEntity::STATUS_FAILED);
-
-        $this->entityManager->saveEntity($entity);
-    }
-
-    private function setRunning(MassActionEntity $entity): void
-    {
-        $entity->setStatus(MassActionEntity::STATUS_RUNNING);
 
         $this->entityManager->saveEntity($entity);
     }

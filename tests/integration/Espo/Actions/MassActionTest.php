@@ -1091,4 +1091,133 @@ class MassActionTest extends BaseTestCase
             'CategoryTree::save() must eagerly execute SELECT ... FOR UPDATE locking parent closure rows.'
         );
     }
+
+    public function testIdleMassUpdateDynamicLogicRequiredEntityTypeMismatchAndEmailSendingMessageId(): void
+    {
+        $em = $this->getEntityManager();
+
+        $regularUser = $this->createUser('dynlogic_mass_user', [
+            'massUpdatePermission' => 'yes',
+            'data' => [
+                Account::ENTITY_TYPE => ['create' => 'yes', 'read' => 'all', 'edit' => 'all', 'delete' => 'all'],
+            ],
+        ]);
+        $this->createUser(['userName' => 'dynlogic_mass_admin', 'type' => User::TYPE_ADMIN]);
+
+        $accountForRegular = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'DynLogic Regular Acc']);
+        $accountForAdmin = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'DynLogic Admin Acc']);
+
+        // Dynamic logic: description is required ONLY when current user is $regularUser (NOT system, NOT admin).
+        $metadata = $this->getContainer()->get('metadata');
+        $metadata->set('logicDefs', Account::ENTITY_TYPE, [
+            'fields' => [
+                'description' => [
+                    'required' => [
+                        'conditionGroup' => [
+                            (object) [
+                                'type' => 'equals',
+                                'attribute' => '$user.id',
+                                'value' => $regularUser->getId(),
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+        $metadata->save();
+
+        $this->getContainer()->get('dataManager')->clearCache();
+        $this->getContainer()->get('dataManager')->rebuildMetadata();
+        $this->reCreateApplication(reuse: false);
+
+        // 1. Enqueue idle MassUpdate as regularUser (without description -> must fail dynamic-logic required).
+        $this->authenticate('dynlogic_mass_user');
+        $regularMass = $this->getInjectableFactory()->create(Service::class)->process(
+            Account::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(Account::ENTITY_TYPE, [$accountForRegular->getId()]))
+                ->withIsIdle(true),
+            (object) ['type' => 'Customer']
+        );
+
+        // 2. Positive control: enqueue idle MassUpdate as admin (description NOT required for admin).
+        $this->authenticate('dynlogic_mass_admin');
+        $adminMass = $this->getInjectableFactory()->create(Service::class)->process(
+            Account::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(Account::ENTITY_TYPE, [$accountForAdmin->getId()]))
+                ->withIsIdle(true),
+            (object) ['type' => 'Partner']
+        );
+
+        // 3. Execute under genuine 'system' user context.
+        $this->authenticate(null);
+        $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
+
+        $job = $this->getInjectableFactory()->create(JobProcess::class);
+        $job->run(JobData::create()->withTargetId($regularMass->getId()));
+        $job->run(JobData::create()->withTargetId($adminMass->getId()));
+
+        $em = $this->getEntityManager();
+        $regularEntity = $em->getRDBRepositoryByClass(MassActionEntity::class)->getById($regularMass->getId());
+        $this->assertNotNull($regularEntity);
+        $this->assertSame(
+            0,
+            $regularEntity->getProcessedCount(),
+            'FieldValidationManager dynamic-logic required must evaluate $user.id against initiating user, not system.'
+        );
+        $this->assertNull($em->getEntityById(Account::ENTITY_TYPE, $accountForRegular->getId())?->get('type'));
+
+        $adminEntity = $em->getRDBRepositoryByClass(MassActionEntity::class)->getById($adminMass->getId());
+        $this->assertNotNull($adminEntity);
+        $this->assertSame(1, $adminEntity->getProcessedCount());
+        $this->assertSame('Partner', $em->getEntityById(Account::ENTITY_TYPE, $accountForAdmin->getId())?->get('type'));
+
+        // 4. MassAction entityType mismatch between DB column and params must fail and mark STATUS_FAILED.
+        $mismatchMass = $em->createEntity(MassActionEntity::ENTITY_TYPE, [
+            'entityType' => Account::ENTITY_TYPE,
+            'action' => 'update',
+            'status' => MassActionEntity::STATUS_PENDING,
+            'params' => base64_encode(serialize(MassActionParams::createWithIds(Contact::ENTITY_TYPE, ['nonexistent']))),
+            'data' => (object) ['lastName' => 'Tampered'],
+            'createdById' => $regularUser->getId(),
+        ]);
+
+        $mismatchMessage = null;
+        try {
+            $job->run(JobData::create()->withTargetId($mismatchMass->getId()));
+        } catch (RuntimeException $e) {
+            $mismatchMessage = $e->getMessage();
+        }
+        $this->assertNotNull($mismatchMessage, 'JobProcess must reject params entityType differing from DB entityType.');
+        $this->assertStringContainsString('entityType mismatch', $mismatchMessage);
+        $em->refreshEntity($mismatchMass);
+        $this->assertSame(MassActionEntity::STATUS_FAILED, $mismatchMass->getStatus());
+
+        // 5. MassUpdate on an Email in STATUS_SENDING must NOT overwrite its existing messageId.
+        $this->authenticate('dynlogic_mass_admin');
+        $originalMessageId = '<preserved-msg-12345@example.invalid>';
+        $sendingEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Sending Email',
+            'status' => Email::STATUS_SENDING,
+            'messageId' => $originalMessageId,
+        ]);
+
+        $emailMassRes = $this->getInjectableFactory()->create(Service::class)->process(
+            Email::ENTITY_TYPE,
+            'update',
+            ServiceParams::create(MassActionParams::createWithIds(Email::ENTITY_TYPE, [$sendingEmail->getId()])),
+            (object) [
+                'parentType' => Account::ENTITY_TYPE,
+                'parentId' => $accountForAdmin->getId(),
+            ]
+        );
+        $this->assertSame(1, $emailMassRes->getResult()->getCount());
+        $em->refreshEntity($sendingEmail);
+        $this->assertSame(
+            $originalMessageId,
+            $sendingEmail->get('messageId'),
+            'MassUpdate on an Email in Sending status must NOT regenerate its messageId.'
+        );
+    }
 }

@@ -115,13 +115,33 @@ class FunctionFactory
             return $this->injectableFactory->createWithBinding($className, $binding->build());
         }
 
-        $object = $this->injectableFactory->createWith($className, [
-            'name' => $name,
-            'processor' => $this->processor,
-            'entity' => $entity,
-            'variables' => $variables,
-            'attributeFetcher' => $this->attributeFetcher,
-        ]);
+        $baseBinding = null;
+
+        if ($this->user || $this->acl) {
+            $bindingBuilder = new BindingContainerBuilder();
+
+            if ($this->user) {
+                $bindingBuilder->bindInstance(User::class, $this->user);
+            }
+
+            if ($this->acl) {
+                $bindingBuilder->bindInstance(Acl::class, $this->acl);
+            }
+
+            $baseBinding = $bindingBuilder->build();
+        }
+
+        $object = $this->injectableFactory->createWith(
+            $className,
+            [
+                'name' => $name,
+                'processor' => $this->processor,
+                'entity' => $entity,
+                'variables' => $variables,
+                'attributeFetcher' => $this->attributeFetcher,
+            ],
+            $baseBinding
+        );
 
         if (method_exists($object, 'setAttributeFetcher')) {
             $object->setAttributeFetcher($this->attributeFetcher);

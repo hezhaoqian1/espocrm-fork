@@ -59,6 +59,7 @@ use Espo\Core\Record\Input\Data;
 use Espo\Core\Record\Input\Filter;
 use Espo\Core\Record\Input\FilterProvider;
 use Espo\Core\Select\Primary\Filters\One;
+use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Json;
 use Espo\Core\Acl;
@@ -67,6 +68,7 @@ use Espo\Core\Duplicate\Finder as DuplicateFinder;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
 use Espo\Core\FieldProcessing\Loader\Params as FieldLoaderParams;
 use Espo\Core\FieldProcessing\ReadLoadProcessor;
+use Espo\Core\FieldValidation\FieldValidationManager;
 use Espo\Core\FieldValidation\FieldValidationParams as FieldValidationParams;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\Duplicator\EntityDuplicator;
@@ -242,7 +244,7 @@ class Service implements Crud,
     public function getEntity(string $id): ?Entity
     {
         try {
-            $builder = $this->selectBuilderFactory->create()
+            $builder = $this->createUserSelectBuilder()
                 ->from($this->entityType)
                 ->withSearchParams(
                     SearchParams::create()
@@ -290,7 +292,8 @@ class Service implements Crud,
     protected function getStreamService(): StreamService
     {
         if (empty($this->streamService)) {
-            $this->streamService = $this->injectableFactory->create(StreamService::class);
+            $this->streamService =
+                $this->injectableFactory->createWithBinding(StreamService::class, $this->createBinding());
         }
 
         return $this->streamService;
@@ -348,7 +351,22 @@ class Service implements Crud,
     {
         $params = FieldValidationParams::create();
 
-        $this->fieldValidationManager->process($entity, $data, $params);
+        $this->getUserFieldValidationManager()->process($entity, $data, $params);
+    }
+
+    private function getUserFieldValidationManager(): FieldValidationManager
+    {
+        return $this->injectableFactory->createWithBinding(
+            FieldValidationManager::class,
+            $this->createBinding()
+        );
+    }
+
+    private function createUserSelectBuilder(): SelectBuilder
+    {
+        return $this->injectableFactory
+            ->createWithBinding(SelectBuilderFactory::class, $this->createBinding())
+            ->create();
     }
 
     /**
@@ -869,7 +887,7 @@ class Service implements Crud,
         $preparedSearchParams = $this->prepareSearchParams($searchParams);
 
         try {
-            $query = $this->selectBuilderFactory->create()
+            $query = $this->createUserSelectBuilder()
                 ->from($this->entityType)
                 ->withStrictAccessControl()
                 ->withSearchParams($preparedSearchParams)
@@ -1039,7 +1057,7 @@ class Service implements Crud,
             $link
         );
 
-        $selectBuilder = $this->selectBuilderFactory->create();
+        $selectBuilder = $this->createUserSelectBuilder();
 
         $selectBuilder
             ->from($foreignEntityType)
@@ -1247,7 +1265,7 @@ class Service implements Crud,
             throw new Forbidden();
         }
 
-        $query = $this->selectBuilderFactory->create()
+        $query = $this->createUserSelectBuilder()
             ->from($foreignEntityType)
             ->withStrictAccessControl()
             ->withSearchParams($searchParams->withSelect(null))
