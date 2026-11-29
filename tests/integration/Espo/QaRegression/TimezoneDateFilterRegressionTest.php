@@ -32,6 +32,8 @@ namespace tests\integration\Espo\QaRegression;
 use DateTimeImmutable;
 use DateTimeZone;
 use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Error;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
@@ -42,6 +44,7 @@ use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\Preferences;
 use Espo\Entities\Role;
 use Espo\Modules\Crm\Entities\Meeting;
+use Throwable;
 use tests\integration\Core\BaseTestCase;
 
 class TimezoneDateFilterRegressionTest extends BaseTestCase
@@ -473,6 +476,131 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             [$startDstDay->getId(), $endDstDay->getId()],
             $dstMatched,
             'America/New_York DST spring-forward day 2026-03-08 must span exactly 23 hours in UTC.'
+        );
+    }
+
+    /**
+     * Verifies America/New_York DST fall-back (25-hour day on 2026-11-01, EDT UTC-4 -> EST UTC-5)
+     * through an authenticated non-admin Record\Service::find() query with an explicit `on` dateTime
+     * filter, and confirms invalid IANA timezone identifiers fail cleanly with BadRequest/Error
+     * instead of silently returning unfiltered records.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testDstFallBack25HourDayAndAuthenticatedDateFilterBoundaries(): void
+    {
+        $utc = new DateTimeZone('UTC');
+        $prefix = 'dst-fallback-20261101';
+
+        $this->createUser('tz-dst-fallback-user', [
+            Role::FIELD_DATA => [
+                Meeting::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        // America/New_York DST fall-back day 2026-11-01 spans 25 hours in UTC:
+        // [2026-11-01 04:00:00 UTC (Nov 1 00:00:00 EDT) .. 2026-11-02 04:59:59 UTC (Nov 1 23:59:59 EST)].
+        $beforeDay = $this->createTimedMeeting(
+            "$prefix-before-oct31-235959-edt",
+            new DateTimeImmutable('2026-11-01 03:59:59', $utc)
+        );
+        $startOfDay = $this->createTimedMeeting(
+            "$prefix-start-nov01-000000-edt",
+            new DateTimeImmutable('2026-11-01 04:00:00', $utc)
+        );
+        $endOfDay = $this->createTimedMeeting(
+            "$prefix-end-nov01-235959-est",
+            new DateTimeImmutable('2026-11-02 04:59:59', $utc)
+        );
+        $afterDay = $this->createTimedMeeting(
+            "$prefix-after-nov02-000000-est",
+            new DateTimeImmutable('2026-11-02 05:00:00', $utc)
+        );
+
+        $allSeededIds = [
+            $beforeDay->getId(),
+            $startOfDay->getId(),
+            $endOfDay->getId(),
+            $afterDay->getId(),
+        ];
+
+        $this->authenticate('tz-dst-fallback-user');
+
+        $meetingService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Meeting::class);
+
+        $result = $meetingService->find(
+            SearchParams::create()->withWhere(
+                WhereItem::fromRaw([
+                    'type' => WhereType::AND,
+                    'value' => [
+                        [
+                            'type' => WhereType::IN,
+                            'attribute' => 'id',
+                            'value' => $allSeededIds,
+                        ],
+                        [
+                            'type' => WhereType::ON,
+                            'attribute' => 'dateStart',
+                            'value' => '2026-11-01',
+                            'dateTime' => true,
+                            'timeZone' => 'America/New_York',
+                        ],
+                    ],
+                ])
+            )
+        );
+
+        $matchedIds = [];
+
+        foreach ($result->getCollection() as $meeting) {
+            $matchedIds[] = $meeting->getId();
+        }
+
+        $this->assertEqualsCanonicalizing(
+            [$startOfDay->getId(), $endOfDay->getId()],
+            $matchedIds,
+            'Authenticated Meeting Record\\Service::find() ON 2026-11-01 in America/New_York must include all 25 hours of the DST fall-back day and exclude both outside boundaries.'
+        );
+        $this->assertNotContains($beforeDay->getId(), $matchedIds);
+        $this->assertNotContains($afterDay->getId(), $matchedIds);
+
+        // Negative boundary: invalid IANA timezone must throw BadRequest (or Error) cleanly
+        // and never silently ignore the filter or return all records.
+        $invalidTzException = null;
+
+        try {
+            $meetingService->find(
+                SearchParams::create()->withWhere(
+                    WhereItem::fromRaw([
+                        'type' => WhereType::ON,
+                        'attribute' => 'dateStart',
+                        'value' => '2026-11-01',
+                        'dateTime' => true,
+                        'timeZone' => 'Mars/Olympus_Mons',
+                    ])
+                )
+            );
+        } catch (Throwable $e) {
+            $invalidTzException = $e;
+        }
+
+        $this->assertNotNull(
+            $invalidTzException,
+            'Invalid IANA timezone Mars/Olympus_Mons must throw an exception from Record\\Service::find() and never silently return records.'
+        );
+        $this->assertTrue(
+            $invalidTzException instanceof BadRequest || $invalidTzException instanceof Error,
+            sprintf(
+                'Expected %s or %s for invalid timezone Mars/Olympus_Mons; got %s: %s.',
+                BadRequest::class,
+                Error::class,
+                $invalidTzException::class,
+                $invalidTzException->getMessage()
+            )
         );
     }
 

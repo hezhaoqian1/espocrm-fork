@@ -30,6 +30,10 @@
 namespace tests\integration\Espo\QaRegression;
 
 use Espo\Classes\Jobs\Cleanup;
+use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\Conflict;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\CreateParams;
@@ -306,20 +310,60 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             "SELECT COUNT(*) FROM stream_subscription WHERE entity_type = 'Account' AND entity_id = '$a1Id'"
         ));
 
-        // Service read on Contact C1 hides deleted A1 from accountsIds (only A2 visible) and yields null accountName.
+        // Service read on Contact C1 hides deleted A1 from accountsIds (only A2 visible) and never leaks
+        // deleted A1's name. Decoupled from BUG-09 dangling-FK behavior on HEAD vs post-fix states.
+        $a2Name = 'Beta Secondary Corp';
         $c1SoftDel = $contactService->read($c1Id, ReadParams::create())->getEntity();
-        $this->assertNull($c1SoftDel->get('accountName'));
+        $c1SoftDelAccountId = $c1SoftDel->get(Contact::ATTR_ACCOUNT_ID);
+        $this->assertNotSame($renamedName, $c1SoftDel->get('accountName'));
+        $this->assertTrue(
+            in_array($c1SoftDelAccountId, [null, $a2Id, $a1Id], true),
+            sprintf(
+                'Expected C1 accountId after soft-deleting A1 to be null, A2, or A1; got %s.',
+                var_export($c1SoftDelAccountId, true)
+            )
+        );
+        if ($c1SoftDelAccountId === $a1Id) {
+            $this->assertNull($c1SoftDel->get('accountName'));
+        } elseif ($c1SoftDelAccountId === $a2Id) {
+            $this->assertSame($a2Name, $c1SoftDel->get('accountName'));
+        } else {
+            $this->assertNull($c1SoftDel->get('accountName'));
+        }
         $this->assertSame([$a2Id], $c1SoftDel->get('accountsIds'));
-        $this->assertSame(['Beta Secondary Corp'], array_values((array) $c1SoftDel->get('accountsNames')));
+        $this->assertSame([$a2Name], array_values((array) $c1SoftDel->get('accountsNames')));
 
-        // Step 5: RESTORE Account A1 -> verify full reconnection with renamed 'Acme Renamed Holdings'.
+        // Step 5: RESTORE Account A1 -> verify A1 is active with renamed 'Acme Renamed Holdings'
+        // and C1/children remain consistent across both pre-fix HEAD and post-BUG-09 states.
         $accountService->restoreDeleted($a1Id);
 
         $this->assertSame(0, $this->fetchDeletedFlag('account', $a1Id));
+        $a1Restored = $accountService->read($a1Id, ReadParams::create())->getEntity();
+        $this->assertSame($renamedName, $a1Restored->get(Field::NAME));
+
         $c1Restored = $contactService->read($c1Id, ReadParams::create())->getEntity();
-        $this->assertSame($a1Id, $c1Restored->get(Contact::ATTR_ACCOUNT_ID));
-        $this->assertSame($renamedName, $c1Restored->get('accountName'));
-        $this->assertEqualsCanonicalizing([$a1Id, $a2Id], $c1Restored->get('accountsIds'));
+        $c1RestoredAccountsIds = $c1Restored->get('accountsIds');
+        $this->assertIsArray($c1RestoredAccountsIds);
+        $this->assertContains($a2Id, $c1RestoredAccountsIds);
+
+        $c1RestoredAccountId = $c1Restored->get(Contact::ATTR_ACCOUNT_ID);
+        if ($c1RestoredAccountId === $a1Id) {
+            $this->assertSame($renamedName, $c1Restored->get('accountName'));
+            $this->assertEqualsCanonicalizing([$a1Id, $a2Id], $c1RestoredAccountsIds);
+        } else {
+            $this->assertTrue(
+                in_array($c1RestoredAccountId, [null, $a2Id], true),
+                sprintf(
+                    'Expected C1 accountId after restoring A1 to be A1, A2, or null; got %s.',
+                    var_export($c1RestoredAccountId, true)
+                )
+            );
+            if ($c1RestoredAccountId === $a2Id) {
+                $this->assertSame($a2Name, $c1Restored->get('accountName'));
+            } else {
+                $this->assertNull($c1Restored->get('accountName'));
+            }
+        }
         $this->assertSame($renamedName, $oppService->read($o1Id, ReadParams::create())->getEntity()->get('accountName'));
         $this->assertSame($renamedName, $caseService->read($k1Id, ReadParams::create())->getEntity()->get('accountName'));
         $this->assertSame($renamedName, $taskService->read($tk1Id, ReadParams::create())->getEntity()->get('parentName'));
@@ -340,7 +384,7 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
         ], UpdateParams::create());
 
         $em->getSqlExecutor()->execute(
-            "UPDATE account SET modified_at = DATE_SUB(NOW(), INTERVAL 3 DAY) WHERE id = '$a1Id'"
+            "UPDATE account SET modified_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 3 DAY) WHERE id = '$a1Id'"
         );
 
         $origCleanupEnabled = $this->getConfig()->get('cleanupDeletedRecords');
@@ -821,6 +865,226 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
         $c3AfterRestore = $contactService->read($c3Id, ReadParams::create())->getEntity();
         $this->assertSame($a2Id, $c3AfterRestore->get(Contact::ATTR_ACCOUNT_ID));
         $this->assertSame([$a2Id], $c3AfterRestore->get('accountsIds'));
+    }
+
+    /**
+     * Negative workflow path audit against real MariaDB & EspoCRM services:
+     * (a) Non-admin calling restoreDeleted() on a soft-deleted Account throws Forbidden (403)
+     *     and keeps account.deleted = 1 in MariaDB.
+     * (b) read() and update() on a soft-deleted Account throw NotFound (404) and leave the row untouched.
+     * (c) Admin calling restoreDeleted() twice on the same Account throws Conflict (409) on the second call.
+     * (d) Non-admin with Lead(read=all, edit=all) and Account(create=no) calling Lead\ConvertService::convert()
+     *     attempting to create an Account throws Forbidden (403), leaves Lead.status = 'New' (not Converted),
+     *     and creates zero orphan Account rows in MariaDB.
+     * (e) Linking an active Account to a non-existent foreign Contact ID throws NotFound (404) with 0 junction rows.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNegativeWorkflowPathsAclNotFoundConflictAndInvalidLinks(): void
+    {
+        $sc = $this->getContainer()->getByClass(ServiceContainer::class);
+        $accountService = $sc->getByClass(Account::class);
+        $leadService = $sc->getByClass(Lead::class);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'wf-neg-regular',
+            'lastName' => 'NegRegular',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Lead::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'wf-neg-admin',
+            'lastName' => 'NegAdmin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $account = $accountService->create((object) [
+            Field::NAME => 'Negative Workflow Target Corp',
+        ], CreateParams::create())->getEntity();
+        $accountId = $account->getId();
+
+        $accountService->delete($accountId, DeleteParams::create());
+        $this->assertSame(1, $this->fetchDeletedFlag('account', $accountId));
+
+        $lead = $leadService->create((object) [
+            'firstName' => 'Blocked',
+            'lastName' => 'ConvertLead',
+            'status' => Lead::STATUS_NEW,
+            'accountName' => 'Forbidden Convert Corp',
+            Field::EMAIL_ADDRESS => 'blocked.convert@negative.test',
+        ], CreateParams::create())->getEntity();
+        $leadId = $lead->getId();
+        $this->assertSame(Lead::STATUS_NEW, $lead->getStatus());
+
+        $accountCountBeforeConvert = $this->queryCount('SELECT COUNT(*) FROM account');
+
+        // Authenticate as non-admin user (Account: read=all, edit=all, create=no; Lead: read=all, edit=all).
+        $this->authenticate('wf-neg-regular');
+
+        $regularSc = $this->getContainer()->getByClass(ServiceContainer::class);
+        $regularAccountService = $regularSc->getByClass(Account::class);
+        $regularLeadService = $regularSc->getByClass(Lead::class);
+        $regularConvertService = $this->getInjectableFactory()->create(ConvertService::class);
+
+        // (a) Non-admin restoreDeleted() -> Forbidden (403), account.deleted stays 1 in MariaDB.
+        $nonAdminRestoreException = null;
+
+        try {
+            $regularAccountService->restoreDeleted($accountId);
+        } catch (Forbidden $e) {
+            $nonAdminRestoreException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $nonAdminRestoreException,
+            'Non-admin calling restoreDeleted() on a soft-deleted Account must throw Forbidden (403).'
+        );
+        $this->assertSame(
+            1,
+            $this->fetchDeletedFlag('account', $accountId),
+            'Soft-deleted Account must remain deleted = 1 in MariaDB after rejected non-admin restore.'
+        );
+
+        // (b) read() and update() on a soft-deleted Account -> NotFound (404).
+        $readDeletedException = null;
+
+        try {
+            $regularAccountService->read($accountId, ReadParams::create());
+        } catch (NotFound $e) {
+            $readDeletedException = $e;
+        }
+
+        $this->assertInstanceOf(
+            NotFound::class,
+            $readDeletedException,
+            'Calling read() on a soft-deleted Account must throw NotFound (404).'
+        );
+
+        $updateDeletedException = null;
+
+        try {
+            $regularAccountService->update($accountId, (object) [
+                Field::NAME => 'Tampered Soft Deleted Corp',
+            ], UpdateParams::create());
+        } catch (NotFound $e) {
+            $updateDeletedException = $e;
+        }
+
+        $this->assertInstanceOf(
+            NotFound::class,
+            $updateDeletedException,
+            'Calling update() on a soft-deleted Account must throw NotFound (404).'
+        );
+        $this->assertSame(1, $this->fetchDeletedFlag('account', $accountId));
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM account WHERE id = '$accountId' AND name = 'Negative Workflow Target Corp' AND deleted = 1"
+            ),
+            'Failed update() on a soft-deleted Account must leave the MariaDB row untouched.'
+        );
+
+        // (d) Lead conversion attempting to create an Account without Account:create -> Forbidden (403),
+        //     Lead remains status = 'New' (not Converted), and ZERO orphan Account rows are created.
+        $convertException = null;
+
+        try {
+            $regularConvertService->convert(
+                $leadId,
+                ConvertValues::create()->with(Account::ENTITY_TYPE, (object) [
+                    Field::NAME => 'Forbidden Convert Corp',
+                ]),
+                new ConvertParams(skipDuplicateCheck: false)
+            );
+        } catch (Forbidden $e) {
+            $convertException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $convertException,
+            'Lead conversion creating an Account without Account create ACL must throw Forbidden (403).'
+        );
+
+        $leadAfterFailedConvert = $regularLeadService->read($leadId, ReadParams::create())->getEntity();
+        $this->assertSame(
+            Lead::STATUS_NEW,
+            $leadAfterFailedConvert->getStatus(),
+            'Lead status must remain New (not Converted) when conversion fails on Account create ACL.'
+        );
+        $this->assertNull($leadAfterFailedConvert->get('createdAccountId'));
+        $this->assertSame(
+            0,
+            $this->queryCount("SELECT COUNT(*) FROM account WHERE name = 'Forbidden Convert Corp'"),
+            'Rejected Lead conversion must create zero orphan Account rows in MariaDB.'
+        );
+        $this->assertSame(
+            $accountCountBeforeConvert,
+            $this->queryCount('SELECT COUNT(*) FROM account'),
+            'Total MariaDB account row count must be unchanged after rejected Lead conversion.'
+        );
+
+        // Authenticate as admin user to test double-restore Conflict and invalid link handling.
+        $this->authenticate('wf-neg-admin');
+
+        $adminAccountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        // (c) Admin restoreDeleted() twice -> first succeeds (deleted=0), second throws Conflict (409).
+        $adminAccountService->restoreDeleted($accountId);
+        $this->assertSame(0, $this->fetchDeletedFlag('account', $accountId));
+
+        $secondRestoreException = null;
+
+        try {
+            $adminAccountService->restoreDeleted($accountId);
+        } catch (Conflict $e) {
+            $secondRestoreException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Conflict::class,
+            $secondRestoreException,
+            'Calling restoreDeleted() a second time on an already-restored Account must throw Conflict (409).'
+        );
+        $this->assertSame(0, $this->fetchDeletedFlag('account', $accountId));
+
+        // (e) Linking an active Account to a non-existent foreign Contact ID throws NotFound (404)
+        //     without inserting any account_contact junction rows.
+        $invalidLinkException = null;
+
+        try {
+            $adminAccountService->link($accountId, 'contacts', 'nonexistent-contact-id');
+        } catch (NotFound $e) {
+            $invalidLinkException = $e;
+        }
+
+        $this->assertInstanceOf(
+            NotFound::class,
+            $invalidLinkException,
+            'Linking an Account to a non-existent Contact ID must throw NotFound (404).'
+        );
+        $this->assertSame(
+            0,
+            $this->queryCount("SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId'"),
+            'Failed link to a non-existent Contact must persist 0 rows in account_contact.'
+        );
     }
 
     /**

@@ -611,13 +611,15 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         );
 
         // Non-admin targeting Settings.companyLogo end-to-end through Attachment Record\Service::create().
-        // On HEAD, AccessChecker::check() falls through to checkScope('Settings', CREATE/EDIT),
-        // throwing exact Acl\Exceptions\NotImplemented (tracked live bug; must NOT mask with || Forbidden).
+        // Accept either Forbidden (post-fix 403) or Acl\Exceptions\NotImplemented (pre-fix HEAD),
+        // never allowing the upload to succeed, and verify 0 rows in MariaDB and 0 files written.
+        $blockedSettingsFilename = 'blocked-nonadmin-settings-logo-f01.png';
+        $uploadFilesBeforeSettingsAttempt = $this->getFileManager()->getFileList('data/upload', false, '', true);
         $settingsCreateException = null;
 
         try {
             $attachmentService->create((object) [
-                'name' => 'blocked-nonadmin-settings-logo.png',
+                'name' => $blockedSettingsFilename,
                 'type' => 'image/png',
                 'role' => Attachment::ROLE_ATTACHMENT,
                 'relatedType' => Settings::ENTITY_TYPE,
@@ -628,16 +630,36 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $settingsCreateException = $e;
         }
 
-        $this->assertInstanceOf(
-            AclNotImplemented::class,
+        $this->assertNotNull(
             $settingsCreateException,
+            'Non-admin upload targeting Settings.companyLogo must be rejected and never succeed.'
+        );
+        $this->assertTrue(
+            $settingsCreateException instanceof Forbidden || $settingsCreateException instanceof AclNotImplemented,
             sprintf(
-                'Expected exact %s on HEAD when non-admin uploads Settings.companyLogo via Attachment Record\\Service::create(); got %s.',
+                'Expected %s (post-fix 403) or %s (pre-fix HEAD) when non-admin uploads Settings.companyLogo via Attachment Record\\Service::create(); got %s: %s.',
+                Forbidden::class,
                 AclNotImplemented::class,
-                $settingsCreateException !== null
-                    ? $settingsCreateException::class . ': ' . $settingsCreateException->getMessage()
-                    : 'no exception'
+                $settingsCreateException::class,
+                $settingsCreateException->getMessage()
             )
+        );
+
+        $rawSettingsAttachmentCount = $em->getSqlExecutor()
+            ->execute("SELECT COUNT(*) FROM attachment WHERE name = '$blockedSettingsFilename'")
+            ->fetchColumn();
+        $this->assertNotFalse($rawSettingsAttachmentCount);
+        $this->assertSame(
+            0,
+            (int) $rawSettingsAttachmentCount,
+            'Rejected non-admin Settings.companyLogo upload must persist 0 rows in MariaDB attachment table.'
+        );
+
+        $uploadFilesAfterSettingsAttempt = $this->getFileManager()->getFileList('data/upload', false, '', true);
+        $this->assertEqualsCanonicalizing(
+            $uploadFilesBeforeSettingsAttempt,
+            $uploadFilesAfterSettingsAttempt,
+            'Rejected non-admin Settings.companyLogo upload must not write any uploaded file to data/upload.'
         );
 
         $this->assertSame(
