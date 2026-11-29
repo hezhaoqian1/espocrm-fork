@@ -133,7 +133,7 @@ if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $repoRoot = Get-QaRepoRoot
-$defaults = Get-QaDefaults
+$defaults = Get-QaDefaults -DbPort $DbPort
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $runDir = Join-Path $defaults.RunsRoot "change-verify-$runId"
 New-Item -ItemType Directory -Path $runDir -Force | Out-Null
@@ -325,6 +325,9 @@ function Parse-VcJunitXml {
         $doc = [System.Xml.XmlDocument]::new()
         $doc.XmlResolver = $null
         $doc.LoadXml($rawXml)
+        if ($null -eq $doc.DocumentElement -or $doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
+            throw "Unexpected XML root element '$($doc.DocumentElement.LocalName)'; expected 'testsuites' or 'testsuite'."
+        }
         $cases = @($doc.SelectNodes('//testcase'))
         $total = 0; $passed = 0; $failed = 0; $errors = 0; $skipped = 0; $duration = 0.0
         $failureList = [System.Collections.Generic.List[object]]::new()
@@ -840,11 +843,6 @@ function Resolve-VcImpactMapping {
         elseif ($norm -match 'TargetList') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA TargetList opt-out regression')
         }
-        elseif ($norm -match 'Duplicate|Merger') {
-            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Merge') $norm 'Tools/Merge integration tests')
-            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Actions') $norm 'Actions integration tests')
-            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression')
-        }
         elseif ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj|Meeting|Task|Call|Activities|Calendar)/') {
             $ent = $Matches[1]
             $entDir = if ($ent -eq 'CaseObj') { 'Case' } else { $ent }
@@ -880,9 +878,33 @@ function Resolve-VcImpactMapping {
         elseif ($norm -match '^application/Espo/Core/([A-Za-z0-9_]+)/') {
             $coreSub = $Matches[1]
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot "Core\$coreSub") $norm "Core/$coreSub integration tests")
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $coreSub) $norm "$coreSub integration tests (Core/$coreSub)")
         }
 
-        # 3. Cross-cutting QA regression suites (independent so overlapping source paths trigger all relevant suites)
+        # 3. Cross-cutting QA regression & core integration suites (independent so overlapping source paths trigger all relevant suites)
+        if ($norm -match '^application/Espo/(Core/)?ORM/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests')
+            if ($norm -match '^application/Espo/Core/ORM/') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests')
+            }
+        }
+        if ($norm -match '(^|/)Classes/AclPortal/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (Classes/AclPortal)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Classes/AclPortal)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Classes/AclPortal)')
+        }
+        if ($norm -match '(^|/)Classes/Acl/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Classes/Acl)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Classes/Acl)')
+        }
+        if ($norm -match '(^|/)Core/Console/Commands/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Commands') $norm 'Commands integration tests')
+        }
+        if ($norm -match 'Duplicate|Merger') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Merge') $norm 'Tools/Merge integration tests (cross-cutting)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Actions') $norm 'Actions integration tests (cross-cutting)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (cross-cutting)')
+        }
         if ($norm -match '(^|/)Core/Select/(AccessControl|Text)/') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL & Select access-control regression')
         }
@@ -1830,7 +1852,14 @@ try {
                 -JunitPath $unitJunit `
                 -ExtraPhpArgs $extraPhpArgs
         }
-        $unitOk = ($unitRun.ExitCode -eq 0) -and (-not $unitRun.Parsed.ParseError) -and ($unitRun.Parsed.Failed -eq 0) -and ($unitRun.Parsed.Errors -eq 0) -and ($unitRun.Parsed.Total -gt 0)
+        $unitOk = Test-QaSuiteSummaryPassed `
+            -ExitCode $unitRun.ExitCode `
+            -Total $unitRun.Parsed.Total `
+            -Passed $unitRun.Parsed.Passed `
+            -Failed $unitRun.Parsed.Failed `
+            -Errors $unitRun.Parsed.Errors `
+            -Skipped $unitRun.Parsed.Skipped `
+            -ParseError ([bool]$unitRun.Parsed.ParseError)
         $unitSummary = [PSCustomObject]@{
             Status     = if ($unitOk) { 'PASS' } else { 'FAIL' }
             Total      = $unitRun.Parsed.Total
@@ -1841,7 +1870,7 @@ try {
             ElapsedSec = $unitRun.ElapsedSec
             Failures   = @($unitRun.Parsed.Failures)
         }
-        Write-VcLog "[1/3] Full Unit Suite: $($unitSummary.Status) ($($unitSummary.Passed)/$($unitSummary.Total), failed=$($unitSummary.Failed), errors=$($unitSummary.Errors), time=$($unitSummary.ElapsedSec)s)" $(if ($unitOk) { 'Green' } else { 'Red' })
+        Write-VcLog "[1/3] Full Unit Suite: $($unitSummary.Status) ($($unitSummary.Passed)/$($unitSummary.Total), failed=$($unitSummary.Failed), errors=$($unitSummary.Errors), skipped=$($unitSummary.Skipped), time=$($unitSummary.ElapsedSec)s)" $(if ($unitOk) { 'Green' } else { 'Red' })
     }
 
     # =========================================================================

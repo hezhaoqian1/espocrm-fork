@@ -112,7 +112,7 @@ if (-not [string]::IsNullOrWhiteSpace($OutputJson)) {
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $repoRoot = Get-QaRepoRoot
-$defaults = Get-QaDefaults
+$defaults = Get-QaDefaults -DbPort $DbPort
 $verifyScript = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
 
 if (-not (Test-Path -LiteralPath $verifyScript -PathType Leaf)) {

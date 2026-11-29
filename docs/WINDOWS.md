@@ -493,7 +493,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   - MariaDB / MySQL 集成测试必选：`pdo_mysql`
   - `composer.lock` 传递依赖强要求：`sodium`（`league/oauth2-server` → `lcobucci/jwt`）、`sockets`（`php-amqplib/php-amqplib`，Windows PHP zip 默认注释 `;extension=sockets`）、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`（`phpoffice/phpspreadsheet`、`openspout/openspout`、`maennchen/zipstream-php`、`async-aws/core`、`phpunit/phpunit`、`nikic/php-parser` 等）
   - 附件 MIME 嗅探与 QA 安全回归套件必选：`fileinfo`（Windows 官方 PHP zip 同样默认注释 `;extension=fileinfo`；未启用时 `Attachment\Checker` 会静默跳过真实 MIME 嗅探且 `AttachmentAndSettingsSecurityRegressionTest` 硬失败）
-  - 高精度货币运算与 `BUG-43` 活雷达必选：`bcmath`（Windows 官方 PHP zip 默认内置启用；若未启用或 `bcdiv`/`bcmul` 被禁用，`CalculatorUtil` 会静默退化为浮点运算导致 `BUG-43` B1 无法测出 `4.0E-5` `ValueError`，`check-env.php` 与 `BUG-43` 运行时均主动强检拦截）
+  - 高精度货币运算与 `BUG-43` 活雷达必选：`bcmath`（Windows 官方 PHP zip 默认内置启用；若未启用或 `bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` 任一函数被禁用，`CalculatorUtil` 会静默退化为浮点运算导致精度丢失或 `BUG-43` B1 无法测出 `4.0E-5` `ValueError`，`check-env.php` 与 `BUG-43` 运行时均主动强检拦截）
 - **推荐扩展（1 项，与 `scripts/qa/check-env.php` `$recommendedExtensions` 对齐）**：
   - `intl`
   - 注：`pcntl` / `posix` 仅支持类 Unix 系统，Windows 未启用属正常现象。
@@ -535,7 +535,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   ```
   （若在未改 `php.ini` 的临时环境执行单次 CLI 命令，可传 `-d extension=sodium -d extension=sockets`；注意若 `php.ini` 已启用某扩展，切勿重复传 `-d extension=...`，否则会输出 `PHP Warning: Module "..." is already loaded`。）
 
-上述全部版本、64 位架构、26 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`、`bcmath`）、`bcdiv`/`bcmul` 与 `gd` FreeType/PNG（`imagettftext`/`imagepng`/`IMG_PNG`）能力、1 项推荐扩展、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
+上述全部版本、64 位架构、26 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`、`bcmath`）、`bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` 与 `gd` FreeType/PNG（`imagettftext`/`imagepng`/`IMG_PNG`）能力、1 项推荐扩展、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
 
 ### 5.4 一键验证入口
 

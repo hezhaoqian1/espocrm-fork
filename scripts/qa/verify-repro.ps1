@@ -38,7 +38,7 @@ if ($AllowUnfixedError) {
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $repoRoot = Get-QaRepoRoot
-$defaults = Get-QaDefaults
+$defaults = Get-QaDefaults -DbPort $DbPort
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 
 function Invoke-GitCapture {

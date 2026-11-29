@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.3
+#Requires -Version 7.3
 <#
 .SYNOPSIS
     Self-contained regression & contract test suite for EspoCRM QA harness scripts,
@@ -16,7 +16,12 @@
       T8  (W4-5):    verify-change.ps1 Resolve-VcImpactMapping CRM/Meeting/Case/LinkCheck/UserSecurity coverage
       T9  (W4-6):    verify-change.ps1 non-*Test.php integration support export + repro-bootstrap.php override
       T10 (W4-8):    Tester::shouldSkipFullReset() missing-installPath guard + docs/QA.md -SkipBuild accuracy
-      T11 (W5-1):    check-env.php real bcmath (bcdiv) + GD FreeType (imagettftext) capability enforcement
+      T11 (W5-1/W6/W7): check-env.php real bcmath (bcadd/bcsub/bcmul/bcdiv/bccomp) + GD FreeType/PNG enforcement
+      T12 (W7-1):       Skipped-test vacuous PASS rejection in generate-report.ps1, run-regression.ps1 & verify-change.ps1
+      T13 (W7-2):       Port-scoped MariaDB data/tmp/init dirs in common.ps1 + callers & http-smoke.ps1 port-scoped smokeDir
+      T14 (W7-4):       MultiProcessConcurrentWriteRegressionTest PSR-4 ConcurrentWorker resolution under TargetRef overlay
+      T15 (W7-5):       http-smoke.ps1 negative auth/ACL response body non-leakage & S4a DB non-persistence check
+      T16 (W7-6):       verify-change.ps1 Parse-VcJunitXml XML root-element validation (rejects non-JUnit XML)
 #>
 [CmdletBinding()]
 param(
@@ -252,9 +257,10 @@ try {
         $phpExecOk = ($phpExit -eq 0) -and ($null -ne $phpParsed) -and ([bool]$phpParsed.ok)
 
         $prevNative2 = $PSNativeCommandUseErrorActionPreference
+        $pwshExe = (Get-Process -Id $PID).Path
         try {
             $PSNativeCommandUseErrorActionPreference = $false
-            $ps1Out = @(& pwsh -NoProfile -File $checkEnvPs1Path -Json -PhpBin $toolchain.PhpBin 2>&1)
+            $ps1Out = @(& $pwshExe -NoProfile -File $checkEnvPs1Path -Json -PhpBin $toolchain.PhpBin 2>&1)
             $ps1Exit = $LASTEXITCODE
         }
         finally {
@@ -274,12 +280,20 @@ try {
         if ($null -eq $prevQaDbPwd) { Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue } else { $env:ESPO_QA_DB_PASSWORD = $prevQaDbPwd }
     }
 
-    $ok = $astClearBeforePhp -and $astRestoresInFinally -and $ps1PassesNoPwdFlag -and $phpHandlesNoPwdFlag -and $phpExecOk -and $ps1ExecOk -and $envRestoredOk
+    # W7-7: ensure test-qa-harness.ps1 invokes current PowerShell executable rather than bare 'pwsh' on PATH
+    $selfAst = Parse-PowerShellAst -ScriptPath $PSCommandPath
+    $barePwshCalls = @($selfAst.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ieq 'pwsh'
+    }, $true))
+    $noBarePwsh = ($barePwshCalls.Count -eq 0)
+
+    $ok = $astClearBeforePhp -and $astRestoresInFinally -and $ps1PassesNoPwdFlag -and $phpHandlesNoPwdFlag -and $phpExecOk -and $ps1ExecOk -and $envRestoredOk -and $noBarePwsh
     Add-HarnessTestResult `
         -Id 'T2-M7' `
         -Name 'check-env.ps1/php real MYSQL_PWD isolation & AST ordering' `
         -Passed $ok `
-        -Detail "astClearBeforePhp=$astClearBeforePhp, astFinallyRestores=$astRestoresInFinally, flagParity=$($ps1PassesNoPwdFlag -and $phpHandlesNoPwdFlag), phpExec=$phpExecOk, ps1Exec=$ps1ExecOk"
+        -Detail "astClearBeforePhp=$astClearBeforePhp, astFinallyRestores=$astRestoresInFinally, flagParity=$($ps1PassesNoPwdFlag -and $phpHandlesNoPwdFlag), phpExec=$phpExecOk, ps1Exec=$ps1ExecOk, noBarePwsh=$noBarePwsh"
 }
 catch {
     Add-HarnessTestResult -Id 'T2-M7' -Name 'check-env.ps1/php real MYSQL_PWD isolation & AST ordering' -Passed $false -Detail $_.Exception.Message
@@ -350,6 +364,30 @@ try {
         @{
             Changed = @('application/Espo/Classes/FieldValidators/LinkMultipleType.php')
             MustContain = @('Record\FieldValidationTest.php')
+        },
+        @{
+            Changed = @('application/Espo/ORM/Mapper/BaseMapper.php')
+            MustContain = @('ORM\MapperTest.php', 'ORM\EntityManagerTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Core/ORM/EntityManager.php')
+            MustContain = @('ORM\EntityManagerTest.php', 'ORM\MapperTest.php', 'Core\ORM\CoreEntityTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Core/Webhook/Queue.php')
+            MustContain = @('Webhook\ProcessingTest.php', 'Webhook\AclTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Modules/Crm/Classes/AclPortal/Case/AccessChecker.php')
+            MustContain = @('Portal\AclTest.php', 'Core\Acl\AclTest.php', 'AclPermissionRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Core/Record/Exceptions/DuplicateConflict.php')
+            MustContain = @('DuplicateMergeRegressionTest.php', 'Tools\Merge\MergeTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Core/Console/Commands/AclCheck.php')
+            MustContain = @('Commands\AppCheckTest.php')
         }
     )
 
@@ -431,7 +469,7 @@ try {
     $vrPath = Join-Path $PSScriptRoot 'verify-repro.ps1'
     $vrAst = Parse-PowerShellAst -ScriptPath $vrPath
 
-    # 1. Verify $envKeysToSave assignment AST contains all 3 env var names as string literals.
+    # 1. Verify $envKeysToSave assignment AST contains all 5 env var names as string literals.
     $saveAssign = $vrAst.FindAll({
         param($n)
         $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
@@ -506,7 +544,7 @@ try {
         -Detail "hasSaveKeys=$hasSaveKeys, astClearBeforeDbAndPhpUnit=$astClearOrderOk, astFinallyRestores=$astFinallyRestoresOk, vcParallelClearsAppOverride=$vcParallelClearsAppOverride"
 }
 catch {
-    Add-HarnessTestResult -Id 'T5-M6' -Name 'verify-repro.ps1 AST env isolation & restore ordering' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T5-M6' -Name 'verify-repro.ps1 & verify-change.ps1 AST env isolation & restore ordering' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------
@@ -899,28 +937,291 @@ try {
 
     $normRes = & $invokeCheckEnvJson @()
     $noBcRes = & $invokeCheckEnvJson @('-d', 'disable_functions=bcdiv')
+    $noBcFullRes = & $invokeCheckEnvJson @('-d', 'disable_functions=bcadd,bcsub,bccomp')
     $noFtRes = & $invokeCheckEnvJson @('-d', 'disable_functions=imagettftext')
     $noPngRes = & $invokeCheckEnvJson @('-d', 'disable_functions=imagepng')
 
     $normCap = @($normRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
     $noBcCap = @($noBcRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $noBcFullCap = @($noBcFullRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
     $noFtCap = @($noFtRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
     $noPngCap = @($noPngRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
 
     $normOk = ($normRes.ExitCode -eq 0) -and [bool]$normRes.Json.ok -and ($null -ne $normCap) -and ($normCap.status -eq 'PASS')
     $noBcFailed = ($noBcRes.ExitCode -ne 0) -and (-not [bool]$noBcRes.Json.ok) -and ($null -ne $noBcCap) -and ($noBcCap.status -eq 'FAIL') -and ($noBcCap.value -match 'bcdiv')
+    $noBcFullFailed = ($noBcFullRes.ExitCode -ne 0) -and (-not [bool]$noBcFullRes.Json.ok) -and ($null -ne $noBcFullCap) -and ($noBcFullCap.status -eq 'FAIL') -and ($noBcFullCap.value -match 'bcadd') -and ($noBcFullCap.value -match 'bcsub') -and ($noBcFullCap.value -match 'bccomp')
     $noFtFailed = ($noFtRes.ExitCode -ne 0) -and (-not [bool]$noFtRes.Json.ok) -and ($null -ne $noFtCap) -and ($noFtCap.status -eq 'FAIL') -and ($noFtCap.value -match 'imagettftext')
     $noPngFailed = ($noPngRes.ExitCode -ne 0) -and (-not [bool]$noPngRes.Json.ok) -and ($null -ne $noPngCap) -and ($noPngCap.status -eq 'FAIL') -and ($noPngCap.value -match 'imagepng')
 
-    $ok = $normOk -and $noBcFailed -and $noFtFailed -and $noPngFailed
+    $ok = $normOk -and $noBcFailed -and $noBcFullFailed -and $noFtFailed -and $noPngFailed
     Add-HarnessTestResult `
         -Id 'T11-W5-1' `
-        -Name 'check-env.php real bcdiv + GD FreeType/PNG capability enforcement' `
+        -Name 'check-env.php real bcmath (5 funcs) + GD FreeType/PNG capability enforcement' `
         -Passed $ok `
-        -Detail "normalOk=$normOk, disabledBcdivFails=$noBcFailed, disabledImagettftextFails=$noFtFailed, disabledImagepngFails=$noPngFailed"
+        -Detail "normalOk=$normOk, disabledBcdivFails=$noBcFailed, disabledBcaddSubCompFails=$noBcFullFailed, disabledImagettftextFails=$noFtFailed, disabledImagepngFails=$noPngFailed"
 }
 catch {
-    Add-HarnessTestResult -Id 'T11-W5-1' -Name 'check-env.php real bcdiv + GD FreeType/PNG capability enforcement' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T11-W5-1' -Name 'check-env.php real bcmath (5 funcs) + GD FreeType/PNG capability enforcement' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T12 (W7-1): Skipped-test vacuous PASS rejection (generate-report, run-regression, verify-change)
+# ---------------------------------------------------------------------------
+try {
+    $t12Dir = Join-Path $tmpRoot ("qa-harness-t12-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t12Dir -Force | Out-Null
+    try {
+        $allSkipXml = Join-Path $t12Dir 'all-skipped.xml'
+        $partSkipXml = Join-Path $t12Dir 'part-skipped.xml'
+        $allSkipMd = Join-Path $t12Dir 'all-skipped.md'
+        $partSkipMd = Join-Path $t12Dir 'part-skipped.md'
+        @'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="all-skip" tests="2" assertions="0" errors="0" failures="0" skipped="2" time="0.01"><testcase classname="T" name="testA" time="0.005"><skipped message="env missing"/></testcase><testcase classname="T" name="testB" time="0.005"><skipped message="env missing"/></testcase></testsuite></testsuites>
+'@ | Set-Content -LiteralPath $allSkipXml -Encoding UTF8
+        @'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites><testsuite name="part-skip" tests="2" assertions="1" errors="0" failures="0" skipped="1" time="0.01"><testcase classname="T" name="testA" assertions="1" time="0.005"/><testcase classname="T" name="testB" time="0.005"><skipped message="env missing"/></testcase></testsuite></testsuites>
+'@ | Set-Content -LiteralPath $partSkipXml -Encoding UTF8
+
+        $genReportPath = Join-Path $PSScriptRoot 'generate-report.ps1'
+        & $genReportPath -JunitFiles @($allSkipXml) -OutputPath $allSkipMd | Out-Null
+        & $genReportPath -JunitFiles @($partSkipXml) -OutputPath $partSkipMd | Out-Null
+        $allSkipReport = Get-Content -LiteralPath $allSkipMd -Raw -Encoding UTF8
+        $partSkipReport = Get-Content -LiteralPath $partSkipMd -Raw -Encoding UTF8
+
+        $repAllSkipFails = ($allSkipReport -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($allSkipReport -match '\|\s*all-skip\s*\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|\s*FAIL\s*\|')
+        $repPartSkipFails = ($partSkipReport -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($partSkipReport -match '\|\s*part-skip\s*\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|[^|]+\|\s*FAIL\s*\|')
+
+        $hasGateHelper = $null -ne (Get-Command -Name 'Test-QaSuiteSummaryPassed' -ErrorAction SilentlyContinue)
+        $gateHelperOk = $false
+        if ($hasGateHelper) {
+            $gAllSkip = Test-QaSuiteSummaryPassed -ExitCode 0 -Total 2 -Passed 0 -Failed 0 -Errors 0 -Skipped 2 -ParseError $false
+            $gPartSkip = Test-QaSuiteSummaryPassed -ExitCode 0 -Total 2 -Passed 1 -Failed 0 -Errors 0 -Skipped 1 -ParseError $false
+            $gClean = Test-QaSuiteSummaryPassed -ExitCode 0 -Total 2 -Passed 2 -Failed 0 -Errors 0 -Skipped 0 -ParseError $false
+            $gateHelperOk = (-not $gAllSkip) -and (-not $gPartSkip) -and $gClean
+        }
+
+        $rrSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
+        $vcSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
+        $rrWired = ([regex]::Matches($rrSrc, 'Test-QaSuiteSummaryPassed').Count -ge 3)
+        $vcUnitWired = ($vcSrc -match '\$unitOk\s*=\s*Test-QaSuiteSummaryPassed')
+
+        $ok = $repAllSkipFails -and $repPartSkipFails -and $gateHelperOk -and $rrWired -and $vcUnitWired
+        Add-HarnessTestResult `
+            -Id 'T12-W7-1' `
+            -Name 'Skipped-test vacuous PASS rejection across generate-report, run-regression & verify-change' `
+            -Passed $ok `
+            -Detail "repAllSkipFails=$repAllSkipFails, repPartSkipFails=$repPartSkipFails, gateHelperOk=$gateHelperOk, rrWired=$rrWired, vcUnitWired=$vcUnitWired"
+    }
+    finally {
+        Remove-Item -LiteralPath $t12Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T12-W7-1' -Name 'Skipped-test vacuous PASS rejection across generate-report, run-regression & verify-change' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T13 (W7-2): Port-scoped MariaDB data/tmp/init dirs & http-smoke.ps1 port-scoped smokeDir
+# ---------------------------------------------------------------------------
+try {
+    $defCmd = Get-Command -Name 'Get-QaDefaults' -ErrorAction Stop
+    $hasDbPortParam = $defCmd.Parameters.ContainsKey('DbPort')
+    $portIsolationOk = $false
+    if ($hasDbPortParam) {
+        $d3307 = Get-QaDefaults -DbPort 3307
+        $d3308 = Get-QaDefaults -DbPort 3308
+        $portIsolationOk = ($d3307.MariaDbDataDir -like '*espocrm-qa-mariadb-data') `
+            -and ($d3308.MariaDbDataDir -like '*espocrm-qa-mariadb-data-3308') `
+            -and ($d3307.MariaDbTmpDir -ne $d3308.MariaDbTmpDir) `
+            -and ($d3308.MariaDbTmpDir -like '*espocrm-qa-mariadb-tmp-3308')
+    }
+
+    $startDbAst = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'common.ps1') -FunctionName 'Start-QaMariaDb'
+    $startDbPortInitLog = ($null -ne $startDbAst) -and ($startDbAst.Extent.Text -match 'espocrm-qa-mariadb-\$Port-init\.log') -and ($startDbAst.Extent.Text -match 'Get-QaDefaults\s+-DbPort\s+\$Port')
+
+    $callersMissingPort = [System.Collections.Generic.List[string]]::new()
+    foreach ($scriptName in @('run-regression.ps1', 'http-smoke.ps1', 'verify-change.ps1', 'verify-repro.ps1', 'run-live-repros.ps1')) {
+        $src = Get-Content -LiteralPath (Join-Path $PSScriptRoot $scriptName) -Raw -Encoding UTF8
+        if ($src -notmatch 'Get-QaDefaults\s+-DbPort\s+\$DbPort') {
+            $callersMissingPort.Add($scriptName)
+        }
+    }
+    $httpSmokeSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'http-smoke.ps1') -Raw -Encoding UTF8
+    $smokeDirPortScoped = $httpSmokeSrc -match 'espocrm-qa-http-smoke-\$HttpPort'
+    $legacyInitLogRefs = [System.Collections.Generic.List[string]]::new()
+    foreach ($psFile in (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File)) {
+        if ($psFile.Name -ieq 'test-qa-harness.ps1') { continue }
+        $psContent = Get-Content -LiteralPath $psFile.FullName -Raw -Encoding UTF8
+        if ($psContent -match 'espocrm-qa-mariadb-init\.log') {
+            $legacyInitLogRefs.Add($psFile.Name)
+        }
+    }
+
+    $ok = $hasDbPortParam -and $portIsolationOk -and $startDbPortInitLog -and ($callersMissingPort.Count -eq 0) -and $smokeDirPortScoped -and ($legacyInitLogRefs.Count -eq 0)
+    Add-HarnessTestResult `
+        -Id 'T13-W7-2' `
+        -Name 'Port-scoped MariaDB data/tmp/init dirs & http-smoke.ps1 smokeDir isolation' `
+        -Passed $ok `
+        -Detail "hasDbPortParam=$hasDbPortParam, portIsolationOk=$portIsolationOk, startDbPortInitLog=$startDbPortInitLog, missingCallers=[$($callersMissingPort -join ', ')], smokeDirPortScoped=$smokeDirPortScoped, legacyInitLogRefs=[$($legacyInitLogRefs -join ', ')]"
+}
+catch {
+    Add-HarnessTestResult -Id 'T13-W7-2' -Name 'Port-scoped MariaDB data/tmp/init dirs & http-smoke.ps1 smokeDir isolation' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T14 (W7-4): MultiProcessConcurrentWriteRegressionTest PSR-4 ConcurrentWorker resolution
+# ---------------------------------------------------------------------------
+try {
+    $t14Dir = Join-Path $tmpRoot ("qa-harness-t14-" + [guid]::NewGuid().ToString('N'))
+    $exportedTestDir = Join-Path $t14Dir 'target-tests\tests\integration\Espo\QaRegression'
+    $overrideIntegDir = Join-Path $t14Dir 'override-integ'
+    $overrideWorkerDir = Join-Path $overrideIntegDir 'testClasses\Qa'
+    New-Item -ItemType Directory -Path $exportedTestDir, $overrideWorkerDir -Force | Out-Null
+    try {
+        $origTestPath = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\MultiProcessConcurrentWriteRegressionTest.php'
+        $exportedTestPath = Join-Path $exportedTestDir 'MultiProcessConcurrentWriteRegressionTest.php'
+        Copy-Item -LiteralPath $origTestPath -Destination $exportedTestPath -Force
+
+        $overrideWorkerPath = Join-Path $overrideWorkerDir 'ConcurrentWorker.php'
+        @'
+<?php
+declare(strict_types=1);
+namespace tests\integration\testClasses\Qa;
+final class ConcurrentWorker {}
+'@ | Set-Content -LiteralPath $overrideWorkerPath -Encoding UTF8
+
+        $probePhp = Join-Path $t14Dir 'probe-w7-4.php'
+        @'
+<?php
+declare(strict_types=1);
+require $argv[1];
+require $argv[2];
+$cls = \tests\integration\Espo\QaRegression\MultiProcessConcurrentWriteRegressionTest::class;
+if (!method_exists($cls, 'resolveWorkerScriptPath')) {
+    echo json_encode(['hasMethod' => false, 'path' => null]);
+    exit(0);
+}
+echo json_encode(['hasMethod' => true, 'path' => $cls::resolveWorkerScriptPath()]);
+'@ | Set-Content -LiteralPath $probePhp -Encoding UTF8
+
+        $bootstrapPath = Join-Path $PSScriptRoot 'repro-bootstrap.php'
+        $expectedRepoWorker = (Resolve-Path (Join-Path $repoRoot 'tests\integration\testClasses\Qa\ConcurrentWorker.php')).Path
+        $expectedOverrideWorker = (Resolve-Path $overrideWorkerPath).Path
+
+        $prevIntegEnv = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', 'Process')
+        $prevNative = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            Remove-Item Env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR -ErrorAction SilentlyContinue
+            $outRepo = (@(& $toolchain.PhpBin $probePhp $bootstrapPath $exportedTestPath 2>&1) -join "`n").Trim()
+            $codeRepo = $LASTEXITCODE
+
+            $env:ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR = $overrideIntegDir
+            $outOver = (@(& $toolchain.PhpBin $probePhp $bootstrapPath $exportedTestPath 2>&1) -join "`n").Trim()
+            $codeOver = $LASTEXITCODE
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', $prevIntegEnv, 'Process')
+            $PSNativeCommandUseErrorActionPreference = $prevNative
+        }
+
+        $resRepo = if ($codeRepo -eq 0) { $outRepo | ConvertFrom-Json } else { $null }
+        $resOver = if ($codeOver -eq 0) { $outOver | ConvertFrom-Json } else { $null }
+
+        $repoResolvedOk = ($null -ne $resRepo) -and [bool]$resRepo.hasMethod -and ([string]$resRepo.path -ieq $expectedRepoWorker)
+        $overrideResolvedOk = ($null -ne $resOver) -and [bool]$resOver.hasMethod -and ([string]$resOver.path -ieq $expectedOverrideWorker)
+
+        $gotRepoPath = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['path']) { [string]$resRepo.path } else { "<exit=$codeRepo>" }
+        $gotOverPath = if ($null -ne $resOver -and $null -ne $resOver.PSObject.Properties['path']) { [string]$resOver.path } else { "<exit=$codeOver>" }
+        $ok = $repoResolvedOk -and $overrideResolvedOk
+        Add-HarnessTestResult `
+            -Id 'T14-W7-4' `
+            -Name 'MultiProcessConcurrentWriteRegressionTest PSR-4 ConcurrentWorker overlay resolution' `
+            -Passed $ok `
+            -Detail "repoResolvedOk=$repoResolvedOk (got=$gotRepoPath), overrideResolvedOk=$overrideResolvedOk (got=$gotOverPath)"
+    }
+    finally {
+        Remove-Item -LiteralPath $t14Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T14-W7-4' -Name 'MultiProcessConcurrentWriteRegressionTest PSR-4 ConcurrentWorker overlay resolution' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T15 (W7-5): http-smoke.ps1 negative auth/ACL body non-leakage & S4a DB non-persistence
+# ---------------------------------------------------------------------------
+try {
+    $httpSmokePath = Join-Path $PSScriptRoot 'http-smoke.ps1'
+    $fnAst = Get-AstFunctionDefinition -ScriptPath $httpSmokePath -FunctionName 'Test-QaSmokeDeniedResponse'
+    $helperOk = $false
+    if ($null -ne $fnAst) {
+        Invoke-Expression $fnAst.Extent.Text
+        $r401Leak = Test-QaSmokeDeniedResponse -Response ([PSCustomObject]@{ StatusCode = 401; Body = '{"user":{"userName":"admin"},"token":"secret"}' }) -ExpectedStatus 401 -ForbiddenPatterns @('"userName"\s*:', '"token"\s*:')
+        $r401Clean = Test-QaSmokeDeniedResponse -Response ([PSCustomObject]@{ StatusCode = 401; Body = '' }) -ExpectedStatus 401 -ForbiddenPatterns @('"userName"\s*:', '"token"\s*:')
+        $r403Leak = Test-QaSmokeDeniedResponse -Response ([PSCustomObject]@{ StatusCode = 403; Body = '{"id":"leaked-id","name":"Admin Owned Smoke"}' }) -ExpectedStatus 403 -ForbiddenLiterals @('Admin Owned Smoke', 'leaked-id')
+        $r403Clean = Test-QaSmokeDeniedResponse -Response ([PSCustomObject]@{ StatusCode = 403; Body = '{"message":"Forbidden"}' }) -ExpectedStatus 403 -ForbiddenLiterals @('Admin Owned Smoke', 'leaked-id')
+        $helperOk = (-not $r401Leak.Passed) -and $r401Clean.Passed -and (-not $r403Leak.Passed) -and $r403Clean.Passed
+    }
+
+    $httpSmokeAst = Parse-PowerShellAst -ScriptPath $httpSmokePath
+    $wiredCalls = @($httpSmokeAst.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-QaSmokeDeniedResponse'
+    }, $true))
+    $wiredCount = $wiredCalls.Count
+    $httpSmokeSrc = Get-Content -LiteralPath $httpSmokePath -Raw -Encoding UTF8
+    $hasS4aVerify = ($httpSmokeSrc -match 'S4a-verify') -and ($httpSmokeSrc -match 'Forbidden%20Acct')
+
+    $ok = ($null -ne $fnAst) -and $helperOk -and ($wiredCount -ge 7) -and $hasS4aVerify
+    Add-HarnessTestResult `
+        -Id 'T15-W7-5' `
+        -Name 'http-smoke.ps1 negative auth/ACL body non-leakage & S4a DB non-persistence' `
+        -Passed $ok `
+        -Detail "hasHelper=$($null -ne $fnAst), helperOk=$helperOk, wiredChecks=$wiredCount, hasS4aVerify=$hasS4aVerify"
+}
+catch {
+    Add-HarnessTestResult -Id 'T15-W7-5' -Name 'http-smoke.ps1 negative auth/ACL body non-leakage & S4a DB non-persistence' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T16 (W7-6): verify-change.ps1 Parse-VcJunitXml XML root-element validation
+# ---------------------------------------------------------------------------
+try {
+    $t16Dir = Join-Path $tmpRoot ("qa-harness-t16-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t16Dir -Force | Out-Null
+    try {
+        $vcPath = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $parseFnAst = Get-AstFunctionDefinition -ScriptPath $vcPath -FunctionName 'Parse-VcJunitXml'
+        if ($null -eq $parseFnAst) { throw 'Parse-VcJunitXml not found.' }
+        Invoke-Expression $parseFnAst.Extent.Text
+
+        $badErrXml = Join-Path $t16Dir 'bad-error.xml'
+        $badHtmlXml = Join-Path $t16Dir 'bad-html.xml'
+        $goodXml = Join-Path $t16Dir 'good.xml'
+        '<error><msg>crash</msg></error>' | Set-Content -LiteralPath $badErrXml -Encoding UTF8
+        '<html><body><testcase classname="Fake" name="testX"><failure>boom</failure></testcase></body></html>' | Set-Content -LiteralPath $badHtmlXml -Encoding UTF8
+        '<testsuites><testsuite name="ok" tests="1"><testcase classname="T" name="testOk"/></testsuite></testsuites>' | Set-Content -LiteralPath $goodXml -Encoding UTF8
+
+        $rBadErr = Parse-VcJunitXml -Path $badErrXml
+        $rBadHtml = Parse-VcJunitXml -Path $badHtmlXml
+        $rGood = Parse-VcJunitXml -Path $goodXml
+
+        $ok = [bool]$rBadErr.ParseError -and [bool]$rBadHtml.ParseError -and (-not [bool]$rGood.ParseError) -and ($rGood.Total -eq 1)
+        Add-HarnessTestResult `
+            -Id 'T16-W7-6' `
+            -Name 'verify-change.ps1 Parse-VcJunitXml XML root-element validation' `
+            -Passed $ok `
+            -Detail "badErrParseError=$($rBadErr.ParseError), badHtmlParseError=$($rBadHtml.ParseError), goodParseError=$($rGood.ParseError) (total=$($rGood.Total))"
+    }
+    finally {
+        Remove-Item -LiteralPath $t16Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T16-W7-6' -Name 'verify-change.ps1 Parse-VcJunitXml XML root-element validation' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

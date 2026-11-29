@@ -265,7 +265,7 @@ foreach ($junitFile in @($JunitFiles)) {
                 $suiteTime = ($bucket | Measure-Object -Property Time -Sum).Sum
             }
 
-            $suiteStatus = if ($failed -gt 0 -or $errors -gt 0) { 'FAIL' } elseif ($total -eq 0) { 'EMPTY' } else { 'PASS' }
+            $suiteStatus = if ($failed -gt 0 -or $errors -gt 0 -or $skipped -gt 0 -or ($total -gt 0 -and $passed -eq 0)) { 'FAIL' } elseif ($total -eq 0) { 'EMPTY' } else { 'PASS' }
 
             $suites.Add([PSCustomObject]@{
                 Name    = $suiteName
@@ -294,7 +294,7 @@ $totalTime = if ($suites.Count -gt 0) { [double](($suites | Measure-Object -Prop
 $overallStatus = if (-not [string]::IsNullOrWhiteSpace($OverallStatusOverride)) {
     $OverallStatusOverride
 }
-elseif ($parseErrors.Count -gt 0 -or $totalFailed -gt 0 -or $totalErrors -gt 0) {
+elseif ($parseErrors.Count -gt 0 -or $totalFailed -gt 0 -or $totalErrors -gt 0 -or $totalSkipped -gt 0 -or ($totalCases -gt 0 -and $totalPassed -eq 0)) {
     'FAIL'
 }
 elseif ($totalCases -eq 0) {

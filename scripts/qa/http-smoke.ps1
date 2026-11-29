@@ -25,17 +25,59 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $repoRoot = Get-QaRepoRoot
-$defaults = Get-QaDefaults
+$defaults = Get-QaDefaults -DbPort $DbPort
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $startedAt = Get-Date
 $totalStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
 $isSelfHosted = [string]::IsNullOrWhiteSpace($BaseUrl)
-$smokeDir = Join-Path $defaults.TmpRoot 'espocrm-qa-http-smoke'
+$smokeDir = Join-Path $defaults.TmpRoot $(if ($HttpPort -eq 8081) { 'espocrm-qa-http-smoke' } else { "espocrm-qa-http-smoke-$HttpPort" })
 $runLogDir = Join-Path $defaults.RunsRoot "http-smoke-$runId"
 $consoleLogPath = ''
 $srvStdout = ''
 $srvStderr = ''
+
+function Test-QaSmokeDeniedResponse {
+    param(
+        [Parameter(Mandatory = $true)]$Response,
+        [Parameter(Mandatory = $true)][int]$ExpectedStatus,
+        [string[]]$ForbiddenPatterns = @(),
+        [string[]]$ForbiddenLiterals = @(),
+        [string]$SuccessMessage = ''
+    )
+
+    if ([int]$Response.StatusCode -ne $ExpectedStatus) {
+        return [PSCustomObject]@{
+            Passed = $false
+            Detail = "Expected $ExpectedStatus, got $($Response.StatusCode)"
+        }
+    }
+
+    $bodyStr = if ($null -eq $Response.Body) { '' } else { [string]$Response.Body }
+    foreach ($pattern in @($ForbiddenPatterns)) {
+        if ([string]::IsNullOrWhiteSpace($pattern)) { continue }
+        if ($bodyStr -match $pattern) {
+            return [PSCustomObject]@{
+                Passed = $false
+                Detail = "HTTP $ExpectedStatus response leaked forbidden pattern '$pattern'"
+            }
+        }
+    }
+    foreach ($lit in @($ForbiddenLiterals)) {
+        if ([string]::IsNullOrWhiteSpace($lit)) { continue }
+        if ($bodyStr.Contains($lit, [System.StringComparison]::OrdinalIgnoreCase)) {
+            return [PSCustomObject]@{
+                Passed = $false
+                Detail = "HTTP $ExpectedStatus response leaked forbidden literal '$lit'"
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Passed = $true
+        Detail = if ([string]::IsNullOrWhiteSpace($SuccessMessage)) { "Rejected with HTTP $ExpectedStatus and no sensitive body leakage" } else { $SuccessMessage }
+    }
+}
 
 function Write-QaSmokeLog {
     param(
@@ -842,11 +884,11 @@ try {
         -ExpectedStatus '401' `
         -Assert {
             param($r)
-            $ok = ($r.StatusCode -eq 401)
-            return [PSCustomObject]@{
-                Passed = $ok
-                Detail = if ($ok) { 'Unauthenticated request rejected with 401' } else { "Expected 401, got $($r.StatusCode)" }
-            }
+            return Test-QaSmokeDeniedResponse `
+                -Response $r `
+                -ExpectedStatus 401 `
+                -ForbiddenPatterns @('"userName"\s*:', '"token"\s*:', '"acl"\s*:') `
+                -SuccessMessage 'Unauthenticated request rejected with 401 (no user/token body leak)'
         }
 
     $null = Invoke-QaSmokeCheck `
@@ -863,11 +905,11 @@ try {
         } `
         -Assert {
             param($r)
-            $ok = ($r.StatusCode -eq 401)
-            return [PSCustomObject]@{
-                Passed = $ok
-                Detail = if ($ok) { 'Wrong Basic password rejected with 401' } else { "Expected 401, got $($r.StatusCode)" }
-            }
+            return Test-QaSmokeDeniedResponse `
+                -Response $r `
+                -ExpectedStatus 401 `
+                -ForbiddenPatterns @('"userName"\s*:', '"token"\s*:', '"acl"\s*:') `
+                -SuccessMessage 'Wrong Basic password rejected with 401 (no user/token body leak)'
         }
 
     # Explicitly omit Espo-Authorization-Create-Token-Secret so token is stateless for Scenario 6.
@@ -1312,6 +1354,7 @@ try {
 
     if ([string]::IsNullOrWhiteSpace($lowUserId)) {
         Add-QaCheckRecord -Id 'S4a' -Scenario $s4Name -Name 'POST /api/v1/Account (low-priv -> 403)' -Method 'POST' -Path '/api/v1/Account' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+        Add-QaCheckRecord -Id 'S4a-verify' -Scenario $s4Name -Name 'GET /api/v1/Account?name=Forbidden Acct (verify denied POST did not persist)' -Method 'GET' -Path '/api/v1/Account' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
         Add-QaCheckRecord -Id 'S4b' -Scenario $s4Name -Name 'GET /api/v1/Role (low-priv -> 403)' -Method 'GET' -Path '/api/v1/Role' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
         Add-QaCheckRecord -Id 'S4c' -Scenario $s4Name -Name 'GET /api/v1/Account/{adminAcctId} (low-priv -> 403)' -Method 'GET' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
         Add-QaCheckRecord -Id 'S4d' -Scenario $s4Name -Name 'GET /api/v1/Account/{deletedAcctId} (low-priv -> 404)' -Method 'GET' -Path '/api/v1/Account/{deletedAcctId}' -ExpectedStatus '404' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
@@ -1336,10 +1379,33 @@ try {
             -Body ([ordered]@{ name = 'Forbidden Acct' }) `
             -Assert {
                 param($r)
-                $ok = ($r.StatusCode -eq 403)
+                return Test-QaSmokeDeniedResponse `
+                    -Response $r `
+                    -ExpectedStatus 403 `
+                    -ForbiddenPatterns @('"id"\s*:') `
+                    -ForbiddenLiterals @('Forbidden Acct') `
+                    -SuccessMessage 'Low-priv Account create denied with 403 (no record id/name leak)'
+            }
+
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S4a-verify' `
+            -Scenario $s4Name `
+            -Name 'GET /api/v1/Account?name=Forbidden Acct (verify denied POST did not persist)' `
+            -Method 'GET' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path '/api/v1/Account?where[0][type]=equals&where[0][attribute]=name&where[0][value]=Forbidden%20Acct' `
+            -ExpectedStatus '200' `
+            -Headers $adminHeaders `
+            -Assert {
+                param($r)
+                if ($r.StatusCode -ne 200) {
+                    return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode)" }
+                }
+                $totalVal = Get-QaJsonProperty -Object $r.Json -Name 'total'
+                $ok = ($null -ne $totalVal) -and ([int]$totalVal -eq 0)
                 return [PSCustomObject]@{
                     Passed = $ok
-                    Detail = if ($ok) { 'Low-priv Account create denied with 403' } else { "Expected 403, got $($r.StatusCode)" }
+                    Detail = if ($ok) { 'Verified 0 Forbidden Acct records persisted in DB' } else { "Expected total=0 for Forbidden Acct, got total=$totalVal" }
                 }
             }
 
@@ -1354,11 +1420,12 @@ try {
             -Headers $lowHeaders `
             -Assert {
                 param($r)
-                $ok = ($r.StatusCode -eq 403)
-                return [PSCustomObject]@{
-                    Passed = $ok
-                    Detail = if ($ok) { 'Low-priv Role listing denied with 403' } else { "Expected 403, got $($r.StatusCode)" }
-                }
+                return Test-QaSmokeDeniedResponse `
+                    -Response $r `
+                    -ExpectedStatus 403 `
+                    -ForbiddenPatterns @('"list"\s*:', '"total"\s*:') `
+                    -ForbiddenLiterals @($roleId) `
+                    -SuccessMessage 'Low-priv Role listing denied with 403 (no list/role body leak)'
             }
 
         if ([string]::IsNullOrWhiteSpace($adminAcctId)) {
@@ -1376,11 +1443,12 @@ try {
                 -Headers $lowHeaders `
                 -Assert {
                     param($r)
-                    $ok = ($r.StatusCode -eq 403)
-                    return [PSCustomObject]@{
-                        Passed = $ok
-                        Detail = if ($ok) { 'Low-priv read of admin-owned Account denied with 403' } else { "Expected 403, got $($r.StatusCode)" }
-                    }
+                    return Test-QaSmokeDeniedResponse `
+                        -Response $r `
+                        -ExpectedStatus 403 `
+                        -ForbiddenPatterns @('"name"\s*:') `
+                        -ForbiddenLiterals @($adminAcctId, 'Admin Owned Smoke') `
+                        -SuccessMessage 'Low-priv read of admin-owned Account denied with 403 (no record body leak)'
                 }
         }
 
@@ -1399,11 +1467,12 @@ try {
                 -Headers $lowHeaders `
                 -Assert {
                     param($r)
-                    $ok = ($r.StatusCode -eq 404)
-                    return [PSCustomObject]@{
-                        Passed = $ok
-                        Detail = if ($ok) { 'Non-admin GET of soft-deleted Account returned 404' } else { "Expected 404, got $($r.StatusCode)" }
-                    }
+                    return Test-QaSmokeDeniedResponse `
+                        -Response $r `
+                        -ExpectedStatus 404 `
+                        -ForbiddenPatterns @('"name"\s*:') `
+                        -ForbiddenLiterals @($acctId, 'Smoke Updated') `
+                        -SuccessMessage 'Non-admin GET of soft-deleted Account returned 404 (no record body leak)'
                 }
         }
     }
@@ -1615,11 +1684,11 @@ try {
             -Headers $tokenHeaders `
             -Assert {
                 param($r)
-                $ok = ($r.StatusCode -eq 401)
-                return [PSCustomObject]@{
-                    Passed = $ok
-                    Detail = if ($ok) { 'Destroyed auth token rejected with 401' } else { "Expected 401 for destroyed token, got $($r.StatusCode)" }
-                }
+                return Test-QaSmokeDeniedResponse `
+                    -Response $r `
+                    -ExpectedStatus 401 `
+                    -ForbiddenPatterns @('"userName"\s*:', '"token"\s*:', '"acl"\s*:') `
+                    -SuccessMessage 'Destroyed auth token rejected with 401 (no user/token body leak)'
             }
     }
 
@@ -1688,7 +1757,7 @@ finally {
                 }
                 foreach ($mariaDiag in @(
                     (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-stderr.log"),
-                    (Join-Path $defaults.TmpRoot 'espocrm-qa-mariadb-init.log')
+                    (Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$DbPort-init.log")
                 )) {
                     if (Test-Path -LiteralPath $mariaDiag -PathType Leaf) {
                         $diagItem = Get-Item -LiteralPath $mariaDiag -ErrorAction SilentlyContinue

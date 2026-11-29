@@ -207,10 +207,22 @@ $checks[] = [
 // 2b. Required PHP Extension Capabilities (BCMath functions + GD FreeType/PNG for Avatar/BUG-40 & Currency/BUG-43)
 $missingCapabilities = [];
 $capabilityRemediations = [];
-/** @phpstan-ignore function.alreadyNarrowedType */
-if (!extension_loaded('bcmath') || !function_exists('bcdiv') || !function_exists('bcmul')) {
-    $missingCapabilities[] = 'bcmath(bcdiv/bcmul)';
-    $capabilityRemediations[] = "Ensure ext-bcmath is enabled and bcdiv/bcmul are not in disable_functions in {$iniLabel} (required by BUG-43 currency radar)";
+$requiredBcMathFuncs = ['bcadd', 'bcsub', 'bcmul', 'bcdiv', 'bccomp'];
+$missingBcMathFuncs = [];
+if (!extension_loaded('bcmath')) {
+    $missingBcMathFuncs = $requiredBcMathFuncs;
+} else {
+    foreach ($requiredBcMathFuncs as $bcFunc) {
+        /** @phpstan-ignore function.alreadyNarrowedType */
+        if (!function_exists($bcFunc)) {
+            $missingBcMathFuncs[] = $bcFunc;
+        }
+    }
+}
+if (count($missingBcMathFuncs) > 0) {
+    $missingList = implode('/', $missingBcMathFuncs);
+    $missingCapabilities[] = "bcmath({$missingList})";
+    $capabilityRemediations[] = "Ensure ext-bcmath is enabled and {$missingList} are not in disable_functions in {$iniLabel} (required by CalculatorUtil & BUG-43 currency radar)";
 }
 /** @phpstan-ignore function.alreadyNarrowedType */
 if (!extension_loaded('gd') || !function_exists('imagettftext')) {
@@ -228,9 +240,9 @@ $checks[] = [
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcdiv/bcmul + gd FreeType (imagettftext) + gd PNG (imagepng) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG (imagepng) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcdiv, bcmul, gd FreeType (imagettftext), gd PNG (imagepng/IMG_PNG)',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG (imagepng/IMG_PNG)',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 

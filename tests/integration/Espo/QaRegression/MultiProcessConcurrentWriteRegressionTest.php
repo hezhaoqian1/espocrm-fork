@@ -55,6 +55,7 @@ use Espo\Tools\Import\Import;
 use Espo\Tools\Import\Params as ImportParams;
 use integration\Core\NoTransaction;
 use PDO;
+use ReflectionClass;
 use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Symfony\Component\Process\Process;
 use tests\integration\Core\BaseTestCase;
@@ -695,6 +696,17 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
     }
 
     /**
+     * Resolve ConcurrentWorker.php via Composer PSR-4 autoloader (respecting
+     * ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR overlay when running TargetRef != HEAD).
+     */
+    public static function resolveWorkerScriptPath(): string|false
+    {
+        $workerPath = (new ReflectionClass(ConcurrentWorker::class))->getFileName();
+
+        return is_string($workerPath) ? realpath($workerPath) : false;
+    }
+
+    /**
      * Spawns two real OS child `php` processes against the active `build/test` install directory,
      * synchronizes them on a filesystem ready/go barrier so both fire their DB operation together,
      * asserts distinct OS PIDs and distinct live MariaDB CONNECTION_ID() sessions, and cleans up
@@ -713,7 +725,7 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             "Expected live EspoCRM test install directory with bootstrap.php at '$installDir'."
         );
 
-        $workerScript = realpath(__DIR__ . '/../../testClasses/Qa/ConcurrentWorker.php');
+        $workerScript = self::resolveWorkerScriptPath();
         $this->assertIsString($workerScript);
         $this->assertFileExists($workerScript);
 

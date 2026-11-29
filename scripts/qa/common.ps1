@@ -7,6 +7,10 @@ function Get-QaRepoRoot {
 }
 
 function Get-QaDefaults {
+    param(
+        [int]$DbPort = 3307
+    )
+
     $repoRoot = Get-QaRepoRoot
     $defaultBaseRoot = if (Test-Path -LiteralPath 'D:\learn-data' -PathType Container) {
         'D:\learn-data'
@@ -50,26 +54,48 @@ function Get-QaDefaults {
         Join-Path $cacheRoot 'composer-home'
     }
 
+    $portSuffix = if ($DbPort -eq 3307) { '' } else { "-$DbPort" }
+
     return [PSCustomObject]@{
         DefaultBaseRoot  = $defaultBaseRoot
         HttpHost         = '127.0.0.1'
         HttpPort         = 8081
         DbHost           = '127.0.0.1'
-        DbPort           = 3307
+        DbPort           = $DbPort
         DbUser           = 'root'
         DbPassword       = ''
         TestDbName       = 'espocrm_qa_test'
         InstallDbName    = 'espocrm_qa_install'
         TmpRoot          = $tmpRoot
         ToolsRoot        = $toolsRoot
-        MariaDbDataDir   = Join-Path $tmpRoot 'espocrm-qa-mariadb-data'
-        MariaDbTmpDir    = Join-Path $tmpRoot 'espocrm-qa-mariadb-tmp'
+        MariaDbDataDir   = Join-Path $tmpRoot "espocrm-qa-mariadb-data$portSuffix"
+        MariaDbTmpDir    = Join-Path $tmpRoot "espocrm-qa-mariadb-tmp$portSuffix"
         ArtifactsRoot    = Join-Path $tmpRoot 'espocrm-qa-artifacts'
         InstallSmokeDir  = Join-Path $tmpRoot 'espocrm-qa-install-smoke'
         RunsRoot         = Join-Path $tmpRoot 'espocrm-qa-runs'
         ComposerCacheDir = $composerCacheDir
         ComposerHomeDir  = $composerHomeDir
     }
+}
+
+function Test-QaSuiteSummaryPassed {
+    param(
+        [Parameter(Mandatory = $true)][int]$ExitCode,
+        [Parameter(Mandatory = $true)][int]$Total,
+        [Parameter(Mandatory = $true)][int]$Passed,
+        [Parameter(Mandatory = $true)][int]$Failed,
+        [Parameter(Mandatory = $true)][int]$Errors,
+        [Parameter(Mandatory = $true)][int]$Skipped,
+        [Parameter(Mandatory = $true)][bool]$ParseError
+    )
+
+    return ($ExitCode -eq 0) `
+        -and (-not $ParseError) `
+        -and ($Total -gt 0) `
+        -and ($Passed -gt 0) `
+        -and ($Failed -eq 0) `
+        -and ($Errors -eq 0) `
+        -and ($Skipped -eq 0)
 }
 
 function Get-QaEspoVersion {
@@ -694,8 +720,8 @@ function Start-QaMariaDb {
     param(
         [Parameter(Mandatory = $true)]$Toolchain,
         [int]$Port = 3307,
-        [string]$DataDir = (Get-QaDefaults).MariaDbDataDir,
-        [string]$TmpDir = (Get-QaDefaults).MariaDbTmpDir,
+        [string]$DataDir = '',
+        [string]$TmpDir = '',
         [string]$DbUser = 'root',
         [string]$DbPassword = '',
         [int]$StartupTimeoutSeconds = 30
@@ -712,7 +738,13 @@ function Start-QaMariaDb {
         throw "Port 127.0.0.1:$Port is already in use. Stop the existing process or pass -UseExistingDb."
     }
 
-    $defaults = Get-QaDefaults
+    $defaults = Get-QaDefaults -DbPort $Port
+    if ([string]::IsNullOrWhiteSpace($DataDir)) {
+        $DataDir = $defaults.MariaDbDataDir
+    }
+    if ([string]::IsNullOrWhiteSpace($TmpDir)) {
+        $TmpDir = $defaults.MariaDbTmpDir
+    }
     New-Item -ItemType Directory -Path $defaults.TmpRoot -Force | Out-Null
     New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
 
@@ -725,7 +757,7 @@ function Start-QaMariaDb {
             Remove-QaDirectorySafe -Path $DataDir
         }
 
-        $initLog = Join-Path $defaults.TmpRoot 'espocrm-qa-mariadb-init.log'
+        $initLog = Join-Path $defaults.TmpRoot "espocrm-qa-mariadb-$Port-init.log"
         $prevNativePref = $PSNativeCommandUseErrorActionPreference
         try {
             $PSNativeCommandUseErrorActionPreference = $false

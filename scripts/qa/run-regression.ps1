@@ -32,7 +32,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $repoRoot = Get-QaRepoRoot
-$defaults = Get-QaDefaults
+$defaults = Get-QaDefaults -DbPort $DbPort
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $runDir = Join-Path $defaults.RunsRoot $runId
 New-Item -ItemType Directory -Path $runDir -Force | Out-Null
@@ -1044,7 +1044,14 @@ try {
                         $combinedParts.Add($pt)
                     }
 
-                    $workerPassedAll = ($ws.ExitCode -eq 0) -and ($wSummary.Total -gt 0) -and ($wSummary.Failed -eq 0) -and ($wSummary.Errors -eq 0) -and (-not $wSummary.ParseError)
+                    $workerPassedAll = Test-QaSuiteSummaryPassed `
+                        -ExitCode $ws.ExitCode `
+                        -Total $wSummary.Total `
+                        -Passed $wSummary.Passed `
+                        -Failed $wSummary.Failed `
+                        -Errors $wSummary.Errors `
+                        -Skipped $wSummary.Skipped `
+                        -ParseError ([bool]$wSummary.ParseError)
                     if (-not $workerPassedAll) {
                         $pipelineFailed = $true
                         if ($wSummary.ParseError) {
@@ -1061,9 +1068,9 @@ try {
                         }
                         else {
                             if ([string]::IsNullOrWhiteSpace($failureReason)) {
-                                $failureReason = "PHPUnit worker '$($spec.Label)' failed (exit $($ws.ExitCode), failed=$($wSummary.Failed), errors=$($wSummary.Errors))."
+                                $failureReason = "PHPUnit worker '$($spec.Label)' failed (exit $($ws.ExitCode), passed=$($wSummary.Passed), failed=$($wSummary.Failed), errors=$($wSummary.Errors), skipped=$($wSummary.Skipped))."
                             }
-                            Write-QaLog "Worker [$($spec.Label)] FAILED (exit=$($ws.ExitCode), passed=$($wSummary.Passed), failed=$($wSummary.Failed), errors=$($wSummary.Errors), elapsed=${wSec}s)." 'Red'
+                            Write-QaLog "Worker [$($spec.Label)] FAILED (exit=$($ws.ExitCode), passed=$($wSummary.Passed), failed=$($wSummary.Failed), errors=$($wSummary.Errors), skipped=$($wSummary.Skipped), elapsed=${wSec}s)." 'Red'
                         }
 
                         if (-not [string]::IsNullOrWhiteSpace($wStdoutText)) {
@@ -1096,7 +1103,14 @@ try {
                 })
 
                 $wallSec = [Math]::Round($wallStopwatch.Elapsed.TotalSeconds, 3)
-                $batchOk = ($combExit -eq 0) -and ($combTotal -gt 0) -and ($combFailed -eq 0) -and ($combErrors -eq 0) -and (-not $combParseError)
+                $batchOk = Test-QaSuiteSummaryPassed `
+                    -ExitCode $combExit `
+                    -Total $combTotal `
+                    -Passed $combPassed `
+                    -Failed $combFailed `
+                    -Errors $combErrors `
+                    -Skipped $combSkipped `
+                    -ParseError ([bool]$combParseError)
                 Write-QaLog "Suite [$runLabel] parallel summary ($Workers workers): total=$combTotal, passed=$combPassed, failed=$combFailed, errors=$combErrors, skipped=$combSkipped, wall=${wallSec}s ($($workerTimingsDesc -join ', '))." $(if ($batchOk) { 'Green' } else { 'Red' })
             }
             else {
@@ -1186,7 +1200,15 @@ try {
                 })
 
                 $singleSec = [Math]::Round($singleSw.Elapsed.TotalSeconds, 3)
-                if ($puExit -ne 0 -or $summary.Total -eq 0 -or $summary.Failed -gt 0 -or $summary.Errors -gt 0 -or $summary.ParseError) {
+                $singlePassedAll = Test-QaSuiteSummaryPassed `
+                    -ExitCode $puExit `
+                    -Total $summary.Total `
+                    -Passed $summary.Passed `
+                    -Failed $summary.Failed `
+                    -Errors $summary.Errors `
+                    -Skipped $summary.Skipped `
+                    -ParseError ([bool]$summary.ParseError)
+                if (-not $singlePassedAll) {
                     $pipelineFailed = $true
                     if ($summary.ParseError) {
                         if ([string]::IsNullOrWhiteSpace($failureReason)) {
@@ -1202,9 +1224,9 @@ try {
                     }
                     else {
                         if ([string]::IsNullOrWhiteSpace($failureReason)) {
-                            $failureReason = "PHPUnit suite '$runLabel' failed (exit $puExit, failed=$($summary.Failed), errors=$($summary.Errors))."
+                            $failureReason = "PHPUnit suite '$runLabel' failed (exit $puExit, passed=$($summary.Passed), failed=$($summary.Failed), errors=$($summary.Errors), skipped=$($summary.Skipped))."
                         }
-                        Write-QaLog "Suite [$runLabel] FAILED (exit=$puExit, passed=$($summary.Passed), failed=$($summary.Failed), errors=$($summary.Errors), elapsed=${singleSec}s)." 'Red'
+                        Write-QaLog "Suite [$runLabel] FAILED (exit=$puExit, passed=$($summary.Passed), failed=$($summary.Failed), errors=$($summary.Errors), skipped=$($summary.Skipped), elapsed=${singleSec}s)." 'Red'
                     }
 
                     # Preserve failing iteration's EspoCRM logs immediately before any subsequent repeat wipes build/test
