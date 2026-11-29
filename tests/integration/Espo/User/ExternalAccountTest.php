@@ -1,0 +1,411 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\integration\Espo\User;
+
+use Espo\Controllers\ExternalAccount as ExternalAccountController;
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Utils\Json;
+use Espo\Entities\ExternalAccount;
+use Espo\Entities\Integration;
+use Espo\Entities\User;
+use Espo\Services\Integration as IntegrationService;
+use Espo\Tools\Export\Params as ExportParams;
+use Espo\Tools\Export\Service as ExportService;
+use Espo\Tools\Export\ServiceParams as ExportServiceParams;
+use Espo\Tools\ExternalAccount\Service as ExternalAccountService;
+use tests\integration\Core\BaseTestCase;
+
+class ExternalAccountTest extends BaseTestCase
+{
+    public function testBug49ExternalAccountCrossUserOverwriteTokenTheftRecordBypassAndSuperAdminProtection(): void
+    {
+        $em = $this->getEntityManager();
+
+        $superAdmin = $this->createUser([
+            'userName' => 'ea_super_admin',
+            'type' => User::TYPE_SUPER_ADMIN,
+        ], []);
+
+        $regularAdmin = $this->createUser([
+            'userName' => 'ea_regular_admin',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        $attacker = $this->createUser([
+            'userName' => 'ea_attacker_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                'ExternalAccount' => true,
+            ],
+            'exportPermission' => 'yes',
+        ]);
+
+        $otherRegular = $this->createUser([
+            'userName' => 'ea_victim_regular',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                'ExternalAccount' => true,
+            ],
+        ]);
+
+        // Seed super-admin and attacker ExternalAccount rows directly in DB with OAuth2 secrets.
+        $superAdminEaId = 'Google__' . $superAdmin->getId();
+        $superAdminEa = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($superAdminEaId);
+        $this->assertInstanceOf(ExternalAccount::class, $superAdminEa);
+        $superAdminEa->set([
+            'enabled' => true,
+            'data' => (object) [
+                'accessToken' => 'super-admin-oauth-access-token',
+                'refreshToken' => 'super-admin-oauth-refresh-token',
+                'email' => 'super@example.test',
+            ],
+        ]);
+        $em->saveEntity($superAdminEa);
+
+        $attackerEaId = 'Google__' . $attacker->getId();
+        $attackerEa = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($attackerEaId);
+        $this->assertInstanceOf(ExternalAccount::class, $attackerEa);
+        $attackerEa->set([
+            'enabled' => true,
+            'data' => (object) [
+                'accessToken' => 'attacker-oauth-access-token',
+                'refreshToken' => 'attacker-oauth-refresh-token',
+                'email' => 'attacker@example.test',
+            ],
+        ]);
+        $em->saveEntity($attackerEa);
+
+        // 1. Authenticate as regular user with ExternalAccount: true.
+        $this->authenticate('ea_attacker_user', password: '1');
+        $this->assertSame(
+            $attacker->getId(),
+            $this->getContainer()->getByClass(User::class)->getId()
+        );
+
+        $eaToolService = $this->getInjectableFactory()->create(ExternalAccountService::class);
+        $eaController = $this->getInjectableFactory()->create(ExternalAccountController::class);
+
+        // 1a. PUT /ExternalAccount/Google__{ownId} with body {"id": "Google__{superAdminId}"} MUST throw Forbidden.
+        $bodyIdOverwriteBlocked = false;
+        try {
+            $eaToolService->update($attackerEaId, (object) [
+                'id' => $superAdminEaId,
+                'enabled' => false,
+            ]);
+        } catch (Forbidden) {
+            $bodyIdOverwriteBlocked = true;
+        }
+        $this->assertTrue(
+            $bodyIdOverwriteBlocked,
+            'BUG-49: Regular user must not overwrite super-admin ExternalAccount via body id.'
+        );
+
+        // 1b. Non-string body id MUST also throw Forbidden.
+        foreach ([null, 123, ['Google__1']] as $badId) {
+            $nonStringBlocked = false;
+            try {
+                $eaToolService->update($attackerEaId, (object) [
+                    'id' => $badId,
+                    'enabled' => true,
+                ]);
+            } catch (Forbidden) {
+                $nonStringBlocked = true;
+            }
+            $this->assertTrue($nonStringBlocked, 'BUG-49: Non-string body id must throw Forbidden.');
+        }
+
+        // 1c. POST /ExternalAccount/action/getDuplicateAttributes MUST NOT leak super-admin OAuth2 tokens!
+        $dupTokenTheftBlocked = false;
+        try {
+            $dupReq = $this->createRequest(
+                'POST',
+                headers: ['Content-Type' => 'application/json'],
+                body: Json::encode(['id' => $superAdminEaId]),
+                resourcePath: '/ExternalAccount/action/getDuplicateAttributes',
+            );
+            $eaController->postActionGetDuplicateAttributes($dupReq);
+        } catch (Forbidden) {
+            $dupTokenTheftBlocked = true;
+        }
+        $this->assertTrue(
+            $dupTokenTheftBlocked,
+            'BUG-49 (F1): POST /ExternalAccount/action/getDuplicateAttributes must throw Forbidden (must not leak OAuth2 tokens).'
+        );
+
+        // 1d. PATCH /ExternalAccount/Google__{superAdminId} MUST throw Forbidden (must not hit raw RecordBase::patchActionUpdate).
+        $patchBypassBlocked = false;
+        try {
+            $patchReq = $this->createRequest(
+                'PATCH',
+                headers: ['Content-Type' => 'application/json'],
+                body: Json::encode(['enabled' => false]),
+                routeParams: ['id' => $superAdminEaId],
+                resourcePath: '/ExternalAccount/' . $superAdminEaId,
+            );
+            $eaController->patchActionUpdate($patchReq, $this->createResponse());
+        } catch (Forbidden) {
+            $patchBypassBlocked = true;
+        }
+        $this->assertTrue(
+            $patchBypassBlocked,
+            'BUG-49 (F1): PATCH /ExternalAccount/{victimId} must throw Forbidden.'
+        );
+
+        // 1e. DELETE /ExternalAccount/Google__{superAdminId} MUST throw Forbidden.
+        $deleteBypassBlocked = false;
+        try {
+            $delReq = $this->createRequest(
+                'DELETE',
+                routeParams: ['id' => $superAdminEaId],
+                resourcePath: '/ExternalAccount/' . $superAdminEaId,
+            );
+            $eaController->deleteActionDelete($delReq, $this->createResponse());
+        } catch (Forbidden) {
+            $deleteBypassBlocked = true;
+        }
+        $this->assertTrue(
+            $deleteBypassBlocked,
+            'BUG-49 (F1): DELETE /ExternalAccount/{victimId} must throw Forbidden.'
+        );
+
+        // 1f. POST /ExternalAccount MUST throw Forbidden.
+        $createBypassBlocked = false;
+        try {
+            $createReq = $this->createRequest(
+                'POST',
+                headers: ['Content-Type' => 'application/json'],
+                body: Json::encode([
+                    'id' => 'Google__' . $otherRegular->getId(),
+                    'enabled' => true,
+                    'data' => ['accessToken' => 'poisoned'],
+                ]),
+                resourcePath: '/ExternalAccount',
+            );
+            $eaController->postActionCreate($createReq, $this->createResponse());
+        } catch (Forbidden) {
+            $createBypassBlocked = true;
+        }
+        $this->assertTrue(
+            $createBypassBlocked,
+            'BUG-49 (F1): POST /ExternalAccount must throw Forbidden.'
+        );
+
+        // 1g. Export on ExternalAccount MUST throw Forbidden (must not dump external_account table).
+        $exportBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->create(ExportService::class)
+                ->process(
+                    ExportParams::create(ExternalAccount::ENTITY_TYPE),
+                    ExportServiceParams::create()
+                );
+        } catch (Forbidden) {
+            $exportBlocked = true;
+        }
+        $this->assertTrue(
+            $exportBlocked,
+            'BUG-49 (F1): Export on ExternalAccount must throw Forbidden.'
+        );
+
+        // 1h. Own PUT /ExternalAccount/Google__{ownId} must strip accessToken/refreshToken from response
+        //     and ignore injected accessToken / data fields while keeping DB tokens intact.
+        $ownUpdateResult = $eaToolService->update($attackerEaId, (object) [
+            'enabled' => true,
+            'accessToken' => 'forged-access',
+            'data' => (object) ['accessToken' => 'forged-data'],
+            'customFlag' => true,
+        ]);
+        $this->assertFalse(
+            property_exists($ownUpdateResult, 'accessToken'),
+            'BUG-49: ExternalAccount::update() response must NOT echo accessToken.'
+        );
+        $this->assertFalse(
+            property_exists($ownUpdateResult, 'refreshToken'),
+            'BUG-49: ExternalAccount::update() response must NOT echo refreshToken.'
+        );
+        $this->assertTrue($ownUpdateResult->customFlag ?? false);
+
+        // Verify super-admin row in DB is completely intact and attacker DB accessToken was not overwritten.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $reloadedSuper = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($superAdminEaId);
+        $this->assertTrue($reloadedSuper->isEnabled());
+        $this->assertSame('super-admin-oauth-access-token', $reloadedSuper->get('accessToken'));
+        $this->assertSame('super-admin-oauth-refresh-token', $reloadedSuper->get('refreshToken'));
+
+        $reloadedAttacker = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($attackerEaId);
+        $this->assertSame('attacker-oauth-access-token', $reloadedAttacker->get('accessToken'));
+
+        // Verify own disable (enabled: false) legitimately clears data in DB.
+        $this->authenticate('ea_attacker_user', password: '1');
+        $attackerAcl = $this->getContainer()->getByClass(Acl::class);
+        $this->assertFalse(
+            $attackerAcl->checkScope(ExternalAccount::ENTITY_TYPE, Table::ACTION_CREATE),
+            'BUG-49 (R2): Scope-level ExternalAccount create must return false.'
+        );
+        $this->assertFalse(
+            $attackerAcl->checkScope(ExternalAccount::ENTITY_TYPE, Table::ACTION_DELETE),
+            'BUG-49 (R2): Scope-level ExternalAccount delete must return false.'
+        );
+
+        // Case-variant and admin-only integration guards on ExternalAccount.
+        $caseVariantEaBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->create(ExternalAccountService::class)
+                ->update('googlemaps__' . $attacker->getId(), (object) ['enabled' => true]);
+        } catch (NotFound) {
+            $caseVariantEaBlocked = true;
+        }
+        $this->assertTrue(
+            $caseVariantEaBlocked,
+            'BUG-49 (R2): Case-variant integration ID (googlemaps__) must be rejected with NotFound.'
+        );
+
+        $adminOnlyEaBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->create(ExternalAccountService::class)
+                ->update('GoogleMaps__' . $attacker->getId(), (object) ['enabled' => true]);
+        } catch (Forbidden) {
+            $adminOnlyEaBlocked = true;
+        }
+        $this->assertTrue(
+            $adminOnlyEaBlocked,
+            'BUG-49 (R2): Admin-only integration without allowUserAccounts (GoogleMaps__) must throw Forbidden.'
+        );
+
+        $disabledResult = $this->getInjectableFactory()
+            ->create(ExternalAccountService::class)
+            ->update($attackerEaId, (object) ['enabled' => false]);
+        $this->assertFalse($disabledResult->enabled ?? true);
+
+        $this->authenticate(null);
+        $reloadedDisabled = $this->getEntityManager()
+            ->getRDBRepositoryByClass(ExternalAccount::class)
+            ->getById($attackerEaId);
+        $this->assertFalse($reloadedDisabled->isEnabled());
+        $this->assertNull($reloadedDisabled->get('accessToken'));
+        $this->assertNull($reloadedDisabled->get('refreshToken'));
+
+        // 2. Regular admin MUST be blocked from reading/updating super-admin or system ExternalAccount.
+        $this->authenticate('ea_regular_admin', password: '1');
+        $adminEaController = $this->getInjectableFactory()->create(ExternalAccountController::class);
+        $adminEaTool = $this->getInjectableFactory()->create(ExternalAccountService::class);
+
+        foreach ([$superAdminEaId, 'Google__system'] as $protectedId) {
+            $readBlocked = false;
+            try {
+                $readReq = $this->createRequest('GET', routeParams: ['id' => $protectedId]);
+                $adminEaController->getActionRead($readReq, $this->createResponse());
+            } catch (Forbidden) {
+                $readBlocked = true;
+            }
+            $this->assertTrue($readBlocked, "BUG-49: Regular admin must not read {$protectedId}.");
+
+            $updBlocked = false;
+            try {
+                $adminEaTool->update($protectedId, (object) ['enabled' => false]);
+            } catch (Forbidden) {
+                $updBlocked = true;
+            }
+            $this->assertTrue($updBlocked, "BUG-49: Regular admin must not update {$protectedId}.");
+        }
+
+        // 2b. Services\Integration::update() must reject mismatched body id.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $integrationA = $em->getRDBRepositoryByClass(Integration::class)->getById('GoogleMaps');
+        if (!$integrationA) {
+            $integrationA = $em->createEntity(Integration::ENTITY_TYPE, [
+                'id' => 'GoogleMaps',
+                'enabled' => false,
+            ]);
+        }
+        $integrationB = $em->getRDBRepositoryByClass(Integration::class)->getById('GoogleReCaptcha');
+        if (!$integrationB) {
+            $integrationB = $em->createEntity(Integration::ENTITY_TYPE, [
+                'id' => 'GoogleReCaptcha',
+                'enabled' => false,
+            ]);
+        }
+        $integrationB->set('secretKey', 'recaptcha-top-secret-key');
+        $em->saveEntity($integrationB);
+
+        $this->authenticate('ea_super_admin', password: '1');
+        $integrationService = $this->getInjectableFactory()->create(IntegrationService::class);
+        $integrationBodyIdBlocked = false;
+        try {
+            $integrationService->update('GoogleMaps', (object) [
+                'id' => 'GoogleReCaptcha',
+                'enabled' => true,
+            ]);
+        } catch (Forbidden) {
+            $integrationBodyIdBlocked = true;
+        }
+        $this->assertTrue(
+            $integrationBodyIdBlocked,
+            'BUG-49: Services\\Integration::update() must reject mismatched body id.'
+        );
+
+        // Case-variant PUT /Integration/googlerecaptcha MUST be rejected with NotFound
+        // (must NOT match GoogleReCaptcha case-insensitively and echo secretKey or pollute config.php).
+        $caseVariantIntegrationBlocked = false;
+        try {
+            $integrationService->update('googlerecaptcha', (object) [
+                'enabled' => true,
+            ]);
+        } catch (NotFound) {
+            $caseVariantIntegrationBlocked = true;
+        }
+        $this->assertTrue(
+            $caseVariantIntegrationBlocked,
+            'BUG-49 (R2): Case-variant Integration::update("googlerecaptcha") must throw NotFound instead of leaking secretKey.'
+        );
+        $integrationsConfig = $this->getConfig()->get('integrations');
+        $this->assertFalse(
+            is_object($integrationsConfig) && property_exists($integrationsConfig, 'googlerecaptcha'),
+            'BUG-49 (R2): Case-variant Integration::update() must not pollute config.php with lowercase key.'
+        );
+
+        // 3. Super-admin CAN legitimately read & update another regular user's ExternalAccount (without secret leak).
+        $superReadReq = $this->createRequest('GET', routeParams: ['id' => $attackerEaId]);
+        $superReadMap = $this->getInjectableFactory()
+            ->create(ExternalAccountController::class)
+            ->getActionRead($superReadReq, $this->createResponse());
+        $this->assertSame($attackerEaId, $superReadMap->id ?? null);
+        $this->assertFalse(property_exists($superReadMap, 'accessToken'));
+    }
+}

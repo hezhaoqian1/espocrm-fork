@@ -173,8 +173,11 @@ class Integration extends Entity
         }
 
         $data = $this->getData();
+        $dataVars = get_object_vars($data);
 
-        $map = array_merge($map, get_object_vars($data));
+        unset($dataVars[Attribute::ID]);
+
+        $map = array_merge($map, $dataVars);
 
         return (object) $map;
     }

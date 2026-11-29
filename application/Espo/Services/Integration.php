@@ -29,6 +29,7 @@
 
 namespace Espo\Services;
 
+use Espo\Core\Acl;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\ORM\Type\FieldType;
@@ -39,6 +40,7 @@ use Espo\Entities\Integration as IntegrationEntity;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 
 use stdClass;
 
@@ -50,6 +52,7 @@ class Integration
         private Config $config,
         private ConfigWriter $configWriter,
         private Metadata $metadata,
+        private ?Acl $acl = null,
     ) {}
 
     /**
@@ -58,7 +61,11 @@ class Integration
      */
     protected function processAccessCheck()
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        $isAdmin = $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+
+        if (!$isAdmin) {
             throw new Forbidden();
         }
     }
@@ -70,11 +77,12 @@ class Integration
     public function read(string $id): Entity
     {
         $this->processAccessCheck();
+        $this->assertCanonicalIntegrationId($id);
 
         /** @var ?IntegrationEntity $entity */
         $entity = $this->entityManager->getEntityById(IntegrationEntity::ENTITY_TYPE, $id);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $id) {
             throw new NotFound();
         }
 
@@ -90,15 +98,29 @@ class Integration
     public function update(string $id, stdClass $data): Entity
     {
         $this->processAccessCheck();
+        $this->assertCanonicalIntegrationId($id);
 
         /** @var ?IntegrationEntity $entity */
         $entity = $this->entityManager->getEntityById(IntegrationEntity::ENTITY_TYPE, $id);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $id) {
             throw new NotFound();
         }
 
+        $data = clone $data;
+
+        if (property_exists($data, Attribute::ID)) {
+            if (!is_string($data->id) || $data->id !== $id) {
+                throw new Forbidden();
+            }
+
+            unset($data->id);
+        }
+
+        unset($data->deleted, $data->data);
+
         $entity->set($data);
+        $entity->set(Attribute::ID, $id);
 
         $this->entityManager->saveEntity($entity);
 
@@ -116,6 +138,31 @@ class Integration
         $this->prepareEntity($entity);
 
         return $entity;
+    }
+
+    /**
+     * Reject case-variant IDs that would match MariaDB/MySQL case-insensitively
+     * while missing case-sensitive PHP metadata lookups.
+     *
+     * @throws NotFound
+     */
+    private function assertCanonicalIntegrationId(string $id): void
+    {
+        $allIntegrations = $this->metadata->get('integrations') ?? [];
+
+        if (!is_array($allIntegrations)) {
+            return;
+        }
+
+        foreach (array_keys($allIntegrations) as $metaIntegration) {
+            if (
+                is_string($metaIntegration) &&
+                strcasecmp($metaIntegration, $id) === 0 &&
+                $metaIntegration !== $id
+            ) {
+                throw new NotFound();
+            }
+        }
     }
 
     private function prepareEntity(IntegrationEntity $entity): void
