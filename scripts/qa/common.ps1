@@ -820,7 +820,7 @@ function Assert-QaDbRequirements {
         -InnoDbSupport $innoSupport
 
     if (-not $eval.Ok) {
-        throw "Existing database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, and InnoDB, or omit -UseExistingDb so QA scripts manage an isolated instance."
+        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, and InnoDB, or omit -UseExistingDb so QA scripts manage an isolated instance."
     }
 
     return $eval
@@ -1027,7 +1027,7 @@ function Start-QaMariaDb {
             if (-not $retriedWithoutTz -and $combinedErr -match '(?i)unknown variable.*default-time-zone|default-time-zone') {
                 $retriedWithoutTz = $true
                 $includeTz = $false
-                Write-Host '[WARN] Start-QaMariaDb: MariaDB rejected default-time-zone=+00:00; retrying startup and enforcing UTC via Assert-QaDbUtcTimeZone.' -ForegroundColor Yellow
+                Write-Host '[WARN] Start-QaMariaDb: MariaDB rejected default-time-zone=+00:00; retrying startup and enforcing UTC/requirements via Assert-QaDbRequirements.' -ForegroundColor Yellow
                 try { $proc.Dispose() } catch {}
                 $proc = & $startAttempt $includeTz $includePerfTuning
                 Start-Sleep -Milliseconds 300
@@ -1077,11 +1077,11 @@ function Start-QaMariaDb {
                     PerfTuningEnabled = $includePerfTuning
                 }
                 try {
-                    $null = Assert-QaDbUtcTimeZone -Toolchain $Toolchain -DbHost '127.0.0.1' -DbPort $Port -DbUser $DbUser -DbPassword $DbPassword
+                    $null = Assert-QaDbRequirements -Toolchain $Toolchain -DbHost '127.0.0.1' -DbPort $Port -DbUser $DbUser -DbPassword $DbPassword
                 }
                 catch {
                     Stop-QaMariaDb -Handle $readyHandle
-                    throw "Managed MariaDB on 127.0.0.1:$Port failed mandatory UTC timezone check: $($_.Exception.Message)"
+                    throw "Managed MariaDB on 127.0.0.1:$Port failed mandatory database requirements check: $($_.Exception.Message)"
                 }
                 return $readyHandle
             }

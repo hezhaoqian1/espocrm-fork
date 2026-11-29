@@ -34,6 +34,129 @@ declare(strict_types=1);
  * Zero dependency on vendor/autoload.php so it runs cleanly before `composer install`.
  */
 
+/**
+ * Pure evaluator for live MariaDB/MySQL requirements (version, charset, UTC timezone,
+ * max_allowed_packet >= 16M, and InnoDB engine support). Testable directly without CLI side effects.
+ *
+ * @param array<string, mixed> $probe
+ * @return array{
+ *     dbInfo: array<string, mixed>,
+ *     checks: list<array{name: string, category: string, status: string, value: string, required: string, remediation: string}>
+ * }
+ */
+function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint): array
+{
+    $verRaw = (string) ($probe['ver'] ?? '');
+    $tz = (string) ($probe['tz'] ?? '');
+    $globalTz = (string) ($probe['global_tz'] ?? '');
+    $sysTz = (string) ($probe['sys_tz'] ?? '');
+    $tzDiff = (string) ($probe['tz_diff'] ?? '');
+    $tzOffsetSec = array_key_exists('tz_offset_sec', $probe) && is_numeric($probe['tz_offset_sec'])
+        ? (int) $probe['tz_offset_sec']
+        : null;
+    $cs = (string) ($probe['cs'] ?? '');
+    $col = (string) ($probe['col'] ?? '');
+    $maxPacketBytes = array_key_exists('max_packet', $probe) && is_numeric($probe['max_packet'])
+        ? (int) $probe['max_packet']
+        : 0;
+    $innoDbSupport = strtoupper(trim((string) ($probe['innoDbSupport'] ?? 'MISSING')));
+    $innoDbOk = in_array($innoDbSupport, ['YES', 'DEFAULT'], true);
+
+    $isMariaDb = stripos($verRaw, 'mariadb') !== false;
+    $verNum = preg_match('/^([0-9]+\.[0-9]+(?:\.[0-9]+)?)/', $verRaw, $vm) ? $vm[1] : '0.0.0';
+    $verNumNormalized = substr_count($verNum, '.') === 1 ? $verNum . '.0' : $verNum;
+    $minVer = $isMariaDb ? '10.6.0' : '8.0.0';
+    $engine = $isMariaDb ? 'MariaDB' : 'MySQL';
+    $verOk = version_compare($verNumNormalized, $minVer, '>=');
+
+    $tzUpper = strtoupper(trim($tz));
+    $tzIsUtc = in_array($tzUpper, ['UTC', '+00:00'], true)
+        || (preg_match('/^00:00:00(?:\.0+)?$/', trim($tzDiff)) === 1)
+        || ($tzOffsetSec !== null && $tzOffsetSec === 0);
+
+    $minMaxPacketBytes = 16 * 1024 * 1024;
+    $maxPacketOk = $maxPacketBytes >= $minMaxPacketBytes;
+    $csOk = stripos($cs, 'utf8mb4') === 0;
+
+    $dbInfo = [
+        'engine' => $engine,
+        'version' => $verRaw,
+        'numericVersion' => $verNum,
+        'timeZone' => $tz,
+        'globalTimeZone' => $globalTz,
+        'systemTimeZone' => $sysTz,
+        'timeZoneDiff' => $tzDiff,
+        'timeZoneOffsetSeconds' => $tzOffsetSec,
+        'timeZoneIsUtc' => $tzIsUtc,
+        'characterSetServer' => $cs,
+        'collationServer' => $col,
+        'maxAllowedPacket' => $maxPacketBytes,
+        'innoDbSupport' => $innoDbSupport,
+    ];
+
+    $checks = [
+        [
+            'name' => 'Live Database Version',
+            'category' => 'database',
+            'status' => $verOk ? 'PASS' : 'FAIL',
+            'value' => "{$engine} {$verRaw}",
+            'required' => 'MariaDB >=10.6.0 or MySQL >=8.0.0',
+            'remediation' => $verOk
+                ? ''
+                : "Upgrade {$engine} to >= {$minVer} (expected MariaDB 10.6+ in {$mariaToolsHint}, or set \$env:ESPO_MARIADB_BIN_DIR / \$env:ESPO_QA_TOOLS_ROOT).",
+        ],
+        [
+            'name' => 'Live Database Charset',
+            'category' => 'database',
+            'status' => $csOk ? 'PASS' : 'FAIL',
+            'value' => "charset={$cs}, collation={$col}",
+            'required' => 'utf8mb4',
+            'remediation' => $csOk
+                ? ''
+                : 'Start MariaDB/MySQL with --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci (handled automatically by Start-QaMariaDb when -UseExistingDb is omitted).',
+        ],
+        [
+            'name' => 'Live Database Timezone',
+            'category' => 'database',
+            'status' => $tzIsUtc ? 'PASS' : 'FAIL',
+            'value' => "tz={$tz}, global={$globalTz}, sys={$sysTz}, diff={$tzDiff}",
+            'required' => 'UTC (+00:00 / offset 00:00:00)',
+            'remediation' => $tzIsUtc
+                ? ''
+                : 'Start MariaDB/MySQL with --default-time-zone=+00:00 (or SET GLOBAL time_zone = \'+00:00\'), or omit -UseExistingDb so QA scripts manage an isolated UTC MariaDB instance.',
+        ],
+        [
+            'name' => 'Live Database Max Allowed Packet',
+            'category' => 'database',
+            'status' => $maxPacketOk ? 'PASS' : 'FAIL',
+            'value' => sprintf('%d bytes (%.1fM)', $maxPacketBytes, $maxPacketBytes / (1024 * 1024)),
+            'required' => '>=16M (16777216 bytes)',
+            'remediation' => $maxPacketOk
+                ? ''
+                : 'Configure max_allowed_packet >= 16M (QA managed MariaDB uses 64M) in my.ini/my.cnf or omit -UseExistingDb.',
+        ],
+        [
+            'name' => 'Live Database InnoDB Engine',
+            'category' => 'database',
+            'status' => $innoDbOk ? 'PASS' : 'FAIL',
+            'value' => "InnoDB={$innoDbSupport}",
+            'required' => 'YES or DEFAULT',
+            'remediation' => $innoDbOk
+                ? ''
+                : 'Enable InnoDB storage engine on MariaDB/MySQL (required for transactional integration tests) or omit -UseExistingDb.',
+        ],
+    ];
+
+    return [
+        'dbInfo' => $dbInfo,
+        'checks' => $checks,
+    ];
+}
+
+if (!isset($_SERVER['SCRIPT_FILENAME']) || !is_string($_SERVER['SCRIPT_FILENAME']) || realpath($_SERVER['SCRIPT_FILENAME']) !== __FILE__) {
+    return;
+}
+
 $options = getopt('', [
     'check-live-db',
     'db-host:',
@@ -409,19 +532,6 @@ if ($checkLiveDb) {
                 '@@max_allowed_packet AS max_packet'
             );
             $row = $stmt !== false ? ($stmt->fetch(PDO::FETCH_ASSOC) ?: []) : [];
-            $verRaw = (string) ($row['ver'] ?? '');
-            $tz = (string) ($row['tz'] ?? '');
-            $globalTz = (string) ($row['global_tz'] ?? '');
-            $sysTz = (string) ($row['sys_tz'] ?? '');
-            $tzDiff = (string) ($row['tz_diff'] ?? '');
-            $tzOffsetSec = array_key_exists('tz_offset_sec', $row) && $row['tz_offset_sec'] !== null
-                ? (int) $row['tz_offset_sec']
-                : null;
-            $cs = (string) ($row['cs'] ?? '');
-            $col = (string) ($row['col'] ?? '');
-            $maxPacketBytes = array_key_exists('max_packet', $row) && $row['max_packet'] !== null
-                ? (int) $row['max_packet']
-                : 0;
 
             $innoDbSupport = 'MISSING';
             $enginesStmt = $pdo->query('SHOW ENGINES');
@@ -433,93 +543,15 @@ if ($checkLiveDb) {
                     }
                 }
             }
-            $innoDbOk = in_array($innoDbSupport, ['YES', 'DEFAULT'], true);
 
-            $isMariaDb = stripos($verRaw, 'mariadb') !== false;
-            $verNum = preg_match('/^([0-9]+\.[0-9]+(?:\.[0-9]+)?)/', $verRaw, $vm) ? $vm[1] : '0.0.0';
-            $minVer = $isMariaDb ? '10.6.0' : '8.0.0';
-            $engine = $isMariaDb ? 'MariaDB' : 'MySQL';
-            $verOk = version_compare($verNum, $minVer, '>=');
-
-            $tzUpper = strtoupper(trim($tz));
-            $tzIsUtc = in_array($tzUpper, ['UTC', '+00:00'], true)
-                || (preg_match('/^00:00:00(?:\.0+)?$/', trim($tzDiff)) === 1)
-                || ($tzOffsetSec !== null && $tzOffsetSec === 0);
-
-            $minMaxPacketBytes = 16 * 1024 * 1024;
-            $maxPacketOk = $maxPacketBytes >= $minMaxPacketBytes;
-
-            $dbInfo = [
-                'engine' => $engine,
-                'version' => $verRaw,
-                'numericVersion' => $verNum,
-                'timeZone' => $tz,
-                'globalTimeZone' => $globalTz,
-                'systemTimeZone' => $sysTz,
-                'timeZoneDiff' => $tzDiff,
-                'timeZoneOffsetSeconds' => $tzOffsetSec,
-                'timeZoneIsUtc' => $tzIsUtc,
-                'characterSetServer' => $cs,
-                'collationServer' => $col,
-                'maxAllowedPacket' => $maxPacketBytes,
-                'innoDbSupport' => $innoDbSupport,
-            ];
-
-            $checks[] = [
-                'name' => 'Live Database Version',
-                'category' => 'database',
-                'status' => $verOk ? 'PASS' : 'FAIL',
-                'value' => "{$engine} {$verRaw}",
-                'required' => 'MariaDB >=10.6.0 or MySQL >=8.0.0',
-                'remediation' => $verOk
-                    ? ''
-                    : "Upgrade {$engine} to >= {$minVer} (expected MariaDB 10.6+ in {$mariaToolsHint}, or set \$env:ESPO_MARIADB_BIN_DIR / \$env:ESPO_QA_TOOLS_ROOT).",
-            ];
-
-            $csOk = stripos($cs, 'utf8mb4') === 0;
-            $checks[] = [
-                'name' => 'Live Database Charset',
-                'category' => 'database',
-                'status' => $csOk ? 'PASS' : 'FAIL',
-                'value' => "charset={$cs}, collation={$col}",
-                'required' => 'utf8mb4',
-                'remediation' => $csOk
-                    ? ''
-                    : 'Start MariaDB/MySQL with --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci (handled automatically by Start-QaMariaDb when -UseExistingDb is omitted).',
-            ];
-
-            $checks[] = [
-                'name' => 'Live Database Timezone',
-                'category' => 'database',
-                'status' => $tzIsUtc ? 'PASS' : 'FAIL',
-                'value' => "tz={$tz}, global={$globalTz}, sys={$sysTz}, diff={$tzDiff}",
-                'required' => 'UTC (+00:00 / offset 00:00:00)',
-                'remediation' => $tzIsUtc
-                    ? ''
-                    : 'Start MariaDB/MySQL with --default-time-zone=+00:00 (or SET GLOBAL time_zone = \'+00:00\'), or omit -UseExistingDb so QA scripts manage an isolated UTC MariaDB instance.',
-            ];
-
-            $checks[] = [
-                'name' => 'Live Database Max Allowed Packet',
-                'category' => 'database',
-                'status' => $maxPacketOk ? 'PASS' : 'FAIL',
-                'value' => sprintf('%d bytes (%.1fM)', $maxPacketBytes, $maxPacketBytes / (1024 * 1024)),
-                'required' => '>=16M (16777216 bytes)',
-                'remediation' => $maxPacketOk
-                    ? ''
-                    : 'Configure max_allowed_packet >= 16M (QA managed MariaDB uses 64M) in my.ini/my.cnf or omit -UseExistingDb.',
-            ];
-
-            $checks[] = [
-                'name' => 'Live Database InnoDB Engine',
-                'category' => 'database',
-                'status' => $innoDbOk ? 'PASS' : 'FAIL',
-                'value' => "InnoDB={$innoDbSupport}",
-                'required' => 'YES or DEFAULT',
-                'remediation' => $innoDbOk
-                    ? ''
-                    : 'Enable InnoDB storage engine on MariaDB/MySQL (required for transactional integration tests) or omit -UseExistingDb.',
-            ];
+            $evalDb = evaluateLiveDbRequirements(
+                array_merge($row, ['innoDbSupport' => $innoDbSupport]),
+                $mariaToolsHint
+            );
+            $dbInfo = $evalDb['dbInfo'];
+            foreach ($evalDb['checks'] as $dbCheck) {
+                $checks[] = $dbCheck;
+            }
         } catch (Throwable $e) {
             $checks[] = [
                 'name' => 'Live Database Connection',

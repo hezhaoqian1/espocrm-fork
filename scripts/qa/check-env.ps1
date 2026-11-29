@@ -207,6 +207,127 @@ else {
 }
 
 # 2. Composer & vendor/autoload.php
+function Select-QaFirstOutputLine {
+    param(
+        [AllowNull()][object[]]$RawOutput,
+        [AllowEmptyString()][string]$PreferredPattern = ''
+    )
+
+    $stdoutLines = [System.Collections.Generic.List[string]]::new()
+    $stderrLines = [System.Collections.Generic.List[string]]::new()
+    if ($null -ne $RawOutput) {
+        foreach ($item in $RawOutput) {
+            if ($null -eq $item) { continue }
+            $txt = $item.ToString().Trim()
+            if ([string]::IsNullOrWhiteSpace($txt)) { continue }
+            if ($item -is [System.Management.Automation.ErrorRecord]) {
+                $stderrLines.Add($txt)
+            }
+            else {
+                $stdoutLines.Add($txt)
+            }
+        }
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($PreferredPattern)) {
+        foreach ($line in $stdoutLines) {
+            if ($line -match $PreferredPattern) { return $line }
+        }
+    }
+    if ($stdoutLines.Count -gt 0) {
+        return $stdoutLines[0]
+    }
+    if (-not [string]::IsNullOrWhiteSpace($PreferredPattern)) {
+        foreach ($line in $stderrLines) {
+            if ($line -match $PreferredPattern) { return $line }
+        }
+    }
+    if ($stderrLines.Count -gt 0) {
+        return $stderrLines[0]
+    }
+    return ''
+}
+
+function Test-QaDbClientVersionOutput {
+    param(
+        [Parameter(Mandatory = $true)][int]$ExitCode,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$OutputLine
+    )
+
+    $trimmed = $OutputLine.Trim()
+    if ($ExitCode -ne 0) {
+        return [PSCustomObject]@{
+            Ok     = $false
+            Reason = "exit code $ExitCode$(if ($trimmed) { ": $trimmed" })"
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        return [PSCustomObject]@{
+            Ok     = $false
+            Reason = 'binary produced empty --version output'
+        }
+    }
+    return [PSCustomObject]@{
+        Ok     = $true
+        Reason = ''
+    }
+}
+
+function Test-QaDbBinaryVersionOutput {
+    param(
+        [Parameter(Mandatory = $true)][int]$ExitCode,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$OutputLine
+    )
+
+    $trimmed = $OutputLine.Trim()
+    if ($ExitCode -ne 0) {
+        return [PSCustomObject]@{
+            Ok      = $false
+            Engine  = 'Unknown'
+            Version = ''
+            Reason  = "binary exited with code $ExitCode"
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($trimmed)) {
+        return [PSCustomObject]@{
+            Ok      = $false
+            Engine  = 'Unknown'
+            Version = ''
+            Reason  = 'binary produced empty --version output'
+        }
+    }
+
+    $isMariaDb = $trimmed -match '(?i)mariadb'
+    $engine = if ($isMariaDb) { 'MariaDB' } else { 'MySQL' }
+    $minVerStr = if ($isMariaDb) { '10.6.0' } else { '8.0.0' }
+
+    # Prefer version token after 'Ver ' if present (mariadbd/mysqld standard format), else first X.Y[.Z]
+    $verMatch = [regex]::Match($trimmed, '(?i)\bVer\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)')
+    if (-not $verMatch.Success) {
+        $verMatch = [regex]::Match($trimmed, '\b([0-9]+\.[0-9]+(?:\.[0-9]+)?)')
+    }
+    if (-not $verMatch.Success) {
+        return [PSCustomObject]@{
+            Ok      = $false
+            Engine  = $engine
+            Version = ''
+            Reason  = "could not parse version number from '$trimmed'"
+        }
+    }
+
+    $verNumStr = $verMatch.Groups[1].Value
+    $normVerStr = if ($verNumStr -match '^[0-9]+\.[0-9]+$') { "$verNumStr.0" } else { $verNumStr }
+    $verObj = $null
+    $verOk = [version]::TryParse($normVerStr, [ref]$verObj) -and ($verObj -ge [version]$minVerStr)
+
+    return [PSCustomObject]@{
+        Ok      = $verOk
+        Engine  = $engine
+        Version = $verNumStr
+        Reason  = if ($verOk) { '' } else { "$engine $verNumStr is below required >= $minVerStr" }
+    }
+}
+
 if (-not $toolchain.ComposerBin) {
     Add-EnvCheck `
         -Name 'Composer Binary' `
@@ -218,27 +339,49 @@ if (-not $toolchain.ComposerBin) {
 }
 else {
     $composerDetail = "$($toolchain.ComposerBin) [$($toolchain.ComposerSource)]"
-    if ($toolchain.PhpBin) {
+    $composerOk = $false
+    $composerErr = ''
+    if (-not $toolchain.PhpBin -and ($toolchain.ComposerBin -match '(?i)\.phar$')) {
+        $composerErr = 'PHP executable is required to run composer.phar'
+    }
+    else {
         $prevNativePref = $PSNativeCommandUseErrorActionPreference
         $prevPath = $env:PATH
         try {
             $PSNativeCommandUseErrorActionPreference = $false
-            $env:PATH = "$(Split-Path -Parent $toolchain.PhpBin);$env:PATH"
+            if ($toolchain.PhpBin) {
+                $env:PATH = "$(Split-Path -Parent $toolchain.PhpBin);$env:PATH"
+            }
             $cVer = if ($toolchain.ComposerBin -match '(?i)\.phar$') {
-                & $toolchain.PhpBin $toolchain.ComposerBin '--version' '--no-ansi' 2>&1
+                @(& $toolchain.PhpBin $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)
             }
             else {
-                & $toolchain.ComposerBin '--version' '--no-ansi' 2>&1
+                @(& $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)
             }
-            if ($LASTEXITCODE -eq 0) {
-                $firstLine = (@($cVer) | Where-Object { -not [string]::IsNullOrWhiteSpace($_.ToString()) } | Select-Object -First 1)
-                if ($firstLine) {
-                    $composerDetail = "$($firstLine.ToString().Trim()) ($($toolchain.ComposerBin))"
+            $cExit = $LASTEXITCODE
+            $firstLine = Select-QaFirstOutputLine -RawOutput $cVer -PreferredPattern '(?i)Composer\s+(?:version\s+)?[0-9]+\.[0-9]+'
+            if ($cExit -ne 0) {
+                $composerErr = "exit code $cExit$(if ($firstLine) { ": $firstLine" } else { ' (empty output)' })"
+                $composerDetail = "Failed ($composerErr) ($($toolchain.ComposerBin))"
+            }
+            elseif ($firstLine -match '(?i)Composer\s+(?:version\s+)?([0-9]+)\.([0-9]+)') {
+                $majorVer = [int]$Matches[1]
+                $composerDetail = "$firstLine ($($toolchain.ComposerBin))"
+                if ($majorVer -ge 2) {
+                    $composerOk = $true
                 }
+                else {
+                    $composerErr = "Composer $majorVer.$($Matches[2]) is unsupported (requires Composer 2.x)"
+                }
+            }
+            else {
+                $composerErr = "could not parse Composer 2.x version from output '$firstLine'"
+                $composerDetail = "Unrecognized version output '$firstLine' ($($toolchain.ComposerBin))"
             }
         }
         catch {
-            # Keep binary path detail.
+            $composerErr = $_.Exception.Message
+            $composerDetail = "Execution error ($composerErr) ($($toolchain.ComposerBin))"
         }
         finally {
             $env:PATH = $prevPath
@@ -248,9 +391,10 @@ else {
     Add-EnvCheck `
         -Name 'Composer Binary' `
         -Category 'toolchain' `
-        -Status 'PASS' `
+        -Status $(if ($composerOk) { 'PASS' } else { 'FAIL' }) `
         -Value $composerDetail `
-        -Required 'Composer 2.x'
+        -Required 'Composer 2.x' `
+        -Remediation $(if ($composerOk) { '' } else { "Install a working Composer 2.x binary into $composerToolsHint ($composerErr; override via `$env:ESPO_COMPOSER_BIN / -ComposerBin)." })
 }
 
 $vendorAutoload = Join-Path $repoRoot 'vendor\autoload.php'
@@ -294,19 +438,28 @@ if (-not $toolchain.MariaDbDaemon) {
 }
 else {
     $daemonDetail = "$($toolchain.MariaDbDaemon) [$($toolchain.MariaDbSource)]"
+    $daemonOk = $false
+    $daemonReason = ''
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     try {
         $PSNativeCommandUseErrorActionPreference = $false
-        $verOut = & $toolchain.MariaDbDaemon '--version' 2>&1
-        if ($LASTEXITCODE -eq 0) {
-            $verLine = (@($verOut) | Select-Object -First 1)
-            if ($verLine) {
-                $daemonDetail = "$($verLine.ToString().Trim()) [$($toolchain.MariaDbSource)]"
-            }
+        $verOut = @(& $toolchain.MariaDbDaemon '--version' 2>&1)
+        $verExit = $LASTEXITCODE
+        $verLine = Select-QaFirstOutputLine -RawOutput $verOut -PreferredPattern '(?i)\bVer\s+[0-9]+\.[0-9]+|mariadb|mysql'
+        $eval = Test-QaDbBinaryVersionOutput -ExitCode $verExit -OutputLine $verLine
+        $daemonOk = [bool]$eval.Ok
+        $daemonReason = [string]$eval.Reason
+        if (-not [string]::IsNullOrWhiteSpace($verLine)) {
+            $daemonDetail = "$verLine [$($toolchain.MariaDbSource)]"
+        }
+        else {
+            $daemonDetail = "$($toolchain.MariaDbDaemon) ($daemonReason) [$($toolchain.MariaDbSource)]"
         }
     }
     catch {
-        # Keep binary path detail.
+        $daemonOk = $false
+        $daemonReason = $_.Exception.Message
+        $daemonDetail = "Execution error ($daemonReason) ($($toolchain.MariaDbDaemon))"
     }
     finally {
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
@@ -314,9 +467,10 @@ else {
     Add-EnvCheck `
         -Name 'MariaDB/MySQL Server Binary' `
         -Category 'database' `
-        -Status 'PASS' `
+        -Status $(if ($daemonOk) { 'PASS' } else { 'FAIL' }) `
         -Value $daemonDetail `
-        -Required 'mariadbd.exe / mysqld.exe'
+        -Required 'mariadbd.exe / mysqld.exe (>=MariaDB 10.6.0 or MySQL 8.0.0)' `
+        -Remediation $(if ($daemonOk) { '' } else { "Install a working MariaDB >=10.6.0 or MySQL >=8.0.0 server binary into $mariaToolsHint ($daemonReason; override via `$env:ESPO_MARIADB_BIN_DIR / -MariaDbBinDir)." })
 }
 
 if (-not $toolchain.MariaDbClient) {
@@ -329,12 +483,39 @@ if (-not $toolchain.MariaDbClient) {
         -Remediation "Ensure MariaDB bin directory ($mariaBinHint) contains mariadb.exe or mysql.exe, or set `$env:ESPO_MARIADB_BIN_DIR / `$env:ESPO_QA_TOOLS_ROOT."
 }
 else {
+    $clientDetail = $toolchain.MariaDbClient
+    $clientOk = $false
+    $clientReason = ''
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $cliVerOut = @(& $toolchain.MariaDbClient '--version' 2>&1)
+        $cliVerExit = $LASTEXITCODE
+        $cliVerLine = Select-QaFirstOutputLine -RawOutput $cliVerOut -PreferredPattern '(?i)mariadb|mysql|\bVer\s+[0-9]+\.[0-9]+'
+        $cliEval = Test-QaDbClientVersionOutput -ExitCode $cliVerExit -OutputLine $cliVerLine
+        if ($cliEval.Ok) {
+            $clientOk = $true
+            $clientDetail = "$cliVerLine ($($toolchain.MariaDbClient))"
+        }
+        else {
+            $clientReason = [string]$cliEval.Reason
+            $clientDetail = "Failed ($clientReason) ($($toolchain.MariaDbClient))"
+        }
+    }
+    catch {
+        $clientReason = $_.Exception.Message
+        $clientDetail = "Execution error ($clientReason) ($($toolchain.MariaDbClient))"
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
     Add-EnvCheck `
         -Name 'MariaDB/MySQL Client Binary' `
         -Category 'database' `
-        -Status 'PASS' `
-        -Value $toolchain.MariaDbClient `
-        -Required 'mariadb.exe / mysql.exe'
+        -Status $(if ($clientOk) { 'PASS' } else { 'FAIL' }) `
+        -Value $clientDetail `
+        -Required 'mariadb.exe / mysql.exe' `
+        -Remediation $(if ($clientOk) { '' } else { "Ensure a working mariadb.exe / mysql.exe binary exists in $mariaBinHint ($clientReason; override via `$env:ESPO_MARIADB_BIN_DIR / -MariaDbBinDir)." })
 }
 
 if ($toolchain.MariaDbInstallDb) {

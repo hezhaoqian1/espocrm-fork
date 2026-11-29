@@ -1343,12 +1343,18 @@ try {
         $createdAdminAcctId = $adminAcctId
     }
 
+    $lowHeaders = $null
     if ([string]::IsNullOrWhiteSpace($lowUserId)) {
         Add-QaCheckRecord -Id 'S4a' -Scenario $s4Name -Name 'POST /api/v1/Account (low-priv -> 403)' -Method 'POST' -Path '/api/v1/Account' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
         Add-QaCheckRecord -Id 'S4a-verify' -Scenario $s4Name -Name 'GET /api/v1/Account?name=Forbidden Acct (verify denied POST did not persist)' -Method 'GET' -Path '/api/v1/Account' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
         Add-QaCheckRecord -Id 'S4b' -Scenario $s4Name -Name 'GET /api/v1/Role (low-priv -> 403)' -Method 'GET' -Path '/api/v1/Role' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
         Add-QaCheckRecord -Id 'S4c' -Scenario $s4Name -Name 'GET /api/v1/Account/{adminAcctId} (low-priv -> 403)' -Method 'GET' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
         Add-QaCheckRecord -Id 'S4d' -Scenario $s4Name -Name 'GET /api/v1/Account/{deletedAcctId} (low-priv -> 404)' -Method 'GET' -Path '/api/v1/Account/{deletedAcctId}' -ExpectedStatus '404' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+        Add-QaCheckRecord -Id 'S4e' -Scenario $s4Name -Name 'PUT /api/v1/Account/{adminAcctId} (low-priv edit denied -> 403)' -Method 'PUT' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+        Add-QaCheckRecord -Id 'S4e-verify' -Scenario $s4Name -Name 'GET /api/v1/Account/{adminAcctId} (verify denied PUT did not mutate DB)' -Method 'GET' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+        Add-QaCheckRecord -Id 'S4f' -Scenario $s4Name -Name 'DELETE /api/v1/Account/{adminAcctId} (low-priv delete denied -> 403)' -Method 'DELETE' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+        Add-QaCheckRecord -Id 'S4f-verify' -Scenario $s4Name -Name 'GET /api/v1/Account/{adminAcctId} (verify denied DELETE left record active)' -Method 'GET' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+        Add-QaCheckRecord -Id 'S4g' -Scenario $s4Name -Name 'POST /api/v1/Export (low-priv exportPermission=no -> 403)' -Method 'POST' -Path '/api/v1/Export' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
     }
     else {
         $lowBasic = ConvertTo-QaBasicToken -UserName $lowUserName -Secret $lowUserPassword
@@ -1466,6 +1472,115 @@ try {
                         -SuccessMessage 'Non-admin GET of soft-deleted Account returned 404 (no record body leak)'
                 }
         }
+
+        if ([string]::IsNullOrWhiteSpace($adminAcctId)) {
+            Add-QaCheckRecord -Id 'S4e' -Scenario $s4Name -Name 'PUT /api/v1/Account/{adminAcctId} (low-priv edit denied -> 403)' -Method 'PUT' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite S4-setup did not create adminAcctId.'
+            Add-QaCheckRecord -Id 'S4e-verify' -Scenario $s4Name -Name 'GET /api/v1/Account/{adminAcctId} (verify denied PUT did not mutate DB)' -Method 'GET' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S4-setup did not create adminAcctId.'
+            Add-QaCheckRecord -Id 'S4f' -Scenario $s4Name -Name 'DELETE /api/v1/Account/{adminAcctId} (low-priv delete denied -> 403)' -Method 'DELETE' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite S4-setup did not create adminAcctId.'
+            Add-QaCheckRecord -Id 'S4f-verify' -Scenario $s4Name -Name 'GET /api/v1/Account/{adminAcctId} (verify denied DELETE left record active)' -Method 'GET' -Path '/api/v1/Account/{adminAcctId}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S4-setup did not create adminAcctId.'
+        }
+        else {
+            $null = Invoke-QaSmokeCheck `
+                -Id 'S4e' `
+                -Scenario $s4Name `
+                -Name 'PUT /api/v1/Account/{adminAcctId} (low-priv edit=no denied -> 403)' `
+                -Method 'PUT' `
+                -BaseUrlValue $effectiveBaseUrl `
+                -Path "/api/v1/Account/$adminAcctId" `
+                -ExpectedStatus '403' `
+                -Headers $lowHeaders `
+                -Body ([ordered]@{ name = 'Tampered By Low Priv' }) `
+                -Assert {
+                    param($r)
+                    return Test-QaSmokeDeniedResponse `
+                        -Response $r `
+                        -ExpectedStatus 403 `
+                        -ForbiddenPatterns @('"name"\s*:') `
+                        -ForbiddenLiterals @($adminAcctId, 'Admin Owned Smoke', 'Tampered By Low Priv') `
+                        -SuccessMessage 'Low-priv PUT of admin-owned Account denied with 403 (no record body leak)'
+                }
+
+            $null = Invoke-QaSmokeCheck `
+                -Id 'S4e-verify' `
+                -Scenario $s4Name `
+                -Name 'GET /api/v1/Account/{adminAcctId} (verify denied PUT did not mutate DB)' `
+                -Method 'GET' `
+                -BaseUrlValue $effectiveBaseUrl `
+                -Path "/api/v1/Account/$adminAcctId" `
+                -ExpectedStatus '200' `
+                -Headers $adminHeaders `
+                -Assert {
+                    param($r)
+                    $nameVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'name')
+                    $ok = ($r.StatusCode -eq 200) -and ($nameVal -eq 'Admin Owned Smoke')
+                    return [PSCustomObject]@{
+                        Passed = $ok
+                        Detail = if ($ok) { 'Confirmed denied PUT left Account name unchanged (Admin Owned Smoke)' } else { "Expected 200 with name='Admin Owned Smoke', got HTTP $($r.StatusCode) name='$nameVal'" }
+                    }
+                }
+
+            $null = Invoke-QaSmokeCheck `
+                -Id 'S4f' `
+                -Scenario $s4Name `
+                -Name 'DELETE /api/v1/Account/{adminAcctId} (low-priv delete=no denied -> 403)' `
+                -Method 'DELETE' `
+                -BaseUrlValue $effectiveBaseUrl `
+                -Path "/api/v1/Account/$adminAcctId" `
+                -ExpectedStatus '403' `
+                -Headers $lowHeaders `
+                -Assert {
+                    param($r)
+                    return Test-QaSmokeDeniedResponse `
+                        -Response $r `
+                        -ExpectedStatus 403 `
+                        -ForbiddenPatterns @('"name"\s*:') `
+                        -ForbiddenLiterals @($adminAcctId, 'Admin Owned Smoke') `
+                        -SuccessMessage 'Low-priv DELETE of admin-owned Account denied with 403 (no record body leak)'
+                }
+
+            $null = Invoke-QaSmokeCheck `
+                -Id 'S4f-verify' `
+                -Scenario $s4Name `
+                -Name 'GET /api/v1/Account/{adminAcctId} (verify denied DELETE left record active)' `
+                -Method 'GET' `
+                -BaseUrlValue $effectiveBaseUrl `
+                -Path "/api/v1/Account/$adminAcctId" `
+                -ExpectedStatus '200' `
+                -Headers $adminHeaders `
+                -Assert {
+                    param($r)
+                    $nameVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'name')
+                    $delVal = Get-QaJsonProperty -Object $r.Json -Name 'deleted'
+                    $ok = ($r.StatusCode -eq 200) -and ($nameVal -eq 'Admin Owned Smoke') -and ($delVal -ne $true)
+                    return [PSCustomObject]@{
+                        Passed = $ok
+                        Detail = if ($ok) { 'Confirmed denied DELETE left Account active in DB (Admin Owned Smoke)' } else { "Expected active 200 Account, got HTTP $($r.StatusCode) name='$nameVal' deleted='$delVal'" }
+                    }
+                }
+        }
+
+        $null = Invoke-QaSmokeCheck `
+            -Id 'S4g' `
+            -Scenario $s4Name `
+            -Name 'POST /api/v1/Export (low-priv exportPermission=no denied -> 403)' `
+            -Method 'POST' `
+            -BaseUrlValue $effectiveBaseUrl `
+            -Path '/api/v1/Export' `
+            -ExpectedStatus '403' `
+            -Headers $lowHeaders `
+            -Body ([ordered]@{
+                entityType    = 'Account'
+                format        = 'csv'
+                attributeList = @('id', 'name')
+            }) `
+            -Assert {
+                param($r)
+                return Test-QaSmokeDeniedResponse `
+                    -Response $r `
+                    -ExpectedStatus 403 `
+                    -ForbiddenPatterns @('"id"\s*:') `
+                    -SuccessMessage 'Low-priv Export denied with 403 (no attachment id returned)'
+            }
     }
 
     # =========================================================================
@@ -1517,6 +1632,7 @@ try {
     if ([string]::IsNullOrWhiteSpace($exportAcctId)) {
         Add-QaCheckRecord -Id 'S5b' -Scenario $s5Name -Name 'POST /api/v1/Export (CSV export)' -Method 'POST' -Path '/api/v1/Export' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S5a did not create export Account.'
         Add-QaCheckRecord -Id 'S5c' -Scenario $s5Name -Name 'GET /api/v1/Attachment/file/{attachmentId} (verify CSV sanitization)' -Method 'GET' -Path '/api/v1/Attachment/file/{attachmentId}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S5a did not create export Account.'
+        Add-QaCheckRecord -Id 'S5d' -Scenario $s5Name -Name 'GET /api/v1/Attachment/file/{attachmentId} (low-priv cross-user download denied -> 403)' -Method 'GET' -Path '/api/v1/Attachment/file/{attachmentId}' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite S5a did not create export Account.'
     }
     else {
         $s5bResp = Invoke-QaSmokeCheck `
@@ -1554,6 +1670,7 @@ try {
 
         if ([string]::IsNullOrWhiteSpace($attachmentId)) {
             Add-QaCheckRecord -Id 'S5c' -Scenario $s5Name -Name 'GET /api/v1/Attachment/file/{attachmentId} (verify CSV sanitization)' -Method 'GET' -Path '/api/v1/Attachment/file/{attachmentId}' -ExpectedStatus '200' -Passed $false -Detail 'Skipped: prerequisite S5b did not return attachmentId.'
+            Add-QaCheckRecord -Id 'S5d' -Scenario $s5Name -Name 'GET /api/v1/Attachment/file/{attachmentId} (low-priv cross-user download denied -> 403)' -Method 'GET' -Path '/api/v1/Attachment/file/{attachmentId}' -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite S5b did not return attachmentId.'
         }
         else {
             $null = Invoke-QaSmokeCheck `
@@ -1612,6 +1729,29 @@ try {
                         }
                     }
                 }
+
+            if ($null -eq $lowHeaders) {
+                Add-QaCheckRecord -Id 'S5d' -Scenario $s5Name -Name 'GET /api/v1/Attachment/file/{attachmentId} (low-priv cross-user download denied -> 403)' -Method 'GET' -Path "/api/v1/Attachment/file/$attachmentId" -ExpectedStatus '403' -Passed $false -Detail 'Skipped: prerequisite qa-smoke-low user not created.'
+            }
+            else {
+                $null = Invoke-QaSmokeCheck `
+                    -Id 'S5d' `
+                    -Scenario $s5Name `
+                    -Name 'GET /api/v1/Attachment/file/{id} (low-priv cross-user export attachment denied -> 403)' `
+                    -Method 'GET' `
+                    -BaseUrlValue $effectiveBaseUrl `
+                    -Path "/api/v1/Attachment/file/$attachmentId" `
+                    -ExpectedStatus '403' `
+                    -Headers $lowHeaders `
+                    -Assert {
+                        param($r)
+                        return Test-QaSmokeDeniedResponse `
+                            -Response $r `
+                            -ExpectedStatus 403 `
+                            -ForbiddenLiterals @('Smoke Export Safe', $formulaDescription, $expectedSanitized) `
+                            -SuccessMessage 'Low-priv download of admin export Attachment denied with 403 (no CSV payload leak)'
+                    }
+            }
         }
     }
 

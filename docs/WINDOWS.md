@@ -371,7 +371,7 @@ bootstrap_exists=false
   D:\learn-data\tools\php\php.exe -d disable_functions=shell_exec vendor/bin/phpunit tests/integration
   ```
   - 说明：实测 PHP `8.4.28` 支持在 CLI 参数中传入 `-d disable_functions=shell_exec`（对应 `run-regression.ps1` 无 `Git\usr\bin` 时的兜底逻辑），令 `is_callable('shell_exec')`（L895）返回 `false`，当 `robocopy` 不可用时 `reset()`（L705–706）会走 EspoCRM 自带的跨平台纯 PHP 实现 `FileManager::removeInDir()`（`application/Espo/Core/Utils/File/Manager.php` L764）与 `FileManager::copy()`（L560）。（经 `git grep shell_exec` 核验，仓库中仅 `Tester.php` 与 CLI 交互命令 `Upgrade.php` / `IO.php` 调用 `shell_exec`，不影响集成测试核心功能。）
-- **辅助清理**：`run-regression.ps1` 在每轮集成测试前会先用 PowerShell 清理 `build/test`（或 `build/test-w{1,2}`）与临时 `tests/integration/config.php`（并在 `finally` 还原）。若手工预置 `build/test` 并同步 `lastModifiedTime` 仅能走 L712–715 增量清理，但声明 `fullReset`（L686）的用例仍会强制进入 L696 分支，故仍需配合原生 `robocopy` 或绕法 A/B。
+- **辅助清理**：`run-regression.ps1` 在每轮集成测试前会先用 PowerShell 清理端口/PID 隔离目录 `build/test-<DbPort>-p<PID>`（或 `build/test-<DbPort>-p<PID>-w{1,2}`）与每轮 `TEST_CONFIG_PATH`（并备份/还原遗留 `tests/integration/config.php`）。若手工预置 `build/test` 并同步 `lastModifiedTime` 仅能走 L712–715 增量清理，但声明 `fullReset`（L686）的用例仍会强制进入 L696 分支，故仍需配合原生 `robocopy` 或绕法 A/B。
 
 ### 4.4 验证方式
 
@@ -442,16 +442,16 @@ try {
 |---|---|---|
 | QA HTTP 冒烟服务 | `127.0.0.1:8081` | 独立于主开发 `8080`，仅在安装冒烟期间短暂启动并回收 |
 | QA 独立 MariaDB | `127.0.0.1:3307` | 独立于默认 `3306`，首参显式 `--defaults-file=<TmpRoot>\espocrm-qa-mariadb-3307.ini` 并强制设置 `default-time-zone=+00:00`；MariaDB 11.4+ 客户端自动传入 `--no-defaults --skip-ssl`，完全隔离 3306 配置并避免误清开发库 |
-| 集成测试 Schema | `espocrm_qa_test`（单 Worker）<br>`espocrm_qa_test_w1` / `espocrm_qa_test_w2`（`-Workers 2`） | 由 `tests/integration/config-env.php`（L30–40）`TEST_DATABASE_*` 环境变量注入；双 Worker 另通过 `TEST_INSTALL_PATH=build/test-w{1,2}` 与 `TEST_CONFIG_PATH` 完全隔离 |
+| 集成测试 Schema | `espocrm_qa_test`（单 Worker）<br>`espocrm_qa_test_w1` / `espocrm_qa_test_w2`（`-Workers 2`） | 由 `tests/integration/config-env.php`（L30–40）`TEST_DATABASE_*` 环境变量注入；单/双 Worker 另通过 `TEST_INSTALL_PATH=build/test-<DbPort>-p<PID>[-w{1,2}]` 与每轮 `TEST_CONFIG_PATH` 完全隔离 |
 | 安装冒烟 Schema | `espocrm_qa_install` | 独立于集成测试库，用于验证真实 `Installer` 全流程 |
-| MariaDB 数据目录 | `D:\learn-data\.tmp\espocrm-qa-mariadb-data` | 落在默认临时区（无 `D:\learn-data` 时为 `<repo>\build\.qa-local\.tmp\...`），便于一键重建与销毁 |
-| 安装冒烟目录 | `D:\learn-data\.tmp\espocrm-qa-install-smoke` | 从干净构建包镜像复制后执行独立安装与 HTTP 探活 |
+| MariaDB 数据目录 | `D:\learn-data\.tmp\espocrm-qa-mariadb-data[-<DbPort>]` | 落在默认临时区（无 `D:\learn-data` 时为 `<repo>\build\.qa-local\.tmp\...`，非默认端口自动追加 `-<DbPort>`），便于一键重建与销毁 |
+| 安装冒烟目录 | `D:\learn-data\.tmp\espocrm-qa-install-smoke[-<HttpPort>]`（HTTP 冒烟：`espocrm-qa-http-smoke[-<HttpPort>]`） | 从干净构建包镜像复制后执行独立安装与 HTTP 探活（非默认 HTTP 端口自动追加 `-<HttpPort>`） |
 | 失败现场目录 | `D:\learn-data\.tmp\espocrm-qa-artifacts\<runId>\` | 留存日志、JUnit XML、MariaDB 错误日志与 schema dump |
 | 本地工具链目录 | `D:\learn-data\tools\php` / `composer` / `mariadb` | 绿色便携部署，由 `Resolve-QaToolchain` 自动发现；`node` / `npm` / `grunt` / `tar` **非 QA 脚本依赖** |
 
 > **Windows 平台 MariaDB 关键约束：**
 > 1. **MariaDB 11.4+ 必选 `--skip-ssl`**：MariaDB 11.4+ 的 `mariadb.exe` / `mariadb-admin.exe` / `mariadb-dump.exe` 默认启用 `--ssl-verify-server-cert=ON`，直连未配证书的 `127.0.0.1:3307` 会因自签名/无 TLS 报错；`common.ps1` 的 `Get-QaMariaDbSslArgs` 已自动追加 `--skip-ssl`，手工用 `mariadb.exe` 调试时同样必须传 `--no-defaults --skip-ssl`。
-> 2. **`default-time-zone=+00:00` 与 `-UseExistingDb` UTC 要求**：`Start-QaMariaDb` 强制写入 `default-time-zone=+00:00`；若通过 `-UseExistingDb` 复用外部 DB，该实例同样必须运行在 UTC（`default-time-zone=+00:00`）与 `utf8mb4` 下，否则非 UTC 宿主机上时区/日期筛选用例及 `BUG-01` 结果会失真。
+> 2. **`Assert-QaDbRequirements` 5 项数据库硬校验**：`Start-QaMariaDb` 强制写入 `default-time-zone=+00:00`、`character-set-server=utf8mb4`、`max_allowed_packet=64M` 并启动后立即调用 `Assert-QaDbRequirements`；若通过 `-UseExistingDb` 复用外部 DB，全部 5 个数据库脚本同样调用 `Assert-QaDbRequirements` 强制校验版本（MariaDB `>=10.6.0` / MySQL `>=8.0.0`）、UTC（`default-time-zone=+00:00`）、`utf8mb4`、`max_allowed_packet >= 16M` 与 `InnoDB` 引擎。
 > 3. **Windows Job Object / 单会话生命周期约束**：在自动化执行器、CI Runner 或 Agent Shell 中，每次命令调用通常受 Windows Job Object（`KILL_ON_JOB_CLOSE`）管控，前一条命令后台启动的 `mariadbd.exe` 会在命令退出时被自动终止。因此**必须在同一次 Shell 调用内完成 MariaDB 启动、测试执行与停止**（直接交由 QA 脚本托管即可），勿拆成跨会话后台启动再传 `-UseExistingDb`（除非外部库是独立的 Windows 系统服务）。
 
 当 `tests/integration/config.php` 不存在且 `TEST_DATABASE_NAME` 非空时，`Tester::getTestConfigData()`（L244–247）会自动加载 `tests/integration/config-env.php`（L30–40）：
@@ -486,7 +486,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 
 - **版本与架构基线**：
   - PHP：`>=8.4.0 <8.6.0` 且必须为 **64 位（x64，`PHP_INT_SIZE === 8`）**（`composer.json` L8；`systemConfig.php` L279 `'requiredPhpVersion' => '8.4.0'`；`composer.lock` 中 `maennchen/zipstream-php` 强要求 `php-64bit`；本机实测 `PHP 8.4.28 NTS VS17 x64`；`check-env.php` 对 32 位 PHP 直接报 `FAIL`）
-  - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`）或 MySQL `>=8.0.0`（L302）；若传 `-UseExistingDb` 连接外部实例，必须满足 `default-time-zone=+00:00`（UTC）、`character-set-server=utf8mb4`、`max_allowed_packet >= 16M` 且启用 `InnoDB` 存储引擎（`check-env.php -CheckLiveDb` 对上述 5 项均报 `FAIL` 拦截，`Assert-QaDbUtcTimeZone` 同步强校验 UTC；省略 `-UseExistingDb` 时由 `Start-QaMariaDb` 自动配齐 `64M` / `utf8mb4` / UTC / `InnoDB`）
+  - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`）或 MySQL `>=8.0.0`（L302）；若传 `-UseExistingDb` 连接外部实例，必须满足 `default-time-zone=+00:00`（UTC）、`character-set-server=utf8mb4`、`max_allowed_packet >= 16M` 且启用 `InnoDB` 存储引擎（`check-env.php -CheckLiveDb` 与 `Assert-QaDbRequirements` 对上述 5 项均报 `FAIL` / 抛错拦截；省略 `-UseExistingDb` 时由 `Start-QaMariaDb` 自动配齐 `64M` / `utf8mb4` / UTC / `InnoDB` 并经 `Assert-QaDbRequirements` 复验）
 - **必选 PHP 扩展（26 项，与 `scripts/qa/check-env.php` `$requiredExtensions` 及 `composer.lock` 全量非 `provide` 硬依赖一致）**：
   - `composer.json`（L9–19）声明：`openssl`、`json`、`zip`、`gd`（**需支持 FreeType / `imagettftext` 与 PNG / `imagepng` (`IMG_PNG`)**，供 `EntryPoints\Avatar` 及 `BUG-40` 活雷达渲染首字母头像使用，Windows 官方 PHP zip 的 `php_gd.dll` 默认内置 FreeType 与 libpng；`check-env.php` 会主动校验 `imagettftext`/`imagepng`/`IMG_PNG` 可用）、`mbstring`、`xml`、`dom`、`curl`、`exif`、`pdo`、`ctype`
   - `systemConfig.php`（L280–287）补充：`iconv`

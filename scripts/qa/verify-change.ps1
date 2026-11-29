@@ -743,7 +743,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Core/Webhook/(Queue|Manager|Sender)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-15-webhook-deactivated-api-user-exfil')
         }
-        if ($norm -match 'Crm/Jobs/(SubmitPopupReminders|SendEmailReminders)\.php$|Crm/Tools/Reminder/Sender/EmailReminder\.php$') {
+        if ($norm -match 'Crm/Jobs/(SubmitPopupReminders|SendEmailReminders)\.php$|Crm/Tools/Reminder/Sender/EmailReminder\.php$|Crm/Tools/Activities/PopupNotificationsProvider\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-16-reminders-deactivated-and-revoked-acl-leak')
         }
         if ($norm -match 'Core/FieldProcessing/(EmailAddress|PhoneNumber)/Saver\.php$') {

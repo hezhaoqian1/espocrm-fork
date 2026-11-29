@@ -1050,35 +1050,76 @@ try {
     }
 
     $startDbAst = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'common.ps1') -FunctionName 'Start-QaMariaDb'
-    $startDbPortInitLog = ($null -ne $startDbAst) -and ($startDbAst.Extent.Text -match 'espocrm-qa-mariadb-\$Port-init\.log') -and ($startDbAst.Extent.Text -match 'Get-QaDefaults\s+-DbPort\s+\$Port')
+    $startDbGetDefCalls = @(if ($null -ne $startDbAst) {
+        $startDbAst.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-QaDefaults'
+        }, $true)
+    })
+    $startDbInitLogAssigns = @(if ($null -ne $startDbAst) {
+        $startDbAst.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and $n.Value -match 'espocrm-qa-mariadb-\$Port-init\.log'
+        }, $true)
+    })
+    $startDbPortInitLog = ($startDbInitLogAssigns.Count -ge 1) -and (@($startDbGetDefCalls | Where-Object { $_.Extent.Text -match '-DbPort\s+\$Port' }).Count -ge 1)
 
     $callersMissingPort = [System.Collections.Generic.List[string]]::new()
     foreach ($scriptName in @('run-regression.ps1', 'http-smoke.ps1', 'verify-change.ps1', 'verify-repro.ps1', 'run-live-repros.ps1')) {
-        $src = Get-Content -LiteralPath (Join-Path $PSScriptRoot $scriptName) -Raw -Encoding UTF8
-        if ($src -notmatch 'Get-QaDefaults\s+-DbPort\s+\$DbPort') {
+        $astScript = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $scriptName)
+        $getDefCalls = @($astScript.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-QaDefaults' -and ($n.Extent.Text -match '-DbPort\s+\$DbPort')
+        }, $true))
+        if ($getDefCalls.Count -lt 1) {
             $callersMissingPort.Add($scriptName)
         }
     }
-    $rrSrcT13 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
-    $rrPassesHttpPort = $rrSrcT13 -match 'Get-QaDefaults\s+-DbPort\s+\$DbPort\s+-HttpPort\s+\$HttpPort'
+    $rrAstT13 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'run-regression.ps1')
+    $rrPassesHttpPort = @($rrAstT13.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Get-QaDefaults' -and ($n.Extent.Text -match '-DbPort\s+\$DbPort') -and ($n.Extent.Text -match '-HttpPort\s+\$HttpPort')
+    }, $true)).Count -ge 1
 
-    $httpSmokeSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'http-smoke.ps1') -Raw -Encoding UTF8
-    $smokeDirPortScoped = $httpSmokeSrc -match 'espocrm-qa-http-smoke-\$HttpPort'
+    $httpSmokeAstT13 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'http-smoke.ps1')
+    $smokeDirPortScoped = @($httpSmokeAstT13.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and ($n.Value -match 'espocrm-qa-http-smoke-\$HttpPort')
+    }, $true)).Count -ge 1
 
-    $rlrSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-live-repros.ps1') -Raw -Encoding UTF8
-    $rlrDirScoped = ($rlrSrc -match 'build\\repro-live-\$DbPort-p\$PID') -and ($rlrSrc -notmatch "Join-Path\s+\`$repoRoot\s+'build\\repro-live'")
+    $rlrAstT13 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'run-live-repros.ps1')
+    $rlrScopedExprs = @($rlrAstT13.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and ($n.Value -match 'build\\repro-live-\$DbPort-p\$PID')
+    }, $true))
+    $rlrLegacyStrs = @($rlrAstT13.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and ($n.Value -eq 'build\repro-live')
+    }, $true))
+    $rlrDirScoped = ($rlrScopedExprs.Count -ge 1) -and ($rlrLegacyStrs.Count -eq 0)
 
-    $vrSrcT13 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
-    $vrUnfixedScoped = $vrSrcT13 -match 'espocrm-qa-unfixed-\$shortSha-\$runId'
+    $vrAstT13 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'verify-repro.ps1')
+    $vrUnfixedScoped = @($vrAstT13.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and ($n.Value -match 'espocrm-qa-unfixed-\$shortSha-\$runId')
+    }, $true)).Count -ge 1
 
     $vcReproFnAst = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcLiveBugReproOnPackage'
-    $vcReproDirScoped = ($null -ne $vcReproFnAst) -and ($vcReproFnAst.Extent.Text -match 'build\\repro-vc-\$RefLabel-\$')
+    $vcReproDirScoped = ($null -ne $vcReproFnAst) -and (@($vcReproFnAst.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and ($n.Value -match 'build\\repro-vc-\$RefLabel-\$')
+    }, $true)).Count -ge 1)
 
     $legacyInitLogRefs = [System.Collections.Generic.List[string]]::new()
     foreach ($psFile in (Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File)) {
         if ($psFile.Name -ieq 'test-qa-harness.ps1') { continue }
-        $psContent = Get-Content -LiteralPath $psFile.FullName -Raw -Encoding UTF8
-        if ($psContent -match 'espocrm-qa-mariadb-init\.log') {
+        $psAstFile = Parse-PowerShellAst -ScriptPath $psFile.FullName
+        $badStrs = @($psAstFile.FindAll({
+            param($n)
+            ($n -is [System.Management.Automation.Language.StringConstantExpressionAst] -or $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst]) `
+                -and ($n.Value -match 'espocrm-qa-mariadb-init\.log')
+        }, $true))
+        if ($badStrs.Count -gt 0) {
             $legacyInitLogRefs.Add($psFile.Name)
         }
     }
@@ -1199,16 +1240,28 @@ try {
         $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-QaSmokeDeniedResponse'
     }, $true))
     $wiredCount = $wiredCalls.Count
-    $httpSmokeSrc = Get-Content -LiteralPath $httpSmokePath -Raw -Encoding UTF8
-    $hasS4aVerify = ($httpSmokeSrc -match 'S4a-verify') -and ($httpSmokeSrc -match 'Forbidden%20Acct')
-    $s4dChecksRealName = ($httpSmokeSrc -match "-ForbiddenLiterals\s+@\(\`$acctId,\s*'QA Smoke Corp'\)") -and ($httpSmokeSrc -notmatch "'Smoke Updated'")
+    $smokeCalls = @($httpSmokeAst.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-QaSmokeCheck'
+    }, $true))
+    $smokeCallTexts = @($smokeCalls | ForEach-Object { $_.Extent.Text })
+    $hasS4aVerify = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4a-verify'" -and $_ -match 'Forbidden%20Acct' }).Count -ge 1
+    $hasS4ePutDeny = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4e'" -and $_ -match "-Method\s+'PUT'" -and $_ -match 'Test-QaSmokeDeniedResponse' }).Count -ge 1
+    $hasS4eVerify = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4e-verify'" -and $_ -match 'Admin Owned Smoke' }).Count -ge 1
+    $hasS4fDelDeny = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4f'" -and $_ -match "-Method\s+'DELETE'" -and $_ -match 'Test-QaSmokeDeniedResponse' }).Count -ge 1
+    $hasS4fVerify = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4f-verify'" -and $_ -match 'Admin Owned Smoke' }).Count -ge 1
+    $hasS4gExportDeny = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4g'" -and $_ -match '/api/v1/Export' -and $_ -match 'Test-QaSmokeDeniedResponse' }).Count -ge 1
+    $hasS5dFileDeny = @($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S5d'" -and $_ -match '/api/v1/Attachment/file/' -and $_ -match 'Test-QaSmokeDeniedResponse' }).Count -ge 1
+    $s4dChecksRealName = (@($smokeCallTexts | Where-Object { $_ -match "-Id\s+'S4d'" -and $_ -match "-ForbiddenLiterals\s+@\(\`$acctId,\s*'QA Smoke Corp'\)" }).Count -ge 1) `
+        -and (@($httpSmokeAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -eq 'Smoke Updated' }, $true)).Count -eq 0)
 
-    $ok = ($null -ne $fnAst) -and $helperOk -and ($wiredCount -ge 7) -and $hasS4aVerify -and $s4dChecksRealName
+    $ok = ($null -ne $fnAst) -and $helperOk -and ($wiredCount -ge 11) -and $hasS4aVerify -and $s4dChecksRealName `
+        -and $hasS4ePutDeny -and $hasS4eVerify -and $hasS4fDelDeny -and $hasS4fVerify -and $hasS4gExportDeny -and $hasS5dFileDeny
     Add-HarnessTestResult `
         -Id 'T15-W7-5' `
-        -Name 'http-smoke.ps1 negative auth/ACL body non-leakage, S4d literal & S4a DB check' `
+        -Name 'http-smoke.ps1 negative auth/ACL body non-leakage, PUT/DELETE/Export/Attachment deny & DB checks' `
         -Passed $ok `
-        -Detail "hasHelper=$($null -ne $fnAst), helperOk=$helperOk, wiredChecks=$wiredCount, hasS4aVerify=$hasS4aVerify, s4dChecksRealName=$s4dChecksRealName"
+        -Detail "hasHelper=$($null -ne $fnAst), helperOk=$helperOk, wiredChecks=$wiredCount, s4aV=$hasS4aVerify, s4d=$s4dChecksRealName, s4e=$hasS4ePutDeny/$hasS4eVerify, s4f=$hasS4fDelDeny/$hasS4fVerify, s4g=$hasS4gExportDeny, s5d=$hasS5dFileDeny"
 }
 catch {
     Add-HarnessTestResult -Id 'T15-W7-5' -Name 'http-smoke.ps1 negative auth/ACL body non-leakage & S4a DB non-persistence' -Passed $false -Detail $_.Exception.Message
@@ -1459,58 +1512,229 @@ try {
     $nonUtcWarns = ($rNonUtcAsia.ExitCode -eq 0) -and ($null -ne $rNonUtcAsia.Check) -and ($rNonUtcAsia.Check.status -eq 'WARN') -and ($rNonUtcAsia.Check.remediation -match 'UTC') `
         -and ($rNonUtcNy.ExitCode -eq 0) -and ($null -ne $rNonUtcNy.Check) -and ($rNonUtcNy.Check.status -eq 'WARN') -and ($rNonUtcNy.Check.value -match 'non-UTC')
 
-    $checkEnvSrc = Get-Content -LiteralPath $checkEnvPhpPath -Raw -Encoding UTF8
-    $charsetStrictFail = $checkEnvSrc -match '''name''\s*=>\s*''Live Database Charset''[\s\S]{0,200}''status''\s*=>\s*\$csOk\s*\?\s*''PASS''\s*:\s*''FAIL'''
-    $hasMaxPacketCheck = ($checkEnvSrc -match '@@max_allowed_packet') -and ($checkEnvSrc -match 'Live Database Max Allowed Packet')
-    $hasInnoDbCheck = ($checkEnvSrc -match 'SHOW ENGINES') -and ($checkEnvSrc -match 'Live Database InnoDB Engine')
+    # Directly execute check-env.php's live DB requirement evaluator on real probe vectors (no static regex bypass)
+    $t19Dir = Join-Path $tmpRoot ("qa-harness-t19-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t19Dir -Force | Out-Null
+    $liveDbEvalOk = $false
+    $liveDbDetail = 'evaluateLiveDbRequirements not found'
+    try {
+        $probeDbEvalPhp = Join-Path $t19Dir 'probe-check-env-db.php'
+        @'
+<?php
+declare(strict_types=1);
+require $argv[1];
+if (!function_exists('evaluateLiveDbRequirements')) {
+    echo json_encode(['exists' => false]);
+    exit(0);
+}
+$base = [
+    'ver' => '11.4.14-MariaDB',
+    'tz' => '+00:00',
+    'global_tz' => '+00:00',
+    'sys_tz' => 'UTC',
+    'tz_diff' => '00:00:00',
+    'tz_offset_sec' => 0,
+    'cs' => 'utf8mb4',
+    'col' => 'utf8mb4_unicode_ci',
+    'max_packet' => 67108864,
+    'innoDbSupport' => 'DEFAULT',
+];
+$run = static function (array $override) use ($base): array {
+    $res = evaluateLiveDbRequirements(array_merge($base, $override), 'D:\\tools\\mariadb');
+    $map = [];
+    foreach ($res['checks'] as $c) {
+        $map[$c['name']] = $c['status'];
+    }
+    return $map;
+};
+echo json_encode([
+    'exists' => true,
+    'goodMaria' => $run([]),
+    'goodMaria2Part' => $run(['ver' => '10.6-MariaDB']),
+    'goodMysql' => $run(['ver' => '8.0.36', 'tz' => 'UTC', 'max_packet' => 16777216, 'innoDbSupport' => 'YES']),
+    'goodMysql2Part' => $run(['ver' => '8.0', 'tz' => 'UTC', 'max_packet' => 16777216, 'innoDbSupport' => 'YES']),
+    'oldMaria' => $run(['ver' => '10.5.25-MariaDB']),
+    'oldMysql' => $run(['ver' => '5.7.44']),
+    'latin1' => $run(['cs' => 'latin1', 'col' => 'latin1_swedish_ci']),
+    'nonUtc' => $run(['tz' => '+08:00', 'tz_diff' => '08:00:00', 'tz_offset_sec' => 28800]),
+    'nonUtcEmptyOffset' => $run(['tz' => '+08:00', 'tz_diff' => '08:00:00', 'tz_offset_sec' => '']),
+    'smallPkt' => $run(['max_packet' => 4194304]),
+    'noInno' => $run(['innoDbSupport' => 'NO']),
+]);
+'@ | Set-Content -LiteralPath $probeDbEvalPhp -Encoding UTF8
+
+        $prevNative19 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw19 = (@(& $toolchain.PhpBin $probeDbEvalPhp $checkEnvPhpPath 2>&1) -join "`n").Trim()
+            $code19 = $LASTEXITCODE
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative19
+        }
+        if ($code19 -eq 0 -and -not [string]::IsNullOrWhiteSpace($raw19)) {
+            $s19 = $raw19.IndexOf('{'); $e19 = $raw19.LastIndexOf('}')
+            if ($s19 -ge 0 -and $e19 -gt $s19) {
+                $dbRes19 = $raw19.Substring($s19, $e19 - $s19 + 1) | ConvertFrom-Json
+                if ($dbRes19.PSObject.Properties['exists'] -and [bool]$dbRes19.exists) {
+                    $allGoodMaria = ($dbRes19.goodMaria.'Live Database Version' -eq 'PASS') `
+                        -and ($dbRes19.goodMaria.'Live Database Charset' -eq 'PASS') `
+                        -and ($dbRes19.goodMaria.'Live Database Timezone' -eq 'PASS') `
+                        -and ($dbRes19.goodMaria.'Live Database Max Allowed Packet' -eq 'PASS') `
+                        -and ($dbRes19.goodMaria.'Live Database InnoDB Engine' -eq 'PASS')
+                    $allGoodMysql = ($dbRes19.goodMysql.'Live Database Version' -eq 'PASS') `
+                        -and ($dbRes19.goodMysql.'Live Database Max Allowed Packet' -eq 'PASS') `
+                        -and ($dbRes19.goodMysql.'Live Database InnoDB Engine' -eq 'PASS')
+                    $good2PartOk = ($dbRes19.goodMaria2Part.'Live Database Version' -eq 'PASS') `
+                        -and ($dbRes19.goodMysql2Part.'Live Database Version' -eq 'PASS')
+                    $oldMariaFail = ($dbRes19.oldMaria.'Live Database Version' -eq 'FAIL')
+                    $oldMysqlFail = ($dbRes19.oldMysql.'Live Database Version' -eq 'FAIL')
+                    $latin1Fail = ($dbRes19.latin1.'Live Database Charset' -eq 'FAIL')
+                    $nonUtcFail = ($dbRes19.nonUtc.'Live Database Timezone' -eq 'FAIL') `
+                        -and ($dbRes19.nonUtcEmptyOffset.'Live Database Timezone' -eq 'FAIL')
+                    $smallPktFail = ($dbRes19.smallPkt.'Live Database Max Allowed Packet' -eq 'FAIL')
+                    $noInnoFail = ($dbRes19.noInno.'Live Database InnoDB Engine' -eq 'FAIL')
+                    $liveDbEvalOk = $allGoodMaria -and $allGoodMysql -and $good2PartOk -and $oldMariaFail -and $oldMysqlFail -and $latin1Fail -and $nonUtcFail -and $smallPktFail -and $noInnoFail
+                    $liveDbDetail = "goodMaria=$allGoodMaria, goodMysql=$allGoodMysql, good2Part=$good2PartOk, oldMariaFail=$oldMariaFail, oldMysqlFail=$oldMysqlFail, latin1Fail=$latin1Fail, nonUtcFail=$nonUtcFail, smallPktFail=$smallPktFail, noInnoFail=$noInnoFail"
+                }
+            }
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $t19Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
 
     $qaDocT19 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
     $winDocT19 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
     $docsAligned = ($qaDocT19 -match 'max_allowed_packet') -and ($qaDocT19 -match 'InnoDB') `
-        -and ($winDocT19 -match 'max_allowed_packet') -and ($winDocT19 -match 'InnoDB')
+        -and ($winDocT19 -match 'max_allowed_packet') -and ($winDocT19 -match 'InnoDB') `
+        -and ($qaDocT19 -match 'Assert-QaDbRequirements') -and ($qaDocT19 -notmatch 'Assert-QaDbUtcTimeZone') `
+        -and ($winDocT19 -match 'Assert-QaDbRequirements') -and ($winDocT19 -notmatch 'Assert-QaDbUtcTimeZone') `
+        -and ($qaDocT19 -match 'build/test-<DbPort>-p<PID>') -and ($qaDocT19 -match 'build/repro-live-<DbPort>-p<PID>') `
+        -and ($qaDocT19 -match 'espocrm-qa-mariadb-data\[-<DbPort>\]') `
+        -and ($winDocT19 -match 'build/test-<DbPort>-p<PID>') -and ($winDocT19 -match 'espocrm-qa-mariadb-data\[-<DbPort>\]')
 
-    $ok = $utcOk -and $nonUtcWarns -and $charsetStrictFail -and $hasMaxPacketCheck -and $hasInnoDbCheck -and $docsAligned
+    $ok = $utcOk -and $nonUtcWarns -and $liveDbEvalOk -and $docsAligned
     Add-HarnessTestResult `
         -Id 'T19-W8-6' `
-        -Name 'check-env.php non-UTC date.timezone WARN, strict -CheckLiveDb & docs parity' `
+        -Name 'check-env.php non-UTC WARN, live DB evaluator vectors & QA/WINDOWS docs parity' `
         -Passed $ok `
-        -Detail "utcOk=$utcOk, nonUtcWarns=$nonUtcWarns (asia=$($rNonUtcAsia.Check.status), ny=$($rNonUtcNy.Check.status)), charsetFail=$charsetStrictFail, maxPacket=$hasMaxPacketCheck, innoDb=$hasInnoDbCheck, docsAligned=$docsAligned"
+        -Detail "utcOk=$utcOk, nonUtcWarns=$nonUtcWarns, dbEval($liveDbDetail), docsAligned=$docsAligned"
 }
 catch {
     Add-HarnessTestResult -Id 'T19-W8-6' -Name 'check-env.php non-UTC date.timezone WARN, strict -CheckLiveDb & docs parity' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------
-# T20 (W9-1): Port/PID-scoped TEST_INSTALL_PATH & per-run TEST_CONFIG_PATH across run-regression, verify-change & verify-repro
+# T20 (W9-1 / W10-3): AST-verified port/PID-scoped TEST_INSTALL_PATH & per-run TEST_CONFIG_PATH ordering across 3 runners
 # ---------------------------------------------------------------------------
 try {
-    $rrSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
-    $vcSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
-    $vrSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
+    $hasNoLegacyBuildTestStr = {
+        param([System.Management.Automation.Language.Ast]$AstNode)
+        $bad = @($AstNode.FindAll({
+            param($n)
+            ($n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and ($n.Value -match '^build[/\\]test(?:[/\\]|$)')) `
+                -or ($n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and ($n.Value -match '^build[/\\]test-w\$\{wIdx\}$'))
+        }, $true))
+        return ($bad.Count -eq 0)
+    }
 
-    $rrScoped = ($rrSrc -match 'build/test-\$DbPort-p\$PID') -and ($rrSrc -match 'build/test-\$DbPort-p\$PID-w\$\{wIdx\}') `
-        -and ($rrSrc -notmatch "Join-Path\s+\`$repoRoot\s+'build\\test(?:\\|')") `
-        -and ($rrSrc -notmatch '"build/test-w\$\{wIdx\}"') `
-        -and ($rrSrc -match 'snapshotLogDir\s+\(Join-Path\s+\$singleInstallAbs') `
-        -and ($rrSrc -match '\$env:TEST_INSTALL_PATH\s*=') -and ($rrSrc -match '\$env:TEST_CONFIG_PATH\s*=')
-    $vcScoped = ($vcSrc -match 'build/test-\$DbPort-p\$PID') -and ($vcSrc -match 'build/test-\$DbPort-p\$PID-w\$\{wIdx\}') `
-        -and ($vcSrc -notmatch "-InstallPathForRun\s+'build/test'") `
-        -and ($vcSrc -notmatch '"build/test-w\$\{wIdx\}"') `
-        -and ($vcSrc -notmatch "Join-Path\s+\`$repoRoot\s+'build\\test(?:\\|')")
-    $vrScoped = ($vrSrc -match 'build/test-\$DbPort-p\$PID') `
-        -and ($vrSrc -notmatch "Join-Path\s+\`$repoRoot\s+'build\\test(?:\\|')") `
-        -and ($vrSrc -match '-ExtraLogDirs\s+@\(\(Join-Path\s+\$buildTestDir') `
-        -and ($vrSrc -match '\$env:TEST_INSTALL_PATH\s*=') -and ($vrSrc -match '\$env:TEST_CONFIG_PATH\s*=')
+    $rrAst20 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'run-regression.ps1')
+    $rrInstAssign = @($rrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.AssignmentStatementAst] `
+            -and $n.Left.Extent.Text -eq '$env:TEST_INSTALL_PATH' `
+            -and $n.Right.Extent.Text -match 'singleInstallRel'
+    }, $true))
+    $rrCfgAssign = @($rrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.AssignmentStatementAst] `
+            -and $n.Left.Extent.Text -eq '$env:TEST_CONFIG_PATH' `
+            -and $n.Right.Extent.Text -match 'singleConfigPath'
+    }, $true))
+    $rrPhpUnitCall = @($rrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.Extent.Text -match '\$toolchain\.PhpBin\s+@phpunitArgs'
+    }, $true))
+    $rrSingleScopedStr = @($rrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and $n.Value -eq 'build/test-$DbPort-p$PID'
+    }, $true))
+    $rrWorkerScopedStr = @($rrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and $n.Value -eq 'build/test-$DbPort-p$PID-w${wIdx}'
+    }, $true))
+    $rrSnapSingle = @($rrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.Extent.Text -match '\$snapshotLogDir' -and $n.Extent.Text -match '\$singleInstallAbs'
+    }, $true))
+    $rrOrderOk = ($rrInstAssign.Count -ge 1) -and ($rrCfgAssign.Count -ge 1) -and ($rrPhpUnitCall.Count -ge 1) `
+        -and ($rrInstAssign[0].Extent.StartOffset -lt $rrPhpUnitCall[0].Extent.StartOffset) `
+        -and ($rrCfgAssign[0].Extent.StartOffset -lt $rrPhpUnitCall[0].Extent.StartOffset)
+    $rrScoped = $rrOrderOk -and ($rrSingleScopedStr.Count -ge 1) -and ($rrWorkerScopedStr.Count -ge 1) -and ($rrSnapSingle.Count -ge 1) -and (& $hasNoLegacyBuildTestStr $rrAst20)
+
+    $vcAst20 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1')
+    $vcSingleScopedStr = @($vcAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and $n.Value -eq 'build/test-$DbPort-p$PID'
+    }, $true))
+    $vcWorkerScopedStr = @($vcAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and $n.Value -eq 'build/test-$DbPort-p$PID-w${wIdx}'
+    }, $true))
+    $vcSingleFnAst = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcPhpUnitSingle'
+    $vcInstAssign = @($vcSingleFnAst.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$env:TEST_INSTALL_PATH'
+    }, $true))
+    $vcCfgAssign = @($vcSingleFnAst.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$env:TEST_CONFIG_PATH'
+    }, $true))
+    $vcPhpCall = @($vcSingleFnAst.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.Extent.Text -match '\$PhpExe\s+@phpArgs'
+    }, $true))
+    $vcOrderOk = ($vcInstAssign.Count -ge 1) -and ($vcCfgAssign.Count -ge 1) -and ($vcPhpCall.Count -ge 1) `
+        -and ($vcInstAssign[0].Extent.StartOffset -lt $vcPhpCall[0].Extent.StartOffset) `
+        -and ($vcCfgAssign[0].Extent.StartOffset -lt $vcPhpCall[0].Extent.StartOffset)
+    $vcScoped = $vcOrderOk -and ($vcSingleScopedStr.Count -ge 1) -and ($vcWorkerScopedStr.Count -ge 1) -and (& $hasNoLegacyBuildTestStr $vcAst20)
+
+    $vrAst20 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'verify-repro.ps1')
+    $vrSingleScopedStr = @($vrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and $n.Value -eq 'build/test-$DbPort-p$PID'
+    }, $true))
+    $vrInstAssign = @($vrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$env:TEST_INSTALL_PATH'
+    }, $true))
+    $vrCfgAssign = @($vrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$env:TEST_CONFIG_PATH'
+    }, $true))
+    $vrPhpCall = @($vrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.Extent.Text -match '\$toolchain\.PhpBin\s+@phpunitArgs'
+    }, $true))
+    $vrArtCall = @($vrAst20.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Save-QaFailureArtifacts' -and $n.Extent.Text -match '-ExtraLogDirs' -and $n.Extent.Text -match '\$buildTestDir'
+    }, $true))
+    $vrOrderOk = ($vrInstAssign.Count -ge 1) -and ($vrCfgAssign.Count -ge 1) -and ($vrPhpCall.Count -ge 1) `
+        -and ($vrInstAssign[0].Extent.StartOffset -lt $vrPhpCall[0].Extent.StartOffset) `
+        -and ($vrCfgAssign[0].Extent.StartOffset -lt $vrPhpCall[0].Extent.StartOffset)
+    $vrScoped = $vrOrderOk -and ($vrSingleScopedStr.Count -ge 1) -and ($vrArtCall.Count -ge 1) -and (& $hasNoLegacyBuildTestStr $vrAst20)
 
     $ok = $rrScoped -and $vcScoped -and $vrScoped
     Add-HarnessTestResult `
         -Id 'T20-W9-1' `
-        -Name 'Port/PID-scoped TEST_INSTALL_PATH & per-run TEST_CONFIG_PATH across 3 runners' `
+        -Name 'AST-verified port/PID-scoped TEST_INSTALL_PATH & TEST_CONFIG_PATH ordering across 3 runners' `
         -Passed $ok `
-        -Detail "runRegression=$rrScoped, verifyChange=$vcScoped, verifyRepro=$vrScoped"
+        -Detail "runRegression=$rrScoped (order=$rrOrderOk), verifyChange=$vcScoped (order=$vcOrderOk), verifyRepro=$vrScoped (order=$vrOrderOk)"
 }
 catch {
-    Add-HarnessTestResult -Id 'T20-W9-1' -Name 'Port/PID-scoped TEST_INSTALL_PATH & per-run TEST_CONFIG_PATH across 3 runners' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T20-W9-1' -Name 'AST-verified port/PID-scoped TEST_INSTALL_PATH & TEST_CONFIG_PATH ordering across 3 runners' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------
@@ -1984,6 +2208,217 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T26-W9-8' -Name 'verify-change.ps1 live-repro exit/error propagation & run-regression.ps1 credential cleanup' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T27 (W10-1): check-env.ps1 rejects Composer 1.x / MariaDB <10.6 / MySQL <8.0 / failing binaries & Start-QaMariaDb uses Assert-QaDbRequirements
+# ---------------------------------------------------------------------------
+try {
+    $t27Dir = Join-Path $tmpRoot ("qa-harness-t27-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t27Dir -Force | Out-Null
+    try {
+        $pwshExeT27 = (Get-Process -Id $PID).Path
+        $comp1Cmd = Join-Path $t27Dir 'composer-v1.cmd'
+        "@echo off`r`necho Composer version 1.10.26 2022-04-13 16:39:56`r`nexit /b 0`r`n" | Set-Content -LiteralPath $comp1Cmd -Encoding ASCII
+        $compBrokenCmd = Join-Path $t27Dir 'composer-broken.cmd'
+        "@echo off`r`necho fatal broken composer 1>&2`r`nexit /b 1`r`n" | Set-Content -LiteralPath $compBrokenCmd -Encoding ASCII
+        $compEmptyCmd = Join-Path $t27Dir 'composer-empty.cmd'
+        "@echo off`r`nexit /b 0`r`n" | Set-Content -LiteralPath $compEmptyCmd -Encoding ASCII
+        $compWarnV2Cmd = Join-Path $t27Dir 'composer-warn-v2.cmd'
+        "@echo off`r`necho PHP Warning: benign startup warning 1>&2`r`necho Composer version 2.8.1 2026-01-01 00:00:00`r`nexit /b 0`r`n" | Set-Content -LiteralPath $compWarnV2Cmd -Encoding ASCII
+
+        $checkEnvPs1Path = Join-Path $PSScriptRoot 'check-env.ps1'
+
+        # 1. Real subprocess execution of check-env.ps1 -Json across Composer 1.x, exit-1, empty-output, and stderr-warning+2.x shims
+        $runCheckEnvJson = {
+            param([string]$ComposerArg)
+            $prevNative27 = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $raw27 = @(& $pwshExeT27 -NoProfile -File $checkEnvPs1Path -Json -PhpBin $toolchain.PhpBin -ComposerBin $ComposerArg 2>&1)
+                $code27 = $LASTEXITCODE
+            }
+            finally {
+                $PSNativeCommandUseErrorActionPreference = $prevNative27
+            }
+            $txt27 = (@($raw27 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n").Trim()
+            $s27 = $txt27.IndexOf('{'); $e27 = $txt27.LastIndexOf('}')
+            $obj27 = if ($s27 -ge 0 -and $e27 -gt $s27) { $txt27.Substring($s27, $e27 - $s27 + 1) | ConvertFrom-Json } else { $null }
+            return [PSCustomObject]@{ ExitCode = $code27; Obj = $obj27 }
+        }
+
+        $rComp1 = & $runCheckEnvJson $comp1Cmd
+        $rCompBroken = & $runCheckEnvJson $compBrokenCmd
+        $rCompEmpty = & $runCheckEnvJson $compEmptyCmd
+        $rCompWarnV2 = & $runCheckEnvJson $compWarnV2Cmd
+        $c1Check = if ($null -ne $rComp1.Obj) { @($rComp1.Obj.checks | Where-Object { $_.name -eq 'Composer Binary' }) | Select-Object -First 1 } else { $null }
+        $cBrokenCheck = if ($null -ne $rCompBroken.Obj) { @($rCompBroken.Obj.checks | Where-Object { $_.name -eq 'Composer Binary' }) | Select-Object -First 1 } else { $null }
+        $cEmptyCheck = if ($null -ne $rCompEmpty.Obj) { @($rCompEmpty.Obj.checks | Where-Object { $_.name -eq 'Composer Binary' }) | Select-Object -First 1 } else { $null }
+        $cWarnV2Check = if ($null -ne $rCompWarnV2.Obj) { @($rCompWarnV2.Obj.checks | Where-Object { $_.name -eq 'Composer Binary' }) | Select-Object -First 1 } else { $null }
+        $composer1Fails = ($rComp1.ExitCode -ne 0) -and ($null -ne $c1Check) -and ($c1Check.status -eq 'FAIL')
+        $composerBrokenFails = ($rCompBroken.ExitCode -ne 0) -and ($null -ne $cBrokenCheck) -and ($cBrokenCheck.status -eq 'FAIL')
+        $composerEmptyFails = ($rCompEmpty.ExitCode -ne 0) -and ($null -ne $cEmptyCheck) -and ($cEmptyCheck.status -eq 'FAIL') -and ($cEmptyCheck.value -notmatch 'null-valued')
+        $composerWarnV2Passes = ($null -ne $cWarnV2Check) -and ($cWarnV2Check.status -eq 'PASS') -and ($cWarnV2Check.value -match 'Composer version 2\.8\.1')
+
+        # 2. Test pure version/exit evaluator helpers in check-env.ps1 for MariaDB/MySQL server & client binaries
+        $dbVerFnAst = Get-AstFunctionDefinition -ScriptPath $checkEnvPs1Path -FunctionName 'Test-QaDbBinaryVersionOutput'
+        $dbCliFnAst = Get-AstFunctionDefinition -ScriptPath $checkEnvPs1Path -FunctionName 'Test-QaDbClientVersionOutput'
+        $dbBinEvalOk = $false
+        $dbCliEvalOk = $false
+        $dbBinDetail = 'Test-QaDbBinaryVersionOutput not found'
+        if ($null -ne $dbVerFnAst) {
+            Invoke-Expression $dbVerFnAst.Extent.Text
+            $dGoodMaria = Test-QaDbBinaryVersionOutput -ExitCode 0 -OutputLine 'mariadbd.exe  Ver 11.4.14-MariaDB for Win64 on AMD64'
+            $dGoodMaria2Part = Test-QaDbBinaryVersionOutput -ExitCode 0 -OutputLine 'mariadbd Ver 10.6-MariaDB'
+            $dGoodMysql = Test-QaDbBinaryVersionOutput -ExitCode 0 -OutputLine 'mysqld  Ver 8.0.36 for Win64 on x86_64 (MySQL Community Server - GPL)'
+            $dOldMaria = Test-QaDbBinaryVersionOutput -ExitCode 0 -OutputLine 'mariadbd.exe  Ver 10.5.25-MariaDB for Win64 on AMD64'
+            $dOldMysql = Test-QaDbBinaryVersionOutput -ExitCode 0 -OutputLine 'mysqld  Ver 5.7.44 for Win64 on x86_64'
+            $dBrokenExit = Test-QaDbBinaryVersionOutput -ExitCode 1 -OutputLine 'mariadbd.exe  Ver 11.4.14-MariaDB'
+            $dEmptyOut = Test-QaDbBinaryVersionOutput -ExitCode 0 -OutputLine ''
+            $dbBinEvalOk = $dGoodMaria.Ok -and $dGoodMaria2Part.Ok -and $dGoodMysql.Ok `
+                -and (-not $dOldMaria.Ok) -and (-not $dOldMysql.Ok) -and (-not $dBrokenExit.Ok) -and (-not $dEmptyOut.Ok)
+            $dbBinDetail = "goodMaria=$($dGoodMaria.Ok), goodMaria2P=$($dGoodMaria2Part.Ok), goodMysql=$($dGoodMysql.Ok), oldMariaFail=$(-not $dOldMaria.Ok), oldMysqlFail=$(-not $dOldMysql.Ok), brokenFail=$(-not $dBrokenExit.Ok), emptyFail=$(-not $dEmptyOut.Ok)"
+        }
+        if ($null -ne $dbCliFnAst) {
+            Invoke-Expression $dbCliFnAst.Extent.Text
+            $cliGood = Test-QaDbClientVersionOutput -ExitCode 0 -OutputLine 'mariadb.exe from 11.4.14-MariaDB'
+            $cliFailExit = Test-QaDbClientVersionOutput -ExitCode 1 -OutputLine 'mariadb.exe error'
+            $cliFailEmpty = Test-QaDbClientVersionOutput -ExitCode 0 -OutputLine ''
+            $dbCliEvalOk = $cliGood.Ok -and (-not $cliFailExit.Ok) -and (-not $cliFailEmpty.Ok)
+        }
+
+        # 3. Verify check-env.ps1 invokes MariaDbClient with --version AND wires Test-QaDbClientVersionOutput into PASS/FAIL
+        $checkEnvAst27 = Parse-PowerShellAst -ScriptPath $checkEnvPs1Path
+        $clientVerProbed = (@($checkEnvAst27.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.Extent.Text -match '\$toolchain\.MariaDbClient' -and $n.Extent.Text -match '--version'
+        }, $true)).Count -ge 1) -and (@($checkEnvAst27.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-QaDbClientVersionOutput'
+        }, $true)).Count -ge 1)
+
+        # 4. Verify Start-QaMariaDb in common.ps1 calls Assert-QaDbRequirements (full 5-gate DB check)
+        $startDbAst27 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'common.ps1') -FunctionName 'Start-QaMariaDb'
+        $startDbUsesReq = ($null -ne $startDbAst27) -and (@($startDbAst27.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Assert-QaDbRequirements'
+        }, $true)).Count -ge 1)
+
+        $ok = $composer1Fails -and $composerBrokenFails -and $composerEmptyFails -and $composerWarnV2Passes -and $dbBinEvalOk -and $dbCliEvalOk -and $clientVerProbed -and $startDbUsesReq
+        Add-HarnessTestResult `
+            -Id 'T27-W10-1' `
+            -Name 'check-env.ps1 validates Composer 2.x / MariaDB>=10.6 / client --version & Start-QaMariaDb enforces Assert-QaDbRequirements' `
+            -Passed $ok `
+            -Detail "comp(1xFail=$composer1Fails,brokenFail=$composerBrokenFails,emptyFail=$composerEmptyFails,warnV2Pass=$composerWarnV2Passes), dbBin($dbBinDetail), dbCli=$dbCliEvalOk, clientProbe=$clientVerProbed, startDbReq=$startDbUsesReq"
+    }
+    finally {
+        Remove-Item -LiteralPath $t27Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T27-W10-1' -Name 'check-env.ps1 validates Composer 2.x / MariaDB>=10.6 / client --version & Start-QaMariaDb enforces Assert-QaDbRequirements' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T28 (W10-4): 100% parity between verify-live-bugs.php BUG_SOURCE_FILES and verify-change.ps1 Resolve-VcImpactMapping
+# ---------------------------------------------------------------------------
+try {
+    $t28Dir = Join-Path $tmpRoot ("qa-harness-t28-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t28Dir -Force | Out-Null
+    try {
+        $verifyLivePath = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $extractPhp = Join-Path $t28Dir 'extract-bug-sources.php'
+        @'
+<?php
+declare(strict_types=1);
+$src = file_get_contents($argv[1]);
+if ($src === false) { exit(1); }
+// Extract BUG_*_ID string constants and BUG_SOURCE_FILES map without running the CLI script
+$consts = [];
+if (preg_match_all("/const\s+(BUG_[0-9]+_ID)\s*=\s*'([^']+)'/", $src, $cm, PREG_SET_ORDER)) {
+    foreach ($cm as $m) {
+        $consts[$m[1]] = $m[2];
+    }
+}
+$pos = strpos($src, 'const BUG_SOURCE_FILES = [');
+if ($pos === false) { exit(2); }
+$end = strpos($src, '];', $pos);
+if ($end === false) { exit(3); }
+$block = substr($src, $pos, $end - $pos + 2);
+$map = [];
+$currentBug = null;
+foreach (preg_split("/\r?\n/", $block) ?: [] as $line) {
+    if (preg_match('/(BUG_[0-9]+_ID)\s*=>/', $line, $bm)) {
+        $currentBug = $consts[$bm[1]] ?? null;
+        if ($currentBug !== null && !isset($map[$currentBug])) {
+            $map[$currentBug] = [];
+        }
+    }
+    if ($currentBug !== null && preg_match_all('/(application\/[^\s:;\'"]+\.(?:php|json))/', $line, $fm)) {
+        foreach ($fm[1] as $srcFile) {
+            if (!in_array($srcFile, $map[$currentBug], true)) {
+                $map[$currentBug][] = $srcFile;
+            }
+        }
+    }
+}
+echo json_encode($map);
+'@ | Set-Content -LiteralPath $extractPhp -Encoding UTF8
+
+        $prevNative28 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw28Arr = @(& $toolchain.PhpBin $extractPhp $verifyLivePath 2>&1)
+            $code28 = $LASTEXITCODE
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative28
+        }
+        if ($code28 -ne 0) { throw "Failed to parse BUG_SOURCE_FILES (exit=$code28)" }
+        $txt28 = (@($raw28Arr | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n").Trim()
+        $s28 = $txt28.IndexOf('{'); $e28 = $txt28.LastIndexOf('}')
+        if ($s28 -lt 0 -or $e28 -le $s28) { throw 'BUG_SOURCE_FILES extractor produced no parseable JSON.' }
+        $bugSrcMap = $txt28.Substring($s28, $e28 - $s28 + 1) | ConvertFrom-Json
+
+        $vcPath28 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolveImpact28 = Get-AstFunctionDefinition -ScriptPath $vcPath28 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolveImpact28) { throw 'Resolve-VcImpactMapping not found.' }
+        Invoke-Expression $fnResolveImpact28.Extent.Text
+
+        $totalBugs = 0
+        $totalFiles = 0
+        $emptyBugs = [System.Collections.Generic.List[string]]::new()
+        $blindSpots = [System.Collections.Generic.List[string]]::new()
+        foreach ($prop in $bugSrcMap.PSObject.Properties) {
+            $bugId = [string]$prop.Name
+            $totalBugs++
+            $srcFilesForBug = @($prop.Value)
+            if ($srcFilesForBug.Count -lt 1) {
+                $emptyBugs.Add($bugId)
+                continue
+            }
+            foreach ($srcFile in $srcFilesForBug) {
+                $totalFiles++
+                $imp = Resolve-VcImpactMapping -ChangedAppFiles @([string]$srcFile) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+                if (@($imp.AutoDetectedBugIds) -notcontains $bugId) {
+                    $blindSpots.Add("${bugId}:${srcFile}")
+                }
+            }
+        }
+
+        $ok = ($totalBugs -ge 43) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0)
+        Add-HarnessTestResult `
+            -Id 'T28-W10-4' `
+            -Name '100% parity between verify-live-bugs.php BUG_SOURCE_FILES and verify-change.ps1 Resolve-VcImpactMapping' `
+            -Passed $ok `
+            -Detail "bugs=$totalBugs, sourceFiles=$totalFiles, emptyBugs=[$($emptyBugs -join ', ')], blindSpots=[$($blindSpots -join ', ')]"
+    }
+    finally {
+        Remove-Item -LiteralPath $t28Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T28-W10-4' -Name '100% parity between verify-live-bugs.php BUG_SOURCE_FILES and verify-change.ps1 Resolve-VcImpactMapping' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
