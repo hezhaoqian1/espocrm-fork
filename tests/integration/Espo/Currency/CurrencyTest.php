@@ -29,12 +29,14 @@
 
 namespace tests\integration\Espo\Currency;
 
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Field\Date;
 use Espo\Core\Formula\Manager as FormulaManager;
 use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
+use Espo\Hooks\Common\CurrencyConverted;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\Tools\Currency\RateEntryProvider;
@@ -485,6 +487,7 @@ FORMULA;
 
         $this->assertEquals(100.0, $fetchedRevert->get('amount'));
         $this->assertEquals(200.0, $fetchedRevert->get('amountConverted'));
+        $this->assertEquals(100.0, $fetchedRevert->get('amountWeightedConverted'));
     }
 
     /**
@@ -749,5 +752,147 @@ FORMULA;
         $this->assertEquals('EUR:200', $reloaded->getDescription());
         $this->assertEquals(200.0, $reloaded->get('amountConverted'));
         $this->assertEquals(100.0, $reloaded->get('amountWeightedConverted'));
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testFormulaReadsAccurateAmountWeightedConvertedOnCreateAndUpdate(): void
+    {
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+
+        $configWriter->set('currencyNoJoinMode', true);
+        $configWriter->set('currencyList', ['USD', 'EUR']);
+        $configWriter->set('defaultCurrency', 'USD');
+        $configWriter->set('baseCurrency', 'EUR');
+        $configWriter->save();
+
+        $this->getInjectableFactory()->create(SyncManager::class)->sync();
+
+        $rateService = $this->getInjectableFactory()->create(RateService::class);
+        $rateService->set(Rates::fromAssoc(['USD' => 0.5], 'EUR'));
+
+        $this->getMetadata()->set('formula', Opportunity::ENTITY_TYPE, [
+            'beforeSaveCustomScript' => "description = string\\concatenate('weighted=', amountWeightedConverted);",
+        ]);
+        $this->getMetadata()->save();
+
+        $this->getDataManager()->rebuildMetadata();
+        $this->reCreateApplication(reuse: true);
+
+        $em = $this->getEntityManager();
+
+        // Create with stage = 'Proposal' (Probability hook order 7 sets probability = 50).
+        // 100 EUR -> amountConverted = 200.0 USD -> amountWeightedConverted = 100.0 before Formula runs.
+        $opp = $em->getRDBRepositoryByClass(Opportunity::class)->getNew();
+        $opp->set('name', 'Weighted Formula Deal');
+        $opp->setAmount(Currency::create('100.0', 'EUR'));
+        $opp->setStage('Proposal');
+        $em->saveEntity($opp);
+
+        $this->assertEquals(100.0, $opp->get('amountWeightedConverted'));
+        $this->assertEquals('weighted=100', $opp->getDescription());
+
+        /** @var Opportunity $reloaded */
+        $reloaded = $em->getEntityById(Opportunity::ENTITY_TYPE, $opp->getId());
+        $this->assertEquals('weighted=100', $reloaded->getDescription());
+
+        // Update amountCurrency -> USD: amountConverted = 100.0, amountWeightedConverted = 50.0 before Formula runs.
+        $reloaded->set('amountCurrency', 'USD');
+        $em->saveEntity($reloaded);
+
+        $this->assertEquals(50.0, $reloaded->get('amountWeightedConverted'));
+        $this->assertEquals('weighted=50', $reloaded->getDescription());
+
+        /** @var Opportunity $reloadedAfter */
+        $reloadedAfter = $em->getEntityById(Opportunity::ENTITY_TYPE, $opp->getId());
+        $this->assertEquals('weighted=50', $reloadedAfter->getDescription());
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testCurrencyConvertedSuppressionRespectedByFormula(): void
+    {
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+
+        $configWriter->set('currencyNoJoinMode', true);
+        $configWriter->set('currencyList', ['USD', 'EUR']);
+        $configWriter->set('defaultCurrency', 'USD');
+        $configWriter->set('baseCurrency', 'EUR');
+        $configWriter->save();
+
+        $this->getInjectableFactory()->create(SyncManager::class)->sync();
+
+        $rateService = $this->getInjectableFactory()->create(RateService::class);
+        $rateService->set(Rates::fromAssoc(['USD' => 0.5], 'EUR'));
+
+        $existingSuppressed = $this->getMetadata()->get(['app', 'hook', 'suppressClassNameList']) ?? [];
+        $existingSuppressed[] = CurrencyConverted::class;
+
+        $this->getMetadata()->set('app', 'hook', [
+            'suppressClassNameList' => array_values(array_unique($existingSuppressed)),
+        ]);
+        $this->getMetadata()->set('formula', Opportunity::ENTITY_TYPE, [
+            'beforeSaveCustomScript' => "amount = 150;",
+        ]);
+        $this->getMetadata()->save();
+
+        $this->getDataManager()->clearCache();
+        $this->getDataManager()->rebuildMetadata();
+        $this->reCreateApplication(reuse: false);
+
+        $em = $this->getEntityManager();
+
+        $opp = $em->getRDBRepositoryByClass(Opportunity::class)->getNew();
+        $opp->set('name', 'Suppressed Hook Deal');
+        $opp->setAmount(Currency::create('100.0', 'EUR'));
+        $em->saveEntity($opp);
+
+        // Suppressed CurrencyConverted must not run via HookManager or via Formula.
+        $this->assertNull($opp->get('amountConverted'));
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testRateServiceRejectsZeroRateAndUnlistedCurrencyMatchesSql(): void
+    {
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+
+        $configWriter->set('currencyNoJoinMode', true);
+        $configWriter->set('currencyList', ['USD', 'EUR', 'CHF']);
+        $configWriter->set('defaultCurrency', 'USD');
+        $configWriter->set('baseCurrency', 'EUR');
+        $configWriter->save();
+
+        $this->getInjectableFactory()->create(SyncManager::class)->sync();
+
+        $rateService = $this->getInjectableFactory()->create(RateService::class);
+        $rateService->set(Rates::fromAssoc(['USD' => 0.5, 'CHF' => 0.9], 'EUR'));
+
+        // Valid CHF rate followed by invalid USD=0.0 must be rejected atomically without mutating CHF.
+        $threwZero = false;
+        try {
+            $rateService->set(Rates::fromAssoc(['CHF' => 1.5, 'USD' => 0.0], 'EUR'));
+        } catch (BadRequest) {
+            $threwZero = true;
+        }
+        $this->assertTrue($threwZero, 'RateService::set() must reject zero exchange rate.');
+        $this->assertEquals(0.9, $rateService->get()->getRate('CHF'));
+
+        $em = $this->getEntityManager();
+
+        // GBP is NOT in currencyList: hook must produce 0.0 matching SQL CURRENCY_RATE no-join mode.
+        $opp = $em->getRDBRepositoryByClass(Opportunity::class)->getNew();
+        $opp->set('name', 'Unlisted Currency Deal');
+        $opp->setAmount(Currency::create('100.0', 'GBP'));
+        $em->saveEntity($opp);
+
+        $this->assertSame(0.0, $opp->get('amountConverted'));
+
+        /** @var Opportunity $reloaded */
+        $reloaded = $em->getEntityById(Opportunity::ENTITY_TYPE, $opp->getId());
+        $this->assertEquals(0.0, $reloaded->get('amountConverted'));
     }
 }

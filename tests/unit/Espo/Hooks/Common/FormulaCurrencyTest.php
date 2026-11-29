@@ -32,6 +32,7 @@ namespace tests\unit\Espo\Hooks\Common;
 use Espo\Core\Currency\ConfigDataProvider;
 use Espo\Core\Currency\Rates;
 use Espo\Core\Formula\Manager as FormulaManager;
+use Espo\Core\HookManager;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
@@ -39,6 +40,7 @@ use Espo\Core\Utils\Metadata;
 use Espo\Hooks\Common\CurrencyConverted;
 use Espo\Hooks\Common\CurrencyDefault;
 use Espo\Hooks\Common\Formula;
+use Espo\Modules\Crm\Hooks\Opportunity\AmountWeightedConverted;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
@@ -57,6 +59,8 @@ class FormulaCurrencyTest extends TestCase
                 'amount' => ['type' => AttributeType::FLOAT],
                 'amountCurrency' => ['type' => AttributeType::VARCHAR],
                 'amountConverted' => ['type' => AttributeType::FLOAT],
+                'amountWeightedConverted' => ['type' => AttributeType::FLOAT],
+                'probability' => ['type' => AttributeType::INT],
             ],
             'relations' => [],
         ];
@@ -76,11 +80,8 @@ class FormulaCurrencyTest extends TestCase
     /**
      * @param string[] $scriptList
      */
-    private function createFormulaHook(
-        array $scriptList,
-        ?string $customScript,
-        FormulaManager $formulaManager,
-    ): Formula {
+    private function createMetadata(array $scriptList, ?string $customScript): Metadata
+    {
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnMap([
             [['entityDefs', 'Opportunity', 'fields'], [], [
@@ -90,6 +91,73 @@ class FormulaCurrencyTest extends TestCase
             [['formula', 'Opportunity', 'beforeSaveScriptList'], [], $scriptList],
             [['formula', 'Opportunity', 'beforeSaveCustomScript'], null, $customScript],
         ]);
+
+        return $metadata;
+    }
+
+    public function testTwoArgumentConstructorRemainsBackwardCompatible(): void
+    {
+        $formulaManager = $this->createMock(FormulaManager::class);
+        $formulaManager->expects($this->once())->method('run');
+
+        $metadata = $this->createMetadata([], 'description = "ok";');
+
+        // Must remain callable with only (Metadata, FormulaManager) for BC.
+        $hook = new Formula($metadata, $formulaManager);
+        $opp = $this->createOpportunityEntity(['amount' => 100.0, 'amountCurrency' => 'EUR']);
+
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
+    }
+
+    public function testSkipFormulaDoesNotInvokeCurrencyRefresh(): void
+    {
+        $formulaManager = $this->createMock(FormulaManager::class);
+        $formulaManager->expects($this->never())->method('run');
+
+        $hookManager = $this->createMock(HookManager::class);
+        $hookManager->expects($this->never())->method('processSelected');
+
+        $metadata = $this->createMetadata(['noop'], 'noop');
+        $hook = new Formula($metadata, $formulaManager, $hookManager);
+
+        $opp = $this->createOpportunityEntity(['amount' => 500.0]);
+        $hook->beforeSave($opp, SaveOptions::fromAssoc(['skipFormula' => true]));
+
+        $this->assertNull($opp->get('amountCurrency'));
+        $this->assertNull($opp->get('amountConverted'));
+    }
+
+    public function testUnrelatedFormulaScriptDoesNotReInvokeCurrencyHooks(): void
+    {
+        $formulaManager = $this->createMock(FormulaManager::class);
+        $formulaManager->expects($this->once())
+            ->method('run')
+            ->willReturnCallback(function (string $script, Entity $entity): void {
+                $entity->set('description', 'Updated without touching currency');
+            });
+
+        $hookManager = $this->createMock(HookManager::class);
+        $hookManager->expects($this->never())->method('processSelected');
+
+        $metadata = $this->createMetadata([], 'updateDescription');
+        $hook = new Formula($metadata, $formulaManager, $hookManager);
+
+        // Simulates a custom CurrencyConverted override having computed a contract amountConverted.
+        $opp = $this->createOpportunityEntity([
+            'amount' => 100.0,
+            'amountCurrency' => 'EUR',
+            'amountConverted' => 999.0,
+        ]);
+
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
+
+        $this->assertSame(999.0, $opp->get('amountConverted'));
+        $this->assertSame('Updated without touching currency', $opp->get('description'));
+    }
+
+    public function testMultiScriptFormulaChainingRefreshesConvertedAndWeightedBetweenScripts(): void
+    {
+        $metadata = $this->createMetadata(['script1'], 'script2');
 
         $config = $this->createMock(Config::class);
         $config->method('get')->with('defaultCurrency')->willReturn('USD');
@@ -102,6 +170,7 @@ class FormulaCurrencyTest extends TestCase
         $configDataProvider = $this->createMock(ConfigDataProvider::class);
         $configDataProvider->method('getBaseCurrency')->willReturn('EUR');
         $configDataProvider->method('getDefaultCurrency')->willReturn('USD');
+        $configDataProvider->method('getCurrencyList')->willReturn(['USD', 'EUR', 'GBP']);
         $configDataProvider->method('getCurrencyRates')->willReturn(
             Rates::fromAssoc(['USD' => 0.5, 'GBP' => 1.2], 'EUR')
         );
@@ -109,75 +178,31 @@ class FormulaCurrencyTest extends TestCase
 
         $currencyDefault = new CurrencyDefault($config, $fieldUtil);
         $currencyConverted = new CurrencyConverted($configDataProvider, $metadata);
+        $amountWeightedConverted = new AmountWeightedConverted($configDataProvider);
 
-        return new Formula($metadata, $formulaManager, $currencyDefault, $currencyConverted);
-    }
-
-    public function testPreFormulaHookMutationGetsDefaultAndConvertedWithoutFormulaScripts(): void
-    {
-        $formulaManager = $this->createMock(FormulaManager::class);
-        $formulaManager->expects($this->never())->method('run');
-
-        $hook = $this->createFormulaHook([], null, $formulaManager);
-
-        // Simulates a default-order ($order = 9) BeforeSave hook setting amount without currency
-        // AFTER CurrencyDefault ($order = 0) and CurrencyConverted ($order = 1) already ran.
-        $opp = $this->createOpportunityEntity(['amount' => 500.0]);
-
-        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
-
-        $this->assertSame('USD', $opp->get('amountCurrency'));
-        $this->assertSame(500.0, $opp->get('amountConverted'));
-    }
-
-    public function testPreFormulaHookMutationGetsDefaultAndConvertedWhenSkipFormulaIsTrue(): void
-    {
-        $formulaManager = $this->createMock(FormulaManager::class);
-        $formulaManager->expects($this->never())->method('run');
-
-        $hook = $this->createFormulaHook(['noop'], 'noop', $formulaManager);
-
-        $opp = $this->createOpportunityEntity(['amount' => 500.0]);
-
-        $hook->beforeSave($opp, SaveOptions::fromAssoc(['skipFormula' => true]));
-
-        $this->assertSame('USD', $opp->get('amountCurrency'));
-        $this->assertSame(500.0, $opp->get('amountConverted'));
-    }
-
-    public function testPreFormulaHookMutationIsVisibleInsideFormulaScript(): void
-    {
-        $observed = [];
-
-        $formulaManager = $this->createMock(FormulaManager::class);
-        $formulaManager->expects($this->once())
-            ->method('run')
-            ->willReturnCallback(function (string $script, Entity $entity) use (&$observed): void {
-                $observed['currency'] = $entity->get('amountCurrency');
-                $observed['converted'] = $entity->get('amountConverted');
-                $entity->set('description', $observed['currency'] . ':' . $observed['converted']);
+        $hookManager = $this->createMock(HookManager::class);
+        $hookManager->expects($this->once())
+            ->method('processSelected')
+            ->with(
+                'Opportunity',
+                'beforeSave',
+                ['CurrencyDefault', 'CurrencyConverted', 'AmountWeightedConverted'],
+                $this->isInstanceOf(Entity::class),
+                $this->isType('array'),
+            )
+            ->willReturnCallback(function (
+                string $scope,
+                string $hookName,
+                array $shortNameList,
+                Entity $entity,
+                array $options
+            ) use ($currencyDefault, $currencyConverted, $amountWeightedConverted): void {
+                $saveOptions = SaveOptions::fromAssoc($options);
+                $currencyDefault->beforeSave($entity, $saveOptions);
+                $currencyConverted->beforeSave($entity, $saveOptions);
+                $amountWeightedConverted->beforeSave($entity, $saveOptions);
             });
 
-        $hook = $this->createFormulaHook([], 'readConverted', $formulaManager);
-
-        // Simulates a default-order ($order = 9) BeforeSave hook mutating amount to 500 EUR
-        // AFTER CurrencyConverted ($order = 1) computed 200.0 for initial 100 EUR.
-        $opp = $this->createOpportunityEntity([
-            'amount' => 100.0,
-            'amountCurrency' => 'EUR',
-            'amountConverted' => 200.0,
-        ], isNew: false);
-        $opp->set('amount', 500.0);
-
-        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
-
-        $this->assertSame('EUR', $observed['currency']);
-        $this->assertSame(1000.0, $observed['converted']);
-        $this->assertSame('EUR:1000', $opp->get('description'));
-    }
-
-    public function testMultiScriptFormulaChainingRefreshesBetweenScripts(): void
-    {
         $formulaManager = $this->createMock(FormulaManager::class);
         $formulaManager->expects($this->exactly(2))
             ->method('run')
@@ -185,21 +210,27 @@ class FormulaCurrencyTest extends TestCase
                 if ($script === 'script1') {
                     $entity->set('amount', 200.0);
                     $entity->set('amountCurrency', 'EUR');
+                    $entity->set('probability', 50);
 
                     return;
                 }
 
-                $entity->set('description', $entity->get('amountCurrency') . ':' . $entity->get('amountConverted'));
+                $entity->set(
+                    'description',
+                    $entity->get('amountCurrency') . ':' .
+                    $entity->get('amountConverted') . ':' .
+                    $entity->get('amountWeightedConverted')
+                );
             });
 
-        $hook = $this->createFormulaHook(['script1'], 'script2', $formulaManager);
-
+        $hook = new Formula($metadata, $formulaManager, $hookManager);
         $opp = $this->createOpportunityEntity();
 
         $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
 
         $this->assertSame('EUR', $opp->get('amountCurrency'));
         $this->assertSame(400.0, $opp->get('amountConverted'));
-        $this->assertSame('EUR:400', $opp->get('description'));
+        $this->assertSame(200.0, $opp->get('amountWeightedConverted'));
+        $this->assertSame('EUR:400:200', $opp->get('description'));
     }
 }

@@ -73,6 +73,7 @@ class CurrencyConvertedTest extends TestCase
         string $defaultCurrency,
         array $ratesAssoc,
         ?int $decimalPlaces = 2,
+        ?array $currencyList = null,
     ): CurrencyConverted {
         $configDataProvider = $this->createMock(ConfigDataProvider::class);
         $configDataProvider->method('getBaseCurrency')->willReturn($baseCurrency);
@@ -81,6 +82,9 @@ class CurrencyConvertedTest extends TestCase
             Rates::fromAssoc($ratesAssoc, $baseCurrency)
         );
         $configDataProvider->method('getDecimalPlaces')->willReturn($decimalPlaces);
+        $configDataProvider->method('getCurrencyList')->willReturn(
+            $currencyList ?? array_values(array_unique(array_merge([$baseCurrency, $defaultCurrency], array_keys($ratesAssoc))))
+        );
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')
@@ -129,22 +133,56 @@ class CurrencyConvertedTest extends TestCase
         $this->assertSame(100.0, $oppUsd->get('amountConverted'));
     }
 
-    public function testZeroDefaultRateGuard(): void
+    public function testZeroAndNegativeDefaultRateAndUnlistedCurrencyGuards(): void
     {
-        $hook = $this->createHook(
+        // Zero default rate must NOT fabricate a 1:1 rate; sets converted to null.
+        $hookZero = $this->createHook(
             baseCurrency: 'EUR',
             defaultCurrency: 'USD',
             ratesAssoc: ['USD' => 0.0, 'GBP' => 1.2],
         );
 
-        $opp = $this->createOpportunityEntity([
+        $oppZero = $this->createOpportunityEntity([
             'amount' => 100.0,
             'amountCurrency' => 'GBP',
         ]);
 
-        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
+        $hookZero->beforeSave($oppZero, SaveOptions::fromAssoc([]));
 
-        $this->assertSame(120.0, $opp->get('amountConverted'));
+        $this->assertNull($oppZero->get('amountConverted'));
+
+        // Negative default rate must NOT invert sign; sets converted to null.
+        $hookNeg = $this->createHook(
+            baseCurrency: 'EUR',
+            defaultCurrency: 'USD',
+            ratesAssoc: ['USD' => -0.5, 'GBP' => 1.2],
+        );
+
+        $oppNeg = $this->createOpportunityEntity([
+            'amount' => 100.0,
+            'amountCurrency' => 'GBP',
+        ]);
+
+        $hookNeg->beforeSave($oppNeg, SaveOptions::fromAssoc([]));
+
+        $this->assertNull($oppNeg->get('amountConverted'));
+
+        // Unlisted / deactivated currency must return 0.0 matching SQL CURRENCY_RATE.
+        $hookUnlisted = $this->createHook(
+            baseCurrency: 'EUR',
+            defaultCurrency: 'USD',
+            ratesAssoc: ['USD' => 0.5],
+            currencyList: ['USD', 'EUR'],
+        );
+
+        $oppUnlisted = $this->createOpportunityEntity([
+            'amount' => 100.0,
+            'amountCurrency' => 'GBP',
+        ]);
+
+        $hookUnlisted->beforeSave($oppUnlisted, SaveOptions::fromAssoc([]));
+
+        $this->assertSame(0.0, $oppUnlisted->get('amountConverted'));
     }
 
     public function testRespectsConfiguredDecimalPlaces(): void

@@ -56,20 +56,34 @@ class CurrencyRate implements FunctionConverter
 
         $code = substr($arg, 1, -1);
 
-        if (!in_array($code, $this->config->getCurrencyList())) {
-            return Expression::value(0)->getValue();
-        }
-
         $baseCurrency = $this->config->getBaseCurrency();
         $defaultCurrency = $this->config->getDefaultCurrency();
+
+        if ($code === $defaultCurrency) {
+            return Expression::value(1.0)->getValue();
+        }
+
+        if (!in_array($code, $this->config->getCurrencyList(), true)) {
+            return Expression::value(0)->getValue();
+        }
 
         $rates = $this->config->getCurrencyRates()->toAssoc();
 
         if ($defaultCurrency !== $baseCurrency) {
+            $defaultNormalRate = $rates[$defaultCurrency] ?? 1.0;
+
+            if (!is_finite($defaultNormalRate) || $defaultNormalRate <= 0.0) {
+                return Expression::value(0)->getValue();
+            }
+
             $rates = $this->exchangeRates($baseCurrency, $defaultCurrency, $rates);
         }
 
         $rate = $rates[$code] ?? 1.0;
+
+        if (!is_finite($rate) || $rate < 0.0) {
+            return Expression::value(0)->getValue();
+        }
 
         return Expression::value($rate)->getValue();
     }
@@ -83,6 +97,16 @@ class CurrencyRate implements FunctionConverter
         // Not supposed to happen. If the default currency is not listed in the currency list.
         $defaultNormalRate = $currencyRates[$defaultCurrency] ?? 1.0;
 
+        if (!is_finite($defaultNormalRate) || $defaultNormalRate <= 0.0) {
+            $exchangedRates = [];
+
+            foreach (array_keys($currencyRates) as $code) {
+                $exchangedRates[$code] = 0.0;
+            }
+
+            return $exchangedRates;
+        }
+
         $defaultCurrencyRate = round(1 / $defaultNormalRate, self::PRECISION);
 
         $exchangedRates = [];
@@ -91,6 +115,12 @@ class CurrencyRate implements FunctionConverter
         unset($currencyRates[$baseCurrency], $currencyRates[$defaultCurrency]);
 
         foreach ($currencyRates as $code => $rate) {
+            if (!is_finite($rate) || $rate < 0.0) {
+                $exchangedRates[$code] = 0.0;
+
+                continue;
+            }
+
             $exchangedRates[$code] = round($rate * $defaultCurrencyRate, self::PRECISION);
         }
 

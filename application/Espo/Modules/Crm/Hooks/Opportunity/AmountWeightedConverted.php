@@ -30,16 +30,18 @@
 namespace Espo\Modules\Crm\Hooks\Opportunity;
 
 use Espo\Core\Currency\ConfigDataProvider;
-use Espo\Core\Hook\Hook\AfterSave;
+use Espo\Core\Hook\Hook\BeforeSave;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\ORM\Entity;
 use Espo\ORM\Repository\Option\SaveOptions;
 
 /**
- * @implements AfterSave<Opportunity>
+ * @implements BeforeSave<Opportunity>
  */
-class AmountWeightedConverted implements AfterSave
+class AmountWeightedConverted implements BeforeSave
 {
+    public static int $order = 8;
+
     public function __construct(
         private ConfigDataProvider $configDataProvider,
     ) {}
@@ -47,11 +49,13 @@ class AmountWeightedConverted implements AfterSave
     /**
      * @param Opportunity $entity
      */
-    public function afterSave(Entity $entity, SaveOptions $options): void
+    public function beforeSave(Entity $entity, SaveOptions $options): void
     {
         if (
             !$entity->isAttributeChanged('amount') &&
             !$entity->isAttributeChanged('amountCurrency') &&
+            !$entity->isAttributeChanged('amountConverted') &&
+            !$entity->isAttributeChanged('amountWeightedConverted') &&
             !$entity->isAttributeChanged('probability')
         ) {
             return;

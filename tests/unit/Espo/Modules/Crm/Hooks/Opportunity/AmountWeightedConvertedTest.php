@@ -30,7 +30,10 @@
 namespace tests\unit\Espo\Modules\Crm\Hooks\Opportunity;
 
 use Espo\Core\Currency\ConfigDataProvider;
+use Espo\Hooks\Common\CurrencyConverted;
+use Espo\Hooks\Common\Formula;
 use Espo\Modules\Crm\Hooks\Opportunity\AmountWeightedConverted;
+use Espo\Modules\Crm\Hooks\Opportunity\Probability;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Repository\Option\SaveOptions;
@@ -39,6 +42,13 @@ use PHPUnit\Framework\TestCase;
 
 class AmountWeightedConvertedTest extends TestCase
 {
+    public function testHookOrderIsBetweenProbabilityAndFormula(): void
+    {
+        $this->assertGreaterThan(CurrencyConverted::$order, AmountWeightedConverted::$order);
+        $this->assertGreaterThan(Probability::$order, AmountWeightedConverted::$order);
+        $this->assertLessThan(Formula::$order, AmountWeightedConverted::$order);
+    }
+
     private function createOpportunityEntity(array $values = [], bool $isNew = true): BaseEntity
     {
         $defs = [
@@ -90,9 +100,28 @@ class AmountWeightedConvertedTest extends TestCase
         $opp->set('amountCurrency', 'EUR');
         $opp->set('amountConverted', 200.0);
 
-        $hook->afterSave($opp, SaveOptions::fromAssoc([]));
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
 
         $this->assertSame(100.0, $opp->get('amountWeightedConverted'));
+    }
+
+    public function testRecalculatesWhenOnlyAmountConvertedChanges(): void
+    {
+        $hook = $this->createHook();
+
+        $opp = $this->createOpportunityEntity([
+            'amount' => 100.0,
+            'amountCurrency' => 'EUR',
+            'amountConverted' => 200.0,
+            'amountWeightedConverted' => 100.0,
+            'probability' => 50,
+        ], isNew: false);
+
+        $opp->set('amountConverted', 300.0);
+
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
+
+        $this->assertSame(150.0, $opp->get('amountWeightedConverted'));
     }
 
     public function testSkipsWhenUnrelatedFieldChanges(): void
@@ -109,9 +138,8 @@ class AmountWeightedConvertedTest extends TestCase
         ], isNew: false);
 
         $opp->set('name', 'New');
-        $opp->set('amountConverted', 999.0);
 
-        $hook->afterSave($opp, SaveOptions::fromAssoc([]));
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
 
         $this->assertSame(50.0, $opp->get('amountWeightedConverted'));
     }
@@ -131,7 +159,7 @@ class AmountWeightedConvertedTest extends TestCase
         $opp->set('amount', null);
         $opp->set('amountConverted', null);
 
-        $hook->afterSave($opp, SaveOptions::fromAssoc([]));
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
 
         $this->assertNull($opp->get('amountWeightedConverted'));
     }
@@ -150,7 +178,7 @@ class AmountWeightedConvertedTest extends TestCase
 
         $opp->set('probability', null);
 
-        $hook->afterSave($opp, SaveOptions::fromAssoc([]));
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
 
         $this->assertNull($opp->get('amountWeightedConverted'));
     }
@@ -166,7 +194,7 @@ class AmountWeightedConvertedTest extends TestCase
             'probability' => 50,
         ]);
 
-        $hook->afterSave($opp, SaveOptions::fromAssoc([]));
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
 
         $this->assertSame(0.0, $opp->get('amountWeightedConverted'));
     }
@@ -183,7 +211,7 @@ class AmountWeightedConvertedTest extends TestCase
             'probability' => 50,
         ]);
 
-        $hook4->afterSave($opp, SaveOptions::fromAssoc([]));
+        $hook4->beforeSave($opp, SaveOptions::fromAssoc([]));
 
         $this->assertSame(16.6667, $opp->get('amountWeightedConverted'));
     }
@@ -198,7 +226,7 @@ class AmountWeightedConvertedTest extends TestCase
 
         $opp->set('probability', 80);
 
-        $hook->afterSave($opp, SaveOptions::fromAssoc([]));
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
 
         $this->assertFalse($opp->has('amountWeightedConverted'));
     }
@@ -216,8 +244,36 @@ class AmountWeightedConvertedTest extends TestCase
         $opp->set('amount', 250.0);
         $opp->set('amountConverted', 500.0);
 
-        $hook->afterSave($opp, SaveOptions::fromAssoc([]));
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
 
         $this->assertFalse($opp->has('amountWeightedConverted'));
+    }
+
+    public function testRecalculatesWhenFormulaRevertsAmountBackToFetchedValue(): void
+    {
+        $hook = $this->createHook();
+
+        $opp = $this->createOpportunityEntity([
+            'amount' => 100.0,
+            'amountCurrency' => 'USD',
+            'amountConverted' => 100.0,
+            'amountWeightedConverted' => 50.0,
+            'probability' => 50,
+        ], isNew: false);
+
+        // Initial beforeSave pass with amount=200 sets amountConverted=200, amountWeightedConverted=100.
+        $opp->set('amount', 200.0);
+        $opp->set('amountConverted', 200.0);
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
+        $this->assertSame(100.0, $opp->get('amountWeightedConverted'));
+
+        // Formula reverts amount back to fetched 100.0, and CurrencyConverted restores amountConverted=100.0.
+        // Now amount, amountCurrency, amountConverted, and probability all match fetched values,
+        // while only amountWeightedConverted is dirty (100.0 != 50.0).
+        $opp->set('amount', 100.0);
+        $opp->set('amountConverted', 100.0);
+        $hook->beforeSave($opp, SaveOptions::fromAssoc([]));
+
+        $this->assertSame(50.0, $opp->get('amountWeightedConverted'));
     }
 }

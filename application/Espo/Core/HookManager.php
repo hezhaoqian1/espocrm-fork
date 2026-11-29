@@ -111,6 +111,65 @@ class HookManager
     }
 
     /**
+     * Invoke a filtered subset of active (non-suppressed, override-resolved) hooks
+     * matching the given short class names, preserving normal hook ordering.
+     *
+     * @internal
+     * @param string $scope A scope (entity type).
+     * @param string $hookName A hook name.
+     * @param string[] $shortNameList Hook short class names.
+     * @param mixed $injection A subject (usually an entity).
+     * @param array<string, mixed> $options Options.
+     * @param array<string, mixed> $hookData Additional hook data.
+     */
+    public function processSelected(
+        string $scope,
+        string $hookName,
+        array $shortNameList,
+        mixed $injection = null,
+        array $options = [],
+        array $hookData = [],
+    ): void {
+
+        if ($this->isDisabled || $shortNameList === []) {
+            return;
+        }
+
+        if ($this->data === null) {
+            $this->loadHooks();
+        }
+
+        $hookList = $this->getHookList($scope, $hookName);
+
+        if ($hookList === []) {
+            return;
+        }
+
+        foreach ($hookList as $className) {
+            $pos = strrpos($className, '\\');
+            $shortName = $pos !== false ? substr($className, $pos + 1) : $className;
+
+            if (!in_array($shortName, $shortNameList, true)) {
+                continue;
+            }
+
+            if (empty($this->hooks[$className])) {
+                $this->hooks[$className] = $this->createHookByClassName($className);
+            }
+
+            $hook = $this->hooks[$className];
+
+            $this->generalInvoker->invoke(
+                hook: $hook,
+                name: $hookName,
+                subject: $injection,
+                options: $options,
+                hookData: $hookData,
+            );
+        }
+    }
+
+    /**
      * Disable hook processing.
      */
     public function disable(): void

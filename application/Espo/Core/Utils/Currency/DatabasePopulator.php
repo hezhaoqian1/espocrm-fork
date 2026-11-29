@@ -67,7 +67,19 @@ class DatabasePopulator
      */
     private function exchangeRates(string $baseCurrency, string $defaultCurrency, array $currencyRates): array
     {
-        $defaultCurrencyRate = round(1 / $currencyRates[$defaultCurrency], self::PRECISION);
+        $defaultRate = $currencyRates[$defaultCurrency] ?? 0.0;
+
+        if (!is_finite($defaultRate) || $defaultRate <= 0.0) {
+            $exchangedRates = [];
+
+            foreach (array_keys($currencyRates) as $currencyName) {
+                $exchangedRates[$currencyName] = 0.0;
+            }
+
+            return $exchangedRates;
+        }
+
+        $defaultCurrencyRate = round(1 / $defaultRate, self::PRECISION);
 
         $exchangedRates = [];
         $exchangedRates[$baseCurrency] = $defaultCurrencyRate;
@@ -75,6 +87,12 @@ class DatabasePopulator
         unset($currencyRates[$baseCurrency], $currencyRates[$defaultCurrency]);
 
         foreach ($currencyRates as $currencyName => $rate) {
+            if (!is_finite($rate) || $rate < 0.0) {
+                $exchangedRates[$currencyName] = 0.0;
+
+                continue;
+            }
+
             $exchangedRates[$currencyName] = round($rate * $defaultCurrencyRate, self::PRECISION);
         }
 
@@ -90,7 +108,8 @@ class DatabasePopulator
 
         foreach ($this->configDataProvider->getCurrencyList() as $itCode) {
             try {
-                $currencyRates[$itCode] = (float) ($this->rateEntryProvider->getRate($itCode) ?? 1);
+                $rate = (float) ($this->rateEntryProvider->getRate($itCode) ?? 1);
+                $currencyRates[$itCode] = (!is_finite($rate) || $rate < 0.0) ? 0.0 : $rate;
             } catch (NotEnabled) {
                 continue;
             }

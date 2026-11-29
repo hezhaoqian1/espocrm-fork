@@ -81,16 +81,28 @@ class RateService
         $codeList = $this->configDataProvider->getCurrencyList();
         $base = $this->configDataProvider->getBaseCurrency();
 
-        foreach ($rates->toAssoc() as $code => $value) {
-            if ($value < 0) {
-                throw new BadRequest("Bad value.");
-            }
+        $toWrite = [];
 
-            if (!in_array($code, $codeList) || $code === $base) {
+        foreach ($rates->toAssoc() as $code => $value) {
+            if (!in_array($code, $codeList, true) || $code === $base) {
                 continue;
             }
 
-            $this->writeOne($code, $value);
+            if (!is_finite($value) || $value <= 0) {
+                throw new BadRequest("Bad value.");
+            }
+
+            $toWrite[$code] = $value;
+        }
+
+        if ($toWrite !== []) {
+            $this->entityManager
+                ->getTransactionManager()
+                ->run(function () use ($toWrite): void {
+                    foreach ($toWrite as $code => $value) {
+                        $this->writeOne($code, $value);
+                    }
+                });
         }
 
         $this->syncManager->refreshCache();

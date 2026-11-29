@@ -108,14 +108,30 @@ class CurrencyConverted implements BeforeSave
             $targetValue = (float) $value;
 
             if ($defaultCurrency !== $currency) {
+                $currencyList = $this->configDataProvider->getCurrencyList();
+
+                if ($currencyList !== [] && !in_array($currency, $currencyList, true)) {
+                    $entity->set($fieldName, 0.0);
+
+                    continue;
+                }
+
                 $rates = $this->configDataProvider->getCurrencyRates()->toAssoc();
                 $defaultRate = $rates[$defaultCurrency] ?? 1.0;
 
-                if ($defaultRate == 0.0) {
-                    $defaultRate = 1.0;
+                if (!is_finite($defaultRate) || $defaultRate <= 0.0) {
+                    $entity->set($fieldName, null);
+
+                    continue;
                 }
 
                 $currencyRate = $rates[$currency] ?? 1.0;
+
+                if (!is_finite($currencyRate) || $currencyRate < 0.0) {
+                    $entity->set($fieldName, null);
+
+                    continue;
+                }
 
                 $targetValue = $targetValue / $defaultRate * $currencyRate;
 
