@@ -35,14 +35,14 @@ declare(strict_types=1);
  */
 
 /**
- * Pure evaluator checking whether SHOW GRANTS FOR CURRENT_USER() lines confer CREATE and DROP
- * privileges covering all QA schemas (espocrm_qa_test[_w1|_w2], espocrm_qa_install, espocrm_qa_repro).
+ * Normalize and deduplicate required QA schema names, falling back to the 5 default QA schemas.
  *
- * @param list<string> $grantLines
+ * @param array<int|string, mixed>|null $requiredSchemas
+ * @return non-empty-list<string>
  */
-function evaluateDbCreateDropGrants(array $grantLines): bool
+function normalizeRequiredDbSchemas(?array $requiredSchemas = null): array
 {
-    $requiredSchemas = [
+    $defaultSchemas = [
         'espocrm_qa_test',
         'espocrm_qa_test_w1',
         'espocrm_qa_test_w2',
@@ -50,8 +50,82 @@ function evaluateDbCreateDropGrants(array $grantLines): bool
         'espocrm_qa_repro',
     ];
 
+    if ($requiredSchemas === null) {
+        return $defaultSchemas;
+    }
+
+    $normalized = [];
+    $seen = [];
+    foreach ($requiredSchemas as $raw) {
+        if (!is_string($raw)) {
+            continue;
+        }
+        foreach (explode(',', $raw) as $tok) {
+            $trimmed = trim($tok);
+            if ($trimmed === '') {
+                continue;
+            }
+            $lower = strtolower($trimmed);
+            if (!isset($seen[$lower])) {
+                $seen[$lower] = true;
+                $normalized[] = $trimmed;
+            }
+        }
+    }
+
+    return count($normalized) > 0 ? $normalized : $defaultSchemas;
+}
+
+/**
+ * Parse `--db-names` CLI option value (string or repeated string[]) into a normalized list of schema names.
+ *
+ * @return list<string>
+ */
+function parseDbNamesCliOption(mixed $raw): array
+{
+    $items = [];
+    if (is_string($raw)) {
+        $items[] = $raw;
+    } elseif (is_array($raw)) {
+        foreach ($raw as $entry) {
+            if (is_string($entry)) {
+                $items[] = $entry;
+            }
+        }
+    }
+
+    $result = [];
+    $seen = [];
+    foreach ($items as $item) {
+        foreach (explode(',', $item) as $tok) {
+            $trimmed = trim($tok);
+            if ($trimmed === '') {
+                continue;
+            }
+            $lower = strtolower($trimmed);
+            if (!isset($seen[$lower])) {
+                $seen[$lower] = true;
+                $result[] = $trimmed;
+            }
+        }
+    }
+
+    return $result;
+}
+
+/**
+ * Pure evaluator checking whether SHOW GRANTS FOR CURRENT_USER() lines confer CREATE and DROP
+ * privileges covering the target QA schemas (defaulting to the 5 QA schemas when omitted/empty).
+ *
+ * @param list<string> $grantLines
+ * @param list<string>|null $requiredSchemas
+ */
+function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas = null): bool
+{
+    $effectiveSchemas = normalizeRequiredDbSchemas($requiredSchemas);
+
     $coverage = [];
-    foreach ($requiredSchemas as $schema) {
+    foreach ($effectiveSchemas as $schema) {
         $coverage[$schema] = ['create' => false, 'drop' => false];
     }
 
@@ -108,7 +182,7 @@ function evaluateDbCreateDropGrants(array $grantLines): bool
 
         $matchedSchemas = [];
         if ($dbPattern === '*') {
-            $matchedSchemas = $requiredSchemas;
+            $matchedSchemas = $effectiveSchemas;
         } else {
             $regex = '/^';
             $len = strlen($dbPattern);
@@ -132,7 +206,7 @@ function evaluateDbCreateDropGrants(array $grantLines): bool
             }
             $regex .= '$/i';
 
-            foreach ($requiredSchemas as $schema) {
+            foreach ($effectiveSchemas as $schema) {
                 if (preg_match($regex, $schema) === 1) {
                     $matchedSchemas[] = $schema;
                 }
@@ -149,7 +223,7 @@ function evaluateDbCreateDropGrants(array $grantLines): bool
         }
     }
 
-    foreach ($requiredSchemas as $schema) {
+    foreach ($effectiveSchemas as $schema) {
         if (!$coverage[$schema]['create'] || !$coverage[$schema]['drop']) {
             return false;
         }
@@ -164,12 +238,13 @@ function evaluateDbCreateDropGrants(array $grantLines): bool
  * Testable directly without CLI side effects.
  *
  * @param array<string, mixed> $probe
+ * @param list<string>|null $requiredSchemas
  * @return array{
  *     dbInfo: array<string, mixed>,
  *     checks: list<array{name: string, category: string, status: string, value: string, required: string, remediation: string}>
  * }
  */
-function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint): array
+function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array $requiredSchemas = null): array
 {
     $verRaw = (string) ($probe['ver'] ?? '');
     $tz = (string) ($probe['tz'] ?? '');
@@ -206,7 +281,23 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint): array
             }
         }
     }
-    $hasCreateDropGrants = evaluateDbCreateDropGrants($grantLines);
+
+    /** @var array<int|string, mixed>|null $rawRequiredSchemas */
+    $rawRequiredSchemas = $requiredSchemas;
+    if (
+        ($rawRequiredSchemas === null || count($rawRequiredSchemas) === 0)
+        && array_key_exists('requiredSchemas', $probe)
+        && is_array($probe['requiredSchemas'])
+    ) {
+        $rawRequiredSchemas = $probe['requiredSchemas'];
+    }
+    $effectiveRequiredSchemas = normalizeRequiredDbSchemas($rawRequiredSchemas);
+    $hasCreateDropGrants = evaluateDbCreateDropGrants($grantLines, $effectiveRequiredSchemas);
+    $schemaListStr = implode(', ', $effectiveRequiredSchemas);
+    $grantTargetsHint = implode(
+        ', ',
+        array_map(static fn (string $s): string => "`{$s}`.*", $effectiveRequiredSchemas)
+    );
 
     $isMariaDb = stripos($verRaw, 'mariadb') !== false;
     $verNum = preg_match('/^([0-9]+\.[0-9]+(?:\.[0-9]+)?)/', $verRaw, $vm) ? $vm[1] : '0.0.0';
@@ -239,6 +330,7 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint): array
         'maxAllowedPacket' => $maxPacketBytes,
         'innoDbSupport' => $innoDbSupport,
         'sqlMode' => $sqlModeRaw,
+        'requiredSchemas' => $effectiveRequiredSchemas,
         'hasCreateDropGrants' => $hasCreateDropGrants,
     ];
 
@@ -308,14 +400,14 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint): array
             'category' => 'database',
             'status' => $hasCreateDropGrants ? 'PASS' : 'FAIL',
             'value' => $hasCreateDropGrants
-                ? sprintf('Verified CREATE+DROP on QA schemas (%d grant row(s))', count($grantLines))
+                ? sprintf('Verified CREATE+DROP on [%s] (%d grant row(s))', $schemaListStr, count($grantLines))
                 : (count($grantLines) === 0
-                    ? 'No grant rows returned from SHOW GRANTS FOR CURRENT_USER()'
-                    : 'Missing CREATE/DROP on QA schemas: ' . implode(' | ', array_slice($grantLines, 0, 3))),
-            'required' => 'CREATE & DROP privileges covering espocrm_qa_test[_w1|_w2], espocrm_qa_install, espocrm_qa_repro',
+                    ? "No grant rows returned from SHOW GRANTS FOR CURRENT_USER() (required: {$schemaListStr})"
+                    : "Missing CREATE/DROP on [{$schemaListStr}]: " . implode(' | ', array_slice($grantLines, 0, 3))),
+            'required' => "CREATE & DROP privileges covering {$schemaListStr}",
             'remediation' => $hasCreateDropGrants
                 ? ''
-                : 'Grant CREATE and DROP privileges on *.* or `espocrm_qa_%`.* (covering espocrm_qa_test, espocrm_qa_test_w1, espocrm_qa_test_w2, espocrm_qa_install, espocrm_qa_repro), or omit -UseExistingDb.',
+                : "Grant CREATE and DROP privileges on *.* or target schema(s) ({$grantTargetsHint}), or omit -UseExistingDb.",
         ],
     ];
 
@@ -336,6 +428,7 @@ $options = getopt('', [
     'db-user:',
     'db-password:',
     'no-db-password',
+    'db-names:',
     'tools-root:',
 ]);
 
@@ -343,6 +436,8 @@ $checkLiveDb = array_key_exists('check-live-db', $options);
 $dbHost = isset($options['db-host']) && is_string($options['db-host']) ? $options['db-host'] : '127.0.0.1';
 $dbPort = isset($options['db-port']) && is_string($options['db-port']) ? (int) $options['db-port'] : 3307;
 $dbUser = isset($options['db-user']) && is_string($options['db-user']) ? $options['db-user'] : 'root';
+$cliDbNames = array_key_exists('db-names', $options) ? parseDbNamesCliOption($options['db-names']) : [];
+$effectiveCliSchemas = count($cliDbNames) > 0 ? $cliDbNames : null;
 
 $toolsRoot = '';
 if (isset($options['tools-root']) && is_string($options['tools-root']) && trim($options['tools-root']) !== '') {
@@ -748,7 +843,8 @@ if ($checkLiveDb) {
                     'innoDbSupport' => $innoDbSupport,
                     'grants' => $grantLines,
                 ]),
-                $mariaToolsHint
+                $mariaToolsHint,
+                $effectiveCliSchemas
             );
             $dbInfo = $evalDb['dbInfo'];
             foreach ($evalDb['checks'] as $dbCheck) {
@@ -786,6 +882,7 @@ $payload = [
     'phpBinary' => PHP_BINARY,
     'phpIniPath' => is_string($phpIniPath) ? $phpIniPath : null,
     'sapi' => PHP_SAPI,
+    'requiredDbSchemas' => normalizeRequiredDbSchemas($effectiveCliSchemas),
     'database' => $dbInfo,
     'checks' => $checks,
 ];

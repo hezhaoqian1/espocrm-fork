@@ -305,7 +305,7 @@ try {
         if ((@($ping) -join '').Trim() -ne '1') {
             throw "Existing MariaDB check failed on ${DbHost}:$DbPort."
         }
-        $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+        $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -RequiredSchemas @($DbName)
         Write-Host "[DB] Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." -ForegroundColor Green
     }
     else {

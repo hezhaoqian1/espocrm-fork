@@ -7,6 +7,7 @@ param(
     [string]$DbUser = 'root',
     [string]$DbPassword = '',
     [switch]$CheckLiveDb,
+    [string[]]$RequiredDbNames = @(),
     [int]$HttpPort = 8081,
     [string]$PhpBin = '',
     [string]$ComposerBin = '',
@@ -119,6 +120,20 @@ else {
         $phpArgs.Add("--db-user=$DbUser")
         if ([string]::IsNullOrEmpty($DbPassword)) {
             $phpArgs.Add('--no-db-password')
+        }
+        $normalizedDbNames = [System.Collections.Generic.List[string]]::new()
+        $seenDbNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($rawDb in @($RequiredDbNames)) {
+            if ([string]::IsNullOrWhiteSpace($rawDb)) { continue }
+            foreach ($tok in ($rawDb -split ',')) {
+                $trimmed = $tok.Trim()
+                if (-not [string]::IsNullOrWhiteSpace($trimmed) -and $seenDbNames.Add($trimmed)) {
+                    $normalizedDbNames.Add($trimmed)
+                }
+            }
+        }
+        if ($normalizedDbNames.Count -gt 0) {
+            $phpArgs.Add("--db-names=$($normalizedDbNames -join ',')")
         }
     }
 
@@ -428,13 +443,24 @@ else {
 
 # 3. MariaDB / MySQL Binaries
 if (-not $toolchain.MariaDbDaemon) {
-    Add-EnvCheck `
-        -Name 'MariaDB/MySQL Server Binary' `
-        -Category 'database' `
-        -Status 'FAIL' `
-        -Value "Missing ($($toolchain.MariaDbSource))" `
-        -Required 'mariadbd.exe / mysqld.exe (>=MariaDB 10.6 or MySQL 8.0)' `
-        -Remediation "Install MariaDB >=10.6 into $mariaToolsHint (or override via `$env:ESPO_QA_TOOLS_ROOT / `$env:ESPO_MARIADB_BIN_DIR / -MariaDbBinDir)."
+    if ($CheckLiveDb) {
+        Add-EnvCheck `
+            -Name 'MariaDB/MySQL Server Binary' `
+            -Category 'database' `
+            -Status 'WARN' `
+            -Value 'Not found locally (optional when -CheckLiveDb / -UseExistingDb connects to an external server)' `
+            -Required 'mariadbd.exe / mysqld.exe (optional when -CheckLiveDb / -UseExistingDb is set)' `
+            -Remediation "Install MariaDB >=10.6 into $mariaToolsHint only if you want QA scripts to manage a local isolated DB instance without -UseExistingDb."
+    }
+    else {
+        Add-EnvCheck `
+            -Name 'MariaDB/MySQL Server Binary' `
+            -Category 'database' `
+            -Status 'FAIL' `
+            -Value "Missing ($($toolchain.MariaDbSource))" `
+            -Required 'mariadbd.exe / mysqld.exe (>=MariaDB 10.6 or MySQL 8.0)' `
+            -Remediation "Install MariaDB >=10.6 into $mariaToolsHint (or override via `$env:ESPO_QA_TOOLS_ROOT / `$env:ESPO_MARIADB_BIN_DIR / -MariaDbBinDir)."
+    }
 }
 else {
     $daemonDetail = "$($toolchain.MariaDbDaemon) [$($toolchain.MariaDbSource)]"

@@ -359,6 +359,89 @@ try {
         Write-QaLog "[RECOVERY] Removed $($recovery.RemovedBackups.Count) stale/incomplete leftover backup(s): $($recovery.RemovedBackups -join ', ')" 'Yellow'
     }
 
+    # Compute active suite targets & exact required DB schemas up front (single source of truth for Step 1, Step 3, and Step 6)
+    $slowSuitePaths = @(
+        'tests/integration/Espo/Upgrade',
+        'tests/integration/Espo/Core/Utils/Database/FulltextIndex',
+        'tests/integration/Espo/Core/Utils/Database/Fields',
+        'tests/integration/Espo/Tools/FieldManager',
+        'tests/integration/Espo/GlobalSearch',
+        'tests/integration/Espo/Account',
+        'tests/integration/Espo/User/AclTest.php',
+        'tests/integration/Espo/Core/Formula/FormulaTest.php',
+        'tests/integration/Espo/Record/FieldValidationTest.php',
+        'tests/integration/Espo/Record/LinkTest.php'
+    )
+
+    $integrationTargetPaths = if ($resolvedModules.Count -gt 0) {
+        @($resolvedModules | ForEach-Object { "tests/integration/Espo/$_" })
+    }
+    else {
+        @('tests/integration')
+    }
+    $integrationSuiteName = if ($resolvedModules.Count -gt 0 -and $resolvedModules.Count -le 3) {
+        'integration-' + ((@($resolvedModules | ForEach-Object { $_.ToLowerInvariant() })) -join '-')
+    }
+    elseif ($resolvedModules.Count -gt 3) {
+        "integration-modules-$($resolvedModules.Count)"
+    }
+    else {
+        'integration'
+    }
+
+    $suiteTargets = switch ($Suite) {
+        'unit'          { @(@{ Name = 'unit'; Paths = @('tests/unit'); NeedsDb = $false; CanShard = $false }) }
+        'qa-regression' { @(@{ Name = 'qa-regression'; Paths = @('tests/integration/Espo/QaRegression'); NeedsDb = $true; CanShard = $true }) }
+        'integration'   { @(@{ Name = $integrationSuiteName; Paths = $integrationTargetPaths; NeedsDb = $true; CanShard = $true }) }
+        'fast'          {
+            @(
+                @{ Name = 'unit'; Paths = @('tests/unit'); NeedsDb = $false; CanShard = $false },
+                @{ Name = 'qa-regression'; Paths = @('tests/integration/Espo/QaRegression'); NeedsDb = $true; CanShard = $true }
+            )
+        }
+        'slow'          { @(@{ Name = 'slow'; Paths = $slowSuitePaths; NeedsDb = $true; CanShard = $true }) }
+        'all'           {
+            @(
+                @{ Name = 'unit'; Paths = @('tests/unit'); NeedsDb = $false; CanShard = $false },
+                @{ Name = $integrationSuiteName; Paths = $integrationTargetPaths; NeedsDb = $true; CanShard = $true }
+            )
+        }
+    }
+
+    $requiredDbSchemaList = [System.Collections.Generic.List[string]]::new()
+    $seenRequiredDbSchemas = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $addRequiredDbSchema = {
+        param([string]$SchemaName)
+        if (-not [string]::IsNullOrWhiteSpace($SchemaName) -and $seenRequiredDbSchemas.Add($SchemaName)) {
+            $requiredDbSchemaList.Add($SchemaName)
+        }
+    }
+    foreach ($st in $suiteTargets) {
+        if (-not $st.NeedsDb) { continue }
+        $willShard = $false
+        if ($st.CanShard -and $Workers -gt 1 -and [string]::IsNullOrWhiteSpace($Filter)) {
+            $existingTargetPaths = @($st.Paths | Where-Object { Test-Path -LiteralPath (Join-Path $repoRoot $_) })
+            if ($existingTargetPaths.Count -gt 0) {
+                $discoveredForSchemas = @(Get-QaDiscoveredTestFiles -RepoRoot $repoRoot -TargetPaths $existingTargetPaths)
+                if ($discoveredForSchemas.Count -ge 2) {
+                    $willShard = $true
+                }
+            }
+        }
+        if ($willShard) {
+            for ($wIdx = 1; $wIdx -le $Workers; $wIdx++) {
+                & $addRequiredDbSchema "${TestDbName}_w${wIdx}"
+            }
+        }
+        else {
+            & $addRequiredDbSchema $TestDbName
+        }
+    }
+    if (-not $SkipInstallSmoke) {
+        & $addRequiredDbSchema $InstallDbName
+    }
+    $requiredDbSchemas = @($requiredDbSchemaList)
+
     # 1. Environment self-check
     Write-QaLog 'Step 1/7: Running environment self-check (check-env.ps1)...' 'Cyan'
     $toolchain = Resolve-QaToolchain -RepoRoot $repoRoot -PhpBin $PhpBin -ComposerBin $ComposerBin -MariaDbBinDir $MariaDbBinDir
@@ -376,6 +459,9 @@ try {
     }
     if ($UseExistingDb -and $needsDb) {
         $checkEnvArgs['CheckLiveDb'] = $true
+        if ($requiredDbSchemas.Count -gt 0) {
+            $checkEnvArgs['RequiredDbNames'] = @($requiredDbSchemas)
+        }
     }
 
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
@@ -435,7 +521,7 @@ try {
             if ((@($ping) -join '').Trim() -ne '1') {
                 throw "Existing DB check failed on ${DbHost}:$DbPort."
             }
-            $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+            $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -RequiredSchemas @($requiredDbSchemas)
             Write-QaLog "Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." 'Green'
         }
         else {
@@ -685,54 +771,6 @@ try {
 
     # 6. Run PHPUnit suites (1 worker sequential or 2 workers LPT-balanced parallel, with -Repeat determinism verification)
     Write-QaLog "Step 6/7: Executing PHPUnit suite '$Suite' (Workers=$Workers, Repeat=$Repeat)..." 'Cyan'
-
-    $slowSuitePaths = @(
-        'tests/integration/Espo/Upgrade',
-        'tests/integration/Espo/Core/Utils/Database/FulltextIndex',
-        'tests/integration/Espo/Core/Utils/Database/Fields',
-        'tests/integration/Espo/Tools/FieldManager',
-        'tests/integration/Espo/GlobalSearch',
-        'tests/integration/Espo/Account',
-        'tests/integration/Espo/User/AclTest.php',
-        'tests/integration/Espo/Core/Formula/FormulaTest.php',
-        'tests/integration/Espo/Record/FieldValidationTest.php',
-        'tests/integration/Espo/Record/LinkTest.php'
-    )
-
-    $integrationTargetPaths = if ($resolvedModules.Count -gt 0) {
-        @($resolvedModules | ForEach-Object { "tests/integration/Espo/$_" })
-    }
-    else {
-        @('tests/integration')
-    }
-    $integrationSuiteName = if ($resolvedModules.Count -gt 0 -and $resolvedModules.Count -le 3) {
-        'integration-' + ((@($resolvedModules | ForEach-Object { $_.ToLowerInvariant() })) -join '-')
-    }
-    elseif ($resolvedModules.Count -gt 3) {
-        "integration-modules-$($resolvedModules.Count)"
-    }
-    else {
-        'integration'
-    }
-
-    $suiteTargets = switch ($Suite) {
-        'unit'          { @(@{ Name = 'unit'; Paths = @('tests/unit'); NeedsDb = $false; CanShard = $false }) }
-        'qa-regression' { @(@{ Name = 'qa-regression'; Paths = @('tests/integration/Espo/QaRegression'); NeedsDb = $true; CanShard = $true }) }
-        'integration'   { @(@{ Name = $integrationSuiteName; Paths = $integrationTargetPaths; NeedsDb = $true; CanShard = $true }) }
-        'fast'          {
-            @(
-                @{ Name = 'unit'; Paths = @('tests/unit'); NeedsDb = $false; CanShard = $false },
-                @{ Name = 'qa-regression'; Paths = @('tests/integration/Espo/QaRegression'); NeedsDb = $true; CanShard = $true }
-            )
-        }
-        'slow'          { @(@{ Name = 'slow'; Paths = $slowSuitePaths; NeedsDb = $true; CanShard = $true }) }
-        'all'           {
-            @(
-                @{ Name = 'unit'; Paths = @('tests/unit'); NeedsDb = $false; CanShard = $false },
-                @{ Name = $integrationSuiteName; Paths = $integrationTargetPaths; NeedsDb = $true; CanShard = $true }
-            )
-        }
-    }
 
     foreach ($st in $suiteTargets) {
         foreach ($relTargetPath in @($st.Paths)) {

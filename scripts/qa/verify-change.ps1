@@ -574,6 +574,23 @@ function Initialize-VcUnitWorkDir {
     }
 }
 
+function Sync-VcUnitWorkDirAppOverlay {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourcePackageDir,
+        [Parameter(Mandatory = $true)][string]$UnitWorkDir
+    )
+
+    $null = Invoke-QaRobocopy -SourceDir (Join-Path $SourcePackageDir 'application') -DestinationDir (Join-Path $UnitWorkDir 'application') -Mirror
+    $installSrc = Join-Path $SourcePackageDir 'install'
+    if (Test-Path -LiteralPath $installSrc -PathType Container) {
+        $null = Invoke-QaRobocopy -SourceDir $installSrc -DestinationDir (Join-Path $UnitWorkDir 'install') -Mirror
+    }
+    $bootstrapSrc = Join-Path $SourcePackageDir 'bootstrap.php'
+    if (Test-Path -LiteralPath $bootstrapSrc -PathType Leaf) {
+        Copy-Item -LiteralPath $bootstrapSrc -Destination (Join-Path $UnitWorkDir 'bootstrap.php') -Force
+    }
+}
+
 function Select-VcCheck3IntegrationFiles {
     param(
         [string[]]$ImpactFiles,
@@ -1795,7 +1812,35 @@ try {
     $isUnitRepro = (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -and ($ReproTestPath.Replace('\', '/') -match '(^|/)tests/unit(/|$)')
     $needsTargetOverlay = ($targetSha -ne $headSha)
     $needsBaseOverlay = ($effectiveLiveBugIds.Count -gt 0) -or (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -or ($ProveNewTestsFailOnBase -and ($changedUnitTests.Count -gt 0 -or $changedIntegrationTests.Count -gt 0))
-    $needsDb = ($impact.Files.Count -gt 0) -or ($changedIntegrationTests.Count -gt 0) -or ((-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -and (-not $isUnitRepro)) -or ($effectiveLiveBugIds.Count -gt 0)
+
+    # Compute Check 3 target integration test selection once up front (single source of truth
+    # shared by $needsDb, -UseExistingDb required-schema validation, and Check 3 execution).
+    $headToTargetIntegDiffSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $headToTargetIntegDeletedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    if ($needsTargetOverlay) {
+        $h2tLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=AM', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
+        foreach ($h2t in $h2tLines) {
+            if (-not [string]::IsNullOrWhiteSpace($h2t)) {
+                [void]$headToTargetIntegDiffSet.Add($h2t.Trim().Replace('\', '/'))
+            }
+        }
+        $h2tDelLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=D', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
+        foreach ($h2tDel in $h2tDelLines) {
+            if (-not [string]::IsNullOrWhiteSpace($h2tDel)) {
+                [void]$headToTargetIntegDeletedSet.Add($h2tDel.Trim().Replace('\', '/'))
+            }
+        }
+    }
+    $check3Selection = Select-VcCheck3IntegrationFiles `
+        -ImpactFiles @($impact.Files) `
+        -RepoRootPath $repoRoot `
+        -AlreadyRunRelPaths @($changedIntegrationTests) `
+        -NeedsTargetOverlay $needsTargetOverlay `
+        -HeadToTargetModifiedRelPaths @($headToTargetIntegDiffSet) `
+        -HeadToTargetDeletedRelPaths @($headToTargetIntegDeletedSet)
+    $vcCheck3Count = @($check3Selection.LocalFiles).Count + @($check3Selection.ExportRelPaths).Count
+    $vcHasIntegrationRepro = (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -and (-not $isUnitRepro)
+    $needsDb = ($vcCheck3Count -gt 0) -or ($changedIntegrationTests.Count -gt 0) -or $vcHasIntegrationRepro -or ($effectiveLiveBugIds.Count -gt 0)
 
     if (Test-VcPackageMissingOrStale -RepoRootPath $repoRoot -PackageDirPath $liveBuildDir) {
         Write-VcLog "Building/syncing clean HEAD package build/EspoCRM-$espoVersion..." 'Cyan'
@@ -1822,7 +1867,33 @@ try {
         if ($UseExistingDb) {
             $ping = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT 1;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
             if ($ping -ne '1') { throw "Existing MariaDB check failed on ${DbHost}:$DbPort." }
-            $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+            $vcRequiredSchemas = [System.Collections.Generic.List[string]]::new()
+            $vcSeenSchemas = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            $addVcSchema = {
+                param([string]$SchemaName)
+                if (-not [string]::IsNullOrWhiteSpace($SchemaName) -and $vcSeenSchemas.Add($SchemaName)) {
+                    $vcRequiredSchemas.Add($SchemaName)
+                }
+            }
+            $vcCanUseWorkers = ($Workers -gt 1) -and ($vcCheck3Count -ge 2)
+            $vcNeedsBaseTestDb = ($changedIntegrationTests.Count -gt 0) `
+                -or $vcHasIntegrationRepro `
+                -or ($vcCheck3Count -gt 0 -and -not $vcCanUseWorkers)
+            if ($vcNeedsBaseTestDb) {
+                & $addVcSchema $TestDbName
+            }
+            if ($vcCanUseWorkers) {
+                for ($wIdx = 1; $wIdx -le $Workers; $wIdx++) {
+                    & $addVcSchema "${TestDbName}_w${wIdx}"
+                }
+            }
+            if ($effectiveLiveBugIds.Count -gt 0) {
+                & $addVcSchema $ReproDbName
+            }
+            if ($vcRequiredSchemas.Count -eq 0) {
+                & $addVcSchema $TestDbName
+            }
+            $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -RequiredSchemas @($vcRequiredSchemas)
             Write-VcLog "Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." 'Green'
         }
         else {
@@ -1857,22 +1928,8 @@ try {
     $exportedUnitFiles = [System.Collections.Generic.List[string]]::new()
     $exportedIntegFiles = [System.Collections.Generic.List[string]]::new()
     $targetTestsRoot = Join-Path $runDir 'target-tests'
-    $headToTargetIntegDiffSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    $headToTargetIntegDeletedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $activeIntegTestsOverrideDir = ''
     if ($needsTargetOverlay) {
-        $h2tLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=AM', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
-        foreach ($h2t in $h2tLines) {
-            if (-not [string]::IsNullOrWhiteSpace($h2t)) {
-                [void]$headToTargetIntegDiffSet.Add($h2t.Trim().Replace('\', '/'))
-            }
-        }
-        $h2tDelLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=D', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
-        foreach ($h2tDel in $h2tDelLines) {
-            if (-not [string]::IsNullOrWhiteSpace($h2tDel)) {
-                [void]$headToTargetIntegDeletedSet.Add($h2tDel.Trim().Replace('\', '/'))
-            }
-        }
         $supportPaths = @(Get-VcTargetIntegrationSupportPaths -RelativePaths @($headToTargetIntegDiffSet))
         if ($supportPaths.Count -gt 0) {
             $testDataChanged = [System.Collections.Generic.List[string]]::new()
@@ -2230,14 +2287,7 @@ try {
     # =========================================================================
     # Exclude files already executed in Check 2b (new/modified integration tests) to avoid
     # duplicate runs and guarantee Check 3 never runs a stale HEAD copy of a modified test.
-    # For any remaining impacted file modified between HEAD and TargetRef, export TargetRef's copy.
-    $check3Selection = Select-VcCheck3IntegrationFiles `
-        -ImpactFiles @($impact.Files) `
-        -RepoRootPath $repoRoot `
-        -AlreadyRunRelPaths @($changedIntegrationTests) `
-        -NeedsTargetOverlay $needsTargetOverlay `
-        -HeadToTargetModifiedRelPaths @($headToTargetIntegDiffSet) `
-        -HeadToTargetDeletedRelPaths @($headToTargetIntegDeletedSet)
+    # Reuse $check3Selection computed up front (single source of truth with DB schema validation).
     if ($check3Selection.SkippedDeletedRelPaths.Count -gt 0) {
         Write-VcLog "Skipping $($check3Selection.SkippedDeletedRelPaths.Count) integration test file(s) deleted in TargetRef ($targetShort): $($check3Selection.SkippedDeletedRelPaths -join ', ')" 'DarkGray'
     }
@@ -2373,15 +2423,7 @@ try {
                 $needsBaseUnitWorkDir = ($isUnitRepro -and -not [string]::IsNullOrWhiteSpace($ReproTestPath)) -or ($ProveNewTestsFailOnBase -and $changedUnitTests.Count -gt 0)
                 if ($needsBaseUnitWorkDir -and ($unitWorkDirPrepared -or ($baseSha -ne $headSha))) {
                     if ($unitWorkDirPrepared) {
-                        $null = Invoke-QaRobocopy -SourceDir (Join-Path $liveBuildDir 'application') -DestinationDir (Join-Path $unitWorkDir 'application') -Mirror
-                        $baseInstallSrc = Join-Path $liveBuildDir 'install'
-                        if (Test-Path -LiteralPath $baseInstallSrc -PathType Container) {
-                            $null = Invoke-QaRobocopy -SourceDir $baseInstallSrc -DestinationDir (Join-Path $unitWorkDir 'install') -Mirror
-                        }
-                        $baseBootstrapSrc = Join-Path $liveBuildDir 'bootstrap.php'
-                        if (Test-Path -LiteralPath $baseBootstrapSrc -PathType Leaf) {
-                            Copy-Item -LiteralPath $baseBootstrapSrc -Destination (Join-Path $unitWorkDir 'bootstrap.php') -Force
-                        }
+                        Sync-VcUnitWorkDirAppOverlay -SourcePackageDir $liveBuildDir -UnitWorkDir $unitWorkDir
                     }
                     else {
                         Initialize-VcUnitWorkDir -PackageSourceDir $liveBuildDir -DestinationDir $unitWorkDir -RefSha $baseSha -HeadSha $headSha -TestOverlayRefSha $targetSha -PreserveRelPath $(if ($isUnitRepro) { $reproRelPath } else { '' })

@@ -321,7 +321,16 @@ if ($smokeRequested) {
                 if (-not [bool]$smokeData.installed) {
                     $smokeFailed = $true
                 }
-                elseif ($smokeData.PSObject.Properties['httpProbes']) {
+                elseif (
+                    -not $smokeData.PSObject.Properties['httpProbes'] -or
+                    $null -eq $smokeData.httpProbes -or
+                    @($smokeData.httpProbes).Count -eq 0
+                ) {
+                    $smokeFailed = $true
+                    $smokeErrorMsg = "Install smoke JSON '$InstallSmokeJson' reported installed=true but contains 0 httpProbes (missing or empty 'httpProbes' array)."
+                    $parseErrors.Add($smokeErrorMsg)
+                }
+                else {
                     foreach ($p in @($smokeData.httpProbes)) {
                         if ($null -eq $p -or -not ($p -is [PSCustomObject]) -or -not $p.PSObject.Properties['ok'] -or -not [bool]$p.ok) {
                             $smokeFailed = $true
@@ -478,7 +487,7 @@ if ($smokeRequested) {
             $null = $sb.AppendLine('| Check | Result |')
             $null = $sb.AppendLine('| --- | --- |')
             $null = $sb.AppendLine("| Fresh Install (``install-app.php``) | $(if ([bool]$smokeData.installed) { 'PASS' } else { 'FAIL' }) (version=$(Escape-MdCell $sVersion), adminUserId=$(Escape-MdCell $sAdminId), elapsed=$(Escape-MdCell $sElapsed)ms) |")
-            if ($smokeData.PSObject.Properties['httpProbes']) {
+            if ($smokeData.PSObject.Properties['httpProbes'] -and $null -ne $smokeData.httpProbes -and @($smokeData.httpProbes).Count -gt 0) {
                 foreach ($p in @($smokeData.httpProbes)) {
                     if ($null -eq $p -or $p -isnot [PSCustomObject]) {
                         $null = $sb.AppendLine('| HTTP Probe (malformed entry) | FAIL (probe entry is null or not an object) |')
@@ -502,6 +511,9 @@ if ($smokeRequested) {
                     }
                     $null = $sb.AppendLine("| $probeLabel | $(if ($pOk) { 'PASS' } else { 'FAIL' }) (HTTP $(Escape-MdCell $pStatusCode), expected $(Escape-MdCell $pExpected)$bodyErrNote) |")
                 }
+            }
+            elseif ([bool]$smokeData.installed) {
+                $null = $sb.AppendLine('| HTTP Probes | FAIL (missing or empty `httpProbes` array) |')
             }
             $null = $sb.AppendLine('')
         }

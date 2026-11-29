@@ -703,12 +703,12 @@ function Assert-QaDbUtcTimeZone {
     }
 }
 
-function Test-QaDbCreateDropGrants {
+function Resolve-QaRequiredDbSchemas {
     param(
-        [AllowNull()][AllowEmptyCollection()][string[]]$GrantLines
+        [AllowNull()][AllowEmptyCollection()][string[]]$RequiredSchemas = $null
     )
 
-    $requiredSchemas = @(
+    $defaultSchemas = @(
         'espocrm_qa_test',
         'espocrm_qa_test_w1',
         'espocrm_qa_test_w2',
@@ -716,8 +716,44 @@ function Test-QaDbCreateDropGrants {
         'espocrm_qa_repro'
     )
 
+    $normalized = [System.Collections.Generic.List[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    if ($null -ne $RequiredSchemas) {
+        foreach ($raw in @($RequiredSchemas)) {
+            if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+            foreach ($tok in ($raw -split ',')) {
+                $trimmed = $tok.Trim()
+                if ([string]::IsNullOrWhiteSpace($trimmed)) { continue }
+                if ($seen.Add($trimmed)) {
+                    $normalized.Add($trimmed)
+                }
+            }
+        }
+    }
+
+    if ($normalized.Count -eq 0) {
+        return @($defaultSchemas)
+    }
+
+    return @($normalized)
+}
+
+function Test-QaDbCreateDropGrants {
+    param(
+        [AllowNull()][AllowEmptyCollection()][string[]]$GrantLines,
+        [AllowNull()][AllowEmptyCollection()][string[]]$RequiredSchemas = @(
+            'espocrm_qa_test',
+            'espocrm_qa_test_w1',
+            'espocrm_qa_test_w2',
+            'espocrm_qa_install',
+            'espocrm_qa_repro'
+        )
+    )
+
+    $effectiveRequiredSchemas = @(Resolve-QaRequiredDbSchemas -RequiredSchemas $RequiredSchemas)
+
     $coverage = @{}
-    foreach ($schema in $requiredSchemas) {
+    foreach ($schema in $effectiveRequiredSchemas) {
         $coverage[$schema] = @{ Create = $false; Drop = $false }
     }
 
@@ -760,7 +796,7 @@ function Test-QaDbCreateDropGrants {
 
         $matchedSchemas = [System.Collections.Generic.List[string]]::new()
         if ($dbPattern -eq '*') {
-            foreach ($schema in $requiredSchemas) {
+            foreach ($schema in $effectiveRequiredSchemas) {
                 $matchedSchemas.Add($schema)
             }
         }
@@ -788,7 +824,7 @@ function Test-QaDbCreateDropGrants {
             }
             [void]$sb.Append('$')
             $schemaRegex = [regex]::new($sb.ToString(), [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-            foreach ($schema in $requiredSchemas) {
+            foreach ($schema in $effectiveRequiredSchemas) {
                 if ($schemaRegex.IsMatch($schema)) {
                     $matchedSchemas.Add($schema)
                 }
@@ -801,7 +837,7 @@ function Test-QaDbCreateDropGrants {
         }
     }
 
-    foreach ($schema in $requiredSchemas) {
+    foreach ($schema in $effectiveRequiredSchemas) {
         if (-not $coverage[$schema].Create -or -not $coverage[$schema].Drop) {
             return $false
         }
@@ -819,9 +855,17 @@ function Test-QaDbRequirementsValues {
         [Parameter(Mandatory = $true)][long]$MaxAllowedPacket,
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$InnoDbSupport,
         [AllowEmptyString()][string]$SqlMode = '',
-        [AllowNull()][AllowEmptyCollection()][string[]]$GrantLines = $null
+        [AllowNull()][AllowEmptyCollection()][string[]]$GrantLines = $null,
+        [AllowNull()][AllowEmptyCollection()][string[]]$RequiredSchemas = @(
+            'espocrm_qa_test',
+            'espocrm_qa_test_w1',
+            'espocrm_qa_test_w2',
+            'espocrm_qa_install',
+            'espocrm_qa_repro'
+        )
     )
 
+    $effectiveRequiredSchemas = @(Resolve-QaRequiredDbSchemas -RequiredSchemas $RequiredSchemas)
     $failures = [System.Collections.Generic.List[string]]::new()
 
     $isMariaDb = $VersionRaw -match '(?i)mariadb'
@@ -875,9 +919,9 @@ function Test-QaDbRequirementsValues {
 
     $hasCreateDropGrants = $true
     if ($null -ne $GrantLines) {
-        $hasCreateDropGrants = Test-QaDbCreateDropGrants -GrantLines $GrantLines
+        $hasCreateDropGrants = Test-QaDbCreateDropGrants -GrantLines $GrantLines -RequiredSchemas $effectiveRequiredSchemas
         if (-not $hasCreateDropGrants) {
-            $failures.Add('DB user lacks CREATE and DROP privileges covering QA schemas (espocrm_qa_test[_w1|_w2], espocrm_qa_install, espocrm_qa_repro)')
+            $failures.Add("DB user lacks CREATE and DROP privileges covering required schema(s): $($effectiveRequiredSchemas -join ', ')")
         }
     }
 
@@ -891,6 +935,7 @@ function Test-QaDbRequirementsValues {
         MaxAllowedPacket    = $MaxAllowedPacket
         InnoDbSupport       = $innoNorm
         SqlMode             = $sqlModeTrim
+        RequiredSchemas     = @($effectiveRequiredSchemas)
         HasCreateDropGrants = $hasCreateDropGrants
         Failures            = @($failures)
     }
@@ -902,8 +947,17 @@ function Assert-QaDbRequirements {
         [string]$DbHost = '127.0.0.1',
         [int]$DbPort = 3307,
         [string]$DbUser = 'root',
-        [string]$DbPassword = ''
+        [string]$DbPassword = '',
+        [AllowNull()][AllowEmptyCollection()][string[]]$RequiredSchemas = @(
+            'espocrm_qa_test',
+            'espocrm_qa_test_w1',
+            'espocrm_qa_test_w2',
+            'espocrm_qa_install',
+            'espocrm_qa_repro'
+        )
     )
+
+    $effectiveRequiredSchemas = @(Resolve-QaRequiredDbSchemas -RequiredSchemas $RequiredSchemas)
 
     $rows = @(Invoke-QaSql `
         -Toolchain $Toolchain `
@@ -954,10 +1008,11 @@ function Assert-QaDbRequirements {
         -MaxAllowedPacket $maxPkt `
         -InnoDbSupport $innoSupport `
         -SqlMode $sqlModeRaw `
-        -GrantLines $grantRows
+        -GrantLines $grantRows `
+        -RequiredSchemas $effectiveRequiredSchemas
 
     if (-not $eval.Ok) {
-        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, InnoDB, compatible sql_mode (no ANSI_QUOTES/NO_BACKSLASH_ESCAPES), and CREATE/DROP privileges on QA schemas, or omit -UseExistingDb so QA scripts manage an isolated instance."
+        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, InnoDB, compatible sql_mode (no ANSI_QUOTES/NO_BACKSLASH_ESCAPES), and CREATE/DROP privileges on required schema(s) ($($effectiveRequiredSchemas -join ', ')), or omit -UseExistingDb so QA scripts manage an isolated instance."
     }
 
     return $eval

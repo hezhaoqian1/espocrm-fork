@@ -1577,13 +1577,28 @@ $base = [
     'sql_mode' => 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION',
     'grants' => ["GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION"],
 ];
-$run = static function (array $override) use ($base): array {
-    $res = evaluateLiveDbRequirements(array_merge($base, $override), 'D:\\tools\\mariadb');
+$run = static function (array $override, ?array $reqSchemas = null) use ($base): array {
+    $res = $reqSchemas === null
+        ? evaluateLiveDbRequirements(array_merge($base, $override), 'D:\\tools\\mariadb')
+        : evaluateLiveDbRequirements(array_merge($base, $override), 'D:\\tools\\mariadb', $reqSchemas);
     $map = [];
     foreach ($res['checks'] as $c) {
         $map[$c['name']] = $c['status'];
     }
     return $map;
+};
+$runCheckDetail = static function (array $override, ?array $reqSchemas = null) use ($base): array {
+    $res = $reqSchemas === null
+        ? evaluateLiveDbRequirements(array_merge($base, $override), 'D:\\tools\\mariadb')
+        : evaluateLiveDbRequirements(array_merge($base, $override), 'D:\\tools\\mariadb', $reqSchemas);
+    $out = [];
+    foreach ($res['checks'] as $c) {
+        if ($c['name'] === 'Live Database CREATE/DROP Privileges') {
+            $out = $c;
+            break;
+        }
+    }
+    return $out;
 };
 echo json_encode([
     'exists' => true,
@@ -1607,6 +1622,10 @@ echo json_encode([
     'grantWildcardQa' => $run(['grants' => ["GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO 'qa'@'localhost'"]]),
     'grantOtherDb' => $run(['grants' => ["GRANT ALL PRIVILEGES ON `other_db`.* TO 'qa'@'localhost'"]]),
     'grantEmpty' => $run(['grants' => []]),
+    'grantCustomCiPass' => $runCheckDetail(['grants' => ["GRANT ALL PRIVILEGES ON `custom_ci`.* TO 'ci'@'localhost'"]], ['custom_ci']),
+    'grantCustomCiQaWildcardFail' => $runCheckDetail(['grants' => ["GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO 'qa'@'localhost'"]], ['custom_ci']),
+    'grantCustomProbeKeyPass' => $runCheckDetail(['requiredSchemas' => ['custom_probe_db'], 'grants' => ["GRANT CREATE, DROP ON `custom_probe_db`.* TO 'ci'@'localhost'"]]),
+    'grantCustomProbeKeyFail' => $runCheckDetail(['requiredSchemas' => ['custom_probe_db'], 'grants' => ["GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO 'qa'@'localhost'"]]),
 ]);
 '@ | Set-Content -LiteralPath $probeDbEvalPhp -Encoding UTF8
 
@@ -1615,10 +1634,32 @@ echo json_encode([
             $PSNativeCommandUseErrorActionPreference = $false
             $raw19 = (@(& $toolchain.PhpBin $probeDbEvalPhp $checkEnvPhpPath 2>&1) -join "`n").Trim()
             $code19 = $LASTEXITCODE
+            $rawCliDbNames = (@(& $toolchain.PhpBin $checkEnvPhpPath '--db-names=custom_ci,custom_ci_w2' 2>&1) -join "`n").Trim()
+            $codeCliDbNames = $LASTEXITCODE
         }
         finally {
             $PSNativeCommandUseErrorActionPreference = $prevNative19
         }
+        $cliDbNamesOk = $false
+        if ($codeCliDbNames -eq 0 -and -not [string]::IsNullOrWhiteSpace($rawCliDbNames)) {
+            $sc19 = $rawCliDbNames.IndexOf('{'); $ec19 = $rawCliDbNames.LastIndexOf('}')
+            if ($sc19 -ge 0 -and $ec19 -gt $sc19) {
+                $cliObj19 = $rawCliDbNames.Substring($sc19, $ec19 - $sc19 + 1) | ConvertFrom-Json
+                if ($cliObj19.PSObject.Properties['requiredDbSchemas']) {
+                    $cliSchemas = @($cliObj19.requiredDbSchemas)
+                    $cliDbNamesOk = ($cliSchemas.Count -eq 2) -and ($cliSchemas[0] -eq 'custom_ci') -and ($cliSchemas[1] -eq 'custom_ci_w2')
+                }
+            }
+        }
+        $checkEnvPs1Ast19 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'check-env.ps1')
+        $ps1HasReqDbNames = (@($checkEnvPs1Ast19.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.ParameterAst] -and $n.Name.VariablePath.UserPath -eq 'RequiredDbNames'
+        }, $true)).Count -ge 1) -and (@($checkEnvPs1Ast19.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] -and $n.Value -match '^--db-names='
+        }, $true)).Count -ge 1)
+
         if ($code19 -eq 0 -and -not [string]::IsNullOrWhiteSpace($raw19)) {
             $s19 = $raw19.IndexOf('{'); $e19 = $raw19.LastIndexOf('}')
             if ($s19 -ge 0 -and $e19 -gt $s19) {
@@ -1657,8 +1698,15 @@ echo json_encode([
                         -and ((& $getMapVal $dbRes19.grantWildcardQa 'Live Database CREATE/DROP Privileges') -eq 'PASS') `
                         -and ((& $getMapVal $dbRes19.grantOtherDb 'Live Database CREATE/DROP Privileges') -eq 'FAIL') `
                         -and ((& $getMapVal $dbRes19.grantEmpty 'Live Database CREATE/DROP Privileges') -eq 'FAIL')
-                    $liveDbEvalOk = $allGoodMaria -and $allGoodMysql -and $good2PartOk -and $oldMariaFail -and $oldMysqlFail -and $latin1Fail -and $nonUtcFail -and $smallPktFail -and $noInnoFail -and $sqlModeOk -and $grantsOk
-                    $liveDbDetail = "goodMaria=$allGoodMaria, goodMysql=$allGoodMysql, good2Part=$good2PartOk, oldMariaFail=$oldMariaFail, oldMysqlFail=$oldMysqlFail, latin1Fail=$latin1Fail, nonUtcFail=$nonUtcFail, smallPktFail=$smallPktFail, noInnoFail=$noInnoFail, sqlMode=$sqlModeOk, grants=$grantsOk"
+                    $customCiPass = ($null -ne $dbRes19.grantCustomCiPass) -and ((& $getMapVal $dbRes19.grantCustomCiPass 'status') -eq 'PASS') `
+                        -and ((& $getMapVal $dbRes19.grantCustomCiPass 'required') -match 'custom_ci')
+                    $customCiQaFail = ($null -ne $dbRes19.grantCustomCiQaWildcardFail) -and ((& $getMapVal $dbRes19.grantCustomCiQaWildcardFail 'status') -eq 'FAIL') `
+                        -and ((& $getMapVal $dbRes19.grantCustomCiQaWildcardFail 'remediation') -match 'custom_ci')
+                    $customProbePass = ($null -ne $dbRes19.grantCustomProbeKeyPass) -and ((& $getMapVal $dbRes19.grantCustomProbeKeyPass 'status') -eq 'PASS')
+                    $customProbeFail = ($null -ne $dbRes19.grantCustomProbeKeyFail) -and ((& $getMapVal $dbRes19.grantCustomProbeKeyFail 'status') -eq 'FAIL')
+                    $customSchemaOk = $customCiPass -and $customCiQaFail -and $customProbePass -and $customProbeFail -and $cliDbNamesOk -and $ps1HasReqDbNames
+                    $liveDbEvalOk = $allGoodMaria -and $allGoodMysql -and $good2PartOk -and $oldMariaFail -and $oldMysqlFail -and $latin1Fail -and $nonUtcFail -and $smallPktFail -and $noInnoFail -and $sqlModeOk -and $grantsOk -and $customSchemaOk
+                    $liveDbDetail = "goodMaria=$allGoodMaria, goodMysql=$allGoodMysql, good2Part=$good2PartOk, oldMariaFail=$oldMariaFail, oldMysqlFail=$oldMysqlFail, latin1Fail=$latin1Fail, nonUtcFail=$nonUtcFail, smallPktFail=$smallPktFail, noInnoFail=$noInnoFail, sqlMode=$sqlModeOk, grants=$grantsOk, customSchema=$customSchemaOk(ciPass=$customCiPass,ciQaFail=$customCiQaFail,probePass=$customProbePass,probeFail=$customProbeFail,cliDbNames=$cliDbNamesOk,ps1ReqDbNames=$ps1HasReqDbNames)"
                 }
             }
         }
@@ -1678,7 +1726,9 @@ echo json_encode([
         -and ($winDocT19 -match 'Assert-QaDbRequirements') -and ($winDocT19 -notmatch 'Assert-QaDbUtcTimeZone') `
         -and ($qaDocT19 -match 'build/test-<DbPort>-p<PID>') -and ($qaDocT19 -match 'build/repro-live-<DbPort>-p<PID>') `
         -and ($qaDocT19 -match 'espocrm-qa-mariadb-data\[-<DbPort>\]') `
-        -and ($winDocT19 -match 'build/test-<DbPort>-p<PID>') -and ($winDocT19 -match 'espocrm-qa-mariadb-data\[-<DbPort>\]')
+        -and ($winDocT19 -match 'build/test-<DbPort>-p<PID>') -and ($winDocT19 -match 'espocrm-qa-mariadb-data\[-<DbPort>\]') `
+        -and ($qaDocT19 -match '-RequiredDbNames') -and ($qaDocT19 -match '--db-names') `
+        -and ($winDocT19 -match '-RequiredDbNames') -and ($winDocT19 -match '--db-names')
 
     $ok = $utcOk -and $nonUtcWarns -and $liveDbEvalOk -and $docsAligned
     Add-HarnessTestResult `
@@ -2027,6 +2077,14 @@ try {
         'null' | Set-Content -LiteralPath $nullJson -Encoding UTF8
         $partialSmokeJson = Join-Path $t23Dir 'partial-smoke.json'
         '{"installed":true,"httpProbes":[{}]}' | Set-Content -LiteralPath $partialSmokeJson -Encoding UTF8
+        $missingProbesSmokeJson = Join-Path $t23Dir 'smoke-missing-probes.json'
+        '{"installed":true}' | Set-Content -LiteralPath $missingProbesSmokeJson -Encoding UTF8
+        $emptyProbesSmokeJson = Join-Path $t23Dir 'smoke-empty-probes.json'
+        '{"installed":true,"httpProbes":[]}' | Set-Content -LiteralPath $emptyProbesSmokeJson -Encoding UTF8
+        $nullProbesSmokeJson = Join-Path $t23Dir 'smoke-null-probes.json'
+        '{"installed":true,"httpProbes":null}' | Set-Content -LiteralPath $nullProbesSmokeJson -Encoding UTF8
+        $validSmokeJson = Join-Path $t23Dir 'smoke-valid.json'
+        '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":100,"httpProbes":[{"name":"root","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true}]}' | Set-Content -LiteralPath $validSmokeJson -Encoding UTF8
         $partialProofEmptyJson = Join-Path $t23Dir 'partial-proof-empty.json'
         '{"verified":true,"fixShortSha":"abc1234","unfixed":{},"fixed":{}}' | Set-Content -LiteralPath $partialProofEmptyJson -Encoding UTF8
         $partialProofNullJson = Join-Path $t23Dir 'partial-proof-null.json'
@@ -2040,6 +2098,10 @@ try {
         $mdSmokeEmptyObj = Join-Path $t23Dir 'out-smoke-empty-obj.md'
         $mdSmokeNull = Join-Path $t23Dir 'out-smoke-null.md'
         $mdSmokePartial = Join-Path $t23Dir 'out-smoke-partial.md'
+        $mdSmokeMissingProbes = Join-Path $t23Dir 'out-smoke-missing-probes.md'
+        $mdSmokeEmptyProbes = Join-Path $t23Dir 'out-smoke-empty-probes.md'
+        $mdSmokeNullProbes = Join-Path $t23Dir 'out-smoke-null-probes.md'
+        $mdSmokeValid = Join-Path $t23Dir 'out-smoke-valid.md'
         $mdProofFail = Join-Path $t23Dir 'out-proof-fail.md'
         $mdProofCorrupt = Join-Path $t23Dir 'out-proof-corrupt.md'
         $mdProofEmptyObj = Join-Path $t23Dir 'out-proof-empty-obj.md'
@@ -2054,6 +2116,10 @@ try {
         & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $emptyObjJson -OutputPath $mdSmokeEmptyObj | Out-Null
         & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $nullJson -OutputPath $mdSmokeNull | Out-Null
         & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $partialSmokeJson -OutputPath $mdSmokePartial | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $missingProbesSmokeJson -OutputPath $mdSmokeMissingProbes | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $emptyProbesSmokeJson -OutputPath $mdSmokeEmptyProbes | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $nullProbesSmokeJson -OutputPath $mdSmokeNullProbes | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $validSmokeJson -OutputPath $mdSmokeValid | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($failProofJson) -OutputPath $mdProofFail | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($corruptJson) -OutputPath $mdProofCorrupt | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($emptyObjJson) -OutputPath $mdProofEmptyObj | Out-Null
@@ -2070,6 +2136,13 @@ try {
         $tSmokeNull = Get-Content -LiteralPath $mdSmokeNull -Raw
         $cSmokeNull = ($tSmokeNull -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeNull -match '> Error: \S+')
         $cSmokePartial = (Get-Content -LiteralPath $mdSmokePartial -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $tSmokeMissingProbes = Get-Content -LiteralPath $mdSmokeMissingProbes -Raw
+        $cSmokeMissingProbes = ($tSmokeMissingProbes -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeMissingProbes -match 'httpProbes')
+        $tSmokeEmptyProbes = Get-Content -LiteralPath $mdSmokeEmptyProbes -Raw
+        $cSmokeEmptyProbes = ($tSmokeEmptyProbes -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeEmptyProbes -match 'httpProbes')
+        $tSmokeNullProbes = Get-Content -LiteralPath $mdSmokeNullProbes -Raw
+        $cSmokeNullProbes = ($tSmokeNullProbes -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeNullProbes -match 'httpProbes')
+        $cSmokeValidPass = (Get-Content -LiteralPath $mdSmokeValid -Raw) -match 'Overall Status\s*\|\s*\*\*PASS\*\*'
         $cProofFail = (Get-Content -LiteralPath $mdProofFail -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
         $cProofCorrupt = (Get-Content -LiteralPath $mdProofCorrupt -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
         $tProofEmptyObj = Get-Content -LiteralPath $mdProofEmptyObj -Raw
@@ -2086,12 +2159,12 @@ try {
             -and ($skipText -match 'db missing') `
             -and ($skipText -notmatch '_No failures, errors, or skipped tests\._')
 
-        $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull -and $cSkipDetail
+        $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeValidPass -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull -and $cSkipDetail
         Add-HarnessTestResult `
             -Id 'T23-W9-4' `
             -Name 'generate-report.ps1 rejects empty suites, bad/partial/empty/null smoke/proof JSON & lists skipped details' `
             -Passed $ok `
-            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull), skip=$cSkipDetail"
+            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull), skip=$cSkipDetail"
     }
     finally {
         Remove-Item -LiteralPath $t23Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -2127,18 +2200,28 @@ try {
         $vNoInno = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'NO'
 
         $sqlModeGrantOk = $false
+        $customReqSchemasOk = $false
+        $hasReqSchemasParamVal = $valCmd.Parameters.ContainsKey('RequiredSchemas')
         if ($hasSqlModeParam -and $hasGrantLinesParam) {
             $vGoodModeGrant = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION' -GrantLines @("GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION")
             $vAnsiQuotes = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_TRANS_TABLES,ANSI_QUOTES'
             $vNoBackslash = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'NO_BACKSLASH_ESCAPES'
             $vSelectOnly = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -GrantLines @("GRANT SELECT ON *.* TO 'qa'@'localhost'")
             $sqlModeGrantOk = $vGoodModeGrant.Ok -and (-not $vAnsiQuotes.Ok) -and (-not $vNoBackslash.Ok) -and (-not $vSelectOnly.Ok)
+            if ($hasReqSchemasParamVal) {
+                $vCustomPass = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -GrantLines @('GRANT ALL PRIVILEGES ON `custom_ci`.* TO ''ci''@''localhost''') -RequiredSchemas @('custom_ci')
+                $vCustomFail = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -GrantLines @('GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO ''qa''@''localhost''') -RequiredSchemas @('custom_ci')
+                $vCustomFailMsg = (@($vCustomFail.Failures) -join '; ')
+                $customReqSchemasOk = $vCustomPass.Ok -and (-not $vCustomFail.Ok) -and ($vCustomFailMsg -match 'custom_ci')
+            }
         }
 
-        $valOk = $vGoodMaria.Ok -and $vGoodMaria2Part.Ok -and $vGoodMysql.Ok -and $vGoodMysql2Part.Ok -and (-not $vOldVer.Ok) -and (-not $vNonUtc.Ok) -and (-not $vLatin1.Ok) -and (-not $vSmallPkt.Ok) -and (-not $vNoInno.Ok) -and $sqlModeGrantOk
-        $valDetail = "maria=$($vGoodMaria.Ok), maria2Part=$($vGoodMaria2Part.Ok), mysql=$($vGoodMysql.Ok), mysql2Part=$($vGoodMysql2Part.Ok), oldVerFail=$(-not $vOldVer.Ok), nonUtcFail=$(-not $vNonUtc.Ok), latin1Fail=$(-not $vLatin1.Ok), smallPktFail=$(-not $vSmallPkt.Ok), noInnoFail=$(-not $vNoInno.Ok), sqlModeGrant=$sqlModeGrantOk"
+        $valOk = $vGoodMaria.Ok -and $vGoodMaria2Part.Ok -and $vGoodMysql.Ok -and $vGoodMysql2Part.Ok -and (-not $vOldVer.Ok) -and (-not $vNonUtc.Ok) -and (-not $vLatin1.Ok) -and (-not $vSmallPkt.Ok) -and (-not $vNoInno.Ok) -and $sqlModeGrantOk -and $customReqSchemasOk
+        $valDetail = "maria=$($vGoodMaria.Ok), maria2Part=$($vGoodMaria2Part.Ok), mysql=$($vGoodMysql.Ok), mysql2Part=$($vGoodMysql2Part.Ok), oldVerFail=$(-not $vOldVer.Ok), nonUtcFail=$(-not $vNonUtc.Ok), latin1Fail=$(-not $vLatin1.Ok), smallPktFail=$(-not $vSmallPkt.Ok), noInnoFail=$(-not $vNoInno.Ok), sqlModeGrant=$sqlModeGrantOk, customReqSchemas=$customReqSchemasOk"
     }
     if ($hasGrantFn) {
+        $grantCmd = Get-Command -Name 'Test-QaDbCreateDropGrants' -ErrorAction Stop
+        $hasGrantReqSchemasParam = $grantCmd.Parameters.ContainsKey('RequiredSchemas')
         $gAll = Test-QaDbCreateDropGrants -GrantLines @("GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION")
         $gSelect = Test-QaDbCreateDropGrants -GrantLines @("GRANT SELECT ON *.* TO 'qa'@'localhost'")
         $gCreateUser = Test-QaDbCreateDropGrants -GrantLines @("GRANT CREATE USER ON *.* TO 'qa'@'localhost'")
@@ -2146,10 +2229,19 @@ try {
         $gWild = Test-QaDbCreateDropGrants -GrantLines @('GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO ''qa''@''localhost''')
         $gOther = Test-QaDbCreateDropGrants -GrantLines @('GRANT ALL PRIVILEGES ON `other_db`.* TO ''qa''@''localhost''')
         $gEmpty = Test-QaDbCreateDropGrants -GrantLines @()
-        $grantOk = $gAll -and (-not $gSelect) -and (-not $gCreateUser) -and $gSplit -and $gWild -and (-not $gOther) -and (-not $gEmpty)
+        $gCustomOk = $false
+        if ($hasGrantReqSchemasParam) {
+            $gCustomPass = Test-QaDbCreateDropGrants -GrantLines @('GRANT ALL PRIVILEGES ON `custom_ci`.* TO ''ci''@''localhost''') -RequiredSchemas @('custom_ci')
+            $gCustomQaWildFail = Test-QaDbCreateDropGrants -GrantLines @('GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO ''qa''@''localhost''') -RequiredSchemas @('custom_ci')
+            $gFallbackDefault = Test-QaDbCreateDropGrants -GrantLines @('GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO ''qa''@''localhost''') -RequiredSchemas @()
+            $gCustomOk = $gCustomPass -and (-not $gCustomQaWildFail) -and $gFallbackDefault
+        }
+        $grantOk = $gAll -and (-not $gSelect) -and (-not $gCreateUser) -and $gSplit -and $gWild -and (-not $gOther) -and (-not $gEmpty) -and $gCustomOk
     }
 
+    $assertHasReqSchemasParam = $hasReqFn -and (Get-Command -Name 'Assert-QaDbRequirements' -ErrorAction Stop).Parameters.ContainsKey('RequiredSchemas')
     $missingReqCallers = [System.Collections.Generic.List[string]]::new()
+    $missingTargetSchemaCallers = [System.Collections.Generic.List[string]]::new()
     foreach ($scriptName in @('run-regression.ps1', 'http-smoke.ps1', 'run-live-repros.ps1', 'verify-repro.ps1', 'verify-change.ps1')) {
         $astObj = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $scriptName)
         $calls = @($astObj.FindAll({
@@ -2159,14 +2251,22 @@ try {
         if ($calls.Count -lt 1) {
             $missingReqCallers.Add($scriptName)
         }
+        elseif (@($calls | Where-Object { $_.Extent.Text -notmatch '-RequiredSchemas\b' }).Count -gt 0) {
+            $missingTargetSchemaCallers.Add($scriptName)
+        }
     }
+    $rrAst24 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'run-regression.ps1')
+    $rrForwardsReqDbNames = (@($rrAst24.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -eq 'RequiredDbNames'
+    }, $true)).Count -ge 1)
 
-    $ok = $hasReqFn -and $hasValFn -and $hasGrantFn -and $valOk -and $grantOk -and ($missingReqCallers.Count -eq 0)
+    $ok = $hasReqFn -and $assertHasReqSchemasParam -and $hasValFn -and $hasGrantFn -and $valOk -and $grantOk -and ($missingReqCallers.Count -eq 0) -and ($missingTargetSchemaCallers.Count -eq 0) -and $rrForwardsReqDbNames
     Add-HarnessTestResult `
         -Id 'T24-W9-5' `
-        -Name 'Assert-QaDbRequirements (incl. sql_mode & CREATE/DROP grants) enforced across all 5 MariaDB scripts' `
+        -Name 'Assert-QaDbRequirements (incl. sql_mode & target-schema CREATE/DROP grants) enforced across all 5 MariaDB scripts' `
         -Passed $ok `
-        -Detail "$valDetail, grantHelper=$grantOk; missingCallers=[$($missingReqCallers -join ', ')]"
+        -Detail "$valDetail, grantHelper=$grantOk, assertHasParam=$assertHasReqSchemasParam, rrReqDbNames=$rrForwardsReqDbNames; missingCallers=[$($missingReqCallers -join ', ')]; missingRequiredSchemas=[$($missingTargetSchemaCallers -join ', ')]"
 }
 catch {
     Add-HarnessTestResult -Id 'T24-W9-5' -Name 'Assert-QaDbRequirements enforced on -UseExistingDb across all 5 MariaDB scripts' -Passed $false -Detail $_.Exception.Message
@@ -2389,19 +2489,79 @@ try {
             $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-QaDbClientVersionOutput'
         }, $true)).Count -ge 1)
 
-        # 4. Verify Start-QaMariaDb in common.ps1 calls Assert-QaDbRequirements (full 5-gate DB check)
+        # 4. Verify Start-QaMariaDb in common.ps1 calls Assert-QaDbRequirements (full 7-gate DB check)
         $startDbAst27 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'common.ps1') -FunctionName 'Start-QaMariaDb'
         $startDbUsesReq = ($null -ne $startDbAst27) -and (@($startDbAst27.FindAll({
             param($n)
             $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Assert-QaDbRequirements'
         }, $true)).Count -ge 1)
 
-        $ok = $composer1Fails -and $composerBrokenFails -and $composerEmptyFails -and $composerWarnV2Passes -and $dbBinEvalOk -and $dbCliEvalOk -and $clientVerProbed -and $startDbUsesReq
+        # 5. Client-only MariaDB bin dir (mariadb.exe present, mariadbd.exe absent):
+        #    managed mode (no -CheckLiveDb) MUST report FAIL for MariaDB/MySQL Server Binary;
+        #    -CheckLiveDb mode MUST report WARN (non-blocking) for MariaDB/MySQL Server Binary while keeping Client Binary PASS and live DB checks FAIL.
+        $clientOnlyBinDir = Join-Path $t27Dir 'mariadb-client-only'
+        $emptyDbBinDir = Join-Path $t27Dir 'mariadb-empty'
+        New-Item -ItemType Directory -Path $clientOnlyBinDir, $emptyDbBinDir -Force | Out-Null
+        if (-not $toolchain.MariaDbClient -or -not (Test-Path -LiteralPath $toolchain.MariaDbClient -PathType Leaf)) {
+            throw 'Real MariaDB client executable required for client-only check-env.ps1 test.'
+        }
+        $clientLeaf = Split-Path -Leaf $toolchain.MariaDbClient
+        Copy-Item -LiteralPath $toolchain.MariaDbClient -Destination (Join-Path $clientOnlyBinDir $clientLeaf) -Force
+        $realMariaBinParent = Split-Path -Parent $toolchain.MariaDbClient
+        foreach ($dllFile in @(Get-ChildItem -LiteralPath $realMariaBinParent -Filter '*.dll' -File -ErrorAction SilentlyContinue)) {
+            if ($dllFile.Name -ieq 'server.dll') { continue }
+            Copy-Item -LiteralPath $dllFile.FullName -Destination (Join-Path $clientOnlyBinDir $dllFile.Name) -Force
+        }
+
+        $runCheckEnvCustom = {
+            param([string[]]$ExtraArgs)
+            $prevNativeC = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $rawC = @(& $pwshExeT27 -NoProfile -File $checkEnvPs1Path -Json -PhpBin $toolchain.PhpBin @ExtraArgs 2>&1)
+                $codeC = $LASTEXITCODE
+            }
+            finally {
+                $PSNativeCommandUseErrorActionPreference = $prevNativeC
+            }
+            $txtC = (@($rawC | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n").Trim()
+            $sC = $txtC.IndexOf('{'); $eC = $txtC.LastIndexOf('}')
+            $objC = if ($sC -ge 0 -and $eC -gt $sC) { $txtC.Substring($sC, $eC - $sC + 1) | ConvertFrom-Json } else { $null }
+            return [PSCustomObject]@{ ExitCode = $codeC; Obj = $objC }
+        }
+
+        $rClientOnlyManaged = & $runCheckEnvCustom @('-MariaDbBinDir', $clientOnlyBinDir)
+        $rClientOnlyLive = & $runCheckEnvCustom @('-MariaDbBinDir', $clientOnlyBinDir, '-CheckLiveDb', '-DbPort', '65431')
+        $rEmptyLive = & $runCheckEnvCustom @('-MariaDbBinDir', $emptyDbBinDir, '-CheckLiveDb', '-DbPort', '65431')
+
+        $getCheck27 = {
+            param($obj, [string]$chkName)
+            if ($null -eq $obj) { return $null }
+            return (@($obj.checks | Where-Object { $_.name -eq $chkName }) | Select-Object -First 1)
+        }
+        $coManagedSrv = & $getCheck27 $rClientOnlyManaged.Obj 'MariaDB/MySQL Server Binary'
+        $coManagedCli = & $getCheck27 $rClientOnlyManaged.Obj 'MariaDB/MySQL Client Binary'
+        $coLiveSrv = & $getCheck27 $rClientOnlyLive.Obj 'MariaDB/MySQL Server Binary'
+        $coLiveCli = & $getCheck27 $rClientOnlyLive.Obj 'MariaDB/MySQL Client Binary'
+        $coLiveInit = & $getCheck27 $rClientOnlyLive.Obj 'MariaDB Init Tool'
+        $coLiveConn = & $getCheck27 $rClientOnlyLive.Obj 'Live Database Connection'
+        $emptyLiveCli = & $getCheck27 $rEmptyLive.Obj 'MariaDB/MySQL Client Binary'
+
+        $clientOnlyManagedFails = ($rClientOnlyManaged.ExitCode -ne 0) -and ($null -ne $coManagedSrv) -and ($coManagedSrv.status -eq 'FAIL') `
+            -and ($null -ne $coManagedCli) -and ($coManagedCli.status -eq 'PASS')
+        $clientOnlyLiveWarns = ($null -ne $coLiveSrv) -and ($coLiveSrv.status -eq 'WARN') `
+            -and ($null -ne $coLiveCli) -and ($coLiveCli.status -eq 'PASS') `
+            -and ($null -eq $coLiveInit -or $coLiveInit.status -ne 'FAIL') `
+            -and ($null -ne $coLiveConn) -and ($coLiveConn.status -eq 'FAIL')
+        $emptyLiveCliStillFails = ($null -ne $emptyLiveCli) -and ($emptyLiveCli.status -eq 'FAIL')
+        $clientOnlyOk = $clientOnlyManagedFails -and $clientOnlyLiveWarns -and $emptyLiveCliStillFails
+
+        $ok = $composer1Fails -and $composerBrokenFails -and $composerEmptyFails -and $composerWarnV2Passes -and $dbBinEvalOk -and $dbCliEvalOk -and $clientVerProbed -and $startDbUsesReq -and $clientOnlyOk
         Add-HarnessTestResult `
             -Id 'T27-W10-1' `
-            -Name 'check-env.ps1 validates Composer 2.x / MariaDB>=10.6 / client --version & Start-QaMariaDb enforces Assert-QaDbRequirements' `
+            -Name 'check-env.ps1 validates Composer 2.x / MariaDB>=10.6 / client --version, client-only -CheckLiveDb WARN & Start-QaMariaDb Assert-QaDbRequirements' `
             -Passed $ok `
-            -Detail "comp(1xFail=$composer1Fails,brokenFail=$composerBrokenFails,emptyFail=$composerEmptyFails,warnV2Pass=$composerWarnV2Passes), dbBin($dbBinDetail), dbCli=$dbCliEvalOk, clientProbe=$clientVerProbed, startDbReq=$startDbUsesReq"
+            -Detail "comp(1xFail=$composer1Fails,brokenFail=$composerBrokenFails,emptyFail=$composerEmptyFails,warnV2Pass=$composerWarnV2Passes), dbBin($dbBinDetail), dbCli=$dbCliEvalOk, clientProbe=$clientVerProbed, startDbReq=$startDbUsesReq, clientOnly(managedFail=$clientOnlyManagedFails,liveWarn=$clientOnlyLiveWarns,emptyCliFail=$emptyLiveCliStillFails)"
     }
     finally {
         Remove-Item -LiteralPath $t27Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -2746,15 +2906,58 @@ try {
             }
         }
 
-        $vcSrc30 = Get-Content -LiteralPath $vcPath30 -Raw -Encoding UTF8
-        $vcInstallMirrored = ($vcSrc30 -match "Join-Path\s+\`$liveBuildDir\s+'install'") -and ($vcSrc30 -match "Join-Path\s+\`$unitWorkDir\s+'install'")
+        # Verify verify-change.ps1 Sync-VcUnitWorkDirAppOverlay runtime execution & AST wiring
+        $fnVcSyncOverlay30 = Get-AstFunctionDefinition -ScriptPath $vcPath30 -FunctionName 'Sync-VcUnitWorkDirAppOverlay'
+        $vcAst30 = Parse-PowerShellAst -ScriptPath $vcPath30
+        $vcCallsSyncOverlay = (@($vcAst30.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Sync-VcUnitWorkDirAppOverlay'
+        }, $true)).Count -ge 1)
 
-        $ok = $reproTouchedOk -and $reproScrubOk -and $vcPhpunitSynced -and $vcInstallMirrored
+        $vcSyncRuntimeOk = $false
+        $vcSyncDetail = 'Sync-VcUnitWorkDirAppOverlay not found'
+        if ($null -ne $fnVcSyncOverlay30) {
+            $fakeBasePkg30 = Join-Path $t30Dir 'base-pkg'
+            $fakeSyncUnit30 = Join-Path $t30Dir 'sync-unit-work'
+            New-Item -ItemType Directory -Path `
+                (Join-Path $fakeBasePkg30 'application'), `
+                (Join-Path $fakeBasePkg30 'install\core'), `
+                (Join-Path $fakeSyncUnit30 'application'), `
+                (Join-Path $fakeSyncUnit30 'install\core') -Force | Out-Null
+
+            [System.IO.File]::WriteAllText((Join-Path $fakeBasePkg30 'application\a.php'), "<?php // APP_BASE_V1`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeBasePkg30 'install\core\Installer.php'), "<?php // INSTALLER_BASE_V1`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeBasePkg30 'bootstrap.php'), "<?php // BOOTSTRAP_BASE_V1`n", [System.Text.UTF8Encoding]::new($false))
+
+            [System.IO.File]::WriteAllText((Join-Path $fakeSyncUnit30 'application\a.php'), "<?php // APP_TARGET_V2`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeSyncUnit30 'install\core\Installer.php'), "<?php // INSTALLER_TARGET_V2`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeSyncUnit30 'install\extra-v2.php'), "<?php // TARGET_ONLY_EXTRA`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeSyncUnit30 'bootstrap.php'), "<?php // BOOTSTRAP_TARGET_V2`n", [System.Text.UTF8Encoding]::new($false))
+
+            $syncEval = & {
+                Invoke-Expression $fnVcSyncOverlay30.Extent.Text
+                Sync-VcUnitWorkDirAppOverlay -SourcePackageDir $fakeBasePkg30 -UnitWorkDir $fakeSyncUnit30
+                $appAfter = Get-Content -LiteralPath (Join-Path $fakeSyncUnit30 'application\a.php') -Raw -Encoding UTF8
+                $instAfter = Get-Content -LiteralPath (Join-Path $fakeSyncUnit30 'install\core\Installer.php') -Raw -Encoding UTF8
+                $bootAfter = Get-Content -LiteralPath (Join-Path $fakeSyncUnit30 'bootstrap.php') -Raw -Encoding UTF8
+                $extraExists = Test-Path -LiteralPath (Join-Path $fakeSyncUnit30 'install\extra-v2.php')
+                return [PSCustomObject]@{
+                    AppReverted   = ($appAfter -match 'APP_BASE_V1') -and ($appAfter -notmatch 'APP_TARGET_V2')
+                    InstReverted  = ($instAfter -match 'INSTALLER_BASE_V1') -and ($instAfter -notmatch 'INSTALLER_TARGET_V2')
+                    BootReverted  = ($bootAfter -match 'BOOTSTRAP_BASE_V1') -and ($bootAfter -notmatch 'BOOTSTRAP_TARGET_V2')
+                    ExtraDeleted  = (-not $extraExists)
+                }
+            }
+            $vcSyncRuntimeOk = $syncEval.AppReverted -and $syncEval.InstReverted -and $syncEval.BootReverted -and $syncEval.ExtraDeleted
+            $vcSyncDetail = "app=$($syncEval.AppReverted), inst=$($syncEval.InstReverted), boot=$($syncEval.BootReverted), extraDel=$($syncEval.ExtraDeleted)"
+        }
+
+        $ok = $reproTouchedOk -and $reproScrubOk -and $vcPhpunitSynced -and $vcSyncRuntimeOk -and $vcCallsSyncOverlay
         Add-HarnessTestResult `
             -Id 'T30-W11-2' `
-            -Name 'verify-repro.ps1 application/install/bootstrap overlay + dirty scrub & verify-change.ps1 phpunit.xml/install sync' `
+            -Name 'verify-repro.ps1 application/install/bootstrap overlay + dirty scrub & verify-change.ps1 phpunit.xml/Sync-VcUnitWorkDirAppOverlay' `
             -Passed $ok `
-            -Detail "$reproDetail, vcPhpunitSynced=$vcPhpunitSynced, vcInstallMirrored=$vcInstallMirrored"
+            -Detail "$reproDetail, vcPhpunitSynced=$vcPhpunitSynced, vcSyncRuntime=$vcSyncRuntimeOk($vcSyncDetail), vcCallsSync=$vcCallsSyncOverlay"
     }
     finally {
         Remove-Item -LiteralPath $t30Dir -Recurse -Force -ErrorAction SilentlyContinue

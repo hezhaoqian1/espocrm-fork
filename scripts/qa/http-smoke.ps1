@@ -760,7 +760,7 @@ try {
             if ((@($pingRows) -join '').Trim() -ne '1') {
                 throw "Existing database ping failed on ${effectiveDbHost}:${DbPort}."
             }
-            $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $effectiveDbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
+            $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $effectiveDbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -RequiredSchemas @($InstallDbName)
             $dbReady = $true
             Write-QaSmokeLog "Connected to existing MariaDB at ${effectiveDbHost}:${DbPort} (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." 'Green'
         }
