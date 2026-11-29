@@ -66,6 +66,7 @@ use Espo\ORM\Name\Attribute;
 use Espo\Tools\Stream\Jobs\ControlFollowers;
 use Espo\Tools\Stream\Service as StreamService;
 use PDO;
+use RuntimeException;
 use stdClass;
 use tests\integration\Core\BaseTestCase;
 
@@ -80,15 +81,24 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
 {
     /**
      * Verifies core scheduled/background job lifecycle controls under system user context:
-     * 1. AuthTokenControl preserves fresh active tokens (30m old, 5m idle) and deactivates
-     *    both-expired tokens (10h old, 90m idle) under authTokenLifetime=8 / authTokenMaxIdleTime=1.
-     * 2. QueueUtil::updateFailedJobAttempts() requeues retryable Failed jobs (attempts 2->1,
-     *    failedAttempts 0->1, status Failed->Pending) while leaving exhausted Failed jobs (attempts=0)
-     *    in Failed status.
-     * 3. QueueUtil::removePendingJobDuplicates() preserves a single overdue Pending scheduled job
-     *    and a future Pending job intact (deleted=0, status=Pending).
-     * 4. JobRunner::run() executes a real Dummy job entity, transitioning Pending -> Success and
-     *    stamping startedAt and executedAt in MariaDB.
+     * 1. AuthTokenControl enforces both combined and single-policy token expiration:
+     *    - authTokenLifetime=8 / authTokenMaxIdleTime=1 preserves fresh active tokens (30m / 5m)
+     *      and deactivates both-expired tokens (10h / 90m).
+     *    - authTokenLifetime=8 / authTokenMaxIdleTime=0 expires old active tokens (10h / 5m)
+     *      while keeping fresh tokens (1h / 5m) active.
+     *    - authTokenLifetime=0 / authTokenMaxIdleTime=1 expires idle tokens (2h / 90m)
+     *      while keeping recently active tokens (2h / 5m) active.
+     * 2. QueueUtil::updateFailedJobAttempts() requeues due retryable Failed jobs (attempts 2->1,
+     *    failedAttempts 0->1, status Failed->Pending), enforces the attempts 1->0 exhaustion boundary,
+     *    leaves exhausted Failed jobs (attempts=0) Failed, and does not requeue future execute_time jobs.
+     * 3. QueueUtil::removePendingJobDuplicates() verifies the no-false-positive-deletion invariant:
+     *    seeding 1 overdue + 1 future Pending job for a ScheduledJob must keep both rows intact
+     *    (deleted=0, status=Pending); multi-overdue duplicate pruning defect BUG-11 is tracked
+     *    separately in scripts/qa/repros/verify-live-bugs.php.
+     * 4. JobRunner::run() transitions a real Dummy job Pending -> Success (stamping startedAt and
+     *    executedAt) and transitions a throwing real MassAction\Jobs\Process job (nonexistent target ID)
+     *    Pending -> Failed (stamping startedAt, leaving executedAt null); JobRunner::runById() rejects
+     *    missing and non-Ready jobs with RuntimeException while executing Ready jobs to Success.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -172,6 +182,114 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             $this->assertNotNull($expiredReloaded);
             $this->assertTrue($healthyReloaded->isActive());
             $this->assertFalse($expiredReloaded->isActive());
+
+            // Single-policy (a): authTokenLifetime = 8h, authTokenMaxIdleTime = 0 (disabled).
+            // Must expire an old active token (-10h created / -5m lastAccess) while keeping
+            // a fresh active token (-1h created / -5m lastAccess) active on both master and hardening.
+            $this->setConfigParams([
+                'authTokenLifetime' => 8,
+                'authTokenMaxIdleTime' => 0,
+            ]);
+            $this->assertSame(8, $this->getConfig()->get('authTokenLifetime'));
+            $this->assertSame(0, $this->getConfig()->get('authTokenMaxIdleTime'));
+
+            $lifetimeExpiredToken = $em->createEntity(AuthToken::ENTITY_TYPE, [
+                AuthToken::ATTR_USER_ID => $tokenUser->getId(),
+                AuthToken::FIELD_TOKEN => 'qa-tok-life-exp-' . bin2hex(random_bytes(4)),
+                'hash' => hash('sha256', 'qa-tok-life-exp'),
+                AuthToken::FIELD_IS_ACTIVE => true,
+            ]);
+            $lifetimeFreshToken = $em->createEntity(AuthToken::ENTITY_TYPE, [
+                AuthToken::ATTR_USER_ID => $tokenUser->getId(),
+                AuthToken::FIELD_TOKEN => 'qa-tok-life-fresh-' . bin2hex(random_bytes(4)),
+                'hash' => hash('sha256', 'qa-tok-life-fresh'),
+                AuthToken::FIELD_IS_ACTIVE => true,
+            ]);
+
+            $lifetimeExpiredId = $lifetimeExpiredToken->getId();
+            $lifetimeFreshId = $lifetimeFreshToken->getId();
+            $this->assertValidId($lifetimeExpiredId);
+            $this->assertValidId($lifetimeFreshId);
+
+            $sql->execute(
+                "UPDATE auth_token " .
+                "SET created_at = UTC_TIMESTAMP() - INTERVAL 10 HOUR, " .
+                "last_access = UTC_TIMESTAMP() - INTERVAL 5 MINUTE " .
+                "WHERE id = '{$lifetimeExpiredId}'"
+            );
+            $sql->execute(
+                "UPDATE auth_token " .
+                "SET created_at = UTC_TIMESTAMP() - INTERVAL 1 HOUR, " .
+                "last_access = UTC_TIMESTAMP() - INTERVAL 5 MINUTE " .
+                "WHERE id = '{$lifetimeFreshId}'"
+            );
+
+            $factory->create(AuthTokenControl::class)->run();
+
+            $this->assertSame(
+                0,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$lifetimeExpiredId}'"),
+                'Lifetime-only policy (8h / maxIdle=0) must deactivate old active token (-10h / -5m).'
+            );
+            $this->assertSame(
+                1,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$lifetimeFreshId}'"),
+                'Lifetime-only policy (8h / maxIdle=0) must preserve fresh active token (-1h / -5m).'
+            );
+
+            // Single-policy (b): authTokenLifetime = 0 (disabled), authTokenMaxIdleTime = 1h.
+            // Must expire an idle token (-2h created / -90m lastAccess) while keeping an active
+            // token (-2h created / -5m lastAccess) active on both master and hardening.
+            $this->setConfigParams([
+                'authTokenLifetime' => 0,
+                'authTokenMaxIdleTime' => 1,
+            ]);
+            $this->assertSame(0, $this->getConfig()->get('authTokenLifetime'));
+            $this->assertSame(1, $this->getConfig()->get('authTokenMaxIdleTime'));
+
+            $idleExpiredToken = $em->createEntity(AuthToken::ENTITY_TYPE, [
+                AuthToken::ATTR_USER_ID => $tokenUser->getId(),
+                AuthToken::FIELD_TOKEN => 'qa-tok-idle-exp-' . bin2hex(random_bytes(4)),
+                'hash' => hash('sha256', 'qa-tok-idle-exp'),
+                AuthToken::FIELD_IS_ACTIVE => true,
+            ]);
+            $idleActiveToken = $em->createEntity(AuthToken::ENTITY_TYPE, [
+                AuthToken::ATTR_USER_ID => $tokenUser->getId(),
+                AuthToken::FIELD_TOKEN => 'qa-tok-idle-act-' . bin2hex(random_bytes(4)),
+                'hash' => hash('sha256', 'qa-tok-idle-act'),
+                AuthToken::FIELD_IS_ACTIVE => true,
+            ]);
+
+            $idleExpiredId = $idleExpiredToken->getId();
+            $idleActiveId = $idleActiveToken->getId();
+            $this->assertValidId($idleExpiredId);
+            $this->assertValidId($idleActiveId);
+
+            $sql->execute(
+                "UPDATE auth_token " .
+                "SET created_at = UTC_TIMESTAMP() - INTERVAL 2 HOUR, " .
+                "last_access = UTC_TIMESTAMP() - INTERVAL 90 MINUTE " .
+                "WHERE id = '{$idleExpiredId}'"
+            );
+            $sql->execute(
+                "UPDATE auth_token " .
+                "SET created_at = UTC_TIMESTAMP() - INTERVAL 2 HOUR, " .
+                "last_access = UTC_TIMESTAMP() - INTERVAL 5 MINUTE " .
+                "WHERE id = '{$idleActiveId}'"
+            );
+
+            $factory->create(AuthTokenControl::class)->run();
+
+            $this->assertSame(
+                0,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$idleExpiredId}'"),
+                'Idle-only policy (lifetime=0 / maxIdle=1h) must deactivate idle token (-2h / -90m).'
+            );
+            $this->assertSame(
+                1,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$idleActiveId}'"),
+                'Idle-only policy (lifetime=0 / maxIdle=1h) must preserve recently active token (-2h / -5m).'
+            );
         } finally {
             $this->setConfigParams([
                 'authTokenLifetime' => $origLifetime,
@@ -179,7 +297,8 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             ]);
         }
 
-        // QueueUtil::updateFailedJobAttempts() healthy retry transition + exhausted control.
+        // QueueUtil::updateFailedJobAttempts() healthy retry transition, exhausted control,
+        // future execute_time guard, and attempts = 1 -> 0 exhaustion boundary.
         $retryableJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
             Field::NAME => 'QA Retryable Failed Job',
             'job' => 'Dummy',
@@ -196,14 +315,38 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             'failedAttempts' => 2,
         ]);
 
+        $futureFailedJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Future Failed Job',
+            'job' => 'Dummy',
+            JobEntity::FIELD_STATUS => JobStatus::FAILED,
+            'attempts' => 2,
+            'failedAttempts' => 0,
+        ]);
+
+        $lastAttemptJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Last Attempt Failed Job',
+            'job' => 'Dummy',
+            JobEntity::FIELD_STATUS => JobStatus::FAILED,
+            'attempts' => 1,
+            'failedAttempts' => 1,
+        ]);
+
         $retryableId = $retryableJob->getId();
         $exhaustedId = $exhaustedJob->getId();
+        $futureFailedId = $futureFailedJob->getId();
+        $lastAttemptId = $lastAttemptJob->getId();
         $this->assertValidId($retryableId);
         $this->assertValidId($exhaustedId);
+        $this->assertValidId($futureFailedId);
+        $this->assertValidId($lastAttemptId);
 
         $sql->execute(
             "UPDATE job SET execute_time = UTC_TIMESTAMP() - INTERVAL 5 MINUTE " .
-            "WHERE id IN ('{$retryableId}', '{$exhaustedId}')"
+            "WHERE id IN ('{$retryableId}', '{$exhaustedId}', '{$lastAttemptId}')"
+        );
+        $sql->execute(
+            "UPDATE job SET execute_time = UTC_TIMESTAMP() + INTERVAL 30 MINUTE " .
+            "WHERE id = '{$futureFailedId}'"
         );
 
         $queueUtil = $factory->create(QueueUtil::class);
@@ -221,7 +364,41 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertSame(0, $exhaustedReloaded->getAttempts());
         $this->assertSame(2, $exhaustedReloaded->getFailedAttempts());
 
-        // QueueUtil::removePendingJobDuplicates() preserves non-duplicate overdue + future Pending jobs.
+        $futureFailedReloaded = $em->getRDBRepositoryByClass(JobEntity::class)->getById($futureFailedId);
+        $this->assertNotNull($futureFailedReloaded);
+        $this->assertSame(
+            JobStatus::FAILED,
+            $futureFailedReloaded->getStatus(),
+            'Failed job with future execute_time must NOT be requeued prematurely.'
+        );
+        $this->assertSame(2, $futureFailedReloaded->getAttempts());
+        $this->assertSame(0, $futureFailedReloaded->getFailedAttempts());
+
+        // Exhaustion boundary: attempts 1 -> 0 requeues once, then failing again stays Failed permanently.
+        $lastAttemptAfterFirst = $em->getRDBRepositoryByClass(JobEntity::class)->getById($lastAttemptId);
+        $this->assertNotNull($lastAttemptAfterFirst);
+        $this->assertSame(JobStatus::PENDING, $lastAttemptAfterFirst->getStatus());
+        $this->assertSame(0, $lastAttemptAfterFirst->getAttempts());
+        $this->assertSame(2, $lastAttemptAfterFirst->getFailedAttempts());
+
+        $lastAttemptAfterFirst->set(JobEntity::FIELD_STATUS, JobStatus::FAILED);
+        $em->saveEntity($lastAttemptAfterFirst);
+
+        $queueUtil->updateFailedJobAttempts();
+
+        $lastAttemptExhausted = $em->getRDBRepositoryByClass(JobEntity::class)->getById($lastAttemptId);
+        $this->assertNotNull($lastAttemptExhausted);
+        $this->assertSame(
+            JobStatus::FAILED,
+            $lastAttemptExhausted->getStatus(),
+            'Once attempts reaches 0, a subsequent Failed status must remain Failed.'
+        );
+        $this->assertSame(0, $lastAttemptExhausted->getAttempts());
+        $this->assertSame(2, $lastAttemptExhausted->getFailedAttempts());
+
+        // QueueUtil::removePendingJobDuplicates() no-false-positive-deletion invariant:
+        // Seeding exactly 1 overdue + 1 future Pending job for a ScheduledJob must delete neither row
+        // (multi-overdue duplicate pruning defect BUG-11 is tracked separately in scripts/qa/repros/verify-live-bugs.php).
         $scheduledJob = $em->createEntity(ScheduledJob::ENTITY_TYPE, [
             Field::NAME => 'QA Non-Duplicate Scheduled Dummy',
             ScheduledJob::FIELD_JOB => 'Dummy',
@@ -291,6 +468,88 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertNotEmpty($dummyRow['started_at']);
         $this->assertNotEmpty($dummyRow['executed_at']);
         $this->assertSame(0, (int) $dummyRow['deleted']);
+
+        // JobRunner::run() failing-job transition: real MassAction\Jobs\Process with nonexistent targetId
+        // throws RuntimeException inside runInternal(), transitioning Pending -> Failed without rethrowing.
+        $failingJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Failing MassAction Process Job',
+            'className' => MassActionProcessJob::class,
+            JobEntity::ATTR_TARGET_ID => 'nonexistent-mass-action-id-qa',
+            JobEntity::ATTR_TARGET_TYPE => MassActionEntity::ENTITY_TYPE,
+            JobEntity::FIELD_STATUS => JobStatus::PENDING,
+        ]);
+        $failingJobId = $failingJob->getId();
+        $this->assertValidId($failingJobId);
+
+        $jobRunner->run($failingJob);
+
+        $failingReloaded = $em->getRDBRepositoryByClass(JobEntity::class)->getById($failingJobId);
+        $this->assertNotNull($failingReloaded);
+        $this->assertSame(
+            JobStatus::FAILED,
+            $failingReloaded->getStatus(),
+            'JobRunner::run() must transition a throwing job Pending -> Failed.'
+        );
+        $this->assertNotEmpty($failingReloaded->getStartedAt());
+        $this->assertNull($failingReloaded->get('executedAt'));
+
+        $failingRow = $this->fetchRow("SELECT status, started_at, executed_at, deleted FROM job WHERE id = '{$failingJobId}'");
+        $this->assertSame(JobStatus::FAILED, $failingRow['status']);
+        $this->assertNotEmpty($failingRow['started_at']);
+        $this->assertNull($failingRow['executed_at']);
+        $this->assertSame(0, (int) $failingRow['deleted']);
+
+        // JobRunner::runById() guards: missing ID and non-Ready status throw RuntimeException; Ready succeeds.
+        $missingJobException = null;
+
+        try {
+            $jobRunner->runById('nonexistent-job-id-qa');
+        } catch (RuntimeException $e) {
+            $missingJobException = $e;
+        }
+
+        $this->assertInstanceOf(RuntimeException::class, $missingJobException);
+        $this->assertStringContainsString('not found', $missingJobException->getMessage());
+
+        $notReadyJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Non-Ready RunById Guard Job',
+            'job' => 'Dummy',
+            JobEntity::FIELD_STATUS => JobStatus::PENDING,
+        ]);
+        $notReadyJobId = $notReadyJob->getId();
+        $this->assertValidId($notReadyJobId);
+
+        $notReadyException = null;
+
+        try {
+            $jobRunner->runById($notReadyJobId);
+        } catch (RuntimeException $e) {
+            $notReadyException = $e;
+        }
+
+        $this->assertInstanceOf(RuntimeException::class, $notReadyException);
+        $this->assertStringContainsString('not Ready status', $notReadyException->getMessage());
+
+        $notReadyRow = $this->fetchRow("SELECT status, started_at, executed_at FROM job WHERE id = '{$notReadyJobId}'");
+        $this->assertSame(JobStatus::PENDING, $notReadyRow['status']);
+        $this->assertNull($notReadyRow['started_at']);
+        $this->assertNull($notReadyRow['executed_at']);
+
+        $readyJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Ready RunById Positive Control',
+            'job' => 'Dummy',
+            JobEntity::FIELD_STATUS => JobStatus::READY,
+        ]);
+        $readyJobId = $readyJob->getId();
+        $this->assertValidId($readyJobId);
+
+        $jobRunner->runById($readyJobId);
+
+        $readyReloaded = $em->getRDBRepositoryByClass(JobEntity::class)->getById($readyJobId);
+        $this->assertNotNull($readyReloaded);
+        $this->assertSame(JobStatus::SUCCESS, $readyReloaded->getStatus());
+        $this->assertNotEmpty($readyReloaded->getStartedAt());
+        $this->assertNotEmpty($readyReloaded->get('executedAt'));
     }
 
     /**
@@ -549,9 +808,45 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $inactiveFollower->set(User::ATTR_IS_ACTIVE, false);
         $em->saveEntity($inactiveFollower);
 
+        // Non-vacuous pre-conditions BEFORE ControlFollowers::run():
+        // verify inactive user is deactivated in DB and all 3 individual stream_subscription rows
+        // (including the inactive user's row) are present in MariaDB.
+        $this->assertSame(
+            0,
+            $this->queryScalarInt("SELECT is_active FROM `user` WHERE id = '{$inactiveId}'"),
+            'Inactive follower must be persisted with is_active = 0 before ControlFollowers::run().'
+        );
         $this->assertSame(3, $this->queryCount(
             "SELECT COUNT(*) FROM stream_subscription WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}'"
         ));
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM stream_subscription " .
+                "WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}' AND user_id = '{$authorizedId}'"
+            ),
+            'Pre-condition: authorized follower stream_subscription row must exist before ControlFollowers::run().'
+        );
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM stream_subscription " .
+                "WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}' AND user_id = '{$unauthorizedId}'"
+            ),
+            'Pre-condition: unauthorized follower stream_subscription row must exist before ControlFollowers::run().'
+        );
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM stream_subscription " .
+                "WHERE entity_type = 'Account' AND entity_id = '{$streamAccountId}' AND user_id = '{$inactiveId}'"
+            ),
+            'Pre-condition: inactive user stream_subscription row must exist in MariaDB before ControlFollowers::run().'
+        );
+        $this->assertTrue(
+            $streamService->checkIsFollowed($streamAccount, $inactiveId),
+            'Pre-condition: Stream\\Service::checkIsFollowed() must see inactive user subscription row before ControlFollowers::run().'
+        );
 
         $controlFollowers = $this->getInjectableFactory()->create(ControlFollowers::class);
         $controlFollowers->run(JobData::create([
@@ -904,9 +1199,11 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
      *    restoreDeleted() throws Forbidden (403) and leaves account.deleted = 1.
      * 2. Admin restoreDeleted() on Account -> Opportunity.accountId/accountName, Case.accountId/accountName,
      *    and Account.teamsIds resolve cleanly with zero duplicate entity_team rows; double-restore throws Conflict.
-     * 3. Soft-delete and restore User -> preserves userName, firstName, lastName, teamsIds, rolesIds,
-     *    resets delete_id to '0', keeps the MariaDB preferences row and payload intact with zero
-     *    duplicate team_user/role_user rows, and enforces Conflict (409) on double-restore.
+     * 3. Soft-delete and restore User -> enforces non-admin Forbidden (403) and nonexistent-ID NotFound
+     *    (404), preserves userName, firstName, lastName, teamsIds, rolesIds, resets delete_id to '0',
+     *    keeps the MariaDB preferences row and payload intact with zero duplicate team_user/role_user
+     *    rows, enforces Conflict (409) on double-restore, and enforces User\DeletedRestorer
+     *    username-collision Conflict (409, 'userNameExists').
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -1106,6 +1403,46 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             'Soft-deleting a User must keep the Preferences row intact for restore.'
         );
 
+        // Negative User restore guard 1: non-admin restoreDeleted() on soft-deleted User -> Forbidden (403).
+        $this->authenticate('qa-account-restore-non-admin');
+        $nonAdminUserService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(User::class);
+
+        $nonAdminUserRestoreForbidden = false;
+
+        try {
+            $nonAdminUserService->restoreDeleted($targetUserId);
+        } catch (Forbidden $e) {
+            $nonAdminUserRestoreForbidden = $e->getCode() === 403;
+        }
+
+        $this->assertTrue(
+            $nonAdminUserRestoreForbidden,
+            'Non-admin restoreDeleted() on a soft-deleted User must throw Forbidden (403).'
+        );
+        $this->assertSame(
+            1,
+            $this->fetchDeletedFlag('`user`', $targetUserId),
+            'Soft-deleted User must remain deleted = 1 after rejected non-admin restore.'
+        );
+
+        // Re-authenticate as system admin for remaining User restore assertions.
+        $this->authenticate(null);
+        $adminUserService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(User::class);
+
+        // Negative User restore guard 2: restoreDeleted() on nonexistent User ID -> NotFound (404).
+        $nonexistentUserRestoreNotFound = false;
+
+        try {
+            $adminUserService->restoreDeleted('nonexistent-user-id-qa');
+        } catch (NotFound $e) {
+            $nonexistentUserRestoreNotFound = $e->getCode() === 404;
+        }
+
+        $this->assertTrue(
+            $nonexistentUserRestoreNotFound,
+            'Calling restoreDeleted() on a nonexistent User ID must throw NotFound (404).'
+        );
+
         // Restore User via Admin Record\Service::restoreDeleted().
         $adminUserService->restoreDeleted($targetUserId);
 
@@ -1160,6 +1497,50 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         }
 
         $this->assertTrue($userDoubleRestoreConflict, 'Double-restore on active User must throw Conflict (409).');
+
+        // Negative User restore guard 3 (User\DeletedRestorer): username collision -> Conflict (409, 'userNameExists').
+        $collisionOrigUser = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-restore-collision-user',
+            'lastName' => 'CollisionOriginal',
+        ]);
+        $collisionOrigId = $collisionOrigUser->getId();
+        $this->assertValidId($collisionOrigId);
+
+        $adminUserService->delete($collisionOrigId, DeleteParams::create());
+        $this->assertSame(1, $this->fetchDeletedFlag('`user`', $collisionOrigId));
+
+        $collisionActiveUser = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-restore-collision-user',
+            'lastName' => 'CollisionReplacement',
+        ]);
+        $collisionActiveId = $collisionActiveUser->getId();
+        $this->assertValidId($collisionActiveId);
+
+        $userNameCollisionException = null;
+
+        try {
+            $adminUserService->restoreDeleted($collisionOrigId);
+        } catch (Conflict $e) {
+            $userNameCollisionException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Conflict::class,
+            $userNameCollisionException,
+            'User\\DeletedRestorer must throw Conflict when an active user already holds the same userName.'
+        );
+        $this->assertSame(409, $userNameCollisionException->getCode());
+        $this->assertSame('userNameExists', $userNameCollisionException->getMessage());
+        $this->assertSame(
+            1,
+            $this->fetchDeletedFlag('`user`', $collisionOrigId),
+            'Colliding soft-deleted User must remain deleted = 1 after Conflict.'
+        );
+        $this->assertSame(
+            0,
+            $this->fetchDeletedFlag('`user`', $collisionActiveId),
+            'Active replacement User must remain untouched (deleted = 0) after restore Conflict.'
+        );
     }
 
     /**

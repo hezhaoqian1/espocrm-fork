@@ -33,7 +33,6 @@ use DateTimeImmutable;
 use DateTimeZone;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
-use Espo\Core\Exceptions\Error;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
@@ -44,7 +43,6 @@ use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\Preferences;
 use Espo\Entities\Role;
 use Espo\Modules\Crm\Entities\Meeting;
-use Throwable;
 use tests\integration\Core\BaseTestCase;
 
 class TimezoneDateFilterRegressionTest extends BaseTestCase
@@ -153,50 +151,71 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
     /**
      * Regression test for commit 1df6b81468 and timezone-aware afterXDays boundaries.
      *
-     * Verifies across UTC, Asia/Tokyo (UTC+9), and America/New_York (UTC-5/-4) that
-     * afterXDays=3 excludes timestamps at or before day +3 00:00:00 local time (catching
-     * inclusive '>=' regressions on day +3 00:00:00) and includes day +4 00:00:00 local time
-     * and day +5 12:00:00 local time (proving non-UTC timezone conversion and exclusive '>'
-     * across both pre-fix 00:00:00 and hardened 23:59:59 day +3 cutoffs).
+     * Closes the entire 24-hour day +3 window across UTC, Asia/Tokyo (UTC+9), and
+     * America/New_York (EST/EDT) by seeding 5 exact local timestamps per timezone:
+     *   - day +2 23:59:59
+     *   - day +3 00:00:00
+     *   - day +3 00:00:01
+     *   - day +3 23:59:59
+     *   - day +4 00:00:00
+     *
+     * For each timezone, afterXDays=3 must match EITHER:
+     *   - mode 'midnight-exclusive' (pre-fix 00:00:00 exclusive '>'):
+     *       [day +3 00:00:01, day +3 23:59:59, day +4 00:00:00]
+     *   - mode 'end-of-day-exclusive' (hardened 23:59:59 exclusive '>'):
+     *       [day +4 00:00:00]
+     * Never any inclusive ('>=') or intermediate/timezone-shifted subset, and all 3 timezones
+     * must consistently produce the exact same detected boundary mode.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
     public function testAfterXDaysUsesExclusiveBoundaryComparison(): void
     {
         $utc = new DateTimeZone('UTC');
+        $detectedModes = [];
 
         foreach (self::TARGET_TIMEZONES as $tzName) {
             $tz = new DateTimeZone($tzName);
 
-            [$matchedIds, $expectedIds, $excludedIds] = $this->runWithoutMidnightRollover(
+            [
+                $matchedIds,
+                $dayPlusTwoEndId,
+                $dayPlusThreeMidnightId,
+                $dayPlusThreeOneSecId,
+                $dayPlusThreeEndId,
+                $dayPlusFourStartId,
+            ] = $this->runWithoutMidnightRollover(
                 $tz,
                 function (DateTimeImmutable $nowLocal) use ($tzName, $utc): array {
                     $tag = 'after3-' . preg_replace('/[^a-zA-Z0-9]/', '-', $tzName);
 
-                    $dayPlusThreeMidnightLocal = $nowLocal->modify('+3 day')->setTime(0, 0, 0);
-
-                    $beforeBoundary = $this->createTimedMeeting(
+                    $dayPlusTwoEnd = $this->createTimedMeeting(
                         "$tag-day-plus-2-end",
-                        $dayPlusThreeMidnightLocal->modify('-1 second')->setTimezone($utc)
+                        $nowLocal->modify('+2 day')->setTime(23, 59, 59)->setTimezone($utc)
                     );
                     $dayPlusThreeMidnight = $this->createTimedMeeting(
                         "$tag-day-plus-3-midnight",
-                        $dayPlusThreeMidnightLocal->setTimezone($utc)
+                        $nowLocal->modify('+3 day')->setTime(0, 0, 0)->setTimezone($utc)
+                    );
+                    $dayPlusThreeOneSec = $this->createTimedMeeting(
+                        "$tag-day-plus-3-000001",
+                        $nowLocal->modify('+3 day')->setTime(0, 0, 1)->setTimezone($utc)
+                    );
+                    $dayPlusThreeEnd = $this->createTimedMeeting(
+                        "$tag-day-plus-3-235959",
+                        $nowLocal->modify('+3 day')->setTime(23, 59, 59)->setTimezone($utc)
                     );
                     $dayPlusFourStart = $this->createTimedMeeting(
                         "$tag-day-plus-4-start",
                         $nowLocal->modify('+4 day')->setTime(0, 0, 0)->setTimezone($utc)
                     );
-                    $dayPlusFiveNoon = $this->createTimedMeeting(
-                        "$tag-day-plus-5-noon",
-                        $nowLocal->modify('+5 day')->setTime(12, 0, 0)->setTimezone($utc)
-                    );
 
                     $allCreatedIds = [
-                        $beforeBoundary->getId(),
+                        $dayPlusTwoEnd->getId(),
                         $dayPlusThreeMidnight->getId(),
+                        $dayPlusThreeOneSec->getId(),
+                        $dayPlusThreeEnd->getId(),
                         $dayPlusFourStart->getId(),
-                        $dayPlusFiveNoon->getId(),
                     ];
 
                     $matched = $this->findMeetingIdsByWhere(
@@ -221,26 +240,67 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
 
                     return [
                         $matched,
-                        [$dayPlusFourStart->getId(), $dayPlusFiveNoon->getId()],
-                        [$beforeBoundary->getId(), $dayPlusThreeMidnight->getId()],
+                        $dayPlusTwoEnd->getId(),
+                        $dayPlusThreeMidnight->getId(),
+                        $dayPlusThreeOneSec->getId(),
+                        $dayPlusThreeEnd->getId(),
+                        $dayPlusFourStart->getId(),
                     ];
                 }
             );
 
-            $this->assertEqualsCanonicalizing(
-                $expectedIds,
-                $matchedIds,
-                "afterXDays=3 in timezone $tzName must exclude day +2 23:59:59 and day +3 00:00:00 and include day +4 00:00:00+."
-            );
+            $sortedMatched = $matchedIds;
+            sort($sortedMatched);
 
-            foreach ($excludedIds as $excludedId) {
+            $midnightExclusiveSet = [
+                $dayPlusThreeOneSecId,
+                $dayPlusThreeEndId,
+                $dayPlusFourStartId,
+            ];
+            sort($midnightExclusiveSet);
+
+            $endOfDayExclusiveSet = [$dayPlusFourStartId];
+
+            if ($sortedMatched === $midnightExclusiveSet) {
+                $detectedMode = 'midnight-exclusive';
+                $expectedExcludedIds = [$dayPlusTwoEndId, $dayPlusThreeMidnightId];
+            } elseif ($sortedMatched === $endOfDayExclusiveSet) {
+                $detectedMode = 'end-of-day-exclusive';
+                $expectedExcludedIds = [
+                    $dayPlusTwoEndId,
+                    $dayPlusThreeMidnightId,
+                    $dayPlusThreeOneSecId,
+                    $dayPlusThreeEndId,
+                ];
+            } else {
+                $this->fail(sprintf(
+                    'afterXDays=3 in timezone %s matched unexpected set %s; expected exact midnight-exclusive %s or end-of-day-exclusive %s.',
+                    $tzName,
+                    var_export($sortedMatched, true),
+                    var_export($midnightExclusiveSet, true),
+                    var_export($endOfDayExclusiveSet, true)
+                ));
+            }
+
+            $detectedModes[$tzName] = $detectedMode;
+
+            foreach ($expectedExcludedIds as $excludedId) {
                 $this->assertNotContains(
                     $excludedId,
                     $matchedIds,
-                    "afterXDays=3 in timezone $tzName incorrectly matched a timestamp at or before day +3 00:00:00."
+                    "afterXDays=3 in timezone $tzName ($detectedMode) must exclude boundary ID $excludedId."
                 );
             }
         }
+
+        $this->assertCount(
+            1,
+            array_unique($detectedModes),
+            sprintf(
+                'afterXDays=3 must use a consistent boundary mode across all target timezones; detected: %s.',
+                var_export($detectedModes, true)
+            )
+        );
     }
 
     /**
@@ -481,8 +541,8 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
     /**
      * Verifies America/New_York DST fall-back (25-hour day on 2026-11-01, EDT UTC-4 -> EST UTC-5)
      * through an authenticated non-admin Record\Service::find() query with an explicit `on` dateTime
-     * filter, and confirms invalid IANA timezone identifiers fail cleanly with BadRequest/Error
-     * instead of silently returning unfiltered records.
+     * filter, and confirms invalid IANA timezone identifiers fail strictly with BadRequest (HTTP 400)
+     * instead of HTTP 500 Error or silently returning unfiltered records.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -567,8 +627,8 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
         $this->assertNotContains($beforeDay->getId(), $matchedIds);
         $this->assertNotContains($afterDay->getId(), $matchedIds);
 
-        // Negative boundary: invalid IANA timezone must throw BadRequest (or Error) cleanly
-        // and never silently ignore the filter or return all records.
+        // Negative boundary: invalid IANA timezone must throw BadRequest (HTTP 400) strictly
+        // (via DefaultDateTimeItemTransformer) and never return HTTP 500 or silently ignore the filter.
         $invalidTzException = null;
 
         try {
@@ -583,23 +643,24 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
                     ])
                 )
             );
-        } catch (Throwable $e) {
+        } catch (BadRequest $e) {
             $invalidTzException = $e;
         }
 
-        $this->assertNotNull(
+        $this->assertInstanceOf(
+            BadRequest::class,
             $invalidTzException,
-            'Invalid IANA timezone Mars/Olympus_Mons must throw an exception from Record\\Service::find() and never silently return records.'
+            'Invalid IANA timezone Mars/Olympus_Mons must strictly throw BadRequest (HTTP 400) from Record\\Service::find().'
         );
-        $this->assertTrue(
-            $invalidTzException instanceof BadRequest || $invalidTzException instanceof Error,
-            sprintf(
-                'Expected %s or %s for invalid timezone Mars/Olympus_Mons; got %s: %s.',
-                BadRequest::class,
-                Error::class,
-                $invalidTzException::class,
-                $invalidTzException->getMessage()
-            )
+        $this->assertSame(
+            400,
+            $invalidTzException->getCode(),
+            'Invalid IANA timezone BadRequest must carry HTTP status code 400.'
+        );
+        $this->assertStringContainsString(
+            'timezone',
+            strtolower($invalidTzException->getMessage()),
+            'Invalid IANA timezone BadRequest must report a timezone validation error.'
         );
     }
 

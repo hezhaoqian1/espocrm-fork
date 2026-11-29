@@ -41,12 +41,14 @@ use Espo\Entities\PortalRole;
 use Espo\Entities\Role;
 use Espo\Entities\Team;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\Modules\Crm\Entities\Task;
 use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
+use PDO;
 use tests\integration\Core\BaseTestCase;
 
 class CascadeDeleteRegressionTest extends BaseTestCase
@@ -353,6 +355,151 @@ class CascadeDeleteRegressionTest extends BaseTestCase
             $this->assertNull($restoredContact->get('accountName'));
             $this->assertNull($restoredContact->getAccount());
         }
+    }
+
+    /**
+     * Dedicated non-cascading belongsTo soft-delete regression test (CaseObj -> Account)
+     * that is decoupled from Contact/Account BUG-09 FK clearing and permanently guards:
+     * - Raw DB FK (`case.account_id`) remains non-null pointing to the soft-deleted parent;
+     * - Commit a7dba3769c: INNER JOIN on `account` excludes the soft-deleted parent;
+     * - Commit 08bbb3fc99: LEFT JOIN yields `accountName === null` and deferred-loaded
+     *   `CaseObj::getAccount()` returns `null` via `RDBRelations` (never a fabricated stub);
+     * - Commit 8561b1af65: `Account` `restoreDeleted()` cleanly reactivates both the
+     *   INNER JOIN and deferred `getAccount()`.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNonCascadingBelongsToSoftDeleteJoinExclusionDeferredLoadAndRestore(): void
+    {
+        $em = $this->getEntityManager();
+
+        $caseAccountRelation = $em->getDefs()
+            ->getEntity(CaseObj::ENTITY_TYPE)
+            ->getRelation(Field::ACCOUNT);
+
+        $this->assertTrue(
+            (bool) $caseAccountRelation->getParam(RelationParam::DEFERRED_LOAD),
+            'Case.account must be configured with deferredLoad=true so RDBRelations deferred soft-delete handling is exercised.'
+        );
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Non-Cascading BelongsTo Parent Account',
+        ]);
+        $accountId = $account->getId();
+
+        $caseObj = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'BelongsTo Soft-Delete Guard Case',
+            'accountId' => $accountId,
+        ]);
+        $caseId = $caseObj->getId();
+
+        $this->assertMatchesRegularExpression('/^[a-zA-Z0-9_-]+$/', $accountId);
+        $this->assertMatchesRegularExpression('/^[a-zA-Z0-9_-]+$/', $caseId);
+
+        // Positive baseline before soft-deleting parent Account.
+        $caseInnerBefore = $em->getRDBRepositoryByClass(CaseObj::class)
+            ->join(Field::ACCOUNT)
+            ->where([Attribute::ID => $caseId])
+            ->findOne();
+        $this->assertNotNull($caseInnerBefore);
+        $this->assertSame($caseId, $caseInnerBefore->getId());
+
+        $caseBefore = $em->getRDBRepositoryByClass(CaseObj::class)->getById($caseId);
+        $this->assertNotNull($caseBefore);
+        $this->assertSame($accountId, $caseBefore->get('accountId'));
+        $this->assertSame('Non-Cascading BelongsTo Parent Account', $caseBefore->get('accountName'));
+        $this->assertSame($accountId, $caseBefore->getAccount()?->getId());
+
+        // Soft-delete parent Account: Case.account is non-cascading and keeps its FK intact.
+        $em->removeEntity($account);
+
+        $this->assertSoftDeleted(Account::ENTITY_TYPE, $accountId);
+
+        // 1. Raw MariaDB row: Case stays active (deleted=0) and raw FK stays non-null pointing to deleted Account.
+        $rawCaseRow = $em->getSqlExecutor()
+            ->execute("SELECT account_id, deleted FROM `case` WHERE id = '{$caseId}'")
+            ->fetch(PDO::FETCH_ASSOC);
+        $this->assertIsArray($rawCaseRow);
+        $this->assertSame(0, (int) $rawCaseRow['deleted'], 'Non-cascading Case must remain active when parent Account is soft-deleted.');
+        $this->assertSame(
+            $accountId,
+            $rawCaseRow['account_id'],
+            'Raw DB FK case.account_id must remain non-null pointing to the soft-deleted parent Account.'
+        );
+
+        // 2. Commit a7dba3769c: INNER JOIN excludes the soft-deleted parent Account.
+        $caseInnerWhileDeleted = $em->getRDBRepositoryByClass(CaseObj::class)
+            ->join(Field::ACCOUNT)
+            ->where([Attribute::ID => $caseId])
+            ->findOne();
+        $this->assertNull(
+            $caseInnerWhileDeleted,
+            'INNER JOIN on Case.account must exclude Case whose parent Account is soft-deleted.'
+        );
+
+        // 3. Commit 08bbb3fc99: LEFT JOIN returns accountName === null while accountId remains set,
+        //    and deferred-loaded getAccount() returns null via RDBRelations.
+        $caseLeftWhileDeleted = $em->getRDBRepositoryByClass(CaseObj::class)
+            ->leftJoin(Field::ACCOUNT)
+            ->where([Attribute::ID => $caseId])
+            ->findOne();
+        $this->assertNotNull($caseLeftWhileDeleted);
+        $this->assertSame($accountId, $caseLeftWhileDeleted->get('accountId'));
+        $this->assertNull(
+            $caseLeftWhileDeleted->get('accountName'),
+            'Explicit LEFT JOIN on soft-deleted parent Account must yield accountName === null.'
+        );
+        $this->assertNull(
+            $caseLeftWhileDeleted->getAccount(),
+            'Deferred-loaded getAccount() via RDBRelations must return null for soft-deleted parent Account.'
+        );
+
+        $fetchedCase = $em->getRDBRepositoryByClass(CaseObj::class)->getById($caseId);
+        $this->assertNotNull($fetchedCase);
+        $this->assertSame($accountId, $fetchedCase->get('accountId'));
+        $this->assertNull($fetchedCase->get('accountName'));
+        $this->assertNull($fetchedCase->getAccount());
+        $this->assertNull(
+            $em->getRDBRepositoryByClass(CaseObj::class)
+                ->getRelation($fetchedCase, Field::ACCOUNT)
+                ->findOne()
+        );
+
+        // 4. Commit 8561b1af65: Restoring parent Account cleanly reactivates INNER JOIN and deferred getAccount().
+        $accountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $accountService->restoreDeleted($accountId);
+
+        $this->assertNotNull($em->getRDBRepositoryByClass(Account::class)->getById($accountId));
+
+        $caseInnerAfterRestore = $em->getRDBRepositoryByClass(CaseObj::class)
+            ->join(Field::ACCOUNT)
+            ->where([Attribute::ID => $caseId])
+            ->findOne();
+        $this->assertNotNull(
+            $caseInnerAfterRestore,
+            'INNER JOIN on Case.account must reactivate immediately after Account::restoreDeleted().'
+        );
+        $this->assertSame($caseId, $caseInnerAfterRestore->getId());
+
+        $restoredCase = $em->getRDBRepositoryByClass(CaseObj::class)->getById($caseId);
+        $this->assertNotNull($restoredCase);
+        $this->assertSame($accountId, $restoredCase->get('accountId'));
+        $this->assertSame('Non-Cascading BelongsTo Parent Account', $restoredCase->get('accountName'));
+
+        $reactivatedAccount = $restoredCase->getAccount();
+        $this->assertInstanceOf(Account::class, $reactivatedAccount);
+        $this->assertSame($accountId, $reactivatedAccount->getId());
+        $this->assertSame('Non-Cascading BelongsTo Parent Account', $reactivatedAccount->getName());
+        $this->assertSame(
+            $accountId,
+            $em->getRDBRepositoryByClass(CaseObj::class)
+                ->getRelation($restoredCase, Field::ACCOUNT)
+                ->findOne()
+                ?->getId()
+        );
     }
 
     private function assertSoftDeleted(string $entityType, string $id): void

@@ -344,13 +344,23 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
         $c1Restored = $contactService->read($c1Id, ReadParams::create())->getEntity();
         $c1RestoredAccountsIds = $c1Restored->get('accountsIds');
         $this->assertIsArray($c1RestoredAccountsIds);
+        $this->assertContains($a1Id, $c1RestoredAccountsIds);
         $this->assertContains($a2Id, $c1RestoredAccountsIds);
+        $this->assertEqualsCanonicalizing([$a1Id, $a2Id], $c1RestoredAccountsIds);
+
+        $c1RestoredAccountsNames = (array) $c1Restored->get('accountsNames');
+        $this->assertSame($renamedName, $c1RestoredAccountsNames[$a1Id] ?? null);
+        $this->assertSame($a2Name, $c1RestoredAccountsNames[$a2Id] ?? null);
 
         $c1RestoredAccountId = $c1Restored->get(Contact::ATTR_ACCOUNT_ID);
         if ($c1RestoredAccountId === $a1Id) {
             $this->assertSame($renamedName, $c1Restored->get('accountName'));
-            $this->assertEqualsCanonicalizing([$a1Id, $a2Id], $c1RestoredAccountsIds);
         } else {
+            $this->assertContains(
+                $a1Id,
+                $c1RestoredAccountsIds,
+                'Restoring A1 must restore A1 into C1.accountsIds even if BUG-09 fix cleared or reassigned primary accountId.'
+            );
             $this->assertTrue(
                 in_array($c1RestoredAccountId, [null, $a2Id], true),
                 sprintf(
@@ -827,10 +837,24 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $c2Id));
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $c3Id));
 
-        // C1 (multi-account): accountName hidden for deleted A1 (or promoted to A2 if WF-01 fixed); accountsIds=[A2].
+        // C1 (multi-account): exact expected accountName (null while dangling on A1 or cleared;
+        // 'Backup Branch Corp' if WF-01 fix auto-promoted A2), plus accountsIds=[A2] and accountsNames.
         $c1AfterDel = $contactService->read($c1Id, ReadParams::create())->getEntity();
+        $c1AfterDelAccountId = $c1AfterDel->get(Contact::ATTR_ACCOUNT_ID);
         $this->assertSame([$a2Id], $c1AfterDel->get('accountsIds'));
-        $this->assertNotSame('Primary Branch Corp', $c1AfterDel->get('accountName'));
+        $this->assertSame(['Backup Branch Corp'], array_values((array) $c1AfterDel->get('accountsNames')));
+        $this->assertTrue(
+            in_array($c1AfterDelAccountId, [null, $a2Id, $a1Id], true),
+            sprintf(
+                'Expected C1 accountId after soft-deleting A1 to be null, A2, or A1; got %s.',
+                var_export($c1AfterDelAccountId, true)
+            )
+        );
+        if ($c1AfterDelAccountId === $a2Id) {
+            $this->assertSame('Backup Branch Corp', $c1AfterDel->get('accountName'));
+        } else {
+            $this->assertNull($c1AfterDel->get('accountName'));
+        }
 
         // C2 (single-account): accountsIds becomes empty and accountName is null.
         $c2AfterDel = $contactService->read($c2Id, ReadParams::create())->getEntity();
@@ -872,11 +896,17 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
      * (a) Non-admin calling restoreDeleted() on a soft-deleted Account throws Forbidden (403)
      *     and keeps account.deleted = 1 in MariaDB.
      * (b) read() and update() on a soft-deleted Account throw NotFound (404) and leave the row untouched.
-     * (c) Admin calling restoreDeleted() twice on the same Account throws Conflict (409) on the second call.
+     * (c) Deleting an already soft-deleted Account throws NotFound (404); admin calling restoreDeleted()
+     *     twice on the same Account throws Conflict (409) on the second call.
      * (d) Non-admin with Lead(read=all, edit=all) and Account(create=no) calling Lead\ConvertService::convert()
      *     attempting to create an Account throws Forbidden (403), leaves Lead.status = 'New' (not Converted),
      *     and creates zero orphan Account rows in MariaDB.
-     * (e) Linking an active Account to a non-existent foreign Contact ID throws NotFound (404) with 0 junction rows.
+     * (e) Mid-conversion ACL denial: non-admin with Lead(read=all, edit=all), Account(create=yes), and
+     *     Contact(create=no) calling ConvertService::convert() with both Account and Contact payloads throws
+     *     Forbidden (403), leaves Lead.status = 'New' with createdContactId = null, and creates 0 Contact rows.
+     * (f) Unauthorized Account link() and unlink() by a read-only user (Account/Contact edit=no) throw
+     *     Forbidden (403) while leaving MariaDB account_contact rows completely unchanged.
+     * (g) Linking an active Account to a non-existent foreign Contact ID throws NotFound (404) with 0 junction rows.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -884,6 +914,7 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
     {
         $sc = $this->getContainer()->getByClass(ServiceContainer::class);
         $accountService = $sc->getByClass(Account::class);
+        $contactService = $sc->getByClass(Contact::class);
         $leadService = $sc->getByClass(Lead::class);
 
         $this->createUser([
@@ -901,6 +932,52 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
                     Table::ACTION_CREATE => Table::LEVEL_NO,
                     Table::ACTION_READ => Table::LEVEL_ALL,
                     Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'wf-neg-mid-convert',
+            'lastName' => 'NegMidConvert',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Lead::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'wf-neg-readonly-linker',
+            'lastName' => 'NegReadOnlyLinker',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
                     Table::ACTION_DELETE => Table::LEVEL_NO,
                 ],
             ],
@@ -929,6 +1006,35 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
         ], CreateParams::create())->getEntity();
         $leadId = $lead->getId();
         $this->assertSame(Lead::STATUS_NEW, $lead->getStatus());
+
+        $midConvertLead = $leadService->create((object) [
+            'firstName' => 'MidBlocked',
+            'lastName' => 'MidConvertLead',
+            'status' => Lead::STATUS_NEW,
+            'accountName' => 'Mid Convert Allowed Corp',
+            Field::EMAIL_ADDRESS => 'mid.blocked@negative.test',
+        ], CreateParams::create())->getEntity();
+        $midConvertLeadId = $midConvertLead->getId();
+        $this->assertSame(Lead::STATUS_NEW, $midConvertLead->getStatus());
+
+        $linkGuardAccount = $accountService->create((object) [
+            Field::NAME => 'Link ACL Guard Corp',
+        ], CreateParams::create())->getEntity();
+        $linkGuardAccountId = $linkGuardAccount->getId();
+
+        $unlinkedContact = $contactService->create((object) [
+            'firstName' => 'Unlinked',
+            'lastName' => 'LinkGuardContact',
+        ], CreateParams::create())->getEntity();
+        $unlinkedContactId = $unlinkedContact->getId();
+
+        $preLinkedContact = $contactService->create((object) [
+            'firstName' => 'PreLinked',
+            'lastName' => 'LinkGuardContact',
+            Contact::ATTR_ACCOUNT_ID => $linkGuardAccountId,
+            'accountsIds' => [$linkGuardAccountId],
+        ], CreateParams::create())->getEntity();
+        $preLinkedContactId = $preLinkedContact->getId();
 
         $accountCountBeforeConvert = $this->queryCount('SELECT COUNT(*) FROM account');
 
@@ -1039,14 +1145,133 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
             'Total MariaDB account row count must be unchanged after rejected Lead conversion.'
         );
 
-        // Authenticate as admin user to test double-restore Conflict and invalid link handling.
+        // (e) Mid-conversion ACL denial: Account create=yes, Contact create=no -> Forbidden (403),
+        //     Lead remains status = 'New' with createdContactId = null, and 0 Contact rows are created.
+        $this->authenticate('wf-neg-mid-convert');
+
+        $midConvertService = $this->getInjectableFactory()->create(ConvertService::class);
+        $midLeadService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Lead::class);
+
+        $midConvertException = null;
+
+        try {
+            $midConvertService->convert(
+                $midConvertLeadId,
+                ConvertValues::create()
+                    ->with(Account::ENTITY_TYPE, (object) [
+                        Field::NAME => 'Mid Convert Allowed Corp',
+                    ])
+                    ->with(Contact::ENTITY_TYPE, (object) [
+                        'firstName' => 'MidBlocked',
+                        'lastName' => 'MidConvertLead',
+                        Field::EMAIL_ADDRESS => 'mid.blocked@negative.test',
+                    ]),
+                new ConvertParams(skipDuplicateCheck: false)
+            );
+        } catch (Forbidden $e) {
+            $midConvertException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $midConvertException,
+            'Mid-conversion Contact create without Contact create ACL must throw Forbidden (403).'
+        );
+        $this->assertSame(403, $midConvertException->getCode());
+        $this->assertStringContainsString(Contact::ENTITY_TYPE, $midConvertException->getMessage());
+
+        $midLeadAfterFail = $midLeadService->read($midConvertLeadId, ReadParams::create())->getEntity();
+        $this->assertSame(
+            Lead::STATUS_NEW,
+            $midLeadAfterFail->getStatus(),
+            'Lead must remain status = New when conversion fails mid-way on Contact create ACL.'
+        );
+        $this->assertNull($midLeadAfterFail->get('createdContactId'));
+        $this->assertSame(
+            0,
+            $this->queryCount("SELECT COUNT(*) FROM contact WHERE first_name = 'MidBlocked' AND last_name = 'MidConvertLead'"),
+            'Rejected mid-conversion Contact creation must persist 0 Contact rows in MariaDB.'
+        );
+
+        // (f) Unauthorized link() and unlink() by a read-only user (Account/Contact edit=no) -> Forbidden (403).
+        $this->authenticate('wf-neg-readonly-linker');
+
+        $readOnlyAccountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $unauthLinkException = null;
+
+        try {
+            $readOnlyAccountService->link($linkGuardAccountId, 'contacts', $unlinkedContactId);
+        } catch (Forbidden $e) {
+            $unauthLinkException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $unauthLinkException,
+            'Unauthorized Account::link() without edit access must throw Forbidden (403).'
+        );
+        $this->assertSame(403, $unauthLinkException->getCode());
+        $this->assertSame(
+            0,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM account_contact WHERE account_id = '$linkGuardAccountId' AND contact_id = '$unlinkedContactId'"
+            ),
+            'Rejected unauthorized link() must not insert any account_contact row.'
+        );
+
+        $unauthUnlinkException = null;
+
+        try {
+            $readOnlyAccountService->unlink($linkGuardAccountId, 'contacts', $preLinkedContactId);
+        } catch (Forbidden $e) {
+            $unauthUnlinkException = $e;
+        }
+
+        $this->assertInstanceOf(
+            Forbidden::class,
+            $unauthUnlinkException,
+            'Unauthorized Account::unlink() without edit access must throw Forbidden (403).'
+        );
+        $this->assertSame(403, $unauthUnlinkException->getCode());
+        $this->assertSame(
+            1,
+            $this->queryCount(
+                "SELECT COUNT(*) FROM account_contact WHERE account_id = '$linkGuardAccountId' AND contact_id = '$preLinkedContactId' AND deleted = 0"
+            ),
+            'Rejected unauthorized unlink() must leave the active account_contact row intact.'
+        );
+
+        // Authenticate as admin user to test deleting an already-deleted Account, double-restore Conflict,
+        // and invalid foreign link handling.
         $this->authenticate('wf-neg-admin');
 
         $adminAccountService = $this->getContainer()
             ->getByClass(ServiceContainer::class)
             ->getByClass(Account::class);
 
-        // (c) Admin restoreDeleted() twice -> first succeeds (deleted=0), second throws Conflict (409).
+        // (c1) Deleting an already soft-deleted Account must throw NotFound (404) and keep deleted = 1.
+        $deleteAlreadyDeletedException = null;
+
+        try {
+            $adminAccountService->delete($accountId, DeleteParams::create());
+        } catch (NotFound $e) {
+            $deleteAlreadyDeletedException = $e;
+        }
+
+        $this->assertInstanceOf(
+            NotFound::class,
+            $deleteAlreadyDeletedException,
+            'Deleting an already soft-deleted Account must throw NotFound (404).'
+        );
+        $this->assertSame(404, $deleteAlreadyDeletedException->getCode());
+        $this->assertSame(1, $this->fetchDeletedFlag('account', $accountId));
+
+        // (c2) Admin restoreDeleted() twice -> first succeeds (deleted=0), second throws Conflict (409).
         $adminAccountService->restoreDeleted($accountId);
         $this->assertSame(0, $this->fetchDeletedFlag('account', $accountId));
 
@@ -1065,7 +1290,7 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
         );
         $this->assertSame(0, $this->fetchDeletedFlag('account', $accountId));
 
-        // (e) Linking an active Account to a non-existent foreign Contact ID throws NotFound (404)
+        // (g) Linking an active Account to a non-existent foreign Contact ID throws NotFound (404)
         //     without inserting any account_contact junction rows.
         $invalidLinkException = null;
 

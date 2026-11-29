@@ -37,7 +37,9 @@ use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\UpdateParams;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Portal;
@@ -51,7 +53,6 @@ use Espo\Tools\App\SettingsService;
 use Espo\Tools\Attachment\AccessChecker as AttachmentAccessChecker;
 use Espo\Tools\Attachment\Checker as AttachmentChecker;
 use Espo\Tools\Attachment\FieldData;
-use Throwable;
 use tests\integration\Core\BaseTestCase;
 
 class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
@@ -71,6 +72,11 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
      * 2. When `cDocuments` is permitted (`read = yes`) while `attachments` is denied (`read = no`),
      *    duplicating MUST copy `cDocuments` into a new Attachment record while omitting `attachments`
      *    (on c3a099e1c8~1 it wrongly blocked copying `cDocuments`).
+     * 3. Boundary check (`cDocuments: read = yes, edit = no`): the user can read `cDocuments` and
+     *    `getDuplicateAttributes()` prepares `cDocumentsIds` (read-gated), whereas uploading a new
+     *    Attachment targeting `Task.cDocuments` throws Forbidden (edit-gated), and submitting
+     *    `cDocumentsIds` to `Task` `create()`/`update()` strips the edit-forbidden field via input
+     *    filtering without attaching to the new Task or clearing the original Task's `cDocuments`.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -142,6 +148,29 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                 ],
             ],
         ]);
+
+        $readOnlyCustomUser = $this->createUser([
+            'userName' => 'dup-readonly-custom',
+            'lastName' => 'ReadOnlyCustom',
+        ], [
+            'data' => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            'fieldData' => [
+                Task::ENTITY_TYPE => [
+                    'cDocuments' => [
+                        Table::ACTION_READ => Table::LEVEL_YES,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+        $readOnlyCustomUserId = $readOnlyCustomUser->getId();
 
         $task = $em->createEntity(Task::ENTITY_TYPE, [
             'name' => 'Task With Custom AttachmentMultiple Field',
@@ -261,12 +290,94 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $this->assertSame($customAttachmentId, $copiedCustom->getSourceId());
         $this->assertSame('cDocuments', $copiedCustom->getTargetField());
         $this->assertSame('restricted-contract.txt', $copiedCustom->getName());
+
+        // Direction 3: Field-ACL boundary `cDocuments` read=yes, edit=no.
+        $this->authenticate('dup-readonly-custom');
+
+        $aclReadOnlyCustom = $this->getContainer()->getByClass(Acl::class);
+        $this->assertTrue($aclReadOnlyCustom->checkField(Task::ENTITY_TYPE, 'cDocuments', Table::ACTION_READ));
+        $this->assertFalse($aclReadOnlyCustom->checkField(Task::ENTITY_TYPE, 'cDocuments', Table::ACTION_EDIT));
+        $this->assertTrue($aclReadOnlyCustom->checkField(Task::ENTITY_TYPE, 'attachments', Table::ACTION_EDIT));
+
+        $readOnlySc = $this->getContainer()->getByClass(ServiceContainer::class);
+        $taskServiceReadOnly = $readOnlySc->getByClass(Task::class);
+        $attachmentServiceReadOnly = $readOnlySc->getByClass(Attachment::class);
+
+        // Read is allowed: getEntity() returns cDocumentsIds and getDuplicateAttributes() copies it (read-gated).
+        $readOnlyTaskView = $taskServiceReadOnly->getEntity($taskId);
+        $this->assertNotNull($readOnlyTaskView);
+        $this->assertSame([$customAttachmentId], $readOnlyTaskView->get('cDocumentsIds'));
+
+        $attrsReadOnly = $taskServiceReadOnly->getDuplicateAttributes($taskId);
+        $this->assertObjectHasProperty('cDocumentsIds', $attrsReadOnly);
+        $this->assertIsArray($attrsReadOnly->cDocumentsIds);
+        $this->assertCount(1, $attrsReadOnly->cDocumentsIds);
+        $this->assertSame(2, $this->countCopiedAttachments($customAttachmentId));
+
+        // Edit is denied: uploading an Attachment targeting Task.cDocuments must throw Forbidden (403).
+        $this->assertForbiddenThrown(
+            static function () use ($attachmentServiceReadOnly): void {
+                $attachmentServiceReadOnly->create((object) [
+                    'name' => 'blocked-readonly-cdoc.txt',
+                    'type' => 'text/plain',
+                    'role' => Attachment::ROLE_ATTACHMENT,
+                    'parentType' => Task::ENTITY_TYPE,
+                    'field' => 'cDocuments',
+                    'file' => 'data:text/plain;base64,' . base64_encode('edit denied payload'),
+                ], CreateParams::create());
+            },
+            "No access to field 'cDocuments'."
+        );
+        $this->assertSame(
+            0,
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->where(['name' => 'blocked-readonly-cdoc.txt'])
+                ->count(),
+            'Denied Attachment upload for read=yes/edit=no field cDocuments must persist 0 rows.'
+        );
+
+        // Edit is denied: submitting cDocumentsIds on Task create() or update() must strip the field via filterInput().
+        $createdByReadOnly = $taskServiceReadOnly->create((object) [
+            'name' => 'Task Created With ReadOnly cDocuments',
+            'assignedUserId' => $readOnlyCustomUserId,
+            'cDocumentsIds' => $attrsReadOnly->cDocumentsIds,
+        ], CreateParams::create())->getEntity();
+
+        $this->assertSame(
+            0,
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(Task::class)
+                ->getRelation($createdByReadOnly, 'cDocuments')
+                ->count(),
+            'Task create() must strip edit-forbidden cDocumentsIds and link 0 cDocuments attachments.'
+        );
+
+        $taskServiceReadOnly->update($taskId, (object) [
+            'cDocumentsIds' => [],
+        ], UpdateParams::create());
+
+        $reloadedOrigTask = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Task::class)
+            ->getById($taskId);
+        $this->assertNotNull($reloadedOrigTask);
+        $origCustomAttachments = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Task::class)
+            ->getRelation($reloadedOrigTask, 'cDocuments')
+            ->find();
+        $this->assertCount(
+            1,
+            $origCustomAttachments,
+            'Task update() by a read=yes/edit=no user must not clear existing cDocuments attachments.'
+        );
     }
 
     /**
      * Regression test for commit 772d0dcbed: Attachment read ACL for Settings allows ONLY the
      * `companyLogo` field (`relatedType = 'Settings' && field = 'companyLogo'`) and denies other
-     * arbitrary Settings attachments for both regular non-admin users and portal users.
+     * arbitrary Settings attachments for both regular non-admin users and portal users, while
+     * denying edit/delete on `companyLogo` for non-admin/portal users and allowing Admin to read
+     * non-logo Settings attachments as a positive control.
      *
      * On 772d0dcbed~1, both Acl\Attachment\AccessChecker and AclPortal\Attachment\AccessChecker
      * returned true for ANY attachment with `parentType === 'Settings'`, allowing non-admin and
@@ -351,7 +462,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $otherSettingsAttachmentId = $otherSettingsAttachment->getId();
         $portalId = $portal->getId();
 
-        // Regular non-admin user: companyLogo allowed, other Settings attachment denied.
+        // Regular non-admin user: companyLogo read allowed (edit/delete denied), other Settings attachment denied.
         $this->authenticate('settings-logo-regular');
         $this->assertSettingsAttachmentAccessForCurrentUser(
             $companyLogoId,
@@ -360,7 +471,28 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             'regular non-admin user'
         );
 
-        // Portal user: companyLogo allowed, other Settings attachment denied.
+        // Admin positive control: admin user IS allowed to read the non-logo Settings attachment.
+        $this->authenticate('settings-logo-admin');
+        $adminAttachmentRepo = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class);
+        $adminOtherEntity = $adminAttachmentRepo->getById($otherSettingsAttachmentId);
+        $this->assertNotNull($adminOtherEntity);
+
+        $adminAcl = $this->getContainer()->getByClass(Acl::class);
+        $this->assertTrue(
+            $adminAcl->checkEntityRead($adminOtherEntity),
+            'Admin positive control: admin must be allowed to read non-logo Settings attachment.'
+        );
+
+        $adminAttachmentService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Attachment::class);
+        $fetchedOtherByAdmin = $adminAttachmentService->getEntity($otherSettingsAttachmentId);
+        $this->assertNotNull($fetchedOtherByAdmin);
+        $this->assertSame($otherSettingsAttachmentId, $fetchedOtherByAdmin->getId());
+        $this->assertSame('other-secret-settings.txt', $fetchedOtherByAdmin->getName());
+        $this->assertSame('otherSecretField', $fetchedOtherByAdmin->getTargetField());
+
+        // Portal user: companyLogo read allowed (edit/delete denied), other Settings attachment denied.
         $this->auth(
             userName: 'settings-logo-portal',
             portalId: $portalId,
@@ -611,8 +743,9 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         );
 
         // Non-admin targeting Settings.companyLogo end-to-end through Attachment Record\Service::create().
-        // Accept either Forbidden (post-fix 403) or Acl\Exceptions\NotImplemented (pre-fix HEAD),
-        // never allowing the upload to succeed, and verify 0 rows in MariaDB and 0 files written.
+        // Catch ONLY Forbidden (post-fix HTTP 403) or Acl\Exceptions\NotImplemented (pre-fix HEAD,
+        // RuntimeException code 0 mapped to HTTP 500 by Espo\Core\Api\ErrorOutput) so arbitrary
+        // Throwables are never swallowed, and verify 0 rows in MariaDB and 0 files written.
         $blockedSettingsFilename = 'blocked-nonadmin-settings-logo-f01.png';
         $uploadFilesBeforeSettingsAttempt = $this->getFileManager()->getFileList('data/upload', false, '', true);
         $settingsCreateException = null;
@@ -626,24 +759,40 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                 'field' => 'companyLogo',
                 'file' => $validPngDataUri,
             ], CreateParams::create());
-        } catch (Throwable $e) {
+        } catch (Forbidden|AclNotImplemented $e) {
             $settingsCreateException = $e;
         }
 
         $this->assertNotNull(
             $settingsCreateException,
-            'Non-admin upload targeting Settings.companyLogo must be rejected and never succeed.'
+            'Non-admin upload targeting Settings.companyLogo must throw Forbidden (403) or Acl\\Exceptions\\NotImplemented (HTTP 500).'
         );
-        $this->assertTrue(
-            $settingsCreateException instanceof Forbidden || $settingsCreateException instanceof AclNotImplemented,
-            sprintf(
-                'Expected %s (post-fix 403) or %s (pre-fix HEAD) when non-admin uploads Settings.companyLogo via Attachment Record\\Service::create(); got %s: %s.',
-                Forbidden::class,
-                AclNotImplemented::class,
-                $settingsCreateException::class,
-                $settingsCreateException->getMessage()
-            )
-        );
+
+        if ($settingsCreateException instanceof Forbidden) {
+            $this->assertSame(
+                403,
+                $settingsCreateException->getCode(),
+                'Forbidden rejection on Settings.companyLogo must carry HTTP status code 403.'
+            );
+            $this->assertNotSame(
+                '',
+                trim($settingsCreateException->getMessage()),
+                'Forbidden rejection on Settings.companyLogo must carry a non-empty reason message.'
+            );
+        } else {
+            // Pre-fix HEAD: AccessCheckerFactory throws Acl\Exceptions\NotImplemented (extends RuntimeException,
+            // exception code 0 -> mapped to HTTP 500 by Espo\Core\Api\ErrorOutput).
+            $this->assertSame(
+                0,
+                $settingsCreateException->getCode(),
+                'Acl\\Exceptions\\NotImplemented on pre-fix HEAD extends RuntimeException with code 0 (HTTP 500 in API ErrorOutput).'
+            );
+            $this->assertStringContainsString(
+                Settings::ENTITY_TYPE,
+                $settingsCreateException->getMessage(),
+                'Acl\\Exceptions\\NotImplemented must identify the Settings scope.'
+            );
+        }
 
         $rawSettingsAttachmentCount = $em->getSqlExecutor()
             ->execute("SELECT COUNT(*) FROM attachment WHERE name = '$blockedSettingsFilename'")
@@ -921,6 +1070,43 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $fetchedLogoRelatedOnly = $attachmentService->getEntity($companyLogoRelatedOnlyId);
         $this->assertNotNull($fetchedLogoRelatedOnly);
         $this->assertSame($companyLogoRelatedOnlyId, $fetchedLogoRelatedOnly->getId());
+
+        // Non-admin / portal users may read companyLogo but MUST be denied edit and delete (Forbidden 403).
+        $this->assertFalse(
+            $acl->checkEntityEdit($freshLogo),
+            "Expected $actorLabel to be DENIED edit access to admin-owned companyLogo attachment."
+        );
+        $this->assertFalse(
+            $acl->checkEntityDelete($freshLogo),
+            "Expected $actorLabel to be DENIED delete access to admin-owned companyLogo attachment."
+        );
+
+        $this->assertForbiddenThrown(
+            static function () use ($attachmentService, $companyLogoId): void {
+                $attachmentService->update(
+                    $companyLogoId,
+                    (object) ['name' => 'tampered-company-logo.png'],
+                    UpdateParams::create()
+                );
+            }
+        );
+
+        $this->assertForbiddenThrown(
+            static function () use ($attachmentService, $companyLogoId): void {
+                $attachmentService->delete($companyLogoId, DeleteParams::create());
+            }
+        );
+
+        $logoAfterDeniedMutations = $repo->getById($companyLogoId);
+        $this->assertNotNull(
+            $logoAfterDeniedMutations,
+            "companyLogo attachment must remain active after rejected $actorLabel delete."
+        );
+        $this->assertSame(
+            'company-logo.png',
+            $logoAfterDeniedMutations->getName(),
+            "companyLogo attachment name must remain unchanged after rejected $actorLabel update."
+        );
     }
 
     private function countCopiedAttachments(string $sourceAttachmentId): int
@@ -956,6 +1142,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         }
 
         $this->assertInstanceOf($expectedClass, $caught, "Expected $expectedClass to be thrown.");
+        $this->assertSame(403, $caught->getCode(), "Expected $expectedClass to carry HTTP status code 403.");
 
         if ($expectedMessageSubstring !== null) {
             $this->assertStringContainsString($expectedMessageSubstring, $caught->getMessage());
