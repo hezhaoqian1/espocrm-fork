@@ -30,7 +30,9 @@
 namespace tests\integration\Espo\QaRegression;
 
 use Espo\Core\Acl\Table;
+use Espo\Core\Action\Actions\Merge as MergeAction;
 use Espo\Core\Action\Actions\Merge\Merger;
+use Espo\Core\Action\Data as ActionData;
 use Espo\Core\Action\Params as ActionParams;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Conflict;
@@ -945,6 +947,313 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         $this->assertNotNull($reloadedAfterPhoneClear);
         $this->assertNull($reloadedAfterPhoneClear->get(Field::PHONE_NUMBER));
         $this->assertSame([], $reloadedAfterPhoneClear->get('phoneNumberData'));
+    }
+
+    /**
+     * Real Espo\Core\Action\Actions\Merge::process() API action entrypoint & security guard test:
+     * - Scope `edit = no` is rejected with `Forbidden` (403) and zero DB changes.
+     * - Malformed payloads (missing/non-array `sourceIdList`, missing/non-object `attributes`)
+     *   throw `BadRequest` (400) with zero DB changes.
+     * - Field-level edit ACL (`Contact.description: edit = no`) strips forbidden fields during merge
+     *   while applying permitted attributes (`firstName`) cleanly in MariaDB.
+     * - `assignmentPermission = team` rejects merging with an out-of-team `assignedUserId` via
+     *   `Forbidden` (403) and rolls back atomically (source stays `deleted = 0`).
+     * - Multi-source merge (`count($sourceIdList) === 2`) with explicit primary email override
+     *   soft-deletes both sources, promotes the chosen primary email, and preserves all 3 emails.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testMergeActionEntrypointEnforcesEditScopePayloadValidationFieldAclAssignmentAndMultiSource(): void
+    {
+        $em = $this->getEntityManager();
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'QA Merge Action Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'QA Merge Action Team B']);
+        $teamAId = $teamA->getId();
+        $teamBId = $teamB->getId();
+
+        $this->createUser([
+            'userName' => 'merge-action-no-edit',
+            'lastName' => 'MergeNoEdit',
+        ], [
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            'userName' => 'merge-action-field-acl',
+            'lastName' => 'MergeFieldAcl',
+        ], [
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+            'fieldData' => [
+                Contact::ENTITY_TYPE => [
+                    Field::DESCRIPTION => [
+                        Table::ACTION_READ => Table::LEVEL_YES,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $teamAUser = $this->createUser([
+            'userName' => 'merge-action-team-a',
+            'lastName' => 'MergeTeamA',
+            'defaultTeamId' => $teamAId,
+            'teamsIds' => [$teamAId],
+        ], [
+            'assignmentPermission' => Table::LEVEL_TEAM,
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $teamBUser = $this->createUser([
+            'userName' => 'merge-action-team-b',
+            'lastName' => 'MergeTeamB',
+            'defaultTeamId' => $teamBId,
+            'teamsIds' => [$teamBId],
+        ]);
+
+        $fieldTarget = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'OriginalFirst',
+            'lastName' => 'FieldAclTarget',
+            Field::DESCRIPTION => 'Original Protected Description',
+            'assignedUserId' => $teamAUser->getId(),
+        ]);
+        $fieldSource = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'SourceFirst',
+            'lastName' => 'FieldAclSource',
+            Field::DESCRIPTION => 'Source Description',
+            'assignedUserId' => $teamAUser->getId(),
+        ]);
+        $fieldTargetId = $fieldTarget->getId();
+        $fieldSourceId = $fieldSource->getId();
+
+        // 1. Scope edit=no user MUST be rejected at Merge::process() scope guard (before payload validation & Merger).
+        $this->authenticate('merge-action-no-edit');
+        $noEditAction = $this->getInjectableFactory()->create(MergeAction::class);
+
+        $editScopeEx = null;
+        try {
+            $noEditAction->process(
+                new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
+                ActionData::fromRaw((object) [
+                    'sourceIdList' => 'not-an-array',
+                    'attributes' => 'not-an-object',
+                ]),
+            );
+        } catch (Forbidden $e) {
+            $editScopeEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $editScopeEx, 'Merge::process() scope guard must throw Forbidden before payload validation.');
+        $this->assertSame(403, $editScopeEx->getCode());
+        $this->assertSame('', $editScopeEx->getMessage());
+
+        $editScopeValidPayloadEx = null;
+        try {
+            $noEditAction->process(
+                new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
+                ActionData::fromRaw((object) [
+                    'sourceIdList' => [$fieldSourceId],
+                    'attributes' => (object) ['firstName' => 'ShouldNotUpdate'],
+                ]),
+            );
+        } catch (Forbidden $e) {
+            $editScopeValidPayloadEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $editScopeValidPayloadEx, 'Merge::process() must reject Contact edit=no user with 403.');
+        $this->assertSame(403, $editScopeValidPayloadEx->getCode());
+        $this->assertSame('', $editScopeValidPayloadEx->getMessage());
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId));
+        $this->assertSame(
+            'OriginalFirst',
+            $this->fetchRow("SELECT first_name FROM contact WHERE id = '$fieldTargetId'")['first_name']
+        );
+
+        // 2. Malformed payloads MUST throw BadRequest (400) for non-array sourceIdList and non-object attributes.
+        $this->authenticate('merge-action-field-acl');
+        $fieldAclAction = $this->getInjectableFactory()->create(MergeAction::class);
+
+        $badSourceEx = null;
+        try {
+            $fieldAclAction->process(
+                new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
+                ActionData::fromRaw((object) [
+                    'sourceIdList' => 'not-an-array',
+                    'attributes' => (object) [],
+                ]),
+            );
+        } catch (BadRequest $e) {
+            $badSourceEx = $e;
+        }
+        $this->assertInstanceOf(BadRequest::class, $badSourceEx);
+        $this->assertSame(400, $badSourceEx->getCode());
+        $this->assertSame("No 'sourceIdList'.", $badSourceEx->getMessage());
+
+        $badAttrEx = null;
+        try {
+            $fieldAclAction->process(
+                new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
+                ActionData::fromRaw((object) [
+                    'sourceIdList' => [$fieldSourceId],
+                    'attributes' => 'not-an-object',
+                ]),
+            );
+        } catch (BadRequest $e) {
+            $badAttrEx = $e;
+        }
+        $this->assertInstanceOf(BadRequest::class, $badAttrEx);
+        $this->assertSame(400, $badAttrEx->getCode());
+        $this->assertSame("No 'attributes'.", $badAttrEx->getMessage());
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId));
+
+        // 3. Field-level edit=no (`description`) MUST be stripped while permitted `firstName` persists.
+        $fieldAclAction->process(
+            new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
+            ActionData::fromRaw((object) [
+                'sourceIdList' => [$fieldSourceId],
+                'attributes' => (object) [
+                    'firstName' => 'AllowedUpdatedFirst',
+                    Field::DESCRIPTION => 'TamperedForbiddenDescription',
+                ],
+            ]),
+        );
+
+        $this->assertSame(1, $this->fetchDeletedFlag('contact', $fieldSourceId));
+        $targetRowAfterFieldMerge = $this->fetchRow(
+            "SELECT first_name, description, deleted FROM contact WHERE id = '$fieldTargetId'"
+        );
+        $this->assertSame(0, (int) $targetRowAfterFieldMerge['deleted']);
+        $this->assertSame('AllowedUpdatedFirst', $targetRowAfterFieldMerge['first_name']);
+        $this->assertSame(
+            'Original Protected Description',
+            $targetRowAfterFieldMerge['description'],
+            'Field-level description.edit=no must strip description mutation during Merge::process().'
+        );
+
+        // 4. assignmentPermission=team MUST reject merging with out-of-team assignedUserId (403) & roll back.
+        $this->authenticate();
+        $assignTarget = $this->getEntityManager()->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'AssignPermTarget',
+            'assignedUserId' => $teamAUser->getId(),
+        ]);
+        $assignSource = $this->getEntityManager()->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'AssignPermSource',
+            'assignedUserId' => $teamAUser->getId(),
+        ]);
+        $assignTargetId = $assignTarget->getId();
+        $assignSourceId = $assignSource->getId();
+
+        $this->authenticate('merge-action-team-a');
+        $teamAAction = $this->getInjectableFactory()->create(MergeAction::class);
+
+        $assignDeniedEx = null;
+        try {
+            $teamAAction->process(
+                new ActionParams(Contact::ENTITY_TYPE, $assignTargetId),
+                ActionData::fromRaw((object) [
+                    'sourceIdList' => [$assignSourceId],
+                    'attributes' => (object) [
+                        'assignedUserId' => $teamBUser->getId(),
+                    ],
+                ]),
+            );
+        } catch (Forbidden $e) {
+            $assignDeniedEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $assignDeniedEx);
+        $this->assertSame(403, $assignDeniedEx->getCode());
+        $this->assertSame('Assignment permission failure.', $assignDeniedEx->getMessage());
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $assignSourceId));
+        $assignTargetRow = $this->fetchRow(
+            "SELECT assigned_user_id, deleted FROM contact WHERE id = '$assignTargetId'"
+        );
+        $this->assertSame(0, (int) $assignTargetRow['deleted']);
+        $this->assertSame($teamAUser->getId(), $assignTargetRow['assigned_user_id']);
+
+        // 5. Multi-source merge (2 sources) + explicit primary email override via Merge::process().
+        $this->authenticate();
+        $multiTarget = $this->getEntityManager()->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'MultiMergeTarget',
+            Field::EMAIL_ADDRESS => 'multi-target-orig@example.com',
+            'assignedUserId' => $teamAUser->getId(),
+        ]);
+        $multiSrc1 = $this->getEntityManager()->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'MultiMergeSrc1',
+            Field::EMAIL_ADDRESS => 'multi-src1@example.com',
+            'assignedUserId' => $teamAUser->getId(),
+        ]);
+        $multiSrc2 = $this->getEntityManager()->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'MultiMergeSrc2',
+            Field::EMAIL_ADDRESS => 'multi-src2-promoted@example.com',
+            'assignedUserId' => $teamAUser->getId(),
+        ]);
+        $multiTargetId = $multiTarget->getId();
+        $multiSrc1Id = $multiSrc1->getId();
+        $multiSrc2Id = $multiSrc2->getId();
+
+        $this->authenticate('merge-action-team-a');
+        $this->getInjectableFactory()->create(MergeAction::class)->process(
+            new ActionParams(Contact::ENTITY_TYPE, $multiTargetId),
+            ActionData::fromRaw((object) [
+                'sourceIdList' => [$multiSrc1Id, $multiSrc2Id],
+                'attributes' => (object) [
+                    Field::EMAIL_ADDRESS => 'multi-src2-promoted@example.com',
+                    'assignedUserId' => $teamAUser->getId(),
+                ],
+            ]),
+        );
+
+        $this->assertSame(1, $this->fetchDeletedFlag('contact', $multiSrc1Id));
+        $this->assertSame(1, $this->fetchDeletedFlag('contact', $multiSrc2Id));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $multiTargetId));
+
+        $mergedMulti = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Contact::class)
+            ->getEntity($multiTargetId);
+        $this->assertNotNull($mergedMulti);
+        $this->assertSame(
+            'multi-src2-promoted@example.com',
+            $mergedMulti->get(Field::EMAIL_ADDRESS),
+            'Explicit emailAddress attribute in Merge::process() must override target primary email.'
+        );
+
+        $allMultiEmails = [];
+        /** @var EmailAddress $ea */
+        foreach (
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(Contact::class)
+                ->getRelation($mergedMulti, Link::EMAIL_ADDRESSES)
+                ->find() as $ea
+        ) {
+            $allMultiEmails[] = $ea->getAddress();
+        }
+        sort($allMultiEmails);
+        $this->assertSame(
+            [
+                'multi-src1@example.com',
+                'multi-src2-promoted@example.com',
+                'multi-target-orig@example.com',
+            ],
+            $allMultiEmails,
+            'Multi-source merge must preserve all 3 emails across target and both sources.'
+        );
     }
 
     private function fetchDeletedFlag(string $table, string $id): int

@@ -34,21 +34,28 @@ use DateTimeImmutable;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
+use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Select\Where\Item\Type as WhereType;
 use Espo\Entities\Attachment;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\Export as ExportEntity;
+use Espo\Entities\Import as ImportEntity;
 use Espo\Entities\ImportError;
+use Espo\Entities\Job as JobEntity;
+use Espo\Entities\Notification;
+use Espo\Entities\Portal;
 use Espo\Entities\Role;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Task;
 use Espo\Tools\Export\Factory as ExportFactory;
+use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
 use Espo\Tools\Export\Params as ExportParams;
 use Espo\Tools\Export\Service as ExportService;
 use Espo\Tools\Export\ServiceParams as ExportServiceParams;
@@ -931,6 +938,488 @@ class ImportExportRegressionTest extends BaseTestCase
         );
         $this->assertStringContainsString('__PHP_Incomplete_Class', $caughtTypeError->getMessage());
         $this->assertStringNotContainsString('DateTimeImmutable', $caughtTypeError->getMessage());
+    }
+
+    /**
+     * Real Import\Service entrypoint & IDOR boundary regression test:
+     * - User with `Account: create=yes` but NO `Import` scope is denied both `uploadFile()` and
+     *   `import()` with `Forbidden` (403) and zero created Attachment/Import/Account rows.
+     * - User A with `Import = true` uploads CSV via `Import\Service::uploadFile()` and executes
+     *   `Import\Service::import()` creating records and recording duplicates.
+     * - User B (also `Import = true`) is denied with `Forbidden` (403) when passing User A's
+     *   `Import File` attachment to `import()`, or calling `revert()` / `removeDuplicates()` on
+     *   User A's Import ID, leaving User A's imported records untouched in MariaDB.
+     * - Positive controls: User A can `removeDuplicates()` (pruning only the duplicate row) and
+     *   `revert()` their own import cleanly.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testImportServiceEntrypointEnforcesImportScopeAndCrossUserIdorBoundaries(): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->createUser([
+            'userName' => 'import-no-scope',
+            'lastName' => 'NoImportScope',
+        ], [
+            Role::FIELD_DATA => [
+                ImportEntity::ENTITY_TYPE => false,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            'userName' => 'import-svc-owner-a',
+            'lastName' => 'ImportSvcOwnerA',
+        ], [
+            Role::FIELD_DATA => [
+                ImportEntity::ENTITY_TYPE => true,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            'userName' => 'import-svc-other-b',
+            'lastName' => 'ImportSvcOtherB',
+        ], [
+            Role::FIELD_DATA => [
+                ImportEntity::ENTITY_TYPE => true,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $dupSeedAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA Import Svc Dup Seed Corp',
+        ]);
+        $dupSeedId = $dupSeedAccount->getId();
+
+        // 1. User A uploads a real CSV through Import\Service::uploadFile() and runs Import\Service::import().
+        $this->authenticate('import-svc-owner-a');
+        $serviceA = $this->getInjectableFactory()->create(ImportService::class);
+
+        $csvA = "name\nQA Service Imported Alpha\nQA Import Svc Dup Seed Corp\n";
+        $ownerAttachmentId = $serviceA->uploadFile($csvA);
+        $this->assertNotSame('', $ownerAttachmentId);
+
+        $uploadedAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($ownerAttachmentId);
+        $this->assertNotNull($uploadedAtt);
+        $this->assertSame(Import::FILE_ROLE, $uploadedAtt->getRole());
+
+        $importResultA = $serviceA->import(
+            Account::ENTITY_TYPE,
+            [Field::NAME],
+            $ownerAttachmentId,
+            ImportParams::create()->withHeaderRow(true)->withSkipDuplicateChecking(false),
+        );
+        $importAId = $importResultA->getId();
+        $this->assertIsString($importAId);
+        $this->assertNotSame('', $importAId);
+        $this->assertSame(2, $importResultA->getCountCreated());
+        $this->assertSame(1, $importResultA->getCountDuplicate());
+
+        $importedAlpha = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Account::class)
+            ->where([Field::NAME => 'QA Service Imported Alpha'])
+            ->findOne();
+        $this->assertNotNull($importedAlpha);
+        $importedAlphaId = $importedAlpha->getId();
+        $this->assertSame(
+            2,
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(Account::class)
+                ->where([Field::NAME => 'QA Import Svc Dup Seed Corp'])
+                ->count(),
+            'Import with duplicate detection creates the duplicate row and flags it for removeDuplicates().'
+        );
+
+        // 2. User without Import scope (despite Account: create=yes) MUST be denied uploadFile() & import().
+        $this->authenticate('import-no-scope');
+        $serviceNoScope = $this->getInjectableFactory()->create(ImportService::class);
+
+        $attCountBefore = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count();
+        $impCountBefore = $this->getEntityManager()->getRDBRepository(ImportEntity::ENTITY_TYPE)->count();
+        $acctCountBefore = $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->count();
+
+        $noScopeUploadEx = null;
+        try {
+            $serviceNoScope->uploadFile("name\nNoScope Upload Blocked\n");
+        } catch (Forbidden $e) {
+            $noScopeUploadEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $noScopeUploadEx, 'uploadFile() must reject user without Import scope with 403.');
+        $this->assertSame(403, $noScopeUploadEx->getCode());
+        $this->assertSame('No access to Import scope.', $noScopeUploadEx->getMessage());
+        $this->assertSame($attCountBefore, $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count());
+
+        // Seed an Import File attachment owned by import-no-scope so import() cannot fail on attachment ownership
+        // and MUST fail specifically at Import\Service::import()'s Import-scope check.
+        $noScopeOwnAttachment = $this->createImportAttachment("name\nNoScope Own Attachment Blocked\n");
+        $noScopeImportEx = null;
+        try {
+            $serviceNoScope->import(
+                Account::ENTITY_TYPE,
+                [Field::NAME],
+                $noScopeOwnAttachment->getId(),
+                ImportParams::create()->withHeaderRow(true),
+            );
+        } catch (Forbidden $e) {
+            $noScopeImportEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $noScopeImportEx, 'import() must reject user without Import scope with 403.');
+        $this->assertSame(403, $noScopeImportEx->getCode());
+        $this->assertSame('No access to Import scope.', $noScopeImportEx->getMessage());
+        $this->assertSame($impCountBefore, $this->getEntityManager()->getRDBRepository(ImportEntity::ENTITY_TYPE)->count());
+        $this->assertSame($acctCountBefore, $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->count());
+
+        // 3. Cross-user IDOR: User B (with Import=true) MUST be denied stealing User A's attachment,
+        //    reverting User A's import, or removing User A's import duplicates.
+        $this->authenticate('import-svc-other-b');
+        $serviceB = $this->getInjectableFactory()->create(ImportService::class);
+
+        $crossAttEx = null;
+        try {
+            $serviceB->import(
+                Account::ENTITY_TYPE,
+                [Field::NAME],
+                $ownerAttachmentId,
+                ImportParams::create()->withHeaderRow(true),
+            );
+        } catch (Forbidden $e) {
+            $crossAttEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $crossAttEx, 'Cross-user Import::import() with another user attachment must throw 403.');
+        $this->assertSame(403, $crossAttEx->getCode());
+        $this->assertSame('No access to attachment.', $crossAttEx->getMessage());
+
+        $crossRevertEx = null;
+        try {
+            $serviceB->revert($importAId);
+        } catch (Forbidden $e) {
+            $crossRevertEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $crossRevertEx, 'Cross-user ImportService::revert() must throw 403.');
+        $this->assertSame(403, $crossRevertEx->getCode());
+        $this->assertSame('No access to import record.', $crossRevertEx->getMessage());
+
+        $crossRemoveDupEx = null;
+        try {
+            $serviceB->removeDuplicates($importAId);
+        } catch (Forbidden $e) {
+            $crossRemoveDupEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $crossRemoveDupEx, 'Cross-user ImportService::removeDuplicates() must throw 403.');
+        $this->assertSame(403, $crossRemoveDupEx->getCode());
+        $this->assertSame('No delete access.', $crossRemoveDupEx->getMessage());
+
+        $this->assertSame($impCountBefore, $this->getEntityManager()->getRDBRepository(ImportEntity::ENTITY_TYPE)->count());
+        $this->assertNotNull(
+            $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->getById($importedAlphaId),
+            'Denied cross-user revert/removeDuplicates must leave User A imported Account intact.'
+        );
+        $this->assertNotNull(
+            $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->getById($dupSeedId),
+            'Denied cross-user removeDuplicates must leave seed Account intact.'
+        );
+        $this->assertSame(
+            2,
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(Account::class)
+                ->where([Field::NAME => 'QA Import Svc Dup Seed Corp'])
+                ->count(),
+            'Denied cross-user removeDuplicates must leave the imported duplicate row intact.'
+        );
+
+        // 4. Positive controls: Owner A can removeDuplicates() (pruning only the duplicate row)
+        //    and revert() (removing the remaining imported Account).
+        $this->authenticate('import-svc-owner-a');
+        $ownerServiceFinal = $this->getInjectableFactory()->create(ImportService::class);
+        $ownerServiceFinal->removeDuplicates($importAId);
+        $this->assertSame(
+            1,
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(Account::class)
+                ->where([Field::NAME => 'QA Import Svc Dup Seed Corp'])
+                ->count(),
+            'Owner removeDuplicates() must remove the flagged duplicate row while preserving the original seed.'
+        );
+        $this->assertNotNull(
+            $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->getById($dupSeedId)
+        );
+
+        $ownerServiceFinal->revert($importAId);
+        $this->assertNull(
+            $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->getById($importedAlphaId),
+            'Owner revert() must remove the Account created by that import.'
+        );
+    }
+
+    /**
+     * Real idle Export\Service -> Export\Jobs\Process -> getStatusData() / subscribeToNotificationOnSuccess()
+     * lifecycle and security boundary regression test:
+     * - Idle export schedules Export entity + Export\Jobs\Process job for an owner with `Task: read=own`
+     *   and `Task.description: read=no`.
+     * - Cross-user `getStatusData()` and `subscribeToNotificationOnSuccess()` throw `Forbidden` (403)
+     *   with `notify_on_finish` unchanged, both before and after job completion.
+     * - Running `Export\Jobs\Process::run()` as `system` impersonates the owning user via `createForUser()`
+     *   so the output CSV includes only the owner's Task, excludes foreign Tasks, strips forbidden
+     *   `description`, and creates a finish Notification for the owner.
+     * - `exportDisabled = true` blocks non-admin `Export\Service::process()` (403, restored in `finally`),
+     *   and Portal users are denied idle export (`isIdle: true`) with `Forbidden` (403).
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testIdleExportServiceLifecycleEnforcesOwnerIdorFieldAclExportDisabledAndPortalGuards(): void
+    {
+        $em = $this->getEntityManager();
+
+        $ownerA = $this->createUser([
+            'userName' => 'export-idle-owner-a',
+            'lastName' => 'ExportIdleOwnerA',
+        ], [
+            'exportPermission' => Table::LEVEL_YES,
+            Role::FIELD_DATA => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                ],
+            ],
+            'fieldData' => [
+                Task::ENTITY_TYPE => [
+                    Field::DESCRIPTION => [
+                        Table::ACTION_READ => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $otherB = $this->createUser([
+            'userName' => 'export-idle-other-b',
+            'lastName' => 'ExportIdleOtherB',
+        ], [
+            'exportPermission' => Table::LEVEL_YES,
+            Role::FIELD_DATA => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $portalContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'QA',
+            'lastName' => 'IdleExportPortalContact',
+        ]);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'QA Idle Export Portal',
+            'isActive' => true,
+        ]);
+        $portalId = $portal->getId();
+        $this->createUser([
+            'userName' => 'export-idle-portal',
+            'lastName' => 'ExportIdlePortal',
+            'portalsIds' => [$portalId],
+            'contactId' => $portalContact->getId(),
+        ], [
+            'exportPermission' => PortalTable::LEVEL_YES,
+            Role::FIELD_DATA => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_READ => PortalTable::LEVEL_ALL,
+                ],
+            ],
+        ], true);
+
+        $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'Idle Export Own Task',
+            Field::DESCRIPTION => 'SECRET-OWN-DESC-DO-NOT-EXPORT',
+            'assignedUserId' => $ownerA->getId(),
+        ]);
+        $em->createEntity(Task::ENTITY_TYPE, [
+            Field::NAME => 'Idle Export Foreign Task',
+            Field::DESCRIPTION => 'SECRET-FOREIGN-DESC-DO-NOT-EXPORT',
+            'assignedUserId' => $otherB->getId(),
+        ]);
+
+        // 1. Owner A schedules an idle export via real Export\Service::process(isIdle: true).
+        $this->authenticate('export-idle-owner-a');
+        $exportServiceA = $this->getInjectableFactory()->create(ExportService::class);
+        $idleResult = $exportServiceA->process(
+            ExportParams::create(Task::ENTITY_TYPE)
+                ->withFormat('csv')
+                ->withFieldList([Field::NAME, Field::DESCRIPTION]),
+            ExportServiceParams::create()->withIsIdle(true),
+        );
+
+        $exportId = $idleResult->getId();
+        $this->assertIsString($exportId);
+        $this->assertNotSame('', $exportId);
+        $this->assertNull($idleResult->getResult(), 'Idle export must schedule asynchronously without inline result.');
+
+        $queuedJob = $this->getEntityManager()
+            ->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'targetId' => $exportId,
+                'targetType' => ExportEntity::ENTITY_TYPE,
+                'className' => ExportProcessJob::class,
+            ])
+            ->findOne();
+        $this->assertInstanceOf(JobEntity::class, $queuedJob, 'Idle export must enqueue Export\Jobs\Process.');
+
+        // 2. Cross-user IDOR: User B MUST be denied getStatusData() & subscribeToNotificationOnSuccess().
+        $this->authenticate('export-idle-other-b');
+        $exportServiceB = $this->getInjectableFactory()->create(ExportService::class);
+
+        $crossStatusDenied = false;
+        try {
+            $exportServiceB->getStatusData($exportId);
+        } catch (Forbidden $e) {
+            $crossStatusDenied = $e->getCode() === 403;
+        }
+        $this->assertTrue($crossStatusDenied, 'Cross-user ExportService::getStatusData() must throw 403.');
+
+        $crossSubscribeDenied = false;
+        try {
+            $exportServiceB->subscribeToNotificationOnSuccess($exportId);
+        } catch (Forbidden $e) {
+            $crossSubscribeDenied = $e->getCode() === 403;
+        }
+        $this->assertTrue($crossSubscribeDenied, 'Cross-user subscribeToNotificationOnSuccess() must throw 403.');
+
+        $exportRowAfterCrossSub = $this->getEntityManager()
+            ->getRDBRepositoryByClass(ExportEntity::class)
+            ->getById($exportId);
+        $this->assertInstanceOf(ExportEntity::class, $exportRowAfterCrossSub);
+        $this->assertFalse(
+            $exportRowAfterCrossSub->notifyOnFinish(),
+            'Denied cross-user subscribeToNotificationOnSuccess() must leave notify_on_finish = 0.'
+        );
+
+        // 3. Owner subscribes, then real Export\Jobs\Process::run() executes as system enforcing owner ACL & field ACL.
+        $this->authenticate('export-idle-owner-a');
+        $ownerSvcA2 = $this->getInjectableFactory()->create(ExportService::class);
+        $pendingStatus = $ownerSvcA2->getStatusData($exportId);
+        $this->assertSame(ExportEntity::STATUS_PENDING, $pendingStatus->status ?? null);
+        $this->assertNull($pendingStatus->attachmentId ?? null);
+
+        $ownerSvcA2->subscribeToNotificationOnSuccess($exportId);
+
+        $this->authenticate();
+        $jobData = JobData::create()
+            ->withTargetId($exportId)
+            ->withTargetType(ExportEntity::ENTITY_TYPE);
+        $this->getInjectableFactory()->create(ExportProcessJob::class)->run($jobData);
+
+        $this->authenticate('export-idle-owner-a');
+        $completedStatus = $this->getInjectableFactory()->create(ExportService::class)->getStatusData($exportId);
+        $this->assertSame(ExportEntity::STATUS_SUCCESS, $completedStatus->status ?? null);
+        $attachmentId = $completedStatus->attachmentId ?? null;
+        $this->assertIsString($attachmentId);
+        $this->assertNotSame('', $attachmentId);
+
+        $csvAttachment = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
+        $this->assertInstanceOf(Attachment::class, $csvAttachment);
+        $csvContents = $this->getFileStorageManager()->getContents($csvAttachment);
+        $csvRows = $this->parseCsv($csvContents);
+
+        $this->assertSame(
+            [
+                [Field::NAME],
+                ['Idle Export Own Task'],
+            ],
+            $csvRows,
+            'Idle Export job must enforce read=own ACL via createForUser($user) and strip the read=no description column entirely.'
+        );
+        $this->assertStringNotContainsString('SECRET-OWN-DESC-DO-NOT-EXPORT', $csvContents);
+        $this->assertStringNotContainsString('SECRET-FOREIGN-DESC-DO-NOT-EXPORT', $csvContents);
+
+        $finishNotifCount = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Notification::class)
+            ->where([
+                'userId' => $ownerA->getId(),
+                'type' => Notification::TYPE_MESSAGE,
+                'message*' => '%' . $attachmentId . '%',
+            ])
+            ->count();
+        $this->assertSame(1, $finishNotifCount, 'Idle export with notifyOnFinish must notify the owner with attachment URL.');
+
+        // Cross-user getStatusData() must still deny after completion so attachmentId is never leaked.
+        $this->authenticate('export-idle-other-b');
+        $crossPostStatusDenied = false;
+        try {
+            $this->getInjectableFactory()->create(ExportService::class)->getStatusData($exportId);
+        } catch (Forbidden $e) {
+            $crossPostStatusDenied = $e->getCode() === 403;
+        }
+        $this->assertTrue($crossPostStatusDenied, 'Cross-user getStatusData() must still throw 403 after export completes.');
+
+        // 4. exportDisabled = true config gate MUST block non-admin Export\Service::process() (with try/finally restore).
+        $origExportDisabled = (bool) $this->getConfig()->get('exportDisabled');
+        try {
+            $this->authenticate();
+            $this->setConfigParams(['exportDisabled' => true]);
+
+            $this->authenticate('export-idle-other-b');
+            $attCountBeforeDisabled = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count();
+            $disabledEx = null;
+            try {
+                $this->getInjectableFactory()->create(ExportService::class)->process(
+                    ExportParams::create(Task::ENTITY_TYPE)->withFormat('csv')->withFieldList([Field::NAME]),
+                    ExportServiceParams::create(),
+                );
+            } catch (Forbidden $e) {
+                $disabledEx = $e;
+            }
+            $this->assertInstanceOf(Forbidden::class, $disabledEx, 'exportDisabled=true must block non-admin Export\Service::process() with 403.');
+            $this->assertSame(403, $disabledEx->getCode());
+            $this->assertSame('Export disabled for non-admin users.', $disabledEx->getMessage());
+            $this->assertSame(
+                $attCountBeforeDisabled,
+                $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count(),
+                'Blocked exportDisabled=true request must create 0 Attachment rows.'
+            );
+        } finally {
+            $this->authenticate();
+            $this->setConfigParams(['exportDisabled' => $origExportDisabled]);
+        }
+
+        // 5. Portal user MUST be denied idle export (`isIdle: true`) with exact portal-idle Forbidden message.
+        $exportCountBeforePortal = $this->getEntityManager()->getRDBRepositoryByClass(ExportEntity::class)->count();
+        $jobCountBeforePortal = $this->getEntityManager()->getRDBRepositoryByClass(JobEntity::class)->count();
+
+        $this->auth(userName: 'export-idle-portal', portalId: $portalId);
+        $this->setApplication($this->createApplication(clearCache: false, portalId: $portalId, reuse: true));
+        $portalIdleEx = null;
+        try {
+            $this->getInjectableFactory()->create(ExportService::class)->process(
+                ExportParams::create(Task::ENTITY_TYPE)->withFormat('csv')->withFieldList([Field::NAME]),
+                ExportServiceParams::create()->withIsIdle(true),
+            );
+        } catch (Forbidden $e) {
+            $portalIdleEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $portalIdleEx, 'Portal user must be denied idle Export\Service::process(isIdle: true) with 403.');
+        $this->assertSame(403, $portalIdleEx->getCode());
+        $this->assertSame('Idle export is not allowed for portal users.', $portalIdleEx->getMessage());
+        $this->assertSame(
+            $exportCountBeforePortal,
+            $this->getEntityManager()->getRDBRepositoryByClass(ExportEntity::class)->count(),
+            'Denied portal idle export must create 0 Export rows.'
+        );
+        $this->assertSame(
+            $jobCountBeforePortal,
+            $this->getEntityManager()->getRDBRepositoryByClass(JobEntity::class)->count(),
+            'Denied portal idle export must enqueue 0 Job rows.'
+        );
     }
 
     private function getFileStorageManager(): FileStorageManager
