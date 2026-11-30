@@ -10,5 +10,6 @@
     "actionHistoryDisabled": true,
     "updateInputFilterClassNameList": [
         "Espo\\Classes\\Record\\AuthToken\\UpdateInputFilter"
-    ]
+    ],
+    "exportDisabled": true
 }

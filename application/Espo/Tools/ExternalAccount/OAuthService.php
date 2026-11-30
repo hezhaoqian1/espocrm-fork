@@ -29,16 +29,19 @@
 
 namespace Espo\Tools\ExternalAccount;
 
+use Closure;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\ExternalAccount\ClientManager;
 use Espo\Core\ExternalAccount\Clients\OAuth2Abstract;
 use Espo\Core\HookManager;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Entities\ExternalAccount;
 use Espo\Entities\Integration;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Exception;
+use PDOException;
 use RuntimeException;
 use Throwable;
 
@@ -47,6 +50,8 @@ use Throwable;
  */
 class OAuthService
 {
+    private const int MAX_DUPLICATE_KEY_ATTEMPTS = 4;
+
     public function __construct(
         private EntityManager $entityManager,
         private HookManager $hookManager,
@@ -72,126 +77,59 @@ class OAuthService
         }
 
         $entityId = $integration . '__' . $userId;
-        $wasNew = false;
-        $wasEnabled = false;
 
-        $this->entityManager->getTransactionManager()->run(
-            function () use ($entityId, &$wasNew, &$wasEnabled): void {
-                $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
+        $client = $this->createClientForAuthorization($integration, $userId, $entityId);
 
-                $lockedEntity = $repository
-                    ->forUpdate()
-                    ->where([Attribute::ID => $entityId])
-                    ->findOne();
+        if (!$client instanceof OAuth2Abstract) {
+            throw new RuntimeException("Could not load client for $integration.");
+        }
 
-                if ($lockedEntity !== null && $lockedEntity->getId() !== $entityId) {
-                    throw new NotFound();
-                }
+        $result = $client->getAccessTokenFromAuthorizationCode($code);
 
-                if ($lockedEntity === null) {
-                    $wasNew = true;
-                    $wasEnabled = false;
-                    $lockedEntity = $repository->getNew();
-                    $lockedEntity->set(Attribute::ID, $entityId);
-                } else {
-                    $wasNew = false;
-                    $wasEnabled = $lockedEntity->isEnabled();
-                }
-
-                if (!$wasEnabled) {
-                    $lockedEntity->setIsEnabled(true);
-                    $this->entityManager->saveEntity($lockedEntity);
-                }
-            }
-        );
-
-        try {
-            $client = $this->getClient($integration, $userId);
-
-            if (!$client instanceof OAuth2Abstract) {
-                throw new RuntimeException("Could not load client for $integration.");
-            }
-
-            $result = $client->getAccessTokenFromAuthorizationCode($code);
-
-            if (!$result || empty($result['accessToken'])) {
-                throw new Error("Could not get access token for $integration.");
-            }
-        } catch (Throwable $e) {
-            if ($wasNew || !$wasEnabled) {
-                try {
-                    $this->entityManager->getTransactionManager()->run(
-                        function () use ($entityId, $wasNew, $wasEnabled): void {
-                            $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
-
-                            $current = $repository
-                                ->forUpdate()
-                                ->where([Attribute::ID => $entityId])
-                                ->findOne();
-
-                            if (!$current || $current->getId() !== $entityId) {
-                                return;
-                            }
-
-                            if (
-                                $current->getAccessToken() !== null ||
-                                $current->getRefreshToken() !== null ||
-                                get_object_vars($current->getData()) !== []
-                            ) {
-                                return;
-                            }
-
-                            if ($wasNew) {
-                                $repository->deleteFromDb($entityId);
-
-                                return;
-                            }
-
-                            if (!$wasEnabled) {
-                                $current->setIsEnabled(false);
-                                $this->entityManager->saveEntity($current);
-                            }
-                        }
-                    );
-                } catch (Throwable) {}
-            }
-
-            throw $e;
+        if (!$result || empty($result['accessToken'])) {
+            throw new Error("Could not get access token for $integration.");
         }
 
         /** @var ExternalAccount $savedEntity */
-        $savedEntity = $this->entityManager->getTransactionManager()->run(
-            function () use ($entityId, $result): ExternalAccount {
-                $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
+        $savedEntity = $this->runWithDuplicateKeyRetry(
+            fn (): ExternalAccount => $this->entityManager->getTransactionManager()->run(
+                function () use ($entityId, $result): ExternalAccount {
+                    $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
 
-                $lockedEntity = $repository
-                    ->forUpdate()
-                    ->where([Attribute::ID => $entityId])
-                    ->findOne();
+                    $lockedEntity = $this->lockExternalAccountWithDeleted($entityId);
 
-                if ($lockedEntity !== null && $lockedEntity->getId() !== $entityId) {
-                    throw new NotFound();
+                    if ($lockedEntity !== null && $lockedEntity->getId() !== $entityId) {
+                        throw new NotFound();
+                    }
+
+                    if ($lockedEntity === null) {
+                        $lockedEntity = $repository->getNew();
+                        $lockedEntity->set(Attribute::ID, $entityId);
+                    } else if ((bool) $lockedEntity->get(Attribute::DELETED)) {
+                        $this->restoreDeletedExternalAccount($entityId);
+                        $lockedEntity = $this->lockExternalAccountWithDeleted($entityId);
+
+                        if ($lockedEntity === null || $lockedEntity->getId() !== $entityId) {
+                            throw new NotFound();
+                        }
+                    }
+
+                    $lockedEntity->setIsEnabled(true);
+                    $lockedEntity->clear('accessToken');
+                    $lockedEntity->clear('refreshToken');
+                    $lockedEntity->clear('tokenType');
+                    $lockedEntity->clear('expiresAt');
+                    $lockedEntity->setRefreshTokenAttempts(null);
+
+                    foreach ($result as $name => $value) {
+                        $lockedEntity->set($name, $value);
+                    }
+
+                    $this->entityManager->saveEntity($lockedEntity);
+
+                    return $lockedEntity;
                 }
-
-                if ($lockedEntity === null) {
-                    $lockedEntity = $repository->getNew();
-                    $lockedEntity->set(Attribute::ID, $entityId);
-                }
-
-                $lockedEntity->setIsEnabled(true);
-                $lockedEntity->clear('accessToken');
-                $lockedEntity->clear('refreshToken');
-                $lockedEntity->clear('tokenType');
-                $lockedEntity->clear('expiresAt');
-
-                foreach ($result as $name => $value) {
-                    $lockedEntity->set($name, $value);
-                }
-
-                $this->entityManager->saveEntity($lockedEntity);
-
-                return $lockedEntity;
-            }
+            )
         );
 
         $this->hookManager->process('ExternalAccount', 'afterConnect', $savedEntity, [
@@ -199,6 +137,150 @@ class OAuthService
             'userId' => $userId,
             'code' => $code,
         ]);
+    }
+
+    /**
+     * Instantiates the OAuth2 client without committing any temporary ExternalAccount row
+     * prior to HTTP token exchange, preventing concurrent-callback row deletion races and
+     * orphan rows on failure/crash.
+     *
+     * @throws NotFound
+     */
+    private function createClientForAuthorization(string $integration, string $userId, string $entityId): ?object
+    {
+        $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
+
+        $existing = $repository
+            ->where([Attribute::ID => $entityId])
+            ->findOne();
+
+        if ($existing !== null && $existing->getId() !== $entityId) {
+            throw new NotFound();
+        }
+
+        if ($existing !== null && $existing->isEnabled()) {
+            $client = $this->getClient($integration, $userId);
+
+            if ($client !== null) {
+                return $client;
+            }
+        }
+
+        $rollbackSentinel = new class () extends RuntimeException {};
+        $client = null;
+
+        try {
+            $this->runWithDuplicateKeyRetry(
+                function () use ($integration, $userId, $entityId, $repository, $rollbackSentinel, &$client): void {
+                    $this->entityManager->getTransactionManager()->run(
+                        function () use ($integration, $userId, $entityId, $repository, $rollbackSentinel, &$client): void {
+                            $lockedEntity = $this->lockExternalAccountWithDeleted($entityId);
+
+                            if ($lockedEntity !== null && $lockedEntity->getId() !== $entityId) {
+                                throw new NotFound();
+                            }
+
+                            if ($lockedEntity === null) {
+                                $lockedEntity = $repository->getNew();
+                                $lockedEntity->set(Attribute::ID, $entityId);
+                            } else if ((bool) $lockedEntity->get(Attribute::DELETED)) {
+                                $this->restoreDeletedExternalAccount($entityId);
+                                $lockedEntity = $this->lockExternalAccountWithDeleted($entityId);
+
+                                if ($lockedEntity === null || $lockedEntity->getId() !== $entityId) {
+                                    throw new NotFound();
+                                }
+                            }
+
+                            if (!$lockedEntity->isEnabled()) {
+                                $lockedEntity->setIsEnabled(true);
+                                $this->entityManager->saveEntity($lockedEntity, [
+                                    SaveOption::SKIP_HOOKS => true,
+                                ]);
+                            }
+
+                            $client = $this->getClient($integration, $userId);
+
+                            throw $rollbackSentinel;
+                        }
+                    );
+                }
+            );
+        } catch (Throwable $e) {
+            if ($e !== $rollbackSentinel) {
+                throw $e;
+            }
+        }
+
+        return $client;
+    }
+
+    private function lockExternalAccountWithDeleted(string $entityId): ?ExternalAccount
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(ExternalAccount::ENTITY_TYPE)
+            ->where([Attribute::ID => $entityId])
+            ->forUpdate()
+            ->withDeleted()
+            ->build();
+
+        return $this->entityManager
+            ->getRDBRepositoryByClass(ExternalAccount::class)
+            ->clone($query)
+            ->findOne();
+    }
+
+    private function restoreDeletedExternalAccount(string $entityId): void
+    {
+        $update = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(ExternalAccount::ENTITY_TYPE)
+            ->set([
+                Attribute::DELETED => false,
+                'data' => null,
+                'enabled' => false,
+                'isLocked' => false,
+            ])
+            ->where([Attribute::ID => $entityId])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($update);
+    }
+
+    /**
+     * @template T
+     * @param Closure(): T $callback
+     * @return T
+     */
+    private function runWithDuplicateKeyRetry(Closure $callback): mixed
+    {
+        $attempt = 0;
+
+        while (true) {
+            $attempt++;
+
+            try {
+                return $callback();
+            } catch (PDOException $e) {
+                if (
+                    !$this->isDuplicateKeyException($e) ||
+                    $attempt >= self::MAX_DUPLICATE_KEY_ATTEMPTS
+                ) {
+                    throw $e;
+                }
+            }
+        }
+    }
+
+    private function isDuplicateKeyException(PDOException $e): bool
+    {
+        $sqlState = $e->errorInfo[0] ?? (string) $e->getCode();
+        $driverCode = (int) ($e->errorInfo[1] ?? 0);
+
+        return ($sqlState === '23000' && $driverCode === 1062) || $sqlState === '23505';
     }
 
     public function ping(string $integration, string $userId): bool

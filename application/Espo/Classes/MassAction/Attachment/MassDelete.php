@@ -167,6 +167,10 @@ class MassDelete implements MassAction
             try {
                 $service->processAfterMassDelete($entity);
             } catch (Exception $e) {
+                if ($e instanceof DeadlockException && $wasInTransaction) {
+                    throw $e;
+                }
+
                 $this->log->info("Mass delete after-delete exception. Record: {id}.", [
                     'exception' => $e,
                     'id' => $entity->getId(),

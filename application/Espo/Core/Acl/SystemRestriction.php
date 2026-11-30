@@ -34,12 +34,15 @@ use Espo\Core\Utils\Metadata;
 use Espo\Entities\AppLogRecord;
 use Espo\Entities\ArrayValue;
 use Espo\Entities\Extension;
+use Espo\Entities\ExternalAccount;
+use Espo\Entities\Integration;
 use Espo\Entities\MassAction;
 use Espo\Entities\PasswordChangeRequest;
 use Espo\Entities\SystemData;
 use Espo\Entities\TwoFactorCode;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 
 /**
  * @since 10.0.0
@@ -193,6 +196,15 @@ class SystemRestriction
 
     public function checkAttributeRead(string $entityType, string $attribute): bool
     {
+        if (
+            ($entityType === Integration::ENTITY_TYPE || $entityType === ExternalAccount::ENTITY_TYPE) &&
+            $attribute !== Attribute::ID &&
+            $attribute !== Attribute::DELETED &&
+            !array_key_exists($attribute, $this->metadata->get(['entityDefs', $entityType, 'fields']) ?? [])
+        ) {
+            return false;
+        }
+
         $internalList = $this->globalRestriction
             ->getScopeRestrictedAttributeList($entityType, GlobalRestriction::TYPE_INTERNAL);
 

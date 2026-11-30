@@ -197,10 +197,17 @@ class Processor
 
         $entity->setMultiple($values);
 
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $wasInTransaction = $transactionManager->isStarted();
+
         try {
             $service->processEarlyBeforeMassUpdate($entity);
             $service->processValidation($entity, $values);
         } catch (Exception $e) {
+            if ($e instanceof DeadlockException && $wasInTransaction) {
+                throw $e;
+            }
+
             $this->log->info("Mass update validation or early-before-update exception. Record: {id}.", [
                 'exception' => $e,
                 'id' => $entity->getId(),
@@ -219,9 +226,6 @@ class Processor
             $entityType === Email::ENTITY_TYPE ||
             $entityType === Attachment::ENTITY_TYPE
         ) {
-            $transactionManager = $this->entityManager->getTransactionManager();
-            $wasInTransaction = $transactionManager->isStarted();
-
             try {
                 $transactionManager->run(
                     function () use ($entity, $values, $service, $entityType): void {
@@ -248,18 +252,11 @@ class Processor
                         }
                     }
                 );
-            } catch (DeadlockException $e) {
-                if ($wasInTransaction) {
+            } catch (Exception $e) {
+                if ($e instanceof DeadlockException && $wasInTransaction) {
                     throw $e;
                 }
 
-                $this->log->info("Mass update save exception. Record: {id}.", [
-                    'exception' => $e,
-                    'id' => $entity->getId(),
-                ]);
-
-                return false;
-            } catch (Exception $e) {
                 $this->log->info("Mass update save exception. Record: {id}.", [
                     'exception' => $e,
                     'id' => $entity->getId(),
@@ -272,6 +269,10 @@ class Processor
                 $this->linkCheck->processFields($entity);
                 $service->processBeforeMassUpdate($entity, $values);
             } catch (Exception $e) {
+                if ($e instanceof DeadlockException && $wasInTransaction) {
+                    throw $e;
+                }
+
                 $this->log->info("Mass update before-update exception. Record: {id}.", [
                     'exception' => $e,
                     'id' => $entity->getId(),
@@ -288,6 +289,10 @@ class Processor
                     'skipStreamNotesAcl' => true,
                 ]);
             } catch (Exception $e) {
+                if ($e instanceof DeadlockException && $wasInTransaction) {
+                    throw $e;
+                }
+
                 $this->log->info("Mass update save exception. Record: {id}.", [
                     'exception' => $e,
                     'id' => $entity->getId(),
@@ -300,6 +305,10 @@ class Processor
         try {
             $service->processAfterMassUpdate($entity, $values);
         } catch (Exception $e) {
+            if ($e instanceof DeadlockException && $wasInTransaction) {
+                throw $e;
+            }
+
             $this->log->info("Mass update after-update exception. Record: {id}.", [
                 'exception' => $e,
                 'id' => $entity->getId(),

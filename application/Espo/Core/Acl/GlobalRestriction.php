@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Acl;
 
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Cache\DataCacheAccess;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
@@ -131,6 +132,13 @@ class GlobalRestriction
                     if (
                         $type === self::TYPE_FORBIDDEN &&
                         $this->metadata->get("entityDefs.$scope.fields.$field.disabled")
+                    ) {
+                        $value = true;
+                    }
+
+                    if (
+                        $type === self::TYPE_INTERNAL &&
+                        $this->metadata->get("entityDefs.$scope.fields.$field.type") === FieldType::PASSWORD
                     ) {
                         $value = true;
                     }

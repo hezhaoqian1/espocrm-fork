@@ -814,4 +814,201 @@ class ExternalAccountTest extends BaseTestCase
         $this->assertFalse($afterDisable->isEnabled(), 'B1h-F4 positive control: enabled expired token past limit must be disabled.');
         $this->assertNull($afterDisable->getAccessToken());
     }
+
+    public function testB1iOAuthServiceRecoversSoftDeletedRowWithoutIntermediateCommit(): void
+    {
+        $em = $this->getEntityManager();
+
+        $metadata = $this->getMetadata();
+        $metadata->set('integrations', 'Google', [
+            'allowUserAccounts' => true,
+            'authMethod' => 'OAuth2',
+            'clientClassName' => \Espo\Core\ExternalAccount\Clients\Google::class,
+        ]);
+        $metadata->save();
+
+        $googleInt = $em->getRDBRepositoryByClass(Integration::class)->getById('Google');
+        $googleInt->set([
+            'id' => 'Google',
+            'enabled' => true,
+            'clientId' => 'b1i-oauth-cid',
+            'clientSecret' => 'b1i-oauth-csec',
+        ]);
+        $em->saveEntity($googleInt);
+
+        $user = $this->createUser([
+            'userName' => 'ea_b1i_softdel_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => ['ExternalAccount' => true],
+        ]);
+        $eaId = 'Google__' . $user->getId();
+
+        // Pre-seed a soft-deleted row (deleted = 1) in external_account (legacy soft-delete state).
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->insert()
+                ->into(ExternalAccount::ENTITY_TYPE)
+                ->columns(['id', 'enabled', 'deleted'])
+                ->values(['id' => $eaId, 'enabled' => false, 'deleted' => true])
+                ->build()
+        );
+
+        $findWithDeleted = static function (string $id) use ($em): ?ExternalAccount {
+            $query = $em->getQueryBuilder()
+                ->select()
+                ->from(ExternalAccount::ENTITY_TYPE)
+                ->where(['id' => $id])
+                ->withDeleted()
+                ->build();
+
+            return $em->getRDBRepositoryByClass(ExternalAccount::class)
+                ->clone($query)
+                ->findOne();
+        };
+
+        $seenEnabledInsideRollbackTx = false;
+        $seenStillSoftDeletedDuringHttp = false;
+
+        // 1. Failing HTTP exchange on a soft-deleted row must NOT commit any intermediate row
+        //    and must leave the row deleted=1, enabled=0.
+        $failingClient = $this->createMock(\Espo\Core\ExternalAccount\Clients\OAuth2Abstract::class);
+        $failingClient->expects($this->once())
+            ->method('getAccessTokenFromAuthorizationCode')
+            ->with('bad-b1i-code')
+            ->willReturnCallback(function () use ($findWithDeleted, $eaId, &$seenStillSoftDeletedDuringHttp): array {
+                $row = $findWithDeleted($eaId);
+                $seenStillSoftDeletedDuringHttp = $row !== null
+                    && (bool) $row->get('deleted')
+                    && !$row->isEnabled();
+
+                return [];
+            });
+
+        $failingClientMgr = $this->createMock(\Espo\Core\ExternalAccount\ClientManager::class);
+        $failingClientMgr->method('create')
+            ->willReturnCallback(function () use ($em, $eaId, $failingClient, &$seenEnabledInsideRollbackTx) {
+                $row = $em->getRDBRepositoryByClass(ExternalAccount::class)
+                    ->where(['id' => $eaId])
+                    ->findOne();
+                $seenEnabledInsideRollbackTx = $row !== null && $row->isEnabled();
+
+                return $failingClient;
+            });
+
+        $failingOAuthService = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\ExternalAccount\OAuthService::class,
+            \Espo\Core\Binding\BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\ExternalAccount\ClientManager::class, $failingClientMgr)
+                ->build()
+        );
+
+        $failedAsExpected = false;
+        try {
+            $failingOAuthService->authorizationCode('Google', $user->getId(), 'bad-b1i-code');
+        } catch (\Espo\Core\Exceptions\Error) {
+            $failedAsExpected = true;
+        }
+
+        $this->assertTrue($failedAsExpected);
+        $this->assertTrue(
+            $seenEnabledInsideRollbackTx,
+            'B1i/QA-HIGH-3: ClientManager::create() must see enabled row inside rollback-sentinel TX.'
+        );
+        $this->assertTrue(
+            $seenStillSoftDeletedDuringHttp,
+            'B1i/QA-HIGH-3: No intermediate DB commit may occur before HTTP token exchange.'
+        );
+
+        $afterFailedRow = $findWithDeleted($eaId);
+        $this->assertNotNull($afterFailedRow);
+        $this->assertTrue((bool) $afterFailedRow->get('deleted'));
+        $this->assertFalse($afterFailedRow->isEnabled());
+
+        // 2. Failing HTTP exchange on a brand-new user with NO row must leave zero committed rows.
+        $freshUser = $this->createUser([
+            'userName' => 'ea_b1i_fresh_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => ['ExternalAccount' => true],
+        ]);
+        $freshEaId = 'Google__' . $freshUser->getId();
+
+        $freshFailingClient = $this->createMock(\Espo\Core\ExternalAccount\Clients\OAuth2Abstract::class);
+        $freshFailingClient->expects($this->once())
+            ->method('getAccessTokenFromAuthorizationCode')
+            ->willReturn([]);
+        $freshClientMgr = $this->createMock(\Espo\Core\ExternalAccount\ClientManager::class);
+        $freshClientMgr->method('create')->willReturn($freshFailingClient);
+
+        $freshOAuthService = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\ExternalAccount\OAuthService::class,
+            \Espo\Core\Binding\BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\ExternalAccount\ClientManager::class, $freshClientMgr)
+                ->build()
+        );
+
+        $freshFailed = false;
+        try {
+            $freshOAuthService->authorizationCode('Google', $freshUser->getId(), 'bad-fresh-code');
+        } catch (\Espo\Core\Exceptions\Error) {
+            $freshFailed = true;
+        }
+        $this->assertTrue($freshFailed);
+        $this->assertNull(
+            $findWithDeleted($freshEaId),
+            'B1i/QA-HIGH-3: Failed OAuth token exchange must leave zero orphan ExternalAccount rows.'
+        );
+
+        // 3. Successful HTTP exchange restores the soft-deleted row atomically without 1062.
+        $seenStillDeletedOnSuccessHttp = false;
+        $mockClient = $this->createMock(\Espo\Core\ExternalAccount\Clients\OAuth2Abstract::class);
+        $mockClient->expects($this->once())
+            ->method('getAccessTokenFromAuthorizationCode')
+            ->with('valid-b1i-code')
+            ->willReturnCallback(function () use ($findWithDeleted, $eaId, &$seenStillDeletedOnSuccessHttp): array {
+                $row = $findWithDeleted($eaId);
+                $seenStillDeletedOnSuccessHttp = $row !== null && (bool) $row->get('deleted');
+
+                return [
+                    'accessToken' => 'b1i-restored-access',
+                    'refreshToken' => 'b1i-restored-refresh',
+                    'tokenType' => 'Bearer',
+                ];
+            });
+
+        $mockClientMgr = $this->createMock(\Espo\Core\ExternalAccount\ClientManager::class);
+        $mockClientMgr->method('create')->willReturn($mockClient);
+
+        $oauthService = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\ExternalAccount\OAuthService::class,
+            \Espo\Core\Binding\BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\ExternalAccount\ClientManager::class, $mockClientMgr)
+                ->build()
+        );
+
+        $recovered = false;
+        try {
+            $oauthService->authorizationCode('Google', $user->getId(), 'valid-b1i-code');
+            $recovered = true;
+        } catch (\PDOException) {
+            $recovered = false;
+        }
+
+        $this->assertTrue(
+            $recovered,
+            'B1i/QA-MEDIUM-4: OAuthService::authorizationCode() must recover a pre-existing deleted=1 row without hitting 1062 Duplicate entry.'
+        );
+        $this->assertTrue(
+            $seenStillDeletedOnSuccessHttp,
+            'B1i/QA-HIGH-3: Soft-deleted row must remain deleted=1 until post-HTTP commit.'
+        );
+
+        $reloaded = $em->getRDBRepositoryByClass(ExternalAccount::class)
+            ->where(['id' => $eaId])
+            ->findOne();
+        $this->assertNotNull($reloaded);
+        $this->assertTrue($reloaded->isEnabled());
+        $this->assertSame('b1i-restored-access', $reloaded->getAccessToken());
+    }
 }

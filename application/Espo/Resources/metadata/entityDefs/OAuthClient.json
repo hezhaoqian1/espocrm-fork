@@ -44,7 +44,8 @@
             "protocolRequired": true,
             "audited": true,
             "maxItemLength": 1500,
-            "storeArrayValues": false
+            "storeArrayValues": false,
+            "massUpdateDisabled": true
         },
         "scopes": {
             "type": "array",
@@ -55,7 +56,8 @@
                 "Espo\\Classes\\FieldValidators\\OAuthClient\\Scopes\\Valid"
             ],
             "view": "views/o-auth-client/fields/scopes",
-            "tooltip": true
+            "tooltip": true,
+            "massUpdateDisabled": true
         },
         "description": {
             "type": "text"

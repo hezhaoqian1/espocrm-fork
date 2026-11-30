@@ -1086,4 +1086,267 @@ class UserSecurityHardeningTest extends BaseTestCase
             'B1h-R2: Admin with Scope::GLOBAL (no Scope::ADMIN) must NOT read another user Preferences.'
         );
     }
+
+    public function testB1iScopedAdminOAuthTokenBlockedFromNonAclAdminEntities(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'userName' => 'b1i_scoped_admin',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        $account = $em->createEntity(\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE, [
+            'name' => 'B1i Scoped Allowed Account',
+        ]);
+
+        $pcr = $em->createEntity(\Espo\Entities\PasswordChangeRequest::ENTITY_TYPE, [
+            'requestId' => 'b1i-secret-reset-req-' . bin2hex(random_bytes(8)),
+            'userId' => $admin->getId(),
+            'url' => 'https://example.test/?entryPoint=changePassword&id=secret',
+        ]);
+
+        $oauthClient = $em->createEntity(\Espo\Tools\OAuthServer\Entities\Client::ENTITY_TYPE, [
+            'name' => 'B1i Scoped Client',
+            'clientId' => 'b1i_client_' . bin2hex(random_bytes(4)),
+            'scopes' => [\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE],
+        ]);
+
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+
+        $adminOnlyScopes = [
+            \Espo\Entities\PasswordChangeRequest::ENTITY_TYPE,
+            \Espo\Tools\OAuthServer\Entities\Client::ENTITY_TYPE,
+            'OAuthClientSecret',
+            'InboundEmail',
+            'LeadCapture',
+            'Job',
+            'Extension',
+            'LayoutSet',
+            'AddressCountry',
+            'AppSecret',
+            UserData::ENTITY_TYPE,
+            'EmailAddress',
+            'PhoneNumber',
+        ];
+
+        // 1. Both scopes=['Account'] and scopes=[Scope::GLOBAL] (WITHOUT Scope::ADMIN) MUST be denied
+        //    on all non-ACL admin/internal entities.
+        foreach ([
+            [\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE],
+            [\Espo\Core\Acl\Scope::GLOBAL],
+        ] as $scopeList) {
+            $scopedAdmin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+            $scopedAdmin->setScopes($scopeList);
+            $scopedAcl = $aclManager->createUserAcl($scopedAdmin);
+
+            foreach ($adminOnlyScopes as $scope) {
+                $this->assertFalse(
+                    $scopedAcl->checkScope($scope),
+                    sprintf(
+                        'B1i/QA-HIGH-1: Scoped admin [%s] without Scope::ADMIN must NOT have access to non-ACL scope %s.',
+                        implode(',', $scopeList),
+                        $scope
+                    )
+                );
+            }
+
+            // Positive control: granted Account scope remains readable/editable.
+            $this->assertTrue(
+                $scopedAcl->checkScope(\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE, \Espo\Core\Acl\Table::ACTION_READ),
+                'B1i positive control: scoped admin retains Account read access.'
+            );
+        }
+
+        // 2. Real Export\Service & MassAction\Service enforcement for scoped admin ['Account'].
+        $scopedAdminLive = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+        $scopedAdminLive->setScopes([\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE]);
+        $scopedAclLive = $aclManager->createUserAcl($scopedAdminLive);
+        $scopedBinding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $scopedAdminLive)
+            ->bindInstance(\Espo\Core\Acl::class, $scopedAclLive)
+            ->build();
+
+        $exportBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->createWithBinding(\Espo\Tools\Export\Service::class, $scopedBinding)
+                ->process(
+                    \Espo\Tools\Export\Params::fromRaw([
+                        'entityType' => \Espo\Entities\PasswordChangeRequest::ENTITY_TYPE,
+                        'format' => 'csv',
+                        'fieldList' => ['requestId', 'url'],
+                        'ids' => [$pcr->getId()],
+                    ]),
+                    \Espo\Tools\Export\ServiceParams::create()
+                );
+        } catch (Forbidden) {
+            $exportBlocked = true;
+        }
+        $this->assertTrue(
+            $exportBlocked,
+            'B1i/QA-HIGH-1: Scoped admin without Scope::ADMIN must NOT export PasswordChangeRequest.'
+        );
+
+        $massUpdateBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->createWithBinding(\Espo\Core\MassAction\Service::class, $scopedBinding)
+                ->process(
+                    \Espo\Tools\OAuthServer\Entities\Client::ENTITY_TYPE,
+                    'update',
+                    \Espo\Core\MassAction\ServiceParams::create(
+                        MassActionParams::createWithIds(
+                            \Espo\Tools\OAuthServer\Entities\Client::ENTITY_TYPE,
+                            [$oauthClient->getId()]
+                        )
+                    ),
+                    (object) ['scopes' => [\Espo\Core\Acl\Scope::ADMIN]]
+                );
+        } catch (Forbidden) {
+            $massUpdateBlocked = true;
+        }
+        $this->assertTrue(
+            $massUpdateBlocked,
+            'B1i/QA-HIGH-1: Scoped admin without Scope::ADMIN must NOT MassUpdate OAuthClient.scopes.'
+        );
+
+        $reloadedClient = $em->getEntityById(\Espo\Tools\OAuthServer\Entities\Client::ENTITY_TYPE, $oauthClient->getId());
+        $this->assertSame([\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE], $reloadedClient->get('scopes'));
+
+        // Positive control: scoped admin ['Account'] CAN still MassUpdate Account and edit
+        // Account.emailAddress / Account.phoneNumber despite EmailAddress/PhoneNumber scopes being denied.
+        $acctMassRes = $this->getInjectableFactory()
+            ->createWithBinding(\Espo\Core\MassAction\Service::class, $scopedBinding)
+            ->process(
+                \Espo\Modules\Crm\Entities\Account::ENTITY_TYPE,
+                'update',
+                \Espo\Core\MassAction\ServiceParams::create(
+                    MassActionParams::createWithIds(
+                        \Espo\Modules\Crm\Entities\Account::ENTITY_TYPE,
+                        [$account->getId()]
+                    )
+                ),
+                (object) ['type' => 'Customer']
+            );
+        $this->assertSame(1, $acctMassRes->getResult()->getCount());
+
+        $recordServiceFactory = $this->getInjectableFactory()->create(RecordServiceFactory::class);
+        $scopedAccountService = $recordServiceFactory->createForUser(
+            \Espo\Modules\Crm\Entities\Account::ENTITY_TYPE,
+            $scopedAdminLive
+        );
+        $updatedAccount = $scopedAccountService->update(
+            $account->getId(),
+            (object) [
+                'emailAddress' => 'b1i-scoped-ok@example.test',
+                'phoneNumber' => '+15550199999',
+            ],
+            UpdateParams::create()
+        );
+        $this->assertSame('b1i-scoped-ok@example.test', $updatedAccount->get('emailAddress'));
+        $this->assertSame('+15550199999', $updatedAccount->get('phoneNumber'));
+
+        // Positive control: unscoped admin (scopes === null) and Scope::ADMIN token retain
+        // access to non-ACL admin scopes.
+        foreach ([null, [\Espo\Core\Acl\Scope::ADMIN]] as $adminScopeList) {
+            $fullAdmin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+            if ($adminScopeList !== null) {
+                $fullAdmin->setScopes($adminScopeList);
+            }
+            $fullAdminAcl = $aclManager->createUserAcl($fullAdmin);
+
+            foreach ([
+                \Espo\Entities\PasswordChangeRequest::ENTITY_TYPE,
+                \Espo\Tools\OAuthServer\Entities\Client::ENTITY_TYPE,
+                'Job',
+            ] as $privilegedScope) {
+                $this->assertTrue(
+                    $fullAdminAcl->checkScope($privilegedScope),
+                    sprintf('B1i positive control: full/Scope::ADMIN admin retains %s access.', $privilegedScope)
+                );
+            }
+        }
+    }
+
+    public function testB1iOAuthProviderRecordDefsEncryptsSecretPopulatesRedirectUriAndBlocksExport(): void
+    {
+        $em = $this->getEntityManager();
+        $admin = $this->createUser([
+            'userName' => 'b1i_oauth_provider_admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+        $admin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+        $this->assertNotNull($admin);
+
+        $recordServiceFactory = $this->getInjectableFactory()->create(RecordServiceFactory::class);
+        $providerService = $recordServiceFactory->createForUser('OAuthProvider', $admin);
+
+        $plainSecret = 'b1i-super-secret-oauth-client-secret';
+        $created = $providerService->create(
+            (object) [
+                'name' => 'B1i Test OAuth Provider',
+                'clientId' => 'b1i-client-id-001',
+                'clientSecret' => $plainSecret,
+                'authorizationEndpoint' => 'https://idp.example.test/authorize',
+                'tokenEndpoint' => 'https://idp.example.test/token',
+            ],
+            \Espo\Core\Record\CreateParams::create()
+        );
+
+        // 1. GeneralFilter must remain wired: DB stores encrypted secret, never plaintext.
+        $rawProvider = $em->getEntityById('OAuthProvider', $created->getId());
+        $this->assertNotNull($rawProvider);
+        $storedSecret = $rawProvider->get('clientSecret');
+        $this->assertIsString($storedSecret);
+        $this->assertNotSame('', $storedSecret);
+        $this->assertNotSame(
+            $plainSecret,
+            $storedSecret,
+            'B1i regression guard: OAuthProvider.clientSecret must be encrypted via GeneralFilter before DB write.'
+        );
+
+        $crypt = $this->getInjectableFactory()->create(\Espo\Core\Utils\Crypt::class);
+        $this->assertSame($plainSecret, $crypt->decrypt($storedSecret));
+
+        // 2. AuthorizationRedirectUriLoader must remain wired and password field stripped on read.
+        $fetched = $providerService->getEntity($created->getId());
+        $this->assertNotNull($fetched);
+        $this->assertNotEmpty(
+            $fetched->get('authorizationRedirectUri'),
+            'B1i regression guard: OAuthProvider.authorizationRedirectUri must be populated on read.'
+        );
+        $this->assertFalse(
+            $fetched->has('clientSecret'),
+            'B1i regression guard: OAuthProvider.clientSecret must be stripped from API read output.'
+        );
+
+        // 3. Export must be disabled even for an admin.
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+        $adminBinding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $admin)
+            ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($admin))
+            ->build();
+
+        $exportBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->createWithBinding(\Espo\Tools\Export\Service::class, $adminBinding)
+                ->process(
+                    \Espo\Tools\Export\Params::fromRaw([
+                        'entityType' => 'OAuthProvider',
+                        'format' => 'csv',
+                        'fieldList' => ['name', 'clientId'],
+                        'ids' => [$created->getId()],
+                    ]),
+                    \Espo\Tools\Export\ServiceParams::create()
+                );
+        } catch (Forbidden) {
+            $exportBlocked = true;
+        }
+        $this->assertTrue(
+            $exportBlocked,
+            'B1i: OAuthProvider export must be blocked via recordDefs exportDisabled=true.'
+        );
+    }
 }

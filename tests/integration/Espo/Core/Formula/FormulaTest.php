@@ -1657,4 +1657,88 @@ class FormulaTest extends BaseTestCase
         $this->assertNotNull($lead);
         $this->assertNotEquals('bad', $lead->getId());
     }
+
+    public function testB1iFormulaBlocksPasswordAndIntegrationExternalAccountSecrets(): void
+    {
+        $fm = $this->getContainer()->getByClass(Manager::class);
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser(['userName' => 'b1i_formula_user'], []);
+        $eaId = 'Google__' . $user->getId();
+        $ea = $em->getRDBRepositoryByClass(\Espo\Entities\ExternalAccount::class)->getById($eaId);
+        $ea->set([
+            'enabled' => true,
+            'isLocked' => false,
+            'data' => (object) [
+                'accessToken' => 'b1i-formula-secret-access',
+                'refreshToken' => 'b1i-formula-secret-refresh',
+            ],
+        ]);
+        $em->saveEntity($ea);
+
+        $google = $em->getRDBRepositoryByClass(\Espo\Entities\Integration::class)->getById('Google');
+        $google->set([
+            'id' => 'Google',
+            'enabled' => true,
+            'clientSecret' => 'b1i-formula-google-secret',
+        ]);
+        $em->saveEntity($google);
+
+        $provider = $em->createEntity(\Espo\Entities\AuthenticationProvider::ENTITY_TYPE, [
+            'name' => 'B1i Formula OIDC',
+            'method' => 'Oidc',
+            'oidcClientId' => 'b1i-formula-cid',
+            'oidcClientSecret' => 'b1i-formula-oidc-secret',
+        ]);
+
+        $pcr = $em->createEntity(\Espo\Entities\PasswordChangeRequest::ENTITY_TYPE, [
+            'requestId' => 'b1i-formula-pcr-' . bin2hex(random_bytes(6)),
+            'userId' => $user->getId(),
+            'url' => 'https://example.test/?id=secret',
+        ]);
+
+        // 1. record\attribute must throw NotAllowedUsage on Integration/ExternalAccount secrets, data, password & PCR token.
+        $blockedScripts = [
+            "record\\attribute('ExternalAccount', '{$eaId}', 'accessToken')",
+            "record\\attribute('ExternalAccount', '{$eaId}', 'refreshToken')",
+            "record\\attribute('ExternalAccount', '{$eaId}', 'data')",
+            "record\\attribute('Integration', 'Google', 'clientSecret')",
+            "record\\attribute('Integration', 'Google', 'data')",
+            "record\\attribute('AuthenticationProvider', '{$provider->getId()}', 'oidcClientSecret')",
+            "record\\attribute('PasswordChangeRequest', '{$pcr->getId()}', 'requestId')",
+            "record\\attribute('PasswordChangeRequest', '{$pcr->getId()}', 'url')",
+            "record\\findOne('ExternalAccount', null, null, 'data', 'x')",
+        ];
+
+        foreach ($blockedScripts as $script) {
+            $blocked = false;
+            try {
+                $fm->run($script);
+            } catch (NotAllowedUsage) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "B1i/QA-HIGH-2: Formula script must throw NotAllowedUsage: {$script}"
+            );
+        }
+
+        // 2. record\fetch must strip secrets/data/passwords while keeping safe declared fields.
+        $fetchedEa = $fm->run("record\\fetch('ExternalAccount', '{$eaId}')");
+        $this->assertIsObject($fetchedEa);
+        $this->assertFalse(property_exists($fetchedEa, 'accessToken'), 'B1i: record\\fetch(ExternalAccount) must omit accessToken.');
+        $this->assertFalse(property_exists($fetchedEa, 'refreshToken'), 'B1i: record\\fetch(ExternalAccount) must omit refreshToken.');
+        $this->assertFalse(property_exists($fetchedEa, 'data'), 'B1i: record\\fetch(ExternalAccount) must omit data.');
+        $this->assertSame($eaId, $fetchedEa->id ?? null);
+
+        $fetchedInt = $fm->run("record\\fetch('Integration', 'Google')");
+        $this->assertIsObject($fetchedInt);
+        $this->assertFalse(property_exists($fetchedInt, 'clientSecret'), 'B1i: record\\fetch(Integration) must omit clientSecret.');
+        $this->assertFalse(property_exists($fetchedInt, 'data'), 'B1i: record\\fetch(Integration) must omit data.');
+
+        $fetchedAp = $fm->run("record\\fetch('AuthenticationProvider', '{$provider->getId()}')");
+        $this->assertIsObject($fetchedAp);
+        $this->assertFalse(property_exists($fetchedAp, 'oidcClientSecret'), 'B1i: record\\fetch(AuthenticationProvider) must omit oidcClientSecret.');
+        $this->assertSame('B1i Formula OIDC', $fetchedAp->name ?? null);
+    }
 }
