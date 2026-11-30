@@ -57,46 +57,6 @@ function Write-QaLog {
     Add-Content -LiteralPath $consoleLogPath -Value $line -Encoding UTF8
 }
 
-function Invoke-QaInstallerWithEnvCleanup {
-    param(
-        [Parameter(Mandatory = $true)][string]$PhpBin,
-        [Parameter(Mandatory = $true)][string]$InstallScript,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$InstallerArgs,
-        [AllowEmptyString()][string]$DbPassword = '',
-        [Parameter(Mandatory = $true)][string]$AdminPassword
-    )
-
-    $savedDbPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
-    $savedAdmPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
-    $prevNativePref = $PSNativeCommandUseErrorActionPreference
-    try {
-        $env:ESPO_QA_DB_PASSWORD = $DbPassword
-        $env:ESPO_QA_ADMIN_PASSWORD = $AdminPassword
-        $PSNativeCommandUseErrorActionPreference = $false
-        $rawOut = @(& $PhpBin '-d' 'memory_limit=1024M' $InstallScript @InstallerArgs 2>&1)
-        $exitCode = $LASTEXITCODE
-        return [PSCustomObject]@{
-            Output   = $rawOut
-            ExitCode = $exitCode
-        }
-    }
-    finally {
-        if ($null -eq $savedDbPwd) {
-            Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue
-        }
-        else {
-            $env:ESPO_QA_DB_PASSWORD = $savedDbPwd
-        }
-        if ($null -eq $savedAdmPwd) {
-            Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
-        }
-        else {
-            $env:ESPO_QA_ADMIN_PASSWORD = $savedAdmPwd
-        }
-        $PSNativeCommandUseErrorActionPreference = $prevNativePref
-    }
-}
-
 function Get-JunitSummary {
     param([string]$JunitFile)
 
@@ -826,18 +786,12 @@ try {
         $managedIntegrationConfig = $true
     }
 
-    # Configure Windows Tester.php POSIX compatibility (see docs/WINDOWS.md)
+    # Tester.php handles Windows resets natively via robocopy.exe /MIR /MT:8 with pure-PHP FileManager fallback
     $extraPhpArgs = [System.Collections.Generic.List[string]]::new()
-    if ($toolchain.PosixTools.Available) {
-        if (-not $toolchain.PosixTools.InPath) {
-            $env:PATH = "$env:PATH;$($toolchain.PosixTools.Dir)"
-            Write-QaLog "Appended Git POSIX tools to PATH for Tester.php ($($toolchain.PosixTools.Dir))." 'DarkGray'
+    foreach ($ea in @(Get-QaPhpDisableShellExecArgs -Toolchain $toolchain)) {
+        if (-not [string]::IsNullOrWhiteSpace($ea)) {
+            $extraPhpArgs.Add($ea)
         }
-    }
-    else {
-        $extraPhpArgs.Add('-d')
-        $extraPhpArgs.Add('disable_functions=shell_exec')
-        Write-QaLog 'POSIX rm/cp not found — using -d disable_functions=shell_exec fallback for Tester.php.' 'Yellow'
     }
 
     $env:TEST_DATABASE_PLATFORM = 'Mysql'

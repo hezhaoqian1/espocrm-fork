@@ -789,6 +789,37 @@ $checks[] = [
 ];
 
 // 7b. php.ini / TLS CA Bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE / default cert locations)
+$validatePemCaBundleFile = static function (string $path): ?string {
+    if (!is_file($path) || !is_readable($path)) {
+        return 'not found or unreadable';
+    }
+
+    $size = @filesize($path);
+    if ($size === false || $size <= 0) {
+        return 'file is empty (0 bytes)';
+    }
+
+    $raw = @file_get_contents($path);
+    if (!is_string($raw) || trim($raw) === '') {
+        return 'file is empty or unreadable';
+    }
+
+    if (!str_contains($raw, '-----BEGIN CERTIFICATE-----')) {
+        return 'does not contain a PEM certificate (-----BEGIN CERTIFICATE-----)';
+    }
+
+    if (extension_loaded('openssl') && function_exists('openssl_x509_read')) {
+        if (!preg_match('/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/', $raw, $m)) {
+            return 'does not contain a complete PEM certificate block';
+        }
+        if (@openssl_x509_read($m[0]) === false) {
+            return 'contains an invalid/unparseable X.509 PEM certificate';
+        }
+    }
+
+    return null;
+};
+
 $rawOpenSslCaFile = trim((string) ini_get('openssl.cafile'));
 $rawCurlCaInfo = trim((string) ini_get('curl.cainfo'));
 $envSslCertFile = getenv('SSL_CERT_FILE');
@@ -800,17 +831,19 @@ $hasValidCurlCa = false;
 $resolvedCaSource = '';
 
 if ($rawOpenSslCaFile !== '') {
-    if (is_file($rawOpenSslCaFile) && is_readable($rawOpenSslCaFile)) {
+    $openSslErr = $validatePemCaBundleFile($rawOpenSslCaFile);
+    if ($openSslErr === null) {
         $hasValidOpenSslCa = true;
         $hasValidCurlCa = true; // PHP 8.x cURL falls back to openssl.cafile when curl.cainfo is empty
         $resolvedCaSource = "openssl.cafile={$rawOpenSslCaFile}";
     } else {
-        $caErrors[] = "openssl.cafile='{$rawOpenSslCaFile}' not found or unreadable";
+        $caErrors[] = "openssl.cafile='{$rawOpenSslCaFile}' {$openSslErr}";
     }
 }
 
 if ($rawCurlCaInfo !== '') {
-    if (is_file($rawCurlCaInfo) && is_readable($rawCurlCaInfo)) {
+    $curlErr = $validatePemCaBundleFile($rawCurlCaInfo);
+    if ($curlErr === null) {
         $hasValidCurlCa = true;
         if ($resolvedCaSource !== '') {
             $resolvedCaSource .= ", curl.cainfo={$rawCurlCaInfo}";
@@ -818,19 +851,20 @@ if ($rawCurlCaInfo !== '') {
             $resolvedCaSource = "curl.cainfo={$rawCurlCaInfo}";
         }
     } else {
-        $caErrors[] = "curl.cainfo='{$rawCurlCaInfo}' not found or unreadable";
+        $caErrors[] = "curl.cainfo='{$rawCurlCaInfo}' {$curlErr}";
     }
 }
 
 if ($rawSslCertFile !== '') {
-    if (is_file($rawSslCertFile) && is_readable($rawSslCertFile)) {
+    $envCaErr = $validatePemCaBundleFile($rawSslCertFile);
+    if ($envCaErr === null) {
         $hasValidOpenSslCa = true;
         $hasValidCurlCa = true;
         $resolvedCaSource = $resolvedCaSource !== ''
             ? "{$resolvedCaSource}, SSL_CERT_FILE={$rawSslCertFile}"
             : "SSL_CERT_FILE={$rawSslCertFile}";
     } else {
-        $caErrors[] = "SSL_CERT_FILE='{$rawSslCertFile}' not found or unreadable";
+        $caErrors[] = "SSL_CERT_FILE='{$rawSslCertFile}' {$envCaErr}";
     }
 }
 
@@ -840,7 +874,7 @@ $defaultCaFile = '';
 if (extension_loaded('openssl') && function_exists('openssl_get_cert_locations')) {
     $certLoc = openssl_get_cert_locations();
     $defaultCaFile = is_string($certLoc['default_cert_file'] ?? null) ? $certLoc['default_cert_file'] : '';
-    $defaultCaFileExists = $defaultCaFile !== '' && is_file($defaultCaFile) && is_readable($defaultCaFile);
+    $defaultCaFileExists = $defaultCaFile !== '' && $validatePemCaBundleFile($defaultCaFile) === null;
     $defaultCaDir = is_string($certLoc['default_cert_dir'] ?? null) ? $certLoc['default_cert_dir'] : '';
     if ($defaultCaDir !== '' && is_dir($defaultCaDir) && is_readable($defaultCaDir)) {
         $dirEntries = @scandir($defaultCaDir);

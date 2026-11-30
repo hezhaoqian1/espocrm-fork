@@ -651,32 +651,9 @@ else {
         -Remediation "Ensure mariadb-dump.exe or mysqldump.exe is present in $mariaBinHint (or set `$env:ESPO_MARIADB_BIN_DIR / `$env:ESPO_QA_TOOLS_ROOT)."
 }
 
-# 4. Windows Tester.php POSIX helper (rm/cp)
-if ($toolchain.PosixTools.Available) {
-    $posixNote = if ($toolchain.PosixTools.InPath) {
-        "Available in PATH ($($toolchain.PosixTools.Dir))"
-    }
-    else {
-        "Found at $($toolchain.PosixTools.Dir) (auto-appended by QA runners)"
-    }
-    Add-EnvCheck `
-        -Name 'Windows POSIX rm/cp (Tester.php)' `
-        -Category 'windows' `
-        -Status 'PASS' `
-        -Value $posixNote `
-        -Required 'Git usr\bin or disable_functions=shell_exec fallback'
-}
-else {
-    Add-EnvCheck `
-        -Name 'Windows POSIX rm/cp (Tester.php)' `
-        -Category 'windows' `
-        -Status 'WARN' `
-        -Value 'rm.exe/cp.exe not found (QA runners will pass -d disable_functions=shell_exec)' `
-        -Required 'Git usr\bin or disable_functions=shell_exec fallback' `
-        -Remediation 'Install Git for Windows (provides usr\bin\rm.exe & cp.exe) for faster build/test resets; see docs/WINDOWS.md.'
-}
-
-# 5. Directory Writability
+# 4. Directory Writability (note: on Windows, Tester.php uses robocopy.exe /MIR /MT:8
+#    with pure-PHP FileManager fallback and guards POSIX rm/cp behind DIRECTORY_SEPARATOR !== '\\',
+#    so Git usr\bin rm.exe/cp.exe is no longer required).
 $dirSpecs = @(
     @{ Label = 'data'; Path = (Join-Path $repoRoot 'data'); AllowParent = $false },
     @{ Label = 'custom/Espo/Custom'; Path = (Join-Path $repoRoot 'custom\Espo\Custom'); AllowParent = $false },

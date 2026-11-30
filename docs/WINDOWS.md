@@ -11,7 +11,7 @@
 | 操作系统与 Shell | Windows + PowerShell `>= 7.3`（`pwsh`，所有 `scripts/qa/*.ps1` 均通过 `#Requires -Version 7.3` 显式声明） |
 | 仓库版本与基线 | EspoCRM `10.1.4`（分支 `ai-lab/qa`，基线提交 `059978f78c` / `059978f78c0e30ca4a3be65a4e2fcca7144ba781`） |
 | 本机已验证后端工具链 | PHP `8.4.28` NTS Visual C++ 2022 x64（`D:\learn-data\tools\php\php.exe`）、Composer `2.11.3`（`D:\learn-data\tools\composer\composer.phar`）、MariaDB `11.4.14 LTS`（`D:\learn-data\tools\mariadb\bin\mariadbd.exe`）、**Git for Windows `git.exe`（必选，须在 `PATH` 中）** |
-| 辅助/可选前端工具链 | Git for Windows `usr\bin`（`rm.exe`/`cp.exe` 为可选加速，缺失时 QA 脚本自动降级 `-d disable_functions=shell_exec`）；**`Node.js` / `npm` / `Grunt` / `tar` 均非 QA 脚本依赖**（本机 Node `v26.13.1` / npm `11.20.0` 仅用于复现第 2–3 节前端构建陷阱） |
+| 非依赖/仅上游复现工具 | **Git `usr\bin`（`rm.exe`/`cp.exe`）、`Node.js` / `npm` / `Grunt` / `tar` 均非 `ai-lab/qa` QA 脚本依赖**（`ai-lab/qa` 的 `Tester.php` 在 Windows 下优先使用原生 `robocopy.exe /MIR /MT:8` 并直接回退纯 PHP `FileManager`，绝不调用 POSIX `rm -rf`/`cp -r` 或注入 `-d disable_functions=shell_exec`；本机 Node `v26.13.1` / npm `11.20.0` 与 `Git\usr\bin` 仅用于复现第 2–4 节上游基线陷阱） |
 | 核心原则 | **业务零侵入原则**：不修改 `Gruntfile.js`、`package.json`、`composer.json`、`application/`、`client/` 与 `.gitignore`；Windows QA 组装、环境自检、并行调度收口至 `scripts/qa/`，测试基座的 Windows 适配与隔离收口至 `tests/integration/Core/` |
 
 EspoCRM 上游构建与集成测试体系默认假设 Linux/macOS POSIX 环境。在 Windows 原生执行会先后遇到三个主要阻塞点：
@@ -295,26 +295,33 @@ try {
   - L435–437：若目标测试安装目录不存在则先创建空目录。
   - L443：调用 `$this->reset($fileManager, $latestEspoDir)`。
   - L447–452：`chdir($this->installPath)` 后检查 `file_exists('bootstrap.php')`，不存在则抛 `RuntimeException("Could not read bootstrap.php.")`。
-- **`reset()`**（L676–716，关键分支在 **L696–710**）：
+- **`reset()`**（`tests/integration/Core/Tester.php` L826–859）：
   ```php
   if ($fullReset) {
+      $this->clearInstallState();
+
+      $copySucceeded = false;
+
       if ($this->mirrorWithWindowsRobocopy($latestEspoDir, $this->installPath)) {
-          return;
-      }
-
-      if ($this->isShellEnabled()) {
-          shell_exec('rm -rf "' . $this->installPath . '"');
-          shell_exec('cp -r "' . $latestEspoDir . '" "' . $this->installPath . '"');
+          $copySucceeded = true;
+      } elseif (DIRECTORY_SEPARATOR !== '\\' && $this->isShellEnabled()) {
+          // POSIX-only: exec rm -rf + cp -r with exit-code checks
+          ...
       } else {
-          $fileManager->removeInDir($this->installPath);
-          $fileManager->copy($latestEspoDir, $this->installPath, true);
+          $removed = $fileManager->removeInDir($this->installPath);
+          $copySucceeded = $removed && $fileManager->copy($latestEspoDir, $this->installPath, true);
       }
 
-      return;
+      if (!$copySucceeded) {
+          throw new RuntimeException(
+              "Failed to reset install directory '$this->installPath' from '$latestEspoDir'."
+          );
+      }
+      ...
   }
   ```
-  > 注：上游基线（`059978f78c`）不含 `mirrorWithWindowsRobocopy()`（L697–699、L850–891），会直接进入 `isShellEnabled()` 分支并触发下方所述故障；本分支 `ai-lab/qa` 在 Windows 下优先通过 `robocopy.exe /MIR /MT:8` 完成镜像重置，仅在 `proc_open` 或 `robocopy.exe` 不可用时才回落到 `isShellEnabled()` / `FileManager` 路径。
-- **`isShellEnabled()`**（**L893–906**）：
+  > 注：上游基线（`059978f78c`）既不含 `mirrorWithWindowsRobocopy()` 也不含 `DIRECTORY_SEPARATOR !== '\\'` 保护，会直接进入 `isShellEnabled()` 分支并触发下方所述故障；本分支 `ai-lab/qa` 在 Windows 下优先通过 `robocopy.exe /MIR /MT:8` 完成镜像重置，若 `proc_open` 或 `robocopy.exe` 不可用则**直接回落到纯 PHP `FileManager`**（绝不走 POSIX `rm -rf`/`cp -r` 分支，也无需 `Git\usr\bin` 或 `-d disable_functions=shell_exec`）。
+- **`isShellEnabled()`**（`tests/integration/Core/Tester.php` **L1083–1096**）：
   ```php
   private function isShellEnabled(): bool
   {
@@ -345,8 +352,8 @@ bootstrap_exists=false
 
 ### 4.2 根因分析
 
-1. **Shell 能力误判**：Windows 下 PHP `shell_exec()` 通过 `cmd.exe /c` 执行命令并以文本模式管道读取 stdout。`cmd.exe /c "echo test"` 合法执行，PHP 收到非空字符串 `"test\n"`（5 字节，`0x746573740a`），致使 `isShellEnabled()`（L899–905）误判当前系统支持 POSIX Shell 并返回 `true`。
-2. **POSIX 命令静默失败**：若未命中 Windows 原生 `robocopy` 路径（例如上游基线或 `proc_open` 被禁用），`reset()` 会进入 L702–703，向 `cmd.exe` 下发 POSIX 命令 `rm -rf "build/test"` 与 `cp -r "build/EspoCRM-10.1.4" "build/test"`。默认 Windows `PATH` 不含 `rm`/`cp`，且 PHP `shell_exec()` 只返回 stdout、不检查退出码也不抛异常，因此这两步操作**完全静默失败**（返回值均为 `NULL`）。
+1. **Shell 能力误判**：Windows 下 PHP `shell_exec()` 通过 `cmd.exe /c` 执行命令并以文本模式管道读取 stdout。`cmd.exe /c "echo test"` 合法执行，PHP 收到非空字符串 `"test\n"`（5 字节，`0x746573740a`），致使 `isShellEnabled()`（L1083–1096）误判当前系统支持 POSIX Shell 并返回 `true`。
+2. **上游基线 POSIX 命令静默失败**：在未修改的上游基线（`059978f78c`，无 `mirrorWithWindowsRobocopy()` 与 `DIRECTORY_SEPARATOR !== '\\'` 保护）中，`reset()` 会进入 `isShellEnabled()` 分支并向 `cmd.exe` 下发 POSIX 命令 `rm -rf "build/test"` 与 `cp -r "build/EspoCRM-10.1.4" "build/test"`。默认 Windows `PATH` 不含 `rm`/`cp`，且 PHP `shell_exec()` 只返回 stdout、不检查退出码也不抛异常，因此这两步操作**完全静默失败**（返回值均为 `NULL`）。（在 `ai-lab/qa` 中，即使 `proc_open` 或 `robocopy.exe` 不可用，因 `DIRECTORY_SEPARATOR !== '\\'` 守卫也会直接落入纯 PHP `FileManager`，绝不触发该分支。）
 3. **直接后果与边界风险**：
    - **首次运行**：`build/test` 在 L436 被建为空目录，`cp -r` 未复制任何文件，L450–452 立刻抛出 `RuntimeException("Could not read bootstrap.php.")`。
    - **后续 `fullReset`**：旧 `build/test` 既未删除也未更新，后续用例静默运行在脏状态之上。
@@ -354,24 +361,24 @@ bootstrap_exists=false
 
 ### 4.3 绕法与本分支基建修复
 
-#### ① 已在 `ai-lab/qa` 落地的 Windows 原生修复（`tests/integration/Core/Tester.php` L697–699, L850–891）
+#### ① 已在 `ai-lab/qa` 落地的 Windows 原生修复（`tests/integration/Core/Tester.php` L826–859）
 
-`Tester::reset()` 在 Windows 下优先调用 `mirrorWithWindowsRobocopy()`，通过 `proc_open` 数组参数（零 Shell 转义风险，stdout/stderr 重定向至 `NUL`）执行原生多线程 `robocopy.exe /MIR /MT:8 /R:2 /W:1`（退出码 `0..7` 视为成功），既彻底规避了 `rm -rf`/`cp -r` 误判与嵌套目录风险，又将 `fullReset` 复制耗时从 MSYS2 `cp -r` 的 ~5.8s 降至 ~2.7s。
+`Tester::reset()` 在 Windows 下优先调用 `mirrorWithWindowsRobocopy()`，通过 `proc_open` 数组参数（零 Shell 转义风险，stdout/stderr 重定向至 `NUL`）执行原生多线程 `robocopy.exe /MIR /MT:8 /R:2 /W:1`（退出码 `0..7` 视为成功），既彻底规避了 `rm -rf`/`cp -r` 误判与嵌套目录风险，又将 `fullReset` 复制耗时从 MSYS2 `cp -r` 的 ~5.8s 降至 ~2.7s；同时 POSIX `rm -rf`/`cp -r` 分支已通过 `DIRECTORY_SEPARATOR !== '\\'` 严格隔离为非 Windows 专用，Windows 上 `robocopy` 不可用时**自动直接回退纯 PHP `FileManager`**（无需 `Git\usr\bin` 或 `-d disable_functions=shell_exec`，QA 脚本亦不再注入该选项或对缺少 `rm.exe`/`cp.exe` 告警）。
 
-#### ② 面向未修改上游或 `robocopy` 回退场景的双保险绕法（仍内置于 `scripts/qa/run-regression.ps1`）
+#### ② 仅面向未修改上游基线（`059978f78c`）的手工绕法（`ai-lab/qa` 无需使用）
 
-- **绕法 A（推荐，追加 `Git\usr\bin` 到当前会话 `PATH` 末尾）**：
+- **绕法 A（仅未修改上游：追加 `Git\usr\bin` 到当前会话 `PATH` 末尾）**：
   ```pwsh
   $env:PATH = "$env:PATH;C:\Program Files\Git\usr\bin"
   ```
-  - 说明：与问题 2 需要“前置”以覆盖 `System32\find.exe` 不同，Windows 原生不含 `rm.exe`/`cp.exe`，此处**追加到末尾**（对应 `run-regression.ps1` 中的 `PosixTools` 处理分支）既可让回退路径正常执行 `rm -rf`/`cp -r`，又避免遮蔽 `C:\Windows\System32\find.exe`。
-- **绕法 B（零 Git 依赖，CLI 禁用 `shell_exec` 触发纯 PHP 回退）**：
+  - 说明：与问题 2 需要“前置”以覆盖 `System32\find.exe` 不同，Windows 原生不含 `rm.exe`/`cp.exe`，此处**追加到末尾**既可让未修改上游的 `Tester.php` 正常执行 `rm -rf`/`cp -r`，又避免遮蔽 `C:\Windows\System32\find.exe`。
+- **绕法 B（仅未修改上游：零 Git 依赖，CLI 禁用 `shell_exec` 触发纯 PHP 回退）**：
   ```pwsh
-  # 手工脱离 run-regression.ps1 直跑集成测试前，需先构建 build/EspoCRM-<version> 并导出第 5.1 节的 TEST_DATABASE_* 环境变量
+  # 仅针对未修改上游 Tester.php 手工直跑集成测试；ai-lab/qa 无需此参数
   D:\learn-data\tools\php\php.exe -d disable_functions=shell_exec vendor/bin/phpunit tests/integration
   ```
-  - 说明：实测 PHP `8.4.28` 支持在 CLI 参数中传入 `-d disable_functions=shell_exec`（对应 `run-regression.ps1` 无 `Git\usr\bin` 时的兜底逻辑），令 `is_callable('shell_exec')`（L895）返回 `false`，当 `robocopy` 不可用时 `reset()`（L705–706）会走 EspoCRM 自带的跨平台纯 PHP 实现 `FileManager::removeInDir()`（`application/Espo/Core/Utils/File/Manager.php` L764）与 `FileManager::copy()`（L560）。（经 `git grep shell_exec` 核验，仓库中仅 `Tester.php` 与 CLI 交互命令 `Upgrade.php` / `IO.php` 调用 `shell_exec`，不影响集成测试核心功能。）
-- **辅助清理**：`run-regression.ps1` 在每轮集成测试前会先用 PowerShell 清理端口/PID 隔离目录 `build/test-<DbPort>-p<PID>`（或 `build/test-<DbPort>-p<PID>-w{1,2}`）与每轮 `TEST_CONFIG_PATH`（并备份/还原遗留 `tests/integration/config.php`）。若手工预置 `build/test` 并同步 `lastModifiedTime` 仅能走 L712–715 增量清理，但声明 `fullReset`（L686）的用例仍会强制进入 L696 分支，故仍需配合原生 `robocopy` 或绕法 A/B。
+  - 说明：实测 PHP `8.4.28` 支持在 CLI 参数中传入 `-d disable_functions=shell_exec`，令未修改上游 `is_callable('shell_exec')` 返回 `false`，从而走 EspoCRM 自带的跨平台纯 PHP 实现 `FileManager::removeInDir()` 与 `FileManager::copy()`。
+- **辅助清理**：`run-regression.ps1` 在每轮集成测试前会先用 PowerShell 清理端口/PID 隔离目录 `build/test-<DbPort>-p<PID>`（或 `build/test-<DbPort>-p<PID>-w{1,2}`）与每轮 `TEST_CONFIG_PATH`（并备份/还原遗留 `tests/integration/config.php`）。若手工预置 `build/test` 并同步 `lastModifiedTime` 仅能走增量清理，但声明 `fullReset` 的用例仍会强制进入全量重置分支，故在 `ai-lab/qa` 中由原生 `robocopy` + `FileManager` 自动保障。
 
 ### 4.4 验证方式
 
@@ -506,7 +513,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   - `date.timezone = UTC`（与 `application/Espo/Resources/defaults/config.php` L58 `'timeZone' => 'UTC'` 对齐，避免时区敏感用例受宿主机本地时区影响）
   - `memory_limit = 1024M`（`systemConfig.php` L298 应用推荐为 `256M`，但 PHPStan Level 8 扫描 `application/` 及批量 PHPUnit 集成测试易触及 256M 上限，QA 环境建议 `1024M`）
   - `post_max_size >= 20M`、`upload_max_filesize >= 20M`（`systemConfig.php` L299–300；本机配置为 `50M`），`max_execution_time = 180`、`max_input_time = 180`（L296–297）
-  - **Windows TLS CA 根证书包（必选）**：官方 Windows PHP 8.4 zip 默认不附带 `C:\Program Files\Common Files\SSL\cert.pem`（`is_file(openssl_get_cert_locations()['default_cert_file']) === false`），未配置时 `composer install` 访问 Packagist 及任何 HTTPS `curl_exec()` 均会因 TLS 校验失败报错。请下载 Mozilla CA 证书包 `cacert.pem`（`https://curl.se/ca/cacert.pem`）至 `<php-dir>/extras/ssl/cacert.pem`，并在 `php.ini` 中显式配置（`scripts/qa/check-env.php` 的 `PHP TLS CA Bundle` 检查会主动拦截缺失或路径无效配置）：
+  - **Windows TLS CA 根证书包（必选）**：官方 Windows PHP 8.4 zip 默认不附带 `C:\Program Files\Common Files\SSL\cert.pem`（`is_file(openssl_get_cert_locations()['default_cert_file']) === false`），未配置时 `composer install` 访问 Packagist 及任何 HTTPS `curl_exec()` 均会因 TLS 校验失败报错。请下载 Mozilla CA 证书包 `cacert.pem`（`https://curl.se/ca/cacert.pem`）至 `<php-dir>/extras/ssl/cacert.pem`，并在 `php.ini` 中显式配置（`scripts/qa/check-env.php` 的 `PHP TLS CA Bundle` 检查会校验文件存在、非空且包含可被 `openssl_x509_read()` 解析的有效 PEM X.509 证书，主动拦截缺失、0 字节、HTML 错误页或损坏 PEM）：
     ```ini
     curl.cainfo = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
     openssl.cafile = "D:/learn-data/tools/php/extras/ssl/cacert.pem"

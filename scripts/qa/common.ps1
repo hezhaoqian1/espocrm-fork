@@ -461,16 +461,51 @@ function Get-QaPhpDisableShellExecArgs {
         [Parameter(Mandatory = $true)]$Toolchain
     )
 
-    if (
-        $null -ne $Toolchain -and
-        $Toolchain.PSObject.Properties['PosixTools'] -and
-        $null -ne $Toolchain.PosixTools -and
-        $Toolchain.PosixTools.Available
-    ) {
-        return @()
-    }
+    # On Windows, tests/integration/Core/Tester.php guards POSIX rm/cp behind
+    # DIRECTORY_SEPARATOR !== '\\' and falls back directly from robocopy.exe to
+    # pure-PHP FileManager without calling shell_exec(), so injecting
+    # -d disable_functions=shell_exec is no longer required.
+    return @()
+}
 
-    return @('-d', 'disable_functions=shell_exec')
+function Invoke-QaInstallerWithEnvCleanup {
+    param(
+        [Parameter(Mandatory = $true)][string]$PhpBin,
+        [Parameter(Mandatory = $true)][string]$InstallScript,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$InstallerArgs,
+        [AllowEmptyString()][string]$DbPassword = '',
+        [Parameter(Mandatory = $true)][string]$AdminPassword
+    )
+
+    $savedDbPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
+    $savedAdmPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $env:ESPO_QA_DB_PASSWORD = $DbPassword
+        $env:ESPO_QA_ADMIN_PASSWORD = $AdminPassword
+        $PSNativeCommandUseErrorActionPreference = $false
+        $rawOut = @(& $PhpBin '-d' 'memory_limit=1024M' $InstallScript @InstallerArgs 2>&1)
+        $exitCode = $LASTEXITCODE
+        return [PSCustomObject]@{
+            Output   = $rawOut
+            ExitCode = $exitCode
+        }
+    }
+    finally {
+        if ($null -eq $savedDbPwd) {
+            Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:ESPO_QA_DB_PASSWORD = $savedDbPwd
+        }
+        if ($null -eq $savedAdmPwd) {
+            Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:ESPO_QA_ADMIN_PASSWORD = $savedAdmPwd
+        }
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
 }
 
 function Invoke-QaComposer {

@@ -817,34 +817,23 @@ try {
         $smokeDirCreated = $true
         Invoke-QaRobocopy -SourceDir $packageDir -DestinationDir $smokeDir -Mirror
 
-        $installProcessArgs = @(
-            '-d', 'memory_limit=1024M',
-            $installScript,
-            "--target-dir=$smokeDir",
-            "--db-host=$effectiveDbHost",
-            "--db-port=$DbPort",
-            "--db-name=$InstallDbName",
-            "--db-user=$DbUser",
-            "--site-url=$effectiveBaseUrl",
-            "--admin-user=$AdminUser",
-            '--timezone=UTC'
-        )
-
-        # Pass credentials exclusively via environment variables (never CLI arguments).
-        $env:ESPO_QA_DB_PASSWORD = $DbPassword
-        $env:ESPO_QA_ADMIN_PASSWORD = $AdminPassword
-
-        $prevNativePref = $PSNativeCommandUseErrorActionPreference
-        try {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $installRaw = @(& $toolchain.PhpBin @installProcessArgs 2>&1)
-            $installExit = $LASTEXITCODE
-        }
-        finally {
-            $PSNativeCommandUseErrorActionPreference = $prevNativePref
-            Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue
-            Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
-        }
+        $installCall = Invoke-QaInstallerWithEnvCleanup `
+            -PhpBin $toolchain.PhpBin `
+            -InstallScript $installScript `
+            -InstallerArgs @(
+                "--target-dir=$smokeDir",
+                "--db-host=$effectiveDbHost",
+                "--db-port=$DbPort",
+                "--db-name=$InstallDbName",
+                "--db-user=$DbUser",
+                "--site-url=$effectiveBaseUrl",
+                "--admin-user=$AdminUser",
+                '--timezone=UTC'
+            ) `
+            -DbPassword $DbPassword `
+            -AdminPassword $AdminPassword
+        $installRaw = @($installCall.Output)
+        $installExit = [int]$installCall.ExitCode
 
         $installStdout = (@($installRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
         $installStderr = (@($installRaw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()

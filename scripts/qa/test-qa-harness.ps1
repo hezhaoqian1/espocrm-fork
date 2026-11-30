@@ -26,6 +26,8 @@
       T29 (W11-1):      http-smoke.ps1 own-level ACL controls, run-scoped names & non-silent external cleanup
       T30 (W11-2):      verify-repro.ps1 application/install/bootstrap overlay + dirty scrub & verify-change.ps1 phpunit.xml/install sync
       T31 (W13-1):      Tester.php zero config.php credential leak, post-copy freshness & per-installPath .qa-install-state.json scoping
+      T32 (W14-1/W15):  check-env.php validates PHP TLS CA bundle (missing, 0-byte, non-PEM, corrupt PEM, valid X.509 PEM & default)
+      T33 (W15-1):      verify-change.ps1 Check-3 branch-only TargetRef integration test discovery & export routing
 #>
 [CmdletBinding()]
 param(
@@ -412,6 +414,37 @@ try {
             Changed = @('application/Espo/Controllers/Note.php')
             MustContain = @('Note\AclTest.php', 'Stream\RecordTest.php', 'AclPermissionRegressionTest.php')
             MustDetectBugs = @('BUG-47-note-export-list-and-portal-acl-bypass')
+        },
+        @{
+            Changed = @('application/Espo/Hooks/Attachment/RemoveFile.php')
+            MustContain = @('Attachment\RemoveDuplicateTest.php', 'AttachmentAndSettingsSecurityRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Controllers/UserSecurity.php')
+            MustContain = @('UserSecurity\RevokeAuthenticationTokensTest.php', 'User\AclAdminTest.php', 'Password\RecoveryTest.php', 'Tools\OAuthServer\RevokeServiceTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-30-user-security-skips-admin-password-and-superadmin-2fa')
+        },
+        @{
+            Changed = @('application/Espo/Controllers/TwoFactorEmail.php')
+            MustContain = @('UserSecurity\RevokeAuthenticationTokensTest.php', 'User\AclAdminTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-30-user-security-skips-admin-password-and-superadmin-2fa')
+        },
+        @{
+            Changed = @('application/Espo/Services/ExternalAccount.php')
+            MustContain = @('User\AclAdminTest.php', 'Settings\AccessTest.php', 'Tools\OAuthServer\RevokeServiceTest.php', 'AttachmentAndSettingsSecurityRegressionTest.php', 'AclPermissionRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Tools/ExternalAccount/Service.php')
+            MustContain = @('User\AclAdminTest.php', 'Settings\AccessTest.php', 'AttachmentAndSettingsSecurityRegressionTest.php', 'AclPermissionRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Services/Integration.php')
+            MustContain = @('User\AclAdminTest.php', 'Settings\AccessTest.php', 'AttachmentAndSettingsSecurityRegressionTest.php', 'AclPermissionRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Modules/Crm/Tools/MassEmail/SendingProcessor.php')
+            MustContain = @('Email\EmailEntityTest.php', 'Stream\RecordTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-24-mass-email-acl-bypass-and-forbidden-field-exfil')
         }
     )
 
@@ -2368,8 +2401,9 @@ catch {
 }
 
 # ---------------------------------------------------------------------------
-# T26 (W9-8 / W14-5): Runtime execution of verify-change.ps1 Invoke-VcLiveBugReproOnPackage
-# & run-regression.ps1 Invoke-QaInstallerWithEnvCleanup (replaces static regex checks)
+# T26 (W9-8 / W14-5 / W15-3,5): Runtime execution of verify-change.ps1 Invoke-VcLiveBugReproOnPackage,
+# shared common.ps1 Invoke-QaInstallerWithEnvCleanup (used by BOTH run-regression.ps1 & http-smoke.ps1),
+# and Windows Tester.php zero-shell_exec-hack contract
 # ---------------------------------------------------------------------------
 try {
     $t26Dir = Join-Path $tmpRoot ("qa-harness-t26-" + [guid]::NewGuid().ToString('N'))
@@ -2377,11 +2411,15 @@ try {
     try {
         $vcPathT26 = Join-Path $PSScriptRoot 'verify-change.ps1'
         $rrPathT26 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $hsPathT26 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $cmPathT26 = Join-Path $PSScriptRoot 'common.ps1'
+        $cePathT26 = Join-Path $PSScriptRoot 'check-env.ps1'
         $pwshExeT26 = (Get-Process -Id $PID).Path
         $vcSrcT26 = Get-Content -LiteralPath $vcPathT26 -Raw -Encoding UTF8
         $vcLiveFn = Get-AstFunctionDefinition -ScriptPath $vcPathT26 -FunctionName 'Invoke-VcLiveBugReproOnPackage'
         $vcStateFn = Get-AstFunctionDefinition -ScriptPath $vcPathT26 -FunctionName 'Get-VcLiveReproRunnerState'
-        $rrInstallFn = Get-AstFunctionDefinition -ScriptPath $rrPathT26 -FunctionName 'Invoke-QaInstallerWithEnvCleanup'
+        $cmInstallFn = Get-AstFunctionDefinition -ScriptPath $cmPathT26 -FunctionName 'Invoke-QaInstallerWithEnvCleanup'
+        $rrDupInstallFn = Get-AstFunctionDefinition -ScriptPath $rrPathT26 -FunctionName 'Invoke-QaInstallerWithEnvCleanup'
 
         # 1. Runtime execution of Invoke-VcLiveBugReproOnPackage + Get-VcLiveReproRunnerState
         $vcStateBehOk = $false
@@ -2468,9 +2506,13 @@ Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
         $vcPropagatesExit = $vcRuntimeExitOk -and $vcEnvRestoredOk -and $vcStateBehOk `
             -and ($vcSrcT26 -match 'Get-VcLiveReproRunnerState') -and ($vcSrcT26 -match 'liveBaseError') -and ($vcSrcT26 -match 'liveTargetError')
 
-        # 2. Runtime execution of run-regression.ps1 Invoke-QaInstallerWithEnvCleanup (success + throwing failure)
+        # 2. Runtime execution of shared common.ps1 Invoke-QaInstallerWithEnvCleanup (success + throwing failure)
+        #    and AST verification that BOTH run-regression.ps1 & http-smoke.ps1 delegate to it (no direct env clobber)
         $installCleanupOk = $false
-        if ($null -ne $rrInstallFn) {
+        $hsCallsHelper = $false
+        $rrCallsHelper = $false
+        $noDirectEnvWrite = $false
+        if ($null -ne $cmInstallFn -and $null -eq $rrDupInstallFn) {
             $stubInstPhp = Join-Path $t26Dir 'stub-install.php'
             @'
 <?php
@@ -2484,7 +2526,7 @@ exit(0);
             $rrHelperCode = @"
 Set-StrictMode -Version Latest
 `$ErrorActionPreference = 'Stop'
-$($rrInstallFn.Extent.Text)
+$($cmInstallFn.Extent.Text)
 
 # Case A: Normal run restores prior Process env values (db='orig-db', adm=unset)
 `$env:ESPO_QA_DB_PASSWORD = 'orig-db'
@@ -2519,30 +2561,44 @@ catch {
             [System.IO.File]::WriteAllText($psRrRunner, $rrHelperCode, [System.Text.UTF8Encoding]::new($false))
             $rawRr26 = (@(& $pwshExeT26 -NoProfile -File $psRrRunner 2>&1) -join "`n").Trim()
             $rrAst26 = Parse-PowerShellAst -ScriptPath $rrPathT26
+            $hsAst26 = Parse-PowerShellAst -ScriptPath $hsPathT26
             $rrCallsHelper = @($rrAst26.FindAll({
                 param($n)
                 $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-QaInstallerWithEnvCleanup'
             }, $true)).Count -ge 1
+            $hsCallsHelper = @($hsAst26.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-QaInstallerWithEnvCleanup'
+            }, $true)).Count -ge 1
+            $hsSrc26 = Get-Content -LiteralPath $hsPathT26 -Raw -Encoding UTF8
+            $rrSrc26 = Get-Content -LiteralPath $rrPathT26 -Raw -Encoding UTF8
+            $noDirectEnvWrite = ($hsSrc26 -notmatch '\$env:ESPO_QA_(DB|ADMIN)_PASSWORD\s*=') -and ($rrSrc26 -notmatch '\$env:ESPO_QA_(DB|ADMIN)_PASSWORD\s*=')
             if ($LASTEXITCODE -eq 0 -and $rawRr26.IndexOf('{') -ge 0) {
                 $rrRes = $rawRr26.Substring($rawRr26.IndexOf('{')) | ConvertFrom-Json
-                $installCleanupOk = $rrCallsHelper -and [bool]$rrRes.okExit -and [bool]$rrRes.seenBoth -and [bool]$rrRes.restoredOk -and [bool]$rrRes.threwBadBin -and [bool]$rrRes.restoredFail
+                $installCleanupOk = $rrCallsHelper -and $hsCallsHelper -and $noDirectEnvWrite -and [bool]$rrRes.okExit -and [bool]$rrRes.seenBoth -and [bool]$rrRes.restoredOk -and [bool]$rrRes.threwBadBin -and [bool]$rrRes.restoredFail
             }
         }
 
-        $ok = $vcPropagatesExit -and $installCleanupOk
+        # 3. Wave-15 Finding 3: No obsolete Windows POSIX rm/cp warning or -d disable_functions=shell_exec injection
+        $noShellHackArgs = @(Get-QaPhpDisableShellExecArgs -Toolchain ([PSCustomObject]@{ PosixTools = [PSCustomObject]@{ Available = $false; InPath = $false; Dir = '' } }))
+        $ceSrc26 = Get-Content -LiteralPath $cePathT26 -Raw -Encoding UTF8
+        $rrSrcNoHack = Get-Content -LiteralPath $rrPathT26 -Raw -Encoding UTF8
+        $winPosixDriftFixed = ($noShellHackArgs.Count -eq 0) -and ($ceSrc26 -notmatch 'Windows POSIX rm/cp') -and ($rrSrcNoHack -notmatch 'disable_functions=shell_exec')
+
+        $ok = $vcPropagatesExit -and $installCleanupOk -and $winPosixDriftFixed
         $envDbg = if ($null -ne $vcRes) { "db=$($vcRes.seenDbPwd)/adm=$($vcRes.seenAdmPwd)/rest=$($vcRes.envRestored)" } else { "rawErr" }
         Add-HarnessTestResult `
             -Id 'T26-W9-8' `
-            -Name 'verify-change.ps1 live-repro exit/error propagation & run-regression.ps1 credential cleanup (runtime)' `
+            -Name 'verify-change.ps1 live-repro exit propagation, shared common.ps1 installer env cleanup & zero Windows shell_exec hack' `
             -Passed $ok `
-            -Detail "vcPropagatesExit=$vcPropagatesExit(runExit=$vcRuntimeExitOk,env=$vcEnvRestoredOk[$envDbg],state=$vcStateBehOk), installCleanupOk=$installCleanupOk"
+            -Detail "vcPropagatesExit=$vcPropagatesExit(runExit=$vcRuntimeExitOk,env=$vcEnvRestoredOk[$envDbg],state=$vcStateBehOk), installCleanupOk=$installCleanupOk(inCommon=$($null -ne $cmInstallFn),rr=$rrCallsHelper,hs=$hsCallsHelper,noDirect=$noDirectEnvWrite), winPosixDriftFixed=$winPosixDriftFixed(args=$($noShellHackArgs.Count))"
     }
     finally {
         Remove-Item -LiteralPath $t26Dir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 catch {
-    Add-HarnessTestResult -Id 'T26-W9-8' -Name 'verify-change.ps1 live-repro exit/error propagation & run-regression.ps1 credential cleanup (runtime)' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T26-W9-8' -Name 'verify-change.ps1 live-repro exit propagation, shared common.ps1 installer env cleanup & zero Windows shell_exec hack' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------
@@ -3672,11 +3728,70 @@ try {
         $caCheckBadEnvCa = @($objBadEnvCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
         $badEnvCaFails = ($codeBadEnvCa -ne 0) -and ($null -ne $caCheckBadEnvCa) -and ($caCheckBadEnvCa.status -eq 'FAIL')
 
-        # Case C3: Valid readable SSL_CERT_FILE with empty php.ini directives -> MUST PASS
-        $tmpCaFile32 = Join-Path $tmpRoot ("qa-harness-t32-ca-" + [guid]::NewGuid().ToString('N') + '.pem')
-        Set-Content -LiteralPath $tmpCaFile32 -Value "-----BEGIN CERTIFICATE-----`nMIIB`n-----END CERTIFICATE-----`n" -Encoding Ascii
+        # Cases C0a/C0b/C0c (W15 Finding 4): 0-byte, non-PEM HTML page, and corrupt fake PEM MUST ALL FAIL!
+        $t32TmpDir = Join-Path $tmpRoot ("qa-harness-t32-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $t32TmpDir -Force | Out-Null
+        $emptyCaFails = $false
+        $htmlCaFails = $false
+        $corruptPemFails = $false
+        $goodEnvCaPasses = $false
         try {
-            $env:SSL_CERT_FILE = $tmpCaFile32
+            $emptyCaPath = Join-Path $t32TmpDir 'empty.pem'
+            [System.IO.File]::WriteAllBytes($emptyCaPath, [byte[]]@())
+            Remove-Item Env:SSL_CERT_FILE -ErrorAction SilentlyContinue
+            $rawEmptyCa = (@(& $toolchain.PhpBin -d "openssl.cafile=$emptyCaPath" -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $codeEmptyCa = $LASTEXITCODE
+            $objEmptyCa = $rawEmptyCa.Substring($rawEmptyCa.IndexOf('{')) | ConvertFrom-Json
+            $chkEmptyCa = @($objEmptyCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+            $emptyCaFails = ($codeEmptyCa -ne 0) -and ($null -ne $chkEmptyCa) -and ($chkEmptyCa.status -eq 'FAIL')
+
+            $htmlCaPath = Join-Path $t32TmpDir 'error.html'
+            [System.IO.File]::WriteAllText($htmlCaPath, "<!DOCTYPE html><html><body>404 Not Found</body></html>`n", [System.Text.UTF8Encoding]::new($false))
+            # Keep default valid openssl.cafile so Case C0b isolates curl.cainfo rejection specifically
+            $rawHtmlCa = (@(& $toolchain.PhpBin -d "curl.cainfo=$htmlCaPath" $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $codeHtmlCa = $LASTEXITCODE
+            $objHtmlCa = $rawHtmlCa.Substring($rawHtmlCa.IndexOf('{')) | ConvertFrom-Json
+            $chkHtmlCa = @($objHtmlCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+            $htmlCaFails = ($codeHtmlCa -ne 0) -and ($null -ne $chkHtmlCa) -and ($chkHtmlCa.status -eq 'FAIL') -and ($chkHtmlCa.value -match 'curl\.cainfo=')
+
+            $corruptPemPath = Join-Path $t32TmpDir 'corrupt.pem'
+            [System.IO.File]::WriteAllText($corruptPemPath, "-----BEGIN CERTIFICATE-----`nMIIB`n-----END CERTIFICATE-----`n", [System.Text.UTF8Encoding]::new($false))
+            $env:SSL_CERT_FILE = $corruptPemPath
+            $rawCorruptCa = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $codeCorruptCa = $LASTEXITCODE
+            $objCorruptCa = $rawCorruptCa.Substring($rawCorruptCa.IndexOf('{')) | ConvertFrom-Json
+            $chkCorruptCa = @($objCorruptCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+            $corruptPemFails = ($codeCorruptCa -ne 0) -and ($null -ne $chkCorruptCa) -and ($chkCorruptCa.status -eq 'FAIL')
+
+            # Case C3: Valid parseable X.509 PEM certificate via SSL_CERT_FILE with empty php.ini directives -> MUST PASS
+            $validPemPath = Join-Path $t32TmpDir 'valid-x509.pem'
+            $extractCode = @'
+$candidates = [
+    trim((string) ini_get('openssl.cafile')),
+    trim((string) ini_get('curl.cainfo')),
+    trim((string) ($argv[1] ?? '')),
+    (string) (openssl_get_cert_locations()['default_cert_file'] ?? ''),
+];
+foreach ($candidates as $c) {
+    if ($c !== '' && is_file($c) && is_readable($c)) {
+        $raw = (string) file_get_contents($c);
+        if (preg_match('/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/', $raw, $m)) {
+            if (@openssl_x509_read($m[0]) !== false) {
+                echo $m[0] . "\n";
+                exit(0);
+            }
+        }
+    }
+}
+exit(1);
+'@
+            $prevCaArg = if ($null -ne $prevSslCertFile) { $prevSslCertFile } else { '' }
+            $realCertPem = (@(& $toolchain.PhpBin -r $extractCode -- $prevCaArg 2>&1) -join "`n").Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($realCertPem)) {
+                throw 'Could not extract a real parseable X.509 PEM certificate from local PHP TLS CA bundle for T32 Case C3.'
+            }
+            [System.IO.File]::WriteAllText($validPemPath, "$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
+            $env:SSL_CERT_FILE = $validPemPath
             $rawGoodEnvCa = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
             $codeGoodEnvCa = $LASTEXITCODE
             $objGoodEnvCa = $rawGoodEnvCa.Substring($rawGoodEnvCa.IndexOf('{')) | ConvertFrom-Json
@@ -3685,7 +3800,7 @@ try {
                 -and ($caCheckGoodEnvCa.value -match 'SSL_CERT_FILE=')
         }
         finally {
-            Remove-Item -LiteralPath $tmpCaFile32 -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $t32TmpDir -Recurse -Force -ErrorAction SilentlyContinue
         }
 
         # Restore original SSL_CERT_FILE BEFORE running Case D so hosts configured via SSL_CERT_FILE pass faithfully.
@@ -3703,12 +3818,12 @@ try {
         $caCheckDefault = @($objDefault.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
         $defaultPasses = ($codeDefault -eq 0) -and ($null -ne $caCheckDefault) -and ($caCheckDefault.status -eq 'PASS')
 
-        $ok = $missingFails -and $badOpenSslFails -and $badCurlFails -and $badEnvCaFails -and $goodEnvCaPasses -and $defaultPasses
+        $ok = $missingFails -and $badOpenSslFails -and $badCurlFails -and $badEnvCaFails -and $emptyCaFails -and $htmlCaFails -and $corruptPemFails -and $goodEnvCaPasses -and $defaultPasses
         Add-HarnessTestResult `
             -Id 'T32-W14-1' `
-            -Name 'check-env.php validates PHP TLS CA bundle (missing, broken openssl.cafile/curl.cainfo/SSL_CERT_FILE, valid SSL_CERT_FILE & default)' `
+            -Name 'check-env.php validates PHP TLS CA bundle (missing, broken, 0-byte, non-PEM, corrupt PEM, valid X.509 PEM & default)' `
             -Passed $ok `
-            -Detail "missingFails=$missingFails(exit=$codeMissing,st=$(if ($caCheckMissing) { $caCheckMissing.status } else { 'ABSENT' })), badOpenSslFails=$badOpenSslFails, badCurlFails=$badCurlFails, envCa(bad=$badEnvCaFails,good=$goodEnvCaPasses), defaultPasses=$defaultPasses"
+            -Detail "missingFails=$missingFails(exit=$codeMissing,st=$(if ($caCheckMissing) { $caCheckMissing.status } else { 'ABSENT' })), badOpenSsl=$badOpenSslFails, badCurl=$badCurlFails, badEnv=$badEnvCaFails, contentReject(empty=$emptyCaFails,html=$htmlCaFails,corruptPem=$corruptPemFails), validX509Env=$goodEnvCaPasses, defaultPasses=$defaultPasses"
     }
     finally {
         if ($null -eq $prevSslCertFile) {
@@ -3721,7 +3836,117 @@ try {
     }
 }
 catch {
-    Add-HarnessTestResult -Id 'T32-W14-1' -Name 'check-env.php validates PHP TLS CA bundle (missing, broken openssl.cafile/curl.cainfo, and valid default)' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T32-W14-1' -Name 'check-env.php validates PHP TLS CA bundle (missing, broken, 0-byte, non-PEM, corrupt PEM, valid X.509 PEM & default)' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T33 (W15-1): verify-change.ps1 Check-3 discovers & exports branch-only TargetRef integration tests
+# ---------------------------------------------------------------------------
+try {
+    $vcPath33 = Join-Path $PSScriptRoot 'verify-change.ps1'
+    $fnResolve33 = Get-AstFunctionDefinition -ScriptPath $vcPath33 -FunctionName 'Resolve-VcImpactMapping'
+    $fnSelect33 = Get-AstFunctionDefinition -ScriptPath $vcPath33 -FunctionName 'Select-VcCheck3IntegrationFiles'
+    if ($null -eq $fnResolve33 -or $null -eq $fnSelect33) {
+        throw 'Required verify-change.ps1 Check-3 functions not found.'
+    }
+    Invoke-Expression $fnResolve33.Extent.Text
+    Invoke-Expression $fnSelect33.Extent.Text
+
+    $branchOnlyPaths = @(
+        'tests/integration/Espo/UserSecurity/UserSecurityHardeningTest.php',
+        'tests/integration/Espo/User/PreferencesTest.php',
+        'tests/integration/Espo/Tools/Pdf/PdfAclHardeningTest.php',
+        'tests/integration/Espo/Modules/Crm/MassEmailAndFollowersAclTest.php',
+        'tests/integration/Espo/BrandNewModule/BrandNewTest.php'
+    )
+    $imp33 = Resolve-VcImpactMapping `
+        -ChangedAppFiles @(
+            'application/Espo/Tools/UserSecurity/Service.php',
+            'application/Espo/Tools/App/PreferencesService.php',
+            'application/Espo/Tools/Pdf/Service.php',
+            'application/Espo/Modules/Crm/Tools/MassEmail/SendingProcessor.php'
+        ) `
+        -ChangedTestFiles @() `
+        -ExtraModuleNames @() `
+        -RepoRootPath $repoRoot `
+        -TargetIntegrationRelPaths $branchOnlyPaths
+
+    $mappedRel33 = @($imp33.Files | ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_).Replace('\', '/') })
+    $foundUserSec = $mappedRel33 -contains 'tests/integration/Espo/UserSecurity/UserSecurityHardeningTest.php'
+    $foundPrefs = $mappedRel33 -contains 'tests/integration/Espo/User/PreferencesTest.php'
+    $foundPdf = $mappedRel33 -contains 'tests/integration/Espo/Tools/Pdf/PdfAclHardeningTest.php'
+    $foundMassEmail = $mappedRel33 -contains 'tests/integration/Espo/Modules/Crm/MassEmailAndFollowersAclTest.php'
+    $excludedUnrelated = $mappedRel33 -notcontains 'tests/integration/Espo/BrandNewModule/BrandNewTest.php'
+    $targetOnlyPropOk = ($imp33.TargetOnlyRelPaths -contains 'tests/integration/Espo/UserSecurity/UserSecurityHardeningTest.php') `
+        -and ($imp33.TargetOnlyRelPaths -contains 'tests/integration/Espo/User/PreferencesTest.php') `
+        -and ($imp33.TargetOnlyRelPaths -contains 'tests/integration/Espo/Tools/Pdf/PdfAclHardeningTest.php') `
+        -and ($imp33.TargetOnlyRelPaths -contains 'tests/integration/Espo/Modules/Crm/MassEmailAndFollowersAclTest.php') `
+        -and ($imp33.TargetOnlyRelPaths -notcontains 'tests/integration/Espo/BrandNewModule/BrandNewTest.php')
+
+    # Pass EMPTY -HeadToTargetModifiedRelPaths so -TargetOnlyRelPaths drives ExportRelPaths unshadowed,
+    # and include a duplicate entry in -ImpactFiles to verify deduplication.
+    $dupImpact33 = @($imp33.Files) + @((Join-Path $repoRoot 'tests\integration\Espo\UserSecurity\UserSecurityHardeningTest.php'))
+    $sel33 = Select-VcCheck3IntegrationFiles `
+        -ImpactFiles $dupImpact33 `
+        -RepoRootPath $repoRoot `
+        -AlreadyRunRelPaths @('tests/integration/Espo/User/PreferencesTest.php') `
+        -NeedsTargetOverlay $true `
+        -HeadToTargetModifiedRelPaths @() `
+        -HeadToTargetDeletedRelPaths @() `
+        -TargetOnlyRelPaths @($imp33.TargetOnlyRelPaths)
+
+    $expUserSec = (@($sel33.ExportRelPaths | Where-Object { $_ -eq 'tests/integration/Espo/UserSecurity/UserSecurityHardeningTest.php' }).Count -eq 1)
+    $expPdf = $sel33.ExportRelPaths -contains 'tests/integration/Espo/Tools/Pdf/PdfAclHardeningTest.php'
+    $expMassEmail = $sel33.ExportRelPaths -contains 'tests/integration/Espo/Modules/Crm/MassEmailAndFollowersAclTest.php'
+    $alreadyExcluded = ($sel33.ExportRelPaths -notcontains 'tests/integration/Espo/User/PreferencesTest.php') -and ($sel33.LocalFiles -notcontains (Join-Path $repoRoot 'tests\integration\Espo\User\PreferencesTest.php'))
+    $notInLocal = ($sel33.LocalFiles -notcontains (Join-Path $repoRoot 'tests\integration\Espo\UserSecurity\UserSecurityHardeningTest.php'))
+
+    # When NeedsTargetOverlay is $false, nonexistent TargetOnlyRelPaths MUST NOT leak into LocalFiles or ExportRelPaths!
+    $selNoOverlay33 = Select-VcCheck3IntegrationFiles `
+        -ImpactFiles @($imp33.Files) `
+        -RepoRootPath $repoRoot `
+        -AlreadyRunRelPaths @() `
+        -NeedsTargetOverlay $false `
+        -HeadToTargetModifiedRelPaths @() `
+        -HeadToTargetDeletedRelPaths @() `
+        -TargetOnlyRelPaths @($imp33.TargetOnlyRelPaths)
+    $noOverlayNoLeak = ($selNoOverlay33.ExportRelPaths.Count -eq 0) `
+        -and ($selNoOverlay33.LocalFiles -notcontains (Join-Path $repoRoot 'tests\integration\Espo\UserSecurity\UserSecurityHardeningTest.php')) `
+        -and ($selNoOverlay33.LocalFiles -notcontains (Join-Path $repoRoot 'tests\integration\Espo\Tools\Pdf\PdfAclHardeningTest.php'))
+
+    # Verify no $addDirFiles prefix collision: Preferences maps 'User/' but must NOT pull in 'UserSecurity/'!
+    $impPrefix33 = Resolve-VcImpactMapping `
+        -ChangedAppFiles @('application/Espo/Tools/App/PreferencesService.php') `
+        -ChangedTestFiles @() `
+        -ExtraModuleNames @() `
+        -RepoRootPath $repoRoot `
+        -TargetIntegrationRelPaths $branchOnlyPaths
+    $prefixRel33 = @($impPrefix33.Files | ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_).Replace('\', '/') })
+    $noPrefixCollision = ($prefixRel33 -contains 'tests/integration/Espo/User/PreferencesTest.php') `
+        -and ($prefixRel33 -notcontains 'tests/integration/Espo/UserSecurity/UserSecurityHardeningTest.php')
+
+    # ExtraModules against a branch-only directory (including leading slash normalization) must also succeed
+    $impExtra33 = Resolve-VcImpactMapping `
+        -ChangedAppFiles @() `
+        -ChangedTestFiles @() `
+        -ExtraModuleNames @('/BrandNewModule/') `
+        -RepoRootPath $repoRoot `
+        -TargetIntegrationRelPaths $branchOnlyPaths
+    $extraMappedOk = (@($impExtra33.Files | ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_).Replace('\', '/') }) -contains 'tests/integration/Espo/BrandNewModule/BrandNewTest.php')
+
+    $vcSrc33 = Get-Content -LiteralPath $vcPath33 -Raw -Encoding UTF8
+    $wiredLsTree = ($vcSrc33 -match 'ls-tree') -and ($vcSrc33 -match '-TargetIntegrationRelPaths') -and ($vcSrc33 -match '-TargetOnlyRelPaths')
+
+    $ok33 = $foundUserSec -and $foundPrefs -and $foundPdf -and $foundMassEmail -and $excludedUnrelated -and $targetOnlyPropOk `
+        -and $expUserSec -and $expPdf -and $expMassEmail -and $alreadyExcluded -and $notInLocal -and $noOverlayNoLeak -and $noPrefixCollision -and $extraMappedOk -and $wiredLsTree
+    Add-HarnessTestResult `
+        -Id 'T33-W15-1' `
+        -Name 'verify-change.ps1 Check-3 discovers & exports branch-only TargetRef integration tests' `
+        -Passed $ok33 `
+        -Detail "discovered(userSec=$foundUserSec,prefs=$foundPrefs,pdf=$foundPdf,massEmail=$foundMassEmail,noUnrelated=$excludedUnrelated,prop=$targetOnlyPropOk), exportedUnshadowed(userSec=$expUserSec,pdf=$expPdf,massEmail=$expMassEmail,alreadyExcl=$alreadyExcluded,notLocal=$notInLocal), noOverlayLeak=$noOverlayNoLeak, noPrefixColl=$noPrefixCollision, extraBranchDir=$extraMappedOk, wiredLsTree=$wiredLsTree"
+}
+catch {
+    Add-HarnessTestResult -Id 'T33-W15-1' -Name 'verify-change.ps1 Check-3 discovers & exports branch-only TargetRef integration tests' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

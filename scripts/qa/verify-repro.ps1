@@ -607,9 +607,6 @@ try {
     $managedIntegrationConfig = $true
 
     $extraPhpArgs = @(Get-QaPhpDisableShellExecArgs -Toolchain $toolchain)
-    if ($toolchain.PosixTools.Available -and -not $toolchain.PosixTools.InPath) {
-        $env:PATH = "$env:PATH;$($toolchain.PosixTools.Dir)"
-    }
 
     $env:TEST_DATABASE_PLATFORM = 'Mysql'
     $env:TEST_DATABASE_CHARSET = 'utf8mb4'

@@ -33,6 +33,7 @@ use Espo\Classes\Jobs\AuthTokenControl;
 use Espo\Classes\Jobs\SendEmailNotifications;
 use Espo\Classes\Jobs\SendScheduledEmails;
 use Espo\Classes\Select\Email\AdditionalAppliers\Main as EmailMainApplier;
+use Espo\Controllers\Preferences as PreferencesController;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Cache\Clearer as AclCacheClearer;
 use Espo\Core\Acl\Permission;
@@ -114,6 +115,7 @@ use Espo\Entities\Email;
 use Espo\Entities\EmailAccount;
 use Espo\Entities\EmailTemplate;
 use Espo\Entities\Export as ExportEntity;
+use Espo\Entities\ExternalAccount;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\Import as ImportEntity;
 use Espo\Entities\ImportError;
@@ -174,7 +176,6 @@ use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\Repositories\UserData as UserDataRepository;
 use Espo\Services\User as UserService;
-use Espo\Tools\App\PreferencesService;
 use Espo\Tools\Currency\Conversion\EntityConverter;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use Espo\Tools\Currency\Events\CurrencyRateUpdate;
@@ -986,8 +987,12 @@ function reproSweepableDomainEntityTypes(): array
         WorkingTimeCalendar::ENTITY_TYPE,
         PipelineStage::ENTITY_TYPE,
         Pipeline::ENTITY_TYPE,
+        CurrencyRecordRate::ENTITY_TYPE,
+        CurrencyRecord::ENTITY_TYPE,
         OAuthClientSecret::ENTITY_TYPE,
         OAuthClient::ENTITY_TYPE,
+        AuthToken::ENTITY_TYPE,
+        ExternalAccount::ENTITY_TYPE,
         TwoFactorCode::ENTITY_TYPE,
         PasswordChangeRequest::ENTITY_TYPE,
         JobEntity::ENTITY_TYPE,
@@ -1132,7 +1137,7 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
 
     // Phase 1: Remove newly created CRM/domain/tool entities (active rows via ORM removeEntity).
     foreach (reproSweepableDomainEntityTypes() as $entityType) {
-        $steps[] = static function () use ($em, $fileStorage, $entityType, $getNewIds): void {
+        $steps[] = static function () use ($em, $fileStorage, $entityType, $getNewIds, $deleteByAttr): void {
             $newIds = $getNewIds($entityType);
             if ($newIds === []) {
                 return;
@@ -1162,9 +1167,24 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                 return;
             }
 
+            if ($entityType === ExternalAccount::ENTITY_TYPE) {
+                // ExternalAccount uses deterministic string PK "<Integration>__<userId>" with no deleteId,
+                // and Repositories\ExternalAccount::getById() synthesizes an isNew() entity when soft-deleted.
+                // Remove only persisted active rows via ORM, then physically delete so repeat runs never hit SQL 1062.
+                foreach ($newIds as $extId) {
+                    $loaded = $em->getEntityById(ExternalAccount::ENTITY_TYPE, $extId);
+                    if ($loaded !== null && !$loaded->isNew()) {
+                        $em->removeEntity($loaded);
+                    }
+                }
+                $deleteByAttr(ExternalAccount::ENTITY_TYPE, 'id', $newIds);
+
+                return;
+            }
+
             foreach ($newIds as $id) {
                 $loaded = $em->getEntityById($entityType, $id);
-                if ($loaded !== null) {
+                if ($loaded !== null && !$loaded->isNew()) {
                     $em->removeEntity($loaded);
                 }
             }
@@ -1198,6 +1218,10 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
             ['PortalUser', 'userId'],
             ['PortalRoleUser', 'userId'],
             ['AccountPortalUser', 'userId'],
+            ['MeetingUser', 'userId'],
+            ['CallUser', 'userId'],
+            ['UserWorkingTimeRange', 'userId'],
+            ['TargetListUser', 'userId'],
             ['NoteUser', 'userId'],
             ['StreamSubscription', 'userId'],
             ['OAuthAccessToken', 'userId'],
@@ -1208,22 +1232,24 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
             $deleteByAttr($auxEntity, $auxAttr, $newUserIds);
         }
 
-        // Also prune EntityEmailAddress rows bound to the deleted User IDs so repeat runs never accumulate stale rows.
+        // Also prune EntityEmailAddress & EntityPhoneNumber rows bound to deleted User IDs so repeat runs stay clean.
         $defs = $em->getDefs();
-        if (
-            $defs->hasEntity('EntityEmailAddress')
-            && $defs->getEntity('EntityEmailAddress')->hasAttribute('entityType')
-            && $defs->getEntity('EntityEmailAddress')->hasAttribute('entityId')
-        ) {
-            $delEea = $em->getQueryBuilder()
-                ->delete()
-                ->from('EntityEmailAddress')
-                ->where([
-                    'entityType' => User::ENTITY_TYPE,
-                    'entityId' => $newUserIds,
-                ])
-                ->build();
-            $em->getQueryExecutor()->execute($delEea);
+        foreach (['EntityEmailAddress', 'EntityPhoneNumber'] as $polyContactEntity) {
+            if (
+                $defs->hasEntity($polyContactEntity)
+                && $defs->getEntity($polyContactEntity)->hasAttribute('entityType')
+                && $defs->getEntity($polyContactEntity)->hasAttribute('entityId')
+            ) {
+                $delPoly = $em->getQueryBuilder()
+                    ->delete()
+                    ->from($polyContactEntity)
+                    ->where([
+                        'entityType' => User::ENTITY_TYPE,
+                        'entityId' => $newUserIds,
+                    ])
+                    ->build();
+                $em->getQueryExecutor()->execute($delPoly);
+            }
         }
 
         // Physically delete newly created User rows so UNIQUE(user_name, delete_id) can never collide on repeat runs.
@@ -1248,6 +1274,7 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
             if ($orgType === Portal::ENTITY_TYPE) {
                 $deleteByAttr('PortalUser', 'portalId', $newOrgIds);
                 $deleteByAttr('PortalPortalRole', 'portalId', $newOrgIds);
+                $deleteByAttr('NotePortal', 'portalId', $newOrgIds);
             } elseif ($orgType === Role::ENTITY_TYPE) {
                 $deleteByAttr('RoleUser', 'roleId', $newOrgIds);
                 $deleteByAttr('RoleTeam', 'roleId', $newOrgIds);
@@ -1258,6 +1285,9 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                 $deleteByAttr(Team::RELATIONSHIP_TEAM_USER, 'teamId', $newOrgIds);
                 $deleteByAttr(Team::RELATIONSHIP_ENTITY_TEAM, 'teamId', $newOrgIds);
                 $deleteByAttr('RoleTeam', 'teamId', $newOrgIds);
+                $deleteByAttr('NoteTeam', 'teamId', $newOrgIds);
+                $deleteByAttr('GroupEmailFolderTeam', 'teamId', $newOrgIds);
+                $deleteByAttr('InboundEmailTeam', 'teamId', $newOrgIds);
             }
 
             $deleteByAttr($orgType, 'id', $newOrgIds);
@@ -14907,14 +14937,36 @@ function runBug44PreferencesBodyIdCrossUserOverwrite(
             && $victimInitialAutoFollow === 0;
 
         $attackerApp = reproBootAuthenticatedApp($applicationParams, $attackerUserName, $password);
-        /** @var PreferencesService $attackerPrefsSvc */
-        $attackerPrefsSvc = $attackerApp->getInjectableFactory()->create(PreferencesService::class);
 
-        // Positive control: attacker updates their OWN Preferences cleanly without affecting victim.
+        /**
+         * Invoke the real HTTP PUT /api/v1/Preferences/{id} controller path
+         * (Controllers\Preferences::putActionUpdate -> PreferencesService::update).
+         *
+         * @param array<string, mixed> $bodyPayload
+         */
+        $invokePutPreferences = static function (
+            Application $app,
+            string $routeUserId,
+            array $bodyPayload,
+        ): stdClass {
+            $psrReq = (new ServerRequestFactory())
+                ->createServerRequest('PUT', '/api/v1/Preferences/' . $routeUserId)
+                ->withHeader('Content-Type', 'application/json');
+            $psrReq->getBody()->write(json_encode($bodyPayload, JSON_THROW_ON_ERROR));
+            $psrReq->getBody()->rewind();
+            $req = new RequestWrapper($psrReq, '', ['id' => $routeUserId]);
+
+            /** @var PreferencesController $controller */
+            $controller = $app->getInjectableFactory()->create(PreferencesController::class);
+
+            return $controller->putActionUpdate($req);
+        };
+
+        // Positive control: attacker updates their OWN Preferences cleanly via PUT /Preferences/{attackerId}.
         $posCtrlThrew = false;
         $posCtrlError = null;
         try {
-            $attackerPrefsSvc->update($attackerId, (object) [
+            $invokePutPreferences($attackerApp, $attackerId, [
                 'signature' => 'attacker-own-sig',
             ]);
         } catch (Throwable $e) {
@@ -14932,18 +14984,20 @@ function runBug44PreferencesBodyIdCrossUserOverwrite(
             && ($victimDataAfterCtrl['language'] ?? null) === 'en_US'
             && ($victimDataAfterCtrl['signature'] ?? null) === 'victim-original-sig';
 
-        // Defect vector: attacker supplies victim's ID inside body payload to PreferencesService::update($attackerId, ...).
+        // Defect vector: attacker sends PUT /Preferences/{attackerId} with victim's ID inside JSON body payload.
         $attackRejected = false;
         $attackExceptionClass = null;
         $returnedIdAfterAttack = null;
         try {
-            $updatedPrefs = $attackerPrefsSvc->update($attackerId, (object) [
+            $updatedValueMap = $invokePutPreferences($attackerApp, $attackerId, [
                 'id' => $victimId,
                 'language' => 'de_DE',
                 'signature' => 'overwritten-by-attacker',
                 'autoFollowEntityTypeList' => [Account::ENTITY_TYPE],
             ]);
-            $returnedIdAfterAttack = $updatedPrefs->getId();
+            $returnedIdAfterAttack = is_string($updatedValueMap->id ?? null)
+                ? $updatedValueMap->id
+                : null;
         } catch (Forbidden|BadRequest $e) {
             $attackRejected = true;
             $attackExceptionClass = $e::class;
@@ -15023,10 +15077,11 @@ function runBug44PreferencesBodyIdCrossUserOverwrite(
     return [
         'bugId' => BUG_44_ID,
         'status' => $status,
-        'expected' => 'Attacker updates own Preferences cleanly (positive control); cross-user body id in '
-            . 'PreferencesService::update() either rejects with Forbidden/BadRequest or strips body id so '
-            . 'returned entity stays pinned to attackerId and victim Preferences (language=en_US, '
-            . 'signature=victim-original-sig) and autofollow (0 Account rows) remain completely intact.',
+        'expected' => 'Attacker updates own Preferences cleanly via PUT /api/v1/Preferences/{attackerId} (positive control); '
+            . 'cross-user body id in Controllers\Preferences::putActionUpdate() -> PreferencesService::update() either '
+            . 'rejects with Forbidden/BadRequest or strips body id so returned value map stays pinned to attackerId '
+            . 'and victim Preferences (language=en_US, signature=victim-original-sig) and autofollow (0 Account rows) '
+            . 'remain completely intact.',
         'actual' => sprintf(
             'posCtrlOk=%s%s; attackRejected=%s%s; returnedIdMatchesAttacker=%s; victimAfter[lang=%s, sig=%s, accountAutofollow=%d].',
             $posCtrlOk ? 'YES' : 'NO',
@@ -15064,16 +15119,20 @@ function runBug44PreferencesBodyIdCrossUserOverwrite(
  *     (`isLinked`, `isNotLinked`) and `linkedWith` with `value => null` (`Checker.php:343-349`),
  *     allowing a user with `Account create=yes, read=no` via real `Contact Record\Service::find()`
  *     to probe which Contacts are linked to hidden Accounts (membership existence oracle).
- *   - Vector A2: `Checker::checkAttributePermissionWithLink()` calls `$acl->checkScope($foreignEntityType)`
- *     without `Table::ACTION_READ`, allowing a user with `Account create=yes, read=no` to filter `Contact`
- *     by `account.description = 'SECRET-MARKER-45'` via `SelectBuilder::withWherePermissionCheck()`.
- *   - Vector B1: `Scanner::applyLeftJoinsFromAttribute()` joins the foreign table without enforcing
- *     record-level ACL (`read=own`), allowing a user with `Account read=own` to filter `Contact` by
- *     `account.name = 'Secret Acct 45'` as an oracle against unreadable Accounts.
- *   - Vector B2: `Checker::checkAttributePermissionWithLink()` omits `getScopeForbiddenFieldList($entityType)`,
- *     allowing a user with `Contact.account field read=no` (`Account read=all`) to filter by `account.name`.
- *   - Vector B3 (guard): Isolated field-level check (`Account.description read=no`) against User B's OWN
- *     readable Account (`OWN-MARKER-45`) so field ACL is never confounded with record-level `read=own`.
+ *   - Vector B0: Real `Contact Record\Service::find()` under `Account read=own` with `isLinked` (B0a)
+ *     and `isNotLinked` (B0b) on `accounts` leaks/excludes `$contactOnSecret` (linked only to an
+ *     unreadable admin Account), exposing foreign link membership on real `GET /Contact`.
+ *   - Vector A2 (programmatic `SelectBuilder`): `Checker::checkAttributePermissionWithLink()` calls
+ *     `$acl->checkScope($foreignEntityType)` without `Table::ACTION_READ`, allowing a user with
+ *     `Account create=yes, read=no` to filter `Contact` by `account.description = 'SECRET-MARKER-45'`.
+ *   - Vector B1 (programmatic `SelectBuilder`): `Scanner::applyLeftJoinsFromAttribute()` joins the
+ *     foreign table without enforcing record-level ACL (`read=own`), allowing a user with `Account read=own`
+ *     to filter `Contact` by `account.name = 'Secret Acct 45'` as an oracle against unreadable Accounts.
+ *   - Vector B2 (programmatic `SelectBuilder`): `Checker::checkAttributePermissionWithLink()` omits
+ *     `getScopeForbiddenFieldList($entityType)`, allowing a user with `Contact.account field read=no`
+ *     (`Account read=all`) to filter by `account.name`.
+ *   - Vector B3 (guard, programmatic `SelectBuilder`): Isolated field-level check (`Account.description read=no`)
+ *     against User B's OWN readable Account (`OWN-MARKER-45`) so field ACL is never confounded with `read=own`.
  *
  * @return array<string, mixed>
  */
@@ -15428,19 +15487,41 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
 
         $vecA1Leaked = $a1aLeaked || $a1bLeaked || $a1cLeaked;
 
-        // Vector A2 (SelectBuilder dotted account.description under Account create=yes, read=no — Checker:281).
+        // Vector B0 (real HTTP GET /Contact Record\Service::find() under Account read=own):
+        // - B0a: isLinked (IS_LINKED_WITH_ANY) leaks $contactOnSecret (linked ONLY to admin's unreadable
+        //   $secretAccount), acting as a link-membership oracle over unreadable Accounts.
+        // - B0b: isNotLinked (IS_LINKED_WITH_NONE) excludes $contactOnSecret while returning $contactUnlinked.
+        //   Under either a Checker Forbidden fix or a SQL foreign-ACL join fix, neither vector leaks membership.
+        $vecB0a = $runRecordServiceLinkWhere($userBApp, [
+            'type' => WhereItemType::IS_LINKED_WITH_ANY,
+            'attribute' => 'accounts',
+        ]);
+        $b0aLeaked = !$vecB0a['blocked'] && $vecB0a['matchedSecret'];
+
+        $vecB0b = $runRecordServiceLinkWhere($userBApp, [
+            'type' => WhereItemType::IS_LINKED_WITH_NONE,
+            'attribute' => 'accounts',
+        ]);
+        $b0bLeaked = !$vecB0b['blocked'] && !$vecB0b['matchedSecret'] && $vecB0b['matchedUnlinked'];
+
+        $vecB0Leaked = $b0aLeaked || $b0bLeaked;
+
+        // Programmatic SelectBuilder::withAccessControlFilter()->withWherePermissionCheck() dotted-relation vectors
+        // (core HTTP Record\Service::find() enables withComplexExpressionsForbidden(); these guard internal
+        // SelectBuilder/Checker::checkAttributePermissionWithLink() callers that permit dotted predicates):
+        // - Vector A2: dotted account.description under Account create=yes, read=no (Checker:281).
         $vecA2 = $runDottedSelectBuilder($userAApp, 'account.description', 'SECRET-MARKER-45');
         $vecA2Leaked = !$vecA2['blocked'] && $vecA2['matchedSecret'];
 
-        // Vector B1 (SelectBuilder dotted account.name under Account read=own — no foreign record-level ACL).
+        // - Vector B1: dotted account.name under Account read=own (no foreign record-level ACL).
         $vecB1 = $runDottedSelectBuilder($userBApp, 'account.name', 'Secret Acct 45');
         $vecB1Leaked = !$vecB1['blocked'] && $vecB1['matchedSecret'];
 
-        // Vector B2 (SelectBuilder dotted account.name under Contact.account field read=no — Checker:282 omits getScopeForbiddenFieldList).
+        // - Vector B2: dotted account.name under Contact.account field read=no (Checker:282 omits getScopeForbiddenFieldList).
         $vecB2 = $runDottedSelectBuilder($userCApp, 'account.name', 'Secret Acct 45');
         $vecB2Leaked = !$vecB2['blocked'] && $vecB2['matchedSecret'];
 
-        // Vector B3 (isolated field-level guard on OWN readable Account: Account.description read=no on OWN-MARKER-45).
+        // - Vector B3: isolated field-level guard on OWN readable Account (Account.description read=no on OWN-MARKER-45).
         $vecB3 = $runDottedSelectBuilder($userBApp, 'account.description', 'OWN-MARKER-45');
         $vecB3Leaked = !$vecB3['blocked'] && $vecB3['matchedOwn'];
     } finally {
@@ -15493,7 +15574,7 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
 
     if (!$aclSanityOk || !$posCtrlOk) {
         $status = 'ERROR';
-    } elseif ($vecA1Leaked || $vecA2Leaked || $vecB1Leaked || $vecB2Leaked || $vecB3Leaked) {
+    } elseif ($vecA1Leaked || $vecB0Leaked || $vecA2Leaked || $vecB1Leaked || $vecB2Leaked || $vecB3Leaked) {
         $status = 'REPRODUCED';
     } else {
         $status = 'FIXED';
@@ -15503,21 +15584,26 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
         'bugId' => BUG_45_ID,
         'status' => $status,
         'expected' => 'User B linkedWith & User D dotted filters on own Account return $contactOnOwn (positive controls); '
-            . 'A1 (Record\Service::find isLinked/isNotLinked/linkedWith-null under Account read=no, create=yes), '
-            . 'A2 (dotted account.description under Account read=no, create=yes), B1 (dotted account.name under '
-            . 'Account read=own), B2 (dotted account.name under Contact.account field read=no), and B3 (dotted '
-            . 'account.description on own Account under Account.description read=no) must ALL be blocked without '
+            . 'HTTP Record\Service::find vectors A1 (isLinked/isNotLinked/linkedWith-null under Account read=no, create=yes) '
+            . 'and B0 (isLinked/isNotLinked under Account read=own leaking unreadable $secretAccount membership), plus '
+            . 'programmatic SelectBuilder dotted vectors A2 (account.description under Account read=no, create=yes), '
+            . 'B1 (account.name under Account read=own), B2 (account.name under Contact.account field read=no), and '
+            . 'B3 (account.description on own Account under Account.description read=no) must ALL be blocked without '
             . 'leaking target contacts or link membership.',
         'actual' => sprintf(
-            'aclSanity=%s, posCtrlOwn=%s; A1_checkLinkReadNo[leaked=%s(isLinked=%s, isNotLinked=%s, linkedWithNull=%s)]; '
-            . 'A2_dottedReadNo[blocked=%s, leaked=%s]; B1_readOwnOracle[blocked=%s, leaked=%s]; '
-            . 'B2_forbiddenLinkField[blocked=%s, leaked=%s]; B3_ownDescReadNo[blocked=%s, leaked=%s].',
+            'aclSanity=%s, posCtrlOwn=%s; A1_httpReadNo[leaked=%s(isLinked=%s, isNotLinked=%s, linkedWithNull=%s)]; '
+            . 'B0_httpReadOwn[leaked=%s(isLinked=%s, isNotLinked=%s)]; '
+            . 'SelectBuilder(A2_dottedReadNo[blocked=%s, leaked=%s]; B1_readOwnOracle[blocked=%s, leaked=%s]; '
+            . 'B2_forbiddenLinkField[blocked=%s, leaked=%s]; B3_ownDescReadNo[blocked=%s, leaked=%s]).',
             $aclSanityOk ? 'YES' : 'NO',
             $posCtrlOk ? 'YES' : 'NO',
             $vecA1Leaked ? 'YES' : 'NO',
             $a1aLeaked ? 'YES' : 'NO',
             $a1bLeaked ? 'YES' : 'NO',
             $a1cLeaked ? 'YES' : 'NO',
+            $vecB0Leaked ? 'YES' : 'NO',
+            $b0aLeaked ? 'YES' : 'NO',
+            $b0bLeaked ? 'YES' : 'NO',
             $vecA2['blocked'] ? 'YES' : 'NO',
             $vecA2Leaked ? 'YES' : 'NO',
             $vecB1['blocked'] ? 'YES' : 'NO',
@@ -15539,6 +15625,11 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
             'vecA1c' => $vecA1c,
             'a1cLeaked' => $a1cLeaked,
             'vecA1Leaked' => $vecA1Leaked,
+            'vecB0a' => $vecB0a,
+            'b0aLeaked' => $b0aLeaked,
+            'vecB0b' => $vecB0b,
+            'b0bLeaked' => $b0bLeaked,
+            'vecB0Leaked' => $vecB0Leaked,
             'vecA2' => $vecA2,
             'vecA2Leaked' => $vecA2Leaked,
             'vecB1' => $vecB1,

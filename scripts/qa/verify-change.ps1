@@ -598,7 +598,8 @@ function Select-VcCheck3IntegrationFiles {
         [string[]]$AlreadyRunRelPaths = @(),
         [bool]$NeedsTargetOverlay = $false,
         [string[]]$HeadToTargetModifiedRelPaths = @(),
-        [string[]]$HeadToTargetDeletedRelPaths = @()
+        [string[]]$HeadToTargetDeletedRelPaths = @(),
+        [string[]]$TargetOnlyRelPaths = @()
     )
 
     $alreadySet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -613,19 +614,33 @@ function Select-VcCheck3IntegrationFiles {
     foreach ($p in @($HeadToTargetDeletedRelPaths)) {
         if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$delSet.Add($p.Replace('\', '/')) }
     }
+    $targetOnlySet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @($TargetOnlyRelPaths)) {
+        if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$targetOnlySet.Add($p.Replace('\', '/')) }
+    }
 
     $localFiles = [System.Collections.Generic.List[string]]::new()
     $exportRelPaths = [System.Collections.Generic.List[string]]::new()
     $skippedDeleted = [System.Collections.Generic.List[string]]::new()
+    $seenImpRel = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
     foreach ($impFile in @($ImpactFiles)) {
         if ([string]::IsNullOrWhiteSpace($impFile)) { continue }
         $impRel = [System.IO.Path]::GetRelativePath($RepoRootPath, $impFile).Replace('\', '/')
+        if (-not $seenImpRel.Add($impRel)) {
+            continue
+        }
         if ($alreadySet.Contains($impRel)) {
             continue
         }
         if ($NeedsTargetOverlay -and $delSet.Contains($impRel) -and ($impRel -notmatch '^tests/integration/Espo/QaRegression/')) {
             $skippedDeleted.Add($impRel)
+            continue
+        }
+        if ($targetOnlySet.Contains($impRel)) {
+            if ($NeedsTargetOverlay) {
+                $exportRelPaths.Add($impRel)
+            }
             continue
         }
         if ($NeedsTargetOverlay -and $modSet.Contains($impRel)) {
@@ -657,39 +672,72 @@ function Resolve-VcImpactMapping {
         [string[]]$ChangedAppFiles,
         [string[]]$ChangedTestFiles,
         [string[]]$ExtraModuleNames,
-        [string]$RepoRootPath
+        [string]$RepoRootPath,
+        [string[]]$TargetIntegrationRelPaths = @()
     )
 
     $integrationRoot = Join-Path $RepoRootPath 'tests\integration\Espo'
     $qaRegRoot = Join-Path $integrationRoot 'QaRegression'
 
     $selectedFiles = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $targetOnlyRelPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $mappingReasons = [System.Collections.Generic.List[object]]::new()
     $autoDetectedBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
 
+    $targetIntegList = [System.Collections.Generic.List[string]]::new()
+    $targetIntegSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($rawTargetRel in @($TargetIntegrationRelPaths)) {
+        if ([string]::IsNullOrWhiteSpace($rawTargetRel)) { continue }
+        $normT = $rawTargetRel.Trim().Replace('\', '/')
+        if ($normT -match '^tests/integration/Espo/.*Test\.php$' -and $targetIntegSet.Add($normT)) {
+            $targetIntegList.Add($normT)
+        }
+    }
+
     $addDirFiles = {
         param([string]$DirPath, [string]$SourceItem, [string]$Reason)
-        if (-not (Test-Path -LiteralPath $DirPath -PathType Container)) { return 0 }
-        $found = @(Get-QaDiscoveredTestFiles -RepoRoot $RepoRootPath -TargetPaths @($DirPath))
-        foreach ($f in $found) {
-            [void]$selectedFiles.Add([string]$f)
+        $relDir = [System.IO.Path]::GetRelativePath($RepoRootPath, $DirPath).Replace('\', '/').TrimEnd('/')
+        $localCount = 0
+        if (Test-Path -LiteralPath $DirPath -PathType Container) {
+            $found = @(Get-QaDiscoveredTestFiles -RepoRoot $RepoRootPath -TargetPaths @($DirPath))
+            foreach ($f in $found) {
+                [void]$selectedFiles.Add([string]$f)
+            }
+            $localCount = $found.Count
         }
-        if ($found.Count -gt 0) {
-            $relDir = [System.IO.Path]::GetRelativePath($RepoRootPath, $DirPath).Replace('\', '/')
+        $targetDirPrefix = "$relDir/"
+        $targetOnlyCount = 0
+        foreach ($tRel in $targetIntegList) {
+            if ($tRel.StartsWith($targetDirPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $virtualPath = Join-Path $RepoRootPath ($tRel -replace '/', '\')
+                if (-not (Test-Path -LiteralPath $virtualPath -PathType Leaf)) {
+                    [void]$selectedFiles.Add($virtualPath)
+                    [void]$targetOnlyRelPaths.Add($tRel)
+                    $targetOnlyCount++
+                }
+            }
+        }
+        $totalMatched = $localCount + $targetOnlyCount
+        if ($totalMatched -gt 0) {
             $mappingReasons.Add([PSCustomObject]@{
                 Source  = $SourceItem
-                Target  = "$relDir ($($found.Count) file(s))"
+                Target  = "$relDir ($totalMatched file(s))"
                 Reason  = $Reason
             })
         }
-        return $found.Count
+        return $totalMatched
     }
 
     $addSingleFile = {
         param([string]$FilePath, [string]$SourceItem, [string]$Reason)
-        if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return 0 }
-        [void]$selectedFiles.Add($FilePath)
         $relFile = [System.IO.Path]::GetRelativePath($RepoRootPath, $FilePath).Replace('\', '/')
+        $existsLocal = Test-Path -LiteralPath $FilePath -PathType Leaf
+        $existsTargetOnly = (-not $existsLocal) -and $targetIntegSet.Contains($relFile)
+        if (-not $existsLocal -and -not $existsTargetOnly) { return 0 }
+        [void]$selectedFiles.Add($FilePath)
+        if ($existsTargetOnly) {
+            [void]$targetOnlyRelPaths.Add($relFile)
+        }
         $mappingReasons.Add([PSCustomObject]@{
             Source  = $SourceItem
             Target  = $relFile
@@ -704,7 +752,9 @@ function Resolve-VcImpactMapping {
             $m = $part.Trim()
             if ([string]::IsNullOrWhiteSpace($m)) { continue }
             $modDir = Join-Path $integrationRoot $m
-            if (-not (Test-Path -LiteralPath $modDir -PathType Container)) {
+            $modPrefix = [System.IO.Path]::GetRelativePath($RepoRootPath, $modDir).Replace('\', '/').TrimEnd('/') + '/'
+            $hasTargetMod = ($targetIntegList | Where-Object { $_.StartsWith($modPrefix, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1) -ne $null
+            if (-not (Test-Path -LiteralPath $modDir -PathType Container) -and -not $hasTargetMod) {
                 throw "Unknown integration module '$m' in -ExtraModules (directory '$modDir' not found)."
             }
             [void](& $addDirFiles $modDir "-ExtraModules:$m" 'Explicit module override')
@@ -806,7 +856,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Tools/UserSecurity/Password/(RecoveryService|Service)\.php$|entityDefs/PasswordChangeRequest\.json$|Entities/PasswordChangeRequest\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-29-password-recovery-accepts-deactivated-disabled-expired')
         }
-        if ($norm -match 'Tools/UserSecurity/Service\.php$|Authentication/TwoFactor/Totp/TotpUserSetup\.php$') {
+        if ($norm -match 'Tools/UserSecurity/Service\.php$|Controllers/(UserSecurity|TwoFactorEmail|TwoFactorSms)\.php$|Authentication/TwoFactor/Totp/TotpUserSetup\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-30-user-security-skips-admin-password-and-superadmin-2fa')
         }
         if ($norm -match 'Modules/Crm/Tools/Activities/UpcomingService\.php$') {
@@ -883,7 +933,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Formula\FormulaTest.php') $norm 'Formula currency tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Currency concurrency regression')
         }
-        elseif ($norm -match '^application/Espo/Tools/Attachment/|RecordHooks/Attachment/|Record/Attachment/|Classes/Acl(Portal)?/Attachment/|Duplicate/Attachment') {
+        elseif ($norm -match '^application/Espo/Tools/Attachment/|Hooks/Attachment/|RecordHooks/Attachment/|Record/Attachment/|Classes/Acl(Portal)?/Attachment/|Duplicate/Attachment') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Attachment') $norm 'Attachment integration tests')
             if ($norm -match 'AclPortal') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (AclPortal Attachment)')
@@ -964,6 +1014,12 @@ function Resolve-VcImpactMapping {
         elseif ($norm -match 'TargetList') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA TargetList opt-out regression')
         }
+        elseif ($norm -match '^application/Espo/Modules/Crm/.*MassEmail') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM MassEmail integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (MassEmail)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (MassEmail)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (MassEmail)')
+        }
         elseif ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj|Meeting|Task|Call|Activities|Calendar)/') {
             $ent = $Matches[1]
             $entDir = if ($ent -eq 'CaseObj') { 'Case' } else { $ent }
@@ -983,13 +1039,23 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteOrphanRegressionTest.php') $norm 'QA Cascade/Orphan regression')
             }
         }
-        elseif ($norm -match '^application/Espo/Tools/UserSecurity/') {
+        elseif ($norm -match '^application/Espo/(Tools/UserSecurity/|Controllers/(UserSecurity|TwoFactorEmail|TwoFactorSms)\.php$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\UserSecurity') $norm 'Tools/UserSecurity integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Password') $norm 'Password integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (UserSecurity)')
+        }
+        elseif ($norm -match '^application/Espo/(Services|Controllers|Tools|Classes/Acl)/(ExternalAccount|Integration)(/|\.php$)') {
+            $extMod = $Matches[2]
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $extMod) $norm "$extMod integration tests")
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot "Tools\$extMod") $norm "Tools/$extMod integration tests")
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (ExternalAccount/Integration)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (ExternalAccount/Integration)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests (ExternalAccount/Integration)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings/ExternalAccount security regression')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (ExternalAccount/Integration)')
         }
         elseif ($norm -match '^application/Espo/Tools/([A-Za-z0-9_]+)/') {
             $toolSub = $Matches[1]
@@ -1058,12 +1124,12 @@ function Resolve-VcImpactMapping {
         [void](& $addDirFiles $qaRegRoot "($unmappedAppCount unmapped application/install file(s))" 'Safety fallback: QA high-risk regression suite')
     }
 
-    # Also include any existing local integration test files directly touched in the diff.
+    # Also include any existing local or TargetRef-only integration test files directly touched in the diff.
     foreach ($tRel in @($ChangedTestFiles)) {
         $norm = $tRel.Replace('\', '/')
         if ($norm -match '^tests/integration/.*Test\.php$') {
             $localFile = Join-Path $RepoRootPath ($norm -replace '/', '\')
-            if (Test-Path -LiteralPath $localFile -PathType Leaf) {
+            if ((Test-Path -LiteralPath $localFile -PathType Leaf) -or $targetIntegSet.Contains($norm)) {
                 [void](& $addSingleFile $localFile $norm 'Directly modified integration test')
             }
         }
@@ -1071,6 +1137,7 @@ function Resolve-VcImpactMapping {
 
     return [PSCustomObject]@{
         Files              = @($selectedFiles | Sort-Object)
+        TargetOnlyRelPaths = @($targetOnlyRelPaths | Sort-Object)
         MappingReasons     = @($mappingReasons)
         AutoDetectedBugIds = @($autoDetectedBugIds | Sort-Object)
     }
@@ -1700,14 +1767,6 @@ $overallPass = $false
 
 try {
     $extraPhpArgs = @(Get-QaPhpDisableShellExecArgs -Toolchain $toolchain)
-    if ($toolchain.PosixTools.Available) {
-        if (-not $toolchain.PosixTools.InPath -and -not [string]::IsNullOrWhiteSpace($toolchain.PosixTools.Dir)) {
-            $env:PATH = "$env:PATH;$($toolchain.PosixTools.Dir)"
-        }
-    }
-    elseif ($extraPhpArgs.Count -gt 0) {
-        Write-VcLog 'POSIX rm/cp not found — using -d disable_functions=shell_exec fallback for Tester.php.' 'Yellow'
-    }
 
     # Resolve refs
     $headSha = (Invoke-VcGit -GitArgs @('rev-parse', '--verify', 'HEAD^{commit}') | Select-Object -First 1).Trim()
@@ -1776,11 +1835,23 @@ try {
 
     Write-VcLog "Diff files: total=$($allChangedEntries.Count) (application=$($changedAppFiles.Count), unitTests=$($changedUnitTests.Count), integrationTests=$($changedIntegrationTests.Count), other=$($changedOtherFiles.Count))" 'Cyan'
 
+    $needsTargetOverlay = ($targetSha -ne $headSha)
+    $targetIntegrationRelPaths = @()
+    if ($needsTargetOverlay) {
+        $targetTreeLines = Invoke-VcGit -GitArgs @('ls-tree', '-r', '--name-only', $targetSha, '--', 'tests/integration/Espo/')
+        $targetIntegrationRelPaths = @(
+            $targetTreeLines |
+            ForEach-Object { $_.Trim().Replace('\', '/') } |
+            Where-Object { $_ -match '^tests/integration/Espo/.*Test\.php$' }
+        )
+    }
+
     $impact = Resolve-VcImpactMapping `
         -ChangedAppFiles @($changedAppFiles) `
         -ChangedTestFiles @($changedIntegrationTests) `
         -ExtraModuleNames $ExtraModules `
-        -RepoRootPath $repoRoot
+        -RepoRootPath $repoRoot `
+        -TargetIntegrationRelPaths $targetIntegrationRelPaths
 
     $effectiveLiveBugIds = [System.Collections.Generic.List[string]]::new()
     $seenBugFinal = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -1791,7 +1862,7 @@ try {
         if ($seenBugFinal.Add($b)) { $effectiveLiveBugIds.Add($b) }
     }
 
-    Write-VcLog "Mapped affected integration test files: $($impact.Files.Count) file(s)." 'Cyan'
+    Write-VcLog "Mapped affected integration test files: $($impact.Files.Count) file(s) (TargetRef-only=$($impact.TargetOnlyRelPaths.Count))." 'Cyan'
     if ($effectiveLiveBugIds.Count -gt 0) {
         Write-VcLog "Live-HEAD bug repro checks queued: $($effectiveLiveBugIds -join ', ')" 'Cyan'
     }
@@ -1810,7 +1881,6 @@ try {
     }
 
     $isUnitRepro = (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -and ($ReproTestPath.Replace('\', '/') -match '(^|/)tests/unit(/|$)')
-    $needsTargetOverlay = ($targetSha -ne $headSha)
     $needsBaseOverlay = ($effectiveLiveBugIds.Count -gt 0) -or (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -or ($ProveNewTestsFailOnBase -and ($changedUnitTests.Count -gt 0 -or $changedIntegrationTests.Count -gt 0))
 
     # Compute Check 3 target integration test selection once up front (single source of truth
@@ -1837,7 +1907,8 @@ try {
         -AlreadyRunRelPaths @($changedIntegrationTests) `
         -NeedsTargetOverlay $needsTargetOverlay `
         -HeadToTargetModifiedRelPaths @($headToTargetIntegDiffSet) `
-        -HeadToTargetDeletedRelPaths @($headToTargetIntegDeletedSet)
+        -HeadToTargetDeletedRelPaths @($headToTargetIntegDeletedSet) `
+        -TargetOnlyRelPaths @($impact.TargetOnlyRelPaths)
     $vcCheck3Count = @($check3Selection.LocalFiles).Count + @($check3Selection.ExportRelPaths).Count
     $vcHasIntegrationRepro = (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -and (-not $isUnitRepro)
     $needsDb = ($vcCheck3Count -gt 0) -or ($changedIntegrationTests.Count -gt 0) -or $vcHasIntegrationRepro -or ($effectiveLiveBugIds.Count -gt 0)
