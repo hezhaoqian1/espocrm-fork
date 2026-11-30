@@ -2985,14 +2985,6 @@ function runBug05TargetListCancelOptOutWrongHookName(
     $hookFile = $hookDir . DIRECTORY_SEPARATOR . 'Bug05CancelOptOutSpy.php';
     $logFile = $targetDir . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'repro-bug05-hooks.jsonl';
 
-    if (!is_dir($hookDir) && !mkdir($hookDir, 0775, true) && !is_dir($hookDir)) {
-        throw new RuntimeException("Could not create custom hook directory: {$hookDir}");
-    }
-
-    if (is_file($logFile)) {
-        unlink($logFile);
-    }
-
     $logFileExported = var_export($logFile, true);
 
     $spyHookCode = <<<PHP
@@ -3058,24 +3050,35 @@ class Bug05CancelOptOutSpy
 }
 PHP;
 
-    if (file_put_contents($hookFile, $spyHookCode) === false) {
-        throw new RuntimeException("Failed to write custom spy hook file: {$hookFile}");
-    }
-
-    if (function_exists('opcache_invalidate')) {
-        @opcache_invalidate($hookFile, true);
-    }
-
-    // Explicitly load the generated custom hook class so Hook\DataProvider::readHookData()'s
-    // get_class_methods() discovers it even if Composer uses an authoritative classmap.
-    if (!class_exists('Espo\\Custom\\Hooks\\TargetList\\Bug05CancelOptOutSpy', false)) {
-        require_once $hookFile;
-    }
-
-    /** @var DataManager $dataManager */
-    $dataManager = $setupApp->getContainer()->getByClass(DataManager::class);
+    /** @var ?DataManager $dataManager */
+    $dataManager = null;
 
     try {
+        if (!is_dir($hookDir) && !mkdir($hookDir, 0775, true) && !is_dir($hookDir)) {
+            throw new RuntimeException("Could not create custom hook directory: {$hookDir}");
+        }
+
+        if (is_file($logFile)) {
+            unlink($logFile);
+        }
+
+        if (file_put_contents($hookFile, $spyHookCode) === false) {
+            throw new RuntimeException("Failed to write custom spy hook file: {$hookFile}");
+        }
+
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($hookFile, true);
+        }
+
+        // Explicitly load the generated custom hook class so Hook\DataProvider::readHookData()'s
+        // get_class_methods() discovers it even if Composer uses an authoritative classmap.
+        if (!class_exists('Espo\\Custom\\Hooks\\TargetList\\Bug05CancelOptOutSpy', false)) {
+            require_once $hookFile;
+        }
+
+        /** @var DataManager $dataManager */
+        $dataManager = $setupApp->getContainer()->getByClass(DataManager::class);
+
         // Clear EspoCRM cache so Hook\DataProvider scans custom/Espo/Custom/Hooks/TargetList/ fresh.
         $dataManager->clearCache();
 
@@ -3175,6 +3178,9 @@ PHP;
         }
         // Clear hooks cache after removing the temporary spy class so no dangling class reference remains.
         try {
+            if ($dataManager === null) {
+                $dataManager = $setupApp->getContainer()->getByClass(DataManager::class);
+            }
             $dataManager->clearCache();
         } catch (Throwable) {
             // Best-effort cache hygiene.

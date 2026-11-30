@@ -537,11 +537,18 @@ try {
         throw "verify-live-bugs.php did not produce a JSON object (exit=$phpExitCode):`nSTDOUT: $stdoutText`nSTDERR: $stderrText"
     }
 
-    $resultsList = if ($report.PSObject.Properties['results'] -and $null -ne $report.results) { @($report.results) } else { @() }
-    $totalCount = if ($report.PSObject.Properties['summary'] -and $null -ne $report.summary) { [int]$report.summary.total } else { $resultsList.Count }
-    $reproducedCount = if ($report.PSObject.Properties['summary'] -and $null -ne $report.summary) { [int]$report.summary.reproduced } else { 0 }
-    $fixedCount = if ($report.PSObject.Properties['summary'] -and $null -ne $report.summary) { [int]$report.summary.fixed } else { 0 }
-    $errorCount = if ($report.PSObject.Properties['summary'] -and $null -ne $report.summary) { [int]$report.summary.errors } else { 1 }
+    $resultsList = if ($report.PSObject.Properties['results'] -and $null -ne $report.results -and ($report.results -is [System.Array])) { @($report.results) } else { @() }
+    $expectedIdsForGate = if ($requestedIds.Count -gt 0) { @($requestedIds) } else { @($knownBugIds) }
+    $gateEval = Test-QaLiveReproGate `
+        -Report $report `
+        -PhpExitCode $phpExitCode `
+        -ExpectedBugIds $expectedIdsForGate `
+        -ExpectAllReproduced:$ExpectAllReproduced `
+        -ExpectAllFixed:$ExpectAllFixed
+    $totalCount = $gateEval.Total
+    $reproducedCount = $gateEval.Reproduced
+    $fixedCount = $gateEval.Fixed
+    $errorCount = $gateEval.Errors
     $topLevelError = if ($report.PSObject.Properties['error'] -and -not [string]::IsNullOrWhiteSpace([string]$report.error)) { [string]$report.error } else { '' }
     $topLevelException = if ($report.PSObject.Properties['exception'] -and -not [string]::IsNullOrWhiteSpace([string]$report.exception)) { [string]$report.exception } else { '' }
     $topLevelLocation = if ($report.PSObject.Properties['file'] -and $report.PSObject.Properties['line'] -and -not [string]::IsNullOrWhiteSpace([string]$report.file)) {
@@ -604,14 +611,8 @@ try {
         'ReportOnly'
     }
 
-    $runnerClean = ($phpExitCode -eq 0) -and ($report.PSObject.Properties['ok'] -and ($report.ok -is [bool]) -and $report.ok) -and ($errorCount -eq 0) -and ($totalCount -gt 0)
-    $gatePassed = $runnerClean
-    if ($gatePassed -and $ExpectAllReproduced) {
-        $gatePassed = ($reproducedCount -eq $totalCount)
-    }
-    elseif ($gatePassed -and $ExpectAllFixed) {
-        $gatePassed = ($fixedCount -eq $totalCount)
-    }
+    $runnerClean = [bool]$gateEval.RunnerClean
+    $gatePassed = [bool]$gateEval.GatePassed
 
     # 6. Write optional JSON output
     if (-not [string]::IsNullOrWhiteSpace($resolvedOutputJson)) {
@@ -661,11 +662,13 @@ try {
     Write-Host ("Totals: total=$totalCount, REPRODUCED=$reproducedCount, FIXED=$fixedCount, ERRORS=$errorCount, mode=$expectMode, wall=$([Math]::Round($stopwatch.Elapsed.TotalSeconds, 2))s") -ForegroundColor $verdictColor
 
     if (-not $runnerClean) {
-        Write-Host '[FAIL] One or more reproductions encountered an ERROR.' -ForegroundColor Red
+        $reasonDetail = if ($gateEval.FailureReasons.Count -gt 0) { " ($($gateEval.FailureReasons -join '; '))" } else { '' }
+        Write-Host "[FAIL] Reproduction runner integrity check failed$reasonDetail." -ForegroundColor Red
         $exitCode = 1
     }
     elseif (-not $gatePassed) {
-        Write-Host "[FAIL] CI gate '$expectMode' did not pass." -ForegroundColor Red
+        $reasonDetail = if ($gateEval.FailureReasons.Count -gt 0) { " ($($gateEval.FailureReasons -join '; '))" } else { '' }
+        Write-Host "[FAIL] CI gate '$expectMode' did not pass$reasonDetail." -ForegroundColor Red
         $exitCode = 1
     }
     else {

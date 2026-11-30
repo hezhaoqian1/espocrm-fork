@@ -448,6 +448,31 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             $this->assertNotNull($reloadedOverflow);
             $this->assertTrue($reloadedOverflow->isBeingUploaded());
 
+            clearstatcache(true, $overflowPath);
+            $this->assertFileExists($overflowPath);
+            $overflowBytes = file_get_contents($overflowPath);
+            $this->assertIsString($overflowBytes);
+            // Hardened UploadService checks declared size before writing (keeps exact 10 bytes);
+            // unpatched 10.1.4 appends before throwing Error(500) (20 bytes) while keeping upload unfinalized.
+            $this->assertContains(
+                $overflowBytes,
+                ['0123456789', '0123456789abcdefghij'],
+                'Overflow rejection must preserve prior 10-byte prefix (exact 10B hardened, or 20B unpatched append-before-check).'
+            );
+            $this->assertSame(strlen($overflowBytes), filesize($overflowPath));
+
+            $overflowMoveJob = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Job::class)
+                ->where([
+                    'className' => MoveToStorage::class,
+                    Job::ATTR_TARGET_ID => $overflowId,
+                ])
+                ->findOne();
+            $this->assertNull(
+                $overflowMoveJob,
+                'Rejected declared-size overflow chunk must NOT schedule a MoveToStorage Job.'
+            );
+
             // 9. Mandatory ext-fileinfo enforcement: spoofed PNG image rejected on final chunk with ForbiddenSilent (403) & soft-deleted.
             $this->assertTrue(
                 class_exists('\finfo') && defined('FILEINFO_MIME_TYPE'),
@@ -1757,9 +1782,11 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
      * - Cross-user `GET`/`PUT`/`DELETE` & `resetDashboard` all blocked with `Forbidden` (403)
      *   while keeping the other user's MariaDB `preferences.data` intact.
      * - Admin `DashboardTemplate` CRUD + `deployToUsers` (updating regular user's MariaDB
-     *   `preferences.data`, rejecting portal user with 403) + regular user denied all 7 REST
-     *   actions (`index`, `read`, `create`, `update`, `delete`, `deployToUsers`, `deployToTeam`)
-     *   with `Forbidden` (403) + admin soft-delete (`deleted = 1`).
+     *   `preferences.data`, rejecting portal user with 403) + `deployToTeam` (`append => true`
+     *   merge preserving existing tabs/dashlets, `append => false` replace, missing-team `400`,
+     *   unknown `teamId` `404`) + regular user denied all 7 REST actions (`index`, `read`,
+     *   `create`, `update`, `delete`, `deployToUsers`, `deployToTeam`) with `Forbidden` (403)
+     *   + admin soft-delete (`deleted = 1`).
      *
      * @noinspection PhpUnhandledExceptionInspection
      */

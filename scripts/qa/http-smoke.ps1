@@ -790,11 +790,14 @@ try {
         # 5. Assemble clean build/EspoCRM-<version> unless -SkipBuild or existing package is verified up-to-date.
         $espoVersion = $startupEspoVersion
         $expectedPackageDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
-        if ($SkipBuild -and (Test-Path -LiteralPath $expectedPackageDir -PathType Container)) {
+        if ($SkipBuild) {
+            if (-not (Test-Path -LiteralPath $expectedPackageDir -PathType Container)) {
+                throw "Build package not found at '$expectedPackageDir' and -SkipBuild was specified. Omit -SkipBuild to assemble build/EspoCRM-$espoVersion."
+            }
             $packageDir = (Resolve-Path -LiteralPath $expectedPackageDir).Path
             Write-QaSmokeLog "Reusing existing build package at $packageDir (-SkipBuild)." 'Yellow'
         }
-        elseif (-not $SkipBuild -and (Test-Path -LiteralPath $expectedPackageDir -PathType Container) -and -not (Test-QaBuildPackageStale -RepoRootPath $repoRoot -PackageDirPath $expectedPackageDir)) {
+        elseif ((Test-Path -LiteralPath $expectedPackageDir -PathType Container) -and -not (Test-QaBuildPackageStale -RepoRootPath $repoRoot -PackageDirPath $expectedPackageDir)) {
             $packageDir = (Resolve-Path -LiteralPath $expectedPackageDir).Path
             Write-QaSmokeLog "Reusing up-to-date build package at $packageDir (manifest & source freshness verified)." 'Green'
         }
@@ -804,10 +807,15 @@ try {
             Write-QaSmokeLog "Assembled package: $packageDir" 'Green'
         }
 
-        $packageBootstrap = Join-Path $packageDir 'bootstrap.php'
-        $packageApiEntry = Join-Path $packageDir 'public\api\v1\index.php'
-        if (-not (Test-Path -LiteralPath $packageBootstrap -PathType Leaf) -or -not (Test-Path -LiteralPath $packageApiEntry -PathType Leaf)) {
-            throw "Build package at '$packageDir' is incomplete (missing bootstrap.php or public/api/v1/index.php)."
+        $requiredPkgFiles = @(
+            'bootstrap.php',
+            'public\api\v1\index.php',
+            'vendor\autoload.php',
+            'install\core\Installer.php'
+        )
+        $missingPkgFiles = @($requiredPkgFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $packageDir $_) -PathType Leaf) })
+        if ($missingPkgFiles.Count -gt 0) {
+            throw "Build package at '$packageDir' is incomplete (missing: $($missingPkgFiles -join ', ')). Omit -SkipBuild to rebuild build/EspoCRM-$espoVersion cleanly."
         }
 
         # 6. Mirror clean build into D:\learn-data\.tmp\espocrm-qa-http-smoke and run install-app.php.
@@ -1130,10 +1138,16 @@ try {
                     return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
                 }
                 $typeVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'type')
-                $ok = ($typeVal -eq 'Partner')
+                if ($typeVal -ne 'Partner') {
+                    return [PSCustomObject]@{ Passed = $false; Detail = "Expected type='Partner', got '$typeVal'" }
+                }
+                $verifyGet = Invoke-QaApiRequest -Method 'GET' -Url "$effectiveBaseUrl/api/v1/Account/$acctId" -Headers $adminHeaders
+                $persistedType = [string](Get-QaJsonProperty -Object $verifyGet.Json -Name 'type')
+                $persistedName = [string](Get-QaJsonProperty -Object $verifyGet.Json -Name 'name')
+                $ok = ($verifyGet.StatusCode -eq 200) -and ($persistedType -eq 'Partner') -and ($persistedName -eq $smokeAcctName)
                 return [PSCustomObject]@{
                     Passed = $ok
-                    Detail = if ($ok) { "Updated Account type='$typeVal'" } else { "Expected type='Partner', got '$typeVal'" }
+                    Detail = if ($ok) { "Updated Account type='$typeVal' and verified persisted via follow-up GET" } else { "PUT returned Partner, but follow-up GET returned HTTP $($verifyGet.StatusCode) type='$persistedType' name='$persistedName'" }
                 }
             }
 
@@ -1702,10 +1716,15 @@ try {
                         return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
                     }
                     $descVal = [string](Get-QaJsonProperty -Object $r.Json -Name 'description')
-                    $ok = ($descVal -ceq 'Updated By Low Priv Own')
+                    if ($descVal -cne 'Updated By Low Priv Own') {
+                        return [PSCustomObject]@{ Passed = $false; Detail = "Expected description='Updated By Low Priv Own', got '$descVal'" }
+                    }
+                    $verifyOwnGet = Invoke-QaApiRequest -Method 'GET' -Url "$effectiveBaseUrl/api/v1/Account/$lowOwnedAcctId" -Headers $adminHeaders
+                    $persistedDesc = [string](Get-QaJsonProperty -Object $verifyOwnGet.Json -Name 'description')
+                    $ok = ($verifyOwnGet.StatusCode -eq 200) -and ($persistedDesc -ceq 'Updated By Low Priv Own')
                     return [PSCustomObject]@{
                         Passed = $ok
-                        Detail = if ($ok) { 'Low-priv edit=own succeeded on own Account (description updated)' } else { "Expected description='Updated By Low Priv Own', got '$descVal'" }
+                        Detail = if ($ok) { 'Low-priv edit=own succeeded on own Account and persisted via follow-up admin GET' } else { "PUT returned updated description, but follow-up admin GET returned HTTP $($verifyOwnGet.StatusCode) description='$persistedDesc'" }
                     }
                 }
         }
@@ -1771,13 +1790,20 @@ try {
                 -Assert {
                     param($r)
                     $bodyTrim = if ($null -ne $r.Body) { $r.Body.Trim() } else { '' }
-                    $ok = ($r.StatusCode -eq 200) -and ($bodyTrim -ieq 'true')
+                    if (($r.StatusCode -ne 200) -or ($bodyTrim -ine 'true')) {
+                        return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200 with body 'true', got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+                    }
+                    $verifyDelLow = Invoke-QaApiRequest -Method 'GET' -Url "$effectiveBaseUrl/api/v1/Account/$lowDisposableAcctId" -Headers $lowHeaders
+                    $verifyDelAdmin = Invoke-QaApiRequest -Method 'GET' -Url "$effectiveBaseUrl/api/v1/Account/$lowDisposableAcctId" -Headers $adminHeaders
+                    $adminDelVal = Get-QaJsonProperty -Object $verifyDelAdmin.Json -Name 'deleted'
+                    $adminDeletedOk = ($verifyDelAdmin.StatusCode -eq 200) -and ($adminDelVal -is [bool] -and $adminDelVal)
+                    $ok = ($verifyDelLow.StatusCode -eq 404) -and $adminDeletedOk
                     return [PSCustomObject]@{
                         Passed = $ok
-                        Detail = if ($ok) { 'Low-priv delete=own succeeded on own Account (HTTP 200, body=true)' } else { "Expected 200 with body 'true', got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
+                        Detail = if ($ok) { 'Low-priv delete=own succeeded on own Account (HTTP 200, body=true), follow-up low-priv GET returned 404, and admin GET confirmed deleted=true' } else { "DELETE returned 200 true, but persistence check failed: low-priv GET=$($verifyDelLow.StatusCode) (exp 404), admin GET=$($verifyDelAdmin.StatusCode) deleted='$adminDelVal' (exp 200/true)" }
                     }
                 }
-            if ($null -ne $s4fOwnResp -and $s4fOwnResp.StatusCode -eq 200 -and ($s4fOwnResp.Body.Trim() -ieq 'true')) {
+            if ($checks.Count -gt 0 -and $checks[$checks.Count - 1].id -eq 'S4f-own' -and $checks[$checks.Count - 1].passed) {
                 $s4fOwnDeleted = $true
             }
         }

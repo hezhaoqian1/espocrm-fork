@@ -2735,3 +2735,158 @@ function New-QaPhpUnitShardConfig {
 
     return $OutputPath
 }
+
+function Test-QaLiveReproGate {
+    param(
+        $Report,
+        [Parameter(Mandatory = $true)][int]$PhpExitCode,
+        [string[]]$ExpectedBugIds = @(),
+        [switch]$ExpectAllReproduced,
+        [switch]$ExpectAllFixed
+    )
+
+    $reasons = [System.Collections.Generic.List[string]]::new()
+    $isStrictIntVal = {
+        param($v)
+        return ($null -ne $v) -and (($v -is [int]) -or ($v -is [long]))
+    }
+
+    if ($PhpExitCode -ne 0) {
+        $reasons.Add("verify-live-bugs.php exited with code $PhpExitCode")
+    }
+    if ($null -eq $Report -or $Report -isnot [PSCustomObject]) {
+        $reasons.Add('report is null or not a JSON object')
+        return [PSCustomObject]@{
+            RunnerClean    = $false
+            GatePassed     = $false
+            Total          = 0
+            Reproduced     = 0
+            Fixed          = 0
+            Errors         = 1
+            FailureReasons = @($reasons)
+        }
+    }
+
+    $okPropValid = $Report.PSObject.Properties['ok'] -and ($Report.ok -is [bool]) -and $Report.ok
+    if (-not $okPropValid) {
+        $reasons.Add("report.ok is not strict boolean true")
+    }
+
+    if (-not $Report.PSObject.Properties['results'] -or $null -eq $Report.results -or ($Report.results -isnot [System.Array])) {
+        $reasons.Add('report.results is missing or not an array')
+        $resultsArr = @()
+    }
+    else {
+        $resultsArr = @($Report.results)
+    }
+
+    $actualTotal = $resultsArr.Count
+    $actualReproduced = 0
+    $actualFixed = 0
+    $actualErrors = 0
+    $seenIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+
+    foreach ($entry in $resultsArr) {
+        if ($null -eq $entry -or $entry -isnot [PSCustomObject]) {
+            $reasons.Add('report.results contains a non-object entry')
+            $actualErrors++
+            continue
+        }
+        $bugIdVal = if ($entry.PSObject.Properties['bugId'] -and ($entry.bugId -is [string])) { $entry.bugId.Trim() } else { '' }
+        if ([string]::IsNullOrWhiteSpace($bugIdVal)) {
+            $reasons.Add('report.results contains an entry with missing/non-string bugId')
+            $actualErrors++
+        }
+        elseif (-not $seenIds.Add($bugIdVal)) {
+            $reasons.Add("duplicate bugId '$bugIdVal' in report.results")
+            $actualErrors++
+        }
+
+        $statusVal = if ($entry.PSObject.Properties['status'] -and ($entry.status -is [string])) { $entry.status } else { '' }
+        switch -CaseSensitive ($statusVal) {
+            'REPRODUCED' { $actualReproduced++ }
+            'FIXED'      { $actualFixed++ }
+            'ERROR'      { $actualErrors++ }
+            default      {
+                $reasons.Add("invalid status '$statusVal' for bugId '$bugIdVal' (expected REPRODUCED|FIXED|ERROR)")
+                $actualErrors++
+            }
+        }
+    }
+
+    if ($actualTotal -le 0) {
+        $reasons.Add('report.results contains 0 bug entries')
+    }
+    if ($actualErrors -gt 0) {
+        $reasons.Add("recomputed error count is $actualErrors")
+    }
+
+    if (-not $Report.PSObject.Properties['summary'] -or $null -eq $Report.summary -or $Report.summary -isnot [PSCustomObject]) {
+        $reasons.Add('report.summary is missing or not an object')
+    }
+    else {
+        $sumObj = $Report.summary
+        $sumPropsValid = $sumObj.PSObject.Properties['total'] -and (& $isStrictIntVal $sumObj.total) `
+            -and $sumObj.PSObject.Properties['reproduced'] -and (& $isStrictIntVal $sumObj.reproduced) `
+            -and $sumObj.PSObject.Properties['fixed'] -and (& $isStrictIntVal $sumObj.fixed) `
+            -and $sumObj.PSObject.Properties['errors'] -and (& $isStrictIntVal $sumObj.errors)
+        if (-not $sumPropsValid) {
+            $reasons.Add('report.summary has missing or non-integer total/reproduced/fixed/errors fields')
+        }
+        else {
+            if ([int]$sumObj.total -ne $actualTotal) {
+                $reasons.Add("summary.total ($([int]$sumObj.total)) != results.Count ($actualTotal)")
+            }
+            if ([int]$sumObj.reproduced -ne $actualReproduced) {
+                $reasons.Add("summary.reproduced ($([int]$sumObj.reproduced)) != recomputed ($actualReproduced)")
+            }
+            if ([int]$sumObj.fixed -ne $actualFixed) {
+                $reasons.Add("summary.fixed ($([int]$sumObj.fixed)) != recomputed ($actualFixed)")
+            }
+            if ([int]$sumObj.errors -ne $actualErrors) {
+                $reasons.Add("summary.errors ($([int]$sumObj.errors)) != recomputed ($actualErrors)")
+            }
+            if (($actualReproduced + $actualFixed + $actualErrors) -ne $actualTotal) {
+                $reasons.Add("status sum ($actualReproduced+$actualFixed+$actualErrors) != total ($actualTotal)")
+            }
+        }
+    }
+
+    $expectedClean = @($ExpectedBugIds | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
+    if ($expectedClean.Count -gt 0) {
+        $expectedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        foreach ($eid in $expectedClean) { [void]$expectedSet.Add($eid) }
+        $missingIds = @($expectedClean | Where-Object { -not $seenIds.Contains($_) })
+        $unexpectedIds = @($seenIds | Where-Object { -not $expectedSet.Contains($_) })
+        if ($missingIds.Count -gt 0) {
+            $reasons.Add("missing expected bugId(s): $($missingIds -join ', ')")
+        }
+        if ($unexpectedIds.Count -gt 0) {
+            $reasons.Add("unexpected bugId(s): $($unexpectedIds -join ', ')")
+        }
+        if ($actualTotal -ne $expectedClean.Count) {
+            $reasons.Add("results.Count ($actualTotal) != expected bug count ($($expectedClean.Count))")
+        }
+    }
+
+    $runnerClean = ($reasons.Count -eq 0)
+    $gatePassed = $runnerClean
+    if ($gatePassed -and $ExpectAllReproduced -and ($actualReproduced -ne $actualTotal)) {
+        $gatePassed = $false
+        $reasons.Add("ExpectAllReproduced failed: reproduced=$actualReproduced, total=$actualTotal")
+    }
+    elseif ($gatePassed -and $ExpectAllFixed -and ($actualFixed -ne $actualTotal)) {
+        $gatePassed = $false
+        $reasons.Add("ExpectAllFixed failed: fixed=$actualFixed, total=$actualTotal")
+    }
+
+    return [PSCustomObject]@{
+        RunnerClean    = $runnerClean
+        GatePassed     = $gatePassed
+        Total          = $actualTotal
+        Reproduced     = $actualReproduced
+        Fixed          = $actualFixed
+        Errors         = $actualErrors
+        FailureReasons = @($reasons)
+    }
+}

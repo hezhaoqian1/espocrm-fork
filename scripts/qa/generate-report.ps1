@@ -312,6 +312,18 @@ $isStrictFalse = {
     return ($val -is [bool]) -and (-not $val)
 }
 
+$probeStatusMatchesExpected = {
+    param($StatusCodeVal, $ExpectedVal)
+    if (-not (& $isStrictInt $StatusCodeVal)) { return $false }
+    if ($null -eq $ExpectedVal -or ($ExpectedVal -isnot [string]) -or [string]::IsNullOrWhiteSpace($ExpectedVal)) { return $false }
+    $tokens = @($ExpectedVal.Trim() -split '[/,|]' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    if ($tokens.Count -eq 0) { return $false }
+    foreach ($tok in $tokens) {
+        if ($tok -notmatch '^\d{3}$') { return $false }
+    }
+    return ($tokens -contains ([string][int]$StatusCodeVal))
+}
+
 # Pre-parse optional Install & HTTP Smoke JSON before finalizing Overall Status
 $smokeRequested = -not [string]::IsNullOrWhiteSpace($InstallSmokeJson)
 $smokeData = $null
@@ -353,12 +365,17 @@ if ($smokeRequested) {
                 }
                 else {
                     foreach ($p in $smokeData.httpProbes) {
+                        $pNoBodyError = ($null -ne $p) -and ($p -is [PSCustomObject]) -and (
+                            (-not $p.PSObject.Properties['bodyError']) -or [string]::IsNullOrWhiteSpace([string]$p.bodyError)
+                        )
                         $pValid = ($null -ne $p) `
                             -and ($p -is [PSCustomObject]) `
                             -and $p.PSObject.Properties['ok'] -and (& $isStrictTrue $p.ok) `
                             -and $p.PSObject.Properties['url'] -and ($p.url -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.url)) `
                             -and $p.PSObject.Properties['statusCode'] -and (& $isStrictInt $p.statusCode) `
-                            -and $p.PSObject.Properties['expected'] -and ($p.expected -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.expected))
+                            -and $p.PSObject.Properties['expected'] -and ($p.expected -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.expected)) `
+                            -and (& $probeStatusMatchesExpected $p.statusCode $p.expected) `
+                            -and $pNoBodyError
                         if (-not $pValid) {
                             $smokeFailed = $true
                             break
@@ -459,6 +476,7 @@ foreach ($pf in $validProofFiles) {
         $unfixedSkipValid = (-not $uObj.PSObject.Properties['skipped']) -or (
             (& $isStrictInt $uObj.skipped) -and ([int]$uObj.skipped -ge 0)
         )
+        $uSkippedCount = if ($uObj.PSObject.Properties['skipped'] -and $unfixedSkipValid) { [int]$uObj.skipped } else { 0 }
         $unfixedCountsValid = (& $isStrictInt $uObj.exitCode) -and ([int]$uObj.exitCode -ne 0) `
             -and (& $isStrictInt $uObj.total) -and ([int]$uObj.total -gt 0) `
             -and (& $isStrictInt $uObj.passed) -and ([int]$uObj.passed -ge 0) `
@@ -466,8 +484,7 @@ foreach ($pf in $validProofFiles) {
             -and (& $isStrictInt $uObj.errors) -and ([int]$uObj.errors -ge 0) `
             -and (& $isStrictNumber $uObj.durationSec) `
             -and $unfixedSkipValid `
-            -and (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors) -le [int]$uObj.total) `
-            -and ((-not $uObj.PSObject.Properties['skipped']) -or (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors + [int]$uObj.skipped) -eq [int]$uObj.total))
+            -and (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors + $uSkippedCount) -eq [int]$uObj.total)
         $unfixedFailureKindValid = $unfixedCountsValid -and (
             (([int]$uObj.failed -gt 0) -and ([int]$uObj.errors -eq 0)) -or
             ($allowUnfixedErr -and $errPatternMatched -and ([int]$uObj.errors -gt 0))
@@ -481,12 +498,13 @@ foreach ($pf in $validProofFiles) {
         $parityPropValid = (-not $proofObj.PSObject.Properties['testCountParity']) -or (& $isStrictTrue $proofObj.testCountParity)
 
         $runsAllGreen = $true
+        $expectedRunNum = 1
         foreach ($runItem in $fObj.runs) {
             $runNoParseErr = (-not $runItem.PSObject.Properties['parseError']) -or (& $isStrictFalse $runItem.parseError)
             if (
                 -not $runNoParseErr -or
                 -not (& $isStrictInt $runItem.run) -or
-                ([int]$runItem.run -lt 1) -or
+                ([int]$runItem.run -ne $expectedRunNum) -or
                 -not (& $isStrictNumber $runItem.durationSec) -or
                 -not (& $isStrictInt $runItem.exitCode) -or
                 -not (& $isStrictInt $runItem.total) -or
@@ -506,6 +524,7 @@ foreach ($pf in $validProofFiles) {
                 $runsAllGreen = $false
                 break
             }
+            $expectedRunNum++
         }
         $effectiveVerified = (& $isStrictTrue $proofObj.verified) `
             -and $unfixedValidFail `
@@ -587,9 +606,12 @@ if ($smokeRequested) {
                         continue
                     }
                     $pUrl = if ($p.PSObject.Properties['url'] -and $p.url -is [string] -and -not [string]::IsNullOrWhiteSpace($p.url)) { $p.url } else { '(missing url)' }
+                    $pNoBodyErrRender = (-not $p.PSObject.Properties['bodyError']) -or [string]::IsNullOrWhiteSpace([string]$p.bodyError)
                     $pFieldsValid = $p.PSObject.Properties['url'] -and ($p.url -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.url)) `
                         -and $p.PSObject.Properties['statusCode'] -and (& $isStrictInt $p.statusCode) `
-                        -and $p.PSObject.Properties['expected'] -and ($p.expected -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.expected))
+                        -and $p.PSObject.Properties['expected'] -and ($p.expected -is [string]) -and (-not [string]::IsNullOrWhiteSpace($p.expected)) `
+                        -and (& $probeStatusMatchesExpected $p.statusCode $p.expected) `
+                        -and $pNoBodyErrRender
                     $pOk = $pFieldsValid -and $p.PSObject.Properties['ok'] -and (& $isStrictTrue $p.ok)
                     $pStatusCode = if ($p.PSObject.Properties['statusCode'] -and $null -ne $p.statusCode) { [string]$p.statusCode } else { 'n/a' }
                     $pExpected = if ($p.PSObject.Properties['expected'] -and $null -ne $p.expected) { [string]$p.expected } else { 'n/a' }
