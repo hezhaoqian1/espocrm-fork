@@ -81,7 +81,20 @@ class ClearAttributeType implements Func
             throw new NotAllowedUsage("Cannot write restricted attribute $entityType.$attribute.");
         }
 
+        $hadBefore = $entity->has($attribute);
+        $previousValue = $hadBefore ? $entity->get($attribute) : null;
+
         $entity->clear($attribute);
+
+        try {
+            $this->systemRestriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            if ($hadBefore) {
+                $entity->set($attribute, $previousValue);
+            }
+
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
 
         return null;
     }
