@@ -807,16 +807,7 @@ try {
             Write-QaSmokeLog "Assembled package: $packageDir" 'Green'
         }
 
-        $requiredPkgFiles = @(
-            'bootstrap.php',
-            'public\api\v1\index.php',
-            'vendor\autoload.php',
-            'install\core\Installer.php'
-        )
-        $missingPkgFiles = @($requiredPkgFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $packageDir $_) -PathType Leaf) })
-        if ($missingPkgFiles.Count -gt 0) {
-            throw "Build package at '$packageDir' is incomplete (missing: $($missingPkgFiles -join ', ')). Omit -SkipBuild to rebuild build/EspoCRM-$espoVersion cleanly."
-        }
+        Assert-QaBuildPackageIntegrity -PackageDir $packageDir -RejectOverlay
 
         # 6. Mirror clean build into D:\learn-data\.tmp\espocrm-qa-http-smoke and run install-app.php.
         if (Test-Path -LiteralPath $smokeDir) {

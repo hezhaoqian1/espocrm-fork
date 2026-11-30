@@ -471,7 +471,13 @@ foreach ($pf in $validProofFiles) {
         }
 
         $unfixedNoParseErr = (-not $uObj.PSObject.Properties['parseError']) -or (& $isStrictFalse $uObj.parseError)
+        $unfixedExpFailOk = (-not $uObj.PSObject.Properties['expectedFailure']) -or (& $isStrictTrue $uObj.expectedFailure)
         $allowUnfixedErr = ($proofObj.PSObject.Properties['allowUnfixedError']) -and (& $isStrictTrue $proofObj.allowUnfixedError)
+        $expectedErrPatternValid = (-not $allowUnfixedErr) -or (
+            $proofObj.PSObject.Properties['expectedErrorPattern'] -and
+            ($proofObj.expectedErrorPattern -is [string]) -and
+            (-not [string]::IsNullOrWhiteSpace($proofObj.expectedErrorPattern))
+        )
         $errPatternMatched = ($uObj.PSObject.Properties['errorPatternMatched']) -and (& $isStrictTrue $uObj.errorPatternMatched)
         $unfixedSkipValid = (-not $uObj.PSObject.Properties['skipped']) -or (
             (& $isStrictInt $uObj.skipped) -and ([int]$uObj.skipped -ge 0)
@@ -487,22 +493,38 @@ foreach ($pf in $validProofFiles) {
             -and (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors + $uSkippedCount) -eq [int]$uObj.total)
         $unfixedFailureKindValid = $unfixedCountsValid -and (
             (([int]$uObj.failed -gt 0) -and ([int]$uObj.errors -eq 0)) -or
-            ($allowUnfixedErr -and $errPatternMatched -and ([int]$uObj.errors -gt 0))
+            ($allowUnfixedErr -and $expectedErrPatternValid -and $errPatternMatched -and ([int]$uObj.errors -gt 0))
         )
-        $unfixedValidFail = (& $isStrictTrue $uObj.actualFailed) -and $unfixedNoParseErr -and $unfixedFailureKindValid
+        $unfixedValidFail = (& $isStrictTrue $uObj.actualFailed) -and $unfixedNoParseErr -and $unfixedExpFailOk -and $unfixedFailureKindValid
 
         $repeatCountValid = $true
         if ($proofObj.PSObject.Properties['repeatFixed']) {
-            $repeatCountValid = (& $isStrictInt $proofObj.repeatFixed) -and ([int]$proofObj.repeatFixed -ge 1) -and ($fObj.runs.Count -ge [int]$proofObj.repeatFixed)
+            $repeatCountValid = (& $isStrictInt $proofObj.repeatFixed) -and ([int]$proofObj.repeatFixed -ge 1) -and ($fObj.runs.Count -eq [int]$proofObj.repeatFixed)
         }
         $parityPropValid = (-not $proofObj.PSObject.Properties['testCountParity']) -or (& $isStrictTrue $proofObj.testCountParity)
 
         $runsAllGreen = $true
         $expectedRunNum = 1
+        $anyRunHasSig = @($fObj.runs | Where-Object { $null -ne $_ -and $_.PSObject.Properties['signature'] }).Count -gt 0
+        $firstRunSignature = $null
         foreach ($runItem in $fObj.runs) {
             $runNoParseErr = (-not $runItem.PSObject.Properties['parseError']) -or (& $isStrictFalse $runItem.parseError)
+            $runSigOk = $true
+            if ($anyRunHasSig) {
+                $sigVal = if ($runItem.PSObject.Properties['signature']) { $runItem.signature } else { $null }
+                if ($null -eq $sigVal -or ($sigVal -isnot [string]) -or [string]::IsNullOrWhiteSpace($sigVal)) {
+                    $runSigOk = $false
+                }
+                elseif ($null -eq $firstRunSignature) {
+                    $firstRunSignature = $sigVal
+                }
+                elseif ($sigVal -cne $firstRunSignature) {
+                    $runSigOk = $false
+                }
+            }
             if (
                 -not $runNoParseErr -or
+                -not $runSigOk -or
                 -not (& $isStrictInt $runItem.run) -or
                 ([int]$runItem.run -ne $expectedRunNum) -or
                 -not (& $isStrictNumber $runItem.durationSec) -or

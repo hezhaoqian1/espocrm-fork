@@ -799,6 +799,18 @@ $checks[] = [
     'remediation' => $allowUrlFopenOn ? '' : "Set allow_url_fopen = On in {$iniLabel} (required by Composer).",
 ];
 
+// 7a2. php.ini: file_uploads (required for HTTP multipart file uploads)
+$rawFileUploads = ini_get('file_uploads');
+$fileUploadsOn = filter_var($rawFileUploads, FILTER_VALIDATE_BOOL);
+$checks[] = [
+    'name' => 'PHP file_uploads',
+    'category' => 'php-ini',
+    'status' => $fileUploadsOn ? 'PASS' : 'FAIL',
+    'value' => $fileUploadsOn ? 'On' : sprintf('Off (%s)', is_string($rawFileUploads) && $rawFileUploads !== '' ? $rawFileUploads : '0'),
+    'required' => 'On (required for HTTP file uploads)',
+    'remediation' => $fileUploadsOn ? '' : "Set file_uploads = On in {$iniLabel} (required for HTTP file uploads).",
+];
+
 // 7b. php.ini / TLS CA Bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE / default cert locations)
 $validatePemCaBundleFile = static function (string $path): ?string {
     if (!is_file($path) || !is_readable($path)) {
@@ -1087,15 +1099,28 @@ if ($rawUploadTempDirIni !== '') {
     }
 }
 
+$rawSessionHandler = strtolower(trim((string) ini_get('session.save_handler')));
+$rawSessionSavePath = trim((string) ini_get('session.save_path'));
+if (($rawSessionHandler === '' || $rawSessionHandler === 'files') && $rawSessionSavePath !== '') {
+    // Strip optional PHP session.save_path "N;" or "N;MODE;" prefix before probing directory.
+    $sessionDir = (string) preg_replace('/^\d+(?:;\d+)?;(.*)$/', '$1', $rawSessionSavePath);
+    $sessionPathErr = $probePhpTempDir($sessionDir, 'session.save_path');
+    if ($sessionPathErr !== null) {
+        $tempErrors[] = $sessionPathErr;
+    } else {
+        $tempDetails[] = "session.save_path={$sessionDir}";
+    }
+}
+
 $checks[] = [
     'name' => 'PHP Temp Directory',
     'category' => 'php-ini',
     'status' => $tempErrors === [] ? 'PASS' : 'FAIL',
     'value' => $tempErrors === [] ? implode(', ', $tempDetails) : implode('; ', $tempErrors),
-    'required' => 'Existing, writable sys_get_temp_dir() (and upload_tmp_dir when configured)',
+    'required' => 'Existing, writable sys_get_temp_dir() (plus upload_tmp_dir and files session.save_path when configured)',
     'remediation' => $tempErrors === []
         ? ''
-        : "Create the configured temp directory (PHP does not auto-create sys_temp_dir/upload_tmp_dir) or point sys_temp_dir / upload_tmp_dir in {$iniLabel} to an existing writable directory (e.g. D:/learn-data/.tmp).",
+        : "Create the configured temp/session directory (PHP does not auto-create sys_temp_dir/upload_tmp_dir/session.save_path) or point sys_temp_dir / upload_tmp_dir / session.save_path in {$iniLabel} to an existing writable directory (e.g. D:/learn-data/.tmp).",
 ];
 
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check

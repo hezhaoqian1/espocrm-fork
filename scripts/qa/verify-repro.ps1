@@ -837,6 +837,7 @@ try {
                     errors            = $_.errors
                     skipped           = $_.skipped
                     durationSec       = $_.durationSec
+                    signature         = $_.signature
                     junitFile         = $_.junitFile
                     parseError        = $_.parseError
                     parseErrorMessage = $_.parseErrorMessage

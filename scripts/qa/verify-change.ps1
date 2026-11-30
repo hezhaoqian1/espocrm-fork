@@ -1017,7 +1017,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Controllers/(ExternalAccount|Integration)\.php$|Services/(ExternalAccount|Integration)\.php$|Tools/ExternalAccount/(Service|OAuthService)\.php$|Entities/(ExternalAccount|Integration)\.php$|Classes/Acl/ExternalAccount/AccessChecker\.php$|Resources/metadata/(aclDefs|recordDefs)/(ExternalAccount|Integration)\.json$|Core/Htmlizer/Htmlizer\.php$|Tools/EmailTemplate/Processor\.php$|Tools/DataPrivacy/Erasor\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-49-external-account-integration-acl-and-token-theft')
         }
-        if ($norm -match 'Controllers/DashboardTemplate\.php$|Tools/Dashboard/Service\.php$|Classes/Acl/DashboardTemplate/AccessChecker\.php$|Resources/metadata/(scopes|aclDefs)/DashboardTemplate\.json$|Core/Acl/Table/DefaultTable\.php$') {
+        if ($norm -match '(Controllers|Services|Repositories|Entities)/DashboardTemplate\.php$|Tools/Dashboard/Service\.php$|Classes/Acl/DashboardTemplate/AccessChecker\.php$|Resources/metadata/(scopes|aclDefs|recordDefs|entityDefs)/DashboardTemplate\.json$|Core/Acl/Table/DefaultTable\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-50-dashboard-template-scoped-admin-acl-bypass')
         }
 
@@ -1043,7 +1043,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Formula\FormulaTest.php') $norm 'Formula currency tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Currency concurrency regression')
         }
-        elseif ($norm -match '^application/Espo/(Tools/Attachment/|Hooks/Attachment/|(Classes/)?RecordHooks/Attachment/|(Classes/)?Record/Attachment/|Classes/Acl(Portal)?/Attachment/|Classes/MassAction/Attachment/|(.+/)?Duplicate/Attachment|Classes/FieldDuplicators/Attachment)') {
+        elseif ($norm -match '^application/Espo/(Tools/Attachment/|Hooks/Attachment/|(Classes/)?RecordHooks/Attachment/|(Classes/)?Record/Attachment/|Classes/Acl(Portal)?/Attachment/|Classes/MassAction/Attachment/|(.+/)?Duplicate/Attachment|Classes/FieldDuplicators/Attachment|Resources/metadata/(recordDefs|entityDefs|aclDefs)/Attachment\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Attachment') $norm 'Attachment integration tests')
             if ($norm -match 'AclPortal') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (AclPortal Attachment)')
@@ -1075,7 +1075,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Preferences)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA Preferences lifecycle/ACL regression')
         }
-        elseif ($norm -match '^application/Espo/(Controllers/DashboardTemplate\.php$|Tools/Dashboard/Service\.php$|Classes/Acl/DashboardTemplate/AccessChecker\.php$|Resources/metadata/(scopes|aclDefs)/DashboardTemplate\.json$)') {
+        elseif ($norm -match '^application/Espo/((Controllers|Services|Repositories|Entities)/DashboardTemplate\.php$|Tools/Dashboard/Service\.php$|Classes/Acl/DashboardTemplate/AccessChecker\.php$|Resources/metadata/(scopes|aclDefs|recordDefs|entityDefs)/DashboardTemplate\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (DashboardTemplate)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (DashboardTemplate)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (DashboardTemplate)')
@@ -1133,10 +1133,12 @@ function Resolve-VcImpactMapping {
         elseif ($norm -match '^application/Espo/Core/Formula/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Formula') $norm 'Formula integration tests')
         }
-        elseif ($norm -match '^application/Espo/(Classes/Select/Email/|Tools/Email/|Classes/RecordHooks/Email/|Classes/Jobs/SendScheduledEmails\.php$)') {
+        elseif ($norm -match '^application/Espo/(Classes/Select/Email/|Tools/Email/|Classes/RecordHooks/Email/|Classes/Jobs/SendScheduledEmails\.php$|(Modules/Crm/)?Resources/metadata/(recordDefs|entityDefs|aclDefs)/Email\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Email') $norm 'Tools/Email integration tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Email folder regression')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Email/Attachment security regression')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Email)')
         }
         elseif ($norm -match 'TargetList') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA TargetList opt-out regression')
@@ -1147,7 +1149,13 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (MassEmail)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (MassEmail)')
         }
-        elseif ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj|Meeting|Task|Call|Activities|Calendar)(/|\.php$)') {
+        elseif ($norm -match '^application/Espo/Modules/Crm/(Jobs/(SubmitPopupReminders|SendEmailReminders)\.php$|Tools/Reminder/)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM Reminder integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (Reminder)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs regression (Reminder)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Reminder)')
+        }
+        elseif ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj|Meeting|Task|Call|Activities|Calendar)(/|\.php$|\.json$)') {
             $ent = $Matches[1]
             $entDir = if ($ent -eq 'CaseObj') { 'Case' } else { $ent }
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $entDir) $norm "CRM $entDir integration tests")
@@ -1166,7 +1174,7 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteOrphanRegressionTest.php') $norm 'QA Cascade/Orphan regression')
             }
         }
-        elseif ($norm -match '^application/Espo/(Tools/UserSecurity/|Controllers/(UserSecurity|TwoFactorEmail|TwoFactorSms)\.php$)') {
+        elseif ($norm -match '^application/Espo/(Tools/UserSecurity/|Controllers/(UserSecurity|TwoFactorEmail|TwoFactorSms)\.php$|Resources/metadata/(entityDefs|recordDefs)/PasswordChangeRequest\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\UserSecurity') $norm 'Tools/UserSecurity integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Password') $norm 'Password integration tests')
@@ -1174,8 +1182,8 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (UserSecurity)')
         }
-        elseif ($norm -match '^application/Espo/(Services|Controllers|Tools|Classes/Acl)/(ExternalAccount|Integration)(/|\.php$)') {
-            $extMod = $Matches[2]
+        elseif ($norm -match '^application/Espo/(Services|Controllers|Repositories|Entities|Tools|Classes/Acl|Resources/metadata/(recordDefs|aclDefs|entityAcl))/(ExternalAccount|Integration)(/|\.php$|\.json$)') {
+            $extMod = $Matches[3]
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $extMod) $norm "$extMod integration tests")
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot "Tools\$extMod") $norm "Tools/$extMod integration tests")
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (ExternalAccount/Integration)')
@@ -1183,6 +1191,16 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests (ExternalAccount/Integration)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings/ExternalAccount security regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (ExternalAccount/Integration)')
+        }
+        elseif ($norm -match '^application/Espo/Resources/metadata/(recordDefs|entityDefs|aclDefs)/Team\.json$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Team metadata)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Role') $norm 'Role integration tests (Team metadata)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (Team metadata)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Team metadata)')
+        }
+        elseif ($norm -match '^application/Espo/Hooks/PipelineStage/') {
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteOrphanRegressionTest.php') $norm 'QA PipelineStage/Orphan regression')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA PipelineStage/Restore regression')
         }
         elseif ($norm -match '^application/Espo/Tools/([A-Za-z0-9_]+)/') {
             $toolSub = $Matches[1]
@@ -1193,6 +1211,16 @@ function Resolve-VcImpactMapping {
             }
             elseif ($toolSub -eq 'OAuthServer') {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuthServer PKCE/scope/revoke regression')
+            }
+            elseif ($toolSub -eq 'EmailTemplate') {
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (EmailTemplate)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Secret/Template security regression (EmailTemplate)')
+            }
+            elseif ($toolSub -eq 'EmailNotification') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (EmailNotification)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Notification') $norm 'Core/Notification integration tests (EmailNotification)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (EmailNotification)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs regression (EmailNotification)')
             }
         }
         elseif ($norm -match '^application/Espo/Core/([A-Za-z0-9_]+)/') {
@@ -1265,10 +1293,19 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (FieldProcessing EmailAddress/PhoneNumber/Relation)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (FieldProcessing EmailAddress/PhoneNumber/Relation)')
         }
+        if ($norm -match '^application/Espo/Core/Authentication/') {
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuth2/Auth security regression (Core/Authentication)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Core/Authentication)')
+        }
         if ($norm -match '^application/Espo/Core/Authentication/TwoFactor/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (TwoFactor)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\UserSecurity') $norm 'Tools/UserSecurity integration tests (TwoFactor)')
-            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (TwoFactor)')
+        }
+        if ($norm -match '^application/Espo/Core/Htmlizer/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\EmailTemplate') $norm 'Tools/EmailTemplate integration tests (Htmlizer)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pdf') $norm 'Tools/Pdf integration tests (Htmlizer)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Htmlizer)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Secret/Template security regression (Htmlizer)')
         }
         if ($norm -match '(^|/)Classes/AclPortal/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (Classes/AclPortal)')
@@ -1886,7 +1923,8 @@ function Invoke-VcLiveBugReproOnPackage {
 function Get-VcLiveReproRunnerState {
     param(
         [AllowNull()][object]$Report,
-        [Parameter(Mandatory = $true)][string]$RefDescription
+        [Parameter(Mandatory = $true)][string]$RefDescription,
+        [string[]]$ExpectedBugIds = @()
     )
 
     if ($null -eq $Report) {
@@ -1899,39 +1937,74 @@ function Get-VcLiveReproRunnerState {
     }
 
     $exitCode = if ($Report.PSObject.Properties['_exitCode']) { [int]$Report._exitCode } else { 0 }
-    $okFlag = if ($Report.PSObject.Properties['ok'] -and ($Report.ok -is [bool])) { [bool]$Report.ok } else { $false }
     $topErr = if ($Report.PSObject.Properties['error'] -and -not [string]::IsNullOrWhiteSpace([string]$Report.error)) {
         [string]$Report.error
     }
     else {
         ''
     }
-    $items = @(if ($Report.PSObject.Properties['results'] -and $null -ne $Report.results) { $Report.results })
-    $bugErrCount = @($items | Where-Object {
-        $null -ne $_ -and $_.PSObject.Properties['status'] -and ([string]$_.status -eq 'ERROR')
-    }).Count
 
-    $hasFailureSignal = ($exitCode -ne 0) -or (-not $okFlag) -or (-not [string]::IsNullOrWhiteSpace($topErr)) -or ($items.Count -eq 0) -or ($bugErrCount -gt 0)
+    # Route through shared Test-QaLiveReproGate for strict schema, case-sensitive status, duplicate bugId,
+    # summary parity, and expected-ID membership validation.
+    $gate = Test-QaLiveReproGate -Report $Report -PhpExitCode $exitCode -ExpectedBugIds $ExpectedBugIds
+    $structuralReasons = @($gate.FailureReasons | Where-Object {
+        ($_ -notmatch '^verify-live-bugs\.php exited with code ') -and
+        ($_ -ne 'report.ok is not strict boolean true') -and
+        ($_ -notmatch '^recomputed error count is ')
+    })
 
-    # Distinguish a whole-runner failure (top-level error, empty results, or non-zero/ok=false with 0 per-bug ERROR entries)
-    # from a multi-bug batch where verify-live-bugs.php exited 1 solely because 1+ individual bug(s) recorded status='ERROR'
-    # while other bugs in the same batch produced valid REPRODUCED/FIXED results.
+    $hasFailureSignal = (-not $gate.RunnerClean) -or (-not [string]::IsNullOrWhiteSpace($topErr))
     $runnerError = ''
     if (-not [string]::IsNullOrWhiteSpace($topErr)) {
         $runnerError = "$RefDescription runner error (exit=$exitCode): $topErr"
     }
-    elseif ($items.Count -eq 0) {
-        $runnerError = "$RefDescription runner error (exit=$exitCode): verify-live-bugs.php returned 0 results (ok=$okFlag)"
+    elseif ($structuralReasons.Count -gt 0) {
+        $runnerError = "$RefDescription runner integrity error (exit=$exitCode): $($structuralReasons -join '; ')"
     }
-    elseif (($exitCode -ne 0 -or -not $okFlag) -and $bugErrCount -eq 0) {
-        $runnerError = "$RefDescription runner error (exit=$exitCode): verify-live-bugs.php exited with code $exitCode (ok=$okFlag) without per-bug ERROR status"
+    elseif (-not $gate.RunnerClean -and $gate.Errors -eq 0) {
+        $runnerError = "$RefDescription runner error (exit=$exitCode): $($gate.FailureReasons -join '; ')"
     }
 
     return [PSCustomObject]@{
         RunnerError      = $runnerError
         HasFailureSignal = $hasFailureSignal
-        BugErrorCount    = $bugErrCount
-        ResultCount      = $items.Count
+        BugErrorCount    = $gate.Errors
+        ResultCount      = $gate.Total
+    }
+}
+
+function Resolve-VcLiveBugTransition {
+    param(
+        [Parameter(Mandatory = $true)][string]$BaseStatus,
+        [Parameter(Mandatory = $true)][string]$TargetStatus,
+        [Parameter(Mandatory = $true)][bool]$IsExplicitBug
+    )
+
+    if ($BaseStatus -ceq 'ERROR' -or $TargetStatus -ceq 'ERROR') {
+        return [PSCustomObject]@{ Verdict = 'ERROR'; TransitionOk = $false }
+    }
+    elseif ($BaseStatus -ceq 'REPRODUCED' -and $TargetStatus -ceq 'FIXED') {
+        return [PSCustomObject]@{ Verdict = 'FIXED_VERIFIED'; TransitionOk = $true }
+    }
+    elseif ($BaseStatus -ceq 'FIXED' -and $TargetStatus -ceq 'FIXED') {
+        if ($IsExplicitBug) {
+            return [PSCustomObject]@{ Verdict = 'NOT_REPRODUCED_ON_BASE'; TransitionOk = $false }
+        }
+        return [PSCustomObject]@{ Verdict = 'STAYS_FIXED'; TransitionOk = $true }
+    }
+    elseif ($BaseStatus -ceq 'FIXED' -and $TargetStatus -ceq 'REPRODUCED') {
+        return [PSCustomObject]@{ Verdict = 'REGRESSED'; TransitionOk = $false }
+    }
+    elseif ($BaseStatus -ceq 'REPRODUCED' -and $TargetStatus -ceq 'REPRODUCED') {
+        # Informational when auto-detected by file overlap, strict FAIL if explicitly requested via -ReproBugIds
+        return [PSCustomObject]@{
+            Verdict      = if ($IsExplicitBug) { 'NOT_FIXED' } else { 'STILL_OPEN' }
+            TransitionOk = (-not $IsExplicitBug)
+        }
+    }
+    else {
+        # Fail closed on any unexpected/corrupted status string (never fall through to STILL_OPEN)
+        return [PSCustomObject]@{ Verdict = 'ERROR'; TransitionOk = $false }
     }
 }
 
@@ -2504,7 +2577,7 @@ try {
             -ToolchainObj $toolchain `
             -VerifyLiveScript $verifyLiveScript `
             -RunTag $runId
-        $liveTargetState = Get-VcLiveReproRunnerState -Report $liveTargetReport -RefDescription "TargetRef($targetShort)"
+        $liveTargetState = Get-VcLiveReproRunnerState -Report $liveTargetReport -RefDescription "TargetRef($targetShort)" -ExpectedBugIds @($effectiveLiveBugIds)
         if (-not [string]::IsNullOrWhiteSpace($liveTargetState.RunnerError)) {
             $liveTargetError = $liveTargetState.RunnerError
             Write-VcLog "  [live-repro ERROR] $liveTargetError" 'Red'
@@ -2632,7 +2705,7 @@ try {
                 -ToolchainObj $toolchain `
                 -VerifyLiveScript $verifyLiveScript `
                 -RunTag $runId
-            $liveBaseState = Get-VcLiveReproRunnerState -Report $liveBaseReport -RefDescription "BaseRef($baseShort)"
+            $liveBaseState = Get-VcLiveReproRunnerState -Report $liveBaseReport -RefDescription "BaseRef($baseShort)" -ExpectedBugIds @($effectiveLiveBugIds)
             if (-not [string]::IsNullOrWhiteSpace($liveBaseState.RunnerError)) {
                 $liveBaseError = $liveBaseState.RunnerError
                 Write-VcLog "  [live-repro ERROR] $liveBaseError" 'Red'
@@ -2659,33 +2732,9 @@ try {
                 $tStatus = if (-not [string]::IsNullOrWhiteSpace($liveTargetError) -or [string]::IsNullOrWhiteSpace($tStatusRaw)) { 'ERROR' } else { $tStatusRaw }
                 $isExplicitBug = $seenLiveBugIds.Contains($bugId)
 
-                if ($bStatus -eq 'ERROR' -or $tStatus -eq 'ERROR') {
-                    $verdict = 'ERROR'
-                    $transitionOk = $false
-                }
-                elseif ($bStatus -eq 'REPRODUCED' -and $tStatus -eq 'FIXED') {
-                    $verdict = 'FIXED_VERIFIED'
-                    $transitionOk = $true
-                }
-                elseif ($bStatus -eq 'FIXED' -and $tStatus -eq 'FIXED') {
-                    if ($isExplicitBug) {
-                        $verdict = 'NOT_REPRODUCED_ON_BASE'
-                        $transitionOk = $false
-                    }
-                    else {
-                        $verdict = 'STAYS_FIXED'
-                        $transitionOk = $true
-                    }
-                }
-                elseif ($bStatus -eq 'FIXED' -and $tStatus -eq 'REPRODUCED') {
-                    $verdict = 'REGRESSED'
-                    $transitionOk = $false
-                }
-                else {
-                    # REPRODUCED -> REPRODUCED: informational when auto-detected by file overlap, strict FAIL if explicitly requested via -ReproBugIds
-                    $verdict = if ($isExplicitBug) { 'NOT_FIXED' } else { 'STILL_OPEN' }
-                    $transitionOk = (-not $isExplicitBug)
-                }
+                $transEval = Resolve-VcLiveBugTransition -BaseStatus $bStatus -TargetStatus $tStatus -IsExplicitBug $isExplicitBug
+                $verdict = $transEval.Verdict
+                $transitionOk = [bool]$transEval.TransitionOk
 
                 if (-not $transitionOk) { $reproSectionPass = $false }
                 $bActualRaw = if ($null -ne $bItem -and $bItem.PSObject.Properties['actual']) { [string]$bItem.actual } else { '' }

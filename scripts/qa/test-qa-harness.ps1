@@ -2299,8 +2299,16 @@ try {
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":1,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $badSumProofJson -Encoding UTF8
         $unfixedUnaccountedProofJson = Join-Path $t23Dir 'proof-unfixed-unaccounted.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":3,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":3,"passed":3,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $unfixedUnaccountedProofJson -Encoding UTF8
+        $repeatExcessProofJson = Join-Path $t23Dir 'proof-repeat-excess.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1},{"run":2,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $repeatExcessProofJson -Encoding UTF8
+        $sigMismatchProofJson = Join-Path $t23Dir 'proof-sig-mismatch.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":2,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"CaseA:PASS"},{"run":2,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"CaseB:PASS"}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $sigMismatchProofJson -Encoding UTF8
+        $allowErrNoPatternProofJson = Join-Path $t23Dir 'proof-allow-err-nopat.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"expectedErrorPattern":"","testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"durationSec":0.1,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $allowErrNoPatternProofJson -Encoding UTF8
+        $unfixedExpFailFalseProofJson = Join-Path $t23Dir 'proof-unfixed-expfail-false.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"expectedFailure":false,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $unfixedExpFailFalseProofJson -Encoding UTF8
         $allowErrValidProofJson = Join-Path $t23Dir 'proof-allow-err-valid.json'
-        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"durationSec":0.1,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $allowErrValidProofJson -Encoding UTF8
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"expectedErrorPattern":"PDOException","testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"durationSec":0.1,"expectedFailure":true,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1,"signature":"CaseA:PASS"}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $allowErrValidProofJson -Encoding UTF8
         $validProofJson = Join-Path $t23Dir 'proof-valid.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $validProofJson -Encoding UTF8
 
@@ -2348,6 +2356,10 @@ try {
         $mdProofDupRunId = Join-Path $t23Dir 'out-proof-dup-run-id.md'
         $mdProofBadSum = Join-Path $t23Dir 'out-proof-bad-sum.md'
         $mdProofUnfixedUnaccounted = Join-Path $t23Dir 'out-proof-unfixed-unaccounted.md'
+        $mdProofRepeatExcess = Join-Path $t23Dir 'out-proof-repeat-excess.md'
+        $mdProofSigMismatch = Join-Path $t23Dir 'out-proof-sig-mismatch.md'
+        $mdProofAllowErrNoPat = Join-Path $t23Dir 'out-proof-allow-err-nopat.md'
+        $mdProofUnfixedExpFailFalse = Join-Path $t23Dir 'out-proof-unfixed-expfail-false.md'
         $mdProofAllowErrValid = Join-Path $t23Dir 'out-proof-allow-err-valid.md'
         $mdProofValid = Join-Path $t23Dir 'out-proof-valid.md'
         $mdSkip = Join-Path $t23Dir 'out-skip.md'
@@ -2396,6 +2408,10 @@ try {
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($dupRunIdProofJson) -OutputPath $mdProofDupRunId | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($badSumProofJson) -OutputPath $mdProofBadSum | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($unfixedUnaccountedProofJson) -OutputPath $mdProofUnfixedUnaccounted | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($repeatExcessProofJson) -OutputPath $mdProofRepeatExcess | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($sigMismatchProofJson) -OutputPath $mdProofSigMismatch | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($allowErrNoPatternProofJson) -OutputPath $mdProofAllowErrNoPat | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($unfixedExpFailFalseProofJson) -OutputPath $mdProofUnfixedExpFailFalse | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($allowErrValidProofJson) -OutputPath $mdProofAllowErrValid | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($validProofJson) -OutputPath $mdProofValid | Out-Null
         & $genReportPath -JunitFiles @($skipXml) -OutputPath $mdSkip | Out-Null
@@ -2481,6 +2497,15 @@ try {
         $cProofBadSum = ($tProofBadSum -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofBadSum -match '\(\*\*FAILED\*\*\)')
         $tProofUnfixedUnaccounted = Get-Content -LiteralPath $mdProofUnfixedUnaccounted -Raw
         $cProofUnfixedUnaccounted = ($tProofUnfixedUnaccounted -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofUnfixedUnaccounted -match '\(\*\*FAILED\*\*\)')
+        $tProofRepeatExcess = Get-Content -LiteralPath $mdProofRepeatExcess -Raw
+        $cProofRepeatExcess = ($tProofRepeatExcess -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofRepeatExcess -match '\(\*\*FAILED\*\*\)')
+        $tProofSigMismatch = Get-Content -LiteralPath $mdProofSigMismatch -Raw
+        $cProofSigMismatch = ($tProofSigMismatch -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofSigMismatch -match '\(\*\*FAILED\*\*\)')
+        $tProofAllowErrNoPat = Get-Content -LiteralPath $mdProofAllowErrNoPat -Raw
+        $cProofAllowErrNoPat = ($tProofAllowErrNoPat -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofAllowErrNoPat -match '\(\*\*FAILED\*\*\)')
+        $tProofUnfixedExpFailFalse = Get-Content -LiteralPath $mdProofUnfixedExpFailFalse -Raw
+        $cProofUnfixedExpFailFalse = ($tProofUnfixedExpFailFalse -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofUnfixedExpFailFalse -match '\(\*\*FAILED\*\*\)')
+        $vrEmitsSignature23 = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8) -match 'signature\s*=\s*\$_\.signature'
         $tProofAllowErrValid = Get-Content -LiteralPath $mdProofAllowErrValid -Raw
         $cProofAllowErrValid = ($tProofAllowErrValid -match 'Overall Status\s*\|\s*\*\*PASS\*\*') -and ($tProofAllowErrValid -match '\(\*\*VERIFIED\*\*\)')
         $tProofValid = Get-Content -LiteralPath $mdProofValid -Raw
@@ -2494,12 +2519,12 @@ try {
         $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeStrFalseInst -and $cSmokeStrFalseOk -and $cSmokeStatusMismatch -and $cSmokeBodyErr -and $cSmokeObjProbes -and $cSmokeMissFields -and $cSmokeValidPass `
             -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull `
             -and $cProofEmptyRuns -and $cProofObjRuns -and $cProofUnfixedNoFail -and $cProofNonDet -and $cProofBadRun -and $cProofPassedNeTotal -and $cProofStrFalse -and $cProofStrFalseActualFailed -and $cProofStrFalseAllPassed -and $cProofStrFalseDet -and $cProofNullExit -and $cProofAllPassedFalse `
-            -and $cProofErrOnly -and $cProofParityMismatch -and $cProofRepeatShort -and $cProofParseErr -and $cProofBadDur -and $cProofBadRunId -and $cProofBadRunDur -and $cProofDupRunId -and $cProofBadSum -and $cProofUnfixedUnaccounted -and $cProofAllowErrValid -and $cProofValid -and $cSkipDetail
+            -and $cProofErrOnly -and $cProofParityMismatch -and $cProofRepeatShort -and $cProofRepeatExcess -and $cProofSigMismatch -and $cProofAllowErrNoPat -and $cProofUnfixedExpFailFalse -and $vrEmitsSignature23 -and $cProofParseErr -and $cProofBadDur -and $cProofBadRunId -and $cProofBadRunDur -and $cProofDupRunId -and $cProofBadSum -and $cProofUnfixedUnaccounted -and $cProofAllowErrValid -and $cProofValid -and $cSkipDetail
         Add-HarnessTestResult `
             -Id 'T23-W9-4' `
             -Name 'generate-report.ps1 rejects empty suites, bad/partial/contradictory smoke/proof JSON & lists skipped details' `
             -Passed $ok `
-            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,statusMismatch=$cSmokeStatusMismatch,bodyErr=$cSmokeBodyErr,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,objRuns=$cProofObjRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strActualFail=$cProofStrFalseActualFailed,strAllPass=$cProofStrFalseAllPassed,strDet=$cProofStrFalseDet,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,parseErr=$cProofParseErr,badDur=$cProofBadDur,badRunId=$cProofBadRunId,badRunDur=$cProofBadRunDur,dupRunId=$cProofDupRunId,badSum=$cProofBadSum,unacc=$cProofUnfixedUnaccounted,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail"
+            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,statusMismatch=$cSmokeStatusMismatch,bodyErr=$cSmokeBodyErr,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,objRuns=$cProofObjRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strActualFail=$cProofStrFalseActualFailed,strAllPass=$cProofStrFalseAllPassed,strDet=$cProofStrFalseDet,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,repExcess=$cProofRepeatExcess,sigMis=$cProofSigMismatch,allowNoPat=$cProofAllowErrNoPat,expFailFalse=$cProofUnfixedExpFailFalse,vrSig=$vrEmitsSignature23,parseErr=$cProofParseErr,badDur=$cProofBadDur,badRunId=$cProofBadRunId,badRunDur=$cProofBadRunDur,dupRunId=$cProofDupRunId,badSum=$cProofBadSum,unacc=$cProofUnfixedUnaccounted,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail"
     }
     finally {
         Remove-Item -LiteralPath $t23Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -2708,6 +2733,7 @@ try {
         $vcSrcT26 = Get-Content -LiteralPath $vcPathT26 -Raw -Encoding UTF8
         $vcLiveFn = Get-AstFunctionDefinition -ScriptPath $vcPathT26 -FunctionName 'Invoke-VcLiveBugReproOnPackage'
         $vcStateFn = Get-AstFunctionDefinition -ScriptPath $vcPathT26 -FunctionName 'Get-VcLiveReproRunnerState'
+        $cmGateFn = Get-AstFunctionDefinition -ScriptPath $cmPathT26 -FunctionName 'Test-QaLiveReproGate'
         $cmInstallFn = Get-AstFunctionDefinition -ScriptPath $cmPathT26 -FunctionName 'Invoke-QaInstallerWithEnvCleanup'
         $rrDupInstallFn = Get-AstFunctionDefinition -ScriptPath $rrPathT26 -FunctionName 'Invoke-QaInstallerWithEnvCleanup'
 
@@ -2715,7 +2741,7 @@ try {
         $vcStateBehOk = $false
         $vcRuntimeExitOk = $false
         $vcEnvRestoredOk = $false
-        if ($null -ne $vcLiveFn -and $null -ne $vcStateFn) {
+        if ($null -ne $vcLiveFn -and $null -ne $vcStateFn -and $null -ne $cmGateFn) {
             $stubLivePhp = Join-Path $t26Dir 'stub-live.php'
             @'
 <?php
@@ -2726,6 +2752,7 @@ echo json_encode([
     'ok' => ($exitCode === 0),
     'seenDbPwd' => ($dbPwd === false ? null : $dbPwd),
     'seenAdmPwd' => ($admPwd === false ? null : $admPwd),
+    'summary' => ['total' => 1, 'reproduced' => 0, 'fixed' => 1, 'errors' => 0],
     'results' => [
         ['bugId' => 'BUG-1', 'status' => 'FIXED'],
     ],
@@ -2750,6 +2777,7 @@ Set-StrictMode -Version Latest
 function Reset-QaDatabase { param(`$Toolchain, `$DatabaseName, `$DbHost, `$DbPort, `$DbUser, `$DbPassword) }
 function Remove-QaDirectorySafe { param([string]`$Path) if (Test-Path -LiteralPath `$Path) { Remove-Item -LiteralPath `$Path -Recurse -Force -ErrorAction SilentlyContinue } }
 function Invoke-QaRobocopy { param([string]`$SourceDir, [string]`$DestinationDir, [switch]`$Mirror) New-Item -ItemType Directory -Path `$DestinationDir -Force | Out-Null }
+$($cmGateFn.Extent.Text)
 $($vcStateFn.Extent.Text)
 $($vcLiveFn.Extent.Text)
 
@@ -2761,16 +2789,16 @@ Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
 `$repFail = Invoke-VcLiveBugReproOnPackage -RefLabel 't26-fail' -PackageDirPath '$($pkgStubDir -replace "'", "''")' -BugIds @('BUG-1') -ToolchainObj `$tcObj -VerifyLiveScript '$($stubLivePhp -replace "'", "''")' -RunTag 'fail1'
 `$dbAfterFail = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
 `$admAfterFail = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
-`$stFail = Get-VcLiveReproRunnerState -Report `$repFail -RefDescription 'TargetRef(t26)'
+`$stFail = Get-VcLiveReproRunnerState -Report `$repFail -RefDescription 'TargetRef(t26)' -ExpectedBugIds @('BUG-1')
 
 `$env:QA_T26_STUB_EXIT = '0'
 `$repPass = Invoke-VcLiveBugReproOnPackage -RefLabel 't26-pass' -PackageDirPath '$($pkgStubDir -replace "'", "''")' -BugIds @('BUG-1') -ToolchainObj `$tcObj -VerifyLiveScript '$($stubLivePhp -replace "'", "''")' -RunTag 'pass0'
-`$stPass = Get-VcLiveReproRunnerState -Report `$repPass -RefDescription 'TargetRef(t26)'
+`$stPass = Get-VcLiveReproRunnerState -Report `$repPass -RefDescription 'TargetRef(t26)' -ExpectedBugIds @('BUG-1')
 
-`$stMixed = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = `$false; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'FIXED' }, [PSCustomObject]@{ bugId = 'BUG-2'; status = 'ERROR' }) }) -RefDescription 'TargetRef(abc)'
+`$stMixed = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = `$false; summary = [PSCustomObject]@{ total = 2; reproduced = 0; fixed = 1; errors = 1 }; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'FIXED' }, [PSCustomObject]@{ bugId = 'BUG-2'; status = 'ERROR' }) }) -RefDescription 'TargetRef(abc)' -ExpectedBugIds @('BUG-1', 'BUG-2')
 `$stTopErr = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = `$false; error = 'fatal boot'; results = @() }) -RefDescription 'BaseRef(def)'
 `$stNullRes = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = `$false; results = `$null }) -RefDescription 'BaseRef(def)'
-`$stStrFalseOk = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 0; ok = 'false'; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'REPRODUCED' }) }) -RefDescription 'TargetRef(str)'
+`$stStrFalseOk = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 0; ok = 'false'; summary = [PSCustomObject]@{ total = 1; reproduced = 1; fixed = 0; errors = 0 }; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'REPRODUCED' }) }) -RefDescription 'TargetRef(str)'
 
 [PSCustomObject]@{
     failExit       = `$repFail._exitCode
@@ -3062,14 +3090,23 @@ try {
         $mariaNoInitManagedFails = ($rMariaNoInitManaged.ExitCode -ne 0) -and ($null -ne $mniInitManaged) -and ($mniInitManaged.status -eq 'FAIL')
         $mariaNoInitLiveNotFail = ($null -ne $mniInitLive) -and ($mniInitLive.status -eq 'WARN')
 
-        $clientOnlyOk = $clientOnlyManagedFails -and $clientOnlyLiveWarns -and $emptyLiveCliStillFails -and $mariaNoInitManagedFails -and $mariaNoInitLiveNotFail
+        # 6b. W23-6: MariaDB mysqld.exe (10.6-10.11 naming) MUST be detected as requiring mariadb-install-db.exe by Test-QaDaemonRequiresMariaDbInstallDb
+        $mariaMysqldShim = Join-Path $t27Dir 'mysqld-mariadb.cmd'
+        "@echo off`r`necho mysqld  Ver 10.11.8-MariaDB for Win64 on AMD64`r`nexit /b 0`r`n" | Set-Content -LiteralPath $mariaMysqldShim -Encoding ASCII
+        $mysqlMysqldShim = Join-Path $t27Dir 'mysqld-mysql.cmd'
+        "@echo off`r`necho mysqld  Ver 8.0.36 for Win64 on x86_64 (MySQL Community Server - GPL)`r`nexit /b 0`r`n" | Set-Content -LiteralPath $mysqlMysqldShim -Encoding ASCII
+        $mariaMysqldRequiresInit = [bool](Test-QaDaemonRequiresMariaDbInstallDb -DaemonPath $mariaMysqldShim)
+        $mysqlMysqldNoMariaInit = -not [bool](Test-QaDaemonRequiresMariaDbInstallDb -DaemonPath $mysqlMysqldShim)
+        $daemonInitParityOk = $mariaMysqldRequiresInit -and $mysqlMysqldNoMariaInit
+
+        $clientOnlyOk = $clientOnlyManagedFails -and $clientOnlyLiveWarns -and $emptyLiveCliStillFails -and $mariaNoInitManagedFails -and $mariaNoInitLiveNotFail -and $daemonInitParityOk
 
         $ok = $composer1Fails -and $composerBrokenFails -and $composerEmptyFails -and $composerWarnV2Passes -and $dbBinEvalOk -and $dbCliEvalOk -and $clientVerProbed -and $startDbUsesReq -and $clientOnlyOk
         Add-HarnessTestResult `
             -Id 'T27-W10-1' `
             -Name 'check-env.ps1 validates Composer 2.x / MariaDB>=10.6 / client --version / MariaDB init tool, client-only -CheckLiveDb WARN & Start-QaMariaDb Assert-QaDbRequirements' `
             -Passed $ok `
-            -Detail "comp(1xFail=$composer1Fails,brokenFail=$composerBrokenFails,emptyFail=$composerEmptyFails,warnV2Pass=$composerWarnV2Passes), dbBin($dbBinDetail), dbCli=$dbCliEvalOk, clientProbe=$clientVerProbed, startDbReq=$startDbUsesReq, clientOnly(managedFail=$clientOnlyManagedFails,liveWarn=$clientOnlyLiveWarns,emptyCliFail=$emptyLiveCliStillFails,mariaNoInitFail=$mariaNoInitManagedFails,mariaNoInitLiveOk=$mariaNoInitLiveNotFail)"
+            -Detail "comp(1xFail=$composer1Fails,brokenFail=$composerBrokenFails,emptyFail=$composerEmptyFails,warnV2Pass=$composerWarnV2Passes), dbBin($dbBinDetail), dbCli=$dbCliEvalOk, clientProbe=$clientVerProbed, startDbReq=$startDbUsesReq, clientOnly(managedFail=$clientOnlyManagedFails,liveWarn=$clientOnlyLiveWarns,emptyCliFail=$emptyLiveCliStillFails,mariaNoInitFail=$mariaNoInitManagedFails,mariaNoInitLiveOk=$mariaNoInitLiveNotFail,mysqldMariaInit=$daemonInitParityOk)"
     }
     finally {
         Remove-Item -LiteralPath $t27Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -3149,6 +3186,7 @@ echo json_encode($map);
         $totalFiles = 0
         $emptyBugs = [System.Collections.Generic.List[string]]::new()
         $blindSpots = [System.Collections.Generic.List[string]]::new()
+        $fallbackFiles = [System.Collections.Generic.List[string]]::new()
         foreach ($prop in $bugSrcMap.PSObject.Properties) {
             $bugId = [string]$prop.Name
             $totalBugs++
@@ -3163,15 +3201,18 @@ echo json_encode($map);
                 if (@($imp.AutoDetectedBugIds) -notcontains $bugId) {
                     $blindSpots.Add("${bugId}:${srcFile}")
                 }
+                if (@($imp.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -gt 0) {
+                    $fallbackFiles.Add("${bugId}:${srcFile}")
+                }
             }
         }
 
-        $ok = ($totalBugs -ge 50) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0)
+        $ok = ($totalBugs -ge 50) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0) -and ($fallbackFiles.Count -eq 0)
         Add-HarnessTestResult `
             -Id 'T28-W10-4' `
-            -Name '100% parity between verify-live-bugs.php BUG_SOURCE_FILES and verify-change.ps1 Resolve-VcImpactMapping' `
+            -Name '100% parity (auto-detect + zero safety-fallback) between verify-live-bugs.php BUG_SOURCE_FILES and verify-change.ps1 Resolve-VcImpactMapping' `
             -Passed $ok `
-            -Detail "bugs=$totalBugs, sourceFiles=$totalFiles, emptyBugs=[$($emptyBugs -join ', ')], blindSpots=[$($blindSpots -join ', ')]"
+            -Detail "bugs=$totalBugs, sourceFiles=$totalFiles, emptyBugs=[$($emptyBugs -join ', ')], blindSpots=[$($blindSpots -join ', ')], fallbackFiles=[$($fallbackFiles -join ', ')]"
     }
     finally {
         Remove-Item -LiteralPath $t28Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -4681,28 +4722,65 @@ try {
         $chkMissUp = @($objMissUp.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
         $missUpFails = ($codeMissUp -ne 0) -and ($null -ne $chkMissUp) -and ($chkMissUp.status -eq 'FAIL')
 
-        # Case D: Valid writable explicit sys_temp_dir + upload_tmp_dir -> MUST PASS & leave 0 probe files
-        $rawGoodTmp = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        # Case D: Valid writable explicit sys_temp_dir + upload_tmp_dir + session.save_path -> MUST PASS & leave 0 probe files
+        $goodSess35 = Join-Path $t35Dir 'good-sess-tmp'
+        New-Item -ItemType Directory -Path $goodSess35 -Force | Out-Null
+        $rawGoodTmp = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=files" -d "session.save_path=$goodSess35" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
         $codeGoodTmp = $LASTEXITCODE
         $objGoodTmp = $rawGoodTmp.Substring($rawGoodTmp.IndexOf('{')) | ConvertFrom-Json
         $chkGoodTmp = @($objGoodTmp.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
         $leftoverSys35 = @(Get-ChildItem -LiteralPath $goodTmp35 -ErrorAction SilentlyContinue).Count
         $leftoverUp35 = @(Get-ChildItem -LiteralPath $goodUpload35 -ErrorAction SilentlyContinue).Count
-        $goodTmpPasses = ($codeGoodTmp -eq 0) -and ($null -ne $chkGoodTmp) -and ($chkGoodTmp.status -eq 'PASS') -and ($leftoverSys35 -eq 0) -and ($leftoverUp35 -eq 0)
+        $leftoverSess35 = @(Get-ChildItem -LiteralPath $goodSess35 -ErrorAction SilentlyContinue).Count
+        $goodTmpPasses = ($codeGoodTmp -eq 0) -and ($null -ne $chkGoodTmp) -and ($chkGoodTmp.status -eq 'PASS') -and ($leftoverSys35 -eq 0) -and ($leftoverUp35 -eq 0) -and ($leftoverSess35 -eq 0)
+
+        # Case D2 (W23-6): Missing session.save_path (plain & N;MODE; prefixed) under files handler -> MUST FAIL (with stripped prefix),
+        #                  and valid N;MODE; prefixed session.save_path -> MUST PASS (proving prefix stripping at runtime!)
+        $rawMissSess = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=files" -d "session.save_path=$missingTmp35" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeMissSess = $LASTEXITCODE
+        $objMissSess = $rawMissSess.Substring($rawMissSess.IndexOf('{')) | ConvertFrom-Json
+        $chkMissSess = @($objMissSess.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
+        $missSessFails = ($codeMissSess -ne 0) -and ($null -ne $chkMissSess) -and ($chkMissSess.status -eq 'FAIL') -and ($chkMissSess.value -match 'session\.save_path')
+
+        # Note: PHP's INI parser treats an unquoted ';' in -d values as a comment, so wrap N;MODE;path in quotes with forward slashes.
+        $missingSessFwd35 = $missingTmp35.Replace('\', '/')
+        $goodSessFwd35 = $goodSess35.Replace('\', '/')
+        $rawMissSessPref = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=files" -d "session.save_path=`"2;0600;$missingSessFwd35`"" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeMissSessPref = $LASTEXITCODE
+        $objMissSessPref = $rawMissSessPref.Substring($rawMissSessPref.IndexOf('{')) | ConvertFrom-Json
+        $chkMissSessPref = @($objMissSessPref.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
+        $missSessPrefFails = ($codeMissSessPref -ne 0) -and ($null -ne $chkMissSessPref) -and ($chkMissSessPref.status -eq 'FAIL') `
+            -and ($chkMissSessPref.value -match 'session\.save_path') -and ($chkMissSessPref.value -match [regex]::Escape($missingSessFwd35)) -and ($chkMissSessPref.value -notmatch '2;0600;')
+
+        $rawGoodSessPref = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=files" -d "session.save_path=`"2;0600;$goodSessFwd35`"" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeGoodSessPref = $LASTEXITCODE
+        $objGoodSessPref = $rawGoodSessPref.Substring($rawGoodSessPref.IndexOf('{')) | ConvertFrom-Json
+        $chkGoodSessPref = @($objGoodSessPref.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
+        $leftoverSessPref35 = @(Get-ChildItem -LiteralPath $goodSess35 -ErrorAction SilentlyContinue).Count
+        $goodSessPrefPasses = ($codeGoodSessPref -eq 0) -and ($null -ne $chkGoodSessPref) -and ($chkGoodSessPref.status -eq 'PASS') `
+            -and ($chkGoodSessPref.value -match ('session\.save_path=' + [regex]::Escape($goodSessFwd35))) -and ($chkGoodSessPref.value -notmatch '2;0600;') -and ($leftoverSessPref35 -eq 0)
+
+        # Case D3 (W23-6): file_uploads=0 MUST FAIL, file_uploads=1 MUST PASS
+        $rawUpOff = (@(& $toolchain.PhpBin -d "file_uploads=0" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeUpOff = $LASTEXITCODE
+        $objUpOff = $rawUpOff.Substring($rawUpOff.IndexOf('{')) | ConvertFrom-Json
+        $chkUpOff = @($objUpOff.checks | Where-Object { $_.name -eq 'PHP file_uploads' }) | Select-Object -First 1
+        $fileUploadsOffFails = ($codeUpOff -ne 0) -and ($null -ne $chkUpOff) -and ($chkUpOff.status -eq 'FAIL')
 
         # Case E: Host default configuration -> MUST PASS
         $rawDefTmp = (@(& $toolchain.PhpBin $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
         $codeDefTmp = $LASTEXITCODE
         $objDefTmp = $rawDefTmp.Substring($rawDefTmp.IndexOf('{')) | ConvertFrom-Json
         $chkDefTmp = @($objDefTmp.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
-        $defTmpPasses = ($codeDefTmp -eq 0) -and ($null -ne $chkDefTmp) -and ($chkDefTmp.status -eq 'PASS')
+        $chkDefUp = @($objDefTmp.checks | Where-Object { $_.name -eq 'PHP file_uploads' }) | Select-Object -First 1
+        $defTmpPasses = ($codeDefTmp -eq 0) -and ($null -ne $chkDefTmp) -and ($chkDefTmp.status -eq 'PASS') -and ($null -ne $chkDefUp) -and ($chkDefUp.status -eq 'PASS')
 
-        $ok35 = $missSysFails -and $fileSysFails -and $missUpFails -and $goodTmpPasses -and $defTmpPasses
+        $ok35 = $missSysFails -and $fileSysFails -and $missUpFails -and $missSessFails -and $missSessPrefFails -and $goodSessPrefPasses -and $fileUploadsOffFails -and $goodTmpPasses -and $defTmpPasses
         Add-HarnessTestResult `
             -Id 'T35-W18-1' `
-            -Name 'check-env.php validates PHP temp directories (sys_temp_dir / upload_tmp_dir)' `
+            -Name 'check-env.php validates PHP temp/session directories (sys_temp_dir / upload_tmp_dir / session.save_path) & file_uploads=On' `
             -Passed $ok35 `
-            -Detail "missSysFail=$missSysFails, fileSysFail=$fileSysFails, missUploadFail=$missUpFails, goodTmpPass=$goodTmpPasses (leftover=$leftoverSys35/$leftoverUp35), defaultPass=$defTmpPasses"
+            -Detail "missSysFail=$missSysFails, fileSysFail=$fileSysFails, missUploadFail=$missUpFails, missSessFail=$missSessFails, missSessPrefFail=$missSessPrefFails, goodSessPrefPass=$goodSessPrefPasses, fileUploadsOffFail=$fileUploadsOffFails, goodTmpPass=$goodTmpPasses (leftover=$leftoverSys35/$leftoverUp35/$leftoverSess35), defaultPass=$defTmpPasses"
     }
     finally {
         $PSNativeCommandUseErrorActionPreference = $prevNative35
@@ -5003,7 +5081,7 @@ catch {
 #                      run-regression/http-smoke -SkipBuild fail-fast + package integrity, and BUG-05 try/finally hygiene
 # ---------------------------------------------------------------------------
 try {
-    # W22-1: Resolve-VcImpactMapping coverage across 11 real ai-lab/hardening application paths with 0 safety fallback
+    # W22-1 + W23-3: Resolve-VcImpactMapping coverage across 16 real ai-lab/hardening application paths with 0 safety fallback
     $w22Specs38 = @(
         @{
             Path = 'application/Espo/ORM/TransactionManager.php'
@@ -5101,6 +5179,29 @@ try {
                 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php',
                 'tests/integration/Espo/UserSecurity/RevokeAuthenticationTokensTest.php'
             )
+        },
+        @{
+            Path = 'application/Espo/Tools/Email/SendService.php'
+            Must = @(
+                'tests/integration/Espo/QaRegression/StreamPortalAndEmailFolderRegressionTest.php',
+                'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php',
+                'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php'
+            )
+        },
+        @{
+            Path = 'application/Espo/Tools/EmailTemplate/Processor.php'
+            Must = @(
+                'tests/integration/Espo/Tools/EmailTemplate/ProcessorTest.php',
+                'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php',
+                'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php'
+            )
+        },
+        @{
+            Path = 'application/Espo/Core/Authentication/Authentication.php'
+            Must = @(
+                'tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php',
+                'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php'
+            )
         }
     )
     $w22Missing38 = [System.Collections.Generic.List[string]]::new()
@@ -5184,6 +5285,62 @@ try {
             $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-QaLiveReproGate'
         }, $true)).Count -ge 1
 
+        # W23-1: verify-change.ps1 also routes through Test-QaLiveReproGate & Resolve-VcLiveBugTransition (fail-closed on corrupted/lowercase/dup statuses)
+        $vcPath38 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vcAst38 = Parse-PowerShellAst -ScriptPath $vcPath38
+        $vcCallsGate38 = @($vcAst38.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Test-QaLiveReproGate'
+        }, $true)).Count -ge 1
+        $vcStateFn38 = Get-AstFunctionDefinition -ScriptPath $vcPath38 -FunctionName 'Get-VcLiveReproRunnerState'
+        $vcTransFn38 = Get-AstFunctionDefinition -ScriptPath $vcPath38 -FunctionName 'Resolve-VcLiveBugTransition'
+        $vcGateRuntimeOk38 = $false
+        if ($null -ne $vcStateFn38 -and $null -ne $vcTransFn38) {
+            $vcEval38 = & {
+                Invoke-Expression $vcStateFn38.Extent.Text
+                Invoke-Expression $vcTransFn38.Extent.Text
+                $stSkipped = Get-VcLiveReproRunnerState -ExpectedBugIds @('BUG-48') -RefDescription 'TargetRef(t)' -Report ([PSCustomObject]@{
+                    _exitCode = 0; ok = $true
+                    summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 0; errors = 0 }
+                    results = @([PSCustomObject]@{ bugId = 'BUG-48'; status = 'SKIPPED' })
+                })
+                $stDup = Get-VcLiveReproRunnerState -ExpectedBugIds @('BUG-48') -RefDescription 'TargetRef(t)' -Report ([PSCustomObject]@{
+                    _exitCode = 0; ok = $true
+                    summary = [PSCustomObject]@{ total = 2; reproduced = 1; fixed = 1; errors = 0 }
+                    results = @(
+                        [PSCustomObject]@{ bugId = 'BUG-48'; status = 'REPRODUCED' },
+                        [PSCustomObject]@{ bugId = 'BUG-48'; status = 'FIXED' }
+                    )
+                })
+                $stLower = Get-VcLiveReproRunnerState -ExpectedBugIds @('BUG-48') -RefDescription 'TargetRef(t)' -Report ([PSCustomObject]@{
+                    _exitCode = 0; ok = $true
+                    summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 1; errors = 0 }
+                    results = @([PSCustomObject]@{ bugId = 'BUG-48'; status = 'fixed' })
+                })
+                $stSumDrift = Get-VcLiveReproRunnerState -ExpectedBugIds @('BUG-48') -RefDescription 'TargetRef(t)' -Report ([PSCustomObject]@{
+                    _exitCode = 0; ok = $true
+                    summary = [PSCustomObject]@{ total = 1; reproduced = 0; fixed = 1; errors = 0 }
+                    results = @([PSCustomObject]@{ bugId = 'BUG-48'; status = 'REPRODUCED' })
+                })
+                $trSkip = Resolve-VcLiveBugTransition -BaseStatus 'FIXED' -TargetStatus 'SKIPPED' -IsExplicitBug $false
+                $trLower = Resolve-VcLiveBugTransition -BaseStatus 'FIXED' -TargetStatus 'fixed' -IsExplicitBug $false
+                $trStillOpenAuto = Resolve-VcLiveBugTransition -BaseStatus 'REPRODUCED' -TargetStatus 'REPRODUCED' -IsExplicitBug $false
+                $trStillOpenExpl = Resolve-VcLiveBugTransition -BaseStatus 'REPRODUCED' -TargetStatus 'REPRODUCED' -IsExplicitBug $true
+                return [PSCustomObject]@{
+                    SkipErr      = (-not [string]::IsNullOrWhiteSpace($stSkipped.RunnerError)) -and $stSkipped.HasFailureSignal
+                    DupErr       = (-not [string]::IsNullOrWhiteSpace($stDup.RunnerError)) -and $stDup.HasFailureSignal
+                    LowerErr     = (-not [string]::IsNullOrWhiteSpace($stLower.RunnerError)) -and $stLower.HasFailureSignal
+                    SumDriftErr  = (-not [string]::IsNullOrWhiteSpace($stSumDrift.RunnerError)) -and $stSumDrift.HasFailureSignal
+                    TrSkipFail   = ($trSkip.Verdict -ceq 'ERROR') -and (-not $trSkip.TransitionOk)
+                    TrLowerFail  = ($trLower.Verdict -ceq 'ERROR') -and (-not $trLower.TransitionOk)
+                    TrAutoOpenOk = ($trStillOpenAuto.Verdict -ceq 'STILL_OPEN') -and $trStillOpenAuto.TransitionOk
+                    TrExplFail   = ($trStillOpenExpl.Verdict -ceq 'NOT_FIXED') -and (-not $trStillOpenExpl.TransitionOk)
+                }
+            }
+            $vcGateRuntimeOk38 = $vcEval38.SkipErr -and $vcEval38.DupErr -and $vcEval38.LowerErr -and $vcEval38.SumDriftErr `
+                -and $vcEval38.TrSkipFail -and $vcEval38.TrLowerFail -and $vcEval38.TrAutoOpenOk -and $vcEval38.TrExplFail
+        }
+
         $gateTestsOk38 = $gPass.RunnerClean -and $gPass.GatePassed `
             -and $gFixedPass.RunnerClean -and $gFixedPass.GatePassed `
             -and $gFixedFail.RunnerClean -and (-not $gFixedFail.GatePassed) `
@@ -5193,36 +5350,115 @@ try {
             -and (-not $gMissingId.RunnerClean) -and (-not $gMissingId.GatePassed) `
             -and (-not $gDupId.RunnerClean) -and (-not $gDupId.GatePassed) `
             -and (-not $gUnexpectedId.RunnerClean) -and (-not $gUnexpectedId.GatePassed) `
-            -and $rlrCallsGate38
-        $gateDetail38 = "pass=$($gPass.GatePassed),fixPass=$($gFixedPass.GatePassed),fixFail=$(-not $gFixedFail.GatePassed),sumMis=$(-not $gSummaryMismatch.RunnerClean),badSt=$(-not $gBadStatus.RunnerClean),lowerSt=$(-not $gLowerStatus.RunnerClean),missId=$(-not $gMissingId.RunnerClean),dupId=$(-not $gDupId.RunnerClean),unexpId=$(-not $gUnexpectedId.RunnerClean),wired=$rlrCallsGate38"
+            -and $rlrCallsGate38 -and $vcCallsGate38 -and $vcGateRuntimeOk38
+        $gateDetail38 = "pass=$($gPass.GatePassed),fixPass=$($gFixedPass.GatePassed),fixFail=$(-not $gFixedFail.GatePassed),sumMis=$(-not $gSummaryMismatch.RunnerClean),badSt=$(-not $gBadStatus.RunnerClean),lowerSt=$(-not $gLowerStatus.RunnerClean),missId=$(-not $gMissingId.RunnerClean),dupId=$(-not $gDupId.RunnerClean),unexpId=$(-not $gUnexpectedId.RunnerClean),rlrWired=$rlrCallsGate38,vcWired=$vcCallsGate38,vcRt=$vcGateRuntimeOk38"
     }
 
-    # W22-7: run-regression.ps1 and http-smoke.ps1 -SkipBuild must fail fast (never fall through to Build-QaEspoPackage) & verify package integrity
+    # W22-7 + W23-2: Runtime tests of shared Assert-QaBuildPackageIntegrity (missing dir, each of 5 files missing, isOverlay=true, corrupt meta, valid pkg)
+    # + AST wiring across run-regression.ps1, http-smoke.ps1, and run-live-repros.ps1
+    $t38PkgTmp = Join-Path $tmpRoot ("qa-harness-t38-pkg-" + [guid]::NewGuid().ToString('N'))
+    $pkgRtOk38 = $false
+    $pkgRtDetail38 = ''
+    try {
+        New-Item -ItemType Directory -Path $t38PkgTmp -Force | Out-Null
+        $reqFiles38 = @(
+            'bootstrap.php',
+            'public\api\v1\index.php',
+            'vendor\autoload.php',
+            'install\core\Installer.php',
+            'application\Espo\Resources\defaults\config.php'
+        )
+        $validPkgDir38 = Join-Path $t38PkgTmp 'valid-pkg'
+        foreach ($rf in $reqFiles38) {
+            $dst = Join-Path $validPkgDir38 $rf
+            New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+            Set-Content -LiteralPath $dst -Value '<?php' -Encoding UTF8
+        }
+        [System.IO.File]::WriteAllText((Join-Path $validPkgDir38 '.qa-build-meta.json'), '{"headSha":"abc","isOverlay":false}', [System.Text.UTF8Encoding]::new($false))
+
+        $missingDirThrew38 = $false
+        try { Assert-QaBuildPackageIntegrity -PackageDir (Join-Path $t38PkgTmp 'no-such-dir') -RejectOverlay } catch { $missingDirThrew38 = $true }
+
+        $eachFileMissThrew38 = $true
+        foreach ($rf in $reqFiles38) {
+            $subDir = Join-Path $t38PkgTmp ("miss-" + ($rf -replace '[\\/.]', '_'))
+            foreach ($rf2 in $reqFiles38) {
+                if ($rf2 -eq $rf) { continue }
+                $dst2 = Join-Path $subDir $rf2
+                New-Item -ItemType Directory -Path (Split-Path -Parent $dst2) -Force | Out-Null
+                Set-Content -LiteralPath $dst2 -Value '<?php' -Encoding UTF8
+            }
+            $threwThis = $false
+            try { Assert-QaBuildPackageIntegrity -PackageDir $subDir -RejectOverlay } catch { $threwThis = ($_.Exception.Message -like "*$rf*") }
+            if (-not $threwThis) { $eachFileMissThrew38 = $false }
+        }
+
+        $overlayPkgDir38 = Join-Path $t38PkgTmp 'overlay-pkg'
+        foreach ($rf in $reqFiles38) {
+            $dst3 = Join-Path $overlayPkgDir38 $rf
+            New-Item -ItemType Directory -Path (Split-Path -Parent $dst3) -Force | Out-Null
+            Set-Content -LiteralPath $dst3 -Value '<?php' -Encoding UTF8
+        }
+        [System.IO.File]::WriteAllText((Join-Path $overlayPkgDir38 '.qa-build-meta.json'), '{"headSha":"abc","isOverlay":true}', [System.Text.UTF8Encoding]::new($false))
+        $overlayThrew38 = $false
+        try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $overlayThrew38 = ($_.Exception.Message -like '*isOverlay*') }
+
+        [System.IO.File]::WriteAllText((Join-Path $overlayPkgDir38 '.qa-build-meta.json'), '{"headSha":"abc","isOverlay":"true"}', [System.Text.UTF8Encoding]::new($false))
+        $overlayStrThrew38 = $false
+        try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $overlayStrThrew38 = ($_.Exception.Message -like '*isOverlay*') }
+
+        [System.IO.File]::WriteAllText((Join-Path $overlayPkgDir38 '.qa-build-meta.json'), '{not-json', [System.Text.UTF8Encoding]::new($false))
+        $corruptMetaThrew38 = $false
+        try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $corruptMetaThrew38 = $true }
+
+        $validPkgPassed38 = $false
+        try { Assert-QaBuildPackageIntegrity -PackageDir $validPkgDir38 -RejectOverlay; $validPkgPassed38 = $true } catch { $validPkgPassed38 = $false }
+
+        $pkgRtOk38 = $missingDirThrew38 -and $eachFileMissThrew38 -and $overlayThrew38 -and $overlayStrThrew38 -and $corruptMetaThrew38 -and $validPkgPassed38
+        $pkgRtDetail38 = "missDir=$missingDirThrew38,miss5=$eachFileMissThrew38,ovl=$overlayThrew38,ovlStr=$overlayStrThrew38,corrupt=$corruptMetaThrew38,valid=$validPkgPassed38"
+    }
+    finally {
+        Remove-Item -LiteralPath $t38PkgTmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
     $checkSkipBuildAst38 = {
-        param([string]$ScriptPath)
+        param([string]$ScriptPath, [bool]$RequireOuterSkipIf)
         $ast = Parse-PowerShellAst -ScriptPath $ScriptPath
+        $callsAssertIntegrity = @($ast.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -eq 'Assert-QaBuildPackageIntegrity' -and
+            ($n.Extent.Text -match '-RejectOverlay')
+        }, $true)).Count -ge 1
+        if (-not $RequireOuterSkipIf) { return $callsAssertIntegrity }
+
         $ifNodes = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] }, $true))
-        $hasOuterSkipBuildThrow = $false
+        $hasOuterSkipBuildNegThrow = $false
         $hasSilentFallback = $false
         foreach ($ifNode in $ifNodes) {
             if ($ifNode.Clauses.Count -gt 0) {
                 $cond0 = $ifNode.Clauses[0].Item1.Extent.Text.Trim()
-                $body0 = $ifNode.Clauses[0].Item2.Extent.Text
                 if ($cond0 -match '^\$SkipBuild\s+-and\s+.*Test-Path') {
                     $hasSilentFallback = $true
                 }
-                if ($cond0 -eq '$SkipBuild' -and $body0 -match 'Test-Path' -and $body0 -match '\bthrow\b') {
-                    $hasOuterSkipBuildThrow = $true
+                if ($cond0 -eq '$SkipBuild') {
+                    $nestedIfs = @($ifNode.Clauses[0].Item2.FindAll({ param($n) $n -is [System.Management.Automation.Language.IfStatementAst] }, $true))
+                    foreach ($nif in $nestedIfs) {
+                        $nCond = $nif.Clauses[0].Item1.Extent.Text.Trim()
+                        $nBody = $nif.Clauses[0].Item2.Extent.Text
+                        if ($nCond -match '^-not\s*\(\s*Test-Path\b' -and $nBody -match '\bthrow\b') {
+                            $hasOuterSkipBuildNegThrow = $true
+                        }
+                    }
                 }
             }
         }
-        $src = Get-Content -LiteralPath $ScriptPath -Raw -Encoding UTF8
-        $checksIntegrity = ($src -match 'bootstrap\.php') -and ($src -match 'public\\api\\v1\\index\.php') -and ($src -match 'vendor\\autoload\.php') -and ($src -match 'install\\core\\Installer\.php')
-        return ($hasOuterSkipBuildThrow -and (-not $hasSilentFallback) -and $checksIntegrity)
+        return ($hasOuterSkipBuildNegThrow -and (-not $hasSilentFallback) -and $callsAssertIntegrity)
     }
-    $rrSkipBuildOk38 = & $checkSkipBuildAst38 (Join-Path $PSScriptRoot 'run-regression.ps1')
-    $hsSkipBuildOk38 = & $checkSkipBuildAst38 (Join-Path $PSScriptRoot 'http-smoke.ps1')
-    $skipBuildOk38 = $rrSkipBuildOk38 -and $hsSkipBuildOk38
+    $rrSkipBuildOk38 = & $checkSkipBuildAst38 (Join-Path $PSScriptRoot 'run-regression.ps1') $true
+    $hsSkipBuildOk38 = & $checkSkipBuildAst38 (Join-Path $PSScriptRoot 'http-smoke.ps1') $true
+    $rlrPkgIntegrityOk38 = & $checkSkipBuildAst38 (Join-Path $PSScriptRoot 'run-live-repros.ps1') $false
+    $skipBuildOk38 = $pkgRtOk38 -and $rrSkipBuildOk38 -and $hsSkipBuildOk38 -and $rlrPkgIntegrityOk38
 
     # W22-5 & W22-9: Comment-free PHP tokenizer check for AuthUpload Step 8 disk/job invariant & BUG-05 try/finally ordering
     $authRegPath38 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\AuthUploadAndDataPrivacyRegressionTest.php'
@@ -5296,9 +5532,9 @@ echo json_encode([
 
     Add-HarnessTestResult `
         -Id 'T38-W22-1' `
-        -Name 'Wave-22 impact mapping, Test-QaLiveReproGate evaluator, -SkipBuild fail-fast + integrity, AuthUpload Step 8 disk/job & BUG-05 try/finally' `
+        -Name 'Wave-22/23 impact mapping, Test-QaLiveReproGate + verify-change gate/transition, Assert-QaBuildPackageIntegrity runtime, AuthUpload Step 8 disk/job & BUG-05 try/finally' `
         -Passed $ok38 `
-        -Detail "impact=$w22ImpactOk38(miss=[$($w22Missing38 -join ';')]), gate=$gateTestsOk38($gateDetail38), skipBuild(rr=$rrSkipBuildOk38,hs=$hsSkipBuildOk38), overflowDisk=$($probe38.w22OverflowDisk), overflowNoJob=$($probe38.w22OverflowNoJob), bug05Try=$($probe38.w22Bug05TryHygiene)"
+        -Detail "impact=$w22ImpactOk38(miss=[$($w22Missing38 -join ';')]), gate=$gateTestsOk38($gateDetail38), pkgIntegrity($pkgRtDetail38;rr=$rrSkipBuildOk38,hs=$hsSkipBuildOk38,rlr=$rlrPkgIntegrityOk38), overflowDisk=$($probe38.w22OverflowDisk), overflowNoJob=$($probe38.w22OverflowNoJob), bug05Try=$($probe38.w22Bug05TryHygiene)"
 }
 catch {
     Add-HarnessTestResult -Id 'T38-W22-1' -Name 'Wave-22 impact mapping, live-repro gate, -SkipBuild fail-fast, Step 8 disk/job & BUG-05 try/finally' -Passed $false -Detail $_.Exception.Message

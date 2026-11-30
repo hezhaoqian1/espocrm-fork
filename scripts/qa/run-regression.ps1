@@ -560,16 +560,7 @@ try {
             Write-QaLog "Assembled package: $packageDir" 'Green'
         }
 
-        $requiredPkgFiles = @(
-            'bootstrap.php',
-            'public\api\v1\index.php',
-            'vendor\autoload.php',
-            'install\core\Installer.php'
-        )
-        $missingPkgFiles = @($requiredPkgFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $packageDir $_) -PathType Leaf) })
-        if ($missingPkgFiles.Count -gt 0) {
-            throw "Build package at '$packageDir' is incomplete (missing: $($missingPkgFiles -join ', ')). Omit -SkipBuild to rebuild build/EspoCRM-$espoVersion cleanly."
-        }
+        Assert-QaBuildPackageIntegrity -PackageDir $packageDir -RejectOverlay
     }
     else {
         Write-QaLog 'Step 4/7: Skipping build assembly (unit-only run).' 'DarkGray'

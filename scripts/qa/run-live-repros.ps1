@@ -376,6 +376,7 @@ try {
     else {
         Write-Host "[BUILD] Reusing up-to-date package at $packageDir." -ForegroundColor Green
     }
+    Assert-QaBuildPackageIntegrity -PackageDir $packageDir -RejectOverlay
 
     # 3. Reset fresh reproduction database & prepare isolated install directory build/repro-live
     Write-Host "[SETUP] Resetting database '$DbName' and mirroring package to build/repro-live..." -ForegroundColor Cyan

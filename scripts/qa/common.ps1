@@ -1147,8 +1147,7 @@ function Start-QaMariaDb {
                 $initCode = $LASTEXITCODE
             }
             else {
-                $daemonLeafName = Split-Path -Leaf $Toolchain.MariaDbDaemon
-                if ($daemonLeafName -match '(?i)^mariadbd') {
+                if (Test-QaDaemonRequiresMariaDbInstallDb -DaemonPath $Toolchain.MariaDbDaemon) {
                     throw "Cannot initialize MariaDB datadir '$DataDir': mariadb-install-db.exe / mysql_install_db.exe was not found alongside '$($Toolchain.MariaDbDaemon)' (MariaDB does not support MySQL's --initialize-insecure option)."
                 }
                 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
@@ -2888,5 +2887,77 @@ function Test-QaLiveReproGate {
         Fixed          = $actualFixed
         Errors         = $actualErrors
         FailureReasons = @($reasons)
+    }
+}
+
+function Assert-QaBuildPackageIntegrity {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageDir,
+        [switch]$RejectOverlay
+    )
+
+    if ([string]::IsNullOrWhiteSpace($PackageDir) -or -not (Test-Path -LiteralPath $PackageDir -PathType Container)) {
+        throw "Build package directory not found at '$PackageDir'."
+    }
+
+    $requiredPkgFiles = @(
+        'bootstrap.php',
+        'public\api\v1\index.php',
+        'vendor\autoload.php',
+        'install\core\Installer.php',
+        'application\Espo\Resources\defaults\config.php'
+    )
+    $missingPkgFiles = @($requiredPkgFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $PackageDir $_) -PathType Leaf) })
+    if ($missingPkgFiles.Count -gt 0) {
+        throw "Build package at '$PackageDir' is incomplete (missing: $($missingPkgFiles -join ', ')). Omit -SkipBuild to rebuild cleanly."
+    }
+
+    if ($RejectOverlay) {
+        $metaPath = Join-Path $PackageDir '.qa-build-meta.json'
+        if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
+            $metaObj = $null
+            try {
+                $metaObj = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            }
+            catch {
+                throw "Build package at '$PackageDir' has invalid .qa-build-meta.json: $($_.Exception.Message)"
+            }
+            if ($null -eq $metaObj -or $metaObj -isnot [PSCustomObject]) {
+                throw "Build package at '$PackageDir' has empty or non-object .qa-build-meta.json. Omit -SkipBuild to rebuild cleanly."
+            }
+            if ($metaObj.PSObject.Properties['isOverlay'] -and (($metaObj.isOverlay -isnot [bool]) -or $metaObj.isOverlay)) {
+                throw "Build package at '$PackageDir' has invalid or overlay isOverlay flag in .qa-build-meta.json (isOverlay=$($metaObj.isOverlay)). Omit -SkipBuild to rebuild cleanly."
+            }
+        }
+    }
+}
+
+function Test-QaDaemonRequiresMariaDbInstallDb {
+    param(
+        [Parameter(Mandatory = $true)][string]$DaemonPath
+    )
+
+    if ([string]::IsNullOrWhiteSpace($DaemonPath)) {
+        return $false
+    }
+    $leafName = Split-Path -Leaf $DaemonPath
+    if ($leafName -match '(?i)^mariadbd') {
+        return $true
+    }
+    if (-not (Test-Path -LiteralPath $DaemonPath -PathType Leaf)) {
+        return $false
+    }
+
+    $prevNative = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $verOut = (@(& $DaemonPath --version 2>&1) -join "`n")
+        return ($verOut -match '(?i)mariadb')
+    }
+    catch {
+        return $false
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNative
     }
 }

@@ -72,6 +72,7 @@ use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Document;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\Modules\Crm\Entities\Task;
 use Espo\ORM\Name\Attribute;
@@ -937,11 +938,35 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $wrongVerifierBody = $this->decodeJsonObject((string) $wrongVerifierResponse->getBody());
         $this->assertSame('invalid_grant', $wrongVerifierBody->error ?? null);
 
+        $wrongSecretTokenResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'client_id' => $clientIdentifier,
+            'client_secret' => 'wrong-token-endpoint-secret',
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code' => $authCode,
+            'code_verifier' => $codeVerifier,
+        ]);
+        $this->assertSame(401, $wrongSecretTokenResp->getStatusCode());
+        $wrongSecretTokenBody = $this->decodeJsonObject((string) $wrongSecretTokenResp->getBody());
+        $this->assertSame('invalid_client', $wrongSecretTokenBody->error ?? null);
+
+        $wrongRedirectTokenResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => 'https://evil.example/cb',
+            'code' => $authCode,
+            'code_verifier' => $codeVerifier,
+        ]);
+        $this->assertSame(400, $wrongRedirectTokenResp->getStatusCode());
+        $wrongRedirectTokenBody = $this->decodeJsonObject((string) $wrongRedirectTokenResp->getBody());
+        $this->assertContains($wrongRedirectTokenBody->error ?? null, ['invalid_grant', 'invalid_request']);
+
         $mintedCountBeforeValid = $this->getEntityManager()
             ->getRDBRepositoryByClass(AccessToken::class)
             ->where([AccessToken::FIELD_CLIENT . 'Id' => $client->getId()])
             ->count();
-        $this->assertSame(0, $mintedCountBeforeValid, 'Failed PKCE verifiers must mint 0 OAuthAccessToken rows.');
+        $this->assertSame(0, $mintedCountBeforeValid, 'Failed PKCE verifiers, bad secret, or redirect_uri mismatch must mint 0 OAuthAccessToken rows.');
 
         // 5. Valid PKCE S256 token exchange -> HTTP 200 Bearer + access_token + refresh_token.
         $tokenResponse = $this->callOAuthTokenEndpoint([
@@ -1328,7 +1353,8 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $activeThirdRefresh = $refreshTokenRepo->getActiveByIdentifier($thirdRefreshId);
         $this->assertInstanceOf(RefreshToken::class, $activeThirdRefresh);
 
-        $revokeRefreshResp = $this->createResponse();
+        // 9d0. Cross-client TokenRevoke with `token_type_hint => 'refresh_token'` MUST NOT revoke Client A's refresh or access token.
+        $crossRefreshRevokeResp = $this->createResponse();
         $this->getInjectableFactory()->create(TokenRevoke::class)->run(
             $this->createRequest(
                 method: Method::POST,
@@ -1336,8 +1362,62 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
                 body: http_build_query([
                     'token' => $thirdRefreshToken,
                     'token_type_hint' => 'refresh_token',
+                    'client_id' => $crossClientId,
+                    'client_secret' => $crossSecretValue,
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $crossRefreshRevokeResp,
+        );
+        $this->assertSame(200, $crossRefreshRevokeResp->getStatusCode());
+        $this->assertInstanceOf(
+            RefreshToken::class,
+            $refreshTokenRepo->getActiveByIdentifier($thirdRefreshId),
+            'Cross-client TokenRevoke(refresh_token) must leave Client A refresh_token active in MariaDB.'
+        );
+        $thirdAccessStillActive = $this->getInjectableFactory()
+            ->create(AccessTokenRepository::class)
+            ->getByIdentifier($thirdAccessToken);
+        $this->assertNotNull($thirdAccessStillActive);
+        $this->assertTrue(
+            $thirdAccessStillActive->isActive(),
+            'Cross-client TokenRevoke(refresh_token) must leave Client A linked access_token active in MariaDB.'
+        );
+
+        // 9d1. Unsupported `token_type_hint` on TokenRevoke -> HTTP 400 `unsupported_token_type` (RFC 7009).
+        $badHintRevokeResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $thirdRefreshToken,
+                    'token_type_hint' => 'id_token',
                     'client_id' => $clientIdentifier,
                     'client_secret' => $secretValue,
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $badHintRevokeResp,
+        );
+        $this->assertSame(400, $badHintRevokeResp->getStatusCode());
+        $this->assertSame(
+            'unsupported_token_type',
+            $this->decodeJsonObject((string) $badHintRevokeResp->getBody())->error ?? null
+        );
+
+        // 9d2. Valid RFC 7009 TokenRevoke using HTTP Basic client auth with OMITTED `token_type_hint`
+        // must locate `$thirdRefreshToken` and cascade-revoke BOTH the OAuthRefreshToken row AND its linked `$thirdAccessToken`.
+        $revokeRefreshResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: [
+                    'Content-Type' => 'application/x-www-form-urlencoded',
+                    'Authorization' => 'Basic ' . base64_encode($clientIdentifier . ':' . $secretValue),
+                ],
+                body: http_build_query([
+                    'token' => $thirdRefreshToken,
                 ]),
                 resourcePath: '/oauth/token/revoke',
             ),
@@ -1426,6 +1506,17 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
                     Table::ACTION_CREATE => Table::LEVEL_YES,
                     Table::ACTION_READ => Table::LEVEL_ALL,
                     Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                Document::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
                 ],
             ],
         ]);
@@ -1769,6 +1860,128 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
                 ->where([Field::NAME => $leadPhone])
                 ->findOne()
         );
+
+        // 5. Shared EmailAddress/PhoneNumber ACL protection & FieldType::FILE attachment erasure:
+        //    Officer cannot edit Account, so erasing Contact clears its own description WITHOUT rewriting
+        //    the shared EmailAddress/PhoneNumber rows to `ERASED:*`; erasing Document.file clears `fileId`
+        //    and soft-deletes the underlying Attachment row in MariaDB.
+        $this->authenticate();
+        $emShared = $this->getEntityManager();
+        $sharedEmail = 'qa-dp-shared-903@privacy.example';
+        $sharedPhone = '+15550199033';
+
+        $vipAccount = $emShared->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA DP Uneditable VIP Account',
+            Field::EMAIL_ADDRESS => $sharedEmail,
+            Field::PHONE_NUMBER => $sharedPhone,
+        ]);
+        $sharedContact = $emShared->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Shared',
+            'lastName' => 'PrivacyContact',
+            Field::EMAIL_ADDRESS => $sharedEmail,
+            Field::PHONE_NUMBER => $sharedPhone,
+            Field::DESCRIPTION => 'Shared Contact Sensitive Bio',
+        ]);
+
+        /** @var ?EmailAddress $sharedEmailRow */
+        $sharedEmailRow = $emShared->getRelation($sharedContact, Link::EMAIL_ADDRESSES)->findOne();
+        /** @var ?PhoneNumber $sharedPhoneRow */
+        $sharedPhoneRow = $emShared->getRelation($sharedContact, Link::PHONE_NUMBERS)->findOne();
+        $this->assertInstanceOf(EmailAddress::class, $sharedEmailRow);
+        $this->assertInstanceOf(PhoneNumber::class, $sharedPhoneRow);
+        $sharedEmailId = $sharedEmailRow->getId();
+        $sharedPhoneId = $sharedPhoneRow->getId();
+        $vipAccountId = $vipAccount->getId();
+        $sharedContactId = $sharedContact->getId();
+
+        $dpAttachment = $emShared->createEntity(Attachment::ENTITY_TYPE, [
+            Field::NAME => 'qa-dp-pii-scan.txt',
+            'type' => 'text/plain',
+            'size' => 12,
+            Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Document::ENTITY_TYPE,
+            'field' => 'file',
+            'isBeingUploaded' => false,
+        ]);
+        $dpAttachmentId = $dpAttachment->getId();
+        $dpDocument = $emShared->createEntity(Document::ENTITY_TYPE, [
+            Field::NAME => 'QA DP File Erase Document',
+            'fileId' => $dpAttachmentId,
+            'publishDate' => '2026-01-01',
+        ]);
+        $dpDocumentId = $dpDocument->getId();
+
+        $this->authenticate('qa-dp-officer');
+        $sharedEraseResp = $this->invokeControllerJson(
+            controller: 'DataPrivacy',
+            action: 'erase',
+            method: Method::POST,
+            payload: [
+                'entityType' => Contact::ENTITY_TYPE,
+                'id' => $sharedContactId,
+                'fieldList' => [Field::EMAIL_ADDRESS, Field::PHONE_NUMBER, Field::DESCRIPTION],
+            ],
+            resourcePath: '/DataPrivacy/action/erase',
+        );
+        $this->assertSame(200, $sharedEraseResp->getStatusCode());
+        $this->assertSame('true', (string) $sharedEraseResp->getBody());
+
+        $attEraseResp = $this->invokeControllerJson(
+            controller: 'DataPrivacy',
+            action: 'erase',
+            method: Method::POST,
+            payload: [
+                'entityType' => Document::ENTITY_TYPE,
+                'id' => $dpDocumentId,
+                'fieldList' => ['file'],
+            ],
+            resourcePath: '/DataPrivacy/action/erase',
+        );
+        $this->assertSame(200, $attEraseResp->getStatusCode());
+        $this->assertSame('true', (string) $attEraseResp->getBody());
+
+        $emCheck = $this->getEntityManager();
+        $reloadedSharedContact = $emCheck->getRDBRepositoryByClass(Contact::class)->getById($sharedContactId);
+        $this->assertNotNull($reloadedSharedContact);
+        $this->assertNull(
+            $reloadedSharedContact->get(Field::DESCRIPTION),
+            'Erasing shared Contact must still clear its own scalar description field.'
+        );
+
+        $persistedSharedEmail = $emCheck->getRDBRepositoryByClass(EmailAddress::class)->getById($sharedEmailId);
+        $this->assertNotNull($persistedSharedEmail);
+        $this->assertSame(
+            $sharedEmail,
+            $persistedSharedEmail->getAddress(),
+            'Shared EmailAddress linked to uneditable VIP Account must NOT be rewritten to ERASED:*.'
+        );
+        $this->assertFalse($persistedSharedEmail->isOptedOut());
+
+        $persistedSharedPhone = $emCheck->getRDBRepositoryByClass(PhoneNumber::class)->getById($sharedPhoneId);
+        $this->assertNotNull($persistedSharedPhone);
+        $this->assertSame(
+            $sharedPhone,
+            $persistedSharedPhone->getNumber(),
+            'Shared PhoneNumber linked to uneditable VIP Account must NOT be rewritten to ERASED:*.'
+        );
+        $this->assertFalse($persistedSharedPhone->isOptedOut());
+
+        $reloadedVipAccount = $emCheck->getRDBRepositoryByClass(Account::class)->getById($vipAccountId);
+        $this->assertNotNull($reloadedVipAccount);
+        $this->assertSame($sharedEmail, $reloadedVipAccount->get(Field::EMAIL_ADDRESS));
+        $this->assertSame($sharedPhone, $reloadedVipAccount->get(Field::PHONE_NUMBER));
+
+        $reloadedDoc = $emCheck->getRDBRepositoryByClass(Document::class)->getById($dpDocumentId);
+        $this->assertNotNull($reloadedDoc);
+        $this->assertNull(
+            $reloadedDoc->get('fileId'),
+            'Erasing Document.file via DataPrivacy must clear Document.fileId in MariaDB.'
+        );
+        $this->assertSame(
+            1,
+            $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $dpAttachmentId),
+            'Erasing FieldType::FILE field via DataPrivacy must soft-delete Attachment in MariaDB.'
+        );
     }
 
     /**
@@ -1973,8 +2186,35 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $resetDashBody = $this->decodeJsonObject((string) $resetDashResponse->getBody());
         $this->assertObjectHasProperty('dashboardLayout', $resetDashBody);
         $this->assertObjectHasProperty('dashletsOptions', $resetDashBody);
-        $this->assertIsArray($resetDashBody->dashboardLayout);
-        $this->assertNotSame('QA Custom Tab', $resetDashBody->dashboardLayout[0]->name ?? null);
+        $expectedDefaultLayout = $this->getConfig()->get('dashboardLayout')
+            ?: $this->getMetadata()->get(['app', 'defaultDashboardLayouts', 'Standard']);
+        $this->assertIsArray($expectedDefaultLayout);
+        $this->assertNotEmpty($expectedDefaultLayout, 'Default dashboardLayout metadata/config must be non-empty.');
+        $expectedDefaultTabNames = array_map(
+            static fn (mixed $tab): mixed => is_object($tab) ? ($tab->name ?? null) : (is_array($tab) ? ($tab['name'] ?? null) : null),
+            $expectedDefaultLayout
+        );
+
+        $assertMatchesDefaultLayout = function (mixed $layout, string $context) use ($expectedDefaultTabNames): void {
+            $this->assertIsArray($layout, "{$context}: dashboardLayout must be an array.");
+            $this->assertNotEmpty($layout, "{$context}: resetDashboard must restore a non-empty default dashboardLayout (not []).");
+            $actualTabNames = array_map(
+                static fn (mixed $tab): mixed => is_object($tab) ? ($tab->name ?? null) : (is_array($tab) ? ($tab['name'] ?? null) : null),
+                $layout
+            );
+            $this->assertSame(
+                $expectedDefaultTabNames,
+                $actualTabNames,
+                "{$context}: resetDashboard must restore exact default dashboard tab names."
+            );
+            $this->assertNotContains(
+                'QA Custom Tab',
+                $actualTabNames,
+                "{$context}: QA Custom Tab must not survive at any index after resetDashboard."
+            );
+        };
+
+        $assertMatchesDefaultLayout($resetDashBody->dashboardLayout, 'HTTP resetDashboard response');
 
         $assertDashletCleared = function (mixed $dashletsOptions, string $context): void {
             $this->assertTrue(
@@ -2005,8 +2245,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             'resetDashboard must preserve non-dashboard preference fields such as signature.'
         );
         $this->assertSame('Europe/Berlin', $ownerRawAfterResetDash->timeZone ?? null);
-        $this->assertIsArray($ownerRawAfterResetDash->dashboardLayout ?? null);
-        $this->assertNotSame('QA Custom Tab', $ownerRawAfterResetDash->dashboardLayout[0]->name ?? null);
+        $assertMatchesDefaultLayout($ownerRawAfterResetDash->dashboardLayout ?? null, 'MariaDB preferences.data');
         $assertDashletCleared($ownerRawAfterResetDash->dashletsOptions ?? null, 'MariaDB preferences.data');
 
         $this->assertThrows(
@@ -2111,6 +2350,71 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertNotNull($otherRawAfterAttacks);
         $this->assertSame('other-user-untouched-sig', $otherRawAfterAttacks->signature ?? null);
         $this->assertSame('Asia/Tokyo', $otherRawAfterAttacks->timeZone ?? null);
+
+        // 5b. resetDashboard security boundaries: real `entityAcl/Preferences.json` `dashboardLayout.nonAdminReadOnly` (403)
+        //     and Portal user (403) — zero ACL mocking.
+        $this->authenticate();
+        $customPrefAclRelPath = 'custom/Espo/Custom/Resources/metadata/entityAcl/Preferences.json';
+        try {
+            $metadata = $this->getMetadata();
+            $metadata->set('entityAcl', Preferences::ENTITY_TYPE, [
+                'fields' => [
+                    'dashboardLayout' => [
+                        'nonAdminReadOnly' => true,
+                    ],
+                ],
+            ]);
+            $metadata->save();
+            $this->getDataManager()->clearCache();
+
+            $this->authenticate('qa-pref-owner');
+            $this->assertThrows(
+                Forbidden::class,
+                403,
+                function () use ($ownerId): void {
+                    $this->invokeControllerJson(
+                        controller: Preferences::ENTITY_TYPE,
+                        action: 'resetDashboard',
+                        method: Method::POST,
+                        payload: ['id' => $ownerId],
+                        resourcePath: '/Preferences/action/resetDashboard',
+                    );
+                },
+                'Regular user with entityAcl Preferences.dashboardLayout nonAdminReadOnly must be denied resetDashboard with Forbidden (403).'
+            );
+        } finally {
+            $this->authenticate();
+            $cleanupMeta = $this->getMetadata();
+            $cleanupMeta->clearChanges();
+            $cleanupMeta->delete('entityAcl', Preferences::ENTITY_TYPE, ['fields.dashboardLayout']);
+            $cleanupMeta->save();
+            $this->getDataManager()->clearCache();
+        }
+        $this->assertFalse(
+            $this->getFileManager()->isFile($customPrefAclRelPath),
+            'Temporary custom entityAcl/Preferences.json override must be cleanly removed after resetDashboard test.'
+        );
+
+        $this->auth(userName: 'qa-pref-portal', portalId: $portal->getId());
+        $this->setApplication($this->createApplication(clearCache: false, portalId: $portal->getId(), reuse: true));
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($portalUserId): void {
+                $this->invokeControllerJson(
+                    controller: Preferences::ENTITY_TYPE,
+                    action: 'resetDashboard',
+                    method: Method::POST,
+                    payload: ['id' => $portalUserId],
+                    resourcePath: '/Preferences/action/resetDashboard',
+                );
+            },
+            'Portal user must be denied resetDashboard with Forbidden (403).'
+        );
+
+        // Switch back from Portal Application to main non-portal Application before admin DashboardTemplate checks.
+        $this->auth(userName: 'qa-pref-admin');
+        $this->reCreateApplication(reuse: true);
 
         // 6. DashboardTemplate as admin: POST, GET, PUT, deployToUsers (regular OK, portal 403).
         $this->authenticate('qa-pref-admin');
