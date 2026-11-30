@@ -57,6 +57,18 @@ class OAuthService
      */
     public function authorizationCode(string $integration, string $userId, string $code): void
     {
+        $integrationEntity = $this->entityManager
+            ->getRDBRepositoryByClass(Integration::class)
+            ->getById($integration);
+
+        if (!$integrationEntity || $integrationEntity->getId() !== $integration) {
+            throw new NotFound();
+        }
+
+        if (!$integrationEntity->isEnabled()) {
+            throw new Error("$integration is disabled.");
+        }
+
         $entity = $this->getExternalAccountEntity($integration, $userId);
 
         if (!$entity) {
@@ -124,7 +136,7 @@ class OAuthService
     {
         $entity = $this->entityManager->getRDBRepositoryByClass(Integration::class)->getById($integration);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $integration) {
             throw new NotFound();
         }
 
@@ -139,6 +151,12 @@ class OAuthService
     {
         $id = $integration . '__' . $userId;
 
-        return $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class)->getById($id);
+        $entity = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class)->getById($id);
+
+        if (!$entity || (!$entity->isNew() && $entity->getId() !== $id)) {
+            return null;
+        }
+
+        return $entity;
     }
 }

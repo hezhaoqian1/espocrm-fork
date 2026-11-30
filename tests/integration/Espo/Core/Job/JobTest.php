@@ -3661,5 +3661,186 @@ class JobTest extends BaseTestCase
         $this->assertFalse($reloadedChunkAtt->isBeingUploaded());
         clearstatcache(true, $chunkFilePath);
         $this->assertSame(10, filesize($chunkFilePath));
+
+        // B1d-F1: Services\Email::update(status=Sending) must pass an UNSTRIPPED clone to SendService::send()
+        //         even when caller's role has field-level read=no on Email fields (e.g. bcc).
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $bccRestrictedUser = $this->createUser([
+            'userName' => 'b1d_bcc_restricted',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                'Email' => [
+                    'create' => Table::LEVEL_YES,
+                    'read' => Table::LEVEL_ALL,
+                    'edit' => Table::LEVEL_ALL,
+                    'delete' => Table::LEVEL_OWN,
+                ],
+            ],
+            'fieldData' => [
+                'Email' => [
+                    'bcc' => ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+        $bccDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Draft With Hidden BCC',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'visible-to@example.test',
+            'bcc' => 'hidden-bcc@example.test',
+        ], [
+            SaveOption::CREATED_BY_ID => $bccRestrictedUser->getId(),
+        ]);
+
+        $capturedBcc = null;
+        $mockSendServiceForBcc = $this->createMock(SendService::class);
+        $mockSendServiceForBcc
+            ->expects($this->once())
+            ->method('send')
+            ->willReturnCallback(function (Email $sentEmail) use (&$capturedBcc): void {
+                $capturedBcc = $sentEmail->get('bcc');
+
+                $sendEm = $this->getEntityManager();
+                $sendEm->getQueryExecutor()->execute(
+                    $sendEm->getQueryBuilder()
+                        ->update()
+                        ->in(Email::ENTITY_TYPE)
+                        ->set(['status' => Email::STATUS_SENT])
+                        ->where(['id' => $sentEmail->getId()])
+                        ->build()
+                );
+            });
+
+        $this->auth('b1d_bcc_restricted', password: '1');
+        $this->reCreateApplication(
+            binding: $this->prepareBinding(
+                static function (\Espo\Core\Binding\Binder $binder) use ($mockSendServiceForBcc): void {
+                    $binder->bindInstance(SendService::class, $mockSendServiceForBcc);
+                }
+            )
+        );
+
+        $restrictedEmailService = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(Email::ENTITY_TYPE);
+        $bccUpdateResult = $restrictedEmailService->update(
+            $bccDraft->getId(),
+            (object) ['status' => Email::STATUS_SENDING],
+            UpdateParams::create()
+        );
+        $this->assertSame(
+            'hidden-bcc@example.test',
+            $capturedBcc,
+            'B1d-F1: Deferred SendService::send() must receive unstripped Email (preserving read=no bcc field).'
+        );
+        $this->assertSame(
+            Email::STATUS_SENT,
+            $bccUpdateResult->getEntity()->getStatus(),
+            'B1d-F1: Services\\Email::update() must refresh entity post-send so HTTP response reflects Sent status.'
+        );
+        $this->assertNull(
+            $bccUpdateResult->getEntity()->get('bcc'),
+            'B1d-F1: HTTP output entity must still strip read=no bcc field.'
+        );
+
+        // Restore clean unbound application for subsequent assertions.
+        $this->auth(null);
+        $this->reCreateApplication();
+
+        // B1d-F5: Symmetric MVCC race — unscheduled Draft whose DB `from` was concurrently changed to
+        //         an unauthorized address while non-admin sets `sendAt` must still be rejected by BeforeUpdate.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $symDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Symmetric Concurrent From Race Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'noreply@example.test',
+            'to' => 'sym@example.test',
+            'sendAt' => null,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        /** @var Email $symSnapshot */
+        $symSnapshot = $em->getEntityById(Email::ENTITY_TYPE, $symDraft->getId());
+        // Simulate concurrent admin update changing DB `from` to unauthorized CEO address while sendAt remains null.
+        $ceoAddr = $em->createEntity(EmailAddress::ENTITY_TYPE, ['name' => 'b1d-ceo-unauth@example.test']);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Email::ENTITY_TYPE)
+                ->set(['fromEmailAddressId' => $ceoAddr->getId()])
+                ->where(['id' => $symDraft->getId()])
+                ->build()
+        );
+
+        $this->authenticate('b1c_editor');
+        $symBeforeUpdate = $this->getInjectableFactory()->create(EmailBeforeUpdate::class);
+        $symSnapshot->set('sendAt', gmdate('Y-m-d H:i:s', time() + 3600));
+        $symGuardFired = false;
+        try {
+            $symBeforeUpdate->process($symSnapshot, UpdateParams::create());
+        } catch (Forbidden) {
+            $symGuardFired = true;
+        }
+        $this->assertTrue(
+            $symGuardFired,
+            'B1d-F5: BeforeUpdate must enforce CheckFromAddress when setting sendAt on an unscheduled Draft whose committed `from` concurrently changed.'
+        );
+
+        // B1d-F6: Nested transaction calling UploadService::uploadChunk() followed by outer rollback
+        //         must revert appended disk bytes cleanly via TransactionManager::addAfterRollbackCallback().
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $nestedChunkAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'nested-chunk-rollback.bin',
+            'type' => 'application/octet-stream',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'storage' => EspoUploadDir::NAME,
+            'size' => 10,
+            'isBeingUploaded' => true,
+        ], [
+            SaveOption::CREATED_BY_ID => $adminUser->getId(),
+        ]);
+        $this->authenticate('b1c_admin');
+        $nestedUploadService = $this->getInjectableFactory()->create(UploadService::class);
+        $nestedUploadService->uploadChunk($nestedChunkAtt->getId(), 'data:application/octet-stream;base64,' . base64_encode('12345'));
+        $nestedChunkPath = $this->getEntityManager()->getRepositoryByClass(Attachment::class)->getFilePath($nestedChunkAtt);
+        clearstatcache(true, $nestedChunkPath);
+        $this->assertSame(5, filesize($nestedChunkPath));
+
+        $nestedChunkOuterAborted = false;
+        try {
+            $this->getEntityManager()->getTransactionManager()->run(
+                function () use ($nestedUploadService, $nestedChunkAtt): void {
+                    $nestedUploadService->uploadChunk(
+                        $nestedChunkAtt->getId(),
+                        'data:application/octet-stream;base64,' . base64_encode('67890')
+                    );
+
+                    throw new RuntimeException('Abort outer tx after nested uploadChunk');
+                }
+            );
+        } catch (RuntimeException $e) {
+            $nestedChunkOuterAborted = $e->getMessage() === 'Abort outer tx after nested uploadChunk';
+        }
+        $this->assertTrue($nestedChunkOuterAborted);
+        clearstatcache(true, $nestedChunkPath);
+        $this->assertSame(
+            5,
+            filesize($nestedChunkPath),
+            'B1d-F6: Outer transaction rollback after nested uploadChunk() must truncate disk file back to pre-chunk size.'
+        );
+
+        $badBase64Blocked = false;
+        try {
+            $nestedUploadService->uploadChunk($nestedChunkAtt->getId(), 'data:application/octet-stream;base64,!!!not-base64!!!');
+        } catch (\Espo\Core\Exceptions\BadRequest) {
+            $badBase64Blocked = true;
+        }
+        $this->assertTrue($badBase64Blocked, 'UploadService::uploadChunk() must reject invalid base64 with BadRequest.');
+        clearstatcache(true, $nestedChunkPath);
+        $this->assertSame(5, filesize($nestedChunkPath));
     }
 }

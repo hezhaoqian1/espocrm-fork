@@ -104,9 +104,14 @@ class ServiceTest extends TestCase
         $repo = $this->createMock(RDBRepository::class);
         $repo->method('getById')->willReturn($ownEntity);
 
+        $intRepo = $this->createMock(RDBRepository::class);
+        $intRepo->method('getById')->willReturn(null);
+
         $em = $this->createMock(EntityManager::class);
         $em->method('getEntityById')->willReturn($regularUser);
-        $em->method('getRDBRepositoryByClass')->willReturn($repo);
+        $em->method('getRDBRepositoryByClass')->willReturnCallback(
+            static fn (string $class) => $class === Integration::class ? $intRepo : $repo
+        );
         $em->expects($this->never())->method('saveEntity');
 
         $service = new Service(

@@ -46,6 +46,7 @@ use Espo\Core\Record\UpdateParams;
 use Espo\Core\Record\UpdateResult;
 use Espo\Core\Select\SearchParams;
 use Espo\Entities\ExternalAccount as ExternalAccountEntity;
+use Espo\Entities\Integration as IntegrationEntity;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
@@ -101,7 +102,8 @@ class ExternalAccount extends Record
             count($parts) !== 2 ||
             $parts[0] === '' ||
             $parts[1] === '' ||
-            str_contains($parts[0], '.')
+            preg_match('/\A[A-Za-z0-9_-]+\z/', $parts[0]) !== 1 ||
+            trim($parts[1]) !== $parts[1]
         ) {
             throw new BadRequest("Invalid ExternalAccount ID.");
         }
@@ -154,6 +156,14 @@ class ExternalAccount extends Record
 
             if (is_string($userAccountAclScope) && $userAccountAclScope !== '' && !$this->acl->checkScope($userAccountAclScope)) {
                 throw new Forbidden();
+            }
+        } else {
+            $dbIntegration = $this->entityManager
+                ->getRDBRepositoryByClass(IntegrationEntity::class)
+                ->getById($integration);
+
+            if ($dbIntegration instanceof IntegrationEntity && !$dbIntegration->isNew() && $dbIntegration->getId() !== $integration) {
+                throw new NotFoundSilent();
             }
         }
 

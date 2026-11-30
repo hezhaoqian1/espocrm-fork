@@ -32,6 +32,7 @@ namespace tests\integration\Espo\User;
 use Espo\Controllers\ExternalAccount as ExternalAccountController;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Utils\Json;
@@ -43,6 +44,8 @@ use Espo\Tools\Export\Params as ExportParams;
 use Espo\Tools\Export\Service as ExportService;
 use Espo\Tools\Export\ServiceParams as ExportServiceParams;
 use Espo\Tools\ExternalAccount\Service as ExternalAccountService;
+use Espo\Tools\Import\Params as ImportParams;
+use Espo\Tools\Import\Service as ImportService;
 use tests\integration\Core\BaseTestCase;
 
 class ExternalAccountTest extends BaseTestCase
@@ -407,5 +410,93 @@ class ExternalAccountTest extends BaseTestCase
             ->getActionRead($superReadReq, $this->createResponse());
         $this->assertSame($attackerEaId, $superReadMap->id ?? null);
         $this->assertFalse(property_exists($superReadMap, 'accessToken'));
+
+        // 4. B1d-F2: MariaDB PAD SPACE (trailing space), trailing newline, UCA diacritic collation variants,
+        //    and dot-paths must be rejected across ExternalAccount and Integration.
+        $this->authenticate('ea_attacker_user', password: '1');
+        $attackerTool = $this->getInjectableFactory()->create(ExternalAccountService::class);
+        foreach ([
+            'GoogleMaps __' . $attacker->getId(),
+            "GoogleMaps\n__" . $attacker->getId(),
+            'Googlé__' . $attacker->getId(),
+            'Google.Maps__' . $attacker->getId(),
+        ] as $badEaId) {
+            $badEaBlocked = false;
+            try {
+                $attackerTool->update($badEaId, (object) ['enabled' => true]);
+            } catch (BadRequest | Forbidden | NotFound) {
+                $badEaBlocked = true;
+            }
+            $this->assertTrue(
+                $badEaBlocked,
+                "B1d-F2: Non-ASCII / trailing-space / trailing-newline / dot-path ExternalAccount ID '{$badEaId}' must be rejected."
+            );
+        }
+
+        // OAuthService::authorizationCode must NOT persist a dirty enabled row for an unknown integration.
+        $dirtyOAuthId = 'NonExistentOAuth__' . $attacker->getId();
+        $dirtyOAuthBlocked = false;
+        try {
+            $attackerTool->authorizationCode($dirtyOAuthId, 'fake-code');
+        } catch (BadRequest | Forbidden | NotFound | \Espo\Core\Exceptions\Error) {
+            $dirtyOAuthBlocked = true;
+        }
+        $this->assertTrue($dirtyOAuthBlocked);
+        $this->assertSame(
+            0,
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(ExternalAccount::class)
+                ->where(['id' => $dirtyOAuthId])
+                ->count(),
+            'OAuthService::authorizationCode() must not persist a dirty ExternalAccount row for unknown integrations.'
+        );
+
+        $this->authenticate('ea_super_admin', password: '1');
+        $superIntService = $this->getInjectableFactory()->create(IntegrationService::class);
+        foreach (['GoogleReCaptcha ', "GoogleReCaptcha\n", 'GoogleReCaptchá', 'Google.ReCaptcha', 'UnknownNonMetaIntegration'] as $badIntId) {
+            $badIntBlocked = false;
+            try {
+                $superIntService->update($badIntId, (object) ['enabled' => true]);
+            } catch (BadRequest | NotFound) {
+                $badIntBlocked = true;
+            }
+            $this->assertTrue(
+                $badIntBlocked,
+                "B1d-F2: Non-canonical / unknown Integration ID '{$badIntId}' must be rejected."
+            );
+        }
+
+        // 5. B1d-F3: Scoped Admin OAuth token restricted to ["Import"] (no Admin scope) MUST NOT be able to
+        //    write Integration via Import or pass ACL check for Integration.
+        $this->authenticate('ea_regular_admin', password: '1');
+        $scopedAdmin = $this->getContainer()->getByClass(User::class);
+        $scopedAdmin->setScopes(['Import']);
+        $scopedAcl = $this->getContainer()->getByClass(Acl::class);
+        $this->assertFalse(
+            $scopedAcl->checkScope(Integration::ENTITY_TYPE, Table::ACTION_CREATE),
+            'B1d-F3: Scoped admin without Admin scope must NOT have Integration create access.'
+        );
+        $this->assertFalse(
+            $scopedAcl->checkScope(Integration::ENTITY_TYPE, Table::ACTION_EDIT),
+            'B1d-F3: Scoped admin without Admin scope must NOT have Integration edit access.'
+        );
+
+        $importBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->create(ImportService::class)
+                ->import(
+                    Integration::ENTITY_TYPE,
+                    ['id', 'enabled'],
+                    'nonexistent-attachment',
+                    ImportParams::create()
+                );
+        } catch (Forbidden) {
+            $importBlocked = true;
+        }
+        $this->assertTrue(
+            $importBlocked,
+            'B1d-F3: Scoped admin with ["Import"] scope must be blocked from importing Integration.'
+        );
     }
 }

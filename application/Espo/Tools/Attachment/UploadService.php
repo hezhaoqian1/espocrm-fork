@@ -98,7 +98,12 @@ class UploadService
             throw new BadRequest("Bad file data.");
         }
 
-        $contents = base64_decode($arr[1]);
+        $contents = base64_decode($arr[1], true);
+
+        if ($contents === false) {
+            throw new BadRequest("Bad file data.");
+        }
+
         $chunkSize = strlen($contents);
 
         // Serialize chunk appends and finalization on the Attachment row with an
@@ -122,6 +127,8 @@ class UploadService
         $appendedFilePath = null;
         $fileExistedBefore = false;
         $previousFileSize = 0;
+        $revertState = new stdClass();
+        $revertState->reverted = false;
 
         try {
             /** @var ?Attachment $attachment */
@@ -220,8 +227,17 @@ class UploadService
             }
 
             $previousFileSize = $actualFileSize;
-            $this->fileManager->appendContents($filePath, $contents);
             $appendedFilePath = $filePath;
+
+            // Register rollback compensation so even if an enclosing outer transaction
+            // rolls back after our nested savepoint released, uncommitted disk bytes are reverted.
+            $transactionManager->addAfterRollbackCallback(
+                function () use ($filePath, $previousFileSize, $fileExistedBefore, $revertState): void {
+                    $this->revertAppendedChunkOnce($filePath, $previousFileSize, $fileExistedBefore, $revertState);
+                }
+            );
+
+            $this->fileManager->appendContents($filePath, $contents);
 
             $isLastChunk = $actualFileSize + $chunkSize === $attachment->getSize();
 
@@ -252,12 +268,14 @@ class UploadService
             $committed = true;
             $finalizedAttachment = $attachment;
         } catch (Throwable $e) {
-            if (!$committed && $transactionManager->getLevel() > $startLevel) {
-                $transactionManager->rollback();
-            }
-
-            if (!$committed && !$this->isCommitted($commitState) && $appendedFilePath !== null) {
-                $this->revertAppendedChunk($appendedFilePath, $previousFileSize, $fileExistedBefore);
+            try {
+                while (!$committed && $transactionManager->getLevel() > $startLevel) {
+                    $transactionManager->rollback();
+                }
+            } finally {
+                if (!$committed && !$this->isCommitted($commitState) && $appendedFilePath !== null) {
+                    $this->revertAppendedChunkOnce($appendedFilePath, $previousFileSize, $fileExistedBefore, $revertState);
+                }
             }
 
             throw $e;
@@ -269,6 +287,21 @@ class UploadService
     private function isCommitted(stdClass $commitState): bool
     {
         return (bool) ($commitState->committed ?? false);
+    }
+
+    private function revertAppendedChunkOnce(
+        string $filePath,
+        int $previousSize,
+        bool $existedBefore,
+        stdClass $revertState
+    ): void {
+        if ($revertState->reverted ?? false) {
+            return;
+        }
+
+        $revertState->reverted = true;
+
+        $this->revertAppendedChunk($filePath, $previousSize, $existedBefore);
     }
 
     private function revertAppendedChunk(string $filePath, int $previousSize, bool $existedBefore): void

@@ -40,12 +40,14 @@ use RuntimeException;
 class TransactionManagerTest extends TestCase
 {
     private ?PDO $pdo = null;
+    private ?MysqlQueryComposer $composer = null;
     private ?TransactionManager $manager = null;
 
     protected function setUp() : void
     {
         $this->pdo = $this->createMock(PDO::class);
         $composer = $this->createMock(MysqlQueryComposer::class);
+        $this->composer = $composer;
 
         $composer
             ->expects($this->any())
@@ -486,5 +488,204 @@ class TransactionManagerTest extends TestCase
         $this->assertTrue($outerRan);
         $this->assertTrue($innerCommittedRan);
         $this->assertFalse($innerRolledBackRan);
+    }
+
+    public function testNestedReleaseSavepointFailureRollsBackFailedSavepointAndPreservesOuter(): void
+    {
+        $this->pdo
+            ->expects($this->once())
+            ->method('beginTransaction');
+
+        $this->pdo
+            ->expects($this->once())
+            ->method('commit');
+
+        $this->pdo
+            ->expects($this->never())
+            ->method('rollBack');
+
+        $executedSql = [];
+        $this->pdo
+            ->method('exec')
+            ->willReturnCallback(function (string $sql) use (&$executedSql): int {
+                $executedSql[] = $sql;
+
+                if ($sql === 'RELEASE SAVEPOINT POINT_1') {
+                    throw new RuntimeException('Simulated releaseSavepoint failure');
+                }
+
+                return 1;
+            });
+
+        $outerCallbackRan = false;
+        $nestedFailed = false;
+
+        $this->manager->run(function () use (&$outerCallbackRan, &$nestedFailed): void {
+            $this->manager->addAfterCommitCallback(function () use (&$outerCallbackRan): void {
+                $outerCallbackRan = true;
+            });
+
+            try {
+                $this->manager->run(function (): void {});
+            } catch (RuntimeException) {
+                $nestedFailed = true;
+            }
+
+            $this->assertSame(1, $this->manager->getLevel());
+        });
+
+        $this->assertTrue($nestedFailed);
+        $this->assertTrue($outerCallbackRan);
+        $this->assertContains(
+            'ROLLBACK TO SAVEPOINT POINT_1',
+            $executedSql,
+            'B1d-F4: Failed nested releaseSavepoint() must still roll back the failed inner savepoint while preserving outer tx.'
+        );
+    }
+
+    public function testOutermostCommitFailureRollsBackWhenPdoStillInTransaction(): void
+    {
+        $this->pdo
+            ->expects($this->once())
+            ->method('beginTransaction');
+
+        $this->pdo
+            ->expects($this->once())
+            ->method('commit')
+            ->willThrowException(new PDOException('Deferred constraint failure'));
+
+        $this->pdo
+            ->expects($this->once())
+            ->method('inTransaction')
+            ->willReturn(true);
+
+        $this->pdo
+            ->expects($this->once())
+            ->method('rollBack');
+
+        $callbackRan = false;
+        $caught = false;
+
+        try {
+            $this->manager->run(function () use (&$callbackRan): void {
+                $this->manager->addAfterCommitCallback(function () use (&$callbackRan): void {
+                    $callbackRan = true;
+                });
+            });
+        } catch (PDOException) {
+            $caught = true;
+        }
+
+        $this->assertTrue($caught);
+        $this->assertFalse($callbackRan);
+        $this->assertSame(0, $this->manager->getLevel());
+    }
+
+    public function testAfterRollbackCallbacksPromotionLifoAndDiscardOnCommit(): void
+    {
+        $this->pdo->method('exec')->willReturn(1);
+
+        // 1. Outermost commit discards promoted rollback callbacks.
+        $discarded = false;
+        $this->manager->run(function () use (&$discarded): void {
+            $this->manager->addAfterRollbackCallback(function () use (&$discarded): void {
+                $discarded = true;
+            });
+            $this->manager->run(function () use (&$discarded): void {
+                $this->manager->addAfterRollbackCallback(function () use (&$discarded): void {
+                    $discarded = true;
+                });
+            });
+        });
+        $this->assertFalse($discarded, 'Committed transaction must discard after-rollback callbacks.');
+
+        // 2. Nested rollback executes inner callbacks immediately; promoted inner callbacks run LIFO on outer rollback.
+        $order = [];
+        try {
+            $this->manager->run(function () use (&$order): void {
+                $this->manager->addAfterRollbackCallback(function () use (&$order): void {
+                    $order[] = 'outer';
+                });
+
+                $this->manager->run(function () use (&$order): void {
+                    $this->manager->addAfterRollbackCallback(function () use (&$order): void {
+                        $order[] = 'promoted-inner';
+                    });
+                });
+
+                try {
+                    $this->manager->run(function () use (&$order): void {
+                        $this->manager->addAfterRollbackCallback(function () use (&$order): void {
+                            $order[] = 'aborted-inner';
+                        });
+                        throw new RuntimeException('inner fail');
+                    });
+                } catch (RuntimeException) {}
+
+                $this->assertSame(['aborted-inner'], $order);
+
+                throw new RuntimeException('outer fail');
+            });
+        } catch (RuntimeException) {}
+
+        $this->assertSame(['aborted-inner', 'promoted-inner', 'outer'], $order);
+    }
+
+    public function testAfterRollbackCallbacksRunOnCommitFailureAndRollbackException(): void
+    {
+        // 1. Outermost pdo->commit() throws -> rollback callbacks still execute.
+        $commitFailRan = false;
+        $this->pdo->method('inTransaction')->willReturn(true);
+        $this->pdo->method('commit')->willThrowException(new PDOException('commit fail'));
+        try {
+            $this->manager->run(function () use (&$commitFailRan): void {
+                $this->manager->addAfterRollbackCallback(function () use (&$commitFailRan): void {
+                    $commitFailRan = true;
+                });
+            });
+        } catch (PDOException) {}
+        $this->assertTrue($commitFailRan, 'Outermost commit failure must invoke after-rollback callbacks.');
+
+        // 2. Nested rollbackToSavepoint() throws -> inner rollback callback still executes via finally.
+        $nestedPdo = $this->createMock(PDO::class);
+        $nestedPdo->method('exec')->willReturnCallback(function (string $sql): int {
+            if ($sql === 'ROLLBACK TO SAVEPOINT POINT_1') {
+                throw new PDOException('savepoint lost');
+            }
+            return 1;
+        });
+        $nestedManager = new TransactionManager($nestedPdo, $this->composer);
+        $nestedRollbackRan = false;
+        $nestedManager->start();
+        $nestedManager->start();
+        $nestedManager->addAfterRollbackCallback(function () use (&$nestedRollbackRan): void {
+            $nestedRollbackRan = true;
+        });
+        $nestedThrew = false;
+        try {
+            $nestedManager->rollback();
+        } catch (PDOException) {
+            $nestedThrew = true;
+        }
+        $this->assertTrue($nestedThrew);
+        $this->assertTrue($nestedRollbackRan, 'Nested rollbackToSavepoint() failure must still invoke rollback callbacks.');
+
+        // 3. Outermost pdo->rollBack() throws -> rollback callbacks still execute via finally.
+        $outerPdo = $this->createMock(PDO::class);
+        $outerPdo->method('rollBack')->willThrowException(new PDOException('connection gone'));
+        $outerManager = new TransactionManager($outerPdo, $this->composer);
+        $outerRollbackRan = false;
+        $outerManager->start();
+        $outerManager->addAfterRollbackCallback(function () use (&$outerRollbackRan): void {
+            $outerRollbackRan = true;
+        });
+        $outerThrew = false;
+        try {
+            $outerManager->rollback();
+        } catch (PDOException) {
+            $outerThrew = true;
+        }
+        $this->assertTrue($outerThrew);
+        $this->assertTrue($outerRollbackRan, 'Outermost pdo->rollBack() failure must still invoke rollback callbacks.');
     }
 }

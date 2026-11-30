@@ -137,6 +137,11 @@ class Email extends Record
 
         if ($this->isSent($sentState)) {
             $entity = $result->getEntity();
+
+            if ($entity->hasId()) {
+                $this->entityManager->refreshEntity($entity);
+            }
+
             $entity->updateFetchedValues();
 
             if ($this->metadata->get(['recordDefs', $this->entityType, 'loadAdditionalFieldsAfterUpdate'])) {

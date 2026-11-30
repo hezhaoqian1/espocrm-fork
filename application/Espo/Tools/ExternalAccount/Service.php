@@ -210,7 +210,8 @@ class Service
             count($parts) !== 2 ||
             $parts[0] === '' ||
             $parts[1] === '' ||
-            str_contains($parts[0], '.')
+            preg_match('/\A[A-Za-z0-9_-]+\z/', $parts[0]) !== 1 ||
+            trim($parts[1]) !== $parts[1]
         ) {
             throw new BadRequest("Invalid ExternalAccount ID.");
         }
@@ -270,6 +271,14 @@ class Service
 
             if (is_string($userAccountAclScope) && $userAccountAclScope !== '' && !$this->acl->checkScope($userAccountAclScope)) {
                 throw new Forbidden();
+            }
+        } else {
+            $dbIntegration = $this->entityManager
+                ->getRDBRepositoryByClass(Integration::class)
+                ->getById($integration);
+
+            if ($dbIntegration instanceof Integration && !$dbIntegration->isNew() && $dbIntegration->getId() !== $integration) {
+                throw new NotFound();
             }
         }
     }

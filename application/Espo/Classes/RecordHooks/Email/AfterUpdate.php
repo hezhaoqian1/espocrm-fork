@@ -39,7 +39,9 @@ use Espo\Core\Record\UpdateParams;
 use Espo\Entities\Email;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
 use Espo\ORM\TransactionManager;
+use Espo\Repositories\Email as EmailRepository;
 use Espo\Tools\Email\SendService;
 use Throwable;
 
@@ -53,7 +55,8 @@ class AfterUpdate implements UpdateHook
 
     public function __construct(
         private User $user,
-        private SendService $sendService
+        private SendService $sendService,
+        private ?EntityManager $entityManager = null,
     ) {}
 
     /**
@@ -167,15 +170,42 @@ class AfterUpdate implements UpdateHook
 
         if ($entity->getStatus() === Email::STATUS_SENDING) {
             if (self::$deferredSendStack !== []) {
+                // Capture an unstripped clone and reload the committed Email + address fields
+                // post-commit so ACTION_READ-forbidden fields (e.g. bcc/cc/replyTo/parent/replied/messageId)
+                // cleared by getEntity() / prepareEntityForOutput() are never silently dropped during SMTP send.
+                $sendEntity = clone $entity;
                 $topIndex = count(self::$deferredSendStack) - 1;
-                self::$deferredSendStack[$topIndex][] = function () use ($entity): void {
-                    $this->sendService->send($entity, $this->user);
+                self::$deferredSendStack[$topIndex][] = function () use ($sendEntity): void {
+                    $this->sendService->send($this->resolveSendEntity($sendEntity), $this->user);
                 };
 
                 return;
             }
 
-            $this->sendService->send($entity, $this->user);
+            $this->sendService->send($this->resolveSendEntity($entity), $this->user);
         }
+    }
+
+    private function resolveSendEntity(Email $entity): Email
+    {
+        if ($this->entityManager === null || !$entity->hasId()) {
+            return $entity;
+        }
+
+        /** @var EmailRepository $repository */
+        $repository = $this->entityManager->getRDBRepositoryByClass(Email::class);
+        $fresh = $repository->getById($entity->getId());
+
+        if (!$fresh) {
+            return $entity;
+        }
+
+        $repository->loadFromField($fresh);
+        $repository->loadToField($fresh);
+        $repository->loadCcField($fresh);
+        $repository->loadBccField($fresh);
+        $repository->loadReplyToField($fresh);
+
+        return $fresh;
     }
 }

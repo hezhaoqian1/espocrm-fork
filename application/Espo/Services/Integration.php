@@ -141,27 +141,22 @@ class Integration
     }
 
     /**
-     * Reject case-variant IDs that would match MariaDB/MySQL case-insensitively
-     * while missing case-sensitive PHP metadata lookups.
+     * Reject non-ASCII/padded/dot-path/unknown or case-variant IDs that would match
+     * MariaDB/MySQL case-insensitively or PAD SPACE while missing case-sensitive
+     * PHP metadata lookups (leaking FieldType::PASSWORD attributes or polluting config.php).
      *
      * @throws NotFound
      */
     private function assertCanonicalIntegrationId(string $id): void
     {
-        $allIntegrations = $this->metadata->get('integrations') ?? [];
-
-        if (!is_array($allIntegrations)) {
-            return;
+        if (preg_match('/\A[A-Za-z0-9_-]+\z/', $id) !== 1) {
+            throw new NotFound();
         }
 
-        foreach (array_keys($allIntegrations) as $metaIntegration) {
-            if (
-                is_string($metaIntegration) &&
-                strcasecmp($metaIntegration, $id) === 0 &&
-                $metaIntegration !== $id
-            ) {
-                throw new NotFound();
-            }
+        $allIntegrations = $this->metadata->get('integrations') ?? [];
+
+        if (!is_array($allIntegrations) || !array_key_exists($id, $allIntegrations)) {
+            throw new NotFound();
         }
     }
 

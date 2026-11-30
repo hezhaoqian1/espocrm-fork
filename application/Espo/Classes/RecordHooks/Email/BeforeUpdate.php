@@ -206,16 +206,23 @@ class BeforeUpdate implements UpdateHook
                 $this->injectableFactory->create(ConfigDataProvider::class);
         }
 
+        $effectiveSendAt = $locked ?
+            ($entity->isAttributeChanged('sendAt') ? $entity->getSendAt() : $locked->getSendAt()) :
+            null;
+        $effectiveStatus = $entity->getStatus() ?? $persistedStatus;
+
         if (
             !$isAdmin &&
             $locked &&
             $persistedStatus === Email::STATUS_DRAFT &&
-            $locked->getSendAt() !== null &&
-            (!$entity->isAttributeChanged('sendAt') || $entity->getSendAt() !== null) &&
+            ($effectiveSendAt !== null || $effectiveStatus === Email::STATUS_SENDING) &&
             $acl !== null &&
             $sendingAccountProvider !== null &&
             $configDataProvider !== null
         ) {
+            $locked->setSendAt($effectiveSendAt);
+            $locked->setStatus($effectiveStatus);
+
             if ($entity->isAttributeChanged('from')) {
                 $locked->set('from', $entity->getFromAddress());
             } else {

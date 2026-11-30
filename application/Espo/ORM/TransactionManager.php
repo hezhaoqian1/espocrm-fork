@@ -45,6 +45,9 @@ class TransactionManager
     /** @var array<int, list<Closure(): void>> */
     private array $afterCommitCallbacks = [];
 
+    /** @var array<int, list<Closure(): void>> */
+    private array $afterRollbackCallbacks = [];
+
     private const int MAX_ATTEMPT_COUNT = 4;
 
     public function __construct(private PDO $pdo, private QueryComposer $queryComposer)
@@ -65,6 +68,21 @@ class TransactionManager
         }
 
         $this->afterCommitCallbacks[$this->level][] = $callback;
+    }
+
+    /**
+     * Register a callback to be invoked if the current transaction (or an enclosing
+     * transaction after savepoint release) rolls back. Discarded on outermost commit.
+     *
+     * @param Closure(): void $callback
+     */
+    public function addAfterRollbackCallback(Closure $callback): void
+    {
+        if ($this->level === 0) {
+            return;
+        }
+
+        $this->afterRollbackCallbacks[$this->level][] = $callback;
     }
 
     /**
@@ -112,7 +130,7 @@ class TransactionManager
         } catch (DeadlockException $e) {
             // The entire transaction is aborted, including save points.
             if ($this->level > $startLevel) {
-                $this->level--;
+                $this->level = $startLevel;
             }
 
             if (!$isOutermost) {
@@ -131,7 +149,7 @@ class TransactionManager
 
             return $this->runInternal($function, $counter);
         } catch (Throwable $e) {
-            if ($this->level > $startLevel) {
+            while ($this->level > $startLevel) {
                 $this->rollback();
             }
 
@@ -182,26 +200,58 @@ class TransactionManager
         }
 
         $completedLevel = $this->level;
-        $callbacks = $this->afterCommitCallbacks[$completedLevel] ?? [];
-        unset($this->afterCommitCallbacks[$completedLevel]);
 
-        $this->level--;
+        if ($completedLevel > 1) {
+            $targetLevel = $completedLevel - 1;
 
-        if ($this->level > 0) {
-            $this->releaseSavepoint();
+            // Release the savepoint BEFORE decrementing $this->level so failures leave
+            // $this->level > $startLevel and runInternal() properly rolls back the savepoint.
+            $this->releaseSavepointForLevel($targetLevel);
 
-            foreach ($callbacks as $callback) {
+            $commitCallbacks = $this->afterCommitCallbacks[$completedLevel] ?? [];
+            unset($this->afterCommitCallbacks[$completedLevel]);
+
+            $rollbackCallbacks = $this->afterRollbackCallbacks[$completedLevel] ?? [];
+            unset($this->afterRollbackCallbacks[$completedLevel]);
+
+            $this->level = $targetLevel;
+
+            foreach ($commitCallbacks as $callback) {
                 $this->afterCommitCallbacks[$this->level][] = $callback;
+            }
+
+            foreach ($rollbackCallbacks as $callback) {
+                $this->afterRollbackCallbacks[$this->level][] = $callback;
             }
 
             return [];
         }
 
+        $commitCallbacks = $this->afterCommitCallbacks[$completedLevel] ?? [];
+
+        try {
+            $this->pdo->commit();
+        } catch (Throwable $e) {
+            $rollbackCallbacks = $this->drainAllAfterRollbackCallbacks();
+            $this->afterCommitCallbacks = [];
+            $this->level = 0;
+
+            if ($this->pdo->inTransaction()) {
+                try {
+                    $this->pdo->rollBack();
+                } catch (PDOException) {}
+            }
+
+            $this->executeAfterRollbackCallbacks($rollbackCallbacks);
+
+            throw $e;
+        }
+
+        $this->level = 0;
         $this->afterCommitCallbacks = [];
+        $this->afterRollbackCallbacks = [];
 
-        $this->pdo->commit();
-
-        return $callbacks;
+        return $commitCallbacks;
     }
 
     /**
@@ -225,6 +275,42 @@ class TransactionManager
     }
 
     /**
+     * @param list<Closure(): void> $callbacks
+     */
+    private function executeAfterRollbackCallbacks(array $callbacks): void
+    {
+        foreach (array_reverse($callbacks) as $callback) {
+            try {
+                $callback();
+            } catch (Throwable) {}
+        }
+    }
+
+    /**
+     * @return list<Closure(): void>
+     */
+    private function drainAllAfterRollbackCallbacks(): array
+    {
+        if ($this->afterRollbackCallbacks === []) {
+            return [];
+        }
+
+        ksort($this->afterRollbackCallbacks);
+
+        $all = [];
+
+        foreach ($this->afterRollbackCallbacks as $levelCallbacks) {
+            foreach ($levelCallbacks as $callback) {
+                $all[] = $callback;
+            }
+        }
+
+        $this->afterRollbackCallbacks = [];
+
+        return $all;
+    }
+
+    /**
      * Rollback a transaction.
      */
     public function rollback(): void
@@ -239,14 +325,26 @@ class TransactionManager
         $this->level--;
 
         if ($this->level > 0) {
-            $this->rollbackToSavepoint();
+            $rollbackCallbacks = $this->afterRollbackCallbacks[$abortedLevel] ?? [];
+            unset($this->afterRollbackCallbacks[$abortedLevel]);
+
+            try {
+                $this->rollbackToSavepoint();
+            } finally {
+                $this->executeAfterRollbackCallbacks($rollbackCallbacks);
+            }
 
             return;
         }
 
+        $rollbackCallbacks = $this->drainAllAfterRollbackCallbacks();
         $this->afterCommitCallbacks = [];
 
-        $this->pdo->rollBack();
+        try {
+            $this->pdo->rollBack();
+        } finally {
+            $this->executeAfterRollbackCallbacks($rollbackCallbacks);
+        }
     }
 
     private function getCurrentSavepoint(): string
@@ -261,9 +359,9 @@ class TransactionManager
         $this->pdo->exec($sql);
     }
 
-    private function releaseSavepoint(): void
+    private function releaseSavepointForLevel(int $level): void
     {
-        $sql = $this->queryComposer->composeReleaseSavepoint($this->getCurrentSavepoint());
+        $sql = $this->queryComposer->composeReleaseSavepoint('POINT_' . $level);
 
         $this->pdo->exec($sql);
     }
@@ -277,12 +375,16 @@ class TransactionManager
 
     private function forceRollback(): void
     {
+        $rollbackCallbacks = $this->drainAllAfterRollbackCallbacks();
         $this->afterCommitCallbacks = [];
+        $this->level = 0;
 
         try {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
             }
         } catch (PDOException) {}
+
+        $this->executeAfterRollbackCallbacks($rollbackCallbacks);
     }
 }
