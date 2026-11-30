@@ -600,7 +600,8 @@ function Select-VcCheck3IntegrationFiles {
         [string[]]$HeadToTargetModifiedRelPaths = @(),
         [string[]]$HeadToTargetDeletedRelPaths = @(),
         [string[]]$TargetOnlyRelPaths = @(),
-        [string[]]$ExcludedUntrackedRelPaths = @()
+        [string[]]$ExcludedUntrackedRelPaths = @(),
+        [string[]]$HeadExportRelPaths = @()
     )
 
     $alreadySet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -623,9 +624,14 @@ function Select-VcCheck3IntegrationFiles {
     foreach ($p in @($ExcludedUntrackedRelPaths)) {
         if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$untrackedSet.Add($p.Replace('\', '/')) }
     }
+    $headExportSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @($HeadExportRelPaths)) {
+        if (-not [string]::IsNullOrWhiteSpace($p)) { [void]$headExportSet.Add($p.Replace('\', '/')) }
+    }
 
     $localFiles = [System.Collections.Generic.List[string]]::new()
     $exportRelPaths = [System.Collections.Generic.List[string]]::new()
+    $exportFromHeadRelPaths = [System.Collections.Generic.List[string]]::new()
     $skippedDeleted = [System.Collections.Generic.List[string]]::new()
     $skippedUntracked = [System.Collections.Generic.List[string]]::new()
     $seenImpRel = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -656,6 +662,9 @@ function Select-VcCheck3IntegrationFiles {
         if ($NeedsTargetOverlay -and $modSet.Contains($impRel)) {
             $exportRelPaths.Add($impRel)
         }
+        elseif ($NeedsTargetOverlay -and $headExportSet.Contains($impRel)) {
+            $exportFromHeadRelPaths.Add($impRel)
+        }
         else {
             $localFiles.Add($impFile)
         }
@@ -664,6 +673,7 @@ function Select-VcCheck3IntegrationFiles {
     return [PSCustomObject]@{
         LocalFiles               = @($localFiles)
         ExportRelPaths           = @($exportRelPaths)
+        ExportFromHeadRelPaths   = @($exportFromHeadRelPaths)
         SkippedDeletedRelPaths   = @($skippedDeleted)
         SkippedUntrackedRelPaths = @($skippedUntracked)
     }
@@ -671,7 +681,8 @@ function Select-VcCheck3IntegrationFiles {
 
 function Get-VcDirtyIntegrationOverlayAdjustments {
     param(
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$TargetAllIntegrationRelPaths
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$TargetAllIntegrationRelPaths,
+        [AllowEmptyCollection()][string[]]$HeadAllIntegrationRelPaths = @()
     )
 
     $targetAllSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -680,8 +691,15 @@ function Get-VcDirtyIntegrationOverlayAdjustments {
             [void]$targetAllSet.Add($p.Trim().Replace('\', '/'))
         }
     }
+    $headAllSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in @($HeadAllIntegrationRelPaths)) {
+        if (-not [string]::IsNullOrWhiteSpace($p)) {
+            [void]$headAllSet.Add($p.Trim().Replace('\', '/'))
+        }
+    }
 
     $forceExport = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $forceExportFromHead = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $forceDeleted = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $untracked = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
@@ -721,6 +739,9 @@ function Get-VcDirtyIntegrationOverlayAdjustments {
             elseif ([bool]$item.IsNewDest) {
                 [void]$untracked.Add($dRel)
             }
+            elseif ($headAllSet.Contains($dRel) -and (($dRel -match '^tests/integration/Espo/QaRegression/') -or ($dRel -notmatch 'Test\.php$'))) {
+                [void]$forceExportFromHead.Add($dRel)
+            }
             elseif ($dRel -notmatch '^tests/integration/Espo/QaRegression/') {
                 [void]$forceDeleted.Add($dRel)
             }
@@ -728,9 +749,10 @@ function Get-VcDirtyIntegrationOverlayAdjustments {
     }
 
     return [PSCustomObject]@{
-        ForceExportRelPaths  = @($forceExport | Sort-Object)
-        ForceDeletedRelPaths = @($forceDeleted | Sort-Object)
-        UntrackedRelPaths    = @($untracked | Sort-Object)
+        ForceExportRelPaths         = @($forceExport | Sort-Object)
+        ForceExportFromHeadRelPaths = @($forceExportFromHead | Sort-Object)
+        ForceDeletedRelPaths        = @($forceDeleted | Sort-Object)
+        UntrackedRelPaths           = @($untracked | Sort-Object)
     }
 }
 
@@ -1137,11 +1159,44 @@ function Resolve-VcImpactMapping {
             $toolSub = $Matches[1]
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot "Tools\$toolSub") $norm "Tools/$toolSub integration tests")
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $toolSub) $norm "$toolSub integration tests")
+            if ($toolSub -eq 'EntityManager') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\EntityTypeManager') $norm 'Tools/EntityTypeManager integration tests (EntityManager)')
+            }
         }
         elseif ($norm -match '^application/Espo/Core/([A-Za-z0-9_]+)/') {
             $coreSub = $Matches[1]
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot "Core\$coreSub") $norm "Core/$coreSub integration tests")
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $coreSub) $norm "$coreSub integration tests (Core/$coreSub)")
+        }
+        elseif ($norm -match '^application/Espo/(Controllers|Services|Repositories|Entities|Hooks|RecordHooks|Classes/RecordHooks|Classes/Select)/([A-Za-z0-9_]+)(\.php|/|$)') {
+            $layerName = $Matches[1]
+            $entName = $Matches[2]
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $entName) $norm "$entName integration tests ($layerName)")
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot "Tools\$entName") $norm "Tools/$entName integration tests ($layerName)")
+            if ($entName -eq 'AuthToken') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (AuthToken)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (AuthToken)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (AuthToken)')
+            }
+            elseif ($entName -eq 'Role') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Role)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Role)')
+            }
+            elseif ($entName -eq 'Team') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Team)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Role') $norm 'Role integration tests (Team)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (Team)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Team)')
+            }
+            elseif ($entName -in @('Import', 'Export')) {
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ImportExportRegressionTest.php') $norm "QA Import/Export regression ($entName)")
+            }
+            elseif ($entName -in @('Settings', 'Attachment')) {
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm "QA $entName security regression")
+            }
+            elseif ($entName -eq 'EntityManager') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\EntityTypeManager') $norm 'Tools/EntityTypeManager integration tests (EntityManager)')
+            }
         }
 
         # 3. Cross-cutting QA regression & core integration suites (independent so overlapping source paths trigger all relevant suites)
@@ -1970,6 +2025,7 @@ try {
     $headToTargetIntegDiffSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $headToTargetIntegDeletedSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     $dirtyIntegUntrackedRelPaths = @()
+    $dirtyIntegHeadExportRelPaths = @()
     if ($needsTargetOverlay) {
         $h2tLines = Invoke-VcGit -GitArgs @('diff', '--name-only', '--diff-filter=AM', '--no-renames', $headSha, $targetSha, '--', 'tests/integration/')
         foreach ($h2t in $h2tLines) {
@@ -1985,18 +2041,27 @@ try {
         }
 
         # Scrub any dirty/untracked local working-tree edits under tests/integration/ so TargetRef != HEAD
-        # never runs dirty local test/helper files instead of TargetRef's committed files.
-        $dirtyIntegAdj = Get-VcDirtyIntegrationOverlayAdjustments -TargetAllIntegrationRelPaths $targetAllIntegrationRelPaths
+        # never runs dirty local test/helper files instead of committed TargetRef (or clean HEAD) files.
+        $headTreeAllLines = Invoke-VcGit -GitArgs @('ls-tree', '-r', '--name-only', $headSha, '--', 'tests/integration/')
+        $headAllIntegrationRelPaths = @(
+            $headTreeAllLines |
+            ForEach-Object { $_.Trim().Replace('\', '/') } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        )
+        $dirtyIntegAdj = Get-VcDirtyIntegrationOverlayAdjustments `
+            -TargetAllIntegrationRelPaths $targetAllIntegrationRelPaths `
+            -HeadAllIntegrationRelPaths $headAllIntegrationRelPaths
         foreach ($fe in @($dirtyIntegAdj.ForceExportRelPaths)) {
             [void]$headToTargetIntegDiffSet.Add($fe)
         }
         foreach ($fd in @($dirtyIntegAdj.ForceDeletedRelPaths)) {
             [void]$headToTargetIntegDeletedSet.Add($fd)
         }
+        $dirtyIntegHeadExportRelPaths = @($dirtyIntegAdj.ForceExportFromHeadRelPaths)
         $dirtyIntegUntrackedRelPaths = @($dirtyIntegAdj.UntrackedRelPaths)
-        $dirtyIntegTotal = @($dirtyIntegAdj.ForceExportRelPaths).Count + @($dirtyIntegAdj.ForceDeletedRelPaths).Count + $dirtyIntegUntrackedRelPaths.Count
+        $dirtyIntegTotal = @($dirtyIntegAdj.ForceExportRelPaths).Count + $dirtyIntegHeadExportRelPaths.Count + @($dirtyIntegAdj.ForceDeletedRelPaths).Count + $dirtyIntegUntrackedRelPaths.Count
         if ($dirtyIntegTotal -gt 0) {
-            Write-VcLog "[WARN] Isolated $dirtyIntegTotal dirty/untracked local tests/integration/ path(s) from TargetRef ($targetShort) (re-export=$($dirtyIntegAdj.ForceExportRelPaths.Count), exclude-absent=$($dirtyIntegAdj.ForceDeletedRelPaths.Count), exclude-untracked=$($dirtyIntegUntrackedRelPaths.Count))." 'Yellow'
+            Write-VcLog "[WARN] Isolated $dirtyIntegTotal dirty/untracked local tests/integration/ path(s) from TargetRef ($targetShort) (re-export-target=$($dirtyIntegAdj.ForceExportRelPaths.Count), re-export-head=$($dirtyIntegHeadExportRelPaths.Count), exclude-absent=$($dirtyIntegAdj.ForceDeletedRelPaths.Count), exclude-untracked=$($dirtyIntegUntrackedRelPaths.Count))." 'Yellow'
         }
     }
     $check3Selection = Select-VcCheck3IntegrationFiles `
@@ -2007,8 +2072,9 @@ try {
         -HeadToTargetModifiedRelPaths @($headToTargetIntegDiffSet) `
         -HeadToTargetDeletedRelPaths @($headToTargetIntegDeletedSet) `
         -TargetOnlyRelPaths @($impact.TargetOnlyRelPaths) `
-        -ExcludedUntrackedRelPaths $dirtyIntegUntrackedRelPaths
-    $vcCheck3Count = @($check3Selection.LocalFiles).Count + @($check3Selection.ExportRelPaths).Count
+        -ExcludedUntrackedRelPaths $dirtyIntegUntrackedRelPaths `
+        -HeadExportRelPaths $dirtyIntegHeadExportRelPaths
+    $vcCheck3Count = @($check3Selection.LocalFiles).Count + @($check3Selection.ExportRelPaths).Count + @($check3Selection.ExportFromHeadRelPaths).Count
     $vcHasIntegrationRepro = (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -and (-not $isUnitRepro)
     $needsDb = ($vcCheck3Count -gt 0) -or ($changedIntegrationTests.Count -gt 0) -or $vcHasIntegrationRepro -or ($effectiveLiveBugIds.Count -gt 0)
 
@@ -2102,7 +2168,8 @@ try {
     $activeIntegTestsOverrideDir = ''
     if ($needsTargetOverlay) {
         $supportPaths = @(Get-VcTargetIntegrationSupportPaths -RelativePaths @($headToTargetIntegDiffSet))
-        if ($supportPaths.Count -gt 0) {
+        $headSupportPaths = @(Get-VcTargetIntegrationSupportPaths -RelativePaths @($dirtyIntegHeadExportRelPaths))
+        if ($supportPaths.Count -gt 0 -or $headSupportPaths.Count -gt 0) {
             $testDataChanged = [System.Collections.Generic.List[string]]::new()
             foreach ($sRel in $supportPaths) {
                 $sDest = Join-Path $targetTestsRoot ($sRel -replace '/', '\')
@@ -2111,8 +2178,12 @@ try {
                     $testDataChanged.Add($sRel)
                 }
             }
+            foreach ($hsRel in $headSupportPaths) {
+                $hsDest = Join-Path $targetTestsRoot ($hsRel -replace '/', '\')
+                Export-VcGitBlob -GitSpec "${headSha}:${hsRel}" -DestinationPath $hsDest
+            }
             $activeIntegTestsOverrideDir = Join-Path $targetTestsRoot 'tests\integration'
-            Write-VcLog "Exported $($supportPaths.Count) non-*Test.php integration support file(s) from TargetRef ($targetShort) into isolated PSR-4 override." 'DarkGray'
+            Write-VcLog "Exported $($supportPaths.Count) TargetRef + $($headSupportPaths.Count) clean-HEAD non-*Test.php integration support file(s) into isolated PSR-4 override." 'DarkGray'
             if ($testDataChanged.Count -gt 0) {
                 Write-VcLog "[WARN] TargetRef modifies $($testDataChanged.Count) tests/integration/testData/ fixture file(s) ($($testDataChanged -join ', ')); note Tester::loadData() resolves testData/ relative to repo working tree." 'Yellow'
             }
@@ -2469,6 +2540,11 @@ try {
     foreach ($expRel in @($check3Selection.ExportRelPaths)) {
         $dest = Join-Path $targetTestsRoot ($expRel -replace '/', '\')
         Export-VcGitBlob -GitSpec "${targetSha}:${expRel}" -DestinationPath $dest
+        $check3Files.Add($dest)
+    }
+    foreach ($headExpRel in @($check3Selection.ExportFromHeadRelPaths)) {
+        $dest = Join-Path $targetTestsRoot ($headExpRel -replace '/', '\')
+        Export-VcGitBlob -GitSpec "${headSha}:${headExpRel}" -DestinationPath $dest
         $check3Files.Add($dest)
     }
 

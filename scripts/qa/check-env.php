@@ -830,17 +830,46 @@ $validatePemCaBundleDir = static function (string $dir) use ($validatePemCaBundl
         return 'directory could not be scanned';
     }
 
+    $hasOpenSslParse = extension_loaded('openssl') && function_exists('openssl_x509_parse');
+    // OpenSSL X509_LOOKUP_hash_dir (crypto/x509/by_dir.c) probes "%08lx.%d" starting at k=0 and
+    // stops immediately if .0 is missing; lowercase hex is required on case-sensitive POSIX filesystems.
+    $hashFilenamePattern = PHP_OS_FAMILY === 'Windows'
+        ? '/^([0-9a-f]{8})\.0$/i'
+        : '/^([0-9a-f]{8})\.0$/';
     foreach ($dirEntries as $entry) {
         if ($entry === '.' || $entry === '..') {
             continue;
         }
-        $fullPath = $dir . DIRECTORY_SEPARATOR . $entry;
-        if (is_file($fullPath) && $validatePemCaBundleFile($fullPath) === null) {
-            return null;
+        if (!preg_match($hashFilenamePattern, $entry, $hashMatch)) {
+            continue;
         }
+        $fullPath = $dir . DIRECTORY_SEPARATOR . $entry;
+        if (!is_file($fullPath) || $validatePemCaBundleFile($fullPath) !== null) {
+            continue;
+        }
+        if ($hasOpenSslParse) {
+            $raw = @file_get_contents($fullPath);
+            if (!is_string($raw) || !preg_match_all('/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/', $raw, $certMatches)) {
+                continue;
+            }
+            $expectedHash = strtolower($hashMatch[1]);
+            $hashMatched = false;
+            foreach ($certMatches[0] as $pemBlock) {
+                $parsed = @openssl_x509_parse($pemBlock);
+                $subjectHash = is_array($parsed) && is_string($parsed['hash'] ?? null) ? $parsed['hash'] : '';
+                if ($subjectHash !== '' && strtolower($subjectHash) === $expectedHash) {
+                    $hashMatched = true;
+                    break;
+                }
+            }
+            if (!$hashMatched) {
+                continue;
+            }
+        }
+        return null;
     }
 
-    return 'contains no readable valid X.509 PEM certificate';
+    return 'contains no OpenSSL subject-hashed X.509 PEM certificate (<8-hex>.0; run openssl rehash or set SSL_CERT_FILE / openssl.cafile / curl.cainfo)';
 };
 
 $rawOpenSslCaFile = trim((string) ini_get('openssl.cafile'));

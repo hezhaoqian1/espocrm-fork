@@ -433,18 +433,36 @@ foreach ($pf in $validProofFiles) {
             param($val)
             return ($val -is [bool]) -and $val
         }
+        $isStrictFalse = {
+            param($val)
+            return ($val -is [bool]) -and (-not $val)
+        }
 
-        $unfixedValidFail = (& $isStrictTrue $uObj.actualFailed) `
-            -and (& $isStrictInt $uObj.exitCode) -and ([int]$uObj.exitCode -ne 0) `
+        $unfixedNoParseErr = (-not $uObj.PSObject.Properties['parseError']) -or (& $isStrictFalse $uObj.parseError)
+        $allowUnfixedErr = ($proofObj.PSObject.Properties['allowUnfixedError']) -and (& $isStrictTrue $proofObj.allowUnfixedError)
+        $errPatternMatched = ($uObj.PSObject.Properties['errorPatternMatched']) -and (& $isStrictTrue $uObj.errorPatternMatched)
+        $unfixedCountsValid = (& $isStrictInt $uObj.exitCode) -and ([int]$uObj.exitCode -ne 0) `
             -and (& $isStrictInt $uObj.total) -and ([int]$uObj.total -gt 0) `
             -and (& $isStrictInt $uObj.passed) -and ([int]$uObj.passed -ge 0) `
             -and (& $isStrictInt $uObj.failed) -and ([int]$uObj.failed -ge 0) `
-            -and (& $isStrictInt $uObj.errors) -and ([int]$uObj.errors -ge 0) `
-            -and (([int]$uObj.failed -gt 0) -or ([int]$uObj.errors -gt 0))
+            -and (& $isStrictInt $uObj.errors) -and ([int]$uObj.errors -ge 0)
+        $unfixedFailureKindValid = $unfixedCountsValid -and (
+            (([int]$uObj.failed -gt 0) -and ([int]$uObj.errors -eq 0)) -or
+            ($allowUnfixedErr -and $errPatternMatched -and ([int]$uObj.errors -gt 0))
+        )
+        $unfixedValidFail = (& $isStrictTrue $uObj.actualFailed) -and $unfixedNoParseErr -and $unfixedFailureKindValid
+
+        $repeatCountValid = $true
+        if ($proofObj.PSObject.Properties['repeatFixed']) {
+            $repeatCountValid = (& $isStrictInt $proofObj.repeatFixed) -and ([int]$proofObj.repeatFixed -ge 1) -and (@($fObj.runs).Count -ge [int]$proofObj.repeatFixed)
+        }
+        $parityPropValid = (-not $proofObj.PSObject.Properties['testCountParity']) -or (& $isStrictTrue $proofObj.testCountParity)
 
         $runsAllGreen = $true
         foreach ($runItem in @($fObj.runs)) {
+            $runNoParseErr = (-not $runItem.PSObject.Properties['parseError']) -or (& $isStrictFalse $runItem.parseError)
             if (
+                -not $runNoParseErr -or
                 -not (& $isStrictInt $runItem.exitCode) -or
                 -not (& $isStrictInt $runItem.total) -or
                 -not (& $isStrictInt $runItem.passed) -or
@@ -457,7 +475,8 @@ foreach ($pf in $validProofFiles) {
                 ([int]$runItem.skipped -ne 0) -or
                 ([int]$runItem.total -le 0) -or
                 ([int]$runItem.passed -le 0) -or
-                ([int]$runItem.passed -ne [int]$runItem.total)
+                ([int]$runItem.passed -ne [int]$runItem.total) -or
+                ($unfixedCountsValid -and ([int]$runItem.total -ne [int]$uObj.total))
             ) {
                 $runsAllGreen = $false
                 break
@@ -465,6 +484,8 @@ foreach ($pf in $validProofFiles) {
         }
         $effectiveVerified = (& $isStrictTrue $proofObj.verified) `
             -and $unfixedValidFail `
+            -and $repeatCountValid `
+            -and $parityPropValid `
             -and (& $isStrictTrue $fObj.allPassed) `
             -and (& $isStrictTrue $fObj.deterministic) `
             -and $runsAllGreen

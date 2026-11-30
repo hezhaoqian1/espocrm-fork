@@ -113,6 +113,7 @@ use Espo\Entities\CurrencyRecord;
 use Espo\Entities\CurrencyRecordRate;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAccount;
+use Espo\Entities\EmailAddress;
 use Espo\Entities\EmailTemplate;
 use Espo\Entities\Export as ExportEntity;
 use Espo\Entities\ExternalAccount;
@@ -125,6 +126,7 @@ use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Note;
 use Espo\Entities\Notification;
 use Espo\Entities\PasswordChangeRequest;
+use Espo\Entities\PhoneNumber;
 use Espo\Entities\Pipeline;
 use Espo\Entities\PipelineStage;
 use Espo\Entities\Portal;
@@ -1018,6 +1020,20 @@ function reproSweepableIdentityEntityTypes(): array
 }
 
 /**
+ * Shared contact-address lookup tables swept physically in Phase 4 after domain & User rows
+ * so `--skip-install` repeat runs never reuse leaked `email_address` / `phone_number` flags.
+ *
+ * @return list<string>
+ */
+function reproSweepableContactAddressEntityTypes(): array
+{
+    return [
+        EmailAddress::ENTITY_TYPE,
+        PhoneNumber::ENTITY_TYPE,
+    ];
+}
+
+/**
  * Fetch all existing row IDs (including soft-deleted rows when supported) for an entity type.
  *
  * @return list<string>
@@ -1067,6 +1083,7 @@ function reproSnapshotBaselineIds(Application $setupApp): array
     $entityTypes = array_merge(
         reproSweepableIdentityEntityTypes(),
         reproSweepableDomainEntityTypes(),
+        reproSweepableContactAddressEntityTypes(),
     );
 
     /** @var array<string, array<string, true>> $snapshot */
@@ -1293,6 +1310,23 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
             $deleteByAttr($orgType, 'id', $newOrgIds);
         };
     }
+
+    // Phase 4: Physically sweep newly created EmailAddress & PhoneNumber rows and their polymorphic
+    // EntityEmailAddress / EntityPhoneNumber links (for ALL entity types, not just User) so `--skip-install`
+    // repeat runs never inherit stale opt_out / invalid flags from earlier runs (e.g., BUG-17).
+    $steps[] = static function () use ($getNewIds, $deleteByAttr): void {
+        $newEmailAddressIds = $getNewIds(EmailAddress::ENTITY_TYPE);
+        if ($newEmailAddressIds !== []) {
+            $deleteByAttr('EntityEmailAddress', 'emailAddressId', $newEmailAddressIds);
+            $deleteByAttr(EmailAddress::ENTITY_TYPE, 'id', $newEmailAddressIds);
+        }
+
+        $newPhoneNumberIds = $getNewIds(PhoneNumber::ENTITY_TYPE);
+        if ($newPhoneNumberIds !== []) {
+            $deleteByAttr('EntityPhoneNumber', 'phoneNumberId', $newPhoneNumberIds);
+            $deleteByAttr(PhoneNumber::ENTITY_TYPE, 'id', $newPhoneNumberIds);
+        }
+    };
 
     reproRunCleanupSteps(...$steps);
 }
@@ -6363,6 +6397,21 @@ function runBug17EmailPhoneScalarWipeAndAclBypass(
         'emailAddress' => $ownLeadEmail,
         'phoneNumber' => $ownLeadPhone,
     ], CreateParams::create()->withSkipDuplicateCheck())->getEntity();
+
+    // Guard against leaked opt_out/invalid rows across --skip-install runs: pre-update flags MUST start at 0.
+    $ownEmailBefore = $em->getSqlExecutor()
+        ->execute("SELECT opt_out, invalid FROM email_address WHERE lower = '{$ownLeadEmail}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $ownPhoneBefore = $em->getSqlExecutor()
+        ->execute("SELECT opt_out, invalid FROM phone_number WHERE name = '{$ownLeadPhone}' AND deleted = 0")
+        ->fetch(\PDO::FETCH_ASSOC);
+    $ownScalarPreStateClean = is_array($ownEmailBefore)
+        && (int) $ownEmailBefore['opt_out'] === 0
+        && (int) $ownEmailBefore['invalid'] === 0
+        && is_array($ownPhoneBefore)
+        && (int) $ownPhoneBefore['opt_out'] === 0
+        && (int) $ownPhoneBefore['invalid'] === 0;
+
     $lowLeadSvc->update($ownLead->getId(), (object) [
         'emailAddressIsOptedOut' => true,
         'emailAddressIsInvalid' => true,
@@ -6376,7 +6425,8 @@ function runBug17EmailPhoneScalarWipeAndAclBypass(
     $ownPhoneRow = $em->getSqlExecutor()
         ->execute("SELECT opt_out, invalid FROM phone_number WHERE name = '{$ownLeadPhone}' AND deleted = 0")
         ->fetch(\PDO::FETCH_ASSOC);
-    $ownScalarPositivePassed = is_array($ownEmailRow)
+    $ownScalarPositivePassed = $ownScalarPreStateClean
+        && is_array($ownEmailRow)
         && (int) $ownEmailRow['opt_out'] === 1
         && (int) $ownEmailRow['invalid'] === 1
         && is_array($ownPhoneRow)
@@ -14962,13 +15012,21 @@ function runBug44PreferencesBodyIdCrossUserOverwrite(
             return $controller->putActionUpdate($req);
         };
 
-        // Positive control: attacker updates their OWN Preferences cleanly via PUT /Preferences/{attackerId}.
+        // Positive controls: attacker updates their OWN Preferences cleanly via PUT /Preferences/{attackerId}
+        // both without 'id' and WITH matching body 'id' === $attackerId (preventing over-broad fixes that
+        // blindly reject every payload carrying an 'id' key from falsely reporting FIXED).
         $posCtrlThrew = false;
         $posCtrlError = null;
+        $posCtrlSameIdOk = false;
         try {
             $invokePutPreferences($attackerApp, $attackerId, [
                 'signature' => 'attacker-own-sig',
             ]);
+            $sameIdMap = $invokePutPreferences($attackerApp, $attackerId, [
+                'id' => $attackerId,
+                'signature' => 'attacker-own-sig-with-id',
+            ]);
+            $posCtrlSameIdOk = ($sameIdMap->id ?? null) === $attackerId;
         } catch (Throwable $e) {
             $posCtrlThrew = true;
             $posCtrlError = get_class($e) . ': ' . $e->getMessage();
@@ -14978,8 +15036,9 @@ function runBug44PreferencesBodyIdCrossUserOverwrite(
         $victimDataAfterCtrl = $readRawPrefsData($victimId);
         $posCtrlOk = $setupOk
             && !$posCtrlThrew
+            && $posCtrlSameIdOk
             && is_array($attackerDataAfterCtrl)
-            && ($attackerDataAfterCtrl['signature'] ?? null) === 'attacker-own-sig'
+            && ($attackerDataAfterCtrl['signature'] ?? null) === 'attacker-own-sig-with-id'
             && is_array($victimDataAfterCtrl)
             && ($victimDataAfterCtrl['language'] ?? null) === 'en_US'
             && ($victimDataAfterCtrl['signature'] ?? null) === 'victim-original-sig';
