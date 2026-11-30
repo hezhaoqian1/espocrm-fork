@@ -31,6 +31,8 @@ namespace tests\integration\Espo\QaRegression;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\Api\Method;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
@@ -40,6 +42,8 @@ use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Where\Item as WhereItem;
+use Espo\Core\Select\Where\Item\Type as WhereType;
 use Espo\Entities\Attachment;
 use Espo\Entities\Note;
 use Espo\Entities\Role;
@@ -48,6 +52,7 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Task;
+use Espo\Tools\Attachment\Api\GetFile;
 use tests\integration\Core\BaseTestCase;
 
 class AclPermissionRegressionTest extends BaseTestCase
@@ -534,6 +539,55 @@ class AclPermissionRegressionTest extends BaseTestCase
         $this->assertFalse($readAccount->has(Field::EMAIL_ADDRESS));
         $this->assertFalse($readAccount->has(Field::PHONE_NUMBER));
 
+        // Explicit WhereType::CONTAINS oracle probing against forbidden emailAddress / phoneNumber
+        // MUST fail closed via Where\Checker (wrapped as BadRequest 400 with Forbidden previous).
+        foreach ([
+            Field::EMAIL_ADDRESS => 'secret-oracle-9941',
+            Field::PHONE_NUMBER => '5550199410',
+        ] as $forbiddenAttr => $probeValue) {
+            $whereEx = null;
+            try {
+                $accountServiceRestricted->find(
+                    SearchParams::create()->withWhere(
+                        WhereItem::fromRaw([
+                            'type' => WhereType::CONTAINS,
+                            'attribute' => $forbiddenAttr,
+                            'value' => $probeValue,
+                        ])
+                    )
+                );
+            } catch (BadRequest $e) {
+                $whereEx = $e;
+            }
+            $this->assertInstanceOf(
+                BadRequest::class,
+                $whereEx,
+                "Explicit WhereType::CONTAINS on forbidden {$forbiddenAttr} must throw BadRequest (400)."
+            );
+            $this->assertSame(400, $whereEx->getCode());
+            $this->assertInstanceOf(
+                Forbidden::class,
+                $whereEx->getPrevious(),
+                "BadRequest on forbidden {$forbiddenAttr} WhereItem must wrap Forbidden (403)."
+            );
+        }
+
+        // Positive control: explicit WhereType::CONTAINS on permitted Account.name still returns the record.
+        $allowedWhereFound = $accountServiceRestricted->find(
+            SearchParams::create()->withWhere(
+                WhereItem::fromRaw([
+                    'type' => WhereType::CONTAINS,
+                    'attribute' => Field::NAME,
+                    'value' => 'Public Acme',
+                ])
+            )
+        );
+        $allowedWhereIds = [];
+        foreach ($allowedWhereFound->getCollection() as $row) {
+            $allowedWhereIds[] = $row->getId();
+        }
+        $this->assertSame([$account->getId()], $allowedWhereIds);
+
         // Negative field-level write ACL: update() must persist permitted name while silently stripping
         // forbidden emailAddress and phoneNumber so MariaDB retains the original values.
         $accountServiceRestricted->update(
@@ -613,7 +667,7 @@ class AclPermissionRegressionTest extends BaseTestCase
             ],
         ]);
 
-        $this->createUser([
+        $sameTeamUser = $this->createUser([
             User::FIELD_USER_NAME => 'same-team-stream-user',
             'lastName' => 'TeamAUser',
             'defaultTeamId' => $teamA->getId(),
@@ -626,6 +680,7 @@ class AclPermissionRegressionTest extends BaseTestCase
                 ],
             ],
         ]);
+        $sameTeamUserId = $sameTeamUser->getId();
 
         $account = $em->createEntity(Account::ENTITY_TYPE, [
             Field::NAME => 'Team A Confidential Account',
@@ -664,8 +719,9 @@ class AclPermissionRegressionTest extends BaseTestCase
         $this->assertFalse($aclNoStream->checkEntityStream($freshAccount));
         $this->assertFalse($aclNoStream->checkEntityRead($freshAttachment));
         $this->assertAttachmentGetEntityForbidden($attachmentId);
+        $this->assertAttachmentGetFileForbidden($attachmentId);
 
-        // User in Team B with read=team, stream=team MUST be denied Attachment read.
+        // User in Team B with read=team, stream=team MUST be denied Attachment read & download.
         $this->authenticate('other-team-user');
 
         $freshAccount = $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->getById($accountId);
@@ -678,8 +734,9 @@ class AclPermissionRegressionTest extends BaseTestCase
         $this->assertFalse($aclTeamB->checkEntityRead($freshAccount));
         $this->assertFalse($aclTeamB->checkEntityRead($freshAttachment));
         $this->assertAttachmentGetEntityForbidden($attachmentId);
+        $this->assertAttachmentGetFileForbidden($attachmentId);
 
-        // User in Team A with read=team, stream=team MUST be allowed to read Attachment.
+        // User in Team A with read=team, stream=team MUST be allowed to read & download Attachment via GetFile.
         $this->authenticate('same-team-stream-user');
 
         $freshAccount = $this->getEntityManager()->getRDBRepositoryByClass(Account::class)->getById($accountId);
@@ -700,6 +757,57 @@ class AclPermissionRegressionTest extends BaseTestCase
 
         $this->assertNotNull($fetchedAttachment);
         $this->assertSame($attachmentId, $fetchedAttachment->getId());
+        $this->assertAttachmentGetFileReturnsPayload($attachmentId, 'secret attachment payload', 'confidential.txt');
+
+        // Note::TARGET_TEAMS and Note::TARGET_USERS Attachment access boundaries (no parent entity).
+        $this->authenticate();
+        $emTarget = $this->getEntityManager();
+
+        $teamsNote = $emTarget->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setPost('Team A targeted attachment post');
+        $teamsNote->set('targetType', Note::TARGET_TEAMS);
+        $teamsNote->set('teamsIds', [$teamA->getId()]);
+        $emTarget->saveEntity($teamsNote, [SaveOption::CREATED_BY_ID => $poster->getId()]);
+
+        $teamsAttachment = $emTarget->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('team-a-secret.txt')
+            ->setType('text/plain')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('attachments')
+            ->setParent($teamsNote)
+            ->setContents('team-a-target-payload');
+        $emTarget->saveEntity($teamsAttachment, [SaveOption::CREATED_BY_ID => $poster->getId()]);
+        $teamsAttachmentId = $teamsAttachment->getId();
+
+        $usersNote = $emTarget->getRDBRepositoryByClass(Note::class)->getNew()
+            ->setType(Note::TYPE_POST)
+            ->setPost('Direct user targeted attachment post');
+        $usersNote->set('targetType', Note::TARGET_USERS);
+        $usersNote->set('usersIds', [$sameTeamUserId]);
+        $emTarget->saveEntity($usersNote, [SaveOption::CREATED_BY_ID => $poster->getId()]);
+
+        $usersAttachment = $emTarget->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('direct-user-secret.txt')
+            ->setType('text/plain')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('attachments')
+            ->setParent($usersNote)
+            ->setContents('direct-user-target-payload');
+        $emTarget->saveEntity($usersAttachment, [SaveOption::CREATED_BY_ID => $poster->getId()]);
+        $usersAttachmentId = $usersAttachment->getId();
+
+        // User in Team B MUST be denied BOTH TARGET_TEAMS (Team A) and TARGET_USERS (same-team-stream-user).
+        $this->authenticate('other-team-user');
+        $this->assertAttachmentGetEntityForbidden($teamsAttachmentId);
+        $this->assertAttachmentGetFileForbidden($teamsAttachmentId);
+        $this->assertAttachmentGetEntityForbidden($usersAttachmentId);
+        $this->assertAttachmentGetFileForbidden($usersAttachmentId);
+
+        // Target Team A / target user MUST succeed via both getEntity() and GetFile::process().
+        $this->authenticate('same-team-stream-user');
+        $this->assertAttachmentGetFileReturnsPayload($teamsAttachmentId, 'team-a-target-payload', 'team-a-secret.txt');
+        $this->assertAttachmentGetFileReturnsPayload($usersAttachmentId, 'direct-user-target-payload', 'direct-user-secret.txt');
     }
 
     /**
@@ -719,5 +827,51 @@ class AclPermissionRegressionTest extends BaseTestCase
         }
 
         $this->assertTrue($forbiddenThrown, 'Expected Forbidden from Attachment record service getEntity().');
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function assertAttachmentGetFileForbidden(string $attachmentId): void
+    {
+        $forbiddenEx = null;
+        $response = null;
+
+        try {
+            $request = $this->createRequest(
+                method: Method::GET,
+                routeParams: ['id' => $attachmentId],
+                resourcePath: '/Attachment/file/' . $attachmentId,
+            );
+            $response = $this->getInjectableFactory()->create(GetFile::class)->process($request);
+        } catch (Forbidden $e) {
+            $forbiddenEx = $e;
+        }
+
+        $this->assertInstanceOf(Forbidden::class, $forbiddenEx, 'Expected Forbidden (403) from Attachment GetFile::process().');
+        $this->assertSame(403, $forbiddenEx->getCode());
+        $this->assertNull($response, 'Denied GetFile::process() must not return a file response.');
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function assertAttachmentGetFileReturnsPayload(
+        string $attachmentId,
+        string $expectedBody,
+        string $expectedFilename,
+    ): void {
+        $request = $this->createRequest(
+            method: Method::GET,
+            routeParams: ['id' => $attachmentId],
+            resourcePath: '/Attachment/file/' . $attachmentId,
+        );
+        $response = $this->getInjectableFactory()->create(GetFile::class)->process($request);
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame($expectedBody, (string) $response->getBody());
+        $disposition = $response->getHeader('Content-Disposition');
+        $this->assertIsString($disposition);
+        $this->assertStringContainsString($expectedFilename, $disposition);
     }
 }

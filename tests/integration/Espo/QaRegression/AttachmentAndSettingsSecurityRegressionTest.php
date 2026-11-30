@@ -31,6 +31,8 @@ namespace tests\integration\Espo\QaRegression;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\Api\ControllerActionProcessor;
+use Espo\Core\Api\Method;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\ORM\Repository\Option\SaveOption;
@@ -39,6 +41,7 @@ use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
+use Espo\Core\Utils\Json;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Portal;
@@ -52,6 +55,7 @@ use Espo\Tools\App\SettingsService;
 use Espo\Tools\Attachment\AccessChecker as AttachmentAccessChecker;
 use Espo\Tools\Attachment\Checker as AttachmentChecker;
 use Espo\Tools\Attachment\FieldData;
+use Espo\Tools\Attachment\Service as AttachmentToolService;
 use tests\integration\Core\BaseTestCase;
 
 class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
@@ -879,6 +883,73 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         ], CreateParams::create())->getEntity();
 
         $this->assertNotNull($em->getRDBRepositoryByClass(Attachment::class)->getById($adminLogo->getId()));
+
+        // End-to-end FieldType::IMAGE upload on User.avatar: spoofed PNG content MUST be rejected
+        // with 403 and 0 persisted rows, while a valid 1x1 PNG MUST succeed.
+        $attCountBeforeAvatar = $em->getRDBRepositoryByClass(Attachment::class)->count();
+        $spoofedAvatarDataUri = 'data:image/png;base64,' . base64_encode('<html><script>alert(1)</script></html>');
+        $this->assertForbiddenThrown(
+            static function () use ($adminAttachmentService, $spoofedAvatarDataUri): void {
+                $adminAttachmentService->create((object) [
+                    'name' => 'spoofed-avatar.png',
+                    'type' => 'image/png',
+                    'role' => Attachment::ROLE_ATTACHMENT,
+                    'relatedType' => User::ENTITY_TYPE,
+                    'field' => 'avatar',
+                    'file' => $spoofedAvatarDataUri,
+                ], CreateParams::create());
+            },
+            'Detected mime type does not correspond to extension.',
+            ForbiddenSilent::class
+        );
+        $this->assertSame(
+            $attCountBeforeAvatar,
+            $em->getRDBRepositoryByClass(Attachment::class)->count(),
+            'Spoofed PNG targeting User.avatar (FieldType::IMAGE) must not persist an Attachment row.'
+        );
+
+        $validAvatar = $adminAttachmentService->create((object) [
+            'name' => 'valid-avatar.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'relatedType' => User::ENTITY_TYPE,
+            'field' => 'avatar',
+            'file' => $validPngDataUri,
+        ], CreateParams::create())->getEntity();
+        $this->assertNotNull($em->getRDBRepositoryByClass(Attachment::class)->getById($validAvatar->getId()));
+
+        // Cross-user IDOR on Attachment\Service::copy(): regular user with Task create/edit=all
+        // MUST be denied copying an unreadable private Case attachment onto Task.attachments (403, 0 rows).
+        $this->authenticate();
+        $privateCase = $this->getEntityManager()->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'QA Private Case For Copy IDOR',
+        ]);
+        $privateCaseAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('private-case-secret.txt')
+            ->setType('text/plain')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setParent($privateCase)
+            ->setTargetField('attachments')
+            ->setContents('private-case-copy-idor-payload');
+        $this->getEntityManager()->saveEntity($privateCaseAtt);
+        $privateCaseAttId = $privateCaseAtt->getId();
+
+        $this->authenticate('attach-security-regular');
+        $attCountBeforeCopy = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count();
+        $copyToolSvc = $this->getInjectableFactory()->create(AttachmentToolService::class);
+        $this->assertForbiddenThrown(
+            static function () use ($copyToolSvc, $privateCaseAttId): void {
+                $copyToolSvc->copy(
+                    $privateCaseAttId,
+                    new FieldData('attachments', Task::ENTITY_TYPE, null),
+                );
+            }
+        );
+        $this->assertSame(
+            $attCountBeforeCopy,
+            $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count(),
+            'Denied Attachment\Service::copy() cross-user IDOR must create 0 Attachment rows.'
+        );
     }
 
     /**
@@ -894,6 +965,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $originalExportDisabled = (bool) $this->getConfig()->get('exportDisabled');
         $originalRecordsPerPage = $this->getConfig()->get('recordsPerPage');
         $originalRestrictedMode = $this->getConfig()->get('restrictedMode');
+        $originalAuthIpAddressCheck = $this->getConfig()->get('authIpAddressCheck');
 
         $this->createUser([
             'userName' => 'settings-non-admin',
@@ -956,6 +1028,15 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                 }
             );
 
+            // Real HTTP controller entrypoint: Controllers\Settings::putActionUpdate() MUST also reject non-admin (403).
+            $this->assertForbiddenThrown(
+                function (): void {
+                    $this->invokeSettingsUpdateController([
+                        'applicationName' => 'TamperedViaSettingsController',
+                    ]);
+                }
+            );
+
             $this->getConfig()->update();
             $this->reCreateApplication(reuse: true);
 
@@ -984,12 +1065,41 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $this->assertSame($originalRestrictedMode, $this->getConfig()->get('restrictedMode'));
             $this->assertSame($originalDatabase, $this->getConfig()->get('database'));
 
-            // Restore original value before checking portal user.
+            // Restore original value before checking restrictedMode superAdminParamList stripping & portal user.
             $adminSettingsService->setConfigData((object) [
                 'applicationName' => $originalAppName,
             ]);
             $this->getConfig()->update();
             $this->assertSame($originalAppName, $this->getConfig()->get('applicationName'));
+
+            // Under restrictedMode = true, Controllers\Settings::putActionUpdate() as a regular (non-super)
+            // User::TYPE_ADMIN MUST update allowed keys while stripping superAdminParamList (`authIpAddressCheck`).
+            $this->authenticate();
+            $this->setConfigParams([
+                'restrictedMode' => true,
+                'authIpAddressCheck' => false,
+            ]);
+
+            $this->authenticate('settings-real-admin');
+            $restrictedResp = $this->invokeSettingsUpdateController([
+                'applicationName' => 'AllowedUnderRestrictedMode',
+                'authIpAddressCheck' => true,
+            ]);
+            $this->assertSame(200, $restrictedResp->getStatusCode());
+
+            $this->getConfig()->update();
+            $this->assertSame('AllowedUnderRestrictedMode', $this->getConfig()->get('applicationName'));
+            $this->assertFalse(
+                (bool) $this->getConfig()->get('authIpAddressCheck'),
+                'Controllers\Settings::putActionUpdate() under restrictedMode=true must strip superAdminParamList for regular admin.'
+            );
+
+            $this->authenticate();
+            $this->setConfigParams([
+                'applicationName' => $originalAppName,
+                'restrictedMode' => $originalRestrictedMode,
+                'authIpAddressCheck' => $originalAuthIpAddressCheck,
+            ]);
 
             // Portal user must also be denied with Forbidden and getConfigData() must redact secrets.
             $this->auth(
@@ -1019,17 +1129,45 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                     ]);
                 }
             );
+            $this->assertForbiddenThrown(
+                function (): void {
+                    $this->invokeSettingsUpdateController([
+                        'applicationName' => 'TamperedByPortalController',
+                    ]);
+                }
+            );
 
             $this->getConfig()->update();
             $this->assertSame($originalAppName, $this->getConfig()->get('applicationName'));
         } finally {
+            $this->authenticate();
             $this->setConfigParams([
                 'applicationName' => $originalAppName,
                 'exportDisabled' => $originalExportDisabled,
                 'recordsPerPage' => $originalRecordsPerPage,
                 'restrictedMode' => $originalRestrictedMode,
+                'authIpAddressCheck' => $originalAuthIpAddressCheck,
             ]);
         }
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function invokeSettingsUpdateController(array $payload): \Espo\Core\Api\ResponseWrapper
+    {
+        $request = $this->createRequest(
+            method: Method::PUT,
+            headers: ['Content-Type' => 'application/json'],
+            body: Json::encode($payload),
+            resourcePath: '/Settings',
+        );
+        $response = $this->createResponse();
+
+        return $this->getInjectableFactory()
+            ->create(ControllerActionProcessor::class)
+            ->process(Settings::ENTITY_TYPE, 'update', $request, $response);
     }
 
     /**

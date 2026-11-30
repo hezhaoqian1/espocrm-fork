@@ -52,9 +52,11 @@ use Espo\Entities\AuthToken;
 use Espo\Entities\Job as JobEntity;
 use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Note;
+use Espo\Entities\Portal;
 use Espo\Entities\Preferences;
 use Espo\Entities\Role;
 use Espo\Entities\ScheduledJob;
+use Espo\Entities\ScheduledJobLogRecord;
 use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
@@ -1764,6 +1766,258 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             $this->fetchDeletedFlag('`user`', $collisionActiveId),
             'Active replacement User must remain untouched (deleted = 0) after restore Conflict.'
         );
+    }
+
+    /**
+     * Real-MariaDB regression test for QueueUtil safety guards, QueueUtil::markJobsFailed(),
+     * and AuthTokenControl per-Portal overrides / isolation / disabled-policy no-op:
+     * 1. QueueUtil::removePendingJobDuplicates() preserves:
+     *    (a) 2 overdue Pending jobs with non-null targetId,
+     *    (b) 2 overdue Pending jobs for a preparable ScheduledJob (CheckEmailAccounts),
+     *    (c) 1 overdue Pending job each across 2 distinct ScheduledJob IDs.
+     * 2. QueueUtil::markJobsFailed() transitions a stale Ready job (started_at older than
+     *    jobPeriodForReadyNotStarted) Ready -> Failed (attempts = 0) and writes a
+     *    ScheduledJobLogRecord, while preserving a fresh Ready job.
+     * 3. AuthTokenControl enforces per-Portal authTokenLifetime/authTokenMaxIdleTime overrides
+     *    and $ignorePortalIds isolation (global 1h policy deactivates internal + 1h-portal
+     *    tokens while keeping 24h-portal tokens active), plus global (0, 0) disabled no-op.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testQueueUtilDuplicateGuardsMarkJobsFailedAndAuthTokenControlPortalPolicies(): void
+    {
+        $em = $this->getEntityManager();
+        $sql = $em->getSqlExecutor();
+        $factory = $this->getInjectableFactory();
+        $queueUtil = $factory->create(QueueUtil::class);
+
+        // 1. QueueUtil::removePendingJobDuplicates() safety guards (using PHP UTC timestamps).
+        $overdueTs = gmdate('Y-m-d H:i:s', time() - 600);
+
+        $targetedSchedJob = $em->createEntity(ScheduledJob::ENTITY_TYPE, [
+            Field::NAME => 'QA Targeted Overdue SchedJob',
+            ScheduledJob::FIELD_JOB => 'Dummy',
+            ScheduledJob::FIELD_STATUS => ScheduledJob::STATUS_ACTIVE,
+            ScheduledJob::FIELD_SCHEDULING => '0 0 * * *',
+        ]);
+        $preparableSchedJob = $em->createEntity(ScheduledJob::ENTITY_TYPE, [
+            Field::NAME => 'QA Preparable CheckEmailAccounts SchedJob',
+            ScheduledJob::FIELD_JOB => 'CheckEmailAccounts',
+            ScheduledJob::FIELD_STATUS => ScheduledJob::STATUS_ACTIVE,
+            ScheduledJob::FIELD_SCHEDULING => '*/1 * * * *',
+        ]);
+        $distinctSchedJobA = $em->createEntity(ScheduledJob::ENTITY_TYPE, [
+            Field::NAME => 'QA Distinct SchedJob A',
+            ScheduledJob::FIELD_JOB => 'Dummy',
+            ScheduledJob::FIELD_STATUS => ScheduledJob::STATUS_ACTIVE,
+            ScheduledJob::FIELD_SCHEDULING => '0 0 * * *',
+        ]);
+        $distinctSchedJobB = $em->createEntity(ScheduledJob::ENTITY_TYPE, [
+            Field::NAME => 'QA Distinct SchedJob B',
+            ScheduledJob::FIELD_JOB => 'Dummy',
+            ScheduledJob::FIELD_STATUS => ScheduledJob::STATUS_ACTIVE,
+            ScheduledJob::FIELD_SCHEDULING => '0 0 * * *',
+        ]);
+
+        $guardedJobIds = [];
+        $seedPending = function (string $name, string $schedId, ?string $targetId = null, ?string $targetType = null) use (
+            $em,
+            $sql,
+            $overdueTs,
+            &$guardedJobIds,
+        ): string {
+            $attrs = [
+                Field::NAME => $name,
+                JobEntity::ATTR_SCHEDULED_JOB_ID => $schedId,
+                JobEntity::FIELD_STATUS => JobStatus::PENDING,
+            ];
+            if ($targetId !== null) {
+                $attrs['targetId'] = $targetId;
+                $attrs['targetType'] = $targetType;
+            }
+            $job = $em->createEntity(JobEntity::ENTITY_TYPE, $attrs);
+            $jobId = $job->getId();
+            $this->assertValidId($jobId);
+            $sql->execute("UPDATE job SET execute_time = '{$overdueTs}' WHERE id = '{$jobId}'");
+            $guardedJobIds[] = $jobId;
+
+            return $jobId;
+        };
+
+        // (a) 2 overdue jobs with non-null targetId
+        $seedPending('QA Targeted Overdue 1', $targetedSchedJob->getId(), 'qa-target-1', Account::ENTITY_TYPE);
+        $seedPending('QA Targeted Overdue 2', $targetedSchedJob->getId(), 'qa-target-1', Account::ENTITY_TYPE);
+        // (b) 2 overdue jobs on a preparable ScheduledJob (CheckEmailAccounts)
+        $seedPending('QA Preparable Overdue 1', $preparableSchedJob->getId());
+        $seedPending('QA Preparable Overdue 2', $preparableSchedJob->getId());
+        // (c) 1 overdue job each on 2 distinct ScheduledJob IDs
+        $seedPending('QA Distinct Overdue A', $distinctSchedJobA->getId());
+        $seedPending('QA Distinct Overdue B', $distinctSchedJobB->getId());
+
+        $queueUtil->removePendingJobDuplicates();
+
+        foreach ($guardedJobIds as $jobId) {
+            $this->assertSame(0, $this->fetchDeletedFlag('job', $jobId), "Guarded job {$jobId} must not be deleted.");
+            $reloaded = $em->getRDBRepositoryByClass(JobEntity::class)->getById($jobId);
+            $this->assertNotNull($reloaded);
+            $this->assertSame(JobStatus::PENDING, $reloaded->getStatus());
+        }
+
+        // 2. QueueUtil::markJobsFailed() stale-Ready recovery + ScheduledJobLogRecord persistence.
+        $readyPeriodSec = (int) ($this->getConfig()->get('jobPeriodForReadyNotStarted') ?? 1800);
+        if ($readyPeriodSec < 60) {
+            $readyPeriodSec = 1800;
+        }
+        $staleReadyTs = gmdate('Y-m-d H:i:s', time() - $readyPeriodSec - 600);
+        $freshReadyTs = gmdate('Y-m-d H:i:s', time() - 30);
+
+        $markFailSchedJob = $em->createEntity(ScheduledJob::ENTITY_TYPE, [
+            Field::NAME => 'QA Stale Ready Recovery SchedJob',
+            ScheduledJob::FIELD_JOB => 'Dummy',
+            ScheduledJob::FIELD_STATUS => ScheduledJob::STATUS_ACTIVE,
+            ScheduledJob::FIELD_SCHEDULING => '0 0 * * *',
+        ]);
+        $markFailSchedId = $markFailSchedJob->getId();
+
+        $staleReadyJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Stale Ready Job',
+            JobEntity::ATTR_SCHEDULED_JOB_ID => $markFailSchedId,
+            JobEntity::FIELD_STATUS => JobStatus::READY,
+            'attempts' => 3,
+        ]);
+        $freshReadyJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
+            Field::NAME => 'QA Fresh Ready Job',
+            JobEntity::ATTR_SCHEDULED_JOB_ID => $markFailSchedId,
+            JobEntity::FIELD_STATUS => JobStatus::READY,
+            'attempts' => 3,
+        ]);
+        $staleReadyId = $staleReadyJob->getId();
+        $freshReadyId = $freshReadyJob->getId();
+        $this->assertValidId($staleReadyId);
+        $this->assertValidId($freshReadyId);
+
+        $sql->execute("UPDATE job SET started_at = '{$staleReadyTs}', execute_time = '{$staleReadyTs}' WHERE id = '{$staleReadyId}'");
+        $sql->execute("UPDATE job SET started_at = '{$freshReadyTs}', execute_time = '{$freshReadyTs}' WHERE id = '{$freshReadyId}'");
+
+        $queueUtil->markJobsFailed();
+
+        $reloadedStale = $em->getRDBRepositoryByClass(JobEntity::class)->getById($staleReadyId);
+        $reloadedFresh = $em->getRDBRepositoryByClass(JobEntity::class)->getById($freshReadyId);
+        $this->assertNotNull($reloadedStale);
+        $this->assertNotNull($reloadedFresh);
+        $this->assertSame(
+            JobStatus::FAILED,
+            $reloadedStale->getStatus(),
+            'QueueUtil::markJobsFailed() must transition stale Ready job to Failed.'
+        );
+        $this->assertSame(0, $reloadedStale->getAttempts(), 'Stale Ready job marked Failed must have attempts = 0.');
+        $this->assertSame(
+            JobStatus::READY,
+            $reloadedFresh->getStatus(),
+            'QueueUtil::markJobsFailed() must preserve fresh Ready job.'
+        );
+        $this->assertSame(3, $reloadedFresh->getAttempts());
+
+        $logCount = $em->getRDBRepositoryByClass(ScheduledJobLogRecord::class)
+            ->where([
+                'scheduledJobId' => $markFailSchedId,
+                'status' => JobStatus::FAILED,
+            ])
+            ->count();
+        $this->assertGreaterThanOrEqual(
+            1,
+            $logCount,
+            'QueueUtil::markJobsFailed() must write a Failed ScheduledJobLogRecord for the timed-out Ready job.'
+        );
+
+        // 3. AuthTokenControl per-Portal overrides, $ignorePortalIds isolation & (0, 0) disabled no-op guard.
+        $tokenUser = $this->createUser('qa-portal-tok-user');
+        $portalLong = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'QA Long Lifetime Portal',
+            'isActive' => true,
+            'authTokenLifetime' => 24,
+            'authTokenMaxIdleTime' => 24,
+        ]);
+        $portalShort = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'QA Short Lifetime Portal',
+            'isActive' => true,
+            'authTokenLifetime' => 1,
+            'authTokenMaxIdleTime' => 1,
+        ]);
+
+        $origLifetime = $this->getConfig()->get('authTokenLifetime');
+        $origMaxIdle = $this->getConfig()->get('authTokenMaxIdleTime');
+
+        try {
+            $this->setConfigParams([
+                'authTokenLifetime' => 1,
+                'authTokenMaxIdleTime' => 1,
+            ]);
+
+            $threeHoursAgo = gmdate('Y-m-d H:i:s', time() - (3 * 3600));
+            $seedToken = function (string $suffix, ?string $portalId, string $ts) use ($em, $sql, $tokenUser): string {
+                $attrs = [
+                    AuthToken::ATTR_USER_ID => $tokenUser->getId(),
+                    AuthToken::FIELD_TOKEN => 'qa-ptok-' . $suffix . '-' . bin2hex(random_bytes(4)),
+                    'hash' => hash('sha256', 'qa-ptok-' . $suffix),
+                    AuthToken::FIELD_IS_ACTIVE => true,
+                ];
+                if ($portalId !== null) {
+                    $attrs['portalId'] = $portalId;
+                }
+                $tok = $em->createEntity(AuthToken::ENTITY_TYPE, $attrs);
+                $tokId = $tok->getId();
+                $this->assertValidId($tokId);
+                $sql->execute(
+                    "UPDATE auth_token SET created_at = '{$ts}', last_access = '{$ts}' WHERE id = '{$tokId}'"
+                );
+
+                return $tokId;
+            };
+
+            $internalTokId = $seedToken('internal-3h', null, $threeHoursAgo);
+            $portalLongTokId = $seedToken('portal-long-3h', $portalLong->getId(), $threeHoursAgo);
+            $portalShortTokId = $seedToken('portal-short-3h', $portalShort->getId(), $threeHoursAgo);
+
+            $factory->create(AuthTokenControl::class)->run();
+
+            $this->assertSame(
+                0,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$internalTokId}'"),
+                'Global 1h policy must deactivate 3h-old internal AuthToken.'
+            );
+            $this->assertSame(
+                0,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$portalShortTokId}'"),
+                'Short-lived 1h Portal policy must deactivate 3h-old Portal AuthToken.'
+            );
+            $this->assertSame(
+                1,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$portalLongTokId}'"),
+                '24h Portal override & $ignorePortalIds must keep 3h-old Portal AuthToken active.'
+            );
+
+            // Disabled-policy (0, 0) no-op guard: old active internal token MUST stay active.
+            $this->setConfigParams([
+                'authTokenLifetime' => 0,
+                'authTokenMaxIdleTime' => 0,
+            ]);
+            $twoDaysAgo = gmdate('Y-m-d H:i:s', time() - (48 * 3600));
+            $disabledPolicyTokId = $seedToken('disabled-48h', null, $twoDaysAgo);
+
+            $factory->create(AuthTokenControl::class)->run();
+
+            $this->assertSame(
+                1,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$disabledPolicyTokId}'"),
+                'AuthTokenControl with (lifetime=0, maxIdleTime=0) must be a no-op and preserve old active tokens.'
+            );
+        } finally {
+            $this->setConfigParams([
+                'authTokenLifetime' => $origLifetime,
+                'authTokenMaxIdleTime' => $origMaxIdle,
+            ]);
+        }
     }
 
     /**
