@@ -423,8 +423,8 @@ class RecoveryService
 
         $htmlizer = $this->htmlizerFactory->create(true);
 
-        $subject = $htmlizer->render($user, $subjectTpl, $data, true);
-        $body = $htmlizer->render($user, $bodyTpl, $data, true);
+        $subject = $htmlizer->render($user, $subjectTpl, $data, true, true);
+        $body = $htmlizer->render($user, $bodyTpl, $data, true, true);
 
         $email
             ->setSubject($subject)

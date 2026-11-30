@@ -141,9 +141,13 @@ class Erasor implements
             return;
         }
 
-        $entity = $this->loadAndCheckEntity($entityType, $id);
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($entityType, $id, $fieldList, $service): void {
+                $entity = $this->loadAndCheckEntity($entityType, $id);
 
-        $this->eraseEntity($entity, $entityType, $fieldList, $service);
+                $this->eraseEntity($entity, $entityType, $fieldList, $service);
+            }
+        );
     }
 
     /**
@@ -319,7 +323,11 @@ class Erasor implements
                 if (is_string($attachmentId) && $attachmentId !== '') {
                     $attachment = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $attachmentId);
 
-                    if ($attachment instanceof Attachment && !$attachment->isBeingUploaded()) {
+                    if ($attachment instanceof Attachment) {
+                        if ($attachment->isBeingUploaded()) {
+                            throw new Forbidden("Attachment is still being uploaded.");
+                        }
+
                         $this->entityManager->removeEntity($attachment);
                     }
                 }
@@ -386,13 +394,24 @@ class Erasor implements
                     foreach ($lockedAttachments as $attachment) {
                         $this->entityManager->removeEntity($attachment);
                     }
-                } else {
-                    $attachmentList = $entity->get($field);
+                } else if ($entity->hasRelation($field)) {
+                    /** @var Attachment[] $attachments */
+                    $attachments = [];
 
-                    foreach ($attachmentList as $attachment) {
-                        if ($attachment instanceof Attachment && !$attachment->isBeingUploaded()) {
-                            $this->entityManager->removeEntity($attachment);
+                    foreach ($this->entityManager->getRelation($entity, $field)->find() as $attachment) {
+                        if ($attachment instanceof Attachment) {
+                            $attachments[] = $attachment;
                         }
+                    }
+
+                    foreach ($attachments as $attachment) {
+                        if ($attachment->isBeingUploaded()) {
+                            throw new Forbidden("Attachment is still being uploaded.");
+                        }
+                    }
+
+                    foreach ($attachments as $attachment) {
+                        $this->entityManager->removeEntity($attachment);
                     }
                 }
             }

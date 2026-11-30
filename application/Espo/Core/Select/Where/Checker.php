@@ -49,6 +49,8 @@ use Espo\ORM\Type\RelationType;
 class Checker
 {
     private ?Entity $seed = null;
+    /** @var array<string, Entity> */
+    private array $foreignSeedMap = [];
 
     private const TYPE_IN_CATEGORY = 'inCategory';
     private const TYPE_IS_USER_FROM_TEAMS = 'isUserFromTeams';
@@ -160,7 +162,56 @@ class Checker
     private function checkAttributeExistence(string $attribute, string $type): void
     {
         if (str_contains($attribute, '.')) {
-            // @todo Check existence of foreign attributes.
+            $parts = explode('.', $attribute);
+
+            if (count($parts) !== 2) {
+                throw new BadRequest("Invalid attribute path '$attribute' in where.");
+            }
+
+            [$link, $foreignAttribute] = $parts;
+
+            if (!$link) {
+                throw new BadRequest("Empty relation in path in where.");
+            }
+
+            if (!$foreignAttribute) {
+                throw new BadRequest("Empty attribute in path in where.");
+            }
+
+            if (!$this->getSeed()->hasRelation($link)) {
+                return;
+            }
+
+            if ($this->getSeed()->getRelationType($link) === RelationType::BELONGS_TO_PARENT) {
+                $defs = $this->entityManager->getDefs();
+                $entityTypeList = $defs
+                    ->tryGetEntity($this->entityType)
+                    ?->tryGetField($link)
+                    ?->getParam('entityList') ?? [];
+
+                foreach ($entityTypeList as $foreignEntityType) {
+                    if (
+                        is_string($foreignEntityType) &&
+                        $defs->hasEntity($foreignEntityType) &&
+                        $this->getForeignSeed($foreignEntityType)->hasAttribute($foreignAttribute)
+                    ) {
+                        return;
+                    }
+                }
+
+                throw new BadRequest("Not existing attribute '$attribute' in where.");
+            }
+
+            $foreignEntityType = $this->getRelationEntityType($this->getSeed(), $link);
+
+            if (!$foreignEntityType) {
+                return;
+            }
+
+            if (!$this->getForeignSeed($foreignEntityType)->hasAttribute($foreignAttribute)) {
+                throw new BadRequest("Not existing attribute '$attribute' in where.");
+            }
+
             return;
         }
 
@@ -253,8 +304,8 @@ class Checker
             if ($this->getSeed()->getRelationType($link) === RelationType::BELONGS_TO_PARENT) {
                 $entityTypeList = $this->entityManager
                     ->getDefs()
-                    ->getEntity($entityType)
-                    ->tryGetField($link)
+                    ->tryGetEntity($entityType)
+                    ?->tryGetField($link)
                     ?->getParam('entityList') ?? [];
 
                 foreach ($entityTypeList as $foreignEntityType) {
@@ -294,6 +345,13 @@ class Checker
         $this->seed ??= $this->entityManager->getNewEntity($this->entityType);
 
         return $this->seed;
+    }
+
+    private function getForeignSeed(string $entityType): Entity
+    {
+        $this->foreignSeedMap[$entityType] ??= $this->entityManager->getNewEntity($entityType);
+
+        return $this->foreignSeedMap[$entityType];
     }
 
     private function getRelationEntityType(Entity $entity, string $relation): ?string

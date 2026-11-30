@@ -1011,4 +1011,108 @@ class ExternalAccountTest extends BaseTestCase
         $this->assertTrue($reloaded->isEnabled());
         $this->assertSame('b1i-restored-access', $reloaded->getAccessToken());
     }
+
+    public function testB1jExternalAccountAndIntegrationServiceUpdateRecoverSoftDeletedRows(): void
+    {
+        $em = $this->getEntityManager();
+
+        $metadata = $this->getMetadata();
+        $metadata->set('integrations', 'Google', [
+            'allowUserAccounts' => true,
+            'authMethod' => 'OAuth2',
+            'clientClassName' => \Espo\Core\ExternalAccount\Clients\Google::class,
+        ]);
+        $metadata->save();
+
+        // 1. Soft-deleted Integration ('Google', deleted=1) must be restored cleanly by Services\Integration::update() without 1062.
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()->delete()->from(Integration::ENTITY_TYPE)->where(['id' => 'Google'])->build()
+        );
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->insert()
+                ->into(Integration::ENTITY_TYPE)
+                ->columns(['id', 'enabled', 'deleted'])
+                ->values(['id' => 'Google', 'enabled' => false, 'deleted' => true])
+                ->build()
+        );
+
+        $admin = $this->createUser([
+            'userName' => 'b1j_int_restore_admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+        $admin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+        $adminBinding = \Espo\Core\Binding\BindingContainerBuilder::create()
+            ->bindInstance(User::class, $admin)
+            ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($admin))
+            ->build();
+
+        $integrationService = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Services\Integration::class,
+            $adminBinding
+        );
+
+        $intRecovered = false;
+        try {
+            $integrationService->update('Google', (object) [
+                'enabled' => true,
+                'clientId' => 'b1j-restored-google-cid',
+            ]);
+            $intRecovered = true;
+        } catch (\PDOException) {
+            $intRecovered = false;
+        }
+        $this->assertTrue(
+            $intRecovered,
+            'B1j/AF-08: Services\\Integration::update() must restore soft-deleted Integration row without 1062.'
+        );
+        $reloadedInt = $em->getRDBRepositoryByClass(Integration::class)->where(['id' => 'Google'])->findOne();
+        $this->assertNotNull($reloadedInt);
+        $this->assertTrue((bool) $reloadedInt->get('enabled'));
+        $this->assertSame('b1j-restored-google-cid', $reloadedInt->get('clientId'));
+
+        // 2. Soft-deleted ExternalAccount (deleted=1) must be restored cleanly by Tools\ExternalAccount\Service::update() without 1062.
+        $user = $this->createUser([
+            'userName' => 'b1j_ea_restore_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => ['ExternalAccount' => true],
+        ]);
+        $user = $em->getEntityById(User::ENTITY_TYPE, $user->getId());
+        $eaId = 'Google__' . $user->getId();
+
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->insert()
+                ->into(ExternalAccount::ENTITY_TYPE)
+                ->columns(['id', 'enabled', 'deleted'])
+                ->values(['id' => $eaId, 'enabled' => false, 'deleted' => true])
+                ->build()
+        );
+
+        $userBinding = \Espo\Core\Binding\BindingContainerBuilder::create()
+            ->bindInstance(User::class, $user)
+            ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($user))
+            ->build();
+        $eaService = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\ExternalAccount\Service::class,
+            $userBinding
+        );
+
+        $eaRecovered = false;
+        try {
+            $eaService->update($eaId, (object) ['enabled' => true]);
+            $eaRecovered = true;
+        } catch (\PDOException) {
+            $eaRecovered = false;
+        }
+        $this->assertTrue(
+            $eaRecovered,
+            'B1j/AF-08: Tools\\ExternalAccount\\Service::update() must restore soft-deleted ExternalAccount row without 1062.'
+        );
+        $reloadedEa = $em->getRDBRepositoryByClass(ExternalAccount::class)->where(['id' => $eaId])->findOne();
+        $this->assertNotNull($reloadedEa);
+        $this->assertTrue($reloadedEa->isEnabled());
+    }
 }

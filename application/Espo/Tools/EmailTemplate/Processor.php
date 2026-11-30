@@ -108,7 +108,7 @@ class Processor implements InjectableFactoryAware
                 $htmlizer = $this->createHtmlizer($params, $user);
 
                 if ($handlebarsInSubject) {
-                    $subject = $htmlizer->render($parent, $subject);
+                    $subject = $htmlizer->render($parent, $subject, null, false, true);
                 }
 
                 if ($handlebarsInBody) {

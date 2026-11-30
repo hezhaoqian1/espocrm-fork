@@ -55,6 +55,7 @@ class CheckerTest extends TestCase
     protected ?string $foreignEntityType = null;
 
     private $entity;
+    private $foreignEntity;
     private $params;
 
     protected function setUp() : void
@@ -89,14 +90,14 @@ class CheckerTest extends TestCase
 
         $this->params = $this->createMock(Params::class);
         $this->entity = $this->createMock(Entity::class);
-        $foreignEntity = $this->createMock(Entity::class);
+        $this->foreignEntity = $this->createMock(Entity::class);
 
         $this->entityManager
             ->expects($this->any())
             ->method('getNewEntity')
             ->willReturnMap([
                 [$this->entityType, $this->entity],
-                [$this->foreignEntityType, $foreignEntity],
+                [$this->foreignEntityType, $this->foreignEntity],
             ]);
     }
 
@@ -280,11 +281,18 @@ class CheckerTest extends TestCase
             ->with('test3')
             ->willReturn(true);
 
-        $this->entity
+        $this->entityHelper
             ->expects($this->any())
-            ->method('getRelationParam')
-            ->with('test3', 'entity')
+            ->method('getRelationEntityType')
+            ->with($this->entity, 'test3')
             ->willReturn($this->foreignEntityType);
+
+        $this->foreignEntity
+            ->expects($this->any())
+            ->method('hasAttribute')
+            ->willReturnMap([
+                ['test2', true],
+            ]);
 
         $this->acl
             ->expects($this->any())
@@ -425,11 +433,18 @@ class CheckerTest extends TestCase
             ->with('test3')
             ->willReturn(true);
 
-        $this->entity
+        $this->entityHelper
             ->expects($this->any())
-            ->method('getRelationParam')
-            ->with('test3', 'entity')
+            ->method('getRelationEntityType')
+            ->with($this->entity, 'test3')
             ->willReturn($this->foreignEntityType);
+
+        $this->foreignEntity
+            ->expects($this->any())
+            ->method('hasAttribute')
+            ->willReturnMap([
+                ['test2', true],
+            ]);
 
         $this->acl
             ->expects($this->any())
@@ -477,11 +492,18 @@ class CheckerTest extends TestCase
             ->with('test3')
             ->willReturn(true);
 
-        $this->entity
+        $this->entityHelper
             ->expects($this->any())
-            ->method('getRelationParam')
-            ->with('test3', 'entity')
+            ->method('getRelationEntityType')
+            ->with($this->entity, 'test3')
             ->willReturn($this->foreignEntityType);
+
+        $this->foreignEntity
+            ->expects($this->any())
+            ->method('hasAttribute')
+            ->willReturnMap([
+                ['test2', true],
+            ]);
 
         $this->acl
             ->expects($this->any())
@@ -521,5 +543,57 @@ class CheckerTest extends TestCase
         $this->expectException(Forbidden::class);
 
         $this->checker->check($item, $this->params);
+    }
+
+    public function testForeignAttributeExistenceBlocksCaseAndSnakeCaseBypass(): void
+    {
+        $this->params
+            ->expects($this->any())
+            ->method('forbidComplexExpressions')
+            ->willReturn(false);
+
+        $this->params
+            ->expects($this->any())
+            ->method('applyPermissionCheck')
+            ->willReturn(false);
+
+        $this->entity
+            ->expects($this->any())
+            ->method('hasRelation')
+            ->with('test3')
+            ->willReturn(true);
+
+        $this->entityHelper
+            ->expects($this->any())
+            ->method('getRelationEntityType')
+            ->with($this->entity, 'test3')
+            ->willReturn($this->foreignEntityType);
+
+        $this->foreignEntity
+            ->expects($this->any())
+            ->method('hasAttribute')
+            ->willReturnMap([
+                ['validAttr', true],
+                ['Password', false],
+                ['access_token', false],
+                ['password!', false],
+            ]);
+
+        foreach (['test3.Password', 'test3.access_token', 'test3.password!', 'test3.a.b'] as $badAttr) {
+            $blocked = false;
+            try {
+                $this->checker->check(
+                    Item::fromRaw([
+                        'type' => 'equals',
+                        'attribute' => $badAttr,
+                        'value' => 'x',
+                    ]),
+                    $this->params
+                );
+            } catch (BadRequest) {
+                $blocked = true;
+            }
+            $this->assertTrue($blocked, "Checker must reject nonexistent/malformed foreign attribute '{$badAttr}'.");
+        }
     }
 }

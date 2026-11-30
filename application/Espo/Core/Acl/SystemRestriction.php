@@ -33,11 +33,13 @@ use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\AppLogRecord;
 use Espo\Entities\ArrayValue;
+use Espo\Entities\EmailAddress;
 use Espo\Entities\Extension;
 use Espo\Entities\ExternalAccount;
 use Espo\Entities\Integration;
 use Espo\Entities\MassAction;
 use Espo\Entities\PasswordChangeRequest;
+use Espo\Entities\PhoneNumber;
 use Espo\Entities\SystemData;
 use Espo\Entities\TwoFactorCode;
 use Espo\Entities\User;
@@ -58,6 +60,8 @@ class SystemRestriction
         SystemData::ENTITY_TYPE,
         MassAction::ENTITY_TYPE,
         ArrayValue::ENTITY_TYPE,
+        EmailAddress::ENTITY_TYPE,
+        PhoneNumber::ENTITY_TYPE,
     ];
 
     public function __construct(
@@ -107,6 +111,10 @@ class SystemRestriction
             return false;
         }
 
+        if ($this->metadata->get(['entityDefs', $entityType]) === null) {
+            return false;
+        }
+
         return true;
     }
 
@@ -121,21 +129,22 @@ class SystemRestriction
         ];
     }
 
+    private static function isRestrictedUserType(mixed $type): bool
+    {
+        return is_string($type) &&
+            in_array(strtolower(trim($type)), self::getUserRestrictedTypeList(), true);
+    }
+
     /**
      * @throws Restricted
      */
     private function assertUserUpdate(User $entity): void
     {
-        $restrictedTypeList = self::getUserRestrictedTypeList();
-
         if (
-            $entity->isAttributeChanged(User::ATTR_TYPE) &&
-            (
-                in_array($entity->getFetched(User::ATTR_TYPE), $restrictedTypeList) ||
-                in_array($entity->getType(), $restrictedTypeList)
-            )
+            self::isRestrictedUserType($entity->getFetched(User::ATTR_TYPE)) ||
+            self::isRestrictedUserType($entity->getType())
         ) {
-            throw new Restricted("Cannot change user type.");
+            throw new Restricted("Cannot update a super-admin or system user.");
         }
     }
 
@@ -144,7 +153,10 @@ class SystemRestriction
      */
     private function assertRemovalUser(User $entity): void
     {
-        if (in_array($entity->getType(), self::getUserRestrictedTypeList())) {
+        if (
+            self::isRestrictedUserType($entity->getFetched(User::ATTR_TYPE)) ||
+            self::isRestrictedUserType($entity->getType())
+        ) {
             throw new Restricted("Cannot remove {$entity->getId()} user.");
         }
     }
@@ -211,7 +223,33 @@ class SystemRestriction
         $forbiddenList = $this->globalRestriction
             ->getScopeRestrictedAttributeList($entityType, GlobalRestriction::TYPE_FORBIDDEN);
 
-        return !in_array($attribute, $internalList) && !in_array($attribute, $forbiddenList);
+        return !self::isAttributeInList($attribute, $internalList) &&
+            !self::isAttributeInList($attribute, $forbiddenList);
+    }
+
+    /**
+     * @param string[] $list
+     */
+    private static function isAttributeInList(string $attribute, array $list): bool
+    {
+        if (in_array($attribute, $list, true)) {
+            return true;
+        }
+
+        $normalized = self::normalizeAttributeName($attribute);
+
+        foreach ($list as $item) {
+            if (self::normalizeAttributeName($item) === $normalized) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function normalizeAttributeName(string $attribute): string
+    {
+        return str_replace('_', '', strtolower($attribute));
     }
 
     public function checkFieldRead(string $entityType, string $field): bool

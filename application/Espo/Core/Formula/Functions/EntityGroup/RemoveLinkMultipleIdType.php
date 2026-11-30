@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Formula\Functions\EntityGroup;
 
+use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Formula\EvaluatedArgumentList;
 use Espo\Core\Formula\Exceptions\BadArgumentType;
@@ -74,6 +75,12 @@ class RemoveLinkMultipleIdType implements Func
         }
 
         $entityType = $entity->getEntityType();
+
+        try {
+            $this->systemRestriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
 
         if (!$this->systemRestriction->checkFieldWrite($entityType, $link)) {
             throw new NotAllowedUsage("Cannot write restricted field $entityType.$link.");

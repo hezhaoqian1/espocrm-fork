@@ -4603,4 +4603,223 @@ class JobTest extends BaseTestCase
         $this->auth(null);
         $this->reCreateApplication();
     }
+
+    public function testB1jEmailTemplateSubjectAndHtmlizerPostProcessEnforceAttachmentAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'userName' => 'b1j_htmlizer_admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+        $regUser = $this->createUser([
+            'userName' => 'b1j_htmlizer_reg',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL, 'edit' => Table::LEVEL_ALL],
+                \Espo\Entities\EmailTemplate::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                Attachment::ENTITY_TYPE => ['read' => Table::LEVEL_OWN],
+            ],
+        ]);
+        $regUser = $em->getEntityById(User::ENTITY_TYPE, $regUser->getId());
+        $admin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+
+        $privateAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'admin-secret-export.csv',
+            'type' => 'text/csv',
+            'role' => Attachment::ROLE_EXPORT_FILE,
+            'size' => 12,
+        ], [
+            SaveOption::CREATED_BY_ID => $admin->getId(),
+        ]);
+
+        $probeUrl = '?entryPoint=attachment&id=' . $privateAtt->getId();
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => $probeUrl,
+        ]);
+        $template = $em->createEntity(\Espo\Entities\EmailTemplate::ENTITY_TYPE, [
+            'name' => 'B1j Subject Probe Template',
+            'subject' => '{{{name}}}',
+            'body' => 'Body {{{name}}}',
+            'isHtml' => true,
+        ]);
+
+        // 1. EmailTemplate\Processor::process() must NOT rewrite attachment URLs in subject into filesystem paths.
+        $processor = $this->getInjectableFactory()->create(\Espo\Tools\EmailTemplate\Processor::class);
+        $res = $processor->process(
+            $template,
+            \Espo\Tools\EmailTemplate\Params::create()->withApplyAcl(true),
+            \Espo\Tools\EmailTemplate\Data::create()->withParent($account)->withUser($regUser)
+        );
+        $this->assertStringNotContainsString(
+            'data/upload',
+            $res->getSubject(),
+            'B1j/AF-05: EmailTemplate subject must not leak internal Attachment storage path.'
+        );
+        $this->assertSame($probeUrl, $res->getSubject());
+
+        // 2. Htmlizer::postProcessHtml() with skipInlineAttachmentHandling=false (e.g. PDF) MUST enforce Attachment ACL.
+        $htmlizerFactory = $this->getInjectableFactory()->create(\Espo\Core\Htmlizer\HtmlizerFactory::class);
+        $regHtmlizer = $htmlizerFactory->createForUser($regUser);
+        $renderedForReg = $regHtmlizer->render($account, '{{{name}}}', null, false, false);
+        $this->assertSame(
+            '',
+            $renderedForReg,
+            'B1j/AF-05: Htmlizer::postProcessHtml() must not disclose storage path of unreadable Attachment.'
+        );
+
+        // Positive control: Admin retains Attachment path resolution when skipInlineAttachmentHandling=false.
+        $adminHtmlizer = $htmlizerFactory->createForUser($admin);
+        $renderedForAdmin = $adminHtmlizer->render($account, '{{{name}}}', null, false, false);
+        $this->assertStringContainsString(
+            $privateAtt->getSourceId(),
+            $renderedForAdmin,
+            'B1j/AF-05 positive control: Admin retains PDF inline attachment path resolution.'
+        );
+    }
+
+    #[\integration\Core\NoTransaction]
+    public function testB1jDataPrivacyErasorNonEmailIsTransactionalAndBlocksUploadingAttachment(): void
+    {
+        $em = $this->getEntityManager();
+        /** @var FileStorageManager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+
+        $admin = $this->createUser([
+            'userName' => 'b1j_erasor_admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+        $admin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+
+        // 1. Single FILE field with isBeingUploaded=true MUST throw Forbidden and NOT silently clear fileId.
+        $doc = $em->createEntity('Document', ['name' => 'B1j Uploading Doc']);
+        $uploadingFile = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'in-progress.pdf',
+            'type' => 'application/pdf',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => 'Document',
+            'parentId' => $doc->getId(),
+            'field' => 'file',
+            'isBeingUploaded' => true,
+        ]);
+        $doc->set('fileId', $uploadingFile->getId());
+        $em->saveEntity($doc);
+
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+        $adminBinding = \Espo\Core\Binding\BindingContainerBuilder::create()
+            ->bindInstance(User::class, $admin)
+            ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($admin))
+            ->build();
+        $erasor = $this->getInjectableFactory()->createWithBinding(\Espo\Tools\DataPrivacy\Erasor::class, $adminBinding);
+
+        $docBlocked = false;
+        try {
+            $erasor->erase('Document', $doc->getId(), ['file']);
+        } catch (Forbidden) {
+            $docBlocked = true;
+        }
+        $this->assertTrue(
+            $docBlocked,
+            'B1j/AF-09: DataPrivacy\\Erasor must reject erasing a FILE field whose Attachment isBeingUploaded.'
+        );
+        $reloadedDoc = $em->getEntityById('Document', $doc->getId());
+        $this->assertSame(
+            $uploadingFile->getId(),
+            $reloadedDoc->get('fileId'),
+            'B1j/AF-09: Rejected FILE erase must NOT silently detach fileId.'
+        );
+
+        // 2. Transactional atomicity on non-Email erase: a Note with [completedFile (on disk), uploadingFile]
+        //    failing mid-erase MUST roll back completedFile DB row AND preserve its physical file on disk.
+        $note = $em->createEntity(\Espo\Entities\Note::ENTITY_TYPE, [
+            'type' => 'Post',
+            'post' => 'B1j Tx Note',
+        ]);
+        $completedAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'a-completed.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => \Espo\Entities\Note::ENTITY_TYPE,
+            'parentId' => $note->getId(),
+            'field' => 'attachments',
+            'isBeingUploaded' => false,
+            'contents' => 'precious-non-email-data',
+        ]);
+        $uploadingAtt2 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'z-uploading.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => \Espo\Entities\Note::ENTITY_TYPE,
+            'parentId' => $note->getId(),
+            'field' => 'attachments',
+            'isBeingUploaded' => true,
+        ]);
+        $this->assertTrue($fileStorageManager->exists($completedAtt));
+
+        $noteBlocked = false;
+        try {
+            $erasor->erase(\Espo\Entities\Note::ENTITY_TYPE, $note->getId(), ['attachments']);
+        } catch (Forbidden) {
+            $noteBlocked = true;
+        }
+        $this->assertTrue(
+            $noteBlocked,
+            'B1j/AF-09: Note attachments erase must throw Forbidden when any attachment isBeingUploaded.'
+        );
+        $this->assertNotNull(
+            $em->getEntityById(Attachment::ENTITY_TYPE, $completedAtt->getId()),
+            'B1j/AF-09: Failed non-Email erase must roll back earlier Attachment DB removal.'
+        );
+        $this->assertTrue(
+            $fileStorageManager->exists($completedAtt),
+            'B1j/AF-09: Failed non-Email erase must NOT unlink physical file before transaction commits.'
+        );
+
+        // Positive control: once upload finishes, Note.attachments erase genuinely deletes attachments & physical files.
+        $uploadingAtt2->set('isBeingUploaded', false);
+        $em->saveEntity($uploadingAtt2);
+        $erasor->erase(\Espo\Entities\Note::ENTITY_TYPE, $note->getId(), ['attachments']);
+        $this->assertNull(
+            $em->getEntityById(Attachment::ENTITY_TYPE, $completedAtt->getId()),
+            'B1j/AF-09 positive control: Erasing completed Note.attachments must remove Attachment DB row.'
+        );
+        $this->assertFalse(
+            $fileStorageManager->exists($completedAtt),
+            'B1j/AF-09 positive control: Erasing completed Note.attachments must remove physical file after commit.'
+        );
+
+        // 3. Cross-field transactional rollback: erasing ['emailAddress', 'avatar'] on a regular User
+        //    mutates EmailAddress FIRST, then throws Forbidden on uploading avatar -> EmailAddress MUST roll back!
+        $targetUser = $this->createUser([
+            'userName' => 'b1j_erasor_rollback_user',
+            'type' => User::TYPE_REGULAR,
+            'emailAddress' => 'b1j-preserve-me@example.test',
+        ]);
+        $uploadingAvatar = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'avatar-uploading.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => User::ENTITY_TYPE,
+            'parentId' => $targetUser->getId(),
+            'field' => 'avatar',
+            'isBeingUploaded' => true,
+        ]);
+        $targetUser->set('avatarId', $uploadingAvatar->getId());
+        $em->saveEntity($targetUser);
+
+        $userEraseBlocked = false;
+        try {
+            $erasor->erase(User::ENTITY_TYPE, $targetUser->getId(), ['emailAddress', 'avatar']);
+        } catch (Forbidden) {
+            $userEraseBlocked = true;
+        }
+        $this->assertTrue($userEraseBlocked);
+        $reloadedTargetUser = $em->getEntityById(User::ENTITY_TYPE, $targetUser->getId());
+        $this->assertSame(
+            'b1j-preserve-me@example.test',
+            $reloadedTargetUser->get('emailAddress'),
+            'B1j/AF-09: Rolled-back non-Email erase must NOT leave EmailAddress overwritten with ERASED:...'
+        );
+    }
 }

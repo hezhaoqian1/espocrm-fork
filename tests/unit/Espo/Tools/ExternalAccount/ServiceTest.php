@@ -192,6 +192,7 @@ class ServiceTest extends TestCase
         $repo = $this->createMock(RDBRepository::class);
         $repo->method('getById')->with('Google__user1')->willReturn($ownEntity);
         $repo->method('forUpdate')->willReturn($rdbSelectBuilder);
+        $repo->method('clone')->willReturn($rdbSelectBuilder);
 
         $tm = $this->createMock(\Espo\ORM\TransactionManager::class);
         $tm->method('run')->willReturnCallback(static fn (callable $cb) => $cb());
@@ -199,6 +200,7 @@ class ServiceTest extends TestCase
         $savedAccessToken = null;
         $em = $this->createMock(EntityManager::class);
         $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getQueryBuilder')->willReturn(new \Espo\ORM\QueryBuilder());
         $em->method('getEntityById')->with(User::ENTITY_TYPE, 'user1')->willReturn($regularUser);
         $em->method('getRDBRepositoryByClass')->willReturn($repo);
         $em->expects($this->once())->method('saveEntity')->willReturnCallback(

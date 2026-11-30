@@ -186,14 +186,16 @@ class AssignmentProcessor
             entity: $entity,
             template: $subjectTpl,
             additionalData: $templateData,
-            skipLinks: true
+            skipLinks: true,
+            skipInlineAttachmentHandling: true,
         );
 
         $body = $htmlizer->render(
             entity: $entity,
             template: $bodyTpl,
             additionalData: $templateData,
-            skipLinks: true
+            skipLinks: true,
+            skipInlineAttachmentHandling: true,
         );
 
         $email->set([

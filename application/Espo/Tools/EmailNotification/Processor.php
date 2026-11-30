@@ -381,8 +381,8 @@ class Processor
 
         $htmlizer = $this->getHtmlizer($user);
 
-        $subject = $htmlizer->render($note, $subjectTpl, $data, true);
-        $body = $htmlizer->render($note, $bodyTpl, $data, true);
+        $subject = $htmlizer->render($note, $subjectTpl, $data, true, true);
+        $body = $htmlizer->render($note, $bodyTpl, $data, true, true);
 
         $email = $this->entityManager->getRDBRepositoryByClass(Email::class)->getNew();
 
@@ -593,6 +593,7 @@ class Processor
                 $note,
                 $subjectTpl,
                 $data,
+                true,
                 true
             );
 
@@ -600,6 +601,7 @@ class Processor
                 $note,
                 $bodyTpl,
                 $data,
+                true,
                 true
             );
         } else {
@@ -616,8 +618,8 @@ class Processor
 
             $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
-            $subject = $htmlizer->render($note, $subjectTpl, $data, true);
-            $body = $htmlizer->render($note, $bodyTpl, $data, true);
+            $subject = $htmlizer->render($note, $subjectTpl, $data, true, true);
+            $body = $htmlizer->render($note, $bodyTpl, $data, true, true);
         }
 
         /** @var Email $email */
@@ -782,6 +784,7 @@ class Processor
             template: $subjectTpl,
             additionalData: $data,
             skipLinks: true,
+            skipInlineAttachmentHandling: true,
         );
 
         $body = $htmlizer->render(
@@ -789,6 +792,7 @@ class Processor
             template: $bodyTpl,
             additionalData: $data,
             skipLinks: true,
+            skipInlineAttachmentHandling: true,
         );
 
         $email = $this->entityManager->getRDBRepositoryByClass(Email::class)->getNew();
@@ -959,6 +963,7 @@ class Processor
             $note,
             $subjectTpl,
             $data,
+            true,
             true
         );
 
@@ -966,6 +971,7 @@ class Processor
             $note,
             $bodyTpl,
             $data,
+            true,
             true
         );
 

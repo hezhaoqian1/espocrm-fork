@@ -1741,4 +1741,229 @@ class FormulaTest extends BaseTestCase
         $this->assertFalse(property_exists($fetchedAp, 'oidcClientSecret'), 'B1i: record\\fetch(AuthenticationProvider) must omit oidcClientSecret.');
         $this->assertSame('B1i Formula OIDC', $fetchedAp->name ?? null);
     }
+
+    public function testB1jFormulaBlocksSuperAdminAndSystemUserMutations(): void
+    {
+        $fm = $this->getContainer()->getByClass(Manager::class);
+        $em = $this->getEntityManager();
+
+        $superAdmin = $this->createUser([
+            'userName' => 'b1j_super_admin_target',
+            'type' => User::TYPE_SUPER_ADMIN,
+            'password' => 'SuperAdminInitialPass123!',
+        ]);
+        $initialPassword = $superAdmin->get('password');
+        $team = $em->createEntity('Team', ['name' => 'B1j Formula Target Team']);
+
+        // 1. record\update on super-admin password/email/isActive must throw NotAllowedUsage.
+        $updateBlocked = false;
+        try {
+            $fm->run("record\\update('User', '{$superAdmin->getId()}', 'password', '\$2y\$10\$b1jEvilHashOverwrite')");
+        } catch (NotAllowedUsage) {
+            $updateBlocked = true;
+        }
+        $this->assertTrue(
+            $updateBlocked,
+            'B1j/AF-02: Formula record\\update must block mutating super-admin password.'
+        );
+        $reloadedSa = $em->getEntityById(User::ENTITY_TYPE, $superAdmin->getId());
+        $this->assertSame($initialPassword, $reloadedSa->get('password'));
+
+        // 2. record\create super-admin (including case/whitespace variants) must throw NotAllowedUsage.
+        foreach (['super-admin', 'SUPER-ADMIN', ' super-admin ', 'SYSTEM'] as $restrictedType) {
+            $createBlocked = false;
+            try {
+                $fm->run("record\\create('User', 'userName', 'b1j_rogue_sa_" . md5($restrictedType) . "', 'type', '{$restrictedType}')");
+            } catch (NotAllowedUsage) {
+                $createBlocked = true;
+            }
+            $this->assertTrue(
+                $createBlocked,
+                "B1j/AF-02: Formula record\\create must block creating restricted user type '{$restrictedType}'."
+            );
+        }
+
+        // 2b. Direct EmailAddress / PhoneNumber writes via Formula (2FA hijack vector) must be blocked.
+        $saEmailEntity = $em->createEntity(\Espo\Entities\EmailAddress::ENTITY_TYPE, [
+            'name' => 'b1j-sa-email@example.test',
+        ]);
+        $saPhoneEntity = $em->createEntity(\Espo\Entities\PhoneNumber::ENTITY_TYPE, [
+            'name' => '+15550109999',
+        ]);
+        foreach ([
+            "record\\update('EmailAddress', '{$saEmailEntity->getId()}', 'name', 'attacker@evil.test')",
+            "record\\delete('EmailAddress', '{$saEmailEntity->getId()}')",
+            "record\\update('PhoneNumber', '{$saPhoneEntity->getId()}', 'name', '+15559990000')",
+            "record\\delete('PhoneNumber', '{$saPhoneEntity->getId()}')",
+        ] as $epScript) {
+            $epBlocked = false;
+            try {
+                $fm->run($epScript);
+            } catch (NotAllowedUsage) {
+                $epBlocked = true;
+            }
+            $this->assertTrue(
+                $epBlocked,
+                "B1j/AF-02: Formula must block direct EmailAddress/PhoneNumber mutation: {$epScript}"
+            );
+        }
+        $formulaServiceEp = $this->getInjectableFactory()->create(\Espo\Tools\Formula\Service::class);
+        $epRunRes = $formulaServiceEp->run(
+            "name = 'attacker@evil.test';",
+            \Espo\Core\Field\LinkParent::create(\Espo\Entities\EmailAddress::ENTITY_TYPE, $saEmailEntity->getId())
+        );
+        $this->assertFalse(
+            $epRunRes->isSuccess(),
+            'B1j/AF-02: Tools\\Formula\\Service::run() must block mutating EmailAddress.'
+        );
+        $this->assertSame(
+            'b1j-sa-email@example.test',
+            $em->getEntityById(\Espo\Entities\EmailAddress::ENTITY_TYPE, $saEmailEntity->getId())->get('name')
+        );
+
+        // 3. record\relate, record\unrelate, record\updateRelationColumn, and direct pivot-table
+        //    writes involving super-admin (both directions) must throw NotAllowedUsage.
+        foreach ([
+            "record\\relate('User', '{$superAdmin->getId()}', 'teams', '{$team->getId()}')",
+            "record\\relate('Team', '{$team->getId()}', 'users', '{$superAdmin->getId()}')",
+            "record\\unrelate('User', '{$superAdmin->getId()}', 'teams', '{$team->getId()}')",
+            "record\\unrelate('Team', '{$team->getId()}', 'users', '{$superAdmin->getId()}')",
+            "record\\updateRelationColumn('User', '{$superAdmin->getId()}', 'teams', '{$team->getId()}', 'role', 'x')",
+            "record\\updateRelationColumn('Team', '{$team->getId()}', 'users', '{$superAdmin->getId()}', 'role', 'x')",
+            "record\\create('TeamUser', 'teamId', '{$team->getId()}', 'userId', '{$superAdmin->getId()}')",
+            "record\\create('EntityEmailAddress', 'entityType', 'User', 'entityId', '{$superAdmin->getId()}')",
+        ] as $relScript) {
+            $relBlocked = false;
+            try {
+                $fm->run($relScript);
+            } catch (NotAllowedUsage) {
+                $relBlocked = true;
+            }
+            $this->assertTrue(
+                $relBlocked,
+                "B1j/AF-02: Formula must block super-admin relation/pivot mutation: {$relScript}"
+            );
+        }
+
+        // 4. Tools\Formula\Service::run() targeting super-admin must wire SystemRestriction and reject
+        //    both direct assignment and EntityGroup link-multiple mutations.
+        $formulaService = $this->getInjectableFactory()->create(\Espo\Tools\Formula\Service::class);
+        $srProp = new \ReflectionProperty($formulaService, 'systemRestriction');
+        $this->assertInstanceOf(
+            \Espo\Core\Acl\SystemRestriction::class,
+            $srProp->getValue($formulaService),
+            'B1j/AF-02: Binding.php must wire SystemRestriction into Tools\\Formula\\Service.'
+        );
+        $runRes = $formulaService->run(
+            "password = '\$2y\$10\$b1jSandboxEvilHash';",
+            \Espo\Core\Field\LinkParent::create(User::ENTITY_TYPE, $superAdmin->getId())
+        );
+        $this->assertFalse(
+            $runRes->isSuccess(),
+            'B1j/AF-02: Tools\\Formula\\Service::run() must reject mutating super-admin target entity.'
+        );
+        $runResLink = $formulaService->run(
+            "entity\\addLinkMultipleId('teams', '{$team->getId()}');",
+            \Espo\Core\Field\LinkParent::create(User::ENTITY_TYPE, $superAdmin->getId())
+        );
+        $this->assertFalse(
+            $runResLink->isSuccess(),
+            'B1j/AF-02: Tools\\Formula\\Service::run() must reject entity\\addLinkMultipleId on super-admin.'
+        );
+        $reloadedSa2 = $em->getEntityById(User::ENTITY_TYPE, $superAdmin->getId());
+        $this->assertSame($initialPassword, $reloadedSa2->get('password'));
+        $this->assertFalse(
+            $em->getRDBRepositoryByClass(User::class)
+                ->getRelation($reloadedSa2, 'teams')
+                ->isRelated($team),
+            'B1j/AF-02: Super-admin teams relation must remain untouched.'
+        );
+    }
+
+    public function testB1jFormulaBlocksWhereLogicalOperatorInjectionAndRelatedForeignSecretBypass(): void
+    {
+        $fm = $this->getContainer()->getByClass(Manager::class);
+        $em = $this->getEntityManager();
+
+        $provider = $em->createEntity(\Espo\Entities\AuthenticationProvider::ENTITY_TYPE, [
+            'name' => 'B1j OIDC Oracle Target',
+            'method' => 'Oidc',
+            'oidcClientId' => 'b1j-oracle-cid',
+            'oidcClientSecret' => 'b1j-oidc-secret-xyz789',
+        ]);
+
+        $oauthProvider = $em->createEntity('OAuthProvider', [
+            'name' => 'B1j OAuth Provider',
+            'clientId' => 'b1j-op-cid',
+            'clientSecret' => 'b1j-op-secret',
+            'authorizationEndpoint' => 'https://idp.example.test/auth',
+            'tokenEndpoint' => 'https://idp.example.test/token',
+        ]);
+        $em->createEntity('OAuthAccount', [
+            'name' => 'B1j OAuth Account',
+            'providerId' => $oauthProvider->getId(),
+            'accessToken' => 'b1j-oauth-acc-token-999',
+        ]);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'B1j Positive Account',
+        ]);
+
+        // All logical-operator complex-expression injections, numeric-key injections,
+        // subquery operators, foreign-entity secret filters, and object-filter bypasses must throw NotAllowedUsage.
+        $blockedScripts = [
+            "record\\exists('AuthenticationProvider', 'AND', list(\"LIKE:(oidcClientSecret, 'b1j-oidc-%')\"))",
+            "record\\count('AuthenticationProvider', 'OR', list(\"LIKE:(oidcClientSecret, 'b1j-oidc-%')\"))",
+            "record\\findOne('AuthenticationProvider', null, null, 'AND', list(\"LIKE:(oidcClientSecret, 'b1j-oidc-%')\"))",
+            "record\\findMany('AuthenticationProvider', 5, null, null, 'NOT', list(\"LIKE:(oidcClientSecret, 'nope%')\"))",
+            "record\\findOne('AuthenticationProvider', null, null, '0', \"LIKE:(oidcClientSecret, 'b1j-oidc-%')\")",
+            "record\\exists('AuthenticationProvider', 'id=s', object\\create())",
+            "record\\findRelatedMany('OAuthProvider', '{$oauthProvider->getId()}', 'accounts', 10, null, null, 'accessToken*', 'b1j-oauth-%')",
+            "record\\findRelatedOne('OAuthProvider', '{$oauthProvider->getId()}', 'accounts', null, null, 'accessToken*', 'b1j-oauth-%')",
+            "\$f = object\\create(); \$f['type'] = 'like'; \$f['attribute'] = 'accounts.access_token'; \$f['value'] = 'b1j-oauth-%'; record\\exists('OAuthProvider', \$f)",
+            "\$f = object\\create(); \$f['type'] = 'like'; \$f['attribute'] = 'accounts.AccessToken'; \$f['value'] = 'b1j-oauth-%'; record\\exists('OAuthProvider', \$f)",
+            "\$f = object\\create(); \$f['type'] = 'like'; \$f['attribute'] = 'createdBy.password!'; \$f['value'] = '%'; record\\exists('Account', \$f)",
+            "\$f = object\\create(); \$f['type'] = 'expression'; \$f['attribute'] = \"LIKE:(oidcClientSecret, 'b1j-%')\"; record\\exists('AuthenticationProvider', \$f)",
+            "\$f = object\\create(); \$f['type'] = 'subQueryIn'; \$f['value'] = list(); record\\exists('AuthenticationProvider', \$f)",
+        ];
+
+        foreach ($blockedScripts as $script) {
+            $blocked = false;
+            try {
+                $fm->run($script);
+            } catch (NotAllowedUsage) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "B1j/AF-03: Formula query must throw NotAllowedUsage: {$script}"
+            );
+        }
+
+        // entity\sumRelated must reject complex expressions, dotted paths, unknown & secret/password attributes.
+        foreach ([
+            "entity\\sumRelated('accounts', \"IF:(LIKE:(accessToken, 'b1j-%'), 1, 0)\")",
+            "entity\\sumRelated('accounts', 'accessToken')",
+            "entity\\sumRelated('accounts', 'provider.clientSecret')",
+        ] as $sumScript) {
+            $sumBlocked = false;
+            try {
+                $fm->run($sumScript, $oauthProvider);
+            } catch (NotAllowedUsage) {
+                $sumBlocked = true;
+            }
+            $this->assertTrue(
+                $sumBlocked,
+                "B1j/QA-CRIT-1: entity\\sumRelated must throw NotAllowedUsage: {$sumScript}"
+            );
+        }
+
+        // Positive controls: legitimate attribute filters and object filters still work.
+        $this->assertTrue($fm->run("record\\exists('Account', 'name', 'B1j Positive Account')"));
+        $this->assertTrue($fm->run("\$f = object\\create(); \$f['type'] = 'equals'; \$f['attribute'] = 'name'; \$f['value'] = 'B1j Positive Account'; record\\exists('Account', \$f)"));
+        $this->assertSame(
+            $account->getId(),
+            $fm->run("record\\findOne('Account', 'name', 'asc', 'name*', 'B1j Positive%')")
+        );
+    }
 }

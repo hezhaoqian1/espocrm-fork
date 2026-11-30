@@ -808,4 +808,78 @@ class PreferencesTest extends BaseTestCase
             'B1g: Failed Preferences::save() must roll back autofollow deletion.'
         );
     }
+
+    public function testB1jPreferencesServiceEnforcesScopedOAuthTokenAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser([
+            'userName' => 'pref_b1j_scoped_user',
+            'type' => User::TYPE_REGULAR,
+            'password' => '1',
+        ], []);
+
+        $prefs = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $prefs->set('signature', 'B1jOriginalSignature');
+        $em->saveEntity($prefs);
+
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+
+        // 1. Token scoped ONLY to ['Account'] MUST be denied read/update/resetToDefaults/resetDashboard.
+        $scopedUser = $em->getEntityById(User::ENTITY_TYPE, $user->getId());
+        $scopedUser->setScopes([Account::ENTITY_TYPE]);
+        $scopedAcl = $aclManager->createUserAcl($scopedUser);
+
+        $scopedService = $this->getInjectableFactory()->createWithBinding(
+            PreferencesService::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $scopedUser)
+                ->bindInstance(Acl::class, $scopedAcl)
+                ->build()
+        );
+
+        foreach ([
+            'read' => static fn () => $scopedService->read($user->getId()),
+            'update' => static fn () => $scopedService->update($user->getId(), (object) ['signature' => 'B1jHijacked']),
+            'resetToDefaults' => static fn () => $scopedService->resetToDefaults($user->getId()),
+            'resetDashboard' => static fn () => $scopedService->resetDashboard($user->getId()),
+        ] as $op => $fn) {
+            $blocked = false;
+            try {
+                $fn();
+            } catch (Forbidden) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "B1j/AF-04: PreferencesService::{$op}() must throw Forbidden for ['Account']-scoped OAuth2 token."
+            );
+        }
+
+        $reloaded = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $this->assertSame('B1jOriginalSignature', $reloaded->get('signature'));
+
+        // 2. Positive controls: Scope::GLOBAL, ['Preferences'], and unscoped users remain allowed.
+        foreach ([
+            [\Espo\Core\Acl\Scope::GLOBAL],
+            [Preferences::ENTITY_TYPE],
+            null,
+        ] as $allowedScopes) {
+            $okUser = $em->getEntityById(User::ENTITY_TYPE, $user->getId());
+            if ($allowedScopes !== null) {
+                $okUser->setScopes($allowedScopes);
+            }
+            $okAcl = $aclManager->createUserAcl($okUser);
+            $okService = $this->getInjectableFactory()->createWithBinding(
+                PreferencesService::class,
+                BindingContainerBuilder::create()
+                    ->bindInstance(User::class, $okUser)
+                    ->bindInstance(Acl::class, $okAcl)
+                    ->build()
+            );
+
+            $readRes = $okService->read($user->getId());
+            $this->assertSame('B1jOriginalSignature', $readRes->get('signature'));
+        }
+    }
 }

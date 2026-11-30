@@ -29,6 +29,7 @@
 
 namespace Espo\Services;
 
+use Closure;
 use Espo\Core\Acl;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
@@ -41,11 +42,13 @@ use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use PDOException;
 
 use stdClass;
 
 class Integration
 {
+    private const int MAX_DUPLICATE_KEY_ATTEMPTS = 4;
     public function __construct(
         private EntityManager $entityManager,
         private User $user,
@@ -100,13 +103,6 @@ class Integration
         $this->processAccessCheck();
         $this->assertCanonicalIntegrationId($id);
 
-        /** @var ?IntegrationEntity $entity */
-        $entity = $this->entityManager->getEntityById(IntegrationEntity::ENTITY_TYPE, $id);
-
-        if (!$entity || $entity->getId() !== $id) {
-            throw new NotFound();
-        }
-
         $data = clone $data;
 
         if (property_exists($data, Attribute::ID)) {
@@ -119,10 +115,39 @@ class Integration
 
         unset($data->deleted, $data->data);
 
-        $entity->set($data);
-        $entity->set(Attribute::ID, $id);
+        /** @var IntegrationEntity $entity */
+        $entity = $this->runWithDuplicateKeyRetry(
+            fn (): IntegrationEntity => $this->entityManager->getTransactionManager()->run(
+                function () use ($id, $data): IntegrationEntity {
+                    $repository = $this->entityManager->getRDBRepositoryByClass(IntegrationEntity::class);
 
-        $this->entityManager->saveEntity($entity);
+                    $entity = $this->lockIntegrationWithDeleted($id);
+
+                    if ($entity !== null && $entity->getId() !== $id) {
+                        throw new NotFound();
+                    }
+
+                    if ($entity === null) {
+                        $entity = $repository->getNew();
+                        $entity->set(Attribute::ID, $id);
+                    } else if ((bool) $entity->get(Attribute::DELETED)) {
+                        $this->restoreDeletedIntegration($id);
+                        $entity = $this->lockIntegrationWithDeleted($id);
+
+                        if ($entity === null || $entity->getId() !== $id) {
+                            throw new NotFound();
+                        }
+                    }
+
+                    $entity->set($data);
+                    $entity->set(Attribute::ID, $id);
+
+                    $this->entityManager->saveEntity($entity);
+
+                    return $entity;
+                }
+            )
+        );
 
         $configData = $this->config->get('integrations') ?? (object) [];
 
@@ -138,6 +163,73 @@ class Integration
         $this->prepareEntity($entity);
 
         return $entity;
+    }
+
+    private function lockIntegrationWithDeleted(string $id): ?IntegrationEntity
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(IntegrationEntity::ENTITY_TYPE)
+            ->where([Attribute::ID => $id])
+            ->forUpdate()
+            ->withDeleted()
+            ->build();
+
+        return $this->entityManager
+            ->getRDBRepositoryByClass(IntegrationEntity::class)
+            ->clone($query)
+            ->findOne();
+    }
+
+    private function restoreDeletedIntegration(string $id): void
+    {
+        $update = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(IntegrationEntity::ENTITY_TYPE)
+            ->set([
+                Attribute::DELETED => false,
+                'data' => null,
+                'enabled' => false,
+            ])
+            ->where([Attribute::ID => $id])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($update);
+    }
+
+    /**
+     * @template T
+     * @param Closure(): T $callback
+     * @return T
+     */
+    private function runWithDuplicateKeyRetry(Closure $callback): mixed
+    {
+        $attempt = 0;
+
+        while (true) {
+            $attempt++;
+
+            try {
+                return $callback();
+            } catch (PDOException $e) {
+                if (
+                    !$this->isDuplicateKeyException($e) ||
+                    $attempt >= self::MAX_DUPLICATE_KEY_ATTEMPTS
+                ) {
+                    throw $e;
+                }
+            }
+        }
+    }
+
+    private function isDuplicateKeyException(PDOException $e): bool
+    {
+        $sqlState = $e->errorInfo[0] ?? (string) $e->getCode();
+        $driverCode = (int) ($e->errorInfo[1] ?? 0);
+
+        return ($sqlState === '23000' && $driverCode === 1062) || $sqlState === '23505';
     }
 
     /**

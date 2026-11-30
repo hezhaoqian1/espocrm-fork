@@ -29,12 +29,14 @@
 
 namespace Espo\Core\Formula\Functions\RecordGroup;
 
+use Espo\Core\Acl\Exceptions\Restricted;
 use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Formula\ArgumentList;
 use Espo\Core\Formula\Exceptions\BadArgumentType;
 use Espo\Core\Formula\Exceptions\NotAllowedUsage;
 use Espo\Core\Formula\Functions\BaseFunction;
 use Espo\Core\Di;
+use Espo\Entities\User;
 use stdClass;
 
 /**
@@ -97,9 +99,36 @@ class RelateType extends BaseFunction implements
             return null;
         }
 
+        $restriction = $this->injectableFactory->create(SystemRestriction::class);
+
+        try {
+            $restriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
+
+        $foreignEntityType = $em->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetRelation($link)
+            ?->tryGetForeignEntityType();
+
+        if ($foreignEntityType !== null) {
+            if (!$restriction->checkEntityTypeWrite($foreignEntityType)) {
+                throw new NotAllowedUsage("Cannot write '$foreignEntityType'.");
+            }
+        }
+
         $relation = $em->getRDBRepository($entityType)->getRelation($entity, $link);
 
         if (is_array($foreignId)) {
+            foreach ($foreignId as $itemId) {
+                if (!is_string($itemId)) {
+                    $this->throwError("foreignId item type is wrong.");
+                }
+
+                $this->assertForeignEntityUpdate($restriction, $foreignEntityType, $itemId);
+            }
+
             foreach ($foreignId as $itemId) {
                 $relation->relateById($itemId, $columnData);
             }
@@ -111,9 +140,36 @@ class RelateType extends BaseFunction implements
             $this->throwError("foreignId type is wrong.");
         }
 
+        $this->assertForeignEntityUpdate($restriction, $foreignEntityType, $foreignId);
+
         $relation->relateById($foreignId, $columnData);
 
         return true;
+    }
+
+    /**
+     * @throws NotAllowedUsage
+     */
+    private function assertForeignEntityUpdate(
+        SystemRestriction $restriction,
+        ?string $foreignEntityType,
+        string $foreignId
+    ): void {
+        if ($foreignEntityType !== User::ENTITY_TYPE) {
+            return;
+        }
+
+        $foreignEntity = $this->entityManager->getEntityById($foreignEntityType, $foreignId);
+
+        if (!$foreignEntity) {
+            return;
+        }
+
+        try {
+            $restriction->assertUpdate($foreignEntity);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
     }
 
     /**

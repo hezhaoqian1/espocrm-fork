@@ -172,6 +172,7 @@ class EmailReminder
             $entity,
             $subjectTpl,
             $data,
+            true,
             true
         );
 
@@ -179,7 +180,8 @@ class EmailReminder
             $entity,
             $bodyTpl,
             $data,
-            false
+            false,
+            true
         );
 
         return [$subject, $body];

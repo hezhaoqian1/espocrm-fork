@@ -1261,10 +1261,15 @@ class Htmlizer
                         return '';
                     }
 
-                    /** @var Attachment $attachment */
+                    /** @var ?Attachment $attachment */
                     $attachment = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $id);
 
-                    if (!$attachment) {
+                    if (
+                        !$attachment ||
+                        $attachment->getId() !== $id ||
+                        $attachment->isBeingUploaded() ||
+                        ($this->acl && !$this->acl->checkEntityRead($attachment))
+                    ) {
                         return '';
                     }
 

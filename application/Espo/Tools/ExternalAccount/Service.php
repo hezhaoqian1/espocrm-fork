@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\ExternalAccount;
 
+use Closure;
 use Espo\Core\Acl;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error;
@@ -41,6 +42,7 @@ use Espo\Entities\Integration;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use PDOException;
 use stdClass;
 
 /**
@@ -48,6 +50,7 @@ use stdClass;
  */
 class Service
 {
+    private const int MAX_DUPLICATE_KEY_ATTEMPTS = 4;
     public function __construct(
         private Metadata $metadata,
         private EntityManager $entityManager,
@@ -167,36 +170,110 @@ class Service
         }
 
         /** @var ExternalAccount $entity */
-        $entity = $this->entityManager->getTransactionManager()->run(
-            function () use ($id, $data): ExternalAccount {
-                $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
+        $entity = $this->runWithDuplicateKeyRetry(
+            fn (): ExternalAccount => $this->entityManager->getTransactionManager()->run(
+                function () use ($id, $data): ExternalAccount {
+                    $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
 
-                $entity = $repository
-                    ->forUpdate()
-                    ->where([Attribute::ID => $id])
-                    ->findOne();
+                    $entity = $this->lockExternalAccountWithDeleted($id);
 
-                if ($entity !== null && $entity->getId() !== $id) {
-                    throw new NotFound();
-                }
+                    if ($entity !== null && $entity->getId() !== $id) {
+                        throw new NotFound();
+                    }
 
-                if ($entity === null) {
-                    $entity = $repository->getNew();
+                    if ($entity === null) {
+                        $entity = $repository->getNew();
+                        $entity->set(Attribute::ID, $id);
+                    } else if ((bool) $entity->get(Attribute::DELETED)) {
+                        $this->restoreDeletedExternalAccount($id);
+                        $entity = $this->lockExternalAccountWithDeleted($id);
+
+                        if ($entity === null || $entity->getId() !== $id) {
+                            throw new NotFound();
+                        }
+                    }
+
+                    $entity->setMultiple($data);
                     $entity->set(Attribute::ID, $id);
+
+                    $this->entityManager->saveEntity($entity);
+
+                    return $entity;
                 }
-
-                $entity->setMultiple($data);
-                $entity->set(Attribute::ID, $id);
-
-                $this->entityManager->saveEntity($entity);
-
-                return $entity;
-            }
+            )
         );
 
         $this->clearSecretAttributes($entity, $integration);
 
         return $entity->getValueMap();
+    }
+
+    private function lockExternalAccountWithDeleted(string $id): ?ExternalAccount
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(ExternalAccount::ENTITY_TYPE)
+            ->where([Attribute::ID => $id])
+            ->forUpdate()
+            ->withDeleted()
+            ->build();
+
+        return $this->entityManager
+            ->getRDBRepositoryByClass(ExternalAccount::class)
+            ->clone($query)
+            ->findOne();
+    }
+
+    private function restoreDeletedExternalAccount(string $id): void
+    {
+        $update = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(ExternalAccount::ENTITY_TYPE)
+            ->set([
+                Attribute::DELETED => false,
+                'data' => null,
+                'enabled' => false,
+                'isLocked' => false,
+            ])
+            ->where([Attribute::ID => $id])
+            ->build();
+
+        $this->entityManager->getQueryExecutor()->execute($update);
+    }
+
+    /**
+     * @template T
+     * @param Closure(): T $callback
+     * @return T
+     */
+    private function runWithDuplicateKeyRetry(Closure $callback): mixed
+    {
+        $attempt = 0;
+
+        while (true) {
+            $attempt++;
+
+            try {
+                return $callback();
+            } catch (PDOException $e) {
+                if (
+                    !$this->isDuplicateKeyException($e) ||
+                    $attempt >= self::MAX_DUPLICATE_KEY_ATTEMPTS
+                ) {
+                    throw $e;
+                }
+            }
+        }
+    }
+
+    private function isDuplicateKeyException(PDOException $e): bool
+    {
+        $sqlState = $e->errorInfo[0] ?? (string) $e->getCode();
+        $driverCode = (int) ($e->errorInfo[1] ?? 0);
+
+        return ($sqlState === '23000' && $driverCode === 1062) || $sqlState === '23505';
     }
 
     /**
