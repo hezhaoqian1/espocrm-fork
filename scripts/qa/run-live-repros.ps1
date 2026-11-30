@@ -79,7 +79,10 @@ $knownBugIds = @(
     'BUG-44-preferences-body-id-cross-user-overwrite',
     'BUG-45-where-dotted-relation-acl-and-field-bypass',
     'BUG-46-import-eml-secret-parent-and-acl-bypass',
-    'BUG-47-note-export-list-and-portal-acl-bypass'
+    'BUG-47-note-export-list-and-portal-acl-bypass',
+    'BUG-48-email-attachment-mutation-and-link-acl-bypass',
+    'BUG-49-external-account-integration-acl-and-token-theft',
+    'BUG-50-dashboard-template-scoped-admin-acl-bypass'
 )
 
 $requestedIds = [System.Collections.Generic.List[string]]::new()

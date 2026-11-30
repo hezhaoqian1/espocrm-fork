@@ -33,6 +33,8 @@ use Espo\Classes\Jobs\AuthTokenControl;
 use Espo\Classes\Jobs\SendEmailNotifications;
 use Espo\Classes\Jobs\SendScheduledEmails;
 use Espo\Classes\Select\Email\AdditionalAppliers\Main as EmailMainApplier;
+use Espo\Controllers\DashboardTemplate as DashboardTemplateController;
+use Espo\Controllers\ExternalAccount as ExternalAccountController;
 use Espo\Controllers\Preferences as PreferencesController;
 use Espo\Core\Acl;
 use Espo\Core\Acl\Cache\Clearer as AclCacheClearer;
@@ -67,9 +69,11 @@ use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\Date;
 use Espo\Core\Field\DateTime;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\Job\Status as JobStatus;
 use Espo\Core\Job\QueueUtil;
+use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\Sender\TransportPreparator;
 use Espo\Core\Mail\Sender\TransportPreparatorFactory;
 use Espo\Core\Mail\SmtpParams;
@@ -111,6 +115,7 @@ use Espo\Entities\AuthToken;
 use Espo\Entities\Autofollow;
 use Espo\Entities\CurrencyRecord;
 use Espo\Entities\CurrencyRecordRate;
+use Espo\Entities\DashboardTemplate;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAccount;
 use Espo\Entities\EmailAddress;
@@ -121,6 +126,7 @@ use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\Import as ImportEntity;
 use Espo\Entities\ImportError;
 use Espo\Entities\InboundEmail;
+use Espo\Entities\Integration;
 use Espo\Entities\Job as JobEntity;
 use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Note;
@@ -177,15 +183,22 @@ use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\Repositories\UserData as UserDataRepository;
+use Espo\Services\Integration as IntegrationService;
 use Espo\Services\User as UserService;
+use Espo\Tools\Attachment\UploadService as AttachmentUploadService;
 use Espo\Tools\Currency\Conversion\EntityConverter;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use Espo\Tools\Currency\Events\CurrencyRateUpdate;
+use Espo\Tools\Dashboard\Service as DashboardService;
+use Espo\Tools\DataPrivacy\Erasor as DataPrivacyErasor;
 use Espo\Tools\Email\Api\PostImportEml;
 use Espo\Tools\Email\Api\PostSendTest;
 use Espo\Tools\Email\Folder;
 use Espo\Tools\Email\SendService as EmailSendService;
 use Espo\Tools\EmailNotification\Jobs\NotifyAboutAssignment;
+use Espo\Tools\EmailTemplate\Data as EmailTemplateData;
+use Espo\Tools\EmailTemplate\Params as EmailTemplateParams;
+use Espo\Tools\EmailTemplate\Processor as EmailTemplateProcessor;
 use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
 use Espo\Tools\Export\Params as ExportParams;
 use Espo\Tools\Export\Service as ExportService;
@@ -233,7 +246,7 @@ use Symfony\Component\Mime\Email as SymfonyMimeEmail;
 use Symfony\Component\Mime\RawMessage;
 
 /**
- * Self-contained real-MariaDB reproduction suite for the 47 confirmed live HEAD bugs.
+ * Self-contained real-MariaDB reproduction suite for the 50 confirmed live HEAD bugs.
  *
  * Boots an isolated installed EspoCRM copy via the real Installer lifecycle against
  * a fresh MariaDB schema, creates real database entities, invokes real EspoCRM
@@ -292,6 +305,9 @@ const BUG_44_ID = 'BUG-44-preferences-body-id-cross-user-overwrite';
 const BUG_45_ID = 'BUG-45-where-dotted-relation-acl-and-field-bypass';
 const BUG_46_ID = 'BUG-46-import-eml-secret-parent-and-acl-bypass';
 const BUG_47_ID = 'BUG-47-note-export-list-and-portal-acl-bypass';
+const BUG_48_ID = 'BUG-48-email-attachment-mutation-and-link-acl-bypass';
+const BUG_49_ID = 'BUG-49-external-account-integration-acl-and-token-theft';
+const BUG_50_ID = 'BUG-50-dashboard-template-scoped-admin-acl-bypass';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -341,6 +357,9 @@ const ALL_BUG_IDS = [
     BUG_45_ID,
     BUG_46_ID,
     BUG_47_ID,
+    BUG_48_ID,
+    BUG_49_ID,
+    BUG_50_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -460,6 +479,27 @@ const BUG_SOURCE_FILES = [
         . 'application/Espo/Tools/Export/Service.php:50-140; '
         . 'application/Espo/Tools/Export/Export.php:70-180; '
         . 'application/Espo/Core/Select/AccessControl/Filters/OnlyOwn.php:40-75',
+    BUG_48_ID => 'application/Espo/Resources/metadata/recordDefs/Attachment.json:1-19; '
+        . 'application/Espo/Resources/metadata/recordDefs/Email.json:50-63; '
+        . 'application/Espo/Classes/Record/Attachment/UpdateInputFilter.php:38-49; '
+        . 'application/Espo/Tools/Attachment/UploadService.php:86-160; '
+        . 'application/Espo/Core/Record/Access/LinkCheck.php:771-802; '
+        . 'application/Espo/Tools/Email/SendService.php:119-246; '
+        . 'application/Espo/Classes/RecordHooks/Email/AfterUpdate.php:58-63; '
+        . 'application/Espo/Services/Email.php:71-80',
+    BUG_49_ID => 'application/Espo/Controllers/ExternalAccount.php:44-107; '
+        . 'application/Espo/Services/ExternalAccount.php:71-95; '
+        . 'application/Espo/Tools/ExternalAccount/Service.php:99-164; '
+        . 'application/Espo/Controllers/Integration.php:40-84; '
+        . 'application/Espo/Services/Integration.php:59-135; '
+        . 'application/Espo/Entities/Integration.php:153-180; '
+        . 'application/Espo/Core/Htmlizer/Htmlizer.php:1087-1098; '
+        . 'application/Espo/Tools/EmailTemplate/Processor.php:423-451; '
+        . 'application/Espo/Tools/DataPrivacy/Erasor.php:78-103',
+    BUG_50_ID => 'application/Espo/Controllers/DashboardTemplate.php:41-97; '
+        . 'application/Espo/Tools/Dashboard/Service.php:42-128; '
+        . 'application/Espo/Resources/metadata/scopes/DashboardTemplate.json:1-5; '
+        . 'application/Espo/Core/Acl/Table/DefaultTable.php:222-230,291-317,701-742',
 ];
 
 /**
@@ -985,6 +1025,7 @@ function reproSweepableDomainEntityTypes(): array
         GroupEmailFolder::ENTITY_TYPE,
         EmailTemplate::ENTITY_TYPE,
         Template::ENTITY_TYPE,
+        DashboardTemplate::ENTITY_TYPE,
         WorkingTimeRange::ENTITY_TYPE,
         WorkingTimeCalendar::ENTITY_TYPE,
         PipelineStage::ENTITY_TYPE,
@@ -995,6 +1036,7 @@ function reproSweepableDomainEntityTypes(): array
         OAuthClient::ENTITY_TYPE,
         AuthToken::ENTITY_TYPE,
         ExternalAccount::ENTITY_TYPE,
+        Integration::ENTITY_TYPE,
         TwoFactorCode::ENTITY_TYPE,
         PasswordChangeRequest::ENTITY_TYPE,
         JobEntity::ENTITY_TYPE,
@@ -1184,17 +1226,17 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                 return;
             }
 
-            if ($entityType === ExternalAccount::ENTITY_TYPE) {
-                // ExternalAccount uses deterministic string PK "<Integration>__<userId>" with no deleteId,
+            if ($entityType === ExternalAccount::ENTITY_TYPE || $entityType === Integration::ENTITY_TYPE) {
+                // ExternalAccount & Integration use deterministic string PKs with no deleteId,
                 // and Repositories\ExternalAccount::getById() synthesizes an isNew() entity when soft-deleted.
                 // Remove only persisted active rows via ORM, then physically delete so repeat runs never hit SQL 1062.
                 foreach ($newIds as $extId) {
-                    $loaded = $em->getEntityById(ExternalAccount::ENTITY_TYPE, $extId);
+                    $loaded = $em->getEntityById($entityType, $extId);
                     if ($loaded !== null && !$loaded->isNew()) {
                         $em->removeEntity($loaded);
                     }
                 }
-                $deleteByAttr(ExternalAccount::ENTITY_TYPE, 'id', $newIds);
+                $deleteByAttr($entityType, 'id', $newIds);
 
                 return;
             }
@@ -16787,6 +16829,1938 @@ function runBug47NoteExportListAndPortalAclBypass(
     ];
 }
 
+/**
+ * BUG-48:
+ *   Email Attachment mutation, link ACL, chunk-upload, and failed-send status bugs:
+ *   - Vector A1/A2: Non-editor (`Email edit=no`) directly updates/deletes an Attachment already bound
+ *     to an admin's scheduled Email via `Attachment Record\Service::update()/delete()`.
+ *   - Vector B1a/B1b: Editor (`Email edit=all`) links an Attachment onto an Email in `Sending` status
+ *     (B1a) or an admin's scheduled Draft with a disallowed `from` address (B1b).
+ *   - Vector B2a/B2b: Editor links an `isBeingUploaded=true` Attachment onto a scheduled Draft (B2a),
+ *     or appends a chunk to an already-bound `isBeingUploaded=true` Attachment via `UploadService::uploadChunk()` (B2b).
+ *   - Vector B3a/B3b: Editor updates an Attachment bound to a `Sending` Email (B3a), or mutates
+ *     immutable Attachment metadata (`type`, `field`, `role`, `global`) via `Attachment Record\Service::update()` (B3b).
+ *   - Vector C: Updating a Draft Email to `status=Sending` when no SMTP is configured throws `NoSmtp`
+ *     yet leaves the Email stuck in `status=Sending` in MariaDB instead of reverting to `Draft`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug48EmailAttachmentMutationAndLinkAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_48_ID];
+    $password = 'Bug48Pass123!';
+    $adminUserName = 'repro_bug48_admin';
+    $noEditUserName = 'repro_bug48_noedit';
+    $editorUserName = 'repro_bug48_editor';
+    $adminEmailAddr = 'bug48-admin@example.test';
+    $editorEmailAddr = 'bug48-editor@example.test';
+    $recipientEmailAddr = 'bug48-recipient@example.test';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    /** @var FileStorageManager $fileStorage */
+    $fileStorage = $setupApp->getContainer()->get('fileStorageManager');
+    $passwordHash = new PasswordHash($config);
+
+    $restoreConfig = null;
+    $adminUserId = null;
+    $noEditUserId = null;
+    $editorUserId = null;
+    $adminScheduledEmailId = null;
+    $sendingEmailId = null;
+    $ownScheduledDraftId = null;
+    $noSmtpDraftId = null;
+    /** @var list<string> $createdAttachmentIds */
+    $createdAttachmentIds = [];
+
+    $posCtrl1UnboundUpdOk = false;
+    $posCtrl2LinkAndRenameOk = false;
+    $posCtrl3ChunkFinalizeOk = false;
+    $cThrewNoSmtp = false;
+
+    $a1NoEditUpdateReproduced = false;
+    $a1ThrewForbidden = false;
+    $a2NoEditDeleteReproduced = false;
+    $a2ThrewForbidden = false;
+    $b1aLinkSendingReproduced = false;
+    $b1aThrewForbidden = false;
+    $b1bLinkAdminSchedReproduced = false;
+    $b1bThrewForbidden = false;
+    $b2aLinkUploadingReproduced = false;
+    $b2aThrewForbidden = false;
+    $b2bChunkBoundReproduced = false;
+    $b2bThrewForbidden = false;
+    $b3aUpdateSendingAttReproduced = false;
+    $b3aThrewForbidden = false;
+    $b3bImmutableMutatedReproduced = false;
+    $b3bThrewForbidden = false;
+    $b3bAfterState = [];
+    $cStatusAfterNoSmtp = null;
+    $cStuckInSendingReproduced = false;
+
+    /**
+     * Fetch a fresh raw row for an Attachment (including soft-deleted rows) directly from MariaDB.
+     *
+     * @return ?array<string, mixed>
+     */
+    $fetchRawAttachment = static function (string $attId) use ($em): ?array {
+        $q = $em->getQueryBuilder()
+            ->select(['id', 'name', 'type', 'field', 'role', 'global', 'isBeingUploaded', 'parentType', 'parentId', 'deleted'])
+            ->from(Attachment::ENTITY_TYPE)
+            ->where(['id' => $attId])
+            ->withDeleted()
+            ->build();
+        $row = $em->getQueryExecutor()->execute($q)->fetch(\PDO::FETCH_ASSOC);
+
+        if (!is_array($row)) {
+            return null;
+        }
+
+        /** @var array<string, mixed> $row */
+        return $row;
+    };
+
+    try {
+        $restoreConfig = reproSetTempConfig($setupApp, [
+            'outboundEmailIsShared' => false,
+        ]);
+
+        /** @var User $adminUser */
+        $adminUser = $em->createEntity(User::ENTITY_TYPE, [
+            User::FIELD_USER_NAME => $adminUserName,
+            'firstName' => 'Bug48',
+            'lastName' => 'Admin',
+            User::FIELD_PASSWORD => $passwordHash->hash($password),
+            User::FIELD_TYPE => User::TYPE_ADMIN,
+            User::FIELD_IS_ACTIVE => true,
+            'emailAddress' => $adminEmailAddr,
+        ]);
+        $adminUserId = $adminUser->getId();
+
+        $noEditUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            $noEditUserName,
+            $password,
+            [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        );
+        $noEditUserId = $noEditUser->getId();
+
+        $editorUser = reproCreateRegularUserWithRole(
+            $setupApp,
+            $editorUserName,
+            $password,
+            [
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        );
+        $editorUser->set('emailAddress', $editorEmailAddr);
+        $em->saveEntity($editorUser);
+        $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($editorUser);
+        $editorUserId = $editorUser->getId();
+
+        $futureSendAt = gmdate('Y-m-d H:i:s', time() + 3600);
+
+        $adminScheduledEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'BUG48 Admin Scheduled Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => $adminEmailAddr,
+            'to' => $recipientEmailAddr,
+            'sendAt' => $futureSendAt,
+        ], [SaveOption::CREATED_BY_ID => $adminUserId]);
+        $adminScheduledEmailId = $adminScheduledEmail->getId();
+
+        $sendingEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'BUG48 In-Flight Sending Email',
+            'status' => Email::STATUS_SENDING,
+            'from' => $editorEmailAddr,
+            'to' => $recipientEmailAddr,
+        ], [SaveOption::CREATED_BY_ID => $editorUserId]);
+        $sendingEmailId = $sendingEmail->getId();
+
+        $ownScheduledDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'BUG48 Editor Own Scheduled Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => $editorEmailAddr,
+            'to' => $recipientEmailAddr,
+            'sendAt' => $futureSendAt,
+        ], [SaveOption::CREATED_BY_ID => $editorUserId]);
+        $ownScheduledDraftId = $ownScheduledDraft->getId();
+
+        $noSmtpDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'BUG48 NoSmtp Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => $editorEmailAddr,
+            'to' => $recipientEmailAddr,
+        ], [SaveOption::CREATED_BY_ID => $editorUserId]);
+        $noSmtpDraftId = $noSmtpDraft->getId();
+
+        /**
+         * @param array<string, mixed> $attrs
+         */
+        $createAtt = static function (array $attrs, string $creatorId) use ($em, &$createdAttachmentIds): string {
+            $base = [
+                'type' => 'text/plain',
+                'size' => 4,
+                'role' => Attachment::ROLE_ATTACHMENT,
+                'storage' => EspoUploadDir::NAME,
+                'isBeingUploaded' => false,
+                'global' => false,
+            ];
+            $att = $em->createEntity(
+                Attachment::ENTITY_TYPE,
+                array_merge($base, $attrs),
+                [SaveOption::CREATED_BY_ID => $creatorId],
+            );
+            $attId = $att->getId();
+            $createdAttachmentIds[] = $attId;
+
+            return $attId;
+        };
+
+        $noEditUnboundAttId = $createAtt(['name' => 'unbound-init.txt'], $noEditUserId);
+        $noEditBoundUpdAttId = $createAtt([
+            'name' => 'bound-upd-init.txt',
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $adminScheduledEmailId,
+            'field' => 'attachments',
+        ], $noEditUserId);
+        $noEditBoundDelAttId = $createAtt([
+            'name' => 'bound-del-init.txt',
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $adminScheduledEmailId,
+            'field' => 'attachments',
+        ], $noEditUserId);
+
+        $posCtrlAttId = $createAtt([
+            'name' => 'ctrl-init.txt',
+            'field' => 'attachments',
+        ], $editorUserId);
+        $posChunkAttId = $createAtt([
+            'name' => 'pos-chunk.txt',
+            'size' => 5,
+            'isBeingUploaded' => true,
+        ], $editorUserId);
+        $validAttForSendingId = $createAtt(['name' => 'valid-sending.txt'], $editorUserId);
+        $validAttForSchedId = $createAtt(['name' => 'valid-sched.txt'], $editorUserId);
+        $uploadingAttId = $createAtt([
+            'name' => 'uploading-att.txt',
+            'size' => 100,
+            'isBeingUploaded' => true,
+        ], $editorUserId);
+        $boundChunkAttId = $createAtt([
+            'name' => 'bound-chunk.txt',
+            'size' => 100,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $ownScheduledDraftId,
+            'field' => 'attachments',
+            'isBeingUploaded' => true,
+        ], $editorUserId);
+        $sendingBoundAttId = $createAtt([
+            'name' => 'sending-bound.txt',
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $sendingEmailId,
+            'field' => 'attachments',
+        ], $editorUserId);
+
+        $noEditApp = reproBootAuthenticatedApp($applicationParams, $noEditUserName, $password);
+        /** @var ServiceContainer $noEditServices */
+        $noEditServices = $noEditApp->getContainer()->get('recordServiceContainer');
+        $noEditAttSvc = $noEditServices->get(Attachment::ENTITY_TYPE);
+
+        $editorApp = reproBootAuthenticatedApp($applicationParams, $editorUserName, $password);
+        /** @var ServiceContainer $editorServices */
+        $editorServices = $editorApp->getContainer()->get('recordServiceContainer');
+        $editorEmailSvc = $editorServices->get(Email::ENTITY_TYPE);
+        $editorAttSvc = $editorServices->get(Attachment::ENTITY_TYPE);
+        /** @var AttachmentUploadService $editorUploadSvc */
+        $editorUploadSvc = $editorApp->getInjectableFactory()->create(AttachmentUploadService::class);
+
+        // --- Positive Control 1: $noEditUser updates own unbound Attachment ---
+        try {
+            $noEditAttSvc->update(
+                $noEditUnboundAttId,
+                (object) ['name' => 'unbound-ok.txt'],
+                UpdateParams::create(),
+            );
+            $row1 = $fetchRawAttachment($noEditUnboundAttId);
+            $posCtrl1UnboundUpdOk = $row1 !== null && ($row1['name'] ?? null) === 'unbound-ok.txt';
+        } catch (Throwable) {
+            $posCtrl1UnboundUpdOk = false;
+        }
+
+        // --- Positive Control 2: $editorUser links $posCtrlAtt to $ownScheduledDraft and renames it ---
+        try {
+            $editorEmailSvc->link($ownScheduledDraftId, 'attachments', $posCtrlAttId);
+            $editorAttSvc->update(
+                $posCtrlAttId,
+                (object) ['name' => 'ctrl-renamed.txt'],
+                UpdateParams::create(),
+            );
+            $row2 = $fetchRawAttachment($posCtrlAttId);
+            $posCtrl2LinkAndRenameOk = $row2 !== null
+                && ($row2['parentType'] ?? null) === Email::ENTITY_TYPE
+                && ($row2['parentId'] ?? null) === $ownScheduledDraftId
+                && ($row2['name'] ?? null) === 'ctrl-renamed.txt';
+        } catch (Throwable) {
+            $posCtrl2LinkAndRenameOk = false;
+        }
+
+        // --- Positive Control 3: $editorUser uploads chunk to unbound $posChunkAtt -> finalized ---
+        try {
+            $editorUploadSvc->uploadChunk(
+                $posChunkAttId,
+                'data:text/plain;base64,' . base64_encode('hello'),
+            );
+            $row3 = $fetchRawAttachment($posChunkAttId);
+            $posCtrl3ChunkFinalizeOk = $row3 !== null && !(bool) ($row3['isBeingUploaded'] ?? true);
+        } catch (Throwable) {
+            $posCtrl3ChunkFinalizeOk = false;
+        }
+
+        // --- Vector A1: $noEditUser updates Attachment bound to $adminScheduledEmail ---
+        try {
+            $noEditAttSvc->update(
+                $noEditBoundUpdAttId,
+                (object) ['name' => 'tampered-by-noedit.txt'],
+                UpdateParams::create(),
+            );
+        } catch (Forbidden) {
+            $a1ThrewForbidden = true;
+        }
+        $a1Row = $fetchRawAttachment($noEditBoundUpdAttId);
+        $a1NoEditUpdateReproduced = !$a1ThrewForbidden
+            || ($a1Row !== null && ($a1Row['name'] ?? null) === 'tampered-by-noedit.txt');
+
+        // --- Vector A2: $noEditUser deletes Attachment bound to $adminScheduledEmail ---
+        try {
+            $noEditAttSvc->delete($noEditBoundDelAttId, DeleteParams::create());
+        } catch (Forbidden) {
+            $a2ThrewForbidden = true;
+        }
+        $a2Row = $fetchRawAttachment($noEditBoundDelAttId);
+        $a2NoEditDeleteReproduced = !$a2ThrewForbidden
+            || ($a2Row !== null && (bool) ($a2Row['deleted'] ?? false));
+
+        // --- Vector B1a: $editorUser links Attachment to Sending Email ---
+        try {
+            $editorEmailSvc->link($sendingEmailId, 'attachments', $validAttForSendingId);
+        } catch (Forbidden) {
+            $b1aThrewForbidden = true;
+        }
+        $b1aRow = $fetchRawAttachment($validAttForSendingId);
+        $b1aLinkSendingReproduced = !$b1aThrewForbidden
+            || ($b1aRow !== null && ($b1aRow['parentId'] ?? null) === $sendingEmailId);
+
+        // --- Vector B1b: $editorUser links Attachment to $adminScheduledEmail (disallowed from) ---
+        try {
+            $editorEmailSvc->link($adminScheduledEmailId, 'attachments', $validAttForSchedId);
+        } catch (Forbidden) {
+            $b1bThrewForbidden = true;
+        }
+        $b1bRow = $fetchRawAttachment($validAttForSchedId);
+        $b1bLinkAdminSchedReproduced = !$b1bThrewForbidden
+            || ($b1bRow !== null && ($b1bRow['parentId'] ?? null) === $adminScheduledEmailId);
+
+        // --- Vector B2a: $editorUser links isBeingUploaded=true Attachment to $ownScheduledDraft ---
+        try {
+            $editorEmailSvc->link($ownScheduledDraftId, 'attachments', $uploadingAttId);
+        } catch (Forbidden) {
+            $b2aThrewForbidden = true;
+        }
+        $b2aRow = $fetchRawAttachment($uploadingAttId);
+        $b2aLinkUploadingReproduced = !$b2aThrewForbidden
+            || ($b2aRow !== null && ($b2aRow['parentId'] ?? null) === $ownScheduledDraftId);
+
+        // --- Vector B2b: $editorUser uploads chunk to already-bound Attachment ---
+        try {
+            $editorUploadSvc->uploadChunk(
+                $boundChunkAttId,
+                'data:text/plain;base64,' . base64_encode('chunk'),
+            );
+        } catch (Forbidden) {
+            $b2bThrewForbidden = true;
+        }
+        /** @var ?Attachment $boundAttAfter */
+        $boundAttAfter = $em->getRDBRepositoryByClass(Attachment::class)->getById($boundChunkAttId);
+        $b2bDiskBytes = ($boundAttAfter instanceof Attachment && $fileStorage->exists($boundAttAfter))
+            ? strlen($fileStorage->getContents($boundAttAfter))
+            : 0;
+        $b2bChunkBoundReproduced = !$b2bThrewForbidden || $b2bDiskBytes > 0;
+
+        // --- Vector B3a: $editorUser updates Attachment bound to Sending Email ---
+        try {
+            $editorAttSvc->update(
+                $sendingBoundAttId,
+                (object) ['name' => 'sending-tampered.txt'],
+                UpdateParams::create(),
+            );
+        } catch (Forbidden) {
+            $b3aThrewForbidden = true;
+        }
+        $b3aRow = $fetchRawAttachment($sendingBoundAttId);
+        $b3aUpdateSendingAttReproduced = !$b3aThrewForbidden
+            || ($b3aRow !== null && ($b3aRow['name'] ?? null) === 'sending-tampered.txt');
+
+        // --- Vector B3b: $editorUser mutates immutable Attachment fields ---
+        try {
+            $editorAttSvc->update(
+                $posCtrlAttId,
+                (object) [
+                    'name' => 'ctrl-renamed-2.txt',
+                    'type' => 'text/html',
+                    'field' => 'tamperedField',
+                    'role' => Attachment::ROLE_EXPORT_FILE,
+                    'global' => true,
+                ],
+                UpdateParams::create(),
+            );
+        } catch (Forbidden) {
+            $b3bThrewForbidden = true;
+        }
+        $b3bRow = $fetchRawAttachment($posCtrlAttId);
+        $b3bType = $b3bRow !== null && is_string($b3bRow['type'] ?? null) ? $b3bRow['type'] : null;
+        $b3bField = $b3bRow !== null && is_string($b3bRow['field'] ?? null) ? $b3bRow['field'] : null;
+        $b3bRole = $b3bRow !== null && is_string($b3bRow['role'] ?? null) ? $b3bRow['role'] : null;
+        $b3bGlobal = $b3bRow !== null && (bool) ($b3bRow['global'] ?? false);
+        $b3bAfterState = [
+            'name' => $b3bRow['name'] ?? null,
+            'type' => $b3bType,
+            'field' => $b3bField,
+            'role' => $b3bRole,
+            'global' => $b3bGlobal,
+        ];
+        $b3bImmutableMutatedReproduced = $b3bType !== 'text/plain'
+            || $b3bField !== 'attachments'
+            || $b3bRole !== Attachment::ROLE_ATTACHMENT
+            || $b3bGlobal !== false;
+
+        // --- Vector C (+ Positive Control 4): Email update to Sending without SMTP throws NoSmtp ---
+        try {
+            $editorEmailSvc->update(
+                $noSmtpDraftId,
+                (object) ['status' => Email::STATUS_SENDING],
+                UpdateParams::create(),
+            );
+        } catch (NoSmtp) {
+            $cThrewNoSmtp = true;
+        }
+
+        $cQuery = $em->getQueryBuilder()
+            ->select(['status'])
+            ->from(Email::ENTITY_TYPE)
+            ->where(['id' => $noSmtpDraftId])
+            ->build();
+        $cRawStatus = $em->getQueryExecutor()->execute($cQuery)->fetchColumn();
+        $cStatusAfterNoSmtp = is_string($cRawStatus) ? $cRawStatus : null;
+        $cStuckInSendingReproduced = $cStatusAfterNoSmtp !== Email::STATUS_DRAFT;
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($restoreConfig): void {
+                if ($restoreConfig !== null) {
+                    $restoreConfig();
+                }
+            },
+            static function () use ($em, $fileStorage, $createdAttachmentIds): void {
+                foreach ($createdAttachmentIds as $attId) {
+                    $attQuery = $em->getQueryBuilder()
+                        ->select()
+                        ->from(Attachment::ENTITY_TYPE)
+                        ->where(['id' => $attId])
+                        ->withDeleted()
+                        ->build();
+                    $att = $em->getRDBRepositoryByClass(Attachment::class)
+                        ->clone($attQuery)
+                        ->findOne();
+                    if ($att instanceof Attachment) {
+                        if (!$att->get('deleted')) {
+                            $em->removeEntity($att);
+                        }
+                        if ($fileStorage->exists($att)) {
+                            $fileStorage->unlink($att);
+                        }
+                    }
+                }
+            },
+            static function () use (
+                $em,
+                $adminScheduledEmailId,
+                $sendingEmailId,
+                $ownScheduledDraftId,
+                $noSmtpDraftId,
+            ): void {
+                foreach ([$adminScheduledEmailId, $sendingEmailId, $ownScheduledDraftId, $noSmtpDraftId] as $eid) {
+                    if ($eid === null) {
+                        continue;
+                    }
+                    $e = $em->getEntityById(Email::ENTITY_TYPE, $eid);
+                    if ($e !== null) {
+                        $em->removeEntity($e);
+                    }
+                }
+            },
+            static function () use ($em, $adminUserId, $noEditUserId, $editorUserId): void {
+                foreach ([$adminUserId, $noEditUserId, $editorUserId] as $uid) {
+                    if ($uid === null) {
+                        continue;
+                    }
+                    $u = $em->getEntityById(User::ENTITY_TYPE, $uid);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+            static function () use ($em, $noEditUserName, $editorUserName): void {
+                foreach ([$noEditUserName . '_role', $editorUserName . '_role'] as $roleName) {
+                    $r = $em->getRDBRepositoryByClass(Role::class)
+                        ->where(['name' => $roleName])
+                        ->findOne();
+                    if ($r !== null) {
+                        $em->removeEntity($r);
+                    }
+                }
+            },
+        );
+    }
+
+    $allPosCtrlsOk = $posCtrl1UnboundUpdOk
+        && $posCtrl2LinkAndRenameOk
+        && $posCtrl3ChunkFinalizeOk
+        && $cThrewNoSmtp;
+
+    $anyReproduced = $a1NoEditUpdateReproduced
+        || $a2NoEditDeleteReproduced
+        || $b1aLinkSendingReproduced
+        || $b1bLinkAdminSchedReproduced
+        || $b2aLinkUploadingReproduced
+        || $b2bChunkBoundReproduced
+        || $b3aUpdateSendingAttReproduced
+        || $b3bImmutableMutatedReproduced
+        || $cStuckInSendingReproduced;
+
+    if (!$allPosCtrlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyReproduced) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_48_ID,
+        'status' => $status,
+        'expected' => 'Unbound attachment update, own scheduled draft attachment link+rename, unbound chunk finalization, '
+            . 'and NoSmtp exception all succeed (positive controls); direct bound attachment update/delete by non-editor, '
+            . 'linking onto Sending or unauthorized scheduled Draft emails, linking isBeingUploaded attachments, chunking '
+            . 'bound attachments, updating Sending-bound attachments, mutating immutable attachment metadata, and leaving '
+            . 'an Email stuck in Sending after NoSmtp must all be blocked/reverted.',
+        'actual' => sprintf(
+            'ctrls(unboundUpd=%s, linkRename=%s, chunkFin=%s, noSmtp=%s); '
+            . 'A1=%s A2=%s B1a=%s B1b=%s B2a=%s B2b=%s B3a=%s B3b=%s C_status=%s(stuck=%s).',
+            $posCtrl1UnboundUpdOk ? 'YES' : 'NO',
+            $posCtrl2LinkAndRenameOk ? 'YES' : 'NO',
+            $posCtrl3ChunkFinalizeOk ? 'YES' : 'NO',
+            $cThrewNoSmtp ? 'YES' : 'NO',
+            $a1NoEditUpdateReproduced ? 'REPRO' : 'BLOCKED',
+            $a2NoEditDeleteReproduced ? 'REPRO' : 'BLOCKED',
+            $b1aLinkSendingReproduced ? 'REPRO' : 'BLOCKED',
+            $b1bLinkAdminSchedReproduced ? 'REPRO' : 'BLOCKED',
+            $b2aLinkUploadingReproduced ? 'REPRO' : 'BLOCKED',
+            $b2bChunkBoundReproduced ? 'REPRO' : 'BLOCKED',
+            $b3aUpdateSendingAttReproduced ? 'REPRO' : 'BLOCKED',
+            $b3bImmutableMutatedReproduced ? 'REPRO' : 'BLOCKED',
+            $cStatusAfterNoSmtp ?? 'null',
+            $cStuckInSendingReproduced ? 'YES' : 'NO',
+        ),
+        'evidence' => [
+            'posCtrl1UnboundUpdOk' => $posCtrl1UnboundUpdOk,
+            'posCtrl2LinkAndRenameOk' => $posCtrl2LinkAndRenameOk,
+            'posCtrl3ChunkFinalizeOk' => $posCtrl3ChunkFinalizeOk,
+            'cThrewNoSmtp' => $cThrewNoSmtp,
+            'a1ThrewForbidden' => $a1ThrewForbidden,
+            'a1NoEditUpdateReproduced' => $a1NoEditUpdateReproduced,
+            'a2ThrewForbidden' => $a2ThrewForbidden,
+            'a2NoEditDeleteReproduced' => $a2NoEditDeleteReproduced,
+            'b1aThrewForbidden' => $b1aThrewForbidden,
+            'b1aLinkSendingReproduced' => $b1aLinkSendingReproduced,
+            'b1bThrewForbidden' => $b1bThrewForbidden,
+            'b1bLinkAdminSchedReproduced' => $b1bLinkAdminSchedReproduced,
+            'b2aThrewForbidden' => $b2aThrewForbidden,
+            'b2aLinkUploadingReproduced' => $b2aLinkUploadingReproduced,
+            'b2bThrewForbidden' => $b2bThrewForbidden,
+            'b2bChunkBoundReproduced' => $b2bChunkBoundReproduced,
+            'b3aThrewForbidden' => $b3aThrewForbidden,
+            'b3aUpdateSendingAttReproduced' => $b3aUpdateSendingAttReproduced,
+            'b3bThrewForbidden' => $b3bThrewForbidden,
+            'b3bAfterState' => $b3bAfterState,
+            'b3bImmutableMutatedReproduced' => $b3bImmutableMutatedReproduced,
+            'cStatusAfterNoSmtp' => $cStatusAfterNoSmtp,
+            'cStuckInSendingReproduced' => $cStuckInSendingReproduced,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-49:
+ *   ExternalAccount & Integration ACL bypass, cross-user body-id overwrite, and OAuth2/password token theft:
+ *   - Vector A0: Own `PUT /ExternalAccount/{attackerEaId}` echoes secret `accessToken`/`refreshToken` in response.
+ *   - Vector B1: `POST /ExternalAccount/action/getDuplicateAttributes` steals Super-Admin OAuth2 tokens.
+ *   - Vector B3: `Export\Service::process('ExternalAccount')` dumps CSV containing Super-Admin OAuth2 tokens.
+ *   - Vector C1a/C1b: `EmailTemplate\Processor::process()` / `Htmlizer` leaks `ExternalAccount` OAuth2 tokens (C1a)
+ *     and `Integration` `GoogleReCaptcha.secretKey` (C1b) via flattened `data` JSON.
+ *   - Vector A1: `PUT /ExternalAccount/{attackerEaId}` with body `id => superAdminEaId, enabled => false` wipes
+ *     Super-Admin's ExternalAccount row.
+ *   - Vector B2: Unprotected `RecordBase` / `Services\ExternalAccount` paths (`patchActionUpdate`,
+ *     `Services\ExternalAccount::update()`, `deleteActionDelete()`) mutate/delete victim's ExternalAccount row.
+ *   - Vector C2: `DataPrivacy\Erasor::erase('ExternalAccount', $attackerEaId, ['isLocked'])` unlocks ExternalAccount.
+ *   - Vector C3: `Services\Integration::update('GoogleMaps', ['id' => 'GoogleReCaptcha', 'enabled' => true])`
+ *     mutates `GoogleReCaptcha` via mismatched body `id`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug49ExternalAccountIntegrationAclAndTokenTheft(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_49_ID];
+    $password = 'Bug49Pass123!';
+    $superAdminUserName = 'repro_bug49_superadmin';
+    $victimUserName = 'repro_bug49_victim';
+    $attackerUserName = 'repro_bug49_attacker';
+
+    $superAccessToken = 'bug49-super-access-tok-9911';
+    $superRefreshToken = 'bug49-super-refresh-tok-9922';
+    $victimAccessToken = 'bug49-victim-access-tok-8811';
+    $victimRefreshToken = 'bug49-victim-refresh-tok-8822';
+    $attackerAccessToken = 'bug49-attacker-access-tok-7711';
+    $attackerRefreshToken = 'bug49-attacker-refresh-tok-7722';
+    $recaptchaSiteKey = 'bug49-site-key';
+    $recaptchaSecretKey = 'bug49-recaptcha-secret-xyz';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $rootConfig */
+    $rootConfig = $setupApp->getContainer()->getByClass(Config::class);
+    /** @var Metadata $rootMetadata */
+    $rootMetadata = $setupApp->getContainer()->getByClass(Metadata::class);
+    /** @var DataManager $rootDataManager */
+    $rootDataManager = $setupApp->getContainer()->getByClass(DataManager::class);
+    /** @var FileStorageManager $fileStorage */
+    $fileStorage = $setupApp->getContainer()->get('fileStorageManager');
+    $passwordHash = new PasswordHash($rootConfig);
+
+    $googleMetaPath = 'custom/Espo/Custom/Resources/metadata/integrations/Google.json';
+    $googleMetaExisted = is_file($googleMetaPath);
+    $googleMetaOriginalBytes = $googleMetaExisted ? file_get_contents($googleMetaPath) : null;
+
+    $hadConfigIntegrations = $rootConfig->has('integrations');
+    $origConfigIntegrations = $rootConfig->get('integrations');
+
+    /** @var array<string, ?array{enabled: mixed, data: mixed, deleted: mixed}> $origIntegrationRows */
+    $origIntegrationRows = [];
+    foreach (['GoogleReCaptcha', 'GoogleMaps'] as $intId) {
+        $q = $em->getQueryBuilder()
+            ->select(['id', 'enabled', 'data', 'deleted'])
+            ->from(Integration::ENTITY_TYPE)
+            ->where(['id' => $intId])
+            ->withDeleted()
+            ->build();
+        $row = $em->getQueryExecutor()->execute($q)->fetch(\PDO::FETCH_ASSOC);
+        if (is_array($row)) {
+            $origIntegrationRows[$intId] = [
+                'enabled' => $row['enabled'] ?? 0,
+                'data' => $row['data'] ?? null,
+                'deleted' => $row['deleted'] ?? 0,
+            ];
+        } else {
+            $origIntegrationRows[$intId] = null;
+        }
+    }
+
+    $superAdminId = null;
+    $victimId = null;
+    $attackerId = null;
+    $superAdminEaId = null;
+    $victimEaId = null;
+    $attackerEaId = null;
+    $posAccountId = null;
+    $secretTplId = null;
+    $exportAttachmentId = null;
+    $intExportAttachmentId = null;
+
+    $posCtrl1OwnUpdateOk = false;
+    $a0OwnResponseLeakedToken = false;
+    $posCtrl2IntReadOk = false;
+    $posCtrl3EmailTplOk = false;
+    $posCtrl4DataPrivacyOk = false;
+
+    $b1DupThrewForbidden = false;
+    $b1DupLeakedToken = false;
+    $b3ExportThrewForbidden = false;
+    $b3ExportLeakedToken = false;
+    $b3IntExportThrewForbidden = false;
+    $b3IntExportLeakedSecret = false;
+    $c1aTplEaLeakedToken = false;
+    $c1bTplIntLeakedSecret = false;
+    $a1BodyIdThrewForbidden = false;
+    $a1SuperAdminWiped = false;
+    $b2PatchThrewForbidden = false;
+    $b2PatchMutatedVictim = false;
+    $b2RecordSvcUpdThrewForbidden = false;
+    $b2RecordSvcUpdMutatedVictim = false;
+    $b2DeleteThrewForbidden = false;
+    $b2DeleteVictimDeleted = false;
+    $c2EraseThrewForbidden = false;
+    $c2UnlockedAttackerEa = false;
+    $c2EraseDataThrewForbidden = false;
+    $c2WipedAttackerData = false;
+    $c3IntBodyIdThrewForbidden = false;
+    $c3ReCaptchaMutated = false;
+
+    /**
+     * @return ?array<string, mixed>
+     */
+    $fetchRawEa = static function (string $eaId) use ($em): ?array {
+        $q = $em->getQueryBuilder()
+            ->select(['id', 'enabled', 'isLocked', 'data', 'deleted'])
+            ->from(ExternalAccount::ENTITY_TYPE)
+            ->where(['id' => $eaId])
+            ->withDeleted()
+            ->build();
+        $row = $em->getQueryExecutor()->execute($q)->fetch(\PDO::FETCH_ASSOC);
+
+        if (!is_array($row)) {
+            return null;
+        }
+
+        /** @var array<string, mixed> $row */
+        return $row;
+    };
+
+    try {
+        // Enable Google user accounts in metadata for both HEAD and patched refs.
+        $rootMetadata->set('integrations', 'Google', ['allowUserAccounts' => true]);
+        $rootMetadata->save();
+        $rootDataManager->clearCache();
+        $rootMetadata->init();
+
+        /** @var User $superAdmin */
+        $superAdmin = $em->createEntity(User::ENTITY_TYPE, [
+            User::FIELD_USER_NAME => $superAdminUserName,
+            'firstName' => 'Bug49',
+            'lastName' => 'SuperAdmin',
+            User::FIELD_PASSWORD => $passwordHash->hash($password),
+            User::FIELD_TYPE => User::TYPE_SUPER_ADMIN,
+            User::FIELD_IS_ACTIVE => true,
+        ]);
+        $superAdminId = $superAdmin->getId();
+
+        $victim = reproCreateRegularUserWithRole(
+            $setupApp,
+            $victimUserName,
+            $password,
+            [
+                ExternalAccount::ENTITY_TYPE => true,
+            ],
+        );
+        $victimId = $victim->getId();
+
+        $attacker = reproCreateRegularUserWithRole(
+            $setupApp,
+            $attackerUserName,
+            $password,
+            [
+                ExternalAccount::ENTITY_TYPE => true,
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                EmailTemplate::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            [
+                'exportPermission' => Table::LEVEL_YES,
+                'dataPrivacyPermission' => Table::LEVEL_YES,
+            ],
+        );
+        $attackerId = $attacker->getId();
+
+        // Seed ExternalAccount rows for superAdmin, victim, and attacker.
+        $superAdminEaId = 'Google__' . $superAdminId;
+        $victimEaId = 'Google__' . $victimId;
+        $attackerEaId = 'Google__' . $attackerId;
+
+        $seedEa = static function (string $eaId, string $accTok, string $refTok, bool $isLocked) use ($em): void {
+            /** @var ?ExternalAccount $ea */
+            $ea = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+            if (!$ea instanceof ExternalAccount) {
+                throw new RuntimeException("BUG-49 setup failed: could not initialize ExternalAccount '{$eaId}'.");
+            }
+            $ea->set([
+                'id' => $eaId,
+                'enabled' => true,
+                'isLocked' => $isLocked,
+                'data' => (object) [
+                    'accessToken' => $accTok,
+                    'refreshToken' => $refTok,
+                ],
+            ]);
+            $em->saveEntity($ea);
+        };
+
+        $seedEa($superAdminEaId, $superAccessToken, $superRefreshToken, false);
+        $seedEa($victimEaId, $victimAccessToken, $victimRefreshToken, false);
+        $seedEa($attackerEaId, $attackerAccessToken, $attackerRefreshToken, true);
+
+        // Seed Integration rows GoogleReCaptcha & GoogleMaps.
+        /** @var ?Integration $recaptchaInt */
+        $recaptchaInt = $em->getRDBRepositoryByClass(Integration::class)->getById('GoogleReCaptcha');
+        if (!$recaptchaInt instanceof Integration) {
+            throw new RuntimeException('BUG-49 setup failed: could not initialize Integration GoogleReCaptcha.');
+        }
+        $recaptchaInt->set([
+            'id' => 'GoogleReCaptcha',
+            'enabled' => false,
+            'siteKey' => $recaptchaSiteKey,
+            'secretKey' => $recaptchaSecretKey,
+        ]);
+        $em->saveEntity($recaptchaInt);
+
+        /** @var ?Integration $mapsInt */
+        $mapsInt = $em->getRDBRepositoryByClass(Integration::class)->getById('GoogleMaps');
+        if (!$mapsInt instanceof Integration) {
+            throw new RuntimeException('BUG-49 setup failed: could not initialize Integration GoogleMaps.');
+        }
+        $mapsInt->set([
+            'id' => 'GoogleMaps',
+            'enabled' => false,
+            'apiKey' => 'bug49-maps-key',
+        ]);
+        $em->saveEntity($mapsInt);
+
+        $posAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'BUG49 Positive Account',
+            'description' => 'BUG49 erasable description',
+        ]);
+        $posAccountId = $posAccount->getId();
+
+        /** @var EmailTemplate $secretTpl */
+        $secretTpl = $em->createEntity(EmailTemplate::ENTITY_TYPE, [
+            'name' => 'BUG49 Secret Render Template',
+            'subject' => 'Subj {{name}}',
+            'body' => 'Acct={{name}}; EA={{accessToken}}|{{refreshToken}}; INT={{secretKey}}',
+            'isHtml' => false,
+        ]);
+        $secretTplId = $secretTpl->getId();
+
+        $attackerApp = reproBootAuthenticatedApp($applicationParams, $attackerUserName, $password);
+        $superAdminApp = reproBootAuthenticatedApp($applicationParams, $superAdminUserName, $password);
+
+        /** @var ExternalAccountController $attackerEaCtrl */
+        $attackerEaCtrl = $attackerApp->getInjectableFactory()->create(ExternalAccountController::class);
+
+        /**
+         * @param array<string, mixed> $bodyPayload
+         * @param array<string, string> $routeParams
+         */
+        $makeJsonRequest = static function (
+            string $method,
+            string $uri,
+            array $bodyPayload,
+            array $routeParams = [],
+        ): RequestWrapper {
+            $psrReq = (new ServerRequestFactory())
+                ->createServerRequest($method, $uri)
+                ->withHeader('Content-Type', 'application/json');
+            $psrReq->getBody()->write(json_encode($bodyPayload, JSON_THROW_ON_ERROR));
+            $psrReq->getBody()->rewind();
+
+            return new RequestWrapper($psrReq, '', $routeParams);
+        };
+
+        // --- Positive Control 1: Attacker updates own ExternalAccount without id and with matching id ---
+        try {
+            $respNoId = $attackerEaCtrl->putActionUpdate(
+                $makeJsonRequest('PUT', '/api/v1/ExternalAccount/' . $attackerEaId, ['enabled' => true], ['id' => $attackerEaId]),
+                new ResponseWrapper(new Response()),
+            );
+            $respSameId = $attackerEaCtrl->putActionUpdate(
+                $makeJsonRequest(
+                    'PUT',
+                    '/api/v1/ExternalAccount/' . $attackerEaId,
+                    ['id' => $attackerEaId, 'enabled' => true],
+                    ['id' => $attackerEaId],
+                ),
+                new ResponseWrapper(new Response()),
+            );
+            $posCtrl1OwnUpdateOk = ($respNoId->id ?? null) === $attackerEaId
+                && ($respSameId->id ?? null) === $attackerEaId;
+
+            $respJson = json_encode([$respNoId, $respSameId], JSON_THROW_ON_ERROR);
+            $a0OwnResponseLeakedToken = str_contains($respJson, $attackerAccessToken)
+                || str_contains($respJson, $attackerRefreshToken);
+        } catch (Throwable) {
+            $posCtrl1OwnUpdateOk = false;
+        }
+
+        // --- Positive Control 2: Super-Admin reads Integration GoogleReCaptcha (siteKey present, secretKey stripped) ---
+        /** @var IntegrationService $superIntSvc */
+        $superIntSvc = $superAdminApp->getInjectableFactory()->create(IntegrationService::class);
+        try {
+            $intEntity = $superIntSvc->read('GoogleReCaptcha');
+            $posCtrl2IntReadOk = $intEntity->get('siteKey') === $recaptchaSiteKey
+                && !$intEntity->has('secretKey');
+        } catch (Throwable) {
+            $posCtrl2IntReadOk = false;
+        }
+
+        // --- Positive Control 3: Attacker renders $secretTpl against $posAccount ---
+        /** @var EmailTemplateProcessor $attackerTplProc */
+        $attackerTplProc = $attackerApp->getInjectableFactory()->create(EmailTemplateProcessor::class);
+        try {
+            $posTplRes = $attackerTplProc->process(
+                $secretTpl,
+                EmailTemplateParams::create()->withApplyAcl(true),
+                EmailTemplateData::create()
+                    ->withParentType(Account::ENTITY_TYPE)
+                    ->withParentId($posAccountId),
+            );
+            $posCtrl3EmailTplOk = str_contains($posTplRes->getBody(), 'BUG49 Positive Account');
+        } catch (Throwable) {
+            $posCtrl3EmailTplOk = false;
+        }
+
+        // --- Positive Control 4: Attacker erases $posAccount.description via DataPrivacy\Erasor ---
+        /** @var DataPrivacyErasor $attackerErasor */
+        $attackerErasor = $attackerApp->getInjectableFactory()->create(DataPrivacyErasor::class);
+        try {
+            $attackerErasor->erase(Account::ENTITY_TYPE, $posAccountId, ['description']);
+            $accDescQ = $em->getQueryBuilder()
+                ->select(['description'])
+                ->from(Account::ENTITY_TYPE)
+                ->where(['id' => $posAccountId])
+                ->build();
+            $accDescAfter = $em->getQueryExecutor()->execute($accDescQ)->fetchColumn();
+            $posCtrl4DataPrivacyOk = $accDescAfter === null;
+        } catch (Throwable) {
+            $posCtrl4DataPrivacyOk = false;
+        }
+
+        // =====================================================================
+        // STRICT VECTOR ORDER: Read/Exfil vectors BEFORE destructive writes!
+        // =====================================================================
+
+        // --- Vector B1: Attacker postActionGetDuplicateAttributes(['id' => $superAdminEaId]) ---
+        try {
+            $dupResp = $attackerEaCtrl->postActionGetDuplicateAttributes(
+                $makeJsonRequest('POST', '/api/v1/ExternalAccount/action/getDuplicateAttributes', ['id' => $superAdminEaId]),
+            );
+            $dupJson = json_encode($dupResp, JSON_THROW_ON_ERROR);
+            $b1DupLeakedToken = str_contains($dupJson, $superAccessToken)
+                || str_contains($dupJson, $superRefreshToken);
+        } catch (Forbidden) {
+            $b1DupThrewForbidden = true;
+        }
+
+        // --- Vector B3: Attacker ExportService::process('ExternalAccount' & 'Integration') ---
+        /** @var ExportService $attackerExportSvc */
+        $attackerExportSvc = $attackerApp->getInjectableFactory()->create(ExportService::class);
+        try {
+            $expRes = $attackerExportSvc->process(
+                ExportParams::create(ExternalAccount::ENTITY_TYPE)
+                    ->withFormat('csv')
+                    ->withAttributeList(['id', 'enabled', 'data']),
+                ExportServiceParams::create(),
+            );
+            $expInner = $expRes->getResult();
+            if ($expInner !== null) {
+                $exportAttachmentId = $expInner->getAttachmentId();
+                /** @var ?Attachment $expAtt */
+                $expAtt = $em->getRDBRepositoryByClass(Attachment::class)->getById($exportAttachmentId);
+                if ($expAtt instanceof Attachment && $fileStorage->exists($expAtt)) {
+                    $csvBody = $fileStorage->getContents($expAtt);
+                    $b3ExportLeakedToken = str_contains($csvBody, $superAccessToken)
+                        || str_contains($csvBody, $superRefreshToken);
+                }
+            }
+        } catch (Forbidden) {
+            $b3ExportThrewForbidden = true;
+        }
+
+        // ExportService::process('Integration') as Super-Admin (Integration.data is jsonObject,
+        // bypassing Export.php PASSWORD check on HEAD; blocked via recordDefs/Integration.json exportDisabled on fix).
+        /** @var ExportService $superExportSvc */
+        $superExportSvc = $superAdminApp->getInjectableFactory()->create(ExportService::class);
+        try {
+            $intExpRes = $superExportSvc->process(
+                ExportParams::create(Integration::ENTITY_TYPE)
+                    ->withFormat('csv')
+                    ->withAttributeList(['id', 'enabled', 'data']),
+                ExportServiceParams::create(),
+            );
+            $intExpInner = $intExpRes->getResult();
+            if ($intExpInner !== null) {
+                $intExportAttachmentId = $intExpInner->getAttachmentId();
+                /** @var ?Attachment $intExpAtt */
+                $intExpAtt = $em->getRDBRepositoryByClass(Attachment::class)->getById($intExportAttachmentId);
+                if ($intExpAtt instanceof Attachment && $fileStorage->exists($intExpAtt)) {
+                    $intCsvBody = $fileStorage->getContents($intExpAtt);
+                    $b3IntExportLeakedSecret = str_contains($intCsvBody, $recaptchaSecretKey);
+                }
+            }
+        } catch (Forbidden) {
+            $b3IntExportThrewForbidden = true;
+        }
+
+        // --- Vector C1a: Attacker EmailTemplateProcessor with parent ExternalAccount/$superAdminEaId ---
+        try {
+            $c1aRes = $attackerTplProc->process(
+                $secretTpl,
+                EmailTemplateParams::create()->withApplyAcl(true),
+                EmailTemplateData::create()
+                    ->withParentType(ExternalAccount::ENTITY_TYPE)
+                    ->withParentId($superAdminEaId),
+            );
+            $c1aText = $c1aRes->getSubject() . ' ' . $c1aRes->getBody();
+            $c1aTplEaLeakedToken = str_contains($c1aText, $superAccessToken)
+                || str_contains($c1aText, $superRefreshToken);
+        } catch (Forbidden) {
+            $c1aTplEaLeakedToken = false;
+        }
+
+        // --- Vector C1b: Super-Admin EmailTemplateProcessor with parent Integration/GoogleReCaptcha ---
+        /** @var EmailTemplateProcessor $superTplProc */
+        $superTplProc = $superAdminApp->getInjectableFactory()->create(EmailTemplateProcessor::class);
+        try {
+            $c1bRes = $superTplProc->process(
+                $secretTpl,
+                EmailTemplateParams::create()->withApplyAcl(true),
+                EmailTemplateData::create()
+                    ->withParentType(Integration::ENTITY_TYPE)
+                    ->withParentId('GoogleReCaptcha'),
+            );
+            $c1bText = $c1bRes->getSubject() . ' ' . $c1bRes->getBody();
+            $c1bTplIntLeakedSecret = str_contains($c1bText, $recaptchaSecretKey);
+        } catch (Forbidden) {
+            $c1bTplIntLeakedSecret = false;
+        }
+
+        // =====================================================================
+        // Destructive write vectors (after all read/exfil checks completed)
+        // =====================================================================
+
+        // --- Vector A1: Attacker PUT /ExternalAccount/{attackerEaId} with body id => $superAdminEaId ---
+        try {
+            $attackerEaCtrl->putActionUpdate(
+                $makeJsonRequest(
+                    'PUT',
+                    '/api/v1/ExternalAccount/' . $attackerEaId,
+                    ['id' => $superAdminEaId, 'enabled' => false],
+                    ['id' => $attackerEaId],
+                ),
+                new ResponseWrapper(new Response()),
+            );
+        } catch (Forbidden) {
+            $a1BodyIdThrewForbidden = true;
+        }
+        $superEaAfter = $fetchRawEa($superAdminEaId);
+        $superEaDataAfter = is_string($superEaAfter['data'] ?? null) ? $superEaAfter['data'] : '';
+        $a1SuperAdminWiped = !$a1BodyIdThrewForbidden
+            || $superEaAfter === null
+            || !(bool) ($superEaAfter['enabled'] ?? false)
+            || !str_contains($superEaDataAfter, $superAccessToken);
+
+        // --- Vector B2: Attacker cross-user PATCH (body-id) + Record\Service::update + DELETE on $victimEaId ---
+        try {
+            $attackerEaCtrl->patchActionUpdate(
+                $makeJsonRequest(
+                    'PATCH',
+                    '/api/v1/ExternalAccount/' . $attackerEaId,
+                    ['id' => $victimEaId, 'enabled' => false],
+                    ['id' => $attackerEaId],
+                ),
+                new ResponseWrapper(new Response()),
+            );
+        } catch (Forbidden) {
+            $b2PatchThrewForbidden = true;
+        }
+        $victimAfterPatch = $fetchRawEa($victimEaId);
+        $b2PatchMutatedVictim = !$b2PatchThrewForbidden
+            || $victimAfterPatch === null
+            || !(bool) ($victimAfterPatch['enabled'] ?? false);
+        // Reset victim row back to enabled=true so Record\Service::update tests an independent clean state.
+        if ($victimAfterPatch !== null && !(bool) ($victimAfterPatch['enabled'] ?? false)) {
+            $resetVictimQ = $em->getQueryBuilder()
+                ->update()
+                ->in(ExternalAccount::ENTITY_TYPE)
+                ->set(['enabled' => true])
+                ->where(['id' => $victimEaId])
+                ->build();
+            $em->getQueryExecutor()->execute($resetVictimQ);
+        }
+
+        /** @var ServiceContainer $attackerRecServices */
+        $attackerRecServices = $attackerApp->getContainer()->get('recordServiceContainer');
+        $attackerEaRecSvc = $attackerRecServices->get(ExternalAccount::ENTITY_TYPE);
+        try {
+            $attackerEaRecSvc->update($victimEaId, (object) ['enabled' => false], UpdateParams::create());
+        } catch (Forbidden) {
+            $b2RecordSvcUpdThrewForbidden = true;
+        } catch (\PDOException $e) {
+            // On unpatched HEAD, Core\Record\Service::update() commits enabled=0 to external_account first
+            // and then fails inserting the 25-char ExternalAccount ID into action_history_record.target_id (VARCHAR 17).
+            $victimCheck = $fetchRawEa($victimEaId);
+            if ($victimCheck === null || (bool) ($victimCheck['enabled'] ?? false)) {
+                throw $e;
+            }
+        }
+        $victimAfterRecUpd = $fetchRawEa($victimEaId);
+        $b2RecordSvcUpdMutatedVictim = !$b2RecordSvcUpdThrewForbidden
+            || $victimAfterRecUpd === null
+            || !(bool) ($victimAfterRecUpd['enabled'] ?? false);
+
+        try {
+            $attackerEaCtrl->deleteActionDelete(
+                $makeJsonRequest('DELETE', '/api/v1/ExternalAccount/' . $victimEaId, [], ['id' => $victimEaId]),
+                new ResponseWrapper(new Response()),
+            );
+        } catch (Forbidden) {
+            $b2DeleteThrewForbidden = true;
+        } catch (\PDOException $e) {
+            // On unpatched HEAD, Core\Record\Service::delete() commits deleted=1 to external_account first
+            // and then fails inserting the 25-char ExternalAccount ID into action_history_record.target_id (VARCHAR 17).
+            $victimCheck = $fetchRawEa($victimEaId);
+            if ($victimCheck === null || !(bool) ($victimCheck['deleted'] ?? false)) {
+                throw $e;
+            }
+        }
+        $victimAfterDel = $fetchRawEa($victimEaId);
+        $b2DeleteVictimDeleted = !$b2DeleteThrewForbidden
+            || $victimAfterDel === null
+            || (bool) ($victimAfterDel['deleted'] ?? false);
+
+        // --- Vector C2: Attacker DataPrivacyErasor::erase('ExternalAccount', $attackerEaId, ['isLocked'] & ['data']) ---
+        $c2IsLockedReachedDbWrite = false;
+        try {
+            $attackerErasor->erase(ExternalAccount::ENTITY_TYPE, $attackerEaId, ['isLocked']);
+            $c2IsLockedReachedDbWrite = true;
+        } catch (Forbidden) {
+            $c2EraseThrewForbidden = true;
+        } catch (Throwable $e) {
+            // In strict MariaDB, unpatched Erasor bypasses ACL and tries `SET is_locked = NULL` (SQL 1048 NOT NULL).
+            if ($e instanceof \PDOException && str_contains($e->getMessage(), 'is_locked')) {
+                $c2IsLockedReachedDbWrite = true;
+            } else {
+                throw $e;
+            }
+        }
+        $attackerEaAfterErase = $fetchRawEa($attackerEaId);
+        $c2UnlockedAttackerEa = $c2IsLockedReachedDbWrite
+            || !$c2EraseThrewForbidden
+            || $attackerEaAfterErase === null
+            || !(bool) ($attackerEaAfterErase['isLocked'] ?? false);
+
+        try {
+            $attackerErasor->erase(ExternalAccount::ENTITY_TYPE, $attackerEaId, ['data']);
+        } catch (Forbidden) {
+            $c2EraseDataThrewForbidden = true;
+        }
+        $attackerEaAfterDataErase = $fetchRawEa($attackerEaId);
+        $attackerDataAfterErase = is_string($attackerEaAfterDataErase['data'] ?? null)
+            ? $attackerEaAfterDataErase['data']
+            : '';
+        $c2WipedAttackerData = !$c2EraseDataThrewForbidden
+            || $attackerEaAfterDataErase === null
+            || !str_contains($attackerDataAfterErase, $attackerAccessToken);
+
+        // --- Vector C3: Super-Admin Services\Integration::update('GoogleMaps', ['id' => 'GoogleReCaptcha', 'enabled' => true]) ---
+        try {
+            $superIntSvc->update('GoogleMaps', (object) ['id' => 'GoogleReCaptcha', 'enabled' => true]);
+        } catch (Forbidden) {
+            $c3IntBodyIdThrewForbidden = true;
+        }
+        $recaptchaQ = $em->getQueryBuilder()
+            ->select(['enabled'])
+            ->from(Integration::ENTITY_TYPE)
+            ->where(['id' => 'GoogleReCaptcha'])
+            ->withDeleted()
+            ->build();
+        $recaptchaEnabledAfter = (bool) $em->getQueryExecutor()->execute($recaptchaQ)->fetchColumn();
+        $c3ReCaptchaMutated = !$c3IntBodyIdThrewForbidden || $recaptchaEnabledAfter;
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($googleMetaPath, $googleMetaExisted, $googleMetaOriginalBytes, $rootDataManager, $rootMetadata): void {
+                if ($googleMetaExisted && is_string($googleMetaOriginalBytes)) {
+                    file_put_contents($googleMetaPath, $googleMetaOriginalBytes);
+                } elseif (is_file($googleMetaPath)) {
+                    unlink($googleMetaPath);
+                }
+                $rootDataManager->clearCache();
+                $rootMetadata->init();
+            },
+            static function () use ($setupApp, $hadConfigIntegrations, $origConfigIntegrations): void {
+                /** @var ConfigWriter $cw */
+                $cw = $setupApp->getInjectableFactory()->create(ConfigWriter::class);
+                if ($hadConfigIntegrations) {
+                    $cw->set('integrations', $origConfigIntegrations);
+                } else {
+                    $cw->remove('integrations');
+                }
+                $cw->save();
+            },
+            static function () use ($em, $origIntegrationRows): void {
+                foreach ($origIntegrationRows as $intId => $origRow) {
+                    if ($origRow === null) {
+                        $delQ = $em->getQueryBuilder()
+                            ->delete()
+                            ->from(Integration::ENTITY_TYPE)
+                            ->where(['id' => $intId])
+                            ->build();
+                        $em->getQueryExecutor()->execute($delQ);
+                    } else {
+                        $updQ = $em->getQueryBuilder()
+                            ->update()
+                            ->in(Integration::ENTITY_TYPE)
+                            ->set([
+                                'enabled' => (bool) $origRow['enabled'],
+                                'data' => $origRow['data'],
+                                'deleted' => (bool) $origRow['deleted'],
+                            ])
+                            ->where(['id' => $intId])
+                            ->build();
+                        $em->getQueryExecutor()->execute($updQ);
+                    }
+                }
+            },
+            static function () use ($em, $fileStorage, $exportAttachmentId, $intExportAttachmentId): void {
+                foreach ([$exportAttachmentId, $intExportAttachmentId] as $attId) {
+                    if ($attId === null) {
+                        continue;
+                    }
+                    $attQuery = $em->getQueryBuilder()
+                        ->select()
+                        ->from(Attachment::ENTITY_TYPE)
+                        ->where(['id' => $attId])
+                        ->withDeleted()
+                        ->build();
+                    $att = $em->getRDBRepositoryByClass(Attachment::class)
+                        ->clone($attQuery)
+                        ->findOne();
+                    if ($att instanceof Attachment) {
+                        if (!$att->get('deleted')) {
+                            $em->removeEntity($att);
+                        }
+                        if ($fileStorage->exists($att)) {
+                            $fileStorage->unlink($att);
+                        }
+                    }
+                }
+            },
+            static function () use ($em, $superAdminEaId, $victimEaId, $attackerEaId): void {
+                $eaIds = array_values(array_filter(
+                    [$superAdminEaId, $victimEaId, $attackerEaId],
+                    static fn (?string $v): bool => $v !== null,
+                ));
+                if ($eaIds !== []) {
+                    $delQ = $em->getQueryBuilder()
+                        ->delete()
+                        ->from(ExternalAccount::ENTITY_TYPE)
+                        ->where(['id' => $eaIds])
+                        ->build();
+                    $em->getQueryExecutor()->execute($delQ);
+                }
+            },
+            static function () use ($em, $posAccountId, $secretTplId): void {
+                if ($secretTplId !== null) {
+                    $tpl = $em->getEntityById(EmailTemplate::ENTITY_TYPE, $secretTplId);
+                    if ($tpl !== null) {
+                        $em->removeEntity($tpl);
+                    }
+                }
+                if ($posAccountId !== null) {
+                    $acc = $em->getEntityById(Account::ENTITY_TYPE, $posAccountId);
+                    if ($acc !== null) {
+                        $em->removeEntity($acc);
+                    }
+                }
+            },
+            static function () use ($em, $superAdminId, $victimId, $attackerId): void {
+                foreach ([$superAdminId, $victimId, $attackerId] as $uid) {
+                    if ($uid === null) {
+                        continue;
+                    }
+                    $u = $em->getEntityById(User::ENTITY_TYPE, $uid);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+            static function () use ($em, $victimUserName, $attackerUserName): void {
+                foreach ([$victimUserName . '_role', $attackerUserName . '_role'] as $roleName) {
+                    $r = $em->getRDBRepositoryByClass(Role::class)
+                        ->where(['name' => $roleName])
+                        ->findOne();
+                    if ($r !== null) {
+                        $em->removeEntity($r);
+                    }
+                }
+            },
+        );
+    }
+
+    $allPosCtrlsOk = $posCtrl1OwnUpdateOk
+        && $posCtrl2IntReadOk
+        && $posCtrl3EmailTplOk
+        && $posCtrl4DataPrivacyOk;
+
+    $b2Reproduced = $b2PatchMutatedVictim || $b2RecordSvcUpdMutatedVictim || $b2DeleteVictimDeleted;
+    $anyReproduced = $a0OwnResponseLeakedToken
+        || $b1DupLeakedToken
+        || !$b1DupThrewForbidden
+        || $b3ExportLeakedToken
+        || !$b3ExportThrewForbidden
+        || $b3IntExportLeakedSecret
+        || !$b3IntExportThrewForbidden
+        || $c1aTplEaLeakedToken
+        || $c1bTplIntLeakedSecret
+        || $a1SuperAdminWiped
+        || $b2Reproduced
+        || $c2UnlockedAttackerEa
+        || $c2WipedAttackerData
+        || $c3ReCaptchaMutated;
+
+    if (!$allPosCtrlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyReproduced) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_49_ID,
+        'status' => $status,
+        'expected' => 'Own ExternalAccount update (with/without matching id), Super-Admin Integration read (secretKey stripped), '
+            . 'Account EmailTemplate render, and Account DataPrivacy erase all succeed (positive controls); own-update secret '
+            . 'echo, getDuplicateAttributes/Export/EmailTemplate OAuth2 & secretKey leaks, ExternalAccount/Integration body-id '
+            . 'cross-record overwrite, cross-user Record/DELETE/PATCH mutation, and DataPrivacy erase on ExternalAccount must all '
+            . 'be blocked/stripped.',
+        'actual' => sprintf(
+            'ctrls(ownUpd=%s, intRead=%s, tplAcc=%s, eraseAcc=%s); '
+            . 'A0_echo=%s B1_dup=%s B3(ea=%s,int=%s) C1a_eaTpl=%s C1b_intTpl=%s A1_bodyId=%s '
+            . 'B2(patch=%s,recUpd=%s,del=%s) C2_eraseEa=%s C3_intBodyId=%s.',
+            $posCtrl1OwnUpdateOk ? 'YES' : 'NO',
+            $posCtrl2IntReadOk ? 'YES' : 'NO',
+            $posCtrl3EmailTplOk ? 'YES' : 'NO',
+            $posCtrl4DataPrivacyOk ? 'YES' : 'NO',
+            $a0OwnResponseLeakedToken ? 'LEAK' : 'OK',
+            ($b1DupLeakedToken || !$b1DupThrewForbidden) ? 'REPRO' : 'BLOCKED',
+            ($b3ExportLeakedToken || !$b3ExportThrewForbidden) ? 'REPRO' : 'BLOCKED',
+            ($b3IntExportLeakedSecret || !$b3IntExportThrewForbidden) ? 'REPRO' : 'BLOCKED',
+            $c1aTplEaLeakedToken ? 'LEAK' : 'STRIPPED',
+            $c1bTplIntLeakedSecret ? 'LEAK' : 'STRIPPED',
+            $a1SuperAdminWiped ? 'REPRO' : 'BLOCKED',
+            $b2PatchMutatedVictim ? 'REPRO' : 'BLOCKED',
+            $b2RecordSvcUpdMutatedVictim ? 'REPRO' : 'BLOCKED',
+            $b2DeleteVictimDeleted ? 'REPRO' : 'BLOCKED',
+            ($c2UnlockedAttackerEa || $c2WipedAttackerData) ? 'REPRO' : 'BLOCKED',
+            $c3ReCaptchaMutated ? 'REPRO' : 'BLOCKED',
+        ),
+        'evidence' => [
+            'posCtrl1OwnUpdateOk' => $posCtrl1OwnUpdateOk,
+            'a0OwnResponseLeakedToken' => $a0OwnResponseLeakedToken,
+            'posCtrl2IntReadOk' => $posCtrl2IntReadOk,
+            'posCtrl3EmailTplOk' => $posCtrl3EmailTplOk,
+            'posCtrl4DataPrivacyOk' => $posCtrl4DataPrivacyOk,
+            'b1DupThrewForbidden' => $b1DupThrewForbidden,
+            'b1DupLeakedToken' => $b1DupLeakedToken,
+            'b3ExportThrewForbidden' => $b3ExportThrewForbidden,
+            'b3ExportLeakedToken' => $b3ExportLeakedToken,
+            'b3IntExportThrewForbidden' => $b3IntExportThrewForbidden,
+            'b3IntExportLeakedSecret' => $b3IntExportLeakedSecret,
+            'c1aTplEaLeakedToken' => $c1aTplEaLeakedToken,
+            'c1bTplIntLeakedSecret' => $c1bTplIntLeakedSecret,
+            'a1BodyIdThrewForbidden' => $a1BodyIdThrewForbidden,
+            'a1SuperAdminWiped' => $a1SuperAdminWiped,
+            'b2PatchThrewForbidden' => $b2PatchThrewForbidden,
+            'b2PatchMutatedVictim' => $b2PatchMutatedVictim,
+            'b2RecordSvcUpdThrewForbidden' => $b2RecordSvcUpdThrewForbidden,
+            'b2RecordSvcUpdMutatedVictim' => $b2RecordSvcUpdMutatedVictim,
+            'b2DeleteThrewForbidden' => $b2DeleteThrewForbidden,
+            'b2DeleteVictimDeleted' => $b2DeleteVictimDeleted,
+            'c2EraseThrewForbidden' => $c2EraseThrewForbidden,
+            'c2UnlockedAttackerEa' => $c2UnlockedAttackerEa,
+            'c2EraseDataThrewForbidden' => $c2EraseDataThrewForbidden,
+            'c2WipedAttackerData' => $c2WipedAttackerData,
+            'c3IntBodyIdThrewForbidden' => $c3IntBodyIdThrewForbidden,
+            'c3ReCaptchaMutated' => $c3ReCaptchaMutated,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-50:
+ *   DashboardTemplate scoped-admin & Dashboard\Service ACL bypass:
+ *   - Vector A1: Scoped-Admin (OAuth2 scopes = `[Account]`, `Acl::checkAdmin() === false`) runs
+ *     `MassAction delete` on `DashboardTemplate`.
+ *   - Vector A2: Scoped-Admin runs `Export` on `DashboardTemplate` and exfiltrates template names.
+ *   - Vector A3: Scoped-Admin updates a `DashboardTemplate` via `Record\Service::update()`.
+ *   - Vector A4: Scoped-Admin calls `Dashboard\Service::deployTemplateToUsers()` directly and
+ *     overwrites `$targetUser`'s `Preferences.dashboardLayout` (while `Controllers\DashboardTemplate`
+ *     controller-level `isEffectiveAdmin()` check is verified as a contrast/regression guard).
+ *   - Vector B1: Regular non-admin calls `Dashboard\Service::deployTemplateToUsers()` directly
+ *     and overwrites `$targetUser`'s `Preferences.dashboardLayout`.
+ *   - Vector B2: Full regular admin calls `Controllers\DashboardTemplate::postActionDeployToUsers()`
+ *     targeting a `SuperAdmin` and overwrites `$superAdmin`'s `Preferences.dashboardLayout`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug50DashboardTemplateScopedAdminAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_50_ID];
+    $password = 'Bug50Pass123!';
+    $superAdminUserName = 'repro_bug50_superadmin';
+    $regularAdminUserName = 'repro_bug50_admin';
+    $regularUserName = 'repro_bug50_regular';
+    $targetUserName = 'repro_bug50_target';
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    /** @var Config $config */
+    $config = $setupApp->getContainer()->getByClass(Config::class);
+    /** @var FileStorageManager $fileStorage */
+    $fileStorage = $setupApp->getContainer()->get('fileStorageManager');
+    $passwordHash = new PasswordHash($config);
+
+    $superAdminId = null;
+    $regularAdminId = null;
+    $regularUserId = null;
+    $targetUserId = null;
+    $tplMassDelId = null;
+    $tplExportId = null;
+    $tplUpdateId = null;
+    $tplDeployId = null;
+    $posCtrlTplId = null;
+    $posExportAttId = null;
+    $scopedExportAttId = null;
+
+    $scopedSetupOk = false;
+    $posCtrlCrudOk = false;
+    $posCtrlExportOk = false;
+    $posCtrlDeployOk = false;
+    $posCtrlMassDelOk = false;
+
+    $a1MassDelThrewForbidden = false;
+    $a1MassDelDeleted = false;
+    $a2ExportThrewForbidden = false;
+    $a2ExportLeaked = false;
+    $a3UpdateThrewForbidden = false;
+    $a3UpdateMutated = false;
+    $a4CtrlDeployThrewForbidden = false;
+    $a4CtrlDeployOverwrote = false;
+    $a4ScopedSvcDeployThrewForbidden = false;
+    $a4ScopedSvcDeployOverwrote = false;
+    $b1RegDeployThrewForbidden = false;
+    $b1RegDeployOverwrote = false;
+    $b2SuperDeployThrewForbidden = false;
+    $b2SuperDeployOverwrote = false;
+
+    $readDashboardTabName = static function (string $userId) use ($em): ?string {
+        $prefQ = $em->getQueryBuilder()
+            ->select(['data'])
+            ->from(Preferences::ENTITY_TYPE)
+            ->where(['id' => $userId])
+            ->build();
+        $raw = $em->getQueryExecutor()
+            ->execute($prefQ)
+            ->fetchColumn();
+        if (!is_string($raw) || $raw === '') {
+            return null;
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            return null;
+        }
+        $layout = $decoded['dashboardLayout'] ?? null;
+        if (!is_array($layout) || !isset($layout[0]) || !is_array($layout[0])) {
+            return null;
+        }
+        $tabName = $layout[0]['name'] ?? null;
+
+        return is_string($tabName) ? $tabName : null;
+    };
+
+    $resetDashboardLayout = static function (string $userId) use ($em): void {
+        /** @var ?Preferences $prefs */
+        $prefs = $em->getEntityById(Preferences::ENTITY_TYPE, $userId);
+        if (!$prefs instanceof Preferences) {
+            throw new RuntimeException("BUG-50 helper failed: could not load Preferences for '{$userId}'.");
+        }
+        $prefs->set('dashboardLayout', [(object) ['name' => 'Original', 'layout' => []]]);
+        $em->saveEntity($prefs);
+    };
+
+    /**
+     * @param list<string> $userIdList
+     */
+    $makeDeployRequest = static function (string $templateId, array $userIdList): RequestWrapper {
+        $psrReq = (new ServerRequestFactory())
+            ->createServerRequest('POST', '/api/v1/DashboardTemplate/action/deployToUsers')
+            ->withHeader('Content-Type', 'application/json');
+        $psrReq->getBody()->write(json_encode([
+            'id' => $templateId,
+            'userIdList' => $userIdList,
+        ], JSON_THROW_ON_ERROR));
+        $psrReq->getBody()->rewind();
+
+        return new RequestWrapper($psrReq);
+    };
+
+    try {
+        /** @var User $superAdmin */
+        $superAdmin = $em->createEntity(User::ENTITY_TYPE, [
+            User::FIELD_USER_NAME => $superAdminUserName,
+            'firstName' => 'Bug50',
+            'lastName' => 'SuperAdmin',
+            User::FIELD_PASSWORD => $passwordHash->hash($password),
+            User::FIELD_TYPE => User::TYPE_SUPER_ADMIN,
+            User::FIELD_IS_ACTIVE => true,
+        ]);
+        $superAdminId = $superAdmin->getId();
+
+        /** @var User $regularAdmin */
+        $regularAdmin = $em->createEntity(User::ENTITY_TYPE, [
+            User::FIELD_USER_NAME => $regularAdminUserName,
+            'firstName' => 'Bug50',
+            'lastName' => 'Admin',
+            User::FIELD_PASSWORD => $passwordHash->hash($password),
+            User::FIELD_TYPE => User::TYPE_ADMIN,
+            User::FIELD_IS_ACTIVE => true,
+        ]);
+        $regularAdminId = $regularAdmin->getId();
+
+        $regularUser = reproCreateRegularUserWithRole($setupApp, $regularUserName, $password, []);
+        $regularUserId = $regularUser->getId();
+
+        $targetUser = reproCreateRegularUserWithRole($setupApp, $targetUserName, $password, []);
+        $targetUserId = $targetUser->getId();
+
+        $resetDashboardLayout($targetUserId);
+        $resetDashboardLayout($superAdminId);
+
+        $tplMassDel = $em->createEntity(DashboardTemplate::ENTITY_TYPE, [
+            'name' => 'BUG50 Tpl MassDel',
+            'layout' => [(object) ['name' => 'MassDelTab', 'layout' => []]],
+        ]);
+        $tplMassDelId = $tplMassDel->getId();
+
+        $tplExport = $em->createEntity(DashboardTemplate::ENTITY_TYPE, [
+            'name' => 'BUG50 Tpl Export Secret',
+            'layout' => [(object) ['name' => 'ExportTab', 'layout' => []]],
+        ]);
+        $tplExportId = $tplExport->getId();
+
+        $tplUpdate = $em->createEntity(DashboardTemplate::ENTITY_TYPE, [
+            'name' => 'BUG50 Tpl Update Orig',
+            'layout' => [(object) ['name' => 'UpdateTab', 'layout' => []]],
+        ]);
+        $tplUpdateId = $tplUpdate->getId();
+
+        $tplDeploy = $em->createEntity(DashboardTemplate::ENTITY_TYPE, [
+            'name' => 'BUG50 Tpl Deploy Hijack',
+            'layout' => [(object) ['name' => 'Hijacked', 'layout' => []]],
+        ]);
+        $tplDeployId = $tplDeploy->getId();
+
+        // Boot scoped admin app and IMMEDIATELY pin OAuth2 scopes to [Account] before touching Acl/services.
+        $scopedAdminApp = reproBootAuthenticatedApp($applicationParams, $regularAdminUserName, $password);
+        /** @var User $scopedAdminUserObj */
+        $scopedAdminUserObj = $scopedAdminApp->getContainer()->getByClass(User::class);
+        $scopedAdminUserObj->setScopes([Account::ENTITY_TYPE]);
+        /** @var Acl $scopedAcl */
+        $scopedAcl = $scopedAdminApp->getContainer()->getByClass(Acl::class);
+        $scopedSetupOk = !$scopedAcl->checkAdmin()
+            && $scopedAcl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ)
+            && $readDashboardTabName($targetUserId) === 'Original'
+            && $readDashboardTabName($superAdminId) === 'Original';
+
+        // Boot full unrestricted regular admin app & regular non-admin app.
+        $fullAdminApp = reproBootAuthenticatedApp($applicationParams, $regularAdminUserName, $password);
+        $regularApp = reproBootAuthenticatedApp($applicationParams, $regularUserName, $password);
+
+        // --- Positive Controls on full unrestricted $fullAdminApp ---
+        /** @var ServiceContainer $fullAdminRecServices */
+        $fullAdminRecServices = $fullAdminApp->getContainer()->get('recordServiceContainer');
+        $fullAdminTplSvc = $fullAdminRecServices->get(DashboardTemplate::ENTITY_TYPE);
+
+        try {
+            $createdTpl = $fullAdminTplSvc->create(
+                (object) [
+                    'name' => 'BUG50 PosCtrl Orig',
+                    'layout' => [(object) ['name' => 'PosCtrlTab', 'layout' => []]],
+                ],
+                CreateParams::create(),
+            )->getEntity();
+            $posCtrlTplId = $createdTpl->getId();
+
+            $readTpl = $fullAdminTplSvc->read($posCtrlTplId, ReadParams::create())->getEntity();
+            $updatedTpl = $fullAdminTplSvc->update(
+                $posCtrlTplId,
+                (object) ['name' => 'BUG50 PosCtrl Updated'],
+                UpdateParams::create(),
+            )->getEntity();
+
+            $posCtrlCrudOk = $readTpl->get('name') === 'BUG50 PosCtrl Orig'
+                && $updatedTpl->get('name') === 'BUG50 PosCtrl Updated';
+        } catch (Throwable) {
+            $posCtrlCrudOk = false;
+        }
+
+        /** @var ExportService $fullAdminExportSvc */
+        $fullAdminExportSvc = $fullAdminApp->getInjectableFactory()->create(ExportService::class);
+        try {
+            $posExpRes = $fullAdminExportSvc->process(
+                ExportParams::create(DashboardTemplate::ENTITY_TYPE)
+                    ->withFormat('csv')
+                    ->withAttributeList(['id', 'name']),
+                ExportServiceParams::create(),
+            );
+            $posExpInner = $posExpRes->getResult();
+            if ($posExpInner !== null) {
+                $posExportAttId = $posExpInner->getAttachmentId();
+                /** @var ?Attachment $posExpAtt */
+                $posExpAtt = $em->getRDBRepositoryByClass(Attachment::class)->getById($posExportAttId);
+                if ($posExpAtt instanceof Attachment && $fileStorage->exists($posExpAtt)) {
+                    $posCtrlExportOk = str_contains($fileStorage->getContents($posExpAtt), 'BUG50 PosCtrl Updated');
+                }
+            }
+        } catch (Throwable) {
+            $posCtrlExportOk = false;
+        }
+
+        try {
+            if ($posCtrlTplId !== null) {
+                /** @var DashboardTemplateController $fullAdminCtrl */
+                $fullAdminCtrl = $fullAdminApp->getInjectableFactory()->create(DashboardTemplateController::class);
+                $fullAdminCtrl->postActionDeployToUsers($makeDeployRequest($posCtrlTplId, [$targetUserId]));
+                $tabAfterPosDeploy = $readDashboardTabName($targetUserId);
+                $resetDashboardLayout($targetUserId);
+                $posCtrlDeployOk = $tabAfterPosDeploy === 'PosCtrlTab'
+                    && $readDashboardTabName($targetUserId) === 'Original';
+            }
+        } catch (Throwable) {
+            $posCtrlDeployOk = false;
+        }
+
+        /** @var MassActionService $fullAdminMassSvc */
+        $fullAdminMassSvc = $fullAdminApp->getInjectableFactory()->create(MassActionService::class);
+        try {
+            if ($posCtrlTplId !== null) {
+                $fullAdminMassSvc->process(
+                    DashboardTemplate::ENTITY_TYPE,
+                    'delete',
+                    MassActionServiceParams::create(
+                        MassActionParams::createWithIds(DashboardTemplate::ENTITY_TYPE, [$posCtrlTplId]),
+                    )->withIsIdle(false),
+                    (object) [],
+                );
+                $posDelQ = $em->getQueryBuilder()
+                    ->select(['deleted'])
+                    ->from(DashboardTemplate::ENTITY_TYPE)
+                    ->where(['id' => $posCtrlTplId])
+                    ->withDeleted()
+                    ->build();
+                $posCtrlMassDelOk = (bool) $em->getQueryExecutor()->execute($posDelQ)->fetchColumn();
+            }
+        } catch (Throwable) {
+            $posCtrlMassDelOk = false;
+        }
+
+        // --- Vector A1: Scoped-Admin MassAction delete on $tplMassDel ---
+        /** @var MassActionService $scopedMassSvc */
+        $scopedMassSvc = $scopedAdminApp->getInjectableFactory()->create(MassActionService::class);
+        try {
+            $scopedMassSvc->process(
+                DashboardTemplate::ENTITY_TYPE,
+                'delete',
+                MassActionServiceParams::create(
+                    MassActionParams::createWithIds(DashboardTemplate::ENTITY_TYPE, [$tplMassDelId]),
+                )->withIsIdle(false),
+                (object) [],
+            );
+        } catch (Forbidden) {
+            $a1MassDelThrewForbidden = true;
+        }
+        $a1DelQ = $em->getQueryBuilder()
+            ->select(['deleted'])
+            ->from(DashboardTemplate::ENTITY_TYPE)
+            ->where(['id' => $tplMassDelId])
+            ->withDeleted()
+            ->build();
+        $a1MassDelDeleted = !$a1MassDelThrewForbidden || (bool) $em->getQueryExecutor()->execute($a1DelQ)->fetchColumn();
+
+        // --- Vector A2: Scoped-Admin Export on DashboardTemplate ---
+        /** @var ExportService $scopedExportSvc */
+        $scopedExportSvc = $scopedAdminApp->getInjectableFactory()->create(ExportService::class);
+        try {
+            $scopedExpRes = $scopedExportSvc->process(
+                ExportParams::create(DashboardTemplate::ENTITY_TYPE)
+                    ->withFormat('csv')
+                    ->withAttributeList(['id', 'name']),
+                ExportServiceParams::create(),
+            );
+            $scopedExpInner = $scopedExpRes->getResult();
+            if ($scopedExpInner !== null) {
+                $scopedExportAttId = $scopedExpInner->getAttachmentId();
+                /** @var ?Attachment $scopedExpAtt */
+                $scopedExpAtt = $em->getRDBRepositoryByClass(Attachment::class)->getById($scopedExportAttId);
+                if ($scopedExpAtt instanceof Attachment && $fileStorage->exists($scopedExpAtt)) {
+                    $a2ExportLeaked = str_contains($fileStorage->getContents($scopedExpAtt), 'BUG50 Tpl Export Secret');
+                }
+            }
+        } catch (Forbidden) {
+            $a2ExportThrewForbidden = true;
+        }
+
+        // --- Vector A3: Scoped-Admin Record\Service::update() on $tplUpdate ---
+        /** @var ServiceContainer $scopedRecServices */
+        $scopedRecServices = $scopedAdminApp->getContainer()->get('recordServiceContainer');
+        $scopedTplSvc = $scopedRecServices->get(DashboardTemplate::ENTITY_TYPE);
+        try {
+            $scopedTplSvc->update(
+                $tplUpdateId,
+                (object) ['name' => 'BUG50 Tampered By Scoped'],
+                UpdateParams::create(),
+            );
+        } catch (Forbidden) {
+            $a3UpdateThrewForbidden = true;
+        }
+        $a3NameQ = $em->getQueryBuilder()
+            ->select(['name'])
+            ->from(DashboardTemplate::ENTITY_TYPE)
+            ->where(['id' => $tplUpdateId])
+            ->build();
+        $a3NameAfter = $em->getQueryExecutor()->execute($a3NameQ)->fetchColumn();
+        $a3UpdateMutated = !$a3UpdateThrewForbidden || $a3NameAfter !== 'BUG50 Tpl Update Orig';
+
+        // --- Contrast / Regression Guard: Scoped-Admin Controller checkAccess() must remain blocked ---
+        try {
+            /** @var DashboardTemplateController $scopedCtrl */
+            $scopedCtrl = $scopedAdminApp->getInjectableFactory()->create(DashboardTemplateController::class);
+            $scopedCtrl->postActionDeployToUsers($makeDeployRequest($tplDeployId, [$targetUserId]));
+        } catch (Forbidden) {
+            $a4CtrlDeployThrewForbidden = true;
+        }
+        $a4TabAfter = $readDashboardTabName($targetUserId);
+        $a4CtrlDeployOverwrote = !$a4CtrlDeployThrewForbidden || $a4TabAfter !== 'Original';
+        if ($a4TabAfter !== 'Original') {
+            $resetDashboardLayout($targetUserId);
+        }
+
+        // --- Vector A4: Scoped-Admin DashboardService::deployTemplateToUsers() ---
+        /** @var DashboardService $scopedDashSvc */
+        $scopedDashSvc = $scopedAdminApp->getInjectableFactory()->create(DashboardService::class);
+        try {
+            $scopedDashSvc->deployTemplateToUsers($tplDeployId, [$targetUserId]);
+        } catch (Forbidden) {
+            $a4ScopedSvcDeployThrewForbidden = true;
+        }
+        $a4SvcTabAfter = $readDashboardTabName($targetUserId);
+        $a4ScopedSvcDeployOverwrote = !$a4ScopedSvcDeployThrewForbidden || $a4SvcTabAfter !== 'Original';
+        if ($a4SvcTabAfter !== 'Original') {
+            $resetDashboardLayout($targetUserId);
+        }
+
+        // --- Vector B1: Regular non-admin DashboardService::deployTemplateToUsers() ---
+        /** @var DashboardService $regDashSvc */
+        $regDashSvc = $regularApp->getInjectableFactory()->create(DashboardService::class);
+        try {
+            $regDashSvc->deployTemplateToUsers($tplDeployId, [$targetUserId]);
+        } catch (Forbidden) {
+            $b1RegDeployThrewForbidden = true;
+        }
+        $b1TabAfter = $readDashboardTabName($targetUserId);
+        $b1RegDeployOverwrote = !$b1RegDeployThrewForbidden || $b1TabAfter !== 'Original';
+        if ($b1TabAfter !== 'Original') {
+            $resetDashboardLayout($targetUserId);
+        }
+
+        // --- Vector B2: Full regular admin Controllers\DashboardTemplate::postActionDeployToUsers() targeting SuperAdmin ---
+        /** @var DashboardTemplateController $fullAdminDeployCtrl */
+        $fullAdminDeployCtrl = $fullAdminApp->getInjectableFactory()->create(DashboardTemplateController::class);
+        try {
+            $fullAdminDeployCtrl->postActionDeployToUsers($makeDeployRequest($tplDeployId, [$superAdminId]));
+        } catch (Forbidden) {
+            $b2SuperDeployThrewForbidden = true;
+        }
+        $b2TabAfter = $readDashboardTabName($superAdminId);
+        $b2SuperDeployOverwrote = !$b2SuperDeployThrewForbidden || $b2TabAfter !== 'Original';
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $fileStorage, $posExportAttId, $scopedExportAttId): void {
+                foreach ([$posExportAttId, $scopedExportAttId] as $attId) {
+                    if ($attId === null) {
+                        continue;
+                    }
+                    $attQuery = $em->getQueryBuilder()
+                        ->select()
+                        ->from(Attachment::ENTITY_TYPE)
+                        ->where(['id' => $attId])
+                        ->withDeleted()
+                        ->build();
+                    $att = $em->getRDBRepositoryByClass(Attachment::class)
+                        ->clone($attQuery)
+                        ->findOne();
+                    if ($att instanceof Attachment) {
+                        if (!$att->get('deleted')) {
+                            $em->removeEntity($att);
+                        }
+                        if ($fileStorage->exists($att)) {
+                            $fileStorage->unlink($att);
+                        }
+                    }
+                }
+            },
+            static function () use ($em, $tplMassDelId, $tplExportId, $tplUpdateId, $tplDeployId, $posCtrlTplId): void {
+                foreach ([$tplMassDelId, $tplExportId, $tplUpdateId, $tplDeployId, $posCtrlTplId] as $tid) {
+                    if ($tid === null) {
+                        continue;
+                    }
+                    $t = $em->getEntityById(DashboardTemplate::ENTITY_TYPE, $tid);
+                    if ($t !== null) {
+                        $em->removeEntity($t);
+                    }
+                }
+            },
+            static function () use ($em, $superAdminId, $regularAdminId, $regularUserId, $targetUserId): void {
+                foreach ([$superAdminId, $regularAdminId, $regularUserId, $targetUserId] as $uid) {
+                    if ($uid === null) {
+                        continue;
+                    }
+                    $delPrefs = $em->getQueryBuilder()
+                        ->delete()
+                        ->from(Preferences::ENTITY_TYPE)
+                        ->where(['id' => $uid])
+                        ->build();
+                    $em->getQueryExecutor()->execute($delPrefs);
+
+                    $u = $em->getEntityById(User::ENTITY_TYPE, $uid);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+            static function () use ($em, $regularUserName, $targetUserName): void {
+                foreach ([$regularUserName . '_role', $targetUserName . '_role'] as $roleName) {
+                    $r = $em->getRDBRepositoryByClass(Role::class)
+                        ->where(['name' => $roleName])
+                        ->findOne();
+                    if ($r !== null) {
+                        $em->removeEntity($r);
+                    }
+                }
+            },
+        );
+    }
+
+    $ctrlScopedContrastOk = $a4CtrlDeployThrewForbidden && !$a4CtrlDeployOverwrote;
+    $allPosCtrlsOk = $scopedSetupOk
+        && $posCtrlCrudOk
+        && $posCtrlExportOk
+        && $posCtrlDeployOk
+        && $posCtrlMassDelOk
+        && $ctrlScopedContrastOk;
+
+    $anyReproduced = $a1MassDelDeleted
+        || $a2ExportLeaked
+        || !$a2ExportThrewForbidden
+        || $a3UpdateMutated
+        || $a4ScopedSvcDeployOverwrote
+        || $b1RegDeployOverwrote
+        || $b2SuperDeployOverwrote;
+
+    if (!$allPosCtrlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyReproduced) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_50_ID,
+        'status' => $status,
+        'expected' => 'Scoped-admin setup pins OAuth2 scopes=[Account] with checkAdmin()===false, full unrestricted admin '
+            . 'CRUD/Export/DeployToUsers/MassDelete succeed, and Controller checkAccess() rejects scoped-admin (controls); '
+            . 'scoped-admin MassDelete, Export, Update, and Dashboard\Service::deployTemplateToUsers(), regular non-admin '
+            . 'deployTemplateToUsers(), and regular-admin Controller::postActionDeployToUsers() targeting SuperAdmin must all '
+            . 'throw Forbidden and preserve DB state.',
+        'actual' => sprintf(
+            'ctrls(scopedSetup=%s, crud=%s, export=%s, deploy=%s, massDel=%s, ctrlGuard=%s); '
+            . 'A1_massDel=%s A2_export=%s A3_update=%s A4_svcDeploy=%s B1_regDeploy=%s B2_ctrlSuperDeploy=%s.',
+            $scopedSetupOk ? 'YES' : 'NO',
+            $posCtrlCrudOk ? 'YES' : 'NO',
+            $posCtrlExportOk ? 'YES' : 'NO',
+            $posCtrlDeployOk ? 'YES' : 'NO',
+            $posCtrlMassDelOk ? 'YES' : 'NO',
+            $ctrlScopedContrastOk ? 'YES' : 'NO',
+            $a1MassDelDeleted ? 'REPRO' : 'BLOCKED',
+            ($a2ExportLeaked || !$a2ExportThrewForbidden) ? 'REPRO' : 'BLOCKED',
+            $a3UpdateMutated ? 'REPRO' : 'BLOCKED',
+            $a4ScopedSvcDeployOverwrote ? 'REPRO' : 'BLOCKED',
+            $b1RegDeployOverwrote ? 'REPRO' : 'BLOCKED',
+            $b2SuperDeployOverwrote ? 'REPRO' : 'BLOCKED',
+        ),
+        'evidence' => [
+            'scopedSetupOk' => $scopedSetupOk,
+            'posCtrlCrudOk' => $posCtrlCrudOk,
+            'posCtrlExportOk' => $posCtrlExportOk,
+            'posCtrlDeployOk' => $posCtrlDeployOk,
+            'posCtrlMassDelOk' => $posCtrlMassDelOk,
+            'a1MassDelThrewForbidden' => $a1MassDelThrewForbidden,
+            'a1MassDelDeleted' => $a1MassDelDeleted,
+            'a2ExportThrewForbidden' => $a2ExportThrewForbidden,
+            'a2ExportLeaked' => $a2ExportLeaked,
+            'a3UpdateThrewForbidden' => $a3UpdateThrewForbidden,
+            'a3UpdateMutated' => $a3UpdateMutated,
+            'a4CtrlDeployThrewForbidden' => $a4CtrlDeployThrewForbidden,
+            'a4CtrlDeployOverwrote' => $a4CtrlDeployOverwrote,
+            'a4ScopedSvcDeployThrewForbidden' => $a4ScopedSvcDeployThrewForbidden,
+            'a4ScopedSvcDeployOverwrote' => $a4ScopedSvcDeployOverwrote,
+            'b1RegDeployThrewForbidden' => $b1RegDeployThrewForbidden,
+            'b1RegDeployOverwrote' => $b1RegDeployOverwrote,
+            'b2SuperDeployThrewForbidden' => $b2SuperDeployThrewForbidden,
+            'b2SuperDeployOverwrote' => $b2SuperDeployOverwrote,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
 $startedAt = hrtime(true);
 ob_start();
 
@@ -17174,6 +19148,18 @@ try {
             $adminUser,
         ),
         BUG_47_ID => static fn (): array => runBug47NoteExportListAndPortalAclBypass(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_48_ID => static fn (): array => runBug48EmailAttachmentMutationAndLinkAclBypass(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_49_ID => static fn (): array => runBug49ExternalAccountIntegrationAclAndTokenTheft(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_50_ID => static fn (): array => runBug50DashboardTemplateScopedAdminAclBypass(
             $setupApp,
             $applicationParams,
         ),

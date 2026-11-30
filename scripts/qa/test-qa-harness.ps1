@@ -417,6 +417,16 @@ try {
             MustDetectBugs = @('BUG-47-note-export-list-and-portal-acl-bypass')
         },
         @{
+            Changed = @('application/Espo/Tools/Attachment/UploadService.php')
+            MustContain = @('Attachment\RemoveDuplicateTest.php', 'AttachmentAndSettingsSecurityRegressionTest.php')
+            MustDetectBugs = @('BUG-48-email-attachment-mutation-and-link-acl-bypass')
+        },
+        @{
+            Changed = @('application/Espo/Controllers/DashboardTemplate.php')
+            MustContain = @('Core\Acl\AclTest.php', 'User\AclAdminTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-50-dashboard-template-scoped-admin-acl-bypass')
+        },
+        @{
             Changed = @('application/Espo/Hooks/Attachment/RemoveFile.php')
             MustContain = @('Attachment\RemoveDuplicateTest.php', 'AttachmentAndSettingsSecurityRegressionTest.php')
         },
@@ -433,14 +443,17 @@ try {
         @{
             Changed = @('application/Espo/Services/ExternalAccount.php')
             MustContain = @('User\AclAdminTest.php', 'Settings\AccessTest.php', 'Tools\OAuthServer\RevokeServiceTest.php', 'AttachmentAndSettingsSecurityRegressionTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-49-external-account-integration-acl-and-token-theft')
         },
         @{
             Changed = @('application/Espo/Tools/ExternalAccount/Service.php')
             MustContain = @('User\AclAdminTest.php', 'Settings\AccessTest.php', 'AttachmentAndSettingsSecurityRegressionTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-49-external-account-integration-acl-and-token-theft')
         },
         @{
             Changed = @('application/Espo/Services/Integration.php')
             MustContain = @('User\AclAdminTest.php', 'Settings\AccessTest.php', 'AttachmentAndSettingsSecurityRegressionTest.php', 'AclPermissionRegressionTest.php')
+            MustDetectBugs = @('BUG-49-external-account-integration-acl-and-token-theft')
         },
         @{
             Changed = @('application/Espo/Modules/Crm/Tools/MassEmail/SendingProcessor.php')
@@ -3026,7 +3039,7 @@ echo json_encode($map);
             }
         }
 
-        $ok = ($totalBugs -ge 47) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0)
+        $ok = ($totalBugs -ge 50) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0)
         Add-HarnessTestResult `
             -Id 'T28-W10-4' `
             -Name '100% parity between verify-live-bugs.php BUG_SOURCE_FILES and verify-change.ps1 Resolve-VcImpactMapping' `

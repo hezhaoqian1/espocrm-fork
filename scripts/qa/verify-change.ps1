@@ -102,7 +102,10 @@ $knownLiveBugIds = @(
     'BUG-44-preferences-body-id-cross-user-overwrite',
     'BUG-45-where-dotted-relation-acl-and-field-bypass',
     'BUG-46-import-eml-secret-parent-and-acl-bypass',
-    'BUG-47-note-export-list-and-portal-acl-bypass'
+    'BUG-47-note-export-list-and-portal-acl-bypass',
+    'BUG-48-email-attachment-mutation-and-link-acl-bypass',
+    'BUG-49-external-account-integration-acl-and-token-theft',
+    'BUG-50-dashboard-template-scoped-admin-acl-bypass'
 )
 $explicitLiveBugIds = [System.Collections.Generic.List[string]]::new()
 $seenLiveBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -866,7 +869,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..47)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..50)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -1008,6 +1011,15 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Controllers/Note\.php$|Classes/Acl(Portal)?/Note/AccessChecker\.php$|Tools/Stream/(RecordService|NoteAccessControl)\.php$|Tools/Export/(Service|Export)\.php$|Core/Select/AccessControl/Filters/OnlyOwn\.php$|Resources/metadata/(recordDefs|selectDefs)/Note\.json$|Classes/Select/Note/') {
             [void]$autoDetectedBugIds.Add('BUG-47-note-export-list-and-portal-acl-bypass')
         }
+        if ($norm -match 'Resources/metadata/recordDefs/(Attachment|Email)\.json$|Classes/Record/Attachment/(UpdateInputFilter|CreateInputFilter)\.php$|Classes/RecordHooks/(Attachment/(BeforeUpdate|BeforeDelete)|Email/(AfterUpdate|BeforeLink))\.php$|Tools/Attachment/UploadService\.php$|Core/Record/Access/LinkCheck\.php$|Tools/Email/SendService\.php$|Services/Email\.php$|Classes/MassAction/Attachment/MassDelete\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-48-email-attachment-mutation-and-link-acl-bypass')
+        }
+        if ($norm -match 'Controllers/(ExternalAccount|Integration)\.php$|Services/(ExternalAccount|Integration)\.php$|Tools/ExternalAccount/(Service|OAuthService)\.php$|Entities/(ExternalAccount|Integration)\.php$|Classes/Acl/ExternalAccount/AccessChecker\.php$|Resources/metadata/(aclDefs|recordDefs)/(ExternalAccount|Integration)\.json$|Core/Htmlizer/Htmlizer\.php$|Tools/EmailTemplate/Processor\.php$|Tools/DataPrivacy/Erasor\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-49-external-account-integration-acl-and-token-theft')
+        }
+        if ($norm -match 'Controllers/DashboardTemplate\.php$|Tools/Dashboard/Service\.php$|Classes/Acl/DashboardTemplate/AccessChecker\.php$|Resources/metadata/(scopes|aclDefs)/DashboardTemplate\.json$|Core/Acl/Table/DefaultTable\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-50-dashboard-template-scoped-admin-acl-bypass')
+        }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php
         if ($norm -match '^application/Espo/(.+)\.php$') {
@@ -1060,6 +1072,11 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (Preferences)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (Preferences)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Preferences)')
+        }
+        elseif ($norm -match '^application/Espo/(Controllers/DashboardTemplate\.php$|Tools/Dashboard/Service\.php$|Classes/Acl/DashboardTemplate/AccessChecker\.php$|Resources/metadata/(scopes|aclDefs)/DashboardTemplate\.json$)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (DashboardTemplate)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (DashboardTemplate)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (DashboardTemplate)')
         }
         elseif ($norm -match '^application/Espo/(Tools/Stream/|Classes/Acl(Portal)?/Note/|Classes/RecordHooks/Note/|Hooks/Note/|Controllers/(Stream|Note)\.php$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests')
