@@ -1,0 +1,1967 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+declare(strict_types=1);
+
+namespace tests\integration\Espo\QaRegression;
+
+use Espo\Core\Acl\Table;
+use Espo\Core\Api\Auth;
+use Espo\Core\Api\AuthBuilderFactory;
+use Espo\Core\Api\ControllerActionProcessor;
+use Espo\Core\Api\Method;
+use Espo\Core\Api\RequestWrapper;
+use Espo\Core\Api\ResponseWrapper;
+use Espo\Core\ApplicationState;
+use Espo\Core\Authentication\Authentication;
+use Espo\Core\Authentication\Oidc\PkceUtil;
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Conflict;
+use Espo\Core\Exceptions\Error;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\ForbiddenSilent;
+use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Field\Date;
+use Espo\Core\FileStorage\Storages\EspoUploadDir;
+use Espo\Core\Name\Field;
+use Espo\Core\Name\Link;
+use Espo\Core\Record\CreateParams;
+use Espo\Core\Record\ReadParams;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Select\SearchParams;
+use Espo\Core\Utils\Config\ConfigWriter;
+use Espo\Core\Utils\Json;
+use Espo\Entities\Attachment;
+use Espo\Entities\Autofollow;
+use Espo\Entities\DashboardTemplate;
+use Espo\Entities\EmailAddress;
+use Espo\Entities\Job;
+use Espo\Entities\PhoneNumber;
+use Espo\Entities\Portal;
+use Espo\Entities\Preferences;
+use Espo\Entities\Role;
+use Espo\Entities\Team;
+use Espo\Entities\User;
+use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Lead;
+use Espo\Modules\Crm\Entities\Task;
+use Espo\ORM\Name\Attribute;
+use Espo\Repositories\Attachment as AttachmentRepository;
+use Espo\Tools\Attachment\Api\PostChunk;
+use Espo\Tools\Attachment\Jobs\MoveToStorage;
+use Espo\Tools\DataPrivacy\Erasor;
+use Espo\Tools\OAuthServer\Api\AccessToken\PostRevoke;
+use Espo\Tools\OAuthServer\ClientType;
+use Espo\Tools\OAuthServer\Entities\AccessToken;
+use Espo\Tools\OAuthServer\Entities\AuthorizationCode;
+use Espo\Tools\OAuthServer\Entities\Client;
+use Espo\Tools\OAuthServer\Entities\ClientSecret;
+use Espo\Tools\OAuthServer\EntryPoints\Token;
+use Espo\Tools\OAuthServer\EntryPoints\TokenRevoke;
+use Espo\Tools\OAuthServer\League\AuthorizationServerFactory;
+use Espo\Tools\OAuthServer\League\Entities\ScopeEntity;
+use Espo\Tools\OAuthServer\League\Entities\UserEntity;
+use Espo\Tools\OAuthServer\Repository\AccessTokenRepository;
+use stdClass;
+use tests\integration\Core\BaseTestCase;
+use Throwable;
+
+class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
+{
+    private const string OAUTH_REDIRECT_URI = 'http://localhost/qa-oauth/callback';
+
+    /**
+     * End-to-end real-MariaDB & real-filesystem regression test for chunked Attachment uploads:
+     * - Multi-chunk binary assembly (null bytes, high bytes, PNG magic bytes, UTF-8) with exact
+     *   size & SHA-256 parity and MoveToStorage job scheduling upon final chunk.
+     * - Boundary rejections: malformed non-`;base64,` data (400), empty body (400), chunk
+     *   exceeding `attachmentUploadMaxSize` (403), cross-user append (403), non-existent ID (404),
+     *   post-finalization append (403), declared-size overflow (500 Error), and spoofed image
+     *   content rejected via ext-fileinfo (403 ForbiddenSilent + DB soft-delete).
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testChunkedAttachmentUploadAssemblyIntegrityAndRejectionBoundaries(): void
+    {
+        $hadOriginalMaxSize = $this->getConfig()->has('attachmentUploadMaxSize');
+        $originalMaxSize = $this->getConfig()->get('attachmentUploadMaxSize');
+        /** @var list<string> $createdUploadPaths */
+        $createdUploadPaths = [];
+
+        try {
+            $this->setConfigParams(['attachmentUploadMaxSize' => 1]);
+            $this->assertSame(1, $this->getConfig()->get('attachmentUploadMaxSize'));
+
+            $this->createUser([
+                User::FIELD_USER_NAME => 'qa-upload-owner',
+                'lastName' => 'UploadOwner',
+            ], [
+                Role::FIELD_DATA => [
+                    Task::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_YES,
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_EDIT => Table::LEVEL_ALL,
+                        Table::ACTION_DELETE => Table::LEVEL_ALL,
+                    ],
+                    User::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_OWN,
+                        Table::ACTION_EDIT => Table::LEVEL_OWN,
+                    ],
+                ],
+            ]);
+
+            $this->createUser([
+                User::FIELD_USER_NAME => 'qa-upload-other',
+                'lastName' => 'UploadOther',
+            ], [
+                Role::FIELD_DATA => [
+                    Task::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_YES,
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_EDIT => Table::LEVEL_ALL,
+                        Table::ACTION_DELETE => Table::LEVEL_ALL,
+                    ],
+                ],
+            ]);
+
+            $seedBlock = "\x89PNG\r\n\x1a\n\x00\x01\x02\xFE\xFFQA-CHUNK-UTF8-€-日本語-Ω-\x00\xFF";
+            $fullPayload = str_repeat($seedBlock, 128);
+            $fullPayloadSize = strlen($fullPayload);
+            $this->assertGreaterThan(5500, $fullPayloadSize);
+
+            $chunk1 = substr($fullPayload, 0, 1777);
+            $chunk2 = substr($fullPayload, 1777, 2411);
+            $chunk3 = substr($fullPayload, 4188);
+
+            $this->assertSame($fullPayload, $chunk1 . $chunk2 . $chunk3);
+            $this->assertNotSame(strlen($chunk1), strlen($chunk2));
+            $this->assertNotSame(strlen($chunk2), strlen($chunk3));
+
+            $expectedSha256 = hash('sha256', $fullPayload);
+            $chunk1Sha256 = hash('sha256', $chunk1);
+            $chunk12Sha256 = hash('sha256', $chunk1 . $chunk2);
+
+            $this->authenticate('qa-upload-owner');
+
+            $attachmentService = $this->getContainer()
+                ->getByClass(ServiceContainer::class)
+                ->getByClass(Attachment::class);
+
+            $createdAttachment = $attachmentService->create((object) [
+                Field::NAME => 'qa-chunked-binary.bin',
+                'type' => 'application/octet-stream',
+                'size' => $fullPayloadSize,
+                Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
+                'parentType' => Task::ENTITY_TYPE,
+                'field' => 'attachments',
+                'isBeingUploaded' => true,
+            ], CreateParams::create())->getEntity();
+
+            $attachmentId = $createdAttachment->getId();
+
+            /** @var AttachmentRepository $attachmentRepo */
+            $attachmentRepo = $this->getEntityManager()->getRepositoryByClass(Attachment::class);
+
+            $dbAttachment = $attachmentRepo->getById($attachmentId);
+            $this->assertNotNull($dbAttachment);
+            $this->assertTrue($dbAttachment->isBeingUploaded());
+            $this->assertSame(EspoUploadDir::NAME, $dbAttachment->getStorage());
+            $this->assertSame($fullPayloadSize, $dbAttachment->getSize());
+
+            $filePath = $attachmentRepo->getFilePath($dbAttachment);
+            $createdUploadPaths[] = $filePath;
+
+            clearstatcache(true, $filePath);
+            $this->assertTrue(is_file($filePath), 'In-progress attachment must initialize upload file on disk.');
+            $this->assertSame(0, filesize($filePath));
+
+            $uploadFileCountSnapshot = count($this->getFileManager()->getFileList('data/upload', false, '', true));
+
+            // 1. Upload Chunk 1 via PostChunk::process().
+            $postChunkOwner = $this->getInjectableFactory()->create(PostChunk::class);
+            $chunk1Response = $postChunkOwner->process(
+                $this->createChunkRequest($attachmentId, $this->encodeBase64DataUri('application/octet-stream', $chunk1))
+            );
+
+            $this->assertSame(200, $chunk1Response->getStatusCode());
+            $this->assertSame('true', (string) $chunk1Response->getBody());
+
+            $afterChunk1 = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
+            $this->assertNotNull($afterChunk1);
+            $this->assertTrue($afterChunk1->isBeingUploaded());
+
+            clearstatcache(true, $filePath);
+            $this->assertSame(strlen($chunk1), filesize($filePath));
+            $this->assertSame($chunk1Sha256, hash_file('sha256', $filePath));
+
+            // 2. Reject malformed non-`;base64,` chunk (400 BadRequest) and empty body (400 BadRequest).
+            $this->assertThrows(
+                BadRequest::class,
+                400,
+                function () use ($postChunkOwner, $attachmentId): void {
+                    $postChunkOwner->process(
+                        $this->createChunkRequest($attachmentId, 'data:application/octet-stream,not-base64-encoded')
+                    );
+                },
+                'Chunk payload missing ;base64, marker must throw BadRequest (400).'
+            );
+
+            $this->assertThrows(
+                BadRequest::class,
+                400,
+                function () use ($postChunkOwner, $attachmentId): void {
+                    $postChunkOwner->process(
+                        $this->createChunkRequest($attachmentId, '')
+                    );
+                },
+                'Empty chunk body must throw BadRequest (400).'
+            );
+
+            clearstatcache(true, $filePath);
+            $this->assertSame(strlen($chunk1), filesize($filePath));
+            $this->assertSame($chunk1Sha256, hash_file('sha256', $filePath));
+            $afterBadChunks = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
+            $this->assertNotNull($afterBadChunks);
+            $this->assertTrue($afterBadChunks->isBeingUploaded());
+            $this->assertSame(
+                $uploadFileCountSnapshot,
+                count($this->getFileManager()->getFileList('data/upload', false, '', true)),
+                'Rejected malformed/empty chunks must not create stray files in data/upload.'
+            );
+
+            // 3. Reject oversized chunk (> maxFileSize = 1 MiB) -> Forbidden (403).
+            $oversizedChunk = str_repeat('Z', (1024 * 1024) + 16);
+
+            $this->assertThrows(
+                Forbidden::class,
+                403,
+                function () use ($postChunkOwner, $attachmentId, $oversizedChunk): void {
+                    $postChunkOwner->process(
+                        $this->createChunkRequest(
+                            $attachmentId,
+                            $this->encodeBase64DataUri('application/octet-stream', $oversizedChunk)
+                        )
+                    );
+                },
+                'Chunk exceeding attachmentUploadMaxSize must throw Forbidden (403).'
+            );
+
+            clearstatcache(true, $filePath);
+            $this->assertSame(strlen($chunk1), filesize($filePath));
+            $this->assertSame($chunk1Sha256, hash_file('sha256', $filePath));
+            $this->assertSame(
+                $uploadFileCountSnapshot,
+                count($this->getFileManager()->getFileList('data/upload', false, '', true)),
+                'Rejected oversized chunk must not create stray files in data/upload.'
+            );
+
+            // 4. Reject cross-user chunk append (`qa-upload-other`) -> Forbidden (403).
+            $this->authenticate('qa-upload-other');
+            $postChunkOther = $this->getInjectableFactory()->create(PostChunk::class);
+
+            $this->assertThrows(
+                Forbidden::class,
+                403,
+                function () use ($postChunkOther, $attachmentId, $chunk2): void {
+                    $postChunkOther->process(
+                        $this->createChunkRequest(
+                            $attachmentId,
+                            $this->encodeBase64DataUri('application/octet-stream', $chunk2)
+                        )
+                    );
+                },
+                'Non-owner user attempting chunk append must throw Forbidden (403).'
+            );
+
+            clearstatcache(true, $filePath);
+            $this->assertSame(strlen($chunk1), filesize($filePath));
+            $this->assertSame($chunk1Sha256, hash_file('sha256', $filePath));
+            $afterCrossUser = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
+            $this->assertNotNull($afterCrossUser);
+            $this->assertTrue($afterCrossUser->isBeingUploaded());
+
+            // 5. Reject non-existent attachment ID with valid `;base64,` chunk -> NotFound (404).
+            $this->authenticate('qa-upload-owner');
+            $postChunkOwner = $this->getInjectableFactory()->create(PostChunk::class);
+
+            $this->assertThrows(
+                NotFound::class,
+                404,
+                function () use ($postChunkOwner): void {
+                    $postChunkOwner->process(
+                        $this->createChunkRequest(
+                            'nonexistent-qa-chunk-id-999',
+                            $this->encodeBase64DataUri('application/octet-stream', 'valid-chunk')
+                        )
+                    );
+                },
+                'Valid base64 chunk for non-existent attachment ID must throw NotFound (404).'
+            );
+
+            // 6. Complete assembly (Chunk 2 + Chunk 3) as `qa-upload-owner`.
+            $chunk2Response = $postChunkOwner->process(
+                $this->createChunkRequest($attachmentId, $this->encodeBase64DataUri('application/octet-stream', $chunk2))
+            );
+            $this->assertSame(200, $chunk2Response->getStatusCode());
+            $this->assertSame('true', (string) $chunk2Response->getBody());
+
+            $afterChunk2 = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($attachmentId);
+            $this->assertNotNull($afterChunk2);
+            $this->assertTrue($afterChunk2->isBeingUploaded());
+
+            clearstatcache(true, $filePath);
+            $this->assertSame(strlen($chunk1) + strlen($chunk2), filesize($filePath));
+            $this->assertSame($chunk12Sha256, hash_file('sha256', $filePath));
+
+            $chunk3Response = $postChunkOwner->process(
+                $this->createChunkRequest($attachmentId, $this->encodeBase64DataUri('application/octet-stream', $chunk3))
+            );
+            $this->assertSame(200, $chunk3Response->getStatusCode());
+            $this->assertSame('true', (string) $chunk3Response->getBody());
+
+            $finalizedAttachment = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->getById($attachmentId);
+            $this->assertNotNull($finalizedAttachment);
+            $this->assertFalse($finalizedAttachment->isBeingUploaded());
+            $this->assertSame($fullPayloadSize, $finalizedAttachment->getSize());
+
+            clearstatcache(true, $filePath);
+            $this->assertSame($fullPayloadSize, filesize($filePath));
+            $this->assertSame($expectedSha256, hash_file('sha256', $filePath));
+
+            $moveJob = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Job::class)
+                ->where([
+                    'className' => MoveToStorage::class,
+                    Job::ATTR_TARGET_ID => $attachmentId,
+                ])
+                ->findOne();
+            $this->assertNotNull(
+                $moveJob,
+                'Finalized chunked upload must schedule a MoveToStorage Job row in MariaDB.'
+            );
+            $this->assertSame(MoveToStorage::class, $moveJob->getClassName());
+            $this->assertSame($attachmentId, $moveJob->getTargetId());
+
+            // 7. Post-finalization chunk -> Forbidden (403) & disk SHA-256 unchanged.
+            $this->assertThrows(
+                Forbidden::class,
+                403,
+                function () use ($postChunkOwner, $attachmentId): void {
+                    $postChunkOwner->process(
+                        $this->createChunkRequest(
+                            $attachmentId,
+                            $this->encodeBase64DataUri('application/octet-stream', 'extra-tail')
+                        )
+                    );
+                },
+                'Uploading a chunk after finalization must throw Forbidden (403).'
+            );
+
+            clearstatcache(true, $filePath);
+            $this->assertSame($fullPayloadSize, filesize($filePath));
+            $this->assertSame($expectedSha256, hash_file('sha256', $filePath));
+
+            // 8. Separate 16-byte in-progress attachment: 10 bytes OK, next 10 bytes (> declared size, <= maxFileSize) -> Error (500).
+            $ownerAttachmentService = $this->getContainer()
+                ->getByClass(ServiceContainer::class)
+                ->getByClass(Attachment::class);
+
+            $overflowAttachment = $ownerAttachmentService->create((object) [
+                Field::NAME => 'qa-declared-overflow.bin',
+                'type' => 'application/octet-stream',
+                'size' => 16,
+                Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
+                'parentType' => Task::ENTITY_TYPE,
+                'field' => 'attachments',
+                'isBeingUploaded' => true,
+            ], CreateParams::create())->getEntity();
+
+            $overflowId = $overflowAttachment->getId();
+            /** @var AttachmentRepository $ownerAttachmentRepo */
+            $ownerAttachmentRepo = $this->getEntityManager()->getRepositoryByClass(Attachment::class);
+            $overflowPath = $ownerAttachmentRepo->getFilePath($overflowAttachment);
+            $createdUploadPaths[] = $overflowPath;
+
+            $firstTenResponse = $postChunkOwner->process(
+                $this->createChunkRequest($overflowId, $this->encodeBase64DataUri('application/octet-stream', '0123456789'))
+            );
+            $this->assertSame(200, $firstTenResponse->getStatusCode());
+            $this->assertSame('true', (string) $firstTenResponse->getBody());
+
+            $this->assertThrows(
+                Error::class,
+                500,
+                function () use ($postChunkOwner, $overflowId): void {
+                    $postChunkOwner->process(
+                        $this->createChunkRequest(
+                            $overflowId,
+                            $this->encodeBase64DataUri('application/octet-stream', 'abcdefghij')
+                        )
+                    );
+                },
+                'Uploading bytes exceeding declared attachment size must throw Error (500).'
+            );
+
+            $reloadedOverflow = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->getById($overflowId);
+            $this->assertNotNull($reloadedOverflow);
+            $this->assertTrue($reloadedOverflow->isBeingUploaded());
+
+            // 9. If ext-fileinfo is available: spoofed PNG image rejected on final chunk with ForbiddenSilent (403) & soft-deleted.
+            if (class_exists('\finfo') && defined('FILEINFO_MIME_TYPE')) {
+                $spoofedPayload = 'PLAIN TEXT NOT PNG';
+
+                $spoofedAttachment = $ownerAttachmentService->create((object) [
+                    Field::NAME => 'qa-spoofed.png',
+                    'type' => 'image/png',
+                    'size' => strlen($spoofedPayload),
+                    Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
+                    'parentType' => User::ENTITY_TYPE,
+                    'field' => 'avatar',
+                    'isBeingUploaded' => true,
+                ], CreateParams::create())->getEntity();
+
+                $spoofedId = $spoofedAttachment->getId();
+                $spoofedPath = $ownerAttachmentRepo->getFilePath($spoofedAttachment);
+                $createdUploadPaths[] = $spoofedPath;
+
+                $this->assertThrows(
+                    ForbiddenSilent::class,
+                    403,
+                    function () use ($postChunkOwner, $spoofedId, $spoofedPayload): void {
+                        $postChunkOwner->process(
+                            $this->createChunkRequest(
+                                $spoofedId,
+                                $this->encodeBase64DataUri('image/png', $spoofedPayload)
+                            )
+                        );
+                    },
+                    'Spoofed image content in chunked upload must throw ForbiddenSilent (403).'
+                );
+
+                $this->assertNull(
+                    $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($spoofedId),
+                    'Spoofed image attachment must be soft-deleted from active Attachment queries.'
+                );
+                $this->assertSame(
+                    1,
+                    $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $spoofedId),
+                    'Spoofed image attachment must have deleted=1 in MariaDB.'
+                );
+            }
+        } finally {
+            foreach ($createdUploadPaths as $path) {
+                if ($path !== '' && is_file($path)) {
+                    @unlink($path);
+                }
+            }
+
+            $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+
+            if ($hadOriginalMaxSize) {
+                $configWriter->set('attachmentUploadMaxSize', $originalMaxSize);
+            } else {
+                $configWriter->remove('attachmentUploadMaxSize');
+            }
+
+            $configWriter->save();
+        }
+    }
+
+    /**
+     * End-to-end real-MariaDB regression test for OAuth2 Authorization Code + PKCE (S256):
+     * - Real auth code issuance via `AuthorizationServerFactory::create()` (zero mocking).
+     * - PKCE rejection for malformed short verifier (400 `invalid_request`) and valid-length
+     *   mismatched verifier (400 `invalid_grant`) with 0 access tokens minted.
+     * - Valid PKCE S256 token exchange, single-use authorization code replay rejection (400
+     *   `invalid_grant`), scoped Bearer auth enforcing `[Account]` scope while blocking `Contact`
+     *   (even though the user's Role grants both), OAuthAccessToken controller admin-only & create
+     *   denial, token revocation via `TokenRevoke` (200), admin `PostRevoke` Conflict (409) on
+     *   already-revoked token, and Bearer re-auth rejection (401 `access_denied`).
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testOAuth2PkceEnforcementCodeReplayScopedAclAndTokenRevocation(): void
+    {
+        $em = $this->getEntityManager();
+
+        $oauthUser = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-oauth-user',
+            'lastName' => 'OAuthUser',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-oauth-admin',
+            'lastName' => 'OAuthAdmin',
+            User::FIELD_TYPE => User::TYPE_ADMIN,
+        ]);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA OAuth Scoped Account',
+        ]);
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'QA',
+            'lastName' => 'OAuthContact',
+        ]);
+
+        $accountId = $account->getId();
+        $contactId = $contact->getId();
+        $oauthUserId = $oauthUser->getId();
+
+        // 1. Positive control: unscoped login reads BOTH Account and Contact.
+        $this->authenticate('qa-oauth-user');
+        $unscopedSc = $this->getContainer()->getByClass(ServiceContainer::class);
+
+        $this->assertSame(
+            $accountId,
+            $unscopedSc->getByClass(Account::class)->read($accountId, ReadParams::create())->getEntity()->getId()
+        );
+        $this->assertSame(
+            $contactId,
+            $unscopedSc->getByClass(Contact::class)->read($contactId, ReadParams::create())->getEntity()->getId()
+        );
+
+        // 2. Create Confidential OAuthClient scoped ONLY to Account (NO global, NO Contact) + active ClientSecret.
+        $this->authenticate();
+        $em = $this->getEntityManager();
+
+        $client = $em->getRDBRepositoryByClass(Client::class)->getNew();
+        $client
+            ->setName('QA PKCE Scoped Account Client')
+            ->setScopes([Account::ENTITY_TYPE])
+            ->setClientType(ClientType::Confidential)
+            ->setRedirectUris([self::OAUTH_REDIRECT_URI])
+            ->setActive();
+        $em->saveEntity($client);
+
+        $clientIdentifier = $client->getIdentifier();
+        $this->assertIsString($clientIdentifier);
+        $this->assertNotSame('', $clientIdentifier);
+
+        $secret = $em->getRDBRepositoryByClass(ClientSecret::class)->getNew();
+        $secret
+            ->setClient($client)
+            ->setExpirationDate(Date::createToday()->addYears(1));
+        $em->saveEntity($secret);
+
+        $this->assertTrue($secret->isActive());
+        $secretValue = $secret->getValue();
+        $this->assertNotSame('', $secretValue);
+
+        // 3. Issue real PKCE S256 authorization code via AuthorizationServerFactory::create() (zero mocking).
+        $this->reCreateApplication(reuse: true, noUser: true);
+
+        $codeVerifier = PkceUtil::generateCodeVerifier();
+        $codeChallenge = PkceUtil::hashAndEncodeCodeVerifier($codeVerifier);
+        $oauthState = 'qa-pkce-state-01';
+
+        $authorizeRequest = $this->createRequest(
+            method: Method::GET,
+            queryParams: [
+                'response_type' => 'code',
+                'client_id' => $clientIdentifier,
+                'redirect_uri' => self::OAUTH_REDIRECT_URI,
+                'scope' => Account::ENTITY_TYPE,
+                'code_challenge' => $codeChallenge,
+                'code_challenge_method' => 'S256',
+                'state' => $oauthState,
+            ],
+            resourcePath: '/oauth/authorize',
+        );
+
+        $authServer = $this->getInjectableFactory()->create(AuthorizationServerFactory::class)->create();
+        $authRequest = $authServer->validateAuthorizationRequest($authorizeRequest->toPsr7());
+        $authRequest->setUser(new UserEntity($oauthUser));
+        $authRequest->setScopes([new ScopeEntity(Account::ENTITY_TYPE)]);
+        $authRequest->setAuthorizationApproved(true);
+
+        $authPsr7Response = $authServer->completeAuthorizationRequest(
+            $authRequest,
+            $this->createResponse()->toPsr7(),
+        );
+
+        $this->assertSame(302, $authPsr7Response->getStatusCode());
+
+        $location = $authPsr7Response->getHeaderLine('Location');
+        $this->assertStringStartsWith(self::OAUTH_REDIRECT_URI, $location);
+
+        $redirectQueryString = parse_url($location, PHP_URL_QUERY);
+        $this->assertIsString($redirectQueryString);
+
+        parse_str($redirectQueryString, $redirectQuery);
+        $this->assertArrayHasKey('code', $redirectQuery);
+        $this->assertIsString($redirectQuery['code']);
+        $this->assertNotSame('', $redirectQuery['code']);
+        $this->assertSame($oauthState, $redirectQuery['state'] ?? null);
+
+        $authCode = $redirectQuery['code'];
+
+        $authCodeRow = $this->getEntityManager()
+            ->getRDBRepositoryByClass(AuthorizationCode::class)
+            ->where([
+                AuthorizationCode::FILED_CLIENT . 'Id' => $client->getId(),
+                AuthorizationCode::FIELD_USER . 'Id' => $oauthUserId,
+            ])
+            ->findOne();
+        $this->assertNotNull($authCodeRow);
+        $this->assertSame(AuthorizationCode::STATUS_ACTIVE, $authCodeRow->get(AuthorizationCode::FIELD_STATUS));
+        $this->assertTrue($authCodeRow->isActive());
+        $this->assertSame([Account::ENTITY_TYPE], $authCodeRow->getScopes());
+
+        // 4. Reject wrong PKCE verifiers via Token entry point (`POST /oauth/token`).
+        $shortVerifierResponse = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code' => $authCode,
+            'code_verifier' => 'too-short',
+        ]);
+        $this->assertSame(400, $shortVerifierResponse->getStatusCode());
+        $shortVerifierBody = $this->decodeJsonObject((string) $shortVerifierResponse->getBody());
+        $this->assertSame('invalid_request', $shortVerifierBody->error ?? null);
+
+        $wrongVerifier = PkceUtil::generateCodeVerifier();
+
+        while ($wrongVerifier === $codeVerifier) {
+            $wrongVerifier = PkceUtil::generateCodeVerifier();
+        }
+
+        $wrongVerifierResponse = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code' => $authCode,
+            'code_verifier' => $wrongVerifier,
+        ]);
+        $this->assertSame(400, $wrongVerifierResponse->getStatusCode());
+        $wrongVerifierBody = $this->decodeJsonObject((string) $wrongVerifierResponse->getBody());
+        $this->assertSame('invalid_grant', $wrongVerifierBody->error ?? null);
+
+        $mintedCountBeforeValid = $this->getEntityManager()
+            ->getRDBRepositoryByClass(AccessToken::class)
+            ->where([AccessToken::FIELD_CLIENT . 'Id' => $client->getId()])
+            ->count();
+        $this->assertSame(0, $mintedCountBeforeValid, 'Failed PKCE verifiers must mint 0 OAuthAccessToken rows.');
+
+        // 5. Valid PKCE S256 token exchange -> HTTP 200 Bearer + access_token + refresh_token.
+        $tokenResponse = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code' => $authCode,
+            'code_verifier' => $codeVerifier,
+        ]);
+        $this->assertSame(200, $tokenResponse->getStatusCode());
+        $tokenBody = $this->decodeJsonObject((string) $tokenResponse->getBody());
+        $this->assertSame('Bearer', $tokenBody->token_type ?? null);
+        $this->assertIsString($tokenBody->access_token ?? null);
+        $this->assertNotSame('', $tokenBody->access_token);
+        $this->assertIsString($tokenBody->refresh_token ?? null);
+        $this->assertNotSame('', $tokenBody->refresh_token);
+
+        $accessTokenValue = $tokenBody->access_token;
+
+        $accessTokenRepo = $this->getInjectableFactory()->create(AccessTokenRepository::class);
+        $accessTokenEntity = $accessTokenRepo->getByIdentifier($accessTokenValue);
+        $this->assertNotNull($accessTokenEntity);
+        $this->assertTrue($accessTokenEntity->isActive());
+        $this->assertFalse($accessTokenEntity->isRevoked());
+        $this->assertSame([Account::ENTITY_TYPE], $accessTokenEntity->getScopes());
+        $accessTokenEntityId = $accessTokenEntity->getId();
+
+        $reloadedAuthCode = $this->getEntityManager()
+            ->getRDBRepositoryByClass(AuthorizationCode::class)
+            ->getById($authCodeRow->getId());
+        $this->assertNotNull($reloadedAuthCode);
+        $this->assertTrue($reloadedAuthCode->isRevoked());
+
+        // 6. Code replay with same $code + $verifier -> HTTP 400 `invalid_grant`.
+        $replayResponse = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code' => $authCode,
+            'code_verifier' => $codeVerifier,
+        ]);
+        $this->assertSame(400, $replayResponse->getStatusCode());
+        $replayBody = $this->decodeJsonObject((string) $replayResponse->getBody());
+        $this->assertSame('invalid_grant', $replayBody->error ?? null);
+
+        $this->assertSame(
+            1,
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(AccessToken::class)
+                ->where([AccessToken::FIELD_CLIENT . 'Id' => $client->getId()])
+                ->count(),
+            'Replayed authorization code must not mint an additional OAuthAccessToken.'
+        );
+
+        // 7. Scoped Bearer auth & ACL enforcement.
+        $this->reCreateApplication(reuse: true, noUser: true);
+
+        $bearerAuth = $this->buildApiAuth();
+        $bearerResponse = $this->createResponse();
+        $bearerResult = $bearerAuth->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $accessTokenValue],
+            ),
+            $bearerResponse
+        );
+
+        $this->assertTrue($bearerResult->isResolved());
+
+        $appState = $this->getContainer()->getByClass(ApplicationState::class);
+        $this->assertTrue($appState->hasUser());
+        $this->assertSame($oauthUserId, $appState->getUserId());
+        $this->assertSame([Account::ENTITY_TYPE], $appState->getUser()->getScopes());
+
+        $scopedSc = $this->getContainer()->getByClass(ServiceContainer::class);
+
+        // Account is within token scope -> read succeeds.
+        $scopedAccount = $scopedSc->getByClass(Account::class)->read($accountId, ReadParams::create())->getEntity();
+        $this->assertSame($accountId, $scopedAccount->getId());
+
+        // Contact is outside token scope (despite Role granting Contact all) -> read & find throw Forbidden (403).
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            static function () use ($scopedSc, $contactId): void {
+                $scopedSc->getByClass(Contact::class)->read($contactId, ReadParams::create());
+            },
+            'Scoped OAuth2 token without Contact scope must deny Contact::read().'
+        );
+
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            static function () use ($scopedSc): void {
+                $scopedSc->getByClass(Contact::class)->find(SearchParams::create());
+            },
+            'Scoped OAuth2 token without Contact scope must deny Contact::find().'
+        );
+
+        // OAuthAccessToken controller index is admin-only -> Forbidden (403) for regular user.
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function (): void {
+                $this->invokeControllerJson(
+                    controller: AccessToken::ENTITY_TYPE,
+                    action: 'index',
+                    method: Method::GET,
+                    resourcePath: '/OAuthAccessToken',
+                );
+            },
+            'Regular user must be denied OAuthAccessToken controller index.'
+        );
+
+        // Admin OAuthAccessToken postActionCreate is unconditionally Forbidden (403).
+        $this->authenticate('qa-oauth-admin');
+        $this->assertTrue($this->getContainer()->getByClass(ApplicationState::class)->getUser()->isAdmin());
+
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function (): void {
+                $this->invokeControllerJson(
+                    controller: AccessToken::ENTITY_TYPE,
+                    action: 'create',
+                    method: Method::POST,
+                    payload: (object) [],
+                    resourcePath: '/OAuthAccessToken',
+                );
+            },
+            'Admin postActionCreate on OAuthAccessToken must throw Forbidden (403).'
+        );
+
+        // 8. Revoke via TokenRevoke entry point (`POST /oauth/token/revoke`) -> HTTP 200 & DB status revoked.
+        $this->reCreateApplication(reuse: true, noUser: true);
+
+        $revokeRequest = $this->createRequest(
+            method: Method::POST,
+            headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+            body: http_build_query([
+                'token' => $accessTokenValue,
+                'token_type_hint' => 'access_token',
+                'client_id' => $clientIdentifier,
+                'client_secret' => $secretValue,
+            ]),
+            resourcePath: '/oauth/token/revoke',
+        );
+        $revokeResponse = $this->createResponse();
+
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run($revokeRequest, $revokeResponse);
+
+        $this->assertSame(200, $revokeResponse->getStatusCode());
+
+        $revokedToken = $this->getInjectableFactory()
+            ->create(AccessTokenRepository::class)
+            ->getByIdentifier($accessTokenValue);
+        $this->assertNotNull($revokedToken);
+        $this->assertTrue($revokedToken->isRevoked());
+        $this->assertFalse($revokedToken->isActive());
+
+        // 9. Admin PostRevoke on already-revoked token throws Conflict (409).
+        $this->authenticate('qa-oauth-admin');
+
+        $postRevokeAction = $this->getInjectableFactory()->create(PostRevoke::class);
+        $this->assertThrows(
+            Conflict::class,
+            409,
+            function () use ($postRevokeAction, $accessTokenEntityId): void {
+                $postRevokeAction->process(
+                    $this->createRequest(
+                        method: Method::POST,
+                        routeParams: ['id' => $accessTokenEntityId],
+                        resourcePath: '/OAuthAccessToken/' . $accessTokenEntityId . '/revoke',
+                    )
+                );
+            },
+            'Admin PostRevoke on already-revoked OAuthAccessToken must throw Conflict (409).'
+        );
+
+        // 10. Re-auth with revoked Bearer token -> !isResolved(), HTTP 401 `access_denied`, hasUser() === false.
+        $this->reCreateApplication(reuse: true, noUser: true);
+
+        $reAuth = $this->buildApiAuth();
+        $reAuthResponse = $this->createResponse();
+        $reAuthResult = $reAuth->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $accessTokenValue],
+            ),
+            $reAuthResponse
+        );
+
+        $this->assertFalse($reAuthResult->isResolved());
+        $this->assertSame(401, $reAuthResponse->getStatusCode());
+        $reAuthBody = $this->decodeJsonObject((string) $reAuthResponse->getBody());
+        $this->assertSame('access_denied', $reAuthBody->error ?? null);
+        $this->assertFalse($this->getContainer()->getByClass(ApplicationState::class)->hasUser());
+    }
+
+    /**
+     * End-to-end real-MariaDB regression test for DataPrivacy erasure:
+     * - Enforces `dataPrivacyPermission`, record-level edit ACL, and atomic field-level edit ACL
+     *   (denying partial erasure when any requested field is edit-forbidden).
+     * - Validates controller request boundaries (`BadRequest` 400 on missing/empty/non-array
+     *   `fieldList` or missing `entityType`/`id`, `NotFound` 404 on missing record, safe no-op on
+     *   unknown field name).
+     * - Verifies authorized erasure on both `Contact` and `Lead` clears `description`, preserves
+     *   `firstName`/`lastName`, rewrites `EmailAddress` & `PhoneNumber` rows to `'ERASED:' . $id`
+     *   with `optOut = true`, and removes original email/phone lookups.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testDataPrivacyEraserPersistsClearedPiiAndEnforcesPermissionsAndFieldAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-dp-officer',
+            'lastName' => 'DpOfficer',
+        ], [
+            'dataPrivacyPermission' => Table::LEVEL_YES,
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                Lead::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-dp-no-perm',
+            'lastName' => 'DpNoPerm',
+        ], [
+            'dataPrivacyPermission' => Table::LEVEL_NO,
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+                Lead::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-dp-readonly',
+            'lastName' => 'DpReadOnly',
+        ], [
+            'dataPrivacyPermission' => Table::LEVEL_YES,
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-dp-field-denied',
+            'lastName' => 'DpFieldDenied',
+        ], [
+            'dataPrivacyPermission' => Table::LEVEL_YES,
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Field::DESCRIPTION => [
+                        Table::ACTION_READ => Table::LEVEL_YES,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $contactEmail = 'qa-dp-contact-901@privacy.example';
+        $contactPhone = '+15550199011';
+        $contactDescription = 'Sensitive Contact PII description';
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Alice',
+            'lastName' => 'PrivacyContact',
+            Field::EMAIL_ADDRESS => $contactEmail,
+            Field::PHONE_NUMBER => $contactPhone,
+            Field::DESCRIPTION => $contactDescription,
+        ]);
+
+        $leadEmail = 'qa-dp-lead-902@privacy.example';
+        $leadPhone = '+15550199022';
+        $leadDescription = 'Sensitive Lead PII description';
+
+        $lead = $em->createEntity(Lead::ENTITY_TYPE, [
+            'firstName' => 'Bob',
+            'lastName' => 'PrivacyLead',
+            Field::EMAIL_ADDRESS => $leadEmail,
+            Field::PHONE_NUMBER => $leadPhone,
+            Field::DESCRIPTION => $leadDescription,
+        ]);
+
+        $contactId = $contact->getId();
+        $leadId = $lead->getId();
+
+        /** @var ?EmailAddress $contactEmailRow */
+        $contactEmailRow = $em->getRelation($contact, Link::EMAIL_ADDRESSES)->findOne();
+        /** @var ?PhoneNumber $contactPhoneRow */
+        $contactPhoneRow = $em->getRelation($contact, Link::PHONE_NUMBERS)->findOne();
+        /** @var ?EmailAddress $leadEmailRow */
+        $leadEmailRow = $em->getRelation($lead, Link::EMAIL_ADDRESSES)->findOne();
+        /** @var ?PhoneNumber $leadPhoneRow */
+        $leadPhoneRow = $em->getRelation($lead, Link::PHONE_NUMBERS)->findOne();
+
+        $this->assertInstanceOf(EmailAddress::class, $contactEmailRow);
+        $this->assertInstanceOf(PhoneNumber::class, $contactPhoneRow);
+        $this->assertInstanceOf(EmailAddress::class, $leadEmailRow);
+        $this->assertInstanceOf(PhoneNumber::class, $leadPhoneRow);
+
+        $this->assertSame($contactEmail, $contactEmailRow->getAddress());
+        $this->assertSame($contactPhone, $contactPhoneRow->getNumber());
+        $this->assertSame($leadEmail, $leadEmailRow->getAddress());
+        $this->assertSame($leadPhone, $leadPhoneRow->getNumber());
+
+        $contactEmailId = $contactEmailRow->getId();
+        $contactPhoneId = $contactPhoneRow->getId();
+        $leadEmailId = $leadEmailRow->getId();
+        $leadPhoneId = $leadPhoneRow->getId();
+
+        // 1. User without dataPrivacyPermission -> Forbidden (403) via controller AND direct Erasor::erase().
+        $this->authenticate('qa-dp-no-perm');
+
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($contactId): void {
+                $this->invokeControllerJson(
+                    controller: 'DataPrivacy',
+                    action: 'erase',
+                    method: Method::POST,
+                    payload: [
+                        'entityType' => Contact::ENTITY_TYPE,
+                        'id' => $contactId,
+                        'fieldList' => [Field::EMAIL_ADDRESS, Field::DESCRIPTION],
+                    ],
+                    resourcePath: '/DataPrivacy/action/erase',
+                );
+            },
+            'User with dataPrivacyPermission=no must be blocked by DataPrivacy controller.'
+        );
+
+        $erasorNoPerm = $this->getInjectableFactory()->create(Erasor::class);
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            static function () use ($erasorNoPerm, $contactId): void {
+                $erasorNoPerm->erase(Contact::ENTITY_TYPE, $contactId, [Field::EMAIL_ADDRESS, Field::DESCRIPTION]);
+            },
+            'User with dataPrivacyPermission=no must be blocked by direct Erasor::erase().'
+        );
+
+        // 2. User with dataPrivacyPermission=yes but Contact edit=no -> Forbidden (403).
+        $this->authenticate('qa-dp-readonly');
+
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($contactId): void {
+                $this->invokeControllerJson(
+                    controller: 'DataPrivacy',
+                    action: 'erase',
+                    method: Method::POST,
+                    payload: [
+                        'entityType' => Contact::ENTITY_TYPE,
+                        'id' => $contactId,
+                        'fieldList' => [Field::DESCRIPTION],
+                    ],
+                    resourcePath: '/DataPrivacy/action/erase',
+                );
+            },
+            'Read-only user without Contact edit access must be blocked from erasing Contact.'
+        );
+
+        // 3. Field-level edit denial on `description` must reject ['emailAddress', 'description'] atomically.
+        $this->authenticate('qa-dp-field-denied');
+
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($contactId): void {
+                $this->invokeControllerJson(
+                    controller: 'DataPrivacy',
+                    action: 'erase',
+                    method: Method::POST,
+                    payload: [
+                        'entityType' => Contact::ENTITY_TYPE,
+                        'id' => $contactId,
+                        'fieldList' => [Field::EMAIL_ADDRESS, Field::DESCRIPTION],
+                    ],
+                    resourcePath: '/DataPrivacy/action/erase',
+                );
+            },
+            'Erasure including an edit-forbidden field must fail atomically with Forbidden (403).'
+        );
+
+        $em = $this->getEntityManager();
+        $untouchedContact = $em->getRDBRepositoryByClass(Contact::class)->getById($contactId);
+        $this->assertNotNull($untouchedContact);
+        $this->assertSame($contactDescription, $untouchedContact->get(Field::DESCRIPTION));
+
+        $untouchedEmail = $em->getRDBRepositoryByClass(EmailAddress::class)->getById($contactEmailId);
+        $this->assertNotNull($untouchedEmail);
+        $this->assertSame($contactEmail, $untouchedEmail->getAddress());
+        $this->assertFalse($untouchedEmail->isOptedOut());
+
+        // 4. Officer validation boundaries: BadRequest (400), NotFound (404), and unknown field no-op.
+        $this->authenticate('qa-dp-officer');
+
+        $badRequestPayloads = [
+            'missing fieldList' => ['entityType' => Contact::ENTITY_TYPE, 'id' => $contactId],
+            'empty fieldList' => ['entityType' => Contact::ENTITY_TYPE, 'id' => $contactId, 'fieldList' => []],
+            'non-array fieldList' => ['entityType' => Contact::ENTITY_TYPE, 'id' => $contactId, 'fieldList' => Field::DESCRIPTION],
+            'missing entityType' => ['id' => $contactId, 'fieldList' => [Field::DESCRIPTION]],
+            'missing id' => ['entityType' => Contact::ENTITY_TYPE, 'fieldList' => [Field::DESCRIPTION]],
+        ];
+
+        foreach ($badRequestPayloads as $label => $payload) {
+            $this->assertThrows(
+                BadRequest::class,
+                400,
+                function () use ($payload): void {
+                    $this->invokeControllerJson(
+                        controller: 'DataPrivacy',
+                        action: 'erase',
+                        method: Method::POST,
+                        payload: $payload,
+                        resourcePath: '/DataPrivacy/action/erase',
+                    );
+                },
+                "Invalid DataPrivacy erase payload ($label) must throw BadRequest (400)."
+            );
+        }
+
+        $this->assertThrows(
+            NotFound::class,
+            404,
+            function (): void {
+                $this->invokeControllerJson(
+                    controller: 'DataPrivacy',
+                    action: 'erase',
+                    method: Method::POST,
+                    payload: [
+                        'entityType' => Contact::ENTITY_TYPE,
+                        'id' => 'nonexistent-qa-dp-contact-999',
+                        'fieldList' => [Field::DESCRIPTION],
+                    ],
+                    resourcePath: '/DataPrivacy/action/erase',
+                );
+            },
+            'DataPrivacy erase on missing record ID must throw NotFound (404).'
+        );
+
+        $noOpResponse = $this->invokeControllerJson(
+            controller: 'DataPrivacy',
+            action: 'erase',
+            method: Method::POST,
+            payload: [
+                'entityType' => Contact::ENTITY_TYPE,
+                'id' => $contactId,
+                'fieldList' => ['nonExistentPiiField'],
+            ],
+            resourcePath: '/DataPrivacy/action/erase',
+        );
+        $this->assertSame(200, $noOpResponse->getStatusCode());
+        $this->assertSame('true', (string) $noOpResponse->getBody());
+
+        $em = $this->getEntityManager();
+        $contactAfterNoOp = $em->getRDBRepositoryByClass(Contact::class)->getById($contactId);
+        $this->assertNotNull($contactAfterNoOp);
+        $this->assertSame($contactDescription, $contactAfterNoOp->get(Field::DESCRIPTION));
+        $emailAfterNoOp = $em->getRDBRepositoryByClass(EmailAddress::class)->getById($contactEmailId);
+        $this->assertNotNull($emailAfterNoOp);
+        $this->assertSame($contactEmail, $emailAfterNoOp->getAddress());
+        $this->assertFalse($emailAfterNoOp->isOptedOut());
+        $phoneAfterNoOp = $em->getRDBRepositoryByClass(PhoneNumber::class)->getById($contactPhoneId);
+        $this->assertNotNull($phoneAfterNoOp);
+        $this->assertSame($contactPhone, $phoneAfterNoOp->getNumber());
+        $this->assertFalse($phoneAfterNoOp->isOptedOut());
+
+        // 5. Authorized erasure on BOTH Contact and Lead.
+        $contactEraseResponse = $this->invokeControllerJson(
+            controller: 'DataPrivacy',
+            action: 'erase',
+            method: Method::POST,
+            payload: [
+                'entityType' => Contact::ENTITY_TYPE,
+                'id' => $contactId,
+                'fieldList' => [Field::EMAIL_ADDRESS, Field::PHONE_NUMBER, Field::DESCRIPTION],
+            ],
+            resourcePath: '/DataPrivacy/action/erase',
+        );
+        $this->assertSame(200, $contactEraseResponse->getStatusCode());
+        $this->assertSame('true', (string) $contactEraseResponse->getBody());
+
+        $leadEraseResponse = $this->invokeControllerJson(
+            controller: 'DataPrivacy',
+            action: 'erase',
+            method: Method::POST,
+            payload: [
+                'entityType' => Lead::ENTITY_TYPE,
+                'id' => $leadId,
+                'fieldList' => [Field::EMAIL_ADDRESS, Field::PHONE_NUMBER, Field::DESCRIPTION],
+            ],
+            resourcePath: '/DataPrivacy/action/erase',
+        );
+        $this->assertSame(200, $leadEraseResponse->getStatusCode());
+        $this->assertSame('true', (string) $leadEraseResponse->getBody());
+
+        $em = $this->getEntityManager();
+
+        $erasedContact = $em->getRDBRepositoryByClass(Contact::class)->getById($contactId);
+        $this->assertNotNull($erasedContact);
+        $this->assertNull($erasedContact->get(Field::DESCRIPTION));
+        $this->assertSame('Alice', $erasedContact->get('firstName'));
+        $this->assertSame('PrivacyContact', $erasedContact->get('lastName'));
+
+        $erasedLead = $em->getRDBRepositoryByClass(Lead::class)->getById($leadId);
+        $this->assertNotNull($erasedLead);
+        $this->assertNull($erasedLead->get(Field::DESCRIPTION));
+        $this->assertSame('Bob', $erasedLead->get('firstName'));
+        $this->assertSame('PrivacyLead', $erasedLead->get('lastName'));
+
+        foreach ([$contactEmailId, $leadEmailId] as $emailId) {
+            $erasedEmail = $em->getRDBRepositoryByClass(EmailAddress::class)->getById($emailId);
+            $this->assertNotNull($erasedEmail);
+            $this->assertSame('ERASED:' . $emailId, $erasedEmail->getAddress());
+            $this->assertTrue($erasedEmail->isOptedOut());
+        }
+
+        foreach ([$contactPhoneId, $leadPhoneId] as $phoneId) {
+            $erasedPhone = $em->getRDBRepositoryByClass(PhoneNumber::class)->getById($phoneId);
+            $this->assertNotNull($erasedPhone);
+            $this->assertSame('ERASED:' . $phoneId, $erasedPhone->getNumber());
+            $this->assertTrue($erasedPhone->isOptedOut());
+        }
+
+        $this->assertNull(
+            $em->getRDBRepositoryByClass(EmailAddress::class)
+                ->where(['lower' => strtolower($contactEmail)])
+                ->findOne()
+        );
+        $this->assertNull(
+            $em->getRDBRepositoryByClass(EmailAddress::class)
+                ->where(['lower' => strtolower($leadEmail)])
+                ->findOne()
+        );
+        $this->assertNull(
+            $em->getRDBRepositoryByClass(PhoneNumber::class)
+                ->where([Field::NAME => $contactPhone])
+                ->findOne()
+        );
+        $this->assertNull(
+            $em->getRDBRepositoryByClass(PhoneNumber::class)
+                ->where([Field::NAME => $leadPhone])
+                ->findOne()
+        );
+    }
+
+    /**
+     * End-to-end real-MariaDB regression test for Preferences lifecycle/isolation and
+     * DashboardTemplate controller ACL:
+     * - Own Preferences PUT without `id` and with matching `id`, verifying raw MariaDB
+     *   `preferences.data` and `autofollow` persistence.
+     * - Own `resetDashboard` preserving `signature` + `BadRequest` (400) on missing `id`.
+     * - Own `DELETE /Preferences/{ownId}` deleting MariaDB row (`COUNT(*) === 0`) and returning
+     *   default valueMap.
+     * - Cross-user `GET`/`PUT`/`DELETE` & `resetDashboard` all blocked with `Forbidden` (403)
+     *   while keeping the other user's MariaDB `preferences.data` intact.
+     * - Admin `DashboardTemplate` CRUD + `deployToUsers` (updating regular user's MariaDB
+     *   `preferences.data`, rejecting portal user with 403) + regular user denied all 7 REST
+     *   actions (`index`, `read`, `create`, `update`, `delete`, `deployToUsers`, `deployToTeam`)
+     *   with `Forbidden` (403) + admin soft-delete (`deleted = 1`).
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testPreferencesOwnLifecycleResetAndDashboardTemplateControllerAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $owner = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-pref-owner',
+            'lastName' => 'PrefOwner',
+        ]);
+        $other = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-pref-other',
+            'lastName' => 'PrefOther',
+        ]);
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-pref-admin',
+            'lastName' => 'PrefAdmin',
+            User::FIELD_TYPE => User::TYPE_ADMIN,
+        ]);
+
+        $portalContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'QA',
+            'lastName' => 'PrefPortalContact',
+        ]);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'QA Preferences Portal',
+            'isActive' => true,
+        ]);
+        $portalUser = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-pref-portal',
+            'lastName' => 'PrefPortal',
+            'portalsIds' => [$portal->getId()],
+            'contactId' => $portalContact->getId(),
+        ], [], true);
+
+        $team = $em->createEntity(Team::ENTITY_TYPE, [
+            Field::NAME => 'QA Dashboard Team',
+        ]);
+
+        $ownerId = $owner->getId();
+        $otherId = $other->getId();
+        $portalUserId = $portalUser->getId();
+        $teamId = $team->getId();
+
+        // Seed distinct Preferences on `qa-pref-other`.
+        $otherPrefs = $em->getEntityById(Preferences::ENTITY_TYPE, $otherId);
+        $this->assertInstanceOf(Preferences::class, $otherPrefs);
+        $otherPrefs->set([
+            'signature' => 'other-user-untouched-sig',
+            'timeZone' => 'Asia/Tokyo',
+        ]);
+        $em->saveEntity($otherPrefs);
+
+        $otherRawBefore = $this->fetchRawPreferencesData($otherId);
+        $this->assertNotNull($otherRawBefore);
+        $this->assertSame('other-user-untouched-sig', $otherRawBefore->signature ?? null);
+        $this->assertSame('Asia/Tokyo', $otherRawBefore->timeZone ?? null);
+
+        // 1. As `qa-pref-owner`: PUT /Preferences/{ownId} WITHOUT `id`.
+        $this->authenticate('qa-pref-owner');
+
+        $putNoIdResponse = $this->invokeControllerJson(
+            controller: Preferences::ENTITY_TYPE,
+            action: 'update',
+            method: Method::PUT,
+            payload: [
+                'timeZone' => 'Europe/Berlin',
+                'signature' => 'qa-own-sig-no-id',
+                'autoFollowEntityTypeList' => [Account::ENTITY_TYPE],
+            ],
+            routeParams: ['id' => $ownerId],
+            resourcePath: '/Preferences/' . $ownerId,
+        );
+        $this->assertSame(200, $putNoIdResponse->getStatusCode());
+        $putNoIdBody = $this->decodeJsonObject((string) $putNoIdResponse->getBody());
+        $this->assertSame($ownerId, $putNoIdBody->id ?? null);
+        $this->assertSame('Europe/Berlin', $putNoIdBody->timeZone ?? null);
+        $this->assertSame('qa-own-sig-no-id', $putNoIdBody->signature ?? null);
+        $this->assertSame([Account::ENTITY_TYPE], $putNoIdBody->autoFollowEntityTypeList ?? null);
+
+        $ownerRawAfterNoId = $this->fetchRawPreferencesData($ownerId);
+        $this->assertNotNull($ownerRawAfterNoId);
+        $this->assertSame('Europe/Berlin', $ownerRawAfterNoId->timeZone ?? null);
+        $this->assertSame('qa-own-sig-no-id', $ownerRawAfterNoId->signature ?? null);
+
+        $autofollowCount = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Autofollow::class)
+            ->where([
+                'userId' => $ownerId,
+                'entityType' => Account::ENTITY_TYPE,
+            ])
+            ->count();
+        $this->assertSame(1, $autofollowCount, 'PUT Preferences autoFollowEntityTypeList must persist autofollow row.');
+
+        // 2. PUT /Preferences/{ownId} WITH matching `id === $ownerId` and custom dashboard.
+        $customDashboardLayout = [
+            (object) [
+                'name' => 'QA Custom Tab',
+                'layout' => [
+                    (object) [
+                        'id' => 'qaCustomDashlet',
+                        'name' => 'Stream',
+                        'x' => 0,
+                        'y' => 0,
+                        'width' => 2,
+                        'height' => 4,
+                    ],
+                ],
+            ],
+        ];
+        $customDashletsOptions = (object) [
+            'qaCustomDashlet' => (object) [
+                'title' => 'QA Custom Stream',
+            ],
+        ];
+
+        $putWithIdResponse = $this->invokeControllerJson(
+            controller: Preferences::ENTITY_TYPE,
+            action: 'update',
+            method: Method::PUT,
+            payload: [
+                'id' => $ownerId,
+                'signature' => 'qa-own-sig-with-id',
+                'dateFormat' => 'YYYY-MM-DD',
+                'dashboardLayout' => $customDashboardLayout,
+                'dashletsOptions' => $customDashletsOptions,
+            ],
+            routeParams: ['id' => $ownerId],
+            resourcePath: '/Preferences/' . $ownerId,
+        );
+        $this->assertSame(200, $putWithIdResponse->getStatusCode());
+        $putWithIdBody = $this->decodeJsonObject((string) $putWithIdResponse->getBody());
+        $this->assertSame($ownerId, $putWithIdBody->id ?? null);
+        $this->assertSame('qa-own-sig-with-id', $putWithIdBody->signature ?? null);
+        $this->assertSame('YYYY-MM-DD', $putWithIdBody->dateFormat ?? null);
+        $this->assertSame('Europe/Berlin', $putWithIdBody->timeZone ?? null);
+        $this->assertIsArray($putWithIdBody->dashboardLayout ?? null);
+        $this->assertSame('QA Custom Tab', $putWithIdBody->dashboardLayout[0]->name ?? null);
+        $this->assertInstanceOf(stdClass::class, $putWithIdBody->dashletsOptions ?? null);
+        $this->assertSame('QA Custom Stream', $putWithIdBody->dashletsOptions->qaCustomDashlet->title ?? null);
+
+        $ownerRawAfterWithId = $this->fetchRawPreferencesData($ownerId);
+        $this->assertNotNull($ownerRawAfterWithId);
+        $this->assertSame('qa-own-sig-with-id', $ownerRawAfterWithId->signature ?? null);
+        $this->assertSame('YYYY-MM-DD', $ownerRawAfterWithId->dateFormat ?? null);
+        $this->assertSame('Europe/Berlin', $ownerRawAfterWithId->timeZone ?? null);
+        $this->assertIsArray($ownerRawAfterWithId->dashboardLayout ?? null);
+        $this->assertSame('QA Custom Tab', $ownerRawAfterWithId->dashboardLayout[0]->name ?? null);
+
+        // 3. POST /Preferences/action/resetDashboard (`{"id": $ownerId}`) + missing `id` (`{}`).
+        $resetDashResponse = $this->invokeControllerJson(
+            controller: Preferences::ENTITY_TYPE,
+            action: 'resetDashboard',
+            method: Method::POST,
+            payload: ['id' => $ownerId],
+            resourcePath: '/Preferences/action/resetDashboard',
+        );
+        $this->assertSame(200, $resetDashResponse->getStatusCode());
+        $resetDashBody = $this->decodeJsonObject((string) $resetDashResponse->getBody());
+        $this->assertObjectHasProperty('dashboardLayout', $resetDashBody);
+        $this->assertObjectHasProperty('dashletsOptions', $resetDashBody);
+        $this->assertIsArray($resetDashBody->dashboardLayout);
+        $this->assertNotSame('QA Custom Tab', $resetDashBody->dashboardLayout[0]->name ?? null);
+
+        if ($resetDashBody->dashletsOptions instanceof stdClass) {
+            $this->assertObjectNotHasProperty('qaCustomDashlet', $resetDashBody->dashletsOptions);
+        }
+
+        $ownerRawAfterResetDash = $this->fetchRawPreferencesData($ownerId);
+        $this->assertNotNull($ownerRawAfterResetDash);
+        $this->assertSame(
+            'qa-own-sig-with-id',
+            $ownerRawAfterResetDash->signature ?? null,
+            'resetDashboard must preserve non-dashboard preference fields such as signature.'
+        );
+        $this->assertSame('Europe/Berlin', $ownerRawAfterResetDash->timeZone ?? null);
+        $this->assertIsArray($ownerRawAfterResetDash->dashboardLayout ?? null);
+        $this->assertNotSame('QA Custom Tab', $ownerRawAfterResetDash->dashboardLayout[0]->name ?? null);
+
+        $this->assertThrows(
+            BadRequest::class,
+            400,
+            function (): void {
+                $this->invokeControllerJson(
+                    controller: Preferences::ENTITY_TYPE,
+                    action: 'resetDashboard',
+                    method: Method::POST,
+                    payload: (object) [],
+                    resourcePath: '/Preferences/action/resetDashboard',
+                );
+            },
+            'resetDashboard with empty object body {} must throw BadRequest (400).'
+        );
+
+        // 4. DELETE /Preferences/{ownId} deletes MariaDB row and returns default valueMap.
+        $deleteOwnResponse = $this->invokeControllerJson(
+            controller: Preferences::ENTITY_TYPE,
+            action: 'delete',
+            method: Method::DELETE,
+            routeParams: ['id' => $ownerId],
+            resourcePath: '/Preferences/' . $ownerId,
+        );
+        $this->assertSame(200, $deleteOwnResponse->getStatusCode());
+        $deleteOwnBody = $this->decodeJsonObject((string) $deleteOwnResponse->getBody());
+        $this->assertSame($ownerId, $deleteOwnBody->id ?? null);
+        $this->assertNull($deleteOwnBody->signature ?? null);
+        $this->assertSame(
+            0,
+            $this->countPreferencesRows($ownerId),
+            'DELETE /Preferences/{ownId} must delete the row from MariaDB preferences table.'
+        );
+
+        // 5. Cross-user GET/PUT/DELETE /Preferences/{otherId} & resetDashboard -> ALL Forbidden (403).
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($otherId): void {
+                $this->invokeControllerJson(
+                    controller: Preferences::ENTITY_TYPE,
+                    action: 'read',
+                    method: Method::GET,
+                    routeParams: ['id' => $otherId],
+                    resourcePath: '/Preferences/' . $otherId,
+                );
+            },
+            'Cross-user GET /Preferences/{otherId} must throw Forbidden (403).'
+        );
+
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($otherId): void {
+                $this->invokeControllerJson(
+                    controller: Preferences::ENTITY_TYPE,
+                    action: 'update',
+                    method: Method::PUT,
+                    payload: [
+                        'signature' => 'hijacked-signature',
+                        'timeZone' => 'UTC',
+                    ],
+                    routeParams: ['id' => $otherId],
+                    resourcePath: '/Preferences/' . $otherId,
+                );
+            },
+            'Cross-user PUT /Preferences/{otherId} must throw Forbidden (403).'
+        );
+
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($otherId): void {
+                $this->invokeControllerJson(
+                    controller: Preferences::ENTITY_TYPE,
+                    action: 'delete',
+                    method: Method::DELETE,
+                    routeParams: ['id' => $otherId],
+                    resourcePath: '/Preferences/' . $otherId,
+                );
+            },
+            'Cross-user DELETE /Preferences/{otherId} must throw Forbidden (403).'
+        );
+
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($otherId): void {
+                $this->invokeControllerJson(
+                    controller: Preferences::ENTITY_TYPE,
+                    action: 'resetDashboard',
+                    method: Method::POST,
+                    payload: ['id' => $otherId],
+                    resourcePath: '/Preferences/action/resetDashboard',
+                );
+            },
+            'Cross-user POST /Preferences/action/resetDashboard must throw Forbidden (403).'
+        );
+
+        $otherRawAfterAttacks = $this->fetchRawPreferencesData($otherId);
+        $this->assertNotNull($otherRawAfterAttacks);
+        $this->assertSame('other-user-untouched-sig', $otherRawAfterAttacks->signature ?? null);
+        $this->assertSame('Asia/Tokyo', $otherRawAfterAttacks->timeZone ?? null);
+
+        // 6. DashboardTemplate as admin: POST, GET, PUT, deployToUsers (regular OK, portal 403).
+        $this->authenticate('qa-pref-admin');
+
+        $initialLayout = [
+            (object) [
+                'name' => 'QA Admin Template Tab',
+                'layout' => [
+                    (object) [
+                        'id' => 'qaTplDashlet',
+                        'name' => 'Stream',
+                        'x' => 0,
+                        'y' => 0,
+                        'width' => 2,
+                        'height' => 4,
+                    ],
+                ],
+            ],
+        ];
+        $initialDashletsOptions = (object) [
+            'qaTplDashlet' => (object) [
+                'title' => 'Initial Admin Template Stream',
+            ],
+        ];
+
+        $createTplResponse = $this->invokeControllerJson(
+            controller: DashboardTemplate::ENTITY_TYPE,
+            action: 'create',
+            method: Method::POST,
+            payload: [
+                Field::NAME => 'QA Ops Dashboard Template',
+                DashboardTemplate::FIELD_LAYOUT => $initialLayout,
+                DashboardTemplate::FIELD_DASHLETS_OPTIONS => $initialDashletsOptions,
+            ],
+            resourcePath: '/DashboardTemplate',
+        );
+        $this->assertSame(200, $createTplResponse->getStatusCode());
+        $createdTplBody = $this->decodeJsonObject((string) $createTplResponse->getBody());
+        $this->assertIsString($createdTplBody->id ?? null);
+        $this->assertNotSame('', $createdTplBody->id);
+        $this->assertSame('QA Ops Dashboard Template', $createdTplBody->name ?? null);
+
+        $templateId = $createdTplBody->id;
+
+        $readTplResponse = $this->invokeControllerJson(
+            controller: DashboardTemplate::ENTITY_TYPE,
+            action: 'read',
+            method: Method::GET,
+            routeParams: ['id' => $templateId],
+            resourcePath: '/DashboardTemplate/' . $templateId,
+        );
+        $this->assertSame(200, $readTplResponse->getStatusCode());
+        $readTplBody = $this->decodeJsonObject((string) $readTplResponse->getBody());
+        $this->assertSame($templateId, $readTplBody->id ?? null);
+        $this->assertSame('QA Ops Dashboard Template', $readTplBody->name ?? null);
+
+        $updatedLayout = [
+            (object) [
+                'name' => 'QA Deployed Template Tab v2',
+                'layout' => [
+                    (object) [
+                        'id' => 'qaTplDashletV2',
+                        'name' => 'Stream',
+                        'x' => 0,
+                        'y' => 0,
+                        'width' => 2,
+                        'height' => 4,
+                    ],
+                ],
+            ],
+        ];
+        $updatedDashletsOptions = (object) [
+            'qaTplDashletV2' => (object) [
+                'title' => 'Deployed Template Stream v2',
+            ],
+        ];
+
+        $updateTplResponse = $this->invokeControllerJson(
+            controller: DashboardTemplate::ENTITY_TYPE,
+            action: 'update',
+            method: Method::PUT,
+            payload: [
+                Field::NAME => 'QA Ops Dashboard Template v2',
+                DashboardTemplate::FIELD_LAYOUT => $updatedLayout,
+                DashboardTemplate::FIELD_DASHLETS_OPTIONS => $updatedDashletsOptions,
+            ],
+            routeParams: ['id' => $templateId],
+            resourcePath: '/DashboardTemplate/' . $templateId,
+        );
+        $this->assertSame(200, $updateTplResponse->getStatusCode());
+        $updateTplBody = $this->decodeJsonObject((string) $updateTplResponse->getBody());
+        $this->assertSame('QA Ops Dashboard Template v2', $updateTplBody->name ?? null);
+
+        $deployOwnerResponse = $this->invokeControllerJson(
+            controller: DashboardTemplate::ENTITY_TYPE,
+            action: 'deployToUsers',
+            method: Method::POST,
+            payload: [
+                'id' => $templateId,
+                'userIdList' => [$ownerId],
+            ],
+            resourcePath: '/DashboardTemplate/action/deployToUsers',
+        );
+        $this->assertSame(200, $deployOwnerResponse->getStatusCode());
+        $this->assertSame('true', (string) $deployOwnerResponse->getBody());
+
+        $ownerRawAfterDeploy = $this->fetchRawPreferencesData($ownerId);
+        $this->assertNotNull(
+            $ownerRawAfterDeploy,
+            'Deploying DashboardTemplate to regular user must persist updated preferences.data in MariaDB.'
+        );
+        $this->assertIsArray($ownerRawAfterDeploy->dashboardLayout ?? null);
+        $this->assertSame('QA Deployed Template Tab v2', $ownerRawAfterDeploy->dashboardLayout[0]->name ?? null);
+        $this->assertInstanceOf(stdClass::class, $ownerRawAfterDeploy->dashletsOptions ?? null);
+        $this->assertSame(
+            'Deployed Template Stream v2',
+            $ownerRawAfterDeploy->dashletsOptions->qaTplDashletV2->title ?? null
+        );
+
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($templateId, $portalUserId): void {
+                $this->invokeControllerJson(
+                    controller: DashboardTemplate::ENTITY_TYPE,
+                    action: 'deployToUsers',
+                    method: Method::POST,
+                    payload: [
+                        'id' => $templateId,
+                        'userIdList' => [$portalUserId],
+                    ],
+                    resourcePath: '/DashboardTemplate/action/deployToUsers',
+                );
+            },
+            'Deploying DashboardTemplate to a Portal user must throw Forbidden (403).'
+        );
+
+        // 7. As regular `qa-pref-owner`: ALL 7 DashboardTemplate REST actions throw Forbidden (403).
+        $this->authenticate('qa-pref-owner');
+
+        $regularDeniedActions = [
+            'index' => [Method::GET, null, [], '/DashboardTemplate'],
+            'read' => [Method::GET, null, ['id' => $templateId], '/DashboardTemplate/' . $templateId],
+            'create' => [
+                Method::POST,
+                [
+                    Field::NAME => 'Unauthorized Template',
+                    DashboardTemplate::FIELD_LAYOUT => $initialLayout,
+                    DashboardTemplate::FIELD_DASHLETS_OPTIONS => (object) [],
+                ],
+                [],
+                '/DashboardTemplate',
+            ],
+            'update' => [
+                Method::PUT,
+                [Field::NAME => 'Tampered Template Name'],
+                ['id' => $templateId],
+                '/DashboardTemplate/' . $templateId,
+            ],
+            'delete' => [Method::DELETE, null, ['id' => $templateId], '/DashboardTemplate/' . $templateId],
+            'deployToUsers' => [
+                Method::POST,
+                ['id' => $templateId, 'userIdList' => [$otherId]],
+                [],
+                '/DashboardTemplate/action/deployToUsers',
+            ],
+            'deployToTeam' => [
+                Method::POST,
+                ['id' => $templateId, 'teamId' => $teamId],
+                [],
+                '/DashboardTemplate/action/deployToTeam',
+            ],
+        ];
+
+        foreach ($regularDeniedActions as $actionName => [$method, $payload, $routeParams, $resourcePath]) {
+            $this->assertThrows(
+                Forbidden::class,
+                403,
+                function () use ($actionName, $method, $payload, $routeParams, $resourcePath): void {
+                    $this->invokeControllerJson(
+                        controller: DashboardTemplate::ENTITY_TYPE,
+                        action: $actionName,
+                        method: $method,
+                        payload: $payload,
+                        routeParams: $routeParams,
+                        resourcePath: $resourcePath,
+                    );
+                },
+                "Regular user must be denied DashboardTemplate action '$actionName' with Forbidden (403)."
+            );
+        }
+
+        $reloadedTpl = $this->getEntityManager()
+            ->getRDBRepositoryByClass(DashboardTemplate::class)
+            ->getById($templateId);
+        $this->assertNotNull($reloadedTpl);
+        $this->assertSame('QA Ops Dashboard Template v2', $reloadedTpl->get(Field::NAME));
+        $this->assertSame(0, $this->fetchRawDeletedFlag(DashboardTemplate::ENTITY_TYPE, $templateId));
+
+        // 8. As admin: DELETE /DashboardTemplate/{id} soft-deletes (`deleted = 1`).
+        $this->authenticate('qa-pref-admin');
+
+        $deleteTplResponse = $this->invokeControllerJson(
+            controller: DashboardTemplate::ENTITY_TYPE,
+            action: 'delete',
+            method: Method::DELETE,
+            routeParams: ['id' => $templateId],
+            resourcePath: '/DashboardTemplate/' . $templateId,
+        );
+        $this->assertSame(200, $deleteTplResponse->getStatusCode());
+        $this->assertSame('true', (string) $deleteTplResponse->getBody());
+
+        $this->assertNull(
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(DashboardTemplate::class)
+                ->getById($templateId)
+        );
+        $this->assertSame(1, $this->fetchRawDeletedFlag(DashboardTemplate::ENTITY_TYPE, $templateId));
+    }
+
+    private function createChunkRequest(string $attachmentId, string $body): RequestWrapper
+    {
+        return $this->createRequest(
+            method: Method::POST,
+            body: $body,
+            routeParams: ['id' => $attachmentId],
+            resourcePath: '/Attachment/chunk/' . $attachmentId,
+        );
+    }
+
+    private function encodeBase64DataUri(string $mimeType, string $rawBytes): string
+    {
+        return 'data:' . $mimeType . ';base64,' . base64_encode($rawBytes);
+    }
+
+    /**
+     * @param array<string, string> $formParams
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function callOAuthTokenEndpoint(array $formParams): ResponseWrapper
+    {
+        $request = $this->createRequest(
+            method: Method::POST,
+            headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+            body: http_build_query($formParams),
+            resourcePath: '/oauth/token',
+        );
+        $response = $this->createResponse();
+
+        $this->getInjectableFactory()->create(Token::class)->run($request, $response);
+
+        return $response;
+    }
+
+    private function buildApiAuth(): Auth
+    {
+        $authentication = $this->getInjectableFactory()->create(Authentication::class);
+
+        return $this->getInjectableFactory()
+            ->create(AuthBuilderFactory::class)
+            ->create()
+            ->setAuthentication($authentication)
+            ->setAuthRequired(true)
+            ->build();
+    }
+
+    /**
+     * @param array<string, mixed>|stdClass|null $payload
+     * @param array<string, string> $routeParams
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function invokeControllerJson(
+        string $controller,
+        string $action,
+        string $method,
+        array|stdClass|null $payload = null,
+        array $routeParams = [],
+        string $resourcePath = '',
+    ): ResponseWrapper {
+        $headers = [];
+        $body = null;
+
+        if ($payload !== null) {
+            $headers['Content-Type'] = 'application/json';
+            $body = Json::encode($payload);
+        }
+
+        $request = $this->createRequest(
+            method: $method,
+            headers: $headers,
+            body: $body,
+            routeParams: $routeParams,
+            resourcePath: $resourcePath,
+        );
+
+        $response = $this->createResponse();
+
+        return $this->getInjectableFactory()
+            ->create(ControllerActionProcessor::class)
+            ->process($controller, $action, $request, $response);
+    }
+
+    private function decodeJsonObject(string $rawJson): stdClass
+    {
+        $decoded = Json::decode($rawJson);
+        $this->assertInstanceOf(stdClass::class, $decoded);
+
+        return $decoded;
+    }
+
+    private function fetchRawPreferencesData(string $userId): ?stdClass
+    {
+        $select = $this->getEntityManager()->getQueryBuilder()
+            ->select()
+            ->from(Preferences::ENTITY_TYPE)
+            ->select([Attribute::ID, 'data'])
+            ->where([Attribute::ID => $userId])
+            ->limit(0, 1)
+            ->build();
+
+        $row = $this->getEntityManager()->getQueryExecutor()->execute($select)->fetch();
+
+        if (!is_array($row) || !is_string($row['data'] ?? null)) {
+            return null;
+        }
+
+        $decoded = Json::decode($row['data']);
+
+        return $decoded instanceof stdClass ? $decoded : null;
+    }
+
+    private function countPreferencesRows(string $userId): int
+    {
+        $select = $this->getEntityManager()->getQueryBuilder()
+            ->select()
+            ->from(Preferences::ENTITY_TYPE)
+            ->select('COUNT:(id)', 'cnt')
+            ->where([Attribute::ID => $userId])
+            ->build();
+
+        $row = $this->getEntityManager()->getQueryExecutor()->execute($select)->fetch();
+
+        if (!is_array($row) || !isset($row['cnt']) || !is_numeric($row['cnt'])) {
+            return 0;
+        }
+
+        return (int) $row['cnt'];
+    }
+
+    private function fetchRawDeletedFlag(string $entityType, string $id): int
+    {
+        $select = $this->getEntityManager()->getQueryBuilder()
+            ->select()
+            ->from($entityType)
+            ->select([Attribute::ID, Attribute::DELETED])
+            ->where([Attribute::ID => $id])
+            ->withDeleted()
+            ->limit(0, 1)
+            ->build();
+
+        $row = $this->getEntityManager()->getQueryExecutor()->execute($select)->fetch();
+
+        $this->assertIsArray($row, "Expected raw MariaDB row for $entityType/$id.");
+        $this->assertArrayHasKey(Attribute::DELETED, $row);
+        $rawDeleted = $row[Attribute::DELETED];
+        $this->assertTrue(is_numeric($rawDeleted), "Expected numeric deleted flag for $entityType/$id.");
+
+        return (int) $rawDeleted;
+    }
+
+    /**
+     * @template T of Throwable
+     * @param class-string<T> $expectedClass
+     * @param callable(): void $callback
+     * @return T
+     */
+    private function assertThrows(
+        string $expectedClass,
+        int $expectedCode,
+        callable $callback,
+        string $message = '',
+    ): Throwable {
+        $caught = null;
+
+        try {
+            $callback();
+        } catch (Throwable $e) {
+            $caught = $e;
+        }
+
+        $this->assertInstanceOf(
+            $expectedClass,
+            $caught,
+            $message !== '' ? $message : "Expected $expectedClass to be thrown."
+        );
+        $this->assertSame(
+            $expectedCode,
+            $caught->getCode(),
+            $message !== '' ? $message : "Expected HTTP status code $expectedCode on $expectedClass."
+        );
+
+        return $caught;
+    }
+}
