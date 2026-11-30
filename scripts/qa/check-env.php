@@ -998,6 +998,95 @@ $checks[] = [
     'remediation' => $caRemediation,
 ];
 
+// 7c. PHP Temp Directory (sys_get_temp_dir / sys_temp_dir / upload_tmp_dir)
+$probePhpTempDir = static function (string $dir, string $label): ?string {
+    $trimmed = trim($dir);
+    if ($trimmed === '') {
+        return "{$label} resolved to empty path";
+    }
+    if (!is_dir($trimmed)) {
+        return "{$label}='{$trimmed}' directory does not exist (PHP does not auto-create it)";
+    }
+    if (!is_writable($trimmed)) {
+        return "{$label}='{$trimmed}' directory is not writable";
+    }
+    $resolvedDir = realpath($trimmed);
+    $expectedDir = $resolvedDir !== false ? rtrim($resolvedDir, '/\\') : rtrim($trimmed, '/\\');
+    $probeFile = @tempnam($expectedDir, 'qa_env_');
+    if ($probeFile === false) {
+        return "{$label}='{$trimmed}' tempnam() failed";
+    }
+    try {
+        $resolvedProbe = realpath($probeFile);
+        $actualDir = rtrim(dirname($resolvedProbe !== false ? $resolvedProbe : $probeFile), '/\\');
+        $sameDir = PHP_OS_FAMILY === 'Windows'
+            ? strcasecmp($actualDir, $expectedDir) === 0
+            : $actualDir === $expectedDir;
+        if (!$sameDir) {
+            return "{$label}='{$trimmed}' tempnam() fell back to '{$actualDir}' (target dir not writable)";
+        }
+        $written = @file_put_contents($probeFile, '1');
+        if ($written !== 1) {
+            return "{$label}='{$trimmed}' failed to write temp probe file";
+        }
+    } finally {
+        if (is_file($probeFile)) {
+            @unlink($probeFile);
+        }
+    }
+
+    return null;
+};
+
+$rawSysTempDirIni = trim((string) ini_get('sys_temp_dir'));
+$resolvedSysTempDir = trim(sys_get_temp_dir());
+$rawUploadTempDirIni = trim((string) ini_get('upload_tmp_dir'));
+$tempErrors = [];
+$tempDetails = [];
+
+if ($rawSysTempDirIni !== '') {
+    $sysIniErr = $probePhpTempDir($rawSysTempDirIni, 'sys_temp_dir');
+    if ($sysIniErr !== null) {
+        $tempErrors[] = $sysIniErr;
+    } else {
+        $tempDetails[] = "sys_temp_dir={$rawSysTempDirIni}";
+    }
+}
+
+$sysTmpSameAsIni = $rawSysTempDirIni !== '' && (
+    PHP_OS_FAMILY === 'Windows'
+        ? strcasecmp(rtrim($resolvedSysTempDir, '/\\'), rtrim($rawSysTempDirIni, '/\\')) === 0
+        : rtrim($resolvedSysTempDir, '/\\') === rtrim($rawSysTempDirIni, '/\\')
+);
+if (!$sysTmpSameAsIni) {
+    $sysTmpErr = $probePhpTempDir($resolvedSysTempDir, 'sys_get_temp_dir()');
+    if ($sysTmpErr !== null) {
+        $tempErrors[] = $sysTmpErr;
+    } else {
+        $tempDetails[] = "sys_get_temp_dir={$resolvedSysTempDir}";
+    }
+}
+
+if ($rawUploadTempDirIni !== '') {
+    $uploadTmpErr = $probePhpTempDir($rawUploadTempDirIni, 'upload_tmp_dir');
+    if ($uploadTmpErr !== null) {
+        $tempErrors[] = $uploadTmpErr;
+    } else {
+        $tempDetails[] = "upload_tmp_dir={$rawUploadTempDirIni}";
+    }
+}
+
+$checks[] = [
+    'name' => 'PHP Temp Directory',
+    'category' => 'php-ini',
+    'status' => $tempErrors === [] ? 'PASS' : 'FAIL',
+    'value' => $tempErrors === [] ? implode(', ', $tempDetails) : implode('; ', $tempErrors),
+    'required' => 'Existing, writable sys_get_temp_dir() (and upload_tmp_dir when configured)',
+    'remediation' => $tempErrors === []
+        ? ''
+        : "Create the configured temp directory (PHP does not auto-create sys_temp_dir/upload_tmp_dir) or point sys_temp_dir / upload_tmp_dir in {$iniLabel} to an existing writable directory (e.g. D:/learn-data/.tmp).",
+];
+
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check
 $dbInfo = null;
 if ($checkLiveDb) {

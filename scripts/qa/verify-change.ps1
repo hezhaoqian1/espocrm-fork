@@ -1118,7 +1118,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (MassEmail)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (MassEmail)')
         }
-        elseif ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj|Meeting|Task|Call|Activities|Calendar)/') {
+        elseif ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj|Meeting|Task|Call|Activities|Calendar)(/|\.php$)') {
             $ent = $Matches[1]
             $entDir = if ($ent -eq 'CaseObj') { 'Case' } else { $ent }
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $entDir) $norm "CRM $entDir integration tests")

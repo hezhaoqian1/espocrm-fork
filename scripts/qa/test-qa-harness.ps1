@@ -507,6 +507,26 @@ try {
         @{
             Changed = @('application/Espo/Controllers/EntityManager.php')
             MustContain = @('Tools\EntityTypeManager\EntityTypeManagerTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Modules/Crm/Controllers/Account.php')
+            MustContain = @('Account\CreateTest.php', 'CascadeDeleteOrphanRegressionTest.php', 'UserWorkflowSequenceRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Modules/Crm/Entities/Account.php')
+            MustContain = @('Account\ChangeFieldsTest.php', 'CascadeDeleteOrphanRegressionTest.php', 'UserWorkflowSequenceRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Modules/Crm/Controllers/Contact.php')
+            MustContain = @('CascadeDeleteOrphanRegressionTest.php', 'UserWorkflowSequenceRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Modules/Crm/Controllers/Meeting.php')
+            MustContain = @('Event\EventTest.php', 'Tools\Activities\ComposeEmailAddressListTest.php', 'TimezoneDateFilterRegressionTest.php', 'AclPermissionRegressionTest.php')
+        },
+        @{
+            Changed = @('application/Espo/Modules/Crm/Controllers/Activities.php')
+            MustContain = @('Event\EventTest.php', 'Tools\Activities\ComposeEmailAddressListTest.php', 'AclPermissionRegressionTest.php')
         }
     )
 
@@ -4448,6 +4468,76 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T34-W16-1' -Name 'verify-change.ps1 preserves pre-existing config.php on early failure & isolates dirty/untracked tests/integration/ on TargetRef != HEAD' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T35 (W18-1): check-env.php validates PHP temp directories (sys_temp_dir / upload_tmp_dir)
+# ---------------------------------------------------------------------------
+try {
+    $checkEnvPhp35 = Join-Path $PSScriptRoot 'check-env.php'
+    $t35Dir = Join-Path $defaults.TmpRoot ("qa-harness-t35-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t35Dir -Force | Out-Null
+    $prevNative35 = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $missingTmp35 = Join-Path $t35Dir 'does-not-exist-tmp'
+        $fileNotDir35 = Join-Path $t35Dir 'not-a-dir.txt'
+        [System.IO.File]::WriteAllText($fileNotDir35, "not a directory`n", [System.Text.UTF8Encoding]::new($false))
+        $goodTmp35 = Join-Path $t35Dir 'good-sys-tmp'
+        $goodUpload35 = Join-Path $t35Dir 'good-upload-tmp'
+        New-Item -ItemType Directory -Path $goodTmp35, $goodUpload35 -Force | Out-Null
+
+        # Case A: Missing sys_temp_dir -> MUST FAIL
+        $rawMissSys = (@(& $toolchain.PhpBin -d "sys_temp_dir=$missingTmp35" -d "upload_tmp_dir=" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeMissSys = $LASTEXITCODE
+        $objMissSys = $rawMissSys.Substring($rawMissSys.IndexOf('{')) | ConvertFrom-Json
+        $chkMissSys = @($objMissSys.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
+        $missSysFails = ($codeMissSys -ne 0) -and ($null -ne $chkMissSys) -and ($chkMissSys.status -eq 'FAIL')
+
+        # Case B: sys_temp_dir pointing to a regular file -> MUST FAIL
+        $rawFileSys = (@(& $toolchain.PhpBin -d "sys_temp_dir=$fileNotDir35" -d "upload_tmp_dir=" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeFileSys = $LASTEXITCODE
+        $objFileSys = $rawFileSys.Substring($rawFileSys.IndexOf('{')) | ConvertFrom-Json
+        $chkFileSys = @($objFileSys.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
+        $fileSysFails = ($codeFileSys -ne 0) -and ($null -ne $chkFileSys) -and ($chkFileSys.status -eq 'FAIL')
+
+        # Case C: Missing upload_tmp_dir (even with valid sys_temp_dir) -> MUST FAIL
+        $rawMissUp = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$missingTmp35" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeMissUp = $LASTEXITCODE
+        $objMissUp = $rawMissUp.Substring($rawMissUp.IndexOf('{')) | ConvertFrom-Json
+        $chkMissUp = @($objMissUp.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
+        $missUpFails = ($codeMissUp -ne 0) -and ($null -ne $chkMissUp) -and ($chkMissUp.status -eq 'FAIL')
+
+        # Case D: Valid writable explicit sys_temp_dir + upload_tmp_dir -> MUST PASS & leave 0 probe files
+        $rawGoodTmp = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeGoodTmp = $LASTEXITCODE
+        $objGoodTmp = $rawGoodTmp.Substring($rawGoodTmp.IndexOf('{')) | ConvertFrom-Json
+        $chkGoodTmp = @($objGoodTmp.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
+        $leftoverSys35 = @(Get-ChildItem -LiteralPath $goodTmp35 -ErrorAction SilentlyContinue).Count
+        $leftoverUp35 = @(Get-ChildItem -LiteralPath $goodUpload35 -ErrorAction SilentlyContinue).Count
+        $goodTmpPasses = ($codeGoodTmp -eq 0) -and ($null -ne $chkGoodTmp) -and ($chkGoodTmp.status -eq 'PASS') -and ($leftoverSys35 -eq 0) -and ($leftoverUp35 -eq 0)
+
+        # Case E: Host default configuration -> MUST PASS
+        $rawDefTmp = (@(& $toolchain.PhpBin $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeDefTmp = $LASTEXITCODE
+        $objDefTmp = $rawDefTmp.Substring($rawDefTmp.IndexOf('{')) | ConvertFrom-Json
+        $chkDefTmp = @($objDefTmp.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
+        $defTmpPasses = ($codeDefTmp -eq 0) -and ($null -ne $chkDefTmp) -and ($chkDefTmp.status -eq 'PASS')
+
+        $ok35 = $missSysFails -and $fileSysFails -and $missUpFails -and $goodTmpPasses -and $defTmpPasses
+        Add-HarnessTestResult `
+            -Id 'T35-W18-1' `
+            -Name 'check-env.php validates PHP temp directories (sys_temp_dir / upload_tmp_dir)' `
+            -Passed $ok35 `
+            -Detail "missSysFail=$missSysFails, fileSysFail=$fileSysFails, missUploadFail=$missUpFails, goodTmpPass=$goodTmpPasses (leftover=$leftoverSys35/$leftoverUp35), defaultPass=$defTmpPasses"
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNative35
+        Remove-Item -LiteralPath $t35Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T35-W18-1' -Name 'check-env.php validates PHP temp directories (sys_temp_dir / upload_tmp_dir)' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

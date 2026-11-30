@@ -518,7 +518,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
     curl.cainfo = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
     openssl.cafile = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
     ```
-    （也可通过环境变量 `SSL_CERT_FILE` 提供可读 CA 证书文件路径；同样建议将 PHP 运行时临时与会话目录重定向至 D 盘，避免落盘 C 盘：`sys_temp_dir = "D:/learn-data/.tmp"`、`upload_tmp_dir = "D:/learn-data/.tmp"`、`session.save_path = "D:/learn-data/.tmp"`。）
+    （也可通过环境变量 `SSL_CERT_FILE` 提供可读 CA 证书文件路径；同样建议将 PHP 运行时临时与会话目录重定向至 D 盘，避免落盘 C 盘：`sys_temp_dir = "D:/learn-data/.tmp"`、`upload_tmp_dir = "D:/learn-data/.tmp"`、`session.save_path = "D:/learn-data/.tmp"`。**注意：PHP 不会自动创建已配置的 `sys_temp_dir` 或 `upload_tmp_dir`**，运行前须确保目标目录已存在且可写，否则 `tempnam()`/`tmpfile()` 会在 XLSX 导出、PDF 打包与文件存储中报错；`scripts/qa/check-env.php` 的 `PHP Temp Directory` 项已对此执行真写探针强检。）
 
 #### Windows PHP 8.4 实测踩坑：`ext-sodium` / `ext-sockets` / `ext-fileinfo` / `ext-xmlwriter` 与 64 位 PHP 依赖
 

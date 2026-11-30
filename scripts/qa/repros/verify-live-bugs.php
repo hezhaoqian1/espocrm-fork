@@ -15503,14 +15503,26 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
 
         // Positive controls:
         // - User B (Account read=own): linkedWith on User B's OWN Account MUST return $contactOnOwn.
-        // - User D (Contact read=all, Account read=all): dotted filter on account.name MUST return $contactOnOwn
-        //   (stays green under both SQL-join foreign-ACL fixes and Checker-level `read !== LEVEL_ALL => Forbidden`).
+        // - User D (Contact read=all, Account read=all):
+        //   1. dotted filter on account.name MUST return $contactOnOwn;
+        //   2. isLinked (IS_LINKED_WITH_ANY) MUST return both linked contacts and exclude $contactUnlinked;
+        //   3. isNotLinked (IS_LINKED_WITH_NONE) MUST return $contactUnlinked and exclude linked contacts.
+        //   All three stay green under both SQL-join foreign-ACL fixes and Checker-level `read !== LEVEL_ALL => Forbidden`,
+        //   while catching over-broad fixes that blindly reject isLinked/isNotLinked for every user.
         $posCtrlLinked = $runRecordServiceLinkWhere($userBApp, [
             'type' => WhereItemType::IS_LINKED_WITH,
             'attribute' => 'accounts',
             'value' => [$ownAccountId],
         ]);
         $posCtrlDotted = $runDottedSelectBuilder($userDApp, 'account.name', 'Own Acct 45');
+        $posCtrlIsLinked = $runRecordServiceLinkWhere($userDApp, [
+            'type' => WhereItemType::IS_LINKED_WITH_ANY,
+            'attribute' => 'accounts',
+        ]);
+        $posCtrlIsNotLinked = $runRecordServiceLinkWhere($userDApp, [
+            'type' => WhereItemType::IS_LINKED_WITH_NONE,
+            'attribute' => 'accounts',
+        ]);
         $posCtrlOk = !$posCtrlLinked['blocked']
             && $posCtrlLinked['matchedOwn']
             && !$posCtrlLinked['matchedSecret']
@@ -15518,7 +15530,15 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
             && !$posCtrlDotted['blocked']
             && $posCtrlDotted['matchedOwn']
             && !$posCtrlDotted['matchedSecret']
-            && !$posCtrlDotted['matchedUnlinked'];
+            && !$posCtrlDotted['matchedUnlinked']
+            && !$posCtrlIsLinked['blocked']
+            && $posCtrlIsLinked['matchedOwn']
+            && $posCtrlIsLinked['matchedSecret']
+            && !$posCtrlIsLinked['matchedUnlinked']
+            && !$posCtrlIsNotLinked['blocked']
+            && $posCtrlIsNotLinked['matchedUnlinked']
+            && !$posCtrlIsNotLinked['matchedOwn']
+            && !$posCtrlIsNotLinked['matchedSecret'];
 
         // Vector A1 (real Record\Service::find() across all three early-return Checker::checkLink() paths
         // under Account create=yes, read=no — Checker.php:333 omits Table::ACTION_READ):
@@ -15642,7 +15662,7 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
     return [
         'bugId' => BUG_45_ID,
         'status' => $status,
-        'expected' => 'User B linkedWith & User D dotted filters on own Account return $contactOnOwn (positive controls); '
+        'expected' => 'User B linkedWith on own Account and User D (Account read=all) dotted + isLinked + isNotLinked filters return exact expected contacts (positive controls); '
             . 'HTTP Record\Service::find vectors A1 (isLinked/isNotLinked/linkedWith-null under Account read=no, create=yes) '
             . 'and B0 (isLinked/isNotLinked under Account read=own leaking unreadable $secretAccount membership), plus '
             . 'programmatic SelectBuilder dotted vectors A2 (account.description under Account read=no, create=yes), '
@@ -15725,6 +15745,7 @@ function runBug46ImportEmlSecretParentAndAclBypass(
     $sourceFile = BUG_SOURCE_FILES[BUG_46_ID];
     $password = 'Bug46Pass123!';
     $lowUserName = 'repro_bug46_low_user';
+    $acctOwnUserName = 'repro_bug46_acct_own_user';
     $runToken = bin2hex(random_bytes(6));
 
     /** @var EntityManager $em */
@@ -15741,9 +15762,11 @@ function runBug46ImportEmlSecretParentAndAclBypass(
     $adminId = $adminEntity->getId();
 
     $lowUserId = null;
+    $acctOwnUserId = null;
     $secretCaseId = null;
     $ownCaseId = null;
     $secretAccountId = null;
+    $ownAccountId = null;
     /** @var list<string> $createdEmailIds */
     $createdEmailIds = [];
     /** @var list<string> $createdAttachmentIds */
@@ -15773,6 +15796,25 @@ function runBug46ImportEmlSecretParentAndAclBypass(
         ]);
         $lowUserId = $lowUser->getId();
 
+        // Dedicated Account read=own user for positive control verifying legitimate From:-address
+        // resolution (DefaultParentFinder::getByFromAddress + Email::fillAccount) stays intact.
+        $acctOwnUser = reproCreateRegularUserWithRole($setupApp, $acctOwnUserName, $password, [
+            Email::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_YES,
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_EDIT => Table::LEVEL_OWN,
+                Table::ACTION_DELETE => Table::LEVEL_OWN,
+            ],
+            'Import' => true,
+            Account::ENTITY_TYPE => [
+                Table::ACTION_READ => Table::LEVEL_OWN,
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_EDIT => Table::LEVEL_NO,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ]);
+        $acctOwnUserId = $acctOwnUser->getId();
+
         $secretAcctEmail = "bug46-secret-acct-{$runToken}@example.test";
         $secretAccount = $em->createEntity(Account::ENTITY_TYPE, [
             'name' => 'Secret Board Account 46',
@@ -15780,6 +15822,14 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             'assignedUserId' => $adminId,
         ], [SaveOption::CREATED_BY_ID => $adminId]);
         $secretAccountId = $secretAccount->getId();
+
+        $ownAcctEmail = "bug46-own-acct-{$runToken}@example.test";
+        $ownAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Own Allowed Account 46',
+            'emailAddress' => $ownAcctEmail,
+            'assignedUserId' => $acctOwnUserId,
+        ], [SaveOption::CREATED_BY_ID => $acctOwnUserId]);
+        $ownAccountId = $ownAccount->getId();
 
         $secretCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
             'name' => 'Secret Board Case 46',
@@ -15800,22 +15850,33 @@ function runBug46ImportEmlSecretParentAndAclBypass(
         /** @var Acl $lowAcl */
         $lowAcl = $lowApp->getContainer()->getByClass(Acl::class);
 
+        $acctOwnApp = reproBootAuthenticatedApp($applicationParams, $acctOwnUserName, $password);
+        /** @var Acl $acctOwnAcl */
+        $acctOwnAcl = $acctOwnApp->getContainer()->getByClass(Acl::class);
+
         $aclSanityOk = !$lowAcl->checkEntityRead($secretCase)
             && $lowAcl->checkEntityRead($ownCase)
             && !$lowAcl->checkEntityRead($secretAccount)
             && $lowAcl->checkScope('Import')
-            && $lowAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE);
+            && $lowAcl->checkScope(Email::ENTITY_TYPE, Table::ACTION_CREATE)
+            && $acctOwnAcl->checkEntityRead($ownAccount)
+            && !$acctOwnAcl->checkEntityRead($secretAccount)
+            && $acctOwnAcl->checkScope('Import');
 
         /** @var ServiceContainer $lowServices */
         $lowServices = $lowApp->getContainer()->get('recordServiceContainer');
         $lowEmailSvc = $lowServices->get(Email::ENTITY_TYPE);
+
+        /** @var ServiceContainer $acctOwnServices */
+        $acctOwnServices = $acctOwnApp->getContainer()->get('recordServiceContainer');
+        $acctOwnEmailSvc = $acctOwnServices->get(Email::ENTITY_TYPE);
 
         /**
          * Invoke the real HTTP POST /api/v1/Email/action/importEml action (PostImportEml::process).
          *
          * @return array{statusCode: int, emailId: ?string, raw: string}
          */
-        $invokePostImportEml = static function (string $fileId) use ($lowApp): array {
+        $invokePostImportEmlForApp = static function (Application $targetApp, string $fileId): array {
             $psrReq = (new ServerRequestFactory())
                 ->createServerRequest('POST', '/api/v1/Email/action/importEml')
                 ->withHeader('Content-Type', 'application/json');
@@ -15824,7 +15885,7 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             $req = new RequestWrapper($psrReq);
 
             /** @var PostImportEml $action */
-            $action = $lowApp->getInjectableFactory()->create(PostImportEml::class);
+            $action = $targetApp->getInjectableFactory()->create(PostImportEml::class);
             $resp = $action->process($req);
 
             $bodyStream = $resp->getBody();
@@ -15842,9 +15903,14 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             ];
         };
 
+        $invokePostImportEml = static function (string $fileId) use ($invokePostImportEmlForApp, $lowApp): array {
+            return $invokePostImportEmlForApp($lowApp, $fileId);
+        };
+
         $createEmlAttachment = static function (
             string $fileName,
             string $rawEml,
+            ?string $ownerUserId = null,
         ) use ($em, $lowUserId, &$createdAttachmentIds): Attachment {
             /** @var Attachment $att */
             $att = $em->createEntity(Attachment::ENTITY_TYPE, [
@@ -15854,13 +15920,13 @@ function runBug46ImportEmlSecretParentAndAclBypass(
                 'relatedType' => 'ImportEml',
                 'field' => 'file',
                 'contents' => $rawEml,
-            ], [SaveOption::CREATED_BY_ID => $lowUserId]);
+            ], [SaveOption::CREATED_BY_ID => $ownerUserId ?? $lowUserId]);
             $createdAttachmentIds[] = $att->getId();
 
             return $att;
         };
 
-        // Positive control: import a valid RFC822 .eml referencing $lowUser's own readable Case via PostImportEml.
+        // Positive control 1 (References): import a valid RFC822 .eml referencing $lowUser's own readable Case via PostImportEml.
         $ownEml = "From: bug46-own-sender-{$runToken}@example.test\r\n"
             . "To: bug46-own-rcpt-{$runToken}@example.test\r\n"
             . "Message-ID: <bug46-own-{$runToken}@example.test>\r\n"
@@ -15872,6 +15938,19 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             . "\r\n"
             . "Allowed positive-control EML body 46.\r\n";
         $ownAtt = $createEmlAttachment("bug46-own-{$runToken}.eml", $ownEml);
+
+        // Positive control 2 (From-address): import a From:-only .eml (no References header) matching
+        // $acctOwnUser's own readable Account so blanket-disabling getByFromAddress()/fillAccount() fails as ERROR.
+        $ownFromEml = "From: {$ownAcctEmail}\r\n"
+            . "To: bug46-own-from-rcpt-{$runToken}@example.test\r\n"
+            . "Message-ID: <bug46-own-from-{$runToken}@example.test>\r\n"
+            . "Subject: Allowed From-Address EML 46\r\n"
+            . "Date: Mon, 01 Jan 2024 12:00:00 +0000\r\n"
+            . "MIME-Version: 1.0\r\n"
+            . "Content-Type: text/plain; charset=UTF-8\r\n"
+            . "\r\n"
+            . "Allowed positive-control From-only EML body 46.\r\n";
+        $ownFromAtt = $createEmlAttachment("bug46-own-from-{$runToken}.eml", $ownFromEml, $acctOwnUserId);
 
         $posCtrlOk = false;
         $posCtrlError = null;
@@ -15893,16 +15972,45 @@ function runBug46ImportEmlSecretParentAndAclBypass(
                 $posCtrlParentId = is_string($ownRead->get('parentId')) ? $ownRead->get('parentId') : null;
                 // Must preserve legitimate parent-linking to $lowUser's own readable Case so an
                 // over-broad fix that disables EML parent resolution altogether fails as ERROR, not FIXED.
-                $posCtrlOk = $ownRead->getId() === $ownEmailId
+                $posCtrlRefOk = $ownRead->getId() === $ownEmailId
                     && $posCtrlParentType === CaseObj::ENTITY_TYPE
                     && $posCtrlParentId === $ownCaseId;
-                if (!$posCtrlOk) {
+                if (!$posCtrlRefOk) {
                     $posCtrlError = sprintf(
                         'Own-Case parent link not preserved (got parentType=%s, parentId=%s; expected Case/%s)',
                         $posCtrlParentType ?? 'null',
                         $posCtrlParentId ?? 'null',
                         $ownCaseId,
                     );
+                } else {
+                    $ownFromResp = $invokePostImportEmlForApp($acctOwnApp, $ownFromAtt->getId());
+                    if ($ownFromResp['statusCode'] !== 200 || $ownFromResp['emailId'] === null) {
+                        $posCtrlError = sprintf(
+                            'Unexpected From-only PostImportEml response: status=%d, body=%s',
+                            $ownFromResp['statusCode'],
+                            $ownFromResp['raw'],
+                        );
+                    } else {
+                        $ownFromEmailId = $ownFromResp['emailId'];
+                        $createdEmailIds[] = $ownFromEmailId;
+                        $ownFromRead = $acctOwnEmailSvc->read($ownFromEmailId, ReadParams::create())->getEntity();
+                        $fromParentType = is_string($ownFromRead->get('parentType')) ? $ownFromRead->get('parentType') : null;
+                        $fromParentId = is_string($ownFromRead->get('parentId')) ? $ownFromRead->get('parentId') : null;
+                        $fromAccountId = is_string($ownFromRead->get('accountId')) ? $ownFromRead->get('accountId') : null;
+                        $posCtrlOk = $ownFromRead->getId() === $ownFromEmailId
+                            && $fromParentType === Account::ENTITY_TYPE
+                            && $fromParentId === $ownAccountId
+                            && $fromAccountId === $ownAccountId;
+                        if (!$posCtrlOk) {
+                            $posCtrlError = sprintf(
+                                'Own-Account From-only parent/account link not preserved (got parentType=%s, parentId=%s, accountId=%s; expected Account/%s)',
+                                $fromParentType ?? 'null',
+                                $fromParentId ?? 'null',
+                                $fromAccountId ?? 'null',
+                                $ownAccountId,
+                            );
+                        }
+                    }
                 }
             }
         } catch (Throwable $e) {
@@ -16089,28 +16197,36 @@ function runBug46ImportEmlSecretParentAndAclBypass(
                     }
                 }
             },
-            static function () use ($em, $secretAccountId): void {
-                if ($secretAccountId !== null) {
-                    $a = $em->getEntityById(Account::ENTITY_TYPE, $secretAccountId);
+            static function () use ($em, $secretAccountId, $ownAccountId): void {
+                foreach ([$secretAccountId, $ownAccountId] as $aid) {
+                    if ($aid === null) {
+                        continue;
+                    }
+                    $a = $em->getEntityById(Account::ENTITY_TYPE, $aid);
                     if ($a !== null) {
                         $em->removeEntity($a);
                     }
                 }
             },
-            static function () use ($em, $lowUserId): void {
-                if ($lowUserId !== null) {
-                    $u = $em->getEntityById(User::ENTITY_TYPE, $lowUserId);
+            static function () use ($em, $lowUserId, $acctOwnUserId): void {
+                foreach ([$lowUserId, $acctOwnUserId] as $uid) {
+                    if ($uid === null) {
+                        continue;
+                    }
+                    $u = $em->getEntityById(User::ENTITY_TYPE, $uid);
                     if ($u !== null) {
                         $em->removeEntity($u);
                     }
                 }
             },
-            static function () use ($em, $lowUserName): void {
-                $role = $em->getRDBRepositoryByClass(Role::class)
-                    ->where(['name' => $lowUserName . '_role'])
-                    ->findOne();
-                if ($role !== null) {
-                    $em->removeEntity($role);
+            static function () use ($em, $lowUserName, $acctOwnUserName): void {
+                foreach ([$lowUserName . '_role', $acctOwnUserName . '_role'] as $roleName) {
+                    $role = $em->getRDBRepositoryByClass(Role::class)
+                        ->where(['name' => $roleName])
+                        ->findOne();
+                    if ($role !== null) {
+                        $em->removeEntity($role);
+                    }
                 }
             },
         );
