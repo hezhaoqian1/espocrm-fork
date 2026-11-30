@@ -31,6 +31,7 @@ declare(strict_types=1);
 
 namespace tests\integration\Espo\QaRegression;
 
+use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
 use Espo\Core\Api\Auth;
 use Espo\Core\Api\AuthBuilderFactory;
@@ -92,8 +93,11 @@ use Espo\Tools\OAuthServer\EntryPoints\Authorize;
 use Espo\Tools\OAuthServer\EntryPoints\AuthorizeComplete;
 use Espo\Tools\OAuthServer\EntryPoints\Token;
 use Espo\Tools\OAuthServer\EntryPoints\TokenRevoke;
+use Espo\Tools\OAuthServer\Jobs\OAuthServerControl;
 use Espo\Tools\OAuthServer\Repository\AccessTokenRepository;
+use Espo\Tools\OAuthServer\Repository\AuthorizationCodeRepository;
 use Espo\Tools\OAuthServer\Repository\RefreshTokenRepository;
+use Espo\Tools\OAuthServer\Utils\Crypt;
 use Espo\Tools\OAuthServer\Utils\RefreshTokenDataExtractor;
 use integration\Core\NoTransaction;
 use stdClass;
@@ -1543,8 +1547,25 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             ->setClient($client)
             ->setExpirationDate(Date::createToday()->addYears(1));
         $em->saveEntity($secret);
+        $secretId = $secret->getId();
         $secretValue = $secret->getValue();
         $this->assertNotSame('', $secretValue);
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-oauth-guard-admin',
+            'lastName' => 'OAuthGuardAdmin',
+            User::FIELD_TYPE => User::TYPE_ADMIN,
+        ]);
+
+        $scopedAllowedAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA OAuth Scoped Admin Allowed Account',
+        ]);
+        $scopedDeniedContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'QA',
+            'lastName' => 'OAuthScopedAdminDeniedContact',
+        ]);
+        $scopedAllowedAccountId = $scopedAllowedAccount->getId();
+        $scopedDeniedContactId = $scopedDeniedContact->getId();
 
         $session = new class implements Session {
             /** @var array<string, mixed> */
@@ -1615,10 +1636,18 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             return $verifier;
         };
 
-        $mintAccessToken = function (string $state) use ($startAuthorize, $clientIdentifier, $secretValue, $bindSession, $session): string {
+        /**
+         * @return array{code: string, verifier: string}
+         */
+        $issueAuthCode = function (string $state, string $userName = 'qa-oauth-guard-user') use (
+            $startAuthorize,
+            $clientIdentifier,
+            $bindSession,
+            $session,
+        ): array {
             $verifier = $startAuthorize($state);
 
-            $this->auth('qa-oauth-guard-user');
+            $this->auth($userName);
             $this->reCreateApplication(reuse: true, binding: $bindSession);
             $completeResp = $this->createResponse();
             $this->getInjectableFactory()->create(AuthorizeComplete::class)->run(
@@ -1647,21 +1676,43 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             $this->assertIsString($code);
             $this->assertNotSame('', $code);
 
+            return [
+                'code' => $code,
+                'verifier' => $verifier,
+            ];
+        };
+
+        /**
+         * @return array{accessToken: string, refreshToken: string}
+         */
+        $mintTokenPair = function (string $state, string $userName = 'qa-oauth-guard-user') use (
+            $issueAuthCode,
+            $clientIdentifier,
+            $secretValue,
+        ): array {
+            $authCode = $issueAuthCode($state, $userName);
+
             $tokenResp = $this->callOAuthTokenEndpoint([
                 'grant_type' => 'authorization_code',
-                'code' => $code,
+                'code' => $authCode['code'],
                 'client_id' => $clientIdentifier,
                 'client_secret' => $secretValue,
                 'redirect_uri' => self::OAUTH_REDIRECT_URI,
-                'code_verifier' => $verifier,
+                'code_verifier' => $authCode['verifier'],
             ]);
             $this->assertSame(200, $tokenResp->getStatusCode());
             $tokenBody = $this->decodeJsonObject((string) $tokenResp->getBody());
             $accessToken = $tokenBody->access_token ?? null;
+            $refreshToken = $tokenBody->refresh_token ?? null;
             $this->assertIsString($accessToken);
             $this->assertNotSame('', $accessToken);
+            $this->assertIsString($refreshToken);
+            $this->assertNotSame('', $refreshToken);
 
-            return $accessToken;
+            return [
+                'accessToken' => $accessToken,
+                'refreshToken' => $refreshToken,
+            ];
         };
 
         $countAuthCodes = function () use ($clientId): int {
@@ -1671,8 +1722,15 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
                 ->count();
         };
 
+        $countAccessTokens = function () use ($clientId): int {
+            return $this->getEntityManager()
+                ->getRDBRepositoryByClass(AccessToken::class)
+                ->where(['clientId' => $clientId])
+                ->count();
+        };
+
         // 1. Expired OAuthAccessToken (`expiresAt <= now`) MUST fail Bearer auth with HTTP 401 `access_denied`.
-        $token1 = $mintAccessToken('qa-guard-state-exp');
+        $token1 = $mintTokenPair('qa-guard-state-exp')['accessToken'];
 
         // Positive control: active unexpired token authenticates cleanly.
         $this->reCreateApplication(reuse: true, noUser: true);
@@ -1710,8 +1768,11 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertSame('The access token expired.', $expBody->error_description ?? null);
         $this->assertFalse($this->getContainer()->getByClass(ApplicationState::class)->hasUser());
 
-        // 2. Deactivating OAuthClient MUST immediately invalidate existing active Bearer tokens AND block GET /oauth/authorize.
-        $token2 = $mintAccessToken('qa-guard-state-client');
+        // 2. Deactivating OAuthClient MUST invalidate existing Bearer tokens AND block /oauth/authorize & /oauth/token.
+        $pair2 = $mintTokenPair('qa-guard-state-client');
+        $token2 = $pair2['accessToken'];
+        $refresh2 = $pair2['refreshToken'];
+        $pendingInactiveCode = $issueAuthCode('qa-guard-inactive-code');
 
         // Positive control before client deactivation.
         $this->reCreateApplication(reuse: true, noUser: true);
@@ -1730,6 +1791,8 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertNotNull($loadedClient);
         $loadedClient->set(Client::FIELD_STATUS, Client::STATUS_INACTIVE);
         $this->getEntityManager()->saveEntity($loadedClient);
+
+        $accessCountBeforeInactiveClient = $countAccessTokens();
 
         // 2a. Existing active Bearer token rejected with HTTP 401 `access_denied` ('The client is not active.').
         $this->reCreateApplication(reuse: true, noUser: true);
@@ -1773,12 +1836,209 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertSame('invalid_client', $inactiveAuthBody->error ?? null);
         $this->assertSame(0, $session->countKeys());
 
-        // Re-activate client for AuthorizeComplete user-type & duplicate-scope guards.
+        // 2c. Inactive OAuthClient MUST also be rejected at POST /oauth/token for both refresh_token and authorization_code.
+        $inactiveRefreshResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $refresh2,
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+        ]);
+        $this->assertSame(401, $inactiveRefreshResp->getStatusCode());
+        $this->assertSame('invalid_client', $this->decodeJsonObject((string) $inactiveRefreshResp->getBody())->error ?? null);
+
+        $inactiveCodeResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'code' => $pendingInactiveCode['code'],
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code_verifier' => $pendingInactiveCode['verifier'],
+        ]);
+        $this->assertSame(401, $inactiveCodeResp->getStatusCode());
+        $this->assertSame('invalid_client', $this->decodeJsonObject((string) $inactiveCodeResp->getBody())->error ?? null);
+        $this->assertSame(
+            $accessCountBeforeInactiveClient,
+            $countAccessTokens(),
+            'Inactive OAuthClient must not mint any OAuthAccessToken rows at POST /oauth/token.'
+        );
+
+        // Re-activate client for OAuthClientSecret, expired code/refresh, AuthorizeComplete, and scoped-admin guards.
         $this->authenticate();
         $reactivatedClient = $this->getEntityManager()->getRDBRepositoryByClass(Client::class)->getById($clientId);
         $this->assertNotNull($reactivatedClient);
         $reactivatedClient->setActive();
         $this->getEntityManager()->saveEntity($reactivatedClient);
+
+        // 2d. Expired (`expirationDate <= today`, exact boundary) and revoked (`STATUS_REVOKED`) OAuthClientSecret
+        // MUST fail both POST /oauth/token AND POST /oauth/token/revoke with HTTP 401 `invalid_client`.
+        $secretEntity = $this->getEntityManager()->getRDBRepositoryByClass(ClientSecret::class)->getById($secretId);
+        $this->assertInstanceOf(ClientSecret::class, $secretEntity);
+        $secretEntity->setExpirationDate(Date::createToday());
+        $this->getEntityManager()->saveEntity($secretEntity);
+
+        $accessCountBeforeSecretGuards = $countAccessTokens();
+        $expSecretTokenResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $refresh2,
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+        ]);
+        $this->assertSame(401, $expSecretTokenResp->getStatusCode());
+        $this->assertSame('invalid_client', $this->decodeJsonObject((string) $expSecretTokenResp->getBody())->error ?? null);
+
+        $expSecretRevokeResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $token2,
+                    'token_type_hint' => 'access_token',
+                    'client_id' => $clientIdentifier,
+                    'client_secret' => $secretValue,
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $expSecretRevokeResp,
+        );
+        $this->assertSame(401, $expSecretRevokeResp->getStatusCode());
+        $this->assertSame('invalid_client', $this->decodeJsonObject((string) $expSecretRevokeResp->getBody())->error ?? null);
+
+        $secretEntity = $this->getEntityManager()->getRDBRepositoryByClass(ClientSecret::class)->getById($secretId);
+        $this->assertInstanceOf(ClientSecret::class, $secretEntity);
+        $secretEntity
+            ->setExpirationDate(Date::createToday()->addYears(1))
+            ->set(ClientSecret::FIELD_STATUS, ClientSecret::STATUS_REVOKED);
+        $this->getEntityManager()->saveEntity($secretEntity);
+
+        $revokedSecretTokenResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $refresh2,
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+        ]);
+        $this->assertSame(401, $revokedSecretTokenResp->getStatusCode());
+        $this->assertSame('invalid_client', $this->decodeJsonObject((string) $revokedSecretTokenResp->getBody())->error ?? null);
+
+        $revokedSecretRevokeResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $token2,
+                    'token_type_hint' => 'access_token',
+                    'client_id' => $clientIdentifier,
+                    'client_secret' => $secretValue,
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $revokedSecretRevokeResp,
+        );
+        $this->assertSame(401, $revokedSecretRevokeResp->getStatusCode());
+        $this->assertSame('invalid_client', $this->decodeJsonObject((string) $revokedSecretRevokeResp->getBody())->error ?? null);
+
+        $this->assertSame(
+            $accessCountBeforeSecretGuards,
+            $countAccessTokens(),
+            'Expired or revoked OAuthClientSecret must not mint any OAuthAccessToken rows.'
+        );
+        $token2AfterFailedRevokes = $this->getInjectableFactory()
+            ->create(AccessTokenRepository::class)
+            ->getActiveByIdentifier($token2);
+        $this->assertNotNull(
+            $token2AfterFailedRevokes,
+            'Failed TokenRevoke with expired/revoked client secret must leave target access token active in MariaDB.'
+        );
+
+        // Restore active secret with future expiration date.
+        $secretEntity = $this->getEntityManager()->getRDBRepositoryByClass(ClientSecret::class)->getById($secretId);
+        $this->assertInstanceOf(ClientSecret::class, $secretEntity);
+        $secretEntity
+            ->setExpirationDate(Date::createToday()->addYears(1))
+            ->set(ClientSecret::FIELD_STATUS, ClientSecret::STATUS_ACTIVE);
+        $this->getEntityManager()->saveEntity($secretEntity);
+
+        // 2e. Expired OAuthAuthorizationCode & OAuthRefreshToken (`expiresAt = -60s` + real OAuthServerControl job)
+        // MUST transition Active -> Expired in MariaDB and fail POST /oauth/token with HTTP 400 `invalid_grant`.
+        $expCodeBundle = $issueAuthCode('qa-guard-exp-auth-code');
+        $expRefreshPair = $mintTokenPair('qa-guard-exp-refresh-token');
+
+        $this->authenticate();
+        $oauthCrypt = $this->getInjectableFactory()->create(Crypt::class);
+        $decodedCodePayload = Json::decode($oauthCrypt->decrypt($expCodeBundle['code']), true);
+        $this->assertIsArray($decodedCodePayload);
+        $expAuthCodeId = $decodedCodePayload['auth_code_id'] ?? null;
+        $this->assertIsString($expAuthCodeId);
+        $this->assertNotSame('', $expAuthCodeId);
+
+        $authCodeRepo = $this->getInjectableFactory()->create(AuthorizationCodeRepository::class);
+        $expAuthCodeEntity = $authCodeRepo->getActiveByIdentifier($expAuthCodeId);
+        $this->assertInstanceOf(AuthorizationCode::class, $expAuthCodeEntity);
+        $expAuthCodeDbId = $expAuthCodeEntity->getId();
+        $expAuthCodeEntity->setExpiresAt(DateTime::createNow()->modify('-60 seconds'));
+        $this->getEntityManager()->saveEntity($expAuthCodeEntity);
+
+        $expRefreshId = $this->getInjectableFactory()
+            ->create(RefreshTokenDataExtractor::class)
+            ->extractIdentifier($expRefreshPair['refreshToken']);
+        $refreshRepo = $this->getInjectableFactory()->create(RefreshTokenRepository::class);
+        $expRefreshEntity = $refreshRepo->getActiveByIdentifier($expRefreshId);
+        $this->assertInstanceOf(RefreshToken::class, $expRefreshEntity);
+        $expRefreshDbId = $expRefreshEntity->getId();
+        $expRefreshEntity->setExpiresAt(DateTime::createNow()->modify('-60 seconds'));
+        $this->getEntityManager()->saveEntity($expRefreshEntity);
+
+        $this->getInjectableFactory()->create(OAuthServerControl::class)->run();
+
+        $reloadedExpAuthCode = $this->getEntityManager()
+            ->getRDBRepositoryByClass(AuthorizationCode::class)
+            ->getById($expAuthCodeDbId);
+        $this->assertInstanceOf(AuthorizationCode::class, $reloadedExpAuthCode);
+        $this->assertTrue($reloadedExpAuthCode->isExpired());
+        $this->assertNull($authCodeRepo->getActiveByIdentifier($expAuthCodeId));
+
+        $reloadedExpRefresh = $this->getEntityManager()
+            ->getRDBRepositoryByClass(RefreshToken::class)
+            ->getById($expRefreshDbId);
+        $this->assertInstanceOf(RefreshToken::class, $reloadedExpRefresh);
+        $this->assertTrue($reloadedExpRefresh->isExpired());
+        $this->assertNull($refreshRepo->getActiveByIdentifier($expRefreshId));
+
+        $accessCountBeforeExpGrant = $countAccessTokens();
+        $expAuthCodeResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'code' => $expCodeBundle['code'],
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code_verifier' => $expCodeBundle['verifier'],
+        ]);
+        $this->assertSame(400, $expAuthCodeResp->getStatusCode());
+        $this->assertSame('invalid_grant', $this->decodeJsonObject((string) $expAuthCodeResp->getBody())->error ?? null);
+
+        $expRefreshTokenResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $expRefreshPair['refreshToken'],
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+        ]);
+        $this->assertSame(400, $expRefreshTokenResp->getStatusCode());
+        $this->assertSame('invalid_grant', $this->decodeJsonObject((string) $expRefreshTokenResp->getBody())->error ?? null);
+        $this->assertSame(
+            $accessCountBeforeExpGrant,
+            $countAccessTokens(),
+            'Expired authorization_code and refresh_token must not mint any OAuthAccessToken rows.'
+        );
+
+        // Positive control: unexpired $token2 remains Active after OAuthServerControl::run().
+        $this->assertNotNull(
+            $this->getInjectableFactory()->create(AccessTokenRepository::class)->getActiveByIdentifier($token2)
+        );
 
         $codesBeforeGuards = $countAuthCodes();
 
@@ -1859,6 +2119,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $startAuthorize('qa-guard-portal-user');
         $this->auth(userName: 'qa-oauth-guard-portal', portalId: $portal->getId());
         $this->setApplication($this->createApplication(clearCache: false, portalId: $portal->getId(), reuse: true, binding: $bindSession));
+        $this->assertTrue($this->getContainer()->getByClass(ApplicationState::class)->getUser()->isPortal());
         $portalCompleteResp = $this->createResponse();
         $this->getInjectableFactory()->create(AuthorizeComplete::class)->run(
             $this->createRequest(
@@ -1883,10 +2144,11 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertSame($codesBeforeGuards, $countAuthCodes(), 'Portal user must not mint authorization codes.');
 
         // 4. Duplicate scopes (`'Account Account'`) on AuthorizeComplete MUST throw BadRequest (400) & mint 0 codes.
+        $this->auth(null);
         $startAuthorize('qa-guard-dup-scope');
         $this->auth('qa-oauth-guard-user');
         $this->reCreateApplication(reuse: true, binding: $bindSession);
-        $this->assertThrows(
+        $dupEx = $this->assertThrows(
             BadRequest::class,
             400,
             function () use ($clientIdentifier): void {
@@ -1906,8 +2168,51 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             },
             'Duplicate scopes on AuthorizeComplete must throw BadRequest (400).'
         );
+        $this->assertSame('Duplicate scopes.', $dupEx->getMessage());
         $this->assertSame(0, $session->countKeys());
         $this->assertSame($codesBeforeGuards, $countAuthCodes(), 'Rejected duplicate scopes must not mint authorization codes.');
+
+        // 5. Real Bearer-authenticated [Account]-scoped User::TYPE_ADMIN MUST have Acl::checkAdmin() === false,
+        // read Account cleanly (positive control), and be denied Contact with Forbidden (403).
+        $this->auth(null);
+        $adminScopedPair = $mintTokenPair('qa-guard-scoped-admin', 'qa-oauth-guard-admin');
+
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $adminBearerResp = $this->createResponse();
+        $adminBearerRes = $this->buildApiAuth()->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $adminScopedPair['accessToken']],
+            ),
+            $adminBearerResp,
+        );
+        $this->assertTrue($adminBearerRes->isResolved(), 'Scoped admin Bearer token must authenticate cleanly.');
+        $scopedAdminUser = $this->getContainer()->getByClass(ApplicationState::class)->getUser();
+        $this->assertSame(User::TYPE_ADMIN, $scopedAdminUser->getType());
+        $this->assertSame([Account::ENTITY_TYPE], $scopedAdminUser->getScopes());
+        $this->assertFalse(
+            $this->getContainer()->getByClass(Acl::class)->checkAdmin(),
+            'OAuth-scoped admin without Scope::ADMIN must NOT pass Acl::checkAdmin().'
+        );
+
+        /** @var ServiceContainer $scopedAdminServices */
+        $scopedAdminServices = $this->getContainer()->getByClass(ServiceContainer::class);
+        $readAccount = $scopedAdminServices
+            ->get(Account::ENTITY_TYPE)
+            ->read($scopedAllowedAccountId, ReadParams::create())
+            ->getEntity();
+        $this->assertSame($scopedAllowedAccountId, $readAccount->getId());
+
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            static function () use ($scopedAdminServices, $scopedDeniedContactId): void {
+                $scopedAdminServices
+                    ->get(Contact::ENTITY_TYPE)
+                    ->read($scopedDeniedContactId, ReadParams::create());
+            },
+            'OAuth [Account]-scoped admin must be denied Contact read with Forbidden (403).'
+        );
     }
 
     /**
@@ -2335,7 +2640,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             'type' => 'text/plain',
             'size' => 12,
             Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
-            'parentType' => Document::ENTITY_TYPE,
+            'relatedType' => Document::ENTITY_TYPE,
             'field' => 'file',
             'isBeingUploaded' => false,
         ]);

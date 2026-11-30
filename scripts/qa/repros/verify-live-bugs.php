@@ -99,6 +99,7 @@ use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Select\Where\Item\Data\Date as WhereDateData;
 use Espo\Core\Select\Where\Item\Type as WhereItemType;
 use Espo\Core\Select\Where\ItemBuilder;
+use Espo\Core\Session\Session;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Config\ConfigWriter;
@@ -217,10 +218,13 @@ use Espo\Tools\Notification\GroupAllService as NotificationGroupAllService;
 use Espo\Tools\Notification\RecordService as NotificationRecordService;
 use Espo\Tools\OAuthServer\AuthorizationService as OAuthAuthorizationService;
 use Espo\Tools\OAuthServer\ClientType as OAuthClientType;
+use Espo\Tools\OAuthServer\Entities\AccessToken as OAuthAccessToken;
+use Espo\Tools\OAuthServer\Entities\AuthorizationCode as OAuthAuthorizationCode;
 use Espo\Tools\OAuthServer\Entities\Client as OAuthClient;
 use Espo\Tools\OAuthServer\Entities\ClientSecret as OAuthClientSecret;
-use Espo\Tools\OAuthServer\League\AuthorizationServerFactory as OAuthAuthorizationServerFactory;
-use Espo\Tools\OAuthServer\League\Entities\UserEntity as OAuthUserEntity;
+use Espo\Tools\OAuthServer\Entities\RefreshToken as OAuthRefreshToken;
+use Espo\Tools\OAuthServer\EntryPoints\Authorize as OAuthAuthorizeEntryPoint;
+use Espo\Tools\OAuthServer\EntryPoints\AuthorizeComplete as OAuthAuthorizeCompleteEntryPoint;
 use Espo\Tools\Pipeline\PipelineDataProvider;
 use Espo\Tools\Stream\GlobalRecordService as GlobalStreamRecordService;
 use Espo\Tools\Stream\Jobs\ControlFollowers;
@@ -1398,21 +1402,23 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
 /**
  * Create a real Confidential OAuthClient + Active OAuthClientSecret in MariaDB.
  *
+ * @param ?list<string> $scopes
  * @return array{client: OAuthClient, identifier: string, secret: string, redirectUri: string}
  */
-function reproCreateOAuthClient(Application $setupApp, string $prefix): array
+function reproCreateOAuthClient(Application $setupApp, string $prefix, ?array $scopes = null): array
 {
     /** @var EntityManager $em */
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
 
     $redirectUri = 'https://qa.example.test/oauth/callback';
+    $effectiveScopes = $scopes ?? [AclScope::GLOBAL];
 
     /** @var OAuthClient $client */
     $client = $em->createEntity(OAuthClient::ENTITY_TYPE, [
         'name' => 'QA OAuth Client ' . $prefix,
         OAuthClient::FIELD_CLIENT_TYPE => OAuthClientType::Confidential->value,
         OAuthClient::FIELD_STATUS => OAuthClient::STATUS_ACTIVE,
-        OAuthClient::FIELD_SCOPES => [AclScope::GLOBAL],
+        OAuthClient::FIELD_SCOPES => $effectiveScopes,
         OAuthClient::FIELD_REDIRECT_URIS => [$redirectUri],
     ]);
 
@@ -1441,48 +1447,150 @@ function reproCreateOAuthClient(Application $setupApp, string $prefix): array
 }
 
 /**
- * Issue a real OAuth2 PKCE authorization code via League AuthorizationServer persisted in MariaDB.
+ * Issue a real OAuth2 PKCE authorization code through EspoCRM's Authorize + AuthorizeComplete
+ * entry points using an isolated in-memory Session and real user authentication.
  *
+ * @param ?list<string> $scopes
  * @return array{code: string, codeVerifier: string}
  */
 function reproIssueOAuthAuthCode(
-    Application $app,
+    ApplicationParams $applicationParams,
     string $clientIdentifier,
     string $redirectUri,
-    User $user,
+    string $userName,
+    string $password,
+    ?array $scopes = null,
 ): array {
+    $effectiveScopes = $scopes ?? [AclScope::GLOBAL];
+    $scopeString = implode(' ', $effectiveScopes);
     $codeVerifier = 'qa_pkce_verifier_' . bin2hex(random_bytes(24));
     $codeChallenge = rtrim(
         strtr(base64_encode(hash('sha256', $codeVerifier, true)), '+/', '-_'),
         '='
     );
+    $state = 'qa_oauth_state_' . bin2hex(random_bytes(8));
 
-    /** @var OAuthAuthorizationServerFactory $serverFactory */
-    $serverFactory = $app->getInjectableFactory()->create(OAuthAuthorizationServerFactory::class);
-    $server = $serverFactory->create();
+    $session = new class () implements Session {
+        /** @var array<string, mixed> */
+        private array $store = [];
 
-    $psrRequest = (new ServerRequestFactory())
-        ->createServerRequest('GET', 'https://qa.example.test/oauth/authorize')
+        public function get(string $key): mixed
+        {
+            return $this->store[$key] ?? null;
+        }
+
+        public function set(string $key, mixed $value): self
+        {
+            $this->store[$key] = $value;
+
+            return $this;
+        }
+
+        public function clear(string $key): void
+        {
+            unset($this->store[$key]);
+        }
+
+        public function clearAll(): void
+        {
+            $this->store = [];
+        }
+
+        public function has(string $key): bool
+        {
+            return array_key_exists($key, $this->store);
+        }
+    };
+
+    $parentBinding = $applicationParams->binding;
+    $sessionParams = new ApplicationParams(
+        noErrorHandler: $applicationParams->noErrorHandler,
+        binding: new class ($session, $parentBinding) implements BindingProcessor {
+            public function __construct(
+                private Session $session,
+                private ?BindingProcessor $parentBinding,
+            ) {}
+
+            public function process(Binder $binder): void
+            {
+                if ($this->parentBinding !== null) {
+                    $this->parentBinding->process($binder);
+                }
+                $binder->bindInstance(Session::class, $this->session);
+            }
+        },
+        services: $applicationParams->services,
+    );
+
+    // Step 1: Real GET /oauth/authorize via OAuthServer\EntryPoints\Authorize.
+    $startApp = new Application($sessionParams);
+    $startPsrReq = (new ServerRequestFactory())
+        ->createServerRequest('GET', 'https://qa.example.test/oauth/authorize', [
+            'REMOTE_ADDR' => '127.0.0.1',
+            'REQUEST_TIME_FLOAT' => microtime(true),
+        ])
         ->withQueryParams([
             'response_type' => 'code',
             'client_id' => $clientIdentifier,
             'redirect_uri' => $redirectUri,
-            'scope' => AclScope::GLOBAL,
+            'scope' => $scopeString,
             'code_challenge' => $codeChallenge,
             'code_challenge_method' => 'S256',
+            'state' => $state,
         ]);
+    $startResp = new ResponseWrapper(new Response());
+    $startApp->getInjectableFactory()->create(OAuthAuthorizeEntryPoint::class)->run(
+        new RequestWrapper($startPsrReq),
+        $startResp,
+    );
+    if ($startResp->getStatusCode() !== 200) {
+        throw new RuntimeException(sprintf(
+            'OAuth Authorize entry point failed for client "%s" (status=%d, body=%s).',
+            $clientIdentifier,
+            $startResp->getStatusCode(),
+            substr((string) $startResp->getBody(), 0, 300),
+        ));
+    }
 
-    $authRequest = $server->validateAuthorizationRequest($psrRequest);
-    $authRequest->setUser(new OAuthUserEntity($user));
-    $authRequest->setAuthorizationApproved(true);
+    // Step 2: Real POST ?entryPoint=oAuthAuthorizeComplete as the authenticated user.
+    $userApp = reproBootAuthenticatedApp($sessionParams, $userName, $password);
+    $completeForm = [
+        'clientId' => $clientIdentifier,
+        'approved' => 'true',
+        'scopes' => $scopeString,
+    ];
+    $completePsrReq = (new ServerRequestFactory())
+        ->createServerRequest('POST', 'https://qa.example.test/?entryPoint=oAuthAuthorizeComplete', [
+            'REMOTE_ADDR' => '127.0.0.1',
+            'REQUEST_TIME_FLOAT' => microtime(true),
+        ])
+        ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
+        ->withParsedBody($completeForm);
+    $completePsrReq->getBody()->write(http_build_query($completeForm));
+    $completePsrReq->getBody()->rewind();
 
-    $response = $server->completeAuthorizationRequest($authRequest, new Response());
-    $location = $response->getHeaderLine('Location');
+    $completeResp = new ResponseWrapper(new Response());
+    $userApp->getInjectableFactory()->create(OAuthAuthorizeCompleteEntryPoint::class)->run(
+        new RequestWrapper($completePsrReq),
+        $completeResp,
+    );
+
+    if ($completeResp->getStatusCode() !== 302) {
+        throw new RuntimeException(sprintf(
+            'OAuth AuthorizeComplete entry point failed for user "%s" (status=%d, body=%s).',
+            $userName,
+            $completeResp->getStatusCode(),
+            substr((string) $completeResp->getBody(), 0, 300),
+        ));
+    }
+
+    $location = (string) ($completeResp->getHeader('Location') ?? '');
     $queryStr = (string) parse_url($location, PHP_URL_QUERY);
     parse_str($queryStr, $queryParams);
     $code = $queryParams['code'] ?? null;
+    $returnedState = $queryParams['state'] ?? null;
 
-    if (!is_string($code) || $code === '') {
+    if (!is_string($code) || $code === '' || $returnedState !== $state) {
         throw new RuntimeException("Failed to extract OAuth2 authorization code from Location '{$location}'.");
     }
 
@@ -1500,6 +1608,10 @@ function reproIssueOAuthAuthCode(
  */
 function reproCallOAuthToken(Application $app, array $body): array
 {
+    // Reload Config so any lazily generated oAuthServerCryptKey saved by an earlier
+    // AuthorizeComplete Application instance is visible before CryptKeyProvider runs.
+    $app->getContainer()->getByClass(Config::class)->update();
+
     /** @var OAuthAuthorizationService $authService */
     $authService = $app->getInjectableFactory()->create(OAuthAuthorizationService::class);
 
@@ -1520,6 +1632,34 @@ function reproCallOAuthToken(Application $app, array $body): array
         'json' => is_array($decoded) ? $decoded : [],
         'raw' => $raw,
     ];
+}
+
+/**
+ * Boot a fresh EspoCRM Application authenticated via a real OAuth2 Bearer access token
+ * through Authentication::login() (OAuthLogin), setting persisted OAuth scopes on the User.
+ */
+function reproBootBearerOAuthApp(ApplicationParams $applicationParams, string $accessToken): Application
+{
+    $app = new Application($applicationParams);
+
+    $psrRequest = (new ServerRequestFactory())
+        ->createServerRequest('GET', '/api/v1/App/user', [
+            'REMOTE_ADDR' => '127.0.0.1',
+            'REQUEST_TIME_FLOAT' => microtime(true),
+        ])
+        ->withHeader('Authorization', 'Bearer ' . $accessToken);
+
+    $authData = AuthenticationData::create()->withMethod('OAuth');
+    $auth = $app->getInjectableFactory()->create(Authentication::class);
+    $result = $auth->login($authData, new RequestWrapper($psrRequest), new ResponseWrapper(new Response()));
+
+    if (!$result->isSuccess()) {
+        $reason = (string) ($result->getFailReason() ?? 'unknown');
+
+        throw new RuntimeException("OAuth Bearer authentication failed: {$reason}");
+    }
+
+    return $app;
 }
 
 /**
@@ -9446,7 +9586,13 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $selfAuthToken = reproIssueAuthToken($applicationParams, $selfUserName, $selfOldPass);
     $selfAuthTokenBeforeOk = reproTryAuthTokenLogin($applicationParams, $selfUserName, $selfAuthToken);
 
-    $selfCode = reproIssueOAuthAuthCode($setupApp, $clientInfo['identifier'], $clientInfo['redirectUri'], $selfUser);
+    $selfCode = reproIssueOAuthAuthCode(
+        $applicationParams,
+        $clientInfo['identifier'],
+        $clientInfo['redirectUri'],
+        $selfUserName,
+        $selfOldPass,
+    );
     $selfTokenResp = reproCallOAuthToken($setupApp, [
         'grant_type' => 'authorization_code',
         'client_id' => $clientInfo['identifier'],
@@ -9463,18 +9609,20 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         : '';
     // Also mint an unredeemed authorization_code BEFORE password change to verify pending codes are revoked.
     $selfPreChangeCode = reproIssueOAuthAuthCode(
-        $setupApp,
+        $applicationParams,
         $clientInfo['identifier'],
         $clientInfo['redirectUri'],
-        $selfUser
+        $selfUserName,
+        $selfOldPass,
     );
 
     // Issue real OAuth2 access/refresh tokens for admin-reset path.
     $adminCode = reproIssueOAuthAuthCode(
-        $setupApp,
+        $applicationParams,
         $clientInfo['identifier'],
         $clientInfo['redirectUri'],
-        $adminResetUser
+        $adminResetUserName,
+        $adminResetOldPass,
     );
     $adminTokenResp = reproCallOAuthToken($setupApp, [
         'grant_type' => 'authorization_code',
@@ -9493,10 +9641,11 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
 
     // Issue real OAuth2 access/refresh tokens for admin generateAndSendNewPasswordForUser path.
     $genCode = reproIssueOAuthAuthCode(
-        $setupApp,
+        $applicationParams,
         $clientInfo['identifier'],
         $clientInfo['redirectUri'],
-        $genResetUser
+        $genResetUserName,
+        $genResetOldPass,
     );
     $genTokenResp = reproCallOAuthToken($setupApp, [
         'grant_type' => 'authorization_code',
@@ -9634,10 +9783,11 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $selfUserReloaded = $em->getRDBRepositoryByClass(User::class)->getById($selfUser->getId());
     if ($selfUserReloaded !== null) {
         $selfPostCode = reproIssueOAuthAuthCode(
-            $setupApp,
+            $applicationParams,
             $clientInfo['identifier'],
             $clientInfo['redirectUri'],
-            $selfUserReloaded
+            $selfUserName,
+            $selfNewPass,
         );
         $selfPostTokenResp = reproCallOAuthToken($setupApp, [
             'grant_type' => 'authorization_code',
@@ -9794,7 +9944,13 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
     $preAuthToken = reproIssueAuthToken($applicationParams, $userName, $password);
     $authTokenBeforeOk = reproTryAuthTokenLogin($applicationParams, $userName, $preAuthToken);
 
-    $codeForPair = reproIssueOAuthAuthCode($setupApp, $clientInfo['identifier'], $clientInfo['redirectUri'], $victim);
+    $codeForPair = reproIssueOAuthAuthCode(
+        $applicationParams,
+        $clientInfo['identifier'],
+        $clientInfo['redirectUri'],
+        $userName,
+        $password,
+    );
     $pairResp = reproCallOAuthToken($setupApp, [
         'grant_type' => 'authorization_code',
         'client_id' => $clientInfo['identifier'],
@@ -9811,12 +9967,19 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
 
     $bearerBeforeOk = reproTryBearerOAuthLogin($applicationParams, $preAccessToken)['success'];
 
-    $unredeemedCode = reproIssueOAuthAuthCode($setupApp, $clientInfo['identifier'], $clientInfo['redirectUri'], $victim);
-    $unredeemedCodeForReactivate = reproIssueOAuthAuthCode(
-        $setupApp,
+    $unredeemedCode = reproIssueOAuthAuthCode(
+        $applicationParams,
         $clientInfo['identifier'],
         $clientInfo['redirectUri'],
-        $victim
+        $userName,
+        $password,
+    );
+    $unredeemedCodeForReactivate = reproIssueOAuthAuthCode(
+        $applicationParams,
+        $clientInfo['identifier'],
+        $clientInfo['redirectUri'],
+        $userName,
+        $password,
     );
 
     // 2. Admin deactivates victim via real User service.
@@ -9915,10 +10078,11 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
     $victimReloaded = $em->getRDBRepositoryByClass(User::class)->getById($victim->getId());
     if ($victimReloaded !== null) {
         $freshCode = reproIssueOAuthAuthCode(
-            $setupApp,
+            $applicationParams,
             $clientInfo['identifier'],
             $clientInfo['redirectUri'],
-            $victimReloaded
+            $userName,
+            $password,
         );
         $freshPairResp = reproCallOAuthToken($setupApp, [
             'grant_type' => 'authorization_code',
@@ -18317,6 +18481,7 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
     $posCtrlTplId = null;
     $posExportAttId = null;
     $scopedExportAttId = null;
+    $oauthClientId = null;
 
     $scopedSetupOk = false;
     $posCtrlCrudOk = false;
@@ -18476,14 +18641,44 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
         ]);
         $tplDeployId = $tplDeploy->getId();
 
-        // Boot scoped admin app and IMMEDIATELY pin OAuth2 scopes to [Account] before touching Acl/services.
-        $scopedAdminApp = reproBootAuthenticatedApp($applicationParams, $regularAdminUserName, $password);
+        // Mint a real [Account]-scoped OAuth2 Bearer token for the regular admin through
+        // Authorize -> AuthorizeComplete -> /oauth/token -> Authentication::login('OAuth').
+        $oauthClientInfo = reproCreateOAuthClient($setupApp, 'bug50', [Account::ENTITY_TYPE]);
+        $oauthClientId = $oauthClientInfo['client']->getId();
+        $scopedAuthCode = reproIssueOAuthAuthCode(
+            $applicationParams,
+            $oauthClientInfo['identifier'],
+            $oauthClientInfo['redirectUri'],
+            $regularAdminUserName,
+            $password,
+            [Account::ENTITY_TYPE],
+        );
+        $scopedTokenResp = reproCallOAuthToken($setupApp, [
+            'grant_type' => 'authorization_code',
+            'client_id' => $oauthClientInfo['identifier'],
+            'client_secret' => $oauthClientInfo['secret'],
+            'redirect_uri' => $oauthClientInfo['redirectUri'],
+            'code' => $scopedAuthCode['code'],
+            'code_verifier' => $scopedAuthCode['codeVerifier'],
+        ]);
+        $scopedAccessToken = is_string($scopedTokenResp['json']['access_token'] ?? null)
+            ? $scopedTokenResp['json']['access_token']
+            : '';
+        if ($scopedTokenResp['status'] !== 200 || $scopedAccessToken === '') {
+            throw new RuntimeException(sprintf(
+                'BUG-50 setup failed to mint real [Account]-scoped OAuth2 access token (status=%d).',
+                $scopedTokenResp['status'],
+            ));
+        }
+
+        $scopedAdminApp = reproBootBearerOAuthApp($applicationParams, $scopedAccessToken);
         /** @var User $scopedAdminUserObj */
         $scopedAdminUserObj = $scopedAdminApp->getContainer()->getByClass(User::class);
-        $scopedAdminUserObj->setScopes([Account::ENTITY_TYPE]);
         /** @var Acl $scopedAcl */
         $scopedAcl = $scopedAdminApp->getContainer()->getByClass(Acl::class);
-        $scopedSetupOk = !$scopedAcl->checkAdmin()
+        $scopedSetupOk = $scopedAdminUserObj->getId() === $regularAdminId
+            && $scopedAdminUserObj->getScopes() === [Account::ENTITY_TYPE]
+            && !$scopedAcl->checkAdmin()
             && $scopedAcl->checkScope(Account::ENTITY_TYPE, Table::ACTION_READ)
             && $readDashboardTabName($targetUserId) === 'Original'
             && $readDashboardTabName($superAdminId) === 'Original';
@@ -18795,6 +18990,30 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
                     if ($t !== null) {
                         $em->removeEntity($t);
                     }
+                }
+            },
+            static function () use ($em, $oauthClientId): void {
+                if ($oauthClientId === null) {
+                    return;
+                }
+                foreach (
+                    [
+                        OAuthAccessToken::ENTITY_TYPE,
+                        OAuthRefreshToken::ENTITY_TYPE,
+                        OAuthAuthorizationCode::ENTITY_TYPE,
+                        OAuthClientSecret::ENTITY_TYPE,
+                    ] as $oauthEntityType
+                ) {
+                    $delOAuth = $em->getQueryBuilder()
+                        ->delete()
+                        ->from($oauthEntityType)
+                        ->where(['clientId' => $oauthClientId])
+                        ->build();
+                    $em->getQueryExecutor()->execute($delOAuth);
+                }
+                $oauthClient = $em->getEntityById(OAuthClient::ENTITY_TYPE, $oauthClientId);
+                if ($oauthClient !== null) {
+                    $em->removeEntity($oauthClient);
                 }
             },
             static function () use ($em, $superAdminId, $regularAdminId, $regularUserId, $targetUserId): void {

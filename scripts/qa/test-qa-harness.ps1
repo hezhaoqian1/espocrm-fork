@@ -5121,8 +5121,11 @@ $authCode = $strip($argv[1]);
 $vlbCode = $strip($argv[2]);
 $bug49Fn = $extractFn($vlbCode, 'runBug49ExternalAccountIntegrationAclAndTokenTheft');
 $bug50Fn = $extractFn($vlbCode, 'runBug50DashboardTemplateScopedAdminAclBypass');
+$reproIssueAuthCodeFn = $extractFn($vlbCode, 'reproIssueOAuthAuthCode');
 $uploadFn = $extractFn($authCode, 'testChunkedAttachmentUploadAssemblyIntegrityAndRejectionBoundaries');
 $oauthFn = $extractFn($authCode, 'testOAuth2PkceEnforcementCodeReplayScopedAclAndTokenRevocation');
+$oauthGuardFn = $extractFn($authCode, 'testOAuth2ExpiryClientDeactivationAndAuthorizeCompleteUserGuards');
+$dataPrivacyFn = $extractFn($authCode, 'testDataPrivacyEraserPersistsClearedPiiAndEnforcesPermissionsAndFieldAcl');
 $prefFn = $extractFn($authCode, 'testPreferencesOwnLifecycleResetAndDashboardTemplateControllerAcl');
 
 $f3UsesAuthorize = str_contains($oauthFn, 'Authorize::class') && str_contains($oauthFn, 'AuthorizeComplete::class');
@@ -5149,6 +5152,28 @@ $w21ValidAccessRevoke = preg_match_all('/[\'"]token_type_hint[\'"]\s*=>\s*[\'"]a
 $w21AdminDeployTeamAppend = (bool) preg_match('/action:\s*[\'"]deployToTeam[\'"]/', $prefFn)
     && (bool) preg_match('/[\'"]append[\'"]\s*=>\s*true/', $prefFn);
 
+// W25-3: BUG-50 authenticates via real OAuth2 Bearer login (no in-memory ->setScopes()),
+// and verify-live-bugs.php issues auth codes via real Authorize/AuthorizeComplete (no direct completeAuthorizationRequest()).
+$w25Bug50NoSetScopes = !str_contains($bug50Fn, '->setScopes(')
+    && str_contains($bug50Fn, 'reproBootBearerOAuthApp(');
+$w25VlbNoDirectCompleteAuth = !str_contains($vlbCode, 'completeAuthorizationRequest(')
+    && str_contains($reproIssueAuthCodeFn, 'OAuthAuthorizeEntryPoint::class')
+    && str_contains($reproIssueAuthCodeFn, 'OAuthAuthorizeCompleteEntryPoint::class');
+
+// W25-4 + W24 nits + Document.file relatedType alignment
+$w25OAuthGuardBoundaries = str_contains($oauthGuardFn, 'Date::createToday()')
+    && str_contains($oauthGuardFn, 'setExpirationDate(')
+    && str_contains($oauthGuardFn, 'ClientSecret::STATUS_REVOKED')
+    && str_contains($oauthGuardFn, 'OAuthServerControl::class')
+    && str_contains($oauthGuardFn, 'AuthorizationCodeRepository::class')
+    && str_contains($oauthGuardFn, 'RefreshTokenRepository::class')
+    && str_contains($oauthGuardFn, 'User::TYPE_ADMIN')
+    && str_contains($oauthGuardFn, 'checkAdmin()')
+    && str_contains($oauthGuardFn, 'isPortal()')
+    && str_contains($oauthGuardFn, "'Duplicate scopes.'");
+$w25DocFileRelatedType = (bool) preg_match('/[\'"]relatedType[\'"]\s*=>\s*Document::ENTITY_TYPE/', $dataPrivacyFn)
+    && !(bool) preg_match('/[\'"]parentType[\'"]\s*=>\s*Document::ENTITY_TYPE/', $dataPrivacyFn);
+
 $badReqHits = preg_match_all('/catch\s*\(\s*Forbidden\s*\|\s*BadRequest\s*\)|instanceof\s+BadRequest\b/', $bug49Fn);
 $f1CatchesBadRequest = $badReqHits >= 3;
 $c2Pos = strpos($bug49Fn, '$attackerErasor->erase(ExternalAccount::ENTITY_TYPE');
@@ -5169,6 +5194,10 @@ echo json_encode([
     'w21ConsentDeny' => $w21ConsentDeny,
     'w21ValidAccessRevoke' => $w21ValidAccessRevoke,
     'w21AdminDeployTeamAppend' => $w21AdminDeployTeamAppend,
+    'w25Bug50NoSetScopes' => $w25Bug50NoSetScopes,
+    'w25VlbNoDirectCompleteAuth' => $w25VlbNoDirectCompleteAuth,
+    'w25OAuthGuardBoundaries' => $w25OAuthGuardBoundaries,
+    'w25DocFileRelatedType' => $w25DocFileRelatedType,
     'f1CatchesBadRequest' => $f1CatchesBadRequest,
     'f1C2BeforeA1' => $f1C2BeforeA1,
     'f4HasTeamDeploy' => $f4HasTeamDeploy,
@@ -5183,14 +5212,16 @@ echo json_encode([
         -and [bool]$ast37.w21UploadNoTx -and [bool]$ast37.w21SpoofDiskUnlink `
         -and [bool]$ast37.w21ResetDashNoSilentIf -and [bool]$ast37.w21ResetDashDbCheck `
         -and [bool]$ast37.w21ConsentDeny -and [bool]$ast37.w21ValidAccessRevoke -and [bool]$ast37.w21AdminDeployTeamAppend `
+        -and [bool]$ast37.w25Bug50NoSetScopes -and [bool]$ast37.w25VlbNoDirectCompleteAuth `
+        -and [bool]$ast37.w25OAuthGuardBoundaries -and [bool]$ast37.w25DocFileRelatedType `
         -and [bool]$ast37.f1CatchesBadRequest -and [bool]$ast37.f1C2BeforeA1 `
         -and [bool]$ast37.f4HasTeamDeploy
 
     Add-HarnessTestResult `
         -Id 'T37-W20-1' `
-        -Name 'Wave-20/21 AST impact mapping/parity, #[NoTransaction] disk unlink, full OAuth2/resetDashboard/deployToTeam & BUG-49/50 guards' `
+        -Name 'Wave-20/21/25 AST impact mapping/parity, #[NoTransaction] disk unlink, real OAuth2/resetDashboard/deployToTeam & BUG-49/50 guards' `
         -Passed $ok37 `
-        -Detail "qaRegAstParity=$qaRegParityOk37(unmapped=[$($unmappedQaReg37 -join ',')]), f2Impact=$f2ImpactOk37(miss=[$($f2Missing37 -join ';')]), w21(noTx=$($ast37.w21UploadNoTx),diskUnlink=$($ast37.w21SpoofDiskUnlink),resetDashNoIf=$($ast37.w21ResetDashNoSilentIf),resetDashDb=$($ast37.w21ResetDashDbCheck),consentDeny=$($ast37.w21ConsentDeny),accRevoke=$($ast37.w21ValidAccessRevoke),teamAppend=$($ast37.w21AdminDeployTeamAppend)), f3(authEp=$($ast37.f3UsesAuthorize),noShortcut=$($ast37.f3NoDirectAuthSrvShortcut),refreshRevoke=$($ast37.f3RefreshAndRevoke)), f8NoFinfoSkip=$($ast37.f8NoSilentFinfoSkip), f1(badReq=$($ast37.f1CatchesBadRequest),c2BeforeA1=$($ast37.f1C2BeforeA1)), f4TeamDeploy=$($ast37.f4HasTeamDeploy)"
+        -Detail "qaRegAstParity=$qaRegParityOk37(unmapped=[$($unmappedQaReg37 -join ',')]), f2Impact=$f2ImpactOk37(miss=[$($f2Missing37 -join ';')]), w21(noTx=$($ast37.w21UploadNoTx),diskUnlink=$($ast37.w21SpoofDiskUnlink),resetDashNoIf=$($ast37.w21ResetDashNoSilentIf),resetDashDb=$($ast37.w21ResetDashDbCheck),consentDeny=$($ast37.w21ConsentDeny),accRevoke=$($ast37.w21ValidAccessRevoke),teamAppend=$($ast37.w21AdminDeployTeamAppend)), w25(bug50OAuth=$($ast37.w25Bug50NoSetScopes),vlbAuthEp=$($ast37.w25VlbNoDirectCompleteAuth),oauthGuards=$($ast37.w25OAuthGuardBoundaries),docRelType=$($ast37.w25DocFileRelatedType)), f3(authEp=$($ast37.f3UsesAuthorize),noShortcut=$($ast37.f3NoDirectAuthSrvShortcut),refreshRevoke=$($ast37.f3RefreshAndRevoke)), f8NoFinfoSkip=$($ast37.f8NoSilentFinfoSkip), f1(badReq=$($ast37.f1CatchesBadRequest),c2BeforeA1=$($ast37.f1C2BeforeA1)), f4TeamDeploy=$($ast37.f4HasTeamDeploy)"
 }
 catch {
     Add-HarnessTestResult -Id 'T37-W20-1' -Name 'Wave-20/21 impact mapping, upload unlink, OAuth2, resetDashboard, BUG-49 & BUG-50 guards' -Passed $false -Detail $_.Exception.Message
