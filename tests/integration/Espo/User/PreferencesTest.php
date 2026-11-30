@@ -642,4 +642,89 @@ class PreferencesTest extends BaseTestCase
             'B1e-F1: Rolled-back Preferences::resetToDefaults() must invalidate in-memory repository cache.'
         );
     }
+
+    public function testUpdateAndDashboardDeployReloadLockedRowWithoutStaleCacheOverwrite(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'userName' => 'pref_b1f_admin',
+            'password' => '1',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        $user = $this->createUser([
+            'userName' => 'pref_b1f_user',
+            'password' => '1',
+            'type' => User::TYPE_REGULAR,
+        ], []);
+
+        $prefs = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $prefs->set([
+            'timeZone' => 'UTC',
+            'dateFormat' => 'MM/DD/YYYY',
+        ]);
+        $em->saveEntity($prefs);
+
+        // 1. Prime cache, then simulate concurrent DB commit updating timeZone -> 'Asia/Tokyo',
+        //    then call PreferencesService::update(['dateFormat' => 'YYYY-MM-DD']).
+        $this->authenticate('pref_b1f_user', password: '1');
+        $userEm = $this->getEntityManager();
+        $userEm->getEntityById(Preferences::ENTITY_TYPE, $user->getId()); // prime stale cache
+
+        $userEm->getQueryExecutor()->execute(
+            $userEm->getQueryBuilder()
+                ->update()
+                ->in(Preferences::ENTITY_TYPE)
+                ->set(['data' => Json::encode(['timeZone' => 'Asia/Tokyo', 'dateFormat' => 'MM/DD/YYYY'])])
+                ->where([Attribute::ID => $user->getId()])
+                ->build()
+        );
+
+        $prefService = $this->getInjectableFactory()->create(PreferencesService::class);
+        $prefService->update($user->getId(), (object) ['dateFormat' => 'YYYY-MM-DD']);
+
+        $this->reCreateApplication();
+        $afterUpdate = $this->getEntityManager()->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $this->assertSame(
+            'Asia/Tokyo',
+            $afterUpdate->get('timeZone'),
+            'B1f-F3: PreferencesService::update() must reload locked DB row so concurrent timeZone update is not erased.'
+        );
+        $this->assertSame('YYYY-MM-DD', $afterUpdate->get('dateFormat'));
+
+        // 2. Dashboard\Service::deployTemplateToUsers() must also clear stale cache and lock before applying template.
+        $em = $this->getEntityManager();
+        $tpl = $em->createEntity(\Espo\Entities\DashboardTemplate::ENTITY_TYPE, [
+            'name' => 'B1f Concurrent Deploy Template',
+            'layout' => [(object) ['name' => 'DeployedTab', 'layout' => []]],
+            'dashletsOptions' => (object) [],
+        ]);
+
+        $this->authenticate('pref_b1f_admin', password: '1');
+        $adminEm = $this->getEntityManager();
+        $adminEm->getEntityById(Preferences::ENTITY_TYPE, $user->getId()); // prime stale cache with Asia/Tokyo
+
+        $adminEm->getQueryExecutor()->execute(
+            $adminEm->getQueryBuilder()
+                ->update()
+                ->in(Preferences::ENTITY_TYPE)
+                ->set(['data' => Json::encode(['timeZone' => 'Europe/Paris', 'dateFormat' => 'YYYY-MM-DD'])])
+                ->where([Attribute::ID => $user->getId()])
+                ->build()
+        );
+
+        $this->getInjectableFactory()
+            ->create(\Espo\Tools\Dashboard\Service::class)
+            ->deployTemplateToUsers($tpl->getId(), [$user->getId()]);
+
+        $this->reCreateApplication();
+        $afterDeploy = $this->getEntityManager()->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $this->assertSame(
+            'Europe/Paris',
+            $afterDeploy->get('timeZone'),
+            'B1f-F3: Dashboard\\Service::deployTemplateToUsers() must preserve concurrent Preferences edits.'
+        );
+        $this->assertSame('DeployedTab', $afterDeploy->get('dashboardLayout')[0]->name ?? null);
+    }
 }

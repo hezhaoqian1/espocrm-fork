@@ -40,6 +40,7 @@ use Espo\Core\Record\UnlinkResult;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Record\UpdateResult;
 use Espo\Hooks\Email\AttachmentsModifiedBy;
+use Espo\Repositories\Email as EmailRepository;
 use Espo\Tools\Email\SendService;
 use Espo\Entities\Email as EmailEntity;
 use Espo\Entities\User;
@@ -82,12 +83,64 @@ class Email extends Record
     public function create(stdClass $data, CreateParams $params = new CreateParams()): CreateResult
     {
         $result = parent::create($data, $params);
+        $entity = $result->getEntity();
 
-        if ($result->getEntity()->getStatus() === EmailEntity::STATUS_SENDING) {
-            $this->getSendService()->send($result->getEntity(), $this->user);
+        if (!$entity->hasId()) {
+            return $result;
         }
 
+        $emailId = $entity->getId();
+        $fresh = $this->loadUnstrippedEmailForSend($emailId);
+
+        if (!$fresh) {
+            return $result;
+        }
+
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        if ($transactionManager->isStarted()) {
+            $user = $this->user;
+
+            $transactionManager->addAfterCommitCallback(
+                function () use ($emailId, $user): void {
+                    $committed = $this->loadUnstrippedEmailForSend($emailId);
+
+                    if ($committed !== null) {
+                        $this->getSendService()->send($committed, $user);
+                    }
+                }
+            );
+
+            return $result;
+        }
+
+        $this->getSendService()->send($fresh, $this->user);
+
+        $this->entityManager->refreshEntity($entity);
+        $entity->updateFetchedValues();
+        $this->loadAdditionalFields($entity);
+        $this->prepareEntityForOutput($entity);
+
         return $result;
+    }
+
+    private function loadUnstrippedEmailForSend(string $emailId): ?EmailEntity
+    {
+        /** @var EmailRepository $repository */
+        $repository = $this->entityManager->getRDBRepositoryByClass(EmailEntity::class);
+        $fresh = $repository->getById($emailId);
+
+        if (!$fresh || $fresh->getStatus() !== EmailEntity::STATUS_SENDING) {
+            return null;
+        }
+
+        $repository->loadFromField($fresh);
+        $repository->loadToField($fresh);
+        $repository->loadCcField($fresh);
+        $repository->loadBccField($fresh);
+        $repository->loadReplyToField($fresh);
+
+        return $fresh;
     }
 
     /**

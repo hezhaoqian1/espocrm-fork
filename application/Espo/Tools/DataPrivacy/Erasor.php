@@ -81,11 +81,22 @@ class Erasor implements
             throw new Forbidden();
         }
 
+        if (
+            in_array(
+                $entityType,
+                [\Espo\Entities\Integration::ENTITY_TYPE, \Espo\Entities\ExternalAccount::ENTITY_TYPE],
+                true
+            ) ||
+            $this->metadata->get(['entityAcl', $entityType, 'systemWriteForbidden'])
+        ) {
+            throw new Forbidden("Cannot erase '$entityType' entity.");
+        }
+
         $service = $this->recordServiceContainer->get($entityType);
 
         $entity = $this->entityManager->getEntityById($entityType, $id);
 
-        if (!$entity) {
+        if (!$entity || $entity->isNew() || $entity->getId() !== $id) {
             throw new NotFound();
         }
 

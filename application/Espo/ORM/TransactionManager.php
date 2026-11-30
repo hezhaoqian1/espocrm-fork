@@ -129,12 +129,17 @@ class TransactionManager
             $callbacks = $this->commitTransaction();
         } catch (DeadlockException $e) {
             // The entire transaction is aborted, including save points.
+            $innerRollbackCallbacks = !$isOutermost ?
+                $this->drainAfterRollbackCallbacksAboveLevel($startLevel) :
+                [];
+
             if ($this->level > $startLevel) {
                 $this->level = $startLevel;
             }
 
             if (!$isOutermost) {
                 $this->afterCommitCallbacks = [];
+                $this->executeAfterRollbackCallbacks($innerRollbackCallbacks);
 
                 throw $e;
             }
@@ -150,7 +155,9 @@ class TransactionManager
             return $this->runInternal($function, $counter);
         } catch (Throwable $e) {
             while ($this->level > $startLevel) {
-                $this->rollback();
+                try {
+                    $this->rollback();
+                } catch (PDOException) {}
             }
 
             /** @var PDOException $e */
@@ -284,6 +291,34 @@ class TransactionManager
                 $callback();
             } catch (Throwable) {}
         }
+    }
+
+    /**
+     * @return list<Closure(): void>
+     */
+    private function drainAfterRollbackCallbacksAboveLevel(int $level): array
+    {
+        if ($this->afterRollbackCallbacks === []) {
+            return [];
+        }
+
+        ksort($this->afterRollbackCallbacks);
+
+        $drained = [];
+
+        foreach ($this->afterRollbackCallbacks as $cbLevel => $levelCallbacks) {
+            if ($cbLevel <= $level) {
+                continue;
+            }
+
+            foreach ($levelCallbacks as $callback) {
+                $drained[] = $callback;
+            }
+
+            unset($this->afterRollbackCallbacks[$cbLevel]);
+        }
+
+        return $drained;
     }
 
     /**

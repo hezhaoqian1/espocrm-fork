@@ -185,19 +185,28 @@ class PreferencesService
 
         $this->processTargetUserAccessCheck($user);
 
-        /** @var ?Preferences $entity */
-        $entity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+        /** @var Preferences $entity */
+        $entity = $this->entityManager->getTransactionManager()->run(
+            function () use ($userId, $data): Preferences {
+                $repository = $this->getRepository();
+                $repository->clearCache($userId);
 
-        if (!$entity) {
-            throw new NotFound();
-        }
+                $entity = $repository->getByIdForUpdate($userId);
 
-        $entity->set($data);
-        $entity->set(Attribute::ID, $userId);
+                if (!$entity) {
+                    throw new NotFound();
+                }
 
-        $this->fieldValidationManager->process($entity, $data);
+                $entity->set($data);
+                $entity->set(Attribute::ID, $userId);
 
-        $this->entityManager->saveEntity($entity);
+                $this->fieldValidationManager->process($entity, $data);
+
+                $this->entityManager->saveEntity($entity);
+
+                return $entity;
+            }
+        );
 
         $entity->set(Field::NAME, $user->getName());
         $entity->set('isPortalUser', $user->isPortal());
@@ -366,12 +375,28 @@ class PreferencesService
             $dashletsOptions = $this->config->get('dashletsOptions');
         }
 
-        $preferences->set([
-            'dashboardLayout' => $dashboardLayout,
-            'dashletsOptions' => $dashletsOptions,
-        ]);
+        /** @var Preferences $preferences */
+        $preferences = $this->entityManager->getTransactionManager()->run(
+            function () use ($userId, $dashboardLayout, $dashletsOptions): Preferences {
+                $repository = $this->getRepository();
+                $repository->clearCache($userId);
 
-        $this->entityManager->saveEntity($preferences);
+                $preferences = $repository->getByIdForUpdate($userId);
+
+                if (!$preferences) {
+                    throw new NotFound();
+                }
+
+                $preferences->set([
+                    'dashboardLayout' => $dashboardLayout,
+                    'dashletsOptions' => $dashletsOptions,
+                ]);
+
+                $this->entityManager->saveEntity($preferences);
+
+                return $preferences;
+            }
+        );
 
         return (object) [
             'dashboardLayout' => $preferences->get('dashboardLayout'),

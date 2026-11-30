@@ -1170,7 +1170,21 @@ class Htmlizer
      */
     private function prepareData(Entity $entity, ?array $additionalData): array
     {
-        $data = get_object_vars($entity->getValueMap());
+        if ($entity instanceof \Espo\Entities\Integration) {
+            $data = [];
+
+            foreach ($entity->getAttributeList() as $attribute) {
+                if ($attribute === 'data') {
+                    continue;
+                }
+
+                if ($entity->has($attribute)) {
+                    $data[$attribute] = $entity->get($attribute);
+                }
+            }
+        } else {
+            $data = get_object_vars($entity->getValueMap());
+        }
 
         if ($additionalData) {
             foreach ($additionalData as $k => $value) {

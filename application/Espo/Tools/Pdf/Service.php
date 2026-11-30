@@ -92,6 +92,17 @@ class Service
             throw new Forbidden("No access to template.");
         }
 
+        if (
+            $applyAcl &&
+            in_array(
+                $entityType,
+                [\Espo\Entities\Integration::ENTITY_TYPE, \Espo\Entities\ExternalAccount::ENTITY_TYPE],
+                true
+            )
+        ) {
+            throw new Forbidden("No access to record.");
+        }
+
         $entity = $this->entityManager->getEntityById($entityType, $id);
 
         if (!$entity) {

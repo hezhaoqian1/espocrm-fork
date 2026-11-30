@@ -3843,4 +3843,168 @@ class JobTest extends BaseTestCase
         clearstatcache(true, $nestedChunkPath);
         $this->assertSame(5, filesize($nestedChunkPath));
     }
+
+    public function testB1fEmailCreateUnstrippedSendAndAfterUpdateSkipsDeletedOrRevertedDraft(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser([
+            'userName' => 'b1f_email_sender',
+            'emailAddress' => 'b1f-sender@example.test',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                'Email' => [
+                    'create' => Table::LEVEL_YES,
+                    'read' => Table::LEVEL_ALL,
+                    'edit' => Table::LEVEL_ALL,
+                    'delete' => Table::LEVEL_ALL,
+                ],
+            ],
+            'fieldData' => [
+                'Email' => [
+                    'bcc' => ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_YES],
+                ],
+            ],
+        ]);
+
+        // 1. Services\Email::create(status='Sending') must pass UNSTRIPPED bcc to SendService/Sender,
+        //    reflect STATUS_SENT, and re-strip read=no bcc + forbidden emailAccountsIds from HTTP response.
+        $this->setConfigParams([
+            'outboundEmailIsShared' => true,
+            'outboundEmailFromAddress' => 'noreply@example.test',
+        ]);
+
+        $personalAccount = $em->createEntity(EmailAccount::ENTITY_TYPE, [
+            'name' => 'B1f Personal Account',
+            'emailAddress' => 'b1f-sender@example.test',
+            'assignedUserId' => $user->getId(),
+            'status' => 'Active',
+            'useSmtp' => true,
+            'smtpHost' => '127.0.0.1',
+            'smtpPort' => 25,
+            'storeSentEmails' => false,
+        ]);
+
+        $capturedCreateBcc = null;
+        $mockSender = $this->createMock(MailSender::class);
+        $mockSender->method('withSmtpParams')->willReturnSelf();
+        $mockSender->method('withParams')->willReturnSelf();
+        $mockSender->method('withMessageContainer')->willReturnSelf();
+        $mockSender
+            ->expects($this->once())
+            ->method('send')
+            ->willReturnCallback(static function (Email $sentEmail) use (&$capturedCreateBcc): void {
+                $capturedCreateBcc = $sentEmail->get('bcc');
+                $sentEmail->setStatus(Email::STATUS_SENT);
+            });
+
+        $mockEmailSender = $this->createMock(EmailSender::class);
+        $mockEmailSender->method('create')->willReturn($mockSender);
+
+        $this->auth('b1f_email_sender', password: '1');
+        $this->reCreateApplication(
+            binding: $this->prepareBinding(
+                static function (\Espo\Core\Binding\Binder $binder) use ($mockEmailSender): void {
+                    $binder->bindInstance(EmailSender::class, $mockEmailSender);
+                }
+            )
+        );
+
+        $emailService = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(Email::ENTITY_TYPE);
+
+        $createResult = $emailService->create(
+            (object) [
+                'name' => 'B1f Create Sending Email',
+                'status' => Email::STATUS_SENDING,
+                'from' => 'b1f-sender@example.test',
+                'to' => 'dest@example.test',
+                'bcc' => 'create-hidden-bcc@example.test',
+            ],
+            CreateParams::create()
+        );
+
+        $this->assertSame(
+            'create-hidden-bcc@example.test',
+            $capturedCreateBcc,
+            'B1f-F4: Services\\Email::create(status=Sending) must pass unstripped Email (preserving read=no bcc) to SendService.'
+        );
+        $this->assertSame(
+            Email::STATUS_SENT,
+            $createResult->getEntity()->getStatus(),
+            'B1f-F4: Services\\Email::create() must refresh returned entity post-send.'
+        );
+        $this->assertSame(
+            'b1f-sender@example.test',
+            $createResult->getEntity()->get('from'),
+            'B1f-F4: Services\\Email::create() must reload additional fields (from) after post-send refresh.'
+        );
+        $this->assertSame(
+            'dest@example.test',
+            $createResult->getEntity()->get('to'),
+            'B1f-F4: Services\\Email::create() must reload additional fields (to) after post-send refresh.'
+        );
+        $this->assertNull(
+            $createResult->getEntity()->get('bcc'),
+            'B1f-F4: Services\\Email::create() HTTP response must strip read=no bcc.'
+        );
+        $this->assertNull(
+            $createResult->getEntity()->get('emailAccountsIds'),
+            'B1f-F4: Services\\Email::create() HTTP response must re-run prepareEntityForOutput() to strip forbidden emailAccountsIds.'
+        );
+
+        // 2. Email\AfterUpdate::resolveSendEntity() must NOT send an email reverted to Draft or deleted before outer commit.
+        $mockNeverSend = $this->createMock(SendService::class);
+        $mockNeverSend->expects($this->never())->method('send');
+
+        $this->auth('b1f_email_sender', password: '1');
+        $this->reCreateApplication(
+            binding: $this->prepareBinding(
+                static function (\Espo\Core\Binding\Binder $binder) use ($mockNeverSend): void {
+                    $binder->bindInstance(SendService::class, $mockNeverSend);
+                }
+            )
+        );
+
+        $em = $this->getEntityManager();
+        $revertedDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'B1f Reverted Before Commit',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'b1f-sender@example.test',
+            'to' => 'dest2@example.test',
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $deletedDraft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'B1f Deleted Before Commit',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'b1f-sender@example.test',
+            'to' => 'dest3@example.test',
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $emailService2 = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(Email::ENTITY_TYPE);
+
+        $em->getTransactionManager()->run(static function () use ($em, $emailService2, $revertedDraft, $deletedDraft): void {
+            $emailService2->update($revertedDraft->getId(), (object) ['status' => Email::STATUS_SENDING], UpdateParams::create());
+            // Revert to Draft before outer transaction commits.
+            $em->getQueryExecutor()->execute(
+                $em->getQueryBuilder()
+                    ->update()
+                    ->in(Email::ENTITY_TYPE)
+                    ->set(['status' => Email::STATUS_DRAFT])
+                    ->where(['id' => $revertedDraft->getId()])
+                    ->build()
+            );
+
+            $emailService2->update($deletedDraft->getId(), (object) ['status' => Email::STATUS_SENDING], UpdateParams::create());
+            // Soft-delete before outer transaction commits.
+            $em->removeEntity($deletedDraft);
+        });
+
+        $this->auth(null);
+        $this->reCreateApplication();
+    }
 }

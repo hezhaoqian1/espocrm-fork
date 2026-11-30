@@ -46,7 +46,6 @@ use Espo\Core\Record\UpdateParams;
 use Espo\Core\Record\UpdateResult;
 use Espo\Core\Select\SearchParams;
 use Espo\Entities\ExternalAccount as ExternalAccountEntity;
-use Espo\Entities\Integration as IntegrationEntity;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
@@ -135,36 +134,18 @@ class ExternalAccount extends Record
 
         $allIntegrations = $this->metadata->get('integrations') ?? [];
 
-        if (is_array($allIntegrations)) {
-            foreach (array_keys($allIntegrations) as $metaIntegration) {
-                if (
-                    is_string($metaIntegration) &&
-                    strcasecmp($metaIntegration, $integration) === 0 &&
-                    $metaIntegration !== $integration
-                ) {
-                    throw new NotFoundSilent();
-                }
-            }
+        if (!is_array($allIntegrations) || !array_key_exists($integration, $allIntegrations)) {
+            throw new NotFoundSilent();
         }
 
-        if ($this->metadata->get(['integrations', $integration]) !== null) {
-            if (!$this->metadata->get(['integrations', $integration, 'allowUserAccounts'])) {
-                throw new Forbidden();
-            }
+        if (!$this->metadata->get(['integrations', $integration, 'allowUserAccounts'])) {
+            throw new Forbidden();
+        }
 
-            $userAccountAclScope = $this->metadata->get(['integrations', $integration, 'userAccountAclScope']);
+        $userAccountAclScope = $this->metadata->get(['integrations', $integration, 'userAccountAclScope']);
 
-            if (is_string($userAccountAclScope) && $userAccountAclScope !== '' && !$this->acl->checkScope($userAccountAclScope)) {
-                throw new Forbidden();
-            }
-        } else {
-            $dbIntegration = $this->entityManager
-                ->getRDBRepositoryByClass(IntegrationEntity::class)
-                ->getById($integration);
-
-            if ($dbIntegration instanceof IntegrationEntity && !$dbIntegration->isNew() && $dbIntegration->getId() !== $integration) {
-                throw new NotFoundSilent();
-            }
+        if (is_string($userAccountAclScope) && $userAccountAclScope !== '' && !$this->acl->checkScope($userAccountAclScope)) {
+            throw new Forbidden();
         }
 
         $entity = $this->entityManager->getRDBRepositoryByClass(ExternalAccountEntity::class)->getById($id);

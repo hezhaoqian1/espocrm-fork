@@ -129,7 +129,7 @@ class Preferences implements Repository,
 
         $entity->set('id', $id);
 
-        $this->loadData($id, true);
+        $this->loadDataInternal($id, true);
 
         $entity->set($this->data[$id]);
         $entity->set(Attribute::ID, $id);
@@ -154,7 +154,12 @@ class Preferences implements Repository,
         return $this->getById($id);
     }
 
-    protected function loadData(string $id, bool $forUpdate = false): void
+    protected function loadData(string $id): void
+    {
+        $this->loadDataInternal($id, false);
+    }
+
+    private function loadDataInternal(string $id, bool $forUpdate): void
     {
         $data = null;
 

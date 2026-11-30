@@ -176,17 +176,25 @@ class AfterUpdate implements UpdateHook
                 $sendEntity = clone $entity;
                 $topIndex = count(self::$deferredSendStack) - 1;
                 self::$deferredSendStack[$topIndex][] = function () use ($sendEntity): void {
-                    $this->sendService->send($this->resolveSendEntity($sendEntity), $this->user);
+                    $resolved = $this->resolveSendEntity($sendEntity);
+
+                    if ($resolved !== null) {
+                        $this->sendService->send($resolved, $this->user);
+                    }
                 };
 
                 return;
             }
 
-            $this->sendService->send($this->resolveSendEntity($entity), $this->user);
+            $resolved = $this->resolveSendEntity($entity);
+
+            if ($resolved !== null) {
+                $this->sendService->send($resolved, $this->user);
+            }
         }
     }
 
-    private function resolveSendEntity(Email $entity): Email
+    private function resolveSendEntity(Email $entity): ?Email
     {
         if ($this->entityManager === null || !$entity->hasId()) {
             return $entity;
@@ -196,8 +204,8 @@ class AfterUpdate implements UpdateHook
         $repository = $this->entityManager->getRDBRepositoryByClass(Email::class);
         $fresh = $repository->getById($entity->getId());
 
-        if (!$fresh) {
-            return $entity;
+        if (!$fresh || $fresh->getStatus() !== Email::STATUS_SENDING) {
+            return null;
         }
 
         $repository->loadFromField($fresh);

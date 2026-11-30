@@ -114,8 +114,21 @@ class ServiceTest extends TestCase
         );
         $em->expects($this->never())->method('saveEntity');
 
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(static function (string|array $key): mixed {
+            if ($key === 'integrations') {
+                return ['Google' => ['allowUserAccounts' => true]];
+            }
+
+            if ($key === ['integrations', 'Google', 'allowUserAccounts']) {
+                return true;
+            }
+
+            return null;
+        });
+
         $service = new Service(
-            $this->createMock(Metadata::class),
+            $metadata,
             $em,
             $acl,
             $regularUser,
@@ -146,6 +159,10 @@ class ServiceTest extends TestCase
 
         $metadata = $this->createMock(Metadata::class);
         $metadata->method('get')->willReturnCallback(static function (string|array $key): mixed {
+            if ($key === 'integrations') {
+                return ['Google' => ['allowUserAccounts' => true]];
+            }
+
             if ($key === ['integrations', 'Google', 'externalAccountSecretAttributeList']) {
                 return ['customSecret'];
             }
@@ -168,11 +185,20 @@ class ServiceTest extends TestCase
             'email' => 'user1@example.test',
         ]);
 
+        $rdbSelectBuilder = $this->createMock(\Espo\ORM\Repository\RDBSelectBuilder::class);
+        $rdbSelectBuilder->method('where')->willReturnSelf();
+        $rdbSelectBuilder->method('findOne')->willReturn($ownEntity);
+
         $repo = $this->createMock(RDBRepository::class);
         $repo->method('getById')->with('Google__user1')->willReturn($ownEntity);
+        $repo->method('forUpdate')->willReturn($rdbSelectBuilder);
+
+        $tm = $this->createMock(\Espo\ORM\TransactionManager::class);
+        $tm->method('run')->willReturnCallback(static fn (callable $cb) => $cb());
 
         $savedAccessToken = null;
         $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
         $em->method('getEntityById')->with(User::ENTITY_TYPE, 'user1')->willReturn($regularUser);
         $em->method('getRDBRepositoryByClass')->willReturn($repo);
         $em->expects($this->once())->method('saveEntity')->willReturnCallback(

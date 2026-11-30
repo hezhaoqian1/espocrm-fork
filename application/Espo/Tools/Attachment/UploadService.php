@@ -47,6 +47,7 @@ use Espo\ORM\Name\Attribute;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Tools\Attachment\Jobs\MoveToStorage;
 use Espo\Core\ORM\Type\FieldType;
+use PDOException;
 use stdClass;
 use Throwable;
 
@@ -92,7 +93,7 @@ class UploadService
             throw new Forbidden();
         }
 
-        $arr = explode(';base64,', $fileData);
+        $arr = explode(';base64,', $fileData, 2);
 
         if (count($arr) < 2) {
             throw new BadRequest("Bad file data.");
@@ -237,7 +238,17 @@ class UploadService
                 }
             );
 
-            $this->fileManager->appendContents($filePath, $contents);
+            $appended = $this->fileManager->appendContents($filePath, $contents);
+
+            if ($appended === false) {
+                throw new Error("Could not write attachment chunk.");
+            }
+
+            clearstatcache(true, $filePath);
+
+            if ($this->fileManager->getSize($filePath) !== $actualFileSize + $chunkSize) {
+                throw new Error("Attachment chunk write size mismatch.");
+            }
 
             $isLastChunk = $actualFileSize + $chunkSize === $attachment->getSize();
 
@@ -270,7 +281,9 @@ class UploadService
         } catch (Throwable $e) {
             try {
                 while (!$committed && $transactionManager->getLevel() > $startLevel) {
-                    $transactionManager->rollback();
+                    try {
+                        $transactionManager->rollback();
+                    } catch (PDOException) {}
                 }
             } finally {
                 if (!$committed && !$this->isCommitted($commitState) && $appendedFilePath !== null) {

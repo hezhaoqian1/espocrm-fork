@@ -37,8 +37,10 @@ use Espo\Core\HookManager;
 use Espo\Entities\ExternalAccount;
 use Espo\Entities\Integration;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Exception;
 use RuntimeException;
+use Throwable;
 
 /**
  * @since 10.0.0
@@ -69,40 +71,130 @@ class OAuthService
             throw new Error("$integration is disabled.");
         }
 
-        $entity = $this->getExternalAccountEntity($integration, $userId);
+        $entityId = $integration . '__' . $userId;
+        $wasNew = false;
+        $wasEnabled = false;
 
-        if (!$entity) {
-            throw new NotFound();
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($entityId, &$wasNew, &$wasEnabled): void {
+                $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
+
+                $lockedEntity = $repository
+                    ->forUpdate()
+                    ->where([Attribute::ID => $entityId])
+                    ->findOne();
+
+                if ($lockedEntity !== null && $lockedEntity->getId() !== $entityId) {
+                    throw new NotFound();
+                }
+
+                if ($lockedEntity === null) {
+                    $wasNew = true;
+                    $wasEnabled = false;
+                    $lockedEntity = $repository->getNew();
+                    $lockedEntity->set(Attribute::ID, $entityId);
+                } else {
+                    $wasNew = false;
+                    $wasEnabled = $lockedEntity->isEnabled();
+                }
+
+                if (!$wasEnabled) {
+                    $lockedEntity->setIsEnabled(true);
+                    $this->entityManager->saveEntity($lockedEntity);
+                }
+            }
+        );
+
+        try {
+            $client = $this->getClient($integration, $userId);
+
+            if (!$client instanceof OAuth2Abstract) {
+                throw new RuntimeException("Could not load client for $integration.");
+            }
+
+            $result = $client->getAccessTokenFromAuthorizationCode($code);
+
+            if (!$result || empty($result['accessToken'])) {
+                throw new Error("Could not get access token for $integration.");
+            }
+        } catch (Throwable $e) {
+            if ($wasNew || !$wasEnabled) {
+                try {
+                    $this->entityManager->getTransactionManager()->run(
+                        function () use ($entityId, $wasNew, $wasEnabled): void {
+                            $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
+
+                            $current = $repository
+                                ->forUpdate()
+                                ->where([Attribute::ID => $entityId])
+                                ->findOne();
+
+                            if (!$current || $current->getId() !== $entityId) {
+                                return;
+                            }
+
+                            if (
+                                $current->getAccessToken() !== null ||
+                                $current->getRefreshToken() !== null ||
+                                get_object_vars($current->getData()) !== []
+                            ) {
+                                return;
+                            }
+
+                            if ($wasNew) {
+                                $repository->deleteFromDb($entityId);
+
+                                return;
+                            }
+
+                            if (!$wasEnabled) {
+                                $current->setIsEnabled(false);
+                                $this->entityManager->saveEntity($current);
+                            }
+                        }
+                    );
+                } catch (Throwable) {}
+            }
+
+            throw $e;
         }
 
-        $entity->setIsEnabled(true);
+        /** @var ExternalAccount $savedEntity */
+        $savedEntity = $this->entityManager->getTransactionManager()->run(
+            function () use ($entityId, $result): ExternalAccount {
+                $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
 
-        $this->entityManager->saveEntity($entity);
+                $lockedEntity = $repository
+                    ->forUpdate()
+                    ->where([Attribute::ID => $entityId])
+                    ->findOne();
 
-        $client = $this->getClient($integration, $userId);
+                if ($lockedEntity !== null && $lockedEntity->getId() !== $entityId) {
+                    throw new NotFound();
+                }
 
-        if (!$client instanceof OAuth2Abstract) {
-            throw new RuntimeException("Could not load client for $integration.");
-        }
+                if ($lockedEntity === null) {
+                    $lockedEntity = $repository->getNew();
+                    $lockedEntity->set(Attribute::ID, $entityId);
+                }
 
-        $result = $client->getAccessTokenFromAuthorizationCode($code);
+                $lockedEntity->setIsEnabled(true);
+                $lockedEntity->clear('accessToken');
+                $lockedEntity->clear('refreshToken');
+                $lockedEntity->clear('tokenType');
+                $lockedEntity->clear('expiresAt');
 
-        if (!$result || empty($result['accessToken'])) {
-            throw new Error("Could not get access token for $integration.");
-        }
+                foreach ($result as $name => $value) {
+                    $lockedEntity->set($name, $value);
+                }
 
-        $entity->clear('accessToken');
-        $entity->clear('refreshToken');
-        $entity->clear('tokenType');
-        $entity->clear('expiresAt');
+                $this->entityManager->saveEntity($lockedEntity);
 
-        foreach ($result as $name => $value) {
-            $entity->set($name, $value);
-        }
+                return $lockedEntity;
+            }
+        );
 
-        $this->entityManager->saveEntity($entity);
-
-        $this->hookManager->process('ExternalAccount', 'afterConnect', $entity, [
+        $this->hookManager->process('ExternalAccount', 'afterConnect', $savedEntity, [
             'integration' => $integration,
             'userId' => $userId,
             'code' => $code,
@@ -145,18 +237,5 @@ class OAuthService
         }
 
         return $this->clientManager->create($integration, $id);
-    }
-
-    private function getExternalAccountEntity(string $integration, string $userId): ?ExternalAccount
-    {
-        $id = $integration . '__' . $userId;
-
-        $entity = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class)->getById($id);
-
-        if (!$entity || (!$entity->isNew() && $entity->getId() !== $id)) {
-            return null;
-        }
-
-        return $entity;
     }
 }

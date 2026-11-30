@@ -52,6 +52,10 @@ class ExternalAccountTest extends BaseTestCase
 {
     public function testBug49ExternalAccountCrossUserOverwriteTokenTheftRecordBypassAndSuperAdminProtection(): void
     {
+        $metadata = $this->getMetadata();
+        $metadata->set('integrations', 'Google', ['allowUserAccounts' => true]);
+        $metadata->save();
+
         $em = $this->getEntityManager();
 
         $superAdmin = $this->createUser([
@@ -498,5 +502,189 @@ class ExternalAccountTest extends BaseTestCase
             $importBlocked,
             'B1d-F3: Scoped admin with ["Import"] scope must be blocked from importing Integration.'
         );
+    }
+
+    public function testB1fHtmlizerSecretExfiltrationDataPrivacyEraseAndUnknownIntegrationBlocked(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser([
+            'userName' => 'ea_b1f_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                'ExternalAccount' => true,
+                'EmailTemplate' => ['create' => Table::LEVEL_YES, 'read' => Table::LEVEL_ALL, 'edit' => Table::LEVEL_ALL],
+            ],
+            'dataPrivacyPermission' => Table::LEVEL_YES,
+        ]);
+
+        $admin = $this->createUser([
+            'userName' => 'ea_b1f_admin',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        $eaId = 'Google__' . $user->getId();
+        $ea = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+        $ea->set([
+            'enabled' => true,
+            'isLocked' => true,
+            'data' => (object) [
+                'accessToken' => 'b1f-secret-oauth-access-token',
+                'refreshToken' => 'b1f-secret-oauth-refresh-token',
+            ],
+        ]);
+        $em->saveEntity($ea);
+
+        $recaptcha = $em->getRDBRepositoryByClass(Integration::class)->getById('GoogleReCaptcha');
+        $recaptcha->set([
+            'id' => 'GoogleReCaptcha',
+            'enabled' => true,
+            'secretKey' => 'b1f-recaptcha-secret-key-xyz',
+        ]);
+        $em->saveEntity($recaptcha);
+
+        $tpl = $em->createEntity(\Espo\Entities\EmailTemplate::ENTITY_TYPE, [
+            'name' => 'B1f Secret Probe Template',
+            'subject' => '{{accessToken}}|{{refreshToken}}|{{secretKey}}',
+            'body' => 'A={{accessToken}} R={{refreshToken}} S={{secretKey}}',
+            'isHtml' => false,
+        ]);
+
+        // 1. QA #1: EmailTemplate / Htmlizer MUST NOT exfiltrate ExternalAccount OAuth2 tokens or Integration password secrets.
+        $this->authenticate('ea_b1f_user', password: '1');
+        $processor = $this->getInjectableFactory()->create(\Espo\Tools\EmailTemplate\Processor::class);
+        $renderedEa = $processor->process(
+            $tpl,
+            \Espo\Tools\EmailTemplate\Params::create()->withApplyAcl(true),
+            \Espo\Tools\EmailTemplate\Data::create()
+                ->withParentType(ExternalAccount::ENTITY_TYPE)
+                ->withParentId($eaId)
+        );
+        $this->assertStringNotContainsString(
+            'b1f-secret-oauth-access-token',
+            $renderedEa->getSubject() . ' ' . $renderedEa->getBody(),
+            'B1f/QA#1: EmailTemplate/Htmlizer must NOT leak ExternalAccount accessToken.'
+        );
+        $this->assertStringNotContainsString(
+            'b1f-secret-oauth-refresh-token',
+            $renderedEa->getSubject() . ' ' . $renderedEa->getBody(),
+            'B1f/QA#1: EmailTemplate/Htmlizer must NOT leak ExternalAccount refreshToken.'
+        );
+
+        $this->authenticate('ea_b1f_admin', password: '1');
+        $adminProcessor = $this->getInjectableFactory()->create(\Espo\Tools\EmailTemplate\Processor::class);
+        $renderedInt = $adminProcessor->process(
+            $tpl,
+            \Espo\Tools\EmailTemplate\Params::create()->withApplyAcl(true),
+            \Espo\Tools\EmailTemplate\Data::create()
+                ->withParentType(Integration::ENTITY_TYPE)
+                ->withParentId('GoogleReCaptcha')
+        );
+        $this->assertStringNotContainsString(
+            'b1f-recaptcha-secret-key-xyz',
+            $renderedInt->getSubject() . ' ' . $renderedInt->getBody(),
+            'B1f/QA#1: EmailTemplate/Htmlizer must NOT leak Integration password secretKey.'
+        );
+
+        // 2. QA #3: DataPrivacy\Erasor MUST NOT clear ExternalAccount.isLocked or mutate Integration/ExternalAccount.
+        $this->authenticate('ea_b1f_user', password: '1');
+        $erasor = $this->getInjectableFactory()->create(\Espo\Tools\DataPrivacy\Erasor::class);
+        $eraseBlocked = false;
+        try {
+            $erasor->erase(ExternalAccount::ENTITY_TYPE, $eaId, ['isLocked']);
+        } catch (Forbidden) {
+            $eraseBlocked = true;
+        }
+        $this->assertTrue(
+            $eraseBlocked,
+            'B1f/QA#3: DataPrivacy\\Erasor must throw Forbidden on ExternalAccount.'
+        );
+        $reloadedEa = $this->getEntityManager()->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+        $this->assertTrue((bool) $reloadedEa->get('isLocked'));
+
+        // 3. QA #6: PUT /ExternalAccount/NonExistentFake__<ownId> must be rejected (no dirty row inserted).
+        $unknownEaId = 'NonExistentFake__' . $user->getId();
+        $unknownBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->create(ExternalAccountService::class)
+                ->update($unknownEaId, (object) ['enabled' => true]);
+        } catch (NotFound | Forbidden) {
+            $unknownBlocked = true;
+        }
+        $this->assertTrue(
+            $unknownBlocked,
+            'B1f/QA#6: Unknown non-metadata integration in ExternalAccount::update() must be rejected.'
+        );
+        $this->assertSame(
+            0,
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(ExternalAccount::class)
+                ->where(['id' => $unknownEaId])
+                ->count()
+        );
+
+        // 4. B1f R2 Blocker #1: Failed first-time OAuthService::authorizationCode() MUST hard-delete the
+        //    temporary row (NOT soft-delete with deleted=1) so subsequent update()/connect() does not hit
+        //    SQLSTATE[23000] 1062 Duplicate entry permanent lockout.
+        $this->authenticate(null);
+        $metadata = $this->getMetadata();
+        $metadata->set('integrations', 'Google', ['allowUserAccounts' => true]);
+        $metadata->save();
+
+        $em = $this->getEntityManager();
+        $googleInt = $em->getRDBRepositoryByClass(Integration::class)->getById('Google');
+        $googleInt->set(['id' => 'Google', 'enabled' => true]);
+        $em->saveEntity($googleInt);
+
+        $freshUser = $this->createUser([
+            'userName' => 'ea_b1f_fresh_oauth',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => ['ExternalAccount' => true],
+        ]);
+        $freshEaId = 'Google__' . $freshUser->getId();
+
+        $mockClientMgr = $this->createMock(\Espo\Core\ExternalAccount\ClientManager::class);
+        $mockClientMgr->method('create')->willReturn(null);
+        $oauthService = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\ExternalAccount\OAuthService::class,
+            \Espo\Core\Binding\BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\ExternalAccount\ClientManager::class, $mockClientMgr)
+                ->build()
+        );
+
+        $oauthFailed = false;
+        try {
+            $oauthService->authorizationCode('Google', $freshUser->getId(), 'bad-code');
+        } catch (\RuntimeException) {
+            $oauthFailed = true;
+        }
+        $this->assertTrue($oauthFailed);
+
+        // Zero rows (including soft-deleted rows!) must remain in external_account.
+        $remainingRows = $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->select()
+                ->from(ExternalAccount::ENTITY_TYPE)
+                ->select(['id'])
+                ->where(['id' => $freshEaId])
+                ->withDeleted()
+                ->build()
+        )->fetchAll();
+        $this->assertSame(
+            0,
+            count($remainingRows),
+            'B1f-R2: Failed first-time authorizationCode() must hard-delete temporary row (not leave deleted=1 PK blocker).'
+        );
+
+        // Subsequent normal Service::update() MUST succeed cleanly without 1062 Duplicate entry.
+        $this->authenticate('ea_b1f_fresh_oauth', password: '1');
+        $retryMap = $this->getInjectableFactory()
+            ->create(ExternalAccountService::class)
+            ->update($freshEaId, (object) ['enabled' => true]);
+        $this->assertSame($freshEaId, $retryMap->id ?? null);
+        $this->assertTrue((bool) ($retryMap->enabled ?? false));
     }
 }

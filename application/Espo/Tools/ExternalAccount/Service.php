@@ -166,16 +166,33 @@ class Service
             $data->data = null;
         }
 
-        $entity = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class)->getById($id);
+        /** @var ExternalAccount $entity */
+        $entity = $this->entityManager->getTransactionManager()->run(
+            function () use ($id, $data): ExternalAccount {
+                $repository = $this->entityManager->getRDBRepositoryByClass(ExternalAccount::class);
 
-        if (!$entity || (!$entity->isNew() && $entity->getId() !== $id)) {
-            throw new NotFound();
-        }
+                $entity = $repository
+                    ->forUpdate()
+                    ->where([Attribute::ID => $id])
+                    ->findOne();
 
-        $entity->setMultiple($data);
-        $entity->set(Attribute::ID, $id);
+                if ($entity !== null && $entity->getId() !== $id) {
+                    throw new NotFound();
+                }
 
-        $this->entityManager->saveEntity($entity);
+                if ($entity === null) {
+                    $entity = $repository->getNew();
+                    $entity->set(Attribute::ID, $id);
+                }
+
+                $entity->setMultiple($data);
+                $entity->set(Attribute::ID, $id);
+
+                $this->entityManager->saveEntity($entity);
+
+                return $entity;
+            }
+        );
 
         $this->clearSecretAttributes($entity, $integration);
 
@@ -250,36 +267,18 @@ class Service
 
         $allIntegrations = $this->metadata->get('integrations') ?? [];
 
-        if (is_array($allIntegrations)) {
-            foreach (array_keys($allIntegrations) as $metaIntegration) {
-                if (
-                    is_string($metaIntegration) &&
-                    strcasecmp($metaIntegration, $integration) === 0 &&
-                    $metaIntegration !== $integration
-                ) {
-                    throw new NotFound();
-                }
-            }
+        if (!is_array($allIntegrations) || !array_key_exists($integration, $allIntegrations)) {
+            throw new NotFound();
         }
 
-        if ($this->metadata->get(['integrations', $integration]) !== null) {
-            if (!$this->metadata->get(['integrations', $integration, 'allowUserAccounts'])) {
-                throw new Forbidden();
-            }
+        if (!$this->metadata->get(['integrations', $integration, 'allowUserAccounts'])) {
+            throw new Forbidden();
+        }
 
-            $userAccountAclScope = $this->metadata->get(['integrations', $integration, 'userAccountAclScope']);
+        $userAccountAclScope = $this->metadata->get(['integrations', $integration, 'userAccountAclScope']);
 
-            if (is_string($userAccountAclScope) && $userAccountAclScope !== '' && !$this->acl->checkScope($userAccountAclScope)) {
-                throw new Forbidden();
-            }
-        } else {
-            $dbIntegration = $this->entityManager
-                ->getRDBRepositoryByClass(Integration::class)
-                ->getById($integration);
-
-            if ($dbIntegration instanceof Integration && !$dbIntegration->isNew() && $dbIntegration->getId() !== $integration) {
-                throw new NotFound();
-            }
+        if (is_string($userAccountAclScope) && $userAccountAclScope !== '' && !$this->acl->checkScope($userAccountAclScope)) {
+            throw new Forbidden();
         }
     }
 

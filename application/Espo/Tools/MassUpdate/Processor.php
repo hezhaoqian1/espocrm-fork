@@ -47,6 +47,7 @@ use Espo\Core\Utils\Log;
 use Espo\Core\Utils\ObjectUtil;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Entity;
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Entities\User;
 use Espo\Entities\Attachment;
@@ -218,8 +219,11 @@ class Processor
             $entityType === Email::ENTITY_TYPE ||
             $entityType === Attachment::ENTITY_TYPE
         ) {
+            $transactionManager = $this->entityManager->getTransactionManager();
+            $wasInTransaction = $transactionManager->isStarted();
+
             try {
-                $this->entityManager->getTransactionManager()->run(
+                $transactionManager->run(
                     function () use ($entity, $values, $service, $entityType): void {
                         $useAttachmentScope = $entityType === Attachment::ENTITY_TYPE;
 
@@ -244,6 +248,17 @@ class Processor
                         }
                     }
                 );
+            } catch (DeadlockException $e) {
+                if ($wasInTransaction) {
+                    throw $e;
+                }
+
+                $this->log->info("Mass update save exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
+
+                return false;
             } catch (Exception $e) {
                 $this->log->info("Mass update save exception. Record: {id}.", [
                     'exception' => $e,

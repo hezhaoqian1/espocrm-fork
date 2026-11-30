@@ -44,6 +44,7 @@ use Espo\Core\Record\ServiceFactory;
 use Espo\Core\Utils\Log;
 use Espo\Entities\User;
 use Espo\Hooks\Attachment\EmailModifiedBy;
+use Espo\ORM\Exceptions\DeadlockException;
 use Exception;
 use stdClass;
 
@@ -101,15 +102,17 @@ class MassDelete implements MassAction
 
             $commitState = new stdClass();
             $commitState->committed = false;
+            $transactionManager = $this->entityManager->getTransactionManager();
+            $wasInTransaction = $transactionManager->isStarted();
 
             try {
-                $this->entityManager->getTransactionManager()->run(
-                    function () use ($service, $repository, $entity, $commitState): void {
+                $transactionManager->run(
+                    function () use ($service, $repository, $entity, $commitState, $transactionManager): void {
                         $commitState->committed = false;
                         EmailModifiedBy::beginHookScope();
 
                         try {
-                            $this->entityManager->getTransactionManager()->addAfterCommitCallback(
+                            $transactionManager->addAfterCommitCallback(
                                 static function () use ($commitState): void {
                                     $commitState->committed = true;
                                 }
@@ -127,6 +130,24 @@ class MassDelete implements MassAction
                         }
                     }
                 );
+            } catch (DeadlockException $e) {
+                if ($wasInTransaction && !$this->isCommitted($commitState)) {
+                    throw $e;
+                }
+
+                if (!$this->isCommitted($commitState)) {
+                    $this->log->info("Mass delete exception. Record: {id}.", [
+                        'exception' => $e,
+                        'id' => $entity->getId(),
+                    ]);
+
+                    continue;
+                }
+
+                $this->log->warning("Mass delete post-commit file cleanup exception. Record: {id}.", [
+                    'exception' => $e,
+                    'id' => $entity->getId(),
+                ]);
             } catch (Exception $e) {
                 if (!$this->isCommitted($commitState)) {
                     $this->log->info("Mass delete exception. Record: {id}.", [

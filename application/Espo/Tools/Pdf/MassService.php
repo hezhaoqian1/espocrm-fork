@@ -107,6 +107,16 @@ class MassService
                 throw new Forbidden();
             }
 
+            if (
+                in_array(
+                    $entityType,
+                    [\Espo\Entities\Integration::ENTITY_TYPE, \Espo\Entities\ExternalAccount::ENTITY_TYPE],
+                    true
+                )
+            ) {
+                throw new Forbidden("No access to record.");
+            }
+
             if (!$this->acl->check($entityType, Table::ACTION_READ)) {
                 throw new Forbidden();
             }

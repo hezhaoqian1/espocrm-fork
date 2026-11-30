@@ -39,6 +39,7 @@ use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\Core\Acl;
 use Espo\ORM\EntityManager;
+use Espo\Repositories\Preferences as PreferencesRepository;
 
 class Service
 {
@@ -84,10 +85,17 @@ class Service
             }
         }
 
+        $sortedUserIdList = array_values(array_unique($userIdList));
+        sort($sortedUserIdList, SORT_STRING);
+
         $this->entityManager->getTransactionManager()->run(
-            function () use ($userIdList, $template, $append): void {
-                foreach ($userIdList as $userId) {
-                    $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+            function () use ($sortedUserIdList, $template, $append): void {
+                /** @var PreferencesRepository $preferencesRepository */
+                $preferencesRepository = $this->entityManager->getRepository(Preferences::ENTITY_TYPE);
+
+                foreach ($sortedUserIdList as $userId) {
+                    $preferencesRepository->clearCache($userId);
+                    $preferences = $preferencesRepository->getByIdForUpdate($userId);
 
                     if (!$preferences) {
                         continue;
@@ -131,14 +139,32 @@ class Service
             ])
             ->find();
 
-        $this->entityManager->getTransactionManager()->run(
-            function () use ($userList, $template, $append): void {
-                foreach ($userList as $user) {
-                    if (!$user instanceof User || !$this->isTargetUserAllowed($user)) {
-                        continue;
-                    }
+        /** @var list<string> $targetUserIds */
+        $targetUserIds = [];
 
-                    $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        foreach ($userList as $user) {
+            if (!$user instanceof User || !$this->isTargetUserAllowed($user)) {
+                continue;
+            }
+
+            $targetUserIds[] = $user->getId();
+        }
+
+        $targetUserIds = array_values(array_unique($targetUserIds));
+        sort($targetUserIds, SORT_STRING);
+
+        if ($targetUserIds === []) {
+            return;
+        }
+
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($targetUserIds, $template, $append): void {
+                /** @var PreferencesRepository $preferencesRepository */
+                $preferencesRepository = $this->entityManager->getRepository(Preferences::ENTITY_TYPE);
+
+                foreach ($targetUserIds as $userId) {
+                    $preferencesRepository->clearCache($userId);
+                    $preferences = $preferencesRepository->getByIdForUpdate($userId);
 
                     if (!$preferences) {
                         continue;

@@ -463,28 +463,44 @@ class Processor implements InjectableFactoryAware
             $data->getParentId() &&
             $data->getParentType()
         ) {
-            $parent = $this->entityManager->getEntityById($data->getParentType(), $data->getParentId());
+            $parentType = $data->getParentType();
 
-            if ($parent) {
-                $service = $this->recordServiceContainer->get($data->getParentType());
+            if (
+                !$params->applyAcl() ||
+                (
+                    $parentType !== \Espo\Entities\Integration::ENTITY_TYPE &&
+                    $parentType !== \Espo\Entities\ExternalAccount::ENTITY_TYPE
+                )
+            ) {
+                $parent = $this->entityManager->getEntityById($parentType, $data->getParentId());
 
-                $service->loadAdditionalFields($parent);
+                if ($parent) {
+                    $service = $this->recordServiceContainer->get($parentType);
 
-                if (
-                    $params->applyAcl() &&
-                    !$this->checkEntityRead($user, $parent)
-                ) {
-                    $parent = null;
+                    $service->loadAdditionalFields($parent);
+
+                    if (
+                        $params->applyAcl() &&
+                        !$this->checkEntityRead($user, $parent)
+                    ) {
+                        $parent = null;
+                    }
+
+                    $data = $data->withParent($parent);
                 }
-
-                $data = $data->withParent($parent);
             }
         }
 
         if ($data->getParent()) {
             $parent = $data->getParent();
 
-            if ($params->applyAcl() && !$this->checkEntityRead($user, $parent)) {
+            if (
+                $params->applyAcl() &&
+                (
+                    $parent instanceof \Espo\Entities\Integration ||
+                    !$this->checkEntityRead($user, $parent)
+                )
+            ) {
                 $data = $data->withParent(null);
             } else {
                 $entityHash[$parent->getEntityType()] = $parent;

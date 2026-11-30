@@ -666,4 +666,69 @@ class UserSecurityHardeningTest extends BaseTestCase
         }
         $this->assertTrue($scopedPwdBlocked, 'B1e: PutPassword must reject scoped OAuth tokens.');
     }
+
+    public function testDashboardTemplateAclBlocksScopedAdminMassDeleteAndExport(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'userName' => 'b1f_scoped_admin',
+            'password' => 'AdminPass123!',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        $tpl = $em->createEntity(DashboardTemplate::ENTITY_TYPE, [
+            'name' => 'Protected Dashboard Template',
+            'layout' => [(object) ['name' => 'Main', 'layout' => []]],
+            'dashletsOptions' => (object) [],
+        ]);
+
+        // Authenticate as admin with a scoped OAuth2 token restricted to ['Account'] (NO Scope::ADMIN).
+        $this->authenticate('b1f_scoped_admin', password: 'AdminPass123!');
+        $this->getContainer()->getByClass(User::class)->setScopes(['Account']);
+
+        $massDeleteBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->create(\Espo\Core\MassAction\Service::class)
+                ->process(
+                    DashboardTemplate::ENTITY_TYPE,
+                    'delete',
+                    \Espo\Core\MassAction\ServiceParams::create(
+                        MassActionParams::createWithIds(DashboardTemplate::ENTITY_TYPE, [$tpl->getId()])
+                    ),
+                    (object) []
+                );
+        } catch (Forbidden) {
+            $massDeleteBlocked = true;
+        }
+        $this->assertTrue(
+            $massDeleteBlocked,
+            'B1f-F1: Scoped admin without Scope::ADMIN must NOT mass-delete DashboardTemplate.'
+        );
+
+        $exportBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->create(\Espo\Tools\Export\Service::class)
+                ->process(
+                    \Espo\Tools\Export\Params::create(DashboardTemplate::ENTITY_TYPE)
+                        ->withFormat('csv')
+                        ->withFieldList(['name']),
+                    \Espo\Tools\Export\ServiceParams::create()
+                );
+        } catch (Forbidden) {
+            $exportBlocked = true;
+        }
+        $this->assertTrue(
+            $exportBlocked,
+            'B1f-F1: Scoped admin without Scope::ADMIN must NOT export DashboardTemplate.'
+        );
+
+        $this->authenticate(null);
+        $this->assertNotNull(
+            $this->getEntityManager()->getEntityById(DashboardTemplate::ENTITY_TYPE, $tpl->getId()),
+            'B1f-F1: DashboardTemplate must remain intact in DB.'
+        );
+    }
 }

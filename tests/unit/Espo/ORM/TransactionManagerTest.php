@@ -688,4 +688,88 @@ class TransactionManagerTest extends TestCase
         $this->assertTrue($outerThrew);
         $this->assertTrue($outerRollbackRan, 'Outermost pdo->rollBack() failure must still invoke rollback callbacks.');
     }
+
+    public function testNestedDeadlockDrainsInnerRollbackCallbacksAndUnwindSurvivesSavepointFailure(): void
+    {
+        // 1. Nested DeadlockException must drain & execute inner after-rollback callbacks before rethrowing.
+        $dlPdo = $this->createMock(PDO::class);
+        $dlPdo->method('exec')->willReturn(1);
+        $dlPdo->method('inTransaction')->willReturn(false);
+        $dlManager = new TransactionManager($dlPdo, $this->composer);
+
+        $innerDlRollbackRan = false;
+        $outerDlRollbackRan = false;
+        $dlCaught = false;
+
+        try {
+            $dlManager->start();
+            $dlManager->addAfterRollbackCallback(static function () use (&$outerDlRollbackRan): void {
+                $outerDlRollbackRan = true;
+            });
+
+            $dlManager->run(static function () use ($dlManager, &$innerDlRollbackRan): void {
+                $dlManager->addAfterRollbackCallback(static function () use (&$innerDlRollbackRan): void {
+                    $innerDlRollbackRan = true;
+                });
+
+                throw new DeadlockException(previous: new PDOException('Deadlock'));
+            });
+        } catch (DeadlockException) {
+            $dlCaught = true;
+        }
+
+        $this->assertTrue($dlCaught);
+        $this->assertTrue(
+            $innerDlRollbackRan,
+            'B1f: Nested DeadlockException must drain & execute inner level rollback callbacks before rethrowing.'
+        );
+        $this->assertFalse($outerDlRollbackRan, 'Outer level callbacks remain owned by outer tx until outer aborts.');
+        $this->assertSame(1, $dlManager->getLevel());
+
+        // 2. Nested runInternal() multi-level unwind must survive savepoint PDOException, unwind completely to startLevel,
+        //    execute all inner rollback callbacks, and preserve the original RuntimeException.
+        $unwindPdo = $this->createMock(PDO::class);
+        $unwindPdo->method('exec')->willReturnCallback(static function (string $sql): int {
+            if (str_starts_with($sql, 'ROLLBACK TO SAVEPOINT')) {
+                throw new PDOException('SQLSTATE[42000]: 1305 SAVEPOINT does not exist');
+            }
+
+            return 1;
+        });
+        $unwindManager = new TransactionManager($unwindPdo, $this->composer);
+        $unwindManager->start(); // level 1
+
+        $order = [];
+        $caughtOriginal = false;
+
+        try {
+            $unwindManager->run(static function () use ($unwindManager, &$order): void {
+                // level 2
+                $unwindManager->addAfterRollbackCallback(static function () use (&$order): void {
+                    $order[] = 'level2';
+                });
+                $unwindManager->start(); // level 3 (unclosed manual nested start)
+                $unwindManager->addAfterRollbackCallback(static function () use (&$order): void {
+                    $order[] = 'level3';
+                });
+
+                throw new RuntimeException('Original business exception');
+            });
+        } catch (RuntimeException $e) {
+            $caughtOriginal = $e->getMessage() === 'Original business exception';
+        } catch (PDOException) {
+            $caughtOriginal = false;
+        }
+
+        $this->assertTrue(
+            $caughtOriginal,
+            'B1f: runInternal() must rethrow original exception even when nested rollbackToSavepoint() throws PDOException.'
+        );
+        $this->assertSame(
+            1,
+            $unwindManager->getLevel(),
+            'B1f: runInternal() must unwind all nested levels back to startLevel despite rollback PDOException.'
+        );
+        $this->assertSame(['level3', 'level2'], $order);
+    }
 }
