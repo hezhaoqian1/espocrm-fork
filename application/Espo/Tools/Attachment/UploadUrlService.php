@@ -29,12 +29,15 @@
 
 namespace Espo\Tools\Attachment;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\ErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\HttpClient\ClientFactory;
 use Espo\Core\HttpClient\Options;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Utils\File\MimeType;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\Security\UrlCheck;
@@ -42,8 +45,10 @@ use Espo\Entities\Attachment as Attachment;
 use Espo\ORM\EntityManager;
 use Espo\Repositories\Attachment as AttachmentRepository;
 use Espo\Core\HttpClient;
+use RuntimeException;
 
 use const PATHINFO_EXTENSION;
+use const PHP_URL_PATH;
 
 class UploadUrlService
 {
@@ -58,6 +63,8 @@ class UploadUrlService
         private DetailsObtainer $detailsObtainer,
         private UrlCheck $urlCheck,
         private ClientFactory $clientFactory,
+        private ?Acl $acl = null,
+        private ?InjectableFactory $injectableFactory = null,
     ) {}
 
     /**
@@ -69,15 +76,32 @@ class UploadUrlService
      */
     public function uploadImage(string $url, FieldData $data): Attachment
     {
-        if (!$this->urlCheck->isUrlAndNotInternal($url)) {
-            throw new ForbiddenSilent("Not allowed URL.");
+        if ($this->acl === null || $this->injectableFactory === null) {
+            throw new RuntimeException("Acl and InjectableFactory are required for UploadUrlService::uploadImage().");
+        }
+
+        if (!$this->acl->checkScope(Attachment::ENTITY_TYPE, Table::ACTION_CREATE)) {
+            throw new Forbidden("No create access to Attachment.");
         }
 
         $this->accessChecker->check($data);
 
+        if (!$this->urlCheck->isUrlAndNotInternal($url)) {
+            throw new ForbiddenSilent("Not allowed URL.");
+        }
+
         $attachment = $this->getAttachmentRepository()->getNew()
             ->setName($url)
-            ->setTargetField($data->getField());
+            ->setTargetField($data->getField())
+            ->setRole(Attachment::ROLE_ATTACHMENT);
+
+        if ($data->getParentType() !== null) {
+            $attachment->set('parentType', $data->getParentType());
+            $attachment->set('relatedType', null);
+        } else {
+            $attachment->set('parentType', null);
+            $attachment->set('relatedType', $data->getRelatedType());
+        }
 
         $maxSize = $this->detailsObtainer->getUploadMaxSize($attachment);
 
@@ -87,25 +111,58 @@ class UploadUrlService
             throw new ErrorSilent("Bad image data.");
         }
 
-        $attachment
-            ->setType($type)
-            ->setContents($contents)
-            ->setRole(Attachment::ROLE_ATTACHMENT);
-
-        $attachment->set('parentType', $data->getParentType());
-        $attachment->set('relatedType', $data->getRelatedType());
+        $type = strtolower($type);
 
         $size = mb_strlen($contents, '8bit');
 
         if ($maxSize && $size > $maxSize) {
-            throw new Error("File size should not exceed {$maxSize}Mb.");
+            throw new Error("File size should not exceed {$maxSize} bytes.");
         }
+
+        $attachment
+            ->setType($type)
+            ->setContents($contents);
+
+        $checkAttachment = clone $attachment;
+        $path = (string) (parse_url($url, PHP_URL_PATH) ?? '');
+        $pathExt = pathinfo($path, PATHINFO_EXTENSION);
+
+        if ($pathExt !== '' && $this->mimeType->getMimeTypeByExtension($pathExt) === $type) {
+            $checkAttachment->setName(basename($path));
+        } else {
+            $resolvedExt = $this->findPrimaryExtensionForMimeType($type);
+
+            if ($resolvedExt !== null) {
+                $checkAttachment->setName('image.' . $resolvedExt);
+            }
+        }
+
+        $checker = $this->injectableFactory->create(Checker::class);
+        $checker->checkTypeImage($checkAttachment);
+        $checker->checkType($checkAttachment);
 
         $this->getAttachmentRepository()->save($attachment);
 
         $attachment->clear(Attachment::FIELD_CONTENTS);
 
         return $attachment;
+    }
+
+    private function findPrimaryExtensionForMimeType(string $mimeType): ?string
+    {
+        $map = $this->metadata->get(['app', 'file', 'extensionMimeTypeMap']);
+
+        if (!is_array($map)) {
+            return null;
+        }
+
+        foreach ($map as $extension => $typeList) {
+            if (is_array($typeList) && isset($typeList[0]) && $typeList[0] === $mimeType) {
+                return (string) $extension;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -139,7 +196,7 @@ class UploadUrlService
         $type = $response->getHeader('Content-Type')[0] ?? null;
 
         if ($type) {
-            $type = trim(explode(';', $type)[0]);
+            $type = strtolower(trim(explode(';', $type)[0]));
         }
 
         if (!$type) {
@@ -170,7 +227,7 @@ class UploadUrlService
             if ($maxSize && strlen($contents) > $maxSize) {
                 $body->close();
 
-                throw new Error("Image size should not exceed {$maxSize}Mb.");
+                throw new Error("Image size should not exceed {$maxSize} bytes.");
             }
         }
 

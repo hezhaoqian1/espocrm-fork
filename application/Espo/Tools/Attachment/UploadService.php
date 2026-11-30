@@ -259,7 +259,10 @@ class UploadService
                 return;
             }
 
-            if ($this->detailsObtainer->getFieldType($attachment) === FieldType::IMAGE) {
+            if (
+                $this->detailsObtainer->getFieldType($attachment) === FieldType::IMAGE ||
+                $attachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT
+            ) {
                 try {
                     $this->checker->checkTypeImage($attachment, $filePath);
                 } catch (Forbidden $e) {
