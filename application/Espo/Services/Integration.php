@@ -149,20 +149,70 @@ class Integration
             )
         );
 
-        $configData = $this->config->get('integrations') ?? (object) [];
-
-        if (!$configData instanceof stdClass) {
-            $configData = (object) [];
-        }
-
-        $configData->$id = $entity->get('enabled');
-
-        $this->configWriter->set('integrations', $configData);
-        $this->configWriter->save();
+        $this->syncIntegrationsConfig($id, (bool) $entity->get('enabled'));
 
         $this->prepareEntity($entity);
 
         return $entity;
+    }
+
+    private function syncIntegrationsConfig(string $updatedId, bool $updatedEnabled): void
+    {
+        $lockDir = dirname($this->config->getConfigPath()) . DIRECTORY_SEPARATOR . 'cache' . DIRECTORY_SEPARATOR . 'application';
+
+        if (!is_dir($lockDir)) {
+            @mkdir($lockDir, 0775, true);
+        }
+
+        $lockPath = $lockDir . DIRECTORY_SEPARATOR . '.integration-config.lock';
+        $lockHandle = @fopen($lockPath, 'c');
+
+        if ($lockHandle !== false) {
+            flock($lockHandle, LOCK_EX);
+        }
+
+        try {
+            $this->config->update();
+
+            $existingConfigData = $this->config->get('integrations');
+            $configData = $existingConfigData instanceof stdClass ?
+                clone $existingConfigData :
+                (object) [];
+
+            $canonicalMap = $this->metadata->get(['integrations']);
+            $canonicalIds = is_array($canonicalMap) ? array_keys($canonicalMap) : [];
+
+            $dbRows = $this->entityManager
+                ->getRDBRepositoryByClass(IntegrationEntity::class)
+                ->select([Attribute::ID, 'enabled'])
+                ->where([Attribute::DELETED => false])
+                ->find();
+
+            $seenIds = [];
+
+            foreach ($dbRows as $row) {
+                $rowId = $row->getId();
+
+                if ($canonicalIds !== [] && !in_array($rowId, $canonicalIds, true)) {
+                    continue;
+                }
+
+                $configData->$rowId = (bool) $row->get('enabled');
+                $seenIds[$rowId] = true;
+            }
+
+            if (!isset($seenIds[$updatedId])) {
+                $configData->$updatedId = $updatedEnabled;
+            }
+
+            $this->configWriter->set('integrations', $configData);
+            $this->configWriter->save();
+        } finally {
+            if ($lockHandle !== false) {
+                flock($lockHandle, LOCK_UN);
+                fclose($lockHandle);
+            }
+        }
     }
 
     private function lockIntegrationWithDeleted(string $id): ?IntegrationEntity

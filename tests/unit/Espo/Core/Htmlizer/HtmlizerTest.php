@@ -396,4 +396,32 @@ class HtmlizerTest extends TestCase
 
         $this->assertSame('[]', $html);
     }
+
+    public function testB1lTodayRawUsesIsoYyyyMmDdFormat(): void
+    {
+        $dt = new DateTime('MM/DD/YYYY', 'HH:mm', 'America/New_York', 'en_US');
+        $htmlizer = new Htmlizer(
+            dateTime: $dt,
+            number: $this->number,
+            user: $this->createMock(User::class),
+            entityManager: $this->entityManager,
+            metadata: $this->createMock(Metadata::class),
+            language: $this->createMock(Language::class),
+            config: $this->createMock(Config::class),
+            log: $this->createMock(Log::class),
+            injectableFactory: $this->createMock(InjectableFactory::class),
+            precisionProvider: $this->createMock(PrecisionProvider::class),
+            aclManager: $this->createMock(AclManager::class),
+        );
+
+        $rendered = $htmlizer->render(null, '{{today_RAW}}');
+        $expected = $dt->getToday()->toString();
+
+        $this->assertMatchesRegularExpression(
+            '/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/',
+            $rendered,
+            'B1l/DEFECT-2: {{today_RAW}} must render valid ISO YYYY-MM-DD, not Carbon isoFormat(Y-m-d) minute/weekday.'
+        );
+        $this->assertSame($expected, $rendered);
+    }
 }

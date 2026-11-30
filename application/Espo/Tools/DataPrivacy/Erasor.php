@@ -78,6 +78,29 @@ class Erasor implements
     ) {}
 
     /** @var string[] */
+    private const array ATTACHMENT_LOCK_COLUMN_LIST = [
+        Attribute::ID,
+        'name',
+        'type',
+        'size',
+        'parentType',
+        'parentId',
+        'relatedType',
+        'relatedId',
+        'sourceId',
+        'field',
+        'isBeingUploaded',
+        'role',
+        'storage',
+        'storageFilePath',
+        'global',
+        'createdById',
+        'createdAt',
+        'modifiedAt',
+        Attribute::DELETED,
+    ];
+
+    /** @var string[] */
     private const array EMAIL_IMMUTABLE_ALLOWED_FIELD_LIST = [
         Field::PARENT,
         Field::TEAMS,
@@ -143,11 +166,33 @@ class Erasor implements
 
         $this->entityManager->getTransactionManager()->run(
             function () use ($entityType, $id, $fieldList, $service): void {
+                $this->lockEntityForErase($entityType, $id);
+
                 $entity = $this->loadAndCheckEntity($entityType, $id);
 
                 $this->eraseEntity($entity, $entityType, $fieldList, $service);
             }
         );
+    }
+
+    /**
+     * @throws NotFound
+     */
+    private function lockEntityForErase(string $entityType, string $id): void
+    {
+        $locked = $this->entityManager
+            ->getRDBRepository($entityType)
+            ->select([Attribute::ID])
+            ->forUpdate()
+            ->where([
+                Attribute::ID => $id,
+                Attribute::DELETED => false,
+            ])
+            ->findOne();
+
+        if (!$locked || $locked->getId() !== $id) {
+            throw new NotFound();
+        }
     }
 
     /**
@@ -321,9 +366,11 @@ class Erasor implements
                 $attachmentId = $entity->get($field . 'Id');
 
                 if (is_string($attachmentId) && $attachmentId !== '') {
-                    $attachment = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $attachmentId);
+                    $attachment = $this->lockSingleAttachmentForErase($attachmentId);
 
                     if ($attachment instanceof Attachment) {
+                        $this->assertFileAttachmentBelongsToEntity($attachment, $entity, $field);
+
                         if ($attachment->isBeingUploaded()) {
                             throw new Forbidden("Attachment is still being uploaded.");
                         }
@@ -336,27 +383,7 @@ class Erasor implements
                     // Explicit direct-column SELECT prevents LEFT JOIN user X-lock amplification.
                     $lockedAttachments = $this->entityManager
                         ->getRDBRepositoryByClass(Attachment::class)
-                        ->select([
-                            Attribute::ID,
-                            'name',
-                            'type',
-                            'size',
-                            'parentType',
-                            'parentId',
-                            'relatedType',
-                            'relatedId',
-                            'sourceId',
-                            'field',
-                            'isBeingUploaded',
-                            'role',
-                            'storage',
-                            'storageFilePath',
-                            'global',
-                            'createdById',
-                            'createdAt',
-                            'modifiedAt',
-                            Attribute::DELETED,
-                        ])
+                        ->select(self::ATTACHMENT_LOCK_COLUMN_LIST)
                         ->forUpdate()
                         ->where([
                             Attribute::DELETED => false,
@@ -395,22 +422,15 @@ class Erasor implements
                         $this->entityManager->removeEntity($attachment);
                     }
                 } else if ($entity->hasRelation($field)) {
-                    /** @var Attachment[] $attachments */
-                    $attachments = [];
+                    $lockedAttachments = $this->lockRelatedAttachmentsForErase($entity, $field);
 
-                    foreach ($this->entityManager->getRelation($entity, $field)->find() as $attachment) {
-                        if ($attachment instanceof Attachment) {
-                            $attachments[] = $attachment;
-                        }
-                    }
-
-                    foreach ($attachments as $attachment) {
+                    foreach ($lockedAttachments as $attachment) {
                         if ($attachment->isBeingUploaded()) {
                             throw new Forbidden("Attachment is still being uploaded.");
                         }
                     }
 
-                    foreach ($attachments as $attachment) {
+                    foreach ($lockedAttachments as $attachment) {
                         $this->entityManager->removeEntity($attachment);
                     }
                 }
@@ -435,5 +455,103 @@ class Erasor implements
         }
 
         $this->entityManager->saveEntity($entity, $saveOptions);
+    }
+
+    private function lockSingleAttachmentForErase(string $attachmentId): ?Attachment
+    {
+        $attachment = $this->entityManager
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->select(self::ATTACHMENT_LOCK_COLUMN_LIST)
+            ->forUpdate()
+            ->where([
+                Attribute::ID => $attachmentId,
+                Attribute::DELETED => false,
+            ])
+            ->findOne();
+
+        if (!$attachment || $attachment->getId() !== $attachmentId) {
+            return null;
+        }
+
+        return $attachment;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function assertFileAttachmentBelongsToEntity(Attachment $attachment, Entity $entity, string $field): void
+    {
+        $entityType = $entity->getEntityType();
+        $entityId = $entity->getId();
+
+        $relatedType = $attachment->get('relatedType');
+        $relatedId = $attachment->get('relatedId');
+
+        if ($relatedType !== null || $relatedId !== null) {
+            if ($relatedType !== $entityType || $relatedId !== $entityId) {
+                throw new Forbidden("Attachment is not linked to the target entity.");
+            }
+        }
+
+        $parentType = $attachment->get('parentType');
+        $parentId = $attachment->get('parentId');
+
+        if ($parentType !== null || $parentId !== null) {
+            if ($parentType !== $entityType || $parentId !== $entityId) {
+                throw new Forbidden("Attachment is not linked to the target entity.");
+            }
+        }
+
+        $attField = $attachment->get('field');
+
+        if (is_string($attField) && $attField !== '' && $attField !== $field) {
+            throw new Forbidden("Attachment field does not match.");
+        }
+    }
+
+    /**
+     * @return Attachment[]
+     */
+    private function lockRelatedAttachmentsForErase(Entity $entity, string $field): array
+    {
+        $entityType = $entity->getEntityType();
+
+        $where = [
+            Attribute::DELETED => false,
+            'parentType' => $entityType,
+            'parentId' => $entity->getId(),
+        ];
+
+        $relationDefs = $this->entityManager
+            ->getDefs()
+            ->getEntity($entityType)
+            ->tryGetRelation($field);
+
+        $conditions = $relationDefs?->getParam('conditions');
+
+        if (is_array($conditions) && $conditions !== []) {
+            $where = array_merge($where, $conditions);
+        } else {
+            $where['OR'] = [
+                ['field' => null],
+                ['field' => $field],
+            ];
+        }
+
+        $collection = $this->entityManager
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->select(self::ATTACHMENT_LOCK_COLUMN_LIST)
+            ->forUpdate()
+            ->where($where)
+            ->order(Attribute::ID, 'ASC')
+            ->find();
+
+        $list = [];
+
+        foreach ($collection as $attachment) {
+            $list[] = $attachment;
+        }
+
+        return $list;
     }
 }

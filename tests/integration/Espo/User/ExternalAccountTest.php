@@ -1206,4 +1206,89 @@ class ExternalAccountTest extends BaseTestCase
         );
         $this->assertNull($afterDisable->getAccessToken());
     }
+
+    public function testB1lIntegrationUpdatePreservesConcurrentIntegrationConfigAcrossStaleConfigSnapshots(): void
+    {
+        $em = $this->getEntityManager();
+        $metadata = $this->getMetadata();
+        $metadata->set('integrations', 'Google', [
+            'allowUserAccounts' => true,
+            'authMethod' => 'OAuth2',
+            'clientClassName' => \Espo\Core\ExternalAccount\Clients\Google::class,
+        ]);
+        $metadata->set('integrations', 'Outlook', [
+            'allowUserAccounts' => true,
+            'authMethod' => 'OAuth2',
+            'clientClassName' => \Espo\Core\ExternalAccount\Clients\Google::class,
+        ]);
+        $metadata->save();
+
+        $admin = $this->createUser([
+            'userName' => 'b1l_int_sync_admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+        $admin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+        $adminAcl = $aclManager->createUserAcl($admin);
+
+        // Two independent Config instances snapshotted BEFORE either write (simulating concurrent workers).
+        $fileManager = $this->getContainer()->getByClass(\Espo\Core\Utils\File\Manager::class);
+        $configA = new \Espo\Core\Utils\Config(
+            new \Espo\Core\Utils\Config\ConfigFileManager($fileManager)
+        );
+        $configB = new \Espo\Core\Utils\Config(
+            new \Espo\Core\Utils\Config\ConfigFileManager($fileManager)
+        );
+        // Prime both snapshots before writes.
+        $configA->get('integrations');
+        $configB->get('integrations');
+
+        $writerA = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Core\Utils\Config\ConfigWriter::class,
+            \Espo\Core\Binding\BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\Utils\Config::class, $configA)
+                ->build()
+        );
+        $writerB = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Core\Utils\Config\ConfigWriter::class,
+            \Espo\Core\Binding\BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\Utils\Config::class, $configB)
+                ->build()
+        );
+
+        $serviceA = new \Espo\Services\Integration($em, $admin, $configA, $writerA, $metadata, $adminAcl);
+        $serviceB = new \Espo\Services\Integration($em, $admin, $configB, $writerB, $metadata, $adminAcl);
+
+        // Mode A: Worker A enables Google; Worker B (with stale snapshot) enables Outlook.
+        $serviceA->update('Google', (object) ['enabled' => true]);
+        $serviceB->update('Outlook', (object) ['enabled' => true]);
+
+        $freshConfig = new \Espo\Core\Utils\Config(
+            new \Espo\Core\Utils\Config\ConfigFileManager($fileManager)
+        );
+        $integrations = $freshConfig->get('integrations');
+        $this->assertIsObject($integrations);
+        $this->assertTrue(
+            (bool) ($integrations->Google ?? false),
+            'B1l/DEFECT-3: Concurrent Integration::update(Outlook) from stale Config must NOT wipe Google=true from config.php.'
+        );
+        $this->assertTrue(
+            (bool) ($integrations->Outlook ?? false),
+            'B1l/DEFECT-3: Outlook=true must be present in config.php.'
+        );
+
+        // Mode B: Worker A disables Google; Worker B (stale snapshot) updates Outlook -> config.php must converge to DB (Google=false).
+        $serviceA->update('Google', (object) ['enabled' => false]);
+        $serviceB->update('Outlook', (object) ['enabled' => true]);
+
+        $freshConfig2 = new \Espo\Core\Utils\Config(
+            new \Espo\Core\Utils\Config\ConfigFileManager($fileManager)
+        );
+        $integrations2 = $freshConfig2->get('integrations');
+        $this->assertFalse(
+            (bool) ($integrations2->Google ?? true),
+            'B1l/DEFECT-3: config.php must converge to authoritative DB state (Google=false) across stale snapshots.'
+        );
+        $this->assertTrue((bool) ($integrations2->Outlook ?? false));
+    }
 }

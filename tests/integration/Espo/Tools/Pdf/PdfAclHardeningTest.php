@@ -652,4 +652,29 @@ class PdfAclHardeningTest extends BaseTestCase
             @unlink($tmpZip);
         }
     }
+
+    public function testB1lPdfFilenameTodayPlaceholderUsesIsoDateNotCarbonMinuteWeekday(): void
+    {
+        $em = $this->getEntityManager();
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'B1l Pdf Date Co',
+        ]);
+        $template = $em->createEntity(Template::ENTITY_TYPE, [
+            Field::NAME => 'B1l Today Filename Template',
+            Template::FIELD_ENTITY_TYPE => Account::ENTITY_TYPE,
+            Template::FIELD_BODY => '<p>{{name}} {{today_RAW}}</p>',
+            'filename' => 'Invoice_{{today}}',
+            'status' => 'Active',
+        ]);
+
+        $pdfService = $this->getInjectableFactory()->create(\Espo\Tools\Pdf\Service::class);
+        $result = $pdfService->generate(Account::ENTITY_TYPE, $account->getId(), $template->getId());
+        $expectedToday = $this->getContainer()->getByClass(\Espo\Core\Utils\DateTime::class)->getToday()->toString();
+
+        $this->assertSame(
+            'Invoice_' . $expectedToday . '.pdf',
+            $result->getFilename(),
+            'B1l/DEFECT-2: PDF {{today}} filename placeholder must render valid ISO YYYY-MM-DD.'
+        );
+    }
 }

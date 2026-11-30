@@ -1231,7 +1231,7 @@ class Htmlizer
 
         if (!array_key_exists('today', $data)) {
             $data['today'] = $this->dateTime->getTodayString();
-            $data['today_RAW'] = $this->dateTime->getTodayString(null, DateTime::SYSTEM_DATE_FORMAT);
+            $data['today_RAW'] = $this->dateTime->getToday()->toString();
         }
 
         if (!array_key_exists('now', $data)) {

@@ -40,6 +40,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Select\Order\Item as OrderItem;
 use Espo\Core\Select\Order\Params as OrderParams;
 use Espo\Core\Select\SearchParams;
+use Espo\Core\Utils\FieldUtil;
 use Espo\ORM\Query\SelectBuilder as QueryBuilder;
 
 use RuntimeException;
@@ -54,6 +55,7 @@ class Applier
         private AclManager $aclManager,
         private User $user,
         private Acl\SystemRestriction $systemRestriction,
+        private ?FieldUtil $fieldUtil = null,
     ) {}
 
     /**
@@ -78,26 +80,51 @@ class Applier
                 throw new Forbidden("Complex expressions are forbidden in 'orderBy'.");
             }
 
-            if ($this->metadataProvider->isFieldOrderDisabled($this->entityType, $orderBy)) {
-                throw new Forbidden("Order by the field '$orderBy' is disabled.");
+            $owningField = $this->fieldUtil?->getFieldOfAttribute($this->entityType, $orderBy);
+            $fieldsToCheck = [$orderBy];
+
+            if ($owningField !== null && $owningField !== $orderBy) {
+                $fieldsToCheck[] = $owningField;
             }
 
-            if ($this->metadataProvider->getFieldType($this->entityType, $orderBy) === FieldType::PASSWORD) {
-                throw new Forbidden("Order by field '$orderBy' is not allowed.");
+            foreach ($fieldsToCheck as $fieldName) {
+                if ($this->metadataProvider->isFieldOrderDisabled($this->entityType, $fieldName)) {
+                    throw new Forbidden("Order by the field '$orderBy' is disabled.");
+                }
+
+                if ($this->metadataProvider->getFieldType($this->entityType, $fieldName) === FieldType::PASSWORD) {
+                    throw new Forbidden("Order by field '$orderBy' is not allowed.");
+                }
             }
 
-            if (
-                $params->applyPermissionCheck() &&
-                !$this->aclManager->checkField($this->user, $this->entityType, $orderBy)
-            ) {
-                throw new Forbidden("Not access to order by field '$orderBy'.");
+            if ($params->applyPermissionCheck()) {
+                foreach ($fieldsToCheck as $fieldName) {
+                    if (!$this->aclManager->checkField($this->user, $this->entityType, $fieldName)) {
+                        throw new Forbidden("Not access to order by field '$orderBy'.");
+                    }
+                }
+
+                if (
+                    in_array(
+                        $orderBy,
+                        $this->aclManager->getScopeForbiddenAttributeList($this->user, $this->entityType),
+                        true
+                    )
+                ) {
+                    throw new Forbidden("Not access to order by field '$orderBy'.");
+                }
             }
 
-            if (
-                !$params->applyPermissionCheck() &&
-                !$this->systemRestriction->checkFieldRead($this->entityType, $orderBy)
-            ) {
-                throw new Forbidden("Cannot order by restricted field '$orderBy'.");
+            if (!$params->applyPermissionCheck()) {
+                foreach ($fieldsToCheck as $fieldName) {
+                    if (!$this->systemRestriction->checkFieldRead($this->entityType, $fieldName)) {
+                        throw new Forbidden("Cannot order by restricted field '$orderBy'.");
+                    }
+                }
+
+                if (!$this->systemRestriction->checkAttributeRead($this->entityType, $orderBy)) {
+                    throw new Forbidden("Cannot order by restricted field '$orderBy'.");
+                }
             }
         }
 

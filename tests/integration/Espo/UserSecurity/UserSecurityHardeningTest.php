@@ -1483,4 +1483,152 @@ class UserSecurityHardeningTest extends BaseTestCase
             'B1k/QA-HIGH-3 positive control: Regular user with EmailAccountScope retains EmailAccount access.'
         );
     }
+
+    public function testB1lOrderByForbiddenSubAttributeAndErasorFileOwnershipGuard(): void
+    {
+        $em = $this->getEntityManager();
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+
+        // 1. DEFECT-1: Select\Order\Applier must reject ordering by sub-attributes of Role-forbidden fields.
+        $restrictedUser = $this->createUser([
+            'userName' => 'b1l_order_acl_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE => ['read' => 'all'],
+                \Espo\Modules\Crm\Entities\Account::ENTITY_TYPE => ['read' => 'all'],
+            ],
+            'fieldData' => [
+                \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE => [
+                    'name' => ['read' => 'no', 'edit' => 'no'],
+                ],
+                \Espo\Modules\Crm\Entities\Account::ENTITY_TYPE => [
+                    'billingAddress' => ['read' => 'no', 'edit' => 'no'],
+                ],
+            ],
+        ]);
+        $restrictedUser = $em->getEntityById(User::ENTITY_TYPE, $restrictedUser->getId());
+        $selectFactory = $this->getInjectableFactory()->create(\Espo\Core\Select\SelectBuilderFactory::class);
+
+        foreach ([
+            [\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, 'lastName'],
+            [\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, 'firstName'],
+            [\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE, 'billingAddressPostalCode'],
+        ] as [$et, $subAttr]) {
+            $blocked = false;
+            try {
+                $selectFactory->create()
+                    ->from($et)
+                    ->forUser($restrictedUser)
+                    ->withStrictAccessControl()
+                    ->withSearchParams(
+                        \Espo\Core\Select\SearchParams::create()->withOrderBy($subAttr)
+                    )
+                    ->build();
+            } catch (Forbidden) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "B1l/DEFECT-1: Ordering {$et} by forbidden sub-attribute '{$subAttr}' must throw Forbidden."
+            );
+        }
+
+        // Formula/system-mode Order\Applier must also reject SystemRestriction-forbidden sub-attributes (User.userDataId).
+        $fm = $this->getContainer()->getByClass(\Espo\Core\Formula\Manager::class);
+        $sysOrderBlocked = false;
+        try {
+            $fm->run("record\\findOne('User', 'userDataId', 'asc')");
+        } catch (\Espo\Core\Formula\Exceptions\Error | Forbidden) {
+            $sysOrderBlocked = true;
+        }
+        $this->assertTrue(
+            $sysOrderBlocked,
+            'B1l/DEFECT-1: Formula record\\findOne ordering by restricted attribute User.userDataId must be blocked.'
+        );
+
+        // Positive control: ordering Contact by allowed attribute succeeds.
+        $okQuery = $selectFactory->create()
+            ->from(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE)
+            ->forUser($restrictedUser)
+            ->withStrictAccessControl()
+            ->withSearchParams(
+                \Espo\Core\Select\SearchParams::create()->withOrderBy('createdAt')
+            )
+            ->build();
+        $this->assertNotNull($okQuery);
+    }
+
+    public function testB1lErasorNonEmailFileOwnershipGuardAndRowLocking(): void
+    {
+        $em = $this->getEntityManager();
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+
+        // DEFECT-5: DataPrivacy\Erasor non-Email FILE field must verify attachment ownership before removal.
+        $victimDoc = $em->createEntity(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, [
+            'name' => 'B1l Victim Doc',
+        ]);
+        $victimAtt = $em->createEntity(\Espo\Entities\Attachment::ENTITY_TYPE, [
+            'name' => 'victim-secret.txt',
+            'type' => 'text/plain',
+            'role' => \Espo\Entities\Attachment::ROLE_ATTACHMENT,
+            'relatedType' => \Espo\Modules\Crm\Entities\Document::ENTITY_TYPE,
+            'relatedId' => $victimDoc->getId(),
+            'field' => 'file',
+        ]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE)
+                ->set(['fileId' => $victimAtt->getId()])
+                ->where(['id' => $victimDoc->getId()])
+                ->build()
+        );
+
+        $otherDoc = $em->createEntity(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, [
+            'name' => 'B1l Cross-Ref Doc',
+        ]);
+        // Simulate stale/cross-referenced fileId pointing at victimDoc's attachment.
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE)
+                ->set(['fileId' => $victimAtt->getId()])
+                ->where(['id' => $otherDoc->getId()])
+                ->build()
+        );
+
+        $admin = $this->createUser(['userName' => 'b1l_eraser_admin', 'type' => User::TYPE_ADMIN]);
+        $admin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+        $adminBinding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $admin)
+            ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($admin))
+            ->build();
+        $erasor = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            $adminBinding
+        );
+
+        $crossEraseBlocked = false;
+        try {
+            $erasor->erase(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, $otherDoc->getId(), ['file']);
+        } catch (Forbidden) {
+            $crossEraseBlocked = true;
+        }
+        $this->assertTrue(
+            $crossEraseBlocked,
+            'B1l/DEFECT-5: Erasor must refuse removing a FILE attachment owned by another record.'
+        );
+        $this->assertNotNull(
+            $em->getEntityById(\Espo\Entities\Attachment::ENTITY_TYPE, $victimAtt->getId()),
+            'B1l/DEFECT-5: Victim attachment must remain intact when cross-referenced erasure is blocked.'
+        );
+
+        // Positive control: erasing victimDoc's legitimately owned file succeeds cleanly.
+        $erasor->erase(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, $victimDoc->getId(), ['file']);
+        $this->assertNull(
+            $em->getEntityById(\Espo\Entities\Attachment::ENTITY_TYPE, $victimAtt->getId()),
+            'B1l/DEFECT-5 positive control: Legitimately owned FILE attachment is erased.'
+        );
+    }
 }

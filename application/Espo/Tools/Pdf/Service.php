@@ -189,7 +189,7 @@ class Service
             $filename = str_replace('{{' . $attribute . '}}', (string) $value, $filename);
         }
 
-        $today = $this->dateTime->getTodayString(null, DateTime::SYSTEM_DATE_FORMAT);
+        $today = $this->dateTime->getToday()->toString();
         $filename = str_replace('{{today}}', $today, $filename);
 
         if (!str_ends_with(strtolower($filename), '.pdf')) {

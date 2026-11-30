@@ -1783,13 +1783,15 @@ class FormulaTest extends BaseTestCase
             );
         }
 
-        // 2b. Direct EmailAddress / PhoneNumber writes via Formula (2FA hijack vector) must be blocked.
+        // 2b. Direct EmailAddress / PhoneNumber writes on super-admin linked records (2FA hijack vector) must be blocked.
         $saEmailEntity = $em->createEntity(\Espo\Entities\EmailAddress::ENTITY_TYPE, [
             'name' => 'b1j-sa-email@example.test',
         ]);
         $saPhoneEntity = $em->createEntity(\Espo\Entities\PhoneNumber::ENTITY_TYPE, [
             'name' => '+15550109999',
         ]);
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($superAdmin, 'emailAddresses')->relate($saEmailEntity);
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($superAdmin, 'phoneNumbers')->relate($saPhoneEntity);
         foreach ([
             "record\\update('EmailAddress', '{$saEmailEntity->getId()}', 'name', 'attacker@evil.test')",
             "record\\delete('EmailAddress', '{$saEmailEntity->getId()}')",
@@ -2009,5 +2011,93 @@ class FormulaTest extends BaseTestCase
 
         // Positive control: safe attributes remain readable.
         $this->assertSame('b1k_env_attr_user', $fm->run("env\\userAttribute('userName')"));
+    }
+
+    public function testB1lFormulaAllowsContactEmailPhoneOperationsWhileBlockingSuperAdminLinkedEmailPhone(): void
+    {
+        $em = $this->getEntityManager();
+        $fm = $this->getContainer()->getByClass(Manager::class);
+
+        $contact1 = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'B1l', 'lastName' => 'ContactOne']);
+        $contact2 = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'B1l', 'lastName' => 'ContactTwo']);
+
+        $contactEmail = $em->createEntity(\Espo\Entities\EmailAddress::ENTITY_TYPE, [
+            'name' => 'b1l-contact-only@example.test',
+        ]);
+        $contactPhone = $em->createEntity(\Espo\Entities\PhoneNumber::ENTITY_TYPE, [
+            'name' => '+15550107777',
+        ]);
+        $em->getRDBRepository(Contact::ENTITY_TYPE)->getRelation($contact1, 'emailAddresses')->relate($contactEmail);
+        $em->getRDBRepository(Contact::ENTITY_TYPE)->getRelation($contact1, 'phoneNumbers')->relate($contactPhone);
+
+        // 1. Legitimate CRM Formula operations on Contact-only EmailAddress / PhoneNumber MUST succeed (BC).
+        $updateOk = false;
+        try {
+            $fm->run("record\\update('EmailAddress', '{$contactEmail->getId()}', 'optOut', true)");
+            $updateOk = true;
+        } catch (NotAllowedUsage) {
+            $updateOk = false;
+        }
+        $this->assertTrue(
+            $updateOk,
+            'B1l/DEFECT-4: Formula record\\update on Contact-only EmailAddress (optOut) must remain allowed.'
+        );
+        $this->assertTrue(
+            (bool) $em->getEntityById(\Espo\Entities\EmailAddress::ENTITY_TYPE, $contactEmail->getId())->get('optOut')
+        );
+
+        $relateOk = false;
+        try {
+            $fm->run("record\\relate('Contact', '{$contact2->getId()}', 'emailAddresses', '{$contactEmail->getId()}')");
+            $fm->run("record\\unrelate('Contact', '{$contact2->getId()}', 'emailAddresses', '{$contactEmail->getId()}')");
+            $fm->run("record\\updateRelationColumn('Contact', '{$contact1->getId()}', 'phoneNumbers', '{$contactPhone->getId()}', 'primary', true)");
+            $relateOk = true;
+        } catch (NotAllowedUsage) {
+            $relateOk = false;
+        }
+        $this->assertTrue(
+            $relateOk,
+            'B1l/DEFECT-4: Formula record\\relate/unrelate/updateRelationColumn on Contact emailAddresses/phoneNumbers must remain allowed.'
+        );
+
+        // 2. EmailAddress / PhoneNumber linked to super-admin MUST still be strictly blocked (2FA hijack defense).
+        $superAdmin = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'b1l_super_admin_2fa',
+            'lastName' => 'SuperAdmin',
+            'type' => User::TYPE_SUPER_ADMIN,
+        ]);
+        $saEmail = $em->createEntity(\Espo\Entities\EmailAddress::ENTITY_TYPE, [
+            'name' => 'b1l-sa-2fa@example.test',
+        ]);
+        $saPhone = $em->createEntity(\Espo\Entities\PhoneNumber::ENTITY_TYPE, [
+            'name' => '+15550108888',
+        ]);
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($superAdmin, 'emailAddresses')->relate($saEmail);
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($superAdmin, 'phoneNumbers')->relate($saPhone);
+
+        foreach ([
+            "record\\update('EmailAddress', '{$saEmail->getId()}', 'name', 'hijack@evil.test')",
+            "record\\delete('EmailAddress', '{$saEmail->getId()}')",
+            "record\\update('PhoneNumber', '{$saPhone->getId()}', 'name', '+15559991111')",
+            "record\\delete('PhoneNumber', '{$saPhone->getId()}')",
+            "record\\relate('User', '{$superAdmin->getId()}', 'emailAddresses', '{$contactEmail->getId()}')",
+            "record\\unrelate('User', '{$superAdmin->getId()}', 'emailAddresses', '{$saEmail->getId()}')",
+            "record\\updateRelationColumn('User', '{$superAdmin->getId()}', 'emailAddresses', '{$saEmail->getId()}', 'primary', false)",
+        ] as $script) {
+            $blocked = false;
+            try {
+                $fm->run($script);
+            } catch (NotAllowedUsage) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "B1l/DEFECT-4: Super-admin linked EmailAddress/PhoneNumber or User relation must be blocked: {$script}"
+            );
+        }
+        $this->assertSame(
+            'b1l-sa-2fa@example.test',
+            $em->getEntityById(\Espo\Entities\EmailAddress::ENTITY_TYPE, $saEmail->getId())->get('name')
+        );
     }
 }

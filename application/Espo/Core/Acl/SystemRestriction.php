@@ -44,6 +44,7 @@ use Espo\Entities\SystemData;
 use Espo\Entities\TwoFactorCode;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 
 /**
@@ -60,13 +61,12 @@ class SystemRestriction
         SystemData::ENTITY_TYPE,
         MassAction::ENTITY_TYPE,
         ArrayValue::ENTITY_TYPE,
-        EmailAddress::ENTITY_TYPE,
-        PhoneNumber::ENTITY_TYPE,
     ];
 
     public function __construct(
         private Metadata $metadata,
         private GlobalRestriction $globalRestriction,
+        private ?EntityManager $entityManager = null,
     ) {}
 
     /**
@@ -83,6 +83,13 @@ class SystemRestriction
         if ($entity instanceof User) {
             $this->assertUserUpdate($entity);
         }
+
+        if (
+            $entityType === EmailAddress::ENTITY_TYPE ||
+            $entityType === PhoneNumber::ENTITY_TYPE
+        ) {
+            $this->assertEmailOrPhoneWrite($entity);
+        }
     }
 
     /**
@@ -98,6 +105,83 @@ class SystemRestriction
 
         if ($entity instanceof User) {
             $this->assertRemovalUser($entity);
+        }
+
+        if (
+            $entityType === EmailAddress::ENTITY_TYPE ||
+            $entityType === PhoneNumber::ENTITY_TYPE
+        ) {
+            $this->assertEmailOrPhoneWrite($entity);
+        }
+    }
+
+    /**
+     * @throws Restricted
+     */
+    private function assertEmailOrPhoneWrite(Entity $entity): void
+    {
+        if (!$entity->hasId()) {
+            return;
+        }
+
+        $entityType = $entity->getEntityType();
+
+        if ($this->entityManager === null) {
+            throw new Restricted("Cannot write '$entityType' entity without entity manager verification.");
+        }
+
+        $relationEntityType = $entityType === EmailAddress::ENTITY_TYPE ?
+            'EntityEmailAddress' :
+            'EntityPhoneNumber';
+        $foreignKey = $entityType === EmailAddress::ENTITY_TYPE ?
+            'emailAddressId' :
+            'phoneNumberId';
+
+        $links = $this->entityManager
+            ->getRDBRepository($relationEntityType)
+            ->select(['entityId'])
+            ->where([
+                $foreignKey => $entity->getId(),
+                'entityType' => User::ENTITY_TYPE,
+                Attribute::DELETED => false,
+            ])
+            ->find();
+
+        $userIdList = [];
+
+        foreach ($links as $linkRow) {
+            $uid = $linkRow->get('entityId');
+
+            if (is_string($uid) && $uid !== '') {
+                $userIdList[] = $uid;
+            }
+        }
+
+        if ($userIdList === []) {
+            return;
+        }
+
+        $userQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->select([Attribute::ID, User::ATTR_TYPE])
+            ->from(User::ENTITY_TYPE)
+            ->where([
+                Attribute::ID => array_values(array_unique($userIdList)),
+            ])
+            ->withDeleted()
+            ->build();
+
+        $linkedUsers = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->clone($userQuery)
+            ->find();
+
+        foreach ($linkedUsers as $linkedUser) {
+            if (self::isRestrictedUserType($linkedUser->getType())) {
+                throw new Restricted(
+                    "Cannot modify '$entityType' linked to a super-admin or system user."
+                );
+            }
         }
     }
 

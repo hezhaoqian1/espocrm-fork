@@ -73,6 +73,9 @@ class OrderApplierTest extends TestCase
         $restriction
             ->method('checkFieldRead')
             ->willReturn(true);
+        $restriction
+            ->method('checkAttributeRead')
+            ->willReturn(true);
 
         $this->entityType = 'Test';
 
@@ -335,5 +338,82 @@ class OrderApplierTest extends TestCase
         }
 
         return $list;
+    }
+
+    public function testB1lOrderApplierRejectsForbiddenAndRestrictedSubAttributes(): void
+    {
+        // 1. Permission-checked mode: field check returns true for sub-attribute 'lastName',
+        //    but 'lastName' is in getScopeForbiddenAttributeList() -> must throw Forbidden.
+        $metadataProvider = $this->createMock(MetadataProvider::class);
+        $metadataProvider->method('hasAttribute')->willReturn(true);
+
+        $aclManager = $this->createMock(AclManager::class);
+        $aclManager->method('checkField')->willReturn(true);
+        $aclManager->method('getScopeForbiddenAttributeList')->willReturn(['lastName', 'firstName']);
+
+        $restriction = $this->createMock(SystemRestriction::class);
+        $restriction->method('checkFieldRead')->willReturn(true);
+        $restriction->method('checkAttributeRead')->willReturn(true);
+
+        $applier = new OrderApplier(
+            entityType: 'Contact',
+            metadataProvider: $metadataProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclManager,
+            user: $this->createMock(User::class),
+            systemRestriction: $restriction,
+        );
+
+        $params = $this->createMock(OrderParams::class);
+        $params->method('forceDefault')->willReturn(false);
+        $params->method('getOrderBy')->willReturn('lastName');
+        $params->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $params->method('applyPermissionCheck')->willReturn(true);
+
+        $aclBlocked = false;
+        try {
+            $applier->apply($this->createMock(QueryBuilder::class), $params);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $aclBlocked = true;
+        }
+        $this->assertTrue(
+            $aclBlocked,
+            'B1l/DEFECT-1: Order\\Applier must reject ordering by an attribute in getScopeForbiddenAttributeList().'
+        );
+
+        // 2. Non-permission-checked (Formula/system) mode: checkFieldRead('User', 'userDataId') is true,
+        //    but checkAttributeRead('User', 'userDataId') is false -> must throw Forbidden.
+        $restriction2 = $this->createMock(SystemRestriction::class);
+        $restriction2->method('checkFieldRead')->willReturn(true);
+        $restriction2->method('checkAttributeRead')
+            ->willReturnCallback(static fn (string $et, string $attr): bool => $attr !== 'userDataId');
+
+        $applier2 = new OrderApplier(
+            entityType: 'User',
+            metadataProvider: $metadataProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $this->createMock(AclManager::class),
+            user: $this->createMock(User::class),
+            systemRestriction: $restriction2,
+        );
+
+        $params2 = $this->createMock(OrderParams::class);
+        $params2->method('forceDefault')->willReturn(false);
+        $params2->method('getOrderBy')->willReturn('userDataId');
+        $params2->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $params2->method('applyPermissionCheck')->willReturn(false);
+
+        $sysBlocked = false;
+        try {
+            $applier2->apply($this->createMock(QueryBuilder::class), $params2);
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $sysBlocked = true;
+        }
+        $this->assertTrue(
+            $sysBlocked,
+            'B1l/DEFECT-1: Order\\Applier must reject ordering by a SystemRestriction-forbidden attribute.'
+        );
     }
 }
