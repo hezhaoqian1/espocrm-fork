@@ -1743,4 +1743,353 @@ class UserSecurityHardeningTest extends BaseTestCase
             'B1m/LOW-7: Protected inline attachment must remain intact.'
         );
     }
+
+    public function testB1n1ErasorLinkMultipleAndTargetListOptOutAclAndHook(): void
+    {
+        $em = $this->getEntityManager();
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+
+        // 1. DEFECT-6b + R1 BLOCKER-4: DataPrivacy\Erasor must unrelate linkMultiple fields (accounts with 2 accounts, teams)
+        //    AND clear Contact.accountId so the erased primary Account is neither retained nor resurrected on next save.
+        $account = $em->createEntity(\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE, [
+            'name' => 'B1n1 Erasor Account 1',
+        ]);
+        $account2 = $em->createEntity(\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE, [
+            'name' => 'B1n1 Erasor Account 2',
+        ]);
+        $team = $em->createEntity(\Espo\Entities\Team::ENTITY_TYPE, [
+            'name' => 'B1n1 Erasor Team',
+        ]);
+        $contact = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'firstName' => 'Erase',
+            'lastName' => 'LinkMulti',
+            'accountsIds' => [$account->getId(), $account2->getId()],
+            'teamsIds' => [$team->getId()],
+        ]);
+        $this->assertSame(
+            2,
+            $em->getRDBRepository(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE)
+                ->getRelation($contact, 'accounts')
+                ->count()
+        );
+        $this->assertSame(
+            1,
+            $em->getRDBRepository(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE)
+                ->getRelation($contact, 'teams')
+                ->count()
+        );
+
+        $admin = $this->createUser(['userName' => 'b1n1_eraser_admin', 'type' => User::TYPE_ADMIN]);
+        $admin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+        $erasor = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $admin)
+                ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($admin))
+                ->build()
+        );
+        $erasor->erase(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, $contact->getId(), ['accounts', 'teams']);
+
+        $this->assertSame(
+            0,
+            $em->getRDBRepository(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE)
+                ->getRelation($contact, 'accounts')
+                ->count(),
+            'B1n-1/DEFECT-6b: DataPrivacy\\Erasor must unrelate linkMultiple Contact.accounts rows.'
+        );
+        $this->assertSame(
+            0,
+            $em->getRDBRepository(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE)
+                ->getRelation($contact, 'teams')
+                ->count(),
+            'B1n-1/DEFECT-6b: DataPrivacy\\Erasor must unrelate linkMultiple Contact.teams rows.'
+        );
+        $reloadedContact = $em->getEntityById(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertNull(
+            $reloadedContact->get('accountId'),
+            'B1n-1/R1-BLOCKER-4: Erasing Contact.accounts must also clear Contact.accountId to prevent retention/resurrection.'
+        );
+
+        // R2 BLOCKER-3: Metadata-driven primaryLink (Case.contacts -> Case.contactId) must also be cleared.
+        $caseContact1 = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'firstName' => 'Case',
+            'lastName' => 'Primary',
+        ]);
+        $caseContact2 = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'firstName' => 'Case',
+            'lastName' => 'Secondary',
+        ]);
+        $caseEntity = $em->createEntity(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, [
+            'name' => 'B1n1 PrimaryLink Case',
+            'contactId' => $caseContact1->getId(),
+            'contactsIds' => [$caseContact1->getId(), $caseContact2->getId()],
+        ]);
+        $erasor->erase(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, $caseEntity->getId(), ['contacts']);
+        $this->assertSame(
+            0,
+            $em->getRDBRepository(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE)
+                ->getRelation($caseEntity, 'contacts')
+                ->count(),
+            'B1n-1/R2-BLOCKER-3: Erasing Case.contacts must unrelate all case_contact rows.'
+        );
+        $reloadedCase = $em->getEntityById(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, $caseEntity->getId());
+        $this->assertNull(
+            $reloadedCase->get('contactId'),
+            'B1n-1/R2-BLOCKER-3: Erasing Case.contacts must also clear coupled primaryLink Case.contactId.'
+        );
+
+        // R2 BLOCKER-1: Erasor must enforce readOnlyAfterCreate and link edit ACL (e.g., Note.teams / Note.users).
+        $dpUser = $this->createUser([
+            'userName' => 'b1n1_dp_note_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'dataPrivacyPermission' => 'yes',
+            'data' => [
+                \Espo\Entities\Note::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own', 'edit' => 'own'],
+            ],
+        ]);
+        $dpUser = $em->getEntityById(User::ENTITY_TYPE, $dpUser->getId());
+        $streamNote = $em->createEntity(\Espo\Entities\Note::ENTITY_TYPE, [
+            'type' => \Espo\Entities\Note::TYPE_POST,
+            'post' => 'Audience-locked note',
+            'targetType' => \Espo\Entities\Note::TARGET_TEAMS,
+            'teamsIds' => [$team->getId()],
+            'usersIds' => [$admin->getId()],
+            'createdById' => $dpUser->getId(),
+        ]);
+        $dpErasor = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $dpUser)
+                ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($dpUser))
+                ->build()
+        );
+        foreach (['teams', 'users'] as $lockedField) {
+            $noteEraseBlocked = false;
+            try {
+                $dpErasor->erase(\Espo\Entities\Note::ENTITY_TYPE, $streamNote->getId(), [$lockedField]);
+            } catch (Forbidden) {
+                $noteEraseBlocked = true;
+            }
+            $this->assertTrue(
+                $noteEraseBlocked,
+                "B1n-1/R2-BLOCKER-1: DataPrivacy\\Erasor must reject readOnlyAfterCreate/link-readOnly Note.{$lockedField}."
+            );
+        }
+        $this->assertSame(
+            1,
+            $em->getRDBRepository(\Espo\Entities\Note::ENTITY_TYPE)->getRelation($streamNote, 'teams')->count()
+        );
+        $this->assertSame(
+            1,
+            $em->getRDBRepository(\Espo\Entities\Note::ENTITY_TYPE)->getRelation($streamNote, 'users')->count()
+        );
+
+        // 2. DEFECT-2: TargetList\OptOutService::find() must enforce scope ACL, row-level ACL, and field ACL,
+        //    and return empty collection cleanly when all target scopes are denied.
+        $restrictedUser = $this->createUser([
+            'userName' => 'b1n1_tl_acl_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'userPermission' => 'no',
+            'data' => [
+                \Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+                \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE => false,
+                \Espo\Modules\Crm\Entities\Account::ENTITY_TYPE => false,
+                \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE => ['read' => 'own'],
+            ],
+            'fieldData' => [
+                \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE => [
+                    'name' => ['read' => 'no', 'edit' => 'no'],
+                ],
+            ],
+        ]);
+        $restrictedUser = $em->getEntityById(User::ENTITY_TYPE, $restrictedUser->getId());
+
+        $noTargetsUser = $this->createUser([
+            'userName' => 'b1n1_tl_none_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'userPermission' => 'no',
+            'data' => [
+                \Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE => ['read' => 'all'],
+                \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE => false,
+                \Espo\Modules\Crm\Entities\Account::ENTITY_TYPE => false,
+                \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE => false,
+            ],
+        ]);
+        $noTargetsUser = $em->getEntityById(User::ENTITY_TYPE, $noTargetsUser->getId());
+
+        $targetList = $em->createEntity(\Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE, [
+            'name' => 'B1n1 OptOut ACL List',
+        ]);
+        $secretContact = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'firstName' => 'Hidden',
+            'lastName' => 'Contact',
+        ]);
+        $secretAccount = $em->createEntity(\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE, [
+            'name' => 'Hidden Account',
+        ]);
+        $otherLead = $em->createEntity(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE, [
+            'firstName' => 'Other',
+            'lastName' => 'Lead',
+            'assignedUserId' => $admin->getId(),
+        ]);
+        $ownLead = $em->createEntity(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE, [
+            'firstName' => 'OwnSecret',
+            'lastName' => 'LeadName',
+            'assignedUserId' => $restrictedUser->getId(),
+        ]);
+
+        $tlRepo = $em->getRDBRepository(\Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE);
+        $tlRepo->getRelation($targetList, 'contacts')->relate($secretContact, ['optedOut' => true]);
+        $tlRepo->getRelation($targetList, 'accounts')->relate($secretAccount, ['optedOut' => true]);
+        $tlRepo->getRelation($targetList, 'users')->relate($admin, ['optedOut' => true]);
+        $tlRepo->getRelation($targetList, 'leads')->relate($otherLead, ['optedOut' => true]);
+        $tlRepo->getRelation($targetList, 'leads')->relate($ownLead, ['optedOut' => true]);
+
+        $this->authenticate('b1n1_tl_acl_user', password: '1');
+        $optOutService = $this->getInjectableFactory()->create(\Espo\Modules\Crm\Tools\TargetList\OptOutService::class);
+        $result = $optOutService->find($targetList->getId(), SearchParams::create()->withMaxSize(20));
+
+        $this->assertSame(
+            1,
+            $result->getTotal(),
+            'B1n-1/DEFECT-2: OptOutService::find() must expose ONLY the 1 authorized own Lead (zero Contact/Account/User/foreign Lead).'
+        );
+        $returnedIds = [];
+        foreach ($result->getCollection() as $item) {
+            $returnedIds[] = $item->getId();
+            $this->assertFalse(
+                $item->has('name'),
+                'B1n-1/DEFECT-2: Forbidden attribute Lead.name must be cleared from OptOutService output.'
+            );
+        }
+        $this->assertSame([$ownLead->getId()], $returnedIds);
+
+        // When ALL target scopes are denied (narrow OAuth2 scopes=['TargetList'] -> $queryList === []),
+        // OptOutService::find() must return 0 cleanly without empty-UNION SQL syntax error.
+        $scopedTlUser = $em->getEntityById(User::ENTITY_TYPE, $noTargetsUser->getId());
+        $scopedTlUser->setScopes([\Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE]);
+        $scopedOptOutService = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Modules\Crm\Tools\TargetList\OptOutService::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $scopedTlUser)
+                ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($scopedTlUser))
+                ->build()
+        );
+        $emptyResult = $scopedOptOutService->find($targetList->getId(), SearchParams::create()->withMaxSize(20));
+        $this->assertSame(0, $emptyResult->getTotal());
+        $this->assertCount(0, $emptyResult->getCollection());
+
+        // R1 BLOCKER-5: optOut() & cancelOptOut() must enforce TargetList link edit ACL (entityAcl/GlobalRestriction via checkLink)
+        // and reject unsupported types with Forbidden before entityProvider->get() lookup.
+        $noLinkEditUser = $this->createUser([
+            'userName' => 'b1n1_tl_nolinkedit',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                \Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+                \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE => ['read' => 'all'],
+            ],
+        ]);
+        $noLinkEditUser = $em->getEntityById(User::ENTITY_TYPE, $noLinkEditUser->getId());
+        $this->authenticate('b1n1_tl_nolinkedit', password: '1');
+        $noLinkEditOptOut = $this->getInjectableFactory()->create(\Espo\Modules\Crm\Tools\TargetList\OptOutService::class);
+
+        $aclMock = $this->createMock(\Espo\Core\Acl::class);
+        $aclMock->method('checkLink')->willReturnCallback(
+            static fn (string $scope, string $link, string $action = \Espo\Core\Acl\Table::ACTION_READ): bool =>
+                !($scope === \Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE && $link === 'contacts' && $action === \Espo\Core\Acl\Table::ACTION_EDIT)
+        );
+        $aclMock->method('checkField')->willReturn(true);
+        $aclMock->method('checkEntityEdit')->willReturn(true);
+        $aclMock->method('check')->willReturn(true);
+        $restrictedLinkOptOut = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Modules\Crm\Tools\TargetList\OptOutService::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\Acl::class, $aclMock)
+                ->build()
+        );
+
+        $optOutLinkBlocked = false;
+        try {
+            $restrictedLinkOptOut->optOut($targetList->getId(), \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, $secretContact->getId());
+        } catch (Forbidden) {
+            $optOutLinkBlocked = true;
+        }
+        $this->assertTrue(
+            $optOutLinkBlocked,
+            'B1n-1/R1-BLOCKER-5: OptOutService::optOut() must enforce TargetList link edit ACL.'
+        );
+
+        $cancelLinkBlocked = false;
+        try {
+            $restrictedLinkOptOut->cancelOptOut($targetList->getId(), \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, $secretContact->getId());
+        } catch (Forbidden) {
+            $cancelLinkBlocked = true;
+        }
+        $this->assertTrue(
+            $cancelLinkBlocked,
+            'B1n-1/R1-BLOCKER-5: OptOutService::cancelOptOut() must enforce TargetList link edit ACL.'
+        );
+
+        $badTypeBlocked = false;
+        try {
+            $noLinkEditOptOut->optOut($targetList->getId(), 'InvalidNonExistentScope', 'nonexistent01');
+        } catch (Forbidden) {
+            $badTypeBlocked = true;
+        }
+        $this->assertTrue(
+            $badTypeBlocked,
+            'B1n-1/R1-BLOCKER-5: OptOutService::optOut() must reject unsupported targetType with Forbidden before entity lookup.'
+        );
+
+        // R2 Note-1: Denied target scope with non-existent ID must throw Forbidden (not NotFound), closing ID oracle.
+        $this->authenticate('b1n1_tl_acl_user', password: '1');
+        $oracleOptOut = $this->getInjectableFactory()->create(\Espo\Modules\Crm\Tools\TargetList\OptOutService::class);
+        $deniedScopeNonExistentBlocked = false;
+        try {
+            $oracleOptOut->optOut($targetList->getId(), \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, 'nonexistent_contact_id_99');
+        } catch (Forbidden) {
+            $deniedScopeNonExistentBlocked = true;
+        }
+        $this->assertTrue(
+            $deniedScopeNonExistentBlocked,
+            'B1n-1/R2-Note-1: OptOutService::optOut() on denied target scope must throw Forbidden before existence lookup.'
+        );
+        $this->authenticate('b1n1_tl_nolinkedit', password: '1');
+
+        // Positive control: user with Contact.name readable sees name populated via Expression::column(Field::NAME).
+        $readableResult = $noLinkEditOptOut->find($targetList->getId(), SearchParams::create()->withMaxSize(20));
+        $this->assertGreaterThanOrEqual(1, $readableResult->getTotal());
+        $foundContactName = null;
+        foreach ($readableResult->getCollection() as $item) {
+            if ($item->getId() === $secretContact->getId()) {
+                $foundContactName = $item->get('name');
+            }
+        }
+        $this->assertSame('Hidden Contact', $foundContactName);
+
+        // DEFECT-2 bonus: OptOutService::cancelOptOut() must dispatch hook 'afterCancelOptOut' (not 'TargetList').
+        $this->authenticate(null);
+        $hookManagerSpy = $this->createMock(\Espo\Core\HookManager::class);
+        $hookManagerSpy
+            ->expects($this->once())
+            ->method('process')
+            ->with(
+                \Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE,
+                'afterCancelOptOut',
+                $this->callback(static fn ($e): bool => $e instanceof \Espo\Modules\Crm\Entities\TargetList && $e->getId() === $targetList->getId()),
+                [],
+                $this->callback(static fn (array $data): bool => ($data['targetId'] ?? null) === $secretContact->getId())
+            );
+        $optOutWithSpy = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Modules\Crm\Tools\TargetList\OptOutService::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\HookManager::class, $hookManagerSpy)
+                ->build()
+        );
+        $optOutWithSpy->cancelOptOut($targetList->getId(), \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, $secretContact->getId());
+    }
 }

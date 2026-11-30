@@ -144,6 +144,19 @@ class Erasor implements
             if (in_array($field, $forbiddenFieldList, true)) {
                 throw new Forbidden("Field '$field' is forbidden to edit.");
             }
+
+            if ($this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'readOnlyAfterCreate'])) {
+                throw new Forbidden("Field '$field' is read-only after create.");
+            }
+
+            $fieldType = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'type']);
+
+            if (
+                in_array($fieldType, [FieldType::LINK, FieldType::LINK_ONE, FieldType::LINK_MULTIPLE], true) &&
+                !$this->acl->checkLink($entityType, $field, Table::ACTION_EDIT)
+            ) {
+                throw new Forbidden("Link '$field' is forbidden to edit.");
+            }
         }
 
         $service = $this->recordServiceContainer->get($entityType);
@@ -358,6 +371,52 @@ class Erasor implements
 
                 $entity->clear($field);
                 $entity->clear($field . 'Data');
+
+                continue;
+            }
+
+            if ($type === FieldType::LINK_MULTIPLE) {
+                $primaryLink = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'primaryLink']);
+
+                if (!is_string($primaryLink) || $primaryLink === '') {
+                    $primaryLink = ($entityType === 'Contact' && $field === 'accounts') ? 'account' : null;
+                }
+
+                if ($primaryLink !== null) {
+                    $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
+                    $primaryIsForbidden =
+                        in_array($primaryLink, $forbiddenFieldList, true) ||
+                        (bool) $this->metadata->get(['entityDefs', $entityType, 'fields', $primaryLink, 'readOnlyAfterCreate']) ||
+                        !$this->acl->checkLink($entityType, $primaryLink, Table::ACTION_EDIT);
+                    $currentPrimaryId = $entity->get($primaryLink . 'Id');
+                    $hasPrimaryValue = $currentPrimaryId !== null && $currentPrimaryId !== '';
+
+                    if ($hasPrimaryValue && $primaryIsForbidden) {
+                        throw new Forbidden("Field '$primaryLink' is forbidden to edit.");
+                    }
+
+                    if (!$primaryIsForbidden) {
+                        if ($entity->hasAttribute($primaryLink . 'Id')) {
+                            $entity->set($primaryLink . 'Id', null);
+                        }
+
+                        if ($entity->hasAttribute($primaryLink . 'Name')) {
+                            $entity->set($primaryLink . 'Name', null);
+                        }
+                    }
+                }
+
+                if ($entity->hasAttribute($field . 'Ids')) {
+                    $entity->set($field . 'Ids', []);
+                }
+
+                if ($entity->hasAttribute($field . 'Columns')) {
+                    $entity->clear($field . 'Columns');
+                }
+
+                if ($entity->hasAttribute($field . 'Names')) {
+                    $entity->set($field . 'Names', (object) []);
+                }
 
                 continue;
             }
