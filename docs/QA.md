@@ -20,7 +20,7 @@ QA 流水线与 `crm-core`（端口 `8080` / `3306`）完全隔离，默认根�
 | 测试数据库 Schema | `espocrm_qa_test`（单 Worker）<br>`espocrm_qa_test_w1` / `espocrm_qa_test_w2`（`-Workers 2`） | 每次集成测试前 `DROP/CREATE`（`utf8mb4_unicode_ci`）；单/双 Worker 各自独占独立 Schema、端口/PID 隔离目录 `build/test-<DbPort>-p<PID>` / `build/test-<DbPort>-p<PID>-w{1,2}` 与每轮独立配置 `TEST_CONFIG_PATH` |
 | 安装冒烟 Schema | `espocrm_qa_install` | 独立于测试库，用于验证真实 `Installer` 全流程 |
 | MariaDB 数据目录 | `D:\learn-data\.tmp\espocrm-qa-mariadb-data[-<DbPort>]` | 首次启动自动初始化，不共享 `crm-core` 数据目录（非默认端口自动追加 `-<DbPort>`，临时目录与 INI 同样按端口隔离） |
-| 安装冒烟目录 | `D:\learn-data\.tmp\espocrm-qa-install-smoke[-<HttpPort>]-p<PID>-<runId>`（HTTP 冒烟脚本：`espocrm-qa-http-smoke[-<HttpPort>]`） | 从干净构建包复制后执行真实 CLI 安装与 HTTP 探活（按端口、PID 与运行 ID 隔离，防并发安装目录碰撞，并在 `finally` 清理） |
+| 安装冒烟目录 | `D:\learn-data\.tmp\espocrm-qa-install-smoke[-<HttpPort>]-p<PID>-<runId>`（HTTP 冒烟脚本：`espocrm-qa-http-smoke[-<HttpPort>]-p<PID>-<runId>`） | 从干净构建包复制后执行真实 CLI 安装与 HTTP 探活（按端口、PID 与运行 ID 隔离，防并发安装目录碰撞，并在 `finally` 清理） |
 | 失败现场目录 | `D:\learn-data\.tmp\espocrm-qa-artifacts\<runId>\` | 保存 EspoCRM 日志、MariaDB 错误日志、JUnit XML、schema dump |
 | Composer 缓存 | `D:\learn-data\.cache\composer` / `composer-home` | 避免写入 C 盘用户目录 |
 | 本地凭据 | `127.0.0.1` / `root` / 空密码 | 仅限本地回环测试，严禁写入任何真实密钥 |
@@ -177,8 +177,8 @@ pwsh -File scripts/qa/verify-repro.ps1 `
 ```
 
 工作原理（**零侵入仓库工作树**）：
-1. 通过 `git diff --name-status --no-renames <FixCommit>~1 <FixCommit> -- application/ install/ bootstrap.php` 精确提取该提交修改/新增/删除的运行覆盖文件（兼容普通提交与合并提交，同时覆盖 `application/`、`install/` 与 `bootstrap.php`）。
-2. 构建 `build/EspoCRM-<version>` 后，若检测到当前工作树在 `application/`、`install/` 或 `bootstrap.php` 存在未提交改动或未追踪文件，立即告警并通过 `Sync-QaReproOverlayDir` 将 `build/EspoCRM-<version>` 清洗回干净 `HEAD`（同时经 `Write-QaOverlayBuildMeta` 写入 `isOverlay: true` 标记，防止被后续 `-SkipBuild` 误复用），再镜像至 `D:\learn-data\.tmp\espocrm-qa-unfixed-<shortSha>-<runId>` 并从 `<FixCommit>~1` 按原始字节恢复 `M`/`D` 文件、删除 `A` 文件，确保未修复与已修复两阶段均不受脏工作树污染。
+1. 通过 `git diff --name-status --no-renames <FixCommit>~1 <FixCommit> -- <Get-QaOverlayPathspecs>` 精确提取该提交修改/新增/删除的运行覆盖文件（兼容普通提交与合并提交，统一覆盖 `common.ps1` `Get-QaOverlayPathspecs` 全部 27 项运行时路径：`application/`、`install/`、`public/`、`html/`、`bin/`、`client/{res,fonts,modules,img,css,sounds,custom,lib}/`、根目录 `*.php`、`LICENSE.txt`、`.htaccess` 与 `web.config`）。
+2. 构建 `build/EspoCRM-<version>` 后，若检测到当前工作树在 `Get-QaOverlayPathspecs` 任一运行时路径存在未提交改动或未追踪文件（`Get-QaDirtyOverlayPaths` 在 `git status` 失败时亦严格 fail-closed 抛错，避免脏树漏洗），立即告警并通过 `Sync-QaReproOverlayDir` 将 `build/EspoCRM-<version>` 清洗回干净 `HEAD`（同时经 `Write-QaOverlayBuildMeta` 写入 `isOverlay: true` 标记，防止被后续 `-SkipBuild` 误复用），再镜像至 `D:\learn-data\.tmp\espocrm-qa-unfixed-<shortSha>-<runId>` 并从 `<FixCommit>~1` 按原始字节恢复 `M`/`D` 文件、删除 `A` 文件，确保未修复与已修复两阶段均不受脏工作树污染。
 3. 仅替换 `build/EspoCRM-<version>`（同卷原子重命名，跨卷自动回退 `robocopy`），使用端口/PID 隔离目录 `build/test-<DbPort>-p<PID>` 与每轮独立 `TEST_CONFIG_PATH`（完全隔离且绝不修改仓库根目录 `tests/integration/config.php`），通过 `--bootstrap scripts/qa/repro-bootstrap.php`（配合 `ESPO_QA_OVERRIDE_APP_DIR`）将 Composer 的 `Espo\` PSR-4 映射与优化类图指向切换后的 `build/EspoCRM-<version>/application/Espo`，在真实 MariaDB 上运行指定集成测试并验证其**真实失败**。
 4. 在 `finally` 中无条件恢复 `HEAD` 构建包，再对 `HEAD` 连续运行 `-RepeatFixed`（默认 3）次，验证全部通过且结果完全一致，输出 JSON 证据并可选渲染到 Markdown 报告。
 
@@ -210,7 +210,7 @@ pwsh -NoProfile -File scripts/qa/run-live-repros.ps1 -SkipBuild -Only BUG-01-tim
 ```
 
 **常用参数：**
-- `-TargetRef <git-ref>`：可选，在不改动工作树的前提下将指定提交相对 `HEAD` 的 `application/`、`install/` 与 `bootstrap.php` 差异覆盖到隔离的 `build/repro-live-<DbPort>-p<PID>`；若当前工作树在上述目录存在未提交改动，会输出显式告警并在隔离副本中同步为 `-TargetRef` 对应内容，避免脏工作树污染验证结果。
+- `-TargetRef <git-ref>`：可选，在不改动工作树的前提下将指定提交相对 `HEAD` 的全部运行时覆盖路径（`Get-QaOverlayPathspecs`，含 `application/`、`install/`、`public/`、`html/`、`bin/`、`client/{res,fonts,modules,img,css,sounds,custom,lib}/`、根目录 `*.php`、`LICENSE.txt`、`.htaccess` 与 `web.config`）差异覆盖到隔离的 `build/repro-live-<DbPort>-p<PID>`；若当前工作树在上述路径存在未提交改动，会输出显式告警并在隔离副本中同步为 `-TargetRef` 对应内容，避免脏工作树污染验证结果。
 - `-Only <bugId[,bugId...]>`：按 ID 过滤只跑指定 Bug（支持逗号分隔或数组，校验白名单 `BUG-01..50`）。
 - `-ExpectAllReproduced`：门禁模式——要求全部所选 Bug 均返回 `REPRODUCED` 且 `ERRORS == 0`，否则以非零退出码失败（不可与 `-ExpectAllFixed` 同用）。
 - `-ExpectAllFixed`：门禁模式——要求全部所选 Bug 均返回 `FIXED` 且 `ERRORS == 0`，否则以非零退出码失败。
@@ -238,7 +238,7 @@ pwsh -NoProfile -File scripts/qa/verify-change.ps1 -BaseRef HEAD~1 -TargetRef HE
 
 **三段输出内容：**
 1. **受影响的集成测试类**：根据 `git diff BaseRef..TargetRef` 精准映射至对应上游模块测试（含 `TargetRef` 独有的分支加固测试，通过 `git ls-tree` 自动发现并导出）与 QA 回归套件（自动排除阶段 2 已跑的新增/改动用例，避免重复运行），在真实 MariaDB 3307 上以 `-Workers 2` LPT 均衡并行执行。
-2. **新增/改动测试与复现证明**：运行本提交新增/修改的单元与集成测试；加 `-ProveNewTestsFailOnBase` 可在 `BaseRef` 上反向证明新用例修复前必败——默认严格要求**纯断言失败**（`!ParseError && Total > 0 && ExitCode != 0 && Failed > 0 && Errors == 0`，并显式记录 `ErrorsOnlyOnBase`，防止缺少类/引导崩溃被误算作有效复现；仅当未修复缺陷本身表现为未捕获异常时才可配合 `-AllowUnfixedError -ExpectedErrorPattern <regex>` 放行）；传 `-ReproTestPath` 且 `TargetRef != HEAD` 时若文件存在于 `TargetRef` 则自动从 `TargetRef` 导出，单元测试复现均在隔离 `$unitWorkDir` 中执行以确保 CWD 相对路径 `application/Espo/Resources/` JSON 元数据与目标 ref 严格一致；传 `-ReproBugIds`（或文件命中 `BUG-01..50` 自动触发）可在真实 MariaDB 对比 `BaseRef -> TargetRef` 状态跃迁（`REPRODUCED -> FIXED` 即 `FIXED_VERIFIED`，`FIXED -> REPRODUCED` 即 `REGRESSED`）。
+2. **新增/改动测试与复现证明**：运行本提交新增/修改的单元与集成测试；加 `-ProveNewTestsFailOnBase` 可在 `BaseRef` 上反向证明新用例修复前必败——默认严格要求**纯断言失败且零跳过**（`!ParseError && Total > 0 && ExitCode != 0 && Failed > 0 && Errors == 0 && Skipped == 0`，并显式记录 `ErrorsOnlyOnBase`，防止缺少类/引导崩溃或跳过用例被误算作有效复现；仅当未修复缺陷本身表现为未捕获异常时才可配合 `-AllowUnfixedError -ExpectedErrorPattern <regex>` 放行）；传 `-ReproTestPath` 且 `TargetRef != HEAD` 时若文件存在于 `TargetRef` 则自动从 `TargetRef` 导出，单元测试复现均在隔离 `$unitWorkDir` 中执行以确保 CWD 相对路径 `application/Espo/Resources/` JSON 元数据与目标 ref 严格一致；传 `-ReproBugIds`（或文件命中 `BUG-01..50` 自动触发）可在真实 MariaDB 对比 `BaseRef -> TargetRef` 状态跃迁（`REPRODUCED -> FIXED` 即 `FIXED_VERIFIED`，`FIXED -> REPRODUCED` 即 `REGRESSED`）。
 3. **现有全量单元测试（`tests/unit`）**：在隔离目录中运行目标提交（`TargetRef`）的全部现有单元测试（`ai-lab/qa` 基线 `HEAD` 含 `1,848` 个用例；随不同分支/提交增减，如下方 `hardening` 提交含 `1,878` 个用例；耗时 ~2s），确保无回归。
 
 **构建清单（`.qa-build-meta.json`）与异常中断自恢复：**

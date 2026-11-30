@@ -2403,6 +2403,8 @@ try {
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"expectedErrorPattern":"PDOException","testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"durationSec":0.1,"expectedFailure":true,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1,"signature":"CaseA:PASS"}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $allowErrValidProofJson -Encoding UTF8
         $unfixedSkippedProofJson = Join-Path $t23Dir 'proof-unfixed-skipped.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":2,"passed":0,"failed":1,"errors":0,"skipped":1,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":2,"passed":2,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $unfixedSkippedProofJson -Encoding UTF8
+        $mixedRunsProofJson = Join-Path $t23Dir 'proof-mixed-runs.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":2,"fixed":{"runs":[{"run":1,"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1},{"run":2,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $mixedRunsProofJson -Encoding UTF8
         $validProofJson = Join-Path $t23Dir 'proof-valid.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $validProofJson -Encoding UTF8
 
@@ -2456,6 +2458,7 @@ try {
         $mdProofUnfixedExpFailFalse = Join-Path $t23Dir 'out-proof-unfixed-expfail-false.md'
         $mdProofAllowErrValid = Join-Path $t23Dir 'out-proof-allow-err-valid.md'
         $mdProofUnfixedSkipped = Join-Path $t23Dir 'out-proof-unfixed-skipped.md'
+        $mdProofMixedRuns = Join-Path $t23Dir 'out-proof-mixed-runs.md'
         $mdProofValid = Join-Path $t23Dir 'out-proof-valid.md'
         $mdSkip = Join-Path $t23Dir 'out-skip.md'
         $mdOverrideSkipPass = Join-Path $t23Dir 'out-override-skip-pass.md'
@@ -2518,6 +2521,7 @@ try {
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($unfixedExpFailFalseProofJson) -OutputPath $mdProofUnfixedExpFailFalse | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($allowErrValidProofJson) -OutputPath $mdProofAllowErrValid | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($unfixedSkippedProofJson) -OutputPath $mdProofUnfixedSkipped | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($mixedRunsProofJson) -OutputPath $mdProofMixedRuns | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($validProofJson) -OutputPath $mdProofValid | Out-Null
         & $genReportPath -JunitFiles @($skipXml) -OutputPath $mdSkip | Out-Null
         & $genReportPath -JunitFiles @($skipXml) -OutputPath $mdOverrideSkipPass -OverallStatusOverride 'PASS' | Out-Null
@@ -2584,7 +2588,9 @@ try {
         $tProofNonDet = Get-Content -LiteralPath $mdProofNonDet -Raw
         $cProofNonDet = ($tProofNonDet -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofNonDet -match '\(\*\*FAILED\*\*\)')
         $tProofBadRun = Get-Content -LiteralPath $mdProofBadRun -Raw
-        $cProofBadRun = ($tProofBadRun -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofBadRun -match '\(\*\*FAILED\*\*\)')
+        $cProofBadRun = ($tProofBadRun -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
+            -and ($tProofBadRun -match '\(\*\*FAILED\*\*\)') `
+            -and ($tProofBadRun -match '\*\*All Passed\*\*:\s*NO')
         $tProofPassedNeTotal = Get-Content -LiteralPath $mdProofPassedNeTotal -Raw
         $cProofPassedNeTotal = ($tProofPassedNeTotal -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofPassedNeTotal -match '\(\*\*FAILED\*\*\)')
         $tProofStrFalse = Get-Content -LiteralPath $mdProofStrFalse -Raw
@@ -2594,11 +2600,16 @@ try {
         $tProofAllPassedFalse = Get-Content -LiteralPath $mdProofAllPassedFalse -Raw
         $cProofAllPassedFalse = ($tProofAllPassedFalse -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofAllPassedFalse -match '\(\*\*FAILED\*\*\)')
         $tProofErrOnly = Get-Content -LiteralPath $mdProofErrOnly -Raw
-        $cProofErrOnly = ($tProofErrOnly -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofErrOnly -match '\(\*\*FAILED\*\*\)')
+        $cProofErrOnly = ($tProofErrOnly -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
+            -and ($tProofErrOnly -match '\(\*\*FAILED\*\*\)') `
+            -and ($tProofErrOnly -notmatch 'YES \(Failed as expected\)')
         $tProofParityMismatch = Get-Content -LiteralPath $mdProofParityMismatch -Raw
         $cProofParityMismatch = ($tProofParityMismatch -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofParityMismatch -match '\(\*\*FAILED\*\*\)')
         $tProofRepeatShort = Get-Content -LiteralPath $mdProofRepeatShort -Raw
-        $cProofRepeatShort = ($tProofRepeatShort -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofRepeatShort -match '\(\*\*FAILED\*\*\)')
+        $cProofRepeatShort = ($tProofRepeatShort -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
+            -and ($tProofRepeatShort -match '\(\*\*FAILED\*\*\)') `
+            -and ($tProofRepeatShort -match '\*\*All Passed\*\*:\s*NO') `
+            -and ($tProofRepeatShort -match '\*\*Deterministic Across Runs\*\*:\s*NO')
         $tProofParseErr = Get-Content -LiteralPath $mdProofParseErr -Raw
         $cProofParseErr = ($tProofParseErr -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofParseErr -match '\(\*\*FAILED\*\*\)')
         $tProofBadDur = Get-Content -LiteralPath $mdProofBadDur -Raw
@@ -2616,7 +2627,9 @@ try {
         $tProofRepeatExcess = Get-Content -LiteralPath $mdProofRepeatExcess -Raw
         $cProofRepeatExcess = ($tProofRepeatExcess -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofRepeatExcess -match '\(\*\*FAILED\*\*\)')
         $tProofSigMismatch = Get-Content -LiteralPath $mdProofSigMismatch -Raw
-        $cProofSigMismatch = ($tProofSigMismatch -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofSigMismatch -match '\(\*\*FAILED\*\*\)')
+        $cProofSigMismatch = ($tProofSigMismatch -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
+            -and ($tProofSigMismatch -match '\(\*\*FAILED\*\*\)') `
+            -and ($tProofSigMismatch -match '\*\*Deterministic Across Runs\*\*:\s*NO')
         $tProofAllowErrNoPat = Get-Content -LiteralPath $mdProofAllowErrNoPat -Raw
         $cProofAllowErrNoPat = ($tProofAllowErrNoPat -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofAllowErrNoPat -match '\(\*\*FAILED\*\*\)')
         $tProofUnfixedExpFailFalse = Get-Content -LiteralPath $mdProofUnfixedExpFailFalse -Raw
@@ -2627,11 +2640,19 @@ try {
         $tProofUnfixedSkipped = Get-Content -LiteralPath $mdProofUnfixedSkipped -Raw
         $cProofUnfixedSkipped = ($tProofUnfixedSkipped -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
             -and ($tProofUnfixedSkipped -match '\(\*\*FAILED\*\*\)') `
-            -and ($tProofUnfixedSkipped -match '(?s)Unfixed Version Result.*?\|\s*Errors\s*\|\s*Skipped\s*\|\s*Duration.*?\|\s*1\s*\|\s*2\s*\|\s*0\s*\|\s*1\s*\|\s*0\s*\|\s*1\s*\|.*?Fixed Version')
+            -and ($tProofUnfixedSkipped -notmatch 'YES \(Failed as expected\)') `
+            -and ($tProofUnfixedSkipped -match '(?s)Unfixed Version Result.*?\|\s*Errors\s*\|\s*Skipped\s*\|\s*Duration.*?\|\s*1\s*\|\s*2\s*\|\s*0\s*\|\s*1\s*\|\s*0\s*\|\s*1\s*\|\s*0\.100\s*\|\s*NO\b.*?Fixed Version')
+        $tProofMixedRuns = Get-Content -LiteralPath $mdProofMixedRuns -Raw
+        $cProofMixedRuns = ($tProofMixedRuns -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
+            -and ($tProofMixedRuns -match '\(\*\*FAILED\*\*\)') `
+            -and ($tProofMixedRuns -match '\*\*All Passed\*\*:\s*NO') `
+            -and ($tProofMixedRuns -match '\*\*Deterministic Across Runs\*\*:\s*NO')
         $tProofValid = Get-Content -LiteralPath $mdProofValid -Raw
         $cProofValid = ($tProofValid -match 'Overall Status\s*\|\s*\*\*PASS\*\*') `
             -and ($tProofValid -match '\(\*\*VERIFIED\*\*\)') `
-            -and ($tProofValid -match '(?s)Unfixed Version Result.*?\|\s*Errors\s*\|\s*Skipped\s*\|\s*Duration.*?\|\s*1\s*\|\s*1\s*\|\s*0\s*\|\s*1\s*\|\s*0\s*\|\s*0\s*\|.*?Fixed Version')
+            -and ($tProofValid -match '(?s)Unfixed Version Result.*?\|\s*Errors\s*\|\s*Skipped\s*\|\s*Duration.*?\|\s*1\s*\|\s*1\s*\|\s*0\s*\|\s*1\s*\|\s*0\s*\|\s*0\s*\|\s*0\.100\s*\|\s*YES \(Failed as expected\)\s*\|.*?Fixed Version') `
+            -and ($tProofValid -match '\*\*All Passed\*\*:\s*YES') `
+            -and ($tProofValid -match '\*\*Deterministic Across Runs\*\*:\s*YES')
         $skipText = Get-Content -LiteralPath $mdSkip -Raw
         $cSkipDetail = ($skipText -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
             -and ($skipText -match '### \[SKIPPED\] `Skip::testSkippedOne`') `
@@ -2657,12 +2678,12 @@ try {
         $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeStrFalseInst -and $cSmokeStrFalseOk -and $cSmokeStatusMismatch -and $cSmokeBodyErr -and $cSmokeObjProbes -and $cSmokeMissFields -and $cSmokeValidPass `
             -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull `
             -and $cProofEmptyRuns -and $cProofObjRuns -and $cProofUnfixedNoFail -and $cProofNonDet -and $cProofBadRun -and $cProofPassedNeTotal -and $cProofStrFalse -and $cProofStrFalseActualFailed -and $cProofStrFalseAllPassed -and $cProofStrFalseDet -and $cProofNullExit -and $cProofAllPassedFalse `
-            -and $cProofErrOnly -and $cProofParityMismatch -and $cProofRepeatShort -and $cProofRepeatExcess -and $cProofSigMismatch -and $cProofAllowErrNoPat -and $cProofUnfixedExpFailFalse -and $cProofUnfixedSkipped -and $vrEmitsSignature23 -and $cProofParseErr -and $cProofBadDur -and $cProofBadRunId -and $cProofBadRunDur -and $cProofDupRunId -and $cProofBadSum -and $cProofUnfixedUnaccounted -and $cProofAllowErrValid -and $cProofValid -and $cSkipDetail -and $cOverrideDowngradeOnly
+            -and $cProofErrOnly -and $cProofParityMismatch -and $cProofRepeatShort -and $cProofRepeatExcess -and $cProofSigMismatch -and $cProofAllowErrNoPat -and $cProofUnfixedExpFailFalse -and $cProofUnfixedSkipped -and $cProofMixedRuns -and $vrEmitsSignature23 -and $cProofParseErr -and $cProofBadDur -and $cProofBadRunId -and $cProofBadRunDur -and $cProofDupRunId -and $cProofBadSum -and $cProofUnfixedUnaccounted -and $cProofAllowErrValid -and $cProofValid -and $cSkipDetail -and $cOverrideDowngradeOnly
         Add-HarnessTestResult `
             -Id 'T23-W9-4' `
             -Name 'generate-report.ps1 rejects empty suites, bad/partial/contradictory smoke/proof JSON, downgrade-only allowlisted override & skipped details' `
             -Passed $ok `
-            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,statusMismatch=$cSmokeStatusMismatch,bodyErr=$cSmokeBodyErr,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,objRuns=$cProofObjRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strActualFail=$cProofStrFalseActualFailed,strAllPass=$cProofStrFalseAllPassed,strDet=$cProofStrFalseDet,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,repExcess=$cProofRepeatExcess,sigMis=$cProofSigMismatch,allowNoPat=$cProofAllowErrNoPat,expFailFalse=$cProofUnfixedExpFailFalse,unfixSkip=$cProofUnfixedSkipped,vrSig=$vrEmitsSignature23,parseErr=$cProofParseErr,badDur=$cProofBadDur,badRunId=$cProofBadRunId,badRunDur=$cProofBadRunDur,dupRunId=$cProofDupRunId,badSum=$cProofBadSum,unacc=$cProofUnfixedUnaccounted,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail, ovDowngrade(skip=$cOvSkipPass,proofFail=$cOvProofFailPass,empty=$cOvEmptyPass,downFail=$cOvDowngradeFail,warnNorm=$cOvWarnNorm,invOkThrew=$ovInvalidOkThrew,invInjThrew=$ovInvalidInjectThrew,vrNoPass=$vrNoPassOverride23)"
+            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,statusMismatch=$cSmokeStatusMismatch,bodyErr=$cSmokeBodyErr,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,objRuns=$cProofObjRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strActualFail=$cProofStrFalseActualFailed,strAllPass=$cProofStrFalseAllPassed,strDet=$cProofStrFalseDet,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,repExcess=$cProofRepeatExcess,sigMis=$cProofSigMismatch,allowNoPat=$cProofAllowErrNoPat,expFailFalse=$cProofUnfixedExpFailFalse,unfixSkip=$cProofUnfixedSkipped,mixedRuns=$cProofMixedRuns,vrSig=$vrEmitsSignature23,parseErr=$cProofParseErr,badDur=$cProofBadDur,badRunId=$cProofBadRunId,badRunDur=$cProofBadRunDur,dupRunId=$cProofDupRunId,badSum=$cProofBadSum,unacc=$cProofUnfixedUnaccounted,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail, ovDowngrade(skip=$cOvSkipPass,proofFail=$cOvProofFailPass,empty=$cOvEmptyPass,downFail=$cOvDowngradeFail,warnNorm=$cOvWarnNorm,invOkThrew=$ovInvalidOkThrew,invInjThrew=$ovInvalidInjectThrew,vrNoPass=$vrNoPassOverride23)"
     }
     finally {
         Remove-Item -LiteralPath $t23Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -5277,6 +5298,10 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
         -and ($winDoc36 -match 'session_unset') -and ($winDoc36 -match 'session_cache_limiter') -and ($winDoc36 -match 'session_cache_expire') `
         -and ($qaDoc36 -match 'espocrm-qa-install-smoke\[-<HttpPort>\]-p<PID>-<runId>') `
         -and ($winDoc36 -match 'espocrm-qa-install-smoke\[-<HttpPort>\]-p<PID>-<runId>') `
+        -and ($qaDoc36 -match 'espocrm-qa-http-smoke\[-<HttpPort>\]-p<PID>-<runId>') `
+        -and ($winDoc36 -match 'espocrm-qa-http-smoke\[-<HttpPort>\]-p<PID>-<runId>') `
+        -and ($qaDoc36 -match 'Get-QaOverlayPathspecs') `
+        -and ($qaDoc36 -match 'Errors == 0 && Skipped == 0') `
         -and ($winDoc36 -match '--bootstrap')
     $docsContractOk36 = $docsNoStalePriv36 -and $docsNoStaleCfgBackup36 -and $docsHarnessCountOk36 -and $docsExt27AndSession36 -and $docsIniAndDbParity36
 
@@ -6001,13 +6026,19 @@ try {
         }
         $rrPortOrderOk38 = ($null -ne $rrPortCheckOffset38) -and ($null -ne $rrInstallResetOffset38) -and ($null -ne $rrSmokeMirrorOffset38) `
             -and ($rrPortCheckOffset38 -lt $rrInstallResetOffset38) -and ($rrPortCheckOffset38 -lt $rrSmokeMirrorOffset38)
-        # W27-1: run-regression.ps1 must isolate $smokeDir per PID + runId (not bare $defaults.InstallSmokeDir)
+        # W27-1 + AUDIT-02: BOTH run-regression.ps1 AND http-smoke.ps1 must isolate $smokeDir per PID + runId
         $rrSmokeAssign38 = @($rrAst38.FindAll({
             param($n)
             $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$smokeDir'
         }, $true))
         $rrSmokeIsolated38 = ($rrSmokeAssign38.Count -ge 1) -and (@($rrSmokeAssign38 | Where-Object { $_.Right.Extent.Text -match '\$PID' -and $_.Right.Extent.Text -match '\$runId' }).Count -ge 1)
-        $rrSmokeHygieneOk38 = $rrPortOrderOk38 -and $rrFinallyCleansSmoke38 -and $rrSmokeIsolated38
+        $hsAst38 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'http-smoke.ps1')
+        $hsSmokeAssign38 = @($hsAst38.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$smokeDir'
+        }, $true))
+        $hsSmokeIsolated38 = ($hsSmokeAssign38.Count -ge 1) -and (@($hsSmokeAssign38 | Where-Object { $_.Right.Extent.Text -match '\$PID' -and $_.Right.Extent.Text -match '\$runId' }).Count -ge 1)
+        $rrSmokeHygieneOk38 = $rrPortOrderOk38 -and $rrFinallyCleansSmoke38 -and $rrSmokeIsolated38 -and $hsSmokeIsolated38
 
         # W27-2: Shared Get-QaOverlayPathspecs + Test-QaOverlayPath across all 4 scripts & fail-closed Get-QaRepoBuildFingerprint
         $hasOverlaySpecFn38 = ($null -ne (Get-Command -Name 'Get-QaOverlayPathspecs' -ErrorAction SilentlyContinue)) -and ($null -ne (Get-Command -Name 'Test-QaOverlayPath' -ErrorAction SilentlyContinue))
@@ -6081,6 +6112,13 @@ try {
         [System.IO.File]::WriteAllBytes((Join-Path $corruptGitDir38 '.git\index'), [byte[]]@(0xFF, 0x00, 0xDE, 0xAD, 0xBE, 0xEF))
         $fpStatusFail38 = Get-QaRepoBuildFingerprint -RepoRoot $corruptGitDir38
         $staleOnGitFail38 = Test-QaBuildPackageStale -RepoRootPath $corruptGitDir38 -PackageDirPath $fpPkg38
+        $dirtyOverlayThrew38 = $false
+        try {
+            $null = Get-QaDirtyOverlayPaths -RepoRoot $corruptGitDir38
+        }
+        catch {
+            $dirtyOverlayThrew38 = $true
+        }
 
         # Also test Format-QaOverlayExportedFile with leading './.htaccess' strips # {#dev}...{/dev} cleanly
         $htFmtFile38 = Join-Path $t38PkgTmp 'fmt-htaccess'
@@ -6113,7 +6151,7 @@ try {
         }
 
         $fpFailClosedOk38 = $fpGood38.GitAvailable -and (-not $staleBefore38) -and $staleAfterHtMtime38 `
-            -and (-not [bool]$fpStatusFail38.GitAvailable) -and $staleOnGitFail38 -and $htFmtOk38 -and $vcSyncOvlOk38
+            -and (-not [bool]$fpStatusFail38.GitAvailable) -and $staleOnGitFail38 -and $dirtyOverlayThrew38 -and $htFmtOk38 -and $vcSyncOvlOk38
 
         $overlayWiredAll38 = $true
         foreach ($ovScript in @('common.ps1', 'verify-change.ps1', 'run-live-repros.ps1', 'verify-repro.ps1')) {
@@ -6126,7 +6164,7 @@ try {
         }
 
         $pkgRtOk38 = $missingDirThrew38 -and $eachFileMissThrew38 -and $overlayThrew38 -and $overlayStrThrew38 -and $corruptMetaThrew38 -and $missingMetaThrew38 -and $w25MetaFailClosedOk38 -and $vcOverlayMarkedOk38 -and $producersWired38 -and $validPkgPassed38 -and $rrSmokeHygieneOk38 -and $overlaySpecOk38 -and $fpFailClosedOk38 -and $overlayWiredAll38
-        $pkgRtDetail38 = "missDir=$missingDirThrew38,miss5=$eachFileMissThrew38,ovl=$overlayThrew38,ovlStr=$overlayStrThrew38,corrupt=$corruptMetaThrew38,missMeta=$missingMetaThrew38,strictMeta=$w25MetaFailClosedOk38,vcOvl=$vcOverlayMarkedOk38,prodWired=$producersWired38,rrSmoke=$rrSmokeHygieneOk38(ord=$rrPortOrderOk38,fin=$rrFinallyCleansSmoke38,iso=$rrSmokeIsolated38),ovlSpec=$overlaySpecOk38,fpFailClosed=$fpFailClosedOk38,ovlWired=$overlayWiredAll38,valid=$validPkgPassed38"
+        $pkgRtDetail38 = "missDir=$missingDirThrew38,miss5=$eachFileMissThrew38,ovl=$overlayThrew38,ovlStr=$overlayStrThrew38,corrupt=$corruptMetaThrew38,missMeta=$missingMetaThrew38,strictMeta=$w25MetaFailClosedOk38,vcOvl=$vcOverlayMarkedOk38,prodWired=$producersWired38,rrSmoke=$rrSmokeHygieneOk38(ord=$rrPortOrderOk38,fin=$rrFinallyCleansSmoke38,rrIso=$rrSmokeIsolated38,hsIso=$hsSmokeIsolated38),ovlSpec=$overlaySpecOk38,fpFailClosed=$fpFailClosedOk38(dirtyThrow=$dirtyOverlayThrew38),ovlWired=$overlayWiredAll38,valid=$validPkgPassed38"
     }
     finally {
         Remove-Item -LiteralPath $t38PkgTmp -Recurse -Force -ErrorAction SilentlyContinue

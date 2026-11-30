@@ -32,15 +32,24 @@ namespace tests\integration\Espo\QaRegression;
 use __PHP_Incomplete_Class;
 use DateTimeImmutable;
 use Espo\Core\Acl\Table;
+use Espo\Core\Api\AuthBuilderFactory;
+use Espo\Core\Api\Method;
+use Espo\Core\Authentication\Authentication;
+use Espo\Core\Authentication\Oidc\PkceUtil;
+use Espo\Core\Binding\Binder;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Field\Date;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
-use Espo\Core\Job\Job\Data as JobData;
+use Espo\Core\Job\Job\Status as JobStatus;
+use Espo\Core\Job\JobRunner;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
 use Espo\Core\Portal\Acl\Table as PortalTable;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Select\Where\Item\Type as WhereType;
+use Espo\Core\Session\Session;
+use Espo\Core\Utils\Json;
 use Espo\Entities\Attachment;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\Export as ExportEntity;
@@ -62,7 +71,14 @@ use Espo\Tools\Export\ServiceParams as ExportServiceParams;
 use Espo\Tools\Import\Import;
 use Espo\Tools\Import\Params as ImportParams;
 use Espo\Tools\Import\Service as ImportService;
+use Espo\Tools\OAuthServer\ClientType;
+use Espo\Tools\OAuthServer\Entities\Client as OAuthClient;
+use Espo\Tools\OAuthServer\Entities\ClientSecret as OAuthClientSecret;
+use Espo\Tools\OAuthServer\EntryPoints\Authorize as OAuthAuthorize;
+use Espo\Tools\OAuthServer\EntryPoints\AuthorizeComplete as OAuthAuthorizeComplete;
+use Espo\Tools\OAuthServer\EntryPoints\Token as OAuthToken;
 use RuntimeException;
+use stdClass;
 use TypeError;
 use tests\integration\Core\BaseTestCase;
 
@@ -1304,7 +1320,8 @@ class ImportExportRegressionTest extends BaseTestCase
             'Denied cross-user subscribeToNotificationOnSuccess() must leave notify_on_finish = 0.'
         );
 
-        // 3. Owner subscribes, then real Export\Jobs\Process::run() executes as system enforcing owner ACL & field ACL.
+        // 3. Owner subscribes, then real JobRunner::runThrowingException($queuedJob) executes the persisted Job row
+        // end-to-end as system, enforcing owner ACL & field ACL and transitioning Job -> Success.
         $this->authenticate('export-idle-owner-a');
         $ownerSvcA2 = $this->getInjectableFactory()->create(ExportService::class);
         $pendingStatus = $ownerSvcA2->getStatusData($exportId);
@@ -1314,10 +1331,14 @@ class ImportExportRegressionTest extends BaseTestCase
         $ownerSvcA2->subscribeToNotificationOnSuccess($exportId);
 
         $this->authenticate();
-        $jobData = JobData::create()
-            ->withTargetId($exportId)
-            ->withTargetType(ExportEntity::ENTITY_TYPE);
-        $this->getInjectableFactory()->create(ExportProcessJob::class)->run($jobData);
+        $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($queuedJob);
+
+        $reloadedQueuedJob = $this->getEntityManager()
+            ->getRDBRepositoryByClass(JobEntity::class)
+            ->getById($queuedJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $reloadedQueuedJob);
+        $this->assertSame(JobStatus::SUCCESS, $reloadedQueuedJob->getStatus());
+        $this->assertNotNull($reloadedQueuedJob->get('executedAt'));
 
         $this->authenticate('export-idle-owner-a');
         $completedStatus = $this->getInjectableFactory()->create(ExportService::class)->getStatusData($exportId);
@@ -1351,6 +1372,354 @@ class ImportExportRegressionTest extends BaseTestCase
             ])
             ->count();
         $this->assertSame(1, $finishNotifCount, 'Idle export with notifyOnFinish must notify the owner with attachment URL.');
+
+        // 3b. Real OAuth2 Bearer PARAM_USER_SCOPES persistence & enforcement via JobRunner + STATUS_FAILED failure path.
+        $this->authenticate();
+        $oauthRedirectUri = 'http://localhost/qa-export-oauth/callback';
+        $oauthClient = $this->getEntityManager()->getRDBRepositoryByClass(OAuthClient::class)->getNew();
+        $oauthClient
+            ->setName('QA Idle Export Scoped Client')
+            ->setScopes([Task::ENTITY_TYPE])
+            ->setClientType(ClientType::Confidential)
+            ->setRedirectUris([$oauthRedirectUri])
+            ->setActive();
+        $this->getEntityManager()->saveEntity($oauthClient);
+        $oauthClientId = $oauthClient->getIdentifier();
+        $this->assertIsString($oauthClientId);
+
+        $oauthSecret = $this->getEntityManager()->getRDBRepositoryByClass(OAuthClientSecret::class)->getNew();
+        $oauthSecret
+            ->setClient($oauthClient)
+            ->setExpirationDate(Date::createToday()->addYears(1));
+        $this->getEntityManager()->saveEntity($oauthSecret);
+        $oauthSecretVal = $oauthSecret->getValue();
+        $this->assertNotSame('', $oauthSecretVal);
+
+        $oauthSession = new class () implements Session {
+            /** @var array<string, mixed> */
+            private array $store = [];
+
+            public function start(): void {}
+
+            public function isStarted(): bool
+            {
+                return true;
+            }
+
+            public function commit(): void {}
+
+            public function destroy(): void
+            {
+                $this->store = [];
+            }
+
+            public function get(string $key): mixed
+            {
+                return $this->store[$key] ?? null;
+            }
+
+            public function set(string $key, mixed $value): self
+            {
+                $this->store[$key] = $value;
+
+                return $this;
+            }
+
+            public function clear(string $key): void
+            {
+                unset($this->store[$key]);
+            }
+
+            public function clearAll(): void
+            {
+                $this->store = [];
+            }
+
+            public function has(string $key): bool
+            {
+                return array_key_exists($key, $this->store);
+            }
+
+            public function countKeys(): int
+            {
+                return count($this->store);
+            }
+        };
+        $bindOAuthSession = $this->prepareBinding(static function (Binder $binder) use ($oauthSession): void {
+            $binder->bindInstance(Session::class, $oauthSession);
+        });
+
+        $pkceVerifier = PkceUtil::generateCodeVerifier();
+        $pkceChallenge = PkceUtil::hashAndEncodeCodeVerifier($pkceVerifier);
+
+        $this->reCreateApplication(reuse: false, noUser: true, binding: $bindOAuthSession);
+        $oauthAuthResp = $this->createResponse();
+        $this->getInjectableFactory()->create(OAuthAuthorize::class)->run(
+            $this->createRequest(
+                method: Method::GET,
+                queryParams: [
+                    'response_type' => 'code',
+                    'client_id' => $oauthClientId,
+                    'redirect_uri' => $oauthRedirectUri,
+                    'scope' => Task::ENTITY_TYPE,
+                    'state' => 'qa-idle-export-oauth',
+                    'code_challenge' => $pkceChallenge,
+                    'code_challenge_method' => 'S256',
+                ],
+                resourcePath: '/oauth/authorize',
+            ),
+            $oauthAuthResp,
+        );
+        $this->assertSame(200, $oauthAuthResp->getStatusCode());
+        $this->assertSame(1, $oauthSession->countKeys());
+
+        $this->auth('export-idle-owner-a');
+        $this->reCreateApplication(reuse: false, binding: $bindOAuthSession);
+        $oauthCompleteResp = $this->createResponse();
+        $this->getInjectableFactory()->create(OAuthAuthorizeComplete::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'clientId' => $oauthClientId,
+                    'approved' => 'true',
+                    'scopes' => Task::ENTITY_TYPE,
+                ]),
+                resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+            ),
+            $oauthCompleteResp,
+        );
+        $this->assertSame(302, $oauthCompleteResp->getStatusCode());
+        $this->assertSame(0, $oauthSession->countKeys());
+        $oauthLoc = $oauthCompleteResp->getHeader('Location');
+        $this->assertIsString($oauthLoc);
+        $oauthQuery = [];
+        parse_str((string) parse_url($oauthLoc, PHP_URL_QUERY), $oauthQuery);
+        $oauthCode = $oauthQuery['code'] ?? null;
+        $this->assertIsString($oauthCode);
+        $this->assertNotSame('', $oauthCode);
+
+        $this->auth(null);
+        $this->reCreateApplication(reuse: false);
+        $oauthTokenResp = $this->createResponse();
+        $this->getInjectableFactory()->create(OAuthToken::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'grant_type' => 'authorization_code',
+                    'code' => $oauthCode,
+                    'client_id' => $oauthClientId,
+                    'client_secret' => $oauthSecretVal,
+                    'redirect_uri' => $oauthRedirectUri,
+                    'code_verifier' => $pkceVerifier,
+                ]),
+                resourcePath: '/oauth/token',
+            ),
+            $oauthTokenResp,
+        );
+        $this->assertSame(200, $oauthTokenResp->getStatusCode());
+        $oauthTokenBody = Json::decode((string) $oauthTokenResp->getBody());
+        $this->assertInstanceOf(stdClass::class, $oauthTokenBody);
+        $oauthAccessToken = $oauthTokenBody->access_token ?? null;
+        $this->assertIsString($oauthAccessToken);
+        $this->assertNotSame('', $oauthAccessToken);
+
+        $this->auth(null);
+        $this->reCreateApplication(reuse: false, noUser: true);
+        $bearerAuth = $this->getInjectableFactory()
+            ->create(AuthBuilderFactory::class)
+            ->create()
+            ->setAuthentication($this->getInjectableFactory()->create(Authentication::class))
+            ->setAuthRequired(true)
+            ->build();
+        $bearerRes = $bearerAuth->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $oauthAccessToken],
+            ),
+            $this->createResponse(),
+        );
+        $this->assertTrue($bearerRes->isResolved(), 'Real OAuth2 Bearer token must authenticate owner A.');
+
+        $scopedIdleRes = $this->getInjectableFactory()->create(ExportService::class)->process(
+            ExportParams::create(Task::ENTITY_TYPE)
+                ->withFormat('csv')
+                ->withFieldList([Field::NAME]),
+            ExportServiceParams::create()->withIsIdle(true),
+        );
+        $scopedExportId = $scopedIdleRes->getId();
+        $this->assertIsString($scopedExportId);
+
+        $this->auth(null);
+        $this->reCreateApplication(reuse: false);
+        $scopedJob = $this->getEntityManager()
+            ->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'targetId' => $scopedExportId,
+                'targetType' => ExportEntity::ENTITY_TYPE,
+                'className' => ExportProcessJob::class,
+            ])
+            ->findOne();
+        $this->assertInstanceOf(JobEntity::class, $scopedJob);
+        $scopedJobData = $scopedJob->getData();
+        $this->assertSame(
+            [Task::ENTITY_TYPE],
+            $scopedJobData->{ExportProcessJob::PARAM_USER_SCOPES} ?? null,
+            'Export\Service::schedule() must persist OAuth PARAM_USER_SCOPES into Job.data.'
+        );
+
+        // Positive control: matching OAuth scope [Task] succeeds through JobRunner, belongs to owner A,
+        // and exports owner A's own Task row.
+        $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($scopedJob);
+        $reloadedScopedJob = $this->getEntityManager()->getRDBRepositoryByClass(JobEntity::class)->getById($scopedJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $reloadedScopedJob);
+        $this->assertSame(JobStatus::SUCCESS, $reloadedScopedJob->getStatus());
+        $reloadedScopedExport = $this->getEntityManager()->getRDBRepositoryByClass(ExportEntity::class)->getById($scopedExportId);
+        $this->assertInstanceOf(ExportEntity::class, $reloadedScopedExport);
+        $this->assertSame($ownerA->getId(), $reloadedScopedExport->getCreatedBy()->getId());
+        $this->assertSame(ExportEntity::STATUS_SUCCESS, $reloadedScopedExport->getStatus());
+        $scopedAttId = $reloadedScopedExport->getAttachmentId();
+        $this->assertIsString($scopedAttId);
+        $scopedAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($scopedAttId);
+        $this->assertInstanceOf(Attachment::class, $scopedAtt);
+        $this->assertSame(
+            [
+                [Field::NAME],
+                ['Idle Export Own Task'],
+            ],
+            $this->parseCsv($this->getFileStorageManager()->getContents($scopedAtt)),
+            'Positive control: OAuth scope [Task] must export owner A own Task via JobRunner.'
+        );
+
+        // Anti-escalation control: Job.data with PARAM_USER_SCOPES = [Account] (excluding Task)
+        // MUST be applied by Export\Jobs\Process::getUser() so SelectBuilder::withStrictAccessControl()
+        // denies Task rows (exporting 0 data rows instead of leaking owner A's Task).
+        $this->auth('export-idle-owner-a');
+        $this->reCreateApplication(reuse: false);
+        $narrowSvc = $this->getInjectableFactory()->create(ExportService::class);
+        $narrowRes = $narrowSvc->process(
+            ExportParams::create(Task::ENTITY_TYPE)
+                ->withFormat('csv')
+                ->withFieldList([Field::NAME]),
+            ExportServiceParams::create()->withIsIdle(true),
+        );
+        $narrowExportId = $narrowRes->getId();
+        $this->assertIsString($narrowExportId);
+
+        $this->auth(null);
+        $this->reCreateApplication(reuse: false);
+        $narrowJob = $this->getEntityManager()
+            ->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'targetId' => $narrowExportId,
+                'targetType' => ExportEntity::ENTITY_TYPE,
+                'className' => ExportProcessJob::class,
+            ])
+            ->findOne();
+        $this->assertInstanceOf(JobEntity::class, $narrowJob);
+        $narrowJob->set('data', (object) [ExportProcessJob::PARAM_USER_SCOPES => [Account::ENTITY_TYPE]]);
+        $this->getEntityManager()->saveEntity($narrowJob);
+
+        $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($narrowJob);
+        $reloadedNarrowExport = $this->getEntityManager()->getRDBRepositoryByClass(ExportEntity::class)->getById($narrowExportId);
+        $this->assertInstanceOf(ExportEntity::class, $reloadedNarrowExport);
+        $this->assertSame($ownerA->getId(), $reloadedNarrowExport->getCreatedBy()->getId());
+        $narrowAttId = $reloadedNarrowExport->getAttachmentId();
+        $this->assertIsString($narrowAttId);
+        $narrowAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($narrowAttId);
+        $this->assertInstanceOf(Attachment::class, $narrowAtt);
+        $narrowCsv = $this->getFileStorageManager()->getContents($narrowAtt);
+        $this->assertSame(
+            [[Field::NAME]],
+            $this->parseCsv($narrowCsv),
+            'Job.data PARAM_USER_SCOPES=[Account] must enforce OAuth scope filtering in Export\\Jobs\\Process::getUser() and export 0 Task rows.'
+        );
+        $this->assertStringNotContainsString('Idle Export Own Task', $narrowCsv);
+
+        // Failure lifecycle: when Export::run() fails inside JobRunner (e.g., unsupported export format),
+        // Export\Jobs\Process must transition Export.status -> STATUS_FAILED with attachmentId=null,
+        // JobRunner must mark Job -> STATUS_FAILED, and 0 finish notifications must be sent.
+        $this->auth('export-idle-owner-a');
+        $this->reCreateApplication(reuse: false);
+        $failIdleSvc = $this->getInjectableFactory()->create(ExportService::class);
+        $failIdleRes = $failIdleSvc->process(
+            ExportParams::create(Task::ENTITY_TYPE)
+                ->withFormat('csv')
+                ->withFieldList([Field::NAME]),
+            ExportServiceParams::create()->withIsIdle(true),
+        );
+        $failExportId = $failIdleRes->getId();
+        $this->assertIsString($failExportId);
+        $failIdleSvc->subscribeToNotificationOnSuccess($failExportId);
+
+        $this->auth(null);
+        $this->reCreateApplication(reuse: false);
+        $notifCountBeforeFailJob = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Notification::class)
+            ->where([
+                'userId' => $ownerA->getId(),
+                'type' => Notification::TYPE_MESSAGE,
+            ])
+            ->count();
+
+        $failExportRow = $this->getEntityManager()->getRDBRepositoryByClass(ExportEntity::class)->getById($failExportId);
+        $this->assertInstanceOf(ExportEntity::class, $failExportRow);
+        $failExportRow->set(
+            'params',
+            base64_encode(serialize(
+                ExportParams::create(Task::ENTITY_TYPE)
+                    ->withFormat('nonexistent_qa_format')
+                    ->withFieldList([Field::NAME])
+            ))
+        );
+        $this->getEntityManager()->saveEntity($failExportRow);
+
+        $failJob = $this->getEntityManager()
+            ->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'targetId' => $failExportId,
+                'targetType' => ExportEntity::ENTITY_TYPE,
+                'className' => ExportProcessJob::class,
+            ])
+            ->findOne();
+        $this->assertInstanceOf(JobEntity::class, $failJob);
+
+        $failJobException = null;
+        try {
+            $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($failJob);
+        } catch (RuntimeException $e) {
+            $failJobException = $e;
+        }
+        $this->assertInstanceOf(
+            RuntimeException::class,
+            $failJobException,
+            'JobRunner executing a failing Export job must propagate RuntimeException.'
+        );
+        $this->assertStringContainsString('Export job error:', $failJobException->getMessage());
+
+        $reloadedFailJob = $this->getEntityManager()->getRDBRepositoryByClass(JobEntity::class)->getById($failJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $reloadedFailJob);
+        $this->assertSame(JobStatus::FAILED, $reloadedFailJob->getStatus());
+
+        $reloadedFailExport = $this->getEntityManager()->getRDBRepositoryByClass(ExportEntity::class)->getById($failExportId);
+        $this->assertInstanceOf(ExportEntity::class, $reloadedFailExport);
+        $this->assertSame($ownerA->getId(), $reloadedFailExport->getCreatedBy()->getId());
+        $this->assertSame(ExportEntity::STATUS_FAILED, $reloadedFailExport->getStatus());
+        $this->assertNull($reloadedFailExport->getAttachmentId(), 'Failed Export must leave attachmentId null.');
+
+        $notifCountAfterFailJob = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Notification::class)
+            ->where([
+                'userId' => $ownerA->getId(),
+                'type' => Notification::TYPE_MESSAGE,
+            ])
+            ->count();
+        $this->assertSame(
+            $notifCountBeforeFailJob,
+            $notifCountAfterFailJob,
+            'Failed Export job must create 0 finish notifications even when notifyOnFinish is enabled.'
+        );
 
         // Cross-user getStatusData() must still deny after completion so attachmentId is never leaked.
         $this->authenticate('export-idle-other-b');

@@ -505,9 +505,11 @@ foreach ($pf in $validProofFiles) {
         $parityPropValid = (-not $proofObj.PSObject.Properties['testCountParity']) -or (& $isStrictTrue $proofObj.testCountParity)
 
         $runsAllGreen = $true
+        $runsDeterministic = $true
         $expectedRunNum = 1
         $anyRunHasSig = @($fObj.runs | Where-Object { $null -ne $_ -and $_.PSObject.Properties['signature'] }).Count -gt 0
         $firstRunSignature = $null
+        $firstRunOutcome = $null
         foreach ($runItem in $fObj.runs) {
             $runNoParseErr = (-not $runItem.PSObject.Properties['parseError']) -or (& $isStrictFalse $runItem.parseError)
             $runSigOk = $true
@@ -523,18 +525,33 @@ foreach ($pf in $validProofFiles) {
                     $runSigOk = $false
                 }
             }
+            $runCountsStrict = (& $isStrictInt $runItem.run) `
+                -and ([int]$runItem.run -eq $expectedRunNum) `
+                -and (& $isStrictInt $runItem.exitCode) `
+                -and (& $isStrictInt $runItem.total) `
+                -and (& $isStrictInt $runItem.passed) `
+                -and (& $isStrictInt $runItem.failed) `
+                -and (& $isStrictInt $runItem.errors) `
+                -and (& $isStrictInt $runItem.skipped)
+            $runOutcomeConsistent = $false
+            if ($runNoParseErr -and $runSigOk -and $runCountsStrict) {
+                $runOutcomeKey = "$([int]$runItem.exitCode)|$([int]$runItem.total)|$([int]$runItem.passed)|$([int]$runItem.failed)|$([int]$runItem.errors)|$([int]$runItem.skipped)"
+                if ($null -eq $firstRunOutcome) {
+                    $firstRunOutcome = $runOutcomeKey
+                    $runOutcomeConsistent = $true
+                }
+                elseif ($runOutcomeKey -ceq $firstRunOutcome) {
+                    $runOutcomeConsistent = $true
+                }
+            }
+            if (-not $runOutcomeConsistent) {
+                $runsDeterministic = $false
+            }
             if (
                 -not $runNoParseErr -or
                 -not $runSigOk -or
-                -not (& $isStrictInt $runItem.run) -or
-                ([int]$runItem.run -ne $expectedRunNum) -or
+                -not $runCountsStrict -or
                 -not (& $isStrictNumber $runItem.durationSec) -or
-                -not (& $isStrictInt $runItem.exitCode) -or
-                -not (& $isStrictInt $runItem.total) -or
-                -not (& $isStrictInt $runItem.passed) -or
-                -not (& $isStrictInt $runItem.failed) -or
-                -not (& $isStrictInt $runItem.errors) -or
-                -not (& $isStrictInt $runItem.skipped) -or
                 ([int]$runItem.exitCode -ne 0) -or
                 ([int]$runItem.failed -ne 0) -or
                 ([int]$runItem.errors -ne 0) -or
@@ -545,21 +562,29 @@ foreach ($pf in $validProofFiles) {
                 ($unfixedCountsValid -and ([int]$runItem.total -ne [int]$uObj.total))
             ) {
                 $runsAllGreen = $false
-                break
             }
             $expectedRunNum++
         }
+        $fixedAllGreen = (& $isStrictTrue $fObj.allPassed) -and $runsAllGreen -and $repeatCountValid
+        $fixedDeterministic = (& $isStrictTrue $fObj.deterministic) -and $runsDeterministic -and $repeatCountValid
         $effectiveVerified = (& $isStrictTrue $proofObj.verified) `
             -and $unfixedValidFail `
             -and $repeatCountValid `
             -and $parityPropValid `
-            -and (& $isStrictTrue $fObj.allPassed) `
-            -and (& $isStrictTrue $fObj.deterministic) `
-            -and $runsAllGreen
+            -and $fixedAllGreen `
+            -and $fixedDeterministic
         if (-not $effectiveVerified) {
             $proofFailed = $true
         }
-        $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $proofObj; EffectiveVerified = $effectiveVerified; Error = '' })
+        $parsedProofEntries.Add([PSCustomObject]@{
+            Path               = $pf
+            Data               = $proofObj
+            EffectiveVerified  = $effectiveVerified
+            UnfixedValidFail   = $unfixedValidFail
+            FixedAllGreen      = $fixedAllGreen
+            FixedDeterministic = $fixedDeterministic
+            Error              = ''
+        })
     }
     catch {
         $proofFailed = $true
@@ -886,9 +911,10 @@ if ($parsedProofEntries.Count -gt 0) {
                 Escape-MdCell ([string]$u.skipped)
             }
             $uDurStr = if (& $isStrictNumber $u.durationSec) { Format-QaSec ([double]$u.durationSec) } else { 'INVALID' }
+            $uExpectMet = if ($pEntry.PSObject.Properties['UnfixedValidFail'] -and [bool]$pEntry.UnfixedValidFail) { 'YES (Failed as expected)' } else { 'NO' }
             $null = $sb.AppendLine(
                 ("| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} |" -f
-                    $u.exitCode, $u.total, $u.passed, $u.failed, $u.errors, $uSkippedDisp, $uDurStr, $(if (& $isStrictTrue $u.actualFailed) { 'YES (Failed as expected)' } else { 'NO' }))
+                    $u.exitCode, $u.total, $u.passed, $u.failed, $u.errors, $uSkippedDisp, $uDurStr, $uExpectMet)
             )
             $uExcerpt = if ($u.PSObject.Properties['outputExcerpt']) { [string]$u.outputExcerpt } else { '' }
             if (-not [string]::IsNullOrWhiteSpace($uExcerpt)) {
@@ -909,8 +935,10 @@ if ($parsedProofEntries.Count -gt 0) {
                 )
             }
             $null = $sb.AppendLine('')
-            $null = $sb.AppendLine("- **All Passed**: $(if (& $isStrictTrue $proof.fixed.allPassed) { 'YES' } else { 'NO' })")
-            $null = $sb.AppendLine("- **Deterministic Across Runs**: $(if (& $isStrictTrue $proof.fixed.deterministic) { 'YES' } else { 'NO' })")
+            $fAllPassedDisp = if ($pEntry.PSObject.Properties['FixedAllGreen'] -and [bool]$pEntry.FixedAllGreen) { 'YES' } else { 'NO' }
+            $fDeterministicDisp = if ($pEntry.PSObject.Properties['FixedDeterministic'] -and [bool]$pEntry.FixedDeterministic) { 'YES' } else { 'NO' }
+            $null = $sb.AppendLine("- **All Passed**: $fAllPassedDisp")
+            $null = $sb.AppendLine("- **Deterministic Across Runs**: $fDeterministicDisp")
             $fExcerpt = if ($proof.fixed.PSObject.Properties['outputExcerpt']) { [string]$proof.fixed.outputExcerpt } else { '' }
             if (-not [string]::IsNullOrWhiteSpace($fExcerpt)) {
                 $null = $sb.AppendLine('')

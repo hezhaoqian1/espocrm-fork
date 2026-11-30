@@ -1897,33 +1897,41 @@ function Get-QaDirtyOverlayPaths {
 
     $overlaySpecs = @(Get-QaOverlayPathspecs)
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    $gitOut = @()
+    $gitExit = 0
     try {
         $PSNativeCommandUseErrorActionPreference = $false
-        $out = @(& git -C $RepoRoot -c core.quotepath=false status --porcelain -uall -- @overlaySpecs 2>$null)
-        if ($LASTEXITCODE -eq 0) {
-            foreach ($item in $out) {
-                $line = $item.ToString()
-                if ([string]::IsNullOrWhiteSpace($line) -or $line.Length -lt 4) { continue }
-                $rawLines.Add($line)
-                $pathPart = $line.Substring(3)
-                $candidates = if ($pathPart -match ' -> ') { $pathPart -split ' -> ', 2 } else { @($pathPart) }
-                foreach ($cand in $candidates) {
-                    $p = $cand.Trim().Trim('"').Replace('\', '/')
-                    if ([string]::IsNullOrWhiteSpace($p)) { continue }
-                    if (Test-QaOverlayPath -Path $p) {
-                        if ($seen.Add($p)) {
-                            $relPaths.Add($p)
-                        }
-                    }
-                }
-            }
-        }
+        $gitOut = @(& git -C $RepoRoot -c core.quotepath=false status --porcelain -uall -- @overlaySpecs 2>&1)
+        $gitExit = $LASTEXITCODE
     }
     catch {
-        # Ignore if git is unavailable.
+        throw "Failed to inspect dirty overlay paths in '$RepoRoot' via git status: $($_.Exception.Message)"
     }
     finally {
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+
+    if ($gitExit -ne 0) {
+        $errDetail = (($gitOut | ForEach-Object { $_.ToString() }) -join ' ').Trim()
+        throw "Failed to inspect dirty overlay paths in '$RepoRoot' via git status (exit=$gitExit): $errDetail"
+    }
+
+    foreach ($item in $gitOut) {
+        if ($item -is [System.Management.Automation.ErrorRecord]) { continue }
+        $line = $item.ToString()
+        if ([string]::IsNullOrWhiteSpace($line) -or $line.Length -lt 4) { continue }
+        $rawLines.Add($line)
+        $pathPart = $line.Substring(3)
+        $candidates = if ($pathPart -match ' -> ') { $pathPart -split ' -> ', 2 } else { @($pathPart) }
+        foreach ($cand in $candidates) {
+            $p = $cand.Trim().Trim('"').Replace('\', '/')
+            if ([string]::IsNullOrWhiteSpace($p)) { continue }
+            if (Test-QaOverlayPath -Path $p) {
+                if ($seen.Add($p)) {
+                    $relPaths.Add($p)
+                }
+            }
+        }
     }
 
     return [PSCustomObject]@{

@@ -48,6 +48,7 @@ use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ReadParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
+use Espo\Core\Utils\System;
 use Espo\Entities\AuthToken;
 use Espo\Entities\Job as JobEntity;
 use Espo\Entities\MassAction as MassActionEntity;
@@ -1863,60 +1864,120 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             $this->assertSame(JobStatus::PENDING, $reloaded->getStatus());
         }
 
-        // 2. QueueUtil::markJobsFailed() stale-Ready recovery + ScheduledJobLogRecord persistence.
+        // 2. QueueUtil::markJobsFailed() ALL 4 recovery routines + exact ScheduledJobLogRecord persistence:
+        //    (a) markJobsFailedReadyNotStarted (stale Ready -> Failed; fresh Ready preserved)
+        //    (b) markJobsFailedByNotExistingProcesses (stale Running dead PID -> Failed; null PID preserved; live PID preserved on POSIX)
+        //    (c) markJobsFailedByPeriod(false) (Running null PID older than jobPeriod -> Failed)
+        //    (d) markJobsFailedByPeriod(true) (Running active PID older than jobPeriodForActiveProcess -> Failed)
         $readyPeriodSec = (int) ($this->getConfig()->get('jobPeriodForReadyNotStarted') ?? 1800);
         if ($readyPeriodSec < 60) {
             $readyPeriodSec = 1800;
         }
+        $notExistingPeriodSec = (int) ($this->getConfig()->get('jobPeriodForNotExistingProcess') ?? 1800);
+        if ($notExistingPeriodSec < 60) {
+            $notExistingPeriodSec = 1800;
+        }
+        $jobPeriodSec = (int) ($this->getConfig()->get('jobPeriod') ?? 7800);
+        if ($jobPeriodSec < 60) {
+            $jobPeriodSec = 7800;
+        }
+        $activeProcessPeriodSec = (int) ($this->getConfig()->get('jobPeriodForActiveProcess') ?? 36000);
+        if ($activeProcessPeriodSec <= $jobPeriodSec + 1200) {
+            $activeProcessPeriodSec = $jobPeriodSec + 3600;
+        }
+
         $staleReadyTs = gmdate('Y-m-d H:i:s', time() - $readyPeriodSec - 600);
-        $freshReadyTs = gmdate('Y-m-d H:i:s', time() - 30);
+        $staleNotExistTs = gmdate('Y-m-d H:i:s', time() - $notExistingPeriodSec - 600);
+        $staleJobPeriodTs = gmdate('Y-m-d H:i:s', time() - $jobPeriodSec - 600);
+        $staleActivePeriodTs = gmdate('Y-m-d H:i:s', time() - $activeProcessPeriodSec - 600);
+        $freshTs = gmdate('Y-m-d H:i:s', time() - 30);
 
         $markFailSchedJob = $em->createEntity(ScheduledJob::ENTITY_TYPE, [
-            Field::NAME => 'QA Stale Ready Recovery SchedJob',
+            Field::NAME => 'QA Stale Recovery SchedJob',
             ScheduledJob::FIELD_JOB => 'Dummy',
             ScheduledJob::FIELD_STATUS => ScheduledJob::STATUS_ACTIVE,
             ScheduledJob::FIELD_SCHEDULING => '0 0 * * *',
         ]);
         $markFailSchedId = $markFailSchedJob->getId();
 
-        $staleReadyJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
-            Field::NAME => 'QA Stale Ready Job',
-            JobEntity::ATTR_SCHEDULED_JOB_ID => $markFailSchedId,
-            JobEntity::FIELD_STATUS => JobStatus::READY,
-            'attempts' => 3,
-        ]);
-        $freshReadyJob = $em->createEntity(JobEntity::ENTITY_TYPE, [
-            Field::NAME => 'QA Fresh Ready Job',
-            JobEntity::ATTR_SCHEDULED_JOB_ID => $markFailSchedId,
-            JobEntity::FIELD_STATUS => JobStatus::READY,
-            'attempts' => 3,
-        ]);
-        $staleReadyId = $staleReadyJob->getId();
-        $freshReadyId = $freshReadyJob->getId();
-        $this->assertValidId($staleReadyId);
-        $this->assertValidId($freshReadyId);
+        $createTrackedJob = function (string $name, string $status, ?int $pid, string $startedAt, string $executeTime) use (
+            $em,
+            $sql,
+            $markFailSchedId,
+        ): string {
+            $attrs = [
+                Field::NAME => $name,
+                JobEntity::ATTR_SCHEDULED_JOB_ID => $markFailSchedId,
+                JobEntity::FIELD_STATUS => $status,
+                'attempts' => 3,
+            ];
+            if ($pid !== null) {
+                $attrs['pid'] = $pid;
+            }
+            $job = $em->createEntity(JobEntity::ENTITY_TYPE, $attrs);
+            $jobId = $job->getId();
+            $this->assertValidId($jobId);
+            $pidSql = $pid === null ? 'NULL' : (string) $pid;
+            $sql->execute(
+                "UPDATE job SET pid = {$pidSql}, started_at = '{$startedAt}', execute_time = '{$executeTime}' WHERE id = '{$jobId}'"
+            );
 
-        $sql->execute("UPDATE job SET started_at = '{$staleReadyTs}', execute_time = '{$staleReadyTs}' WHERE id = '{$staleReadyId}'");
-        $sql->execute("UPDATE job SET started_at = '{$freshReadyTs}', execute_time = '{$freshReadyTs}' WHERE id = '{$freshReadyId}'");
+            return $jobId;
+        };
+
+        $staleReadyId = $createTrackedJob('QA Stale Ready Job', JobStatus::READY, null, $staleReadyTs, $staleReadyTs);
+        $freshReadyId = $createTrackedJob('QA Fresh Ready Job', JobStatus::READY, null, $freshTs, $freshTs);
+        $deadPidRunningId = $createTrackedJob('QA Dead PID Running Job', JobStatus::RUNNING, 99999999, $staleNotExistTs, $freshTs);
+        $nullPidRecentExecId = $createTrackedJob('QA Null PID Recent Exec Running Job', JobStatus::RUNNING, null, $staleNotExistTs, $freshTs);
+        $nullPidJobPeriodId = $createTrackedJob('QA Null PID JobPeriod Running Job', JobStatus::RUNNING, null, $freshTs, $staleJobPeriodTs);
+        $currentPid = System::getPid() ?? 1;
+        $activePeriodRunningId = $createTrackedJob('QA Active Period Exceeded Running Job', JobStatus::RUNNING, $currentPid, $freshTs, $staleActivePeriodTs);
+        $livePosixRunningId = null;
+        if (System::isPosixSupported()) {
+            $livePosixRunningId = $createTrackedJob('QA Live POSIX PID Running Job', JobStatus::RUNNING, $currentPid, $staleNotExistTs, $freshTs);
+        }
 
         $queueUtil->markJobsFailed();
 
-        $reloadedStale = $em->getRDBRepositoryByClass(JobEntity::class)->getById($staleReadyId);
+        foreach ([
+            $staleReadyId => 'stale Ready (markJobsFailedReadyNotStarted)',
+            $deadPidRunningId => 'dead-PID Running (markJobsFailedByNotExistingProcesses)',
+            $nullPidJobPeriodId => 'null-PID stale executeTime Running (markJobsFailedByPeriod(false))',
+            $activePeriodRunningId => 'active-period exceeded Running (markJobsFailedByPeriod(true))',
+        ] as $expectedFailedId => $label) {
+            $reloadedFailed = $em->getRDBRepositoryByClass(JobEntity::class)->getById($expectedFailedId);
+            $this->assertNotNull($reloadedFailed);
+            $this->assertSame(
+                JobStatus::FAILED,
+                $reloadedFailed->getStatus(),
+                "QueueUtil::markJobsFailed() must transition {$label} to Failed."
+            );
+            $this->assertSame(0, $reloadedFailed->getAttempts(), "Failed {$label} must have attempts = 0.");
+        }
+
         $reloadedFresh = $em->getRDBRepositoryByClass(JobEntity::class)->getById($freshReadyId);
-        $this->assertNotNull($reloadedStale);
         $this->assertNotNull($reloadedFresh);
-        $this->assertSame(
-            JobStatus::FAILED,
-            $reloadedStale->getStatus(),
-            'QueueUtil::markJobsFailed() must transition stale Ready job to Failed.'
-        );
-        $this->assertSame(0, $reloadedStale->getAttempts(), 'Stale Ready job marked Failed must have attempts = 0.');
-        $this->assertSame(
-            JobStatus::READY,
-            $reloadedFresh->getStatus(),
-            'QueueUtil::markJobsFailed() must preserve fresh Ready job.'
-        );
+        $this->assertSame(JobStatus::READY, $reloadedFresh->getStatus(), 'QueueUtil::markJobsFailed() must preserve fresh Ready job.');
         $this->assertSame(3, $reloadedFresh->getAttempts());
+
+        $reloadedNullPidRecent = $em->getRDBRepositoryByClass(JobEntity::class)->getById($nullPidRecentExecId);
+        $this->assertNotNull($reloadedNullPidRecent);
+        $this->assertSame(
+            JobStatus::RUNNING,
+            $reloadedNullPidRecent->getStatus(),
+            'Running job with null PID and fresh executeTime must not be failed by markJobsFailedByNotExistingProcesses().'
+        );
+        $this->assertSame(3, $reloadedNullPidRecent->getAttempts());
+
+        if ($livePosixRunningId !== null) {
+            $reloadedLivePosix = $em->getRDBRepositoryByClass(JobEntity::class)->getById($livePosixRunningId);
+            $this->assertNotNull($reloadedLivePosix);
+            $this->assertSame(
+                JobStatus::RUNNING,
+                $reloadedLivePosix->getStatus(),
+                'Running job with active POSIX PID and fresh executeTime must stay Running.'
+            );
+        }
 
         $logCount = $em->getRDBRepositoryByClass(ScheduledJobLogRecord::class)
             ->where([
@@ -1924,13 +1985,14 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
                 'status' => JobStatus::FAILED,
             ])
             ->count();
-        $this->assertGreaterThanOrEqual(
-            1,
+        $this->assertSame(
+            4,
             $logCount,
-            'QueueUtil::markJobsFailed() must write a Failed ScheduledJobLogRecord for the timed-out Ready job.'
+            'QueueUtil::markJobsFailed() must write exactly 4 Failed ScheduledJobLogRecord rows (one per failed job, zero for preserved jobs).'
         );
 
-        // 3. AuthTokenControl per-Portal overrides, $ignorePortalIds isolation & (0, 0) disabled no-op guard.
+        // 3. AuthTokenControl per-Portal overrides (unconfounded), $ignorePortalIds isolation, explicit (0,0) opt-out,
+        //    null inheritance, & global (0, 0) disabled no-op guard.
         $tokenUser = $this->createUser('qa-portal-tok-user');
         $portalLong = $em->createEntity(Portal::ENTITY_TYPE, [
             Field::NAME => 'QA Long Lifetime Portal',
@@ -1944,16 +2006,23 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             'authTokenLifetime' => 1,
             'authTokenMaxIdleTime' => 1,
         ]);
+        $portalZero = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'QA Zero OptOut Portal',
+            'isActive' => true,
+            'authTokenLifetime' => 0,
+            'authTokenMaxIdleTime' => 0,
+        ]);
+        $portalInherit = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'QA Inherit Global Portal',
+            'isActive' => true,
+            'authTokenLifetime' => null,
+            'authTokenMaxIdleTime' => null,
+        ]);
 
         $origLifetime = $this->getConfig()->get('authTokenLifetime');
         $origMaxIdle = $this->getConfig()->get('authTokenMaxIdleTime');
 
         try {
-            $this->setConfigParams([
-                'authTokenLifetime' => 1,
-                'authTokenMaxIdleTime' => 1,
-            ]);
-
             $threeHoursAgo = gmdate('Y-m-d H:i:s', time() - (3 * 3600));
             $seedToken = function (string $suffix, ?string $portalId, string $ts) use ($em, $sql, $tokenUser): string {
                 $attrs = [
@@ -1975,9 +2044,17 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
                 return $tokId;
             };
 
+            // Phase A: Global (1, 1) — verifies internal expiry, null-portal inheritance, explicit (0,0) opt-out,
+            // and 24h portal override ($ignorePortalIds isolation).
+            $this->setConfigParams([
+                'authTokenLifetime' => 1,
+                'authTokenMaxIdleTime' => 1,
+            ]);
+
             $internalTokId = $seedToken('internal-3h', null, $threeHoursAgo);
             $portalLongTokId = $seedToken('portal-long-3h', $portalLong->getId(), $threeHoursAgo);
-            $portalShortTokId = $seedToken('portal-short-3h', $portalShort->getId(), $threeHoursAgo);
+            $portalZeroTokId = $seedToken('portal-zero-3h', $portalZero->getId(), $threeHoursAgo);
+            $portalInheritTokId = $seedToken('portal-inherit-3h', $portalInherit->getId(), $threeHoursAgo);
 
             $factory->create(AuthTokenControl::class)->run();
 
@@ -1988,8 +2065,13 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             );
             $this->assertSame(
                 0,
-                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$portalShortTokId}'"),
-                'Short-lived 1h Portal policy must deactivate 3h-old Portal AuthToken.'
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$portalInheritTokId}'"),
+                'Portal with null authTokenLifetime/authTokenMaxIdleTime must inherit global 1h policy.'
+            );
+            $this->assertSame(
+                1,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$portalZeroTokId}'"),
+                'Portal with explicit (0, 0) override must opt out of global 1h policy and keep 3h-old token active.'
             );
             $this->assertSame(
                 1,
@@ -1997,20 +2079,33 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
                 '24h Portal override & $ignorePortalIds must keep 3h-old Portal AuthToken active.'
             );
 
-            // Disabled-policy (0, 0) no-op guard: old active internal token MUST stay active.
+            // Phase B: Global (0, 0) — unconfounded proof that:
+            //   1) global (0, 0) preserves 48h-old internal & 24h-portal tokens;
+            //   2) portalShort (1, 1) STILL deactivates its own 3h-old token independently of global (0, 0)!
             $this->setConfigParams([
                 'authTokenLifetime' => 0,
                 'authTokenMaxIdleTime' => 0,
             ]);
             $twoDaysAgo = gmdate('Y-m-d H:i:s', time() - (48 * 3600));
             $disabledPolicyTokId = $seedToken('disabled-48h', null, $twoDaysAgo);
+            $portalShortIndependentTokId = $seedToken('pshort-g0-3h', $portalShort->getId(), $threeHoursAgo);
 
             $factory->create(AuthTokenControl::class)->run();
 
             $this->assertSame(
                 1,
                 $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$disabledPolicyTokId}'"),
-                'AuthTokenControl with (lifetime=0, maxIdleTime=0) must be a no-op and preserve old active tokens.'
+                'AuthTokenControl with global (0, 0) must preserve old active internal tokens.'
+            );
+            $this->assertSame(
+                0,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$portalShortIndependentTokId}'"),
+                'Portal with explicit (1, 1) override must still deactivate 3h-old tokens even when global policy is (0, 0).'
+            );
+            $this->assertSame(
+                1,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$portalLongTokId}'"),
+                '24h Portal token must remain active under global (0, 0).'
             );
         } finally {
             $this->setConfigParams([

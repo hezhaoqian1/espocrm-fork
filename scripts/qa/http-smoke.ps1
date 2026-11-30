@@ -41,7 +41,8 @@ $startedAt = Get-Date
 $totalStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
 $isSelfHosted = [string]::IsNullOrWhiteSpace($BaseUrl)
-$smokeDir = Join-Path $defaults.TmpRoot $(if ($HttpPort -eq 8081) { 'espocrm-qa-http-smoke' } else { "espocrm-qa-http-smoke-$HttpPort" })
+$smokeDirBase = if ($HttpPort -eq 8081) { 'espocrm-qa-http-smoke' } else { "espocrm-qa-http-smoke-$HttpPort" }
+$smokeDir = Join-Path $defaults.TmpRoot "$smokeDirBase-p$PID-$runId"
 $runLogDir = Join-Path $defaults.RunsRoot "http-smoke-$runId"
 $consoleLogPath = ''
 $srvStdout = ''
@@ -809,7 +810,7 @@ try {
 
         Assert-QaBuildPackageIntegrity -PackageDir $packageDir -RejectOverlay
 
-        # 6. Mirror clean build into D:\learn-data\.tmp\espocrm-qa-http-smoke and run install-app.php.
+        # 6. Mirror clean build into isolated per-PID/runId smoke dir (espocrm-qa-http-smoke[-<HttpPort>]-p<PID>-<runId>) and run install-app.php.
         if (Test-Path -LiteralPath $smokeDir) {
             Remove-QaDirectorySafe -Path $smokeDir
         }
