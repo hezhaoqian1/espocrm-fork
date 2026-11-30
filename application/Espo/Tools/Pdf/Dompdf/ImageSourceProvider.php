@@ -60,13 +60,22 @@ class ImageSourceProvider
     {
         $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
 
-        if (!$attachment) {
+        if (
+            !$attachment ||
+            $attachment->getId() !== $id ||
+            $attachment->isBeingUploaded()
+        ) {
             return null;
         }
 
-        try {
-            $this->checker->checkTypeImage($attachment);
-        } catch (Forbidden) {
+        $role = $attachment->getRole();
+
+        if (
+            $role !== null &&
+            $role !== '' &&
+            $role !== Attachment::ROLE_INLINE_ATTACHMENT &&
+            $role !== Attachment::ROLE_ATTACHMENT
+        ) {
             return null;
         }
 
@@ -76,13 +85,28 @@ class ImageSourceProvider
             return null;
         }
 
+        try {
+            $this->checker->checkTypeImage($attachment);
+        } catch (Forbidden) {
+            return null;
+        }
+
         $type = $attachment->getType();
 
-        if (!$type) {
+        if (!$type || !$this->fileStorageManager->exists($attachment)) {
             return null;
         }
 
         $contents = $this->fileStorageManager->getContents($attachment);
+
+        $attachmentWithContents = clone $attachment;
+        $attachmentWithContents->setContents($contents);
+
+        try {
+            $this->checker->checkTypeImage($attachmentWithContents);
+        } catch (Forbidden) {
+            return null;
+        }
 
         return 'data:' . $type . ';base64,' . base64_encode($contents);
     }

@@ -44,7 +44,7 @@ class TemplateRenderer
     private ?User $user = null;
     private ?Entity $entity = null;
     private bool $skipRelations = false;
-    private bool $skipInlineAttachmentHandling = false;
+    private bool $skipInlineAttachmentHandling = true;
     private bool $applyAcl = false;
     private bool $useUserTimezone = false;
     private HtmlizerFactory $htmlizerFactory;
@@ -168,6 +168,10 @@ class TemplateRenderer
 
     private function createHtmlizer(): Htmlizer
     {
+        if (!$this->applyAcl && !$this->user && !$this->applicationState->hasUser()) {
+            return $this->htmlizerFactory->createNoAcl();
+        }
+
         $user = $this->user ?? $this->applicationState->getUser();
 
         $params = new CreateForUserParams();

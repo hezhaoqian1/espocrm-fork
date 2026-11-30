@@ -44,6 +44,7 @@ use Espo\Core\InjectableFactory;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\InlineAttachment\InlineAttachmentUtil;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\Entities\Person;
 use Espo\Core\Htmlizer\HtmlizerFactory as HtmlizerFactory;
@@ -97,6 +98,7 @@ class Processor implements InjectableFactoryAware
 
         $subject = $template->getSubject() ?? '';
         $body = $template->getBody() ?? '';
+        $templateInlineIdMap = array_fill_keys(InlineAttachmentUtil::extractIds($body), true);
 
         $parent = $entityHash[self::KEY_PARENT] ?? null;
 
@@ -149,6 +151,16 @@ class Processor implements InjectableFactoryAware
         $subject = strtr($subject, $pairs);
         $body = strtr($body, $pairs);
 
+        if ($template->isHtml() && $body !== '') {
+            $body = $this->neutralizeSubstitutedInlineAttachments(
+                $body,
+                $templateInlineIdMap,
+                $params,
+                $user,
+                $entityHash
+            );
+        }
+
         $attachmentList = $params->copyAttachments() ?
             $this->copyAttachments($template) : [];
 
@@ -158,6 +170,80 @@ class Processor implements InjectableFactoryAware
             isHtml: $template->isHtml(),
             attachmentList: $attachmentList,
         );
+    }
+
+    /**
+     * @param array<string, true> $templateInlineIdMap
+     * @param array<string, Entity> $entityHash
+     */
+    private function neutralizeSubstitutedInlineAttachments(
+        string $body,
+        array $templateInlineIdMap,
+        Params $params,
+        User $user,
+        array $entityHash,
+    ): string {
+        $body = InlineAttachmentUtil::neutralizeEncoded($body);
+
+        return InlineAttachmentUtil::replace(
+            $body,
+            function (string $id) use ($templateInlineIdMap, $params, $user, $entityHash): ?string {
+                if (isset($templateInlineIdMap[$id])) {
+                    return null;
+                }
+
+                if ($params->applyAcl()) {
+                    $attachment = $this->entityManager
+                        ->getRDBRepositoryByClass(Attachment::class)
+                        ->getById($id);
+
+                    if (
+                        $attachment &&
+                        $attachment->getId() === $id &&
+                        !$attachment->isBeingUploaded() &&
+                        $attachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT &&
+                        $this->isAttachmentBoundToMergedEntity($attachment, $entityHash) &&
+                        $this->checkEntityRead($user, $attachment)
+                    ) {
+                        return null;
+                    }
+                }
+
+                /** @noinspection SpellCheckingInspection */
+                return "?entryPoint=%61ttachment&id=$id";
+            },
+            onlyQuoted: false,
+        );
+    }
+
+    /**
+     * @param array<string, Entity> $entityHash
+     */
+    private function isAttachmentBoundToMergedEntity(Attachment $attachment, array $entityHash): bool
+    {
+        $parentType = $attachment->getParentType();
+        $parentId = $attachment->getParentId();
+        $relatedType = $attachment->getRelatedType();
+        $relatedId = $attachment->getRelatedId();
+
+        foreach ($entityHash as $mergedEntity) {
+            $mergedType = $mergedEntity->getEntityType();
+
+            if ($mergedType === User::ENTITY_TYPE || !$mergedEntity->hasId()) {
+                continue;
+            }
+
+            $mergedId = $mergedEntity->getId();
+
+            if (
+                ($parentType === $mergedType && $parentId === $mergedId) ||
+                ($relatedType === $mergedType && $relatedId === $mergedId)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
     /**
      * @param array<string, string> $pairs

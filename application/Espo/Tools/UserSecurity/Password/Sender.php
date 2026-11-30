@@ -87,6 +87,7 @@ class Sender
             ->addToAddress($emailAddress)
             ->setSubject($subject)
             ->setBody($body);
+        $email->set('isSystem', true);
 
         $this->createSender()
             ->withAddedHeader('Auto-Submitted', 'auto-generated')
@@ -128,6 +129,7 @@ class Sender
             ->setSubject($subject)
             ->setBody($body)
             ->addToAddress($emailAddress);
+        $email->set('isSystem', true);
 
         $this->createSender()
             ->withAddedHeader('Auto-Submitted', 'auto-generated')
@@ -136,7 +138,7 @@ class Sender
 
     private function createSender(): EmailSenderSender
     {
-        return $this->emailSender->create();
+        return $this->emailSender->create()->withoutInlineAttachments();
     }
 
     /**

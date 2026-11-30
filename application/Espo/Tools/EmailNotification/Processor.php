@@ -409,6 +409,8 @@ class Processor
             }
         }
 
+        $senderParams = $senderParams->withoutInlineAttachments();
+
         $sender = $this->emailSender
             ->withParams($senderParams);
 
@@ -649,6 +651,8 @@ class Processor
             }
         }
 
+        $senderParams = $senderParams->withoutInlineAttachments();
+
         try {
             $this->emailSender
                 ->withParams($senderParams)
@@ -815,6 +819,8 @@ class Processor
 
             $senderParams = $handler->getSenderParams($parent, $user) ?? $senderParams;
         }
+
+        $senderParams = $senderParams->withoutInlineAttachments();
 
         $sender = $this->emailSender->withParams($senderParams);
 
@@ -996,6 +1002,8 @@ class Processor
 
             $senderParams = $handler->getSenderParams($parent, $user) ?? $senderParams;
         }
+
+        $senderParams = $senderParams->withoutInlineAttachments();
 
         try {
             $this->emailSender

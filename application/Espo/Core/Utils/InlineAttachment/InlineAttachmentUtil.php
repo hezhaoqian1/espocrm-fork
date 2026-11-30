@@ -36,6 +36,8 @@ namespace Espo\Core\Utils\InlineAttachment;
 class InlineAttachmentUtil
 {
     private const string REG_EXP = "/\?entryPoint=attachment(?:&|&amp;)id=([A-Za-z0-9\-]+)/";
+    private const string ATTRIBUTE_REG_EXP =
+        '/(?:^|[\s<])(?i:src|href)\s*=\s*(["\'])\?entryPoint=attachment(?:&|&amp;)id=([A-Za-z0-9\-]+)\1/';
 
     private const string TOKEN = '?entryPoint=attachment';
     /** @noinspection SpellCheckingInspection */
@@ -47,6 +49,7 @@ class InlineAttachmentUtil
     ];
 
     private static ?string $tolerantTokenPattern = null;
+    private static ?string $tolerantSuffixPattern = null;
 
     /**
      * @internal
@@ -59,6 +62,55 @@ class InlineAttachmentUtil
         }
 
         return array_values(array_unique($matches[1]));
+    }
+
+    /**
+     * Extract attachment IDs strictly from quoted HTML src/href attributes.
+     *
+     * @internal
+     * @return string[]
+     */
+    public static function extractAttributeIds(string $body): array
+    {
+        if (!preg_match_all(self::ATTRIBUTE_REG_EXP, $body, $matches)) {
+            return [];
+        }
+
+        return array_values(array_unique($matches[2]));
+    }
+
+    /**
+     * Replace attachment URLs strictly inside quoted HTML src/href attributes.
+     *
+     * @internal
+     * @param callable(string $id): ?string $replacer
+     */
+    public static function replaceAttribute(string $content, callable $replacer): string
+    {
+        $result = preg_replace_callback(
+            pattern: self::ATTRIBUTE_REG_EXP,
+            callback: function (array $matches) use ($replacer): string {
+                $whole = $matches[0];
+                $quote = $matches[1];
+                $id = $matches[2];
+                $replacement = $replacer($id);
+
+                if ($replacement === null) {
+                    return $whole;
+                }
+
+                $urlPos = strpos($whole, $quote . '?entryPoint=attachment');
+
+                if ($urlPos === false) {
+                    return $whole;
+                }
+
+                return substr($whole, 0, $urlPos + 1) . $replacement . $quote;
+            },
+            subject: $content,
+        );
+
+        return $result ?? $content;
     }
 
     /**
@@ -123,22 +175,44 @@ class InlineAttachmentUtil
      */
     public static function neutralizeEncoded(string $content): string
     {
-        // No encoded form is possible without these.
         if (
-            !str_contains($content, '&#') &&
-            !str_contains($content, '&equals;') &&
-            !str_contains($content, '&quest;')
+            str_contains($content, '&#') ||
+            str_contains($content, '&equals;') ||
+            str_contains($content, '&quest;')
         ) {
+            $result = preg_replace_callback(
+                pattern: self::getTolerantTokenPattern(),
+                callback: fn (array $matches) => $matches[0] === self::TOKEN ? $matches[0] : self::NEUTRALIZED_TOKEN,
+                subject: $content,
+            );
+
+            $content = $result ?? $content;
+        }
+
+        if (!str_contains($content, self::TOKEN)) {
             return $content;
         }
 
-        $result = preg_replace_callback(
-            pattern: self::getTolerantTokenPattern(),
-            callback: fn (array $matches) => $matches[0] === self::TOKEN ? $matches[0] : self::NEUTRALIZED_TOKEN,
+        $suffixResult = preg_replace_callback(
+            pattern: self::getTolerantSuffixPattern(),
+            callback: static function (array $matches): string {
+                $whole = $matches[0];
+                $encodedTail = $matches[1] ?? '';
+
+                $isExactLiteral =
+                    $whole === self::TOKEN . '&id=' ||
+                    $whole === self::TOKEN . '&amp;id=';
+
+                if ($isExactLiteral && $encodedTail === '') {
+                    return $whole;
+                }
+
+                return self::NEUTRALIZED_TOKEN . substr($whole, strlen(self::TOKEN));
+            },
             subject: $content,
         );
 
-        return $result ?? $content;
+        return $suffixResult ?? $content;
     }
 
     /**
@@ -153,26 +227,56 @@ class InlineAttachmentUtil
         $parts = [];
 
         foreach (str_split(self::TOKEN) as $char) {
-            $code = ord($char);
-            $hex = dechex($code);
-
-            $alternatives = [
-                preg_quote($char, '/'),
-                // Decimal. Browsers also decode it without ';' if no digit follows.
-                "&#0*+$code(?:;|(?![0-9]))",
-                // Hexadecimal. 'x' or 'X', hex digits in any case.
-                "&#[xX]0*+(?i:$hex)(?:;|(?![0-9a-fA-F]))",
-            ];
-
-            if (isset(self::NAMED_REFS[$char])) {
-                $alternatives[] = '&' . self::NAMED_REFS[$char] . ';';
-            }
-
-            $parts[] = '(?:' . implode('|', $alternatives) . ')';
+            $parts[] = self::buildTolerantCharPattern($char);
         }
 
         self::$tolerantTokenPattern = '/' . implode('', $parts) . '/';
 
         return self::$tolerantTokenPattern;
+    }
+
+    /**
+     * Matches literal `?entryPoint=attachment` followed by tolerant-encoded `&` + `id=`,
+     * and optionally captures an entity-encoded start/character inside the ID value.
+     */
+    private static function getTolerantSuffixPattern(): string
+    {
+        if (self::$tolerantSuffixPattern !== null) {
+            return self::$tolerantSuffixPattern;
+        }
+
+        $amp = '(?:&(?i:amp)(?:;|(?![a-zA-Z0-9]))|&#0*+38(?:;|(?![0-9]))|&#[xX]0*+26(?:;|(?![0-9a-fA-F]))|&)';
+
+        self::$tolerantSuffixPattern =
+            '/' .
+            preg_quote(self::TOKEN, '/') .
+            $amp .
+            self::buildTolerantCharPattern('i') .
+            self::buildTolerantCharPattern('d') .
+            self::buildTolerantCharPattern('=') .
+            '([A-Za-z0-9\-]*+&#|&[A-Za-z]+;)?' .
+            '/';
+
+        return self::$tolerantSuffixPattern;
+    }
+
+    private static function buildTolerantCharPattern(string $char): string
+    {
+        $code = ord($char);
+        $hex = dechex($code);
+
+        $alternatives = [
+            preg_quote($char, '/'),
+            // Decimal. Browsers also decode it without ';' if no digit follows.
+            "&#0*+$code(?:;|(?![0-9]))",
+            // Hexadecimal. 'x' or 'X', hex digits in any case.
+            "&#[xX]0*+(?i:$hex)(?:;|(?![0-9a-fA-F]))",
+        ];
+
+        if (isset(self::NAMED_REFS[$char])) {
+            $alternatives[] = '&' . self::NAMED_REFS[$char] . ';';
+        }
+
+        return '(?:' . implode('|', $alternatives) . ')';
     }
 }

@@ -153,4 +153,50 @@ class InlineAttachmentUtilTest extends TestCase
 
         $this->assertLessThan(2.0, microtime(true) - $start);
     }
+
+    public function testB1mAttributeCaseSensitivityAndSuffixEntityNeutralization(): void
+    {
+        // BLOCKER-1: extractAttributeIds() must be strictly case-sensitive on URL query token (subset of extractIds()),
+        // while allowing case-insensitive HTML attribute names (SRC/HREF).
+        $html =
+            '<IMG SRC="?entryPoint=attachment&amp;id=ok1">' .
+            "<A HREF='?entryPoint=attachment&id=ok2'>" .
+            '<img src="?entrypoint=attachment&id=bad1">' .
+            '<img src="?entryPoint=Attachment&id=bad2">' .
+            '<img src="?entryPoint=attachment&ID=bad3">' .
+            '<img src="?entryPoint=attachment&AMP;id=bad4">';
+
+        $this->assertSame(['ok1', 'ok2'], InlineAttachmentUtil::extractAttributeIds($html));
+
+        // BLOCKER-3: neutralizeEncoded() must neutralize entity-encoded separator, `id=`, and ID characters.
+        $bypassList = [
+            '<img src="?entryPoint=attachment&#38;id=secret1">',
+            '<img src="?entryPoint=attachment&#x26;id=secret2">',
+            '<img src="?entryPoint=attachment&AMP;id=secret3">',
+            '<img src="?entryPoint=attachment&amp;&#105;d=secret4">',
+            '<img src="?entryPoint=attachment&amp;i&#100;=secret5">',
+            '<img src="?entryPoint=attachment&amp;id&#61;secret6">',
+            '<img src="?entryPoint=attachment&amp;id&equals;secret7">',
+            '<img src="?entryPoint=attachment&amp;id=&#97;bc123">',
+            '<img src="?entryPoint=attachment&amp;id=a&#98;c123">',
+        ];
+
+        foreach ($bypassList as $payload) {
+            $out = InlineAttachmentUtil::neutralizeEncoded($payload);
+            $this->assertStringContainsString(
+                '?entryPoint=%61ttachment',
+                $out,
+                "B1m/BLOCKER-3: neutralizeEncoded() must neutralize suffix/ID entity bypass: {$payload}"
+            );
+        }
+
+        // Positive controls: exact literal forms (including extra query params) remain intact for allowlist checking.
+        foreach ([
+            '<img src="?entryPoint=attachment&amp;id=ok1">',
+            '<img src="?entryPoint=attachment&id=ok2">',
+            '<img src="?entryPoint=attachment&amp;id=ok1&amp;size=small">',
+        ] as $literal) {
+            $this->assertSame($literal, InlineAttachmentUtil::neutralizeEncoded($literal));
+        }
+    }
 }

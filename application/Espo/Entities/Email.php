@@ -249,7 +249,7 @@ class Email extends Entity
     {
         $body = $this->getBody() ?: '';
 
-        if (!$body || !$this->isHtml()) {
+        if (!$body || !$this->isHtml() || (bool) $this->get('isSystem')) {
             return $body;
         }
 
@@ -259,7 +259,7 @@ class Email extends Entity
             $idMap[$attachment->getId()] = true;
         }
 
-        return InlineAttachmentUtil::replace($body, function ($id) use ($idMap) {
+        return InlineAttachmentUtil::replaceAttribute($body, function ($id) use ($idMap) {
             return isset($idMap[$id]) ? "cid:$id@espo" : null;
         });
     }
@@ -269,7 +269,7 @@ class Email extends Entity
      */
     public function getInlineAttachmentList(): array
     {
-        if (!$this->isHtml()) {
+        if (!$this->isHtml() || (bool) $this->get('isSystem')) {
             return [];
         }
 
@@ -279,7 +279,7 @@ class Email extends Entity
             return [];
         }
 
-        $idList = InlineAttachmentUtil::extractIds($body);
+        $idList = InlineAttachmentUtil::extractAttributeIds($body);
 
         if (!$idList) {
             return [];
@@ -289,14 +289,50 @@ class Email extends Entity
             throw new RuntimeException();
         }
 
+        $emailId = $this->hasId() ? $this->getId() : null;
+        $repliedId = $this->get('repliedId');
+        $repliedId = is_string($repliedId) && $repliedId !== '' ? $repliedId : null;
+
         $attachmentList = [];
 
         foreach ($idList as $id) {
             $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
 
-            if ($attachment) {
-                $attachmentList[] = $attachment;
+            if (
+                !$attachment ||
+                $attachment->getId() !== $id ||
+                $attachment->isBeingUploaded() ||
+                $attachment->getRole() !== Attachment::ROLE_INLINE_ATTACHMENT
+            ) {
+                continue;
             }
+
+            $parentType = $attachment->getParentType();
+            $parentId = $attachment->getParentId();
+            $relatedType = $attachment->getRelatedType();
+            $relatedId = $attachment->getRelatedId();
+
+            $boundToOtherEmail =
+                (
+                    $parentType === self::ENTITY_TYPE &&
+                    $parentId !== null &&
+                    $parentId !== '' &&
+                    $parentId !== $emailId &&
+                    $parentId !== $repliedId
+                ) ||
+                (
+                    $relatedType === self::ENTITY_TYPE &&
+                    $relatedId !== null &&
+                    $relatedId !== '' &&
+                    $relatedId !== $emailId &&
+                    $relatedId !== $repliedId
+                );
+
+            if ($boundToOtherEmail) {
+                continue;
+            }
+
+            $attachmentList[] = $attachment;
         }
 
         return $attachmentList;

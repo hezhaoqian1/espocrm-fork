@@ -125,6 +125,7 @@ class EmailReminder
         $email->setSubject($subject);
         $email->setBody($body);
         $email->setIsHtml();
+        $email->set('isSystem', true);
 
         $this->emailSender->send($email);
     }

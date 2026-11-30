@@ -79,6 +79,8 @@ class ValidationTest extends TestCase
             ]);
 
         $attachment = $this->createMock(Attachment::class);
+        $attachment->method('getId')->willReturn('test-id');
+        $attachment->method('getRole')->willReturn(Attachment::ROLE_INLINE_ATTACHMENT);
 
         $repo->expects(self::once())
             ->method('getById')

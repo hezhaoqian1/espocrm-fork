@@ -290,6 +290,7 @@ class Util
         $email->setSubject($subject);
         $email->setBody($body);
         $email->addToAddress($emailAddress);
+        $email->set('isSystem', true);
 
         return $email;
     }

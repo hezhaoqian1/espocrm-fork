@@ -4822,4 +4822,295 @@ class JobTest extends BaseTestCase
             'B1j/AF-09: Rolled-back non-Email erase must NOT leave EmailAddress overwritten with ERASED:...'
         );
     }
+
+    public function testB1mSystemOutboundEmailAndTemplateMergeDoNotExfiltratePrivateAttachmentsThroughRealSender(): void
+    {
+        $em = $this->getEntityManager();
+        /** @var FileStorageManager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+
+        $victimExport = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'ceo-payroll.csv',
+            'type' => 'text/csv',
+            'role' => Attachment::ROLE_EXPORT_FILE,
+            'size' => 19,
+        ]);
+        $fileStorageManager->putContents($victimExport, 'SECRET-PAYROLL-9999');
+
+        $victimInline = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'private-board.png',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'size' => 19,
+        ]);
+        $fileStorageManager->putContents($victimInline, 'SECRET-INLINE-88888');
+
+        $capturedMessages = [];
+        $mockTransport = $this->createMock(\Symfony\Component\Mailer\Transport\TransportInterface::class);
+        $mockTransport->method('send')
+            ->willReturnCallback(static function (\Symfony\Component\Mime\RawMessage $msg) use (&$capturedMessages): ?\Symfony\Component\Mailer\SentMessage {
+                $capturedMessages[] = $msg;
+
+                return null;
+            });
+
+        $mockPreparator = $this->createMock(\Espo\Core\Mail\Sender\TransportPreparator::class);
+        $mockPreparator->method('prepare')->willReturn($mockTransport);
+
+        $mockPreparatorFactory = $this->createMock(\Espo\Core\Mail\Sender\TransportPreparatorFactory::class);
+        $mockPreparatorFactory->method('create')->willReturn($mockPreparator);
+
+        $mockAccount = $this->createMock(\Espo\Core\Mail\Account\Account::class);
+        $mockAccount->method('getSmtpParams')->willReturn(
+            \Espo\Core\Mail\SmtpParams::create('127.0.0.1', 2525)
+                ->withFromAddress('noreply@example.test')
+        );
+        $mockAccountProvider = $this->createMock(\Espo\Core\Mail\Account\SendingAccountProvider::class);
+        $mockAccountProvider->method('getSystem')->willReturn($mockAccount);
+
+        $realFactory = $this->getInjectableFactory();
+        $senderBinding = \Espo\Core\Binding\BindingContainerBuilder::create()
+            ->bindInstance(\Espo\Core\Mail\Sender\TransportPreparatorFactory::class, $mockPreparatorFactory)
+            ->bindInstance(\Espo\Core\Mail\Account\SendingAccountProvider::class, $mockAccountProvider)
+            ->build();
+
+        $wrappedInjectableFactory = $this->createMock(\Espo\Core\InjectableFactory::class);
+        $wrappedInjectableFactory->method('createWithBinding')
+            ->willReturnCallback(static fn (): \Espo\Core\Mail\Sender => $realFactory->createWithBinding(
+                \Espo\Core\Mail\Sender::class,
+                $senderBinding
+            ));
+
+        $realEmailSender = new \Espo\Core\Mail\EmailSender(
+            $this->getConfig(),
+            $mockAccountProvider,
+            $wrappedInjectableFactory
+        );
+
+        // 1. Real EmailReminder with attacker-controlled Meeting.name referencing private attachments -> real Mail\Sender.
+        $attacker = $this->createUser([
+            'userName' => 'b1m_reminder_attacker',
+            'type' => User::TYPE_REGULAR,
+            'emailAddress' => 'attacker@example.test',
+        ], [
+            'data' => [
+                \Espo\Modules\Crm\Entities\Meeting::ENTITY_TYPE => ['create' => 'yes', 'read' => 'all', 'edit' => 'own'],
+            ],
+        ]);
+        $attacker = $em->getEntityById(User::ENTITY_TYPE, $attacker->getId());
+
+        $meeting = $em->createEntity(\Espo\Modules\Crm\Entities\Meeting::ENTITY_TYPE, [
+            'name' => 'Agenda ?entryPoint=attachment&id=' . $victimExport->getId() .
+                ' <img src="?entryPoint=attachment&id=' . $victimInline->getId() . '">',
+            'dateStart' => '2026-12-01 10:00:00',
+            'dateEnd' => '2026-12-01 11:00:00',
+            'assignedUserId' => $attacker->getId(),
+            'usersIds' => [$attacker->getId()],
+        ]);
+        $reminder = $em->createEntity(\Espo\Modules\Crm\Entities\Reminder::ENTITY_TYPE, [
+            'entityType' => \Espo\Modules\Crm\Entities\Meeting::ENTITY_TYPE,
+            'entityId' => $meeting->getId(),
+            'userId' => $attacker->getId(),
+            'type' => 'Email',
+            'remindAt' => '2026-12-01 09:45:00',
+        ]);
+
+        $emailReminder = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Modules\Crm\Tools\Reminder\Sender\EmailReminder::class,
+            \Espo\Core\Binding\BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\Mail\EmailSender::class, $realEmailSender)
+                ->build()
+        );
+        $emailReminder->send($reminder);
+
+        $this->assertCount(1, $capturedMessages, 'EmailReminder must dispatch 1 email through real Mail\\Sender.');
+        /** @var \Symfony\Component\Mime\Email $sentReminderMsg */
+        $sentReminderMsg = $capturedMessages[0];
+        $this->assertCount(
+            0,
+            $sentReminderMsg->getAttachments(),
+            'B1m/CRITICAL-1: System EmailReminder must attach 0 private inline attachments via real Mail\\Sender.'
+        );
+        $rawMime = $sentReminderMsg->toString();
+        $this->assertStringNotContainsString(
+            'SECRET-PAYROLL-9999',
+            $rawMime,
+            'B1m/CRITICAL-1: Private EXPORT_FILE contents must NOT leak into outbound EmailReminder MIME.'
+        );
+        $this->assertStringNotContainsString(
+            'SECRET-INLINE-88888',
+            $rawMime,
+            'B1m/CRITICAL-1: Private INLINE_ATTACHMENT contents must NOT leak into outbound EmailReminder MIME.'
+        );
+
+        // 2. Unauthenticated/applyAcl=false EmailTemplate\Processor merge (LeadCapture/AfterFetch vector):
+        //    untrusted Lead.firstName injecting <img src="?entryPoint=attachment&id=..."> must be neutralized.
+        $lead = $em->createEntity(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE, [
+            'firstName' => '<img src="?entryPoint=attachment&id=' . $victimInline->getId() . '">',
+            'lastName' => 'Probe',
+        ]);
+        $tpl = $em->createEntity(\Espo\Entities\EmailTemplate::ENTITY_TYPE, [
+            'name' => 'B1m AutoReply Template',
+            'subject' => 'Welcome',
+            'body' => '<p>Hello {Lead.firstName}</p>',
+            'isHtml' => true,
+        ]);
+
+        $tplProcessor = $this->getInjectableFactory()->create(\Espo\Tools\EmailTemplate\Processor::class);
+        $tplResult = $tplProcessor->process(
+            $tpl,
+            \Espo\Tools\EmailTemplate\Params::create()->withApplyAcl(false),
+            \Espo\Tools\EmailTemplate\Data::create()->withEntityHash(['Lead' => $lead])
+        );
+
+        $tplEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $tplEmail->addToAddress('lead@example.test');
+        $tplEmail->setSubject($tplResult->getSubject());
+        $tplEmail->setBody($tplResult->getBody());
+        $tplEmail->setIsHtml(true);
+
+        $realEmailSender->create()->send($tplEmail);
+        $this->assertCount(2, $capturedMessages);
+        /** @var \Symfony\Component\Mime\Email $sentTplMsg */
+        $sentTplMsg = $capturedMessages[1];
+        $this->assertCount(
+            0,
+            $sentTplMsg->getAttachments(),
+            'B1m/CRITICAL-1: Untrusted entity placeholder in EmailTemplate\\Processor must NOT trigger inline attachment exfiltration.'
+        );
+        $this->assertStringNotContainsString('SECRET-INLINE-88888', $sentTplMsg->toString());
+
+        // 3. Explicit Sender::withoutInlineAttachments() must block inline extraction even on non-system HTML email.
+        $ownInline = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'logo.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'size' => 12,
+        ]);
+        $fileStorageManager->putContents($ownInline, 'LOGO-OK-1234');
+
+        $composedEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $composedEmail->addToAddress('recipient@example.test');
+        $composedEmail->setSubject('Composed');
+        $composedEmail->setBody('<p><img src="?entryPoint=attachment&id=' . $ownInline->getId() . '"></p>');
+        $composedEmail->setIsHtml(true);
+
+        $realEmailSender->withoutInlineAttachments()->send($composedEmail);
+        $this->assertCount(3, $capturedMessages);
+        /** @var \Symfony\Component\Mime\Email $skippedMsg */
+        $skippedMsg = $capturedMessages[2];
+        $this->assertCount(
+            0,
+            $skippedMsg->getAttachments(),
+            'B1m/CRITICAL-1: Sender::withoutInlineAttachments() must suppress inline attachment extraction.'
+        );
+
+        // 4. Positive control: normal composed HTML email with valid own ROLE_INLINE_ATTACHMENT still embeds cid inline part.
+        $realEmailSender->create()->send($composedEmail);
+        $this->assertCount(4, $capturedMessages);
+        /** @var \Symfony\Component\Mime\Email $normalMsg */
+        $normalMsg = $capturedMessages[3];
+        $this->assertCount(
+            1,
+            $normalMsg->getAttachments(),
+            'B1m/CRITICAL-1 positive control: Normal composed HTML email retains valid inline attachment.'
+        );
+        $this->assertStringContainsString('cid:' . $ownInline->getId() . '@espo', (string) $normalMsg->getHtmlBody());
+
+        // 5. BLOCKER-1 regression guard: lowercase `?entrypoint=attachment` must NOT bypass BodyCheck or be extracted by Email.
+        $caseBypassEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $caseBypassEmail->addToAddress('recipient@example.test');
+        $caseBypassEmail->setSubject('Case Probe');
+        $caseBypassEmail->setBody('<p><img src="?entrypoint=attachment&id=' . $victimInline->getId() . '"></p>');
+        $caseBypassEmail->setIsHtml(true);
+        $realEmailSender->create()->send($caseBypassEmail);
+        $this->assertCount(5, $capturedMessages);
+        /** @var \Symfony\Component\Mime\Email $caseBypassMsg */
+        $caseBypassMsg = $capturedMessages[4];
+        $this->assertCount(
+            0,
+            $caseBypassMsg->getAttachments(),
+            'B1m/BLOCKER-1: Lowercase ?entrypoint=attachment must NOT extract inline attachments.'
+        );
+
+        // 6. BLOCKER-2 & BLOCKER-3: Confused-deputy MassEmail/Compose (applyAcl=true as Admin) must neutralize
+        //    unrelated KB inline attachment injected via Lead.firstName (both literal & entity-encoded suffix/ID),
+        //    while preserving legitimate template-authored inline image.
+        $kbArticle = $em->createEntity(\Espo\Modules\Crm\Entities\KnowledgeBaseArticle::ENTITY_TYPE, [
+            'name' => 'Confidential KB',
+        ]);
+        $kbPrivateInline = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'kb-secret.png',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'parentType' => \Espo\Modules\Crm\Entities\KnowledgeBaseArticle::ENTITY_TYPE,
+            'parentId' => $kbArticle->getId(),
+            'size' => 17,
+        ]);
+        $fileStorageManager->putContents($kbPrivateInline, 'SECRET-KB-CONFID!');
+
+        $admin = $this->createUser(['userName' => 'b1m_deputy_admin', 'type' => User::TYPE_ADMIN]);
+        $admin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+
+        $deputyLead = $em->createEntity(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE, [
+            'firstName' => 'LeadDeputy',
+            'lastName' => 'Probe',
+            'description' =>
+                '<img src="?entryPoint=attachment&id=' . $kbPrivateInline->getId() . '">' .
+                '<img src="?entryPoint=attachment&#38;id=' . $kbPrivateInline->getId() . '">' .
+                '<img src="?entryPoint=attachment&AMP;id=' . $kbPrivateInline->getId() . '">' .
+                '<img src="?entryPoint=attachment&amp;id=&#97;' . substr($kbPrivateInline->getId(), 1) . '">',
+        ]);
+        $deputyTpl = $em->createEntity(\Espo\Entities\EmailTemplate::ENTITY_TYPE, [
+            'name' => 'B1m Deputy MassEmail Template',
+            'subject' => 'Promo',
+            'body' => '<p><img src="?entryPoint=attachment&amp;id=' . $ownInline->getId() . '"> Hi {Lead.description}</p>',
+            'isHtml' => true,
+        ]);
+
+        $deputyResult = $tplProcessor->process(
+            $deputyTpl,
+            \Espo\Tools\EmailTemplate\Params::create()->withApplyAcl(true),
+            \Espo\Tools\EmailTemplate\Data::create()
+                ->withEntityHash(['Lead' => $deputyLead])
+                ->withUser($admin)
+        );
+        $this->assertStringNotContainsString(
+            '?entryPoint=attachment&id=' . $kbPrivateInline->getId(),
+            $deputyResult->getBody(),
+            'B1m/BLOCKER-2: applyAcl=true Admin merge must neutralize unrelated KB inline attachment injected via Lead.firstName.'
+        );
+        $this->assertStringNotContainsString(
+            '?entryPoint=attachment&#38;id=',
+            $deputyResult->getBody(),
+            'B1m/BLOCKER-3: Entity-encoded &#38; separator must be neutralized.'
+        );
+        $this->assertStringNotContainsString(
+            '?entryPoint=attachment&AMP;id=',
+            $deputyResult->getBody(),
+            'B1m/BLOCKER-3: Uppercase &AMP; separator must be neutralized.'
+        );
+        $this->assertStringNotContainsString(
+            '?entryPoint=attachment&amp;id=&#97;',
+            $deputyResult->getBody(),
+            'B1m/BLOCKER-3: Entity-encoded ID character must be neutralized.'
+        );
+
+        $deputyEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $deputyEmail->addToAddress('deputy-lead@example.test');
+        $deputyEmail->setSubject($deputyResult->getSubject());
+        $deputyEmail->setBody($deputyResult->getBody());
+        $deputyEmail->setIsHtml(true);
+        $realEmailSender->create()->send($deputyEmail);
+        $this->assertCount(6, $capturedMessages);
+        /** @var \Symfony\Component\Mime\Email $deputyMsg */
+        $deputyMsg = $capturedMessages[5];
+        $this->assertCount(
+            1,
+            $deputyMsg->getAttachments(),
+            'B1m/BLOCKER-2: Only the legitimate template-authored inline image (1), NOT the injected KB image, may be attached.'
+        );
+        $this->assertStringNotContainsString('SECRET-KB-CONFID!', $deputyMsg->toString());
+        $this->assertStringContainsString('cid:' . $ownInline->getId() . '@espo', (string) $deputyMsg->getHtmlBody());
+    }
 }

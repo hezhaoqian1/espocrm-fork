@@ -1630,5 +1630,117 @@ class UserSecurityHardeningTest extends BaseTestCase
             $em->getEntityById(\Espo\Entities\Attachment::ENTITY_TYPE, $victimAtt->getId()),
             'B1l/DEFECT-5 positive control: Legitimately owned FILE attachment is erased.'
         );
+
+        // QA 20:58 HIGH-1: Pre-uploaded FILE attachment (parentType=Document, parentId=null, relatedType=Document, relatedId=$docId)
+        // MUST be erasable, while an all-null unbound orphan attachment MUST be rejected.
+        $preUploadDoc = $em->createEntity(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, [
+            'name' => 'B1m PreUpload Doc',
+        ]);
+        $preUploadAtt = $em->createEntity(\Espo\Entities\Attachment::ENTITY_TYPE, [
+            'name' => 'preupload.pdf',
+            'type' => 'application/pdf',
+            'role' => \Espo\Entities\Attachment::ROLE_ATTACHMENT,
+            'parentType' => \Espo\Modules\Crm\Entities\Document::ENTITY_TYPE,
+            'parentId' => null,
+            'relatedType' => \Espo\Modules\Crm\Entities\Document::ENTITY_TYPE,
+            'relatedId' => $preUploadDoc->getId(),
+            'field' => 'file',
+        ]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE)
+                ->set(['fileId' => $preUploadAtt->getId()])
+                ->where(['id' => $preUploadDoc->getId()])
+                ->build()
+        );
+        $erasor->erase(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, $preUploadDoc->getId(), ['file']);
+        $this->assertNull(
+            $em->getEntityById(\Espo\Entities\Attachment::ENTITY_TYPE, $preUploadAtt->getId()),
+            'B1m/QA-HIGH-1: Pre-uploaded FILE attachment (parentType=Document, parentId=null, relatedId=$docId) must be erasable.'
+        );
+
+        $orphanDoc = $em->createEntity(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, [
+            'name' => 'B1m Orphan Ref Doc',
+        ]);
+        $orphanAtt = $em->createEntity(\Espo\Entities\Attachment::ENTITY_TYPE, [
+            'name' => 'unbound-orphan.csv',
+            'type' => 'text/csv',
+            'role' => \Espo\Entities\Attachment::ROLE_EXPORT_FILE,
+            'field' => 'file',
+        ]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE)
+                ->set(['fileId' => $orphanAtt->getId()])
+                ->where(['id' => $orphanDoc->getId()])
+                ->build()
+        );
+        $orphanBlocked = false;
+        try {
+            $erasor->erase(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, $orphanDoc->getId(), ['file']);
+        } catch (Forbidden) {
+            $orphanBlocked = true;
+        }
+        $this->assertTrue(
+            $orphanBlocked,
+            'B1m/QA-HIGH-1: Unbound all-null orphan attachment must NOT be erasable via FILE field.'
+        );
+        $this->assertNotNull(
+            $em->getEntityById(\Espo\Entities\Attachment::ENTITY_TYPE, $orphanAtt->getId())
+        );
+    }
+
+    public function testB1mErasorNonEmailAttachmentMultipleEnforcesRoleGuard(): void
+    {
+        $em = $this->getEntityManager();
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+
+        $case = $em->createEntity(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, [
+            'name' => 'B1m Case With Inline Attachment',
+        ]);
+        $inlineAtt = $em->createEntity(\Espo\Entities\Attachment::ENTITY_TYPE, [
+            'name' => 'inline-note.png',
+            'type' => 'image/png',
+            'role' => \Espo\Entities\Attachment::ROLE_INLINE_ATTACHMENT,
+            'parentType' => \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE,
+            'parentId' => $case->getId(),
+            'field' => 'attachments',
+        ]);
+
+        $nonAdmin = $this->createUser([
+            'userName' => 'b1m_erasor_role_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'dataPrivacyPermission' => 'yes',
+            'data' => [
+                \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+            ],
+        ]);
+        $nonAdmin = $em->getEntityById(User::ENTITY_TYPE, $nonAdmin->getId());
+        $binding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $nonAdmin)
+            ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($nonAdmin))
+            ->build();
+        $erasor = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            $binding
+        );
+
+        $blocked = false;
+        try {
+            $erasor->erase(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, $case->getId(), ['attachments']);
+        } catch (Forbidden) {
+            $blocked = true;
+        }
+        $this->assertTrue(
+            $blocked,
+            'B1m/LOW-7: Non-admin DataPrivacy\\Erasor on non-Email/custom attachmentMultiple must block erasing ROLE_INLINE_ATTACHMENT.'
+        );
+        $this->assertNotNull(
+            $em->getEntityById(\Espo\Entities\Attachment::ENTITY_TYPE, $inlineAtt->getId()),
+            'B1m/LOW-7: Protected inline attachment must remain intact.'
+        );
     }
 }

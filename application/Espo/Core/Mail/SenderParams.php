@@ -40,6 +40,7 @@ class SenderParams
     private ?string $fromName = null;
     private ?string $replyToAddress = null;
     private ?string $replyToName = null;
+    private ?bool $skipInlineAttachments = null;
 
     /** @var string[] */
     private $paramList = [
@@ -47,6 +48,7 @@ class SenderParams
         'fromName',
         'replyToAddress',
         'replyToName',
+        'skipInlineAttachments',
     ];
 
     public static function create(): self
@@ -134,6 +136,19 @@ class SenderParams
     {
         $obj = clone $this;
         $obj->replyToName = $replyToName;
+
+        return $obj;
+    }
+
+    public function skipInlineAttachments(): bool
+    {
+        return (bool) $this->skipInlineAttachments;
+    }
+
+    public function withoutInlineAttachments(bool $skip = true): self
+    {
+        $obj = clone $this;
+        $obj->skipInlineAttachments = $skip;
 
         return $obj;
     }

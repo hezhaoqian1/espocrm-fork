@@ -398,24 +398,7 @@ class Erasor implements
                         ->find();
 
                     foreach ($lockedAttachments as $attachment) {
-                        if ($attachment->isBeingUploaded()) {
-                            throw new Forbidden("Attachment is still being uploaded.");
-                        }
-
-                        $attRole = $attachment->getRole();
-
-                        if ($attRole === Attachment::ROLE_INLINE_ATTACHMENT && !$isAdminOrSystem) {
-                            throw new Forbidden("Cannot erase a bound inline attachment.");
-                        }
-
-                        if (
-                            $attRole !== null &&
-                            $attRole !== '' &&
-                            $attRole !== Attachment::ROLE_ATTACHMENT &&
-                            (!$isAdminOrSystem || $attRole !== Attachment::ROLE_INLINE_ATTACHMENT)
-                        ) {
-                            throw new Forbidden("Attachment role is not allowed for Email.attachments.");
-                        }
+                        $this->assertAttachmentMultipleAllowed($attachment, $entityType, $field, $isAdminOrSystem);
                     }
 
                     foreach ($lockedAttachments as $attachment) {
@@ -425,9 +408,7 @@ class Erasor implements
                     $lockedAttachments = $this->lockRelatedAttachmentsForErase($entity, $field);
 
                     foreach ($lockedAttachments as $attachment) {
-                        if ($attachment->isBeingUploaded()) {
-                            throw new Forbidden("Attachment is still being uploaded.");
-                        }
+                        $this->assertAttachmentMultipleAllowed($attachment, $entityType, $field, $isAdminOrSystem);
                     }
 
                     foreach ($lockedAttachments as $attachment) {
@@ -486,20 +467,30 @@ class Erasor implements
 
         $relatedType = $attachment->get('relatedType');
         $relatedId = $attachment->get('relatedId');
-
-        if ($relatedType !== null || $relatedId !== null) {
-            if ($relatedType !== $entityType || $relatedId !== $entityId) {
-                throw new Forbidden("Attachment is not linked to the target entity.");
-            }
-        }
-
         $parentType = $attachment->get('parentType');
         $parentId = $attachment->get('parentId');
 
-        if ($parentType !== null || $parentId !== null) {
-            if ($parentType !== $entityType || $parentId !== $entityId) {
-                throw new Forbidden("Attachment is not linked to the target entity.");
-            }
+        $hasRelatedBinding = $relatedType === $entityType && $relatedId === $entityId;
+        $hasParentBinding = $parentType === $entityType && $parentId === $entityId;
+
+        if ($relatedType !== null && $relatedType !== '' && $relatedType !== $entityType) {
+            throw new Forbidden("Attachment is not linked to the target entity.");
+        }
+
+        if ($relatedId !== null && $relatedId !== '' && !$hasRelatedBinding) {
+            throw new Forbidden("Attachment is not linked to the target entity.");
+        }
+
+        if ($parentType !== null && $parentType !== '' && $parentType !== $entityType) {
+            throw new Forbidden("Attachment is not linked to the target entity.");
+        }
+
+        if ($parentId !== null && $parentId !== '' && !$hasParentBinding) {
+            throw new Forbidden("Attachment is not linked to the target entity.");
+        }
+
+        if (!$hasRelatedBinding && !$hasParentBinding) {
+            throw new Forbidden("Attachment is not linked to the target entity.");
         }
 
         $attField = $attachment->get('field');
@@ -531,11 +522,13 @@ class Erasor implements
 
         if (is_array($conditions) && $conditions !== []) {
             $where = array_merge($where, $conditions);
-        } else {
+        } else if ($field === 'attachments') {
             $where['OR'] = [
                 ['field' => null],
                 ['field' => $field],
             ];
+        } else {
+            $where['field'] = $field;
         }
 
         $collection = $this->entityManager
@@ -553,5 +546,34 @@ class Erasor implements
         }
 
         return $list;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function assertAttachmentMultipleAllowed(
+        Attachment $attachment,
+        string $entityType,
+        string $field,
+        bool $isAdminOrSystem,
+    ): void {
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment is still being uploaded.");
+        }
+
+        $attRole = $attachment->getRole();
+
+        if ($attRole === Attachment::ROLE_INLINE_ATTACHMENT && !$isAdminOrSystem) {
+            throw new Forbidden("Cannot erase a bound inline attachment.");
+        }
+
+        if (
+            $attRole !== null &&
+            $attRole !== '' &&
+            $attRole !== Attachment::ROLE_ATTACHMENT &&
+            (!$isAdminOrSystem || $attRole !== Attachment::ROLE_INLINE_ATTACHMENT)
+        ) {
+            throw new Forbidden("Attachment role is not allowed for {$entityType}.{$field}.");
+        }
     }
 }

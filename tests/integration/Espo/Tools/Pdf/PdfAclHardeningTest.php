@@ -677,4 +677,102 @@ class PdfAclHardeningTest extends BaseTestCase
             'B1l/DEFECT-2: PDF {{today}} filename placeholder must render valid ISO YYYY-MM-DD.'
         );
     }
+
+    public function testB1mPdfImageSourceProviderTemplateValidationAndRendererHardenInlineAttachments(): void
+    {
+        $em = $this->getEntityManager();
+        /** @var FileStorageManager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+        $pngBytes = base64_decode(
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+        );
+
+        $validPng = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'b1m-valid.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'size' => strlen($pngBytes),
+        ]);
+        $fileStorageManager->putContents($validPng, $pngBytes);
+
+        $uploadingPng = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'b1m-uploading.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'isBeingUploaded' => true,
+            'size' => strlen($pngBytes),
+        ]);
+        $fileStorageManager->putContents($uploadingPng, $pngBytes);
+
+        $exportPng = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'b1m-export.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_EXPORT_FILE,
+            'size' => strlen($pngBytes),
+        ]);
+        $fileStorageManager->putContents($exportPng, $pngBytes);
+
+        $forgedPng = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'b1m-forged.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'size' => 17,
+        ]);
+        $fileStorageManager->putContents($forgedPng, 'NOT-A-REAL-IMAGE!');
+
+        // 1. Dompdf\ImageSourceProvider checks: uploading, non-canonical case ID, disallowed role, forged magic bytes.
+        $provider = $this->getInjectableFactory()->create(\Espo\Tools\Pdf\Dompdf\ImageSourceProvider::class);
+
+        $this->assertNull(
+            $provider->get($uploadingPng->getId()),
+            'B1m/MED-5: ImageSourceProvider must reject isBeingUploaded attachment.'
+        );
+        $this->assertNull(
+            $provider->get(strtoupper($validPng->getId())),
+            'B1m/MED-5: ImageSourceProvider must reject non-canonical case-variant ID.'
+        );
+        $this->assertNull(
+            $provider->get($exportPng->getId()),
+            'B1m/MED-5: ImageSourceProvider must reject non-image/system roles (ROLE_EXPORT_FILE).'
+        );
+        $this->assertNull(
+            $provider->get($forgedPng->getId()),
+            'B1m/MED-5: ImageSourceProvider must reject forged image/png with non-image magic bytes.'
+        );
+        $this->assertStringStartsWith(
+            'data:image/png;base64,',
+            (string) $provider->get($validPng->getId()),
+            'B1m/MED-5 positive control: Valid uploaded inline PNG remains renderable.'
+        );
+
+        // 2. Pdf\Util\Validation: single-quoted src, uploading, non-inline role, non-canonical ID must be rejected.
+        $validation = $this->getInjectableFactory()->create(\Espo\Tools\Pdf\Util\Validation::class);
+        foreach ([
+            "<img src='?entryPoint=attachment&id={$exportPng->getId()}'>",
+            "<img src=\"?entryPoint=attachment&id={$uploadingPng->getId()}\">",
+            "<img src=\"?entryPoint=attachment&id=" . strtoupper($validPng->getId()) . "\">",
+        ] as $badBody) {
+            $badTpl = $em->getRDBRepositoryByClass(Template::class)->getNew();
+            $badTpl->set('body', $badBody);
+            $rejected = false;
+            try {
+                $validation->process($badTpl);
+            } catch (\Espo\Core\Exceptions\Forbidden | \Espo\Core\Exceptions\BadRequest) {
+                $rejected = true;
+            }
+            $this->assertTrue(
+                $rejected,
+                "B1m/MED-5: Pdf\\Util\\Validation must reject unsafe inline attachment reference: {$badBody}"
+            );
+        }
+
+        // 3. TemplateRenderer default skipInlineAttachmentHandling must be true (must NOT rewrite to filesystem path).
+        $renderer = $this->getInjectableFactory()->create(\Espo\Core\Htmlizer\TemplateRenderer::class);
+        $rendered = $renderer->renderTemplate('?entryPoint=attachment&id=' . $validPng->getId());
+        $this->assertSame(
+            '?entryPoint=attachment&id=' . $validPng->getId(),
+            $rendered,
+            'B1m/MED-5: TemplateRenderer must default skipInlineAttachmentHandling to true.'
+        );
+    }
 }

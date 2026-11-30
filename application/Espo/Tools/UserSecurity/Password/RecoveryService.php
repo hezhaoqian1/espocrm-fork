@@ -384,7 +384,7 @@ class RecoveryService
             $this->checkIntervalForInternalSmtp();
         }
 
-        $sender = $this->emailSender->create();
+        $sender = $this->emailSender->create()->withoutInlineAttachments();
 
         $subjectTpl = $this->templateFileManager->getTemplate('passwordChangeLink', 'subject', 'User');
         $bodyTpl = $this->templateFileManager->getTemplate('passwordChangeLink', 'body', 'User');
