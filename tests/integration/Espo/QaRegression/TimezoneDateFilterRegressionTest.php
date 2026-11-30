@@ -37,7 +37,9 @@ use Espo\Core\Name\Field;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Where\DefaultDateTimeItemTransformer;
 use Espo\Core\Select\Where\Item as WhereItem;
+use Espo\Core\Select\Where\Item\Data\DateTime as WhereDateTimeData;
 use Espo\Core\Select\Where\Item\Type as WhereType;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\Preferences;
@@ -774,50 +776,180 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
     }
 
     /**
-     * Verifies subtractRealHoursUtc() subtracts exact elapsed UTC hours during the America/New_York
-     * DST spring-forward window (2026-03-08 03:00:00..03:59:59 EDT / 07:00:00..07:59:59 UTC),
-     * whereas local DateTimeImmutable::modify('-1 hour') lands in the nonexistent 02:00..02:59 gap
-     * and collapses to delta = 0 seconds.
+     * Deterministically exercises EspoCRM's real DefaultDateTimeItemTransformer and MariaDB
+     * Meeting SelectBuilder queries across both America/New_York DST transition days:
+     * - Spring-forward 2026-03-08 (23-hour day: 05:00:00Z .. 2026-03-09 03:59:59Z, 82,799s),
+     *   proving `on` / `before` / `after` do NOT spill into 2026-03-09 00:00:00 EDT (04:00:00Z).
+     * - Fall-back 2026-11-01 (25-hour day: 04:00:00Z .. 2026-11-02 04:59:59Z, 89,999s),
+     *   proving `on` / `before` / `after` do NOT drop the 25th hour (23:59:59 EST / 04:59:59Z).
+     *
+     * @noinspection PhpUnhandledExceptionInspection
      */
-    public function testSubtractRealHoursUtcDoesNotCollapseDuringDstSpringForward(): void
+    public function testDateTimeFiltersAcrossDstSpringForwardAndFallBackBoundaries(): void
     {
         $utc = new DateTimeZone('UTC');
-        $ny = new DateTimeZone('America/New_York');
+        $nyName = 'America/New_York';
+        $nyData = WhereDateTimeData::create()->withTimeZone($nyName);
 
-        $cases = [
-            '2026-03-08 07:00:00' => '2026-03-08 06:00:00',
-            '2026-03-08 07:30:00' => '2026-03-08 06:30:00',
-            '2026-03-08 07:59:59' => '2026-03-08 06:59:59',
-        ];
+        /** @var DefaultDateTimeItemTransformer $transformer */
+        $transformer = $this->getInjectableFactory()->create(DefaultDateTimeItemTransformer::class);
 
-        foreach ($cases as $utcNowStr => $expectedUtcMinusOneHourStr) {
-            $localNow = (new DateTimeImmutable($utcNowStr, $utc))->setTimezone($ny);
+        // 1. Verify real DefaultDateTimeItemTransformer exact UTC bounds for 23h spring-forward & 25h fall-back days.
+        $springOnTransformed = $transformer->transform(
+            WhereItem::createBuilder()
+                ->setType(WhereType::ON)
+                ->setAttribute('dateStart')
+                ->setValue('2026-03-08')
+                ->setData($nyData)
+                ->build()
+        );
+        $this->assertSame(WhereType::BETWEEN, $springOnTransformed->getType());
+        $this->assertSame(
+            ['2026-03-08 05:00:00', '2026-03-09 03:59:59'],
+            $springOnTransformed->getValue(),
+            'Spring-forward day 2026-03-08 in America/New_York must span exactly 23 hours (05:00:00Z..03:59:59Z).'
+        );
 
-            // Prove why wall-clock local subtraction collapses during the spring-forward gap.
-            $collapsedLocalMinusOne = $localNow->modify('-1 hour')->setTimezone($utc);
-            $this->assertSame(
-                $localNow->getTimestamp(),
-                $collapsedLocalMinusOne->getTimestamp(),
-                "Local modify('-1 hour') during DST spring-forward ($utcNowStr UTC) collapses to delta = 0."
-            );
-            $this->assertSame(
-                $utcNowStr,
-                $collapsedLocalMinusOne->format('Y-m-d H:i:s')
-            );
+        $fallOnTransformed = $transformer->transform(
+            WhereItem::createBuilder()
+                ->setType(WhereType::ON)
+                ->setAttribute('dateStart')
+                ->setValue('2026-11-01')
+                ->setData($nyData)
+                ->build()
+        );
+        $this->assertSame(WhereType::BETWEEN, $fallOnTransformed->getType());
+        $this->assertSame(
+            ['2026-11-01 04:00:00', '2026-11-02 04:59:59'],
+            $fallOnTransformed->getValue(),
+            'Fall-back day 2026-11-01 in America/New_York must span exactly 25 hours (04:00:00Z..04:59:59Z).'
+        );
 
-            // Real elapsed UTC subtraction must always be strictly 3,600 seconds earlier.
-            $realMinusOne = $this->subtractRealHoursUtc($localNow, 1);
-            $this->assertSame('UTC', $realMinusOne->getTimezone()->getName());
-            $this->assertSame(
-                $localNow->getTimestamp() - 3600,
-                $realMinusOne->getTimestamp(),
-                "subtractRealHoursUtc() during DST spring-forward ($utcNowStr UTC) must subtract exactly 3,600 seconds."
-            );
-            $this->assertSame(
-                $expectedUtcMinusOneHourStr,
-                $realMinusOne->format('Y-m-d H:i:s')
-            );
-        }
+        // 2. End-to-end MariaDB queries straddling exact 1-second boundaries around both DST transitions.
+        $springBefore = $this->createTimedMeeting('dst-sf-before', new DateTimeImmutable('2026-03-08 04:59:59', $utc))->getId();
+        $springStart = $this->createTimedMeeting('dst-sf-start', new DateTimeImmutable('2026-03-08 05:00:00', $utc))->getId();
+        $springPreGap = $this->createTimedMeeting('dst-sf-pre-gap', new DateTimeImmutable('2026-03-08 06:59:59', $utc))->getId();
+        $springPostGap = $this->createTimedMeeting('dst-sf-post-gap', new DateTimeImmutable('2026-03-08 07:00:00', $utc))->getId();
+        $springEnd = $this->createTimedMeeting('dst-sf-end-23h', new DateTimeImmutable('2026-03-09 03:59:59', $utc))->getId();
+        $springAfter = $this->createTimedMeeting('dst-sf-after-23h', new DateTimeImmutable('2026-03-09 04:00:00', $utc))->getId();
+        $springPool = [$springBefore, $springStart, $springPreGap, $springPostGap, $springEnd, $springAfter];
+
+        $springOnMatched = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::AND,
+                'value' => [
+                    ['type' => WhereType::IN, 'attribute' => 'id', 'value' => $springPool],
+                    [
+                        'type' => WhereType::ON,
+                        'attribute' => 'dateStart',
+                        'value' => '2026-03-08',
+                        'dateTime' => true,
+                        'timeZone' => $nyName,
+                    ],
+                ],
+            ])
+        );
+        $this->assertEqualsCanonicalizing(
+            [$springStart, $springPreGap, $springPostGap, $springEnd],
+            $springOnMatched,
+            'MariaDB ON 2026-03-08 (America/New_York) must include all 23h records and exclude 04:59:59Z & 04:00:00Z+1d.'
+        );
+
+        $springBeforeMatched = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::AND,
+                'value' => [
+                    ['type' => WhereType::IN, 'attribute' => 'id', 'value' => $springPool],
+                    [
+                        'type' => WhereType::BEFORE,
+                        'attribute' => 'dateStart',
+                        'value' => '2026-03-08',
+                        'dateTime' => true,
+                        'timeZone' => $nyName,
+                    ],
+                ],
+            ])
+        );
+        $this->assertSame([$springBefore], $springBeforeMatched);
+
+        $springAfterMatched = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::AND,
+                'value' => [
+                    ['type' => WhereType::IN, 'attribute' => 'id', 'value' => $springPool],
+                    [
+                        'type' => WhereType::AFTER,
+                        'attribute' => 'dateStart',
+                        'value' => '2026-03-08',
+                        'dateTime' => true,
+                        'timeZone' => $nyName,
+                    ],
+                ],
+            ])
+        );
+        $this->assertSame([$springAfter], $springAfterMatched);
+
+        $fallBefore = $this->createTimedMeeting('dst-fb-before', new DateTimeImmutable('2026-11-01 03:59:59', $utc))->getId();
+        $fallStart = $this->createTimedMeeting('dst-fb-start', new DateTimeImmutable('2026-11-01 04:00:00', $utc))->getId();
+        $fallOverlap = $this->createTimedMeeting('dst-fb-overlap', new DateTimeImmutable('2026-11-01 06:30:00', $utc))->getId();
+        $fallEnd25h = $this->createTimedMeeting('dst-fb-end-25h', new DateTimeImmutable('2026-11-02 04:59:59', $utc))->getId();
+        $fallAfter = $this->createTimedMeeting('dst-fb-after-25h', new DateTimeImmutable('2026-11-02 05:00:00', $utc))->getId();
+        $fallPool = [$fallBefore, $fallStart, $fallOverlap, $fallEnd25h, $fallAfter];
+
+        $fallOnMatched = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::AND,
+                'value' => [
+                    ['type' => WhereType::IN, 'attribute' => 'id', 'value' => $fallPool],
+                    [
+                        'type' => WhereType::ON,
+                        'attribute' => 'dateStart',
+                        'value' => '2026-11-01',
+                        'dateTime' => true,
+                        'timeZone' => $nyName,
+                    ],
+                ],
+            ])
+        );
+        $this->assertEqualsCanonicalizing(
+            [$fallStart, $fallOverlap, $fallEnd25h],
+            $fallOnMatched,
+            'MariaDB ON 2026-11-01 (America/New_York) must include the 25th hour (04:59:59Z) and exclude 03:59:59Z & 05:00:00Z.'
+        );
+
+        $fallBeforeMatched = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::AND,
+                'value' => [
+                    ['type' => WhereType::IN, 'attribute' => 'id', 'value' => $fallPool],
+                    [
+                        'type' => WhereType::BEFORE,
+                        'attribute' => 'dateStart',
+                        'value' => '2026-11-01',
+                        'dateTime' => true,
+                        'timeZone' => $nyName,
+                    ],
+                ],
+            ])
+        );
+        $this->assertSame([$fallBefore], $fallBeforeMatched);
+
+        $fallAfterMatched = $this->findMeetingIdsByWhere(
+            WhereItem::fromRaw([
+                'type' => WhereType::AND,
+                'value' => [
+                    ['type' => WhereType::IN, 'attribute' => 'id', 'value' => $fallPool],
+                    [
+                        'type' => WhereType::AFTER,
+                        'attribute' => 'dateStart',
+                        'value' => '2026-11-01',
+                        'dateTime' => true,
+                        'timeZone' => $nyName,
+                    ],
+                ],
+            ])
+        );
+        $this->assertSame([$fallAfter], $fallAfterMatched);
     }
 
     /**

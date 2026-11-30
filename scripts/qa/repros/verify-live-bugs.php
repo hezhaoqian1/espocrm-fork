@@ -15725,6 +15725,8 @@ function runBug46ImportEmlSecretParentAndAclBypass(
 
         $posCtrlOk = false;
         $posCtrlError = null;
+        $posCtrlParentType = null;
+        $posCtrlParentId = null;
         try {
             $ownResp = $invokePostImportEml($ownAtt->getId());
             if ($ownResp['statusCode'] !== 200 || $ownResp['emailId'] === null) {
@@ -15737,7 +15739,21 @@ function runBug46ImportEmlSecretParentAndAclBypass(
                 $ownEmailId = $ownResp['emailId'];
                 $createdEmailIds[] = $ownEmailId;
                 $ownRead = $lowEmailSvc->read($ownEmailId, ReadParams::create())->getEntity();
-                $posCtrlOk = $ownRead->getId() === $ownEmailId;
+                $posCtrlParentType = is_string($ownRead->get('parentType')) ? $ownRead->get('parentType') : null;
+                $posCtrlParentId = is_string($ownRead->get('parentId')) ? $ownRead->get('parentId') : null;
+                // Must preserve legitimate parent-linking to $lowUser's own readable Case so an
+                // over-broad fix that disables EML parent resolution altogether fails as ERROR, not FIXED.
+                $posCtrlOk = $ownRead->getId() === $ownEmailId
+                    && $posCtrlParentType === CaseObj::ENTITY_TYPE
+                    && $posCtrlParentId === $ownCaseId;
+                if (!$posCtrlOk) {
+                    $posCtrlError = sprintf(
+                        'Own-Case parent link not preserved (got parentType=%s, parentId=%s; expected Case/%s)',
+                        $posCtrlParentType ?? 'null',
+                        $posCtrlParentId ?? 'null',
+                        $ownCaseId,
+                    );
+                }
             }
         } catch (Throwable $e) {
             $posCtrlError = get_class($e) . ': ' . $e->getMessage();
@@ -15986,6 +16002,8 @@ function runBug46ImportEmlSecretParentAndAclBypass(
             'aclSanityOk' => $aclSanityOk,
             'posCtrlOk' => $posCtrlOk,
             'posCtrlError' => $posCtrlError,
+            'posCtrlParentType' => $posCtrlParentType,
+            'posCtrlParentId' => $posCtrlParentId,
             'v1Blocked' => $v1Blocked,
             'v1StatusCode' => $v1StatusCode,
             'v1UnexpectedResponse' => $v1UnexpectedResponse,
@@ -16153,15 +16171,20 @@ function runBug47NoteExportListAndPortalAclBypass(
             $regSingleReadRevokedForbidden = true;
         }
 
-        // Defect check A1: GET /Note list (Record\Service::find) must NOT leak $revokedNote.
+        // Defect check A1: GET /Note list (Record\Service::find) must NOT leak $revokedNote,
+        // and when permitted (non-Forbidden) MUST return the authorized $readableNoteId.
         $a1ListThrewForbidden = false;
         $a1ListLeaked = false;
+        $a1ReadablePresent = false;
         /** @var list<string> $a1ListIds */
         $a1ListIds = [];
         try {
             $noteCol = $regNoteSvc->find(SearchParams::create())->getCollection();
             foreach ($noteCol as $n) {
                 $a1ListIds[] = $n->getId();
+                if ($n->getId() === $readableNoteId) {
+                    $a1ReadablePresent = true;
+                }
                 if ($n->getId() === $revokedNoteId || $n->get('post') === $revokedToken) {
                     $a1ListLeaked = true;
                 }
@@ -16169,13 +16192,16 @@ function runBug47NoteExportListAndPortalAclBypass(
         } catch (Forbidden) {
             $a1ListThrewForbidden = true;
         }
+        $a1PosCtrlOk = $a1ListThrewForbidden || $a1ReadablePresent;
 
-        // Defect check A2: Export entityType=Note must NOT leak $revokedNote.
+        // Defect check A2: Export entityType=Note must NOT leak $revokedNote,
+        // and when permitted (non-Forbidden) MUST include the authorized $readableNoteId.
         /** @var ExportService $exportSvc */
         $exportSvc = $regApp->getInjectableFactory()->create(ExportService::class);
         $a2ExportThrewForbidden = false;
         $a2ExportLeaked = false;
         $a2ExportVerified = false;
+        $a2ReadablePresent = false;
         try {
             $exportRes = $exportSvc->process(
                 ExportParams::create(Note::ENTITY_TYPE)
@@ -16191,6 +16217,7 @@ function runBug47NoteExportListAndPortalAclBypass(
                 if ($exportAtt instanceof Attachment && $fileStorage->exists($exportAtt)) {
                     $csvBody = $fileStorage->getContents($exportAtt);
                     $a2ExportVerified = true;
+                    $a2ReadablePresent = str_contains($csvBody, $readableNoteId) && str_contains($csvBody, $readableToken);
                     if (str_contains($csvBody, $revokedToken) || str_contains($csvBody, $revokedNoteId)) {
                         $a2ExportLeaked = true;
                     }
@@ -16200,6 +16227,7 @@ function runBug47NoteExportListAndPortalAclBypass(
             $a2ExportThrewForbidden = true;
             $a2ExportVerified = true;
         }
+        $a2PosCtrlOk = $a2ExportThrewForbidden || $a2ReadablePresent;
 
         // --- Vector B setup: Portal user with isInternal=true Note on accessible Case ---
         $portalAccount = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'BUG47 Portal Account']);
@@ -16299,15 +16327,20 @@ function runBug47NoteExportListAndPortalAclBypass(
             $portalSingleReadInternalForbidden = true;
         }
 
-        // Defect check B: portal GET /Note list (Record\Service::find) must NOT leak $internalNote.
+        // Defect check B: portal GET /Note list (Record\Service::find) must NOT leak $internalNote,
+        // and when permitted (non-Forbidden) MUST return the authorized $portalPublicNoteId.
         $bPortalListThrewForbidden = false;
         $bPortalListLeaked = false;
+        $bPortalPublicPresent = false;
         /** @var list<string> $bPortalListIds */
         $bPortalListIds = [];
         try {
             $portalCol = $portalNoteSvc->find(SearchParams::create())->getCollection();
             foreach ($portalCol as $pn) {
                 $bPortalListIds[] = $pn->getId();
+                if ($pn->getId() === $portalPublicNoteId) {
+                    $bPortalPublicPresent = true;
+                }
                 if ($pn->getId() === $internalNoteId || $pn->get('post') === $internalToken) {
                     $bPortalListLeaked = true;
                 }
@@ -16315,6 +16348,7 @@ function runBug47NoteExportListAndPortalAclBypass(
         } catch (Forbidden) {
             $bPortalListThrewForbidden = true;
         }
+        $bPortalListPosCtrlOk = $bPortalListThrewForbidden || $bPortalPublicPresent;
     } finally {
         reproRunCleanupSteps(
             static function () use ($em, $fileStorage, $exportAttachmentId): void {
@@ -16425,6 +16459,9 @@ function runBug47NoteExportListAndPortalAclBypass(
         || !$portalPosCtrlOk
         || !$portalSingleReadInternalForbidden
         || !$a2ExportVerified
+        || !$a1PosCtrlOk
+        || !$a2PosCtrlOk
+        || !$bPortalListPosCtrlOk
     ) {
         $status = 'ERROR';
     } elseif ($a1ListLeaked || $a2ExportLeaked || $bPortalListLeaked) {
@@ -16438,35 +16475,45 @@ function runBug47NoteExportListAndPortalAclBypass(
         'status' => $status,
         'expected' => 'Regular and portal single-record reads allow authorized Notes and deny revoked/internal Notes '
             . '(positive controls + contrast checks); Note Record\Service::find() (regular & portal) and '
-            . 'Export\Service::process(Note) must NOT leak revoked-parent Notes or portal isInternal Notes.',
+            . 'Export\Service::process(Note) must preserve authorized Notes when permitted and must NOT leak '
+            . 'revoked-parent Notes or portal isInternal Notes.',
         'actual' => sprintf(
             'ctrls(regRead=%s, regDenyRevoked=%s, portalRead=%s, portalDenyInternal=%s); '
-            . 'A1_regList[forbidden=%s, leaked=%s]; A2_export[verified=%s, forbidden=%s, leaked=%s]; '
-            . 'B_portalList[forbidden=%s, leaked=%s].',
+            . 'A1_regList[forbidden=%s, ctrlOk=%s, leaked=%s]; A2_export[verified=%s, forbidden=%s, ctrlOk=%s, leaked=%s]; '
+            . 'B_portalList[forbidden=%s, ctrlOk=%s, leaked=%s].',
             $regPosCtrlOk ? 'YES' : 'NO',
             $regSingleReadRevokedForbidden ? 'YES' : 'NO',
             $portalPosCtrlOk ? 'YES' : 'NO',
             $portalSingleReadInternalForbidden ? 'YES' : 'NO',
             $a1ListThrewForbidden ? 'YES' : 'NO',
+            $a1PosCtrlOk ? 'YES' : 'NO',
             $a1ListLeaked ? 'YES' : 'NO',
             $a2ExportVerified ? 'YES' : 'NO',
             $a2ExportThrewForbidden ? 'YES' : 'NO',
+            $a2PosCtrlOk ? 'YES' : 'NO',
             $a2ExportLeaked ? 'YES' : 'NO',
             $bPortalListThrewForbidden ? 'YES' : 'NO',
+            $bPortalListPosCtrlOk ? 'YES' : 'NO',
             $bPortalListLeaked ? 'YES' : 'NO',
         ),
         'evidence' => [
             'regPosCtrlOk' => $regPosCtrlOk,
             'regSingleReadRevokedForbidden' => $regSingleReadRevokedForbidden,
             'a1ListThrewForbidden' => $a1ListThrewForbidden,
+            'a1ReadablePresent' => $a1ReadablePresent,
+            'a1PosCtrlOk' => $a1PosCtrlOk,
             'a1ListIds' => $a1ListIds,
             'a1ListLeaked' => $a1ListLeaked,
             'a2ExportVerified' => $a2ExportVerified,
             'a2ExportThrewForbidden' => $a2ExportThrewForbidden,
+            'a2ReadablePresent' => $a2ReadablePresent,
+            'a2PosCtrlOk' => $a2PosCtrlOk,
             'a2ExportLeaked' => $a2ExportLeaked,
             'portalPosCtrlOk' => $portalPosCtrlOk,
             'portalSingleReadInternalForbidden' => $portalSingleReadInternalForbidden,
             'bPortalListThrewForbidden' => $bPortalListThrewForbidden,
+            'bPortalPublicPresent' => $bPortalPublicPresent,
+            'bPortalListPosCtrlOk' => $bPortalListPosCtrlOk,
             'bPortalListIds' => $bPortalListIds,
             'bPortalListLeaked' => $bPortalListLeaked,
         ],

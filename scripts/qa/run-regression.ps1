@@ -57,6 +57,46 @@ function Write-QaLog {
     Add-Content -LiteralPath $consoleLogPath -Value $line -Encoding UTF8
 }
 
+function Invoke-QaInstallerWithEnvCleanup {
+    param(
+        [Parameter(Mandatory = $true)][string]$PhpBin,
+        [Parameter(Mandatory = $true)][string]$InstallScript,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$InstallerArgs,
+        [AllowEmptyString()][string]$DbPassword = '',
+        [Parameter(Mandatory = $true)][string]$AdminPassword
+    )
+
+    $savedDbPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
+    $savedAdmPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $env:ESPO_QA_DB_PASSWORD = $DbPassword
+        $env:ESPO_QA_ADMIN_PASSWORD = $AdminPassword
+        $PSNativeCommandUseErrorActionPreference = $false
+        $rawOut = @(& $PhpBin '-d' 'memory_limit=1024M' $InstallScript @InstallerArgs 2>&1)
+        $exitCode = $LASTEXITCODE
+        return [PSCustomObject]@{
+            Output   = $rawOut
+            ExitCode = $exitCode
+        }
+    }
+    finally {
+        if ($null -eq $savedDbPwd) {
+            Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:ESPO_QA_DB_PASSWORD = $savedDbPwd
+        }
+        if ($null -eq $savedAdmPwd) {
+            Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:ESPO_QA_ADMIN_PASSWORD = $savedAdmPwd
+        }
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+}
+
 function Get-JunitSummary {
     param([string]$JunitFile)
 
@@ -581,29 +621,24 @@ try {
         $smokeAdminPass = 'QaAdmin123!'
         $siteUrl = "http://127.0.0.1:$HttpPort"
 
-        $env:ESPO_QA_DB_PASSWORD = $DbPassword
-        $env:ESPO_QA_ADMIN_PASSWORD = $smokeAdminPass
-
         $installScript = Join-Path $PSScriptRoot 'install-app.php'
-        $prevNativePref = $PSNativeCommandUseErrorActionPreference
-        try {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $installRaw = @(& $toolchain.PhpBin '-d' 'memory_limit=1024M' $installScript `
-                "--target-dir=$smokeDir" `
-                "--db-host=$DbHost" `
-                "--db-port=$DbPort" `
-                "--db-name=$InstallDbName" `
-                "--db-user=$DbUser" `
-                "--site-url=$siteUrl" `
-                "--admin-user=$smokeAdminUser" `
-                '--timezone=UTC' 2>&1)
-            $installExit = $LASTEXITCODE
-        }
-        finally {
-            Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue
-            Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
-            $PSNativeCommandUseErrorActionPreference = $prevNativePref
-        }
+        $installResult = Invoke-QaInstallerWithEnvCleanup `
+            -PhpBin $toolchain.PhpBin `
+            -InstallScript $installScript `
+            -InstallerArgs @(
+                "--target-dir=$smokeDir",
+                "--db-host=$DbHost",
+                "--db-port=$DbPort",
+                "--db-name=$InstallDbName",
+                "--db-user=$DbUser",
+                "--site-url=$siteUrl",
+                "--admin-user=$smokeAdminUser",
+                '--timezone=UTC'
+            ) `
+            -DbPassword $DbPassword `
+            -AdminPassword $smokeAdminPass
+        $installRaw = @($installResult.Output)
+        $installExit = [int]$installResult.ExitCode
 
         $installStdout = (@($installRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
         $installStderr = (@($installRaw | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()

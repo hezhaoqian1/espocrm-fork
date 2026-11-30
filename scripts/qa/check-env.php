@@ -788,6 +788,105 @@ $checks[] = [
     'remediation' => $tzRemediation,
 ];
 
+// 7b. php.ini / TLS CA Bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE / default cert locations)
+$rawOpenSslCaFile = trim((string) ini_get('openssl.cafile'));
+$rawCurlCaInfo = trim((string) ini_get('curl.cainfo'));
+$envSslCertFile = getenv('SSL_CERT_FILE');
+$rawSslCertFile = is_string($envSslCertFile) ? trim($envSslCertFile) : '';
+
+$caErrors = [];
+$hasValidOpenSslCa = false;
+$hasValidCurlCa = false;
+$resolvedCaSource = '';
+
+if ($rawOpenSslCaFile !== '') {
+    if (is_file($rawOpenSslCaFile) && is_readable($rawOpenSslCaFile)) {
+        $hasValidOpenSslCa = true;
+        $hasValidCurlCa = true; // PHP 8.x cURL falls back to openssl.cafile when curl.cainfo is empty
+        $resolvedCaSource = "openssl.cafile={$rawOpenSslCaFile}";
+    } else {
+        $caErrors[] = "openssl.cafile='{$rawOpenSslCaFile}' not found or unreadable";
+    }
+}
+
+if ($rawCurlCaInfo !== '') {
+    if (is_file($rawCurlCaInfo) && is_readable($rawCurlCaInfo)) {
+        $hasValidCurlCa = true;
+        if ($resolvedCaSource !== '') {
+            $resolvedCaSource .= ", curl.cainfo={$rawCurlCaInfo}";
+        } else {
+            $resolvedCaSource = "curl.cainfo={$rawCurlCaInfo}";
+        }
+    } else {
+        $caErrors[] = "curl.cainfo='{$rawCurlCaInfo}' not found or unreadable";
+    }
+}
+
+if ($rawSslCertFile !== '') {
+    if (is_file($rawSslCertFile) && is_readable($rawSslCertFile)) {
+        $hasValidOpenSslCa = true;
+        $hasValidCurlCa = true;
+        $resolvedCaSource = $resolvedCaSource !== ''
+            ? "{$resolvedCaSource}, SSL_CERT_FILE={$rawSslCertFile}"
+            : "SSL_CERT_FILE={$rawSslCertFile}";
+    } else {
+        $caErrors[] = "SSL_CERT_FILE='{$rawSslCertFile}' not found or unreadable";
+    }
+}
+
+$defaultCaFileExists = false;
+$defaultCaDirExists = false;
+$defaultCaFile = '';
+if (extension_loaded('openssl') && function_exists('openssl_get_cert_locations')) {
+    $certLoc = openssl_get_cert_locations();
+    $defaultCaFile = is_string($certLoc['default_cert_file'] ?? null) ? $certLoc['default_cert_file'] : '';
+    $defaultCaFileExists = $defaultCaFile !== '' && is_file($defaultCaFile) && is_readable($defaultCaFile);
+    $defaultCaDir = is_string($certLoc['default_cert_dir'] ?? null) ? $certLoc['default_cert_dir'] : '';
+    if ($defaultCaDir !== '' && is_dir($defaultCaDir) && is_readable($defaultCaDir)) {
+        $dirEntries = @scandir($defaultCaDir);
+        if (is_array($dirEntries) && count(array_diff($dirEntries, ['.', '..'])) > 0) {
+            $defaultCaDirExists = true;
+        }
+    }
+    if ($defaultCaFileExists || $defaultCaDirExists) {
+        $hasValidOpenSslCa = true;
+        $hasValidCurlCa = true;
+        if ($resolvedCaSource === '') {
+            $resolvedCaSource = $defaultCaFileExists ? "default={$defaultCaFile}" : "default_dir={$defaultCaDir}";
+        }
+    }
+}
+
+if ($caErrors !== []) {
+    $caStatus = 'FAIL';
+    $caValue = implode('; ', $caErrors);
+    $caRemediation = "Download cacert.pem (https://curl.se/ca/cacert.pem) and set valid readable paths for openssl.cafile and curl.cainfo in {$iniLabel} (see docs/WINDOWS.md).";
+} elseif (!$hasValidOpenSslCa || (PHP_OS_FAMILY === 'Windows' && !$hasValidCurlCa)) {
+    $caStatus = 'FAIL';
+    $caValue = sprintf(
+        'missing (openssl.cafile=%s, curl.cainfo=%s, default_cert_file=%s missing)',
+        $rawOpenSslCaFile !== '' ? $rawOpenSslCaFile : '(unset)',
+        $rawCurlCaInfo !== '' ? $rawCurlCaInfo : '(unset)',
+        $defaultCaFile !== '' ? $defaultCaFile : '(none)',
+    );
+    $caRemediation = PHP_OS_FAMILY === 'Windows'
+        ? "Windows PHP zip ships without a default CA bundle; Composer and HTTPS cURL calls will fail TLS verification. Download cacert.pem (https://curl.se/ca/cacert.pem) to <php-dir>/extras/ssl/cacert.pem and set openssl.cafile and curl.cainfo in {$iniLabel} (see docs/WINDOWS.md)."
+        : "No readable TLS CA bundle found; Composer and HTTPS cURL calls will fail TLS verification. Install system ca-certificates or download cacert.pem (https://curl.se/ca/cacert.pem) and set openssl.cafile / curl.cainfo in {$iniLabel} (or SSL_CERT_FILE).";
+} else {
+    $caStatus = 'PASS';
+    $caValue = $resolvedCaSource;
+    $caRemediation = '';
+}
+
+$checks[] = [
+    'name' => 'PHP TLS CA Bundle',
+    'category' => 'php-ini',
+    'status' => $caStatus,
+    'value' => $caValue,
+    'required' => 'Readable CA bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE or system default)',
+    'remediation' => $caRemediation,
+];
+
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check
 $dbInfo = null;
 if ($checkLiveDb) {

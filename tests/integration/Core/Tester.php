@@ -830,7 +830,7 @@ class Tester
 
             if ($this->mirrorWithWindowsRobocopy($latestEspoDir, $this->installPath)) {
                 $copySucceeded = true;
-            } elseif ($this->isShellEnabled()) {
+            } elseif (DIRECTORY_SEPARATOR !== '\\' && $this->isShellEnabled()) {
                 $rmOutput = [];
                 $rmExitCode = 0;
                 exec('rm -rf ' . escapeshellarg($this->installPath), $rmOutput, $rmExitCode);
@@ -875,10 +875,34 @@ class Tester
             return;
         }
 
-        $fileManager->removeInDir($this->installPath . '/data');
-        $fileManager->removeInDir($this->installPath . '/custom/Espo/Custom');
-        $fileManager->removeInDir($this->installPath . '/client/custom');
-        $fileManager->unlink($this->installPath . '/install/config.php');
+        $dirsToClean = [
+            $this->installPath . '/data',
+            $this->installPath . '/custom/Espo/Custom',
+            $this->installPath . '/client/custom',
+        ];
+
+        foreach ($dirsToClean as $dirPath) {
+            clearstatcache(true, $dirPath);
+
+            if (is_dir($dirPath) && !$fileManager->removeInDir($dirPath)) {
+                $this->clearInstallState();
+
+                throw new RuntimeException(
+                    "Failed to clean directory '$dirPath' during incremental reset of '$this->installPath'."
+                );
+            }
+        }
+
+        $installConfigPath = $this->installPath . '/install/config.php';
+        clearstatcache(true, $installConfigPath);
+
+        if (is_file($installConfigPath) && !$fileManager->unlink($installConfigPath)) {
+            $this->clearInstallState();
+
+            throw new RuntimeException(
+                "Failed to remove '$installConfigPath' during incremental reset of '$this->installPath'."
+            );
+        }
     }
 
     public function hasDataToLoad(): bool

@@ -506,6 +506,12 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   - `date.timezone = UTC`（与 `application/Espo/Resources/defaults/config.php` L58 `'timeZone' => 'UTC'` 对齐，避免时区敏感用例受宿主机本地时区影响）
   - `memory_limit = 1024M`（`systemConfig.php` L298 应用推荐为 `256M`，但 PHPStan Level 8 扫描 `application/` 及批量 PHPUnit 集成测试易触及 256M 上限，QA 环境建议 `1024M`）
   - `post_max_size >= 20M`、`upload_max_filesize >= 20M`（`systemConfig.php` L299–300；本机配置为 `50M`），`max_execution_time = 180`、`max_input_time = 180`（L296–297）
+  - **Windows TLS CA 根证书包（必选）**：官方 Windows PHP 8.4 zip 默认不附带 `C:\Program Files\Common Files\SSL\cert.pem`（`is_file(openssl_get_cert_locations()['default_cert_file']) === false`），未配置时 `composer install` 访问 Packagist 及任何 HTTPS `curl_exec()` 均会因 TLS 校验失败报错。请下载 Mozilla CA 证书包 `cacert.pem`（`https://curl.se/ca/cacert.pem`）至 `<php-dir>/extras/ssl/cacert.pem`，并在 `php.ini` 中显式配置（`scripts/qa/check-env.php` 的 `PHP TLS CA Bundle` 检查会主动拦截缺失或路径无效配置）：
+    ```ini
+    curl.cainfo = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
+    openssl.cafile = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
+    ```
+    （也可通过环境变量 `SSL_CERT_FILE` 提供可读 CA 证书文件路径；同样建议将 PHP 运行时临时与会话目录重定向至 D 盘，避免落盘 C 盘：`sys_temp_dir = "D:/learn-data/.tmp"`、`upload_tmp_dir = "D:/learn-data/.tmp"`、`session.save_path = "D:/learn-data/.tmp"`。）
 
 #### Windows PHP 8.4 实测踩坑：`ext-sodium` / `ext-sockets` / `ext-fileinfo` / `ext-xmlwriter` 与 64 位 PHP 依赖
 

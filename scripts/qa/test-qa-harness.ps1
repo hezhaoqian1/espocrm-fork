@@ -1033,11 +1033,23 @@ try {
 
         $hasGateHelper = $null -ne (Get-Command -Name 'Test-QaSuiteSummaryPassed' -ErrorAction SilentlyContinue)
         $gateHelperOk = $false
+        $vcParseRuntimeOk = $false
         if ($hasGateHelper) {
             $gAllSkip = Test-QaSuiteSummaryPassed -ExitCode 0 -Total 2 -Passed 0 -Failed 0 -Errors 0 -Skipped 2 -ParseError $false
             $gPartSkip = Test-QaSuiteSummaryPassed -ExitCode 0 -Total 2 -Passed 1 -Failed 0 -Errors 0 -Skipped 1 -ParseError $false
             $gClean = Test-QaSuiteSummaryPassed -ExitCode 0 -Total 2 -Passed 2 -Failed 0 -Errors 0 -Skipped 0 -ParseError $false
             $gateHelperOk = (-not $gAllSkip) -and (-not $gPartSkip) -and $gClean
+
+            $vcParseFn = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Parse-VcJunitXml'
+            if ($null -ne $vcParseFn) {
+                Invoke-Expression $vcParseFn.Extent.Text
+                $pAll = Parse-VcJunitXml -Path $allSkipXml
+                $pPart = Parse-VcJunitXml -Path $partSkipXml
+                $gVcAll = Test-QaSuiteSummaryPassed -ExitCode 0 -Total $pAll.Total -Passed $pAll.Passed -Failed $pAll.Failed -Errors $pAll.Errors -Skipped $pAll.Skipped -ParseError $pAll.ParseError
+                $gVcPart = Test-QaSuiteSummaryPassed -ExitCode 0 -Total $pPart.Total -Passed $pPart.Passed -Failed $pPart.Failed -Errors $pPart.Errors -Skipped $pPart.Skipped -ParseError $pPart.ParseError
+                $vcParseRuntimeOk = (-not $pAll.ParseError) -and ($pAll.Skipped -eq 2) -and (-not $gVcAll) `
+                    -and (-not $pPart.ParseError) -and ($pPart.Skipped -eq 1) -and (-not $gVcPart)
+            }
         }
 
         $rrSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
@@ -1045,12 +1057,12 @@ try {
         $rrWired = ([regex]::Matches($rrSrc, 'Test-QaSuiteSummaryPassed').Count -ge 3)
         $vcUnitWired = ($vcSrc -match '\$unitOk\s*=\s*Test-QaSuiteSummaryPassed')
 
-        $ok = $repAllSkipFails -and $repPartSkipFails -and $gateHelperOk -and $rrWired -and $vcUnitWired
+        $ok = $repAllSkipFails -and $repPartSkipFails -and $gateHelperOk -and $vcParseRuntimeOk -and $rrWired -and $vcUnitWired
         Add-HarnessTestResult `
             -Id 'T12-W7-1' `
             -Name 'Skipped-test vacuous PASS rejection across generate-report, run-regression & verify-change' `
             -Passed $ok `
-            -Detail "repAllSkipFails=$repAllSkipFails, repPartSkipFails=$repPartSkipFails, gateHelperOk=$gateHelperOk, rrWired=$rrWired, vcUnitWired=$vcUnitWired"
+            -Detail "repAllSkipFails=$repAllSkipFails, repPartSkipFails=$repPartSkipFails, gateHelperOk=$gateHelperOk, vcParseRuntimeOk=$vcParseRuntimeOk, rrWired=$rrWired, vcUnitWired=$vcUnitWired"
     }
     finally {
         Remove-Item -LiteralPath $t12Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -2356,52 +2368,181 @@ catch {
 }
 
 # ---------------------------------------------------------------------------
-# T26 (W9-8): verify-change.ps1 live-repro exit-code/error propagation & run-regression.ps1 install-app credential env cleanup
+# T26 (W9-8 / W14-5): Runtime execution of verify-change.ps1 Invoke-VcLiveBugReproOnPackage
+# & run-regression.ps1 Invoke-QaInstallerWithEnvCleanup (replaces static regex checks)
 # ---------------------------------------------------------------------------
 try {
-    $vcSrcT26 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
-    $vcLiveFn = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcLiveBugReproOnPackage'
-    $vcStateFn = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Get-VcLiveReproRunnerState'
-    $vcStateBehOk = $false
-    if ($null -ne $vcStateFn) {
-        Invoke-Expression $vcStateFn.Extent.Text
-        $stPass = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 0; ok = $true; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'FIXED' }) }) -RefDescription 'TargetRef(abc)'
-        $stMixed = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = $false; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'FIXED' }, [PSCustomObject]@{ bugId = 'BUG-2'; status = 'ERROR' }) }) -RefDescription 'TargetRef(abc)'
-        $stCrash = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = $false; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'FIXED' }) }) -RefDescription 'TargetRef(abc)'
-        $stTopErr = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = $false; error = 'fatal boot'; results = @() }) -RefDescription 'BaseRef(def)'
-        $stNoRes = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = $false; error = 'missing results' }) -RefDescription 'BaseRef(def)'
-        $stNullRes = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = $false; results = $null }) -RefDescription 'BaseRef(def)'
-        $vcStateBehOk = ([string]::IsNullOrWhiteSpace($stPass.RunnerError) -and (-not $stPass.HasFailureSignal)) `
-            -and ([string]::IsNullOrWhiteSpace($stMixed.RunnerError) -and $stMixed.HasFailureSignal -and ($stMixed.BugErrorCount -eq 1)) `
-            -and (-not [string]::IsNullOrWhiteSpace($stCrash.RunnerError) -and $stCrash.HasFailureSignal) `
-            -and (-not [string]::IsNullOrWhiteSpace($stTopErr.RunnerError) -and ($stTopErr.RunnerError -match 'fatal boot')) `
-            -and (-not [string]::IsNullOrWhiteSpace($stNoRes.RunnerError) -and ($stNoRes.ResultCount -eq 0)) `
-            -and (-not [string]::IsNullOrWhiteSpace($stNullRes.RunnerError) -and ($stNullRes.ResultCount -eq 0))
-    }
-    $vcPropagatesExit = ($null -ne $vcLiveFn) -and ($vcLiveFn.Extent.Text -match '_exitCode') `
-        -and $vcStateBehOk -and ($vcSrcT26 -match 'Get-VcLiveReproRunnerState') -and ($vcSrcT26 -match 'liveBaseError') -and ($vcSrcT26 -match 'liveTargetError')
+    $t26Dir = Join-Path $tmpRoot ("qa-harness-t26-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t26Dir -Force | Out-Null
+    try {
+        $vcPathT26 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $rrPathT26 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $pwshExeT26 = (Get-Process -Id $PID).Path
+        $vcSrcT26 = Get-Content -LiteralPath $vcPathT26 -Raw -Encoding UTF8
+        $vcLiveFn = Get-AstFunctionDefinition -ScriptPath $vcPathT26 -FunctionName 'Invoke-VcLiveBugReproOnPackage'
+        $vcStateFn = Get-AstFunctionDefinition -ScriptPath $vcPathT26 -FunctionName 'Get-VcLiveReproRunnerState'
+        $rrInstallFn = Get-AstFunctionDefinition -ScriptPath $rrPathT26 -FunctionName 'Invoke-QaInstallerWithEnvCleanup'
 
-    $rrAstT26 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'run-regression.ps1')
-    $installCleanupOk = $false
-    foreach ($ts in @($rrAstT26.FindAll({ param($n) $n -is [System.Management.Automation.Language.TryStatementAst] }, $true))) {
-        if ($ts.Body.Extent.Text -match '\$installScript' -and $null -ne $ts.Finally) {
-            $finTxt = $ts.Finally.Extent.Text
-            if ($finTxt -match 'ESPO_QA_DB_PASSWORD' -and $finTxt -match 'ESPO_QA_ADMIN_PASSWORD') {
-                $installCleanupOk = $true
-                break
+        # 1. Runtime execution of Invoke-VcLiveBugReproOnPackage + Get-VcLiveReproRunnerState
+        $vcStateBehOk = $false
+        $vcRuntimeExitOk = $false
+        $vcEnvRestoredOk = $false
+        if ($null -ne $vcLiveFn -and $null -ne $vcStateFn) {
+            $stubLivePhp = Join-Path $t26Dir 'stub-live.php'
+            @'
+<?php
+$exitCode = (int) (getenv('QA_T26_STUB_EXIT') ?: '0');
+$dbPwd = getenv('ESPO_QA_DB_PASSWORD');
+$admPwd = getenv('ESPO_QA_ADMIN_PASSWORD');
+echo json_encode([
+    'ok' => ($exitCode === 0),
+    'seenDbPwd' => ($dbPwd === false ? null : $dbPwd),
+    'seenAdmPwd' => ($admPwd === false ? null : $admPwd),
+    'results' => [
+        ['bugId' => 'BUG-1', 'status' => 'FIXED'],
+    ],
+]);
+exit($exitCode);
+'@ | Set-Content -LiteralPath $stubLivePhp -Encoding UTF8
+
+            $pkgStubDir = Join-Path $t26Dir 'pkg'
+            New-Item -ItemType Directory -Path $pkgStubDir -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $pkgStubDir 'marker.txt') -Value 'ok' -Encoding UTF8
+
+            $psVcRunner = Join-Path $t26Dir 'run-vc-live.ps1'
+            $vcHelperCode = @"
+Set-StrictMode -Version Latest
+`$ErrorActionPreference = 'Stop'
+`$repoRoot = '$($t26Dir -replace "'", "''")'
+`$ReproDbName = 'espocrm_qa_repro_t26'
+`$DbHost = '127.0.0.1'
+`$DbPort = 3307
+`$DbUser = 'root'
+`$DbPassword = 'vc-secret-db-pwd'
+function Reset-QaDatabase { param(`$Toolchain, `$DatabaseName, `$DbHost, `$DbPort, `$DbUser, `$DbPassword) }
+function Remove-QaDirectorySafe { param([string]`$Path) if (Test-Path -LiteralPath `$Path) { Remove-Item -LiteralPath `$Path -Recurse -Force -ErrorAction SilentlyContinue } }
+function Invoke-QaRobocopy { param([string]`$SourceDir, [string]`$DestinationDir, [switch]`$Mirror) New-Item -ItemType Directory -Path `$DestinationDir -Force | Out-Null }
+$($vcStateFn.Extent.Text)
+$($vcLiveFn.Extent.Text)
+
+`$tcObj = [PSCustomObject]@{ PhpBin = '$($toolchain.PhpBin -replace "'", "''")' }
+`$env:ESPO_QA_DB_PASSWORD = 'prior-vc-db'
+Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+
+`$env:QA_T26_STUB_EXIT = '1'
+`$repFail = Invoke-VcLiveBugReproOnPackage -RefLabel 't26-fail' -PackageDirPath '$($pkgStubDir -replace "'", "''")' -BugIds @('BUG-1') -ToolchainObj `$tcObj -VerifyLiveScript '$($stubLivePhp -replace "'", "''")' -RunTag 'fail1'
+`$dbAfterFail = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
+`$admAfterFail = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
+`$stFail = Get-VcLiveReproRunnerState -Report `$repFail -RefDescription 'TargetRef(t26)'
+
+`$env:QA_T26_STUB_EXIT = '0'
+`$repPass = Invoke-VcLiveBugReproOnPackage -RefLabel 't26-pass' -PackageDirPath '$($pkgStubDir -replace "'", "''")' -BugIds @('BUG-1') -ToolchainObj `$tcObj -VerifyLiveScript '$($stubLivePhp -replace "'", "''")' -RunTag 'pass0'
+`$stPass = Get-VcLiveReproRunnerState -Report `$repPass -RefDescription 'TargetRef(t26)'
+
+`$stMixed = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = `$false; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'FIXED' }, [PSCustomObject]@{ bugId = 'BUG-2'; status = 'ERROR' }) }) -RefDescription 'TargetRef(abc)'
+`$stTopErr = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = `$false; error = 'fatal boot'; results = @() }) -RefDescription 'BaseRef(def)'
+`$stNullRes = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = `$false; results = `$null }) -RefDescription 'BaseRef(def)'
+
+[PSCustomObject]@{
+    failExit       = `$repFail._exitCode
+    passExit       = `$repPass._exitCode
+    failRunnerErr  = (-not [string]::IsNullOrWhiteSpace(`$stFail.RunnerError))
+    failHasSignal  = [bool]`$stFail.HasFailureSignal
+    passClean      = ([string]::IsNullOrWhiteSpace(`$stPass.RunnerError) -and (-not `$stPass.HasFailureSignal))
+    seenDbPwd      = (`$repFail.seenDbPwd -eq 'vc-secret-db-pwd')
+    seenAdmPwd     = (`$repFail.seenAdmPwd -eq 'QaRepro123!')
+    envRestored    = (`$dbAfterFail -eq 'prior-vc-db' -and `$null -eq `$admAfterFail)
+    stateExtraOk   = ([string]::IsNullOrWhiteSpace(`$stMixed.RunnerError) -and `$stMixed.HasFailureSignal -and (`$stMixed.BugErrorCount -eq 1) -and (-not [string]::IsNullOrWhiteSpace(`$stTopErr.RunnerError)) -and (`$stTopErr.RunnerError -match 'fatal boot') -and (-not [string]::IsNullOrWhiteSpace(`$stNullRes.RunnerError)) -and (`$stNullRes.ResultCount -eq 0))
+} | ConvertTo-Json -Compress
+"@
+            [System.IO.File]::WriteAllText($psVcRunner, $vcHelperCode, [System.Text.UTF8Encoding]::new($false))
+            $rawVc26 = (@(& $pwshExeT26 -NoProfile -File $psVcRunner 2>&1) -join "`n").Trim()
+            $vcRes = $null
+            if ($LASTEXITCODE -eq 0 -and $rawVc26.IndexOf('{') -ge 0) {
+                $vcRes = $rawVc26.Substring($rawVc26.IndexOf('{')) | ConvertFrom-Json
+                $vcRuntimeExitOk = ([int]$vcRes.failExit -eq 1) -and ([int]$vcRes.passExit -eq 0) -and [bool]$vcRes.failRunnerErr -and [bool]$vcRes.failHasSignal -and [bool]$vcRes.passClean
+                $vcEnvRestoredOk = [bool]$vcRes.seenDbPwd -and [bool]$vcRes.seenAdmPwd -and [bool]$vcRes.envRestored
+                $vcStateBehOk = [bool]$vcRes.stateExtraOk
             }
         }
-    }
+        $vcPropagatesExit = $vcRuntimeExitOk -and $vcEnvRestoredOk -and $vcStateBehOk `
+            -and ($vcSrcT26 -match 'Get-VcLiveReproRunnerState') -and ($vcSrcT26 -match 'liveBaseError') -and ($vcSrcT26 -match 'liveTargetError')
 
-    $ok = $vcPropagatesExit -and $installCleanupOk
-    Add-HarnessTestResult `
-        -Id 'T26-W9-8' `
-        -Name 'verify-change.ps1 live-repro exit/error propagation & run-regression.ps1 credential cleanup' `
-        -Passed $ok `
-        -Detail "vcPropagatesExit=$vcPropagatesExit, installCleanupOk=$installCleanupOk"
+        # 2. Runtime execution of run-regression.ps1 Invoke-QaInstallerWithEnvCleanup (success + throwing failure)
+        $installCleanupOk = $false
+        if ($null -ne $rrInstallFn) {
+            $stubInstPhp = Join-Path $t26Dir 'stub-install.php'
+            @'
+<?php
+$dbPwd = getenv('ESPO_QA_DB_PASSWORD');
+$admPwd = getenv('ESPO_QA_ADMIN_PASSWORD');
+echo json_encode(['seenDb' => $dbPwd, 'seenAdm' => $admPwd]);
+exit(0);
+'@ | Set-Content -LiteralPath $stubInstPhp -Encoding UTF8
+
+            $psRrRunner = Join-Path $t26Dir 'run-rr-inst.ps1'
+            $rrHelperCode = @"
+Set-StrictMode -Version Latest
+`$ErrorActionPreference = 'Stop'
+$($rrInstallFn.Extent.Text)
+
+# Case A: Normal run restores prior Process env values (db='orig-db', adm=unset)
+`$env:ESPO_QA_DB_PASSWORD = 'orig-db'
+Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+`$resOk = Invoke-QaInstallerWithEnvCleanup -PhpBin '$($toolchain.PhpBin -replace "'", "''")' -InstallScript '$($stubInstPhp -replace "'", "''")' -InstallerArgs @() -DbPassword 'secret-db-t26' -AdminPassword 'secret-adm-t26'
+`$dbAfterOk = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
+`$admAfterOk = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
+`$stdoutOk = (@(`$resOk.Output | ForEach-Object { `$_.ToString() }) -join "`n").Trim()
+`$seenObj = `$stdoutOk | ConvertFrom-Json
+
+# Case B: Missing PhpBin triggers exception -> finally MUST still restore/clear both Process env vars!
+`$env:ESPO_QA_DB_PASSWORD = 'orig-db-2'
+Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
+`$threwOnBadBin = `$false
+try {
+    `$null = Invoke-QaInstallerWithEnvCleanup -PhpBin 'Z:\nonexistent-qa-php\php.exe' -InstallScript '$($stubInstPhp -replace "'", "''")' -InstallerArgs @() -DbPassword 'leaked-db' -AdminPassword 'leaked-adm'
 }
 catch {
-    Add-HarnessTestResult -Id 'T26-W9-8' -Name 'verify-change.ps1 live-repro exit/error propagation & run-regression.ps1 credential cleanup' -Passed $false -Detail $_.Exception.Message
+    `$threwOnBadBin = `$true
+}
+`$dbAfterThrow = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
+`$admAfterThrow = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
+
+[PSCustomObject]@{
+    okExit       = (`$resOk.ExitCode -eq 0)
+    seenBoth     = (`$seenObj.seenDb -eq 'secret-db-t26' -and `$seenObj.seenAdm -eq 'secret-adm-t26')
+    restoredOk   = (`$dbAfterOk -eq 'orig-db' -and `$null -eq `$admAfterOk)
+    threwBadBin  = `$threwOnBadBin
+    restoredFail = (`$dbAfterThrow -eq 'orig-db-2' -and `$null -eq `$admAfterThrow)
+} | ConvertTo-Json -Compress
+"@
+            [System.IO.File]::WriteAllText($psRrRunner, $rrHelperCode, [System.Text.UTF8Encoding]::new($false))
+            $rawRr26 = (@(& $pwshExeT26 -NoProfile -File $psRrRunner 2>&1) -join "`n").Trim()
+            $rrAst26 = Parse-PowerShellAst -ScriptPath $rrPathT26
+            $rrCallsHelper = @($rrAst26.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-QaInstallerWithEnvCleanup'
+            }, $true)).Count -ge 1
+            if ($LASTEXITCODE -eq 0 -and $rawRr26.IndexOf('{') -ge 0) {
+                $rrRes = $rawRr26.Substring($rawRr26.IndexOf('{')) | ConvertFrom-Json
+                $installCleanupOk = $rrCallsHelper -and [bool]$rrRes.okExit -and [bool]$rrRes.seenBoth -and [bool]$rrRes.restoredOk -and [bool]$rrRes.threwBadBin -and [bool]$rrRes.restoredFail
+            }
+        }
+
+        $ok = $vcPropagatesExit -and $installCleanupOk
+        $envDbg = if ($null -ne $vcRes) { "db=$($vcRes.seenDbPwd)/adm=$($vcRes.seenAdmPwd)/rest=$($vcRes.envRestored)" } else { "rawErr" }
+        Add-HarnessTestResult `
+            -Id 'T26-W9-8' `
+            -Name 'verify-change.ps1 live-repro exit/error propagation & run-regression.ps1 credential cleanup (runtime)' `
+            -Passed $ok `
+            -Detail "vcPropagatesExit=$vcPropagatesExit(runExit=$vcRuntimeExitOk,env=$vcEnvRestoredOk[$envDbg],state=$vcStateBehOk), installCleanupOk=$installCleanupOk"
+    }
+    finally {
+        Remove-Item -LiteralPath $t26Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T26-W9-8' -Name 'verify-change.ps1 live-repro exit/error propagation & run-regression.ps1 credential cleanup (runtime)' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------
@@ -3288,6 +3429,59 @@ $stateAbsentOnFalse = !file_exists($statePath);
 $skipAfterFalse = $invokeSkip($tester, $cfgAfterFalse, $rawMtime, $buildToken);
 $abortConfigNotCreated = !file_exists($abortCfgPath);
 
+// Case 2c (W14 Finding 3): Incremental reset ($fullReset = false) where removeInDir('.../data') returns false
+// MUST throw RuntimeException and clear .qa-install-state.json so stale data/ cannot leak into the next test.
+if (!is_dir($installAbort . '/data')) {
+    mkdir($installAbort . '/data', 0777, true);
+}
+if (!is_dir($installAbort . '/install')) {
+    mkdir($installAbort . '/install', 0777, true);
+}
+file_put_contents($installAbort . '/data/config.php', "<?php return ['stale' => true];\n");
+file_put_contents($installAbort . '/install/config.php', "<?php return ['installed' => true];\n");
+file_put_contents($statePath, json_encode(['lastModifiedTime' => $rawMtime, 'lastBuildToken' => $buildToken]));
+
+$incFailDirFm = new class extends FileManager {
+    public function removeInDir(string $path, bool $removeWithDir = false): bool
+    {
+        return !str_ends_with(str_replace('\\', '/', $path), '/data');
+    }
+    public function unlink($filePaths): bool
+    {
+        return true;
+    }
+};
+
+$tester->setParam('fullReset', false);
+$threwOnIncDirFail = false;
+try {
+    $mReset->invoke($tester, $incFailDirFm, $pkgDir);
+} catch (\RuntimeException $e) {
+    $threwOnIncDirFail = true;
+}
+$stateClearedOnIncDirFail = !file_exists($statePath);
+
+// Case 2d (W14 Finding 3): Incremental reset ($fullReset = false) where unlink('.../install/config.php') returns false
+// MUST throw RuntimeException and clear .qa-install-state.json.
+file_put_contents($statePath, json_encode(['lastModifiedTime' => $rawMtime, 'lastBuildToken' => $buildToken]));
+$incFailUnlinkFm = new class extends FileManager {
+    public function removeInDir(string $path, bool $removeWithDir = false): bool
+    {
+        return true;
+    }
+    public function unlink($filePaths): bool
+    {
+        return false;
+    }
+};
+$threwOnIncUnlinkFail = false;
+try {
+    $mReset->invoke($tester, $incFailUnlinkFm, $pkgDir);
+} catch (\RuntimeException $e) {
+    $threwOnIncUnlinkFail = true;
+}
+$stateClearedOnIncUnlinkFail = !file_exists($statePath);
+
 echo json_encode([
     'threwOnAbort' => $threwOnAbort,
     'stateClearedOnAbort' => $stateClearedOnAbort,
@@ -3296,11 +3490,92 @@ echo json_encode([
     'stateAbsentOnFalse' => $stateAbsentOnFalse,
     'skipAfterFalse' => $skipAfterFalse,
     'abortConfigNotCreated' => $abortConfigNotCreated,
+    'threwOnIncDirFail' => $threwOnIncDirFail,
+    'stateClearedOnIncDirFail' => $stateClearedOnIncDirFail,
+    'threwOnIncUnlinkFail' => $threwOnIncUnlinkFail,
+    'stateClearedOnIncUnlinkFail' => $stateClearedOnIncUnlinkFail,
+]);
+'@
+
+        # Case 6 (W14 Finding 6): Real Windows robocopy failure WITHOUT disable_functions MUST fall back to FileManager
+        # (never POSIX rm -rf / cp -r), clear .qa-install-state.json, and throw RuntimeException when FileManager copy fails.
+        $probeWinFallback31 = Join-Path $t31Dir 'probe-win-fallback.php'
+        $tmpInstallWin31 = Join-Path $t31Dir 'install-win-fallback'
+        $probeWinFallbackPhp = @'
+<?php
+declare(strict_types=1);
+
+$repoRoot = $argv[1];
+$missingPkgDir = $argv[2];
+$installWin = $argv[3];
+$winCfgPath = $argv[4];
+
+chdir($repoRoot);
+require $repoRoot . '/vendor/autoload.php';
+
+use Espo\Core\Utils\File\Manager as FileManager;
+use tests\integration\Core\Tester;
+
+putenv('TEST_DATABASE_NAME=espocrm_qa_t31_winfb');
+putenv('TEST_DATABASE_PASSWORD=super-secret-winfb');
+putenv('TEST_CONFIG_PATH=' . $winCfgPath);
+putenv('TEST_INSTALL_PATH=build/qa-t31-winfb-virtual');
+
+$refClass = new ReflectionClass(Tester::class);
+$propInstall = $refClass->getProperty('installPath');
+$mReset = $refClass->getMethod('reset');
+
+$tester = new Tester(['className' => 'tests\\integration\\Espo\\QaT31WinFallbackTest']);
+$propInstall->setValue($tester, $installWin);
+
+mkdir($installWin, 0777, true);
+$statePath = rtrim($installWin, "/\\") . '/.qa-install-state.json';
+file_put_contents($statePath, json_encode(['lastModifiedTime' => 12345, 'lastBuildToken' => 'stale']));
+
+$recorder = new stdClass();
+$recorder->removeCalled = false;
+$recorder->copyCalled = false;
+
+$fallbackFm = new class($recorder) extends FileManager {
+    public function __construct(private stdClass $recorder) {}
+    public function removeInDir(string $path, bool $removeWithDir = false): bool
+    {
+        $this->recorder->removeCalled = true;
+        return true;
+    }
+    public function copy(
+        string $sourcePath,
+        string $destPath,
+        bool $recursively = false,
+        ?array $fileList = null,
+        bool $copyOnlyFiles = false
+    ): bool {
+        $this->recorder->copyCalled = true;
+        return false;
+    }
+};
+
+$tester->setParam('fullReset', true);
+$threw = false;
+try {
+    // Nonexistent source forces real Windows robocopy.exe exit code 16 -> false (NO disable_functions!).
+    $mReset->invoke($tester, $fallbackFm, $missingPkgDir);
+} catch (\RuntimeException $e) {
+    $threw = true;
+}
+
+echo json_encode([
+    'isWindows' => DIRECTORY_SEPARATOR === '\\',
+    'fmRemoveCalled' => $recorder->removeCalled,
+    'fmCopyCalled' => $recorder->copyCalled,
+    'threw' => $threw,
+    'stateCleared' => !file_exists($statePath),
 ]);
 '@
 
         [System.IO.File]::WriteAllText($probeMain31, $probeMainPhp, [System.Text.UTF8Encoding]::new($false))
         [System.IO.File]::WriteAllText($probeAbort31, $probeAbortPhp, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($probeWinFallback31, $probeWinFallbackPhp, [System.Text.UTF8Encoding]::new($false))
 
         $prevNative31 = $PSNativeCommandUseErrorActionPreference
         try {
@@ -3309,6 +3584,9 @@ echo json_encode([
             $codeMain31 = $LASTEXITCODE
             $rawAbort31 = (@(& $toolchain.PhpBin -d 'disable_functions=proc_open,shell_exec' $probeAbort31 $repoRoot $tmpPkg31 $tmpInstallAbort31 (Join-Path $t31Dir 'abort-config.php') 2>&1) -join "`n").Trim()
             $codeAbort31 = $LASTEXITCODE
+            $missingPkg31 = Join-Path $t31Dir 'nonexistent-source-pkg'
+            $rawWin31 = (@(& $toolchain.PhpBin $probeWinFallback31 $repoRoot $missingPkg31 $tmpInstallWin31 (Join-Path $t31Dir 'winfb-config.php') 2>&1) -join "`n").Trim()
+            $codeWin31 = $LASTEXITCODE
         }
         finally {
             $PSNativeCommandUseErrorActionPreference = $prevNative31
@@ -3316,11 +3594,14 @@ echo json_encode([
 
         if ($codeMain31 -ne 0) { throw "probe-main failed (exit=$codeMain31): $rawMain31" }
         if ($codeAbort31 -ne 0) { throw "probe-abort failed (exit=$codeAbort31): $rawAbort31" }
+        if ($codeWin31 -ne 0) { throw "probe-win-fallback failed (exit=$codeWin31): $rawWin31" }
 
         $sM = $rawMain31.IndexOf('{'); $eM = $rawMain31.LastIndexOf('}')
         $resMain = $rawMain31.Substring($sM, $eM - $sM + 1) | ConvertFrom-Json
         $sA = $rawAbort31.IndexOf('{'); $eA = $rawAbort31.LastIndexOf('}')
         $resAbort = $rawAbort31.Substring($sA, $eA - $sA + 1) | ConvertFrom-Json
+        $sW = $rawWin31.IndexOf('{'); $eW = $rawWin31.LastIndexOf('}')
+        $resWin = $rawWin31.Substring($sW, $eW - $sW + 1) | ConvertFrom-Json
 
         $part1Ok = [bool]$resMain.envPasswordLoaded -and [bool]$resMain.configNotCreated -and [bool]$resMain.noSecretLeaked `
             -and [bool]$resMain.stateFileCreated -and [bool]$resMain.stateNoSecret -and [bool]$resMain.skipAAfterReset -and [bool]$resMain.sigZeroConfigDep
@@ -3331,20 +3612,116 @@ echo json_encode([
             -and (-not [bool]$resMain.skipBCorruptState) -and [bool]$resMain.sharedCfgUntouched
         $part4Ok = [bool]$resMain.terminateNoConfigLeak -and [bool]$resMain.terminateClearedState `
             -and (-not [bool]$resMain.skipAAfterTerminate) -and [bool]$resMain.skipAFreshAgain
+        $part5Ok = [bool]$resAbort.threwOnIncDirFail -and [bool]$resAbort.stateClearedOnIncDirFail `
+            -and [bool]$resAbort.threwOnIncUnlinkFail -and [bool]$resAbort.stateClearedOnIncUnlinkFail
+        $part6Ok = [bool]$resWin.threw -and [bool]$resWin.stateCleared -and ((-not [bool]$resWin.isWindows) -or ([bool]$resWin.fmRemoveCalled -and [bool]$resWin.fmCopyCalled))
 
-        $ok = $part1Ok -and $part2Ok -and $part3Ok -and $part4Ok
+        $ok = $part1Ok -and $part2Ok -and $part3Ok -and $part4Ok -and $part5Ok -and $part6Ok
         Add-HarnessTestResult `
             -Id 'T31-W13-1' `
-            -Name 'Tester.php zero config.php credential leak, post-copy freshness & per-installPath .qa-install-state.json scoping' `
+            -Name 'Tester.php zero config.php leak, post-copy/incremental fail-safe, per-install state & Windows robocopy fallback' `
             -Passed $ok `
-            -Detail "noCfgLeak=$part1Ok(cfgAbsent=$($resMain.configNotCreated),state=$($resMain.stateFileCreated),sig=$($resMain.sigZeroConfigDep)), postCopyFailSafe=$part2Ok(abortSkip=$($resAbort.skipAfterAbort),falseThrow=$($resAbort.threwOnFalse),order=$($resMain.orderCheckOk)), perInstallScope=$part3Ok(a=$($resMain.skipAShared),bMiss=$($resMain.skipBMissingState),bStale=$($resMain.skipBStaleState),bCorrupt=$($resMain.skipBCorruptState)), terminateOk=$part4Ok"
+            -Detail "noCfgLeak=$part1Ok, postCopyFailSafe=$part2Ok, perInstallScope=$part3Ok, terminateOk=$part4Ok, incFailSafe=$part5Ok(dir=$($resAbort.threwOnIncDirFail)/$($resAbort.stateClearedOnIncDirFail),unlink=$($resAbort.threwOnIncUnlinkFail)/$($resAbort.stateClearedOnIncUnlinkFail)), winFallback=$part6Ok(fm=$($resWin.fmRemoveCalled)/$($resWin.fmCopyCalled),threw=$($resWin.threw),stateClr=$($resWin.stateCleared))"
     }
     finally {
         Remove-Item -LiteralPath $t31Dir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 catch {
-    Add-HarnessTestResult -Id 'T31-W13-1' -Name 'Tester.php zero config.php credential leak, post-copy freshness & per-installPath .qa-install-state.json scoping' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T31-W13-1' -Name 'Tester.php zero config.php leak, post-copy/incremental fail-safe, per-install state & Windows robocopy fallback' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T32 (W14-1): check-env.php validates PHP TLS CA bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE)
+# ---------------------------------------------------------------------------
+try {
+    $checkEnvPhp = Join-Path $PSScriptRoot 'check-env.php'
+    $prevSslCertFile = [Environment]::GetEnvironmentVariable('SSL_CERT_FILE', 'Process')
+    $prevNative32 = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        Remove-Item Env:SSL_CERT_FILE -ErrorAction SilentlyContinue
+
+        # Case A: Both openssl.cafile and curl.cainfo empty on Windows -> MUST FAIL with cacert.pem remediation
+        $rawMissing = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+        $codeMissing = $LASTEXITCODE
+        $objMissing = $rawMissing.Substring($rawMissing.IndexOf('{')) | ConvertFrom-Json
+        $caCheckMissing = @($objMissing.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+        $missingFails = ($codeMissing -ne 0) -and ($null -ne $caCheckMissing) -and ($caCheckMissing.status -eq 'FAIL') `
+            -and ($caCheckMissing.remediation -match 'cacert\.pem') -and ($caCheckMissing.remediation -match 'openssl\.cafile')
+
+        # Case B: Nonexistent openssl.cafile -> MUST FAIL
+        $rawBadOpenSsl = (@(& $toolchain.PhpBin -d 'openssl.cafile=D:/nonexistent-qa-ca-t32/cacert.pem' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+        $codeBadOpenSsl = $LASTEXITCODE
+        $objBadOpenSsl = $rawBadOpenSsl.Substring($rawBadOpenSsl.IndexOf('{')) | ConvertFrom-Json
+        $caCheckBadOpenSsl = @($objBadOpenSsl.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+        $badOpenSslFails = ($codeBadOpenSsl -ne 0) -and ($null -ne $caCheckBadOpenSsl) -and ($caCheckBadOpenSsl.status -eq 'FAIL')
+
+        # Case C: Nonexistent curl.cainfo -> MUST FAIL
+        $rawBadCurl = (@(& $toolchain.PhpBin -d 'curl.cainfo=D:/nonexistent-qa-ca-t32/cacert.pem' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+        $codeBadCurl = $LASTEXITCODE
+        $objBadCurl = $rawBadCurl.Substring($rawBadCurl.IndexOf('{')) | ConvertFrom-Json
+        $caCheckBadCurl = @($objBadCurl.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+        $badCurlFails = ($codeBadCurl -ne 0) -and ($null -ne $caCheckBadCurl) -and ($caCheckBadCurl.status -eq 'FAIL')
+
+        # Case C2: Nonexistent SSL_CERT_FILE -> MUST FAIL
+        $env:SSL_CERT_FILE = 'D:/nonexistent-qa-ca-t32/env-cacert.pem'
+        $rawBadEnvCa = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+        $codeBadEnvCa = $LASTEXITCODE
+        $objBadEnvCa = $rawBadEnvCa.Substring($rawBadEnvCa.IndexOf('{')) | ConvertFrom-Json
+        $caCheckBadEnvCa = @($objBadEnvCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+        $badEnvCaFails = ($codeBadEnvCa -ne 0) -and ($null -ne $caCheckBadEnvCa) -and ($caCheckBadEnvCa.status -eq 'FAIL')
+
+        # Case C3: Valid readable SSL_CERT_FILE with empty php.ini directives -> MUST PASS
+        $tmpCaFile32 = Join-Path $tmpRoot ("qa-harness-t32-ca-" + [guid]::NewGuid().ToString('N') + '.pem')
+        Set-Content -LiteralPath $tmpCaFile32 -Value "-----BEGIN CERTIFICATE-----`nMIIB`n-----END CERTIFICATE-----`n" -Encoding Ascii
+        try {
+            $env:SSL_CERT_FILE = $tmpCaFile32
+            $rawGoodEnvCa = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $codeGoodEnvCa = $LASTEXITCODE
+            $objGoodEnvCa = $rawGoodEnvCa.Substring($rawGoodEnvCa.IndexOf('{')) | ConvertFrom-Json
+            $caCheckGoodEnvCa = @($objGoodEnvCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+            $goodEnvCaPasses = ($codeGoodEnvCa -eq 0) -and ($null -ne $caCheckGoodEnvCa) -and ($caCheckGoodEnvCa.status -eq 'PASS') `
+                -and ($caCheckGoodEnvCa.value -match 'SSL_CERT_FILE=')
+        }
+        finally {
+            Remove-Item -LiteralPath $tmpCaFile32 -Force -ErrorAction SilentlyContinue
+        }
+
+        # Restore original SSL_CERT_FILE BEFORE running Case D so hosts configured via SSL_CERT_FILE pass faithfully.
+        if ($null -eq $prevSslCertFile) {
+            Remove-Item Env:SSL_CERT_FILE -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:SSL_CERT_FILE = $prevSslCertFile
+        }
+
+        # Case D: Default local PHP configuration -> MUST PASS
+        $rawDefault = (@(& $toolchain.PhpBin $checkEnvPhp --json 2>&1) -join "`n").Trim()
+        $codeDefault = $LASTEXITCODE
+        $objDefault = $rawDefault.Substring($rawDefault.IndexOf('{')) | ConvertFrom-Json
+        $caCheckDefault = @($objDefault.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+        $defaultPasses = ($codeDefault -eq 0) -and ($null -ne $caCheckDefault) -and ($caCheckDefault.status -eq 'PASS')
+
+        $ok = $missingFails -and $badOpenSslFails -and $badCurlFails -and $badEnvCaFails -and $goodEnvCaPasses -and $defaultPasses
+        Add-HarnessTestResult `
+            -Id 'T32-W14-1' `
+            -Name 'check-env.php validates PHP TLS CA bundle (missing, broken openssl.cafile/curl.cainfo/SSL_CERT_FILE, valid SSL_CERT_FILE & default)' `
+            -Passed $ok `
+            -Detail "missingFails=$missingFails(exit=$codeMissing,st=$(if ($caCheckMissing) { $caCheckMissing.status } else { 'ABSENT' })), badOpenSslFails=$badOpenSslFails, badCurlFails=$badCurlFails, envCa(bad=$badEnvCaFails,good=$goodEnvCaPasses), defaultPasses=$defaultPasses"
+    }
+    finally {
+        if ($null -eq $prevSslCertFile) {
+            Remove-Item Env:SSL_CERT_FILE -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:SSL_CERT_FILE = $prevSslCertFile
+        }
+        $PSNativeCommandUseErrorActionPreference = $prevNative32
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T32-W14-1' -Name 'check-env.php validates PHP TLS CA bundle (missing, broken openssl.cafile/curl.cainfo, and valid default)' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
