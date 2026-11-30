@@ -29,7 +29,10 @@
 
 namespace Espo\Core\Formula\Functions\ExtGroup\UserGroup;
 
+use Espo\Core\Acl\Exceptions\Restricted;
+use Espo\Core\Acl\SystemRestriction;
 use Espo\Core\Formula\Exceptions\FunctionRuntimeError;
+use Espo\Core\Formula\Exceptions\NotAllowedUsage;
 use Espo\Core\Formula\Functions\BaseFunction;
 use Espo\Core\Formula\ArgumentList;
 use Espo\Core\Job\JobSchedulerFactory;
@@ -62,10 +65,26 @@ class SendAccessInfoType extends BaseFunction implements
             $this->throwBadArgumentType(1, 'string');
         }
 
-        $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
+        $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $userId) {
             throw new FunctionRuntimeError("User '$userId' does not exist.");
+        }
+
+        $restriction = $this->injectableFactory->create(SystemRestriction::class);
+
+        try {
+            $restriction->assertUpdate($user);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
+
+        if (
+            $user->isApi() ||
+            !$user->isActive() ||
+            !($user->isRegular() || $user->isAdmin() || $user->isPortal())
+        ) {
+            throw new FunctionRuntimeError("User '$userId' is not allowed for access info.");
         }
 
         $this->createJobScheduledFactory()

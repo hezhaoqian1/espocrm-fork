@@ -100,15 +100,24 @@ class GlobalRestriction
     private function buildData(): stdClass
     {
         /** @var string[] $scopeList */
-        $scopeList = array_keys($this->metadata->get(['entityDefs']) ?? []);
+        $scopeList = array_values(array_unique(array_merge(
+            array_keys($this->metadata->get(['entityDefs']) ?? []),
+            array_keys($this->metadata->get(['entityAcl']) ?? []),
+        )));
 
         $data = (object) [];
 
         foreach ($scopeList as $scope) {
             /** @var string[] $fieldList */
-            $fieldList = array_keys($this->metadata->get(['entityDefs', $scope, 'fields']) ?? []);
+            $fieldList = array_values(array_unique(array_merge(
+                array_keys($this->metadata->get(['entityDefs', $scope, 'fields']) ?? []),
+                array_keys($this->metadata->get(['entityAcl', $scope, 'fields']) ?? []),
+            )));
             /** @var string[] $linkList */
-            $linkList = array_keys($this->metadata->get(['entityDefs', $scope, 'links']) ?? []);
+            $linkList = array_values(array_unique(array_merge(
+                array_keys($this->metadata->get(['entityDefs', $scope, 'links']) ?? []),
+                array_keys($this->metadata->get(['entityAcl', $scope, 'links']) ?? []),
+            )));
 
             $isNotEmpty = false;
 
@@ -151,13 +160,19 @@ class GlobalRestriction
 
                     $resultFieldList[] = $field;
 
-                    foreach ($this->fieldUtil->getAttributeList($scope, $field) as $attribute) {
+                    $attributeList = $this->fieldUtil->getAttributeList($scope, $field);
+
+                    if ($attributeList === []) {
+                        $attributeList = [$field];
+                    }
+
+                    foreach ($attributeList as $attribute) {
                         $resultAttributeList[] = $attribute;
                     }
                 }
 
                 $scopeData->fields->$type = $resultFieldList;
-                $scopeData->attributes->$type = $resultAttributeList;
+                $scopeData->attributes->$type = array_values(array_unique($resultAttributeList));
             }
 
             foreach ($this->linkTypeList as $type) {

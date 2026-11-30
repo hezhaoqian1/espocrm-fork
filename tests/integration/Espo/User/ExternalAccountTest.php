@@ -1032,8 +1032,13 @@ class ExternalAccountTest extends BaseTestCase
             $em->getQueryBuilder()
                 ->insert()
                 ->into(Integration::ENTITY_TYPE)
-                ->columns(['id', 'enabled', 'deleted'])
-                ->values(['id' => 'Google', 'enabled' => false, 'deleted' => true])
+                ->columns(['id', 'enabled', 'data', 'deleted'])
+                ->values([
+                    'id' => 'Google',
+                    'enabled' => false,
+                    'data' => json_encode(['clientSecret' => 'stale-deleted-int-secret', 'extraKey' => 'leak']),
+                    'deleted' => true,
+                ])
                 ->build()
         );
 
@@ -1071,8 +1076,13 @@ class ExternalAccountTest extends BaseTestCase
         $this->assertNotNull($reloadedInt);
         $this->assertTrue((bool) $reloadedInt->get('enabled'));
         $this->assertSame('b1j-restored-google-cid', $reloadedInt->get('clientId'));
+        $this->assertNull(
+            $reloadedInt->get('clientSecret'),
+            'B1m-2a/MED-6: Soft-delete recovery of Integration must clear stale deleted secrets.'
+        );
+        $this->assertNull($reloadedInt->get('extraKey'));
 
-        // 2. Soft-deleted ExternalAccount (deleted=1) must be restored cleanly by Tools\ExternalAccount\Service::update() without 1062.
+        // 2. Soft-deleted ExternalAccount (deleted=1) with non-empty stale data must be restored cleanly without 1062.
         $user = $this->createUser([
             'userName' => 'b1j_ea_restore_user',
             'type' => User::TYPE_REGULAR,
@@ -1086,8 +1096,13 @@ class ExternalAccountTest extends BaseTestCase
             $em->getQueryBuilder()
                 ->insert()
                 ->into(ExternalAccount::ENTITY_TYPE)
-                ->columns(['id', 'enabled', 'deleted'])
-                ->values(['id' => $eaId, 'enabled' => false, 'deleted' => true])
+                ->columns(['id', 'enabled', 'data', 'deleted'])
+                ->values([
+                    'id' => $eaId,
+                    'enabled' => false,
+                    'data' => json_encode(['accessToken' => 'stale-deleted-ea-token']),
+                    'deleted' => true,
+                ])
                 ->build()
         );
 
@@ -1114,6 +1129,10 @@ class ExternalAccountTest extends BaseTestCase
         $reloadedEa = $em->getRDBRepositoryByClass(ExternalAccount::class)->where(['id' => $eaId])->findOne();
         $this->assertNotNull($reloadedEa);
         $this->assertTrue($reloadedEa->isEnabled());
+        $this->assertNull(
+            $reloadedEa->getAccessToken(),
+            'B1m-2a/MED-6: Soft-delete recovery of ExternalAccount must clear stale deleted tokens.'
+        );
     }
 
     public function testB1kOAuthReconnectAndDisableClearStaleIsLockedFlag(): void
@@ -1207,6 +1226,7 @@ class ExternalAccountTest extends BaseTestCase
         $this->assertNull($afterDisable->getAccessToken());
     }
 
+    #[\integration\Core\NoTransaction]
     public function testB1lIntegrationUpdatePreservesConcurrentIntegrationConfigAcrossStaleConfigSnapshots(): void
     {
         $em = $this->getEntityManager();
@@ -1290,5 +1310,106 @@ class ExternalAccountTest extends BaseTestCase
             'B1l/DEFECT-3: config.php must converge to authoritative DB state (Google=false) across stale snapshots.'
         );
         $this->assertTrue((bool) ($integrations2->Outlook ?? false));
+
+        // B1m-2a/MED-6: Outer-transaction commit must NOT write config.php mid-transaction and MUST write after commit.
+        $tm = $em->getTransactionManager();
+        $tm->start();
+        $serviceA->update('Google', (object) ['enabled' => true]);
+
+        $midTxConfig = new \Espo\Core\Utils\Config(
+            new \Espo\Core\Utils\Config\ConfigFileManager($fileManager)
+        );
+        $midTxIntegrations = $midTxConfig->get('integrations');
+        $this->assertFalse(
+            (bool) ($midTxIntegrations->Google ?? true),
+            'B1m-2a/MED-6: config.php must NOT be updated before outer transaction commits.'
+        );
+        $tm->commit();
+
+        $afterCommitConfig = new \Espo\Core\Utils\Config(
+            new \Espo\Core\Utils\Config\ConfigFileManager($fileManager)
+        );
+        $afterCommitIntegrations = $afterCommitConfig->get('integrations');
+        $this->assertTrue(
+            (bool) ($afterCommitIntegrations->Google ?? false),
+            'B1m-2a/MED-6: config.php must reflect Google=true after outer transaction commits.'
+        );
+
+        // Reset Google=false before rollback test.
+        $serviceA->update('Google', (object) ['enabled' => false]);
+
+        // B1m-2a/MED-6: Outer-transaction rollback must NOT persist uncommitted Google=true into config.php.
+        $tm->start();
+        $serviceA->update('Google', (object) ['enabled' => true]);
+        $tm->rollback();
+
+        $afterRollbackConfig = new \Espo\Core\Utils\Config(
+            new \Espo\Core\Utils\Config\ConfigFileManager($fileManager)
+        );
+        $afterRollbackIntegrations = $afterRollbackConfig->get('integrations');
+        $this->assertFalse(
+            (bool) ($afterRollbackIntegrations->Google ?? true),
+            'B1m-2a/MED-6: Rolled-back outer transaction must NOT pollute config.php with Google=true.'
+        );
+
+        // B1m-2a/R1-BLOCKER-4: Enabling Google then soft-deleting Google inside the same outer transaction must
+        // reconcile Google=false in config.php on commit (must NOT resurrect Google=true from stale callback arg).
+        $tm->start();
+        $serviceA->update('Google', (object) ['enabled' => true]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Integration::ENTITY_TYPE)
+                ->set(['deleted' => true])
+                ->where(['id' => 'Google'])
+                ->build()
+        );
+        $tm->commit();
+
+        $afterDeleteCommitConfig = new \Espo\Core\Utils\Config(
+            new \Espo\Core\Utils\Config\ConfigFileManager($fileManager)
+        );
+        $afterDeleteCommitIntegrations = $afterDeleteCommitConfig->get('integrations');
+        $this->assertFalse(
+            (bool) ($afterDeleteCommitIntegrations->Google ?? true),
+            'B1m-2a/R1-BLOCKER-4: Soft-deleted Google committed in same outer tx must NOT be resurrected to true in config.php.'
+        );
+
+        // Restore Google row before Outlook soft-delete test.
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Integration::ENTITY_TYPE)
+                ->set(['deleted' => false])
+                ->where(['id' => 'Google'])
+                ->build()
+        );
+
+        // B1m-2a/QA-LOW-6: Soft-deleted canonical integration (Outlook) must reconcile to false in config.php
+        // and lockfile must NOT be placed under data/cache/application (clearCache conflict).
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Integration::ENTITY_TYPE)
+                ->set(['deleted' => true])
+                ->where(['id' => 'Outlook'])
+                ->build()
+        );
+        $serviceA->update('Google', (object) ['enabled' => true]);
+
+        $afterSoftDeleteConfig = new \Espo\Core\Utils\Config(
+            new \Espo\Core\Utils\Config\ConfigFileManager($fileManager)
+        );
+        $afterSoftDeleteIntegrations = $afterSoftDeleteConfig->get('integrations');
+        $this->assertTrue((bool) ($afterSoftDeleteIntegrations->Google ?? false));
+        $this->assertFalse(
+            (bool) ($afterSoftDeleteIntegrations->Outlook ?? true),
+            'B1m-2a/QA-LOW-6: Soft-deleted canonical integration Outlook must be reconciled to false in config.php.'
+        );
+        $cacheLockPath = dirname($configA->getConfigPath()) . DIRECTORY_SEPARATOR . 'cache' . DIRECTORY_SEPARATOR . 'application' . DIRECTORY_SEPARATOR . '.integration-config.lock';
+        $this->assertFileDoesNotExist(
+            $cacheLockPath,
+            'B1m-2a/QA-LOW-6: Integration config lockfile must NOT reside in data/cache/application.'
+        );
     }
 }

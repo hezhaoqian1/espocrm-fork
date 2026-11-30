@@ -37,7 +37,6 @@ use Espo\Core\Formula\Exceptions\NotAllowedUsage;
 use Espo\Core\Formula\Functions\BaseFunction;
 
 use Espo\Core\Di;
-use Espo\Entities\User;
 
 class UnrelateType extends BaseFunction implements
     Di\EntityManagerAware,
@@ -95,27 +94,10 @@ class UnrelateType extends BaseFunction implements
             throw new NotAllowedUsage($e->getMessage(), previous: $e);
         }
 
-        $foreignEntityType = $em->getDefs()
-            ->tryGetEntity($entityType)
-            ?->tryGetRelation($link)
-            ?->tryGetForeignEntityType();
-
-        if ($foreignEntityType !== null) {
-            if (!$restriction->checkEntityTypeWrite($foreignEntityType)) {
-                throw new NotAllowedUsage("Cannot write '$foreignEntityType'.");
-            }
-
-            if ($foreignEntityType === User::ENTITY_TYPE) {
-                $foreignEntity = $em->getEntityById($foreignEntityType, $foreignId);
-
-                if ($foreignEntity) {
-                    try {
-                        $restriction->assertUpdate($foreignEntity);
-                    } catch (Restricted $e) {
-                        throw new NotAllowedUsage($e->getMessage(), previous: $e);
-                    }
-                }
-            }
+        try {
+            $restriction->assertRelationOperation($entity, $link, [$foreignId], isRelate: false);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
         }
 
         $em->getRDBRepository($entityType)

@@ -239,6 +239,18 @@ class Service
      */
     public function sendAccessInfoForNewUser(User $user): void
     {
+        $fetchedType = $user->getFetched(User::ATTR_TYPE);
+        $normalizedFetchedType = is_string($fetchedType) ? strtolower(trim($fetchedType)) : '';
+
+        if (
+            $user->isSuperAdmin() ||
+            $user->isSystem() ||
+            $user->isApi() ||
+            in_array($normalizedFetchedType, [User::TYPE_SUPER_ADMIN, User::TYPE_SYSTEM, User::TYPE_API], true)
+        ) {
+            throw new Error("Can't send access info for user '{$user->getId()}'. User type is not allowed.");
+        }
+
         $emailAddress = $user->getEmailAddress();
 
         if ($emailAddress === null) {
@@ -250,6 +262,15 @@ class Service
         }
 
         $request = $this->recovery->createRequestForNewUser($user);
+
+        if (
+            !$user->isActive() ||
+            !($user->isRegular() || $user->isAdmin() || $user->isPortal())
+        ) {
+            $this->entityManager->removeEntity($request);
+
+            throw new Error("Can't send access info for user '{$user->getId()}'. User is not active or type is not allowed.");
+        }
 
         $stubPassword = $this->generator->generate();
 

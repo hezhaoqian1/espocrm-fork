@@ -82,11 +82,39 @@ class RemoveLinkMultipleIdType implements Func
             throw new NotAllowedUsage($e->getMessage(), previous: $e);
         }
 
-        if (!$this->systemRestriction->checkFieldWrite($entityType, $link)) {
+        if (
+            !$this->systemRestriction->checkFieldWrite($entityType, $link) ||
+            !$this->systemRestriction->checkLinkWrite($entityType, $link)
+        ) {
             throw new NotAllowedUsage("Cannot write restricted field $entityType.$link.");
         }
 
+        $idsAttribute = $link . 'Ids';
+        $columnsAttribute = $link . 'Columns';
+        $hasPrevIds = $entity->has($idsAttribute);
+        $prevIds = $hasPrevIds ? $entity->get($idsAttribute) : null;
+        $hasPrevColumns = $entity->has($columnsAttribute);
+        $prevColumns = $hasPrevColumns ? $entity->get($columnsAttribute) : null;
+
         $entity->removeLinkMultipleId($link, $id);
+
+        try {
+            $this->systemRestriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            if ($hasPrevIds) {
+                $entity->set($idsAttribute, $prevIds);
+            } else {
+                $entity->clear($idsAttribute);
+            }
+
+            if ($hasPrevColumns) {
+                $entity->set($columnsAttribute, $prevColumns);
+            } else {
+                $entity->clear($columnsAttribute);
+            }
+
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
+        }
 
         return null;
     }

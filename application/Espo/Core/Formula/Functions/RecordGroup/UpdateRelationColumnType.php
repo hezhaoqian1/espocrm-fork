@@ -37,7 +37,9 @@ use Espo\Core\Formula\Exceptions\NotAllowedUsage;
 use Espo\Core\Formula\Functions\BaseFunction;
 
 use Espo\Core\Di;
-use Espo\Entities\User;
+use Espo\ORM\Defs\Params\RelationParam;
+use Espo\ORM\Defs\RelationDefs;
+use Espo\ORM\Name\Attribute;
 
 class UpdateRelationColumnType extends BaseFunction implements
     Di\EntityManagerAware,
@@ -107,34 +109,69 @@ class UpdateRelationColumnType extends BaseFunction implements
             throw new NotAllowedUsage($e->getMessage(), previous: $e);
         }
 
-        $foreignEntityType = $em->getDefs()
+        $relationDefs = $em->getDefs()
             ->tryGetEntity($entityType)
-            ?->tryGetRelation($link)
-            ?->tryGetForeignEntityType();
+            ?->tryGetRelation($link);
 
-        if ($foreignEntityType !== null) {
-            if (!$restriction->checkEntityTypeWrite($foreignEntityType)) {
-                throw new NotAllowedUsage("Cannot write '$foreignEntityType'.");
-            }
-
-            if ($foreignEntityType === User::ENTITY_TYPE) {
-                $foreignEntity = $em->getEntityById($foreignEntityType, $foreignId);
-
-                if ($foreignEntity) {
-                    try {
-                        $restriction->assertUpdate($foreignEntity);
-                    } catch (Restricted $e) {
-                        throw new NotAllowedUsage($e->getMessage(), previous: $e);
-                    }
-                }
-            }
+        try {
+            $restriction->assertRelationOperation($entity, $link, [$foreignId], isRelate: false);
+        } catch (Restricted $e) {
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
         }
+
+        $this->assertAllowedRelationColumn($entityType, $link, $relationDefs, $column);
 
         $em->getRDBRepository($entityType)
             ->getRelation($entity, $link)
             ->updateColumnsById($foreignId, [$column => $value]);
 
         return true;
+    }
+
+    /**
+     * @throws NotAllowedUsage
+     */
+    private function assertAllowedRelationColumn(
+        string $entityType,
+        string $link,
+        ?RelationDefs $relationDefs,
+        string $column
+    ): void {
+        if ($relationDefs === null) {
+            throw new NotAllowedUsage("Cannot write relation column '$column' on unknown relation '$entityType.$link'.");
+        }
+
+        $additionalColumns = $relationDefs->getParam(RelationParam::ADDITIONAL_COLUMNS);
+
+        if (!is_array($additionalColumns)) {
+            $additionalColumns = [];
+        }
+
+        $forbiddenColumns = [
+            Attribute::ID,
+            Attribute::DELETED,
+        ];
+
+        if ($relationDefs->isManyToMany()) {
+            foreach (array_keys($relationDefs->getConditions()) as $condCol) {
+                $forbiddenColumns[] = (string) $condCol;
+            }
+
+            if ($relationDefs->hasMidKey()) {
+                $forbiddenColumns[] = $relationDefs->getMidKey();
+            }
+
+            if ($relationDefs->hasForeignMidKey()) {
+                $forbiddenColumns[] = $relationDefs->getForeignMidKey();
+            }
+        }
+
+        if (
+            !array_key_exists($column, $additionalColumns) ||
+            in_array($column, $forbiddenColumns, true)
+        ) {
+            throw new NotAllowedUsage("Cannot write relation column '$column' on '$entityType.$link'.");
+        }
     }
 
     /**

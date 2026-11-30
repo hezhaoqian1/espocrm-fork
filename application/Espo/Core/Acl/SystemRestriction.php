@@ -30,6 +30,8 @@
 namespace Espo\Core\Acl;
 
 use Espo\Core\Acl\Exceptions\Restricted;
+use Espo\Core\ORM\Defs\AttributeParam;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\AppLogRecord;
 use Espo\Entities\ArrayValue;
@@ -43,9 +45,13 @@ use Espo\Entities\PhoneNumber;
 use Espo\Entities\SystemData;
 use Espo\Entities\TwoFactorCode;
 use Espo\Entities\User;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Defs\Params\RelationParam;
+use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use stdClass;
 
 /**
  * @since 10.0.0
@@ -90,6 +96,8 @@ class SystemRestriction
         ) {
             $this->assertEmailOrPhoneWrite($entity);
         }
+
+        $this->assertRelationMutations($entity);
     }
 
     /**
@@ -116,15 +124,338 @@ class SystemRestriction
     }
 
     /**
+     * @param string[] $foreignIdList
+     * @throws Restricted
+     */
+    public function assertRelationOperation(
+        Entity $entity,
+        string $link,
+        array $foreignIdList,
+        bool $isRelate = true
+    ): void {
+        $entityType = $entity->getEntityType();
+        $em = $this->entityManager;
+
+        if ($em === null) {
+            throw new Restricted("Cannot verify relation operation '$entityType.$link' without entity manager.");
+        }
+
+        $ormDefs = $em->getDefs();
+        $relationDefs = $ormDefs
+            ->tryGetEntity($entityType)
+            ?->tryGetRelation($link);
+
+        if ($relationDefs === null) {
+            return;
+        }
+
+        $foreignEntityType = $relationDefs->tryGetForeignEntityType();
+
+        if ($foreignEntityType !== null && !$this->checkEntityTypeWrite($foreignEntityType)) {
+            throw new Restricted("Cannot write '$foreignEntityType'.");
+        }
+
+        $cleanForeignIdList = array_values(array_unique(array_filter(
+            $foreignIdList,
+            static fn (string $id): bool => $id !== ''
+        )));
+
+        if ($foreignEntityType !== null && self::requiresForeignEntityInstanceCheck($foreignEntityType)) {
+            $this->assertForeignEntitiesWritable($foreignEntityType, $cleanForeignIdList);
+        }
+
+        // HAS_ONE relate/unrelate clears any previously linked foreign row matching $foreignKey = $entity->getId()
+        // (and unrelate ignores $foreignId altogether in BaseMapper).
+        if (
+            $relationDefs->isHasOne() &&
+            $foreignEntityType !== null &&
+            $relationDefs->hasForeignKey() &&
+            $entity->hasId() &&
+            self::requiresForeignEntityInstanceCheck($foreignEntityType)
+        ) {
+            $existingQuery = $em
+                ->getQueryBuilder()
+                ->select([Attribute::ID])
+                ->from($foreignEntityType)
+                ->where([$relationDefs->getForeignKey() => $entity->getId()])
+                ->withDeleted()
+                ->build();
+
+            $existingRows = $em
+                ->getRDBRepository($foreignEntityType)
+                ->clone($existingQuery)
+                ->find();
+
+            $existingIds = [];
+
+            foreach ($existingRows as $row) {
+                $existingIds[] = $row->getId();
+            }
+
+            $this->assertForeignEntitiesWritable($foreignEntityType, $existingIds);
+        }
+
+        // BELONGS_TO whose inverse relation is HAS_ONE clears sibling rows in $entityType with the same key.
+        if (
+            $isRelate &&
+            $relationDefs->isBelongsTo() &&
+            $foreignEntityType !== null &&
+            $relationDefs->hasForeignRelationName() &&
+            $relationDefs->hasKey() &&
+            $cleanForeignIdList !== [] &&
+            self::requiresForeignEntityInstanceCheck($entityType)
+        ) {
+            $foreignType = $ormDefs
+                ->tryGetEntity($foreignEntityType)
+                ?->tryGetRelation($relationDefs->getForeignRelationName())
+                ?->getType();
+
+            if ($foreignType === Entity::HAS_ONE) {
+                $where = [$relationDefs->getKey() => $cleanForeignIdList];
+
+                if ($entity->hasId()) {
+                    $where[Attribute::ID . '!='] = $entity->getId();
+                }
+
+                $siblingQuery = $em
+                    ->getQueryBuilder()
+                    ->select([Attribute::ID])
+                    ->from($entityType)
+                    ->where($where)
+                    ->withDeleted()
+                    ->build();
+
+                $siblingRows = $em
+                    ->getRDBRepository($entityType)
+                    ->clone($siblingQuery)
+                    ->find();
+
+                $siblingIds = [];
+
+                foreach ($siblingRows as $row) {
+                    $siblingIds[] = $row->getId();
+                }
+
+                $this->assertForeignEntitiesWritable($entityType, $siblingIds);
+            }
+        }
+    }
+
+    /**
      * @throws Restricted
      */
     private function assertEmailOrPhoneWrite(Entity $entity): void
     {
-        if (!$entity->hasId()) {
-            return;
+        $entityType = $entity->getEntityType();
+        $em = $this->entityManager;
+
+        if ($em === null) {
+            throw new Restricted("Cannot write '$entityType' entity without entity manager verification.");
         }
 
-        $entityType = $entity->getEntityType();
+        $candidateIds = [];
+
+        if ($entity->hasId()) {
+            $id = $entity->getId();
+
+            if ($id !== '') {
+                $candidateIds[] = $id;
+            }
+        }
+
+        if ($entityType === EmailAddress::ENTITY_TYPE) {
+            $rawStrings = [];
+
+            foreach ([$entity->get('lower'), $entity->get('name')] as $rawVal) {
+                if (is_string($rawVal) && $rawVal !== '') {
+                    $rawStrings[] = $rawVal;
+                }
+            }
+
+            $candidateIds = array_merge(
+                $candidateIds,
+                $this->findEmailAddressIdsByStrings($em, $rawStrings)
+            );
+        } else {
+            $rawNames = [];
+            $rawName = $entity->get('name');
+
+            if (is_string($rawName) && $rawName !== '') {
+                $rawNames[] = $rawName;
+            }
+
+            $extraNumerics = [];
+            $rawNumeric = $entity->get('numeric');
+
+            if (is_string($rawNumeric) && $rawNumeric !== '') {
+                $extraNumerics[] = $rawNumeric;
+            }
+
+            $candidateIds = array_merge(
+                $candidateIds,
+                $this->findPhoneNumberIdsByStrings($em, $rawNames, $extraNumerics)
+            );
+        }
+
+        $this->assertEmailOrPhoneIdsWritable($entityType, $candidateIds);
+    }
+
+    /**
+     * @param string[] $rawStrings
+     * @return string[]
+     */
+    private function findEmailAddressIdsByStrings(EntityManager $em, array $rawStrings): array
+    {
+        $lowerCandidates = [];
+
+        foreach ($rawStrings as $rawVal) {
+            if ($rawVal === '') {
+                continue;
+            }
+
+            $lowerRaw = strtolower($rawVal);
+            $lowerTrimmed = strtolower(trim($rawVal));
+
+            if ($lowerRaw !== '' && !str_starts_with($rawVal, 'ERASED:')) {
+                $lowerCandidates[] = $lowerRaw;
+            }
+
+            if ($lowerTrimmed !== '' && !str_starts_with($rawVal, 'ERASED:')) {
+                $lowerCandidates[] = $lowerTrimmed;
+            }
+        }
+
+        $lowerCandidates = array_values(array_unique($lowerCandidates));
+
+        if ($lowerCandidates === []) {
+            return [];
+        }
+
+        $query = $em
+            ->getQueryBuilder()
+            ->select([Attribute::ID])
+            ->from(EmailAddress::ENTITY_TYPE)
+            ->where(['lower' => $lowerCandidates])
+            ->withDeleted()
+            ->build();
+
+        $rows = $em
+            ->getRDBRepository(EmailAddress::ENTITY_TYPE)
+            ->clone($query)
+            ->find();
+
+        $ids = [];
+
+        foreach ($rows as $row) {
+            $ids[] = $row->getId();
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @param string[] $rawNames
+     * @param string[] $extraNumerics
+     * @return string[]
+     */
+    private function findPhoneNumberIdsByStrings(
+        EntityManager $em,
+        array $rawNames,
+        array $extraNumerics = []
+    ): array {
+        $nameCandidates = [];
+        $numericCandidates = [];
+
+        foreach ($rawNames as $rawName) {
+            if ($rawName === '') {
+                continue;
+            }
+
+            $nameCandidates[] = $rawName;
+            $trimmedName = trim($rawName);
+
+            if ($trimmedName !== '') {
+                $nameCandidates[] = $trimmedName;
+            }
+
+            // Match Repositories\PhoneNumber::beforeSave() which tests str_starts_with() on the UNTRIMMED name.
+            if (!str_starts_with($rawName, 'ERASED:')) {
+                $digits = preg_replace('/[^0-9]/', '', $rawName);
+
+                if (is_string($digits) && $digits !== '') {
+                    $numericCandidates[] = $digits;
+                }
+            }
+        }
+
+        foreach ($extraNumerics as $rawNumeric) {
+            if ($rawNumeric === '') {
+                continue;
+            }
+
+            if (!str_starts_with($rawNumeric, 'ERASED:')) {
+                $numericCandidates[] = $rawNumeric;
+                $digits = preg_replace('/[^0-9]/', '', $rawNumeric);
+
+                if (is_string($digits) && $digits !== '') {
+                    $numericCandidates[] = $digits;
+                }
+            }
+        }
+
+        $nameCandidates = array_values(array_unique($nameCandidates));
+        $numericCandidates = array_values(array_unique($numericCandidates));
+
+        $orClause = [];
+
+        if ($nameCandidates !== []) {
+            $orClause[] = ['name' => $nameCandidates];
+        }
+
+        if ($numericCandidates !== []) {
+            $orClause[] = ['numeric' => $numericCandidates];
+        }
+
+        if ($orClause === []) {
+            return [];
+        }
+
+        $query = $em
+            ->getQueryBuilder()
+            ->select([Attribute::ID])
+            ->from(PhoneNumber::ENTITY_TYPE)
+            ->where(['OR' => $orClause])
+            ->withDeleted()
+            ->build();
+
+        $rows = $em
+            ->getRDBRepository(PhoneNumber::ENTITY_TYPE)
+            ->clone($query)
+            ->find();
+
+        $ids = [];
+
+        foreach ($rows as $row) {
+            $ids[] = $row->getId();
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @param string[] $candidateIds
+     * @throws Restricted
+     */
+    private function assertEmailOrPhoneIdsWritable(string $entityType, array $candidateIds): void
+    {
+        $candidateIds = array_values(array_unique(array_filter(
+            $candidateIds,
+            static fn (string $id): bool => $id !== ''
+        )));
+
+        if ($candidateIds === []) {
+            return;
+        }
 
         if ($this->entityManager === null) {
             throw new Restricted("Cannot write '$entityType' entity without entity manager verification.");
@@ -141,7 +472,7 @@ class SystemRestriction
             ->getRDBRepository($relationEntityType)
             ->select(['entityId'])
             ->where([
-                $foreignKey => $entity->getId(),
+                $foreignKey => $candidateIds,
                 'entityType' => User::ENTITY_TYPE,
                 Attribute::DELETED => false,
             ])
@@ -182,6 +513,829 @@ class SystemRestriction
                     "Cannot modify '$entityType' linked to a super-admin or system user."
                 );
             }
+        }
+    }
+
+    /**
+     * @throws Restricted
+     */
+    private function assertRelationMutations(Entity $entity): void
+    {
+        $entityType = $entity->getEntityType();
+
+        if ($this->entityManager === null) {
+            foreach ($entity->getRelationList() as $name) {
+                $type = $entity->getRelationType($name);
+
+                if (
+                    in_array($type, [Entity::HAS_MANY, Entity::MANY_MANY, Entity::HAS_CHILDREN], true) &&
+                    ($entity->isAttributeChanged($name . 'Ids') || $entity->isAttributeChanged($name . 'Columns'))
+                ) {
+                    throw new Restricted(
+                        "Cannot verify relation mutation '$entityType.$name' without entity manager."
+                    );
+                }
+
+                if (
+                    $type === Entity::HAS_ONE &&
+                    $entity->isAttributeChanged($name . 'Id')
+                ) {
+                    throw new Restricted(
+                        "Cannot verify HAS_ONE relation mutation '$entityType.$name' without entity manager."
+                    );
+                }
+            }
+
+            foreach ([
+                'emailAddress',
+                'emailAddressData',
+                'emailAddressIsOptedOut',
+                'emailAddressIsInvalid',
+                'phoneNumber',
+                'phoneNumberData',
+                'phoneNumberIsOptedOut',
+                'phoneNumberIsInvalid',
+            ] as $contactAttr) {
+                if ($entity->hasAttribute($contactAttr) && $entity->isAttributeChanged($contactAttr)) {
+                    throw new Restricted(
+                        "Cannot verify '$entityType.$contactAttr' mutation without entity manager."
+                    );
+                }
+            }
+
+            return;
+        }
+
+        $ormDefs = $this->entityManager->getDefs();
+
+        if (!$ormDefs->hasEntity($entityType)) {
+            return;
+        }
+
+        $entityDefs = $ormDefs->getEntity($entityType);
+
+        foreach ($entityDefs->getRelationNameList() as $name) {
+            $relationDefs = $entityDefs->getRelation($name);
+            $relationType = $relationDefs->getType();
+
+            if (in_array($relationType, [Entity::HAS_MANY, Entity::MANY_MANY, Entity::HAS_CHILDREN], true)) {
+                $this->assertManyRelationMutation($entity, $entityDefs, $relationDefs, $name);
+
+                continue;
+            }
+
+            if ($relationType === Entity::HAS_ONE) {
+                $this->assertHasOneRelationMutation($entity, $entityDefs, $relationDefs, $name);
+
+                continue;
+            }
+
+            if ($relationType === Entity::BELONGS_TO) {
+                $this->assertBelongsToHasOneRelationMutation($entity, $entityDefs, $relationDefs, $name);
+            }
+        }
+
+        $this->assertEmailAndPhoneFieldMutations($entity, $entityDefs);
+    }
+
+    /**
+     * @throws Restricted
+     */
+    private function assertEmailAndPhoneFieldMutations(Entity $entity, EntityDefs $entityDefs): void
+    {
+        $em = $this->entityManager;
+
+        if ($em === null) {
+            return;
+        }
+
+        $entityType = $entity->getEntityType();
+
+        if (
+            $entityDefs->hasField('emailAddress') &&
+            $entityDefs->getField('emailAddress')->getType() === FieldType::EMAIL
+        ) {
+            $dataChanged = $entity->has('emailAddressData') && $entity->isAttributeChanged('emailAddressData');
+            $primaryChanged = $entity->isAttributeChanged('emailAddress');
+            $flagsChanged =
+                $entity->isAttributeChanged('emailAddressIsOptedOut') ||
+                $entity->isAttributeChanged('emailAddressIsInvalid');
+
+            if ($dataChanged || $primaryChanged || $flagsChanged) {
+                $mutatedStrings = [];
+                $mutatedIds = [];
+
+                if ($dataChanged) {
+                    $newData = $entity->get('emailAddressData');
+                    /** @var array<string, array{raw: string, optOut: bool, invalid: bool, primary: bool}> $newMap */
+                    $newMap = [];
+
+                    if (is_array($newData)) {
+                        foreach ($newData as $row) {
+                            $rawAddr = null;
+                            $optOut = false;
+                            $invalid = false;
+                            $primary = false;
+
+                            if ($row instanceof stdClass) {
+                                $rawAddr = is_string($row->emailAddress ?? null) ? $row->emailAddress : null;
+                                $optOut = !empty($row->optOut);
+                                $invalid = !empty($row->invalid);
+                                $primary = !empty($row->primary);
+                            } else if (is_array($row)) {
+                                $rawAddr = is_string($row['emailAddress'] ?? null) ? $row['emailAddress'] : null;
+                                $optOut = !empty($row['optOut']);
+                                $invalid = !empty($row['invalid']);
+                                $primary = !empty($row['primary']);
+                            }
+
+                            if ($rawAddr === null || trim($rawAddr) === '') {
+                                continue;
+                            }
+
+                            $key = strtolower(trim($rawAddr));
+                            $newMap[$key] = [
+                                'raw' => $rawAddr,
+                                'optOut' => $optOut,
+                                'invalid' => $invalid,
+                                'primary' => $primary,
+                            ];
+                        }
+                    }
+
+                    /** @var array<string, array{id: string, name: string, optOut: bool, invalid: bool, primary: bool}> $existingMap */
+                    $existingMap = [];
+
+                    if (!$entity->isNew() && $entity->hasId()) {
+                        $existingRows = $em
+                            ->getRDBRepository(EmailAddress::ENTITY_TYPE)
+                            ->select([Attribute::ID, 'name', 'lower', 'optOut', 'invalid', ['ee.primary', 'primary']])
+                            ->join(
+                                'EntityEmailAddress',
+                                'ee',
+                                ['ee.emailAddressId:' => Attribute::ID]
+                            )
+                            ->where([
+                                'ee.entityId' => $entity->getId(),
+                                'ee.entityType' => $entityType,
+                                'ee.deleted' => false,
+                            ])
+                            ->find();
+
+                        foreach ($existingRows as $existingRow) {
+                            $lower = (string) $existingRow->get('lower');
+                            $existingMap[$lower] = [
+                                'id' => $existingRow->getId(),
+                                'name' => (string) $existingRow->get('name'),
+                                'optOut' => (bool) $existingRow->get('optOut'),
+                                'invalid' => (bool) $existingRow->get('invalid'),
+                                'primary' => (bool) $existingRow->get('primary'),
+                            ];
+                        }
+                    }
+
+                    foreach ($newMap as $key => $item) {
+                        if (!array_key_exists($key, $existingMap)) {
+                            $mutatedStrings[] = $item['raw'];
+
+                            continue;
+                        }
+
+                        $prev = $existingMap[$key];
+
+                        if (
+                            $prev['optOut'] !== $item['optOut'] ||
+                            $prev['invalid'] !== $item['invalid'] ||
+                            $prev['primary'] !== $item['primary'] ||
+                            $prev['name'] !== trim($item['raw'])
+                        ) {
+                            $mutatedIds[] = $prev['id'];
+                            $mutatedStrings[] = $item['raw'];
+                        }
+                    }
+
+                    foreach ($existingMap as $key => $prev) {
+                        if (!array_key_exists($key, $newMap)) {
+                            $mutatedIds[] = $prev['id'];
+                        }
+                    }
+                } else {
+                    $newAddr = $entity->get('emailAddress');
+
+                    if (is_string($newAddr) && $newAddr !== '') {
+                        $mutatedStrings[] = $newAddr;
+                    }
+
+                    if ($entity->hasFetched('emailAddress')) {
+                        $fetchedAddr = $entity->getFetched('emailAddress');
+
+                        if (is_string($fetchedAddr) && $fetchedAddr !== '') {
+                            $mutatedStrings[] = $fetchedAddr;
+                        }
+                    }
+
+                    if (!$entity->isNew() && $entity->hasId()) {
+                        $primaryLinks = $em
+                            ->getRDBRepository('EntityEmailAddress')
+                            ->select(['emailAddressId'])
+                            ->where([
+                                'entityType' => $entityType,
+                                'entityId' => $entity->getId(),
+                                'primary' => true,
+                                Attribute::DELETED => false,
+                            ])
+                            ->find();
+
+                        foreach ($primaryLinks as $pLink) {
+                            $eaId = $pLink->get('emailAddressId');
+
+                            if (is_string($eaId) && $eaId !== '') {
+                                $mutatedIds[] = $eaId;
+                            }
+                        }
+                    }
+                }
+
+                $allEmailIds = array_merge(
+                    $mutatedIds,
+                    $this->findEmailAddressIdsByStrings($em, $mutatedStrings)
+                );
+
+                $this->assertEmailOrPhoneIdsWritable(EmailAddress::ENTITY_TYPE, $allEmailIds);
+            }
+        }
+
+        if (
+            $entityDefs->hasField('phoneNumber') &&
+            $entityDefs->getField('phoneNumber')->getType() === FieldType::PHONE
+        ) {
+            $dataChanged = $entity->has('phoneNumberData') && $entity->isAttributeChanged('phoneNumberData');
+            $primaryChanged = $entity->isAttributeChanged('phoneNumber');
+            $flagsChanged =
+                $entity->isAttributeChanged('phoneNumberIsOptedOut') ||
+                $entity->isAttributeChanged('phoneNumberIsInvalid');
+
+            if ($dataChanged || $primaryChanged || $flagsChanged) {
+                $mutatedStrings = [];
+                $mutatedIds = [];
+
+                if ($dataChanged) {
+                    $newData = $entity->get('phoneNumberData');
+                    /** @var array<string, array{raw: string, type: ?string, optOut: bool, invalid: bool, primary: bool}> $newMap */
+                    $newMap = [];
+
+                    if (is_array($newData)) {
+                        foreach ($newData as $row) {
+                            $rawNum = null;
+                            $type = null;
+                            $optOut = false;
+                            $invalid = false;
+                            $primary = false;
+
+                            if ($row instanceof stdClass) {
+                                $rawNum = is_string($row->phoneNumber ?? null) ? $row->phoneNumber : null;
+                                $type = is_string($row->type ?? null) ? $row->type : null;
+                                $optOut = !empty($row->optOut);
+                                $invalid = !empty($row->invalid);
+                                $primary = !empty($row->primary);
+                            } else if (is_array($row)) {
+                                $rawNum = is_string($row['phoneNumber'] ?? null) ? $row['phoneNumber'] : null;
+                                $type = is_string($row['type'] ?? null) ? $row['type'] : null;
+                                $optOut = !empty($row['optOut']);
+                                $invalid = !empty($row['invalid']);
+                                $primary = !empty($row['primary']);
+                            }
+
+                            if ($rawNum === null || trim($rawNum) === '') {
+                                continue;
+                            }
+
+                            $key = trim($rawNum);
+                            $newMap[$key] = [
+                                'raw' => $rawNum,
+                                'type' => $type,
+                                'optOut' => $optOut,
+                                'invalid' => $invalid,
+                                'primary' => $primary,
+                            ];
+                        }
+                    }
+
+                    /** @var array<string, array{id: string, type: ?string, optOut: bool, invalid: bool, primary: bool}> $existingMap */
+                    $existingMap = [];
+
+                    if (!$entity->isNew() && $entity->hasId()) {
+                        $existingRows = $em
+                            ->getRDBRepository(PhoneNumber::ENTITY_TYPE)
+                            ->select([Attribute::ID, 'name', 'type', 'optOut', 'invalid', ['en.primary', 'primary']])
+                            ->join(
+                                'EntityPhoneNumber',
+                                'en',
+                                ['en.phoneNumberId:' => Attribute::ID]
+                            )
+                            ->where([
+                                'en.entityId' => $entity->getId(),
+                                'en.entityType' => $entityType,
+                                'en.deleted' => false,
+                            ])
+                            ->find();
+
+                        foreach ($existingRows as $existingRow) {
+                            $name = (string) $existingRow->get('name');
+                            $existingType = $existingRow->get('type');
+                            $existingMap[$name] = [
+                                'id' => $existingRow->getId(),
+                                'type' => is_string($existingType) ? $existingType : null,
+                                'optOut' => (bool) $existingRow->get('optOut'),
+                                'invalid' => (bool) $existingRow->get('invalid'),
+                                'primary' => (bool) $existingRow->get('primary'),
+                            ];
+                        }
+                    }
+
+                    foreach ($newMap as $key => $item) {
+                        if (!array_key_exists($key, $existingMap)) {
+                            $mutatedStrings[] = $item['raw'];
+
+                            continue;
+                        }
+
+                        $prev = $existingMap[$key];
+
+                        if (
+                            $prev['optOut'] !== $item['optOut'] ||
+                            $prev['invalid'] !== $item['invalid'] ||
+                            $prev['primary'] !== $item['primary'] ||
+                            ($item['type'] !== null && $prev['type'] !== $item['type'])
+                        ) {
+                            $mutatedIds[] = $prev['id'];
+                            $mutatedStrings[] = $item['raw'];
+                        }
+                    }
+
+                    foreach ($existingMap as $key => $prev) {
+                        if (!array_key_exists($key, $newMap)) {
+                            $mutatedIds[] = $prev['id'];
+                        }
+                    }
+                } else {
+                    $newNum = $entity->get('phoneNumber');
+
+                    if (is_string($newNum) && $newNum !== '') {
+                        $mutatedStrings[] = $newNum;
+                    }
+
+                    if ($entity->hasFetched('phoneNumber')) {
+                        $fetchedNum = $entity->getFetched('phoneNumber');
+
+                        if (is_string($fetchedNum) && $fetchedNum !== '') {
+                            $mutatedStrings[] = $fetchedNum;
+                        }
+                    }
+
+                    if (!$entity->isNew() && $entity->hasId()) {
+                        $primaryLinks = $em
+                            ->getRDBRepository('EntityPhoneNumber')
+                            ->select(['phoneNumberId'])
+                            ->where([
+                                'entityType' => $entityType,
+                                'entityId' => $entity->getId(),
+                                'primary' => true,
+                                Attribute::DELETED => false,
+                            ])
+                            ->find();
+
+                        foreach ($primaryLinks as $pLink) {
+                            $pnId = $pLink->get('phoneNumberId');
+
+                            if (is_string($pnId) && $pnId !== '') {
+                                $mutatedIds[] = $pnId;
+                            }
+                        }
+                    }
+                }
+
+                $allPhoneIds = array_merge(
+                    $mutatedIds,
+                    $this->findPhoneNumberIdsByStrings($em, $mutatedStrings)
+                );
+
+                $this->assertEmailOrPhoneIdsWritable(PhoneNumber::ENTITY_TYPE, $allPhoneIds);
+            }
+        }
+    }
+
+    /**
+     * @throws Restricted
+     */
+    private function assertManyRelationMutation(
+        Entity $entity,
+        EntityDefs $entityDefs,
+        RelationDefs $relationDefs,
+        string $name
+    ): void {
+        $idsAttribute = $name . 'Ids';
+        $columnsAttribute = $name . 'Columns';
+
+        if (!$entityDefs->hasAttribute($idsAttribute)) {
+            return;
+        }
+
+        $attributeDefs = $entityDefs->getAttribute($idsAttribute);
+
+        if (
+            !$attributeDefs->getParam(AttributeParam::IS_LINK_MULTIPLE_ID_LIST) &&
+            !$attributeDefs->getParam(AttributeParam::IS_LINK_STUB)
+        ) {
+            return;
+        }
+
+        if ($entityDefs->hasField($name) && $entityDefs->getField($name)->getParam('noSave')) {
+            return;
+        }
+
+        if (!$entity->has($idsAttribute) && !$entity->has($columnsAttribute)) {
+            return;
+        }
+
+        if (!$entity->isAttributeChanged($idsAttribute) && !$entity->isAttributeChanged($columnsAttribute)) {
+            return;
+        }
+
+        $entityType = $entity->getEntityType();
+
+        if (!$this->checkLinkWrite($entityType, $name)) {
+            throw new Restricted("Cannot write restricted link '$entityType.$name'.");
+        }
+
+        $foreignEntityType = $relationDefs->tryGetForeignEntityType();
+
+        if ($foreignEntityType !== null && !$this->checkEntityTypeWrite($foreignEntityType)) {
+            throw new Restricted(
+                "Cannot mutate relation '$entityType.$name' targeting restricted entity '$foreignEntityType'."
+            );
+        }
+
+        if ($foreignEntityType === null || !self::requiresForeignEntityInstanceCheck($foreignEntityType)) {
+            return;
+        }
+
+        $em = $this->entityManager;
+
+        if ($em === null) {
+            throw new Restricted("Cannot verify relation '$entityType.$name' without entity manager.");
+        }
+
+        $skipRemove = $entity->isNew();
+        $specifiedIdList = null;
+
+        if ($entity->has($idsAttribute)) {
+            $rawIds = $entity->get($idsAttribute);
+
+            if (!is_array($rawIds)) {
+                return;
+            }
+
+            $specifiedIdList = [];
+
+            foreach ($rawIds as $rawId) {
+                if (is_string($rawId) && $rawId !== '') {
+                    $specifiedIdList[] = $rawId;
+                }
+            }
+        } else if ($entity->has($columnsAttribute)) {
+            $skipRemove = true;
+            $rawColumns = $entity->get($columnsAttribute);
+
+            if ($rawColumns === null) {
+                $specifiedIdList = [];
+            } else if ($rawColumns instanceof stdClass) {
+                $specifiedIdList = array_map(
+                    static fn ($id): string => (string) $id,
+                    array_keys(get_object_vars($rawColumns))
+                );
+            } else {
+                return;
+            }
+        } else {
+            return;
+        }
+
+        $existingIdList = [];
+        /** @var array<string, array<string, mixed>> $existingColumnsMap */
+        $existingColumnsMap = [];
+
+        $columns = null;
+
+        if ($entityDefs->hasField($name)) {
+            $rawColsDef = $entityDefs->getField($name)->getParam('columns');
+
+            if (is_array($rawColsDef)) {
+                $additionalColumns = $relationDefs->getParam(RelationParam::ADDITIONAL_COLUMNS) ?? [];
+
+                if (is_array($additionalColumns)) {
+                    $columns = [];
+
+                    foreach ($rawColsDef as $colName => $colField) {
+                        if (array_key_exists($colName, $additionalColumns) && is_string($colField)) {
+                            $columns[(string) $colName] = $colField;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!$entity->isNew() && $entity->hasId()) {
+            $foreignList = $em
+                ->getRDBRepository($entityType)
+                ->getRelation($entity, $name)
+                ->find();
+
+            foreach ($foreignList as $foreignEntity) {
+                $fid = $foreignEntity->getId();
+                $existingIdList[] = $fid;
+
+                if ($columns !== null && $columns !== []) {
+                    $colValues = [];
+
+                    foreach ($columns as $colName => $colField) {
+                        $colValues[$colName] = $foreignEntity->get($colField);
+                    }
+
+                    $existingColumnsMap[$fid] = $colValues;
+                }
+            }
+        }
+
+        $toCreate = array_values(array_diff($specifiedIdList, $existingIdList));
+        $toRemove = $skipRemove ? [] : array_values(array_diff($existingIdList, $specifiedIdList));
+        $toUpdate = [];
+
+        if ($entity->has($columnsAttribute) && $entity->isAttributeChanged($columnsAttribute)) {
+            $rawColumnData = $entity->get($columnsAttribute);
+
+            if ($rawColumnData instanceof stdClass) {
+                foreach (get_object_vars($rawColumnData) as $colId => $colObj) {
+                    $colIdStr = (string) $colId;
+
+                    if (!$colObj instanceof stdClass) {
+                        continue;
+                    }
+
+                    if (!in_array($colIdStr, $existingIdList, true)) {
+                        $toUpdate[] = $colIdStr;
+
+                        continue;
+                    }
+
+                    if ($columns === null || $columns === []) {
+                        $toUpdate[] = $colIdStr;
+
+                        continue;
+                    }
+
+                    foreach ($columns as $colName => $colField) {
+                        if (
+                            property_exists($colObj, $colName) &&
+                            (
+                                !array_key_exists($colIdStr, $existingColumnsMap) ||
+                                !array_key_exists($colName, $existingColumnsMap[$colIdStr]) ||
+                                $colObj->$colName !== $existingColumnsMap[$colIdStr][$colName]
+                            )
+                        ) {
+                            $toUpdate[] = $colIdStr;
+
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        $mutatedIdList = array_values(array_unique(array_merge($toCreate, $toRemove, $toUpdate)));
+
+        $this->assertForeignEntitiesWritable($foreignEntityType, $mutatedIdList);
+    }
+
+    /**
+     * @throws Restricted
+     */
+    private function assertHasOneRelationMutation(
+        Entity $entity,
+        EntityDefs $entityDefs,
+        RelationDefs $relationDefs,
+        string $name
+    ): void {
+        if (!$relationDefs->hasForeignEntityType() || !$relationDefs->hasForeignKey()) {
+            return;
+        }
+
+        $idAttribute = $name . 'Id';
+
+        if (!$entityDefs->hasAttribute($idAttribute)) {
+            return;
+        }
+
+        if ($entityDefs->hasField($name) && $entityDefs->getField($name)->getParam('noSave')) {
+            return;
+        }
+
+        if (!$entity->has($idAttribute) || !$entity->isAttributeChanged($idAttribute)) {
+            return;
+        }
+
+        $entityType = $entity->getEntityType();
+
+        if (!$this->checkLinkWrite($entityType, $name)) {
+            throw new Restricted("Cannot write restricted link '$entityType.$name'.");
+        }
+
+        $foreignEntityType = $relationDefs->getForeignEntityType();
+
+        if (!$this->checkEntityTypeWrite($foreignEntityType)) {
+            throw new Restricted(
+                "Cannot mutate HAS_ONE relation '$entityType.$name' targeting restricted entity '$foreignEntityType'."
+            );
+        }
+
+        if (!self::requiresForeignEntityInstanceCheck($foreignEntityType)) {
+            return;
+        }
+
+        $candidateIds = [];
+
+        $newId = $entity->get($idAttribute);
+
+        if (is_string($newId) && $newId !== '') {
+            $candidateIds[] = $newId;
+        }
+
+        if ($entity->hasFetched($idAttribute)) {
+            $fetchedId = $entity->getFetched($idAttribute);
+
+            if (is_string($fetchedId) && $fetchedId !== '') {
+                $candidateIds[] = $fetchedId;
+            }
+        }
+
+        if (!$entity->isNew() && $entity->hasId() && $this->entityManager !== null) {
+            $prevQuery = $this->entityManager
+                ->getQueryBuilder()
+                ->select([Attribute::ID])
+                ->from($foreignEntityType)
+                ->where([$relationDefs->getForeignKey() => $entity->getId()])
+                ->withDeleted()
+                ->build();
+
+            $prevRows = $this->entityManager
+                ->getRDBRepository($foreignEntityType)
+                ->clone($prevQuery)
+                ->find();
+
+            foreach ($prevRows as $prevRow) {
+                $candidateIds[] = $prevRow->getId();
+            }
+        }
+
+        $this->assertForeignEntitiesWritable($foreignEntityType, $candidateIds);
+    }
+
+    /**
+     * @throws Restricted
+     */
+    private function assertBelongsToHasOneRelationMutation(
+        Entity $entity,
+        EntityDefs $entityDefs,
+        RelationDefs $relationDefs,
+        string $name
+    ): void {
+        if (!$relationDefs->hasForeignRelationName() || !$relationDefs->hasForeignEntityType()) {
+            return;
+        }
+
+        $idAttribute = $name . 'Id';
+
+        if (!$entityDefs->hasAttribute($idAttribute)) {
+            return;
+        }
+
+        $newId = $entity->get($idAttribute);
+
+        if (!is_string($newId) || $newId === '' || !$entity->isAttributeChanged($idAttribute)) {
+            return;
+        }
+
+        $em = $this->entityManager;
+
+        if ($em === null) {
+            return;
+        }
+
+        $foreignEntityType = $relationDefs->getForeignEntityType();
+        $foreignRelationName = $relationDefs->getForeignRelationName();
+
+        $foreignType = $em
+            ->getDefs()
+            ->tryGetEntity($foreignEntityType)
+            ?->tryGetRelation($foreignRelationName)
+            ?->getType();
+
+        if ($foreignType !== Entity::HAS_ONE) {
+            return;
+        }
+
+        if (self::requiresForeignEntityInstanceCheck($foreignEntityType)) {
+            $this->assertForeignEntitiesWritable($foreignEntityType, [$newId]);
+        }
+
+        $entityType = $entity->getEntityType();
+
+        if (self::requiresForeignEntityInstanceCheck($entityType)) {
+            $where = [$idAttribute => $newId];
+
+            if ($entity->hasId()) {
+                $where[Attribute::ID . '!='] = $entity->getId();
+            }
+
+            $anotherQuery = $em
+                ->getQueryBuilder()
+                ->select([Attribute::ID])
+                ->from($entityType)
+                ->where($where)
+                ->withDeleted()
+                ->build();
+
+            $anotherRows = $em
+                ->getRDBRepository($entityType)
+                ->clone($anotherQuery)
+                ->find();
+
+            $anotherIds = [];
+
+            foreach ($anotherRows as $row) {
+                $anotherIds[] = $row->getId();
+            }
+
+            $this->assertForeignEntitiesWritable($entityType, $anotherIds);
+        }
+    }
+
+    private static function requiresForeignEntityInstanceCheck(string $entityType): bool
+    {
+        return in_array($entityType, [
+            User::ENTITY_TYPE,
+            EmailAddress::ENTITY_TYPE,
+            PhoneNumber::ENTITY_TYPE,
+        ], true);
+    }
+
+    /**
+     * @param string[] $idList
+     * @throws Restricted
+     */
+    private function assertForeignEntitiesWritable(string $entityType, array $idList): void
+    {
+        $idList = array_values(array_unique(array_filter(
+            $idList,
+            static fn (string $id): bool => $id !== ''
+        )));
+
+        if ($idList === []) {
+            return;
+        }
+
+        if ($this->entityManager === null) {
+            throw new Restricted("Cannot verify '$entityType' targets without entity manager.");
+        }
+
+        if ($entityType === User::ENTITY_TYPE) {
+            $userQuery = $this->entityManager
+                ->getQueryBuilder()
+                ->select([Attribute::ID, User::ATTR_TYPE])
+                ->from(User::ENTITY_TYPE)
+                ->where([Attribute::ID => $idList])
+                ->withDeleted()
+                ->build();
+
+            $users = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->clone($userQuery)
+                ->find();
+
+            foreach ($users as $user) {
+                if (self::isRestrictedUserType($user->getType())) {
+                    throw new Restricted("Cannot mutate relation targeting a super-admin or system user.");
+                }
+            }
+
+            return;
+        }
+
+        if (
+            $entityType === EmailAddress::ENTITY_TYPE ||
+            $entityType === PhoneNumber::ENTITY_TYPE
+        ) {
+            $this->assertEmailOrPhoneIdsWritable($entityType, $idList);
         }
     }
 

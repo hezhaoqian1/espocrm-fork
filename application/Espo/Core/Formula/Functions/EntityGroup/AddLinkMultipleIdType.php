@@ -78,29 +78,55 @@ class AddLinkMultipleIdType implements Func
             throw new NotAllowedUsage($e->getMessage(), previous: $e);
         }
 
-        if (!$this->systemRestriction->checkFieldWrite($entityType, $link)) {
+        if (
+            !$this->systemRestriction->checkFieldWrite($entityType, $link) ||
+            !$this->systemRestriction->checkLinkWrite($entityType, $link)
+        ) {
             throw new NotAllowedUsage("Cannot write restricted field $entityType.$link.");
         }
 
         if (is_array($id)) {
-            $idList = $id;
-
-            foreach ($idList as $id) {
-                if (!is_string($id)) {
+            foreach ($id as $item) {
+                if (!is_string($item)) {
                     throw BadArgumentType::create(2, 'string[]');
                 }
+            }
+        } else if (!is_string($id)) {
+            return null;
+        }
 
-                $entity->addLinkMultipleId($link, $id);
+        $idsAttribute = $link . 'Ids';
+        $columnsAttribute = $link . 'Columns';
+        $hasPrevIds = $entity->has($idsAttribute);
+        $prevIds = $hasPrevIds ? $entity->get($idsAttribute) : null;
+        $hasPrevColumns = $entity->has($columnsAttribute);
+        $prevColumns = $hasPrevColumns ? $entity->get($columnsAttribute) : null;
+
+        if (is_array($id)) {
+            foreach ($id as $item) {
+                $entity->addLinkMultipleId($link, $item);
+            }
+        } else {
+            $entity->addLinkMultipleId($link, $id);
+        }
+
+        try {
+            $this->systemRestriction->assertUpdate($entity);
+        } catch (Restricted $e) {
+            if ($hasPrevIds) {
+                $entity->set($idsAttribute, $prevIds);
+            } else {
+                $entity->clear($idsAttribute);
             }
 
-            return null;
-        }
+            if ($hasPrevColumns) {
+                $entity->set($columnsAttribute, $prevColumns);
+            } else {
+                $entity->clear($columnsAttribute);
+            }
 
-        if (!is_string($id)) {
-            return null;
+            throw new NotAllowedUsage($e->getMessage(), previous: $e);
         }
-
-        $entity->addLinkMultipleId($link, $id);
 
         return null;
     }

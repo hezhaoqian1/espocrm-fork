@@ -2100,4 +2100,294 @@ class FormulaTest extends BaseTestCase
             $em->getEntityById(\Espo\Entities\EmailAddress::ENTITY_TYPE, $saEmail->getId())->get('name')
         );
     }
+
+    public function testB1m2aFormulaBlocksForeignLinkStubHasOneLinkMultipleAndSendAccessInfoAndOrmDefsAcl(): void
+    {
+        $em = $this->getEntityManager();
+        $fm = $this->getContainer()->getByClass(Manager::class);
+
+        $superAdmin = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'b1m2a_super_admin',
+            'lastName' => 'SuperAdmin',
+            'type' => User::TYPE_SUPER_ADMIN,
+            'emailAddress' => 'b1m2a-sa@example.test',
+            'isActive' => true,
+        ]);
+        $regularUser = $em->createEntity(User::ENTITY_TYPE, [
+            'userName' => 'b1m2a_regular_user',
+            'lastName' => 'Regular',
+            'type' => User::TYPE_REGULAR,
+            'isActive' => true,
+        ]);
+
+        // Seed OAuthClient + OAuthClientSecret (systemWriteForbidden).
+        $victimClient = $em->createEntity('OAuthClient', [
+            'name' => 'B1m2a Victim Client',
+            'clientId' => 'b1m2a-victim-cid',
+            'grantTypes' => ['client_credentials'],
+            'isActive' => true,
+        ]);
+        $victimSecret = $em->createEntity('OAuthClientSecret', [
+            'clientId' => $victimClient->getId(),
+            'hash' => 'b1m2a-secret-hash',
+            'isActive' => true,
+        ]);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, ['firstName' => 'B1m2a', 'lastName' => 'Contact']);
+        $saEmail = $em->getRDBRepository(\Espo\Entities\EmailAddress::ENTITY_TYPE)
+            ->where(['lower' => 'b1m2a-sa@example.test'])
+            ->findOne();
+        $this->assertNotNull($saEmail);
+
+        // 1. HIGH-2: isLinkStub / hasOne / linkMultiple mutations targeting systemWriteForbidden or super-admin must fail.
+        foreach ([
+            "record\\create('OAuthClient', 'name', 'Hijack', 'clientId', 'hijack-cid', 'secretsIds', list('{$victimSecret->getId()}'))",
+            "record\\create('Contact', 'lastName', 'PortalHijack', 'portalUserId', '{$superAdmin->getId()}')",
+            "record\\create('Team', 'name', 'TeamHijack', 'usersIds', list('{$superAdmin->getId()}'))",
+            "record\\relate('Contact', '{$contact->getId()}', 'emailAddresses', '{$saEmail->getId()}')",
+        ] as $script) {
+            $blocked = false;
+            try {
+                $fm->run($script);
+            } catch (NotAllowedUsage) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "B1m-2a/HIGH-2: Formula must block foreign linkStub/hasOne/EmailAddress mutation: {$script}"
+            );
+        }
+
+        // EntityGroup\AddLinkMultipleIdType on Meeting targeting super-admin must be blocked.
+        $meeting = $em->createEntity(\Espo\Modules\Crm\Entities\Meeting::ENTITY_TYPE, [
+            'name' => 'B1m2a Meeting',
+            'dateStart' => '2026-12-01 10:00:00',
+            'dateEnd' => '2026-12-01 11:00:00',
+        ]);
+        $formulaService = $this->getInjectableFactory()->create(\Espo\Tools\Formula\Service::class);
+        $meetingRes = $formulaService->run(
+            "entity\\addLinkMultipleId('users', '{$superAdmin->getId()}');",
+            \Espo\Core\Field\LinkParent::create(\Espo\Modules\Crm\Entities\Meeting::ENTITY_TYPE, $meeting->getId())
+        );
+        $this->assertFalse(
+            $meetingRes->isSuccess(),
+            'B1m-2a/HIGH-2: entity\\addLinkMultipleId(users, superAdmin) must be blocked.'
+        );
+
+        // Positive control: normal BELONGS_TO assignment (Account.assignedUserId = superAdmin) remains allowed.
+        $accId = $fm->run("record\\create('Account', 'name', 'B1m2a Assigned OK', 'assignedUserId', '{$superAdmin->getId()}')");
+        $this->assertIsString($accId);
+
+        // Positive control: Meeting already having superAdmin can still add a regular user via addLinkMultipleId.
+        $em->getRDBRepository(\Espo\Modules\Crm\Entities\Meeting::ENTITY_TYPE)
+            ->getRelation($meeting, 'users')
+            ->relate($superAdmin);
+        $meetingResOk = $formulaService->run(
+            "entity\\addLinkMultipleId('users', '{$regularUser->getId()}');",
+            \Espo\Core\Field\LinkParent::create(\Espo\Modules\Crm\Entities\Meeting::ENTITY_TYPE, $meeting->getId())
+        );
+        $this->assertTrue(
+            $meetingResOk->isSuccess(),
+            'B1m-2a/HIGH-2 positive control: Adding regular user to Meeting already containing superAdmin must succeed.'
+        );
+
+        // 2. HIGH-3: ext\user\sendAccessInfo(superAdmin) must throw NotAllowedUsage and schedule 0 jobs;
+        //    Password\Service::sendAccessInfoForNewUser(superAdmin) must throw Error.
+        $sendInfoBlocked = false;
+        try {
+            $fm->run("ext\\user\\sendAccessInfo('{$superAdmin->getId()}')");
+        } catch (NotAllowedUsage) {
+            $sendInfoBlocked = true;
+        }
+        $this->assertTrue(
+            $sendInfoBlocked,
+            'B1m-2a/HIGH-3: ext\\user\\sendAccessInfo on super-admin must throw NotAllowedUsage.'
+        );
+        $this->assertSame(
+            0,
+            $em->getRDBRepository(\Espo\Entities\Job::ENTITY_TYPE)
+                ->where(['targetId' => $superAdmin->getId()])
+                ->count(),
+            'B1m-2a/HIGH-3: Blocked ext\\user\\sendAccessInfo(superAdmin) must schedule 0 jobs.'
+        );
+
+        $pwdService = $this->getInjectableFactory()->create(\Espo\Tools\UserSecurity\Password\Service::class);
+        $pwdBlocked = false;
+        try {
+            $pwdService->sendAccessInfoForNewUser($superAdmin);
+        } catch (\Espo\Core\Exceptions\Error) {
+            $pwdBlocked = true;
+        }
+        $this->assertTrue(
+            $pwdBlocked,
+            'B1m-2a/HIGH-3: Password\\Service::sendAccessInfoForNewUser() must reject super-admin.'
+        );
+
+        // 3. MED-4: GlobalRestriction ormDefs-only entityAcl attribute User.deleteId must not be readable via Formula.
+        $deleteIdBlocked = false;
+        try {
+            $fm->run("record\\attribute('User', '{$superAdmin->getId()}', 'deleteId')");
+        } catch (NotAllowedUsage) {
+            $deleteIdBlocked = true;
+        }
+        $this->assertTrue(
+            $deleteIdBlocked,
+            'B1m-2a/MED-4: record\\attribute(User, id, deleteId) must throw NotAllowedUsage.'
+        );
+
+        // 4. QA 20:58 HIGH-2: Shadow-row creation on EmailAddress/PhoneNumber matching a super-admin's address/number
+        //    must be blocked, while creating an unrelated CRM EmailAddress succeeds.
+        $superAdmin->set('phoneNumber', '+1-555-880-9911');
+        $em->saveEntity($superAdmin);
+
+        foreach ([
+            "record\\create('EmailAddress', 'name', 'b1m2a-sa@example.test', 'optOut', true)",
+            "record\\create('PhoneNumber', 'name', '+15558809911', 'optOut', true)",
+        ] as $shadowScript) {
+            $shadowBlocked = false;
+            try {
+                $fm->run($shadowScript);
+            } catch (NotAllowedUsage) {
+                $shadowBlocked = true;
+            }
+            $this->assertTrue(
+                $shadowBlocked,
+                "B1m-2a/QA-HIGH-2: Formula must block shadow-row creation matching super-admin: {$shadowScript}"
+            );
+        }
+
+        $normalEaId = $fm->run("record\\create('EmailAddress', 'name', 'b1m2a-normal-crm@example.test')");
+        $this->assertIsString($normalEaId);
+
+        // 5. QA 20:58 HIGH-3 & Pivot Column Injection: record\relate/unrelate/updateRelationColumn targeting
+        //    a super-admin's EmailAddress or overwriting midKeys/conditions (entityType/entityId) must be blocked.
+        $saEmailRow = $em->getRDBRepository(\Espo\Entities\EmailAddress::ENTITY_TYPE)
+            ->where(['lower' => 'b1m2a-sa@example.test'])
+            ->findOne();
+        $this->assertNotNull($saEmailRow);
+
+        $pivotContact = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'firstName' => 'Pivot',
+            'lastName' => 'Probe',
+        ]);
+        $attackerEa = $em->createEntity(\Espo\Entities\EmailAddress::ENTITY_TYPE, [
+            'name' => 'b1m2a-attacker@example.test',
+        ]);
+        $em->getRDBRepository(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE)
+            ->getRelation($pivotContact, 'emailAddresses')
+            ->relate($attackerEa);
+
+        foreach ([
+            "record\\relate('Contact', '{$pivotContact->getId()}', 'emailAddresses', '{$saEmailRow->getId()}')",
+            "record\\unrelate('Contact', '{$pivotContact->getId()}', 'emailAddresses', '{$saEmailRow->getId()}')",
+            "record\\updateRelationColumn('Contact', '{$pivotContact->getId()}', 'emailAddresses', '{$saEmailRow->getId()}', 'primary', true)",
+            "record\\relate('Contact', '{$pivotContact->getId()}', 'emailAddresses', '{$attackerEa->getId()}', object\\set(object\\set(object\\create(), 'entityType', 'User'), 'entityId', '{$superAdmin->getId()}'))",
+            "record\\updateRelationColumn('Contact', '{$pivotContact->getId()}', 'emailAddresses', '{$attackerEa->getId()}', 'entityType', 'User')",
+            "record\\updateRelationColumn('Contact', '{$pivotContact->getId()}', 'emailAddresses', '{$attackerEa->getId()}', 'entityId', '{$superAdmin->getId()}')",
+        ] as $pivotScript) {
+            $pivotBlocked = false;
+            try {
+                $fm->run($pivotScript);
+            } catch (NotAllowedUsage) {
+                $pivotBlocked = true;
+            }
+            $this->assertTrue(
+                $pivotBlocked,
+                "B1m-2a/QA-HIGH-3+Pivot: Formula must block super-admin EmailAddress relation or pivot-key overwrite: {$pivotScript}"
+            );
+        }
+
+        // Positive control: updating an allowed additionalColumn (Meeting.users.status) for a regular user succeeds.
+        $this->assertTrue(
+            (bool) $fm->run("record\\updateRelationColumn('Meeting', '{$meeting->getId()}', 'users', '{$regularUser->getId()}', 'status', 'Accepted')")
+        );
+
+        // 6. R1 BLOCKER-1: HAS_ONE & BELONGS_TO->HAS_ONE side effects in record\relate & record\unrelate
+        //    must NOT mutate super-admin User.contactId even when $foreignId is nonexistent or a regular user.
+        $saContact = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'firstName' => 'SA',
+            'lastName' => 'Contact',
+        ]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(User::ENTITY_TYPE)
+                ->set(['contactId' => $saContact->getId()])
+                ->where(['id' => $superAdmin->getId()])
+                ->build()
+        );
+
+        foreach ([
+            "record\\unrelate('Contact', '{$saContact->getId()}', 'portalUser', 'nonexistent-user-id')",
+            "record\\unrelate('Contact', '{$saContact->getId()}', 'portalUser', '{$regularUser->getId()}')",
+            "record\\relate('Contact', '{$saContact->getId()}', 'portalUser', '{$regularUser->getId()}')",
+            "record\\relate('User', '{$regularUser->getId()}', 'contact', '{$saContact->getId()}')",
+        ] as $hasOneScript) {
+            $hasOneBlocked = false;
+            try {
+                $fm->run($hasOneScript);
+            } catch (NotAllowedUsage) {
+                $hasOneBlocked = true;
+            }
+            $this->assertTrue(
+                $hasOneBlocked,
+                "B1m-2a/R1-BLOCKER-1: HAS_ONE/BELONGS_TO->HAS_ONE relation mutation must NOT touch super-admin: {$hasOneScript}"
+            );
+        }
+        $saAfterHasOne = $em->getEntityById(User::ENTITY_TYPE, $superAdmin->getId());
+        $this->assertSame(
+            $saContact->getId(),
+            $saAfterHasOne->get('contactId'),
+            'B1m-2a/R1-BLOCKER-1: super-admin contactId must remain intact.'
+        );
+
+        // 7. R1 BLOCKER-2: Leading whitespace before 'ERASED:' in PhoneNumber.name must NOT bypass shadow-row defense.
+        $erasedWsBlocked = false;
+        try {
+            $fm->run("record\\create('PhoneNumber', 'name', ' ERASED:+1-555-880-9911', 'optOut', true, 'invalid', true)");
+        } catch (NotAllowedUsage) {
+            $erasedWsBlocked = true;
+        }
+        $this->assertTrue(
+            $erasedWsBlocked,
+            'B1m-2a/R1-BLOCKER-2: Leading-space ERASED: PhoneNumber shadow row matching super-admin digits must be blocked.'
+        );
+
+        // 8. R1 BLOCKER-3: CRM Contact emailAddress/phoneNumber & *Data fields must NOT create shadow rows or mutate
+        //    super-admin EmailAddress/PhoneNumber rows via FieldProcessing\Saver.
+        $saPhoneRow = $em->getRDBRepository(\Espo\Entities\PhoneNumber::ENTITY_TYPE)
+            ->where(['numeric' => '15558809911'])
+            ->findOne();
+        $this->assertNotNull($saPhoneRow);
+
+        foreach ([
+            "record\\create('Contact', 'lastName', 'B3Phone', 'phoneNumber', '+15558809911', 'phoneNumberIsOptedOut', true, 'phoneNumberIsInvalid', true)",
+            "record\\create('Contact', 'lastName', 'B3PhoneExact', 'phoneNumber', '+1-555-880-9911', 'phoneNumberIsOptedOut', true)",
+            "record\\create('Contact', 'lastName', 'B3Email', 'emailAddress', 'b1m2a-sa@example.test', 'emailAddressIsOptedOut', true, 'emailAddressIsInvalid', true)",
+            "record\\create('Contact', 'lastName', 'B3EmailData', 'emailAddressData', list(object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a-sa@example.test'), 'optOut', true)))",
+            "record\\create('Contact', 'lastName', 'B3PhoneData', 'phoneNumberData', list(object\\set(object\\set(object\\create(), 'phoneNumber', '+15558809911'), 'optOut', true)))",
+        ] as $saverBypassScript) {
+            $saverBlocked = false;
+            try {
+                $fm->run($saverBypassScript);
+            } catch (NotAllowedUsage) {
+                $saverBlocked = true;
+            }
+            $this->assertTrue(
+                $saverBlocked,
+                "B1m-2a/R1-BLOCKER-3: CRM Contact email/phone field must NOT touch super-admin EmailAddress/PhoneNumber: {$saverBypassScript}"
+            );
+        }
+
+        $saEmailReloaded = $em->getEntityById(\Espo\Entities\EmailAddress::ENTITY_TYPE, $saEmailRow->getId());
+        $saPhoneReloaded = $em->getEntityById(\Espo\Entities\PhoneNumber::ENTITY_TYPE, $saPhoneRow->getId());
+        $this->assertFalse((bool) $saEmailReloaded->get('optOut'));
+        $this->assertFalse((bool) $saEmailReloaded->get('invalid'));
+        $this->assertFalse((bool) $saPhoneReloaded->get('optOut'));
+        $this->assertFalse((bool) $saPhoneReloaded->get('invalid'));
+
+        // Positive control: normal CRM Contact with non-admin email & phone still creates cleanly via Formula.
+        $normalContactId = $fm->run("record\\create('Contact', 'lastName', 'NormalCrm', 'emailAddress', 'b1m2a-customer-ok@example.test', 'phoneNumber', '+1-555-222-3333')");
+        $this->assertIsString($normalContactId);
+    }
 }

@@ -144,21 +144,23 @@ class Integration
 
                     $this->entityManager->saveEntity($entity);
 
+                    $this->entityManager->getTransactionManager()->addAfterCommitCallback(
+                        fn () => $this->syncIntegrationsConfig()
+                    );
+
                     return $entity;
                 }
             )
         );
-
-        $this->syncIntegrationsConfig($id, (bool) $entity->get('enabled'));
 
         $this->prepareEntity($entity);
 
         return $entity;
     }
 
-    private function syncIntegrationsConfig(string $updatedId, bool $updatedEnabled): void
+    private function syncIntegrationsConfig(): void
     {
-        $lockDir = dirname($this->config->getConfigPath()) . DIRECTORY_SEPARATOR . 'cache' . DIRECTORY_SEPARATOR . 'application';
+        $lockDir = dirname($this->config->getConfigPath());
 
         if (!is_dir($lockDir)) {
             @mkdir($lockDir, 0775, true);
@@ -201,8 +203,10 @@ class Integration
                 $seenIds[$rowId] = true;
             }
 
-            if (!isset($seenIds[$updatedId])) {
-                $configData->$updatedId = $updatedEnabled;
+            foreach ($canonicalIds as $canonicalId) {
+                if (!isset($seenIds[$canonicalId]) && property_exists($configData, $canonicalId)) {
+                    $configData->$canonicalId = false;
+                }
             }
 
             $this->configWriter->set('integrations', $configData);
