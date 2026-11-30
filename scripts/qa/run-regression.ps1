@@ -571,14 +571,14 @@ try {
 
     # 5. Fresh install + HTTP smoke (unless -SkipInstallSmoke)
     if (-not $SkipInstallSmoke) {
-        Write-QaLog "Step 5/7: Running fresh install smoke (DB=$InstallDbName, dir=$($defaults.InstallSmokeDir))..." 'Cyan'
+        $smokeDir = "$($defaults.InstallSmokeDir)-p$PID-$runId"
+        Write-QaLog "Step 5/7: Running fresh install smoke (DB=$InstallDbName, dir=$smokeDir)..." 'Cyan'
         if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 400) {
-            throw "Cannot start QA HTTP smoke server: 127.0.0.1:$HttpPort is already in use (aborting before modifying database '$InstallDbName' or smoke dir '$($defaults.InstallSmokeDir)')."
+            throw "Cannot start QA HTTP smoke server: 127.0.0.1:$HttpPort is already in use (aborting before modifying database '$InstallDbName' or smoke dir '$smokeDir')."
         }
 
         Reset-QaDatabase -Toolchain $toolchain -DatabaseName $InstallDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
 
-        $smokeDir = $defaults.InstallSmokeDir
         $smokeDirCreated = $true
         if (Test-Path -LiteralPath $smokeDir) {
             Remove-QaDirectorySafe -Path $smokeDir

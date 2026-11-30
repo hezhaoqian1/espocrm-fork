@@ -273,10 +273,12 @@ function Test-VcBaseFailureProof {
         }
     }
 
+    $skippedCount = if ($RunResult.Parsed.PSObject.Properties['Skipped'] -and $null -ne $RunResult.Parsed.Skipped) { [int]$RunResult.Parsed.Skipped } else { 0 }
+    $hasSkippedOnBase = ($skippedCount -gt 0)
     $errorsOnlyOnBase = (-not $RunResult.Parsed.ParseError) -and ($RunResult.Parsed.Total -gt 0) -and ($RunResult.Parsed.Errors -gt 0) -and ($RunResult.Parsed.Failed -eq 0)
     $hasUnexpectedErrors = ($RunResult.Parsed.Errors -gt 0) -and (-not ($AllowError -and $patternMatched))
 
-    $validBaseFailure = (-not $RunResult.Parsed.ParseError) -and ($RunResult.Parsed.Total -gt 0) -and ($RunResult.ExitCode -ne 0) -and $(
+    $validBaseFailure = (-not $RunResult.Parsed.ParseError) -and ($RunResult.Parsed.Total -gt 0) -and ($RunResult.ExitCode -ne 0) -and (-not $hasSkippedOnBase) -and $(
         if ($AllowError) {
             (($RunResult.Parsed.Failed -gt 0) -and ($RunResult.Parsed.Errors -eq 0)) -or (($RunResult.Parsed.Errors -gt 0) -and $patternMatched)
         }
@@ -290,6 +292,7 @@ function Test-VcBaseFailureProof {
         ErrorsOnlyOnBase    = $errorsOnlyOnBase
         HasUnexpectedErrors = $hasUnexpectedErrors
         ErrorPatternMatched = $patternMatched
+        HasSkippedOnBase    = $hasSkippedOnBase
     }
 }
 
@@ -425,16 +428,12 @@ function Build-VcOverlayPackage {
     if ($dirtyInfo.HasDirty) {
         $dirtyPreview = ($dirtyInfo.Paths | Select-Object -First 8) -join ', '
         if ($dirtyInfo.Paths.Count -gt 8) { $dirtyPreview += ", ... (+$($dirtyInfo.Paths.Count - 8) more)" }
-        Write-VcLog "[WARN] Dirty working tree detected under application/, install/, or bootstrap.php ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in isolated overlay to $($RefSha.Substring(0, 10))." 'Yellow'
+        Write-VcLog "[WARN] Dirty working tree detected under runtime overlay paths ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in isolated overlay to $($RefSha.Substring(0, 10))." 'Yellow'
         foreach ($dirtyRel in $dirtyInfo.Paths) {
             $destFile = Join-Path $DestinationDir ($dirtyRel -replace '/', '\')
             if (Test-VcGitObjectExists -GitSpec "${RefSha}:${dirtyRel}") {
                 Export-VcGitBlob -GitSpec "${RefSha}:${dirtyRel}" -DestinationPath $destFile
-                if ($dirtyRel -ieq 'application/Espo/Resources/defaults/config.php') {
-                    $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.UTF8Encoding]::new($false))
-                    $cfgText = $cfgText.Replace('@@version', $EspoVersion)
-                    [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
-                }
+                Format-QaOverlayExportedFile -RelativePath $dirtyRel -DestinationPath $destFile -EspoVersion $EspoVersion
                 [void]$syncedPaths.Add($dirtyRel)
                 $appliedCount++
             }
@@ -447,7 +446,8 @@ function Build-VcOverlayPackage {
     }
 
     if ($RefSha -ne $HeadSha) {
-        $diffLines = Invoke-VcGit -GitArgs @('diff', '--name-status', '--no-renames', $HeadSha, $RefSha, '--', 'application/', 'install/', 'bootstrap.php')
+        $overlayPathspecs = @(Get-QaOverlayPathspecs)
+        $diffLines = Invoke-VcGit -GitArgs (@('diff', '--name-status', '--no-renames', $HeadSha, $RefSha, '--') + $overlayPathspecs)
         foreach ($line in $diffLines) {
             if ([string]::IsNullOrWhiteSpace($line)) { continue }
             $parts = $line -split "`t", 2
@@ -465,11 +465,7 @@ function Build-VcOverlayPackage {
             }
             else {
                 Export-VcGitBlob -GitSpec "${RefSha}:${relPath}" -DestinationPath $destFile
-                if ($relPath -ieq 'application/Espo/Resources/defaults/config.php') {
-                    $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.UTF8Encoding]::new($false))
-                    $cfgText = $cfgText.Replace('@@version', $EspoVersion)
-                    [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
-                }
+                Format-QaOverlayExportedFile -RelativePath $relPath -DestinationPath $destFile -EspoVersion $EspoVersion
                 $appliedCount++
             }
         }
@@ -582,14 +578,30 @@ function Sync-VcUnitWorkDirAppOverlay {
         [Parameter(Mandatory = $true)][string]$UnitWorkDir
     )
 
-    $null = Invoke-QaRobocopy -SourceDir (Join-Path $SourcePackageDir 'application') -DestinationDir (Join-Path $UnitWorkDir 'application') -Mirror
-    $installSrc = Join-Path $SourcePackageDir 'install'
-    if (Test-Path -LiteralPath $installSrc -PathType Container) {
-        $null = Invoke-QaRobocopy -SourceDir $installSrc -DestinationDir (Join-Path $UnitWorkDir 'install') -Mirror
-    }
-    $bootstrapSrc = Join-Path $SourcePackageDir 'bootstrap.php'
-    if (Test-Path -LiteralPath $bootstrapSrc -PathType Leaf) {
-        Copy-Item -LiteralPath $bootstrapSrc -Destination (Join-Path $UnitWorkDir 'bootstrap.php') -Force
+    foreach ($spec in @(Get-QaOverlayPathspecs)) {
+        $rel = $spec.TrimEnd('/').Replace('/', '\')
+        $srcPath = Join-Path $SourcePackageDir $rel
+        $dstPath = Join-Path $UnitWorkDir $rel
+        if ($spec.EndsWith('/')) {
+            if (Test-Path -LiteralPath $srcPath -PathType Container) {
+                $null = Invoke-QaRobocopy -SourceDir $srcPath -DestinationDir $dstPath -Mirror
+            }
+            elseif (Test-Path -LiteralPath $dstPath -PathType Container) {
+                Remove-QaDirectorySafe -Path $dstPath
+            }
+        }
+        else {
+            if (Test-Path -LiteralPath $srcPath -PathType Leaf) {
+                $dstParent = Split-Path -Parent $dstPath
+                if (-not [string]::IsNullOrWhiteSpace($dstParent) -and -not (Test-Path -LiteralPath $dstParent -PathType Container)) {
+                    New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+                }
+                Copy-Item -LiteralPath $srcPath -Destination $dstPath -Force
+            }
+            elseif (Test-Path -LiteralPath $dstPath -PathType Leaf) {
+                Remove-Item -LiteralPath $dstPath -Force
+            }
+        }
     }
 }
 
@@ -1067,7 +1079,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\App') $norm 'Tools/App integration tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings security regression')
         }
-        elseif ($norm -match '^application/Espo/(Controllers/Preferences\.php$|Tools/App/PreferencesService\.php$|Repositories/Preferences\.php$|Entities/Preferences\.php$|Classes/Acl(Portal)?/Preferences/|Resources/metadata/(recordDefs|aclDefs|entityAcl)/Preferences\.json$)') {
+        elseif ($norm -match '^application/Espo/(Controllers/Preferences\.php$|Tools/App/PreferencesService\.php$|Repositories/Preferences\.php$|Entities/Preferences\.php$|Classes/Acl(Portal)?/Preferences/|Resources/metadata/(recordDefs|aclDefs|entityAcl|entityDefs|scopes)/Preferences\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\App') $norm 'Tools/App integration tests (Preferences)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (Preferences)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (Preferences)')
@@ -1084,7 +1096,13 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA DataPrivacy Erasor regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (DataPrivacy)')
         }
-        elseif ($norm -match '^application/Espo/(Controllers|Services|Repositories|Entities|Hooks|Classes/(Acl|Select)|Resources/metadata/(recordDefs|selectDefs|entityAcl|aclDefs|scopes))/OAuth(AccessToken|RefreshToken|AuthorizationCode|Client|ClientSecret)(\.php|\.json|/|$)') {
+        elseif ($norm -match '^application/Espo/Resources/metadata/authenticationMethods/OAuth\.json$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests (OAuth authenticationMethod)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (OAuth authenticationMethod)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuth2/Auth security regression (OAuth authenticationMethod)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (OAuth authenticationMethod)')
+        }
+        elseif ($norm -match '^application/Espo/(Controllers|Services|Repositories|Entities|Hooks|Classes/(Acl|Select)|Resources/metadata/(recordDefs|selectDefs|entityAcl|aclDefs|scopes|entityDefs))/OAuth(AccessToken|RefreshToken|AuthorizationCode|Client|ClientSecret)(\.php|\.json|/|$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests (OAuth entity)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuthServer PKCE/scope/revoke regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (OAuth entity)')
@@ -1153,6 +1171,14 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (Reminder)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs regression (Reminder)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Reminder)')
+        }
+        elseif ($norm -match '^application/Espo/Modules/Crm/Business/Event/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM Event/Invitations integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Event') $norm 'Event integration tests (CRM Business/Event)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (CRM Business/Event)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Email') $norm 'Tools/Email integration tests (CRM Business/Event)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (CRM Business/Event)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Attachment/Email security regression (CRM Business/Event)')
         }
         elseif ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj|Meeting|Task|Call|Activities|Calendar)(/|\.php$|\.json$)') {
             $ent = $Matches[1]
@@ -1393,6 +1419,10 @@ function Test-VcNewTestsBaseProofGate {
     $parseErrFiles = @($BaseResults | Where-Object { $_.ParseError })
     $unmatchedErrOnlyFiles = @($BaseResults | Where-Object { $_.ErrorsOnlyOnBase -and -not ($AllowUnfixedError -and $_.ErrorPatternMatched) })
     $unexpectedErrFiles = @($BaseResults | Where-Object { $_.HasUnexpectedErrors })
+    $skippedBaseFiles = @($BaseResults | Where-Object {
+        ($_.PSObject.Properties['Skipped'] -and [int]$_.Skipped -gt 0) -or
+        ($_.PSObject.Properties['HasSkippedOnBase'] -and [bool]$_.HasSkippedOnBase)
+    })
     $countMismatchFiles = @($BaseResults | Where-Object { -not $_.CountParity })
 
     if ($countMismatchFiles.Count -gt 0) {
@@ -1402,6 +1432,10 @@ function Test-VcNewTestsBaseProofGate {
     if ($parseErrFiles.Count -gt 0) {
         $peList = ($parseErrFiles | ForEach-Object { $_.File }) -join ', '
         $reasons.Add("JUnit ParseError on BaseRef for modified test file(s): $peList")
+    }
+    if ($skippedBaseFiles.Count -gt 0) {
+        $skList = ($skippedBaseFiles | ForEach-Object { $_.File }) -join ', '
+        $reasons.Add("Skipped test(s) detected on BaseRef for modified test file(s): $skList")
     }
     if ($unmatchedErrOnlyFiles.Count -gt 0) {
         $eoList = ($unmatchedErrOnlyFiles | ForEach-Object { $_.File }) -join ', '
@@ -2083,7 +2117,7 @@ try {
         $rel = $parts[1].Trim().Replace('\', '/')
         $allChangedEntries.Add([PSCustomObject]@{ Status = $st; Path = $rel })
 
-        if ($rel -match '^application/|^install/|^bootstrap\.php$') {
+        if (Test-QaOverlayPath -Path $rel) {
             $changedAppFiles.Add($rel)
         }
         elseif ($rel -match '^tests/unit/.*Test\.php$' -and $st -ne 'D') {
@@ -2845,11 +2879,13 @@ try {
                         BaseTotal        = $baseReproRun.Parsed.Total
                         BaseFailedCnt    = $baseReproRun.Parsed.Failed
                         BaseErrorCnt     = $baseReproRun.Parsed.Errors
+                        BaseSkippedCnt   = $baseReproRun.Parsed.Skipped
                         BaseTimeSec      = $baseReproRun.ElapsedSec
                         TargetPassed     = $targetPassedValid
                         TargetPassedCnt  = $explicitReproTargetRun.Parsed.Passed
                         TargetFailedCnt  = $explicitReproTargetRun.Parsed.Failed
                         TargetErrorCnt   = $explicitReproTargetRun.Parsed.Errors
+                        TargetSkippedCnt = $explicitReproTargetRun.Parsed.Skipped
                         TargetTotal      = $explicitReproTargetRun.Parsed.Total
                         TargetTimeSec    = $explicitReproTargetRun.ElapsedSec
                         CountParity      = $countParity
@@ -2857,7 +2893,7 @@ try {
                         BaseFailures     = @($baseReproRun.Parsed.Failures)
                         TargetFailures   = @($explicitReproTargetRun.Parsed.Failures)
                     }
-                    Write-VcLog "  [explicit repro] Base($baseShort): fail=$($baseReproRun.Parsed.Failed)/err=$($baseReproRun.Parsed.Errors) (errorsOnly=$($baseProof.ErrorsOnlyOnBase)) -> Target($targetShort): pass=$($explicitReproTargetRun.Parsed.Passed)/$($explicitReproTargetRun.Parsed.Total) => $(if ($reproVerified) { 'VERIFIED' } else { 'FAILED' })" $(if ($reproVerified) { 'Green' } else { 'Red' })
+                    Write-VcLog "  [explicit repro] Base($baseShort): fail=$($baseReproRun.Parsed.Failed)/err=$($baseReproRun.Parsed.Errors)/skip=$($baseReproRun.Parsed.Skipped) (errorsOnly=$($baseProof.ErrorsOnlyOnBase)) -> Target($targetShort): pass=$($explicitReproTargetRun.Parsed.Passed)/$($explicitReproTargetRun.Parsed.Total) (skip=$($explicitReproTargetRun.Parsed.Skipped)) => $(if ($reproVerified) { 'VERIFIED' } else { 'FAILED' })" $(if ($reproVerified) { 'Green' } else { 'Red' })
                 }
 
                 if ($ProveNewTestsFailOnBase) {
@@ -2884,10 +2920,12 @@ try {
                             FailedOnBase        = $uProof.ValidBaseFailure
                             ErrorsOnlyOnBase    = $uProof.ErrorsOnlyOnBase
                             HasUnexpectedErrors = $uProof.HasUnexpectedErrors
+                            HasSkippedOnBase    = $uProof.HasSkippedOnBase
                             ErrorPatternMatched = $uProof.ErrorPatternMatched
                             ParseError          = $rb.Parsed.ParseError
                             Failed              = $rb.Parsed.Failed
                             Errors              = $rb.Parsed.Errors
+                            Skipped             = $rb.Parsed.Skipped
                             Total               = $rb.Parsed.Total
                             TargetTotal         = $uTargetTotal
                             CountParity         = $uCountParity
@@ -2895,6 +2933,9 @@ try {
                         })
                         $uStatusNote = if ($rb.Parsed.ParseError) {
                             'REJECTED (JUnit parse error on BaseRef)'
+                        }
+                        elseif ($uProof.HasSkippedOnBase) {
+                            'REJECTED (skipped test(s) on BaseRef)'
                         }
                         elseif ($uProof.ErrorsOnlyOnBase -and -not ($AllowUnfixedError -and $uProof.ErrorPatternMatched)) {
                             'REJECTED (errors-only on BaseRef; bootstrap/missing-class crash not counted)'
@@ -2911,7 +2952,7 @@ try {
                         else {
                             'NO VALID FAILURE'
                         }
-                        Write-VcLog "  [base new-unit] ${uRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), total=$($rb.Parsed.Total)/$uTargetTotal (parity=$uCountParity) -> $uStatusNote ($($rb.ElapsedSec)s)" $(if ($uProof.ValidBaseFailure -and $uCountParity) { 'Green' } elseif ($rb.Parsed.ParseError -or ($uProof.ErrorsOnlyOnBase -and -not ($AllowUnfixedError -and $uProof.ErrorPatternMatched)) -or $uProof.HasUnexpectedErrors -or (-not $uCountParity)) { 'Red' } else { 'Yellow' })
+                        Write-VcLog "  [base new-unit] ${uRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), skipped=$($rb.Parsed.Skipped), total=$($rb.Parsed.Total)/$uTargetTotal (parity=$uCountParity) -> $uStatusNote ($($rb.ElapsedSec)s)" $(if ($uProof.ValidBaseFailure -and $uCountParity) { 'Green' } elseif ($rb.Parsed.ParseError -or $uProof.HasSkippedOnBase -or ($uProof.ErrorsOnlyOnBase -and -not ($AllowUnfixedError -and $uProof.ErrorPatternMatched)) -or $uProof.HasUnexpectedErrors -or (-not $uCountParity)) { 'Red' } else { 'Yellow' })
                     }
                     for ($iIdx = 0; $iIdx -lt $exportedIntegFiles.Count; $iIdx++) {
                         $iFile = $exportedIntegFiles[$iIdx]
@@ -2928,10 +2969,12 @@ try {
                             FailedOnBase        = $iProof.ValidBaseFailure
                             ErrorsOnlyOnBase    = $iProof.ErrorsOnlyOnBase
                             HasUnexpectedErrors = $iProof.HasUnexpectedErrors
+                            HasSkippedOnBase    = $iProof.HasSkippedOnBase
                             ErrorPatternMatched = $iProof.ErrorPatternMatched
                             ParseError          = $rb.Parsed.ParseError
                             Failed              = $rb.Parsed.Failed
                             Errors              = $rb.Parsed.Errors
+                            Skipped             = $rb.Parsed.Skipped
                             Total               = $rb.Parsed.Total
                             TargetTotal         = $iTargetTotal
                             CountParity         = $iCountParity
@@ -2939,6 +2982,9 @@ try {
                         })
                         $iStatusNote = if ($rb.Parsed.ParseError) {
                             'REJECTED (JUnit parse error on BaseRef)'
+                        }
+                        elseif ($iProof.HasSkippedOnBase) {
+                            'REJECTED (skipped test(s) on BaseRef)'
                         }
                         elseif ($iProof.ErrorsOnlyOnBase -and -not ($AllowUnfixedError -and $iProof.ErrorPatternMatched)) {
                             'REJECTED (errors-only on BaseRef; bootstrap/missing-class crash not counted)'
@@ -2955,7 +3001,7 @@ try {
                         else {
                             'NO VALID FAILURE'
                         }
-                        Write-VcLog "  [base new-integ] ${iRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), total=$($rb.Parsed.Total)/$iTargetTotal (parity=$iCountParity) -> $iStatusNote ($($rb.ElapsedSec)s)" $(if ($iProof.ValidBaseFailure -and $iCountParity) { 'Green' } elseif ($rb.Parsed.ParseError -or ($iProof.ErrorsOnlyOnBase -and -not ($AllowUnfixedError -and $iProof.ErrorPatternMatched)) -or $iProof.HasUnexpectedErrors -or (-not $iCountParity)) { 'Red' } else { 'Yellow' })
+                        Write-VcLog "  [base new-integ] ${iRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), skipped=$($rb.Parsed.Skipped), total=$($rb.Parsed.Total)/$iTargetTotal (parity=$iCountParity) -> $iStatusNote ($($rb.ElapsedSec)s)" $(if ($iProof.ValidBaseFailure -and $iCountParity) { 'Green' } elseif ($rb.Parsed.ParseError -or $iProof.HasSkippedOnBase -or ($iProof.ErrorsOnlyOnBase -and -not ($AllowUnfixedError -and $iProof.ErrorPatternMatched)) -or $iProof.HasUnexpectedErrors -or (-not $iCountParity)) { 'Red' } else { 'Yellow' })
                     }
                     $gateEval = Test-VcNewTestsBaseProofGate -BaseResults @($newTestsBaseResults) -AllowUnfixedError $AllowUnfixedError.IsPresent
                     if (-not $gateEval.Passed) {
@@ -3090,10 +3136,11 @@ try {
         if ($newTestsBaseResults.Count -gt 0) {
             $null = $sb.AppendLine('### Added / Modified Test Files on BaseRef (`-ProveNewTestsFailOnBase`)')
             $null = $sb.AppendLine('')
-            $null = $sb.AppendLine('| Kind | Test File | Valid Fail On Base | ErrorsOnlyOnBase | ParseError | CountParity | Failed | Errors | Base / Target Total | Time (s) |')
-            $null = $sb.AppendLine('| --- | --- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: |')
+            $null = $sb.AppendLine('| Kind | Test File | Valid Fail On Base | ErrorsOnlyOnBase | ParseError | CountParity | Failed | Errors | Skipped | Base / Target Total | Time (s) |')
+            $null = $sb.AppendLine('| --- | --- | :---: | :---: | :---: | :---: | ---: | ---: | ---: | ---: | ---: |')
             foreach ($br in $newTestsBaseResults) {
-                $null = $sb.AppendLine("| $($br.Kind) | ``$($br.File)`` | $(if ($br.FailedOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ErrorsOnlyOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ParseError) { 'YES' } else { 'NO' }) | $(if ($br.CountParity) { 'YES' } else { 'NO' }) | $($br.Failed) | $($br.Errors) | $($br.Total) / $($br.TargetTotal) | $($br.ElapsedSec) |")
+                $brSkipped = if ($br.PSObject.Properties['Skipped']) { $br.Skipped } else { 0 }
+                $null = $sb.AppendLine("| $($br.Kind) | ``$($br.File)`` | $(if ($br.FailedOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ErrorsOnlyOnBase) { 'YES' } else { 'NO' }) | $(if ($br.ParseError) { 'YES' } else { 'NO' }) | $(if ($br.CountParity) { 'YES' } else { 'NO' }) | $($br.Failed) | $($br.Errors) | $brSkipped | $($br.Total) / $($br.TargetTotal) | $($br.ElapsedSec) |")
             }
             $null = $sb.AppendLine('')
         }
@@ -3101,8 +3148,8 @@ try {
             $null = $sb.AppendLine('### Explicit Reproduction Test Proof')
             $null = $sb.AppendLine('')
             $null = $sb.AppendLine("- **Test**: ``$($explicitReproResult.TestPath)`` $(if ($explicitReproResult.Filter) { "(filter: ``$($explicitReproResult.Filter)``)" })")
-            $null = $sb.AppendLine("- **BaseRef (``$baseShort``)**: failed=$($explicitReproResult.BaseFailedCnt), errors=$($explicitReproResult.BaseErrorCnt), errorsOnly=$($explicitReproResult.BaseErrorsOnly), total=$($explicitReproResult.BaseTotal) -> **$(if ($explicitReproResult.BaseFailed) { 'FAILED AS EXPECTED' } else { 'UNEXPECTED' })** ($($explicitReproResult.BaseTimeSec)s)")
-            $null = $sb.AppendLine("- **TargetRef (``$targetShort``)**: passed=$($explicitReproResult.TargetPassedCnt)/$($explicitReproResult.TargetTotal), failed=$($explicitReproResult.TargetFailedCnt), errors=$($explicitReproResult.TargetErrorCnt), countParity=$($explicitReproResult.CountParity) -> **$(if ($explicitReproResult.TargetPassed) { 'PASSED' } else { 'FAILED' })** ($($explicitReproResult.TargetTimeSec)s)")
+            $null = $sb.AppendLine("- **BaseRef (``$baseShort``)**: failed=$($explicitReproResult.BaseFailedCnt), errors=$($explicitReproResult.BaseErrorCnt), skipped=$($explicitReproResult.BaseSkippedCnt), errorsOnly=$($explicitReproResult.BaseErrorsOnly), total=$($explicitReproResult.BaseTotal) -> **$(if ($explicitReproResult.BaseFailed) { 'FAILED AS EXPECTED' } else { 'UNEXPECTED' })** ($($explicitReproResult.BaseTimeSec)s)")
+            $null = $sb.AppendLine("- **TargetRef (``$targetShort``)**: passed=$($explicitReproResult.TargetPassedCnt)/$($explicitReproResult.TargetTotal), failed=$($explicitReproResult.TargetFailedCnt), errors=$($explicitReproResult.TargetErrorCnt), skipped=$($explicitReproResult.TargetSkippedCnt), countParity=$($explicitReproResult.CountParity) -> **$(if ($explicitReproResult.TargetPassed) { 'PASSED' } else { 'FAILED' })** ($($explicitReproResult.TargetTimeSec)s)")
             $null = $sb.AppendLine("- **Verdict**: **$(if ($explicitReproResult.Verified) { 'VERIFIED' } else { 'FAILED' })**")
             $null = $sb.AppendLine('')
         }

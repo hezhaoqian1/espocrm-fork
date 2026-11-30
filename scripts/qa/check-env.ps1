@@ -178,8 +178,11 @@ else {
 
     $jsonStart = $phpStdout.IndexOf('{')
     $jsonEnd = $phpStdout.LastIndexOf('}')
-    $stdoutNoise = if ($jsonStart -gt 0) { $phpStdout.Substring(0, $jsonStart).Trim() } else { '' }
-    $startupNoise = (@($phpStderr, $stdoutNoise) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
+    $stdoutLeadingNoise = if ($jsonStart -gt 0) { $phpStdout.Substring(0, $jsonStart).Trim() } else { '' }
+    $stdoutTrailingNoise = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart -and $jsonEnd -lt ($phpStdout.Length - 1)) {
+        $phpStdout.Substring($jsonEnd + 1).Trim()
+    } else { '' }
+    $startupNoise = (@($phpStderr, $stdoutLeadingNoise, $stdoutTrailingNoise) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join ' | '
     $jsonSlice = if ($jsonStart -ge 0 -and $jsonEnd -ge $jsonStart) {
         $phpStdout.Substring($jsonStart, $jsonEnd - $jsonStart + 1)
     }
@@ -188,12 +191,13 @@ else {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($startupNoise)) {
+        $noiseStatus = if ($startupNoise -match '(?i)\b(Fatal error|Parse error|Unable to initialize module)\b') { 'FAIL' } else { 'WARN' }
         Add-EnvCheck `
             -Name 'PHP Startup Warnings' `
             -Category 'php-ini' `
-            -Status 'WARN' `
+            -Status $noiseStatus `
             -Value ($startupNoise -replace "`r?`n", ' | ') `
-            -Required 'Zero PHP startup warnings' `
+            -Required 'Zero PHP startup/shutdown warnings or fatal module errors' `
             -Remediation "Inspect php.ini loaded by $($toolchain.PhpBin) and fix invalid extension/directive entries."
     }
 

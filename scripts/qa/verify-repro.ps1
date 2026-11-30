@@ -110,10 +110,11 @@ function Get-QaReproTouchedEntries {
         [Parameter(Mandatory = $true)][string]$FullSha
     )
 
+    $overlayPathspecs = @(Get-QaOverlayPathspecs)
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     try {
         $PSNativeCommandUseErrorActionPreference = $false
-        $diffRaw = @(& git -C $RepoRoot -c core.quotepath=false diff --name-status --no-renames "${FullSha}~1" $FullSha -- application/ install/ bootstrap.php 2>&1)
+        $diffRaw = @(& git -C $RepoRoot -c core.quotepath=false diff --name-status --no-renames "${FullSha}~1" $FullSha -- @overlayPathspecs 2>&1)
         $code = $LASTEXITCODE
     }
     finally {
@@ -210,11 +211,7 @@ function Sync-QaReproOverlayDir {
                 $proc.Dispose()
             }
 
-            if ($relPath -ieq 'application/Espo/Resources/defaults/config.php' -and -not [string]::IsNullOrWhiteSpace($EspoVersion) -and (Test-Path -LiteralPath $destFile -PathType Leaf)) {
-                $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.Encoding]::UTF8)
-                $cfgText = $cfgText.Replace('@@version', $EspoVersion)
-                [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
-            }
+            Format-QaOverlayExportedFile -RelativePath $relPath -DestinationPath $destFile -EspoVersion $EspoVersion
             $restored.Add($relPath)
         }
         elseif (Test-Path -LiteralPath $destFile -PathType Leaf) {
@@ -399,7 +396,7 @@ $fixSubject = (@(Invoke-GitCapture -GitArgs @('show', '-s', '--format=%s', $full
 
 $touchedEntries = @(Get-QaReproTouchedEntries -RepoRoot $repoRoot -FullSha $fullSha)
 if ($touchedEntries.Count -eq 0) {
-    throw "Commit $shortSha does not modify any files under application/, install/, or bootstrap.php. Cannot construct an unfixed build overlay."
+    throw "Commit $shortSha does not modify any files under runtime overlay paths. Cannot construct an unfixed build overlay."
 }
 
 $runDir = Join-Path $defaults.RunsRoot "repro-$shortSha-$runId"
@@ -611,7 +608,7 @@ try {
     if ($scrubRes.HasDirty) {
         $dirtyPreview = (@($scrubRes.DirtyPaths | Select-Object -First 8) -join ', ')
         if ($scrubRes.DirtyPaths.Count -gt 8) { $dirtyPreview += ", ... (+$($scrubRes.DirtyPaths.Count - 8) more)" }
-        Write-Host "[WARN] Dirty working tree detected under application/, install/, or bootstrap.php ($($scrubRes.DirtyPaths.Count) path(s): $dirtyPreview). Scrubbed build/EspoCRM-$espoVersion back to clean HEAD ($($headSha.Substring(0, 10))) before mirroring unfixed overlay." -ForegroundColor Yellow
+        Write-Host "[WARN] Dirty working tree detected under runtime overlay paths ($($scrubRes.DirtyPaths.Count) path(s): $dirtyPreview). Scrubbed build/EspoCRM-$espoVersion back to clean HEAD ($($headSha.Substring(0, 10))) before mirroring unfixed overlay." -ForegroundColor Yellow
         $liveAppDir = Join-Path $liveBuildDir 'application'
         if (Test-Path -LiteralPath $liveAppDir -PathType Container) {
             (Get-Item -LiteralPath $liveAppDir).LastWriteTimeUtc = [DateTime]::UtcNow
@@ -619,7 +616,7 @@ try {
     }
 
     # Construct unfixed package in D:\learn-data\.tmp\espocrm-qa-unfixed-<shortSha>
-    Write-Host "Constructing unfixed package for $shortSha ($($touchedEntries.Count) overlay file(s) from ${shortSha}~1 under application/, install/, or bootstrap.php)..." -ForegroundColor Cyan
+    Write-Host "Constructing unfixed package for $shortSha ($($touchedEntries.Count) overlay file(s) from ${shortSha}~1 under runtime overlay paths)..." -ForegroundColor Cyan
     if (Test-Path -LiteralPath $unfixedDir) {
         Remove-QaDirectorySafe -Path $unfixedDir
     }
@@ -635,11 +632,7 @@ try {
         else {
             # M or D in fix commit: restore pre-fix content from <FixCommit>~1
             Export-GitBlobToFile -GitSpec "${fullSha}~1:$($entry.Path)" -DestinationPath $targetFile
-            if ($entry.Path -ieq 'application/Espo/Resources/defaults/config.php' -and (Test-Path -LiteralPath $targetFile -PathType Leaf)) {
-                $defaultConfigText = [System.IO.File]::ReadAllText($targetFile, [System.Text.Encoding]::UTF8)
-                $defaultConfigText = $defaultConfigText.Replace('@@version', $espoVersion)
-                [System.IO.File]::WriteAllText($targetFile, $defaultConfigText, [System.Text.UTF8Encoding]::new($false))
-            }
+            Format-QaOverlayExportedFile -RelativePath $entry.Path -DestinationPath $targetFile -EspoVersion $espoVersion
         }
     }
     Write-QaOverlayBuildMeta -PackageDir $unfixedDir -RefSha "${fullSha}~1" -Reason 'verify-repro-unfixed'
@@ -728,9 +721,12 @@ try {
     else {
         ($unfixedRun.Parsed.Failed -gt 0) -and ($unfixedRun.Parsed.Errors -eq 0)
     }
-    $unfixedFailed = (-not $unfixedRun.Parsed.ParseError) -and ($unfixedRun.ExitCode -ne 0) -and ($unfixedRun.Parsed.Total -gt 0) -and $unfixedFailureModeValid
+    $unfixedFailed = (-not $unfixedRun.Parsed.ParseError) -and ($unfixedRun.ExitCode -ne 0) -and ($unfixedRun.Parsed.Total -gt 0) -and ($unfixedRun.Parsed.Skipped -eq 0) -and $unfixedFailureModeValid
     $unfixedLabel = if ($unfixedFailed) {
         if ($unfixedRun.Parsed.Errors -gt 0) { 'FAILED AS EXPECTED (all error records matched pattern)' } else { 'FAILED AS EXPECTED (assertion failure)' }
+    }
+    elseif ($unfixedRun.Parsed.Skipped -gt 0) {
+        'REJECTED (one or more tests were skipped on unfixed version)'
     }
     elseif ($unfixedRun.Parsed.Errors -gt 0 -and -not $AllowUnfixedError) {
         'REJECTED (unexpected PHPUnit error; pass -AllowUnfixedError -ExpectedErrorPattern if uncaught exception is the bug)'
@@ -741,7 +737,7 @@ try {
     else {
         'UNEXPECTED RESULT'
     }
-    Write-Host "Unfixed (${shortSha}~1): exit=$($unfixedRun.ExitCode), total=$($unfixedRun.Parsed.Total), failed=$($unfixedRun.Parsed.Failed), errors=$($unfixedRun.Parsed.Errors) -> $unfixedLabel" -ForegroundColor $(if ($unfixedFailed) { 'Green' } else { 'Red' })
+    Write-Host "Unfixed (${shortSha}~1): exit=$($unfixedRun.ExitCode), total=$($unfixedRun.Parsed.Total), failed=$($unfixedRun.Parsed.Failed), errors=$($unfixedRun.Parsed.Errors), skipped=$($unfixedRun.Parsed.Skipped) -> $unfixedLabel" -ForegroundColor $(if ($unfixedFailed) { 'Green' } else { 'Red' })
 
     # Phase B: Run against clean restored HEAD package $RepeatFixed consecutive times
     $fixedRuns = [System.Collections.Generic.List[object]]::new()

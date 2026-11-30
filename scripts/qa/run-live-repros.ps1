@@ -412,17 +412,13 @@ try {
             if ($dirtyInfo.HasDirty) {
                 $dirtyPreview = ($dirtyInfo.Paths | Select-Object -First 8) -join ', '
                 if ($dirtyInfo.Paths.Count -gt 8) { $dirtyPreview += ", ... (+$($dirtyInfo.Paths.Count - 8) more)" }
-                Write-Host "[WARN] Dirty working tree detected under application/, install/, or bootstrap.php ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in build/repro-live cleanly to TargetRef '$TargetRef' ($resolvedTargetSha) so uncommitted drift does not contaminate the overlay." -ForegroundColor Yellow
+                Write-Host "[WARN] Dirty working tree detected under runtime overlay paths ($($dirtyInfo.Paths.Count) path(s): $dirtyPreview). Overlays diff against HEAD; syncing dirty path(s) in build/repro-live cleanly to TargetRef '$TargetRef' ($resolvedTargetSha) so uncommitted drift does not contaminate the overlay." -ForegroundColor Yellow
                 foreach ($dirtyRel in $dirtyInfo.Paths) {
                     $destFile = Join-Path $reproInstallDir ($dirtyRel -replace '/', '\')
                     $null = & git -C $repoRoot cat-file -e "${targetFull}:${dirtyRel}" 2>$null
                     if ($LASTEXITCODE -eq 0) {
                         Export-LiveReproGitBlob -RepoRootPath $repoRoot -GitSpec "${targetFull}:${dirtyRel}" -DestinationPath $destFile
-                        if ($dirtyRel -ieq 'application/Espo/Resources/defaults/config.php') {
-                            $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.UTF8Encoding]::new($false))
-                            $cfgText = $cfgText.Replace('@@version', $espoVersion)
-                            [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
-                        }
+                        Format-QaOverlayExportedFile -RelativePath $dirtyRel -DestinationPath $destFile -EspoVersion $espoVersion
                         [void]$syncedPaths.Add($dirtyRel)
                         $overlaid++
                     }
@@ -435,7 +431,8 @@ try {
             }
 
             if ($targetFull -ne $headFull) {
-                $diffLines = @(& git -C $repoRoot -c core.quotepath=false diff --name-status --no-renames $headFull $targetFull -- application/ install/ bootstrap.php 2>&1)
+                $overlayPathspecs = @(Get-QaOverlayPathspecs)
+                $diffLines = @(& git -C $repoRoot -c core.quotepath=false diff --name-status --no-renames $headFull $targetFull -- @overlayPathspecs 2>&1)
                 if ($LASTEXITCODE -ne 0) { throw "git diff failed for -TargetRef '$TargetRef': $($diffLines -join ' ')" }
                 foreach ($dl in $diffLines) {
                     if ([string]::IsNullOrWhiteSpace($dl)) { continue }
@@ -453,11 +450,7 @@ try {
                     }
                     else {
                         Export-LiveReproGitBlob -RepoRootPath $repoRoot -GitSpec "${targetFull}:${relPath}" -DestinationPath $destFile
-                        if ($relPath -ieq 'application/Espo/Resources/defaults/config.php') {
-                            $cfgText = [System.IO.File]::ReadAllText($destFile, [System.Text.UTF8Encoding]::new($false))
-                            $cfgText = $cfgText.Replace('@@version', $espoVersion)
-                            [System.IO.File]::WriteAllText($destFile, $cfgText, [System.Text.UTF8Encoding]::new($false))
-                        }
+                        Format-QaOverlayExportedFile -RelativePath $relPath -DestinationPath $destFile -EspoVersion $espoVersion
                         $overlaid++
                     }
                 }

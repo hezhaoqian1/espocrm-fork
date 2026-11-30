@@ -644,7 +644,7 @@ if (count($missingCurlFuncs) > 0) {
     $missingCapabilities[] = "curl({$missingCurlList})";
     $capabilityRemediations[] = "Ensure ext-curl is enabled and {$missingCurlList} are not in disable_functions in {$iniLabel} (required by ApiClient.php and HTTP integration tests)";
 }
-$requiredSessionFuncs = ['session_start', 'session_status'];
+$requiredSessionFuncs = ['session_start', 'session_status', 'session_unset', 'session_cache_limiter', 'session_cache_expire'];
 $missingSessionFuncs = [];
 if (!extension_loaded('session')) {
     $missingSessionFuncs = $requiredSessionFuncs;
@@ -667,9 +667,9 @@ $checks[] = [
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG (imagepng) + curl(curl_init/curl_exec) + session(session_start/session_status) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG (imagepng) + curl(curl_init/curl_exec) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG (imagepng/IMG_PNG), curl_init, curl_exec, session_start, session_status',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG (imagepng/IMG_PNG), curl_init, curl_exec, session_start, session_status, session_unset, session_cache_limiter, session_cache_expire',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 
@@ -1163,33 +1163,62 @@ if (
         $capturedSessWarnings[] = $errstr;
         return true;
     });
-    $probeStarted = false;
+    $probeOpts = [
+        'use_cookies' => 0,
+        'use_trans_sid' => 0,
+        'cache_limiter' => '',
+        'gc_probability' => 0,
+    ];
     try {
         if (session_status() === PHP_SESSION_ACTIVE) {
-            @session_write_close();
+            @session_destroy();
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                @session_write_close();
+            }
         }
         $probeSid = bin2hex(random_bytes(16));
         @session_id($probeSid);
-        $probeStarted = @session_start([
-            'use_cookies' => 0,
-            'use_only_cookies' => 0,
-            'use_trans_sid' => 0,
-            'cache_limiter' => '',
-            'gc_probability' => 0,
-        ]);
-        if ($probeStarted) {
-            $sessionRuntimeOk = true;
-            $sessionRuntimeDetail = "handler={$effectiveSessionHandler}" . ($rawSessionSavePath !== '' ? ", save_path={$rawSessionSavePath}" : '');
-        } else {
+        $probeStarted = @session_start($probeOpts);
+        if (!$probeStarted) {
             $warnMsg = $capturedSessWarnings !== [] ? implode(' | ', $capturedSessWarnings) : 'session_start() returned false';
             $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: {$warnMsg}";
+        } else {
+            $activeSid = @session_id();
+            if (!is_string($activeSid) || $activeSid === '') {
+                $warnMsg = $capturedSessWarnings !== [] ? implode(' | ', $capturedSessWarnings) : 'session_id() returned empty after session_start()';
+                $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: {$warnMsg}";
+            } else {
+                $_SESSION['__qa_probe'] = $probeSid;
+                $written = @session_write_close() === true;
+                if (!$written) {
+                    $warnMsg = $capturedSessWarnings !== [] ? implode(' | ', $capturedSessWarnings) : 'session_write_close() returned false';
+                    $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: {$warnMsg}";
+                } else {
+                    $_SESSION = [];
+                    @session_id($activeSid);
+                    $reopened = @session_start($probeOpts);
+                    $readBack = $reopened ? ($_SESSION['__qa_probe'] ?? null) : null;
+                    $destroyed = $reopened ? (@session_destroy() === true) : false;
+                    if ($reopened && $readBack === $probeSid && $destroyed) {
+                        $sessionRuntimeOk = true;
+                        $sessionRuntimeDetail = "handler={$effectiveSessionHandler}" . ($rawSessionSavePath !== '' ? ", save_path={$rawSessionSavePath}" : '');
+                    } else {
+                        $warnMsg = $capturedSessWarnings !== []
+                            ? implode(' | ', $capturedSessWarnings)
+                            : (!$reopened ? 'reopen session_start() returned false' : ($readBack !== $probeSid ? 'session readback mismatch' : 'session_destroy() returned false'));
+                        $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: {$warnMsg}";
+                    }
+                }
+            }
         }
     } catch (Throwable $e) {
         $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: " . $e->getMessage();
     } finally {
-        if ($probeStarted) {
+        if (session_status() === PHP_SESSION_ACTIVE) {
             @session_destroy();
-            @session_write_close();
+            if (session_status() === PHP_SESSION_ACTIVE) {
+                @session_write_close();
+            }
         }
         restore_error_handler();
     }
@@ -1200,7 +1229,7 @@ $checks[] = [
     'category' => 'php-ini',
     'status' => $sessionRuntimeOk ? 'PASS' : 'FAIL',
     'value' => $sessionRuntimeDetail,
-    'required' => 'Operable session.save_handler & session.save_path (session_start + session_destroy)',
+    'required' => 'Operable session.save_handler & session.save_path (session_start + write_close + reopen readback + session_destroy)',
     'remediation' => $sessionRuntimeOk
         ? ''
         : "Set session.save_handler to an installed handler (default: files) and ensure session.save_path in {$iniLabel} points to an existing writable directory (if using N;path depth > 0, pre-create hashed subdirectories or drop the N; prefix).",

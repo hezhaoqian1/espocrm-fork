@@ -490,6 +490,7 @@ foreach ($pf in $validProofFiles) {
             -and (& $isStrictInt $uObj.errors) -and ([int]$uObj.errors -ge 0) `
             -and (& $isStrictNumber $uObj.durationSec) `
             -and $unfixedSkipValid `
+            -and ($uSkippedCount -eq 0) `
             -and (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors + $uSkippedCount) -eq [int]$uObj.total)
         $unfixedFailureKindValid = $unfixedCountsValid -and (
             (([int]$uObj.failed -gt 0) -and ([int]$uObj.errors -eq 0)) -or
@@ -578,20 +579,24 @@ else {
     'PASS'
 }
 
-# -OverallStatusOverride is strictly downgrade-only: it can force FAIL (or a non-PASS downgrade on PASS)
-# but can NEVER upgrade a computed FAIL or EMPTY status to PASS.
-$trimmedOverride = if ($null -eq $OverallStatusOverride) { '' } else { $OverallStatusOverride.Trim() }
+# -OverallStatusOverride is strictly allowlisted (PASS/WARN/FAIL) and downgrade-only:
+# it can force FAIL or WARN on PASS, but can NEVER upgrade a computed FAIL or EMPTY status to PASS,
+# and rejects arbitrary/unvalidated strings that could spoof status or inject Markdown.
+$trimmedOverride = if ($null -eq $OverallStatusOverride) { '' } else { $OverallStatusOverride.Trim().ToUpperInvariant() }
+if (-not [string]::IsNullOrWhiteSpace($trimmedOverride) -and ($trimmedOverride -notin @('PASS', 'WARN', 'FAIL'))) {
+    throw "Invalid -OverallStatusOverride value '$OverallStatusOverride': allowed values are PASS, WARN, or FAIL."
+}
 $overallStatus = if ($computedStatus -eq 'FAIL') {
     'FAIL'
 }
-elseif (-not [string]::IsNullOrWhiteSpace($trimmedOverride) -and $trimmedOverride -ieq 'FAIL') {
+elseif ($trimmedOverride -eq 'FAIL') {
     'FAIL'
 }
 elseif ($computedStatus -eq 'EMPTY') {
     'EMPTY'
 }
-elseif (-not [string]::IsNullOrWhiteSpace($trimmedOverride) -and $trimmedOverride -ine 'PASS') {
-    $trimmedOverride
+elseif ($trimmedOverride -eq 'WARN') {
+    'WARN'
 }
 else {
     $computedStatus
@@ -605,7 +610,7 @@ $null = $sb.AppendLine('')
 $null = $sb.AppendLine('| Field | Value |')
 $null = $sb.AppendLine('| --- | --- |')
 $null = $sb.AppendLine("| Date / Time | $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz') |")
-$null = $sb.AppendLine("| Overall Status | **$overallStatus** |")
+$null = $sb.AppendLine("| Overall Status | **$(Escape-MdCell $overallStatus)** |")
 $null = $sb.AppendLine("| Branch | ``$(Escape-MdCell $Branch)`` |")
 $null = $sb.AppendLine("| Git Commit | ``$(Escape-MdCell $GitSha)`` |")
 $null = $sb.AppendLine("| PHP Version | $(Escape-MdCell $PhpVersion) |")

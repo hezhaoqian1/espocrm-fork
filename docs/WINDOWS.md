@@ -501,7 +501,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   - `composer.lock` 传递依赖强要求：`sodium`（`league/oauth2-server` → `lcobucci/jwt`）、`sockets`（`php-amqplib/php-amqplib`，Windows PHP zip 默认注释 `;extension=sockets`）、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`（`phpoffice/phpspreadsheet`、`openspout/openspout`、`maennchen/zipstream-php`、`async-aws/core`、`phpunit/phpunit`、`nikic/php-parser` 等）
   - 附件 MIME 嗅探与 QA 安全回归套件必选：`fileinfo`（Windows 官方 PHP zip 同样默认注释 `;extension=fileinfo`；未启用时 `Attachment\Checker` 会静默跳过真实 MIME 嗅探且 `AttachmentAndSettingsSecurityRegressionTest` 硬失败）
   - 高精度货币运算与 `BUG-43` 活雷达必选：`bcmath`（Windows 官方 PHP zip 默认内置启用；若未启用或 `bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` 任一函数被禁用，`CalculatorUtil` 会静默退化为浮点运算导致精度丢失或 `BUG-43` B1 无法测出 `4.0E-5` `ValueError`，`check-env.php` 与 `BUG-43` 运行时均主动强检拦截）
-  - HTTP 会话与 OAuth 授权流必选：`session`（`Espo\Core\Session\DefaultSession::__construct()` 无条件调用 `session_status()`/`session_start()`；`check-env.php` 同时校验扩展已加载、`session_start`/`session_status` 未被 `disable_functions` 禁用，并通过隔离 `PHP Session Runtime` 探针验证 `session.save_handler` 与 `session.save_path` 可用）
+  - HTTP 会话与 OAuth 授权流必选：`session`（`Espo\Core\Session\DefaultSession::__construct()` 及 `clearAll()` 无条件依赖 `session_status()`/`session_cache_limiter()`/`session_cache_expire()`/`session_start()`/`session_unset()`；`check-env.php` 同时校验扩展已加载、上述 5 项函数未被 `disable_functions` 禁用，并通过隔离 `PHP Session Runtime` 探针完成真实写入、关闭、重开回读与销毁，并清理 `session.auto_start=1` 预启会话零残留）
 - **推荐扩展（1 项，与 `scripts/qa/check-env.php` `$recommendedExtensions` 对齐）**：
   - `intl`
   - 注：`pcntl` / `posix` 仅支持类 Unix 系统，Windows 未启用属正常现象。
@@ -551,11 +551,12 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   ```
   （若在未改 `php.ini` 的临时环境执行单次 CLI 命令，可传 `-d extension=sodium -d extension=sockets`；注意若 `php.ini` 已启用某扩展，切勿重复传 `-d extension=...`，否则会输出 `PHP Warning: Module "..." is already loaded`。）
 
-上述全部版本、64 位架构、27 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`、`bcmath`、`session`）、`bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` + `gd` FreeType/PNG（`imagettftext`/`imagepng`/`IMG_PNG`）+ `curl`（`curl_init`/`curl_exec`）+ `session`（`session_start`/`session_status`）能力、1 项推荐扩展、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate`、`robocopy.exe`、`git.exe`、`php.ini`（含 `allow_url_fopen = On`、`file_uploads = On`、`sys_temp_dir`/`upload_tmp_dir`/`session.save_path` 真写与 TLS CA 校验）、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
+上述全部版本、64 位架构、27 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`、`bcmath`、`session`）、`bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` + `gd` FreeType/PNG（`imagettftext`/`imagepng`/`IMG_PNG`）+ `curl`（`curl_init`/`curl_exec`）+ `session`（`session_start`/`session_status`/`session_unset`/`session_cache_limiter`/`session_cache_expire`）能力、1 项推荐扩展、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate`、`robocopy.exe`、`git.exe`、`php.ini`（含 `allow_url_fopen = On`、`file_uploads = On`、`sys_temp_dir`/`upload_tmp_dir`/`session.save_path` 真写与会话读写回读销毁及 TLS CA 校验）、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
 
-#### Windows 集成测试与 MariaDB CLI 常见坑点（与 `docs/DEV_ENV.md` 对齐，含 `1b276bf584` 最新同步）
+#### Windows 集成测试与 MariaDB CLI 常见坑点（与 `docs/DEV_ENV.md` 对齐，含 `1b276bf584` & `bd6c86cd4c` 最新同步）
 
 - **切勿跳过 QA 封装脚本直接执行 `php vendor/bin/phpunit --testsuite integration`**：QA 全部三个集成执行器（`run-regression.ps1`、`verify-change.ps1`、`verify-repro.ps1`）均严格通过每轮隔离的 `TEST_CONFIG_PATH` 与 `TEST_DATABASE_*` 环境变量驱动 `Tester.php`，绝不依赖或修改仓库根目录的 `tests/integration/config.php`；若直接裸跑 `phpunit --testsuite integration`，会因缺少动态配置报 `Config tests/integration/config.php not found`。请始终通过 `scripts/qa/run-regression.ps1` 或 `scripts/qa/verify-change.ps1` 执行。
+- **切勿跨 Git Worktree 用 NTFS Junction（`mklink /J`）共享 `vendor/`**：Composer 生成的 `vendor/composer/autoload_psr4.php` 通过 `__DIR__` 反推 `$baseDir`，经过 NTFS Junction 会静默回指主仓库 `application/Espo/`，导致代码与目标 worktree 提交串味。跨 worktree 务必独立执行 `composer install`（命中 `D:\learn-data\.cache\composer` 约 15s），或纯单元测试前后对照时通过 PHPUnit `--bootstrap` 前置自定义 PSR-4 自动加载器（QA 侧的 `scripts/qa/repro-bootstrap.php` 与 `verify-change.ps1` 隔离 `$unitWorkDir` 已自动处理此问题）。
 - **`BaseTestCase` 外层事务会抑制 `addAfterCommitCallback()`**：集成测试默认运行在 `BaseTestCase` 外层 `TransactionManager`（`tmLevel = 1`）事务内，因此注册在最外层提交后的回调（如 `Hooks\Attachment\RemoveFile` 物理删盘）在测试方法体内不会触发，除非给测试方法标注 `#[\integration\Core\NoTransaction]`（并在 `finally` 中自行彻底清理 DB/磁盘残留）或显式调用 `$this->reCreateApplication()`。
 - **方法级过滤快跑与元数据重建注意**：QA 侧通过 `scripts/qa/run-regression.ps1 -Suite qa-regression -Filter <methodName> -SkipInstallSmoke`（核心组对应 `dev/win/run-checks.ps1 -IncludeIntegration -IntegrationPaths @('--filter','<methodName>','<suite>')`）可在 ~15s 内定向复验单条用例；若改动涉及 `Resources/metadata/*.json`、Hook 或新增 PHP 类，务必不要传 `-SkipBuild`（核心侧须传 `-RebuildTestBuild`），让构建包重新同步后再跑。
 - **PowerShell 双引号 SQL 反引号转义与 `mariadb.exe` 回环 SSL 良性告警**：在 PowerShell 双引号字符串中执行 `mariadb.exe --execute "..."` 时，SQL 标识符反引号需写成 ``` `` ```（否则 PowerShell 将单个 `` ` `` 视为转义符）；连接 `127.0.0.1` 免密回环时，`mariadb.exe` 会在 stderr 输出良性提示 `WARNING: option --ssl-verify-server-cert is disabled, because of an insecure passwordless login.` 且退出码仍为 `0`（属预期行为）。
@@ -563,7 +564,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 ### 5.4 一键验证入口
 
 ```pwsh
-# 1. 环境预检（确认 PowerShell >=7.3、64 位 PHP 8.4、27 项必选扩展含全部 composer.lock 硬依赖与 bcmath/session、GD FreeType/PNG、curl_init/curl_exec、session_start/session_status、file_uploads=On、session.save_path、proc_*、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
+# 1. 环境预检（确认 PowerShell >=7.3、64 位 PHP 8.4、27 项必选扩展含全部 composer.lock 硬依赖与 bcmath/session、GD FreeType/PNG、curl_init/curl_exec、session_start/session_status/session_unset/session_cache_limiter/session_cache_expire、file_uploads=On、session.save_path、proc_*、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
 pwsh -File scripts/qa/check-env.ps1
 
 # 2. 仅跑单元测试（无需启动 MariaDB）

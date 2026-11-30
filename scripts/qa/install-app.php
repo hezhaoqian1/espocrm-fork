@@ -119,6 +119,7 @@ $emitJsonAndExit = static function (array $payload, int $exitCode) use ($started
     $payload['elapsedMs'] = (int) round((hrtime(true) - $startedAt) / 1_000_000);
     $encoded = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     if (!is_string($encoded)) {
+        $exitCode = 1;
         $encoded = json_encode([
             'installed' => false,
             'error' => 'Failed to encode install-app.php JSON payload.',
@@ -134,7 +135,10 @@ try {
         throw new InvalidArgumentException('Missing required --target-dir=<path> argument.');
     }
 
-    if ($explicitEmptyDbPort || !ctype_digit($dbPort) || (int) $dbPort < 1 || (int) $dbPort > 65535) {
+    if ($explicitEmptyDbPort) {
+        throw new InvalidArgumentException('Invalid --db-port value: must not be empty (expected integer between 1 and 65535).');
+    }
+    if (!ctype_digit($dbPort) || (int) $dbPort < 1 || (int) $dbPort > 65535) {
         throw new InvalidArgumentException("Invalid --db-port value '{$dbPort}': must be an integer between 1 and 65535.");
     }
 

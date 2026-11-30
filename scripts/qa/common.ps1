@@ -1703,6 +1703,89 @@ function Build-QaEspoPackage {
     return (Resolve-Path -LiteralPath $DestinationDir).Path
 }
 
+function Get-QaOverlayPathspecs {
+    return @(
+        'application/',
+        'install/',
+        'public/',
+        'html/',
+        'bin/',
+        'client/res/',
+        'client/fonts/',
+        'client/modules/',
+        'client/img/',
+        'client/css/',
+        'client/sounds/',
+        'client/custom/',
+        'client/lib/',
+        'bootstrap.php',
+        'cron.php',
+        'daemon.php',
+        'rebuild.php',
+        'clear_cache.php',
+        'preload.php',
+        'upgrade.php',
+        'extension.php',
+        'websocket.php',
+        'command.php',
+        'index.php',
+        'LICENSE.txt',
+        '.htaccess',
+        'web.config'
+    )
+}
+
+function Test-QaOverlayPath {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+
+    $p = $Path.Trim().Replace('\', '/')
+    while ($p.StartsWith('./')) {
+        $p = $p.Substring(2)
+    }
+    if ([string]::IsNullOrWhiteSpace($p)) {
+        return $false
+    }
+    foreach ($spec in (Get-QaOverlayPathspecs)) {
+        if ($spec.EndsWith('/')) {
+            if ($p.StartsWith($spec, [System.StringComparison]::OrdinalIgnoreCase)) {
+                return $true
+            }
+        }
+        elseif ($p -ieq $spec) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Format-QaOverlayExportedFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$RelativePath,
+        [Parameter(Mandatory = $true)][string]$DestinationPath,
+        [string]$EspoVersion = ''
+    )
+
+    if (-not (Test-Path -LiteralPath $DestinationPath -PathType Leaf)) {
+        return
+    }
+    $norm = $RelativePath.Trim().Replace('\', '/')
+    while ($norm.StartsWith('./')) {
+        $norm = $norm.Substring(2)
+    }
+    if ($norm -ieq 'application/Espo/Resources/defaults/config.php' -and -not [string]::IsNullOrWhiteSpace($EspoVersion)) {
+        $cfgText = [System.IO.File]::ReadAllText($DestinationPath, [System.Text.Encoding]::UTF8)
+        $cfgText = $cfgText.Replace('@@version', $EspoVersion)
+        [System.IO.File]::WriteAllText($DestinationPath, $cfgText, [System.Text.UTF8Encoding]::new($false))
+    }
+    elseif ($norm -ieq '.htaccess') {
+        $htText = [System.IO.File]::ReadAllText($DestinationPath, [System.Text.Encoding]::UTF8)
+        $htText = [regex]::Replace($htText, '(?s)# \{#dev\}.*?\{/dev\}', '')
+        [System.IO.File]::WriteAllText($DestinationPath, $htText, [System.Text.UTF8Encoding]::new($false))
+    }
+}
+
 function Get-QaRepoBuildFingerprint {
     param(
         [string]$RepoRoot = (Get-QaRepoRoot)
@@ -1711,28 +1794,12 @@ function Get-QaRepoBuildFingerprint {
     $headSha = ''
     $treeHash = ''
     $dirtyLines = @()
+    $headOk = $false
+    $treeOk = $false
+    $statusOk = $false
     $gitOk = $false
 
-    $statusPathspecs = @(
-        'application/',
-        'install/',
-        'public/',
-        'client/',
-        'html/',
-        'bin/',
-        'composer.lock',
-        'index.php',
-        'cron.php',
-        'command.php',
-        'daemon.php',
-        'rebuild.php',
-        'clear_cache.php',
-        'websocket.php',
-        'bootstrap.php',
-        'preload.php',
-        'upgrade.php',
-        'extension.php'
-    )
+    $statusPathspecs = @(Get-QaOverlayPathspecs) + @('client/', 'composer.lock')
 
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     try {
@@ -1740,16 +1807,23 @@ function Get-QaRepoBuildFingerprint {
         $headOut = @(& git -C $RepoRoot rev-parse --verify 'HEAD^{commit}' 2>$null)
         if ($LASTEXITCODE -eq 0 -and $headOut.Count -gt 0) {
             $headSha = ([string]$headOut[0]).Trim()
-            $gitOk = $true
+            if (-not [string]::IsNullOrWhiteSpace($headSha)) {
+                $headOk = $true
+            }
         }
         $treeOut = @(& git -C $RepoRoot rev-parse --verify 'HEAD^{tree}' 2>$null)
         if ($LASTEXITCODE -eq 0 -and $treeOut.Count -gt 0) {
             $treeHash = ([string]$treeOut[0]).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($treeHash)) {
+                $treeOk = $true
+            }
         }
         $statusOut = @(& git -C $RepoRoot -c core.quotepath=false status --porcelain -uall -- @statusPathspecs 2>$null)
         if ($LASTEXITCODE -eq 0) {
+            $statusOk = $true
             $dirtyLines = @($statusOut | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object)
         }
+        $gitOk = $headOk -and $treeOk -and $statusOk
     }
     catch {
         $gitOk = $false
@@ -1821,10 +1895,11 @@ function Get-QaDirtyOverlayPaths {
     $relPaths = [System.Collections.Generic.List[string]]::new()
     $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
+    $overlaySpecs = @(Get-QaOverlayPathspecs)
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     try {
         $PSNativeCommandUseErrorActionPreference = $false
-        $out = @(& git -C $RepoRoot -c core.quotepath=false status --porcelain -uall -- application/ install/ bootstrap.php 2>$null)
+        $out = @(& git -C $RepoRoot -c core.quotepath=false status --porcelain -uall -- @overlaySpecs 2>$null)
         if ($LASTEXITCODE -eq 0) {
             foreach ($item in $out) {
                 $line = $item.ToString()
@@ -1835,7 +1910,7 @@ function Get-QaDirtyOverlayPaths {
                 foreach ($cand in $candidates) {
                     $p = $cand.Trim().Trim('"').Replace('\', '/')
                     if ([string]::IsNullOrWhiteSpace($p)) { continue }
-                    if ($p -match '^(application/|install/)' -or $p -ieq 'bootstrap.php') {
+                    if (Test-QaOverlayPath -Path $p) {
                         if ($seen.Add($p)) {
                             $relPaths.Add($p)
                         }
@@ -1908,16 +1983,31 @@ function Test-QaBuildPackageStale {
     }
 
     $builtAtUtc = [DateTime]::MinValue
-    $parsedTime = [DateTime]::TryParse(
-        [string]$meta.builtAtUtc,
-        [System.Globalization.CultureInfo]::InvariantCulture,
-        [System.Globalization.DateTimeStyles]::RoundtripKind,
-        [ref]$builtAtUtc
-    )
+    $parsedTime = $false
+    if ($meta.builtAtUtc -is [DateTime]) {
+        $dtVal = [DateTime]$meta.builtAtUtc
+        $builtAtUtc = if ($dtVal.Kind -eq [DateTimeKind]::Unspecified) {
+            [DateTime]::SpecifyKind($dtVal, [DateTimeKind]::Utc)
+        }
+        else {
+            $dtVal.ToUniversalTime()
+        }
+        $parsedTime = $true
+    }
+    else {
+        $parsedTime = [DateTime]::TryParse(
+            [string]$meta.builtAtUtc,
+            [System.Globalization.CultureInfo]::InvariantCulture,
+            [System.Globalization.DateTimeStyles]::RoundtripKind,
+            [ref]$builtAtUtc
+        )
+        if ($parsedTime) {
+            $builtAtUtc = $builtAtUtc.ToUniversalTime()
+        }
+    }
     if (-not $parsedTime) {
         return $true
     }
-    $builtAtUtc = $builtAtUtc.ToUniversalTime()
 
     $currentFp = Get-QaRepoBuildFingerprint -RepoRoot $RepoRootPath
     if ($currentFp.GitAvailable) {
@@ -1933,6 +2023,10 @@ function Test-QaBuildPackageStale {
         if ($meta.PSObject.Properties['dirtySignature'] -and [string]$meta.dirtySignature -ne $currentFp.DirtySignature) {
             return $true
         }
+    }
+    elseif ([string]$meta.headSha -ne 'unknown') {
+        # Package was stamped from a git repo, but git fingerprinting failed now — fail closed and rebuild.
+        return $true
     }
 
     if (
@@ -1963,19 +2057,8 @@ function Test-QaBuildPackageStale {
 
     $watchedFiles = @(
         'composer.lock',
-        'vendor\composer\installed.json',
-        'index.php',
-        'cron.php',
-        'command.php',
-        'daemon.php',
-        'rebuild.php',
-        'clear_cache.php',
-        'websocket.php',
-        'bootstrap.php',
-        'preload.php',
-        'upgrade.php',
-        'extension.php'
-    )
+        'vendor\composer\installed.json'
+    ) + @(Get-QaOverlayPathspecs | Where-Object { -not $_.EndsWith('/') })
     foreach ($relFile in $watchedFiles) {
         $fileSrc = Join-Path $RepoRootPath $relFile
         if (Test-Path -LiteralPath $fileSrc -PathType Leaf) {
