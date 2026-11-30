@@ -358,7 +358,7 @@ foreach ($pf in $validProofFiles) {
         $proofFailed = $true
         $msg = "Proof JSON not found: '$pf'."
         $parseErrors.Add($msg)
-        $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; Error = $msg })
+        $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; EffectiveVerified = $false; Error = $msg })
         continue
     }
     try {
@@ -367,7 +367,7 @@ foreach ($pf in $validProofFiles) {
             $proofFailed = $true
             $msg = "Proof JSON '$pf' is empty or not a JSON object."
             $parseErrors.Add($msg)
-            $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; Error = $msg })
+            $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; EffectiveVerified = $false; Error = $msg })
             continue
         }
         $missingProofProps = @('verified', 'fixShortSha', 'unfixed', 'fixed' | Where-Object { -not $proofObj.PSObject.Properties[$_] })
@@ -375,7 +375,7 @@ foreach ($pf in $validProofFiles) {
             $proofFailed = $true
             $msg = "Proof JSON '$pf' is missing required property(ies): $($missingProofProps -join ', ')."
             $parseErrors.Add($msg)
-            $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; Error = $msg })
+            $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; EffectiveVerified = $false; Error = $msg })
             continue
         }
         $uObj = $proofObj.unfixed
@@ -401,6 +401,9 @@ foreach ($pf in $validProofFiles) {
             elseif ($null -eq $fObj.runs) {
                 $schemaIssues.Add("'fixed.runs' must not be null")
             }
+            elseif (@($fObj.runs).Count -eq 0) {
+                $schemaIssues.Add("'fixed.runs' must contain at least one run")
+            }
             else {
                 foreach ($runItem in @($fObj.runs)) {
                     if ($null -eq $runItem -or $runItem -isnot [PSCustomObject]) {
@@ -419,19 +422,62 @@ foreach ($pf in $validProofFiles) {
             $proofFailed = $true
             $msg = "Proof JSON '$pf' has invalid schema ($($schemaIssues -join '; '))."
             $parseErrors.Add($msg)
-            $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; Error = $msg })
+            $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; EffectiveVerified = $false; Error = $msg })
             continue
         }
-        if (-not [bool]$proofObj.verified) {
+        $isStrictInt = {
+            param($val)
+            return ($null -ne $val) -and ($val -is [int] -or $val -is [long])
+        }
+        $isStrictTrue = {
+            param($val)
+            return ($val -is [bool]) -and $val
+        }
+
+        $unfixedValidFail = (& $isStrictTrue $uObj.actualFailed) `
+            -and (& $isStrictInt $uObj.exitCode) -and ([int]$uObj.exitCode -ne 0) `
+            -and (& $isStrictInt $uObj.total) -and ([int]$uObj.total -gt 0) `
+            -and (& $isStrictInt $uObj.passed) -and ([int]$uObj.passed -ge 0) `
+            -and (& $isStrictInt $uObj.failed) -and ([int]$uObj.failed -ge 0) `
+            -and (& $isStrictInt $uObj.errors) -and ([int]$uObj.errors -ge 0) `
+            -and (([int]$uObj.failed -gt 0) -or ([int]$uObj.errors -gt 0))
+
+        $runsAllGreen = $true
+        foreach ($runItem in @($fObj.runs)) {
+            if (
+                -not (& $isStrictInt $runItem.exitCode) -or
+                -not (& $isStrictInt $runItem.total) -or
+                -not (& $isStrictInt $runItem.passed) -or
+                -not (& $isStrictInt $runItem.failed) -or
+                -not (& $isStrictInt $runItem.errors) -or
+                -not (& $isStrictInt $runItem.skipped) -or
+                ([int]$runItem.exitCode -ne 0) -or
+                ([int]$runItem.failed -ne 0) -or
+                ([int]$runItem.errors -ne 0) -or
+                ([int]$runItem.skipped -ne 0) -or
+                ([int]$runItem.total -le 0) -or
+                ([int]$runItem.passed -le 0) -or
+                ([int]$runItem.passed -ne [int]$runItem.total)
+            ) {
+                $runsAllGreen = $false
+                break
+            }
+        }
+        $effectiveVerified = (& $isStrictTrue $proofObj.verified) `
+            -and $unfixedValidFail `
+            -and (& $isStrictTrue $fObj.allPassed) `
+            -and (& $isStrictTrue $fObj.deterministic) `
+            -and $runsAllGreen
+        if (-not $effectiveVerified) {
             $proofFailed = $true
         }
-        $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $proofObj; Error = '' })
+        $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $proofObj; EffectiveVerified = $effectiveVerified; Error = '' })
     }
     catch {
         $proofFailed = $true
         $msg = "Failed to parse proof JSON '$pf': $($_.Exception.Message)"
         $parseErrors.Add($msg)
-        $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; Error = $msg })
+        $parsedProofEntries.Add([PSCustomObject]@{ Path = $pf; Data = $null; EffectiveVerified = $false; Error = $msg })
     }
 }
 
@@ -696,7 +742,7 @@ if ($parsedProofEntries.Count -gt 0) {
 
         try {
             $proof = $pEntry.Data
-            $verdict = if ([bool]$proof.verified) { 'VERIFIED' } else { 'FAILED' }
+            $verdict = if ($pEntry.PSObject.Properties['EffectiveVerified'] -and [bool]$pEntry.EffectiveVerified) { 'VERIFIED' } else { 'FAILED' }
             $pSubject = if ($proof.PSObject.Properties['fixSubject']) { [string]$proof.fixSubject } else { '' }
             $pTestPath = if ($proof.PSObject.Properties['testPath']) { [string]$proof.testPath } else { '' }
             $pFilter = if ($proof.PSObject.Properties['filter']) { [string]$proof.filter } else { '' }

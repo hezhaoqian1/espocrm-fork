@@ -288,13 +288,13 @@ try {
 
 集成测试引导器 `tests/integration/Core/Tester.php` 关键执行链路如下（含上游基线问题分支与本分支 `ai-lab/qa` 的原生 Windows 增强）：
 
-- **默认目录属性**（L70–71）：`private string $buildPath = 'build'`、`private string $installPath = 'build/test'`（本分支另支持通过 `TEST_INSTALL_PATH` / `TEST_CONFIG_PATH` 隔离双 Worker 目录与配置）。
-- **`changeDirToBase()`**（L344–367）：通过 `DIRECTORY_SEPARATOR` 规范化路径并兼容 Windows 盘符根目录与大小写不敏感匹配。
-- **`install()`**（L383–491）：
-  - L389–393：调用 `Utils::getLatestBuiltPath($this->buildPath)`（`tests/integration/Core/Utils.php` L42–71）查找 `build/EspoCRM-<version>`，找不到则抛 ``Espo build is not found. Run `grunt test`.``。
-  - L435–437：若目标测试安装目录不存在则先创建空目录。
-  - L443：调用 `$this->reset($fileManager, $latestEspoDir)`。
-  - L447–452：`chdir($this->installPath)` 后检查 `file_exists('bootstrap.php')`，不存在则抛 `RuntimeException("Could not read bootstrap.php.")`。
+- **默认目录属性**（L72–73）：`private string $buildPath = 'build'`、`private string $installPath = 'build/test'`（本分支另支持通过 `TEST_INSTALL_PATH` / `TEST_CONFIG_PATH` 隔离双 Worker 目录与配置）。
+- **`changeDirToBase()`**（L435–458）：通过 `DIRECTORY_SEPARATOR` 规范化路径并兼容 Windows 盘符根目录与大小写不敏感匹配。
+- **`install()`**（L474–582）：
+  - L480–484：调用 `Utils::getLatestBuiltPath($this->buildPath)`（`tests/integration/Core/Utils.php` L42–71）查找 `build/EspoCRM-<version>`，找不到则抛 ``Espo build is not found. Run `grunt test`.``。
+  - L526–528：若目标测试安装目录不存在则先创建空目录。
+  - L534：调用 `$this->reset($fileManager, $latestEspoDir)`。
+  - L538–543：`chdir($this->installPath)` 后检查 `file_exists('bootstrap.php')`，不存在则抛 `RuntimeException("Could not read bootstrap.php.")`。
 - **`reset()`**（`tests/integration/Core/Tester.php` L826–859）：
   ```php
   if ($fullReset) {
@@ -355,7 +355,7 @@ bootstrap_exists=false
 1. **Shell 能力误判**：Windows 下 PHP `shell_exec()` 通过 `cmd.exe /c` 执行命令并以文本模式管道读取 stdout。`cmd.exe /c "echo test"` 合法执行，PHP 收到非空字符串 `"test\n"`（5 字节，`0x746573740a`），致使 `isShellEnabled()`（L1083–1096）误判当前系统支持 POSIX Shell 并返回 `true`。
 2. **上游基线 POSIX 命令静默失败**：在未修改的上游基线（`059978f78c`，无 `mirrorWithWindowsRobocopy()` 与 `DIRECTORY_SEPARATOR !== '\\'` 保护）中，`reset()` 会进入 `isShellEnabled()` 分支并向 `cmd.exe` 下发 POSIX 命令 `rm -rf "build/test"` 与 `cp -r "build/EspoCRM-10.1.4" "build/test"`。默认 Windows `PATH` 不含 `rm`/`cp`，且 PHP `shell_exec()` 只返回 stdout、不检查退出码也不抛异常，因此这两步操作**完全静默失败**（返回值均为 `NULL`）。（在 `ai-lab/qa` 中，即使 `proc_open` 或 `robocopy.exe` 不可用，因 `DIRECTORY_SEPARATOR !== '\\'` 守卫也会直接落入纯 PHP `FileManager`，绝不触发该分支。）
 3. **直接后果与边界风险**：
-   - **首次运行**：`build/test` 在 L436 被建为空目录，`cp -r` 未复制任何文件，L450–452 立刻抛出 `RuntimeException("Could not read bootstrap.php.")`。
+   - **首次运行**：`build/test` 在 L527 被建为空目录，`cp -r` 未复制任何文件，L541–543 立刻抛出 `RuntimeException("Could not read bootstrap.php.")`。
    - **后续 `fullReset`**：旧 `build/test` 既未删除也未更新，后续用例静默运行在脏状态之上。
    - **文件锁嵌套复制风险**：即便 `PATH` 含 `rm`/`cp`，若 Windows 文件句柄锁导致 `rm -rf "build/test"` 删除失败但随后 `cp -r` 执行成功，因目标目录仍存在，`cp -r` 会把构建树错误嵌套复制到 `build/test/EspoCRM-10.1.4/`。
 
@@ -433,7 +433,7 @@ try {
 ```
 
 - **期望输出（Before vs After，全部命令均以 `exit=0` 结束）**：
-  - **`[BEFORE]`**：`isShellEnabled=true (bytes=5, hex=746573740a)`，stderr 报 `'rm'`/`'cp' is not recognized...`，**`bootstrap_exists=false`**（等价复现 `Tester.php` L450–452 抛出 `Could not read bootstrap.php.`）。
+  - **`[BEFORE]`**：`isShellEnabled=true (bytes=5, hex=746573740a)`，stderr 报 `'rm'`/`'cp' is not recognized...`，**`bootstrap_exists=false`**（等价复现 `Tester.php` L541–543 抛出 `Could not read bootstrap.php.`）。
   - **`[AFTER A]`**：`where-find=C:\Windows\System32\find.exe | where-rm=C:\Program Files\Git\usr\bin\rm.exe`，`isShellEnabled=true`，**`bootstrap_exists=true`**。
   - **`[AFTER B]`**：`isShellEnabled=false`，**`stale_exists=false`**，**`bootstrap_exists=true`**。
 
@@ -461,7 +461,7 @@ try {
 > 2. **`Assert-QaDbRequirements` 7 项数据库硬校验与仅客户端 `-UseExistingDb` / `-CheckLiveDb` 支持**：`Start-QaMariaDb` 强制写入 `default-time-zone=+00:00`、`character-set-server=utf8mb4`、`max_allowed_packet=64M` 并启动后立即调用 `Assert-QaDbRequirements`；若通过 `-UseExistingDb` 复用外部 DB，全部 5 个数据库脚本均调用 `Assert-QaDbRequirements -RequiredSchemas <activeSchemas>`（`run-regression.ps1` 同步通过 `check-env.ps1 -CheckLiveDb -RequiredDbNames <activeSchemas>` → `check-env.php --db-names=<csv>`）仅对本次实际使用的目标 Schema 强制校验版本（MariaDB `>=10.6.0` / MySQL `>=8.0.0`）、UTC（`default-time-zone=+00:00`）、`utf8mb4`、`max_allowed_packet >= 16M`、`InnoDB` 引擎、兼容 `sql_mode`（不含 `ANSI_QUOTES` / `NO_BACKSLASH_ESCAPES`）以及 `CREATE`/`DROP DATABASE` 权限（未传自定义 Schema 时默认校验 5 个 QA Schema）。在仅安装了 `mariadb.exe`/`mysql.exe` 客户端而无本地 `mariadbd.exe` 的 CI/远程主机上使用 `-CheckLiveDb`/`-UseExistingDb` 时，`check-env.ps1` 会将缺失本地 `mariadbd.exe` 记为非阻塞 `WARN`，同时保持客户端二进制与全部 7 项实时 DB 校验为 `FAIL` 硬门禁。
 > 3. **Windows Job Object / 单会话生命周期约束**：在自动化执行器、CI Runner 或 Agent Shell 中，每次命令调用通常受 Windows Job Object（`KILL_ON_JOB_CLOSE`）管控，前一条命令后台启动的 `mariadbd.exe` 会在命令退出时被自动终止。因此**必须在同一次 Shell 调用内完成 MariaDB 启动、测试执行与停止**（直接交由 QA 脚本托管即可），勿拆成跨会话后台启动再传 `-UseExistingDb`（除非外部库是独立的 Windows 系统服务）。
 
-当 `tests/integration/config.php` 不存在且 `TEST_DATABASE_NAME` 非空时，`Tester::getTestConfigData()`（L244–247）会自动加载 `tests/integration/config-env.php`（L30–40）：
+当 `tests/integration/config.php` 不存在且 `TEST_DATABASE_NAME` 非空时，`Tester::getTestConfigData()`（L242–261，环境变量回退分支 L246–250）会自动加载 `tests/integration/config-env.php`（L30–40）：
 
 ```pwsh
 $env:TEST_DATABASE_PLATFORM = 'Mysql'

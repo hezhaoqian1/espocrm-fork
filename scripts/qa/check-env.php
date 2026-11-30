@@ -820,10 +820,35 @@ $validatePemCaBundleFile = static function (string $path): ?string {
     return null;
 };
 
+$validatePemCaBundleDir = static function (string $dir) use ($validatePemCaBundleFile): ?string {
+    if (!is_dir($dir) || !is_readable($dir)) {
+        return 'directory not found or unreadable';
+    }
+
+    $dirEntries = @scandir($dir);
+    if (!is_array($dirEntries)) {
+        return 'directory could not be scanned';
+    }
+
+    foreach ($dirEntries as $entry) {
+        if ($entry === '.' || $entry === '..') {
+            continue;
+        }
+        $fullPath = $dir . DIRECTORY_SEPARATOR . $entry;
+        if (is_file($fullPath) && $validatePemCaBundleFile($fullPath) === null) {
+            return null;
+        }
+    }
+
+    return 'contains no readable valid X.509 PEM certificate';
+};
+
 $rawOpenSslCaFile = trim((string) ini_get('openssl.cafile'));
 $rawCurlCaInfo = trim((string) ini_get('curl.cainfo'));
 $envSslCertFile = getenv('SSL_CERT_FILE');
 $rawSslCertFile = is_string($envSslCertFile) ? trim($envSslCertFile) : '';
+$envSslCertDir = getenv('SSL_CERT_DIR');
+$rawSslCertDir = is_string($envSslCertDir) ? trim($envSslCertDir) : '';
 
 $caErrors = [];
 $hasValidOpenSslCa = false;
@@ -868,6 +893,34 @@ if ($rawSslCertFile !== '') {
     }
 }
 
+if ($rawSslCertDir !== '') {
+    $dirParts = array_values(array_filter(
+        array_map('trim', explode(PATH_SEPARATOR, $rawSslCertDir)),
+        static fn (string $p): bool => $p !== '',
+    ));
+    if ($dirParts === []) {
+        $caErrors[] = "SSL_CERT_DIR='{$rawSslCertDir}' contains no directory paths";
+    } else {
+        $validDirs = [];
+        foreach ($dirParts as $dirPart) {
+            $envCaDirErr = $validatePemCaBundleDir($dirPart);
+            if ($envCaDirErr === null) {
+                $validDirs[] = $dirPart;
+            } else {
+                $caErrors[] = "SSL_CERT_DIR='{$dirPart}' {$envCaDirErr}";
+            }
+        }
+        if ($validDirs !== []) {
+            $hasValidOpenSslCa = true;
+            $hasValidCurlCa = true;
+            $dirJoined = implode(PATH_SEPARATOR, $validDirs);
+            $resolvedCaSource = $resolvedCaSource !== ''
+                ? "{$resolvedCaSource}, SSL_CERT_DIR={$dirJoined}"
+                : "SSL_CERT_DIR={$dirJoined}";
+        }
+    }
+}
+
 $defaultCaFileExists = false;
 $defaultCaDirExists = false;
 $defaultCaFile = '';
@@ -876,12 +929,7 @@ if (extension_loaded('openssl') && function_exists('openssl_get_cert_locations')
     $defaultCaFile = is_string($certLoc['default_cert_file'] ?? null) ? $certLoc['default_cert_file'] : '';
     $defaultCaFileExists = $defaultCaFile !== '' && $validatePemCaBundleFile($defaultCaFile) === null;
     $defaultCaDir = is_string($certLoc['default_cert_dir'] ?? null) ? $certLoc['default_cert_dir'] : '';
-    if ($defaultCaDir !== '' && is_dir($defaultCaDir) && is_readable($defaultCaDir)) {
-        $dirEntries = @scandir($defaultCaDir);
-        if (is_array($dirEntries) && count(array_diff($dirEntries, ['.', '..'])) > 0) {
-            $defaultCaDirExists = true;
-        }
-    }
+    $defaultCaDirExists = $defaultCaDir !== '' && $validatePemCaBundleDir($defaultCaDir) === null;
     if ($defaultCaFileExists || $defaultCaDirExists) {
         $hasValidOpenSslCa = true;
         $hasValidCurlCa = true;
@@ -917,7 +965,7 @@ $checks[] = [
     'category' => 'php-ini',
     'status' => $caStatus,
     'value' => $caValue,
-    'required' => 'Readable CA bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE or system default)',
+    'required' => 'Readable CA bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE / SSL_CERT_DIR or system default)',
     'remediation' => $caRemediation,
 ];
 

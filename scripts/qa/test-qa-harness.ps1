@@ -26,8 +26,9 @@
       T29 (W11-1):      http-smoke.ps1 own-level ACL controls, run-scoped names & non-silent external cleanup
       T30 (W11-2):      verify-repro.ps1 application/install/bootstrap overlay + dirty scrub & verify-change.ps1 phpunit.xml/install sync
       T31 (W13-1):      Tester.php zero config.php credential leak, post-copy freshness & per-installPath .qa-install-state.json scoping
-      T32 (W14-1/W15):  check-env.php validates PHP TLS CA bundle (missing, 0-byte, non-PEM, corrupt PEM, valid X.509 PEM & default)
+      T32 (W14-1/W15/W16): check-env.php validates PHP TLS CA bundle (missing, 0-byte, non-PEM, corrupt PEM, non-PEM dir, valid X.509 PEM/dir & default)
       T33 (W15-1):      verify-change.ps1 Check-3 branch-only TargetRef integration test discovery & export routing
+      T34 (W16-1,2):    verify-change.ps1 preserves pre-existing config.php on early failure & scrubs dirty/untracked tests/integration/ on TargetRef != HEAD
 #>
 [CmdletBinding()]
 param(
@@ -2138,6 +2139,24 @@ try {
         '{"verified":true,"fixShortSha":"abc1234","unfixed":null,"fixed":null}' | Set-Content -LiteralPath $partialProofNullJson -Encoding UTF8
         $failProofJson = Join-Path $t23Dir 'proof-fail.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":false,"unfixed":{"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"durationSec":0.1,"actualFailed":false,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $failProofJson -Encoding UTF8
+        $emptyRunsProofJson = Join-Path $t23Dir 'proof-empty-runs.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":0,"fixed":{"runs":[],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $emptyRunsProofJson -Encoding UTF8
+        $unfixedNoFailProofJson = Join-Path $t23Dir 'proof-unfixed-no-fail.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"durationSec":0.1,"actualFailed":false,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $unfixedNoFailProofJson -Encoding UTF8
+        $nonDetProofJson = Join-Path $t23Dir 'proof-non-det.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":false,"outputExcerpt":""}}' | Set-Content -LiteralPath $nonDetProofJson -Encoding UTF8
+        $badRunProofJson = Join-Path $t23Dir 'proof-bad-run.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":0,"failed":0,"errors":0,"skipped":1,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $badRunProofJson -Encoding UTF8
+        $passedNeTotalProofJson = Join-Path $t23Dir 'proof-passed-ne-total.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":2,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $passedNeTotalProofJson -Encoding UTF8
+        $strFalseProofJson = Join-Path $t23Dir 'proof-str-false.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":"false","unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $strFalseProofJson -Encoding UTF8
+        $nullExitProofJson = Join-Path $t23Dir 'proof-null-exit.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":null,"total":1,"passed":1,"failed":null,"errors":null,"skipped":null,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $nullExitProofJson -Encoding UTF8
+        $allPassedFalseProofJson = Join-Path $t23Dir 'proof-allpassed-false.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":false,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $allPassedFalseProofJson -Encoding UTF8
+        $validProofJson = Join-Path $t23Dir 'proof-valid.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $validProofJson -Encoding UTF8
 
         $mdEmpty = Join-Path $t23Dir 'out-empty.md'
         $mdSmokeFail = Join-Path $t23Dir 'out-smoke-fail.md'
@@ -2155,6 +2174,15 @@ try {
         $mdProofNull = Join-Path $t23Dir 'out-proof-null.md'
         $mdProofPartialEmpty = Join-Path $t23Dir 'out-proof-partial-empty.md'
         $mdProofPartialNull = Join-Path $t23Dir 'out-proof-partial-null.md'
+        $mdProofEmptyRuns = Join-Path $t23Dir 'out-proof-empty-runs.md'
+        $mdProofUnfixedNoFail = Join-Path $t23Dir 'out-proof-unfixed-no-fail.md'
+        $mdProofNonDet = Join-Path $t23Dir 'out-proof-non-det.md'
+        $mdProofBadRun = Join-Path $t23Dir 'out-proof-bad-run.md'
+        $mdProofPassedNeTotal = Join-Path $t23Dir 'out-proof-passed-ne-total.md'
+        $mdProofStrFalse = Join-Path $t23Dir 'out-proof-str-false.md'
+        $mdProofNullExit = Join-Path $t23Dir 'out-proof-null-exit.md'
+        $mdProofAllPassedFalse = Join-Path $t23Dir 'out-proof-allpassed-false.md'
+        $mdProofValid = Join-Path $t23Dir 'out-proof-valid.md'
         $mdSkip = Join-Path $t23Dir 'out-skip.md'
 
         & $genReportPath -JunitFiles @($passXml, $emptyXml) -OutputPath $mdEmpty | Out-Null
@@ -2173,6 +2201,15 @@ try {
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($nullJson) -OutputPath $mdProofNull | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($partialProofEmptyJson) -OutputPath $mdProofPartialEmpty | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($partialProofNullJson) -OutputPath $mdProofPartialNull | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($emptyRunsProofJson) -OutputPath $mdProofEmptyRuns | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($unfixedNoFailProofJson) -OutputPath $mdProofUnfixedNoFail | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($nonDetProofJson) -OutputPath $mdProofNonDet | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($badRunProofJson) -OutputPath $mdProofBadRun | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($passedNeTotalProofJson) -OutputPath $mdProofPassedNeTotal | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($strFalseProofJson) -OutputPath $mdProofStrFalse | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($nullExitProofJson) -OutputPath $mdProofNullExit | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($allPassedFalseProofJson) -OutputPath $mdProofAllPassedFalse | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($validProofJson) -OutputPath $mdProofValid | Out-Null
         & $genReportPath -JunitFiles @($skipXml) -OutputPath $mdSkip | Out-Null
 
         $cEmpty = (Get-Content -LiteralPath $mdEmpty -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
@@ -2200,18 +2237,38 @@ try {
         $cProofPartialEmpty = ($tProofPartialEmpty -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofPartialEmpty -match '> Error: \S+')
         $tProofPartialNull = Get-Content -LiteralPath $mdProofPartialNull -Raw
         $cProofPartialNull = ($tProofPartialNull -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofPartialNull -match '> Error: \S+')
+        $tProofEmptyRuns = Get-Content -LiteralPath $mdProofEmptyRuns -Raw
+        $cProofEmptyRuns = ($tProofEmptyRuns -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofEmptyRuns -match 'fixed\.runs')
+        $tProofUnfixedNoFail = Get-Content -LiteralPath $mdProofUnfixedNoFail -Raw
+        $cProofUnfixedNoFail = ($tProofUnfixedNoFail -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofUnfixedNoFail -match '\(\*\*FAILED\*\*\)')
+        $tProofNonDet = Get-Content -LiteralPath $mdProofNonDet -Raw
+        $cProofNonDet = ($tProofNonDet -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofNonDet -match '\(\*\*FAILED\*\*\)')
+        $tProofBadRun = Get-Content -LiteralPath $mdProofBadRun -Raw
+        $cProofBadRun = ($tProofBadRun -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofBadRun -match '\(\*\*FAILED\*\*\)')
+        $tProofPassedNeTotal = Get-Content -LiteralPath $mdProofPassedNeTotal -Raw
+        $cProofPassedNeTotal = ($tProofPassedNeTotal -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofPassedNeTotal -match '\(\*\*FAILED\*\*\)')
+        $tProofStrFalse = Get-Content -LiteralPath $mdProofStrFalse -Raw
+        $cProofStrFalse = ($tProofStrFalse -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofStrFalse -match '\(\*\*FAILED\*\*\)')
+        $tProofNullExit = Get-Content -LiteralPath $mdProofNullExit -Raw
+        $cProofNullExit = ($tProofNullExit -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofNullExit -match '\(\*\*FAILED\*\*\)')
+        $tProofAllPassedFalse = Get-Content -LiteralPath $mdProofAllPassedFalse -Raw
+        $cProofAllPassedFalse = ($tProofAllPassedFalse -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofAllPassedFalse -match '\(\*\*FAILED\*\*\)')
+        $tProofValid = Get-Content -LiteralPath $mdProofValid -Raw
+        $cProofValid = ($tProofValid -match 'Overall Status\s*\|\s*\*\*PASS\*\*') -and ($tProofValid -match '\(\*\*VERIFIED\*\*\)')
         $skipText = Get-Content -LiteralPath $mdSkip -Raw
         $cSkipDetail = ($skipText -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
             -and ($skipText -match '### \[SKIPPED\] `Skip::testSkippedOne`') `
             -and ($skipText -match 'db missing') `
             -and ($skipText -notmatch '_No failures, errors, or skipped tests\._')
 
-        $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeValidPass -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull -and $cSkipDetail
+        $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeValidPass `
+            -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull `
+            -and $cProofEmptyRuns -and $cProofUnfixedNoFail -and $cProofNonDet -and $cProofBadRun -and $cProofPassedNeTotal -and $cProofStrFalse -and $cProofNullExit -and $cProofAllPassedFalse -and $cProofValid -and $cSkipDetail
         Add-HarnessTestResult `
             -Id 'T23-W9-4' `
-            -Name 'generate-report.ps1 rejects empty suites, bad/partial/empty/null smoke/proof JSON & lists skipped details' `
+            -Name 'generate-report.ps1 rejects empty suites, bad/partial/contradictory smoke/proof JSON & lists skipped details' `
             -Passed $ok `
-            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull), skip=$cSkipDetail"
+            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,validPass=$cProofValid), skip=$cSkipDetail"
     }
     finally {
         Remove-Item -LiteralPath $t23Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -3688,23 +3745,60 @@ catch {
 }
 
 # ---------------------------------------------------------------------------
-# T32 (W14-1): check-env.php validates PHP TLS CA bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE)
+# T32 (W14-1/W15/W16): check-env.php validates PHP TLS CA bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE / SSL_CERT_DIR / default_cert_dir)
 # ---------------------------------------------------------------------------
 try {
     $checkEnvPhp = Join-Path $PSScriptRoot 'check-env.php'
     $prevSslCertFile = [Environment]::GetEnvironmentVariable('SSL_CERT_FILE', 'Process')
+    $prevSslCertDir = [Environment]::GetEnvironmentVariable('SSL_CERT_DIR', 'Process')
     $prevNative32 = $PSNativeCommandUseErrorActionPreference
     try {
         $PSNativeCommandUseErrorActionPreference = $false
         Remove-Item Env:SSL_CERT_FILE -ErrorAction SilentlyContinue
+        Remove-Item Env:SSL_CERT_DIR -ErrorAction SilentlyContinue
 
-        # Case A: Both openssl.cafile and curl.cainfo empty on Windows -> MUST FAIL with cacert.pem remediation
+        # Probe whether this host ships a valid compiled OpenSSL default CA file/dir so Case A is host-agnostic
+        $hostDefaultCaProbeCode = @'
+$hasValid = false;
+if (extension_loaded('openssl') && function_exists('openssl_get_cert_locations')) {
+    $loc = openssl_get_cert_locations();
+    $f = is_string($loc['default_cert_file'] ?? null) ? $loc['default_cert_file'] : '';
+    if ($f !== '' && is_file($f) && is_readable($f) && @filesize($f) > 0) {
+        $raw = (string) @file_get_contents($f);
+        if (preg_match('/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/', $raw, $m) && @openssl_x509_read($m[0]) !== false) {
+            $hasValid = true;
+        }
+    }
+    $d = is_string($loc['default_cert_dir'] ?? null) ? $loc['default_cert_dir'] : '';
+    if (!$hasValid && $d !== '' && is_dir($d) && is_readable($d)) {
+        foreach ((@scandir($d) ?: []) as $e) {
+            if ($e === '.' || $e === '..') continue;
+            $p = $d . DIRECTORY_SEPARATOR . $e;
+            if (is_file($p) && is_readable($p) && @filesize($p) > 0) {
+                $raw = (string) @file_get_contents($p);
+                if (preg_match('/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/', $raw, $m) && @openssl_x509_read($m[0]) !== false) {
+                    $hasValid = true;
+                    break;
+                }
+            }
+        }
+    }
+}
+echo $hasValid ? '1' : '0';
+'@
+        $hostHasDefaultCa = ((@(& $toolchain.PhpBin -r $hostDefaultCaProbeCode 2>$null) -join '').Trim() -eq '1')
+
+        # Case A: Both openssl.cafile and curl.cainfo empty -> FAIL with cacert.pem remediation on hosts without system CA, or PASS with default=/default_dir= on hosts with valid system CA
         $rawMissing = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
         $codeMissing = $LASTEXITCODE
         $objMissing = $rawMissing.Substring($rawMissing.IndexOf('{')) | ConvertFrom-Json
         $caCheckMissing = @($objMissing.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
-        $missingFails = ($codeMissing -ne 0) -and ($null -ne $caCheckMissing) -and ($caCheckMissing.status -eq 'FAIL') `
-            -and ($caCheckMissing.remediation -match 'cacert\.pem') -and ($caCheckMissing.remediation -match 'openssl\.cafile')
+        $missingFails = if ($hostHasDefaultCa) {
+            ($codeMissing -eq 0) -and ($null -ne $caCheckMissing) -and ($caCheckMissing.status -eq 'PASS') -and ($caCheckMissing.value -match 'default(_dir)?=')
+        } else {
+            ($codeMissing -ne 0) -and ($null -ne $caCheckMissing) -and ($caCheckMissing.status -eq 'FAIL') `
+                -and ($caCheckMissing.remediation -match 'cacert\.pem') -and ($caCheckMissing.remediation -match 'openssl\.cafile')
+        }
 
         # Case B: Nonexistent openssl.cafile -> MUST FAIL
         $rawBadOpenSsl = (@(& $toolchain.PhpBin -d 'openssl.cafile=D:/nonexistent-qa-ca-t32/cacert.pem' $checkEnvPhp --json 2>&1) -join "`n").Trim()
@@ -3798,17 +3892,83 @@ exit(1);
             $caCheckGoodEnvCa = @($objGoodEnvCa.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
             $goodEnvCaPasses = ($codeGoodEnvCa -eq 0) -and ($null -ne $caCheckGoodEnvCa) -and ($caCheckGoodEnvCa.status -eq 'PASS') `
                 -and ($caCheckGoodEnvCa.value -match 'SSL_CERT_FILE=')
+
+            # Cases C4 & C5 (W16 Finding 4): CA directory validation (SSL_CERT_DIR / default_cert_dir)
+            # C4: Directory containing only non-PEM README.txt & 0-byte empty.pem MUST FAIL!
+            Remove-Item Env:SSL_CERT_FILE -ErrorAction SilentlyContinue
+            $badCaDir = Join-Path $t32TmpDir 'ca-dir-nonpem'
+            New-Item -ItemType Directory -Path $badCaDir -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $badCaDir 'README.txt'), "not a certificate`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllBytes((Join-Path $badCaDir 'empty.pem'), [byte[]]@())
+            $env:SSL_CERT_DIR = $badCaDir
+            $rawBadCaDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $codeBadCaDir = $LASTEXITCODE
+            $objBadCaDir = $rawBadCaDir.Substring($rawBadCaDir.IndexOf('{')) | ConvertFrom-Json
+            $chkBadCaDir = @($objBadCaDir.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+            $badCaDirFails = ($codeBadCaDir -ne 0) -and ($null -ne $chkBadCaDir) -and ($chkBadCaDir.status -eq 'FAIL') -and ($chkBadCaDir.value -match 'SSL_CERT_DIR=')
+
+            # C4b: Directory containing ONLY a nested subdirectory with a valid PEM MUST FAIL (OpenSSL cert_dir is non-recursive)
+            $subOnlyCaDir = Join-Path $t32TmpDir 'ca-dir-subonly'
+            $nestedSubCaDir = Join-Path $subOnlyCaDir 'nested'
+            New-Item -ItemType Directory -Path $nestedSubCaDir -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $nestedSubCaDir 'nested.pem'), "$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
+            $env:SSL_CERT_DIR = $subOnlyCaDir
+            $rawSubOnlyCaDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $codeSubOnlyCaDir = $LASTEXITCODE
+            $objSubOnlyCaDir = $rawSubOnlyCaDir.Substring($rawSubOnlyCaDir.IndexOf('{')) | ConvertFrom-Json
+            $chkSubOnlyCaDir = @($objSubOnlyCaDir.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+            $subOnlyCaDirFails = ($codeSubOnlyCaDir -ne 0) -and ($null -ne $chkSubOnlyCaDir) -and ($chkSubOnlyCaDir.status -eq 'FAIL')
+
+            # C5: Directory containing a real parseable X.509 PEM certificate MUST PASS!
+            $goodCaDir = Join-Path $t32TmpDir 'ca-dir-valid'
+            $goodCaDir2 = Join-Path $t32TmpDir 'ca-dir-valid-2'
+            New-Item -ItemType Directory -Path $goodCaDir, $goodCaDir2 -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $goodCaDir 'root.pem'), "$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $goodCaDir2 'root2.pem'), "$realCertPem`n", [System.Text.UTF8Encoding]::new($false))
+            $env:SSL_CERT_DIR = $goodCaDir
+            $rawGoodCaDir = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $codeGoodCaDir = $LASTEXITCODE
+            $objGoodCaDir = $rawGoodCaDir.Substring($rawGoodCaDir.IndexOf('{')) | ConvertFrom-Json
+            $chkGoodCaDir = @($objGoodCaDir.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+            $goodCaDirPasses = ($codeGoodCaDir -eq 0) -and ($null -ne $chkGoodCaDir) -and ($chkGoodCaDir.status -eq 'PASS') -and ($chkGoodCaDir.value -match 'SSL_CERT_DIR=')
+
+            # C5b: PATH_SEPARATOR multi-directory SSL_CERT_DIR (both valid -> PASS; mixed valid+invalid -> FAIL)
+            $pathSep32 = [System.IO.Path]::PathSeparator
+            $env:SSL_CERT_DIR = "$goodCaDir$pathSep32$goodCaDir2"
+            $rawMultiGood = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $codeMultiGood = $LASTEXITCODE
+            $objMultiGood = $rawMultiGood.Substring($rawMultiGood.IndexOf('{')) | ConvertFrom-Json
+            $chkMultiGood = @($objMultiGood.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+            $multiGoodDirPasses = ($codeMultiGood -eq 0) -and ($null -ne $chkMultiGood) -and ($chkMultiGood.status -eq 'PASS')
+
+            $env:SSL_CERT_DIR = "$goodCaDir$pathSep32$badCaDir"
+            $rawMultiBad = (@(& $toolchain.PhpBin -d 'openssl.cafile=' -d 'curl.cainfo=' $checkEnvPhp --json 2>&1) -join "`n").Trim()
+            $codeMultiBad = $LASTEXITCODE
+            $objMultiBad = $rawMultiBad.Substring($rawMultiBad.IndexOf('{')) | ConvertFrom-Json
+            $chkMultiBad = @($objMultiBad.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
+            $multiBadDirFails = ($codeMultiBad -ne 0) -and ($null -ne $chkMultiBad) -and ($chkMultiBad.status -eq 'FAIL')
+            Remove-Item Env:SSL_CERT_DIR -ErrorAction SilentlyContinue
+
+            # Verify check-env.php also uses the shared PEM-dir validator for default_cert_dir (not mere non-emptiness)
+            $cePhpSrc32 = Get-Content -LiteralPath $checkEnvPhp -Raw -Encoding UTF8
+            $defaultDirValidatesPem = ($cePhpSrc32 -match '\$validatePemCaBundleDir\(\$defaultCaDir\)') -and ($cePhpSrc32 -notmatch 'count\(array_diff\(\$dirEntries')
         }
         finally {
             Remove-Item -LiteralPath $t32TmpDir -Recurse -Force -ErrorAction SilentlyContinue
         }
 
-        # Restore original SSL_CERT_FILE BEFORE running Case D so hosts configured via SSL_CERT_FILE pass faithfully.
+        # Restore original SSL_CERT_FILE & SSL_CERT_DIR BEFORE running Case D so hosts configured via env pass faithfully.
         if ($null -eq $prevSslCertFile) {
             Remove-Item Env:SSL_CERT_FILE -ErrorAction SilentlyContinue
         }
         else {
             $env:SSL_CERT_FILE = $prevSslCertFile
+        }
+        if ($null -eq $prevSslCertDir) {
+            Remove-Item Env:SSL_CERT_DIR -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:SSL_CERT_DIR = $prevSslCertDir
         }
 
         # Case D: Default local PHP configuration -> MUST PASS
@@ -3818,12 +3978,12 @@ exit(1);
         $caCheckDefault = @($objDefault.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' }) | Select-Object -First 1
         $defaultPasses = ($codeDefault -eq 0) -and ($null -ne $caCheckDefault) -and ($caCheckDefault.status -eq 'PASS')
 
-        $ok = $missingFails -and $badOpenSslFails -and $badCurlFails -and $badEnvCaFails -and $emptyCaFails -and $htmlCaFails -and $corruptPemFails -and $goodEnvCaPasses -and $defaultPasses
+        $ok = $missingFails -and $badOpenSslFails -and $badCurlFails -and $badEnvCaFails -and $emptyCaFails -and $htmlCaFails -and $corruptPemFails -and $goodEnvCaPasses -and $badCaDirFails -and $subOnlyCaDirFails -and $goodCaDirPasses -and $multiGoodDirPasses -and $multiBadDirFails -and $defaultDirValidatesPem -and $defaultPasses
         Add-HarnessTestResult `
             -Id 'T32-W14-1' `
-            -Name 'check-env.php validates PHP TLS CA bundle (missing, broken, 0-byte, non-PEM, corrupt PEM, valid X.509 PEM & default)' `
+            -Name 'check-env.php validates PHP TLS CA bundle (missing, broken, 0-byte, non-PEM, corrupt PEM, non-PEM/sub-only/multi dir, valid X.509 PEM/dir & default)' `
             -Passed $ok `
-            -Detail "missingFails=$missingFails(exit=$codeMissing,st=$(if ($caCheckMissing) { $caCheckMissing.status } else { 'ABSENT' })), badOpenSsl=$badOpenSslFails, badCurl=$badCurlFails, badEnv=$badEnvCaFails, contentReject(empty=$emptyCaFails,html=$htmlCaFails,corruptPem=$corruptPemFails), validX509Env=$goodEnvCaPasses, defaultPasses=$defaultPasses"
+            -Detail "caseA(hostHasDef=$hostHasDefaultCa,ok=$missingFails), badOpenSsl=$badOpenSslFails, badCurl=$badCurlFails, badEnv=$badEnvCaFails, contentReject(empty=$emptyCaFails,html=$htmlCaFails,corruptPem=$corruptPemFails), validX509Env=$goodEnvCaPasses, caDir(badFail=$badCaDirFails,subOnlyFail=$subOnlyCaDirFails,goodPass=$goodCaDirPasses,multiGood=$multiGoodDirPasses,multiBadFail=$multiBadDirFails,defUsesPem=$defaultDirValidatesPem), defaultPasses=$defaultPasses"
     }
     finally {
         if ($null -eq $prevSslCertFile) {
@@ -3831,6 +3991,12 @@ exit(1);
         }
         else {
             $env:SSL_CERT_FILE = $prevSslCertFile
+        }
+        if ($null -eq $prevSslCertDir) {
+            Remove-Item Env:SSL_CERT_DIR -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:SSL_CERT_DIR = $prevSslCertDir
         }
         $PSNativeCommandUseErrorActionPreference = $prevNative32
     }
@@ -3947,6 +4113,155 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T33-W15-1' -Name 'verify-change.ps1 Check-3 discovers & exports branch-only TargetRef integration tests' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T34 (W16-1,2): verify-change.ps1 preserves pre-existing config.php on early failure
+#                & isolates dirty/untracked tests/integration/ files on TargetRef != HEAD
+# ---------------------------------------------------------------------------
+try {
+    $t34Dir = Join-Path $tmpRoot ("qa-harness-t34-" + [guid]::NewGuid().ToString('N'))
+    $fakeRepo34 = Join-Path $t34Dir 'repo'
+    New-Item -ItemType Directory -Path $fakeRepo34 -Force | Out-Null
+    try {
+        $vcPath34 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $cmPath34 = Join-Path $PSScriptRoot 'common.ps1'
+        $pwshExe34 = (Get-Process -Id $PID).Path
+
+        # Part A (W16 Finding 1): Real verify-change.ps1 early failure MUST NOT delete pre-existing tests/integration/config.php
+        New-Item -ItemType Directory -Path (Join-Path $fakeRepo34 'scripts\qa'), (Join-Path $fakeRepo34 'vendor\bin'), (Join-Path $fakeRepo34 'tests\integration\Espo\Record'), (Join-Path $fakeRepo34 'tests\integration\Espo\QaRegression'), (Join-Path $fakeRepo34 'tests\integration\testClasses') -Force | Out-Null
+        Copy-Item -LiteralPath $vcPath34 -Destination (Join-Path $fakeRepo34 'scripts\qa\verify-change.ps1') -Force
+        Copy-Item -LiteralPath $cmPath34 -Destination (Join-Path $fakeRepo34 'scripts\qa\common.ps1') -Force
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'vendor\bin\phpunit'), "<?php // stub`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\Espo\Record\TrackedTest.php'), "<?php // V1`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\Espo\Record\DeletedLocallyTest.php'), "<?php // DEL_LOCALLY_V1`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\testClasses\Helper.php'), "<?php // HELPER_V1`n", [System.Text.UTF8Encoding]::new($false))
+
+        $prevTmpRoot34 = [Environment]::GetEnvironmentVariable('ESPO_QA_TMP_ROOT', 'Process')
+        $prevNative34 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $env:ESPO_QA_TMP_ROOT = (Join-Path $t34Dir 'tmp')
+            $null = & git -C $fakeRepo34 init -q 2>&1
+            $null = & git -C $fakeRepo34 config user.email 'qa@example.test' 2>&1
+            $null = & git -C $fakeRepo34 config user.name 'QA Harness' 2>&1
+            $null = & git -C $fakeRepo34 add -A 2>&1
+            $null = & git -C $fakeRepo34 commit -q -m 'c1' 2>&1
+            $c1Sha = ((& git -C $fakeRepo34 rev-parse HEAD 2>&1) -join '').Trim()
+
+            # Second commit c2 so c1 != HEAD; commit QaTest.php ONLY in c2 so QaRegression/ exemption is truly exercised!
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\Espo\Record\HeadOnlyTest.php'), "<?php // HEAD_ONLY`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\Espo\QaRegression\QaTest.php'), "<?php // QA_HEAD_ONLY`n", [System.Text.UTF8Encoding]::new($false))
+            $null = & git -C $fakeRepo34 add -A 2>&1
+            $null = & git -C $fakeRepo34 commit -q -m 'c2' 2>&1
+
+            # Seed pre-existing developer tests/integration/config.php (untracked)
+            $devConfigPath34 = Join-Path $fakeRepo34 'tests\integration\config.php'
+            $devConfigSentinel = "<?php return ['sentinel' => 'preserve-me-t34'];`n"
+            [System.IO.File]::WriteAllText($devConfigPath34, $devConfigSentinel, [System.Text.UTF8Encoding]::new($false))
+
+            $earlyOut34 = (@(& $pwshExe34 -NoProfile -File (Join-Path $fakeRepo34 'scripts\qa\verify-change.ps1') -BaseRef 'nonexistent-ref-t34' -TargetRef 'HEAD' -PhpBin $toolchain.PhpBin 2>&1) -join "`n")
+            $earlyExit34 = $LASTEXITCODE
+        }
+        finally {
+            if ($null -eq $prevTmpRoot34) {
+                Remove-Item Env:ESPO_QA_TMP_ROOT -ErrorAction SilentlyContinue
+            }
+            else {
+                $env:ESPO_QA_TMP_ROOT = $prevTmpRoot34
+            }
+            $PSNativeCommandUseErrorActionPreference = $prevNative34
+        }
+
+        $earlyHitRefFail34 = ($earlyOut34 -match 'nonexistent-ref-t34')
+        $cfgPreserved34 = (Test-Path -LiteralPath $devConfigPath34 -PathType Leaf) -and ((Get-Content -LiteralPath $devConfigPath34 -Raw -Encoding UTF8) -eq $devConfigSentinel)
+        $partA34Ok = ($earlyExit34 -ne 0) -and $earlyHitRefFail34 -and $cfgPreserved34
+
+        # Part B (W16 Finding 2): Dirty tracked, locally-deleted, staged-new & untracked tests/integration/ files MUST be isolated when TargetRef != HEAD
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\Espo\Record\TrackedTest.php'), "<?php // DIRTY_LOCAL_EDIT`n", [System.Text.UTF8Encoding]::new($false))
+        Remove-Item -LiteralPath (Join-Path $fakeRepo34 'tests\integration\Espo\Record\DeletedLocallyTest.php') -Force
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\testClasses\Helper.php'), "<?php // DIRTY_HELPER_EDIT`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\Espo\Record\HeadOnlyTest.php'), "<?php // DIRTY_HEAD_ONLY`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\Espo\Record\UntrackedScratchTest.php'), "<?php // UNTRACKED_SCRATCH`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\Espo\QaRegression\UntrackedQaScratchTest.php'), "<?php // UNTRACKED_QA`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakeRepo34 'tests\integration\Espo\QaRegression\StagedNewQaTest.php'), "<?php // STAGED_NEW_QA`n", [System.Text.UTF8Encoding]::new($false))
+        $prevNative34b = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $null = & git -C $fakeRepo34 add -- 'tests/integration/Espo/QaRegression/StagedNewQaTest.php' 2>&1
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative34b
+        }
+
+        $fnInvokeGit34 = Get-AstFunctionDefinition -ScriptPath $vcPath34 -FunctionName 'Invoke-VcGit'
+        $fnDirtyAdj34 = Get-AstFunctionDefinition -ScriptPath $vcPath34 -FunctionName 'Get-VcDirtyIntegrationOverlayAdjustments'
+        $fnSelect34 = Get-AstFunctionDefinition -ScriptPath $vcPath34 -FunctionName 'Select-VcCheck3IntegrationFiles'
+        $fnSupport34 = Get-AstFunctionDefinition -ScriptPath $vcPath34 -FunctionName 'Get-VcTargetIntegrationSupportPaths'
+
+        $partB34Ok = $false
+        $partB34Detail = 'Get-VcDirtyIntegrationOverlayAdjustments not found'
+        if ($null -ne $fnInvokeGit34 -and $null -ne $fnDirtyAdj34 -and $null -ne $fnSelect34 -and $null -ne $fnSupport34) {
+            $bRes34 = & {
+                $repoRoot = $fakeRepo34
+                Invoke-Expression $fnInvokeGit34.Extent.Text
+                Invoke-Expression $fnDirtyAdj34.Extent.Text
+                Invoke-Expression $fnSelect34.Extent.Text
+                Invoke-Expression $fnSupport34.Extent.Text
+
+                $targetTreeAll = @(Invoke-VcGit -GitArgs @('ls-tree', '-r', '--name-only', $c1Sha, '--', 'tests/integration/') | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+                $adj = Get-VcDirtyIntegrationOverlayAdjustments -TargetAllIntegrationRelPaths $targetTreeAll
+
+                $impList = @(
+                    (Join-Path $fakeRepo34 'tests\integration\Espo\Record\TrackedTest.php'),
+                    (Join-Path $fakeRepo34 'tests\integration\Espo\Record\DeletedLocallyTest.php'),
+                    (Join-Path $fakeRepo34 'tests\integration\Espo\Record\HeadOnlyTest.php'),
+                    (Join-Path $fakeRepo34 'tests\integration\Espo\Record\UntrackedScratchTest.php'),
+                    (Join-Path $fakeRepo34 'tests\integration\Espo\QaRegression\QaTest.php'),
+                    (Join-Path $fakeRepo34 'tests\integration\Espo\QaRegression\UntrackedQaScratchTest.php'),
+                    (Join-Path $fakeRepo34 'tests\integration\Espo\QaRegression\StagedNewQaTest.php')
+                )
+                $sel = Select-VcCheck3IntegrationFiles `
+                    -ImpactFiles $impList `
+                    -RepoRootPath $fakeRepo34 `
+                    -AlreadyRunRelPaths @() `
+                    -NeedsTargetOverlay $true `
+                    -HeadToTargetModifiedRelPaths @($adj.ForceExportRelPaths) `
+                    -HeadToTargetDeletedRelPaths (@($adj.ForceDeletedRelPaths) + @('tests/integration/Espo/QaRegression/QaTest.php')) `
+                    -ExcludedUntrackedRelPaths @($adj.UntrackedRelPaths)
+
+                $sup = @(Get-VcTargetIntegrationSupportPaths -RelativePaths @($adj.ForceExportRelPaths))
+                return [PSCustomObject]@{
+                    TrackedExported    = ($sel.ExportRelPaths -contains 'tests/integration/Espo/Record/TrackedTest.php') -and ($sel.LocalFiles -notcontains (Join-Path $fakeRepo34 'tests\integration\Espo\Record\TrackedTest.php'))
+                    DeletedLocExported = ($sel.ExportRelPaths -contains 'tests/integration/Espo/Record/DeletedLocallyTest.php') -and ($sel.LocalFiles -notcontains (Join-Path $fakeRepo34 'tests\integration\Espo\Record\DeletedLocallyTest.php'))
+                    HelperExported     = ($sup -contains 'tests/integration/testClasses/Helper.php')
+                    HeadOnlyExcluded   = ($sel.SkippedDeletedRelPaths -contains 'tests/integration/Espo/Record/HeadOnlyTest.php') -and ($sel.LocalFiles -notcontains (Join-Path $fakeRepo34 'tests\integration\Espo\Record\HeadOnlyTest.php'))
+                    UntrackedExcluded  = ($sel.SkippedUntrackedRelPaths -contains 'tests/integration/Espo/Record/UntrackedScratchTest.php') -and ($sel.LocalFiles -notcontains (Join-Path $fakeRepo34 'tests\integration\Espo\Record\UntrackedScratchTest.php')) -and ($sel.ExportRelPaths -notcontains 'tests/integration/Espo/Record/UntrackedScratchTest.php')
+                    UntrackedQaExcl    = ($sel.SkippedUntrackedRelPaths -contains 'tests/integration/Espo/QaRegression/UntrackedQaScratchTest.php') -and ($sel.LocalFiles -notcontains (Join-Path $fakeRepo34 'tests\integration\Espo\QaRegression\UntrackedQaScratchTest.php')) -and ($sel.ExportRelPaths -notcontains 'tests/integration/Espo/QaRegression/UntrackedQaScratchTest.php')
+                    StagedNewQaExcl    = ($sel.SkippedUntrackedRelPaths -contains 'tests/integration/Espo/QaRegression/StagedNewQaTest.php') -and ($sel.LocalFiles -notcontains (Join-Path $fakeRepo34 'tests\integration\Espo\QaRegression\StagedNewQaTest.php')) -and ($sel.ExportRelPaths -notcontains 'tests/integration/Espo/QaRegression/StagedNewQaTest.php')
+                    CommittedQaKept    = ($sel.LocalFiles -contains (Join-Path $fakeRepo34 'tests\integration\Espo\QaRegression\QaTest.php')) -and ($sel.SkippedDeletedRelPaths -notcontains 'tests/integration/Espo/QaRegression/QaTest.php')
+                    ConfigNotFlagged   = ($adj.UntrackedRelPaths -notcontains 'tests/integration/config.php') -and ($adj.ForceExportRelPaths -notcontains 'tests/integration/config.php')
+                }
+            }
+            $vcSrc34 = Get-Content -LiteralPath $vcPath34 -Raw -Encoding UTF8
+            $wired34 = ($vcSrc34 -match 'Get-VcDirtyIntegrationOverlayAdjustments') -and ($vcSrc34 -match '-ExcludedUntrackedRelPaths')
+            $partB34Ok = $bRes34.TrackedExported -and $bRes34.DeletedLocExported -and $bRes34.HelperExported -and $bRes34.HeadOnlyExcluded -and $bRes34.UntrackedExcluded -and $bRes34.UntrackedQaExcl -and $bRes34.StagedNewQaExcl -and $bRes34.CommittedQaKept -and $bRes34.ConfigNotFlagged -and $wired34
+            $partB34Detail = "trackedExp=$($bRes34.TrackedExported), delLocExp=$($bRes34.DeletedLocExported), helperExp=$($bRes34.HelperExported), headOnlyExcl=$($bRes34.HeadOnlyExcluded), untrackedExcl=$($bRes34.UntrackedExcluded), untrackedQaExcl=$($bRes34.UntrackedQaExcl), stagedNewQaExcl=$($bRes34.StagedNewQaExcl), committedQaKept=$($bRes34.CommittedQaKept), cfgIgnored=$($bRes34.ConfigNotFlagged), wired=$wired34"
+        }
+
+        $ok34 = $partA34Ok -and $partB34Ok
+        Add-HarnessTestResult `
+            -Id 'T34-W16-1' `
+            -Name 'verify-change.ps1 preserves pre-existing config.php on early failure & isolates dirty/staged/untracked tests/integration/ on TargetRef != HEAD' `
+            -Passed $ok34 `
+            -Detail "partA(earlyExit=$earlyExit34, refFail=$earlyHitRefFail34, cfgPreserved=$cfgPreserved34); partB($partB34Detail)"
+    }
+    finally {
+        Remove-Item -LiteralPath $t34Dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T34-W16-1' -Name 'verify-change.ps1 preserves pre-existing config.php on early failure & isolates dirty/untracked tests/integration/ on TargetRef != HEAD' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
