@@ -874,12 +874,21 @@ if ($parsedProofEntries.Count -gt 0) {
             $null = $sb.AppendLine('#### Unfixed Version Result (Expected: FAIL)')
             $null = $sb.AppendLine('')
             $u = $proof.unfixed
-            $null = $sb.AppendLine('| Exit Code | Total | Passed | Failed | Errors | Duration (s) | Expectation Met |')
-            $null = $sb.AppendLine('| ---: | ---: | ---: | ---: | ---: | ---: | --- |')
+            $null = $sb.AppendLine('| Exit Code | Total | Passed | Failed | Errors | Skipped | Duration (s) | Expectation Met |')
+            $null = $sb.AppendLine('| ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |')
+            $uSkippedDisp = if (-not $u.PSObject.Properties['skipped'] -or $null -eq $u.skipped) {
+                0
+            }
+            elseif (& $isStrictInt $u.skipped) {
+                $u.skipped
+            }
+            else {
+                Escape-MdCell ([string]$u.skipped)
+            }
             $uDurStr = if (& $isStrictNumber $u.durationSec) { Format-QaSec ([double]$u.durationSec) } else { 'INVALID' }
             $null = $sb.AppendLine(
-                ("| {0} | {1} | {2} | {3} | {4} | {5} | {6} |" -f
-                    $u.exitCode, $u.total, $u.passed, $u.failed, $u.errors, $uDurStr, $(if (& $isStrictTrue $u.actualFailed) { 'YES (Failed as expected)' } else { 'NO' }))
+                ("| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} |" -f
+                    $u.exitCode, $u.total, $u.passed, $u.failed, $u.errors, $uSkippedDisp, $uDurStr, $(if (& $isStrictTrue $u.actualFailed) { 'YES (Failed as expected)' } else { 'NO' }))
             )
             $uExcerpt = if ($u.PSObject.Properties['outputExcerpt']) { [string]$u.outputExcerpt } else { '' }
             if (-not [string]::IsNullOrWhiteSpace($uExcerpt)) {

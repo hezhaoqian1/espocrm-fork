@@ -1722,10 +1722,10 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
                 ->count();
         };
 
-        $countAccessTokens = function () use ($clientId): int {
+        $countAccessTokens = function (?string $forClientId = null) use ($clientId): int {
             return $this->getEntityManager()
                 ->getRDBRepositoryByClass(AccessToken::class)
-                ->where(['clientId' => $clientId])
+                ->where(['clientId' => $forClientId ?? $clientId])
                 ->count();
         };
 
@@ -1749,6 +1749,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $atRepo = $this->getInjectableFactory()->create(AccessTokenRepository::class);
         $token1Entity = $atRepo->getActiveByIdentifier($token1);
         $this->assertNotNull($token1Entity);
+        $token1DbId = $token1Entity->getId();
         $token1Entity->setExpiresAt(DateTime::createNow()->modify('-60 seconds'));
         $this->getEntityManager()->saveEntity($token1Entity);
 
@@ -1863,6 +1864,33 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             'Inactive OAuthClient must not mint any OAuthAccessToken rows at POST /oauth/token.'
         );
 
+        // Inactive OAuthClient MUST also be rejected at POST /oauth/token/revoke with HTTP 401 `invalid_client`
+        // while preserving the target token's status in MariaDB.
+        $inactiveRevokeResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $token2,
+                    'token_type_hint' => 'access_token',
+                    'client_id' => $clientIdentifier,
+                    'client_secret' => $secretValue,
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $inactiveRevokeResp,
+        );
+        $this->assertSame(401, $inactiveRevokeResp->getStatusCode());
+        $this->assertSame('invalid_client', $this->decodeJsonObject((string) $inactiveRevokeResp->getBody())->error ?? null);
+        $token2AfterInactiveRevoke = $this->getInjectableFactory()
+            ->create(AccessTokenRepository::class)
+            ->getActiveByIdentifier($token2);
+        $this->assertNotNull(
+            $token2AfterInactiveRevoke,
+            'Rejected TokenRevoke for an inactive OAuthClient must leave the target access token active in MariaDB.'
+        );
+
         // Re-activate client for OAuthClientSecret, expired code/refresh, AuthorizeComplete, and scoped-admin guards.
         $this->authenticate();
         $reactivatedClient = $this->getEntityManager()->getRDBRepositoryByClass(Client::class)->getById($clientId);
@@ -1962,12 +1990,30 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             ->set(ClientSecret::FIELD_STATUS, ClientSecret::STATUS_ACTIVE);
         $this->getEntityManager()->saveEntity($secretEntity);
 
-        // 2e. Expired OAuthAuthorizationCode & OAuthRefreshToken (`expiresAt = -60s` + real OAuthServerControl job)
-        // MUST transition Active -> Expired in MariaDB and fail POST /oauth/token with HTTP 400 `invalid_grant`.
+        // 2e. Real OAuthServerControl::run() job MUST transition ALL 4 expired entity types (`ClientSecret`,
+        // `AccessToken`, `AuthorizationCode`, `RefreshToken`) from Active -> Expired in MariaDB (while leaving
+        // unexpired active secrets/tokens untouched), and expired codes/refresh tokens MUST fail POST /oauth/token
+        // with HTTP 400 `invalid_grant`.
         $expCodeBundle = $issueAuthCode('qa-guard-exp-auth-code');
         $expRefreshPair = $mintTokenPair('qa-guard-exp-refresh-token');
 
         $this->authenticate();
+        $clientForJob = $this->getEntityManager()->getRDBRepositoryByClass(Client::class)->getById($clientId);
+        $this->assertInstanceOf(Client::class, $clientForJob);
+        $expSecretForJob = $this->getEntityManager()->getRDBRepositoryByClass(ClientSecret::class)->getNew();
+        $expSecretForJob
+            ->setClient($clientForJob)
+            ->setExpirationDate(Date::createToday());
+        $this->getEntityManager()->saveEntity($expSecretForJob);
+        $expSecretForJobId = $expSecretForJob->getId();
+        $this->assertTrue($expSecretForJob->isActive(), 'Pre-check: newly seeded today-expiring secret starts Active.');
+
+        $token1BeforeJob = $this->getEntityManager()
+            ->getRDBRepositoryByClass(AccessToken::class)
+            ->getById($token1DbId);
+        $this->assertInstanceOf(AccessToken::class, $token1BeforeJob);
+        $this->assertTrue($token1BeforeJob->isActive(), 'Pre-check: backdated $token1 starts Active before OAuthServerControl::run().');
+
         $oauthCrypt = $this->getInjectableFactory()->create(Crypt::class);
         $decodedCodePayload = Json::decode($oauthCrypt->decrypt($expCodeBundle['code']), true);
         $this->assertIsArray($decodedCodePayload);
@@ -1993,6 +2039,24 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->getEntityManager()->saveEntity($expRefreshEntity);
 
         $this->getInjectableFactory()->create(OAuthServerControl::class)->run();
+
+        $reloadedExpSecret = $this->getEntityManager()
+            ->getRDBRepositoryByClass(ClientSecret::class)
+            ->getById($expSecretForJobId);
+        $this->assertInstanceOf(ClientSecret::class, $reloadedExpSecret);
+        $this->assertTrue($reloadedExpSecret->isExpired(), 'OAuthServerControl must transition expired ClientSecret to Expired.');
+
+        $reloadedActiveSecret = $this->getEntityManager()
+            ->getRDBRepositoryByClass(ClientSecret::class)
+            ->getById($secretId);
+        $this->assertInstanceOf(ClientSecret::class, $reloadedActiveSecret);
+        $this->assertTrue($reloadedActiveSecret->isActive(), 'Positive control: future-expiring ClientSecret must stay Active.');
+
+        $reloadedExpAccess = $this->getEntityManager()
+            ->getRDBRepositoryByClass(AccessToken::class)
+            ->getById($token1DbId);
+        $this->assertInstanceOf(AccessToken::class, $reloadedExpAccess);
+        $this->assertTrue($reloadedExpAccess->isExpired(), 'OAuthServerControl must transition expired AccessToken to Expired.');
 
         $reloadedExpAuthCode = $this->getEntityManager()
             ->getRDBRepositoryByClass(AuthorizationCode::class)
@@ -2212,6 +2276,358 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
                     ->read($scopedDeniedContactId, ReadParams::create());
             },
             'OAuth [Account]-scoped admin must be denied Contact read with Forbidden (403).'
+        );
+
+        // 6. ClientType::Public (secretless PKCE): mandatory code_challenge, secretless token exchange + Bearer auth
+        // + secretless refresh_token rotation, bogus client_secret rejection (401 invalid_client), and secretless revoke.
+        $this->auth(null);
+        $this->authenticate();
+        $publicClient = $this->getEntityManager()->getRDBRepositoryByClass(Client::class)->getNew();
+        $publicClient
+            ->setName('QA OAuth2 Public PKCE Client')
+            ->setScopes([Account::ENTITY_TYPE])
+            ->setClientType(ClientType::Public)
+            ->setRedirectUris([self::OAUTH_REDIRECT_URI])
+            ->setActive();
+        $this->getEntityManager()->saveEntity($publicClient);
+        $publicClientIdentifier = $publicClient->getIdentifier();
+        $this->assertIsString($publicClientIdentifier);
+
+        // 6a. Public client omitting code_challenge at GET /oauth/authorize MUST be rejected with 0 session entries.
+        $session->clearAll();
+        $this->reCreateApplication(reuse: true, noUser: true, binding: $bindSession);
+        $pubNoPkceResp = $this->createResponse();
+        $this->getInjectableFactory()->create(Authorize::class)->run(
+            $this->createRequest(
+                method: Method::GET,
+                queryParams: [
+                    'response_type' => 'code',
+                    'client_id' => $publicClientIdentifier,
+                    'redirect_uri' => self::OAUTH_REDIRECT_URI,
+                    'scope' => Account::ENTITY_TYPE,
+                    'state' => 'qa-pub-no-pkce',
+                ],
+                resourcePath: '/oauth/authorize',
+            ),
+            $pubNoPkceResp,
+        );
+        $this->assertSame(400, $pubNoPkceResp->getStatusCode());
+        $pubNoPkceBody = $this->decodeJsonObject((string) $pubNoPkceResp->getBody());
+        $this->assertSame('invalid_request', $pubNoPkceBody->error ?? null);
+        $this->assertStringContainsStringIgnoringCase('code challenge', (string) ($pubNoPkceBody->hint ?? $pubNoPkceBody->error_description ?? ''));
+        $this->assertSame(0, $session->countKeys());
+
+        // 6b. Public client secretless PKCE Authorize -> AuthorizeComplete -> POST /oauth/token (NO client_secret).
+        $pubVerifier = PkceUtil::generateCodeVerifier();
+        $this->reCreateApplication(reuse: true, noUser: true, binding: $bindSession);
+        $pubAuthResp = $this->createResponse();
+        $this->getInjectableFactory()->create(Authorize::class)->run(
+            $this->createRequest(
+                method: Method::GET,
+                queryParams: [
+                    'response_type' => 'code',
+                    'client_id' => $publicClientIdentifier,
+                    'redirect_uri' => self::OAUTH_REDIRECT_URI,
+                    'scope' => Account::ENTITY_TYPE,
+                    'code_challenge' => PkceUtil::hashAndEncodeCodeVerifier($pubVerifier),
+                    'code_challenge_method' => 'S256',
+                    'state' => 'qa-pub-pkce-ok',
+                ],
+                resourcePath: '/oauth/authorize',
+            ),
+            $pubAuthResp,
+        );
+        $this->assertSame(200, $pubAuthResp->getStatusCode());
+
+        $this->auth('qa-oauth-guard-user');
+        $this->reCreateApplication(reuse: true, binding: $bindSession);
+        $pubCompleteResp = $this->createResponse();
+        $this->getInjectableFactory()->create(AuthorizeComplete::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'clientId' => $publicClientIdentifier,
+                    'approved' => 'true',
+                    'scopes' => Account::ENTITY_TYPE,
+                ]),
+                resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+            ),
+            $pubCompleteResp,
+        );
+        $this->assertSame(302, $pubCompleteResp->getStatusCode());
+        $pubLoc = $pubCompleteResp->getHeader('Location');
+        $this->assertIsString($pubLoc);
+        parse_str((string) parse_url($pubLoc, PHP_URL_QUERY), $pubQuery);
+        $pubCode = $pubQuery['code'] ?? null;
+        $this->assertIsString($pubCode);
+        $this->assertNotSame('', $pubCode);
+
+        $this->auth(null);
+        $this->reCreateApplication(reuse: true, noUser: true);
+
+        // 6c. Public client omitting or supplying a wrong PKCE code_verifier at POST /oauth/token MUST fail with
+        // 400 `invalid_request` / `invalid_grant` and mint 0 tokens for $publicClient (PKCE is the Public client's
+        // redemption guard).
+        $publicClientDbId = $publicClient->getId();
+        $this->assertSame(0, $countAccessTokens($publicClientDbId));
+        $pubMissingVerifierResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'code' => $pubCode,
+            'client_id' => $publicClientIdentifier,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+        ]);
+        $this->assertSame(400, $pubMissingVerifierResp->getStatusCode());
+        $this->assertSame('invalid_request', $this->decodeJsonObject((string) $pubMissingVerifierResp->getBody())->error ?? null);
+
+        $pubWrongVerifierResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'code' => $pubCode,
+            'client_id' => $publicClientIdentifier,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code_verifier' => PkceUtil::generateCodeVerifier(),
+        ]);
+        $this->assertSame(400, $pubWrongVerifierResp->getStatusCode());
+        $this->assertSame('invalid_grant', $this->decodeJsonObject((string) $pubWrongVerifierResp->getBody())->error ?? null);
+        $this->assertSame(
+            0,
+            $countAccessTokens($publicClientDbId),
+            'Public client missing or wrong PKCE code_verifier must mint 0 OAuthAccessToken rows for $publicClient.'
+        );
+
+        // 6d. Public client omitting client_secret succeeds (200), authenticates via Bearer, and rotates refresh_token secretlessly.
+        $pubTokenResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'code' => $pubCode,
+            'client_id' => $publicClientIdentifier,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code_verifier' => $pubVerifier,
+        ]);
+        $this->assertSame(200, $pubTokenResp->getStatusCode());
+        $pubTokenBody = $this->decodeJsonObject((string) $pubTokenResp->getBody());
+        $pubAccessToken = $pubTokenBody->access_token ?? null;
+        $pubRefreshToken = $pubTokenBody->refresh_token ?? null;
+        $this->assertIsString($pubAccessToken);
+        $this->assertNotSame('', $pubAccessToken);
+        $this->assertIsString($pubRefreshToken);
+        $this->assertNotSame('', $pubRefreshToken);
+        $this->assertSame(1, $countAccessTokens($publicClientDbId));
+
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $pubBearerResp = $this->createResponse();
+        $pubBearerRes = $this->buildApiAuth()->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $pubAccessToken],
+            ),
+            $pubBearerResp,
+        );
+        $this->assertTrue($pubBearerRes->isResolved(), 'Public PKCE access token must authenticate via Bearer.');
+
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $pubRefreshResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $pubRefreshToken,
+            'client_id' => $publicClientIdentifier,
+        ]);
+        $this->assertSame(200, $pubRefreshResp->getStatusCode());
+        $pubRefreshBody = $this->decodeJsonObject((string) $pubRefreshResp->getBody());
+        $pubRotatedAccess = $pubRefreshBody->access_token ?? null;
+        $this->assertIsString($pubRotatedAccess);
+        $this->assertNotSame('', $pubRotatedAccess);
+        $this->assertSame(2, $countAccessTokens($publicClientDbId));
+
+        // 6e. Public client bogus client_secret on TokenRevoke -> 401 `invalid_client` (leaves token active);
+        // secretless TokenRevoke -> 200 and persists revoked in MariaDB.
+        $pubBogusRevokeResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $pubRotatedAccess,
+                    'token_type_hint' => 'access_token',
+                    'client_id' => $publicClientIdentifier,
+                    'client_secret' => 'qa-bogus-public-secret',
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $pubBogusRevokeResp,
+        );
+        $this->assertSame(401, $pubBogusRevokeResp->getStatusCode());
+        $this->assertSame('invalid_client', $this->decodeJsonObject((string) $pubBogusRevokeResp->getBody())->error ?? null);
+        $this->assertNotNull(
+            $this->getInjectableFactory()->create(AccessTokenRepository::class)->getActiveByIdentifier($pubRotatedAccess)
+        );
+
+        $pubSecretlessRevokeResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $pubRotatedAccess,
+                    'token_type_hint' => 'access_token',
+                    'client_id' => $publicClientIdentifier,
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $pubSecretlessRevokeResp,
+        );
+        $this->assertSame(200, $pubSecretlessRevokeResp->getStatusCode());
+        $revokedPubAccess = $this->getInjectableFactory()
+            ->create(AccessTokenRepository::class)
+            ->getByIdentifier($pubRotatedAccess);
+        $this->assertNotNull($revokedPubAccess);
+        $this->assertTrue($revokedPubAccess->isRevoked(), 'Secretless TokenRevoke for Public client must revoke its own token.');
+
+        // 7. Confidential client omitted or empty client_secret MUST fail closed on BOTH
+        // POST /oauth/token (400 `invalid_request` from League AbstractGrant::validateClient) AND
+        // POST /oauth/token/revoke (401 `invalid_client` from ClientValidator::validate).
+        $omitSecretCode = $issueAuthCode('qa-guard-omit-secret');
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $accessCountBeforeOmitSecret = $countAccessTokens();
+
+        $omittedSecretTokenResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'code' => $omitSecretCode['code'],
+            'client_id' => $clientIdentifier,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code_verifier' => $omitSecretCode['verifier'],
+        ]);
+        $this->assertSame(400, $omittedSecretTokenResp->getStatusCode());
+        $this->assertSame('invalid_request', $this->decodeJsonObject((string) $omittedSecretTokenResp->getBody())->error ?? null);
+
+        $emptySecretTokenResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $refresh2,
+            'client_id' => $clientIdentifier,
+            'client_secret' => '',
+        ]);
+        $this->assertSame(400, $emptySecretTokenResp->getStatusCode());
+        $this->assertSame('invalid_request', $this->decodeJsonObject((string) $emptySecretTokenResp->getBody())->error ?? null);
+        $this->assertSame($accessCountBeforeOmitSecret, $countAccessTokens());
+
+        $omittedSecretRevokeResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $token2,
+                    'token_type_hint' => 'access_token',
+                    'client_id' => $clientIdentifier,
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $omittedSecretRevokeResp,
+        );
+        $this->assertSame(401, $omittedSecretRevokeResp->getStatusCode());
+        $this->assertSame('invalid_client', $this->decodeJsonObject((string) $omittedSecretRevokeResp->getBody())->error ?? null);
+
+        $emptySecretRevokeResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $token2,
+                    'token_type_hint' => 'access_token',
+                    'client_id' => $clientIdentifier,
+                    'client_secret' => '',
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $emptySecretRevokeResp,
+        );
+        $this->assertSame(401, $emptySecretRevokeResp->getStatusCode());
+        $this->assertSame('invalid_client', $this->decodeJsonObject((string) $emptySecretRevokeResp->getBody())->error ?? null);
+        $this->assertNotNull(
+            $this->getInjectableFactory()->create(AccessTokenRepository::class)->getActiveByIdentifier($token2),
+            'Omitted/empty secret TokenRevoke on Confidential client must leave target token active.'
+        );
+
+        // 8. Cross-client authorization_code (HTTP 400 `invalid_request`) & refresh_token (HTTP 400 `invalid_grant`)
+        // theft at POST /oauth/token MUST mint 0 tokens for BOTH Client B and Client A and leave Client A's
+        // authorization_code and refresh_token active in MariaDB.
+        $this->authenticate();
+        $crossClientB = $this->getEntityManager()->getRDBRepositoryByClass(Client::class)->getNew();
+        $crossClientB
+            ->setName('QA Cross-Client Token Theft Guard')
+            ->setScopes([Account::ENTITY_TYPE])
+            ->setClientType(ClientType::Confidential)
+            ->setRedirectUris([self::OAUTH_REDIRECT_URI])
+            ->setActive();
+        $this->getEntityManager()->saveEntity($crossClientB);
+        $crossClientBDbId = $crossClientB->getId();
+        $crossClientBId = $crossClientB->getIdentifier();
+        $this->assertIsString($crossClientBId);
+
+        $crossSecretB = $this->getEntityManager()->getRDBRepositoryByClass(ClientSecret::class)->getNew();
+        $crossSecretB
+            ->setClient($crossClientB)
+            ->setExpirationDate(Date::createToday()->addYears(1));
+        $this->getEntityManager()->saveEntity($crossSecretB);
+        $crossSecretBVal = $crossSecretB->getValue();
+        $this->assertNotSame('', $crossSecretBVal);
+
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $accessCountBeforeCrossToken = $countAccessTokens($clientId);
+        $this->assertSame(0, $countAccessTokens($crossClientBDbId));
+
+        $crossCodeResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'authorization_code',
+            'code' => $omitSecretCode['code'],
+            'client_id' => $crossClientBId,
+            'client_secret' => $crossSecretBVal,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+            'code_verifier' => $omitSecretCode['verifier'],
+        ]);
+        $this->assertSame(400, $crossCodeResp->getStatusCode());
+        $crossCodeBody = $this->decodeJsonObject((string) $crossCodeResp->getBody());
+        $this->assertSame('invalid_request', $crossCodeBody->error ?? null);
+        $this->assertSame('Authorization code was not issued to this client', $crossCodeBody->hint ?? null);
+
+        $crossRefreshResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $refresh2,
+            'client_id' => $crossClientBId,
+            'client_secret' => $crossSecretBVal,
+        ]);
+        $this->assertSame(400, $crossRefreshResp->getStatusCode());
+        $crossRefreshBody = $this->decodeJsonObject((string) $crossRefreshResp->getBody());
+        $this->assertSame('invalid_grant', $crossRefreshBody->error ?? null);
+        $this->assertSame('Token is not linked to client', $crossRefreshBody->hint ?? null);
+        $this->assertSame(
+            0,
+            $countAccessTokens($crossClientBDbId),
+            'Cross-client authorization_code / refresh_token theft at POST /oauth/token must mint 0 tokens for Client B.'
+        );
+        $this->assertSame(
+            $accessCountBeforeCrossToken,
+            $countAccessTokens($clientId),
+            'Cross-client authorization_code / refresh_token theft at POST /oauth/token must mint 0 tokens for Client A.'
+        );
+
+        $decodedOmitSecretCode = Json::decode(
+            $this->getInjectableFactory()->create(Crypt::class)->decrypt($omitSecretCode['code']),
+            true
+        );
+        $this->assertIsArray($decodedOmitSecretCode);
+        $omitSecretCodeId = $decodedOmitSecretCode['auth_code_id'] ?? null;
+        $this->assertIsString($omitSecretCodeId);
+        $this->assertNotSame('', $omitSecretCodeId);
+        $this->assertNotNull(
+            $this->getInjectableFactory()->create(AuthorizationCodeRepository::class)->getActiveByIdentifier($omitSecretCodeId),
+            'Failed cross-client authorization_code theft must leave Client A authorization_code active in MariaDB.'
+        );
+
+        $refresh2Id = $this->getInjectableFactory()
+            ->create(RefreshTokenDataExtractor::class)
+            ->extractIdentifier($refresh2);
+        $this->assertNotNull(
+            $this->getInjectableFactory()->create(RefreshTokenRepository::class)->getActiveByIdentifier($refresh2Id),
+            'Failed cross-client refresh_token theft must leave Client A refresh_token active in MariaDB.'
         );
     }
 

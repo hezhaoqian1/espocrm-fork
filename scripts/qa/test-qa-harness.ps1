@@ -2625,9 +2625,13 @@ try {
         $tProofAllowErrValid = Get-Content -LiteralPath $mdProofAllowErrValid -Raw
         $cProofAllowErrValid = ($tProofAllowErrValid -match 'Overall Status\s*\|\s*\*\*PASS\*\*') -and ($tProofAllowErrValid -match '\(\*\*VERIFIED\*\*\)')
         $tProofUnfixedSkipped = Get-Content -LiteralPath $mdProofUnfixedSkipped -Raw
-        $cProofUnfixedSkipped = ($tProofUnfixedSkipped -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofUnfixedSkipped -match '\(\*\*FAILED\*\*\)')
+        $cProofUnfixedSkipped = ($tProofUnfixedSkipped -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
+            -and ($tProofUnfixedSkipped -match '\(\*\*FAILED\*\*\)') `
+            -and ($tProofUnfixedSkipped -match '(?s)Unfixed Version Result.*?\|\s*Errors\s*\|\s*Skipped\s*\|\s*Duration.*?\|\s*1\s*\|\s*2\s*\|\s*0\s*\|\s*1\s*\|\s*0\s*\|\s*1\s*\|.*?Fixed Version')
         $tProofValid = Get-Content -LiteralPath $mdProofValid -Raw
-        $cProofValid = ($tProofValid -match 'Overall Status\s*\|\s*\*\*PASS\*\*') -and ($tProofValid -match '\(\*\*VERIFIED\*\*\)')
+        $cProofValid = ($tProofValid -match 'Overall Status\s*\|\s*\*\*PASS\*\*') `
+            -and ($tProofValid -match '\(\*\*VERIFIED\*\*\)') `
+            -and ($tProofValid -match '(?s)Unfixed Version Result.*?\|\s*Errors\s*\|\s*Skipped\s*\|\s*Duration.*?\|\s*1\s*\|\s*1\s*\|\s*0\s*\|\s*1\s*\|\s*0\s*\|\s*0\s*\|.*?Fixed Version')
         $skipText = Get-Content -LiteralPath $mdSkip -Raw
         $cSkipDetail = ($skipText -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
             -and ($skipText -match '### \[SKIPPED\] `Skip::testSkippedOne`') `
@@ -5272,6 +5276,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
         -and ($qaDoc36 -match 'session_unset') -and ($qaDoc36 -match 'session_cache_limiter') -and ($qaDoc36 -match 'session_cache_expire') `
         -and ($winDoc36 -match 'session_unset') -and ($winDoc36 -match 'session_cache_limiter') -and ($winDoc36 -match 'session_cache_expire') `
         -and ($qaDoc36 -match 'espocrm-qa-install-smoke\[-<HttpPort>\]-p<PID>-<runId>') `
+        -and ($winDoc36 -match 'espocrm-qa-install-smoke\[-<HttpPort>\]-p<PID>-<runId>') `
         -and ($winDoc36 -match '--bootstrap')
     $docsContractOk36 = $docsNoStalePriv36 -and $docsNoStaleCfgBackup36 -and $docsHarnessCountOk36 -and $docsExt27AndSession36 -and $docsIniAndDbParity36
 
@@ -5373,9 +5378,13 @@ $extractFn = static function (string $code, string $fnName): string {
 };
 $authCode = $strip($argv[1]);
 $vlbCode = $strip($argv[2]);
+$bug27Fn = $extractFn($vlbCode, 'runBug27PasswordChangeLeavesOAuthTokensActive');
 $bug49Fn = $extractFn($vlbCode, 'runBug49ExternalAccountIntegrationAclAndTokenTheft');
 $bug50Fn = $extractFn($vlbCode, 'runBug50DashboardTemplateScopedAdminAclBypass');
 $reproIssueAuthCodeFn = $extractFn($vlbCode, 'reproIssueOAuthAuthCode');
+$reproCallOAuthTokenFn = $extractFn($vlbCode, 'reproCallOAuthToken');
+$reproBootBearerFn = $extractFn($vlbCode, 'reproBootBearerOAuthApp');
+$reproTryBearerFn = $extractFn($vlbCode, 'reproTryBearerOAuthLogin');
 $uploadFn = $extractFn($authCode, 'testChunkedAttachmentUploadAssemblyIntegrityAndRejectionBoundaries');
 $oauthFn = $extractFn($authCode, 'testOAuth2PkceEnforcementCodeReplayScopedAclAndTokenRevocation');
 $oauthGuardFn = $extractFn($authCode, 'testOAuth2ExpiryClientDeactivationAndAuthorizeCompleteUserGuards');
@@ -5428,6 +5437,33 @@ $w25OAuthGuardBoundaries = str_contains($oauthGuardFn, 'Date::createToday()')
 $w25DocFileRelatedType = (bool) preg_match('/[\'"]relatedType[\'"]\s*=>\s*Document::ENTITY_TYPE/', $dataPrivacyFn)
     && !(bool) preg_match('/[\'"]parentType[\'"]\s*=>\s*Document::ENTITY_TYPE/', $dataPrivacyFn);
 
+// W27-4,5,7,8b: Real OAuth EntryPoints\Token + AuthBuilderFactory Bearer dispatch (no withMethod('OAuth')),
+// BUG-27 pre-change auth codes on Paths B & C, OAuthServerControl all-4-entity expiration (incl. ClientSecret & AccessToken),
+// ClientType::Public secretless PKCE + bogus secret + Confidential omitted/empty secret + cross-client /oauth/token + inactive client /oauth/token/revoke.
+$w27VlbRealOAuth = str_contains($reproCallOAuthTokenFn, 'OAuthTokenEntryPoint::class')
+    && str_contains($reproCallOAuthTokenFn, 'new Application($applicationParams)')
+    && str_contains($reproCallOAuthTokenFn, 'setupSystemUser()')
+    && !str_contains($reproCallOAuthTokenFn, 'OAuthAuthorizationService')
+    && str_contains($reproBootBearerFn, 'AuthBuilderFactory::class')
+    && str_contains($reproBootBearerFn, '->process(')
+    && !str_contains($reproBootBearerFn, "withMethod('OAuth')")
+    && str_contains($reproTryBearerFn, 'AuthBuilderFactory::class')
+    && str_contains($reproTryBearerFn, '->process(')
+    && !str_contains($reproTryBearerFn, "withMethod('OAuth')");
+$w27Bug27AllPreCodes = str_contains($bug27Fn, '$selfPreCodeStillWorks')
+    && str_contains($bug27Fn, '$adminPreCodeStillWorks')
+    && str_contains($bug27Fn, '$genPreCodeStillWorks');
+$w27OAuthControlAll4 = str_contains($oauthGuardFn, '$reloadedExpSecret->isExpired()')
+    && str_contains($oauthGuardFn, '$reloadedExpAccess->isExpired()')
+    && str_contains($oauthGuardFn, '$reloadedExpAuthCode->isExpired()')
+    && str_contains($oauthGuardFn, '$reloadedExpRefresh->isExpired()');
+$w27OAuthBoundaries = str_contains($oauthGuardFn, 'ClientType::Public')
+    && str_contains($oauthGuardFn, '$inactiveRevokeResp')
+    && str_contains($oauthGuardFn, '$crossCodeResp')
+    && str_contains($oauthGuardFn, '$crossRefreshResp')
+    && str_contains($oauthGuardFn, '$omittedSecretTokenResp')
+    && str_contains($oauthGuardFn, '$emptySecretRevokeResp');
+
 $badReqHits = preg_match_all('/catch\s*\(\s*Forbidden\s*\|\s*BadRequest\s*\)|instanceof\s+BadRequest\b/', $bug49Fn);
 $f1CatchesBadRequest = $badReqHits >= 3;
 $c2Pos = strpos($bug49Fn, '$attackerErasor->erase(ExternalAccount::ENTITY_TYPE');
@@ -5452,6 +5488,10 @@ echo json_encode([
     'w25VlbNoDirectCompleteAuth' => $w25VlbNoDirectCompleteAuth,
     'w25OAuthGuardBoundaries' => $w25OAuthGuardBoundaries,
     'w25DocFileRelatedType' => $w25DocFileRelatedType,
+    'w27VlbRealOAuth' => $w27VlbRealOAuth,
+    'w27Bug27AllPreCodes' => $w27Bug27AllPreCodes,
+    'w27OAuthControlAll4' => $w27OAuthControlAll4,
+    'w27OAuthBoundaries' => $w27OAuthBoundaries,
     'f1CatchesBadRequest' => $f1CatchesBadRequest,
     'f1C2BeforeA1' => $f1C2BeforeA1,
     'f4HasTeamDeploy' => $f4HasTeamDeploy,
@@ -5468,17 +5508,19 @@ echo json_encode([
         -and [bool]$ast37.w21ConsentDeny -and [bool]$ast37.w21ValidAccessRevoke -and [bool]$ast37.w21AdminDeployTeamAppend `
         -and [bool]$ast37.w25Bug50NoSetScopes -and [bool]$ast37.w25VlbNoDirectCompleteAuth `
         -and [bool]$ast37.w25OAuthGuardBoundaries -and [bool]$ast37.w25DocFileRelatedType `
+        -and [bool]$ast37.w27VlbRealOAuth -and [bool]$ast37.w27Bug27AllPreCodes `
+        -and [bool]$ast37.w27OAuthControlAll4 -and [bool]$ast37.w27OAuthBoundaries `
         -and [bool]$ast37.f1CatchesBadRequest -and [bool]$ast37.f1C2BeforeA1 `
         -and [bool]$ast37.f4HasTeamDeploy
 
     Add-HarnessTestResult `
         -Id 'T37-W20-1' `
-        -Name 'Wave-20/21/25 AST impact mapping/parity, #[NoTransaction] disk unlink, real OAuth2/resetDashboard/deployToTeam & BUG-49/50 guards' `
+        -Name 'Wave-20/21/25/27 AST impact mapping/parity, #[NoTransaction] disk unlink, real OAuth2/resetDashboard/deployToTeam & BUG-27/49/50 guards' `
         -Passed $ok37 `
-        -Detail "qaRegAstParity=$qaRegParityOk37(unmapped=[$($unmappedQaReg37 -join ',')]), f2Impact=$f2ImpactOk37(miss=[$($f2Missing37 -join ';')]), w21(noTx=$($ast37.w21UploadNoTx),diskUnlink=$($ast37.w21SpoofDiskUnlink),resetDashNoIf=$($ast37.w21ResetDashNoSilentIf),resetDashDb=$($ast37.w21ResetDashDbCheck),consentDeny=$($ast37.w21ConsentDeny),accRevoke=$($ast37.w21ValidAccessRevoke),teamAppend=$($ast37.w21AdminDeployTeamAppend)), w25(bug50OAuth=$($ast37.w25Bug50NoSetScopes),vlbAuthEp=$($ast37.w25VlbNoDirectCompleteAuth),oauthGuards=$($ast37.w25OAuthGuardBoundaries),docRelType=$($ast37.w25DocFileRelatedType)), f3(authEp=$($ast37.f3UsesAuthorize),noShortcut=$($ast37.f3NoDirectAuthSrvShortcut),refreshRevoke=$($ast37.f3RefreshAndRevoke)), f8NoFinfoSkip=$($ast37.f8NoSilentFinfoSkip), f1(badReq=$($ast37.f1CatchesBadRequest),c2BeforeA1=$($ast37.f1C2BeforeA1)), f4TeamDeploy=$($ast37.f4HasTeamDeploy)"
+        -Detail "qaRegAstParity=$qaRegParityOk37(unmapped=[$($unmappedQaReg37 -join ',')]), f2Impact=$f2ImpactOk37(miss=[$($f2Missing37 -join ';')]), w21(noTx=$($ast37.w21UploadNoTx),diskUnlink=$($ast37.w21SpoofDiskUnlink),resetDashNoIf=$($ast37.w21ResetDashNoSilentIf),resetDashDb=$($ast37.w21ResetDashDbCheck),consentDeny=$($ast37.w21ConsentDeny),accRevoke=$($ast37.w21ValidAccessRevoke),teamAppend=$($ast37.w21AdminDeployTeamAppend)), w25(bug50OAuth=$($ast37.w25Bug50NoSetScopes),vlbAuthEp=$($ast37.w25VlbNoDirectCompleteAuth),oauthGuards=$($ast37.w25OAuthGuardBoundaries),docRelType=$($ast37.w25DocFileRelatedType)), w27(vlbRealOAuth=$($ast37.w27VlbRealOAuth),bug27PreCodes=$($ast37.w27Bug27AllPreCodes),oauthCtrl4=$($ast37.w27OAuthControlAll4),oauthBounds=$($ast37.w27OAuthBoundaries)), f3(authEp=$($ast37.f3UsesAuthorize),noShortcut=$($ast37.f3NoDirectAuthSrvShortcut),refreshRevoke=$($ast37.f3RefreshAndRevoke)), f8NoFinfoSkip=$($ast37.f8NoSilentFinfoSkip), f1(badReq=$($ast37.f1CatchesBadRequest),c2BeforeA1=$($ast37.f1C2BeforeA1)), f4TeamDeploy=$($ast37.f4HasTeamDeploy)"
 }
 catch {
-    Add-HarnessTestResult -Id 'T37-W20-1' -Name 'Wave-20/21/25 AST impact mapping/parity, #[NoTransaction] disk unlink, real OAuth2/resetDashboard/deployToTeam & BUG-49/50 guards' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T37-W20-1' -Name 'Wave-20/21/25/27 AST impact mapping/parity, #[NoTransaction] disk unlink, real OAuth2/resetDashboard/deployToTeam & BUG-27/49/50 guards' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------

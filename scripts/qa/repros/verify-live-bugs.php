@@ -45,10 +45,12 @@ use Espo\Core\AclManager;
 use Espo\Core\Action\Actions\Merge\Merger;
 use Espo\Core\Action\Params as ActionParams;
 use Espo\Core\Action\Service as ActionService;
+use Espo\Core\Api\AuthBuilderFactory;
 use Espo\Core\Api\RequestWrapper;
 use Espo\Core\Api\ResponseWrapper;
 use Espo\Core\Application;
 use Espo\Core\Application\ApplicationParams;
+use Espo\Core\ApplicationState;
 use Espo\Core\Authentication\Authentication;
 use Espo\Core\Authentication\AuthenticationData;
 use Espo\Core\Authentication\HeaderKey;
@@ -216,7 +218,6 @@ use Espo\Tools\Import\Result as ImportResult;
 use Espo\Tools\Import\Service as ImportService;
 use Espo\Tools\Notification\GroupAllService as NotificationGroupAllService;
 use Espo\Tools\Notification\RecordService as NotificationRecordService;
-use Espo\Tools\OAuthServer\AuthorizationService as OAuthAuthorizationService;
 use Espo\Tools\OAuthServer\ClientType as OAuthClientType;
 use Espo\Tools\OAuthServer\Entities\AccessToken as OAuthAccessToken;
 use Espo\Tools\OAuthServer\Entities\AuthorizationCode as OAuthAuthorizationCode;
@@ -225,6 +226,7 @@ use Espo\Tools\OAuthServer\Entities\ClientSecret as OAuthClientSecret;
 use Espo\Tools\OAuthServer\Entities\RefreshToken as OAuthRefreshToken;
 use Espo\Tools\OAuthServer\EntryPoints\Authorize as OAuthAuthorizeEntryPoint;
 use Espo\Tools\OAuthServer\EntryPoints\AuthorizeComplete as OAuthAuthorizeCompleteEntryPoint;
+use Espo\Tools\OAuthServer\EntryPoints\Token as OAuthTokenEntryPoint;
 use Espo\Tools\Pipeline\PipelineDataProvider;
 use Espo\Tools\Stream\GlobalRecordService as GlobalStreamRecordService;
 use Espo\Tools\Stream\Jobs\ControlFollowers;
@@ -1601,19 +1603,20 @@ function reproIssueOAuthAuthCode(
 }
 
 /**
- * Invoke real OAuthAuthorizationService::token() (POST /oauth/token).
+ * Invoke real OAuthServer\EntryPoints\Token::run() (POST /oauth/token) on a fresh unauthenticated Application.
  *
  * @param array<string, string> $body
  * @return array{status: int, json: array<string, mixed>, raw: string}
  */
-function reproCallOAuthToken(Application $app, array $body): array
+function reproCallOAuthToken(ApplicationParams $applicationParams, array $body): array
 {
-    // Reload Config so any lazily generated oAuthServerCryptKey saved by an earlier
-    // AuthorizeComplete Application instance is visible before CryptKeyProvider runs.
-    $app->getContainer()->getByClass(Config::class)->update();
+    // Match Core\EntryPoint\Starter::processRequestInternal() for NoAuth entry points (`oAuthToken`):
+    // boot a fresh Application (loading fresh config-internal.php) and bind the system user before Token::run().
+    $app = new Application($applicationParams);
+    $app->setupSystemUser();
 
-    /** @var OAuthAuthorizationService $authService */
-    $authService = $app->getInjectableFactory()->create(OAuthAuthorizationService::class);
+    /** @var OAuthTokenEntryPoint $tokenEntryPoint */
+    $tokenEntryPoint = $app->getInjectableFactory()->create(OAuthTokenEntryPoint::class);
 
     $psrRequest = (new ServerRequestFactory())
         ->createServerRequest('POST', 'https://qa.example.test/oauth/token', [
@@ -1622,13 +1625,16 @@ function reproCallOAuthToken(Application $app, array $body): array
         ])
         ->withHeader('Content-Type', 'application/x-www-form-urlencoded')
         ->withParsedBody($body);
+    $psrRequest->getBody()->write(http_build_query($body));
+    $psrRequest->getBody()->rewind();
 
-    $psrResponse = $authService->token($psrRequest, new Response());
-    $raw = (string) $psrResponse->getBody();
+    $response = new ResponseWrapper(new Response());
+    $tokenEntryPoint->run(new RequestWrapper($psrRequest), $response);
+    $raw = (string) $response->getBody();
     $decoded = json_decode($raw, true);
 
     return [
-        'status' => $psrResponse->getStatusCode(),
+        'status' => $response->getStatusCode(),
         'json' => is_array($decoded) ? $decoded : [],
         'raw' => $raw,
     ];
@@ -1636,7 +1642,7 @@ function reproCallOAuthToken(Application $app, array $body): array
 
 /**
  * Boot a fresh EspoCRM Application authenticated via a real OAuth2 Bearer access token
- * through Authentication::login() (OAuthLogin), setting persisted OAuth scopes on the User.
+ * through Core\Api\AuthBuilderFactory -> Core\Api\Auth::process() (header-driven OAuth dispatch).
  */
 function reproBootBearerOAuthApp(ApplicationParams $applicationParams, string $accessToken): Application
 {
@@ -1649,12 +1655,27 @@ function reproBootBearerOAuthApp(ApplicationParams $applicationParams, string $a
         ])
         ->withHeader('Authorization', 'Bearer ' . $accessToken);
 
-    $authData = AuthenticationData::create()->withMethod('OAuth');
-    $auth = $app->getInjectableFactory()->create(Authentication::class);
-    $result = $auth->login($authData, new RequestWrapper($psrRequest), new ResponseWrapper(new Response()));
+    $authentication = $app->getInjectableFactory()->create(Authentication::class);
+    $apiAuth = $app->getInjectableFactory()
+        ->create(AuthBuilderFactory::class)
+        ->create()
+        ->setAuthentication($authentication)
+        ->setAuthRequired(true)
+        ->build();
 
-    if (!$result->isSuccess()) {
-        $reason = (string) ($result->getFailReason() ?? 'unknown');
+    $response = new ResponseWrapper(new Response());
+    $result = $apiAuth->process(new RequestWrapper($psrRequest), $response);
+    /** @var ApplicationState $appState */
+    $appState = $app->getContainer()->getByClass(ApplicationState::class);
+
+    if (!$result->isResolved() || !$appState->hasUser()) {
+        $rawBody = (string) $response->getBody();
+        $decoded = json_decode($rawBody, true);
+        $reason = is_array($decoded) && is_string($decoded['error_description'] ?? null)
+            ? $decoded['error_description']
+            : (is_array($decoded) && is_string($decoded['error'] ?? null)
+                ? $decoded['error']
+                : sprintf('HTTP %d', $response->getStatusCode()));
 
         throw new RuntimeException("OAuth Bearer authentication failed: {$reason}");
     }
@@ -1663,7 +1684,7 @@ function reproBootBearerOAuthApp(ApplicationParams $applicationParams, string $a
 }
 
 /**
- * Attempt real OAuth Bearer authentication through Authentication::login().
+ * Attempt real OAuth Bearer authentication through Core\Api\AuthBuilderFactory -> Core\Api\Auth::process().
  *
  * @return array{success: bool, userId: ?string, failReason: ?string}
  */
@@ -1678,14 +1699,38 @@ function reproTryBearerOAuthLogin(ApplicationParams $applicationParams, string $
         ])
         ->withHeader('Authorization', 'Bearer ' . $accessToken);
 
-    $authData = AuthenticationData::create()->withMethod('OAuth');
-    $auth = $app->getInjectableFactory()->create(Authentication::class);
-    $result = $auth->login($authData, new RequestWrapper($psrRequest), new ResponseWrapper(new Response()));
+    $authentication = $app->getInjectableFactory()->create(Authentication::class);
+    $apiAuth = $app->getInjectableFactory()
+        ->create(AuthBuilderFactory::class)
+        ->create()
+        ->setAuthentication($authentication)
+        ->setAuthRequired(true)
+        ->build();
+
+    $response = new ResponseWrapper(new Response());
+    $result = $apiAuth->process(new RequestWrapper($psrRequest), $response);
+    /** @var ApplicationState $appState */
+    $appState = $app->getContainer()->getByClass(ApplicationState::class);
+    $hasUser = $appState->hasUser();
+    $success = $result->isResolved() && $hasUser;
+
+    $failReason = null;
+    if (!$success) {
+        $rawBody = (string) $response->getBody();
+        $decoded = json_decode($rawBody, true);
+        if (is_array($decoded) && is_string($decoded['error_description'] ?? null)) {
+            $failReason = $decoded['error_description'];
+        } elseif (is_array($decoded) && is_string($decoded['error'] ?? null)) {
+            $failReason = $decoded['error'];
+        } else {
+            $failReason = sprintf('HTTP %d', $response->getStatusCode());
+        }
+    }
 
     return [
-        'success' => $result->isSuccess(),
-        'userId' => $result->getUser()?->getId(),
-        'failReason' => $result->getFailReason(),
+        'success' => $success,
+        'userId' => $hasUser ? $appState->getUser()->getId() : null,
+        'failReason' => $failReason,
     ];
 }
 
@@ -9593,7 +9638,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         $selfUserName,
         $selfOldPass,
     );
-    $selfTokenResp = reproCallOAuthToken($setupApp, [
+    $selfTokenResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'authorization_code',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -9616,7 +9661,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         $selfOldPass,
     );
 
-    // Issue real OAuth2 access/refresh tokens for admin-reset path.
+    // Issue real OAuth2 access/refresh tokens + pending auth code for admin-reset path.
     $adminCode = reproIssueOAuthAuthCode(
         $applicationParams,
         $clientInfo['identifier'],
@@ -9624,7 +9669,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         $adminResetUserName,
         $adminResetOldPass,
     );
-    $adminTokenResp = reproCallOAuthToken($setupApp, [
+    $adminTokenResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'authorization_code',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -9638,8 +9683,15 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $adminRefreshToken = is_string($adminTokenResp['json']['refresh_token'] ?? null)
         ? $adminTokenResp['json']['refresh_token']
         : '';
+    $adminPreChangeCode = reproIssueOAuthAuthCode(
+        $applicationParams,
+        $clientInfo['identifier'],
+        $clientInfo['redirectUri'],
+        $adminResetUserName,
+        $adminResetOldPass,
+    );
 
-    // Issue real OAuth2 access/refresh tokens for admin generateAndSendNewPasswordForUser path.
+    // Issue real OAuth2 access/refresh tokens + pending auth code for admin generateAndSendNewPasswordForUser path.
     $genCode = reproIssueOAuthAuthCode(
         $applicationParams,
         $clientInfo['identifier'],
@@ -9647,7 +9699,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         $genResetUserName,
         $genResetOldPass,
     );
-    $genTokenResp = reproCallOAuthToken($setupApp, [
+    $genTokenResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'authorization_code',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -9661,6 +9713,13 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $genRefreshToken = is_string($genTokenResp['json']['refresh_token'] ?? null)
         ? $genTokenResp['json']['refresh_token']
         : '';
+    $genPreChangeCode = reproIssueOAuthAuthCode(
+        $applicationParams,
+        $clientInfo['identifier'],
+        $clientInfo['redirectUri'],
+        $genResetUserName,
+        $genResetOldPass,
+    );
 
     if (
         $selfAccessToken === ''
@@ -9693,7 +9752,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $selfBearerAfter = reproTryBearerOAuthLogin($applicationParams, $selfAccessToken);
     $selfBearerStillWorks = $selfBearerAfter['success'];
 
-    $selfRefreshAfterResp = reproCallOAuthToken($setupApp, [
+    $selfRefreshAfterResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'refresh_token',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -9703,7 +9762,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         && is_string($selfRefreshAfterResp['json']['access_token'] ?? null)
         && $selfRefreshAfterResp['json']['access_token'] !== '';
 
-    $selfPreCodeAfterResp = reproCallOAuthToken($setupApp, [
+    $selfPreCodeAfterResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'authorization_code',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -9724,7 +9783,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $adminBearerAfter = reproTryBearerOAuthLogin($applicationParams, $adminAccessToken);
     $adminBearerStillWorks = $adminBearerAfter['success'];
 
-    $adminRefreshAfterResp = reproCallOAuthToken($setupApp, [
+    $adminRefreshAfterResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'refresh_token',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -9733,6 +9792,18 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $adminRefreshStillWorks = $adminRefreshAfterResp['status'] === 200
         && is_string($adminRefreshAfterResp['json']['access_token'] ?? null)
         && $adminRefreshAfterResp['json']['access_token'] !== '';
+
+    $adminPreCodeAfterResp = reproCallOAuthToken($applicationParams, [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'redirect_uri' => $clientInfo['redirectUri'],
+        'code' => $adminPreChangeCode['code'],
+        'code_verifier' => $adminPreChangeCode['codeVerifier'],
+    ]);
+    $adminPreCodeStillWorks = $adminPreCodeAfterResp['status'] === 200
+        && is_string($adminPreCodeAfterResp['json']['access_token'] ?? null)
+        && $adminPreCodeAfterResp['json']['access_token'] !== '';
 
     // Path C: Admin password reset via Password\Service::generateAndSendNewPasswordForUser().
     $smtpCapture = reproCreateSmtpCapture($applicationParams);
@@ -9750,7 +9821,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $genBearerAfter = reproTryBearerOAuthLogin($applicationParams, $genAccessToken);
     $genBearerStillWorks = $genBearerAfter['success'];
 
-    $genRefreshAfterResp = reproCallOAuthToken($setupApp, [
+    $genRefreshAfterResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'refresh_token',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -9759,6 +9830,18 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
     $genRefreshStillWorks = $genRefreshAfterResp['status'] === 200
         && is_string($genRefreshAfterResp['json']['access_token'] ?? null)
         && $genRefreshAfterResp['json']['access_token'] !== '';
+
+    $genPreCodeAfterResp = reproCallOAuthToken($applicationParams, [
+        'grant_type' => 'authorization_code',
+        'client_id' => $clientInfo['identifier'],
+        'client_secret' => $clientInfo['secret'],
+        'redirect_uri' => $clientInfo['redirectUri'],
+        'code' => $genPreChangeCode['code'],
+        'code_verifier' => $genPreChangeCode['codeVerifier'],
+    ]);
+    $genPreCodeStillWorks = $genPreCodeAfterResp['status'] === 200
+        && is_string($genPreCodeAfterResp['json']['access_token'] ?? null)
+        && $genPreCodeAfterResp['json']['access_token'] !== '';
 
     $countActive = static function (PDO $pdo, string $table, string $userId): int {
         $stmt = $pdo->prepare("SELECT COUNT(*) FROM `{$table}` WHERE user_id = ? AND status = 'Active' AND deleted = 0");
@@ -9769,10 +9852,13 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
 
     $selfActiveAccessDb = $countActive($pdo, 'o_auth_access_token', $selfUser->getId());
     $selfActiveRefreshDb = $countActive($pdo, 'o_auth_refresh_token', $selfUser->getId());
+    $selfActiveCodeDb = $countActive($pdo, 'o_auth_authorization_code', $selfUser->getId());
     $adminActiveAccessDb = $countActive($pdo, 'o_auth_access_token', $adminResetUser->getId());
     $adminActiveRefreshDb = $countActive($pdo, 'o_auth_refresh_token', $adminResetUser->getId());
+    $adminActiveCodeDb = $countActive($pdo, 'o_auth_authorization_code', $adminResetUser->getId());
     $genActiveAccessDb = $countActive($pdo, 'o_auth_access_token', $genResetUser->getId());
     $genActiveRefreshDb = $countActive($pdo, 'o_auth_refresh_token', $genResetUser->getId());
+    $genActiveCodeDb = $countActive($pdo, 'o_auth_authorization_code', $genResetUser->getId());
 
     // Post-change positive control (run after pre-change DB active counts): a freshly minted OAuth2
     // authorization_code -> token exchange -> Bearer login -> refresh_token rotation -> rotated Bearer login
@@ -9789,7 +9875,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
             $selfUserName,
             $selfNewPass,
         );
-        $selfPostTokenResp = reproCallOAuthToken($setupApp, [
+        $selfPostTokenResp = reproCallOAuthToken($applicationParams, [
             'grant_type' => 'authorization_code',
             'client_id' => $clientInfo['identifier'],
             'client_secret' => $clientInfo['secret'],
@@ -9809,7 +9895,7 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
             && $selfPostRefreshToken !== ''
             && reproTryBearerOAuthLogin($applicationParams, $selfPostAccessToken)['success']
         ) {
-            $selfPostRefreshResp = reproCallOAuthToken($setupApp, [
+            $selfPostRefreshResp = reproCallOAuthToken($applicationParams, [
                 'grant_type' => 'refresh_token',
                 'client_id' => $clientInfo['identifier'],
                 'client_secret' => $clientInfo['secret'],
@@ -9838,8 +9924,10 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
         || $selfPreCodeStillWorks
         || $adminBearerStillWorks
         || $adminRefreshStillWorks
+        || $adminPreCodeStillWorks
         || $genBearerStillWorks
-        || $genRefreshStillWorks;
+        || $genRefreshStillWorks
+        || $genPreCodeStillWorks;
 
     if (!$posOk) {
         $status = 'ERROR';
@@ -9858,9 +9946,9 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
             . 'and still allow newly issued post-change OAuth2 tokens and refresh_token rotation (positive controls).',
         'actual' => sprintf(
             'controls(authBefore=%s, selfBearerBefore=%s, adminBearerBefore=%s, genBearerBefore=%s, genMail=%s, authAfter=%s, postFreshOAuthAndRefresh=%s); '
-            . 'selfChange[bearerWorks=%s, refreshWorks=%s, preCodeWorks=%s, dbActive=%d/%d]; '
-            . 'adminChange[bearerWorks=%s, refreshWorks=%s, dbActive=%d/%d]; '
-            . 'genReset[bearerWorks=%s, refreshWorks=%s, dbActive=%d/%d].',
+            . 'selfChange[bearerWorks=%s, refreshWorks=%s, preCodeWorks=%s, dbActive=%d/%d/%d]; '
+            . 'adminChange[bearerWorks=%s, refreshWorks=%s, preCodeWorks=%s, dbActive=%d/%d/%d]; '
+            . 'genReset[bearerWorks=%s, refreshWorks=%s, preCodeWorks=%s, dbActive=%d/%d/%d].',
             $selfAuthTokenBeforeOk ? 'YES' : 'NO',
             $selfBearerBeforeOk ? 'YES' : 'NO',
             $adminBearerBeforeOk ? 'YES' : 'NO',
@@ -9873,14 +9961,19 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
             $selfPreCodeStillWorks ? 'YES' : 'NO',
             $selfActiveAccessDb,
             $selfActiveRefreshDb,
+            $selfActiveCodeDb,
             $adminBearerStillWorks ? 'YES' : 'NO',
             $adminRefreshStillWorks ? 'YES' : 'NO',
+            $adminPreCodeStillWorks ? 'YES' : 'NO',
             $adminActiveAccessDb,
             $adminActiveRefreshDb,
+            $adminActiveCodeDb,
             $genBearerStillWorks ? 'YES' : 'NO',
             $genRefreshStillWorks ? 'YES' : 'NO',
+            $genPreCodeStillWorks ? 'YES' : 'NO',
             $genActiveAccessDb,
             $genActiveRefreshDb,
+            $genActiveCodeDb,
         ),
         'evidence' => [
             'selfAuthTokenBeforeOk' => $selfAuthTokenBeforeOk,
@@ -9898,16 +9991,23 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
             'selfPreCodeStatus' => $selfPreCodeAfterResp['status'],
             'selfActiveAccessDb' => $selfActiveAccessDb,
             'selfActiveRefreshDb' => $selfActiveRefreshDb,
+            'selfActiveCodeDb' => $selfActiveCodeDb,
             'adminBearerStillWorks' => $adminBearerStillWorks,
             'adminRefreshStillWorks' => $adminRefreshStillWorks,
             'adminRefreshStatus' => $adminRefreshAfterResp['status'],
+            'adminPreCodeStillWorks' => $adminPreCodeStillWorks,
+            'adminPreCodeStatus' => $adminPreCodeAfterResp['status'],
             'adminActiveAccessDb' => $adminActiveAccessDb,
             'adminActiveRefreshDb' => $adminActiveRefreshDb,
+            'adminActiveCodeDb' => $adminActiveCodeDb,
             'genBearerStillWorks' => $genBearerStillWorks,
             'genRefreshStillWorks' => $genRefreshStillWorks,
             'genRefreshStatus' => $genRefreshAfterResp['status'],
+            'genPreCodeStillWorks' => $genPreCodeStillWorks,
+            'genPreCodeStatus' => $genPreCodeAfterResp['status'],
             'genActiveAccessDb' => $genActiveAccessDb,
             'genActiveRefreshDb' => $genActiveRefreshDb,
+            'genActiveCodeDb' => $genActiveCodeDb,
         ],
         'sourceFile' => $sourceFile,
     ];
@@ -9951,7 +10051,7 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
         $userName,
         $password,
     );
-    $pairResp = reproCallOAuthToken($setupApp, [
+    $pairResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'authorization_code',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -10005,7 +10105,7 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
     $codeActiveAfterDeactDb = $countOAuthActive($pdo, 'o_auth_authorization_code', $victim->getId());
 
     // 3. While victim is DEACTIVATED, attempt refresh_token and authorization_code exchanges.
-    $refreshWhileInactiveResp = reproCallOAuthToken($setupApp, [
+    $refreshWhileInactiveResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'refresh_token',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -10016,7 +10116,7 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
         : '';
     $refreshMintedWhileInactive = $refreshWhileInactiveResp['status'] === 200 && $mintedViaRefresh !== '';
 
-    $codeWhileInactiveResp = reproCallOAuthToken($setupApp, [
+    $codeWhileInactiveResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'authorization_code',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -10039,7 +10139,7 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
     $mintedCodeAccessWorksAfterReactivate = $mintedViaCode !== ''
         && reproTryBearerOAuthLogin($applicationParams, $mintedViaCode)['success'];
 
-    $preRefreshAfterReactivateResp = reproCallOAuthToken($setupApp, [
+    $preRefreshAfterReactivateResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'refresh_token',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -10049,7 +10149,7 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
         && is_string($preRefreshAfterReactivateResp['json']['access_token'] ?? null)
         && $preRefreshAfterReactivateResp['json']['access_token'] !== '';
 
-    $preCodeAfterReactivateResp = reproCallOAuthToken($setupApp, [
+    $preCodeAfterReactivateResp = reproCallOAuthToken($applicationParams, [
         'grant_type' => 'authorization_code',
         'client_id' => $clientInfo['identifier'],
         'client_secret' => $clientInfo['secret'],
@@ -10084,7 +10184,7 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
             $userName,
             $password,
         );
-        $freshPairResp = reproCallOAuthToken($setupApp, [
+        $freshPairResp = reproCallOAuthToken($applicationParams, [
             'grant_type' => 'authorization_code',
             'client_id' => $clientInfo['identifier'],
             'client_secret' => $clientInfo['secret'],
@@ -10105,7 +10205,7 @@ function runBug28OAuthRefreshAndDeactivationTokenRetention(
             && reproTryBearerOAuthLogin($applicationParams, $freshAccess)['success']
         ) {
             $freshOAuthAfterReactivateOk = true;
-            $freshRotResp = reproCallOAuthToken($setupApp, [
+            $freshRotResp = reproCallOAuthToken($applicationParams, [
                 'grant_type' => 'refresh_token',
                 'client_id' => $clientInfo['identifier'],
                 'client_secret' => $clientInfo['secret'],
@@ -18642,7 +18742,7 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
         $tplDeployId = $tplDeploy->getId();
 
         // Mint a real [Account]-scoped OAuth2 Bearer token for the regular admin through
-        // Authorize -> AuthorizeComplete -> /oauth/token -> Authentication::login('OAuth').
+        // Authorize -> AuthorizeComplete -> EntryPoints\Token -> Core\Api\Auth::process().
         $oauthClientInfo = reproCreateOAuthClient($setupApp, 'bug50', [Account::ENTITY_TYPE]);
         $oauthClientId = $oauthClientInfo['client']->getId();
         $scopedAuthCode = reproIssueOAuthAuthCode(
@@ -18653,7 +18753,7 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
             $password,
             [Account::ENTITY_TYPE],
         );
-        $scopedTokenResp = reproCallOAuthToken($setupApp, [
+        $scopedTokenResp = reproCallOAuthToken($applicationParams, [
             'grant_type' => 'authorization_code',
             'client_id' => $oauthClientInfo['identifier'],
             'client_secret' => $oauthClientInfo['secret'],

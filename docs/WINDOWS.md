@@ -452,7 +452,7 @@ try {
 | 集成测试 Schema | `espocrm_qa_test`（单 Worker）<br>`espocrm_qa_test_w1` / `espocrm_qa_test_w2`（`-Workers 2`） | 由 `tests/integration/config-env.php`（L30–40）`TEST_DATABASE_*` 环境变量注入；单/双 Worker 另通过 `TEST_INSTALL_PATH=build/test-<DbPort>-p<PID>[-w{1,2}]` 与每轮 `TEST_CONFIG_PATH` 完全隔离 |
 | 安装冒烟 Schema | `espocrm_qa_install` | 独立于集成测试库，用于验证真实 `Installer` 全流程 |
 | MariaDB 数据目录 | `D:\learn-data\.tmp\espocrm-qa-mariadb-data[-<DbPort>]` | 落在默认临时区（无 `D:\learn-data` 时为 `<repo>\build\.qa-local\.tmp\...`，非默认端口自动追加 `-<DbPort>`），便于一键重建与销毁 |
-| 安装冒烟目录 | `D:\learn-data\.tmp\espocrm-qa-install-smoke[-<HttpPort>]`（HTTP 冒烟：`espocrm-qa-http-smoke[-<HttpPort>]`） | 从干净构建包镜像复制后执行独立安装与 HTTP 探活（非默认 HTTP 端口自动追加 `-<HttpPort>`） |
+| 安装冒烟目录 | `D:\learn-data\.tmp\espocrm-qa-install-smoke[-<HttpPort>]-p<PID>-<runId>`（HTTP 冒烟：`espocrm-qa-http-smoke[-<HttpPort>]`） | 从干净构建包镜像复制后执行独立安装与 HTTP 探活（按端口、PID 与运行 ID 隔离，防并发安装目录碰撞，并在 `finally` 清理） |
 | 失败现场目录 | `D:\learn-data\.tmp\espocrm-qa-artifacts\<runId>\` | 留存日志、JUnit XML、MariaDB 错误日志与 schema dump |
 | 本地工具链目录 | `D:\learn-data\tools\php` / `composer` / `mariadb` | 绿色便携部署，由 `Resolve-QaToolchain` 自动发现；`node` / `npm` / `grunt` / `tar` **非 QA 脚本依赖** |
 
