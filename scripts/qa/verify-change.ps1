@@ -473,12 +473,11 @@ function Build-VcOverlayPackage {
                 $appliedCount++
             }
         }
+    }
 
-        # Mark overlay so it can never pass a clean-HEAD manifest freshness check if stranded.
-        $overlayMetaPath = Join-Path $DestinationDir '.qa-build-meta.json'
-        if (Test-Path -LiteralPath $overlayMetaPath -PathType Leaf) {
-            Remove-Item -LiteralPath $overlayMetaPath -Force -ErrorAction SilentlyContinue
-        }
+    if (($RefSha -ne $HeadSha) -or $dirtyInfo.HasDirty) {
+        # Explicitly stamp isOverlay=true so an overlay/scrubbed package can never pass -SkipBuild or clean-HEAD freshness checks if stranded.
+        Write-QaOverlayBuildMeta -PackageDir $DestinationDir -RefSha $RefSha -Reason 'verify-change-overlay'
     }
 
     $pkgAppDir = Join-Path $DestinationDir 'application'

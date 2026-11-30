@@ -553,8 +553,7 @@ if ($toolchain.MariaDbInstallDb) {
         -Required 'mariadb-install-db.exe / mysql_install_db.exe'
 }
 elseif ($toolchain.MariaDbDaemon) {
-    $daemonLeafCheck = Split-Path -Leaf $toolchain.MariaDbDaemon
-    $isMariaDaemon = ($daemonDetail -match '(?i)mariadb') -or ($daemonLeafCheck -match '(?i)^mariadbd')
+    $isMariaDaemon = Test-QaDaemonRequiresMariaDbInstallDb -DaemonPath $toolchain.MariaDbDaemon
     if (-not $CheckLiveDb -and $isMariaDaemon) {
         Add-EnvCheck `
             -Name 'MariaDB Init Tool' `

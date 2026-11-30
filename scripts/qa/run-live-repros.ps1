@@ -455,13 +455,11 @@ try {
                         $overlaid++
                     }
                 }
-                $reproMetaPath = Join-Path $reproInstallDir '.qa-build-meta.json'
-                if (Test-Path -LiteralPath $reproMetaPath -PathType Leaf) {
-                    Remove-Item -LiteralPath $reproMetaPath -Force -ErrorAction SilentlyContinue
-                }
+                Write-QaOverlayBuildMeta -PackageDir $reproInstallDir -RefSha $targetFull -Reason 'live-repro-target-overlay'
                 Write-Host "[OVERLAY] Applied TargetRef '$TargetRef' ($resolvedTargetSha) onto build/repro-live ($overlaid file(s), repo untouched)." -ForegroundColor Cyan
             }
             elseif ($overlaid -gt 0) {
+                Write-QaOverlayBuildMeta -PackageDir $reproInstallDir -RefSha $targetFull -Reason 'live-repro-dirty-scrub'
                 Write-Host "[OVERLAY] TargetRef '$TargetRef' matches HEAD ($($headFull.Substring(0, 10))); cleaned $overlaid dirty working-tree path(s) in build/repro-live." -ForegroundColor Cyan
             }
             else {

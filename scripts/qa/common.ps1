@@ -1694,6 +1694,7 @@ function Build-QaEspoPackage {
         dirtySignature      = [string]$fingerprint.DirtySignature
         composerLockHash    = [string]$fingerprint.ComposerLockHash
         vendorInstalledHash = [string]$fingerprint.VendorInstalledHash
+        isOverlay           = $false
         builtAtUtc          = $builtAtUtc.ToString('o')
     }
     $metaPath = Join-Path $DestinationDir '.qa-build-meta.json'
@@ -2890,6 +2891,23 @@ function Test-QaLiveReproGate {
     }
 }
 
+function Write-QaOverlayBuildMeta {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageDir,
+        [Parameter(Mandatory = $true)][string]$RefSha,
+        [string]$Reason = 'overlay'
+    )
+
+    $metaPath = Join-Path $PackageDir '.qa-build-meta.json'
+    $overlayMeta = [ordered]@{
+        isOverlay  = $true
+        overlayRef = $RefSha
+        reason     = $Reason
+        builtAtUtc = [DateTime]::UtcNow.ToString('o')
+    }
+    [System.IO.File]::WriteAllText($metaPath, ($overlayMeta | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+}
+
 function Assert-QaBuildPackageIntegrity {
     param(
         [Parameter(Mandatory = $true)][string]$PackageDir,
@@ -2914,20 +2932,21 @@ function Assert-QaBuildPackageIntegrity {
 
     if ($RejectOverlay) {
         $metaPath = Join-Path $PackageDir '.qa-build-meta.json'
-        if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
-            $metaObj = $null
-            try {
-                $metaObj = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            }
-            catch {
-                throw "Build package at '$PackageDir' has invalid .qa-build-meta.json: $($_.Exception.Message)"
-            }
-            if ($null -eq $metaObj -or $metaObj -isnot [PSCustomObject]) {
-                throw "Build package at '$PackageDir' has empty or non-object .qa-build-meta.json. Omit -SkipBuild to rebuild cleanly."
-            }
-            if ($metaObj.PSObject.Properties['isOverlay'] -and (($metaObj.isOverlay -isnot [bool]) -or $metaObj.isOverlay)) {
-                throw "Build package at '$PackageDir' has invalid or overlay isOverlay flag in .qa-build-meta.json (isOverlay=$($metaObj.isOverlay)). Omit -SkipBuild to rebuild cleanly."
-            }
+        if (-not (Test-Path -LiteralPath $metaPath -PathType Leaf)) {
+            throw "Build package at '$PackageDir' is missing .qa-build-meta.json (possible overlay or unmanaged build). Omit -SkipBuild to rebuild cleanly."
+        }
+        $metaObj = $null
+        try {
+            $metaObj = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        }
+        catch {
+            throw "Build package at '$PackageDir' has invalid .qa-build-meta.json: $($_.Exception.Message)"
+        }
+        if ($null -eq $metaObj -or $metaObj -isnot [PSCustomObject]) {
+            throw "Build package at '$PackageDir' has empty or non-object .qa-build-meta.json. Omit -SkipBuild to rebuild cleanly."
+        }
+        if ($metaObj.PSObject.Properties['isOverlay'] -and (($metaObj.isOverlay -isnot [bool]) -or $metaObj.isOverlay)) {
+            throw "Build package at '$PackageDir' has invalid or overlay isOverlay flag in .qa-build-meta.json (isOverlay=$($metaObj.isOverlay)). Omit -SkipBuild to rebuild cleanly."
         }
     }
 }

@@ -493,14 +493,15 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 
 - **版本与架构基线**：
   - PHP：`>=8.4.0 <8.6.0` 且必须为 **64 位（x64，`PHP_INT_SIZE === 8`）**（`composer.json` L8；`systemConfig.php` L279 `'requiredPhpVersion' => '8.4.0'`；`composer.lock` 中 `maennchen/zipstream-php` 强要求 `php-64bit`；本机实测 `PHP 8.4.28 NTS VS17 x64`；`check-env.php` 对 32 位 PHP 直接报 `FAIL`）
-  - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`，本地托管模式须同时具备 `mariadbd.exe`、`mariadb.exe` 与 `mariadb-install-db.exe`）或 MySQL `>=8.0.0`（L302）；若传 `-UseExistingDb` 连接外部实例，必须满足 7 项硬条件：`default-time-zone=+00:00`（UTC）、`character-set-server=utf8mb4`、`max_allowed_packet >= 16M`、启用 `InnoDB` 存储引擎、`sql_mode` 不包含 `ANSI_QUOTES`/`NO_BACKSLASH_ESCAPES` 且当前账号具备覆盖本次实际目标 Schema 的完整 DML/DDL 权限（`ALL PRIVILEGES` 或显式 `SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX`，`check-env.ps1 -CheckLiveDb -RequiredDbNames` → `check-env.php --db-names` 与 `Assert-QaDbRequirements -RequiredSchemas` 对上述 7 项均报 `FAIL` / 抛错拦截，仅客户端主机缺失本地 `mariadbd.exe` 在 `-CheckLiveDb` 下降为非阻塞 `WARN`；省略 `-UseExistingDb` 时由 `Start-QaMariaDb` 自动配齐 `64M` / `utf8mb4` / UTC / `InnoDB` 并经 `Assert-QaDbRequirements` 复验）
-- **必选 PHP 扩展（26 项，与 `scripts/qa/check-env.php` `$requiredExtensions` 及 `composer.lock` 全量非 `provide` 硬依赖一致）**：
+  - 数据库：MariaDB `>=10.6.0`（`systemConfig.php` L304；本机实测 `MariaDB 11.4.14 LTS`，本地托管模式须同时具备服务端 `mariadbd.exe`/`mysqld.exe`、客户端 `mariadb.exe` 与 `mariadb-install-db.exe`——其中 MariaDB 10.6–10.11 以 `mysqld.exe` 命名时同样不支持 MySQL 的 `--initialize-insecure`，`check-env.ps1` 与 `Start-QaMariaDb` 均经共享 `Test-QaDaemonRequiresMariaDbInstallDb` 探测 `--version` 强制要求 `mariadb-install-db.exe`）或 MySQL `>=8.0.0`（L302）；若传 `-UseExistingDb` 连接外部实例，必须满足 7 项硬条件：`default-time-zone=+00:00`（UTC）、`character-set-server=utf8mb4`、`max_allowed_packet >= 16M`、启用 `InnoDB` 存储引擎、`sql_mode` 不包含 `ANSI_QUOTES`/`NO_BACKSLASH_ESCAPES` 且当前账号具备覆盖本次实际目标 Schema 的完整 DML/DDL 权限（`ALL PRIVILEGES` 或显式 `SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX`，`check-env.ps1 -CheckLiveDb -RequiredDbNames` → `check-env.php --db-names` 与 `Assert-QaDbRequirements -RequiredSchemas` 对上述 7 项均报 `FAIL` / 抛错拦截，仅客户端主机缺失本地 `mariadbd.exe` 在 `-CheckLiveDb` 下降为非阻塞 `WARN`；省略 `-UseExistingDb` 时由 `Start-QaMariaDb` 自动配齐 `64M` / `utf8mb4` / UTC / `InnoDB` 并经 `Assert-QaDbRequirements` 复验）
+- **必选 PHP 扩展（27 项，与 `scripts/qa/check-env.php` `$requiredExtensions` 及 `composer.lock` 全量非 `provide` 硬依赖一致）**：
   - `composer.json`（L9–19）声明：`openssl`、`json`、`zip`、`gd`（**需支持 FreeType / `imagettftext` 与 PNG / `imagepng` (`IMG_PNG`)**，供 `EntryPoints\Avatar` 及 `BUG-40` 活雷达渲染首字母头像使用，Windows 官方 PHP zip 的 `php_gd.dll` 默认内置 FreeType 与 libpng；`check-env.php` 会主动校验 `imagettftext`/`imagepng`/`IMG_PNG` 可用）、`mbstring`、`xml`、`dom`、`curl`（**`curl_init`/`curl_exec` 不可被 `disable_functions` 禁用**，供 `ApiClient.php` 及 HTTP 集成测试使用；`check-env.php` 主动校验）、`exif`、`pdo`、`ctype`
   - `systemConfig.php`（L280–287）补充：`iconv`
   - MariaDB / MySQL 集成测试必选：`pdo_mysql`
   - `composer.lock` 传递依赖强要求：`sodium`（`league/oauth2-server` → `lcobucci/jwt`）、`sockets`（`php-amqplib/php-amqplib`，Windows PHP zip 默认注释 `;extension=sockets`）、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`（`phpoffice/phpspreadsheet`、`openspout/openspout`、`maennchen/zipstream-php`、`async-aws/core`、`phpunit/phpunit`、`nikic/php-parser` 等）
   - 附件 MIME 嗅探与 QA 安全回归套件必选：`fileinfo`（Windows 官方 PHP zip 同样默认注释 `;extension=fileinfo`；未启用时 `Attachment\Checker` 会静默跳过真实 MIME 嗅探且 `AttachmentAndSettingsSecurityRegressionTest` 硬失败）
   - 高精度货币运算与 `BUG-43` 活雷达必选：`bcmath`（Windows 官方 PHP zip 默认内置启用；若未启用或 `bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` 任一函数被禁用，`CalculatorUtil` 会静默退化为浮点运算导致精度丢失或 `BUG-43` B1 无法测出 `4.0E-5` `ValueError`，`check-env.php` 与 `BUG-43` 运行时均主动强检拦截）
+  - HTTP 会话与 OAuth 授权流必选：`session`（`Espo\Core\Session\DefaultSession::start()` 无条件调用 `session_status()`/`session_start()`；`check-env.php` 同时校验扩展已加载且 `session_start`/`session_status` 未被 `disable_functions` 禁用）
 - **推荐扩展（1 项，与 `scripts/qa/check-env.php` `$recommendedExtensions` 对齐）**：
   - `intl`
   - 注：`pcntl` / `posix` 仅支持类 Unix 系统，Windows 未启用属正常现象。
@@ -512,6 +513,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 - **关键 `php.ini` 参数**：
   - `date.timezone = UTC`（与 `application/Espo/Resources/defaults/config.php` L58 `'timeZone' => 'UTC'` 对齐，避免时区敏感用例受宿主机本地时区影响）
   - `allow_url_fopen = On`（Composer 拉取与平台自检的强依赖，`check-env.php` 的 `PHP allow_url_fopen` 项在关闭时直接报 `FAIL`）
+  - `file_uploads = On`（HTTP 附件上传与分片上传回归的强依赖，`check-env.php` 的 `PHP file_uploads` 项在关闭时直接报 `FAIL`）
   - `memory_limit = 1024M`（`systemConfig.php` L298 应用推荐为 `256M`，但 PHPStan Level 8 扫描 `application/` 及批量 PHPUnit 集成测试易触及 256M 上限，QA 环境建议 `1024M`）
   - `post_max_size >= 20M`、`upload_max_filesize >= 20M`（`systemConfig.php` L299–300；本机配置为 `50M`），`max_execution_time = 180`、`max_input_time = 180`（L296–297）
   - **Windows TLS CA 根证书包（必选）**：官方 Windows PHP 8.4 zip 默认不附带 `C:\Program Files\Common Files\SSL\cert.pem`（`is_file(openssl_get_cert_locations()['default_cert_file']) === false`），未配置时 `composer install` 访问 Packagist 及任何 HTTPS `curl_exec()` 均会因 TLS 校验失败报错。请下载 Mozilla CA 证书包 `cacert.pem`（`https://curl.se/ca/cacert.pem`）至 `<php-dir>/extras/ssl/cacert.pem`，并在 `php.ini` 中显式配置（`scripts/qa/check-env.php` 的 `PHP TLS CA Bundle` 检查会校验文件存在、非空且包含可被 `openssl_x509_read()` 解析的有效 PEM X.509 证书，主动拦截缺失、0 字节、HTML 错误页或损坏 PEM）：
@@ -519,7 +521,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
     curl.cainfo = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
     openssl.cafile = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
     ```
-    （也可通过环境变量 `SSL_CERT_FILE` 提供可读 CA 证书文件路径；同样建议将 PHP 运行时临时与会话目录重定向至 D 盘，避免落盘 C 盘：`sys_temp_dir = "D:/learn-data/.tmp"`、`upload_tmp_dir = "D:/learn-data/.tmp"`、`session.save_path = "D:/learn-data/.tmp"`。**注意：PHP 不会自动创建已配置的 `sys_temp_dir` 或 `upload_tmp_dir`**，运行前须确保目标目录已存在且可写，否则 `tempnam()`/`tmpfile()` 会在 XLSX 导出、PDF 打包与文件存储中报错；`scripts/qa/check-env.php` 的 `PHP Temp Directory` 项已对此执行真写探针强检。）
+    （也可通过环境变量 `SSL_CERT_FILE` 提供可读 CA 证书文件路径；同样建议将 PHP 运行时临时与会话目录重定向至 D 盘，避免落盘 C 盘：`sys_temp_dir = "D:/learn-data/.tmp"`、`upload_tmp_dir = "D:/learn-data/.tmp"`、`session.save_path = "D:/learn-data/.tmp"`。**注意：PHP 不会自动创建已配置的 `sys_temp_dir`、`upload_tmp_dir` 或 `session.save_path`**，运行前须确保目标目录已存在且可写，否则 `tempnam()`/`tmpfile()`/会话文件会在 XLSX 导出、PDF 打包、文件存储与会话写入中报错；`scripts/qa/check-env.php` 的 `PHP Temp Directory` 项已对三者执行真写探针强检，并兼容 `files` 处理器 `N;`/`N;MODE;` 前缀。）
 
 #### Windows PHP 8.4 实测踩坑：`ext-sodium` / `ext-sockets` / `ext-fileinfo` / `ext-xmlwriter` 与 64 位 PHP 依赖
 
@@ -549,17 +551,19 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   ```
   （若在未改 `php.ini` 的临时环境执行单次 CLI 命令，可传 `-d extension=sodium -d extension=sockets`；注意若 `php.ini` 已启用某扩展，切勿重复传 `-d extension=...`，否则会输出 `PHP Warning: Module "..." is already loaded`。）
 
-上述全部版本、64 位架构、26 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`、`bcmath`）、`bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` + `gd` FreeType/PNG（`imagettftext`/`imagepng`/`IMG_PNG`）+ `curl`（`curl_init`/`curl_exec`）能力、1 项推荐扩展、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
+上述全部版本、64 位架构、27 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`、`bcmath`、`session`）、`bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` + `gd` FreeType/PNG（`imagettftext`/`imagepng`/`IMG_PNG`）+ `curl`（`curl_init`/`curl_exec`）+ `session`（`session_start`/`session_status`）能力、1 项推荐扩展、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate`、`robocopy.exe`、`git.exe`、`php.ini`（含 `allow_url_fopen = On`、`file_uploads = On`、`sys_temp_dir`/`upload_tmp_dir`/`session.save_path` 真写与 TLS CA 校验）、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
 
-#### Windows 集成测试与 MariaDB CLI 常见坑点（与 `docs/DEV_ENV.md` 对齐）
+#### Windows 集成测试与 MariaDB CLI 常见坑点（与 `docs/DEV_ENV.md` 对齐，含 `1b276bf584` 最新同步）
 
 - **切勿跳过 QA 封装脚本直接执行 `php vendor/bin/phpunit --testsuite integration`**：QA 全部三个集成执行器（`run-regression.ps1`、`verify-change.ps1`、`verify-repro.ps1`）均严格通过每轮隔离的 `TEST_CONFIG_PATH` 与 `TEST_DATABASE_*` 环境变量驱动 `Tester.php`，绝不依赖或修改仓库根目录的 `tests/integration/config.php`；若直接裸跑 `phpunit --testsuite integration`，会因缺少动态配置报 `Config tests/integration/config.php not found`。请始终通过 `scripts/qa/run-regression.ps1` 或 `scripts/qa/verify-change.ps1` 执行。
+- **`BaseTestCase` 外层事务会抑制 `addAfterCommitCallback()`**：集成测试默认运行在 `BaseTestCase` 外层 `TransactionManager`（`tmLevel = 1`）事务内，因此注册在最外层提交后的回调（如 `Hooks\Attachment\RemoveFile` 物理删盘）在测试方法体内不会触发，除非给测试方法标注 `#[\integration\Core\NoTransaction]`（并在 `finally` 中自行彻底清理 DB/磁盘残留）或显式调用 `$this->reCreateApplication()`。
+- **方法级过滤快跑与元数据重建注意**：QA 侧通过 `scripts/qa/run-regression.ps1 -Suite qa-regression -Filter <methodName> -SkipInstallSmoke`（核心组对应 `dev/win/run-checks.ps1 -IncludeIntegration -IntegrationPaths @('--filter','<methodName>','<suite>')`）可在 ~15s 内定向复验单条用例；若改动涉及 `Resources/metadata/*.json`、Hook 或新增 PHP 类，务必不要传 `-SkipBuild`（核心侧须传 `-RebuildTestBuild`），让构建包重新同步后再跑。
 - **PowerShell 双引号 SQL 反引号转义与 `mariadb.exe` 回环 SSL 良性告警**：在 PowerShell 双引号字符串中执行 `mariadb.exe --execute "..."` 时，SQL 标识符反引号需写成 ``` `` ```（否则 PowerShell 将单个 `` ` `` 视为转义符）；连接 `127.0.0.1` 免密回环时，`mariadb.exe` 会在 stderr 输出良性提示 `WARNING: option --ssl-verify-server-cert is disabled, because of an insecure passwordless login.` 且退出码仍为 `0`（属预期行为）。
 
 ### 5.4 一键验证入口
 
 ```pwsh
-# 1. 环境预检（确认 PowerShell >=7.3、64 位 PHP 8.4、26 项必选扩展含全部 composer.lock 硬依赖与 bcmath、GD FreeType/PNG、curl_init/curl_exec、proc_*、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
+# 1. 环境预检（确认 PowerShell >=7.3、64 位 PHP 8.4、27 项必选扩展含全部 composer.lock 硬依赖与 bcmath/session、GD FreeType/PNG、curl_init/curl_exec、session_start/session_status、file_uploads=On、session.save_path、proc_*、robocopy、git、Composer、MariaDB 11.4、端口 8081/3307）
 pwsh -File scripts/qa/check-env.ps1
 
 # 2. 仅跑单元测试（无需启动 MariaDB）

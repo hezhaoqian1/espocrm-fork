@@ -568,10 +568,7 @@ foreach ($pf in $validProofFiles) {
     }
 }
 
-$overallStatus = if (-not [string]::IsNullOrWhiteSpace($OverallStatusOverride)) {
-    $OverallStatusOverride
-}
-elseif ($parseErrors.Count -gt 0 -or $totalFailed -gt 0 -or $totalErrors -gt 0 -or $totalSkipped -gt 0 -or $hasEmptySuite -or $smokeFailed -or $proofFailed -or ($totalCases -gt 0 -and $totalPassed -eq 0)) {
+$computedStatus = if ($parseErrors.Count -gt 0 -or $totalFailed -gt 0 -or $totalErrors -gt 0 -or $totalSkipped -gt 0 -or $hasEmptySuite -or $smokeFailed -or $proofFailed -or ($totalCases -gt 0 -and $totalPassed -eq 0)) {
     'FAIL'
 }
 elseif ($totalCases -eq 0 -and (-not $smokeRequested) -and ($parsedProofEntries.Count -eq 0)) {
@@ -579,6 +576,24 @@ elseif ($totalCases -eq 0 -and (-not $smokeRequested) -and ($parsedProofEntries.
 }
 else {
     'PASS'
+}
+
+# -OverallStatusOverride is strictly downgrade-only: it can force FAIL (or a non-PASS downgrade on PASS)
+# but can NEVER upgrade a computed FAIL or EMPTY status to PASS.
+$overallStatus = if ($computedStatus -eq 'FAIL') {
+    'FAIL'
+}
+elseif (-not [string]::IsNullOrWhiteSpace($OverallStatusOverride) -and $OverallStatusOverride -ieq 'FAIL') {
+    'FAIL'
+}
+elseif ($computedStatus -eq 'EMPTY') {
+    'EMPTY'
+}
+elseif (-not [string]::IsNullOrWhiteSpace($OverallStatusOverride) -and $OverallStatusOverride -ine 'PASS') {
+    $OverallStatusOverride
+}
+else {
+    $computedStatus
 }
 
 $sb = [System.Text.StringBuilder]::new()

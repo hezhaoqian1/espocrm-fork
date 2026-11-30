@@ -223,10 +223,7 @@ function Sync-QaReproOverlayDir {
         }
     }
 
-    $metaPath = Join-Path $TargetDir '.qa-build-meta.json'
-    if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
-        Remove-Item -LiteralPath $metaPath -Force -ErrorAction SilentlyContinue
-    }
+    Write-QaOverlayBuildMeta -PackageDir $TargetDir -RefSha $RefSha -Reason 'verify-repro-scrub'
 
     return [PSCustomObject]@{
         HasDirty      = $true
@@ -645,10 +642,7 @@ try {
             }
         }
     }
-    $unfixedMeta = Join-Path $unfixedDir '.qa-build-meta.json'
-    if (Test-Path -LiteralPath $unfixedMeta -PathType Leaf) {
-        Remove-Item -LiteralPath $unfixedMeta -Force -ErrorAction SilentlyContinue
-    }
+    Write-QaOverlayBuildMeta -PackageDir $unfixedDir -RefSha "${fullSha}~1" -Reason 'verify-repro-unfixed'
     (Get-Item -LiteralPath (Join-Path $unfixedDir 'application')).LastWriteTimeUtc = [DateTime]::UtcNow
 
     # Phase A: Swap ONLY build/EspoCRM-<version> to unfixed package, test, and ALWAYS restore HEAD build in finally!
@@ -861,14 +855,18 @@ try {
         else {
             ''
         }
-        & (Join-Path $PSScriptRoot 'generate-report.ps1') `
-            -JunitFiles @($fixedJunitFiles) `
-            -ProofJson @($OutputJson) `
-            -OutputPath $ReportPath `
-            -Command "pwsh -File scripts/qa/verify-repro.ps1 -FixCommit $shortSha -TestPath $TestPath$(if ($Filter) { " -Filter $Filter" })$allowErrFlags -RepeatFixed $RepeatFixed" `
-            -PhpVersion $phpVersion `
-            -MariaDbVersion $mariaDbVersion `
-            -OverallStatusOverride $(if ($verified) { 'PASS' } else { 'FAIL' })
+        $reportParams = @{
+            JunitFiles     = @($fixedJunitFiles)
+            ProofJson      = @($OutputJson)
+            OutputPath     = $ReportPath
+            Command        = "pwsh -File scripts/qa/verify-repro.ps1 -FixCommit $shortSha -TestPath $TestPath$(if ($Filter) { " -Filter $Filter" })$allowErrFlags -RepeatFixed $RepeatFixed"
+            PhpVersion     = $phpVersion
+            MariaDbVersion = $mariaDbVersion
+        }
+        if (-not $verified) {
+            $reportParams.OverallStatusOverride = 'FAIL'
+        }
+        & (Join-Path $PSScriptRoot 'generate-report.ps1') @reportParams
     }
 
     Write-Host ''

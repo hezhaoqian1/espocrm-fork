@@ -188,12 +188,13 @@ try {
     $missing = @($required | Where-Object { -not $checked.Contains($_) } | Sort-Object)
     $rootCorePresent = $required.Contains('curl') -and $required.Contains('exif') -and $required.Contains('pdo')
     $bcmathRequired = $checked.Contains('bcmath')
-    $ok = ($missing.Count -eq 0) -and $rootCorePresent -and $bcmathRequired
+    $sessionRequired = $checked.Contains('session')
+    $ok = ($missing.Count -eq 0) -and $rootCorePresent -and $bcmathRequired -and $sessionRequired
     Add-HarnessTestResult `
         -Id 'T1-M9' `
-        -Name 'composer.json + composer.lock + bcmath ext-* parity in check-env.php' `
+        -Name 'composer.json + composer.lock + bcmath + session ext-* parity in check-env.php' `
         -Passed $ok `
-        -Detail $(if ($ok) { "All $($required.Count) non-provided root+lock extensions + bcmath covered ($($checked.Count) checked; curl/exif/pdo/bcmath included)." } else { "rootCorePresent=$rootCorePresent; bcmathRequired=$bcmathRequired; missing=$($missing -join ', ')" })
+        -Detail $(if ($ok) { "All $($required.Count) non-provided root+lock extensions + bcmath + session covered ($($checked.Count) checked; curl/exif/pdo/bcmath/session included)." } else { "rootCorePresent=$rootCorePresent; bcmathRequired=$bcmathRequired; sessionRequired=$sessionRequired; missing=$($missing -join ', ')" })
 }
 catch {
     Add-HarnessTestResult -Id 'T1-M9' -Name 'composer.json + composer.lock + bcmath ext-* parity in check-env.php' -Passed $false -Detail $_.Exception.Message
@@ -1106,6 +1107,8 @@ try {
     $noPngRes = & $invokeCheckEnvJson @('-d', 'disable_functions=imagepng')
     $noCurlExecRes = & $invokeCheckEnvJson @('-d', 'disable_functions=curl_exec')
     $noCurlInitRes = & $invokeCheckEnvJson @('-d', 'disable_functions=curl_init')
+    $noSessStartRes = & $invokeCheckEnvJson @('-d', 'disable_functions=session_start')
+    $noSessStatusRes = & $invokeCheckEnvJson @('-d', 'disable_functions=session_status')
 
     $normCap = @($normRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
     $noBcCap = @($noBcRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
@@ -1114,6 +1117,8 @@ try {
     $noPngCap = @($noPngRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
     $noCurlExecCap = @($noCurlExecRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
     $noCurlInitCap = @($noCurlInitRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $noSessStartCap = @($noSessStartRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
+    $noSessStatusCap = @($noSessStatusRes.Json.checks | Where-Object { $_.name -like '*BCMath + GD FreeType*' }) | Select-Object -First 1
 
     $normOk = ($normRes.ExitCode -eq 0) -and [bool]$normRes.Json.ok -and ($null -ne $normCap) -and ($normCap.status -eq 'PASS')
     $noBcFailed = ($noBcRes.ExitCode -ne 0) -and (-not [bool]$noBcRes.Json.ok) -and ($null -ne $noBcCap) -and ($noBcCap.status -eq 'FAIL') -and ($noBcCap.value -match 'bcdiv')
@@ -1122,13 +1127,15 @@ try {
     $noPngFailed = ($noPngRes.ExitCode -ne 0) -and (-not [bool]$noPngRes.Json.ok) -and ($null -ne $noPngCap) -and ($noPngCap.status -eq 'FAIL') -and ($noPngCap.value -match 'imagepng')
     $noCurlExecFailed = ($noCurlExecRes.ExitCode -ne 0) -and (-not [bool]$noCurlExecRes.Json.ok) -and ($null -ne $noCurlExecCap) -and ($noCurlExecCap.status -eq 'FAIL') -and ($noCurlExecCap.value -match 'curl_exec')
     $noCurlInitFailed = ($noCurlInitRes.ExitCode -ne 0) -and (-not [bool]$noCurlInitRes.Json.ok) -and ($null -ne $noCurlInitCap) -and ($noCurlInitCap.status -eq 'FAIL') -and ($noCurlInitCap.value -match 'curl_init')
+    $noSessStartFailed = ($noSessStartRes.ExitCode -ne 0) -and (-not [bool]$noSessStartRes.Json.ok) -and ($null -ne $noSessStartCap) -and ($noSessStartCap.status -eq 'FAIL') -and ($noSessStartCap.value -match 'session_start')
+    $noSessStatusFailed = ($noSessStatusRes.ExitCode -ne 0) -and (-not [bool]$noSessStatusRes.Json.ok) -and ($null -ne $noSessStatusCap) -and ($noSessStatusCap.status -eq 'FAIL') -and ($noSessStatusCap.value -match 'session_status')
 
-    $ok = $normOk -and $noBcFailed -and $noBcFullFailed -and $noFtFailed -and $noPngFailed -and $noCurlExecFailed -and $noCurlInitFailed
+    $ok = $normOk -and $noBcFailed -and $noBcFullFailed -and $noFtFailed -and $noPngFailed -and $noCurlExecFailed -and $noCurlInitFailed -and $noSessStartFailed -and $noSessStatusFailed
     Add-HarnessTestResult `
         -Id 'T11-W5-1' `
-        -Name 'check-env.php real bcmath (5 funcs) + GD FreeType/PNG + cURL capability enforcement' `
+        -Name 'check-env.php real bcmath (5 funcs) + GD FreeType/PNG + cURL + session capability enforcement' `
         -Passed $ok `
-        -Detail "normalOk=$normOk, disabledBcdivFails=$noBcFailed, disabledBcaddSubCompFails=$noBcFullFailed, disabledImagettftextFails=$noFtFailed, disabledImagepngFails=$noPngFailed, disabledCurlExecFails=$noCurlExecFailed, disabledCurlInitFails=$noCurlInitFailed"
+        -Detail "normalOk=$normOk, disabledBcdivFails=$noBcFailed, disabledBcaddSubCompFails=$noBcFullFailed, disabledImagettftextFails=$noFtFailed, disabledImagepngFails=$noPngFailed, disabledCurlExecFails=$noCurlExecFailed, disabledCurlInitFails=$noCurlInitFailed, disabledSessionStartFails=$noSessStartFailed, disabledSessionStatusFails=$noSessStatusFailed"
 }
 catch {
     Add-HarnessTestResult -Id 'T11-W5-1' -Name 'check-env.php real bcmath (5 funcs) + GD FreeType/PNG + cURL capability enforcement' -Passed $false -Detail $_.Exception.Message
@@ -2363,6 +2370,10 @@ try {
         $mdProofAllowErrValid = Join-Path $t23Dir 'out-proof-allow-err-valid.md'
         $mdProofValid = Join-Path $t23Dir 'out-proof-valid.md'
         $mdSkip = Join-Path $t23Dir 'out-skip.md'
+        $mdOverrideSkipPass = Join-Path $t23Dir 'out-override-skip-pass.md'
+        $mdOverrideProofFailPass = Join-Path $t23Dir 'out-override-proof-fail-pass.md'
+        $mdOverrideEmptyPass = Join-Path $t23Dir 'out-override-empty-pass.md'
+        $mdOverrideDowngradeFail = Join-Path $t23Dir 'out-override-downgrade-fail.md'
 
         & $genReportPath -JunitFiles @($passXml, $emptyXml) -OutputPath $mdEmpty | Out-Null
         & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $failSmokeJson -OutputPath $mdSmokeFail | Out-Null
@@ -2415,6 +2426,10 @@ try {
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($allowErrValidProofJson) -OutputPath $mdProofAllowErrValid | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($validProofJson) -OutputPath $mdProofValid | Out-Null
         & $genReportPath -JunitFiles @($skipXml) -OutputPath $mdSkip | Out-Null
+        & $genReportPath -JunitFiles @($skipXml) -OutputPath $mdOverrideSkipPass -OverallStatusOverride 'PASS' | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($failProofJson) -OutputPath $mdOverrideProofFailPass -OverallStatusOverride 'PASS' | Out-Null
+        & $genReportPath -JunitFiles @() -OutputPath $mdOverrideEmptyPass -OverallStatusOverride 'PASS' | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -OutputPath $mdOverrideDowngradeFail -OverallStatusOverride 'FAIL' | Out-Null
 
         $cEmpty = (Get-Content -LiteralPath $mdEmpty -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
         $cSmokeFail = (Get-Content -LiteralPath $mdSmokeFail -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
@@ -2516,15 +2531,27 @@ try {
             -and ($skipText -match 'db missing') `
             -and ($skipText -notmatch '_No failures, errors, or skipped tests\._')
 
+        # W24-2: -OverallStatusOverride must be strictly downgrade-only (PASS cannot mask FAIL or EMPTY),
+        # and verify-repro.ps1 must only pass -OverallStatusOverride 'FAIL' when -not $verified.
+        $cOvSkipPass = (Get-Content -LiteralPath $mdOverrideSkipPass -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $cOvProofFailPass = (Get-Content -LiteralPath $mdOverrideProofFailPass -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $cOvEmptyPass = (Get-Content -LiteralPath $mdOverrideEmptyPass -Raw) -match 'Overall Status\s*\|\s*\*\*EMPTY\*\*'
+        $cOvDowngradeFail = (Get-Content -LiteralPath $mdOverrideDowngradeFail -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $vrSrc23 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
+        $vrNoPassOverride23 = ($vrSrc23 -notmatch '(?i)-OverallStatusOverride\s+[''"]?PASS[''"]?') `
+            -and ($vrSrc23 -notmatch '(?i)-OverallStatusOverride\s+\$\([^)]*PASS') `
+            -and ($vrSrc23 -notmatch '(?i)OverallStatusOverride\s*=\s*[''"]PASS[''"]')
+        $cOverrideDowngradeOnly = $cOvSkipPass -and $cOvProofFailPass -and $cOvEmptyPass -and $cOvDowngradeFail -and $vrNoPassOverride23
+
         $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeStrFalseInst -and $cSmokeStrFalseOk -and $cSmokeStatusMismatch -and $cSmokeBodyErr -and $cSmokeObjProbes -and $cSmokeMissFields -and $cSmokeValidPass `
             -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull `
             -and $cProofEmptyRuns -and $cProofObjRuns -and $cProofUnfixedNoFail -and $cProofNonDet -and $cProofBadRun -and $cProofPassedNeTotal -and $cProofStrFalse -and $cProofStrFalseActualFailed -and $cProofStrFalseAllPassed -and $cProofStrFalseDet -and $cProofNullExit -and $cProofAllPassedFalse `
-            -and $cProofErrOnly -and $cProofParityMismatch -and $cProofRepeatShort -and $cProofRepeatExcess -and $cProofSigMismatch -and $cProofAllowErrNoPat -and $cProofUnfixedExpFailFalse -and $vrEmitsSignature23 -and $cProofParseErr -and $cProofBadDur -and $cProofBadRunId -and $cProofBadRunDur -and $cProofDupRunId -and $cProofBadSum -and $cProofUnfixedUnaccounted -and $cProofAllowErrValid -and $cProofValid -and $cSkipDetail
+            -and $cProofErrOnly -and $cProofParityMismatch -and $cProofRepeatShort -and $cProofRepeatExcess -and $cProofSigMismatch -and $cProofAllowErrNoPat -and $cProofUnfixedExpFailFalse -and $vrEmitsSignature23 -and $cProofParseErr -and $cProofBadDur -and $cProofBadRunId -and $cProofBadRunDur -and $cProofDupRunId -and $cProofBadSum -and $cProofUnfixedUnaccounted -and $cProofAllowErrValid -and $cProofValid -and $cSkipDetail -and $cOverrideDowngradeOnly
         Add-HarnessTestResult `
             -Id 'T23-W9-4' `
-            -Name 'generate-report.ps1 rejects empty suites, bad/partial/contradictory smoke/proof JSON & lists skipped details' `
+            -Name 'generate-report.ps1 rejects empty suites, bad/partial/contradictory smoke/proof JSON, downgrade-only override & skipped details' `
             -Passed $ok `
-            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,statusMismatch=$cSmokeStatusMismatch,bodyErr=$cSmokeBodyErr,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,objRuns=$cProofObjRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strActualFail=$cProofStrFalseActualFailed,strAllPass=$cProofStrFalseAllPassed,strDet=$cProofStrFalseDet,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,repExcess=$cProofRepeatExcess,sigMis=$cProofSigMismatch,allowNoPat=$cProofAllowErrNoPat,expFailFalse=$cProofUnfixedExpFailFalse,vrSig=$vrEmitsSignature23,parseErr=$cProofParseErr,badDur=$cProofBadDur,badRunId=$cProofBadRunId,badRunDur=$cProofBadRunDur,dupRunId=$cProofDupRunId,badSum=$cProofBadSum,unacc=$cProofUnfixedUnaccounted,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail"
+            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,statusMismatch=$cSmokeStatusMismatch,bodyErr=$cSmokeBodyErr,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,objRuns=$cProofObjRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strActualFail=$cProofStrFalseActualFailed,strAllPass=$cProofStrFalseAllPassed,strDet=$cProofStrFalseDet,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,repExcess=$cProofRepeatExcess,sigMis=$cProofSigMismatch,allowNoPat=$cProofAllowErrNoPat,expFailFalse=$cProofUnfixedExpFailFalse,vrSig=$vrEmitsSignature23,parseErr=$cProofParseErr,badDur=$cProofBadDur,badRunId=$cProofBadRunId,badRunDur=$cProofBadRunDur,dupRunId=$cProofDupRunId,badSum=$cProofBadSum,unacc=$cProofUnfixedUnaccounted,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail, ovDowngrade(skip=$cOvSkipPass,proofFail=$cOvProofFailPass,empty=$cOvEmptyPass,downFail=$cOvDowngradeFail,vrNoPass=$vrNoPassOverride23)"
     }
     finally {
         Remove-Item -LiteralPath $t23Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -3090,14 +3117,35 @@ try {
         $mariaNoInitManagedFails = ($rMariaNoInitManaged.ExitCode -ne 0) -and ($null -ne $mniInitManaged) -and ($mniInitManaged.status -eq 'FAIL')
         $mariaNoInitLiveNotFail = ($null -ne $mniInitLive) -and ($mniInitLive.status -eq 'WARN')
 
-        # 6b. W23-6: MariaDB mysqld.exe (10.6-10.11 naming) MUST be detected as requiring mariadb-install-db.exe by Test-QaDaemonRequiresMariaDbInstallDb
+        # 6b. W23-6 + W24-4: MariaDB mysqld.exe (10.6-10.11 naming) MUST be detected via shared Test-QaDaemonRequiresMariaDbInstallDb
+        # AND verified end-to-end by executing real check-env.ps1 -Json against a real MariaDB daemon copied as mysqld.exe without mariadb-install-db.exe
         $mariaMysqldShim = Join-Path $t27Dir 'mysqld-mariadb.cmd'
         "@echo off`r`necho mysqld  Ver 10.11.8-MariaDB for Win64 on AMD64`r`nexit /b 0`r`n" | Set-Content -LiteralPath $mariaMysqldShim -Encoding ASCII
         $mysqlMysqldShim = Join-Path $t27Dir 'mysqld-mysql.cmd'
         "@echo off`r`necho mysqld  Ver 8.0.36 for Win64 on x86_64 (MySQL Community Server - GPL)`r`nexit /b 0`r`n" | Set-Content -LiteralPath $mysqlMysqldShim -Encoding ASCII
         $mariaMysqldRequiresInit = [bool](Test-QaDaemonRequiresMariaDbInstallDb -DaemonPath $mariaMysqldShim)
         $mysqlMysqldNoMariaInit = -not [bool](Test-QaDaemonRequiresMariaDbInstallDb -DaemonPath $mysqlMysqldShim)
-        $daemonInitParityOk = $mariaMysqldRequiresInit -and $mysqlMysqldNoMariaInit
+
+        $checkEnvAst27 = Parse-PowerShellAst -ScriptPath $checkEnvPs1Path
+        $checkEnvCallsSharedDaemonHelper27 = (@($checkEnvAst27.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -eq 'Test-QaDaemonRequiresMariaDbInstallDb'
+        }, $true)).Count -ge 1)
+
+        $mariaMysqldNoInitBinDir = Join-Path $t27Dir 'mariadb-mysqld-no-init'
+        New-Item -ItemType Directory -Path $mariaMysqldNoInitBinDir -Force | Out-Null
+        if ($toolchain.MariaDbDaemon -and (Test-Path -LiteralPath $toolchain.MariaDbDaemon -PathType Leaf)) {
+            Copy-Item -LiteralPath $toolchain.MariaDbDaemon -Destination (Join-Path $mariaMysqldNoInitBinDir 'mysqld.exe') -Force
+            Copy-Item -LiteralPath $toolchain.MariaDbClient -Destination (Join-Path $mariaMysqldNoInitBinDir $clientLeaf) -Force
+            foreach ($dllFile3 in @(Get-ChildItem -LiteralPath $realMariaBinParent -Filter '*.dll' -File -ErrorAction SilentlyContinue)) {
+                Copy-Item -LiteralPath $dllFile3.FullName -Destination (Join-Path $mariaMysqldNoInitBinDir $dllFile3.Name) -Force
+            }
+        }
+        $rMysqldMariaNoInit = & $runCheckEnvCustom @('-MariaDbBinDir', $mariaMysqldNoInitBinDir)
+        $mysqldMariaInitChk = & $getCheck27 $rMysqldMariaNoInit.Obj 'MariaDB Init Tool'
+        $checkEnvMysqldMariaNoInitFails = ($rMysqldMariaNoInit.ExitCode -ne 0) -and ($null -ne $mysqldMariaInitChk) -and ($mysqldMariaInitChk.status -eq 'FAIL')
+        $daemonInitParityOk = $mariaMysqldRequiresInit -and $mysqlMysqldNoMariaInit -and $checkEnvCallsSharedDaemonHelper27 -and $checkEnvMysqldMariaNoInitFails
 
         $clientOnlyOk = $clientOnlyManagedFails -and $clientOnlyLiveWarns -and $emptyLiveCliStillFails -and $mariaNoInitManagedFails -and $mariaNoInitLiveNotFail -and $daemonInitParityOk
 
@@ -3106,7 +3154,7 @@ try {
             -Id 'T27-W10-1' `
             -Name 'check-env.ps1 validates Composer 2.x / MariaDB>=10.6 / client --version / MariaDB init tool, client-only -CheckLiveDb WARN & Start-QaMariaDb Assert-QaDbRequirements' `
             -Passed $ok `
-            -Detail "comp(1xFail=$composer1Fails,brokenFail=$composerBrokenFails,emptyFail=$composerEmptyFails,warnV2Pass=$composerWarnV2Passes), dbBin($dbBinDetail), dbCli=$dbCliEvalOk, clientProbe=$clientVerProbed, startDbReq=$startDbUsesReq, clientOnly(managedFail=$clientOnlyManagedFails,liveWarn=$clientOnlyLiveWarns,emptyCliFail=$emptyLiveCliStillFails,mariaNoInitFail=$mariaNoInitManagedFails,mariaNoInitLiveOk=$mariaNoInitLiveNotFail,mysqldMariaInit=$daemonInitParityOk)"
+            -Detail "comp(1xFail=$composer1Fails,brokenFail=$composerBrokenFails,emptyFail=$composerEmptyFails,warnV2Pass=$composerWarnV2Passes), dbBin($dbBinDetail), dbCli=$dbCliEvalOk, clientProbe=$clientVerProbed, startDbReq=$startDbUsesReq, clientOnly(managedFail=$clientOnlyManagedFails,liveWarn=$clientOnlyLiveWarns,emptyCliFail=$emptyLiveCliStillFails,mariaNoInitFail=$mariaNoInitManagedFails,mariaNoInitLiveOk=$mariaNoInitLiveNotFail,mysqldMariaInit=$daemonInitParityOk[wired=$checkEnvCallsSharedDaemonHelper27,e2e=$checkEnvMysqldMariaNoInitFails])"
     }
     finally {
         Remove-Item -LiteralPath $t27Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -3426,12 +3474,21 @@ try {
             $instText = Get-Content -LiteralPath (Join-Path $fakePkg30 'install\core\Installer.php') -Raw -Encoding UTF8
             $cfgText = Get-Content -LiteralPath (Join-Path $fakePkg30 'application\Espo\Resources\defaults\config.php') -Raw -Encoding UTF8
             $leakExists = Test-Path -LiteralPath (Join-Path $fakePkg30 'install\untracked-leak.php')
-            $metaExists = Test-Path -LiteralPath (Join-Path $fakePkg30 '.qa-build-meta.json')
+            $metaPath30 = Join-Path $fakePkg30 '.qa-build-meta.json'
+            $metaExists = Test-Path -LiteralPath $metaPath30 -PathType Leaf
+            $metaOverlayMarked30 = $false
+            if ($metaExists) {
+                try {
+                    $metaObj30 = Get-Content -LiteralPath $metaPath30 -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $metaOverlayMarked30 = ($null -ne $metaObj30) -and $metaObj30.PSObject.Properties['isOverlay'] -and ($metaObj30.isOverlay -is [bool]) -and $metaObj30.isOverlay
+                }
+                catch { $metaOverlayMarked30 = $false }
+            }
             $reproScrubOk = [bool]$reproEval.Scrub.HasDirty `
                 -and ($instText -match 'INSTALLER_V2') -and ($instText -notmatch 'DIRTY_INSTALL_EDIT') `
                 -and ($cfgText -match '10\.1\.4') -and ($cfgText -notmatch 'DIRTY_CFG_EDIT') -and ($cfgText -notmatch '@@version') `
-                -and (-not $leakExists) -and (-not $metaExists)
-            $reproDetail = "touched=[$($entryPaths -join ', ')], scrubClean=$reproScrubOk"
+                -and (-not $leakExists) -and $metaOverlayMarked30
+            $reproDetail = "touched=[$($entryPaths -join ', ')], scrubClean=$reproScrubOk(overlayMeta=$metaOverlayMarked30)"
         }
 
         # Verify verify-change.ps1 Initialize-VcUnitWorkDir syncs phpunit.xml when ref != HEAD and BaseRef resync mirrors install/
@@ -4895,21 +4952,26 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $rrNoSharedCfg36 = & $checkRunnerNoSharedCfg36 (Join-Path $PSScriptRoot 'run-regression.ps1')
     $allNoSharedCfg36 = $vrNoSharedCfg36 -and $vcNoSharedCfg36 -and $rrNoSharedCfg36
 
-    # W21-6 + W22-10: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 38 harness tests)
+    # W21-6 + W22-10 + W24-5: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 38 harness tests, 27 ext incl. session, file_uploads=On, session.save_path auto-create caveat, mysqld.exe MariaDB init, 1b276bf584 NoTransaction/addAfterCommitCallback)
     $qaDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
     $winDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
     $docsHarnessCountOk36 = ($qaDoc36 -match '38\s*项\s*`?T1\.\.T38`?') -and ($qaDoc36 -notmatch '37\s*项\s*`?T1\.\.T37`?')
-    $docsContractOk36 = $docsNoStalePriv36 -and $docsNoStaleCfgBackup36 -and $docsHarnessCountOk36
+    $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
+    $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
+        -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
+        -and ($qaDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
+        -and ($winDoc36 -match 'mysqld\.exe') -and ($winDoc36 -match 'NoTransaction') -and ($winDoc36 -match 'addAfterCommitCallback')
+    $docsContractOk36 = $docsNoStalePriv36 -and $docsNoStaleCfgBackup36 -and $docsHarnessCountOk36 -and $docsExt27AndSession36 -and $docsIniAndDbParity36
 
     $ok36 = $fopenOffFails -and $fopenOnPasses -and $sweepDomainOk36 -and $sweepPhysOk36 -and $sweepAuxOk36 -and $allNoSharedCfg36 -and $docsContractOk36
     Add-HarnessTestResult `
         -Id 'T36-W19-1' `
         -Name 'check-env allow_url_fopen=On, 4 leaf log/queue physical sweep, AST zero shared config.php mutation & QA/WINDOWS doc contract parity' `
         -Passed $ok36 `
-        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t38Count=$docsHarnessCountOk36)"
+        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t38Count=$docsHarnessCountOk36,ext27=$docsExt27AndSession36,iniDbNt=$docsIniAndDbParity36)"
 }
 catch {
     Add-HarnessTestResult -Id 'T36-W19-1' -Name 'Wave-19/20/21 allow_url_fopen, 4-table physical sweep, AST zero shared config.php & doc parity' -Passed $false -Detail $_.Exception.Message
@@ -5411,11 +5473,102 @@ try {
         $corruptMetaThrew38 = $false
         try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $corruptMetaThrew38 = $true }
 
+        # W24-1: Missing .qa-build-meta.json (exact on-disk shape of unmanaged/unmarked overlay package) MUST fail closed under -RejectOverlay
+        Remove-Item -LiteralPath (Join-Path $overlayPkgDir38 '.qa-build-meta.json') -Force
+        $missingMetaThrew38 = $false
+        try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $missingMetaThrew38 = ($_.Exception.Message -like '*.qa-build-meta.json*') }
+
+        # W24-1b: Shared Write-QaOverlayBuildMeta + real Build-VcOverlayPackage (RefSha != HeadSha AND dirty-tree RefSha == HeadSha) must stamp isOverlay=true and fail Assert-QaBuildPackageIntegrity -RejectOverlay
+        $hasOverlayWriter38 = $null -ne (Get-Command -Name 'Write-QaOverlayBuildMeta' -ErrorAction SilentlyContinue)
+        $vcOverlayMarkedOk38 = $false
+        $producersWired38 = $false
+        if ($hasOverlayWriter38) {
+            $ovlRepo38 = Join-Path $t38PkgTmp 'ovl-repo'
+            $ovlBasePkg38 = Join-Path $t38PkgTmp 'ovl-base-pkg'
+            $ovlDestDiff38 = Join-Path $t38PkgTmp 'ovl-dest-diff'
+            $ovlDestDirty38 = Join-Path $t38PkgTmp 'ovl-dest-dirty'
+            New-Item -ItemType Directory -Path (Join-Path $ovlRepo38 'application\Espo\Resources\defaults'), (Join-Path $ovlRepo38 'install\core') -Force | Out-Null
+            $prevNativeOvl38 = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $null = & git -C $ovlRepo38 init -q 2>&1
+                $null = & git -C $ovlRepo38 config user.email 'qa@test.local' 2>&1
+                $null = & git -C $ovlRepo38 config user.name 'QA' 2>&1
+                [System.IO.File]::WriteAllText((Join-Path $ovlRepo38 'bootstrap.php'), "<?php // V1`n", [System.Text.UTF8Encoding]::new($false))
+                [System.IO.File]::WriteAllText((Join-Path $ovlRepo38 'install\core\Installer.php'), "<?php // I1`n", [System.Text.UTF8Encoding]::new($false))
+                [System.IO.File]::WriteAllText((Join-Path $ovlRepo38 'application\Espo\Resources\defaults\config.php'), "<?php return ['version'=>'@@version'];`n", [System.Text.UTF8Encoding]::new($false))
+                $null = & git -C $ovlRepo38 add -A 2>&1
+                $null = & git -C $ovlRepo38 commit -q -m 'v1' 2>&1
+                $ovlSha1 = ((& git -C $ovlRepo38 rev-parse HEAD 2>&1) -join '').Trim()
+                [System.IO.File]::WriteAllText((Join-Path $ovlRepo38 'bootstrap.php'), "<?php // V2`n", [System.Text.UTF8Encoding]::new($false))
+                $null = & git -C $ovlRepo38 add -A 2>&1
+                $null = & git -C $ovlRepo38 commit -q -m 'v2' 2>&1
+                $ovlSha2 = ((& git -C $ovlRepo38 rev-parse HEAD 2>&1) -join '').Trim()
+            }
+            finally {
+                $PSNativeCommandUseErrorActionPreference = $prevNativeOvl38
+            }
+
+            foreach ($rf in $reqFiles38) {
+                $dstB = Join-Path $ovlBasePkg38 $rf
+                New-Item -ItemType Directory -Path (Split-Path -Parent $dstB) -Force | Out-Null
+                Set-Content -LiteralPath $dstB -Value '<?php' -Encoding UTF8
+            }
+            [System.IO.File]::WriteAllText((Join-Path $ovlBasePkg38 '.qa-build-meta.json'), "{`"headSha`":`"$ovlSha2`",`"isOverlay`":false}", [System.Text.UTF8Encoding]::new($false))
+
+            $fnVcGit38 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcGit'
+            $fnVcBlob38 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Export-VcGitBlob'
+            $fnVcObj38 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Test-VcGitObjectExists'
+            $fnVcBuildOvl38 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Build-VcOverlayPackage'
+            if ($fnVcGit38 -and $fnVcBlob38 -and $fnVcObj38 -and $fnVcBuildOvl38) {
+                $ovlTest38 = & {
+                    $repoRoot = $ovlRepo38
+                    function Write-VcLog { param([string]$Message, [string]$Color = 'White') }
+                    Invoke-Expression $fnVcGit38.Extent.Text
+                    Invoke-Expression $fnVcBlob38.Extent.Text
+                    Invoke-Expression $fnVcObj38.Extent.Text
+                    Invoke-Expression $fnVcBuildOvl38.Extent.Text
+
+                    # Case A: RefSha != HeadSha on clean tree -> must write isOverlay=true & fail Assert-QaBuildPackageIntegrity -RejectOverlay
+                    Build-VcOverlayPackage -RefSha $ovlSha1 -HeadSha $ovlSha2 -BasePackageDir $ovlBasePkg38 -DestinationDir $ovlDestDiff38 -EspoVersion '10.1.4'
+                    $diffMeta = Get-Content -LiteralPath (Join-Path $ovlDestDiff38 '.qa-build-meta.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $diffRejected = $false
+                    try { Assert-QaBuildPackageIntegrity -PackageDir $ovlDestDiff38 -RejectOverlay } catch { $diffRejected = ($_.Exception.Message -like '*isOverlay*') }
+
+                    # Case B: RefSha == HeadSha on DIRTY tree -> must ALSO write isOverlay=true & fail Assert-QaBuildPackageIntegrity -RejectOverlay
+                    [System.IO.File]::WriteAllText((Join-Path $ovlRepo38 'bootstrap.php'), "<?php // DIRTY`n", [System.Text.UTF8Encoding]::new($false))
+                    Build-VcOverlayPackage -RefSha $ovlSha2 -HeadSha $ovlSha2 -BasePackageDir $ovlBasePkg38 -DestinationDir $ovlDestDirty38 -EspoVersion '10.1.4'
+                    $dirtyMeta = Get-Content -LiteralPath (Join-Path $ovlDestDirty38 '.qa-build-meta.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $dirtyRejected = $false
+                    try { Assert-QaBuildPackageIntegrity -PackageDir $ovlDestDirty38 -RejectOverlay } catch { $dirtyRejected = ($_.Exception.Message -like '*isOverlay*') }
+
+                    return [PSCustomObject]@{
+                        DiffOk  = ($diffMeta.isOverlay -is [bool]) -and $diffMeta.isOverlay -and $diffRejected
+                        DirtyOk = ($dirtyMeta.isOverlay -is [bool]) -and $dirtyMeta.isOverlay -and $dirtyRejected
+                    }
+                }
+                $vcOverlayMarkedOk38 = $ovlTest38.DiffOk -and $ovlTest38.DirtyOk
+            }
+
+            $checkOverlayWriterAst38 = {
+                param([string]$ScriptPath, [int]$MinCalls)
+                $astW = Parse-PowerShellAst -ScriptPath $ScriptPath
+                return (@($astW.FindAll({
+                    param($n)
+                    $n -is [System.Management.Automation.Language.CommandAst] -and
+                    $n.GetCommandName() -eq 'Write-QaOverlayBuildMeta'
+                }, $true)).Count -ge $MinCalls)
+            }
+            $producersWired38 = (& $checkOverlayWriterAst38 (Join-Path $PSScriptRoot 'verify-change.ps1') 1) `
+                -and (& $checkOverlayWriterAst38 (Join-Path $PSScriptRoot 'verify-repro.ps1') 2) `
+                -and (& $checkOverlayWriterAst38 (Join-Path $PSScriptRoot 'run-live-repros.ps1') 1)
+        }
+
         $validPkgPassed38 = $false
         try { Assert-QaBuildPackageIntegrity -PackageDir $validPkgDir38 -RejectOverlay; $validPkgPassed38 = $true } catch { $validPkgPassed38 = $false }
 
-        $pkgRtOk38 = $missingDirThrew38 -and $eachFileMissThrew38 -and $overlayThrew38 -and $overlayStrThrew38 -and $corruptMetaThrew38 -and $validPkgPassed38
-        $pkgRtDetail38 = "missDir=$missingDirThrew38,miss5=$eachFileMissThrew38,ovl=$overlayThrew38,ovlStr=$overlayStrThrew38,corrupt=$corruptMetaThrew38,valid=$validPkgPassed38"
+        $pkgRtOk38 = $missingDirThrew38 -and $eachFileMissThrew38 -and $overlayThrew38 -and $overlayStrThrew38 -and $corruptMetaThrew38 -and $missingMetaThrew38 -and $vcOverlayMarkedOk38 -and $producersWired38 -and $validPkgPassed38
+        $pkgRtDetail38 = "missDir=$missingDirThrew38,miss5=$eachFileMissThrew38,ovl=$overlayThrew38,ovlStr=$overlayStrThrew38,corrupt=$corruptMetaThrew38,missMeta=$missingMetaThrew38,vcOvl=$vcOverlayMarkedOk38,prodWired=$producersWired38,valid=$validPkgPassed38"
     }
     finally {
         Remove-Item -LiteralPath $t38PkgTmp -Recurse -Force -ErrorAction SilentlyContinue

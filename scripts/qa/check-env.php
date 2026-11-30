@@ -527,8 +527,9 @@ $checks[] = [
 // 2. Required PHP Extensions
 // Aligns with composer.json, systemConfig.php, pdo_mysql, ALL non-provided composer.lock hard requirements
 // (ext-sodium, ext-sockets, ext-xmlwriter, ext-xmlreader, ext-simplexml, ext-libxml, ext-zlib, ext-filter,
-// ext-phar, ext-tokenizer, ext-hash), ext-fileinfo, and ext-bcmath (hard-required by BUG-43 currency radar:
-// without bcdiv/bcmul, CalculatorUtil silently falls back to float arithmetic).
+// ext-phar, ext-tokenizer, ext-hash), ext-fileinfo, ext-bcmath (hard-required by BUG-43 currency radar:
+// without bcdiv/bcmul, CalculatorUtil silently falls back to float arithmetic), and ext-session
+// (called unconditionally by Espo\Core\Session\DefaultSession::start()).
 $requiredExtensions = [
     'json',
     'openssl',
@@ -556,6 +557,7 @@ $requiredExtensions = [
     'tokenizer',
     'hash',
     'bcmath',
+    'session',
 ];
 
 $missingRequired = [];
@@ -577,6 +579,8 @@ foreach ($missingRequired as $ext) {
         $missingRequiredRemediations[] = "Add extension=xmlwriter to {$iniLabel} — required by composer.lock (phpoffice/phpspreadsheet, phpunit/phpunit)";
     } elseif ($ext === 'bcmath') {
         $missingRequiredRemediations[] = "Enable extension=bcmath in {$iniLabel} — required by EspoCRM high-precision currency math & BUG-43 live radar (without bcdiv, CalculatorUtil silently falls back to float)";
+    } elseif ($ext === 'session') {
+        $missingRequiredRemediations[] = "Enable extension=session in {$iniLabel} — required unconditionally by EspoCRM Core\\Session\\DefaultSession (session_start/session_status)";
     } else {
         $missingRequiredRemediations[] = "Enable extension={$ext} in {$iniLabel}";
     }
@@ -640,15 +644,32 @@ if (count($missingCurlFuncs) > 0) {
     $missingCapabilities[] = "curl({$missingCurlList})";
     $capabilityRemediations[] = "Ensure ext-curl is enabled and {$missingCurlList} are not in disable_functions in {$iniLabel} (required by ApiClient.php and HTTP integration tests)";
 }
+$requiredSessionFuncs = ['session_start', 'session_status'];
+$missingSessionFuncs = [];
+if (!extension_loaded('session')) {
+    $missingSessionFuncs = $requiredSessionFuncs;
+} else {
+    foreach ($requiredSessionFuncs as $sessionFunc) {
+        /** @phpstan-ignore function.alreadyNarrowedType */
+        if (!function_exists($sessionFunc)) {
+            $missingSessionFuncs[] = $sessionFunc;
+        }
+    }
+}
+if (count($missingSessionFuncs) > 0) {
+    $missingSessionList = implode('/', $missingSessionFuncs);
+    $missingCapabilities[] = "session({$missingSessionList})";
+    $capabilityRemediations[] = "Ensure ext-session is enabled and {$missingSessionList} are not in disable_functions in {$iniLabel} (required by EspoCRM Core\\Session\\DefaultSession)";
+}
 
 $checks[] = [
-    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG + cURL)',
+    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG + cURL + Session)',
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG (imagepng) + curl(curl_init/curl_exec) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG (imagepng) + curl(curl_init/curl_exec) + session(session_start/session_status) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG (imagepng/IMG_PNG), curl_init, curl_exec',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG (imagepng/IMG_PNG), curl_init, curl_exec, session_start, session_status',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 

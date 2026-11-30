@@ -49,6 +49,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\Date;
+use Espo\Core\Field\DateTime;
 use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
@@ -1472,6 +1473,441 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $cascadedReAuthBody = $this->decodeJsonObject((string) $cascadedReAuthResp->getBody());
         $this->assertSame('access_denied', $cascadedReAuthBody->error ?? null);
         $this->assertFalse($this->getContainer()->getByClass(ApplicationState::class)->hasUser());
+    }
+
+    /**
+     * End-to-end real-MariaDB regression test for OAuth2 Server security & expiry denial boundaries:
+     * - Expired `OAuthAccessToken` (`expiresAt <= now`) fails Bearer auth with HTTP 401 `access_denied`
+     *   (`'The access token expired.'`) while leaving `ApplicationState::hasUser() === false`.
+     * - Deactivated `OAuthClient` (`status = Inactive`) immediately invalidates existing active Bearer
+     *   tokens (HTTP 401 `access_denied`, `'The client is not active.'`) AND rejects new `GET /oauth/authorize`
+     *   requests with HTTP 401 `invalid_client`.
+     * - Anti-escalation guards on `AuthorizeComplete`: OAuth-scoped Bearer user (`getScopes() !== null`),
+     *   API user (`User::TYPE_API`), and Portal user (`User::TYPE_PORTAL`) are all rejected with HTTP 302
+     *   `error=access_denied` and 0 `OAuthAuthorizationCode` rows minted in MariaDB.
+     * - Duplicate scopes (`'Account Account'`) on `AuthorizeComplete` throw `BadRequest` (400) and mint 0 codes.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testOAuth2ExpiryClientDeactivationAndAuthorizeCompleteUserGuards(): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-oauth-guard-user',
+            'lastName' => 'OAuthGuardUser',
+        ], [
+            Role::FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $apiKeyValue = 'qa-oauth-guard-api-key-0123456789abcdef';
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-oauth-guard-api',
+            'lastName' => 'OAuthGuardApi',
+            User::FIELD_TYPE => User::TYPE_API,
+            'authMethod' => 'ApiKey',
+            'apiKey' => $apiKeyValue,
+        ]);
+
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            Field::NAME => 'QA OAuth Guard Portal',
+            'isActive' => true,
+        ]);
+        $portalUser = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-oauth-guard-portal',
+            'lastName' => 'OAuthGuardPortal',
+            User::FIELD_TYPE => User::TYPE_PORTAL,
+        ]);
+        $em->getRDBRepositoryByClass(Portal::class)->getRelation($portal, 'users')->relate($portalUser);
+
+        $client = $em->getRDBRepositoryByClass(Client::class)->getNew();
+        $client
+            ->setName('QA OAuth Guard Client')
+            ->setScopes([Account::ENTITY_TYPE])
+            ->setClientType(ClientType::Confidential)
+            ->setRedirectUris([self::OAUTH_REDIRECT_URI])
+            ->setActive();
+        $em->saveEntity($client);
+
+        $clientId = $client->getId();
+        $clientIdentifier = $client->getIdentifier();
+        $this->assertIsString($clientIdentifier);
+        $this->assertNotSame('', $clientIdentifier);
+
+        $secret = $em->getRDBRepositoryByClass(ClientSecret::class)->getNew();
+        $secret
+            ->setClient($client)
+            ->setExpirationDate(Date::createToday()->addYears(1));
+        $em->saveEntity($secret);
+        $secretValue = $secret->getValue();
+        $this->assertNotSame('', $secretValue);
+
+        $session = new class implements Session {
+            /** @var array<string, mixed> */
+            private array $store = [];
+
+            public function get(string $key): mixed
+            {
+                return $this->store[$key] ?? null;
+            }
+
+            public function set(string $key, mixed $value): self
+            {
+                $this->store[$key] = $value;
+
+                return $this;
+            }
+
+            public function clear(string $key): void
+            {
+                unset($this->store[$key]);
+            }
+
+            public function clearAll(): void
+            {
+                $this->store = [];
+            }
+
+            public function has(string $key): bool
+            {
+                return array_key_exists($key, $this->store);
+            }
+
+            public function countKeys(): int
+            {
+                return count($this->store);
+            }
+        };
+
+        $bindSession = $this->prepareBinding(static function (Binder $binder) use ($session): void {
+            $binder->bindInstance(Session::class, $session);
+        });
+
+        $startAuthorize = function (string $state) use ($clientIdentifier, $bindSession, $session): string {
+            $verifier = PkceUtil::generateCodeVerifier();
+            $challenge = PkceUtil::hashAndEncodeCodeVerifier($verifier);
+
+            $this->reCreateApplication(reuse: true, noUser: true, binding: $bindSession);
+            $startResp = $this->createResponse();
+            $this->getInjectableFactory()->create(Authorize::class)->run(
+                $this->createRequest(
+                    method: Method::GET,
+                    queryParams: [
+                        'response_type' => 'code',
+                        'client_id' => $clientIdentifier,
+                        'redirect_uri' => self::OAUTH_REDIRECT_URI,
+                        'scope' => Account::ENTITY_TYPE,
+                        'code_challenge' => $challenge,
+                        'code_challenge_method' => 'S256',
+                        'state' => $state,
+                    ],
+                    resourcePath: '/oauth/authorize',
+                ),
+                $startResp,
+            );
+            $this->assertSame(200, $startResp->getStatusCode());
+            $this->assertSame(1, $session->countKeys());
+
+            return $verifier;
+        };
+
+        $mintAccessToken = function (string $state) use ($startAuthorize, $clientIdentifier, $secretValue, $bindSession, $session): string {
+            $verifier = $startAuthorize($state);
+
+            $this->auth('qa-oauth-guard-user');
+            $this->reCreateApplication(reuse: true, binding: $bindSession);
+            $completeResp = $this->createResponse();
+            $this->getInjectableFactory()->create(AuthorizeComplete::class)->run(
+                $this->createRequest(
+                    method: Method::POST,
+                    headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                    body: http_build_query([
+                        'clientId' => $clientIdentifier,
+                        'approved' => 'true',
+                        'scopes' => Account::ENTITY_TYPE,
+                    ]),
+                    resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+                ),
+                $completeResp,
+            );
+            $this->assertSame(302, $completeResp->getStatusCode());
+            $this->assertSame(0, $session->countKeys());
+
+            $loc = $completeResp->getHeader('Location');
+            $this->assertIsString($loc);
+            $qStr = parse_url($loc, PHP_URL_QUERY);
+            $this->assertIsString($qStr);
+            $qParams = [];
+            parse_str($qStr, $qParams);
+            $code = $qParams['code'] ?? null;
+            $this->assertIsString($code);
+            $this->assertNotSame('', $code);
+
+            $tokenResp = $this->callOAuthTokenEndpoint([
+                'grant_type' => 'authorization_code',
+                'code' => $code,
+                'client_id' => $clientIdentifier,
+                'client_secret' => $secretValue,
+                'redirect_uri' => self::OAUTH_REDIRECT_URI,
+                'code_verifier' => $verifier,
+            ]);
+            $this->assertSame(200, $tokenResp->getStatusCode());
+            $tokenBody = $this->decodeJsonObject((string) $tokenResp->getBody());
+            $accessToken = $tokenBody->access_token ?? null;
+            $this->assertIsString($accessToken);
+            $this->assertNotSame('', $accessToken);
+
+            return $accessToken;
+        };
+
+        $countAuthCodes = function () use ($clientId): int {
+            return $this->getEntityManager()
+                ->getRDBRepositoryByClass(AuthorizationCode::class)
+                ->where(['clientId' => $clientId])
+                ->count();
+        };
+
+        // 1. Expired OAuthAccessToken (`expiresAt <= now`) MUST fail Bearer auth with HTTP 401 `access_denied`.
+        $token1 = $mintAccessToken('qa-guard-state-exp');
+
+        // Positive control: active unexpired token authenticates cleanly.
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $posResp1 = $this->createResponse();
+        $posRes1 = $this->buildApiAuth()->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $token1],
+            ),
+            $posResp1,
+        );
+        $this->assertTrue($posRes1->isResolved(), 'Positive control: active unexpired Bearer token must authenticate.');
+
+        // Backdate OAuthAccessToken.expiresAt to -60 seconds in MariaDB while keeping status = Active.
+        $this->authenticate();
+        $atRepo = $this->getInjectableFactory()->create(AccessTokenRepository::class);
+        $token1Entity = $atRepo->getActiveByIdentifier($token1);
+        $this->assertNotNull($token1Entity);
+        $token1Entity->setExpiresAt(DateTime::createNow()->modify('-60 seconds'));
+        $this->getEntityManager()->saveEntity($token1Entity);
+
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $expResp = $this->createResponse();
+        $expRes = $this->buildApiAuth()->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $token1],
+            ),
+            $expResp,
+        );
+        $this->assertFalse($expRes->isResolved(), 'Expired OAuthAccessToken must fail Bearer authentication.');
+        $this->assertSame(401, $expResp->getStatusCode());
+        $expBody = $this->decodeJsonObject((string) $expResp->getBody());
+        $this->assertSame('access_denied', $expBody->error ?? null);
+        $this->assertSame('The access token expired.', $expBody->error_description ?? null);
+        $this->assertFalse($this->getContainer()->getByClass(ApplicationState::class)->hasUser());
+
+        // 2. Deactivating OAuthClient MUST immediately invalidate existing active Bearer tokens AND block GET /oauth/authorize.
+        $token2 = $mintAccessToken('qa-guard-state-client');
+
+        // Positive control before client deactivation.
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $posResp2 = $this->createResponse();
+        $posRes2 = $this->buildApiAuth()->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $token2],
+            ),
+            $posResp2,
+        );
+        $this->assertTrue($posRes2->isResolved(), 'Positive control: active client Bearer token must authenticate.');
+
+        $this->authenticate();
+        $loadedClient = $this->getEntityManager()->getRDBRepositoryByClass(Client::class)->getById($clientId);
+        $this->assertNotNull($loadedClient);
+        $loadedClient->set(Client::FIELD_STATUS, Client::STATUS_INACTIVE);
+        $this->getEntityManager()->saveEntity($loadedClient);
+
+        // 2a. Existing active Bearer token rejected with HTTP 401 `access_denied` ('The client is not active.').
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $inactiveBearerResp = $this->createResponse();
+        $inactiveBearerRes = $this->buildApiAuth()->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $token2],
+            ),
+            $inactiveBearerResp,
+        );
+        $this->assertFalse($inactiveBearerRes->isResolved(), 'Deactivated OAuthClient must reject existing active Bearer tokens.');
+        $this->assertSame(401, $inactiveBearerResp->getStatusCode());
+        $inactiveBearerBody = $this->decodeJsonObject((string) $inactiveBearerResp->getBody());
+        $this->assertSame('access_denied', $inactiveBearerBody->error ?? null);
+        $this->assertSame('The client is not active.', $inactiveBearerBody->error_description ?? null);
+        $this->assertFalse($this->getContainer()->getByClass(ApplicationState::class)->hasUser());
+
+        // 2b. New GET /oauth/authorize for inactive client rejected with HTTP 401 `invalid_client` and 0 session entries.
+        $this->reCreateApplication(reuse: true, noUser: true, binding: $bindSession);
+        $inactiveAuthResp = $this->createResponse();
+        $inactiveVerifier = PkceUtil::generateCodeVerifier();
+        $this->getInjectableFactory()->create(Authorize::class)->run(
+            $this->createRequest(
+                method: Method::GET,
+                queryParams: [
+                    'response_type' => 'code',
+                    'client_id' => $clientIdentifier,
+                    'redirect_uri' => self::OAUTH_REDIRECT_URI,
+                    'scope' => Account::ENTITY_TYPE,
+                    'code_challenge' => PkceUtil::hashAndEncodeCodeVerifier($inactiveVerifier),
+                    'code_challenge_method' => 'S256',
+                    'state' => 'qa-guard-inactive',
+                ],
+                resourcePath: '/oauth/authorize',
+            ),
+            $inactiveAuthResp,
+        );
+        $this->assertSame(401, $inactiveAuthResp->getStatusCode());
+        $inactiveAuthBody = $this->decodeJsonObject((string) $inactiveAuthResp->getBody());
+        $this->assertSame('invalid_client', $inactiveAuthBody->error ?? null);
+        $this->assertSame(0, $session->countKeys());
+
+        // Re-activate client for AuthorizeComplete user-type & duplicate-scope guards.
+        $this->authenticate();
+        $reactivatedClient = $this->getEntityManager()->getRDBRepositoryByClass(Client::class)->getById($clientId);
+        $this->assertNotNull($reactivatedClient);
+        $reactivatedClient->setActive();
+        $this->getEntityManager()->saveEntity($reactivatedClient);
+
+        $codesBeforeGuards = $countAuthCodes();
+
+        // 3a. Anti-escalation: OAuth-scoped Bearer user (`getScopes() !== null`) MUST NOT mint new codes via AuthorizeComplete.
+        $startAuthorize('qa-guard-scoped-bearer');
+        $this->reCreateApplication(reuse: true, noUser: true, binding: $bindSession);
+        $bearerInitResp = $this->createResponse();
+        $bearerInitRes = $this->buildApiAuth()->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $token2],
+            ),
+            $bearerInitResp,
+        );
+        $this->assertTrue($bearerInitRes->isResolved());
+        $this->assertSame([Account::ENTITY_TYPE], $this->getContainer()->getByClass(ApplicationState::class)->getUser()->getScopes());
+
+        $scopedCompleteResp = $this->createResponse();
+        $this->getInjectableFactory()->create(AuthorizeComplete::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'clientId' => $clientIdentifier,
+                    'approved' => 'true',
+                    'scopes' => Account::ENTITY_TYPE,
+                ]),
+                resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+            ),
+            $scopedCompleteResp,
+        );
+        $this->assertSame(302, $scopedCompleteResp->getStatusCode());
+        $scopedLoc = $scopedCompleteResp->getHeader('Location');
+        $this->assertIsString($scopedLoc);
+        $this->assertStringContainsString('error=access_denied', $scopedLoc);
+        $this->assertStringContainsString('state=qa-guard-scoped-bearer', $scopedLoc);
+        $this->assertStringNotContainsString('code=', $scopedLoc);
+        $this->assertSame(0, $session->countKeys());
+        $this->assertSame($codesBeforeGuards, $countAuthCodes(), 'OAuth-scoped Bearer user must not mint authorization codes.');
+
+        // 3b. Anti-escalation: API user (`User::TYPE_API` via real X-Api-Key auth) MUST NOT mint codes via AuthorizeComplete.
+        $startAuthorize('qa-guard-api-user');
+        $this->reCreateApplication(reuse: true, noUser: true, binding: $bindSession);
+        $apiInitResp = $this->createResponse();
+        $apiInitRes = $this->buildApiAuth()->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['X-Api-Key' => $apiKeyValue],
+            ),
+            $apiInitResp,
+        );
+        $this->assertTrue($apiInitRes->isResolved(), 'API user must authenticate cleanly via X-Api-Key.');
+        $this->assertTrue($this->getContainer()->getByClass(ApplicationState::class)->getUser()->isApi());
+        $apiCompleteResp = $this->createResponse();
+        $this->getInjectableFactory()->create(AuthorizeComplete::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'clientId' => $clientIdentifier,
+                    'approved' => 'true',
+                    'scopes' => Account::ENTITY_TYPE,
+                ]),
+                resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+            ),
+            $apiCompleteResp,
+        );
+        $this->assertSame(302, $apiCompleteResp->getStatusCode());
+        $apiLoc = $apiCompleteResp->getHeader('Location');
+        $this->assertIsString($apiLoc);
+        $this->assertStringContainsString('error=access_denied', $apiLoc);
+        $this->assertStringContainsString('state=qa-guard-api-user', $apiLoc);
+        $this->assertStringNotContainsString('code=', $apiLoc);
+        $this->assertSame(0, $session->countKeys());
+        $this->assertSame($codesBeforeGuards, $countAuthCodes(), 'API user must not mint authorization codes.');
+
+        // 3c. Anti-escalation: Portal user (`User::TYPE_PORTAL`) MUST NOT mint codes via AuthorizeComplete.
+        $startAuthorize('qa-guard-portal-user');
+        $this->auth(userName: 'qa-oauth-guard-portal', portalId: $portal->getId());
+        $this->setApplication($this->createApplication(clearCache: false, portalId: $portal->getId(), reuse: true, binding: $bindSession));
+        $portalCompleteResp = $this->createResponse();
+        $this->getInjectableFactory()->create(AuthorizeComplete::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'clientId' => $clientIdentifier,
+                    'approved' => 'true',
+                    'scopes' => Account::ENTITY_TYPE,
+                ]),
+                resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+            ),
+            $portalCompleteResp,
+        );
+        $this->assertSame(302, $portalCompleteResp->getStatusCode());
+        $portalLoc = $portalCompleteResp->getHeader('Location');
+        $this->assertIsString($portalLoc);
+        $this->assertStringContainsString('error=access_denied', $portalLoc);
+        $this->assertStringContainsString('state=qa-guard-portal-user', $portalLoc);
+        $this->assertStringNotContainsString('code=', $portalLoc);
+        $this->assertSame(0, $session->countKeys());
+        $this->assertSame($codesBeforeGuards, $countAuthCodes(), 'Portal user must not mint authorization codes.');
+
+        // 4. Duplicate scopes (`'Account Account'`) on AuthorizeComplete MUST throw BadRequest (400) & mint 0 codes.
+        $startAuthorize('qa-guard-dup-scope');
+        $this->auth('qa-oauth-guard-user');
+        $this->reCreateApplication(reuse: true, binding: $bindSession);
+        $this->assertThrows(
+            BadRequest::class,
+            400,
+            function () use ($clientIdentifier): void {
+                $this->getInjectableFactory()->create(AuthorizeComplete::class)->run(
+                    $this->createRequest(
+                        method: Method::POST,
+                        headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                        body: http_build_query([
+                            'clientId' => $clientIdentifier,
+                            'approved' => 'true',
+                            'scopes' => Account::ENTITY_TYPE . ' ' . Account::ENTITY_TYPE,
+                        ]),
+                        resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+                    ),
+                    $this->createResponse(),
+                );
+            },
+            'Duplicate scopes on AuthorizeComplete must throw BadRequest (400).'
+        );
+        $this->assertSame(0, $session->countKeys());
+        $this->assertSame($codesBeforeGuards, $countAuthCodes(), 'Rejected duplicate scopes must not mint authorization codes.');
     }
 
     /**
