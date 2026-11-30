@@ -1898,11 +1898,12 @@ function Test-QaBuildPackageStale {
         $null -eq $meta -or
         -not $meta.PSObject.Properties['headSha'] -or
         -not $meta.PSObject.Properties['builtAtUtc'] -or
-        -not $meta.PSObject.Properties['dirtyAppInstall']
+        -not $meta.PSObject.Properties['dirtyAppInstall'] -or
+        ($meta.dirtyAppInstall -isnot [bool]) -or
+        -not $meta.PSObject.Properties['isOverlay'] -or
+        ($meta.isOverlay -isnot [bool]) -or
+        $meta.isOverlay
     ) {
-        return $true
-    }
-    if ($meta.PSObject.Properties['isOverlay'] -and [bool]$meta.isOverlay) {
         return $true
     }
 
@@ -2945,8 +2946,15 @@ function Assert-QaBuildPackageIntegrity {
         if ($null -eq $metaObj -or $metaObj -isnot [PSCustomObject]) {
             throw "Build package at '$PackageDir' has empty or non-object .qa-build-meta.json. Omit -SkipBuild to rebuild cleanly."
         }
-        if ($metaObj.PSObject.Properties['isOverlay'] -and (($metaObj.isOverlay -isnot [bool]) -or $metaObj.isOverlay)) {
-            throw "Build package at '$PackageDir' has invalid or overlay isOverlay flag in .qa-build-meta.json (isOverlay=$($metaObj.isOverlay)). Omit -SkipBuild to rebuild cleanly."
+        if (-not $metaObj.PSObject.Properties['isOverlay'] -or ($metaObj.isOverlay -isnot [bool]) -or $metaObj.isOverlay) {
+            $ovlVal = if ($metaObj.PSObject.Properties['isOverlay']) { $metaObj.isOverlay } else { '<missing>' }
+            throw "Build package at '$PackageDir' has missing, invalid, or overlay isOverlay flag in .qa-build-meta.json (isOverlay=$ovlVal). Omit -SkipBuild to rebuild cleanly."
+        }
+        if (-not $metaObj.PSObject.Properties['headSha'] -or ($metaObj.headSha -isnot [string]) -or [string]::IsNullOrWhiteSpace($metaObj.headSha)) {
+            throw "Build package at '$PackageDir' is missing valid headSha in .qa-build-meta.json. Omit -SkipBuild to rebuild cleanly."
+        }
+        if (-not $metaObj.PSObject.Properties['dirtyAppInstall'] -or ($metaObj.dirtyAppInstall -isnot [bool])) {
+            throw "Build package at '$PackageDir' is missing strict boolean dirtyAppInstall in .qa-build-meta.json. Omit -SkipBuild to rebuild cleanly."
         }
     }
 }

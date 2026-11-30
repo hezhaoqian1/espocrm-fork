@@ -529,7 +529,7 @@ $checks[] = [
 // (ext-sodium, ext-sockets, ext-xmlwriter, ext-xmlreader, ext-simplexml, ext-libxml, ext-zlib, ext-filter,
 // ext-phar, ext-tokenizer, ext-hash), ext-fileinfo, ext-bcmath (hard-required by BUG-43 currency radar:
 // without bcdiv/bcmul, CalculatorUtil silently falls back to float arithmetic), and ext-session
-// (called unconditionally by Espo\Core\Session\DefaultSession::start()).
+// (called unconditionally by Espo\Core\Session\DefaultSession::__construct()).
 $requiredExtensions = [
     'json',
     'openssl',
@@ -1142,6 +1142,68 @@ $checks[] = [
     'remediation' => $tempErrors === []
         ? ''
         : "Create the configured temp/session directory (PHP does not auto-create sys_temp_dir/upload_tmp_dir/session.save_path) or point sys_temp_dir / upload_tmp_dir / session.save_path in {$iniLabel} to an existing writable directory (e.g. D:/learn-data/.tmp).",
+];
+
+// 7e. Isolated PHP Session Runtime probe (catches invalid/unloaded session.save_handler AND uninitialized N>0 session.save_path subdirs)
+$sessionRuntimeOk = false;
+$sessionRuntimeDetail = '';
+$effectiveSessionHandler = $rawSessionHandler !== '' ? $rawSessionHandler : 'files';
+if (
+    !extension_loaded('session')
+    || !function_exists('session_start')
+    || !function_exists('session_status')
+    || !function_exists('session_destroy')
+    || !function_exists('session_id')
+    || !function_exists('session_write_close')
+) {
+    $sessionRuntimeDetail = 'ext-session or required session_* functions unavailable';
+} else {
+    $capturedSessWarnings = [];
+    set_error_handler(static function (int $errno, string $errstr) use (&$capturedSessWarnings): bool {
+        $capturedSessWarnings[] = $errstr;
+        return true;
+    });
+    $probeStarted = false;
+    try {
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            @session_write_close();
+        }
+        $probeSid = bin2hex(random_bytes(16));
+        @session_id($probeSid);
+        $probeStarted = @session_start([
+            'use_cookies' => 0,
+            'use_only_cookies' => 0,
+            'use_trans_sid' => 0,
+            'cache_limiter' => '',
+            'gc_probability' => 0,
+        ]);
+        if ($probeStarted) {
+            $sessionRuntimeOk = true;
+            $sessionRuntimeDetail = "handler={$effectiveSessionHandler}" . ($rawSessionSavePath !== '' ? ", save_path={$rawSessionSavePath}" : '');
+        } else {
+            $warnMsg = $capturedSessWarnings !== [] ? implode(' | ', $capturedSessWarnings) : 'session_start() returned false';
+            $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: {$warnMsg}";
+        }
+    } catch (Throwable $e) {
+        $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: " . $e->getMessage();
+    } finally {
+        if ($probeStarted) {
+            @session_destroy();
+            @session_write_close();
+        }
+        restore_error_handler();
+    }
+}
+
+$checks[] = [
+    'name' => 'PHP Session Runtime',
+    'category' => 'php-ini',
+    'status' => $sessionRuntimeOk ? 'PASS' : 'FAIL',
+    'value' => $sessionRuntimeDetail,
+    'required' => 'Operable session.save_handler & session.save_path (session_start + session_destroy)',
+    'remediation' => $sessionRuntimeOk
+        ? ''
+        : "Set session.save_handler to an installed handler (default: files) and ensure session.save_path in {$iniLabel} points to an existing writable directory (if using N;path depth > 0, pre-create hashed subdirectories or drop the N; prefix).",
 ];
 
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check

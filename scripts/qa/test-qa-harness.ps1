@@ -728,33 +728,42 @@ try {
             $metaPath = Join-Path $tmpDir '.qa-build-meta.json'
             $curHead = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 
-            (@{ headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'; dirtyAppInstall = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            (@{ headSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'; dirtyAppInstall = $false; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
             $rMismatch = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
 
-            (@{ headSha = $curHead; dirtyAppInstall = $true } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            (@{ headSha = $curHead; dirtyAppInstall = $true; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
             $rDirty = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
 
-            (@{ headSha = $curHead } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            (@{ headSha = $curHead; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
             $rMissingDirty = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+
+            (@{ headSha = $curHead; dirtyAppInstall = 0; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rZeroDirty = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
 
             (@{ headSha = $curHead; dirtyAppInstall = $false; isOverlay = $true } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
             $rOverlay = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
 
+            (@{ headSha = $curHead; dirtyAppInstall = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rMissingOverlay = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+
+            (@{ headSha = $curHead; dirtyAppInstall = $false; isOverlay = 'false' } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            $rStrOverlay = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
+
             'null' | Set-Content -LiteralPath $metaPath -Encoding UTF8
             $rNull = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
 
-            (@{ headSha = $curHead; dirtyAppInstall = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
+            (@{ headSha = $curHead; dirtyAppInstall = $false; isOverlay = $false } | ConvertTo-Json) | Set-Content -LiteralPath $metaPath -Encoding UTF8
             $rClean = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
 
             Remove-Item -LiteralPath $metaPath -Force
             $rMissing = Test-LiveReproSkipBuildPackageValid -PackageDir $tmpDir -CurrentHeadSha $curHead
 
-            $ok = (-not $rMismatch.Valid) -and (-not $rDirty.Valid) -and (-not $rMissingDirty.Valid) -and (-not $rOverlay.Valid) -and (-not $rNull.Valid) -and $rClean.Valid -and (-not $rMissing.Valid)
+            $ok = (-not $rMismatch.Valid) -and (-not $rDirty.Valid) -and (-not $rMissingDirty.Valid) -and (-not $rZeroDirty.Valid) -and (-not $rOverlay.Valid) -and (-not $rMissingOverlay.Valid) -and (-not $rStrOverlay.Valid) -and (-not $rNull.Valid) -and $rClean.Valid -and (-not $rMissing.Valid)
             Add-HarnessTestResult `
                 -Id 'T6-M8' `
-                -Name 'run-live-repros.ps1 -SkipBuild -TargetRef headSha/dirtyAppInstall guard' `
+                -Name 'run-live-repros.ps1 -SkipBuild -TargetRef headSha/dirtyAppInstall/isOverlay strict guard' `
                 -Passed $ok `
-                -Detail "mismatch=$($rMismatch.Valid), dirty=$($rDirty.Valid), missingDirty=$($rMissingDirty.Valid), overlay=$($rOverlay.Valid), nullJson=$($rNull.Valid), clean=$($rClean.Valid), missing=$($rMissing.Valid)"
+                -Detail "mismatch=$($rMismatch.Valid), dirty=$($rDirty.Valid), missingDirty=$($rMissingDirty.Valid), zeroDirty=$($rZeroDirty.Valid), overlay=$($rOverlay.Valid), missingOverlay=$($rMissingOverlay.Valid), strOverlay=$($rStrOverlay.Valid), nullJson=$($rNull.Valid), clean=$($rClean.Valid), missing=$($rMissing.Valid)"
         }
         finally {
             Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -2374,6 +2383,8 @@ try {
         $mdOverrideProofFailPass = Join-Path $t23Dir 'out-override-proof-fail-pass.md'
         $mdOverrideEmptyPass = Join-Path $t23Dir 'out-override-empty-pass.md'
         $mdOverrideDowngradeFail = Join-Path $t23Dir 'out-override-downgrade-fail.md'
+        $mdOverridePadPass = Join-Path $t23Dir 'out-override-pad-pass.md'
+        $mdOverridePadFail = Join-Path $t23Dir 'out-override-pad-fail.md'
 
         & $genReportPath -JunitFiles @($passXml, $emptyXml) -OutputPath $mdEmpty | Out-Null
         & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $failSmokeJson -OutputPath $mdSmokeFail | Out-Null
@@ -2430,6 +2441,8 @@ try {
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($failProofJson) -OutputPath $mdOverrideProofFailPass -OverallStatusOverride 'PASS' | Out-Null
         & $genReportPath -JunitFiles @() -OutputPath $mdOverrideEmptyPass -OverallStatusOverride 'PASS' | Out-Null
         & $genReportPath -JunitFiles @($passXml) -OutputPath $mdOverrideDowngradeFail -OverallStatusOverride 'FAIL' | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -OutputPath $mdOverridePadPass -OverallStatusOverride '  PASS  ' | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -OutputPath $mdOverridePadFail -OverallStatusOverride '  FAIL  ' | Out-Null
 
         $cEmpty = (Get-Content -LiteralPath $mdEmpty -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
         $cSmokeFail = (Get-Content -LiteralPath $mdSmokeFail -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
@@ -2537,11 +2550,13 @@ try {
         $cOvProofFailPass = (Get-Content -LiteralPath $mdOverrideProofFailPass -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
         $cOvEmptyPass = (Get-Content -LiteralPath $mdOverrideEmptyPass -Raw) -match 'Overall Status\s*\|\s*\*\*EMPTY\*\*'
         $cOvDowngradeFail = (Get-Content -LiteralPath $mdOverrideDowngradeFail -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
+        $cOvPadPass = (Get-Content -LiteralPath $mdOverridePadPass -Raw) -match 'Overall Status\s*\|\s*\*\*PASS\*\*'
+        $cOvPadFail = (Get-Content -LiteralPath $mdOverridePadFail -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
         $vrSrc23 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
         $vrNoPassOverride23 = ($vrSrc23 -notmatch '(?i)-OverallStatusOverride\s+[''"]?PASS[''"]?') `
             -and ($vrSrc23 -notmatch '(?i)-OverallStatusOverride\s+\$\([^)]*PASS') `
             -and ($vrSrc23 -notmatch '(?i)OverallStatusOverride\s*=\s*[''"]PASS[''"]')
-        $cOverrideDowngradeOnly = $cOvSkipPass -and $cOvProofFailPass -and $cOvEmptyPass -and $cOvDowngradeFail -and $vrNoPassOverride23
+        $cOverrideDowngradeOnly = $cOvSkipPass -and $cOvProofFailPass -and $cOvEmptyPass -and $cOvDowngradeFail -and $cOvPadPass -and $cOvPadFail -and $vrNoPassOverride23
 
         $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeStrFalseInst -and $cSmokeStrFalseOk -and $cSmokeStatusMismatch -and $cSmokeBodyErr -and $cSmokeObjProbes -and $cSmokeMissFields -and $cSmokeValidPass `
             -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull `
@@ -4802,20 +4817,60 @@ try {
         # Note: PHP's INI parser treats an unquoted ';' in -d values as a comment, so wrap N;MODE;path in quotes with forward slashes.
         $missingSessFwd35 = $missingTmp35.Replace('\', '/')
         $goodSessFwd35 = $goodSess35.Replace('\', '/')
-        $rawMissSessPref = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=files" -d "session.save_path=`"2;0600;$missingSessFwd35`"" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $rawMissSessPref = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=files" -d "session.save_path=`"0;0600;$missingSessFwd35`"" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
         $codeMissSessPref = $LASTEXITCODE
         $objMissSessPref = $rawMissSessPref.Substring($rawMissSessPref.IndexOf('{')) | ConvertFrom-Json
         $chkMissSessPref = @($objMissSessPref.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
         $missSessPrefFails = ($codeMissSessPref -ne 0) -and ($null -ne $chkMissSessPref) -and ($chkMissSessPref.status -eq 'FAIL') `
-            -and ($chkMissSessPref.value -match 'session\.save_path') -and ($chkMissSessPref.value -match [regex]::Escape($missingSessFwd35)) -and ($chkMissSessPref.value -notmatch '2;0600;')
+            -and ($chkMissSessPref.value -match 'session\.save_path') -and ($chkMissSessPref.value -match [regex]::Escape($missingSessFwd35)) -and ($chkMissSessPref.value -notmatch '0;0600;')
 
-        $rawGoodSessPref = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=files" -d "session.save_path=`"2;0600;$goodSessFwd35`"" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $rawGoodSessPref = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=files" -d "session.save_path=`"0;0600;$goodSessFwd35`"" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
         $codeGoodSessPref = $LASTEXITCODE
         $objGoodSessPref = $rawGoodSessPref.Substring($rawGoodSessPref.IndexOf('{')) | ConvertFrom-Json
         $chkGoodSessPref = @($objGoodSessPref.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
+        $chkGoodSessRt = @($objGoodSessPref.checks | Where-Object { $_.name -eq 'PHP Session Runtime' }) | Select-Object -First 1
         $leftoverSessPref35 = @(Get-ChildItem -LiteralPath $goodSess35 -ErrorAction SilentlyContinue).Count
         $goodSessPrefPasses = ($codeGoodSessPref -eq 0) -and ($null -ne $chkGoodSessPref) -and ($chkGoodSessPref.status -eq 'PASS') `
-            -and ($chkGoodSessPref.value -match ('session\.save_path=' + [regex]::Escape($goodSessFwd35))) -and ($chkGoodSessPref.value -notmatch '2;0600;') -and ($leftoverSessPref35 -eq 0)
+            -and ($null -ne $chkGoodSessRt) -and ($chkGoodSessRt.status -eq 'PASS') `
+            -and ($chkGoodSessPref.value -match ('session\.save_path=' + [regex]::Escape($goodSessFwd35))) -and ($chkGoodSessPref.value -notmatch '0;0600;') -and ($leftoverSessPref35 -eq 0)
+
+        # Case D2b (W25-5): Invalid/unloaded session.save_handler AND uninitialized depth N>0 session.save_path MUST FAIL via real PHP Session Runtime probe
+        $rawBadHandler = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=nonexistent_qa_handler" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeBadHandler = $LASTEXITCODE
+        $objBadHandler = $rawBadHandler.Substring($rawBadHandler.IndexOf('{')) | ConvertFrom-Json
+        $chkBadHandler = @($objBadHandler.checks | Where-Object { $_.name -eq 'PHP Session Runtime' }) | Select-Object -First 1
+        $badSessHandlerFails = ($codeBadHandler -ne 0) -and (-not [bool]$objBadHandler.ok) -and ($null -ne $chkBadHandler) -and ($chkBadHandler.status -eq 'FAIL')
+
+        $rawUninitDepth = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=files" -d "session.save_path=`"2;0600;$goodSessFwd35`"" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeUninitDepth = $LASTEXITCODE
+        $objUninitDepth = $rawUninitDepth.Substring($rawUninitDepth.IndexOf('{')) | ConvertFrom-Json
+        $chkUninitDepth = @($objUninitDepth.checks | Where-Object { $_.name -eq 'PHP Session Runtime' }) | Select-Object -First 1
+        $uninitDepthSessFails = ($codeUninitDepth -ne 0) -and (-not [bool]$objUninitDepth.ok) -and ($null -ne $chkUninitDepth) -and ($chkUninitDepth.status -eq 'FAIL')
+
+        # Positive control for initialized N>0 session.save_path (0..9, a..f hex subdirs): MUST PASS with 0 leftover session files
+        $initDepthSess35 = Join-Path $t35Dir 'init-depth1-sess'
+        New-Item -ItemType Directory -Path $initDepthSess35 -Force | Out-Null
+        foreach ($hexCh in @('0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f')) {
+            New-Item -ItemType Directory -Path (Join-Path $initDepthSess35 $hexCh) -Force | Out-Null
+        }
+        $initDepthSessFwd35 = $initDepthSess35.Replace('\', '/')
+        $rawInitDepth = (@(& $toolchain.PhpBin -d "sys_temp_dir=$goodTmp35" -d "upload_tmp_dir=$goodUpload35" -d "session.save_handler=files" -d "session.save_path=`"1;0600;$initDepthSessFwd35`"" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
+        $codeInitDepth = $LASTEXITCODE
+        $objInitDepth = $rawInitDepth.Substring($rawInitDepth.IndexOf('{')) | ConvertFrom-Json
+        $chkInitDepth = @($objInitDepth.checks | Where-Object { $_.name -eq 'PHP Session Runtime' }) | Select-Object -First 1
+        $initDepthLeftover35 = @(Get-ChildItem -LiteralPath $initDepthSess35 -Recurse -File -ErrorAction SilentlyContinue).Count
+        $initDepthSessPasses = ($codeInitDepth -eq 0) -and [bool]$objInitDepth.ok -and ($null -ne $chkInitDepth) -and ($chkInitDepth.status -eq 'PASS') -and ($initDepthLeftover35 -eq 0)
+
+        # Case D2c (W25-5): check-env.ps1 MUST fail closed when check-env.php exits non-zero with ok=false and empty checks=[]
+        $fakePhpEmptyFail35 = Join-Path $t35Dir 'fake-php-empty-fail.cmd'
+        "@echo off`r`necho {`"ok`":false,`"checks`":[]}`r`nexit /b 1`r`n" | Set-Content -LiteralPath $fakePhpEmptyFail35 -Encoding ASCII
+        $pwshExe35 = (Get-Process -Id $PID).Path
+        $rawPs1EmptyFail = (@(& $pwshExe35 -NoProfile -File (Join-Path $PSScriptRoot 'check-env.ps1') -Json -PhpBin $fakePhpEmptyFail35 2>&1) -join "`n").Trim()
+        $codePs1EmptyFail = $LASTEXITCODE
+        $s35 = $rawPs1EmptyFail.IndexOf('{'); $e35 = $rawPs1EmptyFail.LastIndexOf('}')
+        $objPs1EmptyFail = if ($s35 -ge 0 -and $e35 -gt $s35) { $rawPs1EmptyFail.Substring($s35, $e35 - $s35 + 1) | ConvertFrom-Json } else { $null }
+        $chkPs1EmptyFail = if ($null -ne $objPs1EmptyFail) { @($objPs1EmptyFail.checks | Where-Object { $_.name -eq 'PHP Runtime Probe (check-env.php)' -and $_.status -eq 'FAIL' }) | Select-Object -First 1 } else { $null }
+        $ps1EmptyFailCaught = ($codePs1EmptyFail -ne 0) -and ($null -ne $objPs1EmptyFail) -and (-not [bool]$objPs1EmptyFail.ok) -and ($null -ne $chkPs1EmptyFail)
 
         # Case D3 (W23-6): file_uploads=0 MUST FAIL, file_uploads=1 MUST PASS
         $rawUpOff = (@(& $toolchain.PhpBin -d "file_uploads=0" $checkEnvPhp35 --json 2>&1) -join "`n").Trim()
@@ -4830,14 +4885,15 @@ try {
         $objDefTmp = $rawDefTmp.Substring($rawDefTmp.IndexOf('{')) | ConvertFrom-Json
         $chkDefTmp = @($objDefTmp.checks | Where-Object { $_.name -eq 'PHP Temp Directory' }) | Select-Object -First 1
         $chkDefUp = @($objDefTmp.checks | Where-Object { $_.name -eq 'PHP file_uploads' }) | Select-Object -First 1
-        $defTmpPasses = ($codeDefTmp -eq 0) -and ($null -ne $chkDefTmp) -and ($chkDefTmp.status -eq 'PASS') -and ($null -ne $chkDefUp) -and ($chkDefUp.status -eq 'PASS')
+        $chkDefSessRt = @($objDefTmp.checks | Where-Object { $_.name -eq 'PHP Session Runtime' }) | Select-Object -First 1
+        $defTmpPasses = ($codeDefTmp -eq 0) -and ($null -ne $chkDefTmp) -and ($chkDefTmp.status -eq 'PASS') -and ($null -ne $chkDefUp) -and ($chkDefUp.status -eq 'PASS') -and ($null -ne $chkDefSessRt) -and ($chkDefSessRt.status -eq 'PASS')
 
-        $ok35 = $missSysFails -and $fileSysFails -and $missUpFails -and $missSessFails -and $missSessPrefFails -and $goodSessPrefPasses -and $fileUploadsOffFails -and $goodTmpPasses -and $defTmpPasses
+        $ok35 = $missSysFails -and $fileSysFails -and $missUpFails -and $missSessFails -and $missSessPrefFails -and $goodSessPrefPasses -and $badSessHandlerFails -and $uninitDepthSessFails -and $initDepthSessPasses -and $ps1EmptyFailCaught -and $fileUploadsOffFails -and $goodTmpPasses -and $defTmpPasses
         Add-HarnessTestResult `
             -Id 'T35-W18-1' `
-            -Name 'check-env.php validates PHP temp/session directories (sys_temp_dir / upload_tmp_dir / session.save_path) & file_uploads=On' `
+            -Name 'check-env.php/ps1 validates PHP temp/session runtime (sys_temp_dir / upload_tmp_dir / session.save_handler / session.save_path), file_uploads=On & fail-closed probe' `
             -Passed $ok35 `
-            -Detail "missSysFail=$missSysFails, fileSysFail=$fileSysFails, missUploadFail=$missUpFails, missSessFail=$missSessFails, missSessPrefFail=$missSessPrefFails, goodSessPrefPass=$goodSessPrefPasses, fileUploadsOffFail=$fileUploadsOffFails, goodTmpPass=$goodTmpPasses (leftover=$leftoverSys35/$leftoverUp35/$leftoverSess35), defaultPass=$defTmpPasses"
+            -Detail "missSysFail=$missSysFails, fileSysFail=$fileSysFails, missUploadFail=$missUpFails, missSessFail=$missSessFails, missSessPrefFail=$missSessPrefFails, goodSessPrefPass=$goodSessPrefPasses, badHandlerFail=$badSessHandlerFails, uninitDepthFail=$uninitDepthSessFails, initDepthPass=$initDepthSessPasses(left=$initDepthLeftover35), ps1EmptyFail=$ps1EmptyFailCaught, fileUploadsOffFail=$fileUploadsOffFails, goodTmpPass=$goodTmpPasses (leftover=$leftoverSys35/$leftoverUp35/$leftoverSess35), defaultPass=$defTmpPasses"
     }
     finally {
         $PSNativeCommandUseErrorActionPreference = $prevNative35
@@ -4963,7 +5019,10 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
         -and ($qaDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
-        -and ($winDoc36 -match 'mysqld\.exe') -and ($winDoc36 -match 'NoTransaction') -and ($winDoc36 -match 'addAfterCommitCallback')
+        -and ($winDoc36 -match 'mysqld\.exe') -and ($winDoc36 -match 'NoTransaction') -and ($winDoc36 -match 'addAfterCommitCallback') `
+        -and ($qaDoc36 -notmatch '同时移除\s*`?\.qa-build-meta\.json') `
+        -and ($qaDoc36 -match 'vendorInstalledHash[^\r\n]*isOverlay') -and ($winDoc36 -match 'vendorInstalledHash[^\r\n]*isOverlay') `
+        -and ($winDoc36 -match 'DefaultSession::__construct') -and ($qaDoc36 -match 'session\.save_handler') -and ($winDoc36 -match 'session\.save_handler')
     $docsContractOk36 = $docsNoStalePriv36 -and $docsNoStaleCfgBackup36 -and $docsHarnessCountOk36 -and $docsExt27AndSession36 -and $docsIniAndDbParity36
 
     $ok36 = $fopenOffFails -and $fopenOnPasses -and $sweepDomainOk36 -and $sweepPhysOk36 -and $sweepAuxOk36 -and $allNoSharedCfg36 -and $docsContractOk36
@@ -5436,7 +5495,7 @@ try {
             New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
             Set-Content -LiteralPath $dst -Value '<?php' -Encoding UTF8
         }
-        [System.IO.File]::WriteAllText((Join-Path $validPkgDir38 '.qa-build-meta.json'), '{"headSha":"abc","isOverlay":false}', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $validPkgDir38 '.qa-build-meta.json'), '{"headSha":"abc","dirtyAppInstall":false,"isOverlay":false,"builtAtUtc":"2026-11-30T00:00:00Z"}', [System.Text.UTF8Encoding]::new($false))
 
         $missingDirThrew38 = $false
         try { Assert-QaBuildPackageIntegrity -PackageDir (Join-Path $t38PkgTmp 'no-such-dir') -RejectOverlay } catch { $missingDirThrew38 = $true }
@@ -5473,10 +5532,28 @@ try {
         $corruptMetaThrew38 = $false
         try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $corruptMetaThrew38 = $true }
 
-        # W24-1: Missing .qa-build-meta.json (exact on-disk shape of unmanaged/unmarked overlay package) MUST fail closed under -RejectOverlay
+        # W24-1 + W25-2: Missing .qa-build-meta.json, empty {}, omitted isOverlay, blank headSha, or non-bool dirtyAppInstall MUST ALL fail closed under -RejectOverlay
         Remove-Item -LiteralPath (Join-Path $overlayPkgDir38 '.qa-build-meta.json') -Force
         $missingMetaThrew38 = $false
         try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $missingMetaThrew38 = ($_.Exception.Message -like '*.qa-build-meta.json*') }
+
+        [System.IO.File]::WriteAllText((Join-Path $overlayPkgDir38 '.qa-build-meta.json'), '{}', [System.Text.UTF8Encoding]::new($false))
+        $emptyMetaObjThrew38 = $false
+        try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $emptyMetaObjThrew38 = ($_.Exception.Message -like '*isOverlay*') }
+
+        [System.IO.File]::WriteAllText((Join-Path $overlayPkgDir38 '.qa-build-meta.json'), '{"headSha":"abc","dirtyAppInstall":false}', [System.Text.UTF8Encoding]::new($false))
+        $omittedOverlayThrew38 = $false
+        try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $omittedOverlayThrew38 = ($_.Exception.Message -like '*isOverlay*') }
+
+        [System.IO.File]::WriteAllText((Join-Path $overlayPkgDir38 '.qa-build-meta.json'), '{"headSha":"","dirtyAppInstall":false,"isOverlay":false}', [System.Text.UTF8Encoding]::new($false))
+        $emptyHeadThrew38 = $false
+        try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $emptyHeadThrew38 = ($_.Exception.Message -like '*headSha*') }
+
+        [System.IO.File]::WriteAllText((Join-Path $overlayPkgDir38 '.qa-build-meta.json'), '{"headSha":"abc","dirtyAppInstall":0,"isOverlay":false}', [System.Text.UTF8Encoding]::new($false))
+        $badDirtyTypeThrew38 = $false
+        try { Assert-QaBuildPackageIntegrity -PackageDir $overlayPkgDir38 -RejectOverlay } catch { $badDirtyTypeThrew38 = ($_.Exception.Message -like '*dirtyAppInstall*') }
+
+        $w25MetaFailClosedOk38 = $emptyMetaObjThrew38 -and $omittedOverlayThrew38 -and $emptyHeadThrew38 -and $badDirtyTypeThrew38
 
         # W24-1b: Shared Write-QaOverlayBuildMeta + real Build-VcOverlayPackage (RefSha != HeadSha AND dirty-tree RefSha == HeadSha) must stamp isOverlay=true and fail Assert-QaBuildPackageIntegrity -RejectOverlay
         $hasOverlayWriter38 = $null -ne (Get-Command -Name 'Write-QaOverlayBuildMeta' -ErrorAction SilentlyContinue)
@@ -5561,14 +5638,36 @@ try {
             }
             $producersWired38 = (& $checkOverlayWriterAst38 (Join-Path $PSScriptRoot 'verify-change.ps1') 1) `
                 -and (& $checkOverlayWriterAst38 (Join-Path $PSScriptRoot 'verify-repro.ps1') 2) `
-                -and (& $checkOverlayWriterAst38 (Join-Path $PSScriptRoot 'run-live-repros.ps1') 1)
+                -and (& $checkOverlayWriterAst38 (Join-Path $PSScriptRoot 'run-live-repros.ps1') 2)
         }
 
         $validPkgPassed38 = $false
         try { Assert-QaBuildPackageIntegrity -PackageDir $validPkgDir38 -RejectOverlay; $validPkgPassed38 = $true } catch { $validPkgPassed38 = $false }
 
-        $pkgRtOk38 = $missingDirThrew38 -and $eachFileMissThrew38 -and $overlayThrew38 -and $overlayStrThrew38 -and $corruptMetaThrew38 -and $missingMetaThrew38 -and $vcOverlayMarkedOk38 -and $producersWired38 -and $validPkgPassed38
-        $pkgRtDetail38 = "missDir=$missingDirThrew38,miss5=$eachFileMissThrew38,ovl=$overlayThrew38,ovlStr=$overlayStrThrew38,corrupt=$corruptMetaThrew38,missMeta=$missingMetaThrew38,vcOvl=$vcOverlayMarkedOk38,prodWired=$producersWired38,valid=$validPkgPassed38"
+        # W25-1: run-regression.ps1 Step 5 must check occupied $HttpPort BEFORE Reset-QaDatabase($InstallDbName) and $smokeDir wipe/copy,
+        # and its finally block must clean up $smokeDir via Remove-QaDirectorySafe
+        $rrAst38 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'run-regression.ps1')
+        $rrCmds38 = @($rrAst38.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true))
+        $rrPortCheckOffset38 = (@($rrCmds38 | Where-Object { $_.GetCommandName() -eq 'Test-TcpPortOpen' -and ($_.Extent.Text -match '\$HttpPort') } | ForEach-Object { [int]$_.Extent.StartOffset } | Sort-Object) | Select-Object -First 1)
+        $rrInstallResetOffset38 = (@($rrCmds38 | Where-Object { $_.GetCommandName() -eq 'Reset-QaDatabase' -and ($_.Extent.Text -match '\$InstallDbName') } | ForEach-Object { [int]$_.Extent.StartOffset } | Sort-Object) | Select-Object -First 1)
+        $rrSmokeMirrorOffset38 = (@($rrCmds38 | Where-Object { $_.GetCommandName() -eq 'Invoke-QaRobocopy' -and ($_.Extent.Text -match '\$smokeDir') } | ForEach-Object { [int]$_.Extent.StartOffset } | Sort-Object) | Select-Object -First 1)
+        $rrTryBlocks38 = @($rrAst38.FindAll({ param($n) $n -is [System.Management.Automation.Language.TryStatementAst] -and $null -ne $n.Finally }, $true))
+        $rrFinallyCleansSmoke38 = $false
+        foreach ($tb38 in $rrTryBlocks38) {
+            $finRem38 = @($tb38.Finally.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                $n.GetCommandName() -eq 'Remove-QaDirectorySafe' -and
+                ($n.Extent.Text -match '\$smokeDir')
+            }, $true))
+            if ($finRem38.Count -ge 1) { $rrFinallyCleansSmoke38 = $true }
+        }
+        $rrPortOrderOk38 = ($null -ne $rrPortCheckOffset38) -and ($null -ne $rrInstallResetOffset38) -and ($null -ne $rrSmokeMirrorOffset38) `
+            -and ($rrPortCheckOffset38 -lt $rrInstallResetOffset38) -and ($rrPortCheckOffset38 -lt $rrSmokeMirrorOffset38)
+        $rrSmokeHygieneOk38 = $rrPortOrderOk38 -and $rrFinallyCleansSmoke38
+
+        $pkgRtOk38 = $missingDirThrew38 -and $eachFileMissThrew38 -and $overlayThrew38 -and $overlayStrThrew38 -and $corruptMetaThrew38 -and $missingMetaThrew38 -and $w25MetaFailClosedOk38 -and $vcOverlayMarkedOk38 -and $producersWired38 -and $validPkgPassed38 -and $rrSmokeHygieneOk38
+        $pkgRtDetail38 = "missDir=$missingDirThrew38,miss5=$eachFileMissThrew38,ovl=$overlayThrew38,ovlStr=$overlayStrThrew38,corrupt=$corruptMetaThrew38,missMeta=$missingMetaThrew38,strictMeta=$w25MetaFailClosedOk38,vcOvl=$vcOverlayMarkedOk38,prodWired=$producersWired38,rrSmoke=$rrSmokeHygieneOk38(ord=$rrPortOrderOk38,fin=$rrFinallyCleansSmoke38),valid=$validPkgPassed38"
     }
     finally {
         Remove-Item -LiteralPath $t38PkgTmp -Recurse -Force -ErrorAction SilentlyContinue

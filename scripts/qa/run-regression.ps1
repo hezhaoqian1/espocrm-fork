@@ -341,6 +341,9 @@ if ($SkipInstallSmoke) { $commandSummary += ' -SkipInstallSmoke' }
 if ($UseExistingDb) { $commandSummary += ' -UseExistingDb' }
 if ($SkipBuild) { $commandSummary += ' -SkipBuild' }
 
+$smokeDir = ''
+$smokeDirCreated = $false
+
 try {
     Write-QaLog "Starting EspoCRM QA regression pipeline (RunId=$runId, Suite=$Suite, Workers=$Workers, Repeat=$Repeat)" 'Cyan'
 
@@ -569,9 +572,14 @@ try {
     # 5. Fresh install + HTTP smoke (unless -SkipInstallSmoke)
     if (-not $SkipInstallSmoke) {
         Write-QaLog "Step 5/7: Running fresh install smoke (DB=$InstallDbName, dir=$($defaults.InstallSmokeDir))..." 'Cyan'
+        if (Test-TcpPortOpen -HostName '127.0.0.1' -Port $HttpPort -TimeoutMs 400) {
+            throw "Cannot start QA HTTP smoke server: 127.0.0.1:$HttpPort is already in use (aborting before modifying database '$InstallDbName' or smoke dir '$($defaults.InstallSmokeDir)')."
+        }
+
         Reset-QaDatabase -Toolchain $toolchain -DatabaseName $InstallDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
 
         $smokeDir = $defaults.InstallSmokeDir
+        $smokeDirCreated = $true
         if (Test-Path -LiteralPath $smokeDir) {
             Remove-QaDirectorySafe -Path $smokeDir
         }
@@ -1381,7 +1389,7 @@ finally {
                 -JunitFiles @($junitFiles) `
                 -ConsoleLogPath $consoleLogPath `
                 -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
-                -InstallSmokeDir $(if (-not $SkipInstallSmoke) { $defaults.InstallSmokeDir } else { '' }) `
+                -InstallSmokeDir $(if ($smokeDirCreated) { $smokeDir } else { '' }) `
                 -Toolchain $toolchain `
                 -DbHost $DbHost `
                 -DbPort $DbPort `
@@ -1409,6 +1417,16 @@ finally {
     if ($null -ne $mariaDbHandle) {
         Stop-QaMariaDb -Handle $mariaDbHandle
         Write-QaLog "Stopped isolated QA MariaDB (PID=$($mariaDbHandle.Pid))." 'DarkGray'
+    }
+
+    # Always clean up isolated install smoke directory (after failure artifacts already snapshotted its logs)
+    if ($smokeDirCreated -and -not [string]::IsNullOrWhiteSpace($smokeDir) -and (Test-Path -LiteralPath $smokeDir)) {
+        try {
+            Remove-QaDirectorySafe -Path $smokeDir
+        }
+        catch {
+            Write-Host "[WARN] Could not remove install smoke directory '$smokeDir': $($_.Exception.Message)" -ForegroundColor Yellow
+        }
     }
 
     # Always clean up isolated worker install directories (build/test-w1, build/test-w2)

@@ -205,7 +205,13 @@ function Test-LiveReproSkipBuildPackageValid {
     }
 
     $overlayProp = $meta.PSObject.Properties['isOverlay']
-    if ($null -ne $overlayProp -and [bool]$overlayProp.Value) {
+    if ($null -eq $overlayProp -or ($overlayProp.Value -isnot [bool])) {
+        return [PSCustomObject]@{
+            Valid  = $false
+            Reason = "Manifest '.qa-build-meta.json' is missing strict boolean 'isOverlay' field."
+        }
+    }
+    if ($overlayProp.Value) {
         return [PSCustomObject]@{
             Valid  = $false
             Reason = 'Package is marked as an overlay build (isOverlay=true).'
@@ -213,13 +219,13 @@ function Test-LiveReproSkipBuildPackageValid {
     }
 
     $dirtyProp = $meta.PSObject.Properties['dirtyAppInstall']
-    if ($null -eq $dirtyProp -or $null -eq $dirtyProp.Value) {
+    if ($null -eq $dirtyProp -or ($dirtyProp.Value -isnot [bool])) {
         return [PSCustomObject]@{
             Valid  = $false
-            Reason = "Manifest '.qa-build-meta.json' is missing required 'dirtyAppInstall' field."
+            Reason = "Manifest '.qa-build-meta.json' is missing strict boolean 'dirtyAppInstall' field."
         }
     }
-    if ([bool]$dirtyProp.Value) {
+    if ($dirtyProp.Value) {
         return [PSCustomObject]@{
             Valid  = $false
             Reason = 'Package was built from a dirty working tree (dirtyAppInstall=true).'

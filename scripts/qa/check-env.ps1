@@ -199,14 +199,32 @@ else {
 
     try {
         $phpMeta = $jsonSlice | ConvertFrom-Json
-        foreach ($c in @($phpMeta.checks)) {
+        if ($null -eq $phpMeta -or $phpMeta -isnot [PSCustomObject]) {
+            throw 'check-env.php returned null or non-object JSON.'
+        }
+        $phpChecksArr = if ($phpMeta.PSObject.Properties['checks'] -and $null -ne $phpMeta.checks) { @($phpMeta.checks) } else { @() }
+        $phpFailCount = 0
+        foreach ($c in $phpChecksArr) {
+            $cStatus = [string]$c.status
+            if ($cStatus -eq 'FAIL') { $phpFailCount++ }
             Add-EnvCheck `
                 -Name ([string]$c.name) `
                 -Category ([string]$c.category) `
-                -Status ([string]$c.status) `
+                -Status $cStatus `
                 -Value ([string]$c.value) `
                 -Required ([string]$c.required) `
                 -Remediation ([string]$c.remediation)
+        }
+        $phpOkStrict = $phpMeta.PSObject.Properties['ok'] -and ($phpMeta.ok -is [bool]) -and $phpMeta.ok
+        if ($phpChecksArr.Count -eq 0 -or (($phpExit -ne 0 -or -not $phpOkStrict) -and $phpFailCount -eq 0)) {
+            $okDisplay = if ($phpMeta.PSObject.Properties['ok']) { [string]$phpMeta.ok } else { '<missing>' }
+            Add-EnvCheck `
+                -Name 'PHP Runtime Probe (check-env.php)' `
+                -Category 'php' `
+                -Status 'FAIL' `
+                -Value "check-env.php reported failure or empty check set (exit=$phpExit, ok=$okDisplay, checks=$($phpChecksArr.Count))" `
+                -Required 'check-env.php exit=0, ok=true, non-empty checks' `
+                -Remediation "Run `"$($toolchain.PhpBin)`" `"$phpCheckScript`" directly to inspect PHP startup/runtime failures."
         }
     }
     catch {
@@ -774,11 +792,11 @@ $resultObj = [ordered]@{
         gitBin           = $gitBinPath
         posixToolsDir    = $toolchain.PosixTools.Dir
     }
-    php       = if ($phpMeta) {
+    php       = if ($phpMeta -is [PSCustomObject]) {
         [ordered]@{
-            version  = $phpMeta.phpVersion
-            iniPath  = $phpMeta.phpIniPath
-            database = $phpMeta.database
+            version  = if ($phpMeta.PSObject.Properties['phpVersion']) { $phpMeta.phpVersion } else { $null }
+            iniPath  = if ($phpMeta.PSObject.Properties['phpIniPath']) { $phpMeta.phpIniPath } else { $null }
+            database = if ($phpMeta.PSObject.Properties['database']) { $phpMeta.database } else { $null }
         }
     }
     else {

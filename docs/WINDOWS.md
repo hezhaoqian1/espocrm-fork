@@ -222,7 +222,7 @@ operable program or batch file.
    - 对照 `copy:backend`（L232–260）与 `copy:frontend`（L214–228）复制后端目录、根 PHP 脚本、`data/.data` 与前端静态目录；
    - 对照 `clean:beforeFinalTest`（L136–145、L174）清理 `custom/Espo/Custom`（保留 `.htaccess`）、`install/config.php` 与 `client/custom` 非 `modules` 内容；
    - 对照 `replace:version`（L270–286）将 `application/Espo/Resources/defaults/config.php`（L57）中的 `'version' => '@@version'` 替换为 `package.json`（L3）的版本号 `10.1.4`，并对照 `replace:dev`（L287–302）剥离 `.htaccess` 中的 `# {#dev}...{/dev}` 块；
-   - 刷新 `application/` 目录时间戳以便 `Tester.php` 识别全新构建，写入 `build/EspoCRM-<version>/.qa-build-meta.json` 清单（记录 `headSha`、`treeHash`、`dirtyAppInstall`、`dirtySignature`、`composerLockHash`、`vendorInstalledHash`、`builtAtUtc`，供 `run-regression.ps1`、`http-smoke.ps1`、`run-live-repros.ps1` 与 `verify-change.ps1` 精准判定是否过期并配合 `build/EspoCRM-<version>.qa-head-backup-*` 中断自恢复），完全跳过 `chmod-folders` / `chmod-multiple`，且全程不依赖 `Node.js`、`npm`、`Grunt` 或 `tar`。
+   - 刷新 `application/` 目录时间戳以便 `Tester.php` 识别全新构建，写入 `build/EspoCRM-<version>/.qa-build-meta.json` 清单（记录 `headSha`、`treeHash`、`dirtyAppInstall`、`dirtySignature`、`composerLockHash`、`vendorInstalledHash`、`isOverlay`、`builtAtUtc`，供 `run-regression.ps1`、`http-smoke.ps1`、`run-live-repros.ps1` 与 `verify-change.ps1` 精准判定是否过期、闭失败拦截覆盖包并配合 `build/EspoCRM-<version>.qa-head-backup-*` 中断自恢复），完全跳过 `chmod-folders` / `chmod-multiple`，且全程不依赖 `Node.js`、`npm`、`Grunt` 或 `tar`。
 2. **方案 ②（仅当必须执行 `grunt` 时）**：在 Git Bash 中运行，或仅在当前临时 PowerShell 会话将 `C:\Program Files\Git\usr\bin`（本机已确认含 GNU `find.exe` 与 `chmod.exe`）**前置**到 `C:\Windows\System32` 之前：
    ```pwsh
    $env:PATH = "C:\Program Files\Git\usr\bin;$env:PATH"
@@ -501,7 +501,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   - `composer.lock` 传递依赖强要求：`sodium`（`league/oauth2-server` → `lcobucci/jwt`）、`sockets`（`php-amqplib/php-amqplib`，Windows PHP zip 默认注释 `;extension=sockets`）、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`（`phpoffice/phpspreadsheet`、`openspout/openspout`、`maennchen/zipstream-php`、`async-aws/core`、`phpunit/phpunit`、`nikic/php-parser` 等）
   - 附件 MIME 嗅探与 QA 安全回归套件必选：`fileinfo`（Windows 官方 PHP zip 同样默认注释 `;extension=fileinfo`；未启用时 `Attachment\Checker` 会静默跳过真实 MIME 嗅探且 `AttachmentAndSettingsSecurityRegressionTest` 硬失败）
   - 高精度货币运算与 `BUG-43` 活雷达必选：`bcmath`（Windows 官方 PHP zip 默认内置启用；若未启用或 `bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` 任一函数被禁用，`CalculatorUtil` 会静默退化为浮点运算导致精度丢失或 `BUG-43` B1 无法测出 `4.0E-5` `ValueError`，`check-env.php` 与 `BUG-43` 运行时均主动强检拦截）
-  - HTTP 会话与 OAuth 授权流必选：`session`（`Espo\Core\Session\DefaultSession::start()` 无条件调用 `session_status()`/`session_start()`；`check-env.php` 同时校验扩展已加载且 `session_start`/`session_status` 未被 `disable_functions` 禁用）
+  - HTTP 会话与 OAuth 授权流必选：`session`（`Espo\Core\Session\DefaultSession::__construct()` 无条件调用 `session_status()`/`session_start()`；`check-env.php` 同时校验扩展已加载、`session_start`/`session_status` 未被 `disable_functions` 禁用，并通过隔离 `PHP Session Runtime` 探针验证 `session.save_handler` 与 `session.save_path` 可用）
 - **推荐扩展（1 项，与 `scripts/qa/check-env.php` `$recommendedExtensions` 对齐）**：
   - `intl`
   - 注：`pcntl` / `posix` 仅支持类 Unix 系统，Windows 未启用属正常现象。
@@ -521,7 +521,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
     curl.cainfo = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
     openssl.cafile = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
     ```
-    （也可通过环境变量 `SSL_CERT_FILE` 提供可读 CA 证书文件路径；同样建议将 PHP 运行时临时与会话目录重定向至 D 盘，避免落盘 C 盘：`sys_temp_dir = "D:/learn-data/.tmp"`、`upload_tmp_dir = "D:/learn-data/.tmp"`、`session.save_path = "D:/learn-data/.tmp"`。**注意：PHP 不会自动创建已配置的 `sys_temp_dir`、`upload_tmp_dir` 或 `session.save_path`**，运行前须确保目标目录已存在且可写，否则 `tempnam()`/`tmpfile()`/会话文件会在 XLSX 导出、PDF 打包、文件存储与会话写入中报错；`scripts/qa/check-env.php` 的 `PHP Temp Directory` 项已对三者执行真写探针强检，并兼容 `files` 处理器 `N;`/`N;MODE;` 前缀。）
+    （也可通过环境变量 `SSL_CERT_FILE` 提供可读 CA 证书文件路径；同样建议将 PHP 运行时临时与会话目录重定向至 D 盘，避免落盘 C 盘：`sys_temp_dir = "D:/learn-data/.tmp"`、`upload_tmp_dir = "D:/learn-data/.tmp"`、`session.save_path = "D:/learn-data/.tmp"`。**注意：PHP 不会自动创建已配置的 `sys_temp_dir`、`upload_tmp_dir` 或 `session.save_path`**，且 `session.save_handler` 须为已安装处理器（默认 `files`），若在 `session.save_path` 使用 `N;path`（`N > 0`）多级哈希目录须预先创建对应子目录，否则 `session_start()` 会在运行期失败；`scripts/qa/check-env.php` 的 `PHP Temp Directory` 与 `PHP Session Runtime` 项已对此执行真写与隔离会话启动强检。）
 
 #### Windows PHP 8.4 实测踩坑：`ext-sodium` / `ext-sockets` / `ext-fileinfo` / `ext-xmlwriter` 与 64 位 PHP 依赖
 

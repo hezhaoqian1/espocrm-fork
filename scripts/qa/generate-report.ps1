@@ -580,17 +580,18 @@ else {
 
 # -OverallStatusOverride is strictly downgrade-only: it can force FAIL (or a non-PASS downgrade on PASS)
 # but can NEVER upgrade a computed FAIL or EMPTY status to PASS.
+$trimmedOverride = if ($null -eq $OverallStatusOverride) { '' } else { $OverallStatusOverride.Trim() }
 $overallStatus = if ($computedStatus -eq 'FAIL') {
     'FAIL'
 }
-elseif (-not [string]::IsNullOrWhiteSpace($OverallStatusOverride) -and $OverallStatusOverride -ieq 'FAIL') {
+elseif (-not [string]::IsNullOrWhiteSpace($trimmedOverride) -and $trimmedOverride -ieq 'FAIL') {
     'FAIL'
 }
 elseif ($computedStatus -eq 'EMPTY') {
     'EMPTY'
 }
-elseif (-not [string]::IsNullOrWhiteSpace($OverallStatusOverride) -and $OverallStatusOverride -ine 'PASS') {
-    $OverallStatusOverride
+elseif (-not [string]::IsNullOrWhiteSpace($trimmedOverride) -and $trimmedOverride -ine 'PASS') {
+    $trimmedOverride
 }
 else {
     $computedStatus
