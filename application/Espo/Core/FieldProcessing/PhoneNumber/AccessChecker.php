@@ -29,8 +29,8 @@
 
 namespace Espo\Core\FieldProcessing\PhoneNumber;
 
-use Espo\Repositories\PhoneNumber as Repository;
 use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\Entities\PhoneNumber;
 use Espo\Entities\User;
 use Espo\Core\AclManager;
@@ -45,21 +45,159 @@ class AccessChecker
 
     public function checkEdit(User $user, PhoneNumber $phoneNumber, Entity $excludeEntity): bool
     {
-        /** @var Repository $repository */
-        $repository = $this->entityManager->getRepository('PhoneNumber');
+        if (!$this->checkLinkedUsersEditable($user, $phoneNumber, $excludeEntity)) {
+            return false;
+        }
 
-        $entityWithSameNumberList = $repository->getEntityListByPhoneNumberId($phoneNumber->getId(), $excludeEntity);
+        $where = [
+            'phoneNumberId' => $phoneNumber->getId(),
+            'entityType!=' => User::ENTITY_TYPE,
+            Attribute::DELETED => false,
+        ];
 
-        foreach ($entityWithSameNumberList as $e) {
-            if ($this->aclManager->checkEntityEdit($user, $e)) {
+        if ($excludeEntity->hasId() && $excludeEntity->getEntityType() !== User::ENTITY_TYPE) {
+            $where[] = [
+                'OR' => [
+                    'entityType!=' => $excludeEntity->getEntityType(),
+                    'entityId!=' => $excludeEntity->getId(),
+                ],
+            ];
+        }
+
+        $itemList = $this->entityManager
+            ->getRDBRepository(PhoneNumber::RELATION_ENTITY_PHONE_NUMBER)
+            ->sth()
+            ->select(['entityType', 'entityId'])
+            ->where($where)
+            ->find();
+
+        foreach ($itemList as $item) {
+            $itemEntityType = $item->get('entityType');
+            $itemEntityId = $item->get('entityId');
+
+            if (
+                !is_string($itemEntityType) ||
+                $itemEntityType === '' ||
+                !is_string($itemEntityId) ||
+                $itemEntityId === ''
+            ) {
+                continue;
+            }
+
+            if (!$this->entityManager->hasRepository($itemEntityType)) {
+                continue;
+            }
+
+            $e = $this->entityManager->getEntityById($itemEntityType, $itemEntityId);
+
+            if (!$e) {
+                continue;
+            }
+
+            if (!$this->aclManager->checkEntityEdit($user, $e)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether any super-admin or system User (including inactive or soft-deleted) is linked to this PhoneNumber.
+     */
+    public function isLinkedToProtectedUser(PhoneNumber $phoneNumber, ?Entity $excludeEntity = null): bool
+    {
+        $userLinkWhere = [
+            'phoneNumberId' => $phoneNumber->getId(),
+            'entityType' => User::ENTITY_TYPE,
+            Attribute::DELETED => false,
+        ];
+
+        if (
+            $excludeEntity !== null &&
+            $excludeEntity->getEntityType() === User::ENTITY_TYPE &&
+            $excludeEntity->hasId()
+        ) {
+            $userLinkWhere['entityId!='] = $excludeEntity->getId();
+        }
+
+        $userLinks = $this->entityManager
+            ->getRDBRepository(PhoneNumber::RELATION_ENTITY_PHONE_NUMBER)
+            ->sth()
+            ->select(['entityId'])
+            ->where($userLinkWhere)
+            ->find();
+
+        foreach ($userLinks as $link) {
+            $userId = $link->get('entityId');
+
+            if (!is_string($userId) || $userId === '') {
+                continue;
+            }
+
+            $linkedUser = $this->findUserIncludingDeleted($userId);
+
+            if ($linkedUser instanceof User && ($linkedUser->isSuperAdmin() || $linkedUser->isSystem())) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function checkLinkedUsersEditable(User $user, PhoneNumber $phoneNumber, Entity $excludeEntity): bool
+    {
+        $userLinkWhere = [
+            'phoneNumberId' => $phoneNumber->getId(),
+            'entityType' => User::ENTITY_TYPE,
+            Attribute::DELETED => false,
+        ];
+
+        if ($excludeEntity->getEntityType() === User::ENTITY_TYPE && $excludeEntity->hasId()) {
+            $userLinkWhere['entityId!='] = $excludeEntity->getId();
+        }
+
+        $userLinks = $this->entityManager
+            ->getRDBRepository(PhoneNumber::RELATION_ENTITY_PHONE_NUMBER)
+            ->sth()
+            ->select(['entityId'])
+            ->where($userLinkWhere)
+            ->find();
+
+        foreach ($userLinks as $link) {
+            $userId = $link->get('entityId');
+
+            if (!is_string($userId) || $userId === '') {
+                continue;
+            }
+
+            $linkedUser = $this->findUserIncludingDeleted($userId);
+
+            if (!$linkedUser instanceof User) {
+                continue;
+            }
+
+            if ($linkedUser->isSuperAdmin() || $linkedUser->isSystem()) {
+                if (!$user->isSuperAdmin() && !$user->isSystem()) {
+                    return false;
+                }
+
+                if (!$this->aclManager->checkEntityEdit($user, $linkedUser)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($this->aclManager->checkEntityEdit($user, $linkedUser)) {
                 continue;
             }
 
             if (
-                $e instanceof User &&
-                $e->isPortal() &&
+                $linkedUser->isPortal() &&
                 $excludeEntity->getEntityType() === 'Contact' &&
-                $e->get('contactId') === $excludeEntity->getId()
+                $excludeEntity->hasId() &&
+                $linkedUser->get('contactId') === $excludeEntity->getId()
             ) {
                 continue;
             }
@@ -68,5 +206,21 @@ class AccessChecker
         }
 
         return true;
+    }
+
+    private function findUserIncludingDeleted(string $userId): ?User
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from(User::ENTITY_TYPE)
+            ->where([Attribute::ID => $userId])
+            ->withDeleted()
+            ->build();
+
+        return $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->clone($query)
+            ->findOne();
     }
 }
