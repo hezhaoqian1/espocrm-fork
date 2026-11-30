@@ -57,6 +57,21 @@ $options = getopt('', [
     'language:',
 ]);
 
+$rawArgv = is_array($argv ?? null) ? $argv : [];
+$hasExplicitEmptyOpt = static function (string $key) use ($rawArgv): bool {
+    if (in_array("--{$key}=", $rawArgv, true)) {
+        return true;
+    }
+    $count = count($rawArgv);
+    for ($i = 1; $i < $count; $i++) {
+        if ($rawArgv[$i] === "--{$key}" && isset($rawArgv[$i + 1]) && $rawArgv[$i + 1] === '') {
+            return true;
+        }
+    }
+
+    return false;
+};
+
 $getOpt = static function (string $key, string $default = '') use ($options): string {
     if (isset($options[$key]) && is_string($options[$key]) && $options[$key] !== '') {
         return $options[$key];
@@ -79,17 +94,21 @@ $language = $getOpt('language', 'en_US');
 $dbPassword = '';
 if (isset($options['db-password']) && is_string($options['db-password'])) {
     $dbPassword = $options['db-password'];
-} elseif (in_array('--db-password=', $argv ?? [], true)) {
+} elseif ($hasExplicitEmptyOpt('db-password')) {
     // PHP getopt() with ':' omits an explicit '--db-password=' empty value; honor it over env fallback.
     $dbPassword = '';
 } elseif (getenv('ESPO_QA_DB_PASSWORD') !== false) {
     $dbPassword = (string) getenv('ESPO_QA_DB_PASSWORD');
 }
 
+$explicitEmptyAdminPassword = $hasExplicitEmptyOpt('admin-password');
+$explicitEmptyDbPort = $hasExplicitEmptyOpt('db-port');
+$explicitEmptyTimeZone = $hasExplicitEmptyOpt('timezone');
+
 $adminPassword = 'QaAdmin123!';
 if (isset($options['admin-password']) && is_string($options['admin-password']) && $options['admin-password'] !== '') {
     $adminPassword = $options['admin-password'];
-} elseif (getenv('ESPO_QA_ADMIN_PASSWORD') !== false && (string) getenv('ESPO_QA_ADMIN_PASSWORD') !== '') {
+} elseif (!$explicitEmptyAdminPassword && getenv('ESPO_QA_ADMIN_PASSWORD') !== false && (string) getenv('ESPO_QA_ADMIN_PASSWORD') !== '') {
     $adminPassword = (string) getenv('ESPO_QA_ADMIN_PASSWORD');
 }
 
@@ -98,13 +117,38 @@ $emitJsonAndExit = static function (array $payload, int $exitCode) use ($started
         ob_end_clean();
     }
     $payload['elapsedMs'] = (int) round((hrtime(true) - $startedAt) / 1_000_000);
-    echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+    $encoded = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    if (!is_string($encoded)) {
+        $encoded = json_encode([
+            'installed' => false,
+            'error' => 'Failed to encode install-app.php JSON payload.',
+            'elapsedMs' => $payload['elapsedMs'],
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    }
+    echo (is_string($encoded) ? $encoded : '{"installed":false,"error":"JSON encoding failure"}') . PHP_EOL;
     exit($exitCode);
 };
 
 try {
     if ($targetDir === '') {
         throw new InvalidArgumentException('Missing required --target-dir=<path> argument.');
+    }
+
+    if ($explicitEmptyDbPort || !ctype_digit($dbPort) || (int) $dbPort < 1 || (int) $dbPort > 65535) {
+        throw new InvalidArgumentException("Invalid --db-port value '{$dbPort}': must be an integer between 1 and 65535.");
+    }
+
+    if ($explicitEmptyTimeZone) {
+        throw new InvalidArgumentException('Invalid --timezone value: must not be empty.');
+    }
+    try {
+        new DateTimeZone($timeZone);
+    } catch (Throwable $tzErr) {
+        throw new InvalidArgumentException("Invalid --timezone value '{$timeZone}': {$tzErr->getMessage()}", 0, $tzErr);
+    }
+
+    if ($explicitEmptyAdminPassword) {
+        throw new InvalidArgumentException('Invalid --admin-password value: explicit empty password is not allowed.');
     }
 
     $realTargetDir = realpath($targetDir);
@@ -150,6 +194,22 @@ try {
     ];
 
     $installer = new Installer($applicationParams);
+
+    if ($installer->isInstalled()) {
+        throw new RuntimeException("Target directory is already installed: {$realTargetDir}");
+    }
+
+    $phpRequirements = $installer->getSystemRequirementList('php', true, ['databaseParams' => $databaseParams]);
+    $unmetPhpRequirements = [];
+    foreach ($phpRequirements as $reqName => $reqInfo) {
+        if (is_array($reqInfo) && !($reqInfo['acceptable'] ?? false)) {
+            $actual = isset($reqInfo['actual']) && is_scalar($reqInfo['actual']) ? (string) $reqInfo['actual'] : 'unacceptable';
+            $unmetPhpRequirements[] = "{$reqName} ({$actual})";
+        }
+    }
+    if ($unmetPhpRequirements !== []) {
+        throw new RuntimeException('Unmet required PHP system requirements: ' . implode(', ', $unmetPhpRequirements));
+    }
 
     // Verify DB connectivity (and create schema if absent).
     $installer->checkDatabaseConnection($databaseParams, true);

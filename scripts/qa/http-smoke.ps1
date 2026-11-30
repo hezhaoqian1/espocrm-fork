@@ -715,17 +715,17 @@ try {
         $srvStderr = Join-Path $runLogDir 'php-server-stderr.log'
     }
 
-    # Unconditionally recover any leftover HEAD backup from a killed verify-repro/verify-change run (even with -SkipBuild)
-    $startupEspoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
-    $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $startupEspoVersion
-    if ($recovery.Recovered) {
-        Write-QaSmokeLog "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into build/EspoCRM-$startupEspoVersion." 'Yellow'
-    }
-    if ($recovery.RemovedBackups.Count -gt 0) {
-        Write-QaSmokeLog "[RECOVERY] Removed $($recovery.RemovedBackups.Count) stale/incomplete leftover backup(s): $($recovery.RemovedBackups -join ', ')" 'Yellow'
-    }
-
     if ($isSelfHosted) {
+        # Recover any leftover HEAD backup from a killed verify-repro/verify-change run (only in self-hosted mode so -BaseUrl never mutates local build/)
+        $startupEspoVersion = Get-QaEspoVersion -RepoRoot $repoRoot
+        $recovery = Restore-QaInterruptedHeadBackup -RepoRoot $repoRoot -EspoVersion $startupEspoVersion
+        if ($recovery.Recovered) {
+            Write-QaSmokeLog "[RECOVERY] Restored interrupted HEAD backup '$($recovery.RestoredFrom)' into build/EspoCRM-$startupEspoVersion." 'Yellow'
+        }
+        if ($recovery.RemovedBackups.Count -gt 0) {
+            Write-QaSmokeLog "[RECOVERY] Removed $($recovery.RemovedBackups.Count) stale/incomplete leftover backup(s): $($recovery.RemovedBackups -join ', ')" 'Yellow'
+        }
+
         Write-QaSmokeLog "Starting EspoCRM HTTP smoke suite (mode=self-hosted, baseUrl=$effectiveBaseUrl, db=${effectiveDbHost}:${DbPort}/${InstallDbName})" 'Cyan'
 
         # 1. Resolve toolchain (fail fast if PHP or MariaDB binaries are missing).

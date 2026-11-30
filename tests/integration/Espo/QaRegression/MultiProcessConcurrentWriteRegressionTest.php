@@ -842,6 +842,34 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
     }
 
     /**
+     * Build the child PHP command preserving the parent's loaded php.ini (`-c <ini>` or `-n`
+     * when running without an INI file) so custom/portable PHP setups propagate extensions cleanly.
+     *
+     * @return list<string>
+     */
+    public static function buildWorkerCommand(
+        string $workerScript,
+        string $jobFile,
+        string|false|null $iniFile = null,
+    ): array {
+        $resolvedIni = $iniFile === null ? php_ini_loaded_file() : $iniFile;
+        $iniArgs = (is_string($resolvedIni) && $resolvedIni !== '')
+            ? ['-c', $resolvedIni]
+            : ['-n'];
+
+        return [
+            PHP_BINARY,
+            ...$iniArgs,
+            '-d',
+            'memory_limit=512M',
+            '-d',
+            'display_errors=stderr',
+            $workerScript,
+            $jobFile,
+        ];
+    }
+
+    /**
      * Spawns two real OS child `php` processes against the active `build/test` install directory,
      * synchronizes them on a filesystem ready/go barrier so both fire their DB operation together,
      * asserts distinct OS PIDs and distinct live MariaDB CONNECTION_ID() sessions, and cleans up
@@ -915,11 +943,11 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             );
 
             $procA = new Process(
-                [PHP_BINARY, '-d', 'memory_limit=512M', '-d', 'display_errors=stderr', $workerScript, $jobFileA],
+                self::buildWorkerCommand($workerScript, $jobFileA),
                 $installDir
             );
             $procB = new Process(
-                [PHP_BINARY, '-d', 'memory_limit=512M', '-d', 'display_errors=stderr', $workerScript, $jobFileB],
+                self::buildWorkerCommand($workerScript, $jobFileB),
                 $installDir
             );
 

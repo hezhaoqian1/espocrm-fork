@@ -539,19 +539,22 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
      */
     public function testStreamUpdateNoteRedactsForbiddenFieldsInPlace(): void
     {
-        // Enable audit on Account.website (Account.type and Opportunity.amount/closeDate are already audited).
-        $this->getMetadata()->set('entityDefs', Account::ENTITY_TYPE, [
-            'fields' => [
-                'website' => [
-                    'audited' => true,
-                ],
-            ],
-        ]);
-        $this->getMetadata()->save();
+        $customAccountMetaRelPath = 'custom/Espo/Custom/Resources/metadata/entityDefs/Account.json';
 
-        // Reset container services in place (keeping transaction/EntityManager/Metadata) so
-        // Stream\Service::$auditedFieldsCache and HookManager see the updated Account.website metadata.
-        $this->authenticate(null);
+        try {
+            // Enable audit on Account.website (Account.type and Opportunity.amount/closeDate are already audited).
+            $this->getMetadata()->set('entityDefs', Account::ENTITY_TYPE, [
+                'fields' => [
+                    'website' => [
+                        'audited' => true,
+                    ],
+                ],
+            ]);
+            $this->getMetadata()->save();
+
+            // Reset container services in place (keeping transaction/EntityManager/Metadata) so
+            // Stream\Service::$auditedFieldsCache and HookManager see the updated Account.website metadata.
+            $this->authenticate(null);
 
         $this->createUser([
             'userName' => 'stream-restricted-reader',
@@ -747,6 +750,19 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
         $this->assertIsNumeric($becameAmount);
         $this->assertSame(10000.0, (float) $wasAmount);
         $this->assertSame(250000.0, (float) $becameAmount);
+        } finally {
+            $this->authenticate();
+            $cleanupMeta = $this->getMetadata();
+            $cleanupMeta->clearChanges();
+            $cleanupMeta->delete('entityDefs', Account::ENTITY_TYPE, ['fields.website']);
+            $cleanupMeta->save();
+            $this->getDataManager()->clearCache();
+        }
+
+        $this->assertFalse(
+            $this->getFileManager()->isFile($customAccountMetaRelPath),
+            'Temporary custom entityDefs/Account.json override must be cleanly removed after stream redaction test.'
+        );
     }
 
     /**

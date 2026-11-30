@@ -893,6 +893,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $originalAppName = $this->getConfig()->get('applicationName');
         $originalExportDisabled = (bool) $this->getConfig()->get('exportDisabled');
         $originalRecordsPerPage = $this->getConfig()->get('recordsPerPage');
+        $originalRestrictedMode = $this->getConfig()->get('restrictedMode');
 
         $this->createUser([
             'userName' => 'settings-non-admin',
@@ -967,7 +968,6 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $this->authenticate('settings-real-admin');
 
             $originalCryptKey = $this->getConfig()->get('cryptKey');
-            $originalRestrictedMode = $this->getConfig()->get('restrictedMode');
             $originalDatabase = $this->getConfig()->get('database');
 
             $adminSettingsService = $this->getInjectableFactory()->create(SettingsService::class);
@@ -1027,6 +1027,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                 'applicationName' => $originalAppName,
                 'exportDisabled' => $originalExportDisabled,
                 'recordsPerPage' => $originalRecordsPerPage,
+                'restrictedMode' => $originalRestrictedMode,
             ]);
         }
     }

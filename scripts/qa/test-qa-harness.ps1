@@ -1369,7 +1369,19 @@ if (!method_exists($cls, 'resolveWorkerScriptPath')) {
     echo json_encode(['hasMethod' => false, 'path' => null]);
     exit(0);
 }
-echo json_encode(['hasMethod' => true, 'path' => $cls::resolveWorkerScriptPath()]);
+$hasBuildCmd = method_exists($cls, 'buildWorkerCommand');
+$cmdWithIni = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', 'C:/qa/custom.ini') : [];
+$cmdNoIni = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', false) : [];
+$src = file_get_contents($argv[2]) ?: '';
+$procUsesBuilder = substr_count($src, 'self::buildWorkerCommand(') >= 2;
+echo json_encode([
+    'hasMethod' => true,
+    'path' => $cls::resolveWorkerScriptPath(),
+    'hasBuildCmd' => $hasBuildCmd,
+    'cmdWithIni' => $cmdWithIni,
+    'cmdNoIni' => $cmdNoIni,
+    'procUsesBuilder' => $procUsesBuilder,
+]);
 '@ | Set-Content -LiteralPath $probePhp -Encoding UTF8
 
         $bootstrapPath = Join-Path $PSScriptRoot 'repro-bootstrap.php'
@@ -1398,15 +1410,21 @@ echo json_encode(['hasMethod' => true, 'path' => $cls::resolveWorkerScriptPath()
 
         $repoResolvedOk = ($null -ne $resRepo) -and [bool]$resRepo.hasMethod -and ([string]$resRepo.path -ieq $expectedRepoWorker)
         $overrideResolvedOk = ($null -ne $resOver) -and [bool]$resOver.hasMethod -and ([string]$resOver.path -ieq $expectedOverrideWorker)
+        $cmdWithIniArr = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['cmdWithIni']) { @($resRepo.cmdWithIni) } else { @() }
+        $cmdNoIniArr = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['cmdNoIni']) { @($resRepo.cmdNoIni) } else { @() }
+        $iniIdx = if ($cmdWithIniArr.Count -gt 0) { [Array]::IndexOf([object[]]$cmdWithIniArr, '-c') } else { -1 }
+        $iniForwardOk = ($null -ne $resRepo) -and [bool]$resRepo.hasBuildCmd -and [bool]$resRepo.procUsesBuilder `
+            -and ($iniIdx -ge 1) -and ($iniIdx + 1 -lt $cmdWithIniArr.Count) -and ($cmdWithIniArr[$iniIdx + 1] -eq 'C:/qa/custom.ini') `
+            -and ($cmdNoIniArr -contains '-n') -and ($cmdNoIniArr -notcontains '-c')
 
         $gotRepoPath = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['path']) { [string]$resRepo.path } else { "<exit=$codeRepo>" }
         $gotOverPath = if ($null -ne $resOver -and $null -ne $resOver.PSObject.Properties['path']) { [string]$resOver.path } else { "<exit=$codeOver>" }
-        $ok = $repoResolvedOk -and $overrideResolvedOk
+        $ok = $repoResolvedOk -and $overrideResolvedOk -and $iniForwardOk
         Add-HarnessTestResult `
             -Id 'T14-W7-4' `
-            -Name 'MultiProcessConcurrentWriteRegressionTest PSR-4 ConcurrentWorker overlay resolution' `
+            -Name 'MultiProcessConcurrentWriteRegressionTest PSR-4 ConcurrentWorker overlay resolution & PHP INI forwarding' `
             -Passed $ok `
-            -Detail "repoResolvedOk=$repoResolvedOk (got=$gotRepoPath), overrideResolvedOk=$overrideResolvedOk (got=$gotOverPath)"
+            -Detail "repoResolvedOk=$repoResolvedOk (got=$gotRepoPath), overrideResolvedOk=$overrideResolvedOk (got=$gotOverPath), iniForwardOk=$iniForwardOk"
     }
     finally {
         Remove-Item -LiteralPath $t14Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -2727,27 +2745,95 @@ echo json_encode(['status' => http_response_code(), 'returned' => $ret, 'body' =
             -and ($rOauth.status -eq 200) -and ($rOauth.body -eq 'OAUTH_DISPATCHED') `
             -and ($rWellKnown.status -eq 200) -and ($rWellKnown.body -eq 'WELLKNOWN_DISPATCHED')
 
-        # install-app.php negative contract: non-existent --target-dir -> exit 1 + valid JSON installed=false
+        # install-app.php negative contract: non-existent dir, invalid --db-port, invalid --timezone,
+        # explicit empty --admin-password=, already-installed target, unmet PHP req, and invalid UTF-8 exception.
         $installScript = Join-Path $PSScriptRoot 'install-app.php'
-        $prevNative = $PSNativeCommandUseErrorActionPreference
-        try {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $instRaw = @(& $toolchain.PhpBin $installScript "--target-dir=$(Join-Path $t25Dir 'nonexistent-target')" 2>&1)
-            $instCode = $LASTEXITCODE
+        $invokeInstallNeg = {
+            param([string[]]$ExtraArgs)
+            $prevNative = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $raw = @(& $toolchain.PhpBin $installScript @ExtraArgs 2>&1)
+                $code = $LASTEXITCODE
+            }
+            finally {
+                $PSNativeCommandUseErrorActionPreference = $prevNative
+            }
+            $stdout = (@($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n").Trim()
+            $parsed = $null
+            if (-not [string]::IsNullOrWhiteSpace($stdout)) {
+                try { $parsed = $stdout | ConvertFrom-Json } catch { $parsed = $null }
+            }
+            return [PSCustomObject]@{
+                ExitCode = $code
+                Json     = $parsed
+                Error    = if ($null -ne $parsed -and $null -ne $parsed.PSObject.Properties['error']) { [string]$parsed.error } else { '' }
+                Installed = if ($null -ne $parsed -and $null -ne $parsed.PSObject.Properties['installed']) { [bool]$parsed.installed } else { $true }
+            }
         }
-        finally {
-            $PSNativeCommandUseErrorActionPreference = $prevNative
+
+        $stubTarget = Join-Path $t25Dir 'stub-target'
+        New-Item -ItemType Directory -Path (Join-Path $stubTarget 'install\core') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $stubTarget 'bootstrap.php'), "<?php namespace Espo\Core\Application; class ApplicationParams { public function __construct(public bool `$noErrorHandler = false) {} }", [System.Text.UTF8Encoding]::new($false))
+        $writeStubInstaller = {
+            param([string]$Body)
+            [System.IO.File]::WriteAllText((Join-Path $stubTarget 'install\core\Installer.php'), $Body, [System.Text.UTF8Encoding]::new($false))
         }
-        $instStdout = (@($instRaw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n").Trim()
-        $instJson = $instStdout | ConvertFrom-Json
-        $installNegOk = ($instCode -ne 0) -and (-not [bool]$instJson.installed) -and (-not [string]::IsNullOrWhiteSpace([string]$instJson.error))
+
+        $rMiss = & $invokeInstallNeg @("--target-dir=$(Join-Path $t25Dir 'nonexistent-target')")
+        $installMissOk = ($rMiss.ExitCode -ne 0) -and ($null -ne $rMiss.Json) -and (-not $rMiss.Installed) -and (-not [string]::IsNullOrWhiteSpace($rMiss.Error))
+
+        $rBadPort = & $invokeInstallNeg @("--target-dir=$stubTarget", '--db-port=abc')
+        $installBadPortOk = ($rBadPort.ExitCode -ne 0) -and ($null -ne $rBadPort.Json) -and (-not $rBadPort.Installed) -and ($rBadPort.Error -match 'db-port')
+
+        $rBadTz = & $invokeInstallNeg @("--target-dir=$stubTarget", '--timezone=Mars/Invalid')
+        $installBadTzOk = ($rBadTz.ExitCode -ne 0) -and ($null -ne $rBadTz.Json) -and (-not $rBadTz.Installed) -and ($rBadTz.Error -match 'timezone')
+
+        $rEmptyPass = & $invokeInstallNeg @("--target-dir=$stubTarget", '--admin-password=')
+        $installEmptyPassOk = ($rEmptyPass.ExitCode -ne 0) -and ($null -ne $rEmptyPass.Json) -and (-not $rEmptyPass.Installed) -and ($rEmptyPass.Error -match 'admin-password')
+
+        & $writeStubInstaller @'
+<?php
+class Installer {
+    public function __construct(mixed $params = null) {}
+    public function isInstalled(): bool { return true; }
+}
+'@
+        $rInstalled = & $invokeInstallNeg @("--target-dir=$stubTarget")
+        $installAlreadyOk = ($rInstalled.ExitCode -ne 0) -and ($null -ne $rInstalled.Json) -and (-not $rInstalled.Installed) -and ($rInstalled.Error -match 'already installed')
+
+        & $writeStubInstaller @'
+<?php
+class Installer {
+    public function __construct(mixed $params = null) {}
+    public function isInstalled(): bool { return false; }
+    public function getSystemRequirementList(string $type, bool $requiredOnly = false, ?array $additionalData = null): array {
+        return ['ext-fake-missing' => ['type' => 'lib', 'acceptable' => false, 'actual' => 'Off']];
+    }
+}
+'@
+        $rPhpReq = & $invokeInstallNeg @("--target-dir=$stubTarget")
+        $installPhpReqOk = ($rPhpReq.ExitCode -ne 0) -and ($null -ne $rPhpReq.Json) -and (-not $rPhpReq.Installed) -and ($rPhpReq.Error -match 'ext-fake-missing')
+
+        & $writeStubInstaller @'
+<?php
+class Installer {
+    public function __construct(mixed $params = null) {
+        throw new RuntimeException("Localized\xC3\x28Failure");
+    }
+}
+'@
+        $rBadUtf8 = & $invokeInstallNeg @("--target-dir=$stubTarget")
+        $installBadUtf8Ok = ($rBadUtf8.ExitCode -ne 0) -and ($null -ne $rBadUtf8.Json) -and (-not $rBadUtf8.Installed) -and ($rBadUtf8.Error -match 'Localized')
+
+        $installNegOk = $installMissOk -and $installBadPortOk -and $installBadTzOk -and $installEmptyPassOk -and $installAlreadyOk -and $installPhpReqOk -and $installBadUtf8Ok
 
         $ok = $routerOk -and $installNegOk
         Add-HarnessTestResult `
             -Id 'T25-W9-6' `
-            -Name 'router.php (/client 404, /oauth & /.well-known, 403 config) & install-app.php negative contract' `
+            -Name 'router.php (/client 404, /oauth & /.well-known, 403 config) & install-app.php negative/hardening contract' `
             -Passed $ok `
-            -Detail "trav=$($rTraversal.status), clientMiss=$($rClientMiss.status), clientOk=$($rClientOk.status), webCfg=$($rWebCfg.status), ht=$($rHtaccess.status), oauth=$($rOauth.body), wk=$($rWellKnown.body), installNeg=$installNegOk"
+            -Detail "trav=$($rTraversal.status), clientMiss=$($rClientMiss.status), clientOk=$($rClientOk.status), webCfg=$($rWebCfg.status), ht=$($rHtaccess.status), oauth=$($rOauth.body), wk=$($rWellKnown.body), installNeg(miss=$installMissOk,port=$installBadPortOk,tz=$installBadTzOk,emptyPass=$installEmptyPassOk,already=$installAlreadyOk,phpReq=$installPhpReqOk,utf8=$installBadUtf8Ok)"
     }
     finally {
         Remove-Item -LiteralPath $t25Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -3405,13 +3491,43 @@ try {
     }, $true) | Select-Object -First 1
     $cleanupBeforeReport = ($cleanupCalls29.Count -ge 2) -and ($null -ne $reportAssign29) -and ($cleanupCalls29[0].Extent.StartOffset -lt $reportAssign29.Extent.StartOffset)
     $hasCleanupReportGate = ($httpSrc29 -match "'S-cleanup'") -and ($httpSrc29 -match 'cleanupFailures\s*=')
+    # W26-6: Get-QaEspoVersion & Restore-QaInterruptedHeadBackup in http-smoke.ps1 must stay strictly inside `if ($isSelfHosted)`
+    $isCommandInsideSelfHostedIf = {
+        param([string]$CmdName)
+        $calls = @($httpAst29.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq $CmdName
+        }, $true))
+        if ($calls.Count -lt 1) { return $false }
+        foreach ($call in $calls) {
+            $inside = $false
+            $cur = $call.Parent
+            while ($null -ne $cur) {
+                if ($cur -is [System.Management.Automation.Language.IfStatementAst]) {
+                    foreach ($cl in $cur.Clauses) {
+                        if ($cl.Item1.Extent.Text.Trim() -eq '$isSelfHosted' `
+                            -and $call.Extent.StartOffset -ge $cl.Item2.Extent.StartOffset `
+                            -and $call.Extent.EndOffset -le $cl.Item2.Extent.EndOffset) {
+                            $inside = $true
+                            break
+                        }
+                    }
+                    if ($inside) { break }
+                }
+                $cur = $cur.Parent
+            }
+            if (-not $inside) { return $false }
+        }
+        return $true
+    }
+    $selfHostedRecoveryGated = (& $isCommandInsideSelfHostedIf 'Restore-QaInterruptedHeadBackup') -and (& $isCommandInsideSelfHostedIf 'Get-QaEspoVersion')
 
-    $ok = $cleanupHttpOk -and $hasS4cOwn -and $hasS4eOwn -and $hasS4fOwn -and $writePersistsOk29 -and $roleHasOwnAcl -and $hasRunScopedNames -and $cleanupBeforeReport -and $hasCleanupReportGate
+    $ok = $cleanupHttpOk -and $hasS4cOwn -and $hasS4eOwn -and $hasS4fOwn -and $writePersistsOk29 -and $roleHasOwnAcl -and $hasRunScopedNames -and $cleanupBeforeReport -and $hasCleanupReportGate -and $selfHostedRecoveryGated
     Add-HarnessTestResult `
         -Id 'T29-W11-1' `
-        -Name 'http-smoke.ps1 real HttpListener non-silent cleanup, own-level ACL controls, GET write persistence & run-scoped names' `
+        -Name 'http-smoke.ps1 real HttpListener non-silent cleanup, own-level ACL controls, GET write persistence, self-hosted recovery gate & run-scoped names' `
         -Passed $ok `
-        -Detail "$cleanupHttpDetail, ownChecks=$hasS4cOwn/$hasS4eOwn/$hasS4fOwn, writePersists=$s2cPersists/$s4eOwnPersists/$s4fOwnPersists, roleOwn=$roleHasOwnAcl, runScoped=$hasRunScopedNames, cleanupBeforeReport=$cleanupBeforeReport, cleanupGate=$hasCleanupReportGate"
+        -Detail "$cleanupHttpDetail, ownChecks=$hasS4cOwn/$hasS4eOwn/$hasS4fOwn, writePersists=$s2cPersists/$s4eOwnPersists/$s4fOwnPersists, roleOwn=$roleHasOwnAcl, runScoped=$hasRunScopedNames, cleanupBeforeReport=$cleanupBeforeReport, cleanupGate=$hasCleanupReportGate, selfHostedRecoveryGated=$selfHostedRecoveryGated"
 }
 catch {
     Add-HarnessTestResult -Id 'T29-W11-1' -Name 'http-smoke.ps1 real HttpListener non-silent cleanup, own-level ACL controls & run-scoped names' -Passed $false -Detail $_.Exception.Message
@@ -5224,7 +5340,7 @@ echo json_encode([
         -Detail "qaRegAstParity=$qaRegParityOk37(unmapped=[$($unmappedQaReg37 -join ',')]), f2Impact=$f2ImpactOk37(miss=[$($f2Missing37 -join ';')]), w21(noTx=$($ast37.w21UploadNoTx),diskUnlink=$($ast37.w21SpoofDiskUnlink),resetDashNoIf=$($ast37.w21ResetDashNoSilentIf),resetDashDb=$($ast37.w21ResetDashDbCheck),consentDeny=$($ast37.w21ConsentDeny),accRevoke=$($ast37.w21ValidAccessRevoke),teamAppend=$($ast37.w21AdminDeployTeamAppend)), w25(bug50OAuth=$($ast37.w25Bug50NoSetScopes),vlbAuthEp=$($ast37.w25VlbNoDirectCompleteAuth),oauthGuards=$($ast37.w25OAuthGuardBoundaries),docRelType=$($ast37.w25DocFileRelatedType)), f3(authEp=$($ast37.f3UsesAuthorize),noShortcut=$($ast37.f3NoDirectAuthSrvShortcut),refreshRevoke=$($ast37.f3RefreshAndRevoke)), f8NoFinfoSkip=$($ast37.f8NoSilentFinfoSkip), f1(badReq=$($ast37.f1CatchesBadRequest),c2BeforeA1=$($ast37.f1C2BeforeA1)), f4TeamDeploy=$($ast37.f4HasTeamDeploy)"
 }
 catch {
-    Add-HarnessTestResult -Id 'T37-W20-1' -Name 'Wave-20/21 impact mapping, upload unlink, OAuth2, resetDashboard, BUG-49 & BUG-50 guards' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T37-W20-1' -Name 'Wave-20/21/25 AST impact mapping/parity, #[NoTransaction] disk unlink, real OAuth2/resetDashboard/deployToTeam & BUG-49/50 guards' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------
