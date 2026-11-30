@@ -296,6 +296,13 @@ $isStrictInt = {
     param($val)
     return ($null -ne $val) -and ($val -is [int] -or $val -is [long])
 }
+$isStrictNumber = {
+    param($val)
+    if ($null -eq $val) { return $false }
+    if (-not ($val -is [int] -or $val -is [long] -or $val -is [double] -or $val -is [decimal])) { return $false }
+    $d = [double]$val
+    return (-not [double]::IsNaN($d)) -and (-not [double]::IsInfinity($d)) -and ($d -ge 0.0)
+}
 $isStrictTrue = {
     param($val)
     return ($val -is [bool]) -and $val
@@ -449,11 +456,18 @@ foreach ($pf in $validProofFiles) {
         $unfixedNoParseErr = (-not $uObj.PSObject.Properties['parseError']) -or (& $isStrictFalse $uObj.parseError)
         $allowUnfixedErr = ($proofObj.PSObject.Properties['allowUnfixedError']) -and (& $isStrictTrue $proofObj.allowUnfixedError)
         $errPatternMatched = ($uObj.PSObject.Properties['errorPatternMatched']) -and (& $isStrictTrue $uObj.errorPatternMatched)
+        $unfixedSkipValid = (-not $uObj.PSObject.Properties['skipped']) -or (
+            (& $isStrictInt $uObj.skipped) -and ([int]$uObj.skipped -ge 0)
+        )
         $unfixedCountsValid = (& $isStrictInt $uObj.exitCode) -and ([int]$uObj.exitCode -ne 0) `
             -and (& $isStrictInt $uObj.total) -and ([int]$uObj.total -gt 0) `
             -and (& $isStrictInt $uObj.passed) -and ([int]$uObj.passed -ge 0) `
             -and (& $isStrictInt $uObj.failed) -and ([int]$uObj.failed -ge 0) `
-            -and (& $isStrictInt $uObj.errors) -and ([int]$uObj.errors -ge 0)
+            -and (& $isStrictInt $uObj.errors) -and ([int]$uObj.errors -ge 0) `
+            -and (& $isStrictNumber $uObj.durationSec) `
+            -and $unfixedSkipValid `
+            -and (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors) -le [int]$uObj.total) `
+            -and ((-not $uObj.PSObject.Properties['skipped']) -or (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors + [int]$uObj.skipped) -eq [int]$uObj.total))
         $unfixedFailureKindValid = $unfixedCountsValid -and (
             (([int]$uObj.failed -gt 0) -and ([int]$uObj.errors -eq 0)) -or
             ($allowUnfixedErr -and $errPatternMatched -and ([int]$uObj.errors -gt 0))
@@ -471,6 +485,9 @@ foreach ($pf in $validProofFiles) {
             $runNoParseErr = (-not $runItem.PSObject.Properties['parseError']) -or (& $isStrictFalse $runItem.parseError)
             if (
                 -not $runNoParseErr -or
+                -not (& $isStrictInt $runItem.run) -or
+                ([int]$runItem.run -lt 1) -or
+                -not (& $isStrictNumber $runItem.durationSec) -or
                 -not (& $isStrictInt $runItem.exitCode) -or
                 -not (& $isStrictInt $runItem.total) -or
                 -not (& $isStrictInt $runItem.passed) -or
@@ -794,9 +811,10 @@ if ($parsedProofEntries.Count -gt 0) {
             $u = $proof.unfixed
             $null = $sb.AppendLine('| Exit Code | Total | Passed | Failed | Errors | Duration (s) | Expectation Met |')
             $null = $sb.AppendLine('| ---: | ---: | ---: | ---: | ---: | ---: | --- |')
+            $uDurStr = if (& $isStrictNumber $u.durationSec) { Format-QaSec ([double]$u.durationSec) } else { 'INVALID' }
             $null = $sb.AppendLine(
                 ("| {0} | {1} | {2} | {3} | {4} | {5} | {6} |" -f
-                    $u.exitCode, $u.total, $u.passed, $u.failed, $u.errors, (Format-QaSec ([double]$u.durationSec)), $(if (& $isStrictTrue $u.actualFailed) { 'YES (Failed as expected)' } else { 'NO' }))
+                    $u.exitCode, $u.total, $u.passed, $u.failed, $u.errors, $uDurStr, $(if (& $isStrictTrue $u.actualFailed) { 'YES (Failed as expected)' } else { 'NO' }))
             )
             $uExcerpt = if ($u.PSObject.Properties['outputExcerpt']) { [string]$u.outputExcerpt } else { '' }
             if (-not [string]::IsNullOrWhiteSpace($uExcerpt)) {
@@ -810,9 +828,10 @@ if ($parsedProofEntries.Count -gt 0) {
             $null = $sb.AppendLine('| Run | Exit Code | Total | Passed | Failed | Errors | Skipped | Duration (s) |')
             $null = $sb.AppendLine('| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
             foreach ($r in $proof.fixed.runs) {
+                $rDurStr = if (& $isStrictNumber $r.durationSec) { Format-QaSec ([double]$r.durationSec) } else { 'INVALID' }
                 $null = $sb.AppendLine(
                     ("| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} |" -f
-                        $r.run, $r.exitCode, $r.total, $r.passed, $r.failed, $r.errors, $r.skipped, (Format-QaSec ([double]$r.durationSec)))
+                        $r.run, $r.exitCode, $r.total, $r.passed, $r.failed, $r.errors, $r.skipped, $rDurStr)
                 )
             }
             $null = $sb.AppendLine('')

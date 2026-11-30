@@ -93,6 +93,7 @@ use Espo\Tools\OAuthServer\EntryPoints\TokenRevoke;
 use Espo\Tools\OAuthServer\Repository\AccessTokenRepository;
 use Espo\Tools\OAuthServer\Repository\RefreshTokenRepository;
 use Espo\Tools\OAuthServer\Utils\RefreshTokenDataExtractor;
+use integration\Core\NoTransaction;
 use stdClass;
 use tests\integration\Core\BaseTestCase;
 use Throwable;
@@ -108,10 +109,16 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
      * - Boundary rejections: malformed non-`;base64,` data (400), empty body (400), chunk
      *   exceeding `attachmentUploadMaxSize` (403), cross-user append (403), non-existent ID (404),
      *   post-finalization append (403), declared-size overflow (500 Error), and spoofed image
-     *   content rejected via ext-fileinfo (403 ForbiddenSilent + DB soft-delete).
+     *   content rejected via mandatory ext-fileinfo (403 ForbiddenSilent + DB soft-delete + physical
+     *   disk unlink in `data/upload/`, run under `#[NoTransaction]` so hardening after-commit file
+     *   removal callbacks execute deterministically during the test).
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    // Physical file removal in RemoveFile defers to TransactionManager::addAfterCommitCallback()
+    // when an outer transaction is active (hardening b8d4f336e1+), so Step 9's physical unlink check
+    // runs outside BaseTestCase's rollback-only outer transaction (matching UserWorkflowSequenceRegressionTest).
+    #[NoTransaction] // @phpstan-ignore attribute.notFound
     public function testChunkedAttachmentUploadAssemblyIntegrityAndRejectionBoundaries(): void
     {
         $hadOriginalMaxSize = $this->getConfig()->has('attachmentUploadMaxSize');
@@ -486,6 +493,11 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
                 $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $spoofedId),
                 'Spoofed image attachment must have deleted=1 in MariaDB.'
             );
+            clearstatcache(true, $spoofedPath);
+            $this->assertFalse(
+                is_file($spoofedPath),
+                'Spoofed image/png upload rejection must physically unlink the uploaded file from data/upload.'
+            );
         } finally {
             foreach ($createdUploadPaths as $path) {
                 if ($path !== '' && is_file($path)) {
@@ -507,14 +519,19 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
 
     /**
      * End-to-end real-MariaDB regression test for OAuth2 Authorization Code + PKCE (S256):
-     * - Real auth code issuance via `AuthorizationServerFactory::create()` (zero mocking).
+     * - Real EspoCRM `EntryPoints\Authorize` & `EntryPoints\AuthorizeComplete` flow using an in-memory
+     *   `Session` implementation (zero mocking): unauthorized scope (400 `invalid_scope`), consent
+     *   scope escalation (403) + one-time session consumption (404), user consent denial (302
+     *   `error=access_denied` with 0 codes minted), and valid PKCE S256 authorization code issuance.
      * - PKCE rejection for malformed short verifier (400 `invalid_request`) and valid-length
      *   mismatched verifier (400 `invalid_grant`) with 0 access tokens minted.
      * - Valid PKCE S256 token exchange, single-use authorization code replay rejection (400
-     *   `invalid_grant`), scoped Bearer auth enforcing `[Account]` scope while blocking `Contact`
-     *   (even though the user's Role grants both), OAuthAccessToken controller admin-only & create
-     *   denial, token revocation via `TokenRevoke` (200), admin `PostRevoke` Conflict (409) on
-     *   already-revoked token, and Bearer re-auth rejection (401 `access_denied`).
+     *   `invalid_grant`), scoped Bearer auth enforcing `[Account]` scope while blocking `Contact`,
+     *   OAuthAccessToken controller admin-only & create denial, regular-user `PostRevoke` denial (403),
+     *   cross-client `TokenRevoke` isolation (200 no-op), wrong-secret `TokenRevoke` (401), admin
+     *   `PostRevoke` (200 -> 409 Conflict), `grant_type=refresh_token` rotation + old-refresh replay
+     *   (400), RFC 7009 `TokenRevoke` on `access_token` (leaving refresh active) and on `refresh_token`
+     *   (cascade-revoking both refresh and linked access token in MariaDB + Bearer 401 `access_denied`).
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -737,7 +754,65 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             'Re-submitting AuthorizeComplete without fresh Authorize session must throw NotFound (404).'
         );
 
-        // 3c. Fresh Authorize + valid AuthorizeComplete -> HTTP 302 redirect with PKCE S256 authorization code & matching state.
+        // 3c. User consent denial (`approved => 'false'`) -> HTTP 302 `error=access_denied`, 0 codes minted, session cleared.
+        $this->reCreateApplication(reuse: true, noUser: true, binding: $bindSession);
+        $denyStartResp = $this->createResponse();
+        $this->getInjectableFactory()->create(Authorize::class)->run(
+            $this->createRequest(
+                method: Method::GET,
+                queryParams: [
+                    'response_type' => 'code',
+                    'client_id' => $clientIdentifier,
+                    'redirect_uri' => self::OAUTH_REDIRECT_URI,
+                    'scope' => Account::ENTITY_TYPE,
+                    'code_challenge' => $codeChallenge,
+                    'code_challenge_method' => 'S256',
+                    'state' => $oauthState,
+                ],
+                resourcePath: '/oauth/authorize',
+            ),
+            $denyStartResp,
+        );
+        $this->assertSame(200, $denyStartResp->getStatusCode());
+        $this->assertSame(1, $session->countKeys());
+
+        $this->auth('qa-oauth-user');
+        $this->reCreateApplication(reuse: true, binding: $bindSession);
+
+        $denyCompleteResp = $this->createResponse();
+        $this->getInjectableFactory()->create(AuthorizeComplete::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'clientId' => $clientIdentifier,
+                    'approved' => 'false',
+                    'scopes' => Account::ENTITY_TYPE,
+                ]),
+                resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+            ),
+            $denyCompleteResp,
+        );
+        $this->assertSame(302, $denyCompleteResp->getStatusCode());
+        $this->assertSame(0, $session->countKeys(), 'Denied OAuth consent must clear session entry.');
+        $denyLocation = $denyCompleteResp->toPsr7()->getHeaderLine('Location');
+        $this->assertStringStartsWith(self::OAUTH_REDIRECT_URI, $denyLocation);
+        $denyQueryString = parse_url($denyLocation, PHP_URL_QUERY);
+        $this->assertIsString($denyQueryString);
+        parse_str($denyQueryString, $denyQuery);
+        $this->assertSame('access_denied', $denyQuery['error'] ?? null);
+        $this->assertSame($oauthState, $denyQuery['state'] ?? null);
+        $this->assertArrayNotHasKey('code', $denyQuery);
+        $this->assertSame(
+            0,
+            $this->getEntityManager()
+                ->getRDBRepositoryByClass(AuthorizationCode::class)
+                ->where([AuthorizationCode::FILED_CLIENT . 'Id' => $client->getId()])
+                ->count(),
+            'Denied OAuth consent must mint 0 AuthorizationCode rows.'
+        );
+
+        // 3d. Fresh Authorize + valid AuthorizeComplete -> HTTP 302 redirect with PKCE S256 authorization code & matching state.
         $this->reCreateApplication(reuse: true, noUser: true, binding: $bindSession);
         $startResponse2 = $this->createResponse();
         $this->getInjectableFactory()->create(Authorize::class)->run(
@@ -1024,6 +1099,57 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertTrue($stillActiveAfterBadRevoke->isActive());
         $this->assertFalse($stillActiveAfterBadRevoke->isRevoked());
 
+        // 8b2. Cross-client TokenRevoke isolation: another confidential Client B submitting Client A's token
+        // returns RFC 7009 HTTP 200 while leaving Client A's token active in MariaDB.
+        $this->authenticate();
+        $emCross = $this->getEntityManager();
+        $crossClient = $emCross->getRDBRepositoryByClass(Client::class)->getNew();
+        $crossClient
+            ->setName('QA Cross-Client Revoke Isolation')
+            ->setScopes([Account::ENTITY_TYPE])
+            ->setClientType(ClientType::Confidential)
+            ->setRedirectUris([self::OAUTH_REDIRECT_URI])
+            ->setActive();
+        $emCross->saveEntity($crossClient);
+        $crossClientId = $crossClient->getIdentifier();
+        $this->assertIsString($crossClientId);
+
+        $crossSecret = $emCross->getRDBRepositoryByClass(ClientSecret::class)->getNew();
+        $crossSecret
+            ->setClient($crossClient)
+            ->setExpirationDate(Date::createToday()->addYears(1));
+        $emCross->saveEntity($crossSecret);
+        $crossSecretValue = $crossSecret->getValue();
+        $this->assertNotSame('', $crossSecretValue);
+
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $crossClientRevokeResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $accessTokenValue,
+                    'token_type_hint' => 'access_token',
+                    'client_id' => $crossClientId,
+                    'client_secret' => $crossSecretValue,
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $crossClientRevokeResp,
+        );
+        $this->assertSame(200, $crossClientRevokeResp->getStatusCode());
+
+        $stillActiveAfterCrossClient = $this->getInjectableFactory()
+            ->create(AccessTokenRepository::class)
+            ->getByIdentifier($accessTokenValue);
+        $this->assertNotNull($stillActiveAfterCrossClient);
+        $this->assertTrue(
+            $stillActiveAfterCrossClient->isActive(),
+            'Cross-client TokenRevoke must NOT revoke another client\'s OAuthAccessToken.'
+        );
+        $this->assertFalse($stillActiveAfterCrossClient->isRevoked());
+
         // 8c. Admin PostRevoke on active token succeeds (HTTP 200), persists revoked in MariaDB, and repeat throws Conflict (409).
         $this->authenticate('qa-oauth-admin');
         $postRevokeAction = $this->getInjectableFactory()->create(PostRevoke::class);
@@ -1109,13 +1235,73 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $replayRefreshBody = $this->decodeJsonObject((string) $replayRefreshResp->getBody());
         $this->assertSame('invalid_grant', $replayRefreshBody->error ?? null);
 
-        // Revoking the rotated refresh_token via TokenRevoke (`token_type_hint => 'refresh_token'`) must cascade-revoke
-        // BOTH the OAuthRefreshToken row AND its linked OAuthAccessToken row in MariaDB.
+        // 9c. Valid RFC 7009 TokenRevoke with `token_type_hint => 'access_token'` exercises TokenRevokeService::revokeAccessToken():
+        // revokes `$rotatedAccessToken` in MariaDB, denies Bearer auth (401), and leaves `$rotatedRefreshToken` active.
+        $revokeAccessResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $rotatedAccessToken,
+                    'token_type_hint' => 'access_token',
+                    'client_id' => $clientIdentifier,
+                    'client_secret' => $secretValue,
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $revokeAccessResp,
+        );
+        $this->assertSame(200, $revokeAccessResp->getStatusCode());
+
+        $revokedRotatedAccess = $this->getInjectableFactory()
+            ->create(AccessTokenRepository::class)
+            ->getByIdentifier($rotatedAccessToken);
+        $this->assertNotNull($revokedRotatedAccess);
+        $this->assertTrue(
+            $revokedRotatedAccess->isRevoked(),
+            'Valid TokenRevoke(token_type_hint=access_token) must revoke OAuthAccessToken in MariaDB.'
+        );
+        $this->assertFalse($revokedRotatedAccess->isActive());
+
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $revokedRotatedBearerResp = $this->createResponse();
+        $revokedRotatedBearerRes = $this->buildApiAuth()->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $rotatedAccessToken],
+            ),
+            $revokedRotatedBearerResp,
+        );
+        $this->assertFalse($revokedRotatedBearerRes->isResolved());
+        $this->assertSame(401, $revokedRotatedBearerResp->getStatusCode());
+        $this->assertSame('access_denied', $this->decodeJsonObject((string) $revokedRotatedBearerResp->getBody())->error ?? null);
+
+        // `$rotatedRefreshToken` remains active after access_token-only revocation and can mint a fresh pair.
+        $refreshResp2 = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $rotatedRefreshToken,
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+        ]);
+        $this->assertSame(200, $refreshResp2->getStatusCode());
+        $refreshBody2 = $this->decodeJsonObject((string) $refreshResp2->getBody());
+        $this->assertIsString($refreshBody2->access_token ?? null);
+        $this->assertNotSame('', $refreshBody2->access_token);
+        $this->assertIsString($refreshBody2->refresh_token ?? null);
+        $this->assertNotSame('', $refreshBody2->refresh_token);
+
+        $thirdAccessToken = $refreshBody2->access_token;
+        $thirdRefreshToken = $refreshBody2->refresh_token;
+
+        // 9d. Revoking `$thirdRefreshToken` via TokenRevoke (`token_type_hint => 'refresh_token'`) must cascade-revoke
+        // BOTH the OAuthRefreshToken row AND its linked `$thirdAccessToken` OAuthAccessToken row in MariaDB.
         $refreshExtractor = $this->getInjectableFactory()->create(RefreshTokenDataExtractor::class);
-        $rotatedRefreshId = $refreshExtractor->extractIdentifier($rotatedRefreshToken);
+        $thirdRefreshId = $refreshExtractor->extractIdentifier($thirdRefreshToken);
         $refreshTokenRepo = $this->getInjectableFactory()->create(RefreshTokenRepository::class);
-        $activeRotatedRefresh = $refreshTokenRepo->getActiveByIdentifier($rotatedRefreshId);
-        $this->assertInstanceOf(RefreshToken::class, $activeRotatedRefresh);
+        $activeThirdRefresh = $refreshTokenRepo->getActiveByIdentifier($thirdRefreshId);
+        $this->assertInstanceOf(RefreshToken::class, $activeThirdRefresh);
 
         $revokeRefreshResp = $this->createResponse();
         $this->getInjectableFactory()->create(TokenRevoke::class)->run(
@@ -1123,7 +1309,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
                 method: Method::POST,
                 headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
                 body: http_build_query([
-                    'token' => $rotatedRefreshToken,
+                    'token' => $thirdRefreshToken,
                     'token_type_hint' => 'refresh_token',
                     'client_id' => $clientIdentifier,
                     'client_secret' => $secretValue,
@@ -1135,18 +1321,18 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertSame(200, $revokeRefreshResp->getStatusCode());
 
         $this->assertNull(
-            $refreshTokenRepo->getActiveByIdentifier($rotatedRefreshId),
+            $refreshTokenRepo->getActiveByIdentifier($thirdRefreshId),
             'Revoked refresh_token must no longer be active in MariaDB.'
         );
         $reloadedRefresh = $this->getEntityManager()
             ->getRDBRepositoryByClass(RefreshToken::class)
-            ->getById($activeRotatedRefresh->getId());
+            ->getById($activeThirdRefresh->getId());
         $this->assertNotNull($reloadedRefresh);
         $this->assertTrue($reloadedRefresh->isRevoked());
 
         $cascadedAccess = $this->getInjectableFactory()
             ->create(AccessTokenRepository::class)
-            ->getByIdentifier($rotatedAccessToken);
+            ->getByIdentifier($thirdAccessToken);
         $this->assertNotNull($cascadedAccess);
         $this->assertTrue(
             $cascadedAccess->isRevoked(),
@@ -1157,7 +1343,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         // Subsequent refresh with revoked refresh_token -> HTTP 400 `invalid_grant`.
         $postRevokeRefreshResp = $this->callOAuthTokenEndpoint([
             'grant_type' => 'refresh_token',
-            'refresh_token' => $rotatedRefreshToken,
+            'refresh_token' => $thirdRefreshToken,
             'client_id' => $clientIdentifier,
             'client_secret' => $secretValue,
             'redirect_uri' => self::OAUTH_REDIRECT_URI,
@@ -1172,7 +1358,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $cascadedReAuthRes = $this->buildApiAuth()->process(
             $this->createRequest(
                 method: Method::GET,
-                headers: ['Authorization' => 'Bearer ' . $rotatedAccessToken],
+                headers: ['Authorization' => 'Bearer ' . $thirdAccessToken],
             ),
             $cascadedReAuthResp,
         );
@@ -1619,12 +1805,36 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $portalUserId = $portalUser->getId();
         $teamId = $team->getId();
 
-        // Seed distinct Preferences on `qa-pref-other`.
+        // Relate `qa-pref-other` to `$team` so admin `deployToTeam` (append & replace) updates persisted MariaDB state.
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($other, Field::TEAMS)->relateById($teamId);
+
+        // Seed distinct Preferences (including custom tab + dashlet) on `qa-pref-other`.
         $otherPrefs = $em->getEntityById(Preferences::ENTITY_TYPE, $otherId);
         $this->assertInstanceOf(Preferences::class, $otherPrefs);
         $otherPrefs->set([
             'signature' => 'other-user-untouched-sig',
             'timeZone' => 'Asia/Tokyo',
+            'dashboardLayout' => [
+                (object) [
+                    'id' => 'qaOtherTab1',
+                    'name' => 'Other Preserved Tab',
+                    'layout' => [
+                        (object) [
+                            'id' => 'otherPreservedDashlet',
+                            'name' => 'Stream',
+                            'x' => 0,
+                            'y' => 0,
+                            'width' => 2,
+                            'height' => 4,
+                        ],
+                    ],
+                ],
+            ],
+            'dashletsOptions' => (object) [
+                'otherPreservedDashlet' => (object) [
+                    'title' => 'Other Preserved Stream',
+                ],
+            ],
         ]);
         $em->saveEntity($otherPrefs);
 
@@ -1739,9 +1949,26 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertIsArray($resetDashBody->dashboardLayout);
         $this->assertNotSame('QA Custom Tab', $resetDashBody->dashboardLayout[0]->name ?? null);
 
-        if ($resetDashBody->dashletsOptions instanceof stdClass) {
-            $this->assertObjectNotHasProperty('qaCustomDashlet', $resetDashBody->dashletsOptions);
-        }
+        $assertDashletCleared = function (mixed $dashletsOptions, string $context): void {
+            $this->assertTrue(
+                $dashletsOptions === null || $dashletsOptions instanceof stdClass || is_array($dashletsOptions),
+                "{$context}: dashletsOptions must be null, stdClass, or array."
+            );
+            if ($dashletsOptions instanceof stdClass) {
+                $this->assertObjectNotHasProperty(
+                    'qaCustomDashlet',
+                    $dashletsOptions,
+                    "{$context}: resetDashboard must remove qaCustomDashlet."
+                );
+            } elseif (is_array($dashletsOptions)) {
+                $this->assertArrayNotHasKey(
+                    'qaCustomDashlet',
+                    $dashletsOptions,
+                    "{$context}: resetDashboard must remove qaCustomDashlet."
+                );
+            }
+        };
+        $assertDashletCleared($resetDashBody->dashletsOptions, 'HTTP resetDashboard response');
 
         $ownerRawAfterResetDash = $this->fetchRawPreferencesData($ownerId);
         $this->assertNotNull($ownerRawAfterResetDash);
@@ -1753,6 +1980,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertSame('Europe/Berlin', $ownerRawAfterResetDash->timeZone ?? null);
         $this->assertIsArray($ownerRawAfterResetDash->dashboardLayout ?? null);
         $this->assertNotSame('QA Custom Tab', $ownerRawAfterResetDash->dashboardLayout[0]->name ?? null);
+        $assertDashletCleared($ownerRawAfterResetDash->dashletsOptions ?? null, 'MariaDB preferences.data');
 
         $this->assertThrows(
             BadRequest::class,
@@ -1914,6 +2142,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
 
         $updatedLayout = [
             (object) [
+                'id' => 'qaTplTabV2',
                 'name' => 'QA Deployed Template Tab v2',
                 'layout' => [
                     (object) [
@@ -1991,6 +2220,103 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
                 );
             },
             'Deploying DashboardTemplate to a Portal user must throw Forbidden (403).'
+        );
+
+        // 6b. Admin deployToTeam with `append => true` merges template onto team member's existing layout/dashlets,
+        // followed by `append => false` replace mode and 400/404 validation boundaries.
+        $deployTeamAppendResp = $this->invokeControllerJson(
+            controller: DashboardTemplate::ENTITY_TYPE,
+            action: 'deployToTeam',
+            method: Method::POST,
+            payload: [
+                'id' => $templateId,
+                'teamId' => $teamId,
+                'append' => true,
+            ],
+            resourcePath: '/DashboardTemplate/action/deployToTeam',
+        );
+        $this->assertSame(200, $deployTeamAppendResp->getStatusCode());
+        $this->assertSame('true', (string) $deployTeamAppendResp->getBody());
+
+        $otherRawAfterAppend = $this->fetchRawPreferencesData($otherId);
+        $this->assertNotNull($otherRawAfterAppend);
+        $this->assertIsArray($otherRawAfterAppend->dashboardLayout ?? null);
+        $appendTabNames = array_map(
+            static fn (mixed $tab): ?string => $tab instanceof stdClass && is_string($tab->name ?? null) ? $tab->name : null,
+            $otherRawAfterAppend->dashboardLayout
+        );
+        $this->assertContains('Other Preserved Tab', $appendTabNames, 'deployToTeam(append=true) must preserve existing tabs.');
+        $this->assertContains('QA Deployed Template Tab v2', $appendTabNames, 'deployToTeam(append=true) must append template tab.');
+        $this->assertInstanceOf(stdClass::class, $otherRawAfterAppend->dashletsOptions ?? null);
+        $this->assertSame('Other Preserved Stream', $otherRawAfterAppend->dashletsOptions->otherPreservedDashlet->title ?? null);
+        $this->assertSame('Deployed Template Stream v2', $otherRawAfterAppend->dashletsOptions->qaTplDashletV2->title ?? null);
+
+        $deployTeamReplaceResp = $this->invokeControllerJson(
+            controller: DashboardTemplate::ENTITY_TYPE,
+            action: 'deployToTeam',
+            method: Method::POST,
+            payload: [
+                'id' => $templateId,
+                'teamId' => $teamId,
+                'append' => false,
+            ],
+            resourcePath: '/DashboardTemplate/action/deployToTeam',
+        );
+        $this->assertSame(200, $deployTeamReplaceResp->getStatusCode());
+        $this->assertSame('true', (string) $deployTeamReplaceResp->getBody());
+
+        $otherRawAfterReplace = $this->fetchRawPreferencesData($otherId);
+        $this->assertNotNull($otherRawAfterReplace);
+        $this->assertIsArray($otherRawAfterReplace->dashboardLayout ?? null);
+        $this->assertCount(1, $otherRawAfterReplace->dashboardLayout);
+        $this->assertSame('QA Deployed Template Tab v2', $otherRawAfterReplace->dashboardLayout[0]->name ?? null);
+        $this->assertInstanceOf(stdClass::class, $otherRawAfterReplace->dashletsOptions ?? null);
+        $this->assertObjectNotHasProperty('otherPreservedDashlet', $otherRawAfterReplace->dashletsOptions);
+        $this->assertSame('Deployed Template Stream v2', $otherRawAfterReplace->dashletsOptions->qaTplDashletV2->title ?? null);
+
+        $this->assertThrows(
+            BadRequest::class,
+            400,
+            function () use ($templateId): void {
+                $this->invokeControllerJson(
+                    controller: DashboardTemplate::ENTITY_TYPE,
+                    action: 'deployToUsers',
+                    method: Method::POST,
+                    payload: ['id' => $templateId],
+                    resourcePath: '/DashboardTemplate/action/deployToUsers',
+                );
+            },
+            'deployToUsers without userIdList must throw BadRequest (400).'
+        );
+
+        $this->assertThrows(
+            BadRequest::class,
+            400,
+            function () use ($templateId): void {
+                $this->invokeControllerJson(
+                    controller: DashboardTemplate::ENTITY_TYPE,
+                    action: 'deployToTeam',
+                    method: Method::POST,
+                    payload: ['id' => $templateId],
+                    resourcePath: '/DashboardTemplate/action/deployToTeam',
+                );
+            },
+            'deployToTeam without teamId must throw BadRequest (400).'
+        );
+
+        $this->assertThrows(
+            NotFound::class,
+            404,
+            function () use ($templateId): void {
+                $this->invokeControllerJson(
+                    controller: DashboardTemplate::ENTITY_TYPE,
+                    action: 'deployToTeam',
+                    method: Method::POST,
+                    payload: ['id' => $templateId, 'teamId' => 'nonexistent-qa-team-id'],
+                    resourcePath: '/DashboardTemplate/action/deployToTeam',
+                );
+            },
+            'deployToTeam with unknown teamId must throw NotFound (404).'
         );
 
         // 7. As regular `qa-pref-owner`: ALL 7 DashboardTemplate REST actions throw Forbidden (403).

@@ -378,7 +378,7 @@ bootstrap_exists=false
   D:\learn-data\tools\php\php.exe -d disable_functions=shell_exec vendor/bin/phpunit tests/integration
   ```
   - 说明：实测 PHP `8.4.28` 支持在 CLI 参数中传入 `-d disable_functions=shell_exec`，令未修改上游 `is_callable('shell_exec')` 返回 `false`，从而走 EspoCRM 自带的跨平台纯 PHP 实现 `FileManager::removeInDir()` 与 `FileManager::copy()`。
-- **辅助清理**：`run-regression.ps1` 在每轮集成测试前会先用 PowerShell 清理端口/PID 隔离目录 `build/test-<DbPort>-p<PID>`（或 `build/test-<DbPort>-p<PID>-w{1,2}`）与每轮 `TEST_CONFIG_PATH`（并备份/还原遗留 `tests/integration/config.php`）。若手工预置 `build/test` 并同步 `lastModifiedTime` 仅能走增量清理，但声明 `fullReset` 的用例仍会强制进入全量重置分支，故在 `ai-lab/qa` 中由原生 `robocopy` + `FileManager` 自动保障。
+- **辅助清理**：`run-regression.ps1` 在每轮集成测试前会先用 PowerShell 清理端口/PID 隔离目录 `build/test-<DbPort>-p<PID>`（或 `build/test-<DbPort>-p<PID>-w{1,2}`）并始终通过每轮独立 `TEST_CONFIG_PATH` 驱动 `Tester.php`（完全隔离且绝不改写仓库根目录 `tests/integration/config.php`）。若手工预置 `build/test` 并同步 `lastModifiedTime` 仅能走增量清理，但声明 `fullReset` 的用例仍会强制进入全量重置分支，故在 `ai-lab/qa` 中由原生 `robocopy` + `FileManager` 自动保障。
 
 ### 4.4 验证方式
 
@@ -554,7 +554,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 #### Windows 集成测试与 MariaDB CLI 常见坑点（与 `docs/DEV_ENV.md` 对齐）
 
 - **切勿跳过 QA 封装脚本直接执行 `php vendor/bin/phpunit --testsuite integration`**：QA 全部三个集成执行器（`run-regression.ps1`、`verify-change.ps1`、`verify-repro.ps1`）均严格通过每轮隔离的 `TEST_CONFIG_PATH` 与 `TEST_DATABASE_*` 环境变量驱动 `Tester.php`，绝不依赖或修改仓库根目录的 `tests/integration/config.php`；若直接裸跑 `phpunit --testsuite integration`，会因缺少动态配置报 `Config tests/integration/config.php not found`。请始终通过 `scripts/qa/run-regression.ps1` 或 `scripts/qa/verify-change.ps1` 执行。
-- **PowerShell 双引号 SQL 反引号转义与 `mariadb.exe` 回环 SSL 良性告警**：在 PowerShell 双引号字符串中执行 `mariadb.exe --execute "..."` 时，SQL 标识符反引号需写成 `` `` ``（否则 PowerShell 将单个 `` ` `` 视为转义符）；连接 `127.0.0.1` 免密回环时，`mariadb.exe` 会在 stderr 输出良性提示 `WARNING: option --ssl-verify-server-cert is disabled, because of an insecure passwordless login.` 且退出码仍为 `0`（属预期行为）。
+- **PowerShell 双引号 SQL 反引号转义与 `mariadb.exe` 回环 SSL 良性告警**：在 PowerShell 双引号字符串中执行 `mariadb.exe --execute "..."` 时，SQL 标识符反引号需写成 ``` `` ```（否则 PowerShell 将单个 `` ` `` 视为转义符）；连接 `127.0.0.1` 免密回环时，`mariadb.exe` 会在 stderr 输出良性提示 `WARNING: option --ssl-verify-server-cert is disabled, because of an insecure passwordless login.` 且退出码仍为 `0`（属预期行为）。
 
 ### 5.4 一键验证入口
 

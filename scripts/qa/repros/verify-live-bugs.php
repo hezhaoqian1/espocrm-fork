@@ -18267,13 +18267,15 @@ function runBug49ExternalAccountIntegrationAclAndTokenTheft(
  *     `MassAction delete` on `DashboardTemplate`.
  *   - Vector A2: Scoped-Admin runs `Export` on `DashboardTemplate` and exfiltrates template names.
  *   - Vector A3: Scoped-Admin updates a `DashboardTemplate` via `Record\Service::update()`.
- *   - Vector A4: Scoped-Admin calls `Dashboard\Service::deployTemplateToUsers()` directly and
- *     overwrites `$targetUser`'s `Preferences.dashboardLayout` (while `Controllers\DashboardTemplate`
- *     controller-level `isEffectiveAdmin()` check is verified as a contrast/regression guard).
- *   - Vector B1: Regular non-admin calls `Dashboard\Service::deployTemplateToUsers()` directly
- *     and overwrites `$targetUser`'s `Preferences.dashboardLayout`.
+ *   - Vector A4: Scoped-Admin calls `Dashboard\Service::deployTemplateToUsers()` &
+ *     `deployTemplateToTeam()` directly and overwrites `$targetUser`'s `Preferences.dashboardLayout`
+ *     (while `Controllers\DashboardTemplate` controller-level `isEffectiveAdmin()` check is verified
+ *     as a contrast/regression guard).
+ *   - Vector B1: Regular non-admin calls `Dashboard\Service::deployTemplateToUsers()` &
+ *     `deployTemplateToTeam()` directly and overwrites `$targetUser`'s `Preferences.dashboardLayout`.
  *   - Vector B2: Full regular admin calls `Controllers\DashboardTemplate::postActionDeployToUsers()`
- *     targeting a `SuperAdmin` and overwrites `$superAdmin`'s `Preferences.dashboardLayout`.
+ *     & `postActionDeployToTeam()` targeting a `SuperAdmin` / `$superTeam` and overwrites
+ *     `$superAdmin`'s `Preferences.dashboardLayout`.
  *
  * @return array<string, mixed>
  */

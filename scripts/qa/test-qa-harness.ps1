@@ -2275,6 +2275,12 @@ try {
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":false,"testCountParity":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"outputExcerpt":""},"repeatFixed":3,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $repeatShortProofJson -Encoding UTF8
         $parseErrProofJson = Join-Path $t23Dir 'proof-parse-err.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":false,"testCountParity":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"parseError":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $parseErrProofJson -Encoding UTF8
+        $badDurProofJson = Join-Path $t23Dir 'proof-bad-duration.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":"bad","actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $badDurProofJson -Encoding UTF8
+        $badRunIdProofJson = Join-Path $t23Dir 'proof-bad-run-id.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":null,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":null}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $badRunIdProofJson -Encoding UTF8
+        $badSumProofJson = Join-Path $t23Dir 'proof-unfixed-bad-sum.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":1,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $badSumProofJson -Encoding UTF8
         $allowErrValidProofJson = Join-Path $t23Dir 'proof-allow-err-valid.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"durationSec":0.1,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $allowErrValidProofJson -Encoding UTF8
         $validProofJson = Join-Path $t23Dir 'proof-valid.json'
@@ -2314,6 +2320,9 @@ try {
         $mdProofParityMismatch = Join-Path $t23Dir 'out-proof-parity-mismatch.md'
         $mdProofRepeatShort = Join-Path $t23Dir 'out-proof-repeat-short.md'
         $mdProofParseErr = Join-Path $t23Dir 'out-proof-parse-err.md'
+        $mdProofBadDur = Join-Path $t23Dir 'out-proof-bad-dur.md'
+        $mdProofBadRunId = Join-Path $t23Dir 'out-proof-bad-run-id.md'
+        $mdProofBadSum = Join-Path $t23Dir 'out-proof-bad-sum.md'
         $mdProofAllowErrValid = Join-Path $t23Dir 'out-proof-allow-err-valid.md'
         $mdProofValid = Join-Path $t23Dir 'out-proof-valid.md'
         $mdSkip = Join-Path $t23Dir 'out-skip.md'
@@ -2352,6 +2361,9 @@ try {
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($parityMismatchProofJson) -OutputPath $mdProofParityMismatch | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($repeatShortProofJson) -OutputPath $mdProofRepeatShort | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($parseErrProofJson) -OutputPath $mdProofParseErr | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($badDurProofJson) -OutputPath $mdProofBadDur | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($badRunIdProofJson) -OutputPath $mdProofBadRunId | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($badSumProofJson) -OutputPath $mdProofBadSum | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($allowErrValidProofJson) -OutputPath $mdProofAllowErrValid | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($validProofJson) -OutputPath $mdProofValid | Out-Null
         & $genReportPath -JunitFiles @($skipXml) -OutputPath $mdSkip | Out-Null
@@ -2420,6 +2432,12 @@ try {
         $cProofRepeatShort = ($tProofRepeatShort -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofRepeatShort -match '\(\*\*FAILED\*\*\)')
         $tProofParseErr = Get-Content -LiteralPath $mdProofParseErr -Raw
         $cProofParseErr = ($tProofParseErr -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofParseErr -match '\(\*\*FAILED\*\*\)')
+        $tProofBadDur = Get-Content -LiteralPath $mdProofBadDur -Raw
+        $cProofBadDur = ($tProofBadDur -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofBadDur -notmatch 'Failed to render proof JSON')
+        $tProofBadRunId = Get-Content -LiteralPath $mdProofBadRunId -Raw
+        $cProofBadRunId = ($tProofBadRunId -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofBadRunId -notmatch 'Failed to render proof JSON')
+        $tProofBadSum = Get-Content -LiteralPath $mdProofBadSum -Raw
+        $cProofBadSum = ($tProofBadSum -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofBadSum -match '\(\*\*FAILED\*\*\)')
         $tProofAllowErrValid = Get-Content -LiteralPath $mdProofAllowErrValid -Raw
         $cProofAllowErrValid = ($tProofAllowErrValid -match 'Overall Status\s*\|\s*\*\*PASS\*\*') -and ($tProofAllowErrValid -match '\(\*\*VERIFIED\*\*\)')
         $tProofValid = Get-Content -LiteralPath $mdProofValid -Raw
@@ -2433,12 +2451,12 @@ try {
         $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeStrFalseInst -and $cSmokeStrFalseOk -and $cSmokeObjProbes -and $cSmokeMissFields -and $cSmokeValidPass `
             -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull `
             -and $cProofEmptyRuns -and $cProofObjRuns -and $cProofUnfixedNoFail -and $cProofNonDet -and $cProofBadRun -and $cProofPassedNeTotal -and $cProofStrFalse -and $cProofStrFalseFields -and $cProofNullExit -and $cProofAllPassedFalse `
-            -and $cProofErrOnly -and $cProofParityMismatch -and $cProofRepeatShort -and $cProofParseErr -and $cProofAllowErrValid -and $cProofValid -and $cSkipDetail
+            -and $cProofErrOnly -and $cProofParityMismatch -and $cProofRepeatShort -and $cProofParseErr -and $cProofBadDur -and $cProofBadRunId -and $cProofBadSum -and $cProofAllowErrValid -and $cProofValid -and $cSkipDetail
         Add-HarnessTestResult `
             -Id 'T23-W9-4' `
             -Name 'generate-report.ps1 rejects empty suites, bad/partial/contradictory smoke/proof JSON & lists skipped details' `
             -Passed $ok `
-            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,objRuns=$cProofObjRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strFields=$cProofStrFalseFields,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,parseErr=$cProofParseErr,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail"
+            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,objRuns=$cProofObjRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strFields=$cProofStrFalseFields,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,parseErr=$cProofParseErr,badDur=$cProofBadDur,badRunId=$cProofBadRunId,badSum=$cProofBadSum,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail"
     }
     finally {
         Remove-Item -LiteralPath $t23Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -4692,7 +4710,7 @@ $callsDeleteByAttr = str_contains($physBlock, '$deleteByAttr($entityType, \'id\'
 foreach ($needed as $e) {
     $inPhys[$e] = $callsDeleteByAttr && str_contains($physBlock, $e . '::ENTITY_TYPE');
 }
-$auxHasActionHistory = (bool) preg_match('/\$userAuxTables\s*=\s*\[[^\]]*ActionHistoryRecord::ENTITY_TYPE[^\]]*\'userId\'/s', $sweepFn);
+$auxHasActionHistory = (bool) preg_match('/\$userAuxTables\s*=\s*\[(?:[^;]*?)\[\s*ActionHistoryRecord::ENTITY_TYPE\s*,\s*\'userId\'\s*\]/s', $sweepFn);
 echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHistory' => $auxHasActionHistory]);
 '@
     $sweepProbeRaw36 = (@(& $toolchain.PhpBin -r $sweepProbePhp36 -- $vlbPath36 2>&1) -join "`n").Trim()
@@ -4701,62 +4719,98 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $sweepPhysOk36 = $sweepProbe36.inPhys.AuthLogRecord -and $sweepProbe36.inPhys.ActionHistoryRecord -and $sweepProbe36.inPhys.WebhookEventQueueItem -and $sweepProbe36.inPhys.CampaignLogRecord
     $sweepAuxOk36 = [bool]$sweepProbe36.auxHasActionHistory
 
-    # W19-7 + W20-5: ALL 3 integration runners (verify-repro, verify-change, run-regression) must NEVER touch repo-root tests/integration/config.php
-    $vrSrc36 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
-    $vcSrc36 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
-    $rrSrc36 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
-    $vrNoSharedCfg36 = ($vrSrc36 -notmatch 'integrationConfigPath') -and ($vrSrc36 -match '\$env:TEST_CONFIG_PATH\s*=')
-    $vcNoSharedCfg36 = ($vcSrc36 -notmatch 'integrationConfigPath') -and ($vcSrc36 -match 'TEST_CONFIG_PATH')
-    $rrNoSharedCfg36 = ($rrSrc36 -notmatch 'integrationConfigPath') -and ($rrSrc36 -match 'TEST_CONFIG_PATH')
+    # W19-7 + W20-5 + W21-2: PowerShell AST check across ALL 3 integration runners: zero mutating/path-building commands
+    # referencing repo-root tests/integration/config.php under ANY variable name, while TEST_CONFIG_PATH is actively assigned.
+    $checkRunnerNoSharedCfg36 = {
+        param([string]$ScriptPath)
+        $t36 = $null; $e36 = $null
+        $ast36 = [System.Management.Automation.Language.Parser]::ParseFile($ScriptPath, [ref]$t36, [ref]$e36)
+        if ($e36.Count -gt 0) { return $false }
+        $cmdNodes = $ast36.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
+        $mutatingCfgCmds = @($cmdNodes | Where-Object {
+            ($_.GetCommandName() -in @('Join-Path', 'Copy-Item', 'Remove-Item', 'Move-Item', 'Set-Content', 'Out-File')) -and
+            ($_.Extent.Text -match 'tests[/\\]integration[/\\]config\.php')
+        })
+        $strNodes = $ast36.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -or $n -is [System.Management.Automation.Language.ExpandableStringExpressionAst] }, $true)
+        $setsTestCfg = @($ast36.FindAll({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'env:TEST_CONFIG_PATH' }, $true)).Count -gt 0 `
+            -or (@($strNodes | Where-Object { $_.Extent.Text -match 'TEST_CONFIG_PATH' }).Count -gt 0)
+        return ($mutatingCfgCmds.Count -eq 0) -and $setsTestCfg
+    }
+    $vrNoSharedCfg36 = & $checkRunnerNoSharedCfg36 (Join-Path $PSScriptRoot 'verify-repro.ps1')
+    $vcNoSharedCfg36 = & $checkRunnerNoSharedCfg36 (Join-Path $PSScriptRoot 'verify-change.ps1')
+    $rrNoSharedCfg36 = & $checkRunnerNoSharedCfg36 (Join-Path $PSScriptRoot 'run-regression.ps1')
     $allNoSharedCfg36 = $vrNoSharedCfg36 -and $vcNoSharedCfg36 -and $rrNoSharedCfg36
 
-    $ok36 = $fopenOffFails -and $fopenOnPasses -and $sweepDomainOk36 -and $sweepPhysOk36 -and $sweepAuxOk36 -and $allNoSharedCfg36
+    # W21-6: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 37 harness tests)
+    $qaDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+    $winDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+    $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
+    $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
+        -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '37\s*项\s*`?T1\.\.T37`?') -and ($qaDoc36 -notmatch '36\s*项\s*`?T1\.\.T36`?')
+    $docsContractOk36 = $docsNoStalePriv36 -and $docsNoStaleCfgBackup36 -and $docsHarnessCountOk36
+
+    $ok36 = $fopenOffFails -and $fopenOnPasses -and $sweepDomainOk36 -and $sweepPhysOk36 -and $sweepAuxOk36 -and $allNoSharedCfg36 -and $docsContractOk36
     Add-HarnessTestResult `
         -Id 'T36-W19-1' `
-        -Name 'check-env allow_url_fopen=On, verify-live-bugs 4 leaf log/queue physical sweep & all 3 runners zero shared config.php mutation' `
+        -Name 'check-env allow_url_fopen=On, 4 leaf log/queue physical sweep, AST zero shared config.php mutation & QA/WINDOWS doc contract parity' `
         -Passed $ok36 `
-        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfg(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36)"
+        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t37Count=$docsHarnessCountOk36)"
 }
 catch {
-    Add-HarnessTestResult -Id 'T36-W19-1' -Name 'Wave-19/20 allow_url_fopen, 4-table physical sweep & zero shared config.php mutation' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T36-W19-1' -Name 'Wave-19/20/21 allow_url_fopen, 4-table physical sweep, AST zero shared config.php & doc parity' -Passed $false -Detail $_.Exception.Message
 }
 
 # ---------------------------------------------------------------------------
-# T37 (W20-1,2,3,4,8): AuthUploadAndDataPrivacyRegressionTest full impact mapping + QaRegression parity,
-#                      real OAuth2 Authorize/AuthorizeComplete/Refresh/Revoke + unconditional ext-fileinfo,
-#                      BUG-49 canonical unset($data->id)/BadRequest & C2 isolation, BUG-50 deployTemplateToTeam coverage
+# T37 (W20-1..8 & W21-1,2,4,5): AuthUploadAndDataPrivacyRegressionTest full + sibling impact mapping & AST QaRegression parity,
+#                               #[NoTransaction] + physical disk unlink, real OAuth2 Authorize/AuthorizeComplete/ConsentDeny/
+#                               CrossClient/Access+RefreshRevoke, unconditional ext-fileinfo & resetDashboard DB check,
+#                               admin DashboardTemplate deployToTeam/append, BUG-49 canonical/C2 & BUG-50 deployTemplateToTeam
 # ---------------------------------------------------------------------------
 try {
-    $vcSrc37 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
+    $vcPath37 = Join-Path $PSScriptRoot 'verify-change.ps1'
 
-    # W20-2a: Every QaRegression/*RegressionTest.php file on disk must be mapped in verify-change.ps1
+    # W20-2a + W21-2: PowerShell AST check — every QaRegression/*RegressionTest.php must appear as a real StringConstant literal in verify-change.ps1
+    $vcTok37 = $null; $vcErr37 = $null
+    $vcAst37 = [System.Management.Automation.Language.Parser]::ParseFile($vcPath37, [ref]$vcTok37, [ref]$vcErr37)
+    $vcStrValues37 = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($sn in $vcAst37.FindAll({ param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] }, $true)) {
+        [void]$vcStrValues37.Add($sn.Value)
+    }
     $qaRegFiles37 = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression') -Filter '*RegressionTest.php' -File | ForEach-Object { $_.Name })
-    $unmappedQaReg37 = @($qaRegFiles37 | Where-Object { $vcSrc37 -notmatch [regex]::Escape($_) })
-    $qaRegParityOk37 = ($qaRegFiles37.Count -ge 13) -and ($unmappedQaReg37.Count -eq 0)
+    $unmappedQaReg37 = @($qaRegFiles37 | Where-Object { -not $vcStrValues37.Contains($_) })
+    $qaRegParityOk37 = ($vcErr37.Count -eq 0) -and ($qaRegFiles37.Count -ge 13) -and ($unmappedQaReg37.Count -eq 0)
 
-    # W20-2b: Resolve-VcImpactMapping must directly map AuthUploadAndDataPrivacyRegressionTest.php for all 6 covered paths with 0 unmapped fallback
-    $f2Inputs37 = @(
-        'application/Espo/Tools/Attachment/UploadService.php',
-        'application/Espo/Tools/OAuthServer/EntryPoints/Token.php',
-        'application/Espo/Tools/DataPrivacy/Erasor.php',
-        'application/Espo/Controllers/DataPrivacy.php',
-        'application/Espo/Controllers/Preferences.php',
-        'application/Espo/Controllers/DashboardTemplate.php'
+    # W20-2b + W21-2: Resolve-VcImpactMapping must directly map AuthUploadAndDataPrivacyRegressionTest.php (and OAuthServer/Preferences suites)
+    # across all 11 primary & sibling paths with 0 safety fallback
+    $f2Specs37 = @(
+        @{ Path = 'application/Espo/Tools/Attachment/UploadService.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php') },
+        @{ Path = 'application/Espo/Services/Attachment.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php', 'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') },
+        @{ Path = 'application/Espo/Controllers/Attachment.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php', 'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') },
+        @{ Path = 'application/Espo/Classes/MassAction/Attachment/MassDelete.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php', 'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') },
+        @{ Path = 'application/Espo/Tools/OAuthServer/EntryPoints/Token.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php', 'tests/integration/Espo/Tools/OAuthServer/AuthorizationServerTest.php') },
+        @{ Path = 'application/Espo/Controllers/OAuthAccessToken.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php', 'tests/integration/Espo/Tools/OAuthServer/AuthorizationServerTest.php') },
+        @{ Path = 'application/Espo/Resources/metadata/recordDefs/OAuthClient.json'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php', 'tests/integration/Espo/Tools/OAuthServer/AuthorizationServerTest.php') },
+        @{ Path = 'application/Espo/Tools/DataPrivacy/Erasor.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php') },
+        @{ Path = 'application/Espo/Controllers/DataPrivacy.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php') },
+        @{ Path = 'application/Espo/Controllers/Preferences.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php') },
+        @{ Path = 'application/Espo/Classes/Acl/Preferences/AccessChecker.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php', 'tests/integration/Espo/User/AclAdminTest.php') },
+        @{ Path = 'application/Espo/Controllers/DashboardTemplate.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php') }
     )
     $f2Missing37 = [System.Collections.Generic.List[string]]::new()
-    foreach ($inPath37 in $f2Inputs37) {
+    foreach ($spec37 in $f2Specs37) {
+        $inPath37 = $spec37.Path
         $imp37 = Resolve-VcImpactMapping -ChangedAppFiles @($inPath37) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
         $relFiles37 = @($imp37.Files | ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_).Replace('\', '/') })
-        $hasTarget37 = $relFiles37 -contains 'tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php'
         $fallbackCount37 = @($imp37.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count
-        $noFallback37 = ($fallbackCount37 -eq 0)
-        if (-not ($hasTarget37 -and $noFallback37)) {
-            $f2Missing37.Add("$inPath37(mapped=$hasTarget37,fallback=$fallbackCount37)")
+        $missMust37 = @($spec37.Must | Where-Object { $relFiles37 -notcontains $_ })
+        if ($missMust37.Count -gt 0 -or $fallbackCount37 -ne 0) {
+            $f2Missing37.Add("$inPath37(miss=[$($missMust37 -join ',')],fallback=$fallbackCount37)")
         }
     }
     $f2ImpactOk37 = ($f2Missing37.Count -eq 0)
 
-    # W20-3 & W20-8 + W20-1 & W20-4: Comment-free PHP tokenizer verification
+    # W20-1,3,4,8 + W21-1,4,5: Comment-free PHP tokenizer verification
     $authRegPath37 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\AuthUploadAndDataPrivacyRegressionTest.php'
     $vlbPath37 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
     $astProbePhp37 = @'
@@ -4792,13 +4846,33 @@ $authCode = $strip($argv[1]);
 $vlbCode = $strip($argv[2]);
 $bug49Fn = $extractFn($vlbCode, 'runBug49ExternalAccountIntegrationAclAndTokenTheft');
 $bug50Fn = $extractFn($vlbCode, 'runBug50DashboardTemplateScopedAdminAclBypass');
+$uploadFn = $extractFn($authCode, 'testChunkedAttachmentUploadAssemblyIntegrityAndRejectionBoundaries');
+$oauthFn = $extractFn($authCode, 'testOAuth2PkceEnforcementCodeReplayScopedAclAndTokenRevocation');
+$prefFn = $extractFn($authCode, 'testPreferencesOwnLifecycleResetAndDashboardTemplateControllerAcl');
 
-$f3UsesAuthorize = str_contains($authCode, 'Authorize::class') && str_contains($authCode, 'AuthorizeComplete::class');
-$f3NoDirectAuthSrvShortcut = !str_contains($authCode, 'completeAuthorizationRequest(');
-$f3RefreshAndRevoke = str_contains($authCode, "'refresh_token'")
-    && (bool) preg_match('/[\'"]token_type_hint[\'"]\s*=>\s*[\'"]refresh_token[\'"]/', $authCode);
-$f8NoSilentFinfoSkip = !(bool) preg_match('/if\s*\(\s*class_exists\s*\(\s*[\'"]\\\\?finfo[\'"]\s*\)/', $authCode)
-    && (bool) preg_match('/assertTrue\s*\(\s*class_exists\s*\(\s*[\'"]\\\\?finfo[\'"]\s*\)/', $authCode);
+$f3UsesAuthorize = str_contains($oauthFn, 'Authorize::class') && str_contains($oauthFn, 'AuthorizeComplete::class');
+$f3NoDirectAuthSrvShortcut = !str_contains($oauthFn, 'completeAuthorizationRequest(');
+$f3RefreshAndRevoke = str_contains($oauthFn, "'refresh_token'")
+    && (bool) preg_match('/[\'"]token_type_hint[\'"]\s*=>\s*[\'"]refresh_token[\'"]/', $oauthFn);
+$f8NoSilentFinfoSkip = !(bool) preg_match('/if\s*\(\s*class_exists\s*\(\s*[\'"]\\\\?finfo[\'"]\s*\)/', $uploadFn)
+    && (bool) preg_match('/assertTrue\s*\(\s*class_exists\s*\(\s*[\'"]\\\\?finfo[\'"]\s*\)/', $uploadFn);
+
+// W21-1: #[NoTransaction] on upload test + physical !is_file($spoofedPath) assertion before finally
+$w21UploadNoTx = (bool) preg_match('/#\[NoTransaction\]\s*public\s+function\s+testChunkedAttachmentUploadAssemblyIntegrityAndRejectionBoundaries/', $authCode);
+$spoofUnlinkMatched = (bool) preg_match('/assertFalse\s*\(\s*is_file\s*\(\s*\$spoofedPath\s*\)/', $uploadFn, $mUnlink, PREG_OFFSET_CAPTURE);
+$uploadFinallyPos = strpos($uploadFn, 'finally');
+$w21SpoofDiskUnlink = $spoofUnlinkMatched && $uploadFinallyPos !== false && $mUnlink[0][1] < $uploadFinallyPos;
+
+// W21-4: Unconditional dashletsOptions check on both HTTP response AND MariaDB raw preferences.data
+$w21ResetDashNoSilentIf = !(bool) preg_match('/if\s*\(\s*\$resetDashBody->dashletsOptions\s+instanceof\s+stdClass\s*\)/', $prefFn);
+$w21ResetDashDbCheck = str_contains($prefFn, '$ownerRawAfterResetDash->dashletsOptions');
+
+// W21-5: Consent denial, cross-client revoke, valid TokenRevoke access_token, admin deployToTeam + append merge
+$w21ConsentDeny = (bool) preg_match('/[\'"]approved[\'"]\s*=>\s*[\'"]false[\'"]/', $oauthFn) && str_contains($oauthFn, 'access_denied');
+$w21ValidAccessRevoke = preg_match_all('/[\'"]token_type_hint[\'"]\s*=>\s*[\'"]access_token[\'"]/', $oauthFn) >= 2
+    && str_contains($oauthFn, 'crossClient');
+$w21AdminDeployTeamAppend = (bool) preg_match('/action:\s*[\'"]deployToTeam[\'"]/', $prefFn)
+    && (bool) preg_match('/[\'"]append[\'"]\s*=>\s*true/', $prefFn);
 
 $badReqHits = preg_match_all('/catch\s*\(\s*Forbidden\s*\|\s*BadRequest\s*\)|instanceof\s+BadRequest\b/', $bug49Fn);
 $f1CatchesBadRequest = $badReqHits >= 3;
@@ -4813,6 +4887,13 @@ echo json_encode([
     'f3NoDirectAuthSrvShortcut' => $f3NoDirectAuthSrvShortcut,
     'f3RefreshAndRevoke' => $f3RefreshAndRevoke,
     'f8NoSilentFinfoSkip' => $f8NoSilentFinfoSkip,
+    'w21UploadNoTx' => $w21UploadNoTx,
+    'w21SpoofDiskUnlink' => $w21SpoofDiskUnlink,
+    'w21ResetDashNoSilentIf' => $w21ResetDashNoSilentIf,
+    'w21ResetDashDbCheck' => $w21ResetDashDbCheck,
+    'w21ConsentDeny' => $w21ConsentDeny,
+    'w21ValidAccessRevoke' => $w21ValidAccessRevoke,
+    'w21AdminDeployTeamAppend' => $w21AdminDeployTeamAppend,
     'f1CatchesBadRequest' => $f1CatchesBadRequest,
     'f1C2BeforeA1' => $f1C2BeforeA1,
     'f4HasTeamDeploy' => $f4HasTeamDeploy,
@@ -4824,17 +4905,20 @@ echo json_encode([
     $ok37 = $qaRegParityOk37 -and $f2ImpactOk37 `
         -and [bool]$ast37.f3UsesAuthorize -and [bool]$ast37.f3NoDirectAuthSrvShortcut -and [bool]$ast37.f3RefreshAndRevoke `
         -and [bool]$ast37.f8NoSilentFinfoSkip `
+        -and [bool]$ast37.w21UploadNoTx -and [bool]$ast37.w21SpoofDiskUnlink `
+        -and [bool]$ast37.w21ResetDashNoSilentIf -and [bool]$ast37.w21ResetDashDbCheck `
+        -and [bool]$ast37.w21ConsentDeny -and [bool]$ast37.w21ValidAccessRevoke -and [bool]$ast37.w21AdminDeployTeamAppend `
         -and [bool]$ast37.f1CatchesBadRequest -and [bool]$ast37.f1C2BeforeA1 `
         -and [bool]$ast37.f4HasTeamDeploy
 
     Add-HarnessTestResult `
         -Id 'T37-W20-1' `
-        -Name 'Wave-20 AuthUploadPrivacy impact mapping/parity, real OAuth2 entrypoints + ext-fileinfo, BUG-49 canonical/C2 & BUG-50 deployTemplateToTeam' `
+        -Name 'Wave-20/21 AST impact mapping/parity, #[NoTransaction] disk unlink, full OAuth2/resetDashboard/deployToTeam & BUG-49/50 guards' `
         -Passed $ok37 `
-        -Detail "qaRegParity=$qaRegParityOk37(unmapped=[$($unmappedQaReg37 -join ',')]), f2Impact=$f2ImpactOk37(miss=[$($f2Missing37 -join ';')]), f3(authEp=$($ast37.f3UsesAuthorize),noShortcut=$($ast37.f3NoDirectAuthSrvShortcut),refreshRevoke=$($ast37.f3RefreshAndRevoke)), f8NoFinfoSkip=$($ast37.f8NoSilentFinfoSkip), f1(badReq=$($ast37.f1CatchesBadRequest),c2BeforeA1=$($ast37.f1C2BeforeA1)), f4TeamDeploy=$($ast37.f4HasTeamDeploy)"
+        -Detail "qaRegAstParity=$qaRegParityOk37(unmapped=[$($unmappedQaReg37 -join ',')]), f2Impact=$f2ImpactOk37(miss=[$($f2Missing37 -join ';')]), w21(noTx=$($ast37.w21UploadNoTx),diskUnlink=$($ast37.w21SpoofDiskUnlink),resetDashNoIf=$($ast37.w21ResetDashNoSilentIf),resetDashDb=$($ast37.w21ResetDashDbCheck),consentDeny=$($ast37.w21ConsentDeny),accRevoke=$($ast37.w21ValidAccessRevoke),teamAppend=$($ast37.w21AdminDeployTeamAppend)), f3(authEp=$($ast37.f3UsesAuthorize),noShortcut=$($ast37.f3NoDirectAuthSrvShortcut),refreshRevoke=$($ast37.f3RefreshAndRevoke)), f8NoFinfoSkip=$($ast37.f8NoSilentFinfoSkip), f1(badReq=$($ast37.f1CatchesBadRequest),c2BeforeA1=$($ast37.f1C2BeforeA1)), f4TeamDeploy=$($ast37.f4HasTeamDeploy)"
 }
 catch {
-    Add-HarnessTestResult -Id 'T37-W20-1' -Name 'Wave-20 impact mapping, OAuth2 entrypoints, ext-fileinfo, BUG-49 & BUG-50 guards' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T37-W20-1' -Name 'Wave-20/21 impact mapping, upload unlink, OAuth2, resetDashboard, BUG-49 & BUG-50 guards' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
