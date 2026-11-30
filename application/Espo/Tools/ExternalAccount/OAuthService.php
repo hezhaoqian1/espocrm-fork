@@ -125,6 +125,8 @@ class OAuthService
                         $lockedEntity->set($name, $value);
                     }
 
+                    $lockedEntity->setIsLocked(false);
+
                     $this->entityManager->saveEntity($lockedEntity);
 
                     return $lockedEntity;

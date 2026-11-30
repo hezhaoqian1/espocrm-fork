@@ -590,6 +590,7 @@ class MassActionTest extends BaseTestCase
         $user1 = $this->createUser('ea_user_1', [
             'massUpdatePermission' => 'yes',
             'data' => [
+                'EmailAccountScope' => true,
                 EmailAccount::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own', 'edit' => 'own', 'delete' => 'own'],
                 EmailFolder::ENTITY_TYPE => ['create' => 'yes', 'read' => 'own', 'edit' => 'own', 'delete' => 'own'],
             ],

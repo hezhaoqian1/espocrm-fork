@@ -800,7 +800,11 @@ class StreamAndPortalEntryPointAclTest extends BaseTestCase
     {
         $em = $this->getEntityManager();
 
-        $victimOwner = $this->createUser(['userName' => 'ea_owner_sp04'], []);
+        $victimOwner = $this->createUser(['userName' => 'ea_owner_sp04'], [
+            'data' => [
+                'EmailAccountScope' => true,
+            ],
+        ]);
         $attackerInternal = $this->createUser(['userName' => 'ea_attacker_sp04'], [
             'data' => [
                 'Email' => [

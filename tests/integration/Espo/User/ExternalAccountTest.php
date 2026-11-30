@@ -1115,4 +1115,95 @@ class ExternalAccountTest extends BaseTestCase
         $this->assertNotNull($reloadedEa);
         $this->assertTrue($reloadedEa->isEnabled());
     }
+
+    public function testB1kOAuthReconnectAndDisableClearStaleIsLockedFlag(): void
+    {
+        $em = $this->getEntityManager();
+
+        $metadata = $this->getMetadata();
+        $metadata->set('integrations', 'Google', [
+            'allowUserAccounts' => true,
+            'authMethod' => 'OAuth2',
+            'clientClassName' => \Espo\Core\ExternalAccount\Clients\Google::class,
+        ]);
+        $metadata->save();
+
+        $googleInt = $em->getRDBRepositoryByClass(Integration::class)->getById('Google');
+        $googleInt->set([
+            'id' => 'Google',
+            'enabled' => true,
+            'clientId' => 'b1k-cid',
+            'clientSecret' => 'b1k-csec',
+        ]);
+        $em->saveEntity($googleInt);
+
+        $user = $this->createUser([
+            'userName' => 'b1k_locked_ea_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => ['ExternalAccount' => true],
+        ]);
+        $user = $em->getEntityById(User::ENTITY_TYPE, $user->getId());
+        $eaId = 'Google__' . $user->getId();
+
+        // Seed an active (deleted=0) row stuck with isLocked=1 from a crashed refresh worker.
+        $ea = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+        $ea->set([
+            'enabled' => true,
+            'isLocked' => true,
+            'accessToken' => 'stale-token',
+        ]);
+        $em->saveEntity($ea);
+
+        // 1. OAuthService::authorizationCode() reconnect must reset isLocked=false.
+        $mockClient = $this->createMock(\Espo\Core\ExternalAccount\Clients\OAuth2Abstract::class);
+        $mockClient->expects($this->once())
+            ->method('getAccessTokenFromAuthorizationCode')
+            ->willReturn([
+                'accessToken' => 'b1k-new-token',
+                'refreshToken' => 'b1k-new-refresh',
+                'tokenType' => 'Bearer',
+            ]);
+        $mockClientMgr = $this->createMock(\Espo\Core\ExternalAccount\ClientManager::class);
+        $mockClientMgr->method('create')->willReturn($mockClient);
+
+        $oauthService = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\ExternalAccount\OAuthService::class,
+            \Espo\Core\Binding\BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\ExternalAccount\ClientManager::class, $mockClientMgr)
+                ->build()
+        );
+        $oauthService->authorizationCode('Google', $user->getId(), 'b1k-code');
+
+        $afterReconnect = $em->getRDBRepositoryByClass(ExternalAccount::class)->where(['id' => $eaId])->findOne();
+        $this->assertNotNull($afterReconnect);
+        $this->assertFalse(
+            $afterReconnect->isLocked(),
+            'B1k/QA-LOW-6: OAuthService::authorizationCode() must clear stale isLocked=true on reconnect.'
+        );
+        $this->assertSame('b1k-new-token', $afterReconnect->getAccessToken());
+
+        // 2. Disabling via ExternalAccount\Service::update(enabled=false) must also clear isLocked=false.
+        $afterReconnect->setIsLocked(true);
+        $em->saveEntity($afterReconnect);
+
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+        $userBinding = \Espo\Core\Binding\BindingContainerBuilder::create()
+            ->bindInstance(User::class, $user)
+            ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($user))
+            ->build();
+        $eaService = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\ExternalAccount\Service::class,
+            $userBinding
+        );
+        $eaService->update($eaId, (object) ['enabled' => false]);
+
+        $afterDisable = $em->getRDBRepositoryByClass(ExternalAccount::class)->where(['id' => $eaId])->findOne();
+        $this->assertNotNull($afterDisable);
+        $this->assertFalse(
+            $afterDisable->isLocked(),
+            'B1k/QA-LOW-6: ExternalAccount\\Service::update(enabled=false) must clear isLocked=true.'
+        );
+        $this->assertNull($afterDisable->getAccessToken());
+    }
 }

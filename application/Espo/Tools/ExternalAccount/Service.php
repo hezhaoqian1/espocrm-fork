@@ -167,6 +167,7 @@ class Service
 
         if (isset($data->enabled) && !$data->enabled) {
             $data->data = null;
+            $data->isLocked = false;
         }
 
         /** @var ExternalAccount $entity */

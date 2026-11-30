@@ -1966,4 +1966,48 @@ class FormulaTest extends BaseTestCase
             $fm->run("record\\findOne('Account', 'name', 'asc', 'name*', 'B1j Positive%')")
         );
     }
+
+    public function testB1kEnvUserAttributeBlocksSystemRestrictedAndCredentialAttributes(): void
+    {
+        $em = $this->getEntityManager();
+        $user = $this->createUser([
+            'userName' => 'b1k_env_attr_user',
+            'password' => 'SecretPass123!',
+            'apiKey' => 'b1k-api-key-val',
+            'secretKey' => 'b1k-secret-key-val',
+        ]);
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(User::ENTITY_TYPE)
+                ->set(['passwordVersion' => 7])
+                ->where(['id' => $user->getId()])
+                ->build()
+        );
+
+        $this->authenticate('b1k_env_attr_user', password: 'SecretPass123!');
+        $fm = $this->getContainer()->getByClass(Manager::class);
+
+        foreach ([
+            'password',
+            'Password',
+            'passwordVersion',
+            'password_version',
+            'apiKey',
+            'API_KEY',
+            'secretKey',
+            'SECRET_KEY',
+            'token',
+            'authTokenId',
+            'authLogRecordId',
+        ] as $attr) {
+            $this->assertNull(
+                $fm->run("env\\userAttribute('{$attr}')"),
+                "B1k/QA-LOW-MED-5: env\\userAttribute('{$attr}') must return null."
+            );
+        }
+
+        // Positive control: safe attributes remain readable.
+        $this->assertSame('b1k_env_attr_user', $fm->run("env\\userAttribute('userName')"));
+    }
 }

@@ -260,8 +260,24 @@ class DefaultTable implements Table
         }
 
         if ($this->isAdmin()) {
+            $isAllowedAdmin = $this->isAllowedAdmin();
+            $scopedAdminDeniedPermissionList = [
+                'portalPermission',
+                'dataPrivacyPermission',
+                'groupEmailAccountPermission',
+            ];
+
             foreach ($this->valuePermissionList as $permissionKey) {
                 $permission = $this->normalizePermissionName($permissionKey);
+
+                if (
+                    !$isAllowedAdmin &&
+                    in_array($permissionKey, $scopedAdminDeniedPermissionList, true)
+                ) {
+                    $this->data->permissions->$permission = self::LEVEL_NO;
+
+                    continue;
+                }
 
                 $highestLevel = $this->metadata
                     ->get(['app', $this->type, 'valuePermissionHighestLevels', $permissionKey]);

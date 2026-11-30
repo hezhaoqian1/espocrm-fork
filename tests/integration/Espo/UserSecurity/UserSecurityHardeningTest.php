@@ -1349,4 +1349,138 @@ class UserSecurityHardeningTest extends BaseTestCase
             'B1i: OAuthProvider export must be blocked via recordDefs exportDisabled=true.'
         );
     }
+
+    public function testB1kScopedAdminEmailAccountPortalDataPrivacyAndGroupEmailAccountPermissions(): void
+    {
+        $em = $this->getEntityManager();
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+
+        $admin = $this->createUser([
+            'userName' => 'b1k_scoped_admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+        $ea = $em->createEntity(\Espo\Entities\EmailAccount::ENTITY_TYPE, [
+            'name' => 'B1k Admin Personal Mail',
+            'assignedUserId' => $admin->getId(),
+            'status' => 'Inactive',
+        ]);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'B1k Secret Portal',
+        ]);
+        $account = $em->createEntity(\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE, [
+            'name' => 'B1k Erase Target',
+        ]);
+
+        // 1. Both ['Account'] and [Scope::GLOBAL] scoped admins MUST have portal/dataPrivacy/groupEmailAccount
+        //    value permissions converged to LEVEL_NO and Portal scope denied.
+        foreach ([
+            [\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE],
+            [\Espo\Core\Acl\Scope::GLOBAL],
+        ] as $scopes) {
+            $scopedAdmin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+            $scopedAdmin->setScopes($scopes);
+            $scopedAcl = $aclManager->createUserAcl($scopedAdmin);
+
+            foreach (['portal', 'dataPrivacy', 'groupEmailAccount'] as $perm) {
+                $this->assertSame(
+                    \Espo\Core\Acl\Table::LEVEL_NO,
+                    $scopedAcl->getPermissionLevel($perm),
+                    sprintf('B1k/QA-HIGH-3: Scoped admin [%s] must have %s permission = no.', implode(',', $scopes), $perm)
+                );
+            }
+            $this->assertFalse(
+                $scopedAcl->checkScope(Portal::ENTITY_TYPE),
+                sprintf('B1k/QA-HIGH-3: Scoped admin [%s] must NOT access Portal.', implode(',', $scopes))
+            );
+        }
+
+        // 2. Scoped admin ['Account'] (no EmailAccountScope) must be blocked from EmailAccount scope,
+        //    EmailAccount MassAction, EmailAccount/Portal Export, and DataPrivacy\Erasor.
+        $acctAdmin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+        $acctAdmin->setScopes([\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE]);
+        $acctAcl = $aclManager->createUserAcl($acctAdmin);
+        $this->assertFalse(
+            $acctAcl->checkScope(\Espo\Entities\EmailAccount::ENTITY_TYPE),
+            'B1k/QA-HIGH-3: Scoped admin [Account] without EmailAccountScope must NOT access EmailAccount.'
+        );
+
+        $acctBinding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $acctAdmin)
+            ->bindInstance(\Espo\Core\Acl::class, $acctAcl)
+            ->build();
+
+        $eaMassBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->createWithBinding(\Espo\Core\MassAction\Service::class, $acctBinding)
+                ->process(
+                    \Espo\Entities\EmailAccount::ENTITY_TYPE,
+                    'delete',
+                    \Espo\Core\MassAction\ServiceParams::create(
+                        MassActionParams::createWithIds(\Espo\Entities\EmailAccount::ENTITY_TYPE, [$ea->getId()])
+                    ),
+                    (object) []
+                );
+        } catch (Forbidden) {
+            $eaMassBlocked = true;
+        }
+        $this->assertTrue($eaMassBlocked, 'B1k/QA-HIGH-3: Scoped admin [Account] must NOT MassDelete EmailAccount.');
+
+        $eraseBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->createWithBinding(\Espo\Tools\DataPrivacy\Erasor::class, $acctBinding)
+                ->erase(\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE, $account->getId(), ['name']);
+        } catch (Forbidden) {
+            $eraseBlocked = true;
+        }
+        $this->assertTrue($eraseBlocked, 'B1k/QA-HIGH-3: Scoped admin [Account] must NOT invoke DataPrivacy\\Erasor.');
+
+        // 3. Even full admin must be blocked from exporting EmailAccount (exportDisabled=true),
+        //    while full admin & Scope::ADMIN retain Portal/EmailAccount/dataPrivacy/groupEmailAccount access.
+        $fullAdmin = $em->getEntityById(User::ENTITY_TYPE, $admin->getId());
+        $fullAcl = $aclManager->createUserAcl($fullAdmin);
+        $this->assertTrue($fullAcl->checkScope(Portal::ENTITY_TYPE));
+        $this->assertTrue($fullAcl->checkScope(\Espo\Entities\EmailAccount::ENTITY_TYPE));
+        $this->assertSame(\Espo\Core\Acl\Table::LEVEL_YES, $fullAcl->getPermissionLevel('dataPrivacy'));
+
+        $fullAdminBinding = BindingContainerBuilder::create()
+            ->bindInstance(User::class, $fullAdmin)
+            ->bindInstance(\Espo\Core\Acl::class, $fullAcl)
+            ->build();
+        $eaExportBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->createWithBinding(\Espo\Tools\Export\Service::class, $fullAdminBinding)
+                ->process(
+                    \Espo\Tools\Export\Params::fromRaw([
+                        'entityType' => \Espo\Entities\EmailAccount::ENTITY_TYPE,
+                        'format' => 'csv',
+                        'fieldList' => ['name'],
+                        'ids' => [$ea->getId()],
+                    ]),
+                    \Espo\Tools\Export\ServiceParams::create()
+                );
+        } catch (Forbidden) {
+            $eaExportBlocked = true;
+        }
+        $this->assertTrue($eaExportBlocked, 'B1k/QA-HIGH-3: EmailAccount export must be disabled even for admin.');
+
+        // 4. Regular user without EmailAccountScope is denied; regular user with EmailAccountScope is allowed.
+        $noScopeUser = $this->createUser(['userName' => 'b1k_reg_no_ea'], []);
+        $noScopeUser = $em->getEntityById(User::ENTITY_TYPE, $noScopeUser->getId());
+        $this->assertFalse(
+            $aclManager->createUserAcl($noScopeUser)->checkScope(\Espo\Entities\EmailAccount::ENTITY_TYPE),
+            'B1k/QA-HIGH-3: Regular user without EmailAccountScope must NOT have EmailAccount scope access.'
+        );
+
+        $withScopeUser = $this->createUser(['userName' => 'b1k_reg_with_ea'], [
+            'data' => ['EmailAccountScope' => true],
+        ]);
+        $withScopeUser = $em->getEntityById(User::ENTITY_TYPE, $withScopeUser->getId());
+        $this->assertTrue(
+            $aclManager->createUserAcl($withScopeUser)->checkScope(\Espo\Entities\EmailAccount::ENTITY_TYPE),
+            'B1k/QA-HIGH-3 positive control: Regular user with EmailAccountScope retains EmailAccount access.'
+        );
+    }
 }

@@ -218,4 +218,72 @@ class NestedDeadlockPropagationTest extends TestCase
             }
         }
     }
+
+    public function testMoveToFolderRethrowsDeadlockInsideOuterTransactionAndSkipsStandalone(): void
+    {
+        foreach ([true, false] as $inTransaction) {
+            $tm = $this->createMock(TransactionManager::class);
+            $tm->method('isStarted')->willReturn($inTransaction);
+
+            $em = $this->createMock(EntityManager::class);
+            $email = new CoreEntity('Email', [
+                'attributes' => [
+                    'id' => ['type' => 'id'],
+                ],
+            ], $em);
+            $email->set('id', 'email001');
+            $email->setAsFetched();
+
+            $collection = new EntityCollection([$email], 'Email');
+
+            $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+            $selectBuilder->method('sth')->willReturnSelf();
+            $selectBuilder->method('select')->willReturnSelf();
+            $selectBuilder->method('find')->willReturn($collection);
+
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->method('clone')->willReturn($selectBuilder);
+
+            $em->method('getRDBRepositoryByClass')->willReturn($repo);
+            $em->method('getTransactionManager')->willReturn($tm);
+
+            $queryBuilder = $this->createMock(QueryBuilder::class);
+            $queryBuilder->method('build')->willReturn(Select::fromRaw(['from' => 'Email']));
+
+            $inboxService = $this->createMock(\Espo\Tools\Email\InboxService::class);
+            $inboxService->method('moveToFolder')
+                ->willThrowException(new DeadlockException(previous: new PDOException('Deadlock')));
+
+            $user = $this->createMock(User::class);
+            $user->method('getId')->willReturn('user001');
+
+            $action = new \Espo\Classes\MassAction\Email\MoveToFolder(
+                $queryBuilder,
+                $em,
+                $inboxService,
+                $user,
+            );
+
+            $caughtDeadlock = false;
+            $result = null;
+            try {
+                $result = $action->process(
+                    Params::createWithIds('Email', ['email001']),
+                    MassActionData::fromRaw((object) ['folderId' => \Espo\Tools\Email\Folder::INBOX])
+                );
+            } catch (DeadlockException) {
+                $caughtDeadlock = true;
+            }
+
+            if ($inTransaction) {
+                $this->assertTrue(
+                    $caughtDeadlock,
+                    'B1k/QA-MED-4: MoveToFolder must rethrow DeadlockException inside an outer transaction.'
+                );
+            } else {
+                $this->assertFalse($caughtDeadlock);
+                $this->assertSame(0, $result?->getCount());
+            }
+        }
+    }
 }
