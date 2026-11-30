@@ -30,6 +30,8 @@
 namespace Espo\Hooks\Integration;
 
 use Espo\ORM\Entity;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 
 use Espo\Entities\Integration;
 
@@ -38,10 +40,14 @@ use Espo\Core\Utils\Config\ConfigWriter;
 class GoogleMaps
 {
     private ConfigWriter $configWriter;
+    private ?EntityManager $entityManager;
 
-    public function __construct(ConfigWriter $configWriter)
-    {
+    public function __construct(
+        ConfigWriter $configWriter,
+        ?EntityManager $entityManager = null,
+    ) {
         $this->configWriter = $configWriter;
+        $this->entityManager = $entityManager;
     }
 
     /**
@@ -50,6 +56,14 @@ class GoogleMaps
     public function afterSave(Entity $entity): void
     {
         if ($entity->getId() !== 'GoogleMaps') {
+            return;
+        }
+
+        if ($this->entityManager !== null) {
+            $this->entityManager->getTransactionManager()->addAfterCommitCallback(
+                fn () => $this->syncFromDatabase()
+            );
+
             return;
         }
 
@@ -65,5 +79,63 @@ class GoogleMaps
         $this->configWriter->set('googleMapsMapId', $mapId);
 
         $this->configWriter->save();
+    }
+
+    /**
+     * @param Integration $entity
+     */
+    public function afterRemove(Entity $entity): void
+    {
+        if ($entity->getId() !== 'GoogleMaps') {
+            return;
+        }
+
+        if ($this->entityManager !== null) {
+            $this->entityManager->getTransactionManager()->addAfterCommitCallback(
+                fn () => $this->syncFromDatabase()
+            );
+
+            return;
+        }
+
+        $this->configWriter->set('googleMapsApiKey', null);
+        $this->configWriter->set('googleMapsMapId', null);
+
+        $this->configWriter->save();
+    }
+
+    private function syncFromDatabase(): void
+    {
+        $em = $this->entityManager;
+
+        if ($em === null) {
+            return;
+        }
+
+        $this->configWriter->runWithLock(function () use ($em): void {
+            /** @var ?Integration $persisted */
+            $persisted = $em
+                ->getRDBRepositoryByClass(Integration::class)
+                ->where([Attribute::ID => 'GoogleMaps'])
+                ->findOne();
+
+            $apiKey = null;
+            $mapId = null;
+
+            if (
+                $persisted !== null &&
+                !$persisted->isNew() &&
+                $persisted->getId() === 'GoogleMaps' &&
+                $persisted->isEnabled()
+            ) {
+                $apiKey = $persisted->get('apiKey');
+                $mapId = $persisted->get('mapId');
+            }
+
+            $this->configWriter->set('googleMapsApiKey', $apiKey);
+            $this->configWriter->set('googleMapsMapId', $mapId);
+
+            $this->configWriter->save();
+        });
     }
 }

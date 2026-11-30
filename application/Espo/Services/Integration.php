@@ -160,20 +160,7 @@ class Integration
 
     private function syncIntegrationsConfig(): void
     {
-        $lockDir = dirname($this->config->getConfigPath());
-
-        if (!is_dir($lockDir)) {
-            @mkdir($lockDir, 0775, true);
-        }
-
-        $lockPath = $lockDir . DIRECTORY_SEPARATOR . '.integration-config.lock';
-        $lockHandle = @fopen($lockPath, 'c');
-
-        if ($lockHandle !== false) {
-            flock($lockHandle, LOCK_EX);
-        }
-
-        try {
+        $this->configWriter->runWithLock(function (): void {
             $this->config->update();
 
             $existingConfigData = $this->config->get('integrations');
@@ -211,12 +198,7 @@ class Integration
 
             $this->configWriter->set('integrations', $configData);
             $this->configWriter->save();
-        } finally {
-            if ($lockHandle !== false) {
-                flock($lockHandle, LOCK_UN);
-                fclose($lockHandle);
-            }
-        }
+        });
     }
 
     private function lockIntegrationWithDeleted(string $id): ?IntegrationEntity
