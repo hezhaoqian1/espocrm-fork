@@ -38,6 +38,8 @@ use Espo\Core\Utils\Config;
 use Espo\Core\Authentication\TwoFactor\Sms\Util;
 use Espo\ORM\EntityManager;
 use Espo\Entities\User;
+use Espo\Entities\UserData;
+use Espo\Repositories\UserData as UserDataRepository;
 
 class SmsService
 {
@@ -91,6 +93,18 @@ class SmsService
 
         if (!$user->isAdmin() && !$user->isRegular() && !$user->isPortal()) {
             throw new Forbidden();
+        }
+
+        /** @var UserDataRepository $userDataRepository */
+        $userDataRepository = $this->entityManager->getRepository(UserData::ENTITY_TYPE);
+        $userData = $userDataRepository->getByUserId($user->getId());
+
+        if (
+            $userData instanceof UserData &&
+            $userData->getAuth2FA() &&
+            $userData->getAuth2FAMethod() === SmsLogin::NAME
+        ) {
+            throw new Forbidden('Two-factor authentication is already enabled with this method. Reset 2FA first.');
         }
 
         $this->util->sendCode($user, $phoneNumber);

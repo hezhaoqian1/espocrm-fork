@@ -67,7 +67,7 @@ class Service
 
         $template = $this->entityManager->getEntityById(DashboardTemplate::ENTITY_TYPE, $id);
 
-        if (!$template) {
+        if (!$template || $template->getId() !== $id) {
             throw new NotFound();
         }
 
@@ -84,17 +84,21 @@ class Service
             }
         }
 
-        foreach ($userIdList as $userId) {
-            $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($userIdList, $template, $append): void {
+                foreach ($userIdList as $userId) {
+                    $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
 
-            if (!$preferences) {
-                continue;
+                    if (!$preferences) {
+                        continue;
+                    }
+
+                    $this->applyTemplate($preferences, $template, $append);
+
+                    $this->entityManager->saveEntity($preferences);
+                }
             }
-
-            $this->applyTemplate($preferences, $template, $append);
-
-            $this->entityManager->saveEntity($preferences);
-        }
+        );
     }
 
     /**
@@ -108,13 +112,13 @@ class Service
         /** @var ?DashboardTemplate $template */
         $template = $this->entityManager->getEntityById(DashboardTemplate::ENTITY_TYPE, $id);
 
-        if (!$template) {
+        if (!$template || $template->getId() !== $id) {
             throw new NotFound();
         }
 
         $team = $this->entityManager->getEntityById(Team::ENTITY_TYPE, $teamId);
 
-        if (!$team) {
+        if (!$team || $team->getId() !== $teamId) {
             throw new NotFound();
         }
 
@@ -127,21 +131,25 @@ class Service
             ])
             ->find();
 
-        foreach ($userList as $user) {
-            if (!$user instanceof User || !$this->isTargetUserAllowed($user)) {
-                continue;
+        $this->entityManager->getTransactionManager()->run(
+            function () use ($userList, $template, $append): void {
+                foreach ($userList as $user) {
+                    if (!$user instanceof User || !$this->isTargetUserAllowed($user)) {
+                        continue;
+                    }
+
+                    $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+
+                    if (!$preferences) {
+                        continue;
+                    }
+
+                    $this->applyTemplate($preferences, $template, $append);
+
+                    $this->entityManager->saveEntity($preferences);
+                }
             }
-
-            $preferences = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
-
-            if (!$preferences) {
-                continue;
-            }
-
-            $this->applyTemplate($preferences, $template, $append);
-
-            $this->entityManager->saveEntity($preferences);
-        }
+        );
     }
 
     /**

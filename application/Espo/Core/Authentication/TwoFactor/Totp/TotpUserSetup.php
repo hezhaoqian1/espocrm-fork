@@ -72,7 +72,7 @@ class TotpUserSetup implements UserSetup
     {
         $code = $payloadData->code ?? null;
 
-        if ($code === null) {
+        if (!is_string($code)) {
             throw new BadRequest("No code.");
         }
 
@@ -89,6 +89,10 @@ class TotpUserSetup implements UserSetup
         }
 
         $secret = $userData->get('auth2FATotpSecret');
+
+        if (!is_string($secret) || $secret === '') {
+            return false;
+        }
 
         return $this->totp->verifyCode($secret, $codeModified);
     }

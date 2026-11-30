@@ -239,40 +239,42 @@ class PreferencesService
         $forbiddenAttributeList = $this->acl
             ->getScopeForbiddenAttributeList(Preferences::ENTITY_TYPE, Table::ACTION_EDIT);
 
-        $preservedValues = [];
-
-        if ($forbiddenAttributeList !== []) {
-            /** @var ?Preferences $currentEntity */
-            $currentEntity = $this->entityManager->getEntityById(Preferences::ENTITY_TYPE, $userId);
-
-            if (!$currentEntity) {
-                throw new NotFound();
-            }
-
-            /** @var array<string, array<string, mixed>> $fields */
-            $fields = $this->metadata->get(['entityDefs', Preferences::ENTITY_TYPE, 'fields']) ?? [];
-
-            foreach ($forbiddenAttributeList as $attribute) {
-                if (
-                    $attribute === Attribute::ID ||
-                    $attribute === 'data' ||
-                    $attribute === Field::NAME ||
-                    $attribute === 'isPortalUser' ||
-                    $attribute === 'autoFollowEntityTypeList' ||
-                    !empty($fields[$attribute]['notStorable'])
-                ) {
-                    continue;
-                }
-
-                if ($currentEntity->has($attribute)) {
-                    $preservedValues[$attribute] = $currentEntity->get($attribute);
-                }
-            }
-        }
+        /** @var array<string, array<string, mixed>> $fields */
+        $fields = $this->metadata->get(['entityDefs', Preferences::ENTITY_TYPE, 'fields']) ?? [];
 
         $this->entityManager->getTransactionManager()->run(
-            function () use ($userId, $preservedValues): void {
-                $result = $this->getRepository()->resetToDefaults($userId);
+            function () use ($userId, $forbiddenAttributeList, $fields): void {
+                $repository = $this->getRepository();
+                $preservedValues = [];
+
+                if ($forbiddenAttributeList !== []) {
+                    $repository->clearCache($userId);
+
+                    $currentEntity = $repository->getByIdForUpdate($userId);
+
+                    if (!$currentEntity) {
+                        throw new NotFound();
+                    }
+
+                    foreach ($forbiddenAttributeList as $attribute) {
+                        if (
+                            $attribute === Attribute::ID ||
+                            $attribute === 'data' ||
+                            $attribute === Field::NAME ||
+                            $attribute === 'isPortalUser' ||
+                            $attribute === 'autoFollowEntityTypeList' ||
+                            !empty($fields[$attribute]['notStorable'])
+                        ) {
+                            continue;
+                        }
+
+                        if ($currentEntity->has($attribute)) {
+                            $preservedValues[$attribute] = $currentEntity->get($attribute);
+                        }
+                    }
+                }
+
+                $result = $repository->resetToDefaults($userId);
 
                 if (!$result) {
                     throw new NotFound();

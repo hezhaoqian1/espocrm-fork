@@ -535,4 +535,111 @@ class PreferencesTest extends BaseTestCase
             );
         }
     }
+
+    public function testResetToDefaultsStaleCacheAndRollbackCacheConsistency(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser([
+            'userName' => 'pref_b1e_user',
+            'password' => '1',
+            'type' => User::TYPE_REGULAR,
+        ], []);
+
+        $prefs = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $this->assertInstanceOf(Preferences::class, $prefs);
+        $prefs->set([
+            'timeZone' => 'America/Chicago',
+            'dashboardLayout' => [(object) ['name' => 'InitialTab', 'layout' => []]],
+        ]);
+        $em->saveEntity($prefs);
+
+        // 1. Stale in-memory cache + concurrent admin DB update to ACTION_EDIT-forbidden dashboardLayout:
+        //    PreferencesService::resetToDefaults() MUST lock and reload from DB inside the transaction
+        //    so concurrent admin changes to edit=no fields are NOT silently wiped.
+        $this->authenticate('pref_b1e_user', password: '1');
+        $userEm = $this->getEntityManager();
+        // Prime Repositories\Preferences::$data[$userId] (just as Controllers\Preferences::deleteActionDelete() calls read()).
+        $primed = $userEm->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $this->assertInstanceOf(Preferences::class, $primed);
+
+        // Simulate concurrent admin commit updating dashboardLayout directly in DB after cache was primed.
+        $concurrentData = Json::encode([
+            'timeZone' => 'America/Chicago',
+            'dashboardLayout' => [(object) ['name' => 'AdminConcurrentTab', 'layout' => []]],
+        ]);
+        $userEm->getQueryExecutor()->execute(
+            $userEm->getQueryBuilder()
+                ->update()
+                ->in(Preferences::ENTITY_TYPE)
+                ->set(['data' => $concurrentData])
+                ->where([Attribute::ID => $user->getId()])
+                ->build()
+        );
+
+        $lockedDashAcl = $this->createMock(Acl::class);
+        $lockedDashAcl->method('checkAdmin')->willReturn(false);
+        $lockedDashAcl->method('getLevel')->willReturn(Table::LEVEL_OWN);
+        $lockedDashAcl->method('getScopeForbiddenAttributeList')->willReturn(['dashboardLayout']);
+
+        $lockedService = $this->getInjectableFactory()->createWithBinding(
+            PreferencesService::class,
+            BindingContainerBuilder::create()->bindInstance(Acl::class, $lockedDashAcl)->build()
+        );
+        $lockedService->resetToDefaults($user->getId());
+
+        $this->reCreateApplication();
+        $afterReset = $this->getEntityManager()->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $this->assertSame(
+            'AdminConcurrentTab',
+            $afterReset->get('dashboardLayout')[0]->name ?? null,
+            'B1e-F1: resetToDefaults() must reload locked DB row inside tx and preserve concurrent admin edit=no updates.'
+        );
+        $this->assertNotSame(
+            'America/Chicago',
+            $afterReset->get('timeZone'),
+            'B1e-F1: Editable timeZone must still be reset to default.'
+        );
+
+        // 2. Rollback cache-DB consistency: rolled-back saveEntity() and resetToDefaults() MUST NOT poison
+        //    Repositories\Preferences::$data in memory.
+        $em = $this->getEntityManager();
+        $prefsCommitted = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $prefsCommitted->set('timeZone', 'America/Chicago');
+        $em->saveEntity($prefsCommitted);
+
+        try {
+            $em->getTransactionManager()->run(static function () use ($em, $user): void {
+                $p = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+                $p->set('timeZone', 'Pacific/Auckland');
+                $em->saveEntity($p);
+
+                throw new \RuntimeException('Abort outer tx after Preferences save');
+            });
+        } catch (\RuntimeException) {}
+
+        $afterSaveRollback = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $this->assertSame(
+            'America/Chicago',
+            $afterSaveRollback->get('timeZone'),
+            'B1e-F1: Rolled-back Preferences::save() must invalidate in-memory repository cache.'
+        );
+
+        try {
+            $em->getTransactionManager()->run(static function () use ($em, $user): void {
+                /** @var \Espo\Repositories\Preferences $repo */
+                $repo = $em->getRepository(Preferences::ENTITY_TYPE);
+                $repo->resetToDefaults($user->getId());
+
+                throw new \RuntimeException('Abort outer tx after Preferences resetToDefaults');
+            });
+        } catch (\RuntimeException) {}
+
+        $afterResetRollback = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $this->assertSame(
+            'America/Chicago',
+            $afterResetRollback->get('timeZone'),
+            'B1e-F1: Rolled-back Preferences::resetToDefaults() must invalidate in-memory repository cache.'
+        );
+    }
 }

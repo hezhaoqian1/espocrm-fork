@@ -29,13 +29,23 @@
 
 namespace tests\integration\Espo\UserSecurity;
 
+use Espo\Controllers\AuthToken as AuthTokenController;
 use Espo\Controllers\DashboardTemplate as DashboardTemplateController;
+use Espo\Core\Authentication\TwoFactor\Email\EmailLogin;
 use Espo\Core\Authentication\TwoFactor\Email\Util as TwoFactorEmailUtil;
 use Espo\Core\Authentication\TwoFactor\Sms\Util as TwoFactorSmsUtil;
+use Espo\Core\Authentication\TwoFactor\Totp\TotpLogin;
 use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\MassAction\Data as MassActionData;
+use Espo\Core\MassAction\Params as MassActionParams;
+use Espo\Core\Record\ServiceFactory as RecordServiceFactory;
+use Espo\Core\Record\UpdateParams;
+use Espo\Core\Select\SearchParams;
+use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Utils\Json;
+use Espo\Entities\AuthToken;
 use Espo\Entities\DashboardTemplate;
 use Espo\Entities\Portal;
 use Espo\Entities\Preferences;
@@ -44,7 +54,12 @@ use Espo\Entities\User;
 use Espo\Entities\UserData;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Tools\Dashboard\Service as DashboardService;
+use Espo\Tools\OAuthServer\Entities\AccessToken as OAuthAccessToken;
+use Espo\Tools\OAuthServer\Record\MassActions\RevokeMassAction;
+use Espo\Tools\UserSecurity\Api\GetUserAcl;
+use Espo\Tools\UserSecurity\Api\PostApiKeyGenerate;
 use Espo\Tools\UserSecurity\Api\PostRevokeAllAuthenticationTokens;
+use Espo\Tools\UserSecurity\Api\PutPassword;
 use Espo\Tools\UserSecurity\Password\Service as PasswordService;
 use Espo\Tools\UserSecurity\Service as UserSecurityService;
 use Espo\Tools\UserSecurity\TwoFactor\EmailService as TwoFactorEmailService;
@@ -323,5 +338,332 @@ class UserSecurityHardeningTest extends BaseTestCase
             $badPayloadBlocked = true;
         }
         $this->assertTrue($badPayloadBlocked, 'F3: Non-string userIdList elements must throw BadRequest.');
+    }
+
+    public function testForcedTwoFactorNullMethodBypassActive2faOverwriteAndTokenAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->setConfigParams([
+            'auth2FA' => true,
+            'auth2FAForced' => true,
+            'auth2FAInPortal' => false,
+            'auth2FAMethodList' => [TotpLogin::NAME, EmailLogin::NAME],
+        ]);
+
+        $superAdmin = $this->createUser([
+            'userName' => 'b1e_super_admin',
+            'password' => 'SuperPass123!',
+            'type' => User::TYPE_SUPER_ADMIN,
+        ], []);
+
+        $regularAdmin = $this->createUser([
+            'userName' => 'b1e_regular_admin',
+            'password' => 'AdminPass123!',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        $regularUser = $this->createUser([
+            'userName' => 'b1e_regular_user',
+            'password' => 'UserPass123!',
+            'type' => User::TYPE_REGULAR,
+            'emailAddressData' => [
+                (object) ['emailAddress' => 'b1e-primary@example.test', 'primary' => true],
+                (object) ['emailAddress' => 'b1e-secondary@example.test', 'primary' => false],
+            ],
+        ], []);
+
+        // 1. BUG-53a: {"auth2FA": true, "auth2FAMethod": null} MUST be rejected with BadRequest
+        //    (previously bypassed forced 2FA and logged in with zero 2FA challenge).
+        $this->authenticate('b1e_regular_user', password: 'UserPass123!');
+        $userSecService = $this->getInjectableFactory()->create(UserSecurityService::class);
+
+        $nullMethodBlocked = false;
+        try {
+            $userSecService->update($regularUser->getId(), (object) [
+                'auth2FA' => true,
+                'auth2FAMethod' => null,
+                'password' => 'UserPass123!',
+            ]);
+        } catch (BadRequest) {
+            $nullMethodBlocked = true;
+        }
+        $this->assertTrue(
+            $nullMethodBlocked,
+            'BUG-53a: Enabling auth2FA=true with null/empty auth2FAMethod must throw BadRequest.'
+        );
+
+        // Non-string code on verifyData() must throw BadRequest (not 500 TypeError).
+        $nonStringCodeBlocked = false;
+        try {
+            $userSecService->update($regularUser->getId(), (object) [
+                'auth2FA' => true,
+                'auth2FAMethod' => TotpLogin::NAME,
+                'code' => ['not-a-string'],
+                'password' => 'UserPass123!',
+            ]);
+        } catch (BadRequest) {
+            $nonStringCodeBlocked = true;
+        } catch (\Throwable) {
+            $nonStringCodeBlocked = false;
+        }
+        $this->assertTrue(
+            $nonStringCodeBlocked,
+            'BUG-53a: Non-string 2FA code must throw BadRequest instead of TypeError.'
+        );
+
+        // Disabled 2FA method in getTwoFactorUserSetupData() must throw Forbidden (not 500).
+        $disabledMethodBlocked = false;
+        try {
+            $userSecService->getTwoFactorUserSetupData($regularUser->getId(), (object) [
+                'auth2FAMethod' => 'Sms',
+                'password' => 'UserPass123!',
+            ]);
+        } catch (Forbidden) {
+            $disabledMethodBlocked = true;
+        } catch (\Throwable) {
+            $disabledMethodBlocked = false;
+        }
+        $this->assertTrue(
+            $disabledMethodBlocked,
+            'BUG-53a: getTwoFactorUserSetupData() must reject methods not in auth2FAMethodList with Forbidden.'
+        );
+
+        // 2. Active Totp secret must NOT be overwritten by getTwoFactorUserSetupData(reset: false).
+        /** @var \Espo\Repositories\UserData $userDataRepo */
+        $userDataRepo = $this->getEntityManager()->getRepository(UserData::ENTITY_TYPE);
+        $userData = $userDataRepo->getByUserId($regularUser->getId());
+        $userData->set([
+            'auth2FA' => true,
+            'auth2FAMethod' => TotpLogin::NAME,
+            'auth2FATotpSecret' => 'JBSWY3DPEHPK3PXP',
+        ]);
+        $this->getEntityManager()->saveEntity($userData);
+
+        $userSecService = $this->getInjectableFactory()->create(UserSecurityService::class);
+        $totpOverwriteBlocked = false;
+        try {
+            $userSecService->getTwoFactorUserSetupData($regularUser->getId(), (object) [
+                'auth2FAMethod' => TotpLogin::NAME,
+                'reset' => false,
+                'password' => 'UserPass123!',
+            ]);
+        } catch (Forbidden) {
+            $totpOverwriteBlocked = true;
+        }
+        $this->assertTrue(
+            $totpOverwriteBlocked,
+            'BUG-53a: getTwoFactorUserSetupData(reset: false) must refuse overwriting an active Totp secret.'
+        );
+        $this->assertSame(
+            'JBSWY3DPEHPK3PXP',
+            $this->getEntityManager()->getRepository(UserData::ENTITY_TYPE)->getByUserId($regularUser->getId())->get('auth2FATotpSecret')
+        );
+
+        // 3. Active Email 2FA address must NOT be hijacked via passwordless TwoFactorEmailService::sendCode().
+        $userData = $this->getEntityManager()->getRepository(UserData::ENTITY_TYPE)->getByUserId($regularUser->getId());
+        $userData->set([
+            'auth2FA' => true,
+            'auth2FAMethod' => EmailLogin::NAME,
+            'auth2FAEmailAddress' => 'b1e-primary@example.test',
+        ]);
+        $this->getEntityManager()->saveEntity($userData);
+
+        $mockEmailUtil = $this->createMock(TwoFactorEmailUtil::class);
+        $mockEmailUtil->expects($this->never())->method('sendCode');
+        $mockEmailUtil->expects($this->never())->method('storeEmailAddress');
+        $email2faService = $this->getInjectableFactory()->createWithBinding(
+            TwoFactorEmailService::class,
+            BindingContainerBuilder::create()->bindInstance(TwoFactorEmailUtil::class, $mockEmailUtil)->build()
+        );
+        $activeEmailSendBlocked = false;
+        try {
+            $email2faService->sendCode($regularUser->getId(), 'b1e-secondary@example.test');
+        } catch (Forbidden) {
+            $activeEmailSendBlocked = true;
+        }
+        $this->assertTrue(
+            $activeEmailSendBlocked,
+            'Audit-F3: TwoFactorEmailService::sendCode() must refuse overwriting active Email 2FA without reset.'
+        );
+
+        // 4. BUG-53b: Regular admin MUST NOT list, edit, delete, or revoke super-admin AuthToken / OAuthAccessToken.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $superAuthToken = $em->createEntity(AuthToken::ENTITY_TYPE, [
+            'token' => bin2hex(random_bytes(16)),
+            'hash' => bin2hex(random_bytes(32)),
+            'userId' => $superAdmin->getId(),
+            'isActive' => true,
+        ]);
+        $superOAuthToken = $em->createEntity(OAuthAccessToken::ENTITY_TYPE, [
+            'hash' => hash('sha256', 'b1e-super-oauth-token'),
+            'status' => OAuthAccessToken::STATUS_ACTIVE,
+            'expiresAt' => gmdate('Y-m-d H:i:s', time() + 3600),
+            'userId' => $superAdmin->getId(),
+        ]);
+
+        $this->authenticate('b1e_regular_admin', password: 'AdminPass123!');
+        $authTokenService = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(AuthToken::ENTITY_TYPE);
+
+        $listedTokens = $authTokenService->find(SearchParams::create()->withWhere(WhereItem::fromRaw([
+            'type' => 'equals',
+            'attribute' => 'id',
+            'value' => $superAuthToken->getId(),
+        ])));
+        $this->assertSame(
+            0,
+            count($listedTokens->getCollection()),
+            'BUG-53b: Regular admin AuthToken list MUST hide super-admin tokens.'
+        );
+
+        $tokenUpdateBlocked = false;
+        try {
+            $authTokenService->update($superAuthToken->getId(), (object) ['isActive' => false], UpdateParams::create());
+        } catch (Forbidden) {
+            $tokenUpdateBlocked = true;
+        }
+        $this->assertTrue($tokenUpdateBlocked, 'BUG-53b: Regular admin must NOT deactivate super-admin AuthToken.');
+
+        $tokenDeleteBlocked = false;
+        try {
+            $authTokenService->delete($superAuthToken->getId(), \Espo\Core\Record\DeleteParams::create());
+        } catch (Forbidden) {
+            $tokenDeleteBlocked = true;
+        }
+        $this->assertTrue($tokenDeleteBlocked, 'BUG-53b: Regular admin must NOT delete super-admin AuthToken.');
+
+        $revokeMass = $this->getInjectableFactory()->create(RevokeMassAction::class);
+        $revokeResult = $revokeMass->process(
+            MassActionParams::createWithIds(OAuthAccessToken::ENTITY_TYPE, [$superOAuthToken->getId()]),
+            MassActionData::fromRaw((object) [])
+        );
+        $this->assertSame(
+            0,
+            $revokeResult->getCount(),
+            'BUG-53b: Regular admin RevokeMassAction must NOT revoke super-admin OAuthAccessToken.'
+        );
+        $reloadedOAuth = $this->getEntityManager()->getEntityById(OAuthAccessToken::ENTITY_TYPE, $superOAuthToken->getId());
+        $this->assertSame(OAuthAccessToken::STATUS_ACTIVE, $reloadedOAuth->get('status'));
+
+        // 4b. Soft-deleted super-admin AuthToken / OAuthAccessToken / User MUST NOT be restorable by regular admin.
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $deletedSuperAuthToken = $em->createEntity(AuthToken::ENTITY_TYPE, [
+            'token' => bin2hex(random_bytes(16)),
+            'hash' => bin2hex(random_bytes(32)),
+            'userId' => $superAdmin->getId(),
+            'isActive' => true,
+        ]);
+        $em->removeEntity($deletedSuperAuthToken);
+
+        $deletedSuperOAuthToken = $em->createEntity(OAuthAccessToken::ENTITY_TYPE, [
+            'hash' => hash('sha256', 'b1e-deleted-super-oauth-token'),
+            'status' => OAuthAccessToken::STATUS_ACTIVE,
+            'expiresAt' => gmdate('Y-m-d H:i:s', time() + 3600),
+            'userId' => $superAdmin->getId(),
+        ]);
+        $em->removeEntity($deletedSuperOAuthToken);
+
+        $deletedSuperUser = $this->createUser([
+            'userName' => 'b1e_deleted_super',
+            'type' => User::TYPE_SUPER_ADMIN,
+        ], []);
+        $em->removeEntity($deletedSuperUser);
+
+        $this->authenticate('b1e_regular_admin', password: 'AdminPass123!');
+        $recordServiceFactory = $this->getInjectableFactory()->create(RecordServiceFactory::class);
+
+        foreach ([
+            [AuthToken::ENTITY_TYPE, $deletedSuperAuthToken->getId()],
+            [OAuthAccessToken::ENTITY_TYPE, $deletedSuperOAuthToken->getId()],
+            [User::ENTITY_TYPE, $deletedSuperUser->getId()],
+        ] as [$restoreEntityType, $restoreId]) {
+            $restoreBlocked = false;
+            try {
+                $recordServiceFactory->create($restoreEntityType)->restoreDeleted($restoreId);
+            } catch (Forbidden) {
+                $restoreBlocked = true;
+            }
+            $this->assertTrue(
+                $restoreBlocked,
+                "BUG-53b: Regular admin must NOT restoreDeleted() soft-deleted {$restoreEntityType} ({$restoreId})."
+            );
+        }
+
+        $authTokenController = $this->getInjectableFactory()->create(AuthTokenController::class);
+        $controllerRestoreBlocked = false;
+        try {
+            $authTokenController->postActionRestoreDeleted(
+                $this->createRequest(
+                    'POST',
+                    headers: ['Content-Type' => 'application/json'],
+                    body: Json::encode(['id' => $deletedSuperAuthToken->getId()])
+                )
+            );
+        } catch (Forbidden) {
+            $controllerRestoreBlocked = true;
+        }
+        $this->assertTrue(
+            $controllerRestoreBlocked,
+            'BUG-53b: AuthTokenController::postActionRestoreDeleted() must always throw Forbidden.'
+        );
+
+        // 5. GetUserAcl must reject super-admin & system targets for regular admin.
+        $getUserAcl = $this->getInjectableFactory()->create(GetUserAcl::class);
+        foreach ([$superAdmin->getId(), 'system'] as $blockedAclTarget) {
+            $aclBlocked = false;
+            try {
+                $getUserAcl->process($this->createRequest('GET', routeParams: ['id' => $blockedAclTarget]));
+            } catch (Forbidden) {
+                $aclBlocked = true;
+            }
+            $this->assertTrue($aclBlocked, "B1e: GetUserAcl must reject {$blockedAclTarget} for regular admin.");
+        }
+
+        // 6. Services\User::update() uppercase own ID must NOT bypass self-protection on isActive/type.
+        $userRecordService = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(User::ENTITY_TYPE);
+        $userRecordService->update(
+            strtoupper($regularAdmin->getId()),
+            (object) ['isActive' => false],
+            UpdateParams::create()
+        );
+        $reloadedAdmin = $this->getEntityManager()->getEntityById(User::ENTITY_TYPE, $regularAdmin->getId());
+        $this->assertTrue(
+            $reloadedAdmin->isActive(),
+            'B1e: Uppercase own User ID must NOT bypass Services\\User self-protection on isActive.'
+        );
+
+        // 7. PutPassword must reject scoped OAuth tokens; PostApiKeyGenerate must reject missing/non-string id with BadRequest.
+        $postApiKey = $this->getInjectableFactory()->create(PostApiKeyGenerate::class);
+        $badApiKeyReqBlocked = false;
+        try {
+            $postApiKey->process($this->createRequest('POST', headers: ['Content-Type' => 'application/json'], body: '{}'));
+        } catch (BadRequest) {
+            $badApiKeyReqBlocked = true;
+        } catch (\Throwable) {
+            $badApiKeyReqBlocked = false;
+        }
+        $this->assertTrue($badApiKeyReqBlocked, 'B1e: PostApiKeyGenerate missing id must throw BadRequest.');
+
+        $this->getContainer()->getByClass(User::class)->setScopes(['User']);
+        $putPassword = $this->getInjectableFactory()->create(PutPassword::class);
+        $scopedPwdBlocked = false;
+        try {
+            $putPassword->process(
+                $this->createRequest(
+                    'PUT',
+                    headers: ['Content-Type' => 'application/json'],
+                    body: Json::encode(['password' => 'NewPass123!', 'currentPassword' => 'AdminPass123!'])
+                )
+            );
+        } catch (Forbidden) {
+            $scopedPwdBlocked = true;
+        }
+        $this->assertTrue($scopedPwdBlocked, 'B1e: PutPassword must reject scoped OAuth tokens.');
     }
 }

@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\UserSecurity\Api;
 
+use Espo\Core\Acl;
 use Espo\Core\AclManager;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
@@ -48,28 +49,42 @@ class GetUserAcl implements Action
     public function __construct(
         private EntityManager $entityManager,
         private AclManager $aclManager,
-        private User $user
+        private User $user,
+        private ?Acl $acl = null,
     ) {}
 
     public function process(Request $request): Response
     {
         $userId = $request->getRouteParam('id');
 
-        if (!$userId) {
+        if (!is_string($userId) || $userId === '') {
             throw new BadRequest();
         }
 
+        $isAdmin = $this->acl !== null ?
+            $this->acl->checkAdmin() :
+            $this->user->isEffectiveAdmin();
+
         if (
-            !$this->user->isEffectiveAdmin() &&
+            !$isAdmin &&
             $this->user->getId() !== $userId
         ) {
             throw new Forbidden();
         }
 
+        /** @var ?User $user */
         $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $userId);
 
-        if (!$user) {
+        if (!$user || $user->getId() !== $userId) {
             throw new NotFound();
+        }
+
+        if ($user->isSystem()) {
+            throw new Forbidden();
+        }
+
+        if ($user->isSuperAdmin() && !$this->user->isSuperAdmin()) {
+            throw new Forbidden();
         }
 
         $data = $this->aclManager->getMapData($user);

@@ -99,6 +99,10 @@ class Service
     {
         $this->assertUserWriteAccess($id);
 
+        if (property_exists($data, 'reset') && !is_bool($data->reset)) {
+            throw new BadRequest();
+        }
+
         $isReset = $data->reset ?? false;
 
         $user = $this->entityManager->getRepositoryByClass(User::class)->getById($id);
@@ -125,6 +129,26 @@ class Service
 
         if (!is_string($auth2FAMethod) || $auth2FAMethod === '') {
             throw new BadRequest();
+        }
+
+        $allowedMethodList = $this->config->get('auth2FAMethodList', []);
+
+        if (!is_array($allowedMethodList) || !in_array($auth2FAMethod, $allowedMethodList, true)) {
+            throw new Forbidden('Not allowed 2FA auth method.');
+        }
+
+        $existingUserData = $this->getUserDataRepository()->getByUserId($id);
+
+        if (!$existingUserData) {
+            throw new NotFound();
+        }
+
+        if (
+            !$isReset &&
+            $existingUserData->getAuth2FA() &&
+            $existingUserData->getAuth2FAMethod() === $auth2FAMethod
+        ) {
+            throw new Forbidden('Two-factor authentication is already enabled with this method. Reset 2FA first.');
         }
 
         try {
@@ -188,10 +212,18 @@ class Service
         $this->checkPassword($this->user->getId(), $password);
 
         if (property_exists($data, 'auth2FA')) {
+            if (!is_bool($data->auth2FA)) {
+                throw new BadRequest();
+            }
+
             $userData->set('auth2FA', $data->auth2FA);
         }
 
         if (property_exists($data, 'auth2FAMethod')) {
+            if ($data->auth2FAMethod !== null && !is_string($data->auth2FAMethod)) {
+                throw new BadRequest();
+            }
+
             $userData->set('auth2FAMethod', $data->auth2FAMethod);
         }
 
@@ -202,6 +234,14 @@ class Service
         if ($userData->get('auth2FA') && $userData->isAttributeChanged('auth2FA')) {
             if (!$this->config->get('auth2FA')) {
                 throw new Forbidden('2FA is not enabled.');
+            }
+        }
+
+        if ($userData->getAuth2FA()) {
+            $method = $userData->getAuth2FAMethod();
+
+            if (!is_string($method) || $method === '') {
+                throw new BadRequest('2FA method is required.');
             }
         }
 

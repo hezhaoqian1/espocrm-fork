@@ -953,13 +953,13 @@ class Service implements Crud,
      */
     public function restoreDeleted(string $id): void
     {
-        if (!$this->user->isEffectiveAdmin()) {
+        if (!$this->acl->checkAdmin()) {
             throw new Forbidden("Only admin can restore.");
         }
 
         $entity = $this->getEntityEvenDeleted($id);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $id) {
             throw new NotFound();
         }
 
@@ -969,6 +969,14 @@ class Service implements Crud,
 
         if ($entity->get(Attribute::DELETED) !== true) {
             throw new Conflict("Record type is not soft-deleted.");
+        }
+
+        if (
+            !$this->acl->tryCheck($entity, AclTable::ACTION_CREATE) ||
+            !$this->acl->tryCheck($entity, AclTable::ACTION_EDIT) ||
+            !$this->acl->tryCheck($entity, AclTable::ACTION_DELETE)
+        ) {
+            throw new Forbidden("No access to restore.");
         }
 
         $factory = $this->injectableFactory->createWithBinding(RestorerFactory::class, $this->createBinding());
