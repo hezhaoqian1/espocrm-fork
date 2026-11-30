@@ -4007,4 +4007,250 @@ class JobTest extends BaseTestCase
         $this->auth(null);
         $this->reCreateApplication();
     }
+
+    public function testB1gBeforeLinkBlocksInlineAttachmentUnlinkAndRoleConfusion(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser([
+            'userName' => 'b1g_att_role_user',
+            'emailAddress' => 'b1g-att@example.test',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                'Email' => [
+                    'create' => Table::LEVEL_YES,
+                    'read' => Table::LEVEL_ALL,
+                    'edit' => Table::LEVEL_ALL,
+                    'delete' => Table::LEVEL_ALL,
+                ],
+                'Attachment' => [
+                    'create' => Table::LEVEL_YES,
+                    'read' => Table::LEVEL_ALL,
+                    'edit' => Table::LEVEL_ALL,
+                    'delete' => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $draft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'B1g Inline Role Draft',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'b1g-att@example.test',
+            'to' => 'dest@example.test',
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $boundInline = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'inline-bound.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $draft->getId(),
+            'isBeingUploaded' => false,
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $unboundExport = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'export-file.csv',
+            'type' => 'text/csv',
+            'role' => Attachment::ROLE_EXPORT_FILE,
+            'isBeingUploaded' => false,
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $this->authenticate('b1g_att_role_user', password: '1');
+        $emailService = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(Email::ENTITY_TYPE);
+
+        // 1. Non-admin must NOT unlink a bound Inline Attachment via DELETE /Email/:id/attachments.
+        $unlinkInlineBlocked = false;
+        try {
+            $emailService->unlink($draft->getId(), 'attachments', $boundInline->getId());
+        } catch (Forbidden) {
+            $unlinkInlineBlocked = true;
+        }
+        $this->assertTrue(
+            $unlinkInlineBlocked,
+            'B1g: Non-admin must be blocked from unlinking a bound Inline Attachment via Email.attachments.'
+        );
+
+        // 2. Non-admin must NOT link a non-Attachment role (e.g. Export File) onto Email.attachments.
+        $linkExportBlocked = false;
+        try {
+            $emailService->link($draft->getId(), 'attachments', $unboundExport->getId());
+        } catch (Forbidden) {
+            $linkExportBlocked = true;
+        }
+        $this->assertTrue(
+            $linkExportBlocked,
+            'B1g: Linking non-Attachment role (Export File) onto Email.attachments must throw Forbidden.'
+        );
+
+        // 3. Positive control: non-admin CAN link and unlink a normal Attachment role on their Draft email.
+        $this->authenticate(null);
+        $normalAttachment = $this->getEntityManager()->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'normal-doc.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'isBeingUploaded' => false,
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $this->authenticate('b1g_att_role_user', password: '1');
+        $emailService2 = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(Email::ENTITY_TYPE);
+        $emailService2->link($draft->getId(), 'attachments', $normalAttachment->getId());
+        $linkedAtt = $this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $normalAttachment->getId());
+        $this->assertSame($draft->getId(), $linkedAtt->getParentId());
+
+        $emailService2->unlink($draft->getId(), 'attachments', $normalAttachment->getId());
+        $unlinkedAtt = $this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $normalAttachment->getId());
+        $this->assertNull($unlinkedAtt->getParentId());
+
+        // 4. Sibling endpoints (PATCH /Email/:id & POST /Email with attachmentsIds) must enforce the same rules.
+        $this->authenticate(null);
+        $unboundInline = $this->getEntityManager()->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'inline-unbound.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'isBeingUploaded' => false,
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $this->authenticate('b1g_att_role_user', password: '1');
+        $emailService3 = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(Email::ENTITY_TYPE);
+
+        // 4a. PATCH /Email/:id {"attachmentsIds": []} must NOT unlink bound Inline Attachment for non-admin.
+        $patchUnlinkInlineBlocked = false;
+        try {
+            $emailService3->update($draft->getId(), (object) ['attachmentsIds' => []], UpdateParams::create());
+        } catch (Forbidden) {
+            $patchUnlinkInlineBlocked = true;
+        }
+        $this->assertTrue(
+            $patchUnlinkInlineBlocked,
+            'B1g: PATCH /Email/:id with attachmentsIds=[] must NOT unlink bound Inline Attachment for non-admin.'
+        );
+        $reloadedBoundInline = $this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $boundInline->getId());
+        $this->assertSame($draft->getId(), $reloadedBoundInline->getParentId());
+
+        // 4b. PATCH /Email/:id with Export File or unbound Inline Attachment in attachmentsIds must throw Forbidden.
+        foreach ([$unboundExport->getId(), $unboundInline->getId()] as $disallowedId) {
+            $patchAddBlocked = false;
+            try {
+                $emailService3->update(
+                    $draft->getId(),
+                    (object) ['attachmentsIds' => [$boundInline->getId(), $disallowedId]],
+                    UpdateParams::create()
+                );
+            } catch (Forbidden) {
+                $patchAddBlocked = true;
+            }
+            $this->assertTrue(
+                $patchAddBlocked,
+                "B1g: PATCH /Email/:id must reject disallowed attachment role ({$disallowedId}) in attachmentsIds."
+            );
+        }
+
+        // 4c. POST /Email with Export File or unbound Inline Attachment in attachmentsIds must throw Forbidden.
+        foreach ([$unboundExport->getId(), $unboundInline->getId()] as $disallowedId) {
+            $createAddBlocked = false;
+            try {
+                $emailService3->create(
+                    (object) [
+                        'name' => 'B1g Disallowed Create Att',
+                        'status' => Email::STATUS_DRAFT,
+                        'from' => 'b1g-att@example.test',
+                        'to' => 'dest@example.test',
+                        'attachmentsIds' => [$disallowedId],
+                    ],
+                    \Espo\Core\Record\CreateParams::create()
+                );
+            } catch (Forbidden) {
+                $createAddBlocked = true;
+            }
+            $this->assertTrue(
+                $createAddBlocked,
+                "B1g: POST /Email must reject disallowed attachment role ({$disallowedId}) in attachmentsIds."
+            );
+        }
+
+        // 4d. Positive control: PATCH /Email/:id adding & removing a normal Attachment while preserving boundInline succeeds.
+        $emailService3->update(
+            $draft->getId(),
+            (object) ['attachmentsIds' => [$boundInline->getId(), $normalAttachment->getId()]],
+            UpdateParams::create()
+        );
+        $this->assertSame(
+            $draft->getId(),
+            $this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $normalAttachment->getId())->getParentId()
+        );
+        $emailService3->update(
+            $draft->getId(),
+            (object) ['attachmentsIds' => [$boundInline->getId()]],
+            UpdateParams::create()
+        );
+        $this->assertNull(
+            $this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $normalAttachment->getId())->getParentId()
+        );
+        $this->assertSame(
+            $draft->getId(),
+            $this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $boundInline->getId())->getParentId()
+        );
+
+        // 5. Admin symmetry: Admin CANNOT link/add an unbound Inline Attachment via POST link or PATCH attachmentsIds,
+        //    but Admin CAN unlink a bound Inline Attachment via both DELETE link and PATCH attachmentsIds=[].
+        $this->authenticate(null);
+        $adminUser = $this->createUser([
+            'userName' => 'b1g_att_role_admin',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+        $boundInline2 = $this->getEntityManager()->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'inline-bound-2.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $draft->getId(),
+            'isBeingUploaded' => false,
+        ], [SaveOption::CREATED_BY_ID => $adminUser->getId()]);
+
+        $this->authenticate('b1g_att_role_admin', password: '1');
+        $adminEmailService = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(Email::ENTITY_TYPE);
+
+        $adminLinkInlineBlocked = false;
+        try {
+            $adminEmailService->link($draft->getId(), 'attachments', $unboundInline->getId());
+        } catch (Forbidden) {
+            $adminLinkInlineBlocked = true;
+        }
+        $this->assertTrue($adminLinkInlineBlocked, 'B1g: Even admin must NOT link an unbound Inline Attachment via Email.attachments.');
+
+        $adminPatchAddInlineBlocked = false;
+        try {
+            $adminEmailService->update(
+                $draft->getId(),
+                (object) ['attachmentsIds' => [$boundInline->getId(), $boundInline2->getId(), $unboundInline->getId()]],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $adminPatchAddInlineBlocked = true;
+        }
+        $this->assertTrue($adminPatchAddInlineBlocked, 'B1g: Even admin must NOT add an unbound Inline Attachment via PATCH attachmentsIds.');
+
+        // Admin CAN unlink bound Inline Attachment via DELETE /Email/:id/attachments.
+        $adminEmailService->unlink($draft->getId(), 'attachments', $boundInline->getId());
+        $this->assertNull(
+            $this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $boundInline->getId())->getParentId(),
+            'B1g: Admin must remain able to unlink a bound Inline Attachment via DELETE /Email/:id/attachments.'
+        );
+
+        // Admin CAN also unlink bound Inline Attachment via PATCH /Email/:id {"attachmentsIds": []}.
+        $adminEmailService->update($draft->getId(), (object) ['attachmentsIds' => []], UpdateParams::create());
+        $this->assertNull(
+            $this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $boundInline2->getId())->getParentId(),
+            'B1g: Admin must remain able to unlink a bound Inline Attachment via PATCH attachmentsIds=[].'
+        );
+    }
 }

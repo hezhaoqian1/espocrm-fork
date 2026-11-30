@@ -37,6 +37,7 @@ use Espo\Core\AclManager;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 
 /**
  * @implements AccessEntityCREDChecker<Entity>
@@ -108,24 +109,74 @@ class AccessChecker implements AccessEntityCREDChecker
     private function checkTokenUserAccess(User $user, Entity $entity): bool
     {
         if ($this->entityManager === null) {
+            return $user->isSuperAdmin();
+        }
+
+        if ($entity->has('userId')) {
+            $targetUserId = $entity->get('userId');
+        } else {
+            if (!$entity->hasId()) {
+                return false;
+            }
+
+            $tokenEntityType = $entity->getEntityType();
+
+            if (!$this->entityManager->hasRepository($tokenEntityType)) {
+                return false;
+            }
+
+            $tokenQuery = $this->entityManager
+                ->getQueryBuilder()
+                ->select([Attribute::ID, 'userId'])
+                ->from($tokenEntityType)
+                ->where([
+                    Attribute::ID => $entity->getId(),
+                ])
+                ->withDeleted()
+                ->build();
+
+            $reloadedToken = $this->entityManager
+                ->getRDBRepository($tokenEntityType)
+                ->clone($tokenQuery)
+                ->findOne();
+
+            if (!$reloadedToken instanceof Entity || $reloadedToken->getId() !== $entity->getId()) {
+                return false;
+            }
+
+            $targetUserId = $reloadedToken->get('userId');
+        }
+
+        if ($targetUserId === null || $targetUserId === '') {
             return true;
         }
 
-        $targetUserId = $entity->get('userId');
-
-        if (!is_string($targetUserId) || $targetUserId === '') {
-            return true;
+        if (!is_string($targetUserId)) {
+            return false;
         }
+
+        $userQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->select([Attribute::ID, 'type'])
+            ->from(User::ENTITY_TYPE)
+            ->where([
+                Attribute::ID => $targetUserId,
+            ])
+            ->withDeleted()
+            ->build();
 
         /** @var ?User $targetUser */
-        $targetUser = $this->entityManager->getEntityById(User::ENTITY_TYPE, $targetUserId);
+        $targetUser = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->clone($userQuery)
+            ->findOne();
 
-        if (!$targetUser instanceof User) {
-            return true;
+        if ($targetUser instanceof User && $targetUser->isSystem()) {
+            return false;
         }
 
-        if ($targetUser->isSystem()) {
-            return false;
+        if (!$targetUser instanceof User || $targetUser->getId() !== $targetUserId) {
+            return $user->isSuperAdmin();
         }
 
         if ($targetUser->isSuperAdmin() && !$user->isSuperAdmin()) {

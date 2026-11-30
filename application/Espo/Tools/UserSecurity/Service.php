@@ -238,34 +238,32 @@ class Service
         }
 
         if ($userData->getAuth2FA()) {
-            $method = $userData->getAuth2FAMethod();
-
-            if (!is_string($method) || $method === '') {
-                throw new BadRequest('2FA method is required.');
-            }
-        }
-
-        if (
-            $userData->getAuth2FA() &&
-            $userData->getAuth2FAMethod() &&
-            ($userData->isAttributeChanged('auth2FA') || $userData->isAttributeChanged('auth2FAMethod')) &&
-            (
-                !$user->isPortal() ||
-                $this->config->get('auth2FAInPortal')
-            )
-        ) {
             $auth2FAMethod = $userData->getAuth2FAMethod();
 
-            if (!in_array($auth2FAMethod, $this->config->get('auth2FAMethodList', []))) {
+            if (!is_string($auth2FAMethod) || $auth2FAMethod === '') {
+                throw new BadRequest('2FA method is required.');
+            }
+
+            $allowedMethodList = $this->config->get('auth2FAMethodList', []);
+
+            if (!is_array($allowedMethodList) || !in_array($auth2FAMethod, $allowedMethodList, true)) {
                 throw new Forbidden('Not allowed 2FA auth method.');
             }
 
-            $verifyResult = $this->twoFactorUserSetupFactory
-                ->create($auth2FAMethod)
-                ->verifyData($user, $data);
+            if (
+                ($userData->isAttributeChanged('auth2FA') || $userData->isAttributeChanged('auth2FAMethod')) &&
+                (
+                    !$user->isPortal() ||
+                    $this->config->get('auth2FAInPortal')
+                )
+            ) {
+                $verifyResult = $this->twoFactorUserSetupFactory
+                    ->create($auth2FAMethod)
+                    ->verifyData($user, $data);
 
-            if (!$verifyResult) {
-                throw new Forbidden('Not verified.');
+                if (!$verifyResult) {
+                    throw new Forbidden('Not verified.');
+                }
             }
         }
 

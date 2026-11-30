@@ -188,6 +188,7 @@ class BeforeLink implements LinkHook, UnlinkHook
                     'relatedId',
                     'isBeingUploaded',
                     'role',
+                    'field',
                 ])
                 ->forUpdate()
                 ->where([
@@ -223,6 +224,38 @@ class BeforeLink implements LinkHook, UnlinkHook
 
             if ($boundElsewhere) {
                 throw new Conflict("Attachment is already linked to another record.");
+            }
+
+            $attField = $lockedAttachment->get('field');
+            $isAlreadyBoundHere =
+                $attParentType === Email::ENTITY_TYPE &&
+                $attParentId === $emailId &&
+                ($attField === null || $attField === 'attachments');
+
+            $attRole = $lockedAttachment->getRole();
+            $isAdminOrSystem = $this->acl->checkAdmin() || $this->user->isSystem();
+
+            if (!$isAlreadyBoundHere) {
+                if (
+                    $attRole !== null &&
+                    $attRole !== '' &&
+                    $attRole !== Attachment::ROLE_ATTACHMENT
+                ) {
+                    throw new Forbidden("Attachment role is not allowed for Email.attachments.");
+                }
+            } else {
+                if ($attRole === Attachment::ROLE_INLINE_ATTACHMENT && !$isAdminOrSystem) {
+                    throw new Forbidden("Cannot unlink an inline attachment via Email.attachments.");
+                }
+
+                if (
+                    $attRole !== null &&
+                    $attRole !== '' &&
+                    $attRole !== Attachment::ROLE_ATTACHMENT &&
+                    (!$isAdminOrSystem || $attRole !== Attachment::ROLE_INLINE_ATTACHMENT)
+                ) {
+                    throw new Forbidden("Attachment role is not allowed for Email.attachments.");
+                }
             }
         }
 

@@ -731,4 +731,166 @@ class UserSecurityHardeningTest extends BaseTestCase
             'B1f-F1: DashboardTemplate must remain intact in DB.'
         );
     }
+
+    public function testB1gAuth2faZeroMethodBypassAndSoftDeletedSuperAdminTokens(): void
+    {
+        $em = $this->getEntityManager();
+
+        $this->setConfigParams([
+            'auth2FA' => true,
+            'auth2FAForced' => true,
+            'auth2FAMethodList' => [TotpLogin::NAME, EmailLogin::NAME],
+        ]);
+
+        $regularUser = $this->createUser([
+            'userName' => 'b1g_zero_method_user',
+            'password' => 'UserPass123!',
+            'type' => User::TYPE_REGULAR,
+        ], []);
+
+        $regularAdmin = $this->createUser([
+            'userName' => 'b1g_regular_admin',
+            'password' => 'AdminPass123!',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        $softDeletedSuper = $this->createUser([
+            'userName' => 'b1g_soft_deleted_super',
+            'type' => User::TYPE_SUPER_ADMIN,
+        ], []);
+
+        $softDeletedAuthToken = $em->createEntity(AuthToken::ENTITY_TYPE, [
+            'token' => bin2hex(random_bytes(16)),
+            'hash' => bin2hex(random_bytes(32)),
+            'userId' => $softDeletedSuper->getId(),
+            'isActive' => true,
+        ]);
+        $softDeletedOAuthToken = $em->createEntity(OAuthAccessToken::ENTITY_TYPE, [
+            'hash' => hash('sha256', 'b1g-soft-deleted-super-oauth'),
+            'status' => OAuthAccessToken::STATUS_ACTIVE,
+            'expiresAt' => gmdate('Y-m-d H:i:s', time() + 3600),
+            'userId' => $softDeletedSuper->getId(),
+        ]);
+
+        // Soft-delete the super-admin user (leaving their tokens behind in DB).
+        $em->removeEntity($softDeletedSuper);
+
+        // 1. QA 10:41 HIGH #1: {"auth2FA": true, "auth2FAMethod": "0"} MUST throw Forbidden
+        //    (previously bypassed auth2FAMethodList & verifyData() due to PHP (bool)"0" === false!).
+        $this->authenticate('b1g_zero_method_user', password: 'UserPass123!');
+        $userSecService = $this->getInjectableFactory()->create(UserSecurityService::class);
+        $zeroMethodBlocked = false;
+        try {
+            $userSecService->update($regularUser->getId(), (object) [
+                'auth2FA' => true,
+                'auth2FAMethod' => '0',
+                'password' => 'UserPass123!',
+            ]);
+        } catch (Forbidden) {
+            $zeroMethodBlocked = true;
+        }
+        $this->assertTrue(
+            $zeroMethodBlocked,
+            'B1g/BUG-53a: auth2FAMethod="0" must throw Forbidden and never bypass 2FA verification.'
+        );
+        $reloadedUd = $this->getEntityManager()->getRepository(UserData::ENTITY_TYPE)->getByUserId($regularUser->getId());
+        $this->assertFalse((bool) $reloadedUd->getAuth2FA());
+
+        // 2. QA 10:41 HIGH #2 + Audit #3: Soft-deleted super-admin tokens MUST stay hidden & protected from regular admin.
+        $this->authenticate('b1g_regular_admin', password: 'AdminPass123!');
+        $authTokenService = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(AuthToken::ENTITY_TYPE);
+
+        $foundTokens = $authTokenService->find(SearchParams::create()->withWhere(WhereItem::fromRaw([
+            'type' => 'equals',
+            'attribute' => 'id',
+            'value' => $softDeletedAuthToken->getId(),
+        ])));
+        $this->assertSame(
+            0,
+            count($foundTokens->getCollection()),
+            'B1g: Regular admin AuthToken list must hide tokens belonging to soft-deleted super-admin.'
+        );
+
+        $updateBlocked = false;
+        try {
+            $authTokenService->update($softDeletedAuthToken->getId(), (object) ['isActive' => false], UpdateParams::create());
+        } catch (Forbidden) {
+            $updateBlocked = true;
+        }
+        $this->assertTrue(
+            $updateBlocked,
+            'B1g: Regular admin must NOT update AuthToken belonging to soft-deleted super-admin.'
+        );
+
+        $revokeResult = $this->getInjectableFactory()->create(RevokeMassAction::class)->process(
+            MassActionParams::createWithIds(OAuthAccessToken::ENTITY_TYPE, [$softDeletedOAuthToken->getId()]),
+            MassActionData::fromRaw((object) [])
+        );
+        $this->assertSame(
+            0,
+            $revokeResult->getCount(),
+            'B1g: Regular admin must NOT revoke OAuthAccessToken belonging to soft-deleted super-admin.'
+        );
+
+        // Partial token entity missing userId attribute must also fail-closed for regular admin.
+        $partialToken = $this->getEntityManager()
+            ->getRDBRepositoryByClass(AuthToken::class)
+            ->select(['id'])
+            ->where(['id' => $softDeletedAuthToken->getId()])
+            ->findOne();
+        $this->assertFalse(
+            $this->getContainer()->getByClass(\Espo\Core\Acl::class)->checkEntityRead($partialToken),
+            'B1g: AuthToken\\AccessChecker must fail-closed on partial token entity missing userId.'
+        );
+
+        // Orphaned token with nonexistent userId must fail-closed for regular admin in both list and entity ACL.
+        $this->authenticate(null);
+        $orphanToken = $this->getEntityManager()->createEntity(AuthToken::ENTITY_TYPE, [
+            'token' => bin2hex(random_bytes(16)),
+            'hash' => bin2hex(random_bytes(32)),
+            'userId' => 'missinguser000001',
+            'isActive' => true,
+        ]);
+        $softDeletedRegular = $this->createUser([
+            'userName' => 'b1g_soft_deleted_reg',
+            'type' => User::TYPE_REGULAR,
+        ], []);
+        $softDeletedRegularToken = $this->getEntityManager()->createEntity(AuthToken::ENTITY_TYPE, [
+            'token' => bin2hex(random_bytes(16)),
+            'hash' => bin2hex(random_bytes(32)),
+            'userId' => $softDeletedRegular->getId(),
+            'isActive' => true,
+        ]);
+        $this->getEntityManager()->removeEntity($softDeletedRegular);
+
+        $this->authenticate('b1g_regular_admin', password: 'AdminPass123!');
+        $authTokenService2 = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(AuthToken::ENTITY_TYPE);
+
+        $orphanFound = $authTokenService2->find(SearchParams::create()->withWhere(WhereItem::fromRaw([
+            'type' => 'equals',
+            'attribute' => 'id',
+            'value' => $orphanToken->getId(),
+        ])));
+        $this->assertSame(0, count($orphanFound->getCollection()), 'B1g: Orphaned token with missing userId must fail-closed in list for regular admin.');
+        $this->assertFalse(
+            $this->getContainer()->getByClass(\Espo\Core\Acl::class)->checkEntityRead($orphanToken),
+            'B1g: Orphaned token with missing userId must fail-closed in entity ACL for regular admin.'
+        );
+
+        // Positive control: regular admin CAN still manage tokens of a soft-deleted regular user.
+        $regDeletedFound = $authTokenService2->find(SearchParams::create()->withWhere(WhereItem::fromRaw([
+            'type' => 'equals',
+            'attribute' => 'id',
+            'value' => $softDeletedRegularToken->getId(),
+        ])));
+        $this->assertSame(1, count($regDeletedFound->getCollection()), 'B1g positive control: regular admin can still see soft-deleted regular user token.');
+        $this->assertTrue(
+            $this->getContainer()->getByClass(\Espo\Core\Acl::class)->checkEntityRead($softDeletedRegularToken),
+            'B1g positive control: regular admin can still read soft-deleted regular user token.'
+        );
+    }
 }

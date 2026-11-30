@@ -54,7 +54,9 @@ class Mandatory implements Filter
         }
 
         if (!$queryBuilder->hasJoinAlias('accessControlTokenUser')) {
-            $queryBuilder->leftJoin('user', 'accessControlTokenUser');
+            $queryBuilder->leftJoin(User::ENTITY_TYPE, 'accessControlTokenUser', [
+                'accessControlTokenUser.id:' => 'userId',
+            ]);
         }
 
         if ($this->user->isSuperAdmin()) {
@@ -70,8 +72,14 @@ class Mandatory implements Filter
 
         $queryBuilder->where([
             'OR' => [
-                'accessControlTokenUser.type!=' => [User::TYPE_SUPER_ADMIN, User::TYPE_SYSTEM],
-                'accessControlTokenUser.type' => null,
+                ['accessControlTokenUser.type!=' => [User::TYPE_SUPER_ADMIN, User::TYPE_SYSTEM]],
+                [
+                    'accessControlTokenUser.id' => null,
+                    'OR' => [
+                        ['userId' => null],
+                        ['userId' => ''],
+                    ],
+                ],
             ],
         ]);
     }

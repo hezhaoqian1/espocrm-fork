@@ -44,6 +44,7 @@ use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\SystemUser;
+use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\User;
@@ -237,10 +238,186 @@ class BeforeUpdate implements UpdateHook
             ))->process($locked);
         }
 
+        $this->guardAttachmentsUpdate($entity, $isAdmin);
+
         if (!$isMassUpdate && $entity->getStatus() == Email::STATUS_SENDING) {
             $messageId = EmailSender::generateMessageId($entity);
 
             $entity->setMessageId('<' . $messageId . '>');
+        }
+    }
+
+    /**
+     * Locks affected Attachment rows in ascending ID order (preserving global
+     * `email -> attachment` lock order) and blocks role-confusion additions or
+     * non-admin removal of bound Inline Attachments via `attachmentsIds`.
+     *
+     * @throws Conflict
+     * @throws Forbidden
+     */
+    private function guardAttachmentsUpdate(Email $entity, bool $isAdmin): void
+    {
+        if (!$entity->hasId() || !$entity->isAttributeChanged('attachmentsIds')) {
+            return;
+        }
+
+        $rawIds = $entity->get('attachmentsIds');
+
+        if (!is_array($rawIds)) {
+            return;
+        }
+
+        $specifiedIdList = [];
+
+        foreach ($rawIds as $item) {
+            if (!is_string($item) || $item === '') {
+                throw new Forbidden("Invalid attachment ID in Email.attachmentsIds.");
+            }
+
+            $specifiedIdList[$item] = $item;
+        }
+
+        $specifiedIds = array_values($specifiedIdList);
+        $emailId = $entity->getId();
+
+        $selectColumns = [
+            Attribute::ID,
+            'parentType',
+            'parentId',
+            'relatedType',
+            'relatedId',
+            'isBeingUploaded',
+            'role',
+            'field',
+        ];
+
+        // Split locking reads into two narrowly indexed queries (IDX_PARENT then PRIMARY)
+        // so MariaDB never falls back to a full PRIMARY scan with supremum gap locks.
+        $boundList = $this->entityManager
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->select($selectColumns)
+            ->forUpdate()
+            ->where([
+                Attribute::DELETED => false,
+                'parentType' => Email::ENTITY_TYPE,
+                'parentId' => $emailId,
+                'OR' => [
+                    ['field' => null],
+                    ['field' => 'attachments'],
+                ],
+            ])
+            ->order(Attribute::ID, 'ASC')
+            ->find();
+
+        /** @var array<string, Attachment> $lockedById */
+        $lockedById = [];
+
+        foreach ($boundList as $att) {
+            $lockedById[$att->getId()] = $att;
+        }
+
+        $missingIds = array_values(array_diff($specifiedIds, array_keys($lockedById)));
+
+        if ($missingIds !== []) {
+            $addedList = $this->entityManager
+                ->getRDBRepositoryByClass(Attachment::class)
+                ->select($selectColumns)
+                ->forUpdate()
+                ->where([
+                    Attribute::DELETED => false,
+                    Attribute::ID => $missingIds,
+                ])
+                ->order(Attribute::ID, 'ASC')
+                ->find();
+
+            foreach ($addedList as $att) {
+                $lockedById[$att->getId()] = $att;
+            }
+        }
+
+        $isAdminOrSystem = $isAdmin || $this->user->isSystem();
+
+        foreach ($specifiedIds as $attId) {
+            $att = $lockedById[$attId] ?? null;
+
+            if (!$att) {
+                throw new Conflict("Attachment no longer exists.");
+            }
+
+            if ($att->isBeingUploaded()) {
+                throw new Forbidden("Attachment is still being uploaded.");
+            }
+
+            $attParentType = $att->getParentType();
+            $attParentId = $att->getParentId();
+            $attRelatedType = $att->getRelatedType();
+            $attRelatedId = $att->getRelatedId();
+
+            $boundElsewhere =
+                (
+                    $attParentId !== null &&
+                    $attParentId !== '' &&
+                    ($attParentType !== Email::ENTITY_TYPE || $attParentId !== $emailId)
+                ) ||
+                (
+                    $attRelatedId !== null &&
+                    $attRelatedId !== '' &&
+                    ($attRelatedType !== Email::ENTITY_TYPE || $attRelatedId !== $emailId)
+                );
+
+            if ($boundElsewhere) {
+                throw new Conflict("Attachment is already linked to another record.");
+            }
+
+            $attField = $att->get('field');
+            $isAlreadyBoundHere =
+                $attParentType === Email::ENTITY_TYPE &&
+                $attParentId === $emailId &&
+                ($attField === null || $attField === 'attachments');
+
+            if (!$isAlreadyBoundHere) {
+                $attRole = $att->getRole();
+
+                if (
+                    $attRole !== null &&
+                    $attRole !== '' &&
+                    $attRole !== Attachment::ROLE_ATTACHMENT
+                ) {
+                    throw new Forbidden("Attachment role is not allowed for Email.attachments.");
+                }
+            }
+        }
+
+        foreach ($lockedById as $att) {
+            $attField = $att->get('field');
+
+            $isCurrentlyBoundToAttachmentsLink =
+                $att->getParentType() === Email::ENTITY_TYPE &&
+                $att->getParentId() === $emailId &&
+                ($attField === null || $attField === 'attachments');
+
+            if (!$isCurrentlyBoundToAttachmentsLink) {
+                continue;
+            }
+
+            if (isset($specifiedIdList[$att->getId()])) {
+                continue;
+            }
+
+            $attRole = $att->getRole();
+
+            if ($attRole === Attachment::ROLE_INLINE_ATTACHMENT && !$isAdminOrSystem) {
+                throw new Forbidden("Cannot unlink an inline attachment via Email.attachments.");
+            }
+
+            if (
+                $attRole !== null &&
+                $attRole !== '' &&
+                $attRole !== Attachment::ROLE_ATTACHMENT &&
+                (!$isAdminOrSystem || $attRole !== Attachment::ROLE_INLINE_ATTACHMENT)
+            ) {
+                throw new Forbidden("Attachment role is not allowed for Email.attachments.");
+            }
         }
     }
 

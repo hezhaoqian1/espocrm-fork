@@ -727,4 +727,85 @@ class PreferencesTest extends BaseTestCase
         );
         $this->assertSame('DeployedTab', $afterDeploy->get('dashboardLayout')[0]->name ?? null);
     }
+
+    public function testPreferencesSaveAtomicallyRollsBackDataAndCacheWhenAutofollowFails(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser([
+            'userName' => 'pref_b1g_atomic_user',
+            'type' => User::TYPE_REGULAR,
+        ], []);
+
+        $prefs = $em->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $prefs->set([
+            'timeZone' => 'UTC',
+            'autoFollowEntityTypeList' => [Account::ENTITY_TYPE],
+        ]);
+        $em->saveEntity($prefs);
+
+        $failingRepo = new class (
+            $em,
+            $em->getEntityFactory()
+        ) extends \Espo\Repositories\Preferences {
+            protected function storeAutoFollowEntityTypeList(\Espo\ORM\Entity $entity): void
+            {
+                $delete = $this->entityManager
+                    ->getQueryBuilder()
+                    ->delete()
+                    ->from(Autofollow::ENTITY_TYPE)
+                    ->where(['userId' => $entity->getId()])
+                    ->build();
+                $this->entityManager->getQueryExecutor()->execute($delete);
+
+                throw new \RuntimeException('Simulated autofollow write failure');
+            }
+        };
+        $failingRepo->setMetadata($this->getContainer()->getByClass(\Espo\Core\Utils\Metadata::class));
+        $failingRepo->setConfig($this->getContainer()->getByClass(\Espo\Core\Utils\Config::class));
+
+        $entityToSave = $failingRepo->getById($user->getId());
+        $this->assertInstanceOf(Preferences::class, $entityToSave);
+        $entityToSave->set([
+            'timeZone' => 'Asia/Tokyo',
+            'autoFollowEntityTypeList' => [Account::ENTITY_TYPE, 'Case'],
+        ]);
+
+        $threw = false;
+        try {
+            $failingRepo->save($entityToSave);
+        } catch (\RuntimeException) {
+            $threw = true;
+        }
+        $this->assertTrue($threw, 'Expected simulated autofollow write failure.');
+
+        // In-memory cache on the same repository instance must NOT be poisoned with uncommitted Asia/Tokyo.
+        $cachedAfterFail = $failingRepo->getById($user->getId());
+        $this->assertSame(
+            'UTC',
+            $cachedAfterFail->get('timeZone'),
+            'B1g: Failed Preferences::save() must roll back in-memory cache.'
+        );
+
+        // Persisted DB rows in both preferences and autofollow must be rolled back atomically.
+        $this->reCreateApplication();
+        $freshEm = $this->getEntityManager();
+        $dbAfterFail = $freshEm->getEntityById(Preferences::ENTITY_TYPE, $user->getId());
+        $this->assertSame(
+            'UTC',
+            $dbAfterFail->get('timeZone'),
+            'B1g: Failed Preferences::save() must roll back preferences table upsert.'
+        );
+        $autofollowCount = $freshEm->getRDBRepository(Autofollow::ENTITY_TYPE)
+            ->where([
+                'userId' => $user->getId(),
+                'entityType' => Account::ENTITY_TYPE,
+            ])
+            ->count();
+        $this->assertSame(
+            1,
+            $autofollowCount,
+            'B1g: Failed Preferences::save() must roll back autofollow deletion.'
+        );
+    }
 }

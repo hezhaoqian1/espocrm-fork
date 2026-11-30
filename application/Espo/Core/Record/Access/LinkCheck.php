@@ -413,9 +413,13 @@ class LinkCheck
      *
      * @throws Forbidden
      */
-    private function processLinkForeignInternal(Entity $entity, string $link, Entity $foreignEntity): void
-    {
-        $toSkip = $this->linkForeignAccessCheckMany($entity, $link, $foreignEntity);
+    private function processLinkForeignInternal(
+        Entity $entity,
+        string $link,
+        Entity $foreignEntity,
+        bool $isUnlink = false,
+    ): void {
+        $toSkip = $this->linkForeignAccessCheckMany($entity, $link, $foreignEntity, isUnlink: $isUnlink);
 
         if ($toSkip) {
             return;
@@ -431,7 +435,7 @@ class LinkCheck
      */
     public function processUnlinkForeign(Entity $entity, string $link, Entity $foreignEntity): void
     {
-        $this->processLinkForeignInternal($entity, $link, $foreignEntity);
+        $this->processLinkForeignInternal($entity, $link, $foreignEntity, true);
         $this->processUnlinkForeignRequired($entity, $link, $foreignEntity);
     }
 
@@ -446,6 +450,7 @@ class LinkCheck
         string $link,
         Entity $foreignEntity,
         bool $fromUpdate = false,
+        bool $isUnlink = false,
     ): bool {
 
         $entityType = $entity->getEntityType();
@@ -484,7 +489,7 @@ class LinkCheck
         }
 
         // Check parent and related IDs instead?
-        if ($foreignEntity instanceof Attachment && !$this->checkAttachment($entity, $foreignEntity)) {
+        if ($foreignEntity instanceof Attachment && !$this->checkAttachment($entity, $foreignEntity, $isUnlink)) {
             throw ForbiddenSilent::createWithBody(
                 "Cannot link an already linked attachment ($entityType:$link).",
                 ErrorBody::create()
@@ -876,10 +881,26 @@ class LinkCheck
         );
     }
 
-    private function checkAttachment(Entity $entity, Attachment $attachment): bool
+    private function checkAttachment(Entity $entity, Attachment $attachment, bool $isUnlink = false): bool
     {
         if ($attachment->isBeingUploaded()) {
             return false;
+        }
+
+        $role = $attachment->getRole();
+
+        if (
+            $role !== null &&
+            $role !== '' &&
+            $role !== Attachment::ROLE_ATTACHMENT
+        ) {
+            if (
+                !$isUnlink ||
+                $role !== Attachment::ROLE_INLINE_ATTACHMENT ||
+                (!$this->acl->checkAdmin() && !$this->user->isSystem())
+            ) {
+                return false;
+            }
         }
 
         $parentType = $attachment->getParentType();

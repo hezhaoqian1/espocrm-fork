@@ -321,14 +321,6 @@ class Preferences implements Repository,
         $id = $entity->getId();
         $transactionManager = $this->entityManager->getTransactionManager();
 
-        if ($transactionManager->isStarted()) {
-            $transactionManager->addAfterRollbackCallback(
-                function () use ($id): void {
-                    $this->clearCache($id);
-                }
-            );
-        }
-
         $valueMap = get_object_vars($entity->getValueMap());
 
         $fields = $this->metadata->get('entityDefs.Preferences.fields');
@@ -363,16 +355,24 @@ class Preferences implements Repository,
             ])
             ->build();
 
-        $this->entityManager->getQueryExecutor()->execute($insert);
+        $transactionManager->run(function () use ($entity, $id, $valueMap, $insert, $transactionManager): void {
+            $transactionManager->addAfterRollbackCallback(
+                function () use ($id): void {
+                    $this->clearCache($id);
+                }
+            );
 
-        $this->data[$id] = $valueMap;
+            $this->entityManager->getQueryExecutor()->execute($insert);
 
-        /** @var User|null $user */
-        $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $id);
+            $this->data[$id] = $valueMap;
 
-        if ($user && !$user->isPortal()) {
-            $this->storeAutoFollowEntityTypeList($entity);
-        }
+            /** @var User|null $user */
+            $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $id);
+
+            if ($user && !$user->isPortal()) {
+                $this->storeAutoFollowEntityTypeList($entity);
+            }
+        });
     }
 
     public function deleteFromDb(string $id): void
