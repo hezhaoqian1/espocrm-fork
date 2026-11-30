@@ -435,11 +435,6 @@ $buildTestDir = Join-Path $repoRoot "build\test-$DbPort-p$PID"
 $unfixedDir = Join-Path $defaults.TmpRoot "espocrm-qa-unfixed-$shortSha-$runId"
 $headBackupDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion.qa-head-backup-$runId"
 
-$integrationConfigPath = Join-Path $repoRoot 'tests\integration\config.php'
-$integrationConfigBackup = Join-Path $runDir 'integration-config.backup.php'
-$hadPreExistingIntegrationConfig = $false
-$managedIntegrationConfig = $false
-
 $envKeysToSave = @(
     'PATH',
     'ESPO_QA_OVERRIDE_APP_DIR',
@@ -599,13 +594,7 @@ try {
     $mariaDbVersion = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT VERSION();' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
     $dbReady = $true
 
-    # Configure Windows Tester.php compatibility & TEST_DATABASE_* env vars
-    if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
-        Copy-Item -LiteralPath $integrationConfigPath -Destination $integrationConfigBackup -Force
-        $hadPreExistingIntegrationConfig = $true
-    }
-    $managedIntegrationConfig = $true
-
+    # Configure Windows Tester.php compatibility & TEST_DATABASE_* env vars (isolated via per-run TEST_CONFIG_PATH; never touches repo tests/integration/config.php)
     $extraPhpArgs = @(Get-QaPhpDisableShellExecArgs -Toolchain $toolchain)
 
     $env:TEST_DATABASE_PLATFORM = 'Mysql'
@@ -704,9 +693,6 @@ try {
                 catch {
                     # Best-effort cleanup of build/test after unfixed run.
                 }
-            }
-            if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
-                Remove-Item -LiteralPath $integrationConfigPath -Force -ErrorAction SilentlyContinue
             }
         }
     }
@@ -914,15 +900,6 @@ finally {
 
     if ($null -ne $mariaDbHandle) {
         Stop-QaMariaDb -Handle $mariaDbHandle
-    }
-
-    if ($managedIntegrationConfig) {
-        if ($hadPreExistingIntegrationConfig -and (Test-Path -LiteralPath $integrationConfigBackup -PathType Leaf)) {
-            Copy-Item -LiteralPath $integrationConfigBackup -Destination $integrationConfigPath -Force
-        }
-        elseif (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
-            Remove-Item -LiteralPath $integrationConfigPath -Force -ErrorAction SilentlyContinue
-        }
     }
 
     if (Test-Path -LiteralPath $unfixedDir) {

@@ -111,6 +111,7 @@ use Espo\Core\Webhook\Sender as WebhookSender;
 use Espo\Core\WebSocket\Sender as WebSocketSender;
 use Espo\Core\WebSocket\Submission as WebSocketSubmission;
 use Espo\Entities\Attachment;
+use Espo\Entities\AuthLogRecord;
 use Espo\Entities\AuthToken;
 use Espo\Entities\Autofollow;
 use Espo\Entities\CurrencyRecord;
@@ -146,6 +147,7 @@ use Espo\Entities\TwoFactorCode;
 use Espo\Entities\User;
 use Espo\Entities\UserData;
 use Espo\Entities\Webhook;
+use Espo\Entities\WebhookEventQueueItem;
 use Espo\Entities\WebhookQueueItem;
 use Espo\Entities\WorkingTimeCalendar;
 use Espo\Entities\WorkingTimeRange;
@@ -154,6 +156,7 @@ use Espo\EntryPoints\Download;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Call;
 use Espo\Modules\Crm\Entities\Campaign;
+use Espo\Modules\Crm\Entities\CampaignLogRecord;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Document;
@@ -1012,6 +1015,7 @@ function reproSweepableDomainEntityTypes(): array
         Account::ENTITY_TYPE,
         Document::ENTITY_TYPE,
         MassEmail::ENTITY_TYPE,
+        CampaignLogRecord::ENTITY_TYPE,
         Campaign::ENTITY_TYPE,
         TargetList::ENTITY_TYPE,
         ImportError::ENTITY_TYPE,
@@ -1019,6 +1023,7 @@ function reproSweepableDomainEntityTypes(): array
         ExportEntity::ENTITY_TYPE,
         MassActionEntity::ENTITY_TYPE,
         WebhookQueueItem::ENTITY_TYPE,
+        WebhookEventQueueItem::ENTITY_TYPE,
         Webhook::ENTITY_TYPE,
         EmailAccount::ENTITY_TYPE,
         InboundEmail::ENTITY_TYPE,
@@ -1034,6 +1039,7 @@ function reproSweepableDomainEntityTypes(): array
         CurrencyRecord::ENTITY_TYPE,
         OAuthClientSecret::ENTITY_TYPE,
         OAuthClient::ENTITY_TYPE,
+        AuthLogRecord::ENTITY_TYPE,
         AuthToken::ENTITY_TYPE,
         ExternalAccount::ENTITY_TYPE,
         Integration::ENTITY_TYPE,
@@ -1236,6 +1242,18 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                         $em->removeEntity($loaded);
                     }
                 }
+                $deleteByAttr($entityType, 'id', $newIds);
+
+                return;
+            }
+
+            if (
+                $entityType === AuthLogRecord::ENTITY_TYPE
+                || $entityType === WebhookEventQueueItem::ENTITY_TYPE
+                || $entityType === CampaignLogRecord::ENTITY_TYPE
+            ) {
+                // Physically delete newly recorded leaf log/queue rows so repeated `--skip-install` runs
+                // never accumulate >10 denied attempts for 127.0.0.1 (FailedAttemptsLimit) or bloat queue/log tables.
                 $deleteByAttr($entityType, 'id', $newIds);
 
                 return;

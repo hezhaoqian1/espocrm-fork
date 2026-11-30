@@ -114,8 +114,9 @@ function parseDbNamesCliOption(mixed $raw): array
 }
 
 /**
- * Pure evaluator checking whether SHOW GRANTS FOR CURRENT_USER() lines confer CREATE and DROP
- * privileges covering the target QA schemas (defaulting to the 5 QA schemas when omitted/empty).
+ * Pure evaluator checking whether SHOW GRANTS FOR CURRENT_USER() lines confer the full operational
+ * DML/DDL privileges (ALL PRIVILEGES, or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX)
+ * covering the target QA schemas (defaulting to the 5 QA schemas when omitted/empty).
  *
  * @param list<string> $grantLines
  * @param list<string>|null $requiredSchemas
@@ -123,10 +124,11 @@ function parseDbNamesCliOption(mixed $raw): array
 function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas = null): bool
 {
     $effectiveSchemas = normalizeRequiredDbSchemas($requiredSchemas);
+    $requiredPrivileges = ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER', 'INDEX'];
 
     $coverage = [];
     foreach ($effectiveSchemas as $schema) {
-        $coverage[$schema] = ['create' => false, 'drop' => false];
+        $coverage[$schema] = array_fill_keys($requiredPrivileges, false);
     }
 
     foreach ($grantLines as $rawLine) {
@@ -141,21 +143,19 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
         $privSection = preg_replace('/\([^)]*\)/', '', $m[1]) ?? $m[1];
         $targetSection = trim($m[2]);
 
-        $grantsCreate = false;
-        $grantsDrop = false;
+        $grantedPrivs = [];
         foreach (explode(',', $privSection) as $rawTok) {
             $trimmedTok = strtoupper(trim($rawTok));
             $tok = preg_replace('/\s+/', ' ', $trimmedTok) ?? $trimmedTok;
             if ($tok === 'ALL PRIVILEGES' || $tok === 'ALL') {
-                $grantsCreate = true;
-                $grantsDrop = true;
-            } elseif ($tok === 'CREATE') {
-                $grantsCreate = true;
-            } elseif ($tok === 'DROP') {
-                $grantsDrop = true;
+                foreach ($requiredPrivileges as $rp) {
+                    $grantedPrivs[$rp] = true;
+                }
+            } elseif (in_array($tok, $requiredPrivileges, true)) {
+                $grantedPrivs[$tok] = true;
             }
         }
-        if (!$grantsCreate && !$grantsDrop) {
+        if ($grantedPrivs === []) {
             continue;
         }
 
@@ -214,18 +214,17 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
         }
 
         foreach ($matchedSchemas as $schema) {
-            if ($grantsCreate) {
-                $coverage[$schema]['create'] = true;
-            }
-            if ($grantsDrop) {
-                $coverage[$schema]['drop'] = true;
+            foreach (array_keys($grantedPrivs) as $privName) {
+                $coverage[$schema][$privName] = true;
             }
         }
     }
 
     foreach ($effectiveSchemas as $schema) {
-        if (!$coverage[$schema]['create'] || !$coverage[$schema]['drop']) {
-            return false;
+        foreach ($requiredPrivileges as $rp) {
+            if (!$coverage[$schema][$rp]) {
+                return false;
+            }
         }
     }
 
@@ -234,7 +233,7 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
 
 /**
  * Pure evaluator for live MariaDB/MySQL requirements (version, charset, UTC timezone,
- * max_allowed_packet >= 16M, InnoDB engine support, compatible sql_mode, and CREATE/DROP grants).
+ * max_allowed_packet >= 16M, InnoDB engine support, compatible sql_mode, and DML/DDL grants).
  * Testable directly without CLI side effects.
  *
  * @param array<string, mixed> $probe
@@ -400,14 +399,14 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
             'category' => 'database',
             'status' => $hasCreateDropGrants ? 'PASS' : 'FAIL',
             'value' => $hasCreateDropGrants
-                ? sprintf('Verified CREATE+DROP on [%s] (%d grant row(s))', $schemaListStr, count($grantLines))
+                ? sprintf('Verified SELECT/INSERT/UPDATE/DELETE/CREATE/DROP/ALTER/INDEX on [%s] (%d grant row(s))', $schemaListStr, count($grantLines))
                 : (count($grantLines) === 0
                     ? "No grant rows returned from SHOW GRANTS FOR CURRENT_USER() (required: {$schemaListStr})"
-                    : "Missing CREATE/DROP on [{$schemaListStr}]: " . implode(' | ', array_slice($grantLines, 0, 3))),
-            'required' => "CREATE & DROP privileges covering {$schemaListStr}",
+                    : "Missing required DML/DDL privileges (SELECT/INSERT/UPDATE/DELETE/CREATE/DROP/ALTER/INDEX) on [{$schemaListStr}]: " . implode(' | ', array_slice($grantLines, 0, 3))),
+            'required' => "ALL PRIVILEGES (or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX) covering {$schemaListStr}",
             'remediation' => $hasCreateDropGrants
                 ? ''
-                : "Grant CREATE and DROP privileges on *.* or target schema(s) ({$grantTargetsHint}), or omit -UseExistingDb.",
+                : "Grant ALL PRIVILEGES (or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX) on *.* or target schema(s) ({$grantTargetsHint}), or omit -UseExistingDb.",
         ],
     ];
 
@@ -786,6 +785,18 @@ $checks[] = [
     'value' => $tzValue,
     'required' => 'UTC (explicit valid IANA timezone; non-UTC warns)',
     'remediation' => $tzRemediation,
+];
+
+// 7a. php.ini: allow_url_fopen (required by Composer HTTPS/Packagist transport)
+$rawAllowUrlFopen = ini_get('allow_url_fopen');
+$allowUrlFopenOn = filter_var($rawAllowUrlFopen, FILTER_VALIDATE_BOOL);
+$checks[] = [
+    'name' => 'PHP allow_url_fopen',
+    'category' => 'php-ini',
+    'status' => $allowUrlFopenOn ? 'PASS' : 'FAIL',
+    'value' => $allowUrlFopenOn ? 'On' : sprintf('Off (%s)', is_string($rawAllowUrlFopen) && $rawAllowUrlFopen !== '' ? $rawAllowUrlFopen : '0'),
+    'required' => 'On (required by Composer)',
+    'remediation' => $allowUrlFopenOn ? '' : "Set allow_url_fopen = On in {$iniLabel} (required by Composer).",
 ];
 
 // 7b. php.ini / TLS CA Bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE / default cert locations)

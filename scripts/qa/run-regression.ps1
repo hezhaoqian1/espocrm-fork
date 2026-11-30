@@ -621,7 +621,8 @@ try {
             throw "install-app.php produced invalid JSON (exit $installExit): $installOutStr"
         }
 
-        if ($installExit -ne 0 -or -not $installResult.installed -or [string]::IsNullOrWhiteSpace([string]$installResult.adminUserId)) {
+        $installedStrict = ($null -ne $installResult) -and $installResult.PSObject.Properties['installed'] -and ($installResult.installed -is [bool]) -and $installResult.installed
+        if ($installExit -ne 0 -or -not $installedStrict -or [string]::IsNullOrWhiteSpace([string]$installResult.adminUserId)) {
             throw "Fresh install smoke failed (exit $installExit): $installOutStr"
         }
 

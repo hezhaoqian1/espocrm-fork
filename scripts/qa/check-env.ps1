@@ -553,13 +553,26 @@ if ($toolchain.MariaDbInstallDb) {
         -Required 'mariadb-install-db.exe / mysql_install_db.exe'
 }
 elseif ($toolchain.MariaDbDaemon) {
-    Add-EnvCheck `
-        -Name 'MariaDB Init Tool' `
-        -Category 'database' `
-        -Status 'WARN' `
-        -Value 'mariadb-install-db not found (will fall back to --initialize-insecure)' `
-        -Required 'mariadb-install-db.exe / mysql_install_db.exe' `
-        -Remediation "Verify mariadb-install-db.exe exists in $mariaBinHint if using MariaDB (or set `$env:ESPO_MARIADB_BIN_DIR / `$env:ESPO_QA_TOOLS_ROOT)."
+    $daemonLeafCheck = Split-Path -Leaf $toolchain.MariaDbDaemon
+    $isMariaDaemon = ($daemonDetail -match '(?i)mariadb') -or ($daemonLeafCheck -match '(?i)^mariadbd')
+    if (-not $CheckLiveDb -and $isMariaDaemon) {
+        Add-EnvCheck `
+            -Name 'MariaDB Init Tool' `
+            -Category 'database' `
+            -Status 'FAIL' `
+            -Value 'Missing mariadb-install-db.exe (required for local MariaDB datadir init; mariadbd rejects --initialize-insecure)' `
+            -Required 'mariadb-install-db.exe / mysql_install_db.exe' `
+            -Remediation "Restore mariadb-install-db.exe in $mariaBinHint (or pass -CheckLiveDb when targeting an external DB server)."
+    }
+    else {
+        Add-EnvCheck `
+            -Name 'MariaDB Init Tool' `
+            -Category 'database' `
+            -Status 'WARN' `
+            -Value $(if ($CheckLiveDb) { 'Not found (skipped for external -CheckLiveDb mode)' } else { 'mariadb-install-db not found (MySQL daemon will fall back to --initialize-insecure)' }) `
+            -Required 'mariadb-install-db.exe / mysql_install_db.exe' `
+            -Remediation "Verify mariadb-install-db.exe exists in $mariaBinHint if using local managed MariaDB (or set `$env:ESPO_MARIADB_BIN_DIR / `$env:ESPO_QA_TOOLS_ROOT)."
+    }
 }
 
 $robocopyCmd = Get-Command -Name 'robocopy.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1

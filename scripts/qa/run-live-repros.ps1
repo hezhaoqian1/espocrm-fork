@@ -604,7 +604,7 @@ try {
         'ReportOnly'
     }
 
-    $runnerClean = ($phpExitCode -eq 0) -and ($report.PSObject.Properties['ok'] -and [bool]$report.ok) -and ($errorCount -eq 0) -and ($totalCount -gt 0)
+    $runnerClean = ($phpExitCode -eq 0) -and ($report.PSObject.Properties['ok'] -and ($report.ok -is [bool]) -and $report.ok) -and ($errorCount -eq 0) -and ($totalCount -gt 0)
     $gatePassed = $runnerClean
     if ($gatePassed -and $ExpectAllReproduced) {
         $gatePassed = ($reproducedCount -eq $totalCount)

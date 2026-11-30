@@ -786,10 +786,15 @@ function Test-QaDbCreateDropGrants {
     )
 
     $effectiveRequiredSchemas = @(Resolve-QaRequiredDbSchemas -RequiredSchemas $RequiredSchemas)
+    $requiredPrivileges = @('SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'DROP', 'ALTER', 'INDEX')
 
     $coverage = @{}
     foreach ($schema in $effectiveRequiredSchemas) {
-        $coverage[$schema] = @{ Create = $false; Drop = $false }
+        $privMap = @{}
+        foreach ($rp in $requiredPrivileges) {
+            $privMap[$rp] = $false
+        }
+        $coverage[$schema] = $privMap
     }
 
     if ($null -eq $GrantLines) {
@@ -805,22 +810,19 @@ function Test-QaDbCreateDropGrants {
         $privSection = [regex]::Replace($m.Groups[1].Value, '\([^)]*\)', '')
         $targetSection = $m.Groups[2].Value.Trim()
 
-        $grantsCreate = $false
-        $grantsDrop = $false
+        $grantedPrivs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         foreach ($rawTok in ($privSection -split ',')) {
             $tok = ([regex]::Replace($rawTok.Trim(), '\s+', ' ')).ToUpperInvariant()
             if ($tok -eq 'ALL PRIVILEGES' -or $tok -eq 'ALL') {
-                $grantsCreate = $true
-                $grantsDrop = $true
+                foreach ($rp in $requiredPrivileges) {
+                    [void]$grantedPrivs.Add($rp)
+                }
             }
-            elseif ($tok -eq 'CREATE') {
-                $grantsCreate = $true
-            }
-            elseif ($tok -eq 'DROP') {
-                $grantsDrop = $true
+            elseif ($requiredPrivileges -contains $tok) {
+                [void]$grantedPrivs.Add($tok)
             }
         }
-        if (-not $grantsCreate -and -not $grantsDrop) { continue }
+        if ($grantedPrivs.Count -eq 0) { continue }
 
         $tm = [regex]::Match($targetSection, '^(?:`([^`]+)`|''([^'']+)''|([^\s.`'']+))\s*\.\s*(?:`([^`]+)`|''([^'']+)''|([^\s.`'']+))$')
         if (-not $tm.Success) { continue }
@@ -867,14 +869,17 @@ function Test-QaDbCreateDropGrants {
         }
 
         foreach ($ms in $matchedSchemas) {
-            if ($grantsCreate) { $coverage[$ms].Create = $true }
-            if ($grantsDrop) { $coverage[$ms].Drop = $true }
+            foreach ($gp in $grantedPrivs) {
+                $coverage[$ms][$gp] = $true
+            }
         }
     }
 
     foreach ($schema in $effectiveRequiredSchemas) {
-        if (-not $coverage[$schema].Create -or -not $coverage[$schema].Drop) {
-            return $false
+        foreach ($rp in $requiredPrivileges) {
+            if (-not $coverage[$schema][$rp]) {
+                return $false
+            }
         }
     }
 
@@ -956,7 +961,7 @@ function Test-QaDbRequirementsValues {
     if ($null -ne $GrantLines) {
         $hasCreateDropGrants = Test-QaDbCreateDropGrants -GrantLines $GrantLines -RequiredSchemas $effectiveRequiredSchemas
         if (-not $hasCreateDropGrants) {
-            $failures.Add("DB user lacks CREATE and DROP privileges covering required schema(s): $($effectiveRequiredSchemas -join ', ')")
+            $failures.Add("DB user lacks required DML/DDL privileges (ALL PRIVILEGES, or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX) covering required schema(s): $($effectiveRequiredSchemas -join ', ')")
         }
     }
 
@@ -1047,7 +1052,7 @@ function Assert-QaDbRequirements {
         -RequiredSchemas $effectiveRequiredSchemas
 
     if (-not $eval.Ok) {
-        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, InnoDB, compatible sql_mode (no ANSI_QUOTES/NO_BACKSLASH_ESCAPES), and CREATE/DROP privileges on required schema(s) ($($effectiveRequiredSchemas -join ', ')), or omit -UseExistingDb so QA scripts manage an isolated instance."
+        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, InnoDB, compatible sql_mode (no ANSI_QUOTES/NO_BACKSLASH_ESCAPES), and ALL PRIVILEGES (or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX) on required schema(s) ($($effectiveRequiredSchemas -join ', ')), or omit -UseExistingDb so QA scripts manage an isolated instance."
     }
 
     return $eval
@@ -1142,6 +1147,10 @@ function Start-QaMariaDb {
                 $initCode = $LASTEXITCODE
             }
             else {
+                $daemonLeafName = Split-Path -Leaf $Toolchain.MariaDbDaemon
+                if ($daemonLeafName -match '(?i)^mariadbd') {
+                    throw "Cannot initialize MariaDB datadir '$DataDir': mariadb-install-db.exe / mysql_install_db.exe was not found alongside '$($Toolchain.MariaDbDaemon)' (MariaDB does not support MySQL's --initialize-insecure option)."
+                }
                 New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
                 $initArgs = @('--no-defaults', '--initialize-insecure', "--datadir=$DataDir")
                 if (Test-Path -LiteralPath (Join-Path $baseDir 'share')) {

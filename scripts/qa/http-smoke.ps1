@@ -864,7 +864,8 @@ try {
             throw "install-app.php produced no JSON output (exit $installExit): $installCombined"
         }
 
-        $installedFlag = [bool](Get-QaJsonProperty -Object $installResult -Name 'installed')
+        $rawInstalledFlag = Get-QaJsonProperty -Object $installResult -Name 'installed'
+        $installedFlag = ($rawInstalledFlag -is [bool]) -and $rawInstalledFlag
         $installedAdminId = [string](Get-QaJsonProperty -Object $installResult -Name 'adminUserId')
         $installElapsedMs = [int](Get-QaJsonProperty -Object $installResult -Name 'elapsedMs')
         if ($installExit -ne 0 -or -not $installedFlag -or [string]::IsNullOrWhiteSpace($installedAdminId)) {

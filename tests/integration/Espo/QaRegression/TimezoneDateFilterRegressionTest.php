@@ -263,19 +263,21 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
      * Regression test for commit 1df6b81468 and timezone-aware afterXDays boundaries.
      *
      * Closes the entire 24-hour day +3 window across UTC, Asia/Tokyo (UTC+9), and
-     * America/New_York (EST/EDT) by seeding 5 exact local timestamps per timezone:
+     * America/New_York (EST/EDT) by seeding 6 exact local timestamps per timezone:
      *   - day +2 23:59:59
      *   - day +3 00:00:00
      *   - day +3 00:00:01
      *   - day +3 23:59:59
      *   - day +4 00:00:00
+     *   - day +4 00:00:01
      *
-     * For each timezone, afterXDays=3 must match EITHER:
-     *   - mode 'midnight-exclusive' (pre-fix 00:00:00 exclusive '>'):
-     *       [day +3 00:00:01, day +3 23:59:59, day +4 00:00:00]
-     *   - mode 'end-of-day-exclusive' (hardened 23:59:59 exclusive '>'):
-     *       [day +4 00:00:00]
-     * Never any inclusive ('>=') or intermediate/timezone-shifted subset, and all 3 timezones
+     * Directly asserts DefaultDateTimeItemTransformer::transform() emits strict GREATER_THAN ('>')
+     * with the exact UTC instant for EITHER:
+     *   - mode 'midnight-exclusive' (10.1.4 day +3 00:00:00 exclusive '>'):
+     *       [day +3 00:00:01, day +3 23:59:59, day +4 00:00:00, day +4 00:00:01]
+     *   - mode 'end-of-day-exclusive' (hardened day +3 23:59:59 exclusive '>'):
+     *       [day +4 00:00:00, day +4 00:00:01]
+     * Never any inclusive ('>=') or off-by-one/timezone-shifted subset, and all 3 timezones
      * must consistently produce the exact same detected boundary mode.
      *
      * @noinspection PhpUnhandledExceptionInspection
@@ -283,6 +285,8 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
     public function testAfterXDaysUsesExclusiveBoundaryComparison(): void
     {
         $utc = new DateTimeZone('UTC');
+        /** @var DefaultDateTimeItemTransformer $transformer */
+        $transformer = $this->getInjectableFactory()->create(DefaultDateTimeItemTransformer::class);
         $detectedModes = [];
 
         foreach (self::TARGET_TIMEZONES as $tzName) {
@@ -290,15 +294,23 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
 
             [
                 $matchedIds,
+                $transformedType,
+                $transformedValue,
+                $expectedMidnightUtc,
+                $expectedEndOfDayUtc,
                 $dayPlusTwoEndId,
                 $dayPlusThreeMidnightId,
                 $dayPlusThreeOneSecId,
                 $dayPlusThreeEndId,
                 $dayPlusFourStartId,
+                $dayPlusFourOneSecId,
             ] = $this->runWithoutMidnightRollover(
                 $tz,
-                function (DateTimeImmutable $nowLocal) use ($tzName, $utc): array {
+                function (DateTimeImmutable $nowLocal) use ($tzName, $utc, $transformer): array {
                     $tag = 'after3-' . preg_replace('/[^a-zA-Z0-9]/', '-', $tzName);
+
+                    $dayPlusThreeMidnightLocal = $nowLocal->modify('+3 day')->setTime(0, 0, 0);
+                    $dayPlusThreeEndLocal = $nowLocal->modify('+3 day')->setTime(23, 59, 59);
 
                     $dayPlusTwoEnd = $this->createTimedMeeting(
                         "$tag-day-plus-2-end",
@@ -306,7 +318,7 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
                     );
                     $dayPlusThreeMidnight = $this->createTimedMeeting(
                         "$tag-day-plus-3-midnight",
-                        $nowLocal->modify('+3 day')->setTime(0, 0, 0)->setTimezone($utc)
+                        $dayPlusThreeMidnightLocal->setTimezone($utc)
                     );
                     $dayPlusThreeOneSec = $this->createTimedMeeting(
                         "$tag-day-plus-3-000001",
@@ -314,11 +326,15 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
                     );
                     $dayPlusThreeEnd = $this->createTimedMeeting(
                         "$tag-day-plus-3-235959",
-                        $nowLocal->modify('+3 day')->setTime(23, 59, 59)->setTimezone($utc)
+                        $dayPlusThreeEndLocal->setTimezone($utc)
                     );
                     $dayPlusFourStart = $this->createTimedMeeting(
                         "$tag-day-plus-4-start",
                         $nowLocal->modify('+4 day')->setTime(0, 0, 0)->setTimezone($utc)
+                    );
+                    $dayPlusFourOneSec = $this->createTimedMeeting(
+                        "$tag-day-plus-4-000001",
+                        $nowLocal->modify('+4 day')->setTime(0, 0, 1)->setTimezone($utc)
                     );
 
                     $allCreatedIds = [
@@ -327,7 +343,19 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
                         $dayPlusThreeOneSec->getId(),
                         $dayPlusThreeEnd->getId(),
                         $dayPlusFourStart->getId(),
+                        $dayPlusFourOneSec->getId(),
                     ];
+
+                    // Verify real DefaultDateTimeItemTransformer::transform() directly so an off-by-one +
+                    // inclusive '>=' regression (day+4 00:00:00 >=) can never masquerade as end-of-day '>'.
+                    $transformed = $transformer->transform(
+                        WhereItem::createBuilder()
+                            ->setType(WhereType::AFTER_X_DAYS)
+                            ->setAttribute('dateStart')
+                            ->setValue(3)
+                            ->setData(WhereDateTimeData::create()->withTimeZone($tzName))
+                            ->build()
+                    );
 
                     $matched = $this->findMeetingIdsByWhere(
                         WhereItem::fromRaw([
@@ -351,13 +379,24 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
 
                     return [
                         $matched,
+                        $transformed->getType(),
+                        $transformed->getValue(),
+                        $dayPlusThreeMidnightLocal->setTimezone($utc)->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT),
+                        $dayPlusThreeEndLocal->setTimezone($utc)->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT),
                         $dayPlusTwoEnd->getId(),
                         $dayPlusThreeMidnight->getId(),
                         $dayPlusThreeOneSec->getId(),
                         $dayPlusThreeEnd->getId(),
                         $dayPlusFourStart->getId(),
+                        $dayPlusFourOneSec->getId(),
                     ];
                 }
+            );
+
+            $this->assertSame(
+                WhereType::GREATER_THAN,
+                $transformedType,
+                "DefaultDateTimeItemTransformer::transform(afterXDays=3) in timezone $tzName must emit strict GREATER_THAN ('>'), never '>='."
             );
 
             $sortedMatched = $matchedIds;
@@ -367,16 +406,31 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
                 $dayPlusThreeOneSecId,
                 $dayPlusThreeEndId,
                 $dayPlusFourStartId,
+                $dayPlusFourOneSecId,
             ];
             sort($midnightExclusiveSet);
 
-            $endOfDayExclusiveSet = [$dayPlusFourStartId];
+            $endOfDayExclusiveSet = [
+                $dayPlusFourStartId,
+                $dayPlusFourOneSecId,
+            ];
+            sort($endOfDayExclusiveSet);
 
-            if ($sortedMatched === $midnightExclusiveSet) {
+            if ($transformedValue === $expectedMidnightUtc) {
                 $detectedMode = 'midnight-exclusive';
+                $this->assertSame(
+                    $midnightExclusiveSet,
+                    $sortedMatched,
+                    "afterXDays=3 in timezone $tzName emitted midnight-exclusive cutoff ($expectedMidnightUtc) and must match exact DB set."
+                );
                 $expectedExcludedIds = [$dayPlusTwoEndId, $dayPlusThreeMidnightId];
-            } elseif ($sortedMatched === $endOfDayExclusiveSet) {
+            } elseif ($transformedValue === $expectedEndOfDayUtc) {
                 $detectedMode = 'end-of-day-exclusive';
+                $this->assertSame(
+                    $endOfDayExclusiveSet,
+                    $sortedMatched,
+                    "afterXDays=3 in timezone $tzName emitted end-of-day-exclusive cutoff ($expectedEndOfDayUtc) and must match exact DB set."
+                );
                 $expectedExcludedIds = [
                     $dayPlusTwoEndId,
                     $dayPlusThreeMidnightId,
@@ -385,11 +439,11 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
                 ];
             } else {
                 $this->fail(sprintf(
-                    'afterXDays=3 in timezone %s matched unexpected set %s; expected exact midnight-exclusive %s or end-of-day-exclusive %s.',
+                    'afterXDays=3 in timezone %s transformed to unexpected UTC cutoff %s; expected exact day+3 midnight (%s) or day+3 end-of-day (%s).',
                     $tzName,
-                    var_export($sortedMatched, true),
-                    var_export($midnightExclusiveSet, true),
-                    var_export($endOfDayExclusiveSet, true)
+                    var_export($transformedValue, true),
+                    $expectedMidnightUtc,
+                    $expectedEndOfDayUtc
                 ));
             }
 

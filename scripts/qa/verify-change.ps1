@@ -1852,7 +1852,7 @@ function Get-VcLiveReproRunnerState {
     }
 
     $exitCode = if ($Report.PSObject.Properties['_exitCode']) { [int]$Report._exitCode } else { 0 }
-    $okFlag = if ($Report.PSObject.Properties['ok']) { [bool]$Report.ok } else { $false }
+    $okFlag = if ($Report.PSObject.Properties['ok'] -and ($Report.ok -is [bool])) { [bool]$Report.ok } else { $false }
     $topErr = if ($Report.PSObject.Properties['error'] -and -not [string]::IsNullOrWhiteSpace([string]$Report.error)) {
         [string]$Report.error
     }

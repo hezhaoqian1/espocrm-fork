@@ -1761,12 +1761,15 @@ echo json_encode([
     'grantSelectOnly' => $run(['grants' => ["GRANT SELECT ON *.* TO 'qa'@'localhost'"]]),
     'grantCreateUser' => $run(['grants' => ["GRANT CREATE USER ON *.* TO 'qa'@'localhost'"]]),
     'grantSplitCreateDrop' => $run(['grants' => ["GRANT CREATE ON *.* TO 'qa'@'localhost'", "GRANT DROP ON *.* TO 'qa'@'localhost'"]]),
+    'grantMissingAlter' => $run(['grants' => ["GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, INDEX ON *.* TO 'qa'@'localhost'"]]),
+    'grantFullExplicit' => $run(['grants' => ["GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX ON *.* TO 'qa'@'localhost'"]]),
     'grantWildcardQa' => $run(['grants' => ["GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO 'qa'@'localhost'"]]),
     'grantOtherDb' => $run(['grants' => ["GRANT ALL PRIVILEGES ON `other_db`.* TO 'qa'@'localhost'"]]),
     'grantEmpty' => $run(['grants' => []]),
     'grantCustomCiPass' => $runCheckDetail(['grants' => ["GRANT ALL PRIVILEGES ON `custom_ci`.* TO 'ci'@'localhost'"]], ['custom_ci']),
     'grantCustomCiQaWildcardFail' => $runCheckDetail(['grants' => ["GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO 'qa'@'localhost'"]], ['custom_ci']),
-    'grantCustomProbeKeyPass' => $runCheckDetail(['requiredSchemas' => ['custom_probe_db'], 'grants' => ["GRANT CREATE, DROP ON `custom_probe_db`.* TO 'ci'@'localhost'"]]),
+    'grantCustomProbeKeyPass' => $runCheckDetail(['requiredSchemas' => ['custom_probe_db'], 'grants' => ["GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX ON `custom_probe_db`.* TO 'ci'@'localhost'"]]),
+    'grantCustomProbeKeyCreateDropOnlyFail' => $runCheckDetail(['requiredSchemas' => ['custom_probe_db'], 'grants' => ["GRANT CREATE, DROP ON `custom_probe_db`.* TO 'ci'@'localhost'"]]),
     'grantCustomProbeKeyFail' => $runCheckDetail(['requiredSchemas' => ['custom_probe_db'], 'grants' => ["GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO 'qa'@'localhost'"]]),
 ]);
 '@ | Set-Content -LiteralPath $probeDbEvalPhp -Encoding UTF8
@@ -1836,7 +1839,9 @@ echo json_encode([
                         -and ((& $getMapVal $dbRes19.goodSqlMode 'Live Database SQL Mode') -eq 'PASS')
                     $grantsOk = ((& $getMapVal $dbRes19.grantSelectOnly 'Live Database CREATE/DROP Privileges') -eq 'FAIL') `
                         -and ((& $getMapVal $dbRes19.grantCreateUser 'Live Database CREATE/DROP Privileges') -eq 'FAIL') `
-                        -and ((& $getMapVal $dbRes19.grantSplitCreateDrop 'Live Database CREATE/DROP Privileges') -eq 'PASS') `
+                        -and ((& $getMapVal $dbRes19.grantSplitCreateDrop 'Live Database CREATE/DROP Privileges') -eq 'FAIL') `
+                        -and ((& $getMapVal $dbRes19.grantMissingAlter 'Live Database CREATE/DROP Privileges') -eq 'FAIL') `
+                        -and ((& $getMapVal $dbRes19.grantFullExplicit 'Live Database CREATE/DROP Privileges') -eq 'PASS') `
                         -and ((& $getMapVal $dbRes19.grantWildcardQa 'Live Database CREATE/DROP Privileges') -eq 'PASS') `
                         -and ((& $getMapVal $dbRes19.grantOtherDb 'Live Database CREATE/DROP Privileges') -eq 'FAIL') `
                         -and ((& $getMapVal $dbRes19.grantEmpty 'Live Database CREATE/DROP Privileges') -eq 'FAIL')
@@ -1845,8 +1850,9 @@ echo json_encode([
                     $customCiQaFail = ($null -ne $dbRes19.grantCustomCiQaWildcardFail) -and ((& $getMapVal $dbRes19.grantCustomCiQaWildcardFail 'status') -eq 'FAIL') `
                         -and ((& $getMapVal $dbRes19.grantCustomCiQaWildcardFail 'remediation') -match 'custom_ci')
                     $customProbePass = ($null -ne $dbRes19.grantCustomProbeKeyPass) -and ((& $getMapVal $dbRes19.grantCustomProbeKeyPass 'status') -eq 'PASS')
+                    $customProbeCreateDropOnlyFail = ($null -ne $dbRes19.grantCustomProbeKeyCreateDropOnlyFail) -and ((& $getMapVal $dbRes19.grantCustomProbeKeyCreateDropOnlyFail 'status') -eq 'FAIL')
                     $customProbeFail = ($null -ne $dbRes19.grantCustomProbeKeyFail) -and ((& $getMapVal $dbRes19.grantCustomProbeKeyFail 'status') -eq 'FAIL')
-                    $customSchemaOk = $customCiPass -and $customCiQaFail -and $customProbePass -and $customProbeFail -and $cliDbNamesOk -and $ps1HasReqDbNames
+                    $customSchemaOk = $customCiPass -and $customCiQaFail -and $customProbePass -and $customProbeCreateDropOnlyFail -and $customProbeFail -and $cliDbNamesOk -and $ps1HasReqDbNames
                     $liveDbEvalOk = $allGoodMaria -and $allGoodMysql -and $good2PartOk -and $oldMariaFail -and $oldMysqlFail -and $latin1Fail -and $nonUtcFail -and $smallPktFail -and $noInnoFail -and $sqlModeOk -and $grantsOk -and $customSchemaOk
                     $liveDbDetail = "goodMaria=$allGoodMaria, goodMysql=$allGoodMysql, good2Part=$good2PartOk, oldMariaFail=$oldMariaFail, oldMysqlFail=$oldMysqlFail, latin1Fail=$latin1Fail, nonUtcFail=$nonUtcFail, smallPktFail=$smallPktFail, noInnoFail=$noInnoFail, sqlMode=$sqlModeOk, grants=$grantsOk, customSchema=$customSchemaOk(ciPass=$customCiPass,ciQaFail=$customCiQaFail,probePass=$customProbePass,probeFail=$customProbeFail,cliDbNames=$cliDbNamesOk,ps1ReqDbNames=$ps1HasReqDbNames)"
                 }
@@ -2225,8 +2231,18 @@ try {
         '{"installed":true,"httpProbes":[]}' | Set-Content -LiteralPath $emptyProbesSmokeJson -Encoding UTF8
         $nullProbesSmokeJson = Join-Path $t23Dir 'smoke-null-probes.json'
         '{"installed":true,"httpProbes":null}' | Set-Content -LiteralPath $nullProbesSmokeJson -Encoding UTF8
+        $strFalseInstalledSmokeJson = Join-Path $t23Dir 'smoke-str-false-installed.json'
+        '{"installed":"false","version":"10.1.4","adminUserId":"1","elapsedMs":100,"httpProbes":[{"name":"root","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true}]}' | Set-Content -LiteralPath $strFalseInstalledSmokeJson -Encoding UTF8
+        $strFalseProbeOkSmokeJson = Join-Path $t23Dir 'smoke-str-false-ok.json'
+        '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":100,"httpProbes":[{"name":"root","url":"http://127.0.0.1:8081/","statusCode":500,"expected":"200","ok":"false"}]}' | Set-Content -LiteralPath $strFalseProbeOkSmokeJson -Encoding UTF8
+        $objProbesSmokeJson = Join-Path $t23Dir 'smoke-obj-probes.json'
+        '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":100,"httpProbes":{"name":"root","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true}}' | Set-Content -LiteralPath $objProbesSmokeJson -Encoding UTF8
+        $missingProbeFieldsSmokeJson = Join-Path $t23Dir 'smoke-missing-probe-fields.json'
+        '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":100,"httpProbes":[{"ok":true}]}' | Set-Content -LiteralPath $missingProbeFieldsSmokeJson -Encoding UTF8
         $validSmokeJson = Join-Path $t23Dir 'smoke-valid.json'
         '{"installed":true,"version":"10.1.4","adminUserId":"1","elapsedMs":100,"httpProbes":[{"name":"root","url":"http://127.0.0.1:8081/","statusCode":200,"expected":"200","ok":true}]}' | Set-Content -LiteralPath $validSmokeJson -Encoding UTF8
+        $strFalseFieldsProofJson = Join-Path $t23Dir 'proof-str-false-fields.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":"false","unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":"false","outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":"false","deterministic":"false","outputExcerpt":""}}' | Set-Content -LiteralPath $strFalseFieldsProofJson -Encoding UTF8
         $partialProofEmptyJson = Join-Path $t23Dir 'partial-proof-empty.json'
         '{"verified":true,"fixShortSha":"abc1234","unfixed":{},"fixed":{}}' | Set-Content -LiteralPath $partialProofEmptyJson -Encoding UTF8
         $partialProofNullJson = Join-Path $t23Dir 'partial-proof-null.json'
@@ -2271,7 +2287,12 @@ try {
         $mdSmokeMissingProbes = Join-Path $t23Dir 'out-smoke-missing-probes.md'
         $mdSmokeEmptyProbes = Join-Path $t23Dir 'out-smoke-empty-probes.md'
         $mdSmokeNullProbes = Join-Path $t23Dir 'out-smoke-null-probes.md'
+        $mdSmokeStrFalseInst = Join-Path $t23Dir 'out-smoke-str-false-inst.md'
+        $mdSmokeStrFalseOk = Join-Path $t23Dir 'out-smoke-str-false-ok.md'
+        $mdSmokeObjProbes = Join-Path $t23Dir 'out-smoke-obj-probes.md'
+        $mdSmokeMissFields = Join-Path $t23Dir 'out-smoke-miss-fields.md'
         $mdSmokeValid = Join-Path $t23Dir 'out-smoke-valid.md'
+        $mdProofStrFalseFields = Join-Path $t23Dir 'out-proof-str-false-fields.md'
         $mdProofFail = Join-Path $t23Dir 'out-proof-fail.md'
         $mdProofCorrupt = Join-Path $t23Dir 'out-proof-corrupt.md'
         $mdProofEmptyObj = Join-Path $t23Dir 'out-proof-empty-obj.md'
@@ -2303,7 +2324,12 @@ try {
         & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $missingProbesSmokeJson -OutputPath $mdSmokeMissingProbes | Out-Null
         & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $emptyProbesSmokeJson -OutputPath $mdSmokeEmptyProbes | Out-Null
         & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $nullProbesSmokeJson -OutputPath $mdSmokeNullProbes | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $strFalseInstalledSmokeJson -OutputPath $mdSmokeStrFalseInst | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $strFalseProbeOkSmokeJson -OutputPath $mdSmokeStrFalseOk | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $objProbesSmokeJson -OutputPath $mdSmokeObjProbes | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $missingProbeFieldsSmokeJson -OutputPath $mdSmokeMissFields | Out-Null
         & $genReportPath -JunitFiles @($passXml) -InstallSmokeJson $validSmokeJson -OutputPath $mdSmokeValid | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($strFalseFieldsProofJson) -OutputPath $mdProofStrFalseFields | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($failProofJson) -OutputPath $mdProofFail | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($corruptJson) -OutputPath $mdProofCorrupt | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($emptyObjJson) -OutputPath $mdProofEmptyObj | Out-Null
@@ -2340,7 +2366,20 @@ try {
         $cSmokeEmptyProbes = ($tSmokeEmptyProbes -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeEmptyProbes -match 'httpProbes')
         $tSmokeNullProbes = Get-Content -LiteralPath $mdSmokeNullProbes -Raw
         $cSmokeNullProbes = ($tSmokeNullProbes -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeNullProbes -match 'httpProbes')
+        $tSmokeStrFalseInst = Get-Content -LiteralPath $mdSmokeStrFalseInst -Raw
+        $cSmokeStrFalseInst = ($tSmokeStrFalseInst -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeStrFalseInst -match 'Fresh Install.*\|\s*FAIL')
+        $tSmokeStrFalseOk = Get-Content -LiteralPath $mdSmokeStrFalseOk -Raw
+        $cSmokeStrFalseOk = ($tSmokeStrFalseOk -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeStrFalseOk -match 'HTTP Probe.*\|\s*FAIL')
+        $tSmokeObjProbes = Get-Content -LiteralPath $mdSmokeObjProbes -Raw
+        $cSmokeObjProbes = ($tSmokeObjProbes -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeObjProbes -match 'httpProbes')
+        $tSmokeMissFields = Get-Content -LiteralPath $mdSmokeMissFields -Raw
+        $cSmokeMissFields = ($tSmokeMissFields -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tSmokeMissFields -match 'HTTP Probe.*\|\s*FAIL')
         $cSmokeValidPass = (Get-Content -LiteralPath $mdSmokeValid -Raw) -match 'Overall Status\s*\|\s*\*\*PASS\*\*'
+        $tProofStrFalseFields = Get-Content -LiteralPath $mdProofStrFalseFields -Raw
+        $cProofStrFalseFields = ($tProofStrFalseFields -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') `
+            -and ($tProofStrFalseFields -match '\|\s*NO\s*\|') `
+            -and ($tProofStrFalseFields -match '\*\*All Passed\*\*:\s*NO') `
+            -and ($tProofStrFalseFields -match '\*\*Deterministic Across Runs\*\*:\s*NO')
         $cProofFail = (Get-Content -LiteralPath $mdProofFail -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
         $cProofCorrupt = (Get-Content -LiteralPath $mdProofCorrupt -Raw) -match 'Overall Status\s*\|\s*\*\*FAIL\*\*'
         $tProofEmptyObj = Get-Content -LiteralPath $mdProofEmptyObj -Raw
@@ -2385,15 +2424,15 @@ try {
             -and ($skipText -match 'db missing') `
             -and ($skipText -notmatch '_No failures, errors, or skipped tests\._')
 
-        $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeValidPass `
+        $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeStrFalseInst -and $cSmokeStrFalseOk -and $cSmokeObjProbes -and $cSmokeMissFields -and $cSmokeValidPass `
             -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull `
-            -and $cProofEmptyRuns -and $cProofUnfixedNoFail -and $cProofNonDet -and $cProofBadRun -and $cProofPassedNeTotal -and $cProofStrFalse -and $cProofNullExit -and $cProofAllPassedFalse `
+            -and $cProofEmptyRuns -and $cProofUnfixedNoFail -and $cProofNonDet -and $cProofBadRun -and $cProofPassedNeTotal -and $cProofStrFalse -and $cProofStrFalseFields -and $cProofNullExit -and $cProofAllPassedFalse `
             -and $cProofErrOnly -and $cProofParityMismatch -and $cProofRepeatShort -and $cProofParseErr -and $cProofAllowErrValid -and $cProofValid -and $cSkipDetail
         Add-HarnessTestResult `
             -Id 'T23-W9-4' `
             -Name 'generate-report.ps1 rejects empty suites, bad/partial/contradictory smoke/proof JSON & lists skipped details' `
             -Passed $ok `
-            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,parseErr=$cProofParseErr,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail"
+            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strFields=$cProofStrFalseFields,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,parseErr=$cProofParseErr,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail"
     }
     finally {
         Remove-Item -LiteralPath $t23Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -2455,6 +2494,8 @@ try {
         $gSelect = Test-QaDbCreateDropGrants -GrantLines @("GRANT SELECT ON *.* TO 'qa'@'localhost'")
         $gCreateUser = Test-QaDbCreateDropGrants -GrantLines @("GRANT CREATE USER ON *.* TO 'qa'@'localhost'")
         $gSplit = Test-QaDbCreateDropGrants -GrantLines @("GRANT CREATE ON *.* TO 'qa'@'localhost'", "GRANT DROP ON *.* TO 'qa'@'localhost'")
+        $gMissingUpdate = Test-QaDbCreateDropGrants -GrantLines @("GRANT SELECT, INSERT, DELETE, CREATE, DROP, ALTER, INDEX ON *.* TO 'qa'@'localhost'")
+        $gFullExplicit = Test-QaDbCreateDropGrants -GrantLines @("GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX ON *.* TO 'qa'@'localhost'")
         $gWild = Test-QaDbCreateDropGrants -GrantLines @('GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO ''qa''@''localhost''')
         $gOther = Test-QaDbCreateDropGrants -GrantLines @('GRANT ALL PRIVILEGES ON `other_db`.* TO ''qa''@''localhost''')
         $gEmpty = Test-QaDbCreateDropGrants -GrantLines @()
@@ -2465,7 +2506,7 @@ try {
             $gFallbackDefault = Test-QaDbCreateDropGrants -GrantLines @('GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO ''qa''@''localhost''') -RequiredSchemas @()
             $gCustomOk = $gCustomPass -and (-not $gCustomQaWildFail) -and $gFallbackDefault
         }
-        $grantOk = $gAll -and (-not $gSelect) -and (-not $gCreateUser) -and $gSplit -and $gWild -and (-not $gOther) -and (-not $gEmpty) -and $gCustomOk
+        $grantOk = $gAll -and (-not $gSelect) -and (-not $gCreateUser) -and (-not $gSplit) -and (-not $gMissingUpdate) -and $gFullExplicit -and $gWild -and (-not $gOther) -and (-not $gEmpty) -and $gCustomOk
     }
 
     $assertHasReqSchemasParam = $hasReqFn -and (Get-Command -Name 'Assert-QaDbRequirements' -ErrorAction Stop).Parameters.ContainsKey('RequiredSchemas')
@@ -2662,6 +2703,7 @@ Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
 `$stMixed = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = `$false; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'FIXED' }, [PSCustomObject]@{ bugId = 'BUG-2'; status = 'ERROR' }) }) -RefDescription 'TargetRef(abc)'
 `$stTopErr = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = `$false; error = 'fatal boot'; results = @() }) -RefDescription 'BaseRef(def)'
 `$stNullRes = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 1; ok = `$false; results = `$null }) -RefDescription 'BaseRef(def)'
+`$stStrFalseOk = Get-VcLiveReproRunnerState -Report ([PSCustomObject]@{ _exitCode = 0; ok = 'false'; results = @([PSCustomObject]@{ bugId = 'BUG-1'; status = 'REPRODUCED' }) }) -RefDescription 'TargetRef(str)'
 
 [PSCustomObject]@{
     failExit       = `$repFail._exitCode
@@ -2672,7 +2714,7 @@ Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue
     seenDbPwd      = (`$repFail.seenDbPwd -eq 'vc-secret-db-pwd')
     seenAdmPwd     = (`$repFail.seenAdmPwd -eq 'QaRepro123!')
     envRestored    = (`$dbAfterFail -eq 'prior-vc-db' -and `$null -eq `$admAfterFail)
-    stateExtraOk   = ([string]::IsNullOrWhiteSpace(`$stMixed.RunnerError) -and `$stMixed.HasFailureSignal -and (`$stMixed.BugErrorCount -eq 1) -and (-not [string]::IsNullOrWhiteSpace(`$stTopErr.RunnerError)) -and (`$stTopErr.RunnerError -match 'fatal boot') -and (-not [string]::IsNullOrWhiteSpace(`$stNullRes.RunnerError)) -and (`$stNullRes.ResultCount -eq 0))
+    stateExtraOk   = ([string]::IsNullOrWhiteSpace(`$stMixed.RunnerError) -and `$stMixed.HasFailureSignal -and (`$stMixed.BugErrorCount -eq 1) -and (-not [string]::IsNullOrWhiteSpace(`$stTopErr.RunnerError)) -and (`$stTopErr.RunnerError -match 'fatal boot') -and (-not [string]::IsNullOrWhiteSpace(`$stNullRes.RunnerError)) -and (`$stNullRes.ResultCount -eq 0) -and (-not [string]::IsNullOrWhiteSpace(`$stStrFalseOk.RunnerError)) -and `$stStrFalseOk.HasFailureSignal)
 } | ConvertTo-Json -Compress
 "@
             [System.IO.File]::WriteAllText($psVcRunner, $vcHelperCode, [System.Text.UTF8Encoding]::new($false))
@@ -2935,14 +2977,32 @@ try {
             -and ($null -eq $coLiveInit -or $coLiveInit.status -ne 'FAIL') `
             -and ($null -ne $coLiveConn) -and ($coLiveConn.status -eq 'FAIL')
         $emptyLiveCliStillFails = ($null -ne $emptyLiveCli) -and ($emptyLiveCli.status -eq 'FAIL')
-        $clientOnlyOk = $clientOnlyManagedFails -and $clientOnlyLiveWarns -and $emptyLiveCliStillFails
+
+        # 6. W19-4: MariaDB daemon present WITHOUT mariadb-install-db.exe MUST FAIL in managed mode (mariadbd rejects --initialize-insecure with exit 2!)
+        $mariaNoInitBinDir = Join-Path $t27Dir 'mariadb-no-init'
+        New-Item -ItemType Directory -Path $mariaNoInitBinDir -Force | Out-Null
+        if ($toolchain.MariaDbDaemon -and (Test-Path -LiteralPath $toolchain.MariaDbDaemon -PathType Leaf)) {
+            Copy-Item -LiteralPath $toolchain.MariaDbDaemon -Destination (Join-Path $mariaNoInitBinDir (Split-Path -Leaf $toolchain.MariaDbDaemon)) -Force
+            Copy-Item -LiteralPath $toolchain.MariaDbClient -Destination (Join-Path $mariaNoInitBinDir $clientLeaf) -Force
+            foreach ($dllFile2 in @(Get-ChildItem -LiteralPath $realMariaBinParent -Filter '*.dll' -File -ErrorAction SilentlyContinue)) {
+                Copy-Item -LiteralPath $dllFile2.FullName -Destination (Join-Path $mariaNoInitBinDir $dllFile2.Name) -Force
+            }
+        }
+        $rMariaNoInitManaged = & $runCheckEnvCustom @('-MariaDbBinDir', $mariaNoInitBinDir)
+        $rMariaNoInitLive = & $runCheckEnvCustom @('-MariaDbBinDir', $mariaNoInitBinDir, '-CheckLiveDb', '-DbPort', '65431')
+        $mniInitManaged = & $getCheck27 $rMariaNoInitManaged.Obj 'MariaDB Init Tool'
+        $mniInitLive = & $getCheck27 $rMariaNoInitLive.Obj 'MariaDB Init Tool'
+        $mariaNoInitManagedFails = ($rMariaNoInitManaged.ExitCode -ne 0) -and ($null -ne $mniInitManaged) -and ($mniInitManaged.status -eq 'FAIL')
+        $mariaNoInitLiveNotFail = ($null -ne $mniInitLive) -and ($mniInitLive.status -eq 'WARN')
+
+        $clientOnlyOk = $clientOnlyManagedFails -and $clientOnlyLiveWarns -and $emptyLiveCliStillFails -and $mariaNoInitManagedFails -and $mariaNoInitLiveNotFail
 
         $ok = $composer1Fails -and $composerBrokenFails -and $composerEmptyFails -and $composerWarnV2Passes -and $dbBinEvalOk -and $dbCliEvalOk -and $clientVerProbed -and $startDbUsesReq -and $clientOnlyOk
         Add-HarnessTestResult `
             -Id 'T27-W10-1' `
-            -Name 'check-env.ps1 validates Composer 2.x / MariaDB>=10.6 / client --version, client-only -CheckLiveDb WARN & Start-QaMariaDb Assert-QaDbRequirements' `
+            -Name 'check-env.ps1 validates Composer 2.x / MariaDB>=10.6 / client --version / MariaDB init tool, client-only -CheckLiveDb WARN & Start-QaMariaDb Assert-QaDbRequirements' `
             -Passed $ok `
-            -Detail "comp(1xFail=$composer1Fails,brokenFail=$composerBrokenFails,emptyFail=$composerEmptyFails,warnV2Pass=$composerWarnV2Passes), dbBin($dbBinDetail), dbCli=$dbCliEvalOk, clientProbe=$clientVerProbed, startDbReq=$startDbUsesReq, clientOnly(managedFail=$clientOnlyManagedFails,liveWarn=$clientOnlyLiveWarns,emptyCliFail=$emptyLiveCliStillFails)"
+            -Detail "comp(1xFail=$composer1Fails,brokenFail=$composerBrokenFails,emptyFail=$composerEmptyFails,warnV2Pass=$composerWarnV2Passes), dbBin($dbBinDetail), dbCli=$dbCliEvalOk, clientProbe=$clientVerProbed, startDbReq=$startDbUsesReq, clientOnly(managedFail=$clientOnlyManagedFails,liveWarn=$clientOnlyLiveWarns,emptyCliFail=$emptyLiveCliStillFails,mariaNoInitFail=$mariaNoInitManagedFails,mariaNoInitLiveOk=$mariaNoInitLiveNotFail)"
     }
     finally {
         Remove-Item -LiteralPath $t27Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -4551,6 +4611,53 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T35-W18-1' -Name 'check-env.php validates PHP temp directories (sys_temp_dir / upload_tmp_dir)' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T36 (W19-2,5,7): check-env.php enforces allow_url_fopen=On, verify-live-bugs.php sweeps AuthLogRecord/WebhookEventQueueItem/CampaignLogRecord & verify-repro.ps1 never mutates repo tests/integration/config.php
+# ---------------------------------------------------------------------------
+try {
+    $checkEnvPhp36 = Join-Path $PSScriptRoot 'check-env.php'
+    $prevNative36 = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $rawFopenOff = (@(& $toolchain.PhpBin -d 'allow_url_fopen=0' $checkEnvPhp36 --json 2>&1) -join "`n").Trim()
+        $codeFopenOff = $LASTEXITCODE
+        $objFopenOff = $rawFopenOff.Substring($rawFopenOff.IndexOf('{')) | ConvertFrom-Json
+        $chkFopenOff = @($objFopenOff.checks | Where-Object { $_.name -eq 'PHP allow_url_fopen' }) | Select-Object -First 1
+        $fopenOffFails = ($codeFopenOff -ne 0) -and ($null -ne $chkFopenOff) -and ($chkFopenOff.status -eq 'FAIL')
+
+        $rawFopenOn = (@(& $toolchain.PhpBin -d 'allow_url_fopen=1' $checkEnvPhp36 --json 2>&1) -join "`n").Trim()
+        $codeFopenOn = $LASTEXITCODE
+        $objFopenOn = $rawFopenOn.Substring($rawFopenOn.IndexOf('{')) | ConvertFrom-Json
+        $chkFopenOn = @($objFopenOn.checks | Where-Object { $_.name -eq 'PHP allow_url_fopen' }) | Select-Object -First 1
+        $fopenOnPasses = ($codeFopenOn -eq 0) -and ($null -ne $chkFopenOn) -and ($chkFopenOn.status -eq 'PASS')
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNative36
+    }
+
+    # W19-2: verify-live-bugs.php sweeps AuthLogRecord (physically), WebhookEventQueueItem & CampaignLogRecord
+    $vlbSrc36 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'repros\verify-live-bugs.php') -Raw -Encoding UTF8
+    $sweepFnBody36 = if ($vlbSrc36 -match 'function reproSweepableDomainEntityTypes\([^)]*\): array\s*\{([^}]+)\}') { $Matches[1] } else { '' }
+    $sweepHasAuthLog = $sweepFnBody36 -match 'AuthLogRecord::ENTITY_TYPE'
+    $sweepHasWhEvent = $sweepFnBody36 -match 'WebhookEventQueueItem::ENTITY_TYPE'
+    $sweepHasCampLog = $sweepFnBody36 -match 'CampaignLogRecord::ENTITY_TYPE'
+    $sweepPhysAuthLog = $vlbSrc36 -match 'AuthLogRecord::ENTITY_TYPE[\s\S]{0,600}\$deleteByAttr\(\$entityType,\s*''id'',\s*\$newIds\)'
+
+    # W19-7: verify-repro.ps1 must never touch or delete repo-root tests/integration/config.php (uses per-run TEST_CONFIG_PATH)
+    $vrSrc36 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
+    $vrNoSharedCfgMutation = ($vrSrc36 -notmatch 'integrationConfigPath') -and ($vrSrc36 -match '\$env:TEST_CONFIG_PATH\s*=')
+
+    $ok36 = $fopenOffFails -and $fopenOnPasses -and $sweepHasAuthLog -and $sweepHasWhEvent -and $sweepHasCampLog -and $sweepPhysAuthLog -and $vrNoSharedCfgMutation
+    Add-HarnessTestResult `
+        -Id 'T36-W19-1' `
+        -Name 'check-env allow_url_fopen=On, verify-live-bugs AuthLogRecord/WebhookEvent/CampaignLog sweep & verify-repro zero shared config.php mutation' `
+        -Passed $ok36 `
+        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(authLog=$sweepHasAuthLog,physAuthLog=$sweepPhysAuthLog,whEvent=$sweepHasWhEvent,campLog=$sweepHasCampLog), vrNoSharedCfg=$vrNoSharedCfgMutation"
+}
+catch {
+    Add-HarnessTestResult -Id 'T36-W19-1' -Name 'Wave-19 allow_url_fopen, sweep tables & verify-repro config.php guard' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
