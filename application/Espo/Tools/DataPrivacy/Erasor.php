@@ -37,13 +37,20 @@ use Espo\Core\FieldProcessing\EmailAddress\AccessChecker as EmailAddressAccessCh
 use Espo\Core\FieldProcessing\PhoneNumber\AccessChecker as PhoneNumberAccessChecker;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\ServiceContainer as RecordServiceContainer;
+use Espo\Core\Utils\SystemUser;
 
 use Espo\Core\Di;
+use Espo\Entities\AppLogRecord;
 use Espo\Entities\Attachment;
+use Espo\Entities\Email;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\PhoneNumber;
+use Espo\Entities\User;
+use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Traversable;
 
 class Erasor implements
@@ -70,6 +77,13 @@ class Erasor implements
         private PhoneNumberAccessChecker $phoneNumberAccessChecker,
     ) {}
 
+    /** @var string[] */
+    private const array EMAIL_IMMUTABLE_ALLOWED_FIELD_LIST = [
+        Field::PARENT,
+        Field::TEAMS,
+        Field::ASSIGNED_USER,
+    ];
+
     /**
      * @param string[] $fieldList
      * @throws Forbidden
@@ -84,7 +98,12 @@ class Erasor implements
         if (
             in_array(
                 $entityType,
-                [\Espo\Entities\Integration::ENTITY_TYPE, \Espo\Entities\ExternalAccount::ENTITY_TYPE],
+                [
+                    \Espo\Entities\Integration::ENTITY_TYPE,
+                    \Espo\Entities\ExternalAccount::ENTITY_TYPE,
+                    Attachment::ENTITY_TYPE,
+                    AppLogRecord::ENTITY_TYPE,
+                ],
                 true
             ) ||
             $this->metadata->get(['entityAcl', $entityType, 'systemWriteForbidden'])
@@ -92,8 +111,47 @@ class Erasor implements
             throw new Forbidden("Cannot erase '$entityType' entity.");
         }
 
+        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
+
+        foreach ($fieldList as $field) {
+            if (!is_string($field)) {
+                throw new Forbidden("Invalid field name.");
+            }
+
+            if (in_array($field, $forbiddenFieldList, true)) {
+                throw new Forbidden("Field '$field' is forbidden to edit.");
+            }
+        }
+
         $service = $this->recordServiceContainer->get($entityType);
 
+        if ($entityType === Email::ENTITY_TYPE) {
+            $this->entityManager->getTransactionManager()->run(
+                function () use ($entityType, $id, $fieldList, $service): void {
+                    $lockedEmail = $this->lockEmailForErase($id);
+
+                    $entity = $this->loadAndCheckEntity($entityType, $id);
+
+                    $this->assertLockedEmailErasable($lockedEmail, $fieldList);
+
+                    $this->eraseEntity($entity, $entityType, $fieldList, $service);
+                }
+            );
+
+            return;
+        }
+
+        $entity = $this->loadAndCheckEntity($entityType, $id);
+
+        $this->eraseEntity($entity, $entityType, $fieldList, $service);
+    }
+
+    /**
+     * @throws Forbidden
+     * @throws NotFound
+     */
+    private function loadAndCheckEntity(string $entityType, string $id): Entity
+    {
         $entity = $this->entityManager->getEntityById($entityType, $id);
 
         if (!$entity || $entity->isNew() || $entity->getId() !== $id) {
@@ -104,17 +162,105 @@ class Erasor implements
             throw new Forbidden("No edit access.");
         }
 
-        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
+        return $entity;
+    }
 
-        foreach ($fieldList as $field) {
-            if (in_array($field, $forbiddenFieldList)) {
-                throw new Forbidden("Field '$field' is forbidden to edit.");
-            }
+    /**
+     * @throws NotFound
+     */
+    private function lockEmailForErase(string $id): Email
+    {
+        $lockedEmail = $this->entityManager
+            ->getRDBRepositoryByClass(Email::class)
+            ->select([
+                Attribute::ID,
+                'status',
+                'createdById',
+            ])
+            ->forUpdate()
+            ->where([
+                Attribute::ID => $id,
+                Attribute::DELETED => false,
+            ])
+            ->findOne();
+
+        if (!$lockedEmail || $lockedEmail->getId() !== $id) {
+            throw new NotFound();
         }
 
+        return $lockedEmail;
+    }
+
+    /**
+     * @param string[] $fieldList
+     * @throws Forbidden
+     */
+    private function assertLockedEmailErasable(Email $lockedEmail, array $fieldList): void
+    {
+        $persistedStatus = $lockedEmail->getStatus();
+
+        if ($persistedStatus === Email::STATUS_SENDING) {
+            throw new Forbidden("Cannot erase an email while sending.");
+        }
+
+        $isAdminOrSystem = $this->acl->checkAdmin() || $this->user->isSystem();
+
+        if ($isAdminOrSystem) {
+            return;
+        }
+
+        $isImmutable =
+            $persistedStatus === Email::STATUS_SENT ||
+            (
+                $persistedStatus === Email::STATUS_ARCHIVED &&
+                !$this->isEmailManuallyArchived($lockedEmail, $persistedStatus)
+            );
+
+        if (!$isImmutable) {
+            return;
+        }
+
+        foreach ($fieldList as $field) {
+            if (!in_array($field, self::EMAIL_IMMUTABLE_ALLOWED_FIELD_LIST, true)) {
+                throw new Forbidden("Cannot erase field '$field' of a non-editable email.");
+            }
+        }
+    }
+
+    private function isEmailManuallyArchived(Email $email, ?string $status): bool
+    {
+        if ($status !== Email::STATUS_ARCHIVED) {
+            return false;
+        }
+
+        $userId = $email->getCreatedBy()?->getId();
+
+        if (!$userId) {
+            return false;
+        }
+
+        $user = $this->entityManager
+            ->getRDBRepositoryByClass(User::class)
+            ->getById($userId);
+
+        if (!$user) {
+            return true;
+        }
+
+        return $user->getUserName() !== SystemUser::NAME;
+    }
+
+    /**
+     * @param string[] $fieldList
+     * @param \Espo\Core\Record\Service<Entity> $service
+     * @throws Forbidden
+     */
+    private function eraseEntity(Entity $entity, string $entityType, array $fieldList, \Espo\Core\Record\Service $service): void
+    {
         $service->loadAdditionalFields($entity);
 
         $fieldUtil = $this->fieldUtil;
+        $isAdminOrSystem = $this->acl->checkAdmin() || $this->user->isSystem();
 
         foreach ($fieldList as $field) {
             $type = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'type']);
@@ -170,18 +316,84 @@ class Erasor implements
             if ($type === FieldType::FILE || $type === FieldType::IMAGE) {
                 $attachmentId = $entity->get($field . 'Id');
 
-                if ($attachmentId) {
+                if (is_string($attachmentId) && $attachmentId !== '') {
                     $attachment = $this->entityManager->getEntityById(Attachment::ENTITY_TYPE, $attachmentId);
 
-                    if ($attachment) {
+                    if ($attachment instanceof Attachment && !$attachment->isBeingUploaded()) {
                         $this->entityManager->removeEntity($attachment);
                     }
                 }
             } else if ($type === FieldType::ATTACHMENT_MULTIPLE) {
-                $attachmentList = $entity->get($field);
+                if ($entityType === Email::ENTITY_TYPE && $field === 'attachments') {
+                    // Explicit direct-column SELECT prevents LEFT JOIN user X-lock amplification.
+                    $lockedAttachments = $this->entityManager
+                        ->getRDBRepositoryByClass(Attachment::class)
+                        ->select([
+                            Attribute::ID,
+                            'name',
+                            'type',
+                            'size',
+                            'parentType',
+                            'parentId',
+                            'relatedType',
+                            'relatedId',
+                            'sourceId',
+                            'field',
+                            'isBeingUploaded',
+                            'role',
+                            'storage',
+                            'storageFilePath',
+                            'global',
+                            'createdById',
+                            'createdAt',
+                            'modifiedAt',
+                            Attribute::DELETED,
+                        ])
+                        ->forUpdate()
+                        ->where([
+                            Attribute::DELETED => false,
+                            'parentType' => Email::ENTITY_TYPE,
+                            'parentId' => $entity->getId(),
+                            'OR' => [
+                                ['field' => null],
+                                ['field' => 'attachments'],
+                            ],
+                        ])
+                        ->order(Attribute::ID, 'ASC')
+                        ->find();
 
-                foreach ($attachmentList as $attachment) {
-                    $this->entityManager->removeEntity($attachment);
+                    foreach ($lockedAttachments as $attachment) {
+                        if ($attachment->isBeingUploaded()) {
+                            throw new Forbidden("Attachment is still being uploaded.");
+                        }
+
+                        $attRole = $attachment->getRole();
+
+                        if ($attRole === Attachment::ROLE_INLINE_ATTACHMENT && !$isAdminOrSystem) {
+                            throw new Forbidden("Cannot erase a bound inline attachment.");
+                        }
+
+                        if (
+                            $attRole !== null &&
+                            $attRole !== '' &&
+                            $attRole !== Attachment::ROLE_ATTACHMENT &&
+                            (!$isAdminOrSystem || $attRole !== Attachment::ROLE_INLINE_ATTACHMENT)
+                        ) {
+                            throw new Forbidden("Attachment role is not allowed for Email.attachments.");
+                        }
+                    }
+
+                    foreach ($lockedAttachments as $attachment) {
+                        $this->entityManager->removeEntity($attachment);
+                    }
+                } else {
+                    $attachmentList = $entity->get($field);
+
+                    foreach ($attachmentList as $attachment) {
+                        if ($attachment instanceof Attachment && !$attachment->isBeingUploaded()) {
+                            $this->entityManager->removeEntity($attachment);
+                        }
+                    }
                 }
             }
 
@@ -197,6 +409,12 @@ class Erasor implements
             }
         }
 
-        $this->entityManager->saveEntity($entity);
+        $saveOptions = [];
+
+        if ($entityType === Email::ENTITY_TYPE && !$this->user->isSystem()) {
+            $saveOptions[SaveOption::MODIFIED_BY_ID] = $this->user->getId();
+        }
+
+        $this->entityManager->saveEntity($entity, $saveOptions);
     }
 }

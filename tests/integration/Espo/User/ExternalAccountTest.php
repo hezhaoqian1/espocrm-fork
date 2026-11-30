@@ -53,7 +53,11 @@ class ExternalAccountTest extends BaseTestCase
     public function testBug49ExternalAccountCrossUserOverwriteTokenTheftRecordBypassAndSuperAdminProtection(): void
     {
         $metadata = $this->getMetadata();
-        $metadata->set('integrations', 'Google', ['allowUserAccounts' => true]);
+        $metadata->set('integrations', 'Google', [
+            'allowUserAccounts' => true,
+            'authMethod' => 'OAuth2',
+            'clientClassName' => \Espo\Core\ExternalAccount\Clients\Google::class,
+        ]);
         $metadata->save();
 
         $em = $this->getEntityManager();
@@ -630,7 +634,11 @@ class ExternalAccountTest extends BaseTestCase
         //    SQLSTATE[23000] 1062 Duplicate entry permanent lockout.
         $this->authenticate(null);
         $metadata = $this->getMetadata();
-        $metadata->set('integrations', 'Google', ['allowUserAccounts' => true]);
+        $metadata->set('integrations', 'Google', [
+            'allowUserAccounts' => true,
+            'authMethod' => 'OAuth2',
+            'clientClassName' => \Espo\Core\ExternalAccount\Clients\Google::class,
+        ]);
         $metadata->save();
 
         $em = $this->getEntityManager();
@@ -686,5 +694,124 @@ class ExternalAccountTest extends BaseTestCase
             ->update($freshEaId, (object) ['enabled' => true]);
         $this->assertSame($freshEaId, $retryMap->id ?? null);
         $this->assertTrue((bool) ($retryMap->enabled ?? false));
+    }
+
+    public function testB1hControlRefreshTokenAttemptsRespectsDisabledStateAndFreshTokens(): void
+    {
+        $em = $this->getEntityManager();
+
+        $metadata = $this->getMetadata();
+        $metadata->set('integrations', 'Google', [
+            'allowUserAccounts' => true,
+            'authMethod' => 'OAuth2',
+            'clientClassName' => \Espo\Core\ExternalAccount\Clients\Google::class,
+        ]);
+        $metadata->save();
+
+        $googleInt = $em->getRDBRepositoryByClass(Integration::class)->getById('Google');
+        $googleInt->set([
+            'id' => 'Google',
+            'enabled' => true,
+            'clientId' => 'b1h-client-id',
+            'clientSecret' => 'b1h-client-secret',
+        ]);
+        $em->saveEntity($googleInt);
+
+        $user = $this->createUser([
+            'userName' => 'ea_b1h_refresh_user',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => ['ExternalAccount' => true],
+        ]);
+        $eaId = 'Google__' . $user->getId();
+
+        $ea = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+        $ea->set([
+            'enabled' => true,
+            'data' => (object) [
+                'accessToken' => 'old-access-token',
+                'refreshToken' => 'old-refresh-token',
+                'tokenType' => 'Bearer',
+                'expiresAt' => gmdate('Y-m-d H:i:s', time() - 86400 * 5),
+                'refreshTokenAttempts' => 25,
+            ],
+        ]);
+        $em->saveEntity($ea);
+
+        $clientManager = $this->getInjectableFactory()->create(\Espo\Core\ExternalAccount\ClientManager::class);
+        $client = $clientManager->create('Google', $user->getId());
+        $this->assertNotNull($client);
+
+        // 1. Simulate concurrent OAuth reconnect writing brand-new tokens & clearing refreshTokenAttempts in DB
+        //    while $client still holds the stale old-access-token / old-refresh-token.
+        $reconnected = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+        $reconnected->set([
+            'enabled' => true,
+            'data' => (object) [
+                'accessToken' => 'fresh-access-token',
+                'refreshToken' => 'fresh-refresh-token',
+                'tokenType' => 'Bearer',
+                'expiresAt' => gmdate('Y-m-d H:i:s', time() + 3600),
+                'refreshTokenAttempts' => null,
+            ],
+        ]);
+        $em->saveEntity($reconnected);
+
+        $clientManager->controlRefreshTokenAttempts($client);
+
+        $afterReconnectCheck = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+        $this->assertTrue($afterReconnectCheck->isEnabled(), 'B1h-F4: Stale client must not disable freshly reconnected ExternalAccount.');
+        $this->assertSame('fresh-access-token', $afterReconnectCheck->getAccessToken());
+        $this->assertSame(
+            0,
+            $afterReconnectCheck->getRefreshTokenAttempts(),
+            'B1h-F4: Stale client failing on old refreshToken must not increment refreshTokenAttempts on brand-new token.'
+        );
+
+        // 2. Already-disabled account must NOT have data mutated or receive spurious disable Notification.
+        $disabledEa = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+        $disabledEa->setIsEnabled(false);
+        $disabledEa->unsetData();
+        $em->saveEntity($disabledEa);
+
+        $notifCountBefore = $em->getRDBRepository(\Espo\Entities\Notification::ENTITY_TYPE)
+            ->where(['userId' => $user->getId()])
+            ->count();
+
+        $clientManager->controlRefreshTokenAttempts($client);
+
+        $notifCountAfter = $em->getRDBRepository(\Espo\Entities\Notification::ENTITY_TYPE)
+            ->where(['userId' => $user->getId()])
+            ->count();
+        $this->assertSame(
+            $notifCountBefore,
+            $notifCountAfter,
+            'B1h-F4: Disabled ExternalAccount must not emit spurious disable notifications.'
+        );
+        $afterDisabledCheck = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+        $this->assertSame(
+            0,
+            $afterDisabledCheck->getRefreshTokenAttempts(),
+            'B1h-F4: Disabled ExternalAccount must not have refreshTokenAttempts written into data.'
+        );
+
+        // 3. Positive control: an enabled account still on the same expired token past limit IS disabled.
+        $expiredAgain = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+        $expiredAgain->set([
+            'enabled' => true,
+            'data' => (object) [
+                'accessToken' => 'old-access-token',
+                'refreshToken' => 'old-refresh-token',
+                'tokenType' => 'Bearer',
+                'expiresAt' => gmdate('Y-m-d H:i:s', time() - 86400 * 5),
+                'refreshTokenAttempts' => 25,
+            ],
+        ]);
+        $em->saveEntity($expiredAgain);
+
+        $clientManager->controlRefreshTokenAttempts($client);
+        $afterDisable = $em->getRDBRepositoryByClass(ExternalAccount::class)->getById($eaId);
+        $this->assertFalse($afterDisable->isEnabled(), 'B1h-F4 positive control: enabled expired token past limit must be disabled.');
+        $this->assertNull($afterDisable->getAccessToken());
     }
 }

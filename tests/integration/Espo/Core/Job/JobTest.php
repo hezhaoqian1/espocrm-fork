@@ -4253,4 +4253,354 @@ class JobTest extends BaseTestCase
             'B1g: Admin must remain able to unlink a bound Inline Attachment via PATCH attachmentsIds=[].'
         );
     }
+
+    public function testB1hDataPrivacyErasorEnforcesEmailImmutabilityAndBlocksAttachment(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser([
+            'userName' => 'b1h_dp_email_user',
+            'emailAddress' => 'b1h-dp@example.test',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                'Email' => [
+                    'create' => Table::LEVEL_YES,
+                    'read' => Table::LEVEL_ALL,
+                    'edit' => Table::LEVEL_ALL,
+                    'delete' => Table::LEVEL_ALL,
+                ],
+                'Attachment' => [
+                    'create' => Table::LEVEL_YES,
+                    'read' => Table::LEVEL_ALL,
+                    'edit' => Table::LEVEL_ALL,
+                    'delete' => Table::LEVEL_ALL,
+                ],
+            ],
+            'dataPrivacyPermission' => Table::LEVEL_YES,
+        ]);
+
+        $sentEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'B1h Sent Immutable',
+            'status' => Email::STATUS_SENT,
+            'body' => 'Immutable Sent Body',
+            'from' => 'b1h-dp@example.test',
+            'to' => 'dest@example.test',
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+        $sentAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'sent-doc.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $sentEmail->getId(),
+            'isBeingUploaded' => false,
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $sendingEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'B1h Sending In-Flight',
+            'status' => Email::STATUS_SENDING,
+            'body' => 'In-Flight Body',
+            'from' => 'b1h-dp@example.test',
+            'to' => 'dest@example.test',
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+        $sendingAtt = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'sending-doc.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $sendingEmail->getId(),
+            'isBeingUploaded' => false,
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $importedEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'B1h System Archived',
+            'status' => Email::STATUS_ARCHIVED,
+            'body' => 'Imported Archived Body',
+            'from' => 'external@example.test',
+            'to' => 'b1h-dp@example.test',
+        ], [SaveOption::CREATED_BY_ID => 'system']);
+
+        $draftEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'B1h Editable Draft',
+            'status' => Email::STATUS_DRAFT,
+            'body' => 'Draft Body To Erase',
+            'from' => 'b1h-dp@example.test',
+            'to' => 'dest@example.test',
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $this->authenticate('b1h_dp_email_user', password: '1');
+        $erasor = $this->getInjectableFactory()->create(\Espo\Tools\DataPrivacy\Erasor::class);
+
+        foreach ([
+            ['Sent', $sentEmail->getId(), ['body', 'attachments']],
+            ['Sending', $sendingEmail->getId(), ['body', 'attachments']],
+            ['Imported Archived', $importedEmail->getId(), ['body']],
+        ] as [$label, $emailId, $fields]) {
+            $blocked = false;
+            try {
+                $erasor->erase(Email::ENTITY_TYPE, $emailId, $fields);
+            } catch (Forbidden) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "B1h-F3: Non-admin DataPrivacy\\Erasor must throw Forbidden on {$label} email content/attachments."
+            );
+        }
+
+        // Direct Attachment erase must also throw Forbidden.
+        $attEraseBlocked = false;
+        try {
+            $erasor->erase(Attachment::ENTITY_TYPE, $sentAtt->getId(), ['name']);
+        } catch (Forbidden) {
+            $attEraseBlocked = true;
+        }
+        $this->assertTrue($attEraseBlocked, 'B1h-F3: DataPrivacy\\Erasor must reject direct Attachment erasure.');
+
+        // Direct AppLogRecord erase must also throw Forbidden (QA 12:12 MEDIUM-1).
+        $logEraseBlocked = false;
+        try {
+            $erasor->erase(\Espo\Entities\AppLogRecord::ENTITY_TYPE, 'anylogid000000001', ['message']);
+        } catch (Forbidden) {
+            $logEraseBlocked = true;
+        }
+        $this->assertTrue($logEraseBlocked, 'B1h-F3: DataPrivacy\\Erasor must reject AppLogRecord erasure.');
+
+        // Verify zero mutation / deletion occurred on protected emails and attachments.
+        $this->authenticate(null);
+        $emCheck = $this->getEntityManager();
+        $this->assertSame('Immutable Sent Body', $emCheck->getEntityById(Email::ENTITY_TYPE, $sentEmail->getId())->getBody());
+        $this->assertNotNull($emCheck->getEntityById(Attachment::ENTITY_TYPE, $sentAtt->getId()));
+        $this->assertSame('In-Flight Body', $emCheck->getEntityById(Email::ENTITY_TYPE, $sendingEmail->getId())->getBody());
+        $this->assertNotNull($emCheck->getEntityById(Attachment::ENTITY_TYPE, $sendingAtt->getId()));
+        $this->assertSame('Imported Archived Body', $emCheck->getEntityById(Email::ENTITY_TYPE, $importedEmail->getId())->getBody());
+
+        // Non-string elements in $fieldList must throw Forbidden cleanly (never fatal Error 500 on string interpolation).
+        $nonStringBlocked = false;
+        try {
+            /** @phpstan-ignore argument.type */
+            $erasor->erase(Email::ENTITY_TYPE, $draftEmail->getId(), [(object) ['bad' => 1]]);
+        } catch (Forbidden) {
+            $nonStringBlocked = true;
+        }
+        $this->assertTrue($nonStringBlocked, 'B1h-R2: Non-string fieldList element must throw Forbidden cleanly.');
+
+        // Non-admin erasing Email.attachments when a bound Inline Attachment is present must throw Forbidden
+        // and leave BOTH the inline attachment AND sibling normal attachment intact (atomic transaction).
+        $this->authenticate(null);
+        $emSeed = $this->getEntityManager();
+        $draftNormalAtt = $emSeed->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'draft-normal.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $draftEmail->getId(),
+            'isBeingUploaded' => false,
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+        $draftInlineAtt = $emSeed->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'draft-inline.png',
+            'type' => 'image/png',
+            'role' => Attachment::ROLE_INLINE_ATTACHMENT,
+            'parentType' => Email::ENTITY_TYPE,
+            'parentId' => $draftEmail->getId(),
+            'isBeingUploaded' => false,
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $this->authenticate('b1h_dp_email_user', password: '1');
+        $inlineEraseBlocked = false;
+        try {
+            $this->getInjectableFactory()->create(\Espo\Tools\DataPrivacy\Erasor::class)
+                ->erase(Email::ENTITY_TYPE, $draftEmail->getId(), ['attachments']);
+        } catch (Forbidden) {
+            $inlineEraseBlocked = true;
+        }
+        $this->assertTrue($inlineEraseBlocked, 'B1h-R2: Non-admin DataPrivacy\\Erasor must not delete bound Inline Attachment on Draft.');
+        $this->assertNotNull($this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $draftInlineAtt->getId()));
+        $this->assertNotNull($this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $draftNormalAtt->getId()));
+
+        // Positive control: non-admin CAN still erase body on their own Draft email.
+        $this->getInjectableFactory()->create(\Espo\Tools\DataPrivacy\Erasor::class)
+            ->erase(Email::ENTITY_TYPE, $draftEmail->getId(), ['body']);
+        $this->assertNull($this->getEntityManager()->getEntityById(Email::ENTITY_TYPE, $draftEmail->getId())->getBody());
+    }
+
+    public function testB1hEmailUpdateAndCreateSurviveConcurrentDeleteBeforePostSendRefresh(): void
+    {
+        $em = $this->getEntityManager();
+
+        $user = $this->createUser([
+            'userName' => 'b1h_email_refresh_user',
+            'emailAddress' => 'b1h-refresh@example.test',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                'Email' => [
+                    'create' => Table::LEVEL_YES,
+                    'read' => Table::LEVEL_ALL,
+                    'edit' => Table::LEVEL_ALL,
+                    'delete' => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->setConfigParams([
+            'outboundEmailIsShared' => true,
+            'outboundEmailFromAddress' => 'b1h-refresh@example.test',
+            'smtpServer' => 'localhost',
+            'smtpPort' => 25,
+        ]);
+
+        // 1. Services\Email::update() when the email is concurrently deleted right after commit
+        //    (before AfterUpdate deferred send runs) must NOT crash with RuntimeException in refreshEntity().
+        $mockNeverSend = $this->createMock(SendService::class);
+        $mockNeverSend->expects($this->never())->method('send');
+
+        $this->auth('b1h_email_refresh_user', password: '1');
+        $this->reCreateApplication(
+            binding: $this->prepareBinding(
+                static function (\Espo\Core\Binding\Binder $binder) use ($mockNeverSend): void {
+                    $binder->bindInstance(SendService::class, $mockNeverSend);
+                }
+            )
+        );
+
+        $em = $this->getEntityManager();
+        $draft = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'B1h Concurrent Delete Update',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'b1h-refresh@example.test',
+            'to' => 'dest@example.test',
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        // Register a post-commit hook ahead of Services\Email::update() by using an outer tx where
+        // the row is soft-deleted right before outer commit so AfterUpdate's callback finds !fresh.
+        // Also verify standalone update() when AfterUpdate's callback runs after a concurrent delete.
+        $emailService = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(Email::ENTITY_TYPE);
+
+        $crashedOnUpdate = false;
+        try {
+            $em->getTransactionManager()->run(static function () use ($em, $emailService, $draft): void {
+                $em->getTransactionManager()->addAfterCommitCallback(static function () use ($em, $draft): void {
+                    // Simulate concurrent delete before deferred send runs.
+                    $em->getQueryExecutor()->execute(
+                        $em->getQueryBuilder()
+                            ->update()
+                            ->in(Email::ENTITY_TYPE)
+                            ->set(['deleted' => true])
+                            ->where(['id' => $draft->getId()])
+                            ->build()
+                    );
+                });
+
+                $emailService->update($draft->getId(), (object) ['status' => Email::STATUS_SENDING], UpdateParams::create());
+            });
+        } catch (\RuntimeException) {
+            $crashedOnUpdate = true;
+        }
+
+        // Now test standalone (non-nested) update() where a concurrent delete happens right before refreshEntity().
+        $draft2 = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'B1h Standalone Concurrent Delete',
+            'status' => Email::STATUS_DRAFT,
+            'from' => 'b1h-refresh@example.test',
+            'to' => 'dest@example.test',
+        ], [SaveOption::CREATED_BY_ID => $user->getId()]);
+
+        $mockDeleteDuringSend = $this->createMock(SendService::class);
+        $mockDeleteDuringSend->expects($this->once())
+            ->method('send')
+            ->willReturnCallback(function (Email $sentEmail): void {
+                $emInner = $this->getEntityManager();
+                $emInner->getQueryExecutor()->execute(
+                    $emInner->getQueryBuilder()
+                        ->update()
+                        ->in(Email::ENTITY_TYPE)
+                        ->set(['deleted' => true])
+                        ->where(['id' => $sentEmail->getId()])
+                        ->build()
+                );
+            });
+
+        $this->auth('b1h_email_refresh_user', password: '1');
+        $this->reCreateApplication(
+            binding: $this->prepareBinding(
+                static function (\Espo\Core\Binding\Binder $binder) use ($mockDeleteDuringSend): void {
+                    $binder->bindInstance(SendService::class, $mockDeleteDuringSend);
+                }
+            )
+        );
+
+        $emailServiceStandalone = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(Email::ENTITY_TYPE);
+
+        try {
+            $emailServiceStandalone->update($draft2->getId(), (object) ['status' => Email::STATUS_SENDING], UpdateParams::create());
+        } catch (\RuntimeException) {
+            $crashedOnUpdate = true;
+        }
+        $this->assertFalse(
+            $crashedOnUpdate,
+            'B1h-F5: Services\\Email::update() must not crash with RuntimeException when email is concurrently deleted before post-send refreshEntity().'
+        );
+
+        // 2. Services\Email::create(status='Sending') surviving concurrent delete right before refreshEntity().
+        $mockSenderCreateDelete = $this->createMock(MailSender::class);
+        $mockSenderCreateDelete->method('withSmtpParams')->willReturnSelf();
+        $mockSenderCreateDelete->method('withParams')->willReturnSelf();
+        $mockSenderCreateDelete->method('withMessageContainer')->willReturnSelf();
+        $mockSenderCreateDelete->expects($this->once())
+            ->method('send')
+            ->willReturnCallback(function (Email $sentEmail): void {
+                $sentEmail->setStatus(Email::STATUS_SENT);
+                $emInner = $this->getEntityManager();
+                $emInner->getQueryExecutor()->execute(
+                    $emInner->getQueryBuilder()
+                        ->update()
+                        ->in(Email::ENTITY_TYPE)
+                        ->set(['deleted' => true])
+                        ->where(['id' => $sentEmail->getId()])
+                        ->build()
+                );
+            });
+        $mockEmailSenderCreate = $this->createMock(EmailSender::class);
+        $mockEmailSenderCreate->method('create')->willReturn($mockSenderCreateDelete);
+
+        $this->auth('b1h_email_refresh_user', password: '1');
+        $this->reCreateApplication(
+            binding: $this->prepareBinding(
+                static function (\Espo\Core\Binding\Binder $binder) use ($mockEmailSenderCreate): void {
+                    $binder->bindInstance(EmailSender::class, $mockEmailSenderCreate);
+                }
+            )
+        );
+
+        $emailServiceCreate = $this->getInjectableFactory()
+            ->create(RecordServiceFactory::class)
+            ->create(Email::ENTITY_TYPE);
+
+        $crashedOnCreate = false;
+        try {
+            $emailServiceCreate->create(
+                (object) [
+                    'name' => 'B1h Concurrent Delete Create',
+                    'status' => Email::STATUS_SENDING,
+                    'from' => 'b1h-refresh@example.test',
+                    'to' => 'dest@example.test',
+                ],
+                CreateParams::create()
+            );
+        } catch (\RuntimeException) {
+            $crashedOnCreate = true;
+        }
+        $this->assertFalse(
+            $crashedOnCreate,
+            'B1h-F5: Services\\Email::create() must not crash with RuntimeException when email is concurrently deleted before post-send refreshEntity().'
+        );
+
+        $this->auth(null);
+        $this->reCreateApplication();
+    }
 }

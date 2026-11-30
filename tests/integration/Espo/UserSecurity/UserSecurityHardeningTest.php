@@ -893,4 +893,197 @@ class UserSecurityHardeningTest extends BaseTestCase
             'B1g positive control: regular admin can still read soft-deleted regular user token.'
         );
     }
+
+    public function testB1hPasswordFieldsAuthenticationProviderAndPreferencesAclBoundaries(): void
+    {
+        $em = $this->getEntityManager();
+
+        $provider = $em->createEntity(\Espo\Entities\AuthenticationProvider::ENTITY_TYPE, [
+            'name' => 'B1h OIDC Provider',
+            'method' => 'Oidc',
+            'oidcClientId' => 'b1h-oidc-client',
+            'oidcClientSecret' => 'b1h-super-secret-oidc-999',
+        ]);
+
+        $emailTpl = $em->createEntity(\Espo\Entities\EmailTemplate::ENTITY_TYPE, [
+            'name' => 'B1h Password Probe Template',
+            'subject' => 'P={Parent.oidcClientSecret} S={Parent.signature} I={Integration.id}',
+            'body' => 'P={Parent.oidcClientSecret} S={Parent.signature} I={Integration.id}',
+            'isHtml' => false,
+        ]);
+
+        $pdfTpl = $em->createEntity(\Espo\Entities\Template::ENTITY_TYPE, [
+            'name' => 'B1h AuthProvider PDF Probe',
+            'entityType' => \Espo\Entities\AuthenticationProvider::ENTITY_TYPE,
+            'body' => '<p>{{name}}</p>',
+            'filename' => 'auth-{{oidcClientSecret}}.pdf',
+            'status' => 'Active',
+        ]);
+
+        $superAdmin = $this->createUser([
+            'userName' => 'b1h_super_admin',
+            'type' => User::TYPE_SUPER_ADMIN,
+        ], []);
+        $superPrefs = $em->getEntityById(\Espo\Entities\Preferences::ENTITY_TYPE, $superAdmin->getId());
+        $superPrefs->set('signature', 'SUPER_SECRET_SIG_B1H');
+        $em->saveEntity($superPrefs);
+
+        $regularAdmin = $this->createUser([
+            'userName' => 'b1h_regular_admin',
+            'type' => User::TYPE_ADMIN,
+        ], []);
+
+        $regularUser = $this->createUser([
+            'userName' => 'b1h_regular_user',
+            'type' => User::TYPE_REGULAR,
+        ], []);
+        $regPrefs = $em->getEntityById(\Espo\Entities\Preferences::ENTITY_TYPE, $regularUser->getId());
+        $regPrefs->set('signature', 'REG_SIG_B1H');
+        $em->saveEntity($regPrefs);
+
+        $googleInt = $em->getRDBRepositoryByClass(\Espo\Entities\Integration::class)->getById('Google');
+        $googleInt->set(['id' => 'Google', 'enabled' => true]);
+        $em->saveEntity($googleInt);
+
+        // 1a. Full admin: EmailTemplate\Processor & Pdf\Service::prepareFilename MUST strip Entity::PASSWORD (oidcClientSecret).
+        $this->authenticate('b1h_regular_admin', password: '1');
+        $processor = $this->getInjectableFactory()->create(\Espo\Tools\EmailTemplate\Processor::class);
+        $renderedAuth = $processor->process(
+            $emailTpl,
+            \Espo\Tools\EmailTemplate\Params::create()->withApplyAcl(true),
+            \Espo\Tools\EmailTemplate\Data::create()
+                ->withParentType(\Espo\Entities\AuthenticationProvider::ENTITY_TYPE)
+                ->withParentId($provider->getId())
+        );
+        $this->assertStringNotContainsString(
+            'b1h-super-secret-oidc-999',
+            $renderedAuth->getSubject() . ' ' . $renderedAuth->getBody(),
+            'B1h-F1: EmailTemplate\\Processor must strip Entity::PASSWORD (AuthenticationProvider.oidcClientSecret).'
+        );
+
+        $pdfResult = $this->getInjectableFactory()
+            ->create(\Espo\Tools\Pdf\Service::class)
+            ->generate(
+                \Espo\Entities\AuthenticationProvider::ENTITY_TYPE,
+                $provider->getId(),
+                $pdfTpl->getId()
+            );
+        $this->assertStringNotContainsString(
+            'b1h-super-secret-oidc-999',
+            (string) ($pdfResult->getFilename() ?? ''),
+            'B1h-F1: Pdf\\Service::prepareFilename() must strip Entity::PASSWORD (oidcClientSecret).'
+        );
+
+        // 1b. EmailTemplate\Processor relatedType MUST also block Integration.
+        $renderedRelatedInt = $processor->process(
+            $emailTpl,
+            \Espo\Tools\EmailTemplate\Params::create()->withApplyAcl(true),
+            \Espo\Tools\EmailTemplate\Data::create()
+                ->withRelatedType(\Espo\Entities\Integration::ENTITY_TYPE)
+                ->withRelatedId('Google')
+        );
+        $this->assertStringNotContainsString(
+            'I=Google',
+            $renderedRelatedInt->getSubject() . ' ' . $renderedRelatedInt->getBody(),
+            'B1h-F1: EmailTemplate\\Processor relatedType must not expose Integration.'
+        );
+
+        // 1c. Scoped admin OAuth2 user WITHOUT Scope::ADMIN must be blocked from AuthenticationProvider & Preferences.
+        $scopedAdmin = $this->getEntityManager()->getEntityById(User::ENTITY_TYPE, $regularAdmin->getId());
+        $scopedAdmin->setScopes([\Espo\Entities\EmailTemplate::ENTITY_TYPE, \Espo\Entities\Template::ENTITY_TYPE]);
+        $scopedProcessor = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\EmailTemplate\Processor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $scopedAdmin)
+                ->build()
+        );
+        $scopedRenderedAuth = $scopedProcessor->process(
+            $emailTpl,
+            \Espo\Tools\EmailTemplate\Params::create()->withApplyAcl(true),
+            \Espo\Tools\EmailTemplate\Data::create()
+                ->withUser($scopedAdmin)
+                ->withParentType(\Espo\Entities\AuthenticationProvider::ENTITY_TYPE)
+                ->withParentId($provider->getId())
+        );
+        $this->assertStringNotContainsString(
+            'b1h-super-secret-oidc-999',
+            $scopedRenderedAuth->getSubject() . ' ' . $scopedRenderedAuth->getBody(),
+            'B1h-F1: Scoped admin without Scope::ADMIN must not read AuthenticationProvider via EmailTemplate.'
+        );
+
+        $scopedAcl = $this->getContainer()->getByClass(\Espo\Core\AclManager::class)->createUserAcl($scopedAdmin);
+        $this->assertFalse(
+            $scopedAcl->checkEntityRead($provider),
+            'B1h-F1: AuthenticationProvider\\AccessChecker must deny scoped admin without Scope::ADMIN.'
+        );
+        $this->assertFalse(
+            $scopedAcl->checkEntityRead($regPrefs),
+            'B1h-F2: Preferences\\AccessChecker must deny scoped admin without Scope::ADMIN or Preferences scope.'
+        );
+
+        // 2. B1h-F2: Regular admin MUST NOT erase or template-read Super-Admin Preferences.
+        $erasePrefsBlocked = false;
+        try {
+            $this->getInjectableFactory()
+                ->create(\Espo\Tools\DataPrivacy\Erasor::class)
+                ->erase(\Espo\Entities\Preferences::ENTITY_TYPE, $superAdmin->getId(), ['signature']);
+        } catch (Forbidden) {
+            $erasePrefsBlocked = true;
+        }
+        $this->assertTrue(
+            $erasePrefsBlocked,
+            'B1h-F2: DataPrivacy\\Erasor must throw Forbidden on Preferences.'
+        );
+        $reloadedSuperPrefs = $this->getEntityManager()->getEntityById(\Espo\Entities\Preferences::ENTITY_TYPE, $superAdmin->getId());
+        $this->assertSame('SUPER_SECRET_SIG_B1H', $reloadedSuperPrefs->get('signature'));
+
+        $renderedSuperPrefs = $processor->process(
+            $emailTpl,
+            \Espo\Tools\EmailTemplate\Params::create()->withApplyAcl(true),
+            \Espo\Tools\EmailTemplate\Data::create()
+                ->withParentType(\Espo\Entities\Preferences::ENTITY_TYPE)
+                ->withParentId($superAdmin->getId())
+        );
+        $this->assertStringNotContainsString(
+            'SUPER_SECRET_SIG_B1H',
+            $renderedSuperPrefs->getSubject() . ' ' . $renderedSuperPrefs->getBody(),
+            'B1h-F2: Regular admin must not read Super-Admin Preferences via EmailTemplate\\Processor.'
+        );
+
+        // Positive controls: regular admin CAN still read/update regular user Preferences; regular user CAN read/update own.
+        $prefService = $this->getInjectableFactory()->create(\Espo\Tools\App\PreferencesService::class);
+        $this->assertSame('REG_SIG_B1H', $prefService->read($regularUser->getId())->get('signature'));
+
+        $this->authenticate('b1h_regular_user', password: '1');
+        $ownPrefService = $this->getInjectableFactory()->create(\Espo\Tools\App\PreferencesService::class);
+        $this->assertSame('REG_SIG_B1H', $ownPrefService->read($regularUser->getId())->get('signature'));
+        $ownPrefService->update($regularUser->getId(), (object) ['signature' => 'REG_SIG_UPDATED']);
+        $this->assertSame('REG_SIG_UPDATED', $ownPrefService->read($regularUser->getId())->get('signature'));
+
+        // B1h-R2 BC: Scope::GLOBAL OAuth2 token MUST keep own Preferences access while blocking other users' Preferences.
+        $globalRegUser = $this->getEntityManager()->getEntityById(User::ENTITY_TYPE, $regularUser->getId());
+        $globalRegUser->setScopes([\Espo\Core\Acl\Scope::GLOBAL]);
+        $globalRegAcl = $this->getContainer()->getByClass(\Espo\Core\AclManager::class)->createUserAcl($globalRegUser);
+        $this->assertTrue(
+            $globalRegAcl->checkEntityRead($regPrefs),
+            'B1h-R2: Regular user with Scope::GLOBAL OAuth2 token must retain read access to own Preferences.'
+        );
+        $this->assertFalse(
+            $globalRegAcl->checkEntityRead($superPrefs),
+            'B1h-R2: Regular user with Scope::GLOBAL OAuth2 token must NOT read another user Preferences.'
+        );
+
+        $globalAdminUser = $this->getEntityManager()->getEntityById(User::ENTITY_TYPE, $regularAdmin->getId());
+        $globalAdminUser->setScopes([\Espo\Core\Acl\Scope::GLOBAL]);
+        $globalAdminAcl = $this->getContainer()->getByClass(\Espo\Core\AclManager::class)->createUserAcl($globalAdminUser);
+        $adminOwnPrefs = $this->getEntityManager()->getEntityById(\Espo\Entities\Preferences::ENTITY_TYPE, $regularAdmin->getId());
+        $this->assertTrue(
+            $globalAdminAcl->checkEntityRead($adminOwnPrefs),
+            'B1h-R2: Admin with Scope::GLOBAL (no Scope::ADMIN) must retain read access to own Preferences.'
+        );
+        $this->assertFalse(
+            $globalAdminAcl->checkEntityRead($regPrefs),
+            'B1h-R2: Admin with Scope::GLOBAL (no Scope::ADMIN) must NOT read another user Preferences.'
+        );
+    }
 }

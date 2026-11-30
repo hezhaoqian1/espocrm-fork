@@ -35,10 +35,6 @@ class AuthenticationProvider extends RecordBase
 {
     protected function checkAccess(): bool
     {
-        if (!$this->user->isEffectiveAdmin()) {
-            return false;
-        }
-
-        return true;
+        return $this->acl->checkAdmin();
     }
 }

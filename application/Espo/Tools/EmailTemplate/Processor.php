@@ -220,7 +220,9 @@ class Processor implements InjectableFactoryAware
                 continue;
             }
 
-            if (!$entity->getAttributeType($attribute)) {
+            $attributeType = $entity->getAttributeType($attribute);
+
+            if (!$attributeType || $attributeType === Entity::PASSWORD) {
                 continue;
             }
 
@@ -415,7 +417,10 @@ class Processor implements InjectableFactoryAware
                     continue;
                 }
 
-                if (!$this->checkEntityRead($user, $hashEntity)) {
+                if (
+                    $hashEntity instanceof \Espo\Entities\Integration ||
+                    !$this->checkEntityRead($user, $hashEntity)
+                ) {
                     unset($entityHash[$key]);
                 }
             }
@@ -525,18 +530,31 @@ class Processor implements InjectableFactoryAware
         }
 
         if ($data->getRelatedId() && $data->getRelatedType()) {
-            $related = $this->entityManager->getEntityById($data->getRelatedType(), $data->getRelatedId());
+            $relatedType = $data->getRelatedType();
 
             if (
-                $related &&
-                $params->applyAcl() &&
-                !$this->checkEntityRead($user, $related)
+                !$params->applyAcl() ||
+                (
+                    $relatedType !== \Espo\Entities\Integration::ENTITY_TYPE &&
+                    $relatedType !== \Espo\Entities\ExternalAccount::ENTITY_TYPE
+                )
             ) {
-                $related = null;
-            }
+                $related = $this->entityManager->getEntityById($relatedType, $data->getRelatedId());
 
-            if ($related) {
-                $entityHash[$related->getEntityType()] = $related;
+                if (
+                    $related &&
+                    $params->applyAcl() &&
+                    (
+                        $related instanceof \Espo\Entities\Integration ||
+                        !$this->checkEntityRead($user, $related)
+                    )
+                ) {
+                    $related = null;
+                }
+
+                if ($related) {
+                    $entityHash[$related->getEntityType()] = $related;
+                }
             }
         }
 

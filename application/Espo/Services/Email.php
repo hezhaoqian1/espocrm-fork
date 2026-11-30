@@ -50,6 +50,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Record\CreateParams;
+use RuntimeException;
 use stdClass;
 use Throwable;
 
@@ -116,10 +117,7 @@ class Email extends Record
 
         $this->getSendService()->send($fresh, $this->user);
 
-        $this->entityManager->refreshEntity($entity);
-        $entity->updateFetchedValues();
-        $this->loadAdditionalFields($entity);
-        $this->prepareEntityForOutput($entity);
+        $this->safeRefreshAfterSend($entity, true);
 
         return $result;
     }
@@ -178,8 +176,8 @@ class Email extends Record
                 foreach ($callbacks as $callback) {
                     $transactionManager->addAfterCommitCallback(
                         static function () use ($callback, $sentState): void {
-                            $sentState->sent = true;
                             $callback();
+                            $sentState->sent = true;
                         }
                     );
                 }
@@ -189,22 +187,38 @@ class Email extends Record
         );
 
         if ($this->isSent($sentState)) {
-            $entity = $result->getEntity();
-
-            if ($entity->hasId()) {
-                $this->entityManager->refreshEntity($entity);
-            }
-
-            $entity->updateFetchedValues();
-
-            if ($this->metadata->get(['recordDefs', $this->entityType, 'loadAdditionalFieldsAfterUpdate'])) {
-                $this->loadAdditionalFields($entity);
-            }
-
-            $this->prepareEntityForOutput($entity);
+            $this->safeRefreshAfterSend($result->getEntity(), false);
         }
 
         return $result;
+    }
+
+    private function safeRefreshAfterSend(EmailEntity $entity, bool $alwaysLoadAdditionalFields): void
+    {
+        if (!$entity->hasId()) {
+            return;
+        }
+
+        if (!$this->entityManager->getEntityById($this->entityType, $entity->getId())) {
+            return;
+        }
+
+        try {
+            $this->entityManager->refreshEntity($entity);
+        } catch (RuntimeException) {
+            return;
+        }
+
+        $entity->updateFetchedValues();
+
+        if (
+            $alwaysLoadAdditionalFields ||
+            $this->metadata->get(['recordDefs', $this->entityType, 'loadAdditionalFieldsAfterUpdate'])
+        ) {
+            $this->loadAdditionalFields($entity);
+        }
+
+        $this->prepareEntityForOutput($entity);
     }
 
     private function isSent(stdClass $sentState): bool

@@ -105,7 +105,7 @@ class Service
 
         $entity = $this->entityManager->getEntityById($entityType, $id);
 
-        if (!$entity) {
+        if (!$entity || $entity->getId() !== $id) {
             throw new NotFound("Record not found.");
         }
 
@@ -172,6 +172,10 @@ class Service
         $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entity->getEntityType());
 
         foreach ($entity->getAttributeList() as $attribute) {
+            if ($entity->getAttributeType($attribute) === Entity::PASSWORD) {
+                continue;
+            }
+
             $value = $entity->get($attribute);
 
             if (!is_scalar($value)) {
