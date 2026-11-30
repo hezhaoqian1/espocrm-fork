@@ -271,11 +271,6 @@ $phpVersion = 'n/a'
 $mariaDbVersion = 'n/a'
 $toolchain = $null
 
-$integrationConfigPath = Join-Path $repoRoot 'tests\integration\config.php'
-$integrationConfigBackup = Join-Path $runDir 'integration-config.backup.php'
-$hadPreExistingIntegrationConfig = $false
-$managedIntegrationConfig = $false
-
 $envKeysToSave = @(
     'PATH',
     'TEST_DATABASE_PLATFORM',
@@ -777,16 +772,7 @@ try {
         }
     }
 
-    # Back up any pre-existing tests/integration/config.php so Tester.php strictly uses TEST_DATABASE_*
-    $needsIntegrationConfigMgmt = (@($suiteTargets | Where-Object { $_.NeedsDb }).Count -gt 0)
-    if ($needsIntegrationConfigMgmt) {
-        if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
-            Copy-Item -LiteralPath $integrationConfigPath -Destination $integrationConfigBackup -Force
-            $hadPreExistingIntegrationConfig = $true
-        }
-        $managedIntegrationConfig = $true
-    }
-
+    # Integration PHPUnit runs rely strictly on per-run TEST_CONFIG_PATH; never touch repo-root tests/integration/config.php.
     # Tester.php handles Windows resets natively via robocopy.exe /MIR /MT:8 with pure-PHP FileManager fallback
     $extraPhpArgs = [System.Collections.Generic.List[string]]::new()
     foreach ($ea in @(Get-QaPhpDisableShellExecArgs -Toolchain $toolchain)) {
@@ -1429,16 +1415,6 @@ finally {
             catch {
                 Write-Host "[WARN] Could not remove worker directory '$wDir': $($_.Exception.Message)" -ForegroundColor Yellow
             }
-        }
-    }
-
-    # Restore or remove tests/integration/config.php ONLY if this run managed it
-    if ($managedIntegrationConfig) {
-        if ($hadPreExistingIntegrationConfig -and (Test-Path -LiteralPath $integrationConfigBackup -PathType Leaf)) {
-            Copy-Item -LiteralPath $integrationConfigBackup -Destination $integrationConfigPath -Force
-        }
-        elseif (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
-            Remove-Item -LiteralPath $integrationConfigPath -Force -ErrorAction SilentlyContinue
         }
     }
 

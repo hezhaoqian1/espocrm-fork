@@ -2251,6 +2251,8 @@ try {
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":false,"unfixed":{"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"durationSec":0.1,"actualFailed":false,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $failProofJson -Encoding UTF8
         $emptyRunsProofJson = Join-Path $t23Dir 'proof-empty-runs.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":0,"fixed":{"runs":[],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $emptyRunsProofJson -Encoding UTF8
+        $objRunsProofJson = Join-Path $t23Dir 'proof-obj-runs.json'
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1},"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $objRunsProofJson -Encoding UTF8
         $unfixedNoFailProofJson = Join-Path $t23Dir 'proof-unfixed-no-fail.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"durationSec":0.1,"actualFailed":false,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $unfixedNoFailProofJson -Encoding UTF8
         $nonDetProofJson = Join-Path $t23Dir 'proof-non-det.json'
@@ -2300,6 +2302,7 @@ try {
         $mdProofPartialEmpty = Join-Path $t23Dir 'out-proof-partial-empty.md'
         $mdProofPartialNull = Join-Path $t23Dir 'out-proof-partial-null.md'
         $mdProofEmptyRuns = Join-Path $t23Dir 'out-proof-empty-runs.md'
+        $mdProofObjRuns = Join-Path $t23Dir 'out-proof-obj-runs.md'
         $mdProofUnfixedNoFail = Join-Path $t23Dir 'out-proof-unfixed-no-fail.md'
         $mdProofNonDet = Join-Path $t23Dir 'out-proof-non-det.md'
         $mdProofBadRun = Join-Path $t23Dir 'out-proof-bad-run.md'
@@ -2337,6 +2340,7 @@ try {
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($partialProofEmptyJson) -OutputPath $mdProofPartialEmpty | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($partialProofNullJson) -OutputPath $mdProofPartialNull | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($emptyRunsProofJson) -OutputPath $mdProofEmptyRuns | Out-Null
+        & $genReportPath -JunitFiles @($passXml) -ProofJson @($objRunsProofJson) -OutputPath $mdProofObjRuns | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($unfixedNoFailProofJson) -OutputPath $mdProofUnfixedNoFail | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($nonDetProofJson) -OutputPath $mdProofNonDet | Out-Null
         & $genReportPath -JunitFiles @($passXml) -ProofJson @($badRunProofJson) -OutputPath $mdProofBadRun | Out-Null
@@ -2392,6 +2396,8 @@ try {
         $cProofPartialNull = ($tProofPartialNull -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofPartialNull -match '> Error: \S+')
         $tProofEmptyRuns = Get-Content -LiteralPath $mdProofEmptyRuns -Raw
         $cProofEmptyRuns = ($tProofEmptyRuns -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofEmptyRuns -match 'fixed\.runs')
+        $tProofObjRuns = Get-Content -LiteralPath $mdProofObjRuns -Raw
+        $cProofObjRuns = ($tProofObjRuns -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofObjRuns -match 'fixed\.runs')
         $tProofUnfixedNoFail = Get-Content -LiteralPath $mdProofUnfixedNoFail -Raw
         $cProofUnfixedNoFail = ($tProofUnfixedNoFail -match 'Overall Status\s*\|\s*\*\*FAIL\*\*') -and ($tProofUnfixedNoFail -match '\(\*\*FAILED\*\*\)')
         $tProofNonDet = Get-Content -LiteralPath $mdProofNonDet -Raw
@@ -2426,13 +2432,13 @@ try {
 
         $ok = $cEmpty -and $cSmokeFail -and $cSmokeMiss -and $cSmokeEmptyObj -and $cSmokeNull -and $cSmokePartial -and $cSmokeMissingProbes -and $cSmokeEmptyProbes -and $cSmokeNullProbes -and $cSmokeStrFalseInst -and $cSmokeStrFalseOk -and $cSmokeObjProbes -and $cSmokeMissFields -and $cSmokeValidPass `
             -and $cProofFail -and $cProofCorrupt -and $cProofEmptyObj -and $cProofNull -and $cProofPartialEmpty -and $cProofPartialNull `
-            -and $cProofEmptyRuns -and $cProofUnfixedNoFail -and $cProofNonDet -and $cProofBadRun -and $cProofPassedNeTotal -and $cProofStrFalse -and $cProofStrFalseFields -and $cProofNullExit -and $cProofAllPassedFalse `
+            -and $cProofEmptyRuns -and $cProofObjRuns -and $cProofUnfixedNoFail -and $cProofNonDet -and $cProofBadRun -and $cProofPassedNeTotal -and $cProofStrFalse -and $cProofStrFalseFields -and $cProofNullExit -and $cProofAllPassedFalse `
             -and $cProofErrOnly -and $cProofParityMismatch -and $cProofRepeatShort -and $cProofParseErr -and $cProofAllowErrValid -and $cProofValid -and $cSkipDetail
         Add-HarnessTestResult `
             -Id 'T23-W9-4' `
             -Name 'generate-report.ps1 rejects empty suites, bad/partial/contradictory smoke/proof JSON & lists skipped details' `
             -Passed $ok `
-            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strFields=$cProofStrFalseFields,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,parseErr=$cProofParseErr,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail"
+            -Detail "empty=$cEmpty, smoke(fail=$cSmokeFail,miss=$cSmokeMiss,emptyObj=$cSmokeEmptyObj,null=$cSmokeNull,partial=$cSmokePartial,missProbes=$cSmokeMissingProbes,emptyProbes=$cSmokeEmptyProbes,nullProbes=$cSmokeNullProbes,strInst=$cSmokeStrFalseInst,strOk=$cSmokeStrFalseOk,objProbes=$cSmokeObjProbes,missFields=$cSmokeMissFields,validPass=$cSmokeValidPass), proof(fail=$cProofFail,corrupt=$cProofCorrupt,emptyObj=$cProofEmptyObj,null=$cProofNull,partEmpty=$cProofPartialEmpty,partNull=$cProofPartialNull,emptyRuns=$cProofEmptyRuns,objRuns=$cProofObjRuns,unfixNoFail=$cProofUnfixedNoFail,nonDet=$cProofNonDet,badRun=$cProofBadRun,passNeTot=$cProofPassedNeTotal,strFalse=$cProofStrFalse,strFields=$cProofStrFalseFields,nullExit=$cProofNullExit,allPassFalse=$cProofAllPassedFalse,errOnly=$cProofErrOnly,parity=$cProofParityMismatch,repShort=$cProofRepeatShort,parseErr=$cProofParseErr,allowErrOk=$cProofAllowErrValid,validPass=$cProofValid), skip=$cSkipDetail"
     }
     finally {
         Remove-Item -LiteralPath $t23Dir -Recurse -Force -ErrorAction SilentlyContinue
@@ -4637,27 +4643,198 @@ try {
         $PSNativeCommandUseErrorActionPreference = $prevNative36
     }
 
-    # W19-2: verify-live-bugs.php sweeps AuthLogRecord (physically), WebhookEventQueueItem & CampaignLogRecord
-    $vlbSrc36 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'repros\verify-live-bugs.php') -Raw -Encoding UTF8
-    $sweepFnBody36 = if ($vlbSrc36 -match 'function reproSweepableDomainEntityTypes\([^)]*\): array\s*\{([^}]+)\}') { $Matches[1] } else { '' }
-    $sweepHasAuthLog = $sweepFnBody36 -match 'AuthLogRecord::ENTITY_TYPE'
-    $sweepHasWhEvent = $sweepFnBody36 -match 'WebhookEventQueueItem::ENTITY_TYPE'
-    $sweepHasCampLog = $sweepFnBody36 -match 'CampaignLogRecord::ENTITY_TYPE'
-    $sweepPhysAuthLog = $vlbSrc36 -match 'AuthLogRecord::ENTITY_TYPE[\s\S]{0,600}\$deleteByAttr\(\$entityType,\s*''id'',\s*\$newIds\)'
+    # W19-2 + W20-6: Parse verify-live-bugs.php via real PHP tokenizer (comment-free) to verify ALL 4 leaf log/queue tables
+    # (AuthLogRecord, ActionHistoryRecord, WebhookEventQueueItem, CampaignLogRecord) are in reproSweepableDomainEntityTypes(),
+    # physically deleted via $deleteByAttr($entityType, 'id', $newIds), and ActionHistoryRecord is in $userAuxTables.
+    $vlbPath36 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+    $sweepProbePhp36 = @'
+$src = file_get_contents($argv[1]);
+$tokens = token_get_all($src);
+$clean = '';
+foreach ($tokens as $t) {
+    if (is_array($t)) {
+        if ($t[0] === T_COMMENT || $t[0] === T_DOC_COMMENT) {
+            continue;
+        }
+        $clean .= $t[1];
+    } else {
+        $clean .= $t;
+    }
+}
+$extractFn = static function (string $code, string $fnName): string {
+    $pos = strpos($code, 'function ' . $fnName . '(');
+    if ($pos === false) { return ''; }
+    $brace = strpos($code, '{', $pos);
+    if ($brace === false) { return ''; }
+    $depth = 0; $len = strlen($code);
+    for ($i = $brace; $i < $len; $i++) {
+        if ($code[$i] === '{') { $depth++; }
+        elseif ($code[$i] === '}') {
+            $depth--;
+            if ($depth === 0) { return substr($code, $brace, $i - $brace + 1); }
+        }
+    }
+    return '';
+};
+$domainFn = $extractFn($clean, 'reproSweepableDomainEntityTypes');
+$sweepFn = $extractFn($clean, 'reproSweepNewEntities');
+$needed = ['AuthLogRecord', 'ActionHistoryRecord', 'WebhookEventQueueItem', 'CampaignLogRecord'];
+$inDomain = [];
+foreach ($needed as $e) {
+    $inDomain[$e] = str_contains($domainFn, $e . '::ENTITY_TYPE');
+}
+$physBlock = '';
+if (preg_match('/if\s*\(([^)]*AuthLogRecord::ENTITY_TYPE[^)]*)\)\s*\{([^}]+)\}/s', $sweepFn, $m)) {
+    $physBlock = $m[1] . "\n" . $m[2];
+}
+$inPhys = [];
+$callsDeleteByAttr = str_contains($physBlock, '$deleteByAttr($entityType, \'id\', $newIds)');
+foreach ($needed as $e) {
+    $inPhys[$e] = $callsDeleteByAttr && str_contains($physBlock, $e . '::ENTITY_TYPE');
+}
+$auxHasActionHistory = (bool) preg_match('/\$userAuxTables\s*=\s*\[[^\]]*ActionHistoryRecord::ENTITY_TYPE[^\]]*\'userId\'/s', $sweepFn);
+echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHistory' => $auxHasActionHistory]);
+'@
+    $sweepProbeRaw36 = (@(& $toolchain.PhpBin -r $sweepProbePhp36 -- $vlbPath36 2>&1) -join "`n").Trim()
+    $sweepProbe36 = $sweepProbeRaw36 | ConvertFrom-Json
+    $sweepDomainOk36 = $sweepProbe36.inDomain.AuthLogRecord -and $sweepProbe36.inDomain.ActionHistoryRecord -and $sweepProbe36.inDomain.WebhookEventQueueItem -and $sweepProbe36.inDomain.CampaignLogRecord
+    $sweepPhysOk36 = $sweepProbe36.inPhys.AuthLogRecord -and $sweepProbe36.inPhys.ActionHistoryRecord -and $sweepProbe36.inPhys.WebhookEventQueueItem -and $sweepProbe36.inPhys.CampaignLogRecord
+    $sweepAuxOk36 = [bool]$sweepProbe36.auxHasActionHistory
 
-    # W19-7: verify-repro.ps1 must never touch or delete repo-root tests/integration/config.php (uses per-run TEST_CONFIG_PATH)
+    # W19-7 + W20-5: ALL 3 integration runners (verify-repro, verify-change, run-regression) must NEVER touch repo-root tests/integration/config.php
     $vrSrc36 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
-    $vrNoSharedCfgMutation = ($vrSrc36 -notmatch 'integrationConfigPath') -and ($vrSrc36 -match '\$env:TEST_CONFIG_PATH\s*=')
+    $vcSrc36 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
+    $rrSrc36 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
+    $vrNoSharedCfg36 = ($vrSrc36 -notmatch 'integrationConfigPath') -and ($vrSrc36 -match '\$env:TEST_CONFIG_PATH\s*=')
+    $vcNoSharedCfg36 = ($vcSrc36 -notmatch 'integrationConfigPath') -and ($vcSrc36 -match 'TEST_CONFIG_PATH')
+    $rrNoSharedCfg36 = ($rrSrc36 -notmatch 'integrationConfigPath') -and ($rrSrc36 -match 'TEST_CONFIG_PATH')
+    $allNoSharedCfg36 = $vrNoSharedCfg36 -and $vcNoSharedCfg36 -and $rrNoSharedCfg36
 
-    $ok36 = $fopenOffFails -and $fopenOnPasses -and $sweepHasAuthLog -and $sweepHasWhEvent -and $sweepHasCampLog -and $sweepPhysAuthLog -and $vrNoSharedCfgMutation
+    $ok36 = $fopenOffFails -and $fopenOnPasses -and $sweepDomainOk36 -and $sweepPhysOk36 -and $sweepAuxOk36 -and $allNoSharedCfg36
     Add-HarnessTestResult `
         -Id 'T36-W19-1' `
-        -Name 'check-env allow_url_fopen=On, verify-live-bugs AuthLogRecord/WebhookEvent/CampaignLog sweep & verify-repro zero shared config.php mutation' `
+        -Name 'check-env allow_url_fopen=On, verify-live-bugs 4 leaf log/queue physical sweep & all 3 runners zero shared config.php mutation' `
         -Passed $ok36 `
-        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(authLog=$sweepHasAuthLog,physAuthLog=$sweepPhysAuthLog,whEvent=$sweepHasWhEvent,campLog=$sweepHasCampLog), vrNoSharedCfg=$vrNoSharedCfgMutation"
+        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfg(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36)"
 }
 catch {
-    Add-HarnessTestResult -Id 'T36-W19-1' -Name 'Wave-19 allow_url_fopen, sweep tables & verify-repro config.php guard' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T36-W19-1' -Name 'Wave-19/20 allow_url_fopen, 4-table physical sweep & zero shared config.php mutation' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T37 (W20-1,2,3,4,8): AuthUploadAndDataPrivacyRegressionTest full impact mapping + QaRegression parity,
+#                      real OAuth2 Authorize/AuthorizeComplete/Refresh/Revoke + unconditional ext-fileinfo,
+#                      BUG-49 canonical unset($data->id)/BadRequest & C2 isolation, BUG-50 deployTemplateToTeam coverage
+# ---------------------------------------------------------------------------
+try {
+    $vcSrc37 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
+
+    # W20-2a: Every QaRegression/*RegressionTest.php file on disk must be mapped in verify-change.ps1
+    $qaRegFiles37 = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression') -Filter '*RegressionTest.php' -File | ForEach-Object { $_.Name })
+    $unmappedQaReg37 = @($qaRegFiles37 | Where-Object { $vcSrc37 -notmatch [regex]::Escape($_) })
+    $qaRegParityOk37 = ($qaRegFiles37.Count -ge 13) -and ($unmappedQaReg37.Count -eq 0)
+
+    # W20-2b: Resolve-VcImpactMapping must directly map AuthUploadAndDataPrivacyRegressionTest.php for all 6 covered paths with 0 unmapped fallback
+    $f2Inputs37 = @(
+        'application/Espo/Tools/Attachment/UploadService.php',
+        'application/Espo/Tools/OAuthServer/EntryPoints/Token.php',
+        'application/Espo/Tools/DataPrivacy/Erasor.php',
+        'application/Espo/Controllers/DataPrivacy.php',
+        'application/Espo/Controllers/Preferences.php',
+        'application/Espo/Controllers/DashboardTemplate.php'
+    )
+    $f2Missing37 = [System.Collections.Generic.List[string]]::new()
+    foreach ($inPath37 in $f2Inputs37) {
+        $imp37 = Resolve-VcImpactMapping -ChangedAppFiles @($inPath37) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $relFiles37 = @($imp37.Files | ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_).Replace('\', '/') })
+        $hasTarget37 = $relFiles37 -contains 'tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php'
+        $fallbackCount37 = @($imp37.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count
+        $noFallback37 = ($fallbackCount37 -eq 0)
+        if (-not ($hasTarget37 -and $noFallback37)) {
+            $f2Missing37.Add("$inPath37(mapped=$hasTarget37,fallback=$fallbackCount37)")
+        }
+    }
+    $f2ImpactOk37 = ($f2Missing37.Count -eq 0)
+
+    # W20-3 & W20-8 + W20-1 & W20-4: Comment-free PHP tokenizer verification
+    $authRegPath37 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\AuthUploadAndDataPrivacyRegressionTest.php'
+    $vlbPath37 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+    $astProbePhp37 = @'
+$strip = static function (string $path): string {
+    $tokens = token_get_all(file_get_contents($path));
+    $out = '';
+    foreach ($tokens as $t) {
+        if (is_array($t)) {
+            if ($t[0] === T_COMMENT || $t[0] === T_DOC_COMMENT) { continue; }
+            $out .= $t[1];
+        } else {
+            $out .= $t;
+        }
+    }
+    return $out;
+};
+$extractFn = static function (string $code, string $fnName): string {
+    $pos = strpos($code, 'function ' . $fnName . '(');
+    if ($pos === false) { return ''; }
+    $brace = strpos($code, '{', $pos);
+    if ($brace === false) { return ''; }
+    $depth = 0; $len = strlen($code);
+    for ($i = $brace; $i < $len; $i++) {
+        if ($code[$i] === '{') { $depth++; }
+        elseif ($code[$i] === '}') {
+            $depth--;
+            if ($depth === 0) { return substr($code, $brace, $i - $brace + 1); }
+        }
+    }
+    return '';
+};
+$authCode = $strip($argv[1]);
+$vlbCode = $strip($argv[2]);
+$bug49Fn = $extractFn($vlbCode, 'runBug49ExternalAccountIntegrationAclAndTokenTheft');
+$bug50Fn = $extractFn($vlbCode, 'runBug50DashboardTemplateScopedAdminAclBypass');
+
+$f3UsesAuthorize = str_contains($authCode, 'Authorize::class') && str_contains($authCode, 'AuthorizeComplete::class');
+$f3NoDirectAuthSrvShortcut = !str_contains($authCode, 'completeAuthorizationRequest(');
+$f3RefreshAndRevoke = str_contains($authCode, "'refresh_token'")
+    && (bool) preg_match('/[\'"]token_type_hint[\'"]\s*=>\s*[\'"]refresh_token[\'"]/', $authCode);
+$f8NoSilentFinfoSkip = !(bool) preg_match('/if\s*\(\s*class_exists\s*\(\s*[\'"]\\\\?finfo[\'"]\s*\)/', $authCode)
+    && (bool) preg_match('/assertTrue\s*\(\s*class_exists\s*\(\s*[\'"]\\\\?finfo[\'"]\s*\)/', $authCode);
+
+$badReqHits = preg_match_all('/catch\s*\(\s*Forbidden\s*\|\s*BadRequest\s*\)|instanceof\s+BadRequest\b/', $bug49Fn);
+$f1CatchesBadRequest = $badReqHits >= 3;
+$c2Pos = strpos($bug49Fn, '$attackerErasor->erase(ExternalAccount::ENTITY_TYPE');
+$a1Pos = strpos($bug49Fn, "'id' => \$superAdminEaId, 'enabled' => false");
+$f1C2BeforeA1 = $c2Pos !== false && $a1Pos !== false && $c2Pos < $a1Pos;
+$f4HasTeamDeploy = str_contains($bug50Fn, 'deployTemplateToTeam(')
+    && str_contains($bug50Fn, 'postActionDeployToTeam(');
+
+echo json_encode([
+    'f3UsesAuthorize' => $f3UsesAuthorize,
+    'f3NoDirectAuthSrvShortcut' => $f3NoDirectAuthSrvShortcut,
+    'f3RefreshAndRevoke' => $f3RefreshAndRevoke,
+    'f8NoSilentFinfoSkip' => $f8NoSilentFinfoSkip,
+    'f1CatchesBadRequest' => $f1CatchesBadRequest,
+    'f1C2BeforeA1' => $f1C2BeforeA1,
+    'f4HasTeamDeploy' => $f4HasTeamDeploy,
+]);
+'@
+    $astProbeRaw37 = (@(& $toolchain.PhpBin -r $astProbePhp37 -- $authRegPath37 $vlbPath37 2>&1) -join "`n").Trim()
+    $ast37 = $astProbeRaw37 | ConvertFrom-Json
+
+    $ok37 = $qaRegParityOk37 -and $f2ImpactOk37 `
+        -and [bool]$ast37.f3UsesAuthorize -and [bool]$ast37.f3NoDirectAuthSrvShortcut -and [bool]$ast37.f3RefreshAndRevoke `
+        -and [bool]$ast37.f8NoSilentFinfoSkip `
+        -and [bool]$ast37.f1CatchesBadRequest -and [bool]$ast37.f1C2BeforeA1 `
+        -and [bool]$ast37.f4HasTeamDeploy
+
+    Add-HarnessTestResult `
+        -Id 'T37-W20-1' `
+        -Name 'Wave-20 AuthUploadPrivacy impact mapping/parity, real OAuth2 entrypoints + ext-fileinfo, BUG-49 canonical/C2 & BUG-50 deployTemplateToTeam' `
+        -Passed $ok37 `
+        -Detail "qaRegParity=$qaRegParityOk37(unmapped=[$($unmappedQaReg37 -join ',')]), f2Impact=$f2ImpactOk37(miss=[$($f2Missing37 -join ';')]), f3(authEp=$($ast37.f3UsesAuthorize),noShortcut=$($ast37.f3NoDirectAuthSrvShortcut),refreshRevoke=$($ast37.f3RefreshAndRevoke)), f8NoFinfoSkip=$($ast37.f8NoSilentFinfoSkip), f1(badReq=$($ast37.f1CatchesBadRequest),c2BeforeA1=$($ast37.f1C2BeforeA1)), f4TeamDeploy=$($ast37.f4HasTeamDeploy)"
+}
+catch {
+    Add-HarnessTestResult -Id 'T37-W20-1' -Name 'Wave-20 impact mapping, OAuth2 entrypoints, ext-fileinfo, BUG-49 & BUG-50 guards' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

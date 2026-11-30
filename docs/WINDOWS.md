@@ -551,6 +551,11 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
 
 上述全部版本、64 位架构、26 项必选扩展（含 `sodium`、`fileinfo`、`sockets`、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`、`bcmath`）、`bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` + `gd` FreeType/PNG（`imagettftext`/`imagepng`/`IMG_PNG`）+ `curl`（`curl_init`/`curl_exec`）能力、1 项推荐扩展、`proc_open`/`proc_close`/`proc_get_status`/`proc_terminate`、`robocopy.exe`、`git.exe`、`php.ini`、目录写权限及端口占用状态均可通过 `scripts/qa/check-env.ps1` 一键核验（全部 `PASS`、`exit=0`）。
 
+#### Windows 集成测试与 MariaDB CLI 常见坑点（与 `docs/DEV_ENV.md` 对齐）
+
+- **切勿跳过 QA 封装脚本直接执行 `php vendor/bin/phpunit --testsuite integration`**：QA 全部三个集成执行器（`run-regression.ps1`、`verify-change.ps1`、`verify-repro.ps1`）均严格通过每轮隔离的 `TEST_CONFIG_PATH` 与 `TEST_DATABASE_*` 环境变量驱动 `Tester.php`，绝不依赖或修改仓库根目录的 `tests/integration/config.php`；若直接裸跑 `phpunit --testsuite integration`，会因缺少动态配置报 `Config tests/integration/config.php not found`。请始终通过 `scripts/qa/run-regression.ps1` 或 `scripts/qa/verify-change.ps1` 执行。
+- **PowerShell 双引号 SQL 反引号转义与 `mariadb.exe` 回环 SSL 良性告警**：在 PowerShell 双引号字符串中执行 `mariadb.exe --execute "..."` 时，SQL 标识符反引号需写成 `` `` ``（否则 PowerShell 将单个 `` ` `` 视为转义符）；连接 `127.0.0.1` 免密回环时，`mariadb.exe` 会在 stderr 输出良性提示 `WARNING: option --ssl-verify-server-cert is disabled, because of an insecure passwordless login.` 且退出码仍为 `0`（属预期行为）。
+
 ### 5.4 一键验证入口
 
 ```pwsh

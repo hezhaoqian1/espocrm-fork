@@ -41,6 +41,7 @@ use Espo\Core\Api\ResponseWrapper;
 use Espo\Core\ApplicationState;
 use Espo\Core\Authentication\Authentication;
 use Espo\Core\Authentication\Oidc\PkceUtil;
+use Espo\Core\Binding\Binder;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Error;
@@ -55,6 +56,7 @@ use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\ReadParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
+use Espo\Core\Session\Session;
 use Espo\Core\Utils\Config\ConfigWriter;
 use Espo\Core\Utils\Json;
 use Espo\Entities\Attachment;
@@ -83,12 +85,14 @@ use Espo\Tools\OAuthServer\Entities\AccessToken;
 use Espo\Tools\OAuthServer\Entities\AuthorizationCode;
 use Espo\Tools\OAuthServer\Entities\Client;
 use Espo\Tools\OAuthServer\Entities\ClientSecret;
+use Espo\Tools\OAuthServer\Entities\RefreshToken;
+use Espo\Tools\OAuthServer\EntryPoints\Authorize;
+use Espo\Tools\OAuthServer\EntryPoints\AuthorizeComplete;
 use Espo\Tools\OAuthServer\EntryPoints\Token;
 use Espo\Tools\OAuthServer\EntryPoints\TokenRevoke;
-use Espo\Tools\OAuthServer\League\AuthorizationServerFactory;
-use Espo\Tools\OAuthServer\League\Entities\ScopeEntity;
-use Espo\Tools\OAuthServer\League\Entities\UserEntity;
 use Espo\Tools\OAuthServer\Repository\AccessTokenRepository;
+use Espo\Tools\OAuthServer\Repository\RefreshTokenRepository;
+use Espo\Tools\OAuthServer\Utils\RefreshTokenDataExtractor;
 use stdClass;
 use tests\integration\Core\BaseTestCase;
 use Throwable;
@@ -437,48 +441,51 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             $this->assertNotNull($reloadedOverflow);
             $this->assertTrue($reloadedOverflow->isBeingUploaded());
 
-            // 9. If ext-fileinfo is available: spoofed PNG image rejected on final chunk with ForbiddenSilent (403) & soft-deleted.
-            if (class_exists('\finfo') && defined('FILEINFO_MIME_TYPE')) {
-                $spoofedPayload = 'PLAIN TEXT NOT PNG';
+            // 9. Mandatory ext-fileinfo enforcement: spoofed PNG image rejected on final chunk with ForbiddenSilent (403) & soft-deleted.
+            $this->assertTrue(
+                class_exists('\finfo') && defined('FILEINFO_MIME_TYPE'),
+                'ext-fileinfo must be enabled to verify spoofed image MIME rejection on chunked uploads.'
+            );
 
-                $spoofedAttachment = $ownerAttachmentService->create((object) [
-                    Field::NAME => 'qa-spoofed.png',
-                    'type' => 'image/png',
-                    'size' => strlen($spoofedPayload),
-                    Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
-                    'parentType' => User::ENTITY_TYPE,
-                    'field' => 'avatar',
-                    'isBeingUploaded' => true,
-                ], CreateParams::create())->getEntity();
+            $spoofedPayload = 'PLAIN TEXT NOT PNG';
 
-                $spoofedId = $spoofedAttachment->getId();
-                $spoofedPath = $ownerAttachmentRepo->getFilePath($spoofedAttachment);
-                $createdUploadPaths[] = $spoofedPath;
+            $spoofedAttachment = $ownerAttachmentService->create((object) [
+                Field::NAME => 'qa-spoofed.png',
+                'type' => 'image/png',
+                'size' => strlen($spoofedPayload),
+                Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
+                'parentType' => User::ENTITY_TYPE,
+                'field' => 'avatar',
+                'isBeingUploaded' => true,
+            ], CreateParams::create())->getEntity();
 
-                $this->assertThrows(
-                    ForbiddenSilent::class,
-                    403,
-                    function () use ($postChunkOwner, $spoofedId, $spoofedPayload): void {
-                        $postChunkOwner->process(
-                            $this->createChunkRequest(
-                                $spoofedId,
-                                $this->encodeBase64DataUri('image/png', $spoofedPayload)
-                            )
-                        );
-                    },
-                    'Spoofed image content in chunked upload must throw ForbiddenSilent (403).'
-                );
+            $spoofedId = $spoofedAttachment->getId();
+            $spoofedPath = $ownerAttachmentRepo->getFilePath($spoofedAttachment);
+            $createdUploadPaths[] = $spoofedPath;
 
-                $this->assertNull(
-                    $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($spoofedId),
-                    'Spoofed image attachment must be soft-deleted from active Attachment queries.'
-                );
-                $this->assertSame(
-                    1,
-                    $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $spoofedId),
-                    'Spoofed image attachment must have deleted=1 in MariaDB.'
-                );
-            }
+            $this->assertThrows(
+                ForbiddenSilent::class,
+                403,
+                function () use ($postChunkOwner, $spoofedId, $spoofedPayload): void {
+                    $postChunkOwner->process(
+                        $this->createChunkRequest(
+                            $spoofedId,
+                            $this->encodeBase64DataUri('image/png', $spoofedPayload)
+                        )
+                    );
+                },
+                'Spoofed image content in chunked upload must throw ForbiddenSilent (403).'
+            );
+
+            $this->assertNull(
+                $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($spoofedId),
+                'Spoofed image attachment must be soft-deleted from active Attachment queries.'
+            );
+            $this->assertSame(
+                1,
+                $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $spoofedId),
+                'Spoofed image attachment must have deleted=1 in MariaDB.'
+            );
         } finally {
             foreach ($createdUploadPaths as $path) {
                 if ($path !== '' && is_file($path)) {
@@ -591,41 +598,189 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $secretValue = $secret->getValue();
         $this->assertNotSame('', $secretValue);
 
-        // 3. Issue real PKCE S256 authorization code via AuthorizationServerFactory::create() (zero mocking).
-        $this->reCreateApplication(reuse: true, noUser: true);
+        // 3. Exercise real EspoCRM OAuth2 entry points (Authorize & AuthorizeComplete) with an in-memory Session (zero mocks).
+        $session = new class implements Session {
+            /** @var array<string, mixed> */
+            private array $store = [];
+
+            public function get(string $key): mixed
+            {
+                return $this->store[$key] ?? null;
+            }
+
+            public function set(string $key, mixed $value): self
+            {
+                $this->store[$key] = $value;
+
+                return $this;
+            }
+
+            public function clear(string $key): void
+            {
+                unset($this->store[$key]);
+            }
+
+            public function clearAll(): void
+            {
+                $this->store = [];
+            }
+
+            public function has(string $key): bool
+            {
+                return array_key_exists($key, $this->store);
+            }
+
+            public function countKeys(): int
+            {
+                return count($this->store);
+            }
+        };
+
+        $bindSession = $this->prepareBinding(static function (Binder $binder) use ($session): void {
+            $binder->bindInstance(Session::class, $session);
+        });
 
         $codeVerifier = PkceUtil::generateCodeVerifier();
         $codeChallenge = PkceUtil::hashAndEncodeCodeVerifier($codeVerifier);
         $oauthState = 'qa-pkce-state-01';
 
-        $authorizeRequest = $this->createRequest(
-            method: Method::GET,
-            queryParams: [
-                'response_type' => 'code',
-                'client_id' => $clientIdentifier,
-                'redirect_uri' => self::OAUTH_REDIRECT_URI,
-                'scope' => Account::ENTITY_TYPE,
-                'code_challenge' => $codeChallenge,
-                'code_challenge_method' => 'S256',
-                'state' => $oauthState,
-            ],
-            resourcePath: '/oauth/authorize',
+        // 3a. Authorize rejects unauthorized client scope (`Contact` not in client's `[Account]`) with HTTP 400 `invalid_scope`.
+        $this->reCreateApplication(reuse: true, noUser: true, binding: $bindSession);
+        $badScopeResponse = $this->createResponse();
+        $this->getInjectableFactory()->create(Authorize::class)->run(
+            $this->createRequest(
+                method: Method::GET,
+                queryParams: [
+                    'response_type' => 'code',
+                    'client_id' => $clientIdentifier,
+                    'redirect_uri' => self::OAUTH_REDIRECT_URI,
+                    'scope' => Contact::ENTITY_TYPE,
+                    'code_challenge' => $codeChallenge,
+                    'code_challenge_method' => 'S256',
+                    'state' => $oauthState,
+                ],
+                resourcePath: '/oauth/authorize',
+            ),
+            $badScopeResponse,
+        );
+        $this->assertSame(400, $badScopeResponse->getStatusCode());
+        $badScopeBody = $this->decodeJsonObject((string) $badScopeResponse->getBody());
+        $this->assertSame('invalid_scope', $badScopeBody->error ?? null);
+        $this->assertSame(0, $session->countKeys(), 'Rejected authorize request must not populate OAuth session.');
+
+        // 3b. Valid Authorize stores request in Session -> AuthorizeComplete rejects consent-time scope escalation (403) & clears one-time session.
+        $startResponse1 = $this->createResponse();
+        $this->getInjectableFactory()->create(Authorize::class)->run(
+            $this->createRequest(
+                method: Method::GET,
+                queryParams: [
+                    'response_type' => 'code',
+                    'client_id' => $clientIdentifier,
+                    'redirect_uri' => self::OAUTH_REDIRECT_URI,
+                    'scope' => Account::ENTITY_TYPE,
+                    'code_challenge' => $codeChallenge,
+                    'code_challenge_method' => 'S256',
+                    'state' => $oauthState,
+                ],
+                resourcePath: '/oauth/authorize',
+            ),
+            $startResponse1,
+        );
+        $this->assertSame(200, $startResponse1->getStatusCode());
+        $this->assertSame(1, $session->countKeys(), 'Valid Authorize must store pending authorization request in Session.');
+
+        $this->auth('qa-oauth-user');
+        $this->reCreateApplication(reuse: true, binding: $bindSession);
+
+        $completeEntryPoint = $this->getInjectableFactory()->create(AuthorizeComplete::class);
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($completeEntryPoint, $clientIdentifier): void {
+                $completeEntryPoint->run(
+                    $this->createRequest(
+                        method: Method::POST,
+                        headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                        body: http_build_query([
+                            'clientId' => $clientIdentifier,
+                            'approved' => 'true',
+                            'scopes' => Account::ENTITY_TYPE . ' ' . Contact::ENTITY_TYPE,
+                        ]),
+                        resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+                    ),
+                    $this->createResponse(),
+                );
+            },
+            'Consent completion with escalated scope outside stored request must throw Forbidden (403).'
+        );
+        $this->assertSame(0, $session->countKeys(), 'AuthorizeComplete must consume pending OAuth session entry (clear: true).');
+
+        // Re-submitting AuthorizeComplete after one-time session consumption must throw NotFound (404).
+        $this->assertThrows(
+            NotFound::class,
+            404,
+            function () use ($completeEntryPoint, $clientIdentifier): void {
+                $completeEntryPoint->run(
+                    $this->createRequest(
+                        method: Method::POST,
+                        headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                        body: http_build_query([
+                            'clientId' => $clientIdentifier,
+                            'approved' => 'true',
+                            'scopes' => Account::ENTITY_TYPE,
+                        ]),
+                        resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+                    ),
+                    $this->createResponse(),
+                );
+            },
+            'Re-submitting AuthorizeComplete without fresh Authorize session must throw NotFound (404).'
         );
 
-        $authServer = $this->getInjectableFactory()->create(AuthorizationServerFactory::class)->create();
-        $authRequest = $authServer->validateAuthorizationRequest($authorizeRequest->toPsr7());
-        $authRequest->setUser(new UserEntity($oauthUser));
-        $authRequest->setScopes([new ScopeEntity(Account::ENTITY_TYPE)]);
-        $authRequest->setAuthorizationApproved(true);
+        // 3c. Fresh Authorize + valid AuthorizeComplete -> HTTP 302 redirect with PKCE S256 authorization code & matching state.
+        $this->reCreateApplication(reuse: true, noUser: true, binding: $bindSession);
+        $startResponse2 = $this->createResponse();
+        $this->getInjectableFactory()->create(Authorize::class)->run(
+            $this->createRequest(
+                method: Method::GET,
+                queryParams: [
+                    'response_type' => 'code',
+                    'client_id' => $clientIdentifier,
+                    'redirect_uri' => self::OAUTH_REDIRECT_URI,
+                    'scope' => Account::ENTITY_TYPE,
+                    'code_challenge' => $codeChallenge,
+                    'code_challenge_method' => 'S256',
+                    'state' => $oauthState,
+                ],
+                resourcePath: '/oauth/authorize',
+            ),
+            $startResponse2,
+        );
+        $this->assertSame(200, $startResponse2->getStatusCode());
+        $this->assertSame(1, $session->countKeys());
 
-        $authPsr7Response = $authServer->completeAuthorizationRequest(
-            $authRequest,
-            $this->createResponse()->toPsr7(),
+        $this->auth('qa-oauth-user');
+        $this->reCreateApplication(reuse: true, binding: $bindSession);
+
+        $completeResponse = $this->createResponse();
+        $this->getInjectableFactory()->create(AuthorizeComplete::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'clientId' => $clientIdentifier,
+                    'approved' => 'true',
+                    'scopes' => Account::ENTITY_TYPE,
+                ]),
+                resourcePath: '?entryPoint=oAuthAuthorizeComplete',
+            ),
+            $completeResponse,
         );
 
-        $this->assertSame(302, $authPsr7Response->getStatusCode());
+        $this->assertSame(302, $completeResponse->getStatusCode());
+        $this->assertSame(0, $session->countKeys(), 'Completed OAuth authorization must clear session entry.');
 
-        $location = $authPsr7Response->getHeaderLine('Location');
+        $location = $completeResponse->toPsr7()->getHeaderLine('Location');
         $this->assertStringStartsWith(self::OAUTH_REDIRECT_URI, $location);
 
         $redirectQueryString = parse_url($location, PHP_URL_QUERY);
@@ -706,6 +861,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertNotSame('', $tokenBody->refresh_token);
 
         $accessTokenValue = $tokenBody->access_token;
+        $refreshTokenValue = $tokenBody->refresh_token;
 
         $accessTokenRepo = $this->getInjectableFactory()->create(AccessTokenRepository::class);
         $accessTokenEntity = $accessTokenRepo->getByIdentifier($accessTokenValue);
@@ -822,25 +978,63 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             'Admin postActionCreate on OAuthAccessToken must throw Forbidden (403).'
         );
 
-        // 8. Revoke via TokenRevoke entry point (`POST /oauth/token/revoke`) -> HTTP 200 & DB status revoked.
-        $this->reCreateApplication(reuse: true, noUser: true);
-
-        $revokeRequest = $this->createRequest(
-            method: Method::POST,
-            headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
-            body: http_build_query([
-                'token' => $accessTokenValue,
-                'token_type_hint' => 'access_token',
-                'client_id' => $clientIdentifier,
-                'client_secret' => $secretValue,
-            ]),
-            resourcePath: '/oauth/token/revoke',
+        // 8a. Regular non-admin PostRevoke on active token must throw Forbidden (403) and keep token active.
+        $this->authenticate('qa-oauth-user');
+        $regPostRevokeAction = $this->getInjectableFactory()->create(PostRevoke::class);
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($regPostRevokeAction, $accessTokenEntityId): void {
+                $regPostRevokeAction->process(
+                    $this->createRequest(
+                        method: Method::POST,
+                        routeParams: ['id' => $accessTokenEntityId],
+                        resourcePath: '/OAuthAccessToken/' . $accessTokenEntityId . '/revoke',
+                    )
+                );
+            },
+            'Regular user PostRevoke on OAuthAccessToken must throw Forbidden (403).'
         );
-        $revokeResponse = $this->createResponse();
 
-        $this->getInjectableFactory()->create(TokenRevoke::class)->run($revokeRequest, $revokeResponse);
+        // 8b. TokenRevoke with wrong client_secret -> HTTP 401 `invalid_client` and token remains active in MariaDB.
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $badSecretRevokeResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $accessTokenValue,
+                    'token_type_hint' => 'access_token',
+                    'client_id' => $clientIdentifier,
+                    'client_secret' => 'qa-wrong-secret-value',
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $badSecretRevokeResp,
+        );
+        $this->assertSame(401, $badSecretRevokeResp->getStatusCode());
+        $badSecretRevokeBody = $this->decodeJsonObject((string) $badSecretRevokeResp->getBody());
+        $this->assertSame('invalid_client', $badSecretRevokeBody->error ?? null);
 
-        $this->assertSame(200, $revokeResponse->getStatusCode());
+        $stillActiveAfterBadRevoke = $this->getInjectableFactory()
+            ->create(AccessTokenRepository::class)
+            ->getByIdentifier($accessTokenValue);
+        $this->assertNotNull($stillActiveAfterBadRevoke);
+        $this->assertTrue($stillActiveAfterBadRevoke->isActive());
+        $this->assertFalse($stillActiveAfterBadRevoke->isRevoked());
+
+        // 8c. Admin PostRevoke on active token succeeds (HTTP 200), persists revoked in MariaDB, and repeat throws Conflict (409).
+        $this->authenticate('qa-oauth-admin');
+        $postRevokeAction = $this->getInjectableFactory()->create(PostRevoke::class);
+        $adminRevokeResp = $postRevokeAction->process(
+            $this->createRequest(
+                method: Method::POST,
+                routeParams: ['id' => $accessTokenEntityId],
+                resourcePath: '/OAuthAccessToken/' . $accessTokenEntityId . '/revoke',
+            )
+        );
+        $this->assertSame(200, $adminRevokeResp->getStatusCode());
 
         $revokedToken = $this->getInjectableFactory()
             ->create(AccessTokenRepository::class)
@@ -849,10 +1043,6 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertTrue($revokedToken->isRevoked());
         $this->assertFalse($revokedToken->isActive());
 
-        // 9. Admin PostRevoke on already-revoked token throws Conflict (409).
-        $this->authenticate('qa-oauth-admin');
-
-        $postRevokeAction = $this->getInjectableFactory()->create(PostRevoke::class);
         $this->assertThrows(
             Conflict::class,
             409,
@@ -868,9 +1058,8 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             'Admin PostRevoke on already-revoked OAuthAccessToken must throw Conflict (409).'
         );
 
-        // 10. Re-auth with revoked Bearer token -> !isResolved(), HTTP 401 `access_denied`, hasUser() === false.
+        // 8d. Re-auth with revoked Bearer token -> !isResolved(), HTTP 401 `access_denied`, hasUser() === false.
         $this->reCreateApplication(reuse: true, noUser: true);
-
         $reAuth = $this->buildApiAuth();
         $reAuthResponse = $this->createResponse();
         $reAuthResult = $reAuth->process(
@@ -885,6 +1074,112 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertSame(401, $reAuthResponse->getStatusCode());
         $reAuthBody = $this->decodeJsonObject((string) $reAuthResponse->getBody());
         $this->assertSame('access_denied', $reAuthBody->error ?? null);
+        $this->assertFalse($this->getContainer()->getByClass(ApplicationState::class)->hasUser());
+
+        // 9. Refresh-token rotation, old refresh-token replay rejection, and cascading refresh_token revocation.
+        $refreshResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $refreshTokenValue,
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+        ]);
+        $this->assertSame(200, $refreshResp->getStatusCode());
+        $refreshBody = $this->decodeJsonObject((string) $refreshResp->getBody());
+        $this->assertSame('Bearer', $refreshBody->token_type ?? null);
+        $this->assertIsString($refreshBody->access_token ?? null);
+        $this->assertNotSame('', $refreshBody->access_token);
+        $this->assertNotSame($accessTokenValue, $refreshBody->access_token);
+        $this->assertIsString($refreshBody->refresh_token ?? null);
+        $this->assertNotSame('', $refreshBody->refresh_token);
+        $this->assertNotSame($refreshTokenValue, $refreshBody->refresh_token);
+
+        $rotatedAccessToken = $refreshBody->access_token;
+        $rotatedRefreshToken = $refreshBody->refresh_token;
+
+        // Replaying the rotated-out refresh_token must fail with HTTP 400 `invalid_grant`.
+        $replayRefreshResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $refreshTokenValue,
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+        ]);
+        $this->assertSame(400, $replayRefreshResp->getStatusCode());
+        $replayRefreshBody = $this->decodeJsonObject((string) $replayRefreshResp->getBody());
+        $this->assertSame('invalid_grant', $replayRefreshBody->error ?? null);
+
+        // Revoking the rotated refresh_token via TokenRevoke (`token_type_hint => 'refresh_token'`) must cascade-revoke
+        // BOTH the OAuthRefreshToken row AND its linked OAuthAccessToken row in MariaDB.
+        $refreshExtractor = $this->getInjectableFactory()->create(RefreshTokenDataExtractor::class);
+        $rotatedRefreshId = $refreshExtractor->extractIdentifier($rotatedRefreshToken);
+        $refreshTokenRepo = $this->getInjectableFactory()->create(RefreshTokenRepository::class);
+        $activeRotatedRefresh = $refreshTokenRepo->getActiveByIdentifier($rotatedRefreshId);
+        $this->assertInstanceOf(RefreshToken::class, $activeRotatedRefresh);
+
+        $revokeRefreshResp = $this->createResponse();
+        $this->getInjectableFactory()->create(TokenRevoke::class)->run(
+            $this->createRequest(
+                method: Method::POST,
+                headers: ['Content-Type' => 'application/x-www-form-urlencoded'],
+                body: http_build_query([
+                    'token' => $rotatedRefreshToken,
+                    'token_type_hint' => 'refresh_token',
+                    'client_id' => $clientIdentifier,
+                    'client_secret' => $secretValue,
+                ]),
+                resourcePath: '/oauth/token/revoke',
+            ),
+            $revokeRefreshResp,
+        );
+        $this->assertSame(200, $revokeRefreshResp->getStatusCode());
+
+        $this->assertNull(
+            $refreshTokenRepo->getActiveByIdentifier($rotatedRefreshId),
+            'Revoked refresh_token must no longer be active in MariaDB.'
+        );
+        $reloadedRefresh = $this->getEntityManager()
+            ->getRDBRepositoryByClass(RefreshToken::class)
+            ->getById($activeRotatedRefresh->getId());
+        $this->assertNotNull($reloadedRefresh);
+        $this->assertTrue($reloadedRefresh->isRevoked());
+
+        $cascadedAccess = $this->getInjectableFactory()
+            ->create(AccessTokenRepository::class)
+            ->getByIdentifier($rotatedAccessToken);
+        $this->assertNotNull($cascadedAccess);
+        $this->assertTrue(
+            $cascadedAccess->isRevoked(),
+            'Revoking refresh_token must cascade-revoke its linked OAuthAccessToken in MariaDB.'
+        );
+        $this->assertFalse($cascadedAccess->isActive());
+
+        // Subsequent refresh with revoked refresh_token -> HTTP 400 `invalid_grant`.
+        $postRevokeRefreshResp = $this->callOAuthTokenEndpoint([
+            'grant_type' => 'refresh_token',
+            'refresh_token' => $rotatedRefreshToken,
+            'client_id' => $clientIdentifier,
+            'client_secret' => $secretValue,
+            'redirect_uri' => self::OAUTH_REDIRECT_URI,
+        ]);
+        $this->assertSame(400, $postRevokeRefreshResp->getStatusCode());
+        $postRevokeRefreshBody = $this->decodeJsonObject((string) $postRevokeRefreshResp->getBody());
+        $this->assertSame('invalid_grant', $postRevokeRefreshBody->error ?? null);
+
+        // Subsequent Bearer auth with cascade-revoked access_token -> HTTP 401 `access_denied`.
+        $this->reCreateApplication(reuse: true, noUser: true);
+        $cascadedReAuthResp = $this->createResponse();
+        $cascadedReAuthRes = $this->buildApiAuth()->process(
+            $this->createRequest(
+                method: Method::GET,
+                headers: ['Authorization' => 'Bearer ' . $rotatedAccessToken],
+            ),
+            $cascadedReAuthResp,
+        );
+        $this->assertFalse($cascadedReAuthRes->isResolved());
+        $this->assertSame(401, $cascadedReAuthResp->getStatusCode());
+        $cascadedReAuthBody = $this->decodeJsonObject((string) $cascadedReAuthResp->getBody());
+        $this->assertSame('access_denied', $cascadedReAuthBody->error ?? null);
         $this->assertFalse($this->getContainer()->getByClass(ApplicationState::class)->hasUser());
     }
 

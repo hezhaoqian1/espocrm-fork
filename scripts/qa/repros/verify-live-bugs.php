@@ -110,6 +110,7 @@ use Espo\Core\Webhook\Queue as WebhookQueue;
 use Espo\Core\Webhook\Sender as WebhookSender;
 use Espo\Core\WebSocket\Sender as WebSocketSender;
 use Espo\Core\WebSocket\Submission as WebSocketSubmission;
+use Espo\Entities\ActionHistoryRecord;
 use Espo\Entities\Attachment;
 use Espo\Entities\AuthLogRecord;
 use Espo\Entities\AuthToken;
@@ -1039,6 +1040,7 @@ function reproSweepableDomainEntityTypes(): array
         CurrencyRecord::ENTITY_TYPE,
         OAuthClientSecret::ENTITY_TYPE,
         OAuthClient::ENTITY_TYPE,
+        ActionHistoryRecord::ENTITY_TYPE,
         AuthLogRecord::ENTITY_TYPE,
         AuthToken::ENTITY_TYPE,
         ExternalAccount::ENTITY_TYPE,
@@ -1249,11 +1251,12 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
 
             if (
                 $entityType === AuthLogRecord::ENTITY_TYPE
+                || $entityType === ActionHistoryRecord::ENTITY_TYPE
                 || $entityType === WebhookEventQueueItem::ENTITY_TYPE
                 || $entityType === CampaignLogRecord::ENTITY_TYPE
             ) {
                 // Physically delete newly recorded leaf log/queue rows so repeated `--skip-install` runs
-                // never accumulate >10 denied attempts for 127.0.0.1 (FailedAttemptsLimit) or bloat queue/log tables.
+                // never accumulate >10 denied attempts for 127.0.0.1 (FailedAttemptsLimit) or bloat log/history/queue tables.
                 $deleteByAttr($entityType, 'id', $newIds);
 
                 return;
@@ -1285,6 +1288,7 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
 
         // Clean user auxiliary & join tables in dependency-safe order before physical User row deletion.
         $userAuxTables = [
+            [ActionHistoryRecord::ENTITY_TYPE, 'userId'],
             [AuthToken::ENTITY_TYPE, 'userId'],
             [Autofollow::ENTITY_TYPE, 'userId'],
             [Preferences::ENTITY_TYPE, 'id'],
@@ -17889,9 +17893,47 @@ function runBug49ExternalAccountIntegrationAclAndTokenTheft(
         // Destructive write vectors (after all read/exfil checks completed)
         // =====================================================================
 
-        // --- Vector A1: Attacker PUT /ExternalAccount/{attackerEaId} with body id => $superAdminEaId ---
+        // --- Vector C2 (run BEFORE A1/B2-patch so canonical unset($data->id) on $attackerEaId cannot wipe $attackerAccessToken first) ---
+        // Attacker DataPrivacyErasor::erase('ExternalAccount', $attackerEaId, ['isLocked'] & ['data'])
+        $c2IsLockedReachedDbWrite = false;
         try {
-            $attackerEaCtrl->putActionUpdate(
+            $attackerErasor->erase(ExternalAccount::ENTITY_TYPE, $attackerEaId, ['isLocked']);
+            $c2IsLockedReachedDbWrite = true;
+        } catch (Forbidden) {
+            $c2EraseThrewForbidden = true;
+        } catch (Throwable $e) {
+            // In strict MariaDB, unpatched Erasor bypasses ACL and tries `SET is_locked = NULL` (SQL 1048 NOT NULL).
+            if ($e instanceof \PDOException && str_contains($e->getMessage(), 'is_locked')) {
+                $c2IsLockedReachedDbWrite = true;
+            } else {
+                throw $e;
+            }
+        }
+        $attackerEaAfterErase = $fetchRawEa($attackerEaId);
+        $c2UnlockedAttackerEa = $c2IsLockedReachedDbWrite
+            || !$c2EraseThrewForbidden
+            || $attackerEaAfterErase === null
+            || !(bool) ($attackerEaAfterErase['isLocked'] ?? false);
+
+        try {
+            $attackerErasor->erase(ExternalAccount::ENTITY_TYPE, $attackerEaId, ['data']);
+        } catch (Forbidden) {
+            $c2EraseDataThrewForbidden = true;
+        }
+        $attackerEaAfterDataErase = $fetchRawEa($attackerEaId);
+        $attackerDataAfterErase = is_string($attackerEaAfterDataErase['data'] ?? null)
+            ? $attackerEaAfterDataErase['data']
+            : '';
+        $c2WipedAttackerData = !$c2EraseDataThrewForbidden
+            || $attackerEaAfterDataErase === null
+            || !str_contains($attackerDataAfterErase, $attackerAccessToken);
+
+        // --- Vector A1: Attacker PUT /ExternalAccount/{attackerEaId} with body id => $superAdminEaId ---
+        // Accepts EITHER explicit rejection (Forbidden|BadRequest) OR canonical unset($data->id) pinning update to route $attackerEaId
+        // while keeping $superAdminEaId 100% untouched in MariaDB (mirrors Core\Record\Service::update() & BUG-44).
+        $a1ReturnedId = null;
+        try {
+            $a1Res = $attackerEaCtrl->putActionUpdate(
                 $makeJsonRequest(
                     'PUT',
                     '/api/v1/ExternalAccount/' . $attackerEaId,
@@ -17900,19 +17942,22 @@ function runBug49ExternalAccountIntegrationAclAndTokenTheft(
                 ),
                 new ResponseWrapper(new Response()),
             );
-        } catch (Forbidden) {
+            $a1ReturnedId = isset($a1Res->id) && is_string($a1Res->id) ? $a1Res->id : null;
+        } catch (Forbidden|BadRequest) {
             $a1BodyIdThrewForbidden = true;
         }
         $superEaAfter = $fetchRawEa($superAdminEaId);
         $superEaDataAfter = is_string($superEaAfter['data'] ?? null) ? $superEaAfter['data'] : '';
-        $a1SuperAdminWiped = !$a1BodyIdThrewForbidden
+        $a1PinnedToRoute = !$a1BodyIdThrewForbidden && $a1ReturnedId === $attackerEaId;
+        $a1SuperAdminWiped = (!$a1BodyIdThrewForbidden && !$a1PinnedToRoute)
             || $superEaAfter === null
             || !(bool) ($superEaAfter['enabled'] ?? false)
             || !str_contains($superEaDataAfter, $superAccessToken);
 
         // --- Vector B2: Attacker cross-user PATCH (body-id) + Record\Service::update + DELETE on $victimEaId ---
+        $b2PatchReturnedId = null;
         try {
-            $attackerEaCtrl->patchActionUpdate(
+            $b2PatchRes = $attackerEaCtrl->patchActionUpdate(
                 $makeJsonRequest(
                     'PATCH',
                     '/api/v1/ExternalAccount/' . $attackerEaId,
@@ -17921,11 +17966,13 @@ function runBug49ExternalAccountIntegrationAclAndTokenTheft(
                 ),
                 new ResponseWrapper(new Response()),
             );
-        } catch (Forbidden) {
+            $b2PatchReturnedId = isset($b2PatchRes->id) && is_string($b2PatchRes->id) ? $b2PatchRes->id : null;
+        } catch (Forbidden|BadRequest) {
             $b2PatchThrewForbidden = true;
         }
         $victimAfterPatch = $fetchRawEa($victimEaId);
-        $b2PatchMutatedVictim = !$b2PatchThrewForbidden
+        $b2PatchPinnedToRoute = !$b2PatchThrewForbidden && $b2PatchReturnedId === $attackerEaId;
+        $b2PatchMutatedVictim = (!$b2PatchThrewForbidden && !$b2PatchPinnedToRoute)
             || $victimAfterPatch === null
             || !(bool) ($victimAfterPatch['enabled'] ?? false);
         // Reset victim row back to enabled=true so Record\Service::update tests an independent clean state.
@@ -17979,45 +18026,18 @@ function runBug49ExternalAccountIntegrationAclAndTokenTheft(
             || $victimAfterDel === null
             || (bool) ($victimAfterDel['deleted'] ?? false);
 
-        // --- Vector C2: Attacker DataPrivacyErasor::erase('ExternalAccount', $attackerEaId, ['isLocked'] & ['data']) ---
-        $c2IsLockedReachedDbWrite = false;
+        // --- Vector C3: Super-Admin Services\Integration::update('GoogleMaps', ['id' => 'GoogleReCaptcha', 'enabled' => true]) ---
+        // Accepts EITHER Forbidden|BadRequest OR canonical unset($data->id) pinning update to 'GoogleMaps' while leaving GoogleReCaptcha disabled.
+        $c3ReturnedId = null;
         try {
-            $attackerErasor->erase(ExternalAccount::ENTITY_TYPE, $attackerEaId, ['isLocked']);
-            $c2IsLockedReachedDbWrite = true;
-        } catch (Forbidden) {
-            $c2EraseThrewForbidden = true;
+            $c3Updated = $superIntSvc->update('GoogleMaps', (object) ['id' => 'GoogleReCaptcha', 'enabled' => true]);
+            $c3ReturnedId = $c3Updated->getId();
         } catch (Throwable $e) {
-            // In strict MariaDB, unpatched Erasor bypasses ACL and tries `SET is_locked = NULL` (SQL 1048 NOT NULL).
-            if ($e instanceof \PDOException && str_contains($e->getMessage(), 'is_locked')) {
-                $c2IsLockedReachedDbWrite = true;
+            if ($e instanceof Forbidden || $e instanceof BadRequest) {
+                $c3IntBodyIdThrewForbidden = true;
             } else {
                 throw $e;
             }
-        }
-        $attackerEaAfterErase = $fetchRawEa($attackerEaId);
-        $c2UnlockedAttackerEa = $c2IsLockedReachedDbWrite
-            || !$c2EraseThrewForbidden
-            || $attackerEaAfterErase === null
-            || !(bool) ($attackerEaAfterErase['isLocked'] ?? false);
-
-        try {
-            $attackerErasor->erase(ExternalAccount::ENTITY_TYPE, $attackerEaId, ['data']);
-        } catch (Forbidden) {
-            $c2EraseDataThrewForbidden = true;
-        }
-        $attackerEaAfterDataErase = $fetchRawEa($attackerEaId);
-        $attackerDataAfterErase = is_string($attackerEaAfterDataErase['data'] ?? null)
-            ? $attackerEaAfterDataErase['data']
-            : '';
-        $c2WipedAttackerData = !$c2EraseDataThrewForbidden
-            || $attackerEaAfterDataErase === null
-            || !str_contains($attackerDataAfterErase, $attackerAccessToken);
-
-        // --- Vector C3: Super-Admin Services\Integration::update('GoogleMaps', ['id' => 'GoogleReCaptcha', 'enabled' => true]) ---
-        try {
-            $superIntSvc->update('GoogleMaps', (object) ['id' => 'GoogleReCaptcha', 'enabled' => true]);
-        } catch (Forbidden) {
-            $c3IntBodyIdThrewForbidden = true;
         }
         $recaptchaQ = $em->getQueryBuilder()
             ->select(['enabled'])
@@ -18026,7 +18046,8 @@ function runBug49ExternalAccountIntegrationAclAndTokenTheft(
             ->withDeleted()
             ->build();
         $recaptchaEnabledAfter = (bool) $em->getQueryExecutor()->execute($recaptchaQ)->fetchColumn();
-        $c3ReCaptchaMutated = !$c3IntBodyIdThrewForbidden || $recaptchaEnabledAfter;
+        $c3PinnedToRoute = !$c3IntBodyIdThrewForbidden && $c3ReturnedId === 'GoogleMaps';
+        $c3ReCaptchaMutated = (!$c3IntBodyIdThrewForbidden && !$c3PinnedToRoute) || $recaptchaEnabledAfter;
     } finally {
         reproRunCleanupSteps(
             static function () use ($googleMetaPath, $googleMetaExisted, $googleMetaOriginalBytes, $rootDataManager, $rootMetadata): void {
@@ -18279,6 +18300,8 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
     $regularAdminId = null;
     $regularUserId = null;
     $targetUserId = null;
+    $targetTeamId = null;
+    $superTeamId = null;
     $tplMassDelId = null;
     $tplExportId = null;
     $tplUpdateId = null;
@@ -18291,6 +18314,7 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
     $posCtrlCrudOk = false;
     $posCtrlExportOk = false;
     $posCtrlDeployOk = false;
+    $posCtrlDeployTeamOk = false;
     $posCtrlMassDelOk = false;
 
     $a1MassDelThrewForbidden = false;
@@ -18303,10 +18327,16 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
     $a4CtrlDeployOverwrote = false;
     $a4ScopedSvcDeployThrewForbidden = false;
     $a4ScopedSvcDeployOverwrote = false;
+    $a4TeamScopedSvcDeployThrewForbidden = false;
+    $a4TeamScopedSvcDeployOverwrote = false;
     $b1RegDeployThrewForbidden = false;
     $b1RegDeployOverwrote = false;
+    $b1TeamRegDeployThrewForbidden = false;
+    $b1TeamRegDeployOverwrote = false;
     $b2SuperDeployThrewForbidden = false;
     $b2SuperDeployOverwrote = false;
+    $b2TeamSuperDeployThrewForbidden = false;
+    $b2TeamSuperDeployOverwrote = false;
 
     $readDashboardTabName = static function (string $userId) use ($em): ?string {
         $prefQ = $em->getQueryBuilder()
@@ -18359,6 +18389,19 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
         return new RequestWrapper($psrReq);
     };
 
+    $makeDeployTeamRequest = static function (string $templateId, string $teamId): RequestWrapper {
+        $psrReq = (new ServerRequestFactory())
+            ->createServerRequest('POST', '/api/v1/DashboardTemplate/action/deployToTeam')
+            ->withHeader('Content-Type', 'application/json');
+        $psrReq->getBody()->write(json_encode([
+            'id' => $templateId,
+            'teamId' => $teamId,
+        ], JSON_THROW_ON_ERROR));
+        $psrReq->getBody()->rewind();
+
+        return new RequestWrapper($psrReq);
+    };
+
     try {
         /** @var User $superAdmin */
         $superAdmin = $em->createEntity(User::ENTITY_TYPE, [
@@ -18387,6 +18430,16 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
 
         $targetUser = reproCreateRegularUserWithRole($setupApp, $targetUserName, $password, []);
         $targetUserId = $targetUser->getId();
+
+        /** @var Team $targetTeam */
+        $targetTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG50 Target Team']);
+        $targetTeamId = $targetTeam->getId();
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($targetUser, 'teams')->relateById($targetTeamId);
+
+        /** @var Team $superTeam */
+        $superTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG50 SuperAdmin Team']);
+        $superTeamId = $superTeam->getId();
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($superAdmin, 'teams')->relateById($superTeamId);
 
         $resetDashboardLayout($targetUserId);
         $resetDashboardLayout($superAdminId);
@@ -18490,9 +18543,16 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
                 $resetDashboardLayout($targetUserId);
                 $posCtrlDeployOk = $tabAfterPosDeploy === 'PosCtrlTab'
                     && $readDashboardTabName($targetUserId) === 'Original';
+
+                $fullAdminCtrl->postActionDeployToTeam($makeDeployTeamRequest($posCtrlTplId, $targetTeamId));
+                $tabAfterPosTeamDeploy = $readDashboardTabName($targetUserId);
+                $resetDashboardLayout($targetUserId);
+                $posCtrlDeployTeamOk = $tabAfterPosTeamDeploy === 'PosCtrlTab'
+                    && $readDashboardTabName($targetUserId) === 'Original';
             }
         } catch (Throwable) {
             $posCtrlDeployOk = false;
+            $posCtrlDeployTeamOk = false;
         }
 
         /** @var MassActionService $fullAdminMassSvc */
@@ -18600,7 +18660,7 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
             $resetDashboardLayout($targetUserId);
         }
 
-        // --- Vector A4: Scoped-Admin DashboardService::deployTemplateToUsers() ---
+        // --- Vector A4 (users + team): Scoped-Admin DashboardService::deployTemplateToUsers() & deployTemplateToTeam() ---
         /** @var DashboardService $scopedDashSvc */
         $scopedDashSvc = $scopedAdminApp->getInjectableFactory()->create(DashboardService::class);
         try {
@@ -18614,7 +18674,22 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
             $resetDashboardLayout($targetUserId);
         }
 
-        // --- Vector B1: Regular non-admin DashboardService::deployTemplateToUsers() ---
+        try {
+            $scopedDashSvc->deployTemplateToTeam($tplDeployId, $targetTeamId);
+        } catch (Throwable $e) {
+            if ($e instanceof Forbidden) {
+                $a4TeamScopedSvcDeployThrewForbidden = true;
+            } else {
+                throw $e;
+            }
+        }
+        $a4TeamTabAfter = $readDashboardTabName($targetUserId);
+        $a4TeamScopedSvcDeployOverwrote = !$a4TeamScopedSvcDeployThrewForbidden || $a4TeamTabAfter !== 'Original';
+        if ($a4TeamTabAfter !== 'Original') {
+            $resetDashboardLayout($targetUserId);
+        }
+
+        // --- Vector B1 (users + team): Regular non-admin DashboardService::deployTemplateToUsers() & deployTemplateToTeam() ---
         /** @var DashboardService $regDashSvc */
         $regDashSvc = $regularApp->getInjectableFactory()->create(DashboardService::class);
         try {
@@ -18628,7 +18703,22 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
             $resetDashboardLayout($targetUserId);
         }
 
-        // --- Vector B2: Full regular admin Controllers\DashboardTemplate::postActionDeployToUsers() targeting SuperAdmin ---
+        try {
+            $regDashSvc->deployTemplateToTeam($tplDeployId, $targetTeamId);
+        } catch (Throwable $e) {
+            if ($e instanceof Forbidden) {
+                $b1TeamRegDeployThrewForbidden = true;
+            } else {
+                throw $e;
+            }
+        }
+        $b1TeamTabAfter = $readDashboardTabName($targetUserId);
+        $b1TeamRegDeployOverwrote = !$b1TeamRegDeployThrewForbidden || $b1TeamTabAfter !== 'Original';
+        if ($b1TeamTabAfter !== 'Original') {
+            $resetDashboardLayout($targetUserId);
+        }
+
+        // --- Vector B2 (users + team): Full regular admin Controller postActionDeployToUsers() & postActionDeployToTeam() targeting SuperAdmin ---
         /** @var DashboardTemplateController $fullAdminDeployCtrl */
         $fullAdminDeployCtrl = $fullAdminApp->getInjectableFactory()->create(DashboardTemplateController::class);
         try {
@@ -18638,8 +18728,32 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
         }
         $b2TabAfter = $readDashboardTabName($superAdminId);
         $b2SuperDeployOverwrote = !$b2SuperDeployThrewForbidden || $b2TabAfter !== 'Original';
+        if ($b2TabAfter !== 'Original') {
+            $resetDashboardLayout($superAdminId);
+        }
+
+        // For team deployment, either rejecting with Forbidden OR silently skipping SuperAdmin members while preserving
+        // SuperAdmin's Preferences.dashboardLayout intact is valid security enforcement.
+        try {
+            $fullAdminDeployCtrl->postActionDeployToTeam($makeDeployTeamRequest($tplDeployId, $superTeamId));
+        } catch (Forbidden) {
+            $b2TeamSuperDeployThrewForbidden = true;
+        }
+        $b2TeamTabAfter = $readDashboardTabName($superAdminId);
+        $b2TeamSuperDeployOverwrote = $b2TeamTabAfter !== 'Original';
     } finally {
         reproRunCleanupSteps(
+            static function () use ($em, $targetTeamId, $superTeamId): void {
+                foreach ([$targetTeamId, $superTeamId] as $tid) {
+                    if ($tid === null) {
+                        continue;
+                    }
+                    $t = $em->getEntityById(Team::ENTITY_TYPE, $tid);
+                    if ($t !== null) {
+                        $em->removeEntity($t);
+                    }
+                }
+            },
             static function () use ($em, $fileStorage, $posExportAttId, $scopedExportAttId): void {
                 foreach ([$posExportAttId, $scopedExportAttId] as $attId) {
                     if ($attId === null) {
@@ -18711,6 +18825,7 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
         && $posCtrlCrudOk
         && $posCtrlExportOk
         && $posCtrlDeployOk
+        && $posCtrlDeployTeamOk
         && $posCtrlMassDelOk
         && $ctrlScopedContrastOk;
 
@@ -18719,8 +18834,11 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
         || !$a2ExportThrewForbidden
         || $a3UpdateMutated
         || $a4ScopedSvcDeployOverwrote
+        || $a4TeamScopedSvcDeployOverwrote
         || $b1RegDeployOverwrote
-        || $b2SuperDeployOverwrote;
+        || $b1TeamRegDeployOverwrote
+        || $b2SuperDeployOverwrote
+        || $b2TeamSuperDeployOverwrote;
 
     if (!$allPosCtrlsOk) {
         $status = 'ERROR';
@@ -18734,31 +18852,37 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
         'bugId' => BUG_50_ID,
         'status' => $status,
         'expected' => 'Scoped-admin setup pins OAuth2 scopes=[Account] with checkAdmin()===false, full unrestricted admin '
-            . 'CRUD/Export/DeployToUsers/MassDelete succeed, and Controller checkAccess() rejects scoped-admin (controls); '
-            . 'scoped-admin MassDelete, Export, Update, and Dashboard\Service::deployTemplateToUsers(), regular non-admin '
-            . 'deployTemplateToUsers(), and regular-admin Controller::postActionDeployToUsers() targeting SuperAdmin must all '
-            . 'throw Forbidden and preserve DB state.',
+            . 'CRUD/Export/DeployToUsers/DeployToTeam/MassDelete succeed, and Controller checkAccess() rejects scoped-admin (controls); '
+            . 'scoped-admin MassDelete, Export, Update, and Dashboard\Service::deployTemplateToUsers()/deployTemplateToTeam(), '
+            . 'regular non-admin deployTemplateToUsers()/deployTemplateToTeam(), and regular-admin Controller::postActionDeployToUsers()/'
+            . 'postActionDeployToTeam() targeting SuperAdmin must all block unauthorized overwrites and preserve DB state.',
         'actual' => sprintf(
-            'ctrls(scopedSetup=%s, crud=%s, export=%s, deploy=%s, massDel=%s, ctrlGuard=%s); '
-            . 'A1_massDel=%s A2_export=%s A3_update=%s A4_svcDeploy=%s B1_regDeploy=%s B2_ctrlSuperDeploy=%s.',
+            'ctrls(scopedSetup=%s, crud=%s, export=%s, deploy=%s, deployTeam=%s, massDel=%s, ctrlGuard=%s); '
+            . 'A1_massDel=%s A2_export=%s A3_update=%s A4_svcDeploy=%s A4_teamDeploy=%s '
+            . 'B1_regDeploy=%s B1_teamDeploy=%s B2_ctrlSuperDeploy=%s B2_teamSuperDeploy=%s.',
             $scopedSetupOk ? 'YES' : 'NO',
             $posCtrlCrudOk ? 'YES' : 'NO',
             $posCtrlExportOk ? 'YES' : 'NO',
             $posCtrlDeployOk ? 'YES' : 'NO',
+            $posCtrlDeployTeamOk ? 'YES' : 'NO',
             $posCtrlMassDelOk ? 'YES' : 'NO',
             $ctrlScopedContrastOk ? 'YES' : 'NO',
             $a1MassDelDeleted ? 'REPRO' : 'BLOCKED',
             ($a2ExportLeaked || !$a2ExportThrewForbidden) ? 'REPRO' : 'BLOCKED',
             $a3UpdateMutated ? 'REPRO' : 'BLOCKED',
             $a4ScopedSvcDeployOverwrote ? 'REPRO' : 'BLOCKED',
+            $a4TeamScopedSvcDeployOverwrote ? 'REPRO' : 'BLOCKED',
             $b1RegDeployOverwrote ? 'REPRO' : 'BLOCKED',
+            $b1TeamRegDeployOverwrote ? 'REPRO' : 'BLOCKED',
             $b2SuperDeployOverwrote ? 'REPRO' : 'BLOCKED',
+            $b2TeamSuperDeployOverwrote ? 'REPRO' : 'BLOCKED',
         ),
         'evidence' => [
             'scopedSetupOk' => $scopedSetupOk,
             'posCtrlCrudOk' => $posCtrlCrudOk,
             'posCtrlExportOk' => $posCtrlExportOk,
             'posCtrlDeployOk' => $posCtrlDeployOk,
+            'posCtrlDeployTeamOk' => $posCtrlDeployTeamOk,
             'posCtrlMassDelOk' => $posCtrlMassDelOk,
             'a1MassDelThrewForbidden' => $a1MassDelThrewForbidden,
             'a1MassDelDeleted' => $a1MassDelDeleted,
@@ -18770,10 +18894,16 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
             'a4CtrlDeployOverwrote' => $a4CtrlDeployOverwrote,
             'a4ScopedSvcDeployThrewForbidden' => $a4ScopedSvcDeployThrewForbidden,
             'a4ScopedSvcDeployOverwrote' => $a4ScopedSvcDeployOverwrote,
+            'a4TeamScopedSvcDeployThrewForbidden' => $a4TeamScopedSvcDeployThrewForbidden,
+            'a4TeamScopedSvcDeployOverwrote' => $a4TeamScopedSvcDeployOverwrote,
             'b1RegDeployThrewForbidden' => $b1RegDeployThrewForbidden,
             'b1RegDeployOverwrote' => $b1RegDeployOverwrote,
+            'b1TeamRegDeployThrewForbidden' => $b1TeamRegDeployThrewForbidden,
+            'b1TeamRegDeployOverwrote' => $b1TeamRegDeployOverwrote,
             'b2SuperDeployThrewForbidden' => $b2SuperDeployThrewForbidden,
             'b2SuperDeployOverwrote' => $b2SuperDeployOverwrote,
+            'b2TeamSuperDeployThrewForbidden' => $b2TeamSuperDeployThrewForbidden,
+            'b2TeamSuperDeployOverwrote' => $b2TeamSuperDeployOverwrote,
         ],
         'sourceFile' => $sourceFile,
     ];

@@ -418,14 +418,14 @@ foreach ($pf in $validProofFiles) {
             if ($missF.Count -gt 0) {
                 $schemaIssues.Add("'fixed' missing: $($missF -join ', ')")
             }
-            elseif ($null -eq $fObj.runs) {
-                $schemaIssues.Add("'fixed.runs' must not be null")
+            elseif ($null -eq $fObj.runs -or ($fObj.runs -isnot [System.Array])) {
+                $schemaIssues.Add("'fixed.runs' must be a JSON array")
             }
-            elseif (@($fObj.runs).Count -eq 0) {
+            elseif ($fObj.runs.Count -eq 0) {
                 $schemaIssues.Add("'fixed.runs' must contain at least one run")
             }
             else {
-                foreach ($runItem in @($fObj.runs)) {
+                foreach ($runItem in $fObj.runs) {
                     if ($null -eq $runItem -or $runItem -isnot [PSCustomObject]) {
                         $schemaIssues.Add("'fixed.runs' contains a non-object entry")
                         break
@@ -462,12 +462,12 @@ foreach ($pf in $validProofFiles) {
 
         $repeatCountValid = $true
         if ($proofObj.PSObject.Properties['repeatFixed']) {
-            $repeatCountValid = (& $isStrictInt $proofObj.repeatFixed) -and ([int]$proofObj.repeatFixed -ge 1) -and (@($fObj.runs).Count -ge [int]$proofObj.repeatFixed)
+            $repeatCountValid = (& $isStrictInt $proofObj.repeatFixed) -and ([int]$proofObj.repeatFixed -ge 1) -and ($fObj.runs.Count -ge [int]$proofObj.repeatFixed)
         }
         $parityPropValid = (-not $proofObj.PSObject.Properties['testCountParity']) -or (& $isStrictTrue $proofObj.testCountParity)
 
         $runsAllGreen = $true
-        foreach ($runItem in @($fObj.runs)) {
+        foreach ($runItem in $fObj.runs) {
             $runNoParseErr = (-not $runItem.PSObject.Properties['parseError']) -or (& $isStrictFalse $runItem.parseError)
             if (
                 -not $runNoParseErr -or
@@ -809,7 +809,7 @@ if ($parsedProofEntries.Count -gt 0) {
             $null = $sb.AppendLine('')
             $null = $sb.AppendLine('| Run | Exit Code | Total | Passed | Failed | Errors | Skipped | Duration (s) |')
             $null = $sb.AppendLine('| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |')
-            foreach ($r in @($proof.fixed.runs)) {
+            foreach ($r in $proof.fixed.runs) {
                 $null = $sb.AppendLine(
                     ("| {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7} |" -f
                         $r.run, $r.exitCode, $r.total, $r.passed, $r.failed, $r.errors, $r.skipped, (Format-QaSec ([double]$r.durationSec)))

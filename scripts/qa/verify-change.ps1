@@ -1049,6 +1049,7 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (AclPortal Attachment)')
             }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Attachment security regression')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA Chunked Upload regression (Attachment)')
         }
         elseif ($norm -match '^application/Espo/EntryPoints/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\EntryPoint') $norm 'EntryPoint integration tests')
@@ -1072,11 +1073,17 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (Preferences)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (Preferences)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Preferences)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA Preferences lifecycle/ACL regression')
         }
         elseif ($norm -match '^application/Espo/(Controllers/DashboardTemplate\.php$|Tools/Dashboard/Service\.php$|Classes/Acl/DashboardTemplate/AccessChecker\.php$|Resources/metadata/(scopes|aclDefs)/DashboardTemplate\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (DashboardTemplate)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (DashboardTemplate)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (DashboardTemplate)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA DashboardTemplate controller/ACL regression')
+        }
+        elseif ($norm -match '^application/Espo/(Tools/DataPrivacy/|Controllers/DataPrivacy\.php$)') {
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA DataPrivacy Erasor regression')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (DataPrivacy)')
         }
         elseif ($norm -match '^application/Espo/(Tools/Stream/|Classes/Acl(Portal)?/Note/|Classes/RecordHooks/Note/|Hooks/Note/|Controllers/(Stream|Note)\.php$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests')
@@ -1178,6 +1185,9 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $toolSub) $norm "$toolSub integration tests")
             if ($toolSub -eq 'EntityManager') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\EntityTypeManager') $norm 'Tools/EntityTypeManager integration tests (EntityManager)')
+            }
+            elseif ($toolSub -eq 'OAuthServer') {
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuthServer PKCE/scope/revoke regression')
             }
         }
         elseif ($norm -match '^application/Espo/Core/([A-Za-z0-9_]+)/') {
@@ -1904,10 +1914,6 @@ $targetPkgDir = Join-Path $defaults.TmpRoot "espocrm-qa-vc-target-$runId"
 $basePkgDir = Join-Path $defaults.TmpRoot "espocrm-qa-vc-base-$runId"
 $unitWorkDir = Join-Path $defaults.TmpRoot "espocrm-qa-vc-unit-$runId"
 $headSwapped = $false
-$integrationConfigPath = Join-Path $repoRoot 'tests\integration\config.php'
-$integrationConfigBackup = Join-Path $runDir 'integration-config-backup.php'
-$hadIntegrationConfig = $false
-$managedIntegrationConfig = $false
 $liveBuildDir = ''
 $vcInstallRel = "build/test-$DbPort-p$PID"
 $buildTestDir = Join-Path $repoRoot "build\test-$DbPort-p$PID"
@@ -2162,14 +2168,7 @@ try {
         $mariaDbVersion = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT VERSION();' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
     }
 
-    # Backup tests/integration/config.php if present so env vars control DB cleanly
-    if (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf) {
-        Copy-Item -LiteralPath $integrationConfigPath -Destination $integrationConfigBackup -Force
-        $hadIntegrationConfig = $true
-        Remove-Item -LiteralPath $integrationConfigPath -Force
-    }
-    $managedIntegrationConfig = $true
-
+    # Integration PHPUnit runs rely strictly on per-run TEST_CONFIG_PATH; never touch repo-root tests/integration/config.php.
     # Prepare base & target overlay packages (zero mutation to repo application/)
     if ($needsBaseOverlay) {
         Build-VcOverlayPackage -RefSha $baseSha -HeadSha $headSha -BasePackageDir $liveBuildDir -DestinationDir $basePkgDir -EspoVersion $espoVersion
@@ -3129,17 +3128,6 @@ finally {
             try { Remove-QaDirectorySafe -Path $tmpDir }
             catch { Write-VcLog "[WARN] Failed removing temp dir '$tmpDir': $($_.Exception.Message)" 'Yellow' }
         }
-    }
-    try {
-        if ($hadIntegrationConfig -and (Test-Path -LiteralPath $integrationConfigBackup -PathType Leaf)) {
-            Copy-Item -LiteralPath $integrationConfigBackup -Destination $integrationConfigPath -Force
-        }
-        elseif ($managedIntegrationConfig -and -not $hadIntegrationConfig -and (Test-Path -LiteralPath $integrationConfigPath -PathType Leaf)) {
-            Remove-Item -LiteralPath $integrationConfigPath -Force -ErrorAction SilentlyContinue
-        }
-    }
-    catch {
-        Write-VcLog "[WARN] Failed restoring '$integrationConfigPath': $($_.Exception.Message)" 'Yellow'
     }
     try {
         $env:PATH = $origPath
