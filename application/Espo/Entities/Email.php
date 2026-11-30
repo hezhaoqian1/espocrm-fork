@@ -292,6 +292,8 @@ class Email extends Entity
         $emailId = $this->hasId() ? $this->getId() : null;
         $repliedId = $this->get('repliedId');
         $repliedId = is_string($repliedId) && $repliedId !== '' ? $repliedId : null;
+        /** @var array<string, array{valid: bool, inlineIds: array<string, true>, nextRepliedId: ?string}> $ancestorCache */
+        $ancestorCache = [];
 
         $attachmentList = [];
 
@@ -308,27 +310,18 @@ class Email extends Entity
             }
 
             $parentType = $attachment->getParentType();
+            $parentType = $parentType !== null && $parentType !== '' ? $parentType : null;
             $parentId = $attachment->getParentId();
+            $parentId = $parentId !== null && $parentId !== '' ? $parentId : null;
             $relatedType = $attachment->getRelatedType();
+            $relatedType = $relatedType !== null && $relatedType !== '' ? $relatedType : null;
             $relatedId = $attachment->getRelatedId();
+            $relatedId = $relatedId !== null && $relatedId !== '' ? $relatedId : null;
 
-            $boundToOtherEmail =
-                (
-                    $parentType === self::ENTITY_TYPE &&
-                    $parentId !== null &&
-                    $parentId !== '' &&
-                    $parentId !== $emailId &&
-                    $parentId !== $repliedId
-                ) ||
-                (
-                    $relatedType === self::ENTITY_TYPE &&
-                    $relatedId !== null &&
-                    $relatedId !== '' &&
-                    $relatedId !== $emailId &&
-                    $relatedId !== $repliedId
-                );
-
-            if ($boundToOtherEmail) {
+            if (
+                !$this->isInlineAttachmentOwnerSideAllowed($parentType, $parentId, $id, $emailId, $repliedId, $ancestorCache) ||
+                !$this->isInlineAttachmentOwnerSideAllowed($relatedType, $relatedId, $id, $emailId, $repliedId, $ancestorCache)
+            ) {
                 continue;
             }
 
@@ -336,6 +329,114 @@ class Email extends Entity
         }
 
         return $attachmentList;
+    }
+
+    /**
+     * @param array<string, array{valid: bool, inlineIds: array<string, true>, nextRepliedId: ?string}> $ancestorCache
+     */
+    private function isInlineAttachmentOwnerSideAllowed(
+        ?string $type,
+        ?string $ownerId,
+        string $attachmentId,
+        ?string $emailId,
+        ?string $repliedId,
+        array &$ancestorCache,
+    ): bool {
+        if ($type === null) {
+            return $ownerId === null;
+        }
+
+        if ($type === self::ENTITY_TYPE) {
+            if ($ownerId === null || ($emailId !== null && $ownerId === $emailId)) {
+                return true;
+            }
+
+            if ($repliedId === null) {
+                return false;
+            }
+
+            return $this->isEmailAncestorReferencingAttachment(
+                $ownerId,
+                $attachmentId,
+                $repliedId,
+                $ancestorCache
+            );
+        }
+
+        return $ownerId !== null && in_array($type, [
+            EmailTemplate::ENTITY_TYPE,
+            Preferences::ENTITY_TYPE,
+            'KnowledgeBaseArticle',
+        ], true);
+    }
+
+    /**
+     * Walk the replied-email ancestor chain (bounded, fail-closed) verifying every hop exists with canonical ID,
+     * is non-system HTML, and references $attachmentId in an HTML src/href attribute.
+     *
+     * @param array<string, array{valid: bool, inlineIds: array<string, true>, nextRepliedId: ?string}> $ancestorCache
+     */
+    private function isEmailAncestorReferencingAttachment(
+        string $ownerEmailId,
+        string $attachmentId,
+        string $startRepliedId,
+        array &$ancestorCache,
+    ): bool {
+        if (!$this->entityManager) {
+            return false;
+        }
+
+        $currentId = $startRepliedId;
+        /** @var array<string, true> $visited */
+        $visited = [];
+        $maxHops = 20;
+
+        while ($currentId !== null && count($visited) < $maxHops && !isset($visited[$currentId])) {
+            $visited[$currentId] = true;
+
+            if (!array_key_exists($currentId, $ancestorCache)) {
+                $hop = $this->entityManager->getEntityById(Email::ENTITY_TYPE, $currentId);
+
+                if (
+                    $hop instanceof self &&
+                    $hop->getId() === $currentId &&
+                    !(bool) $hop->get('isSystem') &&
+                    $hop->isHtml()
+                ) {
+                    $nextRaw = $hop->get('repliedId');
+                    $nextId = is_string($nextRaw) && $nextRaw !== '' ? $nextRaw : null;
+
+                    $ancestorCache[$currentId] = [
+                        'valid' => true,
+                        'inlineIds' => array_fill_keys(
+                            InlineAttachmentUtil::extractAttributeIds($hop->getBody() ?? ''),
+                            true
+                        ),
+                        'nextRepliedId' => $nextId,
+                    ];
+                } else {
+                    $ancestorCache[$currentId] = [
+                        'valid' => false,
+                        'inlineIds' => [],
+                        'nextRepliedId' => null,
+                    ];
+                }
+            }
+
+            $entry = $ancestorCache[$currentId];
+
+            if (!$entry['valid'] || !isset($entry['inlineIds'][$attachmentId])) {
+                return false;
+            }
+
+            if ($currentId === $ownerEmailId) {
+                return true;
+            }
+
+            $currentId = $entry['nextRepliedId'];
+        }
+
+        return false;
     }
 
     public function getDateSent(): ?DateTime

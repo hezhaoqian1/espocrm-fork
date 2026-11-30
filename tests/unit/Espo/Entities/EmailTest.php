@@ -644,4 +644,68 @@ class EmailTest extends TestCase
             'B1m/CRITICAL-1: System emails (isSystem=true) must never auto-extract inline attachments.'
         );
     }
+
+    public function testB1n1InlineAttachmentListBlocksNonEmailRecordOwnersAndAllowsTemplatesAndPreferences(): void
+    {
+        $makeAttachment = function (
+            string $id,
+            ?string $parentType = null,
+            ?string $parentId = null,
+            ?string $relatedType = null,
+            ?string $relatedId = null,
+        ): Attachment {
+            $att = $this->createMock(Attachment::class);
+            $att->method('getId')->willReturn($id);
+            $att->method('getRole')->willReturn(Attachment::ROLE_INLINE_ATTACHMENT);
+            $att->method('isBeingUploaded')->willReturn(false);
+            $att->method('getParentType')->willReturn($parentType);
+            $att->method('getParentId')->willReturn($parentId);
+            $att->method('getRelatedType')->willReturn($relatedType);
+            $att->method('getRelatedId')->willReturn($relatedId);
+
+            return $att;
+        };
+
+        $map = [
+            'note01' => $makeAttachment('note01', relatedType: 'Note', relatedId: 'n1'),
+            'case01' => $makeAttachment('case01', parentType: 'Case', parentId: 'c1'),
+            'kb01' => $makeAttachment('kb01', relatedType: 'KnowledgeBaseArticle', relatedId: 'k1'),
+            'kbNullId01' => $makeAttachment('kbNullId01', relatedType: 'KnowledgeBaseArticle', relatedId: null),
+            'user01' => $makeAttachment('user01', relatedType: 'User', relatedId: 'u1'),
+            'orphanid01' => $makeAttachment('orphanid01', relatedType: null, relatedId: 'stray1'),
+            'tpl01' => $makeAttachment('tpl01', relatedType: 'EmailTemplate', relatedId: 't1'),
+            'pref01' => $makeAttachment('pref01', relatedType: 'Preferences', relatedId: 'u1'),
+            'self01' => $makeAttachment('self01', relatedType: 'Email', relatedId: 'emailSelf01'),
+            'deletedRepliedAtt' => $makeAttachment('deletedRepliedAtt', relatedType: 'Email', relatedId: 'emailDeleted99'),
+        ];
+
+        $this->attachmentRepository
+            ->method('getById')
+            ->willReturnCallback(static fn (string $id): ?Attachment => $map[$id] ?? null);
+
+        // Deleted/non-existent repliedId (mocked EntityManager::getEntityById returns null) must FAIL CLOSED.
+        $this->email->set('id', 'emailSelf01');
+        $this->email->set('repliedId', 'emailDeleted99');
+        $this->email->setIsHtml();
+        $this->email->setBody(
+            '<img src="?entryPoint=attachment&amp;id=note01">' .
+            '<img src="?entryPoint=attachment&amp;id=case01">' .
+            '<img src="?entryPoint=attachment&amp;id=kb01">' .
+            '<img src="?entryPoint=attachment&amp;id=kbNullId01">' .
+            '<img src="?entryPoint=attachment&amp;id=user01">' .
+            '<img src="?entryPoint=attachment&amp;id=orphanid01">' .
+            '<img src="?entryPoint=attachment&amp;id=deletedRepliedAtt">' .
+            '<img src="?entryPoint=attachment&amp;id=tpl01">' .
+            '<img src="?entryPoint=attachment&amp;id=pref01">' .
+            '<img src="?entryPoint=attachment&amp;id=self01">'
+        );
+
+        $ids = array_map(static fn (Attachment $a): string => $a->getId(), $this->email->getInlineAttachmentList());
+
+        $this->assertSame(
+            ['kb01', 'tpl01', 'pref01', 'self01'],
+            $ids,
+            'B1n-1/DEFECT-1+R2: Email::getInlineAttachmentList() must reject Note/Case/KB-without-id/User/orphanId/deleted-replied inline attachments while allowing bound KnowledgeBaseArticle/EmailTemplate/Preferences/self Email.'
+        );
+    }
 }
