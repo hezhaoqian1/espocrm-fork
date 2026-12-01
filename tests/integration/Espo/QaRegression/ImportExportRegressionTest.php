@@ -1593,8 +1593,10 @@ class ImportExportRegressionTest extends BaseTestCase
         );
 
         // Anti-escalation control: Job.data with PARAM_USER_SCOPES = [Account] (excluding Task)
-        // MUST be applied by Export\Jobs\Process::getUser() so SelectBuilder::withStrictAccessControl()
-        // denies Task rows (exporting 0 data rows instead of leaking owner A's Task).
+        // MUST be applied by Export\Jobs\Process::getUser():
+        //   - On hardened builds, Export\Jobs\Process fails closed (RuntimeException + Job/Export FAILED + null attachmentId).
+        //   - On baseline 10.1.4 HEAD, SelectBuilder::withStrictAccessControl() filters out all Task rows (0 data rows exported).
+        // In BOTH cases, owner A's Task row MUST NEVER be exported.
         $this->auth('export-idle-owner-a');
         $this->reCreateApplication(reuse: false);
         $narrowSvc = $this->getInjectableFactory()->create(ExportService::class);
@@ -1621,21 +1623,42 @@ class ImportExportRegressionTest extends BaseTestCase
         $narrowJob->set('data', (object) [ExportProcessJob::PARAM_USER_SCOPES => [Account::ENTITY_TYPE]]);
         $this->getEntityManager()->saveEntity($narrowJob);
 
-        $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($narrowJob);
+        $narrowJobFailedClosed = false;
+        try {
+            $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($narrowJob);
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('Export job error:', $e->getMessage());
+            $narrowJobFailedClosed = true;
+        }
+
+        $reloadedNarrowJob = $this->getEntityManager()->getRDBRepositoryByClass(JobEntity::class)->getById($narrowJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $reloadedNarrowJob);
         $reloadedNarrowExport = $this->getEntityManager()->getRDBRepositoryByClass(ExportEntity::class)->getById($narrowExportId);
         $this->assertInstanceOf(ExportEntity::class, $reloadedNarrowExport);
         $this->assertSame($ownerA->getId(), $reloadedNarrowExport->getCreatedBy()->getId());
-        $narrowAttId = $reloadedNarrowExport->getAttachmentId();
-        $this->assertIsString($narrowAttId);
-        $narrowAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($narrowAttId);
-        $this->assertInstanceOf(Attachment::class, $narrowAtt);
-        $narrowCsv = $this->getFileStorageManager()->getContents($narrowAtt);
-        $this->assertSame(
-            [[Field::NAME]],
-            $this->parseCsv($narrowCsv),
-            'Job.data PARAM_USER_SCOPES=[Account] must enforce OAuth scope filtering in Export\\Jobs\\Process::getUser() and export 0 Task rows.'
-        );
-        $this->assertStringNotContainsString('Idle Export Own Task', $narrowCsv);
+
+        if ($narrowJobFailedClosed) {
+            $this->assertSame(JobStatus::FAILED, $reloadedNarrowJob->getStatus());
+            $this->assertSame(ExportEntity::STATUS_FAILED, $reloadedNarrowExport->getStatus());
+            $this->assertNull(
+                $reloadedNarrowExport->getAttachmentId(),
+                'Fail-closed narrowed OAuth scope export must not create an Attachment.'
+            );
+        } else {
+            $this->assertSame(JobStatus::SUCCESS, $reloadedNarrowJob->getStatus());
+            $this->assertSame(ExportEntity::STATUS_SUCCESS, $reloadedNarrowExport->getStatus());
+            $narrowAttId = $reloadedNarrowExport->getAttachmentId();
+            $this->assertIsString($narrowAttId);
+            $narrowAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($narrowAttId);
+            $this->assertInstanceOf(Attachment::class, $narrowAtt);
+            $narrowCsv = $this->getFileStorageManager()->getContents($narrowAtt);
+            $this->assertSame(
+                [[Field::NAME]],
+                $this->parseCsv($narrowCsv),
+                'Job.data PARAM_USER_SCOPES=[Account] must enforce OAuth scope filtering in Export\\Jobs\\Process::getUser() and export 0 Task rows.'
+            );
+            $this->assertStringNotContainsString('Idle Export Own Task', $narrowCsv);
+        }
 
         // Failure lifecycle: when Export::run() fails inside JobRunner (e.g., unsupported export format),
         // Export\Jobs\Process must transition Export.status -> STATUS_FAILED with attachmentId=null,

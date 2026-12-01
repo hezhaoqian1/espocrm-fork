@@ -5302,7 +5302,14 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
         -and ($winDoc36 -match 'espocrm-qa-http-smoke\[-<HttpPort>\]-p<PID>-<runId>') `
         -and ($qaDoc36 -match 'Get-QaOverlayPathspecs') `
         -and ($qaDoc36 -match 'Errors == 0 && Skipped == 0') `
-        -and ($winDoc36 -match '--bootstrap')
+        -and ($winDoc36 -match '--bootstrap') `
+        -and ($winDoc36 -match 'Espo\\ORM\\Repository\\Option\\SaveOptions') `
+        -and ($winDoc36 -match 'SaveOptions::fromAssoc') `
+        -and ($winDoc36 -match 'Repositories\\Integration::getById') `
+        -and ($winDoc36 -match 'withDeleted\(\)->build\(\)') `
+        -and ($winDoc36 -match 'Permission::getRequiredPermissions') `
+        -and ($winDoc36 -match 'git diff --output=') `
+        -and ($winDoc36 -match 'authenticate\(\$username\)')
     $docsContractOk36 = $docsNoStalePriv36 -and $docsNoStaleCfgBackup36 -and $docsHarnessCountOk36 -and $docsExt27AndSession36 -and $docsIniAndDbParity36
 
     $ok36 = $fopenOffFails -and $fopenOnPasses -and $sweepDomainOk36 -and $sweepPhysOk36 -and $sweepAuxOk36 -and $allNoSharedCfg36 -and $docsContractOk36
@@ -5336,8 +5343,8 @@ try {
     $unmappedQaReg37 = @($qaRegFiles37 | Where-Object { -not $vcStrValues37.Contains($_) })
     $qaRegParityOk37 = ($vcErr37.Count -eq 0) -and ($qaRegFiles37.Count -ge 13) -and ($unmappedQaReg37.Count -eq 0)
 
-    # W20-2b + W21-2: Resolve-VcImpactMapping must directly map AuthUploadAndDataPrivacyRegressionTest.php (and OAuthServer/Preferences suites)
-    # across all 12 primary & sibling paths with 0 safety fallback
+    # W20-2b + W21-2 + W27D: Resolve-VcImpactMapping must directly map AuthUploadAndDataPrivacyRegressionTest.php
+    # (and OAuthServer/Preferences/Integration/entityAcl suites) across all 20 primary & sibling paths with 0 safety fallback
     $f2Specs37 = @(
         @{ Path = 'application/Espo/Tools/Attachment/UploadService.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php') },
         @{ Path = 'application/Espo/Services/Attachment.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php', 'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') },
@@ -5354,7 +5361,11 @@ try {
         @{ Path = 'application/Espo/Resources/metadata/entityDefs/Preferences.json'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php') },
         @{ Path = 'application/Espo/Classes/Acl/Preferences/AccessChecker.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php', 'tests/integration/Espo/User/AclAdminTest.php') },
         @{ Path = 'application/Espo/Controllers/DashboardTemplate.php'; Must = @('tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php') },
-        @{ Path = 'application/Espo/Modules/Crm/Business/Event/Invitations.php'; Must = @('tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php', 'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') }
+        @{ Path = 'application/Espo/Modules/Crm/Business/Event/Invitations.php'; Must = @('tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php', 'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') },
+        @{ Path = 'application/Espo/Hooks/Integration/GoogleMaps.php'; Must = @('tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php', 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php') },
+        @{ Path = 'application/Espo/Resources/metadata/entityAcl/InboundEmail.json'; Must = @('tests/integration/Espo/Core/Formula/FormulaTest.php', 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php') },
+        @{ Path = 'application/Espo/Resources/metadata/entityAcl/AppSecret.json'; Must = @('tests/integration/Espo/Core/Formula/FormulaTest.php', 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php') },
+        @{ Path = 'application/Espo/Resources/metadata/entityAcl/CurrencyRecord.json'; Must = @('tests/integration/Espo/Core/Formula/FormulaTest.php', 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php', 'tests/integration/Espo/QaRegression/MultiProcessConcurrentWriteRegressionTest.php') }
     )
     $f2Missing37 = [System.Collections.Generic.List[string]]::new()
     foreach ($spec37 in $f2Specs37) {

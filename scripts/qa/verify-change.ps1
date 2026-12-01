@@ -1207,7 +1207,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (UserSecurity)')
         }
-        elseif ($norm -match '^application/Espo/(Services|Controllers|Repositories|Entities|Tools|Classes/Acl|Resources/metadata/(recordDefs|aclDefs|entityAcl))/(ExternalAccount|Integration)(/|\.php$|\.json$)') {
+        elseif ($norm -match '^application/Espo/(Services|Controllers|Repositories|Entities|Hooks|Tools|Classes/Acl|Resources/metadata/(recordDefs|aclDefs|entityAcl))/(ExternalAccount|Integration)(/|\.php$|\.json$)') {
             $extMod = $Matches[3]
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $extMod) $norm "$extMod integration tests")
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot "Tools\$extMod") $norm "Tools/$extMod integration tests")
@@ -1297,6 +1297,12 @@ function Resolve-VcImpactMapping {
         }
 
         # 3. Cross-cutting QA regression & core integration suites (independent so overlapping source paths trigger all relevant suites)
+        if ($norm -match '^application/Espo/Resources/metadata/entityAcl/(InboundEmail|EmailAccount|AppSecret|OAuthProvider|Currency|CurrencyRecord|CurrencyRecordRate)\.json$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (entityAcl)')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Formula\FormulaTest.php') $norm 'Core/Formula integration tests (entityAcl)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (entityAcl)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Secret/Settings security regression (entityAcl)')
+        }
         if ($norm -match '^application/Espo/(Core/)?ORM/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests')
             if ($norm -match '^application/Espo/Core/ORM/') {
