@@ -1619,6 +1619,8 @@ function Invoke-VcPhpUnitSingle {
     $phpArgs = [System.Collections.Generic.List[string]]::new()
     $phpArgs.Add('-d')
     $phpArgs.Add('memory_limit=1024M')
+    $phpArgs.Add('-d')
+    $phpArgs.Add('opcache.enable_cli=0')
     if (
         (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) -and
         (-not [string]::IsNullOrWhiteSpace($BootstrapFile))
@@ -1878,6 +1880,8 @@ function Invoke-VcIntegrationParallel {
             $psi.CreateNoWindow = $true
             $psi.ArgumentList.Add('-d')
             $psi.ArgumentList.Add('memory_limit=1024M')
+            $psi.ArgumentList.Add('-d')
+            $psi.ArgumentList.Add('opcache.enable_cli=0')
             if (
                 (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) -and
                 (-not [string]::IsNullOrWhiteSpace($BootstrapFile))
@@ -2074,6 +2078,7 @@ function Invoke-VcLiveBugReproOnPackage {
         $env:ESPO_QA_ADMIN_PASSWORD = 'QaRepro123!'
         $phpArgs = @(
             '-d', 'memory_limit=1024M',
+            '-d', 'opcache.enable_cli=0',
             $VerifyLiveScript,
             "--target-dir=$installDir",
             "--db-host=$DbHost",

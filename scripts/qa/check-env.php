@@ -136,7 +136,12 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
         if ($line === '') {
             continue;
         }
-        if (preg_match('/^GRANT\s+(.+?)\s+ON\s+(.+?)\s+TO\s+/i', $line, $m) !== 1) {
+        $isRevoke = false;
+        if (preg_match('/^GRANT\s+(.+?)\s+ON\s+(.+?)\s+TO\s+/i', $line, $m) === 1) {
+            $isRevoke = false;
+        } elseif (preg_match('/^REVOKE\s+(.+?)\s+ON\s+(.+?)\s+FROM\s+/i', $line, $m) === 1) {
+            $isRevoke = true;
+        } else {
             continue;
         }
 
@@ -215,7 +220,7 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
 
         foreach ($matchedSchemas as $schema) {
             foreach (array_keys($grantedPrivs) as $privName) {
-                $coverage[$schema][$privName] = true;
+                $coverage[$schema][$privName] = !$isRevoke;
             }
         }
     }
@@ -229,6 +234,32 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
     }
 
     return true;
+}
+
+/**
+ * Resolve session transaction isolation from `SHOW SESSION VARIABLES WHERE Variable_name IN ('transaction_isolation', 'tx_isolation')`.
+ * Prefers `transaction_isolation` (MariaDB 11.1+ / MySQL 8.0+) and falls back to `tx_isolation` (MariaDB 10.6-11.0).
+ *
+ * @param list<array<string, mixed>> $varRows
+ */
+function resolveDbTransactionIsolation(array $varRows): string
+{
+    $found = [];
+    foreach ($varRows as $varRow) {
+        $name = strtolower(trim((string) ($varRow['Variable_name'] ?? '')));
+        $val = trim((string) ($varRow['Value'] ?? ''));
+        if ($name !== '' && $val !== '') {
+            $found[$name] = $val;
+        }
+    }
+    if (isset($found['transaction_isolation'])) {
+        return $found['transaction_isolation'];
+    }
+    if (isset($found['tx_isolation'])) {
+        return $found['tx_isolation'];
+    }
+
+    return '';
 }
 
 /**
@@ -1035,23 +1066,36 @@ $checks[] = [
     'remediation' => $fileUploadsOn ? '' : "Set file_uploads = On in {$iniLabel} (required for HTTP file uploads).",
 ];
 
-// 7a3. php.ini: CLI OPcache (opcache.enable_cli=1 + validate_timestamps=0 serves stale config/cache across resets)
+// 7a3. php.ini: CLI OPcache (opcache.enable_cli=1 + validate_timestamps=0 / restrict_api / file_cache_only breaks cache invalidation)
 $opcacheLoaded = extension_loaded('Zend OPcache');
 $rawOpcacheEnable = $opcacheLoaded ? ini_get('opcache.enable') : false;
 $rawOpcacheCli = $opcacheLoaded ? ini_get('opcache.enable_cli') : false;
 $rawOpcacheValidate = $opcacheLoaded ? ini_get('opcache.validate_timestamps') : false;
+$rawOpcacheRestrictApi = $opcacheLoaded ? trim((string) ini_get('opcache.restrict_api')) : '';
+$rawOpcacheFileCacheOnly = $opcacheLoaded ? ini_get('opcache.file_cache_only') : false;
 $opcacheCliActive = $opcacheLoaded
     && filter_var($rawOpcacheEnable, FILTER_VALIDATE_BOOL)
     && filter_var($rawOpcacheCli, FILTER_VALIDATE_BOOL);
 $opcacheValidateOn = $opcacheLoaded && filter_var($rawOpcacheValidate, FILTER_VALIDATE_BOOL);
+$opcacheFileCacheOnlyOn = $opcacheLoaded && filter_var($rawOpcacheFileCacheOnly, FILTER_VALIDATE_BOOL);
 if (!$opcacheCliActive) {
     $opCliStatus = 'PASS';
     $opCliValue = $opcacheLoaded ? 'Zend OPcache loaded (enable_cli=Off)' : 'Zend OPcache not loaded on CLI';
     $opCliRemediation = '';
-} elseif (!$opcacheValidateOn) {
+} elseif (!$opcacheValidateOn || $rawOpcacheRestrictApi !== '' || $opcacheFileCacheOnlyOn) {
     $opCliStatus = 'FAIL';
-    $opCliValue = 'enable_cli=On, validate_timestamps=Off';
-    $opCliRemediation = "Set opcache.enable_cli = 0 (or opcache.validate_timestamps = 1) in {$iniLabel}; CLI OPcache with validate_timestamps=0 serves stale data/config.php across test resets.";
+    $reasons = [];
+    if (!$opcacheValidateOn) {
+        $reasons[] = 'validate_timestamps=Off';
+    }
+    if ($rawOpcacheRestrictApi !== '') {
+        $reasons[] = "restrict_api={$rawOpcacheRestrictApi}";
+    }
+    if ($opcacheFileCacheOnlyOn) {
+        $reasons[] = 'file_cache_only=On';
+    }
+    $opCliValue = 'enable_cli=On, ' . implode(', ', $reasons);
+    $opCliRemediation = "Set opcache.enable_cli = 0 (or ensure opcache.validate_timestamps = 1, opcache.restrict_api = '', and opcache.file_cache_only = 0) in {$iniLabel}; otherwise OPcache invalidation fails and serves stale data/config.php across test resets.";
 } else {
     $opCliStatus = 'WARN';
     $opCliValue = 'enable_cli=On, validate_timestamps=On';
@@ -1062,7 +1106,7 @@ $checks[] = [
     'category' => 'php-ini',
     'status' => $opCliStatus,
     'value' => $opCliValue,
-    'required' => 'opcache.enable_cli=Off (or validate_timestamps=On; enable_cli=On with validate_timestamps=Off fails)',
+    'required' => 'opcache.enable_cli=Off (enable_cli=On with validate_timestamps=Off, non-empty restrict_api, or file_cache_only=On fails)',
     'remediation' => $opCliRemediation,
 ];
 
@@ -1495,10 +1539,20 @@ if ($checkLiveDb) {
                 'TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()) AS tz_offset_sec, ' .
                 '@@character_set_server AS cs, @@collation_server AS col, ' .
                 '@@max_allowed_packet AS max_packet, @@session.sql_mode AS sql_mode, ' .
-                '@@default_storage_engine AS default_storage_engine, ' .
-                '@@session.transaction_isolation AS transaction_isolation'
+                '@@default_storage_engine AS default_storage_engine'
             );
             $row = $stmt !== false ? ($stmt->fetch(PDO::FETCH_ASSOC) ?: []) : [];
+
+            $txVarRows = [];
+            $txStmt = $pdo->query("SHOW SESSION VARIABLES WHERE Variable_name IN ('transaction_isolation', 'tx_isolation')");
+            if ($txStmt !== false) {
+                while (($txRow = $txStmt->fetch(PDO::FETCH_ASSOC)) !== false) {
+                    if (is_array($txRow)) {
+                        $txVarRows[] = $txRow;
+                    }
+                }
+            }
+            $txIsolationVal = resolveDbTransactionIsolation($txVarRows);
 
             $innoDbSupport = 'MISSING';
             $enginesStmt = $pdo->query('SHOW ENGINES');
@@ -1524,6 +1578,7 @@ if ($checkLiveDb) {
             $evalDb = evaluateLiveDbRequirements(
                 array_merge($row, [
                     'innoDbSupport' => $innoDbSupport,
+                    'transaction_isolation' => $txIsolationVal,
                     'grants' => $grantLines,
                 ]),
                 $mariaToolsHint,

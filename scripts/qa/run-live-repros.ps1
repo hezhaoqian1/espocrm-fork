@@ -540,6 +540,8 @@ try {
     $phpArgs = [System.Collections.Generic.List[string]]::new()
     $phpArgs.Add('-d')
     $phpArgs.Add('memory_limit=1024M')
+    $phpArgs.Add('-d')
+    $phpArgs.Add('opcache.enable_cli=0')
     $phpArgs.Add($verifyScript)
     $phpArgs.Add("--target-dir=$reproInstallDir")
     $phpArgs.Add("--db-host=$DbHost")

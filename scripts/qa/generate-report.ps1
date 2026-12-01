@@ -824,7 +824,12 @@ $failedCases = @($allCases | Where-Object { $_.Status -in @('FAIL', 'ERROR', 'FA
 $null = $sb.AppendLine('## Failure Details')
 $null = $sb.AppendLine('')
 if ($failedCases.Count -eq 0) {
-    $null = $sb.AppendLine('_No failures, errors, or skipped tests._')
+    if ($overallStatus -eq 'FAIL') {
+        $null = $sb.AppendLine('_No individual failing testcases were parsed, but the overall gate FAILED (see Report Input Errors, Install & HTTP Smoke, or Commit-Gate Proof above)._')
+    }
+    else {
+        $null = $sb.AppendLine('_No failures, errors, or skipped tests._')
+    }
     $null = $sb.AppendLine('')
 }
 else {
@@ -853,7 +858,9 @@ else {
         }
         $null = $sb.AppendLine('')
     }
+}
 
+if ($failedCases.Count -gt 0 -or $overallStatus -eq 'FAIL') {
     if (-not [string]::IsNullOrWhiteSpace($ArtifactDir)) {
         $null = $sb.AppendLine("- **Full Failure Artifacts Directory**: ``$ArtifactDir``")
         $null = $sb.AppendLine('')

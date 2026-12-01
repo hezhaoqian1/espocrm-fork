@@ -39,6 +39,7 @@
       T42 (AUDIT-1815 #1-#6): JobRunner Log::pushHandler exception capture (ImportExport/BUG-08/BUG-12), verify-change single-integ phpunit.xml isolation, UploadUrlService Options/ACL/streaming/Portal Dompdf coverage, BUG-51/52 tightening, runtime Sync/INI/preflight harness & max_input_time fallback semantics
       T43 (AUDIT-2037A):      repro-bootstrap auto_prepend_file SaveContext/classMap override, InlineAttachment/ORM/DataPrivacy impact mapping, InnoDB=DEFAULT/transaction_isolation, Dom\HTMLDocument/finfo/GD/getmypid/escapeshellarg/CLI OPcache preflight & Tester::reset OPcache invalidation
       T44 (AUDIT-2037B):      verify-change failure-artifact order/DB-dump/worker-logs, verify-repro/run-regression passing-log exclusion, run-live-repros -SkipBuild hash parity & failure artifacts, http-smoke S3d/S4a-verify/S2f/S2g tightening
+      T45 (AUDIT-2150A):      MariaDB 10.6-11.0 tx_isolation fallback, OPcache restrict_api/file_cache_only FAIL + CLI opcache.enable_cli=0, 0-testcase failure report logs & MySQL 8 partial_revokes REVOKE handling
 #>
 [CmdletBinding()]
 param(
@@ -5364,7 +5365,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '44\s*项\s*`?T1\.\.T44`?') -and ($qaDoc36 -notmatch '43\s*项\s*`?T1\.\.T43`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '45\s*项\s*`?T1\.\.T45`?') -and ($qaDoc36 -notmatch '44\s*项\s*`?T1\.\.T44`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -8013,6 +8014,169 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T44-AUDIT-2037B' -Name 'AUDIT-2037B regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T45 (AUDIT-2150A — QualityAudit2130 #1, #3, #6, #9):
+#   1. MariaDB 10.6-11.0 compatibility: SHOW SESSION VARIABLES WHERE Variable_name IN ('transaction_isolation', 'tx_isolation')
+#      (no hardcoded @@session.transaction_isolation in SELECT), plus pure resolvers in check-env.php & common.ps1
+#   2. check-env.php fails PHP CLI OPcache when enable_cli=1 and restrict_api != '' or file_cache_only=1;
+#      CLI runners pass -d opcache.enable_cli=0
+#   3. generate-report.ps1 renders Full Failure Artifacts Directory & EspoCRM Log Excerpt when overallStatus=FAIL even with 0 failed testcases
+#   4. SHOW GRANTS evaluators (check-env.php & common.ps1) honor MySQL 8.0 partial_revokes REVOKE lines
+# ---------------------------------------------------------------------------
+try {
+    $t45Dir = Join-Path $tmpRoot ("qa-harness-t45-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t45Dir -Force | Out-Null
+    try {
+        $cePath45 = Join-Path $PSScriptRoot 'check-env.php'
+        $commonPath45 = Join-Path $PSScriptRoot 'common.ps1'
+        $ceSrc45 = Get-Content -LiteralPath $cePath45 -Raw -Encoding UTF8
+        $commonSrc45 = Get-Content -LiteralPath $commonPath45 -Raw -Encoding UTF8
+
+        # 1. MariaDB 10.6-11.0 tx_isolation fallback
+        $noHardcodedSql45 = ($ceSrc45 -notmatch '@@session\.transaction_isolation') `
+            -and ($commonSrc45 -notmatch '@@session\.transaction_isolation') `
+            -and ($ceSrc45 -match "SHOW SESSION VARIABLES WHERE Variable_name IN \('transaction_isolation',\s*'tx_isolation'\)") `
+            -and ($commonSrc45 -match "SHOW SESSION VARIABLES WHERE Variable_name IN \('transaction_isolation',\s*'tx_isolation'\)")
+        $txPhpScript45 = Join-Path $t45Dir 'probe-tx45.php'
+        [System.IO.File]::WriteAllText($txPhpScript45, @'
+<?php
+declare(strict_types=1);
+require $argv[1];
+$hasFn = function_exists('resolveDbTransactionIsolation');
+$txOk = false;
+if ($hasFn) {
+    $m106 = resolveDbTransactionIsolation([['Variable_name' => 'tx_isolation', 'Value' => 'REPEATABLE-READ']]);
+    $m111 = resolveDbTransactionIsolation([
+        ['Variable_name' => 'tx_isolation', 'Value' => 'SERIALIZABLE'],
+        ['Variable_name' => 'transaction_isolation', 'Value' => 'READ-COMMITTED'],
+    ]);
+    $empty = resolveDbTransactionIsolation([]);
+    $txOk = ($m106 === 'REPEATABLE-READ') && ($m111 === 'READ-COMMITTED') && ($empty === '');
+}
+$revDropFail = !evaluateDbCreateDropGrants([
+    "GRANT ALL PRIVILEGES ON *.* TO 'qa'@'localhost'",
+    "REVOKE DROP ON `espocrm_qa_test`.* FROM 'qa'@'localhost'",
+], ['espocrm_qa_test']);
+$revOtherPass = evaluateDbCreateDropGrants([
+    "GRANT ALL PRIVILEGES ON *.* TO 'qa'@'localhost'",
+    "REVOKE DROP ON `espocrm_qa_test`.* FROM 'qa'@'localhost'",
+], ['espocrm_qa_install']);
+$revWildFail = !evaluateDbCreateDropGrants([
+    "GRANT ALL PRIVILEGES ON *.* TO 'qa'@'localhost'",
+    "REVOKE ALL PRIVILEGES ON `espocrm_qa_%`.* FROM 'qa'@'localhost'",
+], ['espocrm_qa_test']);
+$revRegrantPass = evaluateDbCreateDropGrants([
+    "GRANT ALL PRIVILEGES ON *.* TO 'qa'@'localhost'",
+    "REVOKE DROP ON `espocrm_qa_test`.* FROM 'qa'@'localhost'",
+    "GRANT DROP ON `espocrm_qa_test`.* TO 'qa'@'localhost'",
+], ['espocrm_qa_test']);
+echo json_encode([
+    'hasTxFn' => $hasFn,
+    'txOk' => $txOk,
+    'revOk' => ($revDropFail && $revOtherPass && $revWildFail && $revRegrantPass),
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevNative45 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $txRaw45 = (@(& $toolchain.PhpBin $txPhpScript45 $cePath45 2>&1) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative45 }
+        $txObj45 = if ($txRaw45.Contains('{')) { $txRaw45.Substring($txRaw45.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $psHasTxFn45 = $null -ne (Get-Command -Name 'Resolve-QaDbTransactionIsolation' -ErrorAction SilentlyContinue)
+        $psTxOk45 = $false
+        if ($psHasTxFn45) {
+            $p106 = Resolve-QaDbTransactionIsolation -VariableRows @("tx_isolation`tREPEATABLE-READ")
+            $p111 = Resolve-QaDbTransactionIsolation -VariableRows @("tx_isolation`tSERIALIZABLE", "transaction_isolation`tREAD-COMMITTED")
+            $pEmp = Resolve-QaDbTransactionIsolation -VariableRows @()
+            $psTxOk45 = ($p106 -eq 'REPEATABLE-READ') -and ($p111 -eq 'READ-COMMITTED') -and ($pEmp -eq '')
+        }
+        $f1TxIsoOk45 = $noHardcodedSql45 -and ($null -ne $txObj45) -and [bool]$txObj45.hasTxFn -and [bool]$txObj45.txOk -and $psTxOk45
+
+        # 2. OPcache restrict_api / file_cache_only FAIL + CLI runners pass -d opcache.enable_cli=0
+        $prevNative45b = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $hasOpcache45 = ((@(& $toolchain.PhpBin -r "echo extension_loaded('Zend OPcache') ? '1' : '0';" 2>&1) -join '').Trim() -eq '1')
+            $runOpCheck45 = {
+                param([string[]]$ExtraD)
+                $argsL = [System.Collections.Generic.List[string]]::new()
+                if (-not $hasOpcache45) { $argsL.Add('-d'); $argsL.Add('zend_extension=opcache') }
+                $argsL.Add('-d'); $argsL.Add('opcache.enable=1')
+                $argsL.Add('-d'); $argsL.Add('opcache.enable_cli=1')
+                $argsL.Add('-d'); $argsL.Add('opcache.validate_timestamps=1')
+                foreach ($ed in $ExtraD) { $argsL.Add('-d'); $argsL.Add($ed) }
+                $argsL.Add($cePath45)
+                $raw = (@(& $toolchain.PhpBin @argsL 2>&1) -join "`n").Trim()
+                $ec = $LASTEXITCODE
+                $obj = if ($raw.Contains('{')) { $raw.Substring($raw.IndexOf('{')) | ConvertFrom-Json } else { $null }
+                $chk = if ($null -ne $obj) { @($obj.checks | Where-Object { $_.name -eq 'PHP CLI OPcache' }) | Select-Object -First 1 } else { $null }
+                return [PSCustomObject]@{ ExitCode = $ec; Status = if ($null -ne $chk) { [string]$chk.status } else { '' } }
+            }
+            $opRestrict45 = & $runOpCheck45 @('opcache.restrict_api=C:\qa-nonexistent-restrict')
+            $fcoDir45 = Join-Path $t45Dir 'opcache-fco'
+            New-Item -ItemType Directory -Path $fcoDir45 -Force | Out-Null
+            $opFileCacheOnly45 = & $runOpCheck45 @("opcache.file_cache=$fcoDir45", 'opcache.file_cache_only=1')
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative45b }
+        $opRestrictFail45 = ($opRestrict45.ExitCode -ne 0) -and ($opRestrict45.Status -eq 'FAIL')
+        $opFileCacheFail45 = ($opFileCacheOnly45.ExitCode -ne 0) -and ($opFileCacheOnly45.Status -eq 'FAIL')
+        $cliOpOffWired45 = $true
+        foreach ($scName45 in @('run-regression.ps1', 'verify-repro.ps1', 'verify-change.ps1', 'run-live-repros.ps1', 'common.ps1')) {
+            $scTxt45 = Get-Content -LiteralPath (Join-Path $PSScriptRoot $scName45) -Raw -Encoding UTF8
+            if ($scTxt45 -notmatch 'opcache\.enable_cli=0') { $cliOpOffWired45 = $false }
+        }
+        $f2OpcacheOk45 = $opRestrictFail45 -and $opFileCacheFail45 -and $cliOpOffWired45
+
+        # 3. generate-report.ps1 renders Failure Artifacts Directory & EspoCRM Log Excerpt when overallStatus=FAIL and 0 failed testcases
+        $artDir45 = Join-Path $t45Dir 'art45'
+        $crashLogDir45 = Join-Path $artDir45 'failed-logs-crash'
+        New-Item -ItemType Directory -Path $crashLogDir45 -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $crashLogDir45 'espo-crash.log'), "[2026-12-01 22:00:00] CRITICAL: CRASH_MARKER_T45`n", [System.Text.UTF8Encoding]::new($false))
+        $missingJunit45 = Join-Path $t45Dir 'does-not-exist-junit.xml'
+        $repOut45 = Join-Path $t45Dir 'report45.md'
+        & (Join-Path $PSScriptRoot 'generate-report.ps1') -JunitFiles @($missingJunit45) -OutputPath $repOut45 -ArtifactDir $artDir45 -Command 't45-crash' -PhpVersion '8.4' -MariaDbVersion '11.4' | Out-Null
+        $repTxt45 = Get-Content -LiteralPath $repOut45 -Raw -Encoding UTF8
+        $f3ReportOk45 = ($repTxt45 -match 'Full Failure Artifacts Directory') `
+            -and ($repTxt45 -match '### EspoCRM Log Excerpt') `
+            -and ($repTxt45 -match 'CRASH_MARKER_T45') `
+            -and ($repTxt45 -notmatch '_No failures, errors, or skipped tests\._')
+
+        # 4. MySQL 8.0 partial_revokes REVOKE handling in both check-env.php & common.ps1
+        $psRevDropFail45 = -not (Test-QaDbCreateDropGrants -GrantLines @(
+            "GRANT ALL PRIVILEGES ON *.* TO 'qa'@'localhost'",
+            'REVOKE DROP ON `espocrm_qa_test`.* FROM ''qa''@''localhost'''
+        ) -RequiredSchemas @('espocrm_qa_test'))
+        $psRevOtherPass45 = (Test-QaDbCreateDropGrants -GrantLines @(
+            "GRANT ALL PRIVILEGES ON *.* TO 'qa'@'localhost'",
+            'REVOKE DROP ON `espocrm_qa_test`.* FROM ''qa''@''localhost'''
+        ) -RequiredSchemas @('espocrm_qa_install'))
+        $psRevWildFail45 = -not (Test-QaDbCreateDropGrants -GrantLines @(
+            "GRANT ALL PRIVILEGES ON *.* TO 'qa'@'localhost'",
+            'REVOKE ALL PRIVILEGES ON `espocrm_qa_%`.* FROM ''qa''@''localhost'''
+        ) -RequiredSchemas @('espocrm_qa_test'))
+        $psRevRegrantPass45 = (Test-QaDbCreateDropGrants -GrantLines @(
+            "GRANT ALL PRIVILEGES ON *.* TO 'qa'@'localhost'",
+            'REVOKE DROP ON `espocrm_qa_test`.* FROM ''qa''@''localhost''',
+            'GRANT DROP ON `espocrm_qa_test`.* TO ''qa''@''localhost'''
+        ) -RequiredSchemas @('espocrm_qa_test'))
+        $f4RevokeOk45 = ($null -ne $txObj45) -and [bool]$txObj45.revOk -and $psRevDropFail45 -and $psRevOtherPass45 -and $psRevWildFail45 -and $psRevRegrantPass45
+
+        $ok45 = $f1TxIsoOk45 -and $f2OpcacheOk45 -and $f3ReportOk45 -and $f4RevokeOk45
+        Add-HarnessTestResult `
+            -Id 'T45-AUDIT-2150A' `
+            -Name 'AUDIT-2150A: MariaDB 10.6-11.0 tx_isolation fallback, OPcache restrict_api/file_cache_only FAIL + CLI opcache off, 0-testcase failure report logs & MySQL 8 partial_revokes' `
+            -Passed $ok45 `
+            -Detail "f1TxIso=$f1TxIsoOk45(sql=$noHardcodedSql45,php=$($null -ne $txObj45 -and $txObj45.txOk),ps=$psTxOk45), f2Opcache=$f2OpcacheOk45(restrict=$opRestrictFail45,fco=$opFileCacheFail45,cli=$cliOpOffWired45), f3Report0Tc=$f3ReportOk45, f4Revoke=$f4RevokeOk45(php=$($null -ne $txObj45 -and $txObj45.revOk),ps=$($psRevDropFail45 -and $psRevOtherPass45 -and $psRevWildFail45 -and $psRevRegrantPass45))"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t45Dir) { Remove-QaDirectorySafe -Path $t45Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T45-AUDIT-2150A' -Name 'AUDIT-2150A regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

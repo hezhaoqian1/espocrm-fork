@@ -907,6 +907,8 @@ try {
                         $workerPhpArgs = [System.Collections.Generic.List[string]]::new()
                         $workerPhpArgs.Add('-d')
                         $workerPhpArgs.Add('memory_limit=1024M')
+                        $workerPhpArgs.Add('-d')
+                        $workerPhpArgs.Add('opcache.enable_cli=0')
                         foreach ($ea in $extraPhpArgs) {
                             $workerPhpArgs.Add($ea)
                         }
@@ -1155,6 +1157,8 @@ try {
                 $phpunitArgs = [System.Collections.Generic.List[string]]::new()
                 $phpunitArgs.Add('-d')
                 $phpunitArgs.Add('memory_limit=1024M')
+                $phpunitArgs.Add('-d')
+                $phpunitArgs.Add('opcache.enable_cli=0')
                 foreach ($ea in $extraPhpArgs) {
                     $phpunitArgs.Add($ea)
                 }

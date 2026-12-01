@@ -484,7 +484,7 @@ function Invoke-QaInstallerWithEnvCleanup {
         $env:ESPO_QA_DB_PASSWORD = $DbPassword
         $env:ESPO_QA_ADMIN_PASSWORD = $AdminPassword
         $PSNativeCommandUseErrorActionPreference = $false
-        $rawOut = @(& $PhpBin '-d' 'memory_limit=1024M' $InstallScript @InstallerArgs 2>&1)
+        $rawOut = @(& $PhpBin '-d' 'memory_limit=1024M' '-d' 'opcache.enable_cli=0' $InstallScript @InstallerArgs 2>&1)
         $exitCode = $LASTEXITCODE
         return [PSCustomObject]@{
             Output   = $rawOut
@@ -543,7 +543,7 @@ function Invoke-QaComposer {
                 if (-not $Toolchain.PhpBin) {
                     throw 'PHP executable is required to run composer.phar.'
                 }
-                & $Toolchain.PhpBin '-d' 'memory_limit=1024M' $Toolchain.ComposerBin @Arguments
+                & $Toolchain.PhpBin '-d' 'memory_limit=1024M' '-d' 'opcache.enable_cli=0' $Toolchain.ComposerBin @Arguments
             }
             else {
                 & $Toolchain.ComposerBin @Arguments
@@ -822,8 +822,13 @@ function Test-QaDbCreateDropGrants {
     foreach ($rawLine in @($GrantLines)) {
         if ([string]::IsNullOrWhiteSpace($rawLine)) { continue }
         $line = $rawLine.Trim()
+        $isRevoke = $false
         $m = [regex]::Match($line, '^GRANT\s+(.+?)\s+ON\s+(.+?)\s+TO\s+', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-        if (-not $m.Success) { continue }
+        if (-not $m.Success) {
+            $m = [regex]::Match($line, '^REVOKE\s+(.+?)\s+ON\s+(.+?)\s+FROM\s+', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+            if (-not $m.Success) { continue }
+            $isRevoke = $true
+        }
 
         $privSection = [regex]::Replace($m.Groups[1].Value, '\([^)]*\)', '')
         $targetSection = $m.Groups[2].Value.Trim()
@@ -888,7 +893,7 @@ function Test-QaDbCreateDropGrants {
 
         foreach ($ms in $matchedSchemas) {
             foreach ($gp in $grantedPrivs) {
-                $coverage[$ms][$gp] = $true
+                $coverage[$ms][$gp] = (-not $isRevoke)
             }
         }
     }
@@ -902,6 +907,35 @@ function Test-QaDbCreateDropGrants {
     }
 
     return $true
+}
+
+function Resolve-QaDbTransactionIsolation {
+    param(
+        [AllowNull()][AllowEmptyCollection()][string[]]$VariableRows = @()
+    )
+
+    $found = @{}
+    if ($null -ne $VariableRows) {
+        foreach ($row in @($VariableRows)) {
+            if ([string]::IsNullOrWhiteSpace($row)) { continue }
+            $parts = $row.TrimEnd("`r", "`n") -split "`t", 2
+            if ($parts.Count -lt 2) { continue }
+            $name = $parts[0].Trim().ToLowerInvariant()
+            $val = $parts[1].Trim()
+            if (-not [string]::IsNullOrWhiteSpace($name) -and -not [string]::IsNullOrWhiteSpace($val)) {
+                $found[$name] = $val
+            }
+        }
+    }
+
+    if ($found.ContainsKey('transaction_isolation')) {
+        return [string]$found['transaction_isolation']
+    }
+    if ($found.ContainsKey('tx_isolation')) {
+        return [string]$found['tx_isolation']
+    }
+
+    return ''
 }
 
 function Test-QaDbRequirementsValues {
@@ -1040,7 +1074,7 @@ function Assert-QaDbRequirements {
 
     $rows = @(Invoke-QaSql `
         -Toolchain $Toolchain `
-        -Sql 'SELECT VERSION(), @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()), @@character_set_server, @@max_allowed_packet, @@session.sql_mode, @@system_time_zone, @@default_storage_engine, @@session.transaction_isolation;' `
+        -Sql 'SELECT VERSION(), @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()), @@character_set_server, @@max_allowed_packet, @@session.sql_mode, @@system_time_zone, @@default_storage_engine;' `
         -DbHost $DbHost `
         -DbPort $DbPort `
         -DbUser $DbUser `
@@ -1053,7 +1087,7 @@ function Assert-QaDbRequirements {
     }
 
     $parts = $firstLine.TrimEnd("`r", "`n") -split "`t"
-    if ($parts.Count -lt 9) {
+    if ($parts.Count -lt 8) {
         throw "Unexpected database requirements query output on ${DbHost}:${DbPort}: '$firstLine'"
     }
 
@@ -1068,7 +1102,16 @@ function Assert-QaDbRequirements {
     $sqlModeRaw = $parts[5].Trim()
     $sysTzRaw = $parts[6].Trim()
     $defaultEngineRaw = $parts[7].Trim()
-    $txIsoRaw = $parts[8].Trim()
+
+    $txVarRows = @(Invoke-QaSql `
+        -Toolchain $Toolchain `
+        -Sql "SHOW SESSION VARIABLES WHERE Variable_name IN ('transaction_isolation', 'tx_isolation');" `
+        -DbHost $DbHost `
+        -DbPort $DbPort `
+        -DbUser $DbUser `
+        -DbPassword $DbPassword `
+        -Raw)
+    $txIsoRaw = Resolve-QaDbTransactionIsolation -VariableRows $txVarRows
 
     $innoSupport = 'MISSING'
     $engineRows = @(Invoke-QaSql -Toolchain $Toolchain -Sql 'SHOW ENGINES;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw)
