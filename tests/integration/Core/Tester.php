@@ -35,6 +35,7 @@ use Doctrine\DBAL\Schema\SchemaException;
 use Espo\Core\Authentication\Authentication;
 use Espo\Core\Authentication\AuthenticationData;
 use Espo\Core\Application;
+use Espo\Core\Binding\Binder;
 use Espo\Core\Binding\BindingProcessor;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
@@ -56,8 +57,11 @@ use Espo\Entities\Role;
 use Espo\Entities\User;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\PDO\PDOProvider;
 use Installer;
+use PDO;
 use Psr\Http\Message\ServerRequestInterface as Psr7Request;
+use ReflectionProperty;
 use RuntimeException;
 use Slim\Psr7\Factory\RequestFactory;
 use Slim\Psr7\Response;
@@ -86,6 +90,8 @@ class Tester
     private string $defaultUserPassword = '1';
 
     private ?RequestWrapper $request = null;
+    private bool $entityManagerBorrowed = false;
+    private ?BindingProcessor $lastCustomBinding = null;
 
     public function __construct(array $params)
     {
@@ -377,6 +383,16 @@ class Tester
         $this->request = $request;
     }
 
+    public function isEntityManagerBorrowed(): bool
+    {
+        return $this->entityManagerBorrowed;
+    }
+
+    public function getLastCustomBinding(): ?BindingProcessor
+    {
+        return $this->lastCustomBinding;
+    }
+
     public function getApplication(
         bool $reload = false,
         bool $clearCache = true,
@@ -392,10 +408,53 @@ class Tester
 
         $portalId ??= $this->portalId ?? null;
 
+        // When `$reuse && !$noUser`, never reuse `'entityManager'` across containers because its
+        // RepositoryFactory and HookManager remain pinned to the previous Container's ApplicationState/User.
+        // Instead, share the underlying PDO + TransactionManager + Locker via PDOProvider callback so the
+        // outer BaseTestCase transaction and nested savepoints remain intact.
+        // When `$reuse && $noUser`, preserve `'entityManager'` reuse for unmodified upstream tests (e.g.,
+        // OAuthServer AuthorizationServerTest / ExpirationTest) that save entities before a `'user'` service
+        // exists, and mark `$entityManagerBorrowed = true` so BaseTestCase::authenticate() un-borrows it.
+        $keepEntityManager = $reuse && $this->application !== null && $noUser;
+        $prevPdo = null;
+        $prevTransactionManager = null;
+        $prevLocker = null;
+        $effectiveBinding = $binding;
+
+        if ($reuse && $this->application && !$keepEntityManager) {
+            $prevEm = $this->application->getContainer()->getByClass(EntityManager::class);
+            $prevPdo = $prevEm->getPDO();
+            $prevTransactionManager = $prevEm->getTransactionManager();
+            $prevLocker = $prevEm->getLocker();
+
+            $sharedPdoProvider = new class ($prevPdo) implements PDOProvider {
+                public function __construct(private PDO $pdo) {}
+
+                public function get(): PDO
+                {
+                    return $this->pdo;
+                }
+            };
+
+            $effectiveBinding = new class ($sharedPdoProvider, $binding) implements BindingProcessor {
+                public function __construct(
+                    private PDOProvider $pdoProvider,
+                    private ?BindingProcessor $inner,
+                ) {}
+
+                public function process(Binder $binder): void
+                {
+                    $binder->bindCallback(PDOProvider::class, fn (): PDOProvider => $this->pdoProvider);
+
+                    $this->inner?->process($binder);
+                }
+            };
+        }
+
         $applicationParams = new Application\ApplicationParams(
             noErrorHandler: true,
-            binding: $binding,
-            services: $this->prepareServices($reuse),
+            binding: $effectiveBinding,
+            services: $this->prepareServices($reuse, $keepEntityManager),
         );
 
         if ($clearCache) {
@@ -412,12 +471,35 @@ class Tester
             $this->application = new Application($applicationParams);
         }
 
+        $this->entityManagerBorrowed = $keepEntityManager;
+        $this->lastCustomBinding = $binding;
+
+        if ($prevTransactionManager !== null && $prevPdo !== null) {
+            $newEm = $this->application->getContainer()->getByClass(EntityManager::class);
+
+            if ($newEm->getPDO() === $prevPdo) {
+                $tmProperty = new ReflectionProperty(EntityManager::class, 'transactionManager');
+                $tmProperty->setValue($newEm, $prevTransactionManager);
+
+                if ($prevLocker !== null) {
+                    $lockerProperty = new ReflectionProperty(EntityManager::class, 'locker');
+                    $lockerProperty->setValue($newEm, $prevLocker);
+                }
+            }
+        }
+
         if (!$noUser) {
             if (isset($this->userName) || $this->authenticationMethod) {
                 $this->login();
             } else {
                 $this->application->setupSystemUser();
             }
+
+            $this->application
+                ->getContainer()
+                ->getByClass(EntityManager::class)
+                ->getMetadata()
+                ->updateData();
         }
 
         return $this->application;
@@ -953,6 +1035,8 @@ class Tester
     {
         $this->dataLoader = null;
         $this->application = null;
+        $this->entityManagerBorrowed = false;
+        $this->lastCustomBinding = null;
     }
 
     /**
@@ -1125,23 +1209,25 @@ class Tester
     /**
      * @return array<string, object>
      */
-    private function prepareServices(bool $reuse): array
+    private function prepareServices(bool $reuse, bool $keepEntityManager = false): array
     {
         $services = [];
 
         if ($reuse && $this->application) {
-            $this->application
-                ->getContainer()
-                ->getByClass(EntityManager::class)
-                ->getMetadata()
-                ->updateData();
-
             $serviceList = [
-                'entityManager',
                 'ormMetadataData',
-                'ormDefs',
                 'metadata',
             ];
+
+            if ($keepEntityManager) {
+                $this->application
+                    ->getContainer()
+                    ->getByClass(EntityManager::class)
+                    ->getMetadata()
+                    ->updateData();
+
+                array_unshift($serviceList, 'entityManager', 'ormDefs');
+            }
 
             foreach ($serviceList as $service) {
                 $instance = $this->application->getContainer()->get($service);

@@ -33,6 +33,7 @@ use Closure;
 use Espo\Core\Api\RequestWrapper;
 use Espo\Core\Api\ResponseWrapper;
 use Espo\Core\Application;
+use Espo\Core\ApplicationState;
 use Espo\Core\Binding\Binder;
 use Espo\Core\Binding\BindingProcessor;
 use Espo\Core\Container;
@@ -254,6 +255,21 @@ abstract class BaseTestCase extends TestCase
             request: $request,
         );
 
+        if ($this->espoTester->isEntityManagerBorrowed()) {
+            $appState = $this->getContainer()->getByClass(ApplicationState::class);
+            $currentPortalId = $appState->isPortal() ? $appState->getPortalId() : null;
+
+            $this->espoApplication = $this->createApplication(
+                clearCache: false,
+                portalId: $currentPortalId,
+                binding: $this->espoTester->getLastCustomBinding(),
+                reuse: true,
+                noUser: false,
+            );
+
+            return;
+        }
+
         $this->getEntityManager()->getMetadata()->updateData();
 
         $this->getContainer()->reset([
@@ -270,11 +286,13 @@ abstract class BaseTestCase extends TestCase
 
         if ($username === null && $method === null) {
             $this->espoApplication->setupSystemUser();
+            $this->getEntityManager()->getMetadata()->updateData();
 
             return;
         }
 
         $this->espoTester->login();
+        $this->getEntityManager()->getMetadata()->updateData();
     }
 
     /**

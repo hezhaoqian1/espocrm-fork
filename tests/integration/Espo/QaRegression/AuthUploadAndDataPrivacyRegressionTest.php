@@ -3172,7 +3172,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             User::FIELD_USER_NAME => 'qa-pref-other',
             'lastName' => 'PrefOther',
         ]);
-        $this->createUser([
+        $prefAdmin = $this->createUser([
             User::FIELD_USER_NAME => 'qa-pref-admin',
             'lastName' => 'PrefAdmin',
             User::FIELD_TYPE => User::TYPE_ADMIN,
@@ -3572,6 +3572,11 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         // Switch back from Portal Application to main non-portal Application before admin DashboardTemplate checks.
         $this->auth(userName: 'qa-pref-admin');
         $this->reCreateApplication(reuse: true);
+        $this->assertSame(
+            $this->getEntityManager()->getDefs(),
+            $this->getContainer()->get('ormDefs'),
+            'Container ormDefs service must stay identical to the fresh container-local EntityManager::getDefs() after reCreateApplication(reuse: true).'
+        );
 
         // 6. DashboardTemplate as admin: POST, GET, PUT, deployToUsers (regular OK, portal 403).
         $this->authenticate('qa-pref-admin');
@@ -3613,6 +3618,11 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         $this->assertIsString($createdTplBody->id ?? null);
         $this->assertNotSame('', $createdTplBody->id);
         $this->assertSame('QA Ops Dashboard Template', $createdTplBody->name ?? null);
+        $this->assertSame(
+            $prefAdmin->getId(),
+            $createdTplBody->createdById ?? null,
+            'DashboardTemplate created after switching from Portal Application via reCreateApplication(reuse: true) must stamp createdById = qa-pref-admin (active container user, not stale prior container user).'
+        );
 
         $templateId = $createdTplBody->id;
 
@@ -3918,6 +3928,12 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             resourcePath: '/oauth/token',
         );
         $response = $this->createResponse();
+
+        if (!$this->getContainer()->getByClass(ApplicationState::class)->hasUser()) {
+            // Match Core\EntryPoint\Starter::processRequestInternal() for NoAuth entry points (`oAuthToken`):
+            // bind system user so Token::run() ORM hooks see a valid ApplicationState user.
+            $this->getApplication()->setupSystemUser();
+        }
 
         $this->getInjectableFactory()->create(Token::class)->run($request, $response);
 

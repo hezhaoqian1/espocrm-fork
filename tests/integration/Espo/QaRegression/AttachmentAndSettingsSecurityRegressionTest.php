@@ -950,6 +950,42 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count(),
             'Denied Attachment\Service::copy() cross-user IDOR must create 0 Attachment rows.'
         );
+
+        // Positive control for Attachment\Service::copy(): copying a readable attachment owned by
+        // `attach-security-regular` onto `Task.attachments` MUST succeed and persist matching contents.
+        $activeRegularUserId = $this->getContainer()->getByClass(User::class)->getId();
+        $readableTask = $this->getEntityManager()->createEntity(Task::ENTITY_TYPE, [
+            'name' => 'QA Readable Task For Copy Control',
+            'assignedUserId' => $activeRegularUserId,
+        ]);
+        $readablePayload = 'readable-task-attachment-copy-positive-control';
+        $readableAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('readable-copy-source.txt')
+            ->setType('text/plain')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setParent($readableTask)
+            ->setTargetField('attachments')
+            ->setContents($readablePayload);
+        $this->getEntityManager()->saveEntity($readableAtt);
+        $readableAttId = $readableAtt->getId();
+
+        $copiedAtt = $copyToolSvc->copy(
+            $readableAttId,
+            new FieldData('attachments', Task::ENTITY_TYPE, null),
+        );
+        $this->assertNotSame($readableAttId, $copiedAtt->getId());
+        $this->assertSame(Task::ENTITY_TYPE, $copiedAtt->getParentType());
+        $this->assertSame('attachments', $copiedAtt->getTargetField());
+        $this->assertSame(Attachment::ROLE_ATTACHMENT, $copiedAtt->getRole());
+        $persistedCopy = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($copiedAtt->getId());
+        $this->assertInstanceOf(Attachment::class, $persistedCopy);
+        /** @var \Espo\Core\FileStorage\Manager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+        $this->assertSame(
+            $readablePayload,
+            $fileStorageManager->getContents($persistedCopy),
+            'Positive control: Attachment\Service::copy() on readable attachment must persist identical file contents.'
+        );
     }
 
     /**
@@ -1072,6 +1108,25 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $this->getConfig()->update();
             $this->assertSame($originalAppName, $this->getConfig()->get('applicationName'));
 
+            // Positive control 1: with restrictedMode = false, regular admin CAN persist `authIpAddressCheck = true`
+            // via Controllers\Settings::putActionUpdate() (proves the key is not unconditionally stripped).
+            $this->authenticate();
+            $this->setConfigParams([
+                'restrictedMode' => false,
+                'authIpAddressCheck' => false,
+            ]);
+
+            $this->authenticate('settings-real-admin');
+            $unrestrictedResp = $this->invokeSettingsUpdateController([
+                'authIpAddressCheck' => true,
+            ]);
+            $this->assertSame(200, $unrestrictedResp->getStatusCode());
+            $this->getConfig()->update();
+            $this->assertTrue(
+                (bool) $this->getConfig()->get('authIpAddressCheck'),
+                'Positive control: regular admin with restrictedMode=false must be able to persist authIpAddressCheck=true.'
+            );
+
             // Under restrictedMode = true, Controllers\Settings::putActionUpdate() as a regular (non-super)
             // User::TYPE_ADMIN MUST update allowed keys while stripping superAdminParamList (`authIpAddressCheck`).
             $this->authenticate();
@@ -1092,6 +1147,25 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $this->assertFalse(
                 (bool) $this->getConfig()->get('authIpAddressCheck'),
                 'Controllers\Settings::putActionUpdate() under restrictedMode=true must strip superAdminParamList for regular admin.'
+            );
+
+            // Positive control 2: under restrictedMode = true, a true super-admin (`User::TYPE_SUPER_ADMIN`)
+            // MUST still be able to persist `authIpAddressCheck = true` via Controllers\Settings::putActionUpdate().
+            $this->authenticate();
+            $this->createUser([
+                User::FIELD_USER_NAME => 'settings-super-admin',
+                'lastName' => 'SettingsSuperAdmin',
+                User::FIELD_TYPE => User::TYPE_SUPER_ADMIN,
+            ]);
+            $this->authenticate('settings-super-admin');
+            $superAdminResp = $this->invokeSettingsUpdateController([
+                'authIpAddressCheck' => true,
+            ]);
+            $this->assertSame(200, $superAdminResp->getStatusCode());
+            $this->getConfig()->update();
+            $this->assertTrue(
+                (bool) $this->getConfig()->get('authIpAddressCheck'),
+                'Positive control: super-admin under restrictedMode=true must still persist authIpAddressCheck=true.'
             );
 
             $this->authenticate();

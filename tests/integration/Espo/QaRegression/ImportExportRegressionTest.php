@@ -1623,11 +1623,26 @@ class ImportExportRegressionTest extends BaseTestCase
         $narrowJob->set('data', (object) [ExportProcessJob::PARAM_USER_SCOPES => [Account::ENTITY_TYPE]]);
         $this->getEntityManager()->saveEntity($narrowJob);
 
+        $crashErrorPattern = '/(?:TypeError|ArgumentCountError|Undefined|Call to|SQLSTATE|PDOException|Fatal|ParseError|must be of type|Too few arguments|Cannot access|Cannot instantiate|Class .* not found|Division by zero)/i';
+
         $narrowJobFailedClosed = false;
         try {
             $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($narrowJob);
         } catch (RuntimeException $e) {
-            $this->assertStringContainsString('Export job error:', $e->getMessage());
+            $narrowErrMsg = $e->getMessage();
+            $this->assertStringContainsString('Export job error:', $narrowErrMsg);
+            $this->assertDoesNotMatchRegularExpression(
+                $crashErrorPattern,
+                $narrowErrMsg,
+                'Narrowed OAuth scope export failure must be a genuine ACL/scope denial, not a PHP/DB crash: ' . $narrowErrMsg
+            );
+            $isAclDenial = ($e->getPrevious() instanceof Forbidden)
+                || trim($narrowErrMsg) === 'Export job error:'
+                || preg_match("/\b(forbidden|no\s+(?:'read'\s+)?access|access\s+denied|not\s+allowed|scope|export\s+permission)\b/i", $narrowErrMsg) === 1;
+            $this->assertTrue(
+                $isAclDenial,
+                'Narrowed OAuth scope export RuntimeException must indicate an ACL/scope denial, got: ' . $narrowErrMsg
+            );
             $narrowJobFailedClosed = true;
         }
 
@@ -1719,7 +1734,18 @@ class ImportExportRegressionTest extends BaseTestCase
             $failJobException,
             'JobRunner executing a failing Export job must propagate RuntimeException.'
         );
-        $this->assertStringContainsString('Export job error:', $failJobException->getMessage());
+        $failErrMsg = $failJobException->getMessage();
+        $this->assertStringContainsString('Export job error:', $failErrMsg);
+        $this->assertDoesNotMatchRegularExpression(
+            $crashErrorPattern,
+            $failErrMsg,
+            'Unsupported-format Export failure must not pass vacuously on a PHP/DB crash: ' . $failErrMsg
+        );
+        $this->assertStringContainsString(
+            'nonexistent_qa_format',
+            $failErrMsg,
+            'Unsupported-format Export RuntimeException must specifically reflect the unsupported format error.'
+        );
 
         $reloadedFailJob = $this->getEntityManager()->getRDBRepositoryByClass(JobEntity::class)->getById($failJob->getId());
         $this->assertInstanceOf(JobEntity::class, $reloadedFailJob);
