@@ -169,15 +169,22 @@ class SystemRestriction
         if (
             $relationDefs->isHasOne() &&
             $foreignEntityType !== null &&
-            $relationDefs->hasForeignKey() &&
             $entity->hasId() &&
             self::requiresForeignEntityInstanceCheck($foreignEntityType)
         ) {
+            $foreignKey = $relationDefs->hasForeignKey() ?
+                $relationDefs->getForeignKey() :
+                (
+                    $relationDefs->hasForeignRelationName() ?
+                        $relationDefs->getForeignRelationName() . 'Id' :
+                        lcfirst($entityType) . 'Id'
+                );
+
             $existingQuery = $em
                 ->getQueryBuilder()
                 ->select([Attribute::ID])
                 ->from($foreignEntityType)
-                ->where([$relationDefs->getForeignKey() => $entity->getId()])
+                ->where([$foreignKey => $entity->getId()])
                 ->withDeleted()
                 ->build();
 
@@ -201,7 +208,6 @@ class SystemRestriction
             $relationDefs->isBelongsTo() &&
             $foreignEntityType !== null &&
             $relationDefs->hasForeignRelationName() &&
-            $relationDefs->hasKey() &&
             $cleanForeignIdList !== [] &&
             self::requiresForeignEntityInstanceCheck($entityType)
         ) {
@@ -211,7 +217,8 @@ class SystemRestriction
                 ?->getType();
 
             if ($foreignType === Entity::HAS_ONE) {
-                $where = [$relationDefs->getKey() => $cleanForeignIdList];
+                $key = $relationDefs->hasKey() ? $relationDefs->getKey() : $link . 'Id';
+                $where = [$key => $cleanForeignIdList];
 
                 if ($entity->hasId()) {
                     $where[Attribute::ID . '!='] = $entity->getId();
@@ -267,8 +274,10 @@ class SystemRestriction
             $rawStrings = [];
 
             foreach ([$entity->get('lower'), $entity->get('name')] as $rawVal) {
-                if (is_string($rawVal) && $rawVal !== '') {
-                    $rawStrings[] = $rawVal;
+                $strVal = is_scalar($rawVal) ? (string) $rawVal : null;
+
+                if ($strVal !== null && $strVal !== '') {
+                    $rawStrings[] = $strVal;
                 }
             }
 
@@ -279,16 +288,18 @@ class SystemRestriction
         } else {
             $rawNames = [];
             $rawName = $entity->get('name');
+            $strName = is_scalar($rawName) ? (string) $rawName : null;
 
-            if (is_string($rawName) && $rawName !== '') {
-                $rawNames[] = $rawName;
+            if ($strName !== null && $strName !== '') {
+                $rawNames[] = $strName;
             }
 
             $extraNumerics = [];
             $rawNumeric = $entity->get('numeric');
+            $strNumeric = is_scalar($rawNumeric) ? (string) $rawNumeric : null;
 
-            if (is_string($rawNumeric) && $rawNumeric !== '') {
-                $extraNumerics[] = $rawNumeric;
+            if ($strNumeric !== null && $strNumeric !== '') {
+                $extraNumerics[] = $strNumeric;
             }
 
             $candidateIds = array_merge(
@@ -316,11 +327,11 @@ class SystemRestriction
             $lowerRaw = strtolower($rawVal);
             $lowerTrimmed = strtolower(trim($rawVal));
 
-            if ($lowerRaw !== '' && !str_starts_with($rawVal, 'ERASED:')) {
+            if ($lowerRaw !== '') {
                 $lowerCandidates[] = $lowerRaw;
             }
 
-            if ($lowerTrimmed !== '' && !str_starts_with($rawVal, 'ERASED:')) {
+            if ($lowerTrimmed !== '') {
                 $lowerCandidates[] = $lowerTrimmed;
             }
         }
@@ -615,55 +626,89 @@ class SystemRestriction
             $entityDefs->hasField('emailAddress') &&
             $entityDefs->getField('emailAddress')->getType() === FieldType::EMAIL
         ) {
-            $dataChanged = $entity->has('emailAddressData') && $entity->isAttributeChanged('emailAddressData');
+            $rawEmailData = $entity->has('emailAddressData') ? $entity->get('emailAddressData') : null;
+            $dataChanged = is_array($rawEmailData) && $entity->isAttributeChanged('emailAddressData');
             $primaryChanged = $entity->isAttributeChanged('emailAddress');
-            $flagsChanged =
-                $entity->isAttributeChanged('emailAddressIsOptedOut') ||
-                $entity->isAttributeChanged('emailAddressIsInvalid');
+            $optOutChanged = $entity->isAttributeChanged('emailAddressIsOptedOut');
+            $invalidChanged = $entity->isAttributeChanged('emailAddressIsInvalid');
+            $flagsChanged = $optOutChanged || $invalidChanged;
 
             if ($dataChanged || $primaryChanged || $flagsChanged) {
                 $mutatedStrings = [];
                 $mutatedIds = [];
 
                 if ($dataChanged) {
-                    $newData = $entity->get('emailAddressData');
-                    /** @var array<string, array{raw: string, optOut: bool, invalid: bool, primary: bool}> $newMap */
+                    /** @var array<int|string, array{raw: string, optOut: bool, invalid: bool, primary: bool}> $newMap */
                     $newMap = [];
+                    /** @var string[] $keyList */
+                    $keyList = [];
 
-                    if (is_array($newData)) {
-                        foreach ($newData as $row) {
-                            $rawAddr = null;
-                            $optOut = false;
-                            $invalid = false;
-                            $primary = false;
+                    foreach ($rawEmailData as $row) {
+                        $rawVal = null;
+                        $optOut = false;
+                        $invalid = false;
+                        $primary = false;
 
-                            if ($row instanceof stdClass) {
-                                $rawAddr = is_string($row->emailAddress ?? null) ? $row->emailAddress : null;
-                                $optOut = !empty($row->optOut);
-                                $invalid = !empty($row->invalid);
-                                $primary = !empty($row->primary);
-                            } else if (is_array($row)) {
-                                $rawAddr = is_string($row['emailAddress'] ?? null) ? $row['emailAddress'] : null;
-                                $optOut = !empty($row['optOut']);
-                                $invalid = !empty($row['invalid']);
-                                $primary = !empty($row['primary']);
+                        if ($row instanceof stdClass) {
+                            $rawVal = $row->emailAddress ?? null;
+                            $optOut = !empty($row->optOut);
+                            $invalid = !empty($row->invalid);
+                            $primary = !empty($row->primary);
+                        } else if (is_array($row)) {
+                            $rawVal = $row['emailAddress'] ?? null;
+                            $optOut = !empty($row['optOut']);
+                            $invalid = !empty($row['invalid']);
+                            $primary = !empty($row['primary']);
+                        }
+
+                        $rawAddr = is_scalar($rawVal) ? (string) $rawVal : null;
+
+                        if ($rawAddr === null) {
+                            continue;
+                        }
+
+                        $trimmedAddr = trim($rawAddr);
+
+                        if ($trimmedAddr === '' || $trimmedAddr === '0') {
+                            continue;
+                        }
+
+                        $key = strtolower($trimmedAddr);
+                        $newMap[$key] = [
+                            'raw' => $rawAddr,
+                            'optOut' => $optOut,
+                            'invalid' => $invalid,
+                            'primary' => $primary,
+                        ];
+                        $keyList[] = $key;
+                    }
+
+                    // Mirror EmailAddress\Saver::storeData() $noPrimary auto-promotion & $keyList last-primary-wins.
+                    if ($newMap !== []) {
+                        $lastPrimaryKey = null;
+
+                        foreach ($keyList as $k) {
+                            if ($newMap[$k]['primary']) {
+                                $lastPrimaryKey = $k;
                             }
+                        }
 
-                            if ($rawAddr === null || trim($rawAddr) === '') {
-                                continue;
-                            }
+                        if ($lastPrimaryKey === null) {
+                            $lastPrimaryKey = $keyList[0];
+                        }
 
-                            $key = strtolower(trim($rawAddr));
-                            $newMap[$key] = [
-                                'raw' => $rawAddr,
-                                'optOut' => $optOut,
-                                'invalid' => $invalid,
-                                'primary' => $primary,
-                            ];
+                        foreach ($newMap as $k => $_item) {
+                            $newMap[$k]['primary'] = ((string) $k === $lastPrimaryKey);
                         }
                     }
 
-                    /** @var array<string, array{id: string, name: string, optOut: bool, invalid: bool, primary: bool}> $existingMap */
+                    // Mirror EmailAddress\Saver::storeData() *IsOptedOut/*IsInvalid overrides without masking *Data mutations.
+                    $namedEmailVal = $entity->get('emailAddress');
+                    $namedEmailKey = is_scalar($namedEmailVal) ? strtolower(trim((string) $namedEmailVal)) : '';
+                    $optOutOverrideVal = $optOutChanged ? (bool) $entity->get('emailAddressIsOptedOut') : null;
+                    $invalidOverrideVal = $invalidChanged ? (bool) $entity->get('emailAddressIsInvalid') : null;
+
+                    /** @var array<int|string, array{id: string, name: string, optOut: bool, invalid: bool, primary: bool}> $existingMap */
                     $existingMap = [];
 
                     if (!$entity->isNew() && $entity->hasId()) {
@@ -702,10 +747,18 @@ class SystemRestriction
                         }
 
                         $prev = $existingMap[$key];
+                        $overrideApplies = $flagsChanged && (
+                            $item['primary'] ||
+                            ($namedEmailKey !== '' && (string) $key === $namedEmailKey)
+                        );
+                        $optOutDiffers = $prev['optOut'] !== $item['optOut'] ||
+                            ($overrideApplies && $optOutOverrideVal !== null && $prev['optOut'] !== $optOutOverrideVal);
+                        $invalidDiffers = $prev['invalid'] !== $item['invalid'] ||
+                            ($overrideApplies && $invalidOverrideVal !== null && $prev['invalid'] !== $invalidOverrideVal);
 
                         if (
-                            $prev['optOut'] !== $item['optOut'] ||
-                            $prev['invalid'] !== $item['invalid'] ||
+                            $optOutDiffers ||
+                            $invalidDiffers ||
                             $prev['primary'] !== $item['primary'] ||
                             $prev['name'] !== trim($item['raw'])
                         ) {
@@ -720,30 +773,42 @@ class SystemRestriction
                         }
                     }
                 } else {
-                    $newAddr = $entity->get('emailAddress');
+                    $newAddrVal = $entity->get('emailAddress');
+                    $newAddr = is_scalar($newAddrVal) ? (string) $newAddrVal : null;
 
-                    if (is_string($newAddr) && $newAddr !== '') {
+                    if ($newAddr !== null && $newAddr !== '') {
                         $mutatedStrings[] = $newAddr;
                     }
 
                     if ($entity->hasFetched('emailAddress')) {
-                        $fetchedAddr = $entity->getFetched('emailAddress');
+                        $fetchedAddrVal = $entity->getFetched('emailAddress');
+                        $fetchedAddr = is_scalar($fetchedAddrVal) ? (string) $fetchedAddrVal : null;
 
-                        if (is_string($fetchedAddr) && $fetchedAddr !== '') {
+                        if ($fetchedAddr !== null && $fetchedAddr !== '') {
                             $mutatedStrings[] = $fetchedAddr;
                         }
                     }
 
                     if (!$entity->isNew() && $entity->hasId()) {
+                        $isClearingPrimary = $primaryChanged && (
+                            $newAddr === null ||
+                            trim($newAddr) === '' ||
+                            trim($newAddr) === '0'
+                        );
+                        $linkWhere = [
+                            'entityType' => $entityType,
+                            'entityId' => $entity->getId(),
+                            Attribute::DELETED => false,
+                        ];
+
+                        if (!$isClearingPrimary) {
+                            $linkWhere['primary'] = true;
+                        }
+
                         $primaryLinks = $em
                             ->getRDBRepository('EntityEmailAddress')
                             ->select(['emailAddressId'])
-                            ->where([
-                                'entityType' => $entityType,
-                                'entityId' => $entity->getId(),
-                                'primary' => true,
-                                Attribute::DELETED => false,
-                            ])
+                            ->where($linkWhere)
                             ->find();
 
                         foreach ($primaryLinks as $pLink) {
@@ -769,59 +834,110 @@ class SystemRestriction
             $entityDefs->hasField('phoneNumber') &&
             $entityDefs->getField('phoneNumber')->getType() === FieldType::PHONE
         ) {
-            $dataChanged = $entity->has('phoneNumberData') && $entity->isAttributeChanged('phoneNumberData');
+            $rawPhoneData = $entity->has('phoneNumberData') ? $entity->get('phoneNumberData') : null;
+            $dataChanged = is_array($rawPhoneData) && $entity->isAttributeChanged('phoneNumberData');
             $primaryChanged = $entity->isAttributeChanged('phoneNumber');
-            $flagsChanged =
-                $entity->isAttributeChanged('phoneNumberIsOptedOut') ||
-                $entity->isAttributeChanged('phoneNumberIsInvalid');
+            $optOutChanged = $entity->isAttributeChanged('phoneNumberIsOptedOut');
+            $invalidChanged = $entity->isAttributeChanged('phoneNumberIsInvalid');
+            $flagsChanged = $optOutChanged || $invalidChanged;
 
             if ($dataChanged || $primaryChanged || $flagsChanged) {
                 $mutatedStrings = [];
                 $mutatedIds = [];
 
                 if ($dataChanged) {
-                    $newData = $entity->get('phoneNumberData');
-                    /** @var array<string, array{raw: string, type: ?string, optOut: bool, invalid: bool, primary: bool}> $newMap */
+                    $rawDefaultType = $this->metadata->get(['entityDefs', $entityType, 'fields', 'phoneNumber', 'defaultType']);
+                    $defaultType = $rawDefaultType === null ?
+                        null :
+                        (is_scalar($rawDefaultType) ? (string) $rawDefaultType : null);
+
+                    /** @var array<int|string, array{raw: string, type: ?string, typeInvalid: bool, optOut: bool, invalid: bool, primary: bool}> $newMap */
                     $newMap = [];
+                    /** @var string[] $keyList */
+                    $keyList = [];
 
-                    if (is_array($newData)) {
-                        foreach ($newData as $row) {
-                            $rawNum = null;
-                            $type = null;
-                            $optOut = false;
-                            $invalid = false;
-                            $primary = false;
+                    foreach ($rawPhoneData as $row) {
+                        $rawVal = null;
+                        $rawType = null;
+                        $optOut = false;
+                        $invalid = false;
+                        $primary = false;
 
-                            if ($row instanceof stdClass) {
-                                $rawNum = is_string($row->phoneNumber ?? null) ? $row->phoneNumber : null;
-                                $type = is_string($row->type ?? null) ? $row->type : null;
-                                $optOut = !empty($row->optOut);
-                                $invalid = !empty($row->invalid);
-                                $primary = !empty($row->primary);
-                            } else if (is_array($row)) {
-                                $rawNum = is_string($row['phoneNumber'] ?? null) ? $row['phoneNumber'] : null;
-                                $type = is_string($row['type'] ?? null) ? $row['type'] : null;
-                                $optOut = !empty($row['optOut']);
-                                $invalid = !empty($row['invalid']);
-                                $primary = !empty($row['primary']);
+                        if ($row instanceof stdClass) {
+                            $rawVal = $row->phoneNumber ?? null;
+                            $rawType = $row->type ?? null;
+                            $optOut = !empty($row->optOut);
+                            $invalid = !empty($row->invalid);
+                            $primary = !empty($row->primary);
+                        } else if (is_array($row)) {
+                            $rawVal = $row['phoneNumber'] ?? null;
+                            $rawType = $row['type'] ?? null;
+                            $optOut = !empty($row['optOut']);
+                            $invalid = !empty($row['invalid']);
+                            $primary = !empty($row['primary']);
+                        }
+
+                        $rawNum = is_scalar($rawVal) ? (string) $rawVal : null;
+
+                        if ($rawNum === null) {
+                            continue;
+                        }
+
+                        $trimmedNum = trim($rawNum);
+
+                        if ($trimmedNum === '' || $trimmedNum === '0') {
+                            continue;
+                        }
+
+                        $typeInvalid = false;
+
+                        if ($rawType === null) {
+                            $effectiveType = $defaultType;
+                        } else if (is_scalar($rawType)) {
+                            $effectiveType = (string) $rawType;
+                        } else {
+                            $effectiveType = null;
+                            $typeInvalid = true;
+                        }
+
+                        $key = $trimmedNum;
+                        $newMap[$key] = [
+                            'raw' => $rawNum,
+                            'type' => $effectiveType,
+                            'typeInvalid' => $typeInvalid,
+                            'optOut' => $optOut,
+                            'invalid' => $invalid,
+                            'primary' => $primary,
+                        ];
+                        $keyList[] = $key;
+                    }
+
+                    // Mirror PhoneNumber\Saver::storeData() $noPrimary auto-promotion & $keyList last-primary-wins.
+                    if ($newMap !== []) {
+                        $lastPrimaryKey = null;
+
+                        foreach ($keyList as $k) {
+                            if ($newMap[$k]['primary']) {
+                                $lastPrimaryKey = $k;
                             }
+                        }
 
-                            if ($rawNum === null || trim($rawNum) === '') {
-                                continue;
-                            }
+                        if ($lastPrimaryKey === null) {
+                            $lastPrimaryKey = $keyList[0];
+                        }
 
-                            $key = trim($rawNum);
-                            $newMap[$key] = [
-                                'raw' => $rawNum,
-                                'type' => $type,
-                                'optOut' => $optOut,
-                                'invalid' => $invalid,
-                                'primary' => $primary,
-                            ];
+                        foreach ($newMap as $k => $_item) {
+                            $newMap[$k]['primary'] = ((string) $k === $lastPrimaryKey);
                         }
                     }
 
-                    /** @var array<string, array{id: string, type: ?string, optOut: bool, invalid: bool, primary: bool}> $existingMap */
+                    // Mirror PhoneNumber\Saver::storeData() *IsOptedOut/*IsInvalid overrides without masking *Data mutations.
+                    $namedPhoneVal = $entity->get('phoneNumber');
+                    $namedPhoneKey = is_scalar($namedPhoneVal) ? trim((string) $namedPhoneVal) : '';
+                    $optOutOverrideVal = $optOutChanged ? (bool) $entity->get('phoneNumberIsOptedOut') : null;
+                    $invalidOverrideVal = $invalidChanged ? (bool) $entity->get('phoneNumberIsInvalid') : null;
+
+                    /** @var array<int|string, array{id: string, type: ?string, optOut: bool, invalid: bool, primary: bool}> $existingMap */
                     $existingMap = [];
 
                     if (!$entity->isNew() && $entity->hasId()) {
@@ -861,12 +977,21 @@ class SystemRestriction
                         }
 
                         $prev = $existingMap[$key];
+                        $overrideApplies = $flagsChanged && (
+                            $item['primary'] ||
+                            ($namedPhoneKey !== '' && (string) $key === $namedPhoneKey)
+                        );
+                        $optOutDiffers = $prev['optOut'] !== $item['optOut'] ||
+                            ($overrideApplies && $optOutOverrideVal !== null && $prev['optOut'] !== $optOutOverrideVal);
+                        $invalidDiffers = $prev['invalid'] !== $item['invalid'] ||
+                            ($overrideApplies && $invalidOverrideVal !== null && $prev['invalid'] !== $invalidOverrideVal);
 
                         if (
-                            $prev['optOut'] !== $item['optOut'] ||
-                            $prev['invalid'] !== $item['invalid'] ||
+                            $optOutDiffers ||
+                            $invalidDiffers ||
                             $prev['primary'] !== $item['primary'] ||
-                            ($item['type'] !== null && $prev['type'] !== $item['type'])
+                            $item['typeInvalid'] ||
+                            $prev['type'] !== $item['type']
                         ) {
                             $mutatedIds[] = $prev['id'];
                             $mutatedStrings[] = $item['raw'];
@@ -879,30 +1004,42 @@ class SystemRestriction
                         }
                     }
                 } else {
-                    $newNum = $entity->get('phoneNumber');
+                    $newNumVal = $entity->get('phoneNumber');
+                    $newNum = is_scalar($newNumVal) ? (string) $newNumVal : null;
 
-                    if (is_string($newNum) && $newNum !== '') {
+                    if ($newNum !== null && $newNum !== '') {
                         $mutatedStrings[] = $newNum;
                     }
 
                     if ($entity->hasFetched('phoneNumber')) {
-                        $fetchedNum = $entity->getFetched('phoneNumber');
+                        $fetchedNumVal = $entity->getFetched('phoneNumber');
+                        $fetchedNum = is_scalar($fetchedNumVal) ? (string) $fetchedNumVal : null;
 
-                        if (is_string($fetchedNum) && $fetchedNum !== '') {
+                        if ($fetchedNum !== null && $fetchedNum !== '') {
                             $mutatedStrings[] = $fetchedNum;
                         }
                     }
 
                     if (!$entity->isNew() && $entity->hasId()) {
+                        $isClearingPrimary = $primaryChanged && (
+                            $newNum === null ||
+                            trim($newNum) === '' ||
+                            trim($newNum) === '0'
+                        );
+                        $linkWhere = [
+                            'entityType' => $entityType,
+                            'entityId' => $entity->getId(),
+                            Attribute::DELETED => false,
+                        ];
+
+                        if (!$isClearingPrimary) {
+                            $linkWhere['primary'] = true;
+                        }
+
                         $primaryLinks = $em
                             ->getRDBRepository('EntityPhoneNumber')
                             ->select(['phoneNumberId'])
-                            ->where([
-                                'entityType' => $entityType,
-                                'entityId' => $entity->getId(),
-                                'primary' => true,
-                                Attribute::DELETED => false,
-                            ])
+                            ->where($linkWhere)
                             ->find();
 
                         foreach ($primaryLinks as $pLink) {
@@ -1514,6 +1651,6 @@ class SystemRestriction
         $forbiddenList = $this->globalRestriction
             ->getScopeRestrictedAttributeList($entityType, GlobalRestriction::TYPE_FORBIDDEN);
 
-        return !in_array($attribute, $forbiddenList);
+        return !self::isAttributeInList($attribute, $forbiddenList);
     }
 }

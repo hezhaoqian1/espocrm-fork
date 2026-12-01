@@ -2390,4 +2390,234 @@ class FormulaTest extends BaseTestCase
         $normalContactId = $fm->run("record\\create('Contact', 'lastName', 'NormalCrm', 'emailAddress', 'b1m2a-customer-ok@example.test', 'phoneNumber', '+1-555-222-3333')");
         $this->assertIsString($normalContactId);
     }
+
+    public function testB1m2a2SystemRestrictionEmailPhoneDataNullIntAndSaverParity(): void
+    {
+        $em = $this->getEntityManager();
+        $fm = $this->getContainer()->getByClass(Manager::class);
+
+        $superAdmin = $this->createUser([
+            'userName' => 'b1m2a2_sa',
+            'type' => User::TYPE_SUPER_ADMIN,
+            'emailAddress' => 'b1m2a2-sa@example.test',
+            'phoneNumberData' => [
+                (object) [
+                    'phoneNumber' => '+1-555-770-8811',
+                    'type' => 'Office',
+                    'primary' => true,
+                    'optOut' => false,
+                    'invalid' => false,
+                ],
+            ],
+        ], []);
+
+        // 1. R2 BLOCKER-1: *Data => null (or non-array) must NOT bypass primary emailAddress/phoneNumber checks.
+        foreach ([
+            "record\\create('Contact', 'lastName', 'NullPhone', 'phoneNumberData', null, 'phoneNumber', '+15557708811', 'phoneNumberIsOptedOut', true, 'phoneNumberIsInvalid', true)",
+            "record\\create('Contact', 'lastName', 'NullPhoneExact', 'phoneNumberData', null, 'phoneNumber', '+1-555-770-8811', 'phoneNumberIsOptedOut', true)",
+            "record\\create('Contact', 'lastName', 'NullEmail', 'emailAddressData', null, 'emailAddress', 'b1m2a2-sa@example.test', 'emailAddressIsOptedOut', true, 'emailAddressIsInvalid', true)",
+            "record\\create('Contact', 'lastName', 'BadTypeEmail', 'emailAddressData', 'not-an-array', 'emailAddress', 'b1m2a2-sa@example.test', 'emailAddressIsOptedOut', true)",
+        ] as $nullDataScript) {
+            $blocked = false;
+            try {
+                $fm->run($nullDataScript);
+            } catch (NotAllowedUsage) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "B1m-2a2/BLOCKER-1: *Data => null/non-array must NOT bypass SystemRestriction: {$nullDataScript}"
+            );
+        }
+
+        // 2. R2 BLOCKER-2: Integer scalar phoneNumber inside phoneNumberData must NOT bypass SystemRestriction.
+        $intBlocked = false;
+        try {
+            $fm->run(
+                "record\\create('Contact', 'lastName', 'IntPhone', 'phoneNumberData', list(object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', 15557708811), 'optOut', true), 'invalid', true)))"
+            );
+        } catch (NotAllowedUsage) {
+            $intBlocked = true;
+        }
+        $this->assertTrue(
+            $intBlocked,
+            'B1m-2a2/BLOCKER-2: Integer scalar phoneNumber in phoneNumberData must be coerced and blocked.'
+        );
+
+        // 3. R2 BLOCKER-3: Existing Contact sharing super-admin EmailAddress/PhoneNumber:
+        //    unchanged *Data + *IsOptedOut/*IsInvalid overrides, defaultType override (Office -> Mobile), and $noPrimary promotion must be blocked.
+        $sharedContact = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'firstName' => 'Shared',
+            'lastName' => 'Contact',
+            'emailAddress' => 'b1m2a2-sa@example.test',
+            'phoneNumber' => '+1-555-770-8811',
+        ]);
+
+        foreach ([
+            "record\\update('Contact', '{$sharedContact->getId()}', 'emailAddressData', list(object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a2-sa@example.test'), 'primary', true)), 'emailAddressIsOptedOut', true, 'emailAddressIsInvalid', true)",
+            "record\\update('Contact', '{$sharedContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\create(), 'phoneNumber', '+1-555-770-8811'), 'primary', true)), 'phoneNumberIsOptedOut', true, 'phoneNumberIsInvalid', true)",
+            "record\\update('Contact', '{$sharedContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\create(), 'phoneNumber', '+1-555-770-8811'), 'primary', true)))",
+        ] as $overrideScript) {
+            $overrideBlocked = false;
+            try {
+                $fm->run($overrideScript);
+            } catch (NotAllowedUsage) {
+                $overrideBlocked = true;
+            }
+            $this->assertTrue(
+                $overrideBlocked,
+                "B1m-2a2/BLOCKER-3: *Data with *IsOptedOut/*IsInvalid or defaultType override must be blocked: {$overrideScript}"
+            );
+        }
+
+        // Verify super-admin rows remained untouched.
+        $saEmail = $em->getRDBRepository(\Espo\Entities\EmailAddress::ENTITY_TYPE)
+            ->where(['lower' => 'b1m2a2-sa@example.test'])
+            ->findOne();
+        $saPhone = $em->getRDBRepository(\Espo\Entities\PhoneNumber::ENTITY_TYPE)
+            ->where(['numeric' => '15557708811'])
+            ->findOne();
+        $this->assertNotNull($saEmail);
+        $this->assertNotNull($saPhone);
+        $this->assertFalse((bool) $saEmail->get('optOut'));
+        $this->assertFalse((bool) $saEmail->get('invalid'));
+        $this->assertFalse((bool) $saPhone->get('optOut'));
+        $this->assertFalse((bool) $saPhone->get('invalid'));
+        $this->assertSame('Office', $saPhone->get('type'));
+
+        // 4. R1 BLOCKER-1..4 + Notes:
+        //    (a) BLOCKER-1: PhoneNumber.type empty string / int / false / non-scalar must NOT overwrite super-admin 'Mobile' type.
+        //    (b) BLOCKER-2: Pure-digit phoneNumber key (PHP int array-key coercion) must NOT bypass *IsOptedOut/*IsInvalid override.
+        //    (c) BLOCKER-3: Multiple primary: true entries in *Data must apply last-primary-wins and block demoting super-admin primary.
+        //    (d) BLOCKER-4: SetAttributeType `name = 15557708822;` (int scalar) on PhoneNumber must NOT create shadow row.
+        //    (e) True $noPrimary promotion & storePrimaryEmpty() secondary-link promotion must be blocked.
+        $this->createUser([
+            'userName' => 'b1m2a2_sa_digits',
+            'type' => User::TYPE_SUPER_ADMIN,
+            'phoneNumber' => '15557708822', // Default type = 'Mobile', pure-digit key
+        ], []);
+
+        $mobileSharedContact = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'firstName' => 'Mobile',
+            'lastName' => 'Shared',
+            'phoneNumberData' => [
+                (object) ['phoneNumber' => '+1-555-000-0001', 'type' => 'Mobile', 'primary' => true],
+                (object) ['phoneNumber' => '15557708822', 'type' => 'Mobile', 'primary' => false],
+            ],
+            'emailAddressData' => [
+                (object) ['emailAddress' => 'b1m2a2-nonadmin-primary@example.test', 'primary' => true],
+                (object) ['emailAddress' => 'b1m2a2-sa@example.test', 'primary' => false],
+            ],
+        ]);
+        $primarySaDigitContact = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'firstName' => 'Primary',
+            'lastName' => 'Digits',
+            'phoneNumber' => '15557708822',
+        ]);
+
+        foreach ([
+            // BLOCKER-1: type => '' / 123 / false / list() on 'Mobile' super-admin PhoneNumber
+            "record\\update('Contact', '{$primarySaDigitContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '15557708822'), 'primary', true), 'type', '')))",
+            "record\\update('Contact', '{$primarySaDigitContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '15557708822'), 'primary', true), 'type', 123)))",
+            "record\\update('Contact', '{$primarySaDigitContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '15557708822'), 'primary', true), 'type', false)))",
+            "record\\update('Contact', '{$primarySaDigitContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '15557708822'), 'primary', true), 'type', list())))",
+            // BLOCKER-2: non-primary pure-digit phoneNumber + named phoneNumber override
+            "record\\update('Contact', '{$mobileSharedContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '+1-555-000-0001'), 'primary', true), 'type', 'Mobile'), object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '15557708822'), 'primary', false), 'type', 'Mobile')), 'phoneNumber', '15557708822', 'phoneNumberIsOptedOut', true, 'phoneNumberIsInvalid', true)",
+            // BLOCKER-3: multiple primary:true entries demoting super-admin primary email/phone
+            "record\\update('Contact', '{$sharedContact->getId()}', 'emailAddressData', list(object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a2-sa@example.test'), 'primary', true), object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a2-attacker@example.test'), 'primary', true)))",
+            "record\\update('Contact', '{$primarySaDigitContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '15557708822'), 'primary', true), 'type', 'Mobile'), object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '+1-555-000-0099'), 'primary', true), 'type', 'Mobile')))",
+            // True $noPrimary promotion (secondary super-admin placed first with no primary flag)
+            "record\\update('Contact', '{$mobileSharedContact->getId()}', 'emailAddressData', list(object\\set(object\\create(), 'emailAddress', 'b1m2a2-sa@example.test'), object\\set(object\\create(), 'emailAddress', 'b1m2a2-nonadmin-primary@example.test')))",
+            "record\\update('Contact', '{$mobileSharedContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\create(), 'phoneNumber', '15557708822'), 'type', 'Mobile'), object\\set(object\\set(object\\create(), 'phoneNumber', '+1-555-000-0001'), 'type', 'Mobile')))",
+            // storePrimaryEmpty() secondary-link promotion when clearing non-admin primary
+            "record\\update('Contact', '{$mobileSharedContact->getId()}', 'emailAddress', null)",
+            "record\\update('Contact', '{$mobileSharedContact->getId()}', 'phoneNumber', null)",
+        ] as $r1Script) {
+            $r1Blocked = false;
+            try {
+                $fm->run($r1Script);
+            } catch (NotAllowedUsage) {
+                $r1Blocked = true;
+            }
+            $this->assertTrue(
+                $r1Blocked,
+                "B1m-2a2/R1: Attack script must be blocked by SystemRestriction: {$r1Script}"
+            );
+        }
+
+        // BLOCKER-4: SetAttributeType `name = 15557708822;` on PhoneNumber entity must be blocked.
+        $otherPhone = $em->createEntity(\Espo\Entities\PhoneNumber::ENTITY_TYPE, [
+            'name' => '+1-555-999-0000',
+        ]);
+        $intNameBlocked = false;
+        try {
+            $fm->run("name = 15557708822; optOut = true; invalid = true;", $otherPhone);
+        } catch (NotAllowedUsage) {
+            $intNameBlocked = true;
+        }
+        $this->assertTrue(
+            $intNameBlocked,
+            'B1m-2a2/R1-BLOCKER-4: Integer scalar `name = 15557708822;` on PhoneNumber must be blocked.'
+        );
+
+        $saDigitPhone = $em->getRDBRepository(\Espo\Entities\PhoneNumber::ENTITY_TYPE)
+            ->where(['numeric' => '15557708822'])
+            ->findOne();
+        $this->assertNotNull($saDigitPhone);
+        $this->assertSame('Mobile', $saDigitPhone->get('type'));
+        $this->assertFalse((bool) $saDigitPhone->get('optOut'));
+        $this->assertFalse((bool) $saDigitPhone->get('invalid'));
+
+        // 5. R2 BLOCKER-1 & BLOCKER-2:
+        //    (a) BLOCKER-1: Duplicate key in *Data (`[attacker(primary=false), superAdmin(primary=true), attacker(primary=true)]`)
+        //        must track $keyList input order instead of PHP associative array first-seen order.
+        //    (b) BLOCKER-2: `'0'` / `' 0 '` entries (skipped by Saver's empty($key)) must NOT act as dummy last-primary
+        //        masking promotion of a secondary super-admin email/phone.
+        foreach ([
+            // R2 BLOCKER-1 (Email): duplicate attacker key re-promoted last demotes super-admin primary.
+            "record\\update('Contact', '{$sharedContact->getId()}', 'emailAddressData', list(object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a2-dup-att@example.test'), 'primary', false), object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a2-sa@example.test'), 'primary', true), object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a2-dup-att@example.test'), 'primary', true)))",
+            // R2 BLOCKER-1 (Phone): duplicate attacker key re-promoted last demotes pure-digit super-admin primary.
+            "record\\update('Contact', '{$primarySaDigitContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '+1-555-000-0088'), 'primary', false), 'type', 'Mobile'), object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '15557708822'), 'primary', true), 'type', 'Mobile'), object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '+1-555-000-0088'), 'primary', true), 'type', 'Mobile')))",
+            // R2 BLOCKER-2 (Email): trailing ' 0 ' (primary=true) is skipped by Saver, so super-admin secondary gets promoted!
+            "record\\update('Contact', '{$mobileSharedContact->getId()}', 'emailAddressData', list(object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a2-nonadmin-primary@example.test'), 'primary', false), object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a2-sa@example.test'), 'primary', true), object\\set(object\\set(object\\create(), 'emailAddress', ' 0 '), 'primary', true)))",
+            // R2 BLOCKER-2 (Phone): trailing '0' (primary=true) is skipped by Saver, so super-admin secondary gets promoted!
+            "record\\update('Contact', '{$mobileSharedContact->getId()}', 'phoneNumberData', list(object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '+1-555-000-0001'), 'primary', false), 'type', 'Mobile'), object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '15557708822'), 'primary', true), 'type', 'Mobile'), object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '0'), 'primary', true), 'type', 'Mobile')))",
+        ] as $r2Script) {
+            $r2Blocked = false;
+            try {
+                $fm->run($r2Script);
+            } catch (NotAllowedUsage) {
+                $r2Blocked = true;
+            }
+            $this->assertTrue(
+                $r2Blocked,
+                "B1m-2a2/R2: Duplicate-key or '0'-skip attack must be blocked by SystemRestriction: {$r2Script}"
+            );
+        }
+
+        // Case-insensitive/underscore checkAttributeWrite parity with checkAttributeRead.
+        $sr = $this->getInjectableFactory()->create(\Espo\Core\Acl\SystemRestriction::class);
+        $this->assertFalse($sr->checkAttributeWrite(User::ENTITY_TYPE, 'DELETE_ID'));
+        $this->assertFalse($sr->checkAttributeWrite(User::ENTITY_TYPE, 'deleteId'));
+
+        // Positive controls:
+        // (a) Updating an unrelated field on $sharedContact still succeeds.
+        $fm->run("record\\update('Contact', '{$sharedContact->getId()}', 'description', 'Unrelated update OK')");
+        $this->assertSame(
+            'Unrelated update OK',
+            $em->getEntityById(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, $sharedContact->getId())->get('description')
+        );
+        // (b) Adding a non-admin secondary email/phone on $sharedContact while keeping super-admin primary intact succeeds (BC).
+        $fm->run(
+            "record\\update('Contact', '{$sharedContact->getId()}', " .
+            "'emailAddressData', list(object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a2-sa@example.test'), 'primary', true), object\\set(object\\set(object\\create(), 'emailAddress', 'b1m2a2-extra-nonadmin@example.test'), 'primary', false)), " .
+            "'phoneNumberData', list(object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '+1-555-770-8811'), 'primary', true), 'type', 'Office'), object\\set(object\\set(object\\set(object\\create(), 'phoneNumber', '+1-555-770-9999'), 'primary', false), 'type', 'Mobile')))"
+        );
+        $reloadedShared = $em->getEntityById(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, $sharedContact->getId());
+        $this->assertSame('b1m2a2-sa@example.test', $reloadedShared->get('emailAddress'));
+        $this->assertSame('+1-555-770-8811', $reloadedShared->get('phoneNumber'));
+        // (c) Creating a normal Contact with emailAddressData => null and non-admin email still succeeds.
+        $okId = $fm->run("record\\create('Contact', 'lastName', 'NormalNullData', 'emailAddressData', null, 'emailAddress', 'b1m2a2-normal@example.test')");
+        $this->assertIsString($okId);
+    }
 }
