@@ -909,6 +909,8 @@ try {
                         $workerPhpArgs.Add('memory_limit=1024M')
                         $workerPhpArgs.Add('-d')
                         $workerPhpArgs.Add('opcache.enable_cli=0')
+                        $workerPhpArgs.Add('-d')
+                        $workerPhpArgs.Add('opcache.restrict_api=')
                         foreach ($ea in $extraPhpArgs) {
                             $workerPhpArgs.Add($ea)
                         }
@@ -1159,6 +1161,8 @@ try {
                 $phpunitArgs.Add('memory_limit=1024M')
                 $phpunitArgs.Add('-d')
                 $phpunitArgs.Add('opcache.enable_cli=0')
+                $phpunitArgs.Add('-d')
+                $phpunitArgs.Add('opcache.restrict_api=')
                 foreach ($ea in $extraPhpArgs) {
                     $phpunitArgs.Add($ea)
                 }

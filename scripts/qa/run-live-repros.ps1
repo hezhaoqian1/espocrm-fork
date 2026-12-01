@@ -543,6 +543,8 @@ try {
     $phpArgs.Add('memory_limit=1024M')
     $phpArgs.Add('-d')
     $phpArgs.Add('opcache.enable_cli=0')
+    $phpArgs.Add('-d')
+    $phpArgs.Add('opcache.restrict_api=')
     $phpArgs.Add($verifyScript)
     $phpArgs.Add("--target-dir=$reproInstallDir")
     $phpArgs.Add("--db-host=$DbHost")

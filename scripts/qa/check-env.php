@@ -1066,7 +1066,8 @@ $checks[] = [
     'remediation' => $fileUploadsOn ? '' : "Set file_uploads = On in {$iniLabel} (required for HTTP file uploads).",
 ];
 
-// 7a3. php.ini: CLI & cli-server OPcache (enable_cli=1 + validate_timestamps=0 / restrict_api / file_cache_only breaks cache invalidation)
+// 7a3. php.ini: CLI & cli-server OPcache (restrict_api emits un-silenced E_WARNING on opcache_invalidate()
+//      even when enable=0/enable_cli=0; enable_cli=1 + validate_timestamps=0 / file_cache_only breaks cache invalidation)
 $opcacheLoaded = extension_loaded('Zend OPcache');
 $rawOpcacheEnable = $opcacheLoaded ? ini_get('opcache.enable') : false;
 $rawOpcacheCli = $opcacheLoaded ? ini_get('opcache.enable_cli') : false;
@@ -1074,29 +1075,40 @@ $rawOpcacheValidate = $opcacheLoaded ? ini_get('opcache.validate_timestamps') : 
 $rawOpcacheRestrictApi = $opcacheLoaded ? trim((string) ini_get('opcache.restrict_api')) : '';
 $rawOpcacheFileCacheOnly = $opcacheLoaded ? ini_get('opcache.file_cache_only') : false;
 $opcacheEnabled = $opcacheLoaded && filter_var($rawOpcacheEnable, FILTER_VALIDATE_BOOL);
-$opcacheCliActive = $opcacheEnabled && filter_var($rawOpcacheCli, FILTER_VALIDATE_BOOL);
+$opcacheCliSettingOn = $opcacheLoaded && filter_var($rawOpcacheCli, FILTER_VALIDATE_BOOL);
+$opcacheCliActive = $opcacheEnabled && $opcacheCliSettingOn;
 $opcacheValidateOn = $opcacheLoaded && filter_var($rawOpcacheValidate, FILTER_VALIDATE_BOOL);
 $opcacheFileCacheOnlyOn = $opcacheLoaded && filter_var($rawOpcacheFileCacheOnly, FILTER_VALIDATE_BOOL);
+$opcacheRestrictApiSet = $opcacheLoaded && $rawOpcacheRestrictApi !== '';
 $opcacheUnsafeReasons = [];
+if ($opcacheRestrictApiSet) {
+    $opcacheUnsafeReasons[] = "restrict_api={$rawOpcacheRestrictApi}";
+}
 if ($opcacheEnabled) {
     if (!$opcacheValidateOn) {
         $opcacheUnsafeReasons[] = 'validate_timestamps=Off';
-    }
-    if ($rawOpcacheRestrictApi !== '') {
-        $opcacheUnsafeReasons[] = "restrict_api={$rawOpcacheRestrictApi}";
     }
     if ($opcacheFileCacheOnlyOn) {
         $opcacheUnsafeReasons[] = 'file_cache_only=On';
     }
 }
-if (!$opcacheCliActive) {
+if ($opcacheRestrictApiSet) {
+    $opCliStatus = 'FAIL';
+    $opCliPrefix = $opcacheCliActive
+        ? 'enable_cli=On'
+        : ($opcacheEnabled ? 'enable=On, enable_cli=Off' : ('enable=Off, enable_cli=' . ($opcacheCliSettingOn ? 'On' : 'Off')));
+    $opCliValue = $opCliPrefix . ', ' . implode(', ', $opcacheUnsafeReasons);
+    $opCliRemediation = "Clear opcache.restrict_api = '' in {$iniLabel}; PHP's Zend OPcache emits un-silenced PHP Warning on EspoCRM's opcache_invalidate() calls even when opcache.enable = 0 / opcache.enable_cli = 0 (QA runners also pass -d opcache.restrict_api=).";
+} elseif (!$opcacheCliActive) {
     if ($opcacheEnabled && $opcacheUnsafeReasons !== []) {
         $opCliStatus = 'WARN';
         $opCliValue = 'enable=On, enable_cli=Off, ' . implode(', ', $opcacheUnsafeReasons);
-        $opCliRemediation = 'Zend OPcache is disabled on CLI but enabled for web/cli-server with ' . implode(', ', $opcacheUnsafeReasons) . " in {$iniLabel}; QA php -S injects -d opcache.enable=0, and for manual runs ensure opcache.validate_timestamps = 1, opcache.restrict_api = '', and opcache.file_cache_only = 0.";
+        $opCliRemediation = 'Zend OPcache is disabled on CLI but enabled for web/cli-server with ' . implode(', ', $opcacheUnsafeReasons) . " in {$iniLabel}; QA php -S injects -d opcache.enable=0 -d opcache.restrict_api=, and for manual runs ensure opcache.validate_timestamps = 1, opcache.restrict_api = '', and opcache.file_cache_only = 0.";
     } else {
         $opCliStatus = 'PASS';
-        $opCliValue = $opcacheLoaded ? 'Zend OPcache loaded (enable_cli=Off)' : 'Zend OPcache not loaded on CLI';
+        $opCliValue = $opcacheLoaded
+            ? ($opcacheEnabled ? 'Zend OPcache loaded (enable_cli=Off)' : 'Zend OPcache loaded (enable=Off)')
+            : 'Zend OPcache not loaded on CLI';
         $opCliRemediation = '';
     }
 } elseif ($opcacheUnsafeReasons !== []) {
@@ -1113,7 +1125,7 @@ $checks[] = [
     'category' => 'php-ini',
     'status' => $opCliStatus,
     'value' => $opCliValue,
-    'required' => 'opcache.enable_cli=Off (enable_cli=On with validate_timestamps=Off, non-empty restrict_api, or file_cache_only=On fails; enable=On with enable_cli=Off and unsafe flags warns for cli-server)',
+    'required' => 'opcache.enable_cli=Off and opcache.restrict_api empty (non-empty restrict_api always fails; enable_cli=On with validate_timestamps=Off or file_cache_only=On fails; enable_cli=On with validate_timestamps=On or enable=On/enable_cli=Off with unsafe flags warns)',
     'remediation' => $opCliRemediation,
 ];
 

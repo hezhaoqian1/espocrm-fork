@@ -1635,6 +1635,8 @@ function Invoke-VcPhpUnitSingle {
     $phpArgs.Add('memory_limit=1024M')
     $phpArgs.Add('-d')
     $phpArgs.Add('opcache.enable_cli=0')
+    $phpArgs.Add('-d')
+    $phpArgs.Add('opcache.restrict_api=')
     if (
         (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) -and
         (-not [string]::IsNullOrWhiteSpace($BootstrapFile))
@@ -1896,6 +1898,8 @@ function Invoke-VcIntegrationParallel {
             $psi.ArgumentList.Add('memory_limit=1024M')
             $psi.ArgumentList.Add('-d')
             $psi.ArgumentList.Add('opcache.enable_cli=0')
+            $psi.ArgumentList.Add('-d')
+            $psi.ArgumentList.Add('opcache.restrict_api=')
             if (
                 (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) -and
                 (-not [string]::IsNullOrWhiteSpace($BootstrapFile))
@@ -2095,6 +2099,7 @@ function Invoke-VcLiveBugReproOnPackage {
         $phpArgs = @(
             '-d', 'memory_limit=1024M',
             '-d', 'opcache.enable_cli=0',
+            '-d', 'opcache.restrict_api=',
             $VerifyLiveScript,
             "--target-dir=$installDir",
             "--db-host=$DbHost",
@@ -2137,7 +2142,9 @@ function Invoke-VcLiveBugReproOnPackage {
                 if ($hasLogs -or $rawLines.Count -gt 0) {
                     New-Item -ItemType Directory -Path $LogSnapshotDir -Force | Out-Null
                     if ($hasLogs) {
-                        Copy-Item -Path (Join-Path $srcLogDir '*') -Destination $LogSnapshotDir -Recurse -Force -ErrorAction SilentlyContinue
+                        foreach ($logItem in @(Get-ChildItem -LiteralPath $srcLogDir -Force -ErrorAction SilentlyContinue)) {
+                            Copy-Item -LiteralPath $logItem.FullName -Destination $LogSnapshotDir -Recurse -Force -ErrorAction SilentlyContinue
+                        }
                     }
                     if ($rawLines.Count -gt 0) {
                         [System.IO.File]::WriteAllText(

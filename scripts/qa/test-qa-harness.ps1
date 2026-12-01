@@ -1438,8 +1438,10 @@ if (!method_exists($cls, 'resolveWorkerScriptPath')) {
 }
 $hasBuildCmd = method_exists($cls, 'buildWorkerCommand');
 $cmdWithIni = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', 'C:/qa/custom.ini', false) : [];
+$cmdBothIni = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', 'C:/qa/custom.ini', '/etc/php/conf.d/x.ini') : [];
 $cmdScannedOnly = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', false, '/usr/local/etc/php/conf.d/docker-php-ext-pdo_mysql.ini') : [];
 $cmdNoIni = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', false, false) : [];
+$cmdEmptyIni = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', '', '') : [];
 $src = file_get_contents($argv[2]) ?: '';
 $procUsesBuilder = substr_count($src, 'self::buildWorkerCommand(') >= 2;
 echo json_encode([
@@ -1447,8 +1449,10 @@ echo json_encode([
     'path' => $cls::resolveWorkerScriptPath(),
     'hasBuildCmd' => $hasBuildCmd,
     'cmdWithIni' => $cmdWithIni,
+    'cmdBothIni' => $cmdBothIni,
     'cmdScannedOnly' => $cmdScannedOnly,
     'cmdNoIni' => $cmdNoIni,
+    'cmdEmptyIni' => $cmdEmptyIni,
     'procUsesBuilder' => $procUsesBuilder,
 ]);
 '@ | Set-Content -LiteralPath $probePhp -Encoding UTF8
@@ -1480,14 +1484,33 @@ echo json_encode([
         $repoResolvedOk = ($null -ne $resRepo) -and [bool]$resRepo.hasMethod -and ([string]$resRepo.path -ieq $expectedRepoWorker)
         $overrideResolvedOk = ($null -ne $resOver) -and [bool]$resOver.hasMethod -and ([string]$resOver.path -ieq $expectedOverrideWorker)
         $cmdWithIniArr = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['cmdWithIni']) { @($resRepo.cmdWithIni) } else { @() }
+        $cmdBothIniArr = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['cmdBothIni']) { @($resRepo.cmdBothIni) } else { @() }
         $cmdScannedArr = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['cmdScannedOnly']) { @($resRepo.cmdScannedOnly) } else { @() }
         $cmdNoIniArr = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['cmdNoIni']) { @($resRepo.cmdNoIni) } else { @() }
+        $cmdEmptyIniArr = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['cmdEmptyIni']) { @($resRepo.cmdEmptyIni) } else { @() }
+        $hasOrderedDFlag = {
+            param([object[]]$Arr, [string]$Val)
+            $scriptIdx = [Array]::IndexOf($Arr, '/w.php')
+            if ($scriptIdx -lt 2) { return $false }
+            for ($k = 1; $k -lt ($scriptIdx - 1); $k++) {
+                if ([string]$Arr[$k] -eq '-d' -and [string]$Arr[$k + 1] -eq $Val) { return $true }
+            }
+            return $false
+        }
+        $allWorkerCmdsOpOk = $true
+        foreach ($wArr in @($cmdWithIniArr, $cmdBothIniArr, $cmdScannedArr, $cmdNoIniArr, $cmdEmptyIniArr)) {
+            if (-not (& $hasOrderedDFlag $wArr 'opcache.enable_cli=0') -or -not (& $hasOrderedDFlag $wArr 'opcache.restrict_api=')) {
+                $allWorkerCmdsOpOk = $false
+            }
+        }
         $iniIdx = if ($cmdWithIniArr.Count -gt 0) { [Array]::IndexOf([object[]]$cmdWithIniArr, '-c') } else { -1 }
-        $iniForwardOk = ($null -ne $resRepo) -and [bool]$resRepo.hasBuildCmd -and [bool]$resRepo.procUsesBuilder `
+        $bothIniIdx = if ($cmdBothIniArr.Count -gt 0) { [Array]::IndexOf([object[]]$cmdBothIniArr, '-c') } else { -1 }
+        $iniForwardOk = ($null -ne $resRepo) -and [bool]$resRepo.hasBuildCmd -and [bool]$resRepo.procUsesBuilder -and $allWorkerCmdsOpOk `
             -and ($iniIdx -ge 1) -and ($iniIdx + 1 -lt $cmdWithIniArr.Count) -and ($cmdWithIniArr[$iniIdx + 1] -eq 'C:/qa/custom.ini') `
-            -and ($cmdWithIniArr -contains 'opcache.enable_cli=0') `
-            -and ($cmdScannedArr -notcontains '-n') -and ($cmdScannedArr -notcontains '-c') -and ($cmdScannedArr -contains 'opcache.enable_cli=0') `
-            -and ($cmdNoIniArr -contains '-n') -and ($cmdNoIniArr -notcontains '-c') -and ($cmdNoIniArr -contains 'opcache.enable_cli=0')
+            -and ($bothIniIdx -ge 1) -and ($bothIniIdx + 1 -lt $cmdBothIniArr.Count) -and ($cmdBothIniArr[$bothIniIdx + 1] -eq 'C:/qa/custom.ini') -and ($cmdBothIniArr -notcontains '-n') `
+            -and ($cmdScannedArr -notcontains '-n') -and ($cmdScannedArr -notcontains '-c') `
+            -and ($cmdNoIniArr -contains '-n') -and ($cmdNoIniArr -notcontains '-c') `
+            -and ($cmdEmptyIniArr -contains '-n') -and ($cmdEmptyIniArr -notcontains '-c')
 
         $gotRepoPath = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['path']) { [string]$resRepo.path } else { "<exit=$codeRepo>" }
         $gotOverPath = if ($null -ne $resOver -and $null -ne $resOver.PSObject.Properties['path']) { [string]$resOver.path } else { "<exit=$codeOver>" }
@@ -2204,10 +2227,11 @@ try {
     $t22Dir = Join-Path $tmpRoot ("qa-harness-t22-" + [guid]::NewGuid().ToString('N'))
     $overrideApp = Join-Path $t22Dir 'override-app\Espo'
     $decoyDir = Join-Path $t22Dir 'decoy'
-    New-Item -ItemType Directory -Path (Join-Path $overrideApp 'ORM\Repository\Option'), (Join-Path $overrideApp 'QaProbeW9'), $decoyDir -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $overrideApp 'ORM\Repository\Option'), (Join-Path $overrideApp 'Resources\defaults'), (Join-Path $overrideApp 'QaProbeW9'), $decoyDir -Force | Out-Null
     try {
         $origSaveCtx = Join-Path $repoRoot 'application\Espo\ORM\Repository\Option\SaveContext.php'
         Copy-Item -LiteralPath $origSaveCtx -Destination (Join-Path $overrideApp 'ORM\Repository\Option\SaveContext.php') -Force
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'application\Espo\Resources\defaults\class-aliases.php') -Destination (Join-Path $overrideApp 'Resources\defaults\class-aliases.php') -Force
         [System.IO.File]::WriteAllText((Join-Path $overrideApp 'QaProbeW9\ClassMapTarget.php'), @'
 <?php
 declare(strict_types=1);
@@ -7262,17 +7286,69 @@ $vlbCode = $strip($argv[2]);
 $ieCode = $strip($argv[3]);
 $attCode = $strip($argv[4]);
 
-// #1: Runtime proof against REAL Espo\Tools\Export\Jobs\Process::run() & Espo\Core\MassAction\Jobs\Process::run()
-//     that both production jobs strip $previous when throwing RuntimeException("... job error: "), AND that
-//     transparent Export\Factory / MassActionFactory spies capture the real inner message-less ForbiddenSilent!
-$makeProcessProbe = static function (string $kind): bool {
-    $refClass = $kind === 'export'
-        ? new \ReflectionClass(\Espo\Tools\Export\Jobs\Process::class)
-        : new \ReflectionClass(\Espo\Core\MassAction\Jobs\Process::class);
-    $spyBox = new \stdClass();
-    $spyBox->inner = null;
+// #1: Runtime proof executing the REAL `reproRunJobCapturingLoggedException()` extracted from
+//     `verify-live-bugs.php` against REAL `Export\Jobs\Process::run()`, REAL `MassAction\Jobs\Process::run()`,
+//     and REAL `JobRunner::runThrowingException()` — proving (a) production jobs strip `$previous`,
+//     (b) the real transparent delegate spies capture & rethrow message-less `ForbiddenSilent`,
+//     (c) `JobRunner` logs & rethrows `RuntimeException`, and (d) the pushed `Log` handler is deactivated in `finally`!
+$evalJobHelperOk = false;
+$helperDef = '';
+if (preg_match('/\bfunction\s+reproRunJobCapturingLoggedException\s*\(/', $vlbCode, $hm, PREG_OFFSET_CAPTURE)) {
+    $hPos = $hm[0][1];
+    $hBrace = strpos($vlbCode, '{', $hPos);
+    if ($hBrace !== false) {
+        $hd = 0;
+        $hlen = strlen($vlbCode);
+        for ($hi = $hBrace; $hi < $hlen; $hi++) {
+            if ($vlbCode[$hi] === '{') { $hd++; }
+            elseif ($vlbCode[$hi] === '}') {
+                $hd--;
+                if ($hd === 0) {
+                    $helperDef = substr($vlbCode, $hPos, $hi - $hPos + 1);
+                    break;
+                }
+            }
+        }
+    }
+}
+if ($helperDef !== '') {
+    $nsCode = <<<'PHP_NS'
+namespace QaT42RealHelper;
+use Espo\Core\Application;
+use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Job\Job as JobInterface;
+use Espo\Core\Job\JobDataLess as JobDataLessInterface;
+use Espo\Core\Job\JobFactory;
+use Espo\Core\Job\JobRunner;
+use Espo\Core\MassAction\Data as MassActionData;
+use Espo\Core\MassAction\MassAction as MassActionInterface;
+use Espo\Core\MassAction\MassActionFactory;
+use Espo\Core\MassAction\Params as MassActionParams;
+use Espo\Core\MassAction\Result as MassActionResult;
+use Espo\Core\Utils\Log;
+use Espo\Entities\Job as JobEntity;
+use Espo\Entities\User;
+use Espo\ORM\Collection as OrmCollection;
+use Espo\ORM\Entity;
+use Espo\Tools\Export\Export as ExportTool;
+use Espo\Tools\Export\Factory as ExportFactory;
+use Espo\Tools\Export\Params as ExportParams;
+use Espo\Tools\Export\Result as ExportResult;
+use Monolog\Handler\AbstractProcessingHandler;
+use Monolog\Level;
+use Monolog\LogRecord;
+use Throwable;
+PHP_NS;
+    eval($nsCode . "\n" . $helperDef);
+    $evalJobHelperOk = function_exists('\\QaT42RealHelper\\reproRunJobCapturingLoggedException');
+}
 
-    $em = new class ($kind) extends \Espo\ORM\EntityManager {
+$makeProcessProbe = static function (string $kind) use ($evalJobHelperOk): bool {
+    if (!$evalJobHelperOk) {
+        return false;
+    }
+
+    $em = new class ($kind) extends \Espo\Core\ORM\EntityManager {
         public function __construct(private string $kind) {}
         public function getRDBRepositoryByClass(string $className): \Espo\ORM\Repository\RDBRepository
         {
@@ -7320,57 +7396,152 @@ $makeProcessProbe = static function (string $kind): bool {
         public function saveEntity(\Espo\ORM\Entity $entity, array $options = []): void {}
     };
     $lang = (new \ReflectionClass(\Espo\Core\Utils\Language::class))->newInstanceWithoutConstructor();
+    $scheduleUtil = (new \ReflectionClass(\Espo\Core\Job\ScheduleUtil::class))->newInstanceWithoutConstructor();
 
-    if ($kind === 'export') {
-        $factory = new class ($spyBox) extends \Espo\Tools\Export\Factory {
-            public function __construct(private \stdClass $spyBox) {}
-            public function createForUser(\Espo\Entities\User $user): \Espo\Tools\Export\Export
-            {
-                return new class ($this->spyBox) extends \Espo\Tools\Export\Export {
-                    public function __construct(private \stdClass $spyBox) {}
-                    public function setParams(\Espo\Tools\Export\Params $params): self { return $this; }
-                    public function run(): \Espo\Tools\Export\Result
-                    {
-                        $ex = new \Espo\Core\Exceptions\ForbiddenSilent();
-                        $this->spyBox->inner = $ex;
-                        throw $ex;
-                    }
-                };
+    $delegateExportFactory = new class () extends \Espo\Tools\Export\Factory {
+        public function __construct() {}
+        public function createForUser(\Espo\Entities\User $user): \Espo\Tools\Export\Export
+        {
+            return new class () extends \Espo\Tools\Export\Export {
+                public function __construct() {}
+                public function setParams(\Espo\Tools\Export\Params $params): self { return $this; }
+                public function run(): \Espo\Tools\Export\Result
+                {
+                    throw new \Espo\Core\Exceptions\ForbiddenSilent();
+                }
+            };
+        }
+    };
+    $delegateMassActionFactory = new class () extends \Espo\Core\MassAction\MassActionFactory {
+        public function __construct() {}
+        public function createForUser(string $action, string $entityType, \Espo\Entities\User $user): \Espo\Core\MassAction\MassAction
+        {
+            return new class () implements \Espo\Core\MassAction\MassAction {
+                public function process(\Espo\Core\MassAction\Params $params, \Espo\Core\MassAction\Data $data): \Espo\Core\MassAction\Result
+                {
+                    throw new \Espo\Core\Exceptions\ForbiddenSilent();
+                }
+            };
+        }
+    };
+    $delegateJobFactory = (new \ReflectionClass(\Espo\Core\Job\JobFactory::class))->newInstanceWithoutConstructor();
+
+    $log = new class () extends \Espo\Core\Utils\Log {
+        /** @var list<\Monolog\Handler\HandlerInterface> */
+        public array $pushed = [];
+        public function __construct()
+        {
+            parent::__construct('t42');
+        }
+        public function pushHandler(\Monolog\Handler\HandlerInterface $handler): \Espo\Core\Utils\Log
+        {
+            $this->pushed[] = $handler;
+            return parent::pushHandler($handler);
+        }
+    };
+
+    $injectableFactory = new class (
+        $em,
+        $lang,
+        $scheduleUtil,
+        $log,
+        $delegateExportFactory,
+        $delegateMassActionFactory,
+        $delegateJobFactory,
+    ) extends \Espo\Core\InjectableFactory {
+        public function __construct(
+            private \Espo\Core\ORM\EntityManager $em,
+            private \Espo\Core\Utils\Language $lang,
+            private \Espo\Core\Job\ScheduleUtil $scheduleUtil,
+            private \Espo\Core\Utils\Log $log,
+            private \Espo\Tools\Export\Factory $exportFactory,
+            private \Espo\Core\MassAction\MassActionFactory $massActionFactory,
+            private \Espo\Core\Job\JobFactory $jobFactory,
+        ) {}
+
+        public function create(string $className): object
+        {
+            return match ($className) {
+                \Espo\Tools\Export\Factory::class => $this->exportFactory,
+                \Espo\Core\MassAction\MassActionFactory::class => $this->massActionFactory,
+                \Espo\Core\Job\JobFactory::class => $this->jobFactory,
+                default => throw new \RuntimeException('Unexpected create: ' . $className),
+            };
+        }
+
+        public function createWithBinding(string $className, \Espo\Core\Binding\BindingContainer $bindingContainer): object
+        {
+            $getBound = static function (\Espo\Core\Binding\BindingContainer $bc, string $iface): object {
+                return $bc->getByInterface($iface)->getValue();
+            };
+            if ($className === \Espo\Core\Job\JobRunner::class) {
+                $jf = $getBound($bindingContainer, \Espo\Core\Job\JobFactory::class);
+                return new \Espo\Core\Job\JobRunner($jf, $this->scheduleUtil, $this->em, $this->log);
             }
-        };
-        $job = new \Espo\Tools\Export\Jobs\Process($em, $factory, $lang);
-        $expectedPrefix = 'Export job error: ';
-    } else {
-        $factory = new class ($spyBox) extends \Espo\Core\MassAction\MassActionFactory {
-            public function __construct(private \stdClass $spyBox) {}
-            public function createForUser(string $action, string $entityType, \Espo\Entities\User $user): \Espo\Core\MassAction\MassAction
-            {
-                return new class ($this->spyBox) implements \Espo\Core\MassAction\MassAction {
-                    public function __construct(private \stdClass $spyBox) {}
-                    public function process(\Espo\Core\MassAction\Params $params, \Espo\Core\MassAction\Data $data): \Espo\Core\MassAction\Result
-                    {
-                        $ex = new \Espo\Core\Exceptions\ForbiddenSilent();
-                        $this->spyBox->inner = $ex;
-                        throw $ex;
-                    }
-                };
+            if ($className === \Espo\Tools\Export\Jobs\Process::class) {
+                $ef = $getBound($bindingContainer, \Espo\Tools\Export\Factory::class);
+                return new \Espo\Tools\Export\Jobs\Process($this->em, $ef, $this->lang);
             }
-        };
-        $job = new \Espo\Core\MassAction\Jobs\Process($em, $factory, $lang);
-        $expectedPrefix = 'Mass action job error: ';
-    }
+            if ($className === \Espo\Core\MassAction\Jobs\Process::class) {
+                $mf = $getBound($bindingContainer, \Espo\Core\MassAction\MassActionFactory::class);
+                return new \Espo\Core\MassAction\Jobs\Process($this->em, $mf, $this->lang);
+            }
+            throw new \RuntimeException('Unexpected createWithBinding: ' . $className);
+        }
+    };
 
-    $caught = null;
-    try {
-        $job->run(\Espo\Core\Job\Job\Data::create()->withTargetId($kind === 'export' ? 'e1' : 'm1'));
-    } catch (\RuntimeException $e) {
-        $caught = $e;
-    }
+    $container = new class ($log) extends \Espo\Core\Container {
+        public function __construct(private \Espo\Core\Utils\Log $log) {}
+        public function get(string $name): object { return $this->log; }
+        public function has(string $name): bool { return true; }
+        public function getByClass(string $className): object { return $this->log; }
+    };
 
-    return ($caught instanceof \RuntimeException)
-        && ($caught->getMessage() === $expectedPrefix)
-        && ($caught->getPrevious() === null)
-        && ($spyBox->inner instanceof \Espo\Core\Exceptions\ForbiddenSilent);
+    $fakeApp = new class ($injectableFactory, $container) extends \Espo\Core\Application {
+        public function __construct(
+            private \Espo\Core\InjectableFactory $inf,
+            private \Espo\Core\Container $cnt,
+        ) {}
+        public function getInjectableFactory(): \Espo\Core\InjectableFactory { return $this->inf; }
+        public function getContainer(): \Espo\Core\Container { return $this->cnt; }
+    };
+
+    $jobClass = $kind === 'export'
+        ? \Espo\Tools\Export\Jobs\Process::class
+        : \Espo\Core\MassAction\Jobs\Process::class;
+    $targetId = $kind === 'export' ? 'e1' : 'm1';
+    $fakeJob = new class ($jobClass, $targetId) extends \Espo\Entities\Job {
+        private string $status = \Espo\Core\Job\Job\Status::PENDING;
+        public function __construct(private string $cls, private string $tid) {}
+        public function hasId(): bool { return true; }
+        public function getId(): string { return 'j1'; }
+        public function getStatus(): string { return $this->status; }
+        public function setStatus(string $status): self { $this->status = $status; return $this; }
+        public function setPid(?int $pid): self { return $this; }
+        public function setStartedAtNow(): self { return $this; }
+        public function setExecutedAtNow(): self { return $this; }
+        public function getScheduledJobId(): ?string { return null; }
+        public function getJob(): ?string { return null; }
+        public function getClassName(): ?string { return $this->cls; }
+        public function getTargetId(): ?string { return $this->tid; }
+        public function getTargetType(): ?string { return null; }
+        public function getData(): \stdClass { return (object) []; }
+    };
+
+    $res = \QaT42RealHelper\reproRunJobCapturingLoggedException($fakeApp, $fakeJob);
+    $expectedPrefix = $kind === 'export' ? 'Export job error: ' : 'Mass action job error: ';
+    $handlerInactiveAfter = count($log->pushed) === 1
+        && property_exists($log->pushed[0], 'active')
+        && $log->pushed[0]->active === false;
+
+    return ($res['rethrown'] instanceof \RuntimeException)
+        && ($res['rethrown']->getMessage() === $expectedPrefix)
+        && ($res['rethrown']->getPrevious() === null)
+        && ($res['logged'] instanceof \RuntimeException)
+        && ($res['inner'] instanceof \Espo\Core\Exceptions\ForbiddenSilent)
+        && $handlerInactiveAfter
+        && ($injectableFactory->create(\Espo\Tools\Export\Factory::class) === $delegateExportFactory)
+        && ($injectableFactory->create(\Espo\Core\MassAction\MassActionFactory::class) === $delegateMassActionFactory);
 };
 $rtLogCaptureOk = $makeProcessProbe('export') && $makeProcessProbe('massAction');
 
@@ -7669,10 +7840,11 @@ try {
         # 1a. Real PHPUnit runtime proof: modified SaveContext in ESPO_QA_OVERRIDE_APP_DIR beats class-aliases.php via auto_prepend_file
         $ovApp43 = Join-Path $t43Dir 'ov-app'
         $ovSaveCtxPath43 = Join-Path $ovApp43 'ORM\Repository\Option\SaveContext.php'
-        New-Item -ItemType Directory -Path (Split-Path -Parent $ovSaveCtxPath43) -Force | Out-Null
+        New-Item -ItemType Directory -Path (Split-Path -Parent $ovSaveCtxPath43), (Join-Path $ovApp43 'Resources\defaults') -Force | Out-Null
         $origSaveCtx43 = Get-Content -LiteralPath (Join-Path $repoRoot 'application\Espo\ORM\Repository\Option\SaveContext.php') -Raw -Encoding UTF8
         $modSaveCtx43 = $origSaveCtx43 -replace '\}\s*$', "`n    public static function qaT43OverrideMarker(): string { return 'FROM_OVERRIDE'; }`n}`n"
         [System.IO.File]::WriteAllText($ovSaveCtxPath43, $modSaveCtx43, [System.Text.UTF8Encoding]::new($false))
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'application\Espo\Resources\defaults\class-aliases.php') -Destination (Join-Path $ovApp43 'Resources\defaults\class-aliases.php') -Force
 
         $miniTest43 = Join-Path $t43Dir 'T43SaveContextPrependTest.php'
         [System.IO.File]::WriteAllText($miniTest43, @"
@@ -7682,6 +7854,7 @@ use PHPUnit\Framework\TestCase;
 final class T43SaveContextPrependTest extends TestCase {
     public function testSaveContextLoadedFromOverride(): void {
         `$this->assertTrue(defined('ESPO_QA_REPRO_BOOTSTRAPPED'));
+        `$this->assertTrue(class_exists('Espo\Core\ORM\Repository\Option\SaveContext', false));
         `$this->assertTrue(method_exists(\Espo\ORM\Repository\Option\SaveContext::class, 'qaT43OverrideMarker'));
         `$this->assertSame('FROM_OVERRIDE', \Espo\ORM\Repository\Option\SaveContext::qaT43OverrideMarker());
     }
@@ -7701,12 +7874,23 @@ final class T43SaveContextPrependTest extends TestCase {
             $prependPassExit43 = $LASTEXITCODE
             $null = & $toolchain.PhpBin $phpunitBin43 --bootstrap $reproBoot43 -c $shardCfg43 --no-progress 2>&1
             $noPrependFailExit43 = $LASTEXITCODE
+
+            # 1a2. When override dir lacks SaveContext.php (simulating BaseRef missing a new HEAD class),
+            #      repro-bootstrap.php MUST NOT leak HEAD's SaveContext via repo class-aliases.php before setPsr4!
+            $ovMissingDir43 = Join-Path $t43Dir 'ov-missing-savectx\application\Espo'
+            New-Item -ItemType Directory -Path (Join-Path $ovMissingDir43 'Resources\defaults') -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path $repoRoot 'application\Espo\Resources\defaults\class-aliases.php') -Destination (Join-Path $ovMissingDir43 'Resources\defaults\class-aliases.php') -Force
+            $missingLeakScript43 = Join-Path $t43Dir 'check-missing-leak43.php'
+            [System.IO.File]::WriteAllText($missingLeakScript43, "<?php echo class_exists('Espo\\ORM\\Repository\\Option\\SaveContext', false) ? 'LEAKED' : 'CLEAN';`n", [System.Text.UTF8Encoding]::new($false))
+            $env:ESPO_QA_OVERRIDE_APP_DIR = $ovMissingDir43
+            $missingLeakOut43 = (@(& $toolchain.PhpBin -d "auto_prepend_file=$reproBoot43" $missingLeakScript43 2>&1) -join "`n").Trim()
+            $missingLeakExit43 = $LASTEXITCODE
         }
         finally {
             [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $prevOv43, 'Process')
             $PSNativeCommandUseErrorActionPreference = $prevNative43
         }
-        $prependRtOk43 = ($prependPassExit43 -eq 0) -and ($noPrependFailExit43 -ne 0)
+        $prependRtOk43 = ($prependPassExit43 -eq 0) -and ($noPrependFailExit43 -ne 0) -and ($missingLeakExit43 -eq 0) -and ($missingLeakOut43 -eq 'CLEAN')
 
         # 1b. Optimized Composer ClassLoader::$classMap rewrite for tests\integration\ + static checks
         $ovInteg43 = Join-Path $t43Dir 'ov-integ'
@@ -7880,6 +8064,8 @@ echo json_encode([
             $opCheckArgs43.Add('-d'); $opCheckArgs43.Add('opcache.enable=1')
             $opCheckArgs43.Add('-d'); $opCheckArgs43.Add('opcache.enable_cli=1')
             $opCheckArgs43.Add('-d'); $opCheckArgs43.Add('opcache.validate_timestamps=0')
+            $opCheckArgs43.Add('-d'); $opCheckArgs43.Add('opcache.restrict_api=')
+            $opCheckArgs43.Add('-d'); $opCheckArgs43.Add('opcache.file_cache_only=0')
             $opCheckArgs43.Add($cePath43)
             $ceOpFailRaw43 = (@(& $toolchain.PhpBin @opCheckArgs43 2>&1) -join "`n").Trim()
             $ceOpFailExit43 = $LASTEXITCODE
@@ -7895,7 +8081,7 @@ echo json_encode([
         $disFails43 = ($ceDisExit43 -ne 0) -and ($null -ne $procChkDis43) -and ($procChkDis43.status -eq 'FAIL') `
             -and ($procChkDis43.value -match 'getmypid') -and ($procChkDis43.value -match 'escapeshellarg')
         $opChkFail43 = if ($null -ne $ceOpFailObj43) { @($ceOpFailObj43.checks | Where-Object { $_.name -eq 'PHP CLI OPcache' }) | Select-Object -First 1 } else { $null }
-        $opCliFail43 = ($ceOpFailExit43 -ne 0) -and ($null -ne $opChkFail43) -and ($opChkFail43.status -eq 'FAIL')
+        $opCliFail43 = ($ceOpFailExit43 -ne 0) -and ($null -ne $opChkFail43) -and ($opChkFail43.status -eq 'FAIL') -and ($opChkFail43.value -match 'validate_timestamps=Off')
         $f4Ok43 = ($ceNormExit43 -eq 0) -and $capHasAll43 -and $disFails43 -and $opCliFail43
 
         # 5. Tester::reset() fullReset branch (Windows robocopy /MIR) force-invalidates OPcache (real PHP 8.4 CLI OPcache validate_timestamps=0 proof)
@@ -7942,6 +8128,7 @@ echo json_encode([
             $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.enable=1')
             $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.enable_cli=1')
             $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.restrict_api=')
+            $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.file_cache_only=0')
             $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.file_update_protection=0')
             $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.validate_timestamps=0')
             $resetOpArgs43.Add($resetProbe43)
@@ -8193,10 +8380,18 @@ $revRegrantPass = evaluateDbCreateDropGrants([
     "REVOKE DROP ON `espocrm_qa_test`.* FROM 'qa'@'localhost'",
     "GRANT DROP ON `espocrm_qa_test`.* TO 'qa'@'localhost'",
 ], ['espocrm_qa_test']);
+$revEscUnderscoreFail = !evaluateDbCreateDropGrants([
+    "GRANT ALL PRIVILEGES ON *.* TO `qa`@`localhost`",
+    "REVOKE REFERENCES, DROP ON `espocrm\_qa\_test`.* FROM `qa`@`localhost`",
+], ['espocrm_qa_test']);
+$revTableLevelPass = evaluateDbCreateDropGrants([
+    "GRANT ALL PRIVILEGES ON *.* TO `qa`@`localhost`",
+    "REVOKE DROP ON `espocrm_qa_test`.`account` FROM `qa`@`localhost`",
+], ['espocrm_qa_test']);
 echo json_encode([
     'hasTxFn' => $hasFn,
     'txOk' => $txOk,
-    'revOk' => ($revDropFail && $revOtherPass && $revWildFail && $revRegrantPass),
+    'revOk' => ($revDropFail && $revOtherPass && $revWildFail && $revRegrantPass && $revEscUnderscoreFail && $revTableLevelPass),
 ]);
 '@, [System.Text.UTF8Encoding]::new($false))
         $prevNative45 = $PSNativeCommandUseErrorActionPreference
@@ -8252,6 +8447,7 @@ echo json_encode([
         $f2OpcacheOk45 = $opRestrictFail45 -and $opFileCacheFail45 -and $cliOpOffWired45
 
         # 3. generate-report.ps1 renders Failure Artifacts Directory & EspoCRM Log Excerpt when overallStatus=FAIL and 0 failed testcases
+        #    (both missing-JUnit parseError=1 AND -OverallStatusOverride FAIL with a passing JUnit), while PASS omits them!
         $artDir45 = Join-Path $t45Dir 'art45'
         $crashLogDir45 = Join-Path $artDir45 'failed-logs-crash'
         New-Item -ItemType Directory -Path $crashLogDir45 -Force | Out-Null
@@ -8260,10 +8456,23 @@ echo json_encode([
         $repOut45 = Join-Path $t45Dir 'report45.md'
         & (Join-Path $PSScriptRoot 'generate-report.ps1') -JunitFiles @($missingJunit45) -OutputPath $repOut45 -ArtifactDir $artDir45 -Command 't45-crash' -PhpVersion '8.4' -MariaDbVersion '11.4' | Out-Null
         $repTxt45 = Get-Content -LiteralPath $repOut45 -Raw -Encoding UTF8
+        $passJunit45 = Join-Path $t45Dir 'pass-junit45.xml'
+        [System.IO.File]::WriteAllText($passJunit45, '<?xml version="1.0" encoding="UTF-8"?><testsuites><testsuite name="t45" tests="1" assertions="1" errors="0" failures="0" skipped="0" time="0.1"><testcase name="testOk" class="Espo.T45" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        $repOvFail45 = Join-Path $t45Dir 'report45-ovfail.md'
+        & (Join-Path $PSScriptRoot 'generate-report.ps1') -JunitFiles @($passJunit45) -OutputPath $repOvFail45 -ArtifactDir $artDir45 -OverallStatusOverride 'FAIL' -Command 't45-ovfail' -PhpVersion '8.4' -MariaDbVersion '11.4' | Out-Null
+        $repOvFailTxt45 = Get-Content -LiteralPath $repOvFail45 -Raw -Encoding UTF8
+        $repPass45 = Join-Path $t45Dir 'report45-pass.md'
+        & (Join-Path $PSScriptRoot 'generate-report.ps1') -JunitFiles @($passJunit45) -OutputPath $repPass45 -ArtifactDir $artDir45 -Command 't45-pass' -PhpVersion '8.4' -MariaDbVersion '11.4' | Out-Null
+        $repPassTxt45 = Get-Content -LiteralPath $repPass45 -Raw -Encoding UTF8
         $f3ReportOk45 = ($repTxt45 -match 'Full Failure Artifacts Directory') `
             -and ($repTxt45 -match '### EspoCRM Log Excerpt') `
             -and ($repTxt45 -match 'CRASH_MARKER_T45') `
-            -and ($repTxt45 -notmatch '_No failures, errors, or skipped tests\._')
+            -and ($repTxt45 -notmatch '_No failures, errors, or skipped tests\._') `
+            -and ($repOvFailTxt45 -match 'Full Failure Artifacts Directory') `
+            -and ($repOvFailTxt45 -match '### EspoCRM Log Excerpt') `
+            -and ($repOvFailTxt45 -match 'CRASH_MARKER_T45') `
+            -and ($repPassTxt45 -notmatch 'Full Failure Artifacts Directory') `
+            -and ($repPassTxt45 -notmatch '### EspoCRM Log Excerpt')
 
         # 4. MySQL 8.0 partial_revokes REVOKE handling in both check-env.php & common.ps1
         $psRevDropFail45 = -not (Test-QaDbCreateDropGrants -GrantLines @(
@@ -8283,7 +8492,15 @@ echo json_encode([
             'REVOKE DROP ON `espocrm_qa_test`.* FROM ''qa''@''localhost''',
             'GRANT DROP ON `espocrm_qa_test`.* TO ''qa''@''localhost'''
         ) -RequiredSchemas @('espocrm_qa_test'))
-        $f4RevokeOk45 = ($null -ne $txObj45) -and [bool]$txObj45.revOk -and $psRevDropFail45 -and $psRevOtherPass45 -and $psRevWildFail45 -and $psRevRegrantPass45
+        $psRevEscUnderscoreFail45 = -not (Test-QaDbCreateDropGrants -GrantLines @(
+            'GRANT ALL PRIVILEGES ON *.* TO `qa`@`localhost`',
+            'REVOKE REFERENCES, DROP ON `espocrm\_qa\_test`.* FROM `qa`@`localhost`'
+        ) -RequiredSchemas @('espocrm_qa_test'))
+        $psRevTableLevelPass45 = (Test-QaDbCreateDropGrants -GrantLines @(
+            'GRANT ALL PRIVILEGES ON *.* TO `qa`@`localhost`',
+            'REVOKE DROP ON `espocrm_qa_test`.`account` FROM `qa`@`localhost`'
+        ) -RequiredSchemas @('espocrm_qa_test'))
+        $f4RevokeOk45 = ($null -ne $txObj45) -and [bool]$txObj45.revOk -and $psRevDropFail45 -and $psRevOtherPass45 -and $psRevWildFail45 -and $psRevRegrantPass45 -and $psRevEscUnderscoreFail45 -and $psRevTableLevelPass45
 
         $ok45 = $f1TxIsoOk45 -and $f2OpcacheOk45 -and $f3ReportOk45 -and $f4RevokeOk45
         Add-HarnessTestResult `
@@ -8316,31 +8533,62 @@ try {
     $t46Dir = Join-Path $tmpRoot ("qa-harness-t46-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
     New-Item -ItemType Directory -Path $t46Dir -Force | Out-Null
     try {
-        # 1. OPcache: Get-QaPhpServerArgs -d opcache.enable=0 + check-env.php web-OPcache WARN + per-callsite counts
+        # 1. OPcache: Get-QaPhpServerArgs -d opcache.enable=0 + -d opcache.restrict_api= (live PHP zero-warning check)
+        #    + check-env.php unconditional restrict_api FAIL (even when enable=0/enable_cli=0), enable=Off text, web-OPcache WARN,
+        #    and PowerShell Parser non-comment AST token check for BOTH opcache.enable_cli=0 AND opcache.restrict_api= across all 9 CLI callsites.
         $srvArgs46 = @(Get-QaPhpServerArgs -HttpPort 8081 -PublicDir 'C:\pub' -RouterPhp 'C:\r.php')
         $srvOpOff46 = $false
+        $srvRestrictOff46 = $false
+        $srvDFlags46 = [System.Collections.Generic.List[string]]::new()
         for ($i46 = 0; $i46 -lt ($srvArgs46.Count - 1); $i46++) {
-            if ($srvArgs46[$i46] -eq '-d' -and $srvArgs46[$i46 + 1] -eq 'opcache.enable=0') { $srvOpOff46 = $true; break }
+            if ($srvArgs46[$i46] -eq '-d') {
+                $srvDFlags46.Add('-d')
+                $srvDFlags46.Add([string]$srvArgs46[$i46 + 1])
+                if ($srvArgs46[$i46 + 1] -eq 'opcache.enable=0') { $srvOpOff46 = $true }
+                if ($srvArgs46[$i46 + 1] -eq 'opcache.restrict_api=') { $srvRestrictOff46 = $true }
+            }
         }
         $cePath46 = Join-Path $PSScriptRoot 'check-env.php'
         $prevNative46 = $PSNativeCommandUseErrorActionPreference
         try {
             $PSNativeCommandUseErrorActionPreference = $false
             $hasOp46 = ((@(& $toolchain.PhpBin -r "echo extension_loaded('Zend OPcache') ? '1' : '0';" 2>&1) -join '').Trim() -eq '1')
-            $webOpArgs46 = [System.Collections.Generic.List[string]]::new()
-            if (-not $hasOp46) { $webOpArgs46.Add('-d'); $webOpArgs46.Add('zend_extension=opcache') }
-            $webOpArgs46.Add('-d'); $webOpArgs46.Add('opcache.enable=1')
-            $webOpArgs46.Add('-d'); $webOpArgs46.Add('opcache.enable_cli=0')
-            $webOpArgs46.Add('-d'); $webOpArgs46.Add('opcache.validate_timestamps=0')
-            $webOpArgs46.Add('-d'); $webOpArgs46.Add('opcache.restrict_api=')
-            $webOpArgs46.Add('-d'); $webOpArgs46.Add('opcache.file_cache_only=0')
-            $webOpArgs46.Add($cePath46)
-            $webOpRaw46 = (@(& $toolchain.PhpBin @webOpArgs46 2>&1) -join "`n").Trim()
-            $webOpObj46 = if ($webOpRaw46.Contains('{')) { $webOpRaw46.Substring($webOpRaw46.IndexOf('{')) | ConvertFrom-Json } else { $null }
-            $webOpChk46 = if ($null -ne $webOpObj46) { @($webOpObj46.checks | Where-Object { $_.name -eq 'PHP CLI OPcache' }) | Select-Object -First 1 } else { $null }
+            $runCeOp46 = {
+                param([string[]]$DFlags)
+                $a = [System.Collections.Generic.List[string]]::new()
+                if (-not $hasOp46) { $a.Add('-d'); $a.Add('zend_extension=opcache') }
+                foreach ($df in $DFlags) { $a.Add('-d'); $a.Add($df) }
+                $a.Add($cePath46)
+                $raw = (@(& $toolchain.PhpBin @a 2>&1) -join "`n").Trim()
+                $ec = $LASTEXITCODE
+                $obj = if ($raw.Contains('{')) { $raw.Substring($raw.IndexOf('{')) | ConvertFrom-Json } else { $null }
+                $chk = if ($null -ne $obj) { @($obj.checks | Where-Object { $_.name -eq 'PHP CLI OPcache' }) | Select-Object -First 1 } else { $null }
+                return [PSCustomObject]@{ ExitCode = $ec; Status = if ($null -ne $chk) { [string]$chk.status } else { '' }; Value = if ($null -ne $chk) { [string]$chk.value } else { '' } }
+            }
+            $webOpChk46 = & $runCeOp46 @('opcache.enable=1', 'opcache.enable_cli=0', 'opcache.validate_timestamps=0', 'opcache.restrict_api=', 'opcache.file_cache_only=0')
+            $restrictAllOff46 = & $runCeOp46 @('opcache.enable=0', 'opcache.enable_cli=0', 'opcache.restrict_api=C:\qa-restrict-off')
+            $restrictOffCliOn46 = & $runCeOp46 @('opcache.enable=0', 'opcache.enable_cli=1', 'opcache.restrict_api=C:\qa-restrict-off-cli')
+            $restrictWebOnly46 = & $runCeOp46 @('opcache.enable=1', 'opcache.enable_cli=0', 'opcache.validate_timestamps=1', 'opcache.file_cache_only=0', 'opcache.restrict_api=C:\qa-restrict-web')
+            $enableOffCliOn46 = & $runCeOp46 @('opcache.enable=0', 'opcache.enable_cli=1', 'opcache.restrict_api=')
+
+            # Live PHP runtime check: server -d flags silence opcache_invalidate() warning even when php.ini had restrict_api set
+            $srvRtArgs46 = [System.Collections.Generic.List[string]]::new()
+            if (-not $hasOp46) { $srvRtArgs46.Add('-d'); $srvRtArgs46.Add('zend_extension=opcache') }
+            $srvRtArgs46.Add('-d'); $srvRtArgs46.Add('opcache.enable=1')
+            $srvRtArgs46.Add('-d'); $srvRtArgs46.Add('opcache.restrict_api=C:\qa-restrict-rt')
+            foreach ($sf in $srvDFlags46) { $srvRtArgs46.Add($sf) }
+            $srvRtArgs46.Add('-r')
+            $srvRtArgs46.Add("opcache_invalidate(__FILE__, true); echo json_encode(['en'=>ini_get('opcache.enable'),'ra'=>ini_get('opcache.restrict_api')]);")
+            $srvRtRaw46 = (@(& $toolchain.PhpBin @srvRtArgs46 2>&1) -join "`n").Trim()
+            $srvRtExit46 = $LASTEXITCODE
         }
         finally { $PSNativeCommandUseErrorActionPreference = $prevNative46 }
-        $webOpWarn46 = ($null -ne $webOpChk46) -and ([string]$webOpChk46.status -eq 'WARN') -and ([string]$webOpChk46.value -match 'validate_timestamps=Off')
+        $webOpWarn46 = ($webOpChk46.Status -eq 'WARN') -and ($webOpChk46.Value -match 'validate_timestamps=Off')
+        $restrictUncondFail46 = ($restrictAllOff46.ExitCode -ne 0) -and ($restrictAllOff46.Status -eq 'FAIL') -and ($restrictAllOff46.Value -match 'enable=Off, enable_cli=Off') -and ($restrictAllOff46.Value -match 'restrict_api=') `
+            -and ($restrictOffCliOn46.ExitCode -ne 0) -and ($restrictOffCliOn46.Status -eq 'FAIL') -and ($restrictOffCliOn46.Value -match 'enable=Off, enable_cli=On') -and ($restrictOffCliOn46.Value -match 'restrict_api=') `
+            -and ($restrictWebOnly46.ExitCode -ne 0) -and ($restrictWebOnly46.Status -eq 'FAIL') -and ($restrictWebOnly46.Value -match 'restrict_api=')
+        $enableOffText46 = ($enableOffCliOn46.Status -eq 'PASS') -and ($enableOffCliOn46.Value -match 'enable=Off')
+        $srvRtNoWarn46 = ($srvRtExit46 -eq 0) -and ($srvRtRaw46 -notmatch 'Warning|restrict_api') -and ($srvRtRaw46 -match '"en":"0"') -and ($srvRtRaw46 -match '"ra":""')
 
         $perCallsiteExpect46 = @{
             'common.ps1'          = 2
@@ -8351,18 +8599,25 @@ try {
         }
         $perCallsiteOk46 = $true
         foreach ($kv46 in $perCallsiteExpect46.GetEnumerator()) {
-            $txt46 = Get-Content -LiteralPath (Join-Path $PSScriptRoot $kv46.Key) -Raw -Encoding UTF8
-            $cnt46 = ([regex]::Matches($txt46, 'opcache\.enable_cli=0')).Count
-            if ($cnt46 -lt $kv46.Value) { $perCallsiteOk46 = $false }
+            $toks46 = $null; $errs46 = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $kv46.Key), [ref]$toks46, [ref]$errs46)
+            $strVals46 = @($toks46 | Where-Object { $_.Kind -in @('StringLiteral', 'StringExpandable') } | ForEach-Object { $_.Value })
+            $cntCli46 = @($strVals46 | Where-Object { $_ -eq 'opcache.enable_cli=0' }).Count
+            $cntRes46 = @($strVals46 | Where-Object { $_ -eq 'opcache.restrict_api=' }).Count
+            $expectRes46 = if ($kv46.Key -eq 'common.ps1') { $kv46.Value + 1 } else { $kv46.Value } # +1 for Get-QaPhpServerArgs
+            if ($cntCli46 -lt $kv46.Value -or $cntRes46 -lt $expectRes46) { $perCallsiteOk46 = $false }
         }
-        $f1Opcache46 = $srvOpOff46 -and $webOpWarn46 -and $perCallsiteOk46
+        $f1Opcache46 = $srvOpOff46 -and $srvRestrictOff46 -and $srvRtNoWarn46 -and $webOpWarn46 -and $restrictUncondFail46 -and $enableOffText46 -and $perCallsiteOk46
 
-        # 2. verify-change.ps1 Invoke-VcLiveBugReproOnPackage snapshots logs before deleting $installDir (both return-error & throw)
+        # 2. verify-change.ps1 Invoke-VcLiveBugReproOnPackage snapshots logs before deleting $installDir (both return-error & throw,
+        #    INCLUDING wildcard bracket paths like `[1]`!) and AST-verified caller wiring into $vcFailureLogDirs.
         $vcPath46 = Join-Path $PSScriptRoot 'verify-change.ps1'
-        $vcSrc46 = Get-Content -LiteralPath $vcPath46 -Raw -Encoding UTF8
+        $vcAst46 = [System.Management.Automation.Language.Parser]::ParseFile($vcPath46, [ref]$null, [ref]$null)
         $fnVcLive46 = Get-AstFunctionDefinition -ScriptPath $vcPath46 -FunctionName 'Invoke-VcLiveBugReproOnPackage'
         $vcLiveSnapRtOk46 = $false
         if ($null -ne $fnVcLive46 -and $fnVcLive46.Extent.Text -match 'LogSnapshotDir') {
+            $t46BracketDir = Join-Path $t46Dir 'vc-[1]-bracket'
+            New-Item -ItemType Directory -Path $t46BracketDir -Force | Out-Null
             $stubLive46 = Join-Path $t46Dir 'stub-live46.php'
             [System.IO.File]::WriteAllText($stubLive46, @'
 <?php
@@ -8382,51 +8637,84 @@ if (getenv('QA_T46_CRASH') === '1') {
 echo json_encode(['ok' => false, 'summary' => ['total' => 1, 'reproduced' => 0, 'fixed' => 0, 'errors' => 1], 'results' => [['bugId' => 'BUG-1', 'status' => 'ERROR']]]);
 exit(1);
 '@, [System.Text.UTF8Encoding]::new($false))
-            $pkg46 = Join-Path $t46Dir 'pkg46'
+            $pkg46 = Join-Path $t46BracketDir 'pkg46'
             New-Item -ItemType Directory -Path $pkg46 -Force | Out-Null
-            $snapErr46 = Join-Path $t46Dir 'snap-err'
-            $snapCrash46 = Join-Path $t46Dir 'snap-crash'
-            $evalLive46 = & {
-                $repoRoot = $t46Dir
-                $ReproDbName = 'espocrm_qa_repro_t46'
-                $DbHost = '127.0.0.1'; $DbPort = 3307; $DbUser = 'root'; $DbPassword = ''
-                function Reset-QaDatabase { param($Toolchain, $DatabaseName, $DbHost, $DbPort, $DbUser, $DbPassword) }
-                function Remove-QaDirectorySafe { param([string]$Path) if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue } }
-                function Invoke-QaRobocopy { param([string]$SourceDir, [string]$DestinationDir, [switch]$Mirror) New-Item -ItemType Directory -Path $DestinationDir -Force | Out-Null }
-                Invoke-Expression $fnVcLive46.Extent.Text
-                $tc46 = [PSCustomObject]@{ PhpBin = $toolchain.PhpBin }
-                $env:QA_T46_CRASH = '0'
-                $rErr = Invoke-VcLiveBugReproOnPackage -RefLabel 't46err' -PackageDirPath $pkg46 -BugIds @('BUG-1') -ToolchainObj $tc46 -VerifyLiveScript $stubLive46 -RunTag 'r1' -LogSnapshotDir $snapErr46
-                $instErrGone = -not (Test-Path -LiteralPath (Join-Path $t46Dir 'build\repro-vc-t46err-r1'))
-                $errLogFile = Join-Path $snapErr46 'espo-live46.log'
-                $errLogOk = (Test-Path -LiteralPath $errLogFile -PathType Leaf) -and ((Get-Content -LiteralPath $errLogFile -Raw -Encoding UTF8) -match 'LIVE_REPRO_MARKER_T46')
-                $env:QA_T46_CRASH = '1'
-                $threwCrash = $false
-                try {
-                    $null = Invoke-VcLiveBugReproOnPackage -RefLabel 't46crash' -PackageDirPath $pkg46 -BugIds @('BUG-1') -ToolchainObj $tc46 -VerifyLiveScript $stubLive46 -RunTag 'r2' -LogSnapshotDir $snapCrash46
+            $snapErr46 = Join-Path $t46BracketDir 'snap-err'
+            $snapCrash46 = Join-Path $t46BracketDir 'snap-crash'
+            $prevT46Crash = [Environment]::GetEnvironmentVariable('QA_T46_CRASH', 'Process')
+            try {
+                $evalLive46 = & {
+                    $repoRoot = $t46BracketDir
+                    $ReproDbName = 'espocrm_qa_repro_t46'
+                    $DbHost = '127.0.0.1'; $DbPort = 3307; $DbUser = 'root'; $DbPassword = ''
+                    function Reset-QaDatabase { param($Toolchain, $DatabaseName, $DbHost, $DbPort, $DbUser, $DbPassword) }
+                    function Remove-QaDirectorySafe { param([string]$Path) if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue } }
+                    function Invoke-QaRobocopy { param([string]$SourceDir, [string]$DestinationDir, [switch]$Mirror) New-Item -ItemType Directory -Path $DestinationDir -Force | Out-Null }
+                    Invoke-Expression $fnVcLive46.Extent.Text
+                    $tc46 = [PSCustomObject]@{ PhpBin = $toolchain.PhpBin }
+                    $env:QA_T46_CRASH = '0'
+                    $rErr = Invoke-VcLiveBugReproOnPackage -RefLabel 't46err' -PackageDirPath $pkg46 -BugIds @('BUG-1') -ToolchainObj $tc46 -VerifyLiveScript $stubLive46 -RunTag 'r1' -LogSnapshotDir $snapErr46
+                    $instErrGone = -not (Test-Path -LiteralPath (Join-Path $t46BracketDir 'build\repro-vc-t46err-r1'))
+                    $errLogFile = Join-Path $snapErr46 'espo-live46.log'
+                    $errLogOk = (Test-Path -LiteralPath $errLogFile -PathType Leaf) -and ((Get-Content -LiteralPath $errLogFile -Raw -Encoding UTF8) -match 'LIVE_REPRO_MARKER_T46')
+                    $env:QA_T46_CRASH = '1'
+                    $threwCrash = $false
+                    try {
+                        $null = Invoke-VcLiveBugReproOnPackage -RefLabel 't46crash' -PackageDirPath $pkg46 -BugIds @('BUG-1') -ToolchainObj $tc46 -VerifyLiveScript $stubLive46 -RunTag 'r2' -LogSnapshotDir $snapCrash46
+                    }
+                    catch { $threwCrash = $true }
+                    $instCrashGone = -not (Test-Path -LiteralPath (Join-Path $t46BracketDir 'build\repro-vc-t46crash-r2'))
+                    $crashLogFile = Join-Path $snapCrash46 'espo-live46.log'
+                    $crashOutFile = Join-Path $snapCrash46 'runner-output.log'
+                    $crashLogOk = $threwCrash -and $instCrashGone `
+                        -and (Test-Path -LiteralPath $crashLogFile -PathType Leaf) -and ((Get-Content -LiteralPath $crashLogFile -Raw -Encoding UTF8) -match 'LIVE_REPRO_MARKER_T46') `
+                        -and (Test-Path -LiteralPath $crashOutFile -PathType Leaf) -and ((Get-Content -LiteralPath $crashOutFile -Raw -Encoding UTF8) -match 'FATAL_CRASH_T46')
+                    return ($instErrGone -and $errLogOk -and $crashLogOk)
                 }
-                catch { $threwCrash = $true }
-                finally { Remove-Item Env:QA_T46_CRASH -ErrorAction SilentlyContinue }
-                $instCrashGone = -not (Test-Path -LiteralPath (Join-Path $t46Dir 'build\repro-vc-t46crash-r2'))
-                $crashLogFile = Join-Path $snapCrash46 'espo-live46.log'
-                $crashOutFile = Join-Path $snapCrash46 'runner-output.log'
-                $crashLogOk = $threwCrash -and $instCrashGone `
-                    -and (Test-Path -LiteralPath $crashLogFile -PathType Leaf) -and ((Get-Content -LiteralPath $crashLogFile -Raw -Encoding UTF8) -match 'LIVE_REPRO_MARKER_T46') `
-                    -and (Test-Path -LiteralPath $crashOutFile -PathType Leaf) -and ((Get-Content -LiteralPath $crashOutFile -Raw -Encoding UTF8) -match 'FATAL_CRASH_T46')
-                return ($instErrGone -and $errLogOk -and $crashLogOk)
+                $vcLiveSnapRtOk46 = [bool]$evalLive46
             }
-            $vcLiveSnapRtOk46 = [bool]$evalLive46
+            finally {
+                [Environment]::SetEnvironmentVariable('QA_T46_CRASH', $prevT46Crash, 'Process')
+            }
         }
-        $vcLiveSnapWired46 = (([regex]::Matches($vcSrc46, '-LogSnapshotDir\b')).Count -ge 2) -and ($vcSrc46 -match 'live-repro-logs-')
+        $vcLiveSnapParamCalls46 = @($vcAst46.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] `
+                -and $n.GetCommandName() -eq 'Invoke-VcLiveBugReproOnPackage' `
+                -and ($n.Extent.Text -match '-LogSnapshotDir\b')
+        }, $true)).Count
+        $vcLiveFailDirAddCalls46 = @($vcAst46.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] `
+                -and $n.Expression.Extent.Text -eq '$vcFailureLogDirs' `
+                -and $n.Member.Extent.Text -eq 'Add' `
+                -and ($n.Extent.Text -match 'live(Target|Base)LogSnapDir')
+        }, $true)).Count
+        $vcLiveSnapWired46 = ($vcLiveSnapParamCalls46 -ge 2) -and ($vcLiveFailDirAddCalls46 -ge 4)
         $f2VcLiveLogs46 = $vcLiveSnapRtOk46 -and $vcLiveSnapWired46
 
-        # 3. check-env.ps1 -CheckLiveDb downgrades old/unusable local mysqld.exe to WARN (while keeping FAIL without -CheckLiveDb)
+        # 3. check-env.ps1 -CheckLiveDb downgrades old/unusable local mysqld.exe/mariadbd.exe & missing mariadb-install-db.exe
+        #    to WARN (while keeping FAIL without -CheckLiveDb), using dynamic free port + real old-version unit checks
+        $freeTcp46 = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+        $freeTcp46.Start()
+        $unusedDbPort46 = ([System.Net.IPEndPoint]$freeTcp46.LocalEndpoint).Port
+        $freeTcp46.Stop()
+
         $fakeDbBin46 = Join-Path $t46Dir 'fake-old-db'
-        New-Item -ItemType Directory -Path $fakeDbBin46 -Force | Out-Null
+        $fakeMariaBin46 = Join-Path $t46Dir 'fake-maria-noinit'
+        New-Item -ItemType Directory -Path $fakeDbBin46, $fakeMariaBin46 -Force | Out-Null
         $fakeExeSrc46 = Join-Path $env:SystemRoot 'System32\hostname.exe'
         Copy-Item -LiteralPath $fakeExeSrc46 -Destination (Join-Path $fakeDbBin46 'mysqld.exe') -Force
+        Copy-Item -LiteralPath $fakeExeSrc46 -Destination (Join-Path $fakeMariaBin46 'mariadbd.exe') -Force
         if (-not [string]::IsNullOrWhiteSpace($toolchain.MariaDbClient) -and (Test-Path -LiteralPath $toolchain.MariaDbClient -PathType Leaf)) {
-            Copy-Item -LiteralPath $toolchain.MariaDbClient -Destination (Join-Path $fakeDbBin46 (Split-Path -Leaf $toolchain.MariaDbClient)) -Force
+            $cliSrcDir46 = Split-Path -Parent $toolchain.MariaDbClient
+            $cliLeaf46 = Split-Path -Leaf $toolchain.MariaDbClient
+            foreach ($dstBin46 in @($fakeDbBin46, $fakeMariaBin46)) {
+                Copy-Item -LiteralPath $toolchain.MariaDbClient -Destination (Join-Path $dstBin46 $cliLeaf46) -Force
+                foreach ($dll46 in @(Get-ChildItem -LiteralPath $cliSrcDir46 -Filter '*.dll' -File -ErrorAction SilentlyContinue)) {
+                    Copy-Item -LiteralPath $dll46.FullName -Destination (Join-Path $dstBin46 $dll46.Name) -Force
+                }
+            }
         }
         $cePsPath46 = Join-Path $PSScriptRoot 'check-env.ps1'
         $pwshExe46 = (Get-Process -Id $PID).Path
@@ -8434,33 +8722,57 @@ exit(1);
         try {
             $PSNativeCommandUseErrorActionPreference = $false
             $rawNoLive46 = (@(& $pwshExe46 -NoProfile -File $cePsPath46 -Json -MariaDbBinDir $fakeDbBin46 2>&1) -join "`n").Trim()
-            $rawLive46 = (@(& $pwshExe46 -NoProfile -File $cePsPath46 -Json -CheckLiveDb -DbPort 59997 -MariaDbBinDir $fakeDbBin46 2>&1) -join "`n").Trim()
+            $rawLive46 = (@(& $pwshExe46 -NoProfile -File $cePsPath46 -Json -CheckLiveDb -DbPort $unusedDbPort46 -MariaDbBinDir $fakeDbBin46 2>&1) -join "`n").Trim()
+            $rawMariaLive46 = (@(& $pwshExe46 -NoProfile -File $cePsPath46 -Json -CheckLiveDb -DbPort $unusedDbPort46 -MariaDbBinDir $fakeMariaBin46 2>&1) -join "`n").Trim()
         }
         finally { $PSNativeCommandUseErrorActionPreference = $prevNative46c }
         $objNoLive46 = if ($rawNoLive46.Contains('{')) { $rawNoLive46.Substring($rawNoLive46.IndexOf('{')) | ConvertFrom-Json } else { $null }
         $objLive46 = if ($rawLive46.Contains('{')) { $rawLive46.Substring($rawLive46.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $objMariaLive46 = if ($rawMariaLive46.Contains('{')) { $rawMariaLive46.Substring($rawMariaLive46.IndexOf('{')) | ConvertFrom-Json } else { $null }
         $srvNoLive46 = if ($null -ne $objNoLive46) { @($objNoLive46.checks | Where-Object { $_.name -eq 'MariaDB/MySQL Server Binary' }) | Select-Object -First 1 } else { $null }
         $srvLive46 = if ($null -ne $objLive46) { @($objLive46.checks | Where-Object { $_.name -eq 'MariaDB/MySQL Server Binary' }) | Select-Object -First 1 } else { $null }
+        $mariaSrvLive46 = if ($null -ne $objMariaLive46) { @($objMariaLive46.checks | Where-Object { $_.name -eq 'MariaDB/MySQL Server Binary' }) | Select-Object -First 1 } else { $null }
+        $mariaInitLive46 = if ($null -ne $objMariaLive46) { @($objMariaLive46.checks | Where-Object { $_.name -eq 'MariaDB Init Tool' }) | Select-Object -First 1 } else { $null }
+        $fnBinVer46 = Get-AstFunctionDefinition -ScriptPath $cePsPath46 -FunctionName 'Test-QaDbBinaryVersionOutput'
+        $oldVerEval46 = $false
+        if ($null -ne $fnBinVer46) {
+            $oldVerEval46 = & {
+                Invoke-Expression $fnBinVer46.Extent.Text
+                $r57 = Test-QaDbBinaryVersionOutput -ExitCode 0 -OutputLine 'mysqld Ver 5.7.44'
+                $r105 = Test-QaDbBinaryVersionOutput -ExitCode 0 -OutputLine 'mariadbd Ver 10.5.25-MariaDB'
+                return (-not [bool]$r57.Ok) -and (-not [bool]$r105.Ok)
+            }
+        }
         $f3CheckLiveDbDaemon46 = ($null -ne $srvNoLive46) -and ([string]$srvNoLive46.status -eq 'FAIL') `
-            -and ($null -ne $srvLive46) -and ([string]$srvLive46.status -eq 'WARN')
+            -and ($null -ne $srvLive46) -and ([string]$srvLive46.status -eq 'WARN') `
+            -and ($null -ne $mariaSrvLive46) -and ([string]$mariaSrvLive46.status -eq 'WARN') `
+            -and ($null -ne $mariaInitLive46) -and ([string]$mariaInitLive46.status -eq 'WARN') `
+            -and $oldVerEval46
 
-        # 4. Docs parity: max_execution_time != -1 + docs/WINDOWS.md synced with ef824fef52 & dd12c8ac10 + generate-report wording
+        # 4. Docs parity: max_execution_time != -1, both OPcache WARN rules + unconditional restrict_api FAIL,
+        #    -CheckLiveDb missing/old daemon WARN in BOTH docs, ef824fef52 & dd12c8ac10 sync, generate-report wording
         $qaDoc46 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc46 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $grSrc46 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'generate-report.ps1') -Raw -Encoding UTF8
         $qaNoExecNeg1 = $qaDoc46 -notmatch 'max_execution_time`\s*与\s*`max_input_time`\s*为\s*`0`/`-1`'
         $winNoExecNeg1 = $winDoc46 -notmatch 'max_execution_time\s*=\s*180`（或\s*`0`/`-1`'
+        $opDocsSynced46 = ($qaDoc46 -match 'opcache\.restrict_api=') `
+            -and ($winDoc46 -match 'opcache\.restrict_api=') `
+            -and ($winDoc46 -notmatch '仅\s*`opcache\.enable=1`\s*\+\s*`enable_cli=0`') `
+            -and ($qaDoc46 -notmatch '仅\s*`validate_timestamps\s*=\s*1`\s*报\s*`WARN`') `
+            -and ($qaDoc46 -match '缺失或旧版/不兼容本地\s*`mariadbd\.exe`/`mysqld\.exe`') `
+            -and ($winDoc46 -match '缺失或旧版/不兼容本地\s*`mariadbd\.exe`/`mysqld\.exe`')
         $winSyncedEf82 = ($winDoc46 -match 'restrict_api') -and ($winDoc46 -match 'file_cache_only') -and ($winDoc46 -match 'opcache\.enable_cli=0') -and ($winDoc46 -match 'opcache\.enable=0') -and ($winDoc46 -match 'tx_isolation') -and ($winDoc46 -match 'partial_revokes')
         $winSyncedDd12 = ($winDoc46 -match 'dd12c8ac10') -and ($winDoc46 -match 'git archive') -and ($winDoc46 -match 'tape0')
         $grWording46 = $grSrc46 -notmatch 'Commit-Gate Proof above'
-        $f4Docs46 = $qaNoExecNeg1 -and $winNoExecNeg1 -and $winSyncedEf82 -and $winSyncedDd12 -and $grWording46
+        $f4Docs46 = $qaNoExecNeg1 -and $winNoExecNeg1 -and $opDocsSynced46 -and $winSyncedEf82 -and $winSyncedDd12 -and $grWording46
 
         $ok46 = $f1Opcache46 -and $f2VcLiveLogs46 -and $f3CheckLiveDbDaemon46 -and $f4Docs46
         Add-HarnessTestResult `
             -Id 'T46-AUDIT-2240A' `
-            -Name 'AUDIT-2240A: Get-QaPhpServerArgs opcache.enable=0 + per-callsite OPcache, verify-change live-repro failure logs, check-env -CheckLiveDb old daemon WARN & QA/WINDOWS doc parity' `
+            -Name 'AUDIT-2240A/0045A: OPcache restrict_api FAIL+clear, verify-change bracket-safe live-repro logs, -CheckLiveDb old daemon/init WARN & QA/WINDOWS doc parity' `
             -Passed $ok46 `
-            -Detail "f1Op=$f1Opcache46(srv=$srvOpOff46,webWarn=$webOpWarn46,cnt=$perCallsiteOk46), f2VcLive=$f2VcLiveLogs46(rt=$vcLiveSnapRtOk46,wired=$vcLiveSnapWired46), f3OldDaemon=$f3CheckLiveDbDaemon46(noLive=$(if($srvNoLive46){$srvNoLive46.status}else{''}),live=$(if($srvLive46){$srvLive46.status}else{''})), f4Docs=$f4Docs46(qaEx=$qaNoExecNeg1,winEx=$winNoExecNeg1,ef82=$winSyncedEf82,dd12=$winSyncedDd12,gr=$grWording46)"
+            -Detail "f1Op=$f1Opcache46(srv=$srvOpOff46,srvRes=$srvRestrictOff46,srvRt=$srvRtNoWarn46,webWarn=$webOpWarn46,resFail=$restrictUncondFail46,enOff=$enableOffText46,cnt=$perCallsiteOk46), f2VcLive=$f2VcLiveLogs46(rt=$vcLiveSnapRtOk46,wired=$vcLiveSnapWired46[p=$vcLiveSnapParamCalls46,add=$vcLiveFailDirAddCalls46]), f3OldDaemon=$f3CheckLiveDbDaemon46(noLive=$(if($srvNoLive46){$srvNoLive46.status}else{''}),live=$(if($srvLive46){$srvLive46.status}else{''}),mInit=$(if($mariaInitLive46){$mariaInitLive46.status}else{''}),oldVer=$oldVerEval46), f4Docs=$f4Docs46(qaEx=$qaNoExecNeg1,winEx=$winNoExecNeg1,opSync=$opDocsSynced46,ef82=$winSyncedEf82,dd12=$winSyncedDd12,gr=$grWording46)"
     }
     finally {
         if (Test-Path -LiteralPath $t46Dir) { Remove-QaDirectorySafe -Path $t46Dir }
@@ -8471,32 +8783,157 @@ catch {
 }
 
 # ---------------------------------------------------------------------------
-# T47 (AUDIT-2240B — StrictQualityAuditor2240 #1,#2,#3-worker + SpotCheck2015 #1/#9 + QualityAudit2130 #2,#4,#5,#7,#8,#10):
-#   1. QueueUtil unconfounded Windows markJobsFailedByPeriod(true) sub-phase (jobPeriod=72000 vs jobPeriodForActiveProcess=3600)
-#   2. AuthUploadAndDataPrivacyRegressionTest nonExistentPiiField 10.1.4/3fe0b6fc6b BC + FieldType::IMAGE (User.avatar) erasure
-#   3. DuplicateMergeRegressionTest boundary sourceIdList cases (empty, duplicate, self-merge, non-string)
-#   4. verify-live-bugs.php BUG-45 posCtrlDottedDesc & narrow BadRequest, BUG-51 V5 raw SELECT COUNT(*) attachment,
-#      and reproSweepableDomainEntityTypes OAuthAccessToken/OAuthRefreshToken/OAuthAuthorizationCode
+# T47 (AUDIT-2240B/0045A — comment-stripped token_get_all() function-scoped AST + PHP runtime checks):
+#   1. QueueUtil unconfounded Windows markJobsFailedByPeriod(true) sub-phase (inputs + assertions inside target method)
+#   2. AuthUploadAndDataPrivacyRegressionTest nonExistentPiiField 10.1.4/3fe0b6fc6b BC + FieldType::IMAGE (User.avatar) assertions
+#   3. DuplicateMergeRegressionTest boundary sourceIdList cases + rollback assertions inside target method
+#   4. verify-live-bugs.php BUG-45 posCtrlDottedDesc & narrow BadRequest, BUG-51 V5 raw SELECT COUNT(*) inside runBug51,
+#      and LIVE PHP invocation of reproSweepableDomainEntityTypes() returning OAuthAccessToken/RefreshToken/AuthorizationCode
 # ---------------------------------------------------------------------------
 try {
-    $bgSrc47 = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression\BackgroundJobsAndRestoreRegressionTest.php') -Raw -Encoding UTF8
-    $auSrc47 = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression\AuthUploadAndDataPrivacyRegressionTest.php') -Raw -Encoding UTF8
-    $dmSrc47 = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression\DuplicateMergeRegressionTest.php') -Raw -Encoding UTF8
-    $vlbSrc47 = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts\qa\repros\verify-live-bugs.php') -Raw -Encoding UTF8
+    $t47Dir = Join-Path $tmpRoot ("qa-harness-t47-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t47Dir -Force | Out-Null
+    try {
+        $probe47 = Join-Path $t47Dir 'probe-t47.php'
+        [System.IO.File]::WriteAllText($probe47, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+require $repoRoot . '/vendor/autoload.php';
 
-    $f1BgActive47 = ($bgSrc47 -match "'jobPeriod',\s*72000") -and ($bgSrc47 -match "'jobPeriodForActiveProcess',\s*3600") -and ($bgSrc47 -match 'time\(\)\s*-\s*5400') -and ($bgSrc47 -match 'time\(\)\s*-\s*1800')
-    $f2DpImage47 = ($auSrc47 -match 'Invalid field') -and ($auSrc47 -match 'qa-dp-avatar-target') -and ($auSrc47 -match "fieldList'\s*=>\s*\['avatar'\]")
-    $f3MergeBound47 = ($dmSrc47 -match "'sourceIdList'\s*=>\s*\[\]") -and ($dmSrc47 -match '\[\$fieldSourceId,\s*\$fieldSourceId\]') -and ($dmSrc47 -match '\[\$fieldTargetId\]') -and ($dmSrc47 -match "'sourceIdList'\s*=>\s*\[123\]")
-    $f4Vlb47 = ($vlbSrc47 -match '\$posCtrlDottedDesc') -and ($vlbSrc47 -match 'catch\s*\(BadRequest\s+\$e\)[\s\S]{0,120}reproExceptionChainHasForbidden\(\$e\)') `
-        -and ($vlbSrc47 -match "SELECT COUNT\(\*\) FROM attachment") `
-        -and ($vlbSrc47 -match 'OAuthAccessToken::ENTITY_TYPE,[\r\n\s]+OAuthRefreshToken::ENTITY_TYPE,[\r\n\s]+OAuthAuthorizationCode::ENTITY_TYPE,')
+$strip = static function (string $path): string {
+    $src = file_get_contents($path);
+    if ($src === false) { return ''; }
+    $out = '';
+    foreach (token_get_all($src) as $tok) {
+        if (is_array($tok)) {
+            if ($tok[0] === T_COMMENT || $tok[0] === T_DOC_COMMENT) {
+                $out .= str_repeat("\n", substr_count($tok[1], "\n"));
+            } else {
+                $out .= $tok[1];
+            }
+        } else {
+            $out .= $tok;
+        }
+    }
+    return $out;
+};
 
-    $ok47 = $f1BgActive47 -and $f2DpImage47 -and $f3MergeBound47 -and $f4Vlb47
-    Add-HarnessTestResult `
-        -Id 'T47-AUDIT-2240B' `
-        -Name 'AUDIT-2240B: QueueUtil active-period unconfounded check, DataPrivacy IMAGE/BC, Merge boundaries & BUG-45/51/OAuth-sweep tightening' `
-        -Passed $ok47 `
-        -Detail "f1BgActive=$f1BgActive47, f2DpImage=$f2DpImage47, f3MergeBound=$f3MergeBound47, f4Vlb=$f4Vlb47"
+$extractFn = static function (string $code, string $fnName): string {
+    if (!preg_match('/\bfunction\s+' . preg_quote($fnName, '/') . '\s*\(/', $code, $m, PREG_OFFSET_CAPTURE)) {
+        return '';
+    }
+    $pos = $m[0][1];
+    $braceStart = strpos($code, '{', $pos);
+    if ($braceStart === false) { return ''; }
+    $depth = 0;
+    $len = strlen($code);
+    for ($i = $braceStart; $i < $len; $i++) {
+        $ch = $code[$i];
+        if ($ch === '{') { $depth++; }
+        elseif ($ch === '}') {
+            $depth--;
+            if ($depth === 0) {
+                return substr($code, $pos, $i - $pos + 1);
+            }
+        }
+    }
+    return '';
+};
+
+$bgCode = $strip($repoRoot . '/tests/integration/Espo/QaRegression/BackgroundJobsAndRestoreRegressionTest.php');
+$auCode = $strip($repoRoot . '/tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php');
+$dmCode = $strip($repoRoot . '/tests/integration/Espo/QaRegression/DuplicateMergeRegressionTest.php');
+$vlbCode = $strip($repoRoot . '/scripts/qa/repros/verify-live-bugs.php');
+
+$bgFn = $extractFn($bgCode, 'testQueueUtilDuplicateGuardsMarkJobsFailedAndAuthTokenControlPortalPolicies');
+$auFn = $extractFn($auCode, 'testDataPrivacyEraserPersistsClearedPiiAndEnforcesPermissionsAndFieldAcl');
+$dmFn = $extractFn($dmCode, 'testMergeActionEntrypointEnforcesEditScopePayloadValidationFieldAclAssignmentAndMultiSource');
+$b45Fn = $extractFn($vlbCode, 'runBug45WhereDottedRelationAclAndFieldBypass');
+$b51Fn = $extractFn($vlbCode, 'runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow');
+$sweepFn = $extractFn($vlbCode, 'reproSweepableDomainEntityTypes');
+
+$f1Bg = ($bgFn !== '')
+    && (bool) preg_match("/'jobPeriod',\s*72000/", $bgFn)
+    && (bool) preg_match("/'jobPeriodForActiveProcess',\s*3600/", $bgFn)
+    && (bool) preg_match('/time\(\)\s*-\s*5400/', $bgFn)
+    && (bool) preg_match('/time\(\)\s*-\s*1800/', $bgFn)
+    && str_contains($bgFn, '->markJobsFailed()')
+    && (bool) preg_match('/assertSame\s*\(\s*JobStatus::FAILED\b/', $bgFn)
+    && (bool) preg_match('/assertSame\s*\(\s*JobStatus::RUNNING\b/', $bgFn);
+
+$f2Dp = ($auFn !== '')
+    && str_contains($auFn, 'Invalid field')
+    && str_contains($auFn, 'qa-dp-avatar-target')
+    && (bool) preg_match("/'fieldList'\s*=>\s*\['avatar'\]/", $auFn)
+    && str_contains($auFn, 'assertNull(')
+    && str_contains($auFn, 'fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $avatarAttId)');
+
+$f3Merge = ($dmFn !== '')
+    && (bool) preg_match("/'sourceIdList'\s*=>\s*\[\]/", $dmFn)
+    && (bool) preg_match('/\[\$fieldSourceId,\s*\$fieldSourceId\]/', $dmFn)
+    && (bool) preg_match('/\[\$fieldTargetId\]/', $dmFn)
+    && (bool) preg_match("/'sourceIdList'\s*=>\s*\[123\]/", $dmFn)
+    && str_contains($dmFn, 'assertNotNull($dupSourceEx')
+    && str_contains($dmFn, 'assertNotNull($selfMergeEx')
+    && str_contains($dmFn, 'assertNotNull($nonScalarSourceEx')
+    && str_contains($dmFn, 'assertNotNull($intSourceEx');
+
+$b45Ok = ($b45Fn !== '')
+    && str_contains($b45Fn, '$posCtrlDottedDesc')
+    && (bool) preg_match('/catch\s*\(BadRequest\s+\$e\)[\s\S]{0,120}reproExceptionChainHasForbidden\(\$e\)/', $b45Fn);
+$b51Ok = ($b51Fn !== '')
+    && str_contains($b51Fn, 'SELECT COUNT(*) FROM attachment');
+
+$oauthSweepRtOk = false;
+if ($sweepFn !== '') {
+    $hdrEnd = strpos($vlbCode, 'const BUG_01_ID');
+    $vlbHdr = $hdrEnd !== false ? substr($vlbCode, 0, $hdrEnd) : '';
+    $nsSweep = "namespace QaT47Sweep;\n";
+    if ($vlbHdr !== '' && preg_match_all('/^use\s+[^;]+;/m', $vlbHdr, $um)) {
+        $nsSweep .= implode("\n", $um[0]) . "\n";
+    }
+    eval($nsSweep . $sweepFn);
+    if (function_exists('\\QaT47Sweep\\reproSweepableDomainEntityTypes')) {
+        $types = \QaT47Sweep\reproSweepableDomainEntityTypes();
+        $oauthSweepRtOk = is_array($types)
+            && in_array(\Espo\Tools\OAuthServer\Entities\AccessToken::ENTITY_TYPE, $types, true)
+            && in_array(\Espo\Tools\OAuthServer\Entities\RefreshToken::ENTITY_TYPE, $types, true)
+            && in_array(\Espo\Tools\OAuthServer\Entities\AuthorizationCode::ENTITY_TYPE, $types, true);
+    }
+}
+
+echo json_encode([
+    'f1Bg' => $f1Bg,
+    'f2Dp' => $f2Dp,
+    'f3Merge' => $f3Merge,
+    'b45Ok' => $b45Ok,
+    'b51Ok' => $b51Ok,
+    'oauthSweepRtOk' => $oauthSweepRtOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevNative47 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw47 = (@(& $toolchain.PhpBin $probe47 $repoRoot 2>&1) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative47 }
+        $obj47 = if ($raw47.Contains('{')) { $raw47.Substring($raw47.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $f1BgActive47 = ($null -ne $obj47) -and [bool]$obj47.f1Bg
+        $f2DpImage47 = ($null -ne $obj47) -and [bool]$obj47.f2Dp
+        $f3MergeBound47 = ($null -ne $obj47) -and [bool]$obj47.f3Merge
+        $f4Vlb47 = ($null -ne $obj47) -and [bool]$obj47.b45Ok -and [bool]$obj47.b51Ok -and [bool]$obj47.oauthSweepRtOk
+
+        $ok47 = $f1BgActive47 -and $f2DpImage47 -and $f3MergeBound47 -and $f4Vlb47
+        Add-HarnessTestResult `
+            -Id 'T47-AUDIT-2240B' `
+            -Name 'AUDIT-2240B/0045A: Token-stripped function-scoped QueueUtil/DataPrivacy/Merge/BUG-45/51 & live PHP OAuth-sweep checks' `
+            -Passed $ok47 `
+            -Detail "f1BgActive=$f1BgActive47, f2DpImage=$f2DpImage47, f3MergeBound=$f3MergeBound47, f4Vlb=$f4Vlb47(b45=$($null -ne $obj47 -and $obj47.b45Ok),b51=$($null -ne $obj47 -and $obj47.b51Ok),oauthRt=$($null -ne $obj47 -and $obj47.oauthSweepRtOk))"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t47Dir) { Remove-QaDirectorySafe -Path $t47Dir }
+    }
 }
 catch {
     Add-HarnessTestResult -Id 'T47-AUDIT-2240B' -Name 'AUDIT-2240B regression' -Passed $false -Detail $_.Exception.Message

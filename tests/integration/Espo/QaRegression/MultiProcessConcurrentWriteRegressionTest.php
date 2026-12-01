@@ -877,6 +877,8 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             '-d',
             'opcache.enable_cli=0',
             '-d',
+            'opcache.restrict_api=',
+            '-d',
             'display_errors=stderr',
             $workerScript,
             $jobFile,

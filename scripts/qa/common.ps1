@@ -484,7 +484,7 @@ function Invoke-QaInstallerWithEnvCleanup {
         $env:ESPO_QA_DB_PASSWORD = $DbPassword
         $env:ESPO_QA_ADMIN_PASSWORD = $AdminPassword
         $PSNativeCommandUseErrorActionPreference = $false
-        $rawOut = @(& $PhpBin '-d' 'memory_limit=1024M' '-d' 'opcache.enable_cli=0' $InstallScript @InstallerArgs 2>&1)
+        $rawOut = @(& $PhpBin '-d' 'memory_limit=1024M' '-d' 'opcache.enable_cli=0' '-d' 'opcache.restrict_api=' $InstallScript @InstallerArgs 2>&1)
         $exitCode = $LASTEXITCODE
         return [PSCustomObject]@{
             Output   = $rawOut
@@ -543,7 +543,7 @@ function Invoke-QaComposer {
                 if (-not $Toolchain.PhpBin) {
                     throw 'PHP executable is required to run composer.phar.'
                 }
-                & $Toolchain.PhpBin '-d' 'memory_limit=1024M' '-d' 'opcache.enable_cli=0' $Toolchain.ComposerBin @Arguments
+                & $Toolchain.PhpBin '-d' 'memory_limit=1024M' '-d' 'opcache.enable_cli=0' '-d' 'opcache.restrict_api=' $Toolchain.ComposerBin @Arguments
             }
             else {
                 & $Toolchain.ComposerBin @Arguments
@@ -3208,6 +3208,7 @@ function Get-QaPhpServerArgs {
     return @(
         '-d', "memory_limit=$MemoryLimit",
         '-d', 'opcache.enable=0',
+        '-d', 'opcache.restrict_api=',
         '-d', 'date.timezone=UTC',
         '-d', 'file_uploads=1',
         '-d', 'post_max_size=50M',

@@ -106,30 +106,56 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null) {
     spl_autoload_register($overrideAutoloader, true, true);
 
     if ($realOverrideDir !== null) {
-        $aliasTargets = ['Espo\\ORM\\Repository\\Option\\SaveContext'];
-        $aliasFile = $realOverrideDir . DIRECTORY_SEPARATOR . 'Resources' . DIRECTORY_SEPARATOR . 'defaults' . DIRECTORY_SEPARATOR . 'class-aliases.php';
-        if (!is_file($aliasFile)) {
-            $aliasFile = $repoRoot . DIRECTORY_SEPARATOR . 'application' . DIRECTORY_SEPARATOR . 'Espo' . DIRECTORY_SEPARATOR . 'Resources' . DIRECTORY_SEPARATOR . 'defaults' . DIRECTORY_SEPARATOR . 'class-aliases.php';
-        }
-        if (is_file($aliasFile)) {
-            $aliasSrc = file_get_contents($aliasFile);
-            if ($aliasSrc !== false && preg_match_all('/=>\s*[\'"](Espo\\\\[A-Za-z0-9_\\\\]+)[\'"]/', $aliasSrc, $m) > 0) {
-                foreach ($m[1] as $rawTarget) {
-                    $normalizedTarget = str_replace('\\\\', '\\', $rawTarget);
-                    if (!in_array($normalizedTarget, $aliasTargets, true)) {
-                        $aliasTargets[] = $normalizedTarget;
+        // Suppress Composer's eager require of the repository's `class-aliases.php` during `require $autoloadPath`
+        // BEFORE we rewrite PSR-4 `Espo\` -> `$realOverrideDir`. Otherwise, any class listed in `class-aliases.php`
+        // that does NOT exist on BaseRef (only on HEAD) would fall through Composer's un-rewritten loader and leak
+        // HEAD's class into the BaseRef run! We require `$realOverrideDir/Resources/defaults/class-aliases.php`
+        // right AFTER rewriting PSR-4 and `$classMap` below.
+        $deferredAliasFile = null;
+        $aliasFileTracked = false;
+        $autoloadFilesMapPath = $repoRoot . DIRECTORY_SEPARATOR . 'vendor' . DIRECTORY_SEPARATOR . 'composer' . DIRECTORY_SEPARATOR . 'autoload_files.php';
+        if (is_file($autoloadFilesMapPath)) {
+            $autoloadFilesMap = require $autoloadFilesMapPath;
+            if (is_array($autoloadFilesMap)) {
+                foreach ($autoloadFilesMap as $fileId => $filePath) {
+                    if (!is_string($fileId) || !is_string($filePath)) {
+                        continue;
+                    }
+                    $normFile = str_replace('\\', '/', $filePath);
+                    if (str_ends_with($normFile, '/application/Espo/Resources/defaults/class-aliases.php')) {
+                        $aliasFileTracked = true;
+                        if (empty($GLOBALS['__composer_autoload_files'][$fileId])) {
+                            $GLOBALS['__composer_autoload_files'][$fileId] = true;
+                            $deferredAliasFile = $realOverrideDir . DIRECTORY_SEPARATOR . 'Resources' . DIRECTORY_SEPARATOR . 'defaults' . DIRECTORY_SEPARATOR . 'class-aliases.php';
+                        }
                     }
                 }
             }
         }
-        foreach ($aliasTargets as $targetClass) {
-            if (
-                !class_exists($targetClass, false)
-                && !interface_exists($targetClass, false)
-                && !trait_exists($targetClass, false)
-                && !enum_exists($targetClass, false)
-            ) {
-                $overrideAutoloader($targetClass);
+        // Fallback pre-load if autoload_files.php was absent or renamed: only load classes present in $realOverrideDir.
+        if (!$aliasFileTracked) {
+            $aliasTargets = ['Espo\\ORM\\Repository\\Option\\SaveContext'];
+            $aliasFile = $realOverrideDir . DIRECTORY_SEPARATOR . 'Resources' . DIRECTORY_SEPARATOR . 'defaults' . DIRECTORY_SEPARATOR . 'class-aliases.php';
+            if (is_file($aliasFile)) {
+                $aliasSrc = file_get_contents($aliasFile);
+                if ($aliasSrc !== false && preg_match_all('/=>\s*[\'"](Espo\\\\[A-Za-z0-9_\\\\]+)[\'"]/', $aliasSrc, $m) > 0) {
+                    foreach ($m[1] as $rawTarget) {
+                        $normalizedTarget = str_replace('\\\\', '\\', $rawTarget);
+                        if (!in_array($normalizedTarget, $aliasTargets, true)) {
+                            $aliasTargets[] = $normalizedTarget;
+                        }
+                    }
+                }
+            }
+            foreach ($aliasTargets as $targetClass) {
+                if (
+                    !class_exists($targetClass, false)
+                    && !interface_exists($targetClass, false)
+                    && !trait_exists($targetClass, false)
+                    && !enum_exists($targetClass, false)
+                ) {
+                    $overrideAutoloader($targetClass);
+                }
             }
         }
     }
@@ -184,6 +210,12 @@ if ($realOverrideDir !== null) {
                 $classMapProp->setValue($loader, $updatedClassMap);
             }
         }
+    }
+
+    if (isset($deferredAliasFile) && is_string($deferredAliasFile) && is_file($deferredAliasFile)) {
+        (static function (string $aliasPath): void {
+            require_once $aliasPath;
+        })($deferredAliasFile);
     }
 }
 
