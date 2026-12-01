@@ -1102,6 +1102,7 @@ try {
                     }
                     else {
                         Write-QaLog "Worker [$($spec.Label)] PASSED (total=$($wSummary.Total), passed=$($wSummary.Passed), skipped=$($wSummary.Skipped), elapsed=${wSec}s)." 'Green'
+                        $null = $snapshottedLogSources.Add((Join-Path $spec.InstallAbsPath 'data\logs'))
                     }
                 }
 
@@ -1259,6 +1260,9 @@ try {
                 }
                 else {
                     Write-QaLog "Suite [$runLabel] PASSED (total=$($summary.Total), passed=$($summary.Passed), skipped=$($summary.Skipped), elapsed=${singleSec}s)." 'Green'
+                    if ($st.NeedsDb) {
+                        $null = $snapshottedLogSources.Add((Join-Path $singleInstallAbs 'data\logs'))
+                    }
                 }
             }
         }

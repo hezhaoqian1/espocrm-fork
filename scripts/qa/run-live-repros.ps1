@@ -169,6 +169,8 @@ foreach ($k in $envKeysToSave) {
 }
 
 $mariaDbHandle = $null
+$dbReady = $false
+$runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
 $exitCode = 1
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -184,7 +186,9 @@ function Test-QaApplicationNewerThanPackage {
 function Test-LiveReproSkipBuildPackageValid {
     param(
         [Parameter(Mandatory = $true)][string]$PackageDir,
-        [Parameter(Mandatory = $true)][string]$CurrentHeadSha
+        [Parameter(Mandatory = $true)][string]$CurrentHeadSha,
+        [string]$RepoRootPath = '',
+        [object]$ExpectedFingerprint = $null
     )
 
     $metaPath = Join-Path $PackageDir '.qa-build-meta.json'
@@ -245,6 +249,48 @@ function Test-LiveReproSkipBuildPackageValid {
         return [PSCustomObject]@{
             Valid  = $false
             Reason = 'Package was built from a dirty working tree (dirtyAppInstall=true).'
+        }
+    }
+
+    $fp = $ExpectedFingerprint
+    if ($null -eq $fp -and -not [string]::IsNullOrWhiteSpace($RepoRootPath)) {
+        $fp = Get-QaRepoBuildFingerprint -RepoRoot $RepoRootPath
+    }
+    if ($null -ne $fp) {
+        $treeProp = $meta.PSObject.Properties['treeHash']
+        $metaTree = if ($null -ne $treeProp -and $null -ne $treeProp.Value) { [string]$treeProp.Value } else { '' }
+        if (
+            -not [string]::IsNullOrWhiteSpace([string]$fp.TreeHash) -and
+            ([string]::IsNullOrWhiteSpace($metaTree) -or $metaTree -ine [string]$fp.TreeHash)
+        ) {
+            return [PSCustomObject]@{
+                Valid  = $false
+                Reason = "Package treeHash '$metaTree' does not match current repo treeHash '$($fp.TreeHash)'."
+            }
+        }
+
+        $lockProp = $meta.PSObject.Properties['composerLockHash']
+        $metaLock = if ($null -ne $lockProp -and $null -ne $lockProp.Value) { [string]$lockProp.Value } else { '' }
+        if (
+            -not [string]::IsNullOrWhiteSpace([string]$fp.ComposerLockHash) -and
+            ([string]::IsNullOrWhiteSpace($metaLock) -or $metaLock -ine [string]$fp.ComposerLockHash)
+        ) {
+            return [PSCustomObject]@{
+                Valid  = $false
+                Reason = "Package composerLockHash '$metaLock' does not match current composer.lock hash '$($fp.ComposerLockHash)'."
+            }
+        }
+
+        $vendorProp = $meta.PSObject.Properties['vendorInstalledHash']
+        $metaVendor = if ($null -ne $vendorProp -and $null -ne $vendorProp.Value) { [string]$vendorProp.Value } else { '' }
+        if (
+            -not [string]::IsNullOrWhiteSpace([string]$fp.VendorInstalledHash) -and
+            ([string]::IsNullOrWhiteSpace($metaVendor) -or $metaVendor -ine [string]$fp.VendorInstalledHash)
+        ) {
+            return [PSCustomObject]@{
+                Valid  = $false
+                Reason = "Package vendorInstalledHash '$metaVendor' does not match current vendor/composer/installed.json hash '$($fp.VendorInstalledHash)'."
+            }
         }
     }
 
@@ -346,6 +392,7 @@ try {
     }
 
     $mariaDbVersion = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT VERSION();' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
+    $dbReady = $true
     Write-Host "[DB] Connected MariaDB version: $mariaDbVersion" -ForegroundColor DarkGray
 
     # 2. Recover any leftover HEAD backup & ensure build/EspoCRM-<version> exists (or build / sync if stale)
@@ -384,7 +431,7 @@ try {
             finally {
                 $PSNativeCommandUseErrorActionPreference = $prevNativeHead
             }
-            $skipCheck = Test-LiveReproSkipBuildPackageValid -PackageDir $packageDir -CurrentHeadSha $curHeadFull
+            $skipCheck = Test-LiveReproSkipBuildPackageValid -PackageDir $packageDir -CurrentHeadSha $curHeadFull -RepoRootPath $repoRoot
             if (-not $skipCheck.Valid) {
                 throw "Refusing -SkipBuild with -TargetRef '$TargetRef': $($skipCheck.Reason) Omit -SkipBuild or pass -RebuildPackage to rebuild build/EspoCRM-$espoVersion cleanly."
             }
@@ -694,6 +741,33 @@ catch {
     $exitCode = 1
 }
 finally {
+    if ($exitCode -ne 0) {
+        try {
+            $rlrExtraFiles = [System.Collections.Generic.List[string]]::new()
+            if (-not [string]::IsNullOrWhiteSpace($resolvedOutputJson) -and (Test-Path -LiteralPath $resolvedOutputJson -PathType Leaf)) {
+                $rlrExtraFiles.Add($resolvedOutputJson)
+            }
+            $rlrDumpDbs = if ($dbReady) { @($DbName) } else { @() }
+            $rlrArtDir = Save-QaFailureArtifacts `
+                -RepoRoot $repoRoot `
+                -RunId "live-repros-$runId" `
+                -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+                -ExtraLogDirs @((Join-Path $reproInstallDir 'data\logs')) `
+                -ExtraFiles @($rlrExtraFiles) `
+                -Toolchain $toolchain `
+                -DbHost $DbHost `
+                -DbPort $DbPort `
+                -DbUser $DbUser `
+                -DbPassword $DbPassword `
+                -DumpDatabases $rlrDumpDbs `
+                -Metadata @{ targetRef = $TargetRef; only = ($Only -join ','); dbName = $DbName }
+            Write-Host "[ARTIFACTS] Failure artifacts saved: $rlrArtDir" -ForegroundColor Yellow
+        }
+        catch {
+            Write-Host "[WARN] Failed saving failure artifacts: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+
     if ($null -ne $mariaDbHandle) {
         try {
             Write-Host "[CLEANUP] Stopping isolated MariaDB (PID=$($mariaDbHandle.Pid))..." -ForegroundColor DarkGray

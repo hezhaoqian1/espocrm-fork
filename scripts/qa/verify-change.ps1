@@ -2222,6 +2222,10 @@ $liveBuildDir = ''
 $vcInstallRel = "build/test-$DbPort-p$PID"
 $buildTestDir = Join-Path $repoRoot "build\test-$DbPort-p$PID"
 $vcFailureLogDirs = [System.Collections.Generic.List[string]]::new()
+$vcSavedArtifactDir = ''
+$vcArtifactsSaved = $false
+$vcDbReady = $false
+$vcRequiredSchemas = @()
 
 $snapshotVcBuildTestLogs = {
     param([string]$Tag)
@@ -2240,6 +2244,56 @@ $snapshotVcBuildTestLogs = {
         Copy-Item -LiteralPath $lf.FullName -Destination (Join-Path $snapDst $lf.Name) -Force -ErrorAction SilentlyContinue
     }
     $vcFailureLogDirs.Add($snapDst)
+}
+
+$saveVcFailureArtifacts = {
+    if ($vcArtifactsSaved) {
+        return
+    }
+    try {
+        $vcJunitList = @(Get-ChildItem -LiteralPath $runDir -Filter 'junit-*.xml' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        $vcWorkerLogs = [System.Collections.Generic.List[string]]::new()
+        foreach ($wPat in @('worker-*-stdout.log', 'worker-*-stderr.log')) {
+            foreach ($wf in @(Get-ChildItem -LiteralPath $runDir -Filter $wPat -File -ErrorAction SilentlyContinue)) {
+                $vcWorkerLogs.Add($wf.FullName)
+            }
+        }
+        $vcExtraDirs = [System.Collections.Generic.List[string]]::new()
+        if ($vcFailureLogDirs.Count -eq 0) {
+            $vcExtraDirs.Add((Join-Path $buildTestDir 'data\logs'))
+        }
+        else {
+            foreach ($sd in @($vcFailureLogDirs)) {
+                $vcExtraDirs.Add($sd)
+            }
+        }
+        $vcDumpDbs = if ($vcDbReady) {
+            if (@($vcRequiredSchemas).Count -gt 0) { @($vcRequiredSchemas) } else { @($TestDbName) }
+        }
+        else {
+            @()
+        }
+        $script:vcSavedArtifactDir = Save-QaFailureArtifacts `
+            -RepoRoot $repoRoot `
+            -RunId "change-verify-$runId" `
+            -JunitFiles @($vcJunitList) `
+            -ConsoleLogPath $consoleLogPath `
+            -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+            -ExtraLogDirs @($vcExtraDirs) `
+            -ExtraFiles @($vcWorkerLogs) `
+            -Toolchain $toolchain `
+            -DbHost $DbHost `
+            -DbPort $DbPort `
+            -DbUser $DbUser `
+            -DbPassword $DbPassword `
+            -DumpDatabases $vcDumpDbs `
+            -Metadata @{ baseRef = $BaseRef; targetRef = $TargetRef }
+        $script:vcArtifactsSaved = $true
+        Write-VcLog "Failure artifacts saved: $script:vcSavedArtifactDir" 'Yellow'
+    }
+    catch {
+        Write-VcLog "[WARN] Failed saving failure artifacts: $($_.Exception.Message)" 'Yellow'
+    }
 }
 
 $overallPass = $false
@@ -2496,6 +2550,7 @@ try {
             Write-VcLog "Started isolated QA MariaDB (PID=$($mariaDbHandle.Pid), 127.0.0.1:$DbPort)." 'Green'
         }
         $mariaDbVersion = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT VERSION();' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
+        $vcDbReady = $true
     }
 
     # Integration PHPUnit runs rely strictly on per-run TEST_CONFIG_PATH; never touch repo-root tests/integration/config.php.
@@ -3300,6 +3355,10 @@ try {
     $reproStatusStr = if (-not $hasAnyReproItem) { 'SKIPPED' } elseif ($reproSectionPass) { 'PASS' } else { 'FAIL' }
     $overallPass = $unitOkFinal -and $affectedOkFinal -and $reproSectionPass
 
+    if (-not $overallPass) {
+        & $saveVcFailureArtifacts
+    }
+
     # =========================================================================
     # GENERATE MARKDOWN REPORT
     # =========================================================================
@@ -3317,6 +3376,9 @@ try {
     $null = $sb.AppendLine("| PHP / MariaDB | PHP $phpVersion / $mariaDbVersion |")
     $null = $sb.AppendLine("| Parallel Workers | $Workers |")
     $null = $sb.AppendLine("| Wall-Clock Duration | **${totalWallSec}s** (vs 826.37s sequential full baseline) |")
+    if (-not [string]::IsNullOrWhiteSpace($vcSavedArtifactDir)) {
+        $null = $sb.AppendLine("| Failure Artifacts | ``$vcSavedArtifactDir`` |")
+    }
     $null = $sb.AppendLine('')
 
     $null = $sb.AppendLine('## Three-Check Verification Summary')
@@ -3479,6 +3541,7 @@ try {
             workers              = $Workers
             wallClockSeconds     = $totalWallSec
             reportPath           = $resolvedReportPath
+            artifactDir          = $vcSavedArtifactDir
             affectedIntegration  = $affectedIntegSummary
             newAndReproTests     = [ordered]@{
                 status           = $reproStatusStr
@@ -3496,25 +3559,8 @@ try {
     Write-VcLog "=== CHANGE VERIFICATION $(if ($overallPass) { 'PASSED' } else { 'FAILED' }) (wall=${totalWallSec}s) ===" $(if ($overallPass) { 'Green' } else { 'Red' })
 }
 finally {
-    if (-not $overallPass) {
-        try {
-            $vcJunitList = @(Get-ChildItem -LiteralPath $runDir -Filter 'junit-*.xml' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-            $vcExtraDirs = [System.Collections.Generic.List[string]]::new()
-            foreach ($sd in @($vcFailureLogDirs)) { $vcExtraDirs.Add($sd) }
-            $vcExtraDirs.Add((Join-Path $buildTestDir 'data\logs'))
-            $vcArt = Save-QaFailureArtifacts `
-                -RepoRoot $repoRoot `
-                -RunId "change-verify-$runId" `
-                -JunitFiles @($vcJunitList) `
-                -ConsoleLogPath $consoleLogPath `
-                -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
-                -ExtraLogDirs @($vcExtraDirs) `
-                -Metadata @{ baseRef = $BaseRef; targetRef = $TargetRef }
-            Write-VcLog "Failure artifacts saved: $vcArt" 'Yellow'
-        }
-        catch {
-            Write-VcLog "[WARN] Failed saving failure artifacts: $($_.Exception.Message)" 'Yellow'
-        }
+    if (-not $overallPass -and -not $vcArtifactsSaved) {
+        & $saveVcFailureArtifacts
     }
     if ($null -ne $mariaDbHandle) {
         try {

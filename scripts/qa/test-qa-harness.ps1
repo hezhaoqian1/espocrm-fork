@@ -38,6 +38,7 @@
       T41 (AUDIT-1658 #1-#5): Save-QaFailureArtifacts stale-log isolation & ExtraLogDirs dedup, verify-repro/verify-change log snapshotting & report ordering, BUG-51 narrow catches, strict sql_mode enforcement, Tester OPcache realpath/clearstatcache invalidation & QA.md cleanHead sync
       T42 (AUDIT-1815 #1-#6): JobRunner Log::pushHandler exception capture (ImportExport/BUG-08/BUG-12), verify-change single-integ phpunit.xml isolation, UploadUrlService Options/ACL/streaming/Portal Dompdf coverage, BUG-51/52 tightening, runtime Sync/INI/preflight harness & max_input_time fallback semantics
       T43 (AUDIT-2037A):      repro-bootstrap auto_prepend_file SaveContext/classMap override, InlineAttachment/ORM/DataPrivacy impact mapping, InnoDB=DEFAULT/transaction_isolation, Dom\HTMLDocument/finfo/GD/getmypid/escapeshellarg/CLI OPcache preflight & Tester::reset OPcache invalidation
+      T44 (AUDIT-2037B):      verify-change failure-artifact order/DB-dump/worker-logs, verify-repro/run-regression passing-log exclusion, run-live-repros -SkipBuild hash parity & failure artifacts, http-smoke S3d/S4a-verify/S2f/S2g tightening
 #>
 [CmdletBinding()]
 param(
@@ -5363,7 +5364,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '43\s*项\s*`?T1\.\.T43`?') -and ($qaDoc36 -notmatch '42\s*项\s*`?T1\.\.T42`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '44\s*项\s*`?T1\.\.T44`?') -and ($qaDoc36 -notmatch '43\s*项\s*`?T1\.\.T43`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -7844,6 +7845,174 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T43-AUDIT-2037A' -Name 'AUDIT-2037A regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T44 (AUDIT-2037B — SpotCheck2015 #2, #3, #6, #7):
+#   1. verify-change.ps1 calls Save-QaFailureArtifacts BEFORE report/JSON emission (with finally fallback),
+#      passes -DumpDatabases, -Toolchain, -ExtraFiles (worker stdout/stderr), emits artifactDir in report & JSON,
+#      and only falls back to $buildTestDir\data\logs when $vcFailureLogDirs.Count -eq 0
+#   2. verify-repro.ps1 & run-regression.ps1 never let passing-run logs overwrite/outrank failing-run logs
+#   3. run-live-repros.ps1 Test-LiveReproSkipBuildPackageValid validates treeHash/composerLockHash/vendorInstalledHash
+#      and calls Save-QaFailureArtifacts in finally BEFORE Stop-QaMariaDb / Remove-QaDirectorySafe
+#   4. http-smoke.ps1 S3d verifies Role persistence via GET, S4a-verify handles countDisabled (total=-2, list=[])
+#      and rejects non-empty list via Test-QaSmokeEmptySearchResponse, S2f/S2g route through Test-QaSmokeDeniedResponse
+# ---------------------------------------------------------------------------
+try {
+    $t44Dir = Join-Path $tmpRoot ("qa-harness-t44-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t44Dir -Force | Out-Null
+    try {
+        # 1. verify-change.ps1 failure-artifact ordering, DB dump, worker logs, conditional fallback, artifactDir
+        $vcPath44 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vcSrc44 = Get-Content -LiteralPath $vcPath44 -Raw -Encoding UTF8
+        $vcAst44 = Parse-PowerShellAst -ScriptPath $vcPath44
+        $vcSaveArtCalls44 = @($vcAst44.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -eq 'Save-QaFailureArtifacts'
+        }, $true))
+        $vcWriteReportIdx44 = $vcSrc44.IndexOf('[System.IO.File]::WriteAllText($resolvedReportPath')
+        $vcSaveClosureInvokeIdx44 = $vcSrc44.IndexOf('& $saveVcFailureArtifacts')
+        $vcSaveClosureLastIdx44 = $vcSrc44.LastIndexOf('& $saveVcFailureArtifacts')
+        $vcBeforeReport44 = ($vcWriteReportIdx44 -gt 0) `
+            -and ($vcSaveClosureInvokeIdx44 -gt 0) `
+            -and ($vcSaveClosureInvokeIdx44 -lt $vcWriteReportIdx44) `
+            -and ($vcSaveClosureLastIdx44 -gt $vcWriteReportIdx44)
+        $vcHasDumpAndFiles44 = ($vcSaveArtCalls44.Count -ge 1) `
+            -and (@($vcSaveArtCalls44 | Where-Object { $_.Extent.Text -match '-DumpDatabases\b' -and $_.Extent.Text -match '-Toolchain\b' -and $_.Extent.Text -match '-ExtraFiles\b' }).Count -ge 1)
+        $vcHasArtifactDir44 = ($vcSrc44 -match 'artifactDir\s*=') -and ($vcSrc44 -match 'Failure Artifacts') -and ($vcSrc44 -match 'vcArtifactsSaved')
+        $vcBuildLogAddCount44 = ([regex]::Matches($vcSrc44, '\$vcExtraDirs\.Add\(\(Join-Path \$buildTestDir ''data\\logs''\)\)')).Count
+        $vcCondFallback44 = ($vcBuildLogAddCount44 -eq 1) `
+            -and ($vcSrc44 -match 'if\s*\(\s*\$vcFailureLogDirs\.Count\s*-eq\s*0\s*\)\s*\{\s*\$vcExtraDirs\.Add\(\(Join-Path \$buildTestDir ''data\\logs''\)\)')
+        $vcWorkerLogsTracked44 = ($vcSrc44 -match 'worker-\*-stdout\.log') -and ($vcSrc44 -match 'worker-\*-stderr\.log')
+        $f1VcArtOk44 = $vcBeforeReport44 -and $vcHasDumpAndFiles44 -and $vcHasArtifactDir44 -and $vcCondFallback44 -and $vcWorkerLogsTracked44
+
+        # 2. verify-repro.ps1 & run-regression.ps1 passing-log exclusion + real Save-QaFailureArtifacts + generate-report.ps1 check
+        $vrPath44 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $rrPath44 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $vrSrc44 = Get-Content -LiteralPath $vrPath44 -Raw -Encoding UTF8
+        $rrSrc44 = Get-Content -LiteralPath $rrPath44 -Raw -Encoding UTF8
+        $vrNoUncondPassLog44 = ($vrSrc44 -notmatch '\(\@\(\$reproSnapshotLogDirs\)\s*\+\s*\@\(\(Join-Path \$buildTestDir ''data\\logs''\)\)\)') `
+            -and ([regex]::Matches($vrSrc44, 'reproSnapshotLogDirs\.Count\s*-gt\s*0')).Count -ge 2
+        $rrMarksPassWorkers44 = ($rrSrc44 -match 'Worker \[\$\(\$spec\.Label\)\] PASSED[\s\S]{0,400}snapshottedLogSources\.Add\(\(Join-Path \$spec\.InstallAbsPath ''data\\logs''\)\)') `
+            -and ($rrSrc44 -match 'Suite \[\$runLabel\] PASSED[\s\S]{0,400}snapshottedLogSources\.Add\(\(Join-Path \$singleInstallAbs ''data\\logs''\)\)')
+
+        # Runtime check: failing snapshot preserved & ranked without passing log noise
+        $artRoot44 = Join-Path $t44Dir 'art'
+        $failSnap44 = Join-Path $t44Dir 'failed-logs-qa-run1'
+        $passDir44 = Join-Path $t44Dir 'test-3307-p1\data\logs'
+        New-Item -ItemType Directory -Path $failSnap44, $passDir44 -Force | Out-Null
+        $failLog44 = Join-Path $failSnap44 'espo-2026-12-01.log'
+        $passLog44 = Join-Path $passDir44 'espo-2026-12-01.log'
+        [System.IO.File]::WriteAllText($failLog44, "[2026-12-01 10:00:00] ERROR: REAL_FAIL_MARKER_T44`n", [System.Text.UTF8Encoding]::new($false))
+        (Get-Item -LiteralPath $failLog44).LastWriteTimeUtc = [DateTime]::UtcNow.AddMinutes(-10)
+        [System.IO.File]::WriteAllText($passLog44, "[2026-12-01 10:05:00] INFO: PASSING_ITER2_NOISE_T44`n", [System.Text.UTF8Encoding]::new($false))
+        $junitFail44 = Join-Path $t44Dir 'junit-fail.xml'
+        [System.IO.File]::WriteAllText($junitFail44, '<testsuites><testsuite name="s" tests="1" failures="1" errors="0" skipped="0" time="0.1"><testcase classname="C" name="testX" time="0.1"><failure type="F">boom</failure></testcase></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        $savedArt44 = Save-QaFailureArtifacts -RepoRoot $repoRoot -RunId 't44-iso' -ArtifactsRoot $artRoot44 -JunitFiles @($junitFail44) -ExtraLogDirs @($failSnap44)
+        $repOut44 = Join-Path $t44Dir 'rep44.md'
+        & (Join-Path $PSScriptRoot 'generate-report.ps1') -JunitFiles @($junitFail44) -OutputPath $repOut44 -ArtifactDir $savedArt44 -Command 't44' -PhpVersion '8.4' -MariaDbVersion '11.4' | Out-Null
+        $repTxt44 = Get-Content -LiteralPath $repOut44 -Raw -Encoding UTF8
+        $passLogRtOk44 = ($repTxt44 -match 'REAL_FAIL_MARKER_T44') -and ($repTxt44 -notmatch 'PASSING_ITER2_NOISE_T44')
+        $f2PassLogOk44 = $vrNoUncondPassLog44 -and $rrMarksPassWorkers44 -and $passLogRtOk44
+
+        # 3. run-live-repros.ps1 -SkipBuild hash parity (treeHash/composerLockHash/vendorInstalledHash) + failure artifacts in finally
+        $rlrPath44 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+        $rlrSrc44 = Get-Content -LiteralPath $rlrPath44 -Raw -Encoding UTF8
+        $rlrAst44 = Parse-PowerShellAst -ScriptPath $rlrPath44
+        $fnSkip44 = Get-AstFunctionDefinition -ScriptPath $rlrPath44 -FunctionName 'Test-LiveReproSkipBuildPackageValid'
+        $rlrHashRtOk44 = $false
+        if ($null -ne $fnSkip44) {
+            $rlrPkg44 = Join-Path $t44Dir 'rlr-pkg'
+            New-Item -ItemType Directory -Path $rlrPkg44 -Force | Out-Null
+            $rlrEval44 = & {
+                Invoke-Expression $fnSkip44.Extent.Text
+                $cmdSkip44 = Get-Command -Name 'Test-LiveReproSkipBuildPackageValid' -ErrorAction Stop
+                if (-not $cmdSkip44.Parameters.ContainsKey('ExpectedFingerprint')) {
+                    return [PSCustomObject]@{ Supported = $false }
+                }
+                $expFp = [PSCustomObject]@{
+                    GitAvailable        = $true
+                    HeadSha             = 'a' * 40
+                    TreeHash            = 'b' * 40
+                    DirtyAppInstall     = $false
+                    DirtySignature      = ''
+                    ComposerLockHash    = 'c' * 64
+                    VendorInstalledHash = 'd' * 64
+                }
+                $metaPath44 = Join-Path $rlrPkg44 '.qa-build-meta.json'
+                $writeM = {
+                    param($obj)
+                    [System.IO.File]::WriteAllText($metaPath44, ($obj | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+                }
+                & $writeM @{ headSha = ('a' * 40); treeHash = ('b' * 40); isOverlay = $false; dirtyAppInstall = $false; composerLockHash = ('c' * 64); vendorInstalledHash = ('d' * 64) }
+                $okMatch = (Test-LiveReproSkipBuildPackageValid -PackageDir $rlrPkg44 -CurrentHeadSha ('a' * 40) -ExpectedFingerprint $expFp).Valid
+                & $writeM @{ headSha = ('a' * 40); treeHash = ('e' * 40); isOverlay = $false; dirtyAppInstall = $false; composerLockHash = ('c' * 64); vendorInstalledHash = ('d' * 64) }
+                $badTree = -not (Test-LiveReproSkipBuildPackageValid -PackageDir $rlrPkg44 -CurrentHeadSha ('a' * 40) -ExpectedFingerprint $expFp).Valid
+                & $writeM @{ headSha = ('a' * 40); treeHash = ('b' * 40); isOverlay = $false; dirtyAppInstall = $false; composerLockHash = ('f' * 64); vendorInstalledHash = ('d' * 64) }
+                $badLock = -not (Test-LiveReproSkipBuildPackageValid -PackageDir $rlrPkg44 -CurrentHeadSha ('a' * 40) -ExpectedFingerprint $expFp).Valid
+                & $writeM @{ headSha = ('a' * 40); treeHash = ('b' * 40); isOverlay = $false; dirtyAppInstall = $false; composerLockHash = ('c' * 64); vendorInstalledHash = ('0' * 64) }
+                $badVendor = -not (Test-LiveReproSkipBuildPackageValid -PackageDir $rlrPkg44 -CurrentHeadSha ('a' * 40) -ExpectedFingerprint $expFp).Valid
+                & $writeM @{ headSha = ('a' * 40); isOverlay = $false; dirtyAppInstall = $false }
+                $missingHashes = -not (Test-LiveReproSkipBuildPackageValid -PackageDir $rlrPkg44 -CurrentHeadSha ('a' * 40) -ExpectedFingerprint $expFp).Valid
+                return [PSCustomObject]@{ Supported = $true; All = ($okMatch -and $badTree -and $badLock -and $badVendor -and $missingHashes) }
+            }
+            $rlrHashRtOk44 = [bool]$rlrEval44.Supported -and [bool]$rlrEval44.All
+        }
+        $rlrPassesRepoRoot44 = ($rlrSrc44 -match 'Test-LiveReproSkipBuildPackageValid[^\r\n]*-RepoRootPath\s+\$repoRoot') `
+            -and (([regex]::Matches($rlrSrc44, '\$resolvedOutputJson\s*=\s*''''')).Count -eq 1)
+        $rlrSaveCalls44 = @($rlrAst44.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Save-QaFailureArtifacts' }, $true))
+        $rlrStopDbCalls44 = @($rlrAst44.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Stop-QaMariaDb' }, $true))
+        $rlrArtBeforeStop44 = ($rlrSaveCalls44.Count -ge 1) -and ($rlrStopDbCalls44.Count -ge 1) `
+            -and ($rlrSaveCalls44[0].Extent.StartOffset -lt $rlrStopDbCalls44[0].Extent.StartOffset) `
+            -and ($rlrSaveCalls44[0].Extent.Text -match '-DumpDatabases\b') -and ($rlrSaveCalls44[0].Extent.Text -match '-ExtraLogDirs\b')
+        $f3LiveReproOk44 = $rlrHashRtOk44 -and $rlrPassesRepoRoot44 -and $rlrArtBeforeStop44
+
+        # 4. http-smoke.ps1 S3d Role GET persistence, S4a-verify countDisabled/non-empty list, S2f/S2g denied response check
+        $hsPath44 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $hsSrc44 = Get-Content -LiteralPath $hsPath44 -Raw -Encoding UTF8
+        $hsAst44 = Parse-PowerShellAst -ScriptPath $hsPath44
+        $fnEmpty44 = Get-AstFunctionDefinition -ScriptPath $hsPath44 -FunctionName 'Test-QaSmokeEmptySearchResponse'
+        $fnJsonProp44 = Get-AstFunctionDefinition -ScriptPath $hsPath44 -FunctionName 'Get-QaJsonProperty'
+        $hsEmptyRtOk44 = $false
+        if ($null -ne $fnEmpty44 -and $null -ne $fnJsonProp44) {
+            $hsEval44 = & {
+                Invoke-Expression $fnJsonProp44.Extent.Text
+                Invoke-Expression $fnEmpty44.Extent.Text
+                $cZeroEmpty = (Test-QaSmokeEmptySearchResponse -Response ([PSCustomObject]@{ StatusCode = 200; Json = ([PSCustomObject]@{ total = 0; list = @() }) }) -TargetLabel 'x').Passed
+                $cCountDis = (Test-QaSmokeEmptySearchResponse -Response ([PSCustomObject]@{ StatusCode = 200; Json = ([PSCustomObject]@{ total = -2; list = @() }) }) -TargetLabel 'x').Passed
+                $cLieList = -not (Test-QaSmokeEmptySearchResponse -Response ([PSCustomObject]@{ StatusCode = 200; Json = ([PSCustomObject]@{ total = 0; list = @([PSCustomObject]@{ id = 'a1' }) }) }) -TargetLabel 'x').Passed
+                $cNonZeroTotal = -not (Test-QaSmokeEmptySearchResponse -Response ([PSCustomObject]@{ StatusCode = 200; Json = ([PSCustomObject]@{ total = 1; list = @() }) }) -TargetLabel 'x').Passed
+                $cMissingList = -not (Test-QaSmokeEmptySearchResponse -Response ([PSCustomObject]@{ StatusCode = 200; Json = ([PSCustomObject]@{ total = 0 }) }) -TargetLabel 'x').Passed
+                $cBoolTotal = -not (Test-QaSmokeEmptySearchResponse -Response ([PSCustomObject]@{ StatusCode = 200; Json = ([PSCustomObject]@{ total = $false; list = @() }) }) -TargetLabel 'x').Passed
+                $cEmptyStrTotal = -not (Test-QaSmokeEmptySearchResponse -Response ([PSCustomObject]@{ StatusCode = 200; Json = ([PSCustomObject]@{ total = ''; list = @() }) }) -TargetLabel 'x').Passed
+                $cFloatTotal = -not (Test-QaSmokeEmptySearchResponse -Response ([PSCustomObject]@{ StatusCode = 200; Json = ([PSCustomObject]@{ total = 0.4; list = @() }) }) -TargetLabel 'x').Passed
+                $cStrList = -not (Test-QaSmokeEmptySearchResponse -Response ([PSCustomObject]@{ StatusCode = 200; Json = ([PSCustomObject]@{ total = 0; list = '' }) }) -TargetLabel 'x').Passed
+                $cStatus500 = -not (Test-QaSmokeEmptySearchResponse -Response ([PSCustomObject]@{ StatusCode = 500; Json = ([PSCustomObject]@{ total = 0; list = @() }) }) -TargetLabel 'x').Passed
+                return ($cZeroEmpty -and $cCountDis -and $cLieList -and $cNonZeroTotal -and $cMissingList -and $cBoolTotal -and $cEmptyStrTotal -and $cFloatTotal -and $cStrList -and $cStatus500)
+            }
+            $hsEmptyRtOk44 = [bool]$hsEval44
+        }
+        $hsSmokeCalls44 = @($hsAst44.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-QaSmokeCheck' }, $true) | ForEach-Object { $_.Extent.Text })
+        $hsS3dPersists44 = @($hsSmokeCalls44 | Where-Object { $_ -match "-Id\s+'S3d'" -and $_ -match 'Invoke-QaApiRequest' -and $_ -match '/api/v1/Role/\$roleId' -and $_ -match 'deleted' }).Count -ge 1
+        $hsS4aUsesHelper44 = @($hsSmokeCalls44 | Where-Object { $_ -match "-Id\s+'S4a-verify'" -and $_ -match 'Test-QaSmokeEmptySearchResponse' }).Count -ge 1
+        $hsS2fDenied44 = @($hsSmokeCalls44 | Where-Object { $_ -match "-Id\s+'S2f'" -and $_ -match 'Test-QaSmokeDeniedResponse' }).Count -ge 1
+        $hsS2gDenied44 = @($hsSmokeCalls44 | Where-Object { $_ -match "-Id\s+'S2g'" -and $_ -match 'Test-QaSmokeDeniedResponse' }).Count -ge 1
+        $f4HttpSmokeOk44 = $hsEmptyRtOk44 -and $hsS3dPersists44 -and $hsS4aUsesHelper44 -and $hsS2fDenied44 -and $hsS2gDenied44
+
+        $ok44 = $f1VcArtOk44 -and $f2PassLogOk44 -and $f3LiveReproOk44 -and $f4HttpSmokeOk44
+        Add-HarnessTestResult `
+            -Id 'T44-AUDIT-2037B' `
+            -Name 'AUDIT-2037B: verify-change artifact order/DB-dump/worker-logs, verify-repro/run-regression passing-log exclusion, run-live-repros SkipBuild hashes/artifacts & http-smoke S3d/S4a/S2f/S2g' `
+            -Passed $ok44 `
+            -Detail "f1VcArt=$f1VcArtOk44(ord=$vcBeforeReport44,dump=$vcHasDumpAndFiles44,dir=$vcHasArtifactDir44,cond=$vcCondFallback44,wlog=$vcWorkerLogsTracked44), f2PassLog=$f2PassLogOk44(vr=$vrNoUncondPassLog44,rr=$rrMarksPassWorkers44,rt=$passLogRtOk44), f3LiveRepro=$f3LiveReproOk44(hash=$rlrHashRtOk44,wired=$rlrPassesRepoRoot44,art=$rlrArtBeforeStop44), f4HttpSmoke=$f4HttpSmokeOk44(rt=$hsEmptyRtOk44,s3d=$hsS3dPersists44,s4a=$hsS4aUsesHelper44,s2f=$hsS2fDenied44,s2g=$hsS2gDenied44)"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t44Dir) { Remove-QaDirectorySafe -Path $t44Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T44-AUDIT-2037B' -Name 'AUDIT-2037B regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

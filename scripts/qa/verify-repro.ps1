@@ -938,7 +938,7 @@ try {
                 -JunitFiles @($allJunitFiles) `
                 -ConsoleLogPath $consoleLogPath `
                 -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
-                -ExtraLogDirs (@($reproSnapshotLogDirs) + @((Join-Path $buildTestDir 'data\logs'))) `
+                -ExtraLogDirs $(if ($reproSnapshotLogDirs.Count -gt 0) { @($reproSnapshotLogDirs) } else { @((Join-Path $buildTestDir 'data\logs')) }) `
                 -Toolchain $toolchain `
                 -DbHost $DbHost `
                 -DbPort $DbPort `
@@ -991,7 +991,7 @@ finally {
                 -JunitFiles @($allJunitFiles) `
                 -ConsoleLogPath $consoleLogPath `
                 -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
-                -ExtraLogDirs (@($reproSnapshotLogDirs) + @((Join-Path $buildTestDir 'data\logs'))) `
+                -ExtraLogDirs $(if ($reproSnapshotLogDirs.Count -gt 0) { @($reproSnapshotLogDirs) } else { @((Join-Path $buildTestDir 'data\logs')) }) `
                 -Toolchain $toolchain `
                 -DbHost $DbHost `
                 -DbPort $DbPort `

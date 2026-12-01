@@ -90,6 +90,52 @@ function Test-QaSmokeDeniedResponse {
     }
 }
 
+function Test-QaSmokeEmptySearchResponse {
+    param(
+        [Parameter(Mandatory = $true)]$Response,
+        [Parameter(Mandatory = $true)][string]$TargetLabel
+    )
+
+    if ([int]$Response.StatusCode -ne 200) {
+        return [PSCustomObject]@{
+            Passed = $false
+            Detail = "Expected 200, got $($Response.StatusCode)"
+        }
+    }
+    if ($null -eq $Response.Json) {
+        return [PSCustomObject]@{
+            Passed = $false
+            Detail = "Expected JSON object for '$TargetLabel', got null"
+        }
+    }
+
+    $listProp = $Response.Json.PSObject.Properties['list']
+    if ($null -eq $listProp -or $null -eq $listProp.Value -or ($listProp.Value -is [string]) -or ($listProp.Value -isnot [System.Collections.IEnumerable])) {
+        return [PSCustomObject]@{
+            Passed = $false
+            Detail = "Expected JSON array 'list' for '$TargetLabel'"
+        }
+    }
+    $listItems = @($listProp.Value)
+    $totalVal = Get-QaJsonProperty -Object $Response.Json -Name 'total'
+    $totalInt = $null
+    if ($null -ne $totalVal -and ($totalVal -is [int] -or $totalVal -is [long])) {
+        $totalInt = [int]$totalVal
+    }
+
+    # EspoCRM returns total=0 normally and total=-2 (TOTAL_HAS_NO_MORE) when countDisabled=true.
+    $ok = ($listItems.Count -eq 0) -and ($null -ne $totalInt) -and ($totalInt -in @(0, -2))
+    return [PSCustomObject]@{
+        Passed = $ok
+        Detail = if ($ok) {
+            "Verified 0 '$TargetLabel' records persisted in DB (list=0, total=$totalInt)"
+        }
+        else {
+            "Expected empty list and total in (0, -2) for '$TargetLabel', got list=$($listItems.Count), total=$totalVal"
+        }
+    }
+}
+
 function Write-QaSmokeLog {
     param(
         [Parameter(Mandatory = $true)][string]$Message,
@@ -1225,11 +1271,12 @@ try {
             -Headers $adminHeaders `
             -Assert {
                 param($r)
-                $ok = ($r.StatusCode -eq 404)
-                return [PSCustomObject]@{
-                    Passed = $ok
-                    Detail = if ($ok) { 'Repeat DELETE on soft-deleted Account returned 404' } else { "Expected 404, got $($r.StatusCode)" }
-                }
+                return Test-QaSmokeDeniedResponse `
+                    -Response $r `
+                    -ExpectedStatus 404 `
+                    -ForbiddenPatterns @('"name"\s*:', '"deleted"\s*:') `
+                    -ForbiddenLiterals @($smokeAcctName, $acctId) `
+                    -SuccessMessage 'Repeat DELETE on soft-deleted Account returned 404 (no record leakage)'
             }
     }
 
@@ -1244,11 +1291,11 @@ try {
         -Headers $adminHeaders `
         -Assert {
             param($r)
-            $ok = ($r.StatusCode -eq 404)
-            return [PSCustomObject]@{
-                Passed = $ok
-                Detail = if ($ok) { 'Non-existent Account GET returned 404' } else { "Expected 404, got $($r.StatusCode)" }
-            }
+            return Test-QaSmokeDeniedResponse `
+                -Response $r `
+                -ExpectedStatus 404 `
+                -ForbiddenPatterns @('"id"\s*:', '"name"\s*:') `
+                -SuccessMessage 'Non-existent Account GET returned 404 (no record leakage)'
         }
 
     # =========================================================================
@@ -1398,13 +1445,20 @@ try {
                         return [PSCustomObject]@{ Passed = $false; Detail = "Expected 409, got $($r.StatusCode): $(Get-QaSafeBodySnippet -Body $r.Body)" }
                     }
                     $hasReason = ($null -ne $r.Body) -and $r.Body.Contains('cannotRemoveUsedByUsers')
+                    if (-not $hasReason) {
+                        return [PSCustomObject]@{ Passed = $false; Detail = "Expected body to contain 'cannotRemoveUsedByUsers', got: $(Get-QaSafeBodySnippet -Body $r.Body)" }
+                    }
+                    $verifyRole = Invoke-QaApiRequest -Method 'GET' -Url "$effectiveBaseUrl/api/v1/Role/$roleId" -Headers $adminHeaders
+                    $roleStillAlive = ($verifyRole.StatusCode -eq 200) `
+                        -and ((Get-QaJsonProperty -Object $verifyRole.Json -Name 'id') -eq $roleId) `
+                        -and ((Get-QaJsonProperty -Object $verifyRole.Json -Name 'deleted') -ne $true)
                     return [PSCustomObject]@{
-                        Passed = $hasReason
-                        Detail = if ($hasReason) {
-                            'HTTP 409 with cannotRemoveUsedByUsers verified'
+                        Passed = $roleStillAlive
+                        Detail = if ($roleStillAlive) {
+                            'HTTP 409 with cannotRemoveUsedByUsers verified and Role confirmed active via follow-up GET'
                         }
                         else {
-                            "Expected body to contain 'cannotRemoveUsedByUsers', got: $(Get-QaSafeBodySnippet -Body $r.Body)"
+                            "HTTP 409 returned, but follow-up GET /api/v1/Role/$roleId failed persistence check (status=$($verifyRole.StatusCode), deleted=$(Get-QaJsonProperty -Object $verifyRole.Json -Name 'deleted'))"
                         }
                     }
                 }
@@ -1552,15 +1606,7 @@ try {
             -Headers $adminHeaders `
             -Assert {
                 param($r)
-                if ($r.StatusCode -ne 200) {
-                    return [PSCustomObject]@{ Passed = $false; Detail = "Expected 200, got $($r.StatusCode)" }
-                }
-                $totalVal = Get-QaJsonProperty -Object $r.Json -Name 'total'
-                $ok = ($null -ne $totalVal) -and ([int]$totalVal -eq 0)
-                return [PSCustomObject]@{
-                    Passed = $ok
-                    Detail = if ($ok) { "Verified 0 '$forbiddenAcctName' records persisted in DB" } else { "Expected total=0 for '$forbiddenAcctName', got total=$totalVal" }
-                }
+                return Test-QaSmokeEmptySearchResponse -Response $r -TargetLabel $forbiddenAcctName
             }
 
         $null = Invoke-QaSmokeCheck `
