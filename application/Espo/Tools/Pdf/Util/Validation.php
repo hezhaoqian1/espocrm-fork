@@ -91,7 +91,7 @@ class Validation
      */
     private function assertContent(string $content, ?string $previous): void
     {
-        $previousIds = CoreInlineAttachmentUtil::extractIds($previous ?? '');
+        $previousIds = InlineAttachmentUtil::extractIds($previous ?? '');
         $ids = CoreInlineAttachmentUtil::extractIds($content);
 
         foreach (array_diff($ids, $previousIds) as $id) {

@@ -31,8 +31,11 @@ namespace tests\integration\Espo\Tools\Pdf;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\UpdateParams;
 use Espo\Entities\Attachment;
 use Espo\Entities\Role;
 use Espo\Entities\Template;
@@ -185,6 +188,248 @@ class InlineAttachmentAclTest extends BaseTestCase
             $headerFooter,
             'Template image is not embedded in header.'
         );
+    }
+
+    public function testPromotingCommentOrSingleQuotedAttachmentIdInTemplateOrWysiwygIsBlocked(): void
+    {
+        $em = $this->getEntityManager();
+
+        $pdfEditor = $this->createUser('pdf_editor', [
+            Role::FIELD_DATA => [
+                KnowledgeBaseArticle::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                Template::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+        $otherUser = $this->createUser('pdf_secret_owner');
+
+        // 1. Private ROLE_ATTACHMENT image (e.g., another user's private avatar/file) and private ROLE_INLINE_ATTACHMENT.
+        $privateAvatar = $em->getRDBRepositoryByClass(Attachment::class)->getNew();
+        $privateAvatar
+            ->setName('secret-avatar.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setContents(base64_decode(self::OTHER_IMAGE))
+            ->setTargetField('avatar')
+            ->set('relatedType', User::ENTITY_TYPE)
+            ->set('relatedId', $otherUser->getId());
+        $em->saveEntity($privateAvatar, [SaveOption::CREATED_BY_ID => $otherUser->getId()]);
+        $privateAvatarId = $privateAvatar->getId();
+
+        $privateInlineId = $this->createAttachment($otherUser->getId(), self::TEMPLATE_IMAGE);
+        $existingAllowedInlineId = $this->createAttachment($otherUser->getId(), self::OWN_IMAGE);
+        $kbExistingInlineId = $this->createAttachment($otherUser->getId(), self::OWN_IMAGE);
+
+        // Own readable inline attachment with explicit lowercase ASCII letters in ID for canonical-ID test.
+        $ownCaseAttachment = $em->getRDBRepositoryByClass(Attachment::class)->getNew();
+        $ownCaseAttachment
+            ->set('id', 'a1b2c3d4e5f6a7b8c')
+            ->setName('own-case.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_INLINE_ATTACHMENT)
+            ->setContents(base64_decode(self::OWN_IMAGE))
+            ->setTargetField('body');
+        $em->saveEntity($ownCaseAttachment, [SaveOption::CREATED_BY_ID => $pdfEditor->getId()]);
+        $ownCaseId = $ownCaseAttachment->getId();
+        $this->assertNotSame(strtoupper($ownCaseId), $ownCaseId);
+
+        // Template initially contains:
+        // - valid existing double-quoted <img src="..."> (already rendered by HtmlComposer),
+        // - non-rendered HTML comment mentioning $privateAvatarId,
+        // - single-quoted src='...' mentioning $privateInlineId (NOT matched by Pdf\Util\RegExp::INLINE_ATTACHMENT).
+        $template = $em->createEntity(Template::ENTITY_TYPE, [
+            Field::NAME => 'Editable Template',
+            Template::FIELD_ENTITY_TYPE => KnowledgeBaseArticle::ENTITY_TYPE,
+            Template::FIELD_BODY =>
+                "<p>Intro</p>" .
+                "<img src=\"?entryPoint=attachment&amp;id=$existingAllowedInlineId\">" .
+                "<!-- ?entryPoint=attachment&id=$privateAvatarId -->" .
+                "<img src='?entryPoint=attachment&id=$privateInlineId'>",
+        ]);
+
+        // HTML KnowledgeBaseArticle (isHtml = true) initially has an existing rendered <img> plus a commented $privateInlineId.
+        $article = $em->createEntity(KnowledgeBaseArticle::ENTITY_TYPE, [
+            Field::NAME => 'Editable HTML KB',
+            Field::IS_HTML => true,
+            KnowledgeBaseArticle::FIELD_BODY =>
+                "<p>Note <img src=\"?entryPoint=attachment&amp;id=$kbExistingInlineId\"></p>" .
+                "<!-- ?entryPoint=attachment&id=$privateInlineId -->",
+        ]);
+
+        // Plain-text KnowledgeBaseArticle (isHtml = false) containing literal <img src="..."> markup
+        // that must NOT be exempted when toggling isHtml false -> true.
+        $plainArticle = $em->createEntity(KnowledgeBaseArticle::ENTITY_TYPE, [
+            Field::NAME => 'Editable Plain KB',
+            Field::IS_HTML => false,
+            KnowledgeBaseArticle::FIELD_BODY => "<img src=\"?entryPoint=attachment&id=$privateInlineId\">",
+        ]);
+
+        // Detach related link so pdf_editor has NO direct read access to these attachments (matching testTemplateImageEmbeddedWithoutAccess).
+        foreach ([$privateInlineId, $existingAllowedInlineId, $kbExistingInlineId] as $detachId) {
+            $att = $em->getRDBRepositoryByClass(Attachment::class)->getById($detachId);
+            $this->assertNotNull($att);
+            $att->setRelated(null);
+            $em->saveEntity($att);
+        }
+
+        $this->authenticate('pdf_editor');
+
+        $acl = $this->getContainer()->getByClass(Acl::class);
+        $privateAvatarCheck = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($privateAvatarId);
+        $privateInlineCheck = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($privateInlineId);
+        $existingAllowedCheck = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($existingAllowedInlineId);
+        $kbExistingCheck = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($kbExistingInlineId);
+        $ownCaseCheck = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($ownCaseId);
+        $this->assertNotNull($privateAvatarCheck);
+        $this->assertNotNull($privateInlineCheck);
+        $this->assertNotNull($existingAllowedCheck);
+        $this->assertNotNull($kbExistingCheck);
+        $this->assertNotNull($ownCaseCheck);
+        $this->assertFalse($acl->checkEntityRead($privateAvatarCheck));
+        $this->assertFalse($acl->checkEntityRead($privateInlineCheck));
+        $this->assertFalse($acl->checkEntityRead($existingAllowedCheck));
+        $this->assertFalse($acl->checkEntityRead($kbExistingCheck));
+        $this->assertTrue($acl->checkEntityRead($ownCaseCheck));
+
+        $templateService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Template::class);
+
+        // 1a. Promoting HTML-commented private ROLE_ATTACHMENT ID to <img src="..."> MUST be blocked.
+        $commentPromotionBlocked = false;
+        try {
+            $templateService->update(
+                $template->getId(),
+                (object) [
+                    Template::FIELD_BODY =>
+                        "<img src=\"?entryPoint=attachment&amp;id=$existingAllowedInlineId\">" .
+                        "<img src=\"?entryPoint=attachment&id=$privateAvatarId\">",
+                ],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $commentPromotionBlocked = true;
+        }
+        $this->assertTrue(
+            $commentPromotionBlocked,
+            'AUDIT-F1: Promoting non-src HTML comment attachment ID into Template <img src="..."> must throw Forbidden.'
+        );
+
+        // 1b. Promoting single-quoted private ROLE_INLINE_ATTACHMENT ID to double-quoted <img src="..."> MUST be blocked.
+        $singleQuotePromotionBlocked = false;
+        try {
+            $templateService->update(
+                $template->getId(),
+                (object) [
+                    Template::FIELD_BODY =>
+                        "<img src=\"?entryPoint=attachment&amp;id=$existingAllowedInlineId\">" .
+                        "<img src=\"?entryPoint=attachment&id=$privateInlineId\">",
+                ],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $singleQuotePromotionBlocked = true;
+        }
+        $this->assertTrue(
+            $singleQuotePromotionBlocked,
+            'AUDIT-F1: Promoting single-quoted attachment ID into Template double-quoted <img src="..."> must throw Forbidden.'
+        );
+
+        // 1c. Positive control: editing unrelated text while preserving the already-rendered double-quoted <img> MUST succeed.
+        $updatedTemplate = $templateService->update(
+            $template->getId(),
+            (object) [
+                Template::FIELD_BODY =>
+                    "<p>Updated text</p><img src=\"?entryPoint=attachment&amp;id=$existingAllowedInlineId\">",
+            ],
+            UpdateParams::create()
+        )->getEntity();
+        $this->assertStringContainsString('Updated text', (string) $updatedTemplate->get(Template::FIELD_BODY));
+
+        // 2a. WysiwygCheck (isHtml = true): promoting a commented attachment ID into <img src="..."> MUST throw Forbidden
+        //     (uniquely exercises extractAttributeIds() on an already-HTML record).
+        $kbService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(KnowledgeBaseArticle::class);
+
+        $wysiwygPromotionBlocked = false;
+        try {
+            $kbService->update(
+                $article->getId(),
+                (object) [
+                    KnowledgeBaseArticle::FIELD_BODY =>
+                        "<p><img src=\"?entryPoint=attachment&amp;id=$kbExistingInlineId\">" .
+                        "<img src=\"?entryPoint=attachment&id=$privateInlineId\"></p>",
+                ],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $wysiwygPromotionBlocked = true;
+        }
+        $this->assertTrue(
+            $wysiwygPromotionBlocked,
+            'AUDIT-F1: Promoting commented attachment ID into HTML WYSIWYG <img src="..."> must throw Forbidden.'
+        );
+
+        // 2b. WysiwygCheck (isHtml = false -> true): switching a plain-text record containing literal <img src="...">
+        //     to HTML without editing body MUST throw Forbidden (uniquely exercises the hasPlain && !getFetched(isHtml) guard).
+        $plainToHtmlBlocked = false;
+        try {
+            $kbService->update(
+                $plainArticle->getId(),
+                (object) [
+                    Field::IS_HTML => true,
+                ],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $plainToHtmlBlocked = true;
+        }
+        $this->assertTrue(
+            $plainToHtmlBlocked,
+            'AUDIT-F1: Toggling isHtml false -> true on plain-text KB referencing inaccessible attachment must throw Forbidden.'
+        );
+
+        // 2c. WysiwygCheck canonical ID check: non-canonical uppercase variant of an otherwise-readable
+        //     inline attachment MUST throw Forbidden (uniquely exercises $attachment->getId() !== $id).
+        $upperCaseId = strtoupper($ownCaseId);
+        $nonCanonicalBlocked = false;
+        try {
+            $kbService->update(
+                $article->getId(),
+                (object) [
+                    KnowledgeBaseArticle::FIELD_BODY =>
+                        "<p><img src=\"?entryPoint=attachment&amp;id=$kbExistingInlineId\">" .
+                        "<img src=\"?entryPoint=attachment&id=$upperCaseId\"></p>",
+                ],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $nonCanonicalBlocked = true;
+        }
+        $this->assertTrue(
+            $nonCanonicalBlocked,
+            'AUDIT-F1: Non-canonical case variant of readable inline attachment ID in WysiwygCheck must throw Forbidden.'
+        );
+
+        // 2d. Positive BC control: editing unrelated text on HTML KB preserving existing <img> + adding own canonical ID succeeds.
+        $updatedKb = $kbService->update(
+            $article->getId(),
+            (object) [
+                KnowledgeBaseArticle::FIELD_BODY =>
+                    "<p>Updated KB <img src=\"?entryPoint=attachment&amp;id=$kbExistingInlineId\">" .
+                    "<img src=\"?entryPoint=attachment&id=$ownCaseId\"></p>",
+            ],
+            UpdateParams::create()
+        )->getEntity();
+        $this->assertStringContainsString('Updated KB', (string) $updatedKb->get(KnowledgeBaseArticle::FIELD_BODY));
     }
 
     private function createAttachment(string $createdById, string $base64Contents): string
