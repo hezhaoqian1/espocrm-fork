@@ -445,7 +445,7 @@ class Service implements InjectableFactoryAware
         }
 
         if ($relatedType) {
-            if (!$aclManager->checkScope($user, $relatedType)) {
+            if (!$aclManager->tryCheck($user, $relatedType, Table::ACTION_READ)) {
                 return false;
             }
 
@@ -459,7 +459,7 @@ class Service implements InjectableFactoryAware
         }
 
         if ($parentType) {
-            if (!$aclManager->checkScope($user, $parentType)) {
+            if (!$aclManager->tryCheck($user, $parentType, Table::ACTION_READ)) {
                 return false;
             }
 

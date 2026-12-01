@@ -113,7 +113,7 @@ class Service
             ->getRDBRepositoryByClass(TemplateEntity::class)
             ->getById($templateId);
 
-        if (!$template) {
+        if (!$template || $template->getId() !== $templateId) {
             throw new NotFound("Template not found.");
         }
 
