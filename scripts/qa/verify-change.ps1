@@ -105,7 +105,9 @@ $knownLiveBugIds = @(
     'BUG-47-note-export-list-and-portal-acl-bypass',
     'BUG-48-email-attachment-mutation-and-link-acl-bypass',
     'BUG-49-external-account-integration-acl-and-token-theft',
-    'BUG-50-dashboard-template-scoped-admin-acl-bypass'
+    'BUG-50-dashboard-template-scoped-admin-acl-bypass',
+    'BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow',
+    'BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass'
 )
 $explicitLiveBugIds = [System.Collections.Generic.List[string]]::new()
 $seenLiveBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -1064,6 +1066,12 @@ function Resolve-VcImpactMapping {
         }
         if ($norm -match '(Controllers|Services|Repositories|Entities)/DashboardTemplate\.php$|Tools/Dashboard/Service\.php$|Classes/Acl/DashboardTemplate/AccessChecker\.php$|Resources/metadata/(scopes|aclDefs|recordDefs|entityDefs)/DashboardTemplate\.json$|Core/Acl/Table/DefaultTable\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-50-dashboard-template-scoped-admin-acl-bypass')
+        }
+        if ($norm -match 'Tools/Attachment/UploadUrlService\.php$|Tools/Pdf/Dompdf/ImageSourceProvider\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow')
+        }
+        if ($norm -match 'Tools/DataPrivacy/Erasor\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass')
         }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php

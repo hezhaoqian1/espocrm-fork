@@ -57,6 +57,7 @@ use Espo\Core\Authentication\HeaderKey;
 use Espo\Core\Authentication\TwoFactor\Email\EmailLogin;
 use Espo\Core\Authentication\TwoFactor\Email\Util as TwoFactorEmailUtil;
 use Espo\Core\Binding\Binder;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Binding\BindingProcessor;
 use Espo\Core\Console\Command\Params as ConsoleCommandParams;
 use Espo\Core\Console\Commands\AclCheck;
@@ -66,12 +67,16 @@ use Espo\Core\DataManager;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Error as EspoError;
+use Espo\Core\Exceptions\ErrorSilent as EspoErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\Date;
 use Espo\Core\Field\DateTime;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\FileStorage\Storages\EspoUploadDir;
+use Espo\Core\HttpClient\Client as HttpClientInstance;
+use Espo\Core\HttpClient\ClientFactory as HttpClientFactory;
+use Espo\Core\HttpClient\Options as HttpClientOptions;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\Job\Status as JobStatus;
 use Espo\Core\Job\JobRunner;
@@ -112,6 +117,8 @@ use Espo\Core\Utils\Event\EventDispatcher;
 use Espo\Core\Utils\Log;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\PasswordHash;
+use Espo\Core\Utils\Security\HostCheck;
+use Espo\Core\Utils\Security\UrlCheck;
 use Espo\Core\Webhook\Queue as WebhookQueue;
 use Espo\Core\Webhook\Sender as WebhookSender;
 use Espo\Core\WebSocket\Sender as WebSocketSender;
@@ -195,7 +202,10 @@ use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\Repositories\UserData as UserDataRepository;
 use Espo\Services\Integration as IntegrationService;
 use Espo\Services\User as UserService;
+use Espo\Tools\Attachment\FieldData as AttachmentFieldData;
+use Espo\Tools\Attachment\Service as AttachmentToolService;
 use Espo\Tools\Attachment\UploadService as AttachmentUploadService;
+use Espo\Tools\Attachment\UploadUrlService;
 use Espo\Tools\Currency\Conversion\EntityConverter;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use Espo\Tools\Currency\Events\CurrencyRateUpdate;
@@ -230,6 +240,7 @@ use Espo\Tools\OAuthServer\Entities\RefreshToken as OAuthRefreshToken;
 use Espo\Tools\OAuthServer\EntryPoints\Authorize as OAuthAuthorizeEntryPoint;
 use Espo\Tools\OAuthServer\EntryPoints\AuthorizeComplete as OAuthAuthorizeCompleteEntryPoint;
 use Espo\Tools\OAuthServer\EntryPoints\Token as OAuthTokenEntryPoint;
+use Espo\Tools\Pdf\Dompdf\ImageSourceProvider as DompdfImageSourceProvider;
 use Espo\Tools\Pipeline\PipelineDataProvider;
 use Espo\Tools\Stream\GlobalRecordService as GlobalStreamRecordService;
 use Espo\Tools\Stream\Jobs\ControlFollowers;
@@ -246,9 +257,12 @@ use Espo\Tools\WorkingTime\Calendar\WorkingWeekday;
 use Espo\Tools\WorkingTime\CalendarFactory;
 use Espo\Tools\WorkingTime\Extractor;
 use Espo\Tools\WorkingTime\Util\CalendarUtil;
+use GuzzleHttp\Psr7\Response as GuzzlePsr7Response;
 use Monolog\Handler\AbstractProcessingHandler;
 use Monolog\Level;
 use Monolog\LogRecord;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 use Slim\Psr7\Factory\ServerRequestFactory;
 use Slim\Psr7\Response;
 use Symfony\Component\Mailer\Envelope;
@@ -321,6 +335,8 @@ const BUG_47_ID = 'BUG-47-note-export-list-and-portal-acl-bypass';
 const BUG_48_ID = 'BUG-48-email-attachment-mutation-and-link-acl-bypass';
 const BUG_49_ID = 'BUG-49-external-account-integration-acl-and-token-theft';
 const BUG_50_ID = 'BUG-50-dashboard-template-scoped-admin-acl-bypass';
+const BUG_51_ID = 'BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow';
+const BUG_52_ID = 'BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass';
 
 const ALL_BUG_IDS = [
     BUG_01_ID,
@@ -373,6 +389,8 @@ const ALL_BUG_IDS = [
     BUG_48_ID,
     BUG_49_ID,
     BUG_50_ID,
+    BUG_51_ID,
+    BUG_52_ID,
 ];
 
 const BUG_SOURCE_FILES = [
@@ -513,6 +531,9 @@ const BUG_SOURCE_FILES = [
         . 'application/Espo/Tools/Dashboard/Service.php:42-128; '
         . 'application/Espo/Resources/metadata/scopes/DashboardTemplate.json:1-5; '
         . 'application/Espo/Core/Acl/Table/DefaultTable.php:222-230,291-317,701-742',
+    BUG_51_ID => 'application/Espo/Tools/Attachment/UploadUrlService.php:70-165; '
+        . 'application/Espo/Tools/Pdf/Dompdf/ImageSourceProvider.php:59-88',
+    BUG_52_ID => 'application/Espo/Tools/DataPrivacy/Erasor.php:78-115,177-186',
 ];
 
 /**
@@ -19474,6 +19495,736 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
     ];
 }
 
+/**
+ * BUG-51:
+ *   `Tools\Attachment\UploadUrlService::uploadImage()` persists the raw URL string as `attachment.name`,
+ *   compares `Content-Type` case-sensitively against `app.image.allowedFileTypeList`, omits
+ *   `Checker::checkTypeImage()` on uploaded bytes, and never sanitizes or truncates filenames to `<= 255` bytes:
+ *   - V1 (query-string CDN URL `pic.png?w=400&sig=abc`): raw URL breaks `pathinfo(..., PATHINFO_EXTENSION)`,
+ *     causing `Dompdf\ImageSourceProvider::get()` to silently drop the image (`null`) and `Service::copy()`
+ *     into `FieldType::IMAGE` to fail `checkTypeImage()`.
+ *   - V2 (extensionless CDN URL `/avatar/42`): missing extension causes `Dompdf\ImageSourceProvider::get()`
+ *     and `Service::copy()` into `FieldType::IMAGE` to fail.
+ *   - V3 (CDN transcoded uppercase MIME `IMAGE/PNG; charset=binary` on `photo.jpg?format=png`):
+ *     case-sensitive allowlist check throws `ErrorSilent("Bad image data.")` and fails to replace `.jpg` with `.png`.
+ *   - V4 (long >255-byte presigned URL): raw URL exceeds `attachment.name VARCHAR(255)` causing DB failure
+ *     or broken truncation.
+ *   - V5 (spoofed HTML payload served with `Content-Type: image/png`): accepted and persisted into MariaDB
+ *     because `Checker::checkTypeImage()` is never invoked on `uploadImage()`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+    string $adminUser,
+    string $adminPassword,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_51_ID];
+    $validPngBytes = base64_decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+        true,
+    );
+    if (!is_string($validPngBytes) || $validPngBytes === '') {
+        throw new RuntimeException('BUG-51 setup failed: could not decode 1x1 PNG fixture.');
+    }
+    $expectedDataUri = 'data:image/png;base64,' . base64_encode($validPngBytes);
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+    $adminApp = reproBootAuthenticatedApp($applicationParams, $adminUser, $adminPassword);
+    $adminInjectableFactory = $adminApp->getInjectableFactory();
+    /** @var FileStorageManager $fileStorageManager */
+    $fileStorageManager = $adminApp->getContainer()->get('fileStorageManager');
+    /** @var HostCheck $realHostCheck */
+    $realHostCheck = $adminInjectableFactory->create(HostCheck::class);
+
+    $uploadDir = 'data/upload';
+    /** @var array<string, true> $uploadFilesBefore */
+    $uploadFilesBefore = [];
+    if (is_dir($uploadDir)) {
+        $entries = scandir($uploadDir);
+        if (is_array($entries)) {
+            foreach ($entries as $entry) {
+                if ($entry !== '.' && $entry !== '..') {
+                    $uploadFilesBefore[$entry] = true;
+                }
+            }
+        }
+    }
+
+    /** @var list<string> $createdAttachmentIds */
+    $createdAttachmentIds = [];
+    $httpRequestCount = 0;
+
+    /**
+     * Builds real UploadUrlService with ONLY the external HTTP transport boundary stubbed
+     * (UrlCheck allowlists cdn.example.test and delegates all other hosts to real HostCheck).
+     *
+     * @param array<string, array{contentType: string, body: string}> $routeTable
+     */
+    $buildUploadUrlService = static function (array $routeTable) use (
+        $adminInjectableFactory,
+        $realHostCheck,
+        &$httpRequestCount,
+    ): UploadUrlService {
+        $urlCheck = new class ($realHostCheck) extends UrlCheck {
+            public function isUrlAndNotInternal(string $url): bool
+            {
+                if (str_starts_with($url, 'https://cdn.example.test/')) {
+                    return true;
+                }
+
+                return parent::isUrlAndNotInternal($url);
+            }
+        };
+
+        $httpClientFactory = new class ($adminInjectableFactory, $urlCheck, $routeTable, $httpRequestCount) extends HttpClientFactory {
+            /**
+             * @param array<string, array{contentType: string, body: string}> $routeTable
+             */
+            public function __construct(
+                \Espo\Core\InjectableFactory $injectableFactory,
+                private UrlCheck $boundUrlCheck,
+                private array $routeTable,
+                private int &$requestCount,
+            ) {
+                parent::__construct($injectableFactory);
+            }
+
+            public function create(HttpClientOptions $options): HttpClientInstance
+            {
+                return new class ($options, $this->boundUrlCheck, $this->routeTable, $this->requestCount) extends HttpClientInstance {
+                    /**
+                     * @param array<string, array{contentType: string, body: string}> $routeTable
+                     */
+                    public function __construct(
+                        HttpClientOptions $options,
+                        UrlCheck $urlCheck,
+                        private array $routeTable,
+                        private int &$requestCount,
+                    ) {
+                        parent::__construct($options, $urlCheck);
+                    }
+
+                    public function send(RequestInterface $request): ResponseInterface
+                    {
+                        $this->requestCount++;
+                        $uri = (string) $request->getUri();
+
+                        if (!isset($this->routeTable[$uri])) {
+                            return new GuzzlePsr7Response(404, ['Content-Type' => 'text/plain'], 'not found');
+                        }
+
+                        $entry = $this->routeTable[$uri];
+
+                        return new GuzzlePsr7Response(
+                            200,
+                            ['Content-Type' => $entry['contentType']],
+                            $entry['body'],
+                        );
+                    }
+                };
+            }
+        };
+
+        $binding = BindingContainerBuilder::create()
+            ->bindInstance(UrlCheck::class, $urlCheck)
+            ->bindInstance(HttpClientFactory::class, $httpClientFactory)
+            ->build();
+
+        return $adminInjectableFactory->createWithBinding(UploadUrlService::class, $binding);
+    };
+
+    $cleanUrl = 'https://cdn.example.test/clean-avatar.png';
+    $v1QueryUrl = 'https://cdn.example.test/avatars/pic.png?w=400&sig=abc';
+    $v2ExtlessUrl = 'https://cdn.example.test/avatar/42';
+    $v3CdnTranscodeUrl = 'https://cdn.example.test/photo.jpg?format=png';
+    $v4LongPresignedUrl = 'https://cdn.example.test/assets/' . str_repeat('a', 260) . '.png?X-Amz-Signature=' . str_repeat('f', 64);
+    $v5SpoofedHtmlUrl = 'https://cdn.example.test/spoofed.png';
+
+    $routeTable = [
+        $cleanUrl => ['contentType' => 'image/png', 'body' => $validPngBytes],
+        $v1QueryUrl => ['contentType' => 'image/png', 'body' => $validPngBytes],
+        $v2ExtlessUrl => ['contentType' => 'image/png', 'body' => $validPngBytes],
+        $v3CdnTranscodeUrl => ['contentType' => 'IMAGE/PNG; charset=binary', 'body' => $validPngBytes],
+        $v4LongPresignedUrl => ['contentType' => 'image/png', 'body' => $validPngBytes],
+        $v5SpoofedHtmlUrl => ['contentType' => 'image/png', 'body' => '<html><script>alert(1)</script></html>'],
+    ];
+
+    $avatarFieldData = new AttachmentFieldData('avatar', null, User::ENTITY_TYPE);
+
+    try {
+        $uploadUrlService = $buildUploadUrlService($routeTable);
+        /** @var AttachmentToolService $copyService */
+        $copyService = $adminInjectableFactory->create(AttachmentToolService::class);
+        /** @var DompdfImageSourceProvider $imageSourceProvider */
+        $imageSourceProvider = $adminInjectableFactory->create(DompdfImageSourceProvider::class);
+
+        // Positive control P0: clean external .png URL succeeds end-to-end (DB + copy() + Dompdf).
+        $p0Ok = false;
+        $p0Error = null;
+        try {
+            $p0Att = $uploadUrlService->uploadImage($cleanUrl, $avatarFieldData);
+            $createdAttachmentIds[] = $p0Att->getId();
+            $p0Copied = $copyService->copy($p0Att->getId(), $avatarFieldData);
+            $createdAttachmentIds[] = $p0Copied->getId();
+            $p0Dompdf = $imageSourceProvider->get($p0Att->getId(), true);
+            $p0Bytes = $fileStorageManager->getContents($p0Copied);
+            $p0Ok = $p0Dompdf === $expectedDataUri
+                && $p0Bytes === $validPngBytes
+                && $p0Att->getType() === 'image/png';
+        } catch (Throwable $e) {
+            $p0Error = $e::class . ': ' . $e->getMessage();
+        }
+
+        // Control P0_ssrf: internal loopback URL MUST be rejected before any HTTP call.
+        $reqCountBeforeSsrf = $httpRequestCount;
+        $attCountBeforeSsrf = $em->getRDBRepositoryByClass(Attachment::class)->count();
+        $p0SsrfBlocked = false;
+        try {
+            $ssrfAtt = $uploadUrlService->uploadImage('http://127.0.0.1/internal.png', $avatarFieldData);
+            $createdAttachmentIds[] = $ssrfAtt->getId();
+        } catch (Forbidden) {
+            $p0SsrfBlocked = true;
+        }
+        $p0SsrfOk = $p0SsrfBlocked
+            && $httpRequestCount === $reqCountBeforeSsrf
+            && $em->getRDBRepositoryByClass(Attachment::class)->count() === $attCountBeforeSsrf;
+
+        // Control P0_fieldAcl: non-image field (Task.description) MUST be rejected before any HTTP call.
+        $reqCountBeforeField = $httpRequestCount;
+        $attCountBeforeField = $em->getRDBRepositoryByClass(Attachment::class)->count();
+        $p0FieldBlocked = false;
+        try {
+            $badFieldAtt = $uploadUrlService->uploadImage(
+                $cleanUrl,
+                new AttachmentFieldData('description', Task::ENTITY_TYPE, null),
+            );
+            $createdAttachmentIds[] = $badFieldAtt->getId();
+        } catch (Forbidden) {
+            $p0FieldBlocked = true;
+        }
+        $p0FieldOk = $p0FieldBlocked
+            && $httpRequestCount === $reqCountBeforeField
+            && $em->getRDBRepositoryByClass(Attachment::class)->count() === $attCountBeforeField;
+
+        /**
+         * Probes one valid-PNG URL vector end-to-end: uploadImage() -> persisted name/type -> copy() -> Dompdf.
+         *
+         * @param non-empty-string $url
+         * @return array{
+         *   ok: bool,
+         *   uploadError: ?string,
+         *   threwErrorSilent: bool,
+         *   persistedName: ?string,
+         *   persistedType: ?string,
+         *   nameNormalized: bool,
+         *   copyOk: bool,
+         *   copyError: ?string,
+         *   dompdfOk: bool
+         * }
+         */
+        $probeValidPngUrl = static function (string $url) use (
+            $uploadUrlService,
+            $avatarFieldData,
+            $copyService,
+            $imageSourceProvider,
+            $fileStorageManager,
+            $em,
+            $validPngBytes,
+            $expectedDataUri,
+            &$createdAttachmentIds,
+        ): array {
+            $uploadError = null;
+            $threwErrorSilent = false;
+            $persistedName = null;
+            $persistedType = null;
+            $nameNormalized = false;
+            $copyOk = false;
+            $copyError = null;
+            $dompdfOk = false;
+
+            if ($url === '') {
+                throw new RuntimeException('BUG-51 probe URL must be non-empty.');
+            }
+
+            try {
+                $uploaded = $uploadUrlService->uploadImage($url, $avatarFieldData);
+                $createdAttachmentIds[] = $uploaded->getId();
+            } catch (Throwable $e) {
+                return [
+                    'ok' => false,
+                    'uploadError' => $e::class . ': ' . $e->getMessage(),
+                    'threwErrorSilent' => $e instanceof EspoErrorSilent,
+                    'persistedName' => null,
+                    'persistedType' => null,
+                    'nameNormalized' => false,
+                    'copyOk' => false,
+                    'copyError' => null,
+                    'dompdfOk' => false,
+                ];
+            }
+
+            $reloaded = $em->getRDBRepositoryByClass(Attachment::class)->getById($uploaded->getId());
+            if ($reloaded instanceof Attachment) {
+                $persistedName = $reloaded->getName();
+                $persistedType = $reloaded->getType();
+            }
+
+            $nameStr = is_string($persistedName) ? $persistedName : '';
+            $nameNormalized = $nameStr !== ''
+                && strlen($nameStr) <= 255
+                && !str_contains($nameStr, '?')
+                && !str_contains($nameStr, '://')
+                && str_ends_with(strtolower($nameStr), '.png')
+                && $persistedType === 'image/png';
+
+            try {
+                $copied = $copyService->copy($uploaded->getId(), $avatarFieldData);
+                $createdAttachmentIds[] = $copied->getId();
+                $copiedBytes = $fileStorageManager->getContents($copied);
+                $copyOk = $copied->getType() === 'image/png' && $copiedBytes === $validPngBytes;
+            } catch (Throwable $e) {
+                $copyError = $e::class . ': ' . $e->getMessage();
+            }
+
+            $dompdfUri = $imageSourceProvider->get($uploaded->getId(), true);
+            $dompdfOk = $dompdfUri === $expectedDataUri;
+
+            return [
+                'ok' => $nameNormalized && $copyOk && $dompdfOk,
+                'uploadError' => $uploadError,
+                'threwErrorSilent' => $threwErrorSilent,
+                'persistedName' => $persistedName,
+                'persistedType' => $persistedType,
+                'nameNormalized' => $nameNormalized,
+                'copyOk' => $copyOk,
+                'copyError' => $copyError,
+                'dompdfOk' => $dompdfOk,
+            ];
+        };
+
+        $v1Query = $probeValidPngUrl($v1QueryUrl);
+        $v2Extless = $probeValidPngUrl($v2ExtlessUrl);
+        $v3CdnTranscode = $probeValidPngUrl($v3CdnTranscodeUrl);
+        $v4LongPresigned = $probeValidPngUrl($v4LongPresignedUrl);
+
+        // V5: Spoofed HTML body served as image/png MUST be rejected with Forbidden and persist 0 rows.
+        $attCountBeforeSpoof = $em->getRDBRepositoryByClass(Attachment::class)->count();
+        $v5RejectedForbidden = false;
+        $v5Error = null;
+        try {
+            $spoofAtt = $uploadUrlService->uploadImage($v5SpoofedHtmlUrl, $avatarFieldData);
+            $createdAttachmentIds[] = $spoofAtt->getId();
+        } catch (Forbidden) {
+            $v5RejectedForbidden = true;
+        } catch (Throwable $e) {
+            $v5Error = $e::class . ': ' . $e->getMessage();
+        }
+        $v5PersistedRows = $em->getRDBRepositoryByClass(Attachment::class)->count() - $attCountBeforeSpoof;
+        $v5BlockedCleanly = $v5RejectedForbidden && $v5PersistedRows === 0;
+
+        // V6: Persisted spoofed HTML bytes disguised as .png (e.g. uploaded via attachmentMultiple or
+        // unfixed UploadUrlService): Dompdf\ImageSourceProvider::get() loads Attachment without in-memory
+        // contents so 10.1.4 skips finfo sniffing and returns data:image/png;base64,<HTML>.
+        $v6SpoofDompdfAtt = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('bug51-spoofed-dompdf.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setTargetField('avatar')
+            ->set('relatedType', User::ENTITY_TYPE)
+            ->setContents('<html><script>alert(1)</script></html>');
+        $em->saveEntity($v6SpoofDompdfAtt);
+        $createdAttachmentIds[] = $v6SpoofDompdfAtt->getId();
+        $v6DompdfUri = $imageSourceProvider->get($v6SpoofDompdfAtt->getId(), false);
+        $v6DompdfBlockedSpoof = $v6DompdfUri === null;
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $createdAttachmentIds): void {
+                foreach ($createdAttachmentIds as $attId) {
+                    $att = $em->getEntityById(Attachment::ENTITY_TYPE, $attId);
+                    if ($att !== null) {
+                        $em->removeEntity($att);
+                    }
+                }
+            },
+            static function () use ($uploadDir, $uploadFilesBefore): void {
+                if (!is_dir($uploadDir)) {
+                    return;
+                }
+                $entries = scandir($uploadDir);
+                if (!is_array($entries)) {
+                    return;
+                }
+                foreach ($entries as $entry) {
+                    if ($entry === '.' || $entry === '..' || isset($uploadFilesBefore[$entry])) {
+                        continue;
+                    }
+                    $fullPath = $uploadDir . '/' . $entry;
+                    if (is_file($fullPath)) {
+                        @unlink($fullPath);
+                    }
+                }
+            },
+        );
+    }
+
+    $controlsOk = $p0Ok && $p0SsrfOk && $p0FieldOk;
+    $anyVectorReproduced = !$v1Query['ok']
+        || !$v2Extless['ok']
+        || !$v3CdnTranscode['ok']
+        || !$v4LongPresigned['ok']
+        || !$v5BlockedCleanly
+        || !$v6DompdfBlockedSpoof;
+
+    if (!$controlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyVectorReproduced) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_51_ID,
+        'status' => $status,
+        'expected' => 'Clean URL control succeeds (DB + copy() + Dompdf), SSRF loopback URL and non-image Task.description '
+            . 'are blocked with Forbidden before HTTP; query-string (V1), extensionless (V2), CDN transcoded uppercase MIME (V3), '
+            . 'and >255-byte presigned CDN URLs (V4) all persist normalized <=255-byte .png filenames so Attachment\Service::copy() '
+            . 'and Dompdf\ImageSourceProvider::get() succeed; spoofed HTML payload served as image/png (V5) is rejected with Forbidden '
+            . 'and 0 persisted rows; persisted spoofed HTML bytes disguised as .png (V6) return null from Dompdf\ImageSourceProvider::get().',
+        'actual' => sprintf(
+            'ctrls(clean=%s%s, ssrf=%s, fieldAcl=%s); V1_query=%s(norm=%s,copy=%s,pdf=%s); '
+            . 'V2_extless=%s(norm=%s,copy=%s,pdf=%s); V3_cdnMime=%s(errSilent=%s,norm=%s,pdf=%s); '
+            . 'V4_long255=%s(upErr=%s,norm=%s,pdf=%s); V5_spoofHtml=%s(forb=%s,rows=%d); V6_dompdfSpoof=%s.',
+            $p0Ok ? 'YES' : 'NO',
+            $p0Error !== null ? "({$p0Error})" : '',
+            $p0SsrfOk ? 'YES' : 'NO',
+            $p0FieldOk ? 'YES' : 'NO',
+            $v1Query['ok'] ? 'OK' : 'FAIL',
+            $v1Query['nameNormalized'] ? 'Y' : 'N',
+            $v1Query['copyOk'] ? 'Y' : 'N',
+            $v1Query['dompdfOk'] ? 'Y' : 'N',
+            $v2Extless['ok'] ? 'OK' : 'FAIL',
+            $v2Extless['nameNormalized'] ? 'Y' : 'N',
+            $v2Extless['copyOk'] ? 'Y' : 'N',
+            $v2Extless['dompdfOk'] ? 'Y' : 'N',
+            $v3CdnTranscode['ok'] ? 'OK' : 'FAIL',
+            $v3CdnTranscode['threwErrorSilent'] ? 'Y' : 'N',
+            $v3CdnTranscode['nameNormalized'] ? 'Y' : 'N',
+            $v3CdnTranscode['dompdfOk'] ? 'Y' : 'N',
+            $v4LongPresigned['ok'] ? 'OK' : 'FAIL',
+            $v4LongPresigned['uploadError'] !== null ? 'Y' : 'N',
+            $v4LongPresigned['nameNormalized'] ? 'Y' : 'N',
+            $v4LongPresigned['dompdfOk'] ? 'Y' : 'N',
+            $v5BlockedCleanly ? 'BLOCKED' : 'REPRO',
+            $v5RejectedForbidden ? 'Y' : 'N',
+            $v5PersistedRows,
+            $v6DompdfBlockedSpoof ? 'BLOCKED' : 'REPRO',
+        ),
+        'evidence' => [
+            'p0Ok' => $p0Ok,
+            'p0Error' => $p0Error,
+            'p0SsrfOk' => $p0SsrfOk,
+            'p0FieldOk' => $p0FieldOk,
+            'v1Query' => $v1Query,
+            'v2Extless' => $v2Extless,
+            'v3CdnTranscode' => $v3CdnTranscode,
+            'v4LongPresigned' => $v4LongPresigned,
+            'v5RejectedForbidden' => $v5RejectedForbidden,
+            'v5PersistedRows' => $v5PersistedRows,
+            'v5Error' => $v5Error,
+            'v5BlockedCleanly' => $v5BlockedCleanly,
+            'v6DompdfBlockedSpoof' => $v6DompdfBlockedSpoof,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
+/**
+ * BUG-52:
+ *   `Tools\DataPrivacy\Erasor::erase()` only checks `$this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT)`
+ *   and never validates `$fieldUtil->getActualAttributeList($entityType, $field)` against
+ *   `$this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_EDIT)`.
+ *   This creates a bidirectional composite-field edit ACL bypass for `personName` and `address` fields:
+ *   - V1 (`Contact.lastName: edit=no`): passing `$fieldList = ['name']` bypasses field ACL and erases `lastName` to NULL.
+ *   - V2 (`Contact.name: edit=no`, Role UI default): passing `$fieldList = ['lastName']` bypasses field ACL and erases `lastName`.
+ *   - V3 (`Contact.addressStreet: edit=no`): passing `$fieldList = ['address']` bypasses field ACL and erases `addressStreet`.
+ *   - V4 (`Contact.address: edit=no`, Role UI default): passing `$fieldList = ['addressStreet']` bypasses field ACL and erases `addressStreet`.
+ *
+ * @return array<string, mixed>
+ */
+function runBug52DataPrivacyErasorCompositeFieldEditAclBypass(
+    Application $setupApp,
+    ApplicationParams $applicationParams,
+): array {
+    $sourceFile = BUG_SOURCE_FILES[BUG_52_ID];
+    $password = 'Bug52Pass123!';
+    $userNames = [
+        'subName' => 'repro_bug52_deny_lastname',
+        'parentName' => 'repro_bug52_deny_name',
+        'subAddr' => 'repro_bug52_deny_addrstreet',
+        'parentAddr' => 'repro_bug52_deny_address',
+    ];
+
+    /** @var EntityManager $em */
+    $em = $setupApp->getContainer()->getByClass(EntityManager::class);
+
+    /** @var list<string> $createdUserIds */
+    $createdUserIds = [];
+    /** @var list<string> $createdContactIds */
+    $createdContactIds = [];
+
+    try {
+        $contactEditRoleData = [
+            Contact::ENTITY_TYPE => [
+                Table::ACTION_CREATE => Table::LEVEL_NO,
+                Table::ACTION_READ => Table::LEVEL_ALL,
+                Table::ACTION_EDIT => Table::LEVEL_ALL,
+                Table::ACTION_DELETE => Table::LEVEL_NO,
+            ],
+        ];
+
+        $makeRoleUser = static function (string $uName, string $forbiddenField) use (
+            $setupApp,
+            $password,
+            $contactEditRoleData,
+            &$createdUserIds,
+        ): User {
+            $u = reproCreateRegularUserWithRole(
+                $setupApp,
+                $uName,
+                $password,
+                $contactEditRoleData,
+                [
+                    'dataPrivacyPermission' => Table::LEVEL_YES,
+                    Role::FIELD_FIELD_DATA => (object) [
+                        Contact::ENTITY_TYPE => (object) [
+                            $forbiddenField => (object) [
+                                Table::ACTION_READ => Table::LEVEL_YES,
+                                Table::ACTION_EDIT => Table::LEVEL_NO,
+                            ],
+                        ],
+                    ],
+                ],
+            );
+            $createdUserIds[] = $u->getId();
+
+            return $u;
+        };
+
+        $makeRoleUser($userNames['subName'], 'lastName');
+        $makeRoleUser($userNames['parentName'], 'name');
+        $makeRoleUser($userNames['subAddr'], 'addressStreet');
+        $makeRoleUser($userNames['parentAddr'], 'address');
+
+        $seedContact = static function (string $tag) use ($em, &$createdContactIds): string {
+            $c = $em->createEntity(Contact::ENTITY_TYPE, [
+                'firstName' => "First{$tag}",
+                'lastName' => "ProtectedLast{$tag}",
+                'addressStreet' => "123 Secret Street {$tag}",
+                'addressCity' => "SecretCity{$tag}",
+                'description' => "ErasableNote{$tag}",
+            ]);
+            $createdContactIds[] = $c->getId();
+
+            return $c->getId();
+        };
+
+        $ctrlContactId = $seedContact('Ctrl');
+        $v1ContactId = $seedContact('V1');
+        $v2ContactId = $seedContact('V2');
+        $v3ContactId = $seedContact('V3');
+        $v4ContactId = $seedContact('V4');
+
+        $appSubName = reproBootAuthenticatedApp($applicationParams, $userNames['subName'], $password);
+        $appParentName = reproBootAuthenticatedApp($applicationParams, $userNames['parentName'], $password);
+        $appSubAddr = reproBootAuthenticatedApp($applicationParams, $userNames['subAddr'], $password);
+        $appParentAddr = reproBootAuthenticatedApp($applicationParams, $userNames['parentAddr'], $password);
+
+        /** @var DataPrivacyErasor $erasorSubName */
+        $erasorSubName = $appSubName->getInjectableFactory()->create(DataPrivacyErasor::class);
+        /** @var DataPrivacyErasor $erasorParentName */
+        $erasorParentName = $appParentName->getInjectableFactory()->create(DataPrivacyErasor::class);
+        /** @var DataPrivacyErasor $erasorSubAddr */
+        $erasorSubAddr = $appSubAddr->getInjectableFactory()->create(DataPrivacyErasor::class);
+        /** @var DataPrivacyErasor $erasorParentAddr */
+        $erasorParentAddr = $appParentAddr->getInjectableFactory()->create(DataPrivacyErasor::class);
+
+        // Positive control P0a: erasing an allowed field ('description') succeeds & leaves protected attributes intact.
+        $p0aAllowedOk = false;
+        $p0aError = null;
+        try {
+            $erasorSubName->erase(Contact::ENTITY_TYPE, $ctrlContactId, ['description']);
+            $reloadedCtrl = $em->getEntityById(Contact::ENTITY_TYPE, $ctrlContactId);
+            $p0aAllowedOk = $reloadedCtrl !== null
+                && $reloadedCtrl->get('description') === null
+                && $reloadedCtrl->get('lastName') === 'ProtectedLastCtrl'
+                && $reloadedCtrl->get('addressStreet') === '123 Secret Street Ctrl';
+        } catch (Throwable $e) {
+            $p0aError = $e::class . ': ' . $e->getMessage();
+        }
+
+        // Control P0b: direct match against getScopeForbiddenFieldList MUST throw Forbidden for all 4 roles.
+        $checkDirectDeny = static function (
+            DataPrivacyErasor $erasor,
+            string $contactId,
+            string $directField,
+            string $attrToCheck,
+            string $expectedVal,
+        ) use ($em): bool {
+            $threwForbidden = false;
+            try {
+                $erasor->erase(Contact::ENTITY_TYPE, $contactId, [$directField]);
+            } catch (Forbidden) {
+                $threwForbidden = true;
+            }
+            $after = $em->getEntityById(Contact::ENTITY_TYPE, $contactId);
+
+            return $threwForbidden && $after !== null && $after->get($attrToCheck) === $expectedVal;
+        };
+
+        $p0bDirectSubName = $checkDirectDeny($erasorSubName, $ctrlContactId, 'lastName', 'lastName', 'ProtectedLastCtrl');
+        $p0bDirectParentName = $checkDirectDeny($erasorParentName, $ctrlContactId, 'name', 'lastName', 'ProtectedLastCtrl');
+        $p0bDirectSubAddr = $checkDirectDeny($erasorSubAddr, $ctrlContactId, 'addressStreet', 'addressStreet', '123 Secret Street Ctrl');
+        $p0bDirectParentAddr = $checkDirectDeny($erasorParentAddr, $ctrlContactId, 'address', 'addressStreet', '123 Secret Street Ctrl');
+        $p0ControlsOk = $p0aAllowedOk && $p0bDirectSubName && $p0bDirectParentName && $p0bDirectSubAddr && $p0bDirectParentAddr;
+
+        /**
+         * Probes one composite-field bypass vector.
+         *
+         * @return array{
+         *   threwForbidden: bool,
+         *   protectedAfter: mixed,
+         *   intact: bool,
+         *   bypassed: bool
+         * }
+         */
+        $probeBypass = static function (
+            DataPrivacyErasor $erasor,
+            string $contactId,
+            string $attackField,
+            string $protectedAttr,
+            string $expectedOriginalValue,
+        ) use ($em): array {
+            $threwForbidden = false;
+            try {
+                $erasor->erase(Contact::ENTITY_TYPE, $contactId, [$attackField]);
+            } catch (Forbidden) {
+                $threwForbidden = true;
+            }
+
+            $after = $em->getEntityById(Contact::ENTITY_TYPE, $contactId);
+            $valAfter = $after?->get($protectedAttr);
+            $intact = $valAfter === $expectedOriginalValue;
+
+            return [
+                'threwForbidden' => $threwForbidden,
+                'protectedAfter' => $valAfter,
+                'intact' => $intact,
+                'bypassed' => !$threwForbidden || !$intact,
+            ];
+        };
+
+        // V1: lastName edit=no -> erase(['name'])
+        $v1SubViaParentName = $probeBypass($erasorSubName, $v1ContactId, 'name', 'lastName', 'ProtectedLastV1');
+        // V2: name edit=no (Role UI default) -> erase(['lastName'])
+        $v2ParentViaSubName = $probeBypass($erasorParentName, $v2ContactId, 'lastName', 'lastName', 'ProtectedLastV2');
+        // V3: addressStreet edit=no -> erase(['address'])
+        $v3SubViaParentAddr = $probeBypass($erasorSubAddr, $v3ContactId, 'address', 'addressStreet', '123 Secret Street V3');
+        // V4: address edit=no (Role UI default) -> erase(['addressStreet'])
+        $v4ParentViaSubAddr = $probeBypass($erasorParentAddr, $v4ContactId, 'addressStreet', 'addressStreet', '123 Secret Street V4');
+    } finally {
+        reproRunCleanupSteps(
+            static function () use ($em, $createdContactIds): void {
+                foreach ($createdContactIds as $cid) {
+                    $c = $em->getEntityById(Contact::ENTITY_TYPE, $cid);
+                    if ($c !== null) {
+                        $em->removeEntity($c);
+                    }
+                }
+            },
+            static function () use ($em, $createdUserIds): void {
+                foreach ($createdUserIds as $uid) {
+                    $u = $em->getEntityById(User::ENTITY_TYPE, $uid);
+                    if ($u !== null) {
+                        $em->removeEntity($u);
+                    }
+                }
+            },
+            static function () use ($em, $userNames): void {
+                foreach ($userNames as $uName) {
+                    $role = $em->getRDBRepositoryByClass(Role::class)
+                        ->where(['name' => $uName . '_role'])
+                        ->findOne();
+                    if ($role !== null) {
+                        $em->removeEntity($role);
+                    }
+                }
+            },
+        );
+    }
+
+    $anyBypassed = $v1SubViaParentName['bypassed']
+        || $v2ParentViaSubName['bypassed']
+        || $v3SubViaParentAddr['bypassed']
+        || $v4ParentViaSubAddr['bypassed'];
+
+    if (!$p0ControlsOk) {
+        $status = 'ERROR';
+    } elseif ($anyBypassed) {
+        $status = 'REPRODUCED';
+    } else {
+        $status = 'FIXED';
+    }
+
+    return [
+        'bugId' => BUG_52_ID,
+        'status' => $status,
+        'expected' => 'Allowed field erase(description) succeeds and direct forbidden field checks throw Forbidden (controls); '
+            . 'DataPrivacy\Erasor::erase() must also check actual attributes against getScopeForbiddenAttributeList(ACTION_EDIT) '
+            . 'so all 4 bidirectional composite-field edit=no vectors (V1 lastName->name, V2 name->lastName, '
+            . 'V3 addressStreet->address, V4 address->addressStreet) throw Forbidden and leave Contact attributes intact.',
+        'actual' => sprintf(
+            'ctrls(allowDesc=%s%s, dirSubName=%s, dirParName=%s, dirSubAddr=%s, dirParAddr=%s); '
+            . 'V1_lastNameViaName=%s(forb=%s,intact=%s); V2_nameViaLastName=%s(forb=%s,intact=%s); '
+            . 'V3_streetViaAddr=%s(forb=%s,intact=%s); V4_addrViaStreet=%s(forb=%s,intact=%s).',
+            $p0aAllowedOk ? 'YES' : 'NO',
+            $p0aError !== null ? "({$p0aError})" : '',
+            $p0bDirectSubName ? 'YES' : 'NO',
+            $p0bDirectParentName ? 'YES' : 'NO',
+            $p0bDirectSubAddr ? 'YES' : 'NO',
+            $p0bDirectParentAddr ? 'YES' : 'NO',
+            $v1SubViaParentName['bypassed'] ? 'REPRO' : 'BLOCKED',
+            $v1SubViaParentName['threwForbidden'] ? 'Y' : 'N',
+            $v1SubViaParentName['intact'] ? 'Y' : 'N',
+            $v2ParentViaSubName['bypassed'] ? 'REPRO' : 'BLOCKED',
+            $v2ParentViaSubName['threwForbidden'] ? 'Y' : 'N',
+            $v2ParentViaSubName['intact'] ? 'Y' : 'N',
+            $v3SubViaParentAddr['bypassed'] ? 'REPRO' : 'BLOCKED',
+            $v3SubViaParentAddr['threwForbidden'] ? 'Y' : 'N',
+            $v3SubViaParentAddr['intact'] ? 'Y' : 'N',
+            $v4ParentViaSubAddr['bypassed'] ? 'REPRO' : 'BLOCKED',
+            $v4ParentViaSubAddr['threwForbidden'] ? 'Y' : 'N',
+            $v4ParentViaSubAddr['intact'] ? 'Y' : 'N',
+        ),
+        'evidence' => [
+            'p0aAllowedOk' => $p0aAllowedOk,
+            'p0aError' => $p0aError,
+            'p0bDirectSubName' => $p0bDirectSubName,
+            'p0bDirectParentName' => $p0bDirectParentName,
+            'p0bDirectSubAddr' => $p0bDirectSubAddr,
+            'p0bDirectParentAddr' => $p0bDirectParentAddr,
+            'v1SubViaParentName' => $v1SubViaParentName,
+            'v2ParentViaSubName' => $v2ParentViaSubName,
+            'v3SubViaParentAddr' => $v3SubViaParentAddr,
+            'v4ParentViaSubAddr' => $v4ParentViaSubAddr,
+        ],
+        'sourceFile' => $sourceFile,
+    ];
+}
+
 $startedAt = hrtime(true);
 ob_start();
 
@@ -19873,6 +20624,16 @@ try {
             $applicationParams,
         ),
         BUG_50_ID => static fn (): array => runBug50DashboardTemplateScopedAdminAclBypass(
+            $setupApp,
+            $applicationParams,
+        ),
+        BUG_51_ID => static fn (): array => runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
+            $setupApp,
+            $applicationParams,
+            $adminUser,
+            $adminPassword,
+        ),
+        BUG_52_ID => static fn (): array => runBug52DataPrivacyErasorCompositeFieldEditAclBypass(
             $setupApp,
             $applicationParams,
         ),

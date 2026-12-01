@@ -3530,7 +3530,7 @@ echo json_encode($map);
             }
         }
 
-        $ok = ($totalBugs -ge 50) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0) -and ($fallbackFiles.Count -eq 0)
+        $ok = ($totalBugs -ge 52) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0) -and ($fallbackFiles.Count -eq 0)
         Add-HarnessTestResult `
             -Id 'T28-W10-4' `
             -Name '100% parity (auto-detect + zero safety-fallback) between verify-live-bugs.php BUG_SOURCE_FILES and verify-change.ps1 Resolve-VcImpactMapping' `
@@ -6838,7 +6838,7 @@ echo json_encode(['exists' => true, 'cases' => $cases, 'allOk' => !in_array(fals
         @{
             Path = 'application/Espo/Tools/DataPrivacy/Erasor.php'
             Must = @('tests/integration/Espo/UserSecurity/UserSecurityHardeningTest.php', 'tests/integration/Espo/Core/Security/EmailPhoneAccessCheckerHardeningTest.php')
-            Bugs = @()
+            Bugs = @('BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass')
         },
         @{
             Path = 'application/Espo/Core/Record/Access/LinkCheck/WysiwygCheck.php'
@@ -6853,7 +6853,7 @@ echo json_encode(['exists' => true, 'cases' => $cases, 'allOk' => !in_array(fals
         @{
             Path = 'application/Espo/Tools/Attachment/UploadUrlService.php'
             Must = @('tests/integration/Espo/Tools/Pdf/InlineAttachmentAclTest.php', 'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php')
-            Bugs = @()
+            Bugs = @('BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow')
         },
         @{
             Path = 'application/Espo/Core/FieldProcessing/EmailAddress/AccessChecker.php'

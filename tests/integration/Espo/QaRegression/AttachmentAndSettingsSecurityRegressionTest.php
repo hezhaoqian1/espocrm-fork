@@ -33,8 +33,15 @@ use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
 use Espo\Core\Api\ControllerActionProcessor;
 use Espo\Core\Api\Method;
+use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Exceptions\ErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
+use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\HttpClient\Client as HttpClientInstance;
+use Espo\Core\HttpClient\ClientFactory as HttpClientFactory;
+use Espo\Core\HttpClient\Options as HttpClientOptions;
+use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\CreateParams;
@@ -42,6 +49,8 @@ use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Json;
+use Espo\Core\Utils\Security\HostCheck;
+use Espo\Core\Utils\Security\UrlCheck;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Portal;
@@ -56,6 +65,11 @@ use Espo\Tools\Attachment\AccessChecker as AttachmentAccessChecker;
 use Espo\Tools\Attachment\Checker as AttachmentChecker;
 use Espo\Tools\Attachment\FieldData;
 use Espo\Tools\Attachment\Service as AttachmentToolService;
+use Espo\Tools\Attachment\UploadUrlService;
+use Espo\Tools\Pdf\Dompdf\ImageSourceProvider;
+use GuzzleHttp\Psr7\Response as GuzzlePsr7Response;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
 use tests\integration\Core\BaseTestCase;
 
 class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
@@ -985,6 +999,245 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $readablePayload,
             $fileStorageManager->getContents($persistedCopy),
             'Positive control: Attachment\Service::copy() on readable attachment must persist identical file contents.'
+        );
+    }
+
+    /**
+     * Verifies UploadUrlService::uploadImage() positive flow, SSRF/field-ACL/MIME negative guards,
+     * Attachment\Service::copy() compatibility, and Dompdf\ImageSourceProvider::get($id, applyAcl: true)
+     * cross-user ACL + spoofed-image rejection on real MariaDB (zero network via UrlCheck + ClientFactory
+     * transport boundary binding only).
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testUploadUrlServicePositiveFlowCopyAndDompdfImageSourceProviderAcl(): void
+    {
+        $validPngBytes = $this->getValidPngBytes();
+        $expectedDataUri = 'data:image/png;base64,' . base64_encode($validPngBytes);
+
+        $this->createUser([
+            'userName' => 'url-upload-regular',
+            'lastName' => 'UrlUploadRegular',
+        ], [
+            'data' => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $this->authenticate();
+        $em = $this->getEntityManager();
+        $injectableFactory = $this->getInjectableFactory();
+        $realHostCheck = $injectableFactory->create(HostCheck::class);
+        /** @var FileStorageManager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+
+        $cleanUrl = 'https://cdn.example.test/qa-reg-avatar.png';
+        $badMimeUrl = 'https://cdn.example.test/not-an-image.txt';
+        $httpRequests = 0;
+
+        $routeTable = [
+            $cleanUrl => ['contentType' => 'image/png', 'body' => $validPngBytes],
+            $badMimeUrl => ['contentType' => 'text/plain', 'body' => 'plain-text-not-image'],
+        ];
+
+        $urlCheck = new class ($realHostCheck) extends UrlCheck {
+            public function isUrlAndNotInternal(string $url): bool
+            {
+                if (str_starts_with($url, 'https://cdn.example.test/')) {
+                    return true;
+                }
+
+                return parent::isUrlAndNotInternal($url);
+            }
+        };
+
+        $httpClientFactory = new class ($injectableFactory, $urlCheck, $routeTable, $httpRequests) extends HttpClientFactory {
+            /**
+             * @param array<string, array{contentType: string, body: string}> $routeTable
+             */
+            public function __construct(
+                InjectableFactory $injectableFactory,
+                private UrlCheck $boundUrlCheck,
+                private array $routeTable,
+                private int &$requestCount,
+            ) {
+                parent::__construct($injectableFactory);
+            }
+
+            public function create(HttpClientOptions $options): HttpClientInstance
+            {
+                return new class ($options, $this->boundUrlCheck, $this->routeTable, $this->requestCount) extends HttpClientInstance {
+                    /**
+                     * @param array<string, array{contentType: string, body: string}> $routeTable
+                     */
+                    public function __construct(
+                        HttpClientOptions $options,
+                        UrlCheck $urlCheck,
+                        private array $routeTable,
+                        private int &$requestCount,
+                    ) {
+                        parent::__construct($options, $urlCheck);
+                    }
+
+                    public function send(RequestInterface $request): ResponseInterface
+                    {
+                        $this->requestCount++;
+                        $uri = (string) $request->getUri();
+
+                        if (!isset($this->routeTable[$uri])) {
+                            return new GuzzlePsr7Response(404, ['Content-Type' => 'text/plain'], 'not found');
+                        }
+
+                        $entry = $this->routeTable[$uri];
+
+                        return new GuzzlePsr7Response(
+                            200,
+                            ['Content-Type' => $entry['contentType']],
+                            $entry['body'],
+                        );
+                    }
+                };
+            }
+        };
+
+        $binding = BindingContainerBuilder::create()
+            ->bindInstance(UrlCheck::class, $urlCheck)
+            ->bindInstance(HttpClientFactory::class, $httpClientFactory)
+            ->build();
+
+        $uploadUrlService = $injectableFactory->createWithBinding(UploadUrlService::class, $binding);
+        $copyService = $injectableFactory->create(AttachmentToolService::class);
+        $adminImageProvider = $injectableFactory->create(ImageSourceProvider::class);
+
+        $avatarFieldData = new FieldData('avatar', null, User::ENTITY_TYPE);
+
+        // 1. Positive flow: clean URL -> MariaDB Attachment -> Service::copy() -> Dompdf ImageSourceProvider.
+        $uploaded = $uploadUrlService->uploadImage($cleanUrl, $avatarFieldData);
+        $persisted = $em->getRDBRepositoryByClass(Attachment::class)->getById($uploaded->getId());
+        $this->assertInstanceOf(Attachment::class, $persisted);
+        $this->assertSame('image/png', $persisted->getType());
+        $this->assertSame(Attachment::ROLE_ATTACHMENT, $persisted->getRole());
+        $this->assertSame('avatar', $persisted->getTargetField());
+        $this->assertSame($validPngBytes, $fileStorageManager->getContents($persisted));
+        $this->assertSame(1, $httpRequests);
+
+        $copied = $copyService->copy($uploaded->getId(), $avatarFieldData);
+        $this->assertNotSame($uploaded->getId(), $copied->getId());
+        $this->assertSame('image/png', $copied->getType());
+        $this->assertSame($validPngBytes, $fileStorageManager->getContents($copied));
+
+        $this->assertSame(
+            $expectedDataUri,
+            $adminImageProvider->get($uploaded->getId(), true),
+            'Admin must render clean URL-uploaded image via Dompdf ImageSourceProvider::get() with applyAcl=true.'
+        );
+
+        // 2. Negative SSRF guard: loopback IP must throw ForbiddenSilent with 0 HTTP requests & 0 new DB rows.
+        $attCountBeforeNeg = $em->getRDBRepositoryByClass(Attachment::class)->count();
+        $reqCountBeforeSsrf = $httpRequests;
+        $this->assertForbiddenThrown(
+            static function () use ($uploadUrlService, $avatarFieldData): void {
+                $uploadUrlService->uploadImage('http://127.0.0.1/ssrf-secret.png', $avatarFieldData);
+            },
+            'Not allowed URL.',
+            ForbiddenSilent::class,
+        );
+        $this->assertSame($reqCountBeforeSsrf, $httpRequests, 'SSRF URL must be blocked before any HTTP request.');
+        $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+
+        // 3. Negative field-type guard: non-image field (Task.description) must throw Forbidden before HTTP.
+        $reqCountBeforeField = $httpRequests;
+        $this->assertForbiddenThrown(
+            static function () use ($uploadUrlService, $cleanUrl): void {
+                $uploadUrlService->uploadImage(
+                    $cleanUrl,
+                    new FieldData('description', Task::ENTITY_TYPE, null),
+                );
+            },
+            'is not allowed for Attachment',
+        );
+        $this->assertSame($reqCountBeforeField, $httpRequests, 'Disallowed field type must fail before HTTP.');
+        $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+
+        // 4. Negative MIME guard: text/plain response must throw ErrorSilent and persist 0 rows.
+        $caughtMimeErr = null;
+        try {
+            $uploadUrlService->uploadImage($badMimeUrl, $avatarFieldData);
+        } catch (ErrorSilent $e) {
+            $caughtMimeErr = $e;
+        }
+        $this->assertInstanceOf(ErrorSilent::class, $caughtMimeErr);
+        $this->assertSame(500, $caughtMimeErr->getCode());
+        $this->assertStringContainsString('Bad image data.', $caughtMimeErr->getMessage());
+        $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+
+        // 5. Dompdf\ImageSourceProvider::get($id, applyAcl: true) cross-user ACL + non-image extension check.
+        //    (Note: persisted spoofed-HTML-as-.png finfo bypass on 10.1.4 is covered as a live defect in BUG-51 V6.)
+        $privateCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'QA Private Case Image For Dompdf ACL',
+        ]);
+        $privateCaseImg = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('private-case-image.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setParent($privateCase)
+            ->setTargetField('attachments')
+            ->setContents($validPngBytes);
+        $em->saveEntity($privateCaseImg);
+
+        $nonImageTxtAtt = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('not-an-image.txt')
+            ->setType('text/plain')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setParent($privateCase)
+            ->setTargetField('attachments')
+            ->setContents('plain-text-secret');
+        $em->saveEntity($nonImageTxtAtt);
+
+        // Admin positive control on private Case image + non-image extension rejection even with applyAcl=false.
+        $this->assertSame($expectedDataUri, $adminImageProvider->get($privateCaseImg->getId(), true));
+        $this->assertNull(
+            $adminImageProvider->get($nonImageTxtAtt->getId(), false),
+            'Dompdf ImageSourceProvider::get() must return null for non-image (.txt) attachment.'
+        );
+
+        // Regular user (Case read=no, Task read=own) MUST NOT read private Case image via Dompdf,
+        // while reading their own Task image MUST succeed.
+        $this->authenticate('url-upload-regular');
+        $regularUserId = $this->getContainer()->getByClass(User::class)->getId();
+        $ownTask = $this->getEntityManager()->createEntity(Task::ENTITY_TYPE, [
+            'name' => 'QA Own Task Image For Dompdf Control',
+            'assignedUserId' => $regularUserId,
+        ]);
+        $ownTaskImg = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setName('own-task-image.png')
+            ->setType('image/png')
+            ->setRole(Attachment::ROLE_ATTACHMENT)
+            ->setParent($ownTask)
+            ->setTargetField('attachments')
+            ->setContents($validPngBytes);
+        $this->getEntityManager()->saveEntity($ownTaskImg);
+
+        $regularImageProvider = $this->getInjectableFactory()->create(ImageSourceProvider::class);
+        $this->assertNull(
+            $regularImageProvider->get($privateCaseImg->getId(), true),
+            'Dompdf ImageSourceProvider::get($id, applyAcl: true) must deny unreadable private Case image.'
+        );
+        $this->assertSame(
+            $expectedDataUri,
+            $regularImageProvider->get($ownTaskImg->getId(), true),
+            'Positive control: regular user must render their own readable Task image via Dompdf.'
         );
     }
 
