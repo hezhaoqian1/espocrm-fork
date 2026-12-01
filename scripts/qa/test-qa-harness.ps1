@@ -44,6 +44,7 @@
       T47 (AUDIT-2240B):      Real Export/MassAction Process::run() inner-exception spy (no fabricated $previous), UploadUrlService SendException/headerless/param-MIME, buildWorkerCommand conf.d + opcache.enable_cli=0, QueueUtil active-period unconfounded check, Erasor IMAGE/BC, Merge boundaries & BUG-45/51/OAuth-sweep tightening
       T48 (AUDIT-0045B):      Strict inner-exception precedence + runtime regex negative/positive probes (ImportExport/BUG-08/12), BUG-51 ext-fileinfo ERROR guard, DuplicateMerge HTTP/TypeError/Note invariants, raw SQL attachment counts + SSRF/field-ACL/Portal probes & DataPrivacy User.avatar edit=own field-ACL guard
       T49 (AUDIT-0316A):      BUG-45 $runRecordServiceLinkWhere strict Forbidden-chain/plain-BadRequest guard (M2), Attachment UploadUrlService exact Case scope message + Forbidden::class exact-class guard (M3), T42/45/47 $LASTEXITCODE gating + token-aware PHP brace extractor + real php -n BUG-51 ext-fileinfo guard + real non-Forbidden inner-exception precedence runtime proof (M4) & 5003cd9314 QA.md pitfalls
+      T50 (AUDIT-0316B):      BUG-53 H1 idle Import\Jobs\RunIdle system-container oracle + anti-contamination purge + Import/RunIdle impact mapping, H2 unconfounded ConvertService VC2a (read=yes,edit=no) & VC2b (id suppression), M1 Vector B write-only DB persistence + PB1 email non-leak + DuplicateWhereBuilders\Name (PB4/VB4) + Contact updateDuplicateCheck (PB5/VB5) & QA.md 50-check parity
 #>
 [CmdletBinding()]
 param(
@@ -5398,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '49\s*项\s*`?T1\.\.T49`?') -and ($qaDoc36 -notmatch '48\s*项\s*`?T1\.\.T48`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '50\s*项\s*`?T1\.\.T50`?') -and ($qaDoc36 -notmatch '49\s*项\s*`?T1\.\.T49`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -9591,8 +9592,7 @@ echo json_encode([
         $noCharScan48 = ($secT48 -notmatch 'for\s*\(\s*\$i\s*=\s*\$braceStart') -and ($secT48 -match 'T_CURLY_OPEN')
 
         $qaDoc49 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        $docs5003Ok = ($qaDoc49 -match '49\s*项\s*`?T1\.\.T49`?') `
-            -and ($qaDoc49 -match 'InjectableFactory') -and ($qaDoc49 -match 'Di\\\*Aware|Aware') `
+        $docs5003Ok = ($qaDoc49 -match 'InjectableFactory') -and ($qaDoc49 -match 'Di\\\*Aware|Aware') `
             -and ($qaDoc49 -match 'ormMetadata\.php') -and ($qaDoc49 -match 'Metadata')
 
         $fM2 = ($exit49 -eq 0) -and ($null -ne $obj49) -and [bool]$obj49.m2
@@ -9613,6 +9613,188 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T49-AUDIT-0316A' -Name 'AUDIT-0316A regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T50 (AUDIT-0316B — StrictQualityAuditor0316 H1, H2, M1 on BUG-53):
+#   1. H1: BUG-53 covers idle Import\Jobs\RunIdle via system-user cron Application + JobRunner (VA3a/VA3b +
+#      VA3a positive control), purges imported Contacts between probes so VA1 cannot contaminate VA3a, and
+#      maps Tools/Import/Import.php & Tools/Import/Jobs/RunIdle.php in BUG_SOURCE_FILES & verify-change.ps1.
+#   2. H2: BUG-53 VC2a uses emailAddress read=yes, edit=no (unconfounded with General read=no) and checks
+#      stripped persistence on fixed builds; VC2b tests authorized 'id' => $secretAccountC->getId() duplicate
+#      suppression proving ConvertService::processDuplicateCheck() calls filterCreateInput().
+#   3. M1: BUG-53 Vector B checks write-only DB persistence + output redaction on create, PB1 asserts
+#      secret email non-leak, PB4/VB4 cover DuplicateWhereBuilders\Name via InjectableFactory, and PB5/VB5
+#      cover Contact updateDuplicateCheck with guaranteed finally metadata restore.
+#   4. Docs: docs/QA.md updated to 50 项 T1..T50 and documents BUG-53 RunIdle / Name / updateDuplicateCheck.
+# ---------------------------------------------------------------------------
+try {
+    $t50Dir = Join-Path $tmpRoot ("qa-harness-t50-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t50Dir -Force | Out-Null
+    try {
+        $probe50 = Join-Path $t50Dir 'probe-t50.php'
+        [System.IO.File]::WriteAllText($probe50, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$vlbPath = $repoRoot . '/scripts/qa/repros/verify-live-bugs.php';
+$vlbSrc = (string) file_get_contents($vlbPath);
+
+$extractFnTokens = static function (string $src, string $fnName): string {
+    $tokens = token_get_all($src);
+    $count = count($tokens);
+    $inFn = false;
+    $startedBody = false;
+    $depth = 0;
+    $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) {
+                        $j++;
+                        continue;
+                    }
+                    if ($nt === '&') {
+                        $j++;
+                        continue;
+                    }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) {
+                        $inFn = true;
+                    }
+                    break;
+                }
+            }
+            if ($inFn) {
+                $out .= $text;
+            }
+            continue;
+        }
+        if ($id === T_COMMENT || $id === T_DOC_COMMENT) {
+            $out .= str_repeat("\n", substr_count($text, "\n"));
+            continue;
+        }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+            $depth++;
+            $startedBody = true;
+        } elseif ($tok === '}') {
+            $depth--;
+            if ($startedBody && $depth === 0) {
+                return $out;
+            }
+        }
+    }
+    return '';
+};
+
+$b53Fn = $extractFnTokens($vlbSrc, 'runBug53DuplicateCheckAclBypassAndReadNoExfil');
+$b53SrcMap = '';
+if (preg_match('/BUG_53_ID\s*=>[\s\S]{0,1200}?(?=\r?\n\s*\];|\r?\n\s*BUG_)/', $vlbSrc, $mSrc)) {
+    $b53SrcMap = $mSrc[0];
+}
+
+// H1: RunIdle via setupSystemUser + JobRunner + anti-contamination purge + BUG_SOURCE_FILES
+$h1RunIdle = ($b53Fn !== '')
+    && str_contains($b53Fn, 'withIdleMode(true)')
+    && str_contains($b53Fn, 'ImportRunIdleJob::class')
+    && str_contains($b53Fn, 'setupSystemUser()')
+    && str_contains($b53Fn, 'JobRunner::class')
+    && str_contains($b53Fn, '$purgeImportedContacts')
+    && str_contains($b53Fn, '$va3aControlOk')
+    && str_contains($b53Fn, '$va3aBypassed')
+    && str_contains($b53Fn, '$va3bBypassed')
+    && str_contains($b53Fn, '$va3bPersistedEmail');
+$h1SrcMap = str_contains($b53SrcMap, 'Tools/Import/Import.php')
+    && str_contains($b53SrcMap, 'Tools/Import/Jobs/RunIdle.php')
+    && str_contains($b53SrcMap, 'Classes/DuplicateWhereBuilders/Name.php');
+
+// H2: VC2a unconfounded (read=yes, edit=no) + VC2b authorized 'id' => $secretAccountC->getId()
+$h2Vc2a = ($b53Fn !== '')
+    && (bool) preg_match("/repro_bug53_actor_c2[\s\S]{0,1200}'emailAddress'\s*=>\s*\(object\)\s*\[\s*Table::ACTION_READ\s*=>\s*Table::LEVEL_YES,\s*Table::ACTION_EDIT\s*=>\s*Table::LEVEL_NO/", $b53Fn)
+    && str_contains($b53Fn, '$vc2aStrippedEmails')
+    && str_contains($b53Fn, '$vc2aBypassed');
+$h2Vc2b = ($b53Fn !== '')
+    && (bool) preg_match("/'id'\s*=>\s*\\\$secretAccountC->getId\(\)/", $b53Fn)
+    && str_contains($b53Fn, '$vc2bThrewConflict')
+    && str_contains($b53Fn, '$vc2bCreatedDistinctId')
+    && str_contains($b53Fn, '$vc2bBypassed');
+
+// M1: Vector B write-only DB persistence + output redaction + PB1 email non-leak + Name builder (PB4/VB4) + Contact updateDuplicateCheck (PB5/VB5)
+$m1WritePersist = ($b53Fn !== '')
+    && str_contains($b53Fn, '$expectedDbValues')
+    && str_contains($b53Fn, '$expectedRedactedAttrs')
+    && str_contains($b53Fn, '$writePersisted')
+    && str_contains($b53Fn, '$outputRedacted');
+$m1Pb1NonLeak = ($b53Fn !== '')
+    && (bool) preg_match('/\$pb1ControlOk\s*=\s*str_contains\(\$pb1Body,\s*\$targetContactB1a->getId\(\)\)[\s\S]{0,140}!\s*str_contains\(\$pb1Body,\s*\'bug53-secret-b1a@example\.test\'\)/', $b53Fn);
+$m1NameBuilder = ($b53Fn !== '')
+    && str_contains($b53Fn, "'duplicateWhereBuilderClassName' => DuplicateWhereBuilderName::class")
+    && str_contains($b53Fn, '$taskRecordDefsPath')
+    && str_contains($b53Fn, '$b3TaskSvc')
+    && str_contains($b53Fn, '$pb4ControlOk')
+    && str_contains($b53Fn, "\$vb4 = \$runCreateOracleProbe(")
+    && !str_contains($b53Fn, '->create(DuplicateWhereBuilderName::class)');
+$m1UpdateDup = ($b53Fn !== '')
+    && str_contains($b53Fn, "'updateDuplicateCheck' => true")
+    && str_contains($b53Fn, 'UpdateParams::create()')
+    && str_contains($b53Fn, '$pb5ControlOk')
+    && str_contains($b53Fn, '$vb5Bypassed')
+    && str_contains($b53Fn, '$vb5WritePersisted')
+    && str_contains($b53Fn, '$contactRecordDefsPath')
+    && str_contains($b53Fn, '$rootMetadata->clearChanges()')
+    && (strpos($b53Fn, '$pb5ControlOk') < strpos($b53Fn, '$vb1a ='));
+
+echo json_encode([
+    'h1RunIdle' => $h1RunIdle,
+    'h1SrcMap' => $h1SrcMap,
+    'h2Vc2a' => $h2Vc2a,
+    'h2Vc2b' => $h2Vc2b,
+    'm1Write' => $m1WritePersist,
+    'm1Pb1' => $m1Pb1NonLeak,
+    'm1Name' => $m1NameBuilder,
+    'm1Upd' => $m1UpdateDup,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNative50 = $PSNativeCommandUseErrorActionPreference
+        $exit50 = -1
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw50 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe50 $repoRoot 2>&1) -join "`n").Trim()
+            $exit50 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative50 }
+        $obj50 = if ($exit50 -eq 0 -and $raw50.Contains('{')) { $raw50.Substring($raw50.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        $vcSrc50 = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts\qa\verify-change.ps1') -Raw -Encoding UTF8
+        $vcImportBug53 = ($vcSrc50 -match 'Tools/Import/\(Import\|Jobs/RunIdle\)\\\.php\$[^\r\n]*\r?\n[^\r\n]*BUG-53-duplicate-check')
+
+        $qaDoc50 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $docs50Ok = ($qaDoc50 -match '50\s*项\s*`?T1\.\.T50`?') `
+            -and ($qaDoc50 -match 'RunIdle') -and ($qaDoc50 -match 'updateDuplicateCheck') -and ($qaDoc50 -match 'DuplicateWhereBuilders\\Name')
+
+        $fH1 = ($exit50 -eq 0) -and ($null -ne $obj50) -and [bool]$obj50.h1RunIdle -and [bool]$obj50.h1SrcMap -and $vcImportBug53
+        $fH2 = ($exit50 -eq 0) -and ($null -ne $obj50) -and [bool]$obj50.h2Vc2a -and [bool]$obj50.h2Vc2b
+        $fM1 = ($exit50 -eq 0) -and ($null -ne $obj50) -and [bool]$obj50.m1Write -and [bool]$obj50.m1Pb1 -and [bool]$obj50.m1Name -and [bool]$obj50.m1Upd
+        $ok50 = $fH1 -and $fH2 -and $fM1 -and $docs50Ok
+        Add-HarnessTestResult `
+            -Id 'T50-AUDIT-0316B' `
+            -Name 'AUDIT-0316B: BUG-53 idle RunIdle system-container oracle (H1), unconfounded ConvertService VC2a/VC2b (H2), Vector B write-only persistence/PB1/Name/updateDuplicateCheck (M1) & QA.md 50-check parity' `
+            -Passed $ok50 `
+            -Detail "exit=$exit50, h1=$fH1(idle=$($null -ne $obj50 -and $obj50.h1RunIdle),src=$($null -ne $obj50 -and $obj50.h1SrcMap),vc=$vcImportBug53), h2=$fH2(vc2a=$($null -ne $obj50 -and $obj50.h2Vc2a),vc2b=$($null -ne $obj50 -and $obj50.h2Vc2b)), m1=$fM1(wr=$($null -ne $obj50 -and $obj50.m1Write),pb1=$($null -ne $obj50 -and $obj50.m1Pb1),name=$($null -ne $obj50 -and $obj50.m1Name),upd=$($null -ne $obj50 -and $obj50.m1Upd)), docs50=$docs50Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t50Dir) { Remove-QaDirectorySafe -Path $t50Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T50-AUDIT-0316B' -Name 'AUDIT-0316B regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

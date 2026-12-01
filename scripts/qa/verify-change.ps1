@@ -1074,7 +1074,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Tools/DataPrivacy/Erasor\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass')
         }
-        if ($norm -match 'Core/Duplicate/(Finder|WhereBuilderFactory)\.php$|Classes/DuplicateWhereBuilders/(General|Person|Company|Name)\.php$|Modules/Crm/Tools/Lead/ConvertService\.php$') {
+        if ($norm -match 'Core/Duplicate/(Finder|WhereBuilderFactory)\.php$|Classes/DuplicateWhereBuilders/(General|Person|Company|Name)\.php$|Modules/Crm/Tools/Lead/ConvertService\.php$|Tools/Import/(Import|Jobs/RunIdle)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-53-duplicate-check-acl-bypass-and-read-no-exfil')
         }
 
