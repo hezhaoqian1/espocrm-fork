@@ -2261,4 +2261,145 @@ class UserSecurityHardeningTest extends BaseTestCase
         $this->assertNull($erasedTask->get('parentId'));
         $this->assertNull($erasedTask->get('parentType'));
     }
+
+    public function testAudit3ErasorEnforcesLinkEditAclForFileImageAttachmentEmailAndPhone(): void
+    {
+        $em = $this->getEntityManager();
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+
+        $this->authenticate(null);
+
+        // 1. FieldType::FILE (Document.file)
+        $docAttachment = $em->createEntity(\Espo\Entities\Attachment::ENTITY_TYPE, [
+            'name' => 'audit3-doc.txt',
+            'type' => 'text/plain',
+            'role' => \Espo\Entities\Attachment::ROLE_ATTACHMENT,
+            'field' => 'file',
+        ]);
+        $document = $em->createEntity(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, [
+            'name' => 'Audit3 Doc',
+            'fileId' => $docAttachment->getId(),
+        ]);
+        $docAttachment->set([
+            'relatedType' => \Espo\Modules\Crm\Entities\Document::ENTITY_TYPE,
+            'relatedId' => $document->getId(),
+        ]);
+        $em->saveEntity($docAttachment);
+
+        // 2. FieldType::IMAGE (User.avatar)
+        $avatarAttachment = $em->createEntity(\Espo\Entities\Attachment::ENTITY_TYPE, [
+            'name' => 'audit3-avatar.png',
+            'type' => 'image/png',
+            'role' => \Espo\Entities\Attachment::ROLE_ATTACHMENT,
+            'field' => 'avatar',
+        ]);
+        $avatarUser = $this->createUser([
+            'userName' => 'audit3_avatar_user',
+            'type' => User::TYPE_REGULAR,
+            'avatarId' => $avatarAttachment->getId(),
+        ], []);
+        $avatarAttachment->set([
+            'relatedType' => User::ENTITY_TYPE,
+            'relatedId' => $avatarUser->getId(),
+        ]);
+        $em->saveEntity($avatarAttachment);
+
+        // 3. FieldType::ATTACHMENT_MULTIPLE (Task.attachments)
+        $task = $em->createEntity(\Espo\Modules\Crm\Entities\Task::ENTITY_TYPE, [
+            'name' => 'Audit3 Attachments Task',
+        ]);
+        $taskAttachment = $em->createEntity(\Espo\Entities\Attachment::ENTITY_TYPE, [
+            'name' => 'audit3-task.txt',
+            'type' => 'text/plain',
+            'role' => \Espo\Entities\Attachment::ROLE_ATTACHMENT,
+            'parentType' => \Espo\Modules\Crm\Entities\Task::ENTITY_TYPE,
+            'parentId' => $task->getId(),
+            'field' => 'attachments',
+        ]);
+
+        // 4 & 5. FieldType::EMAIL & FieldType::PHONE (Contact.emailAddress / phoneNumber)
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Audit3',
+            'lastName' => 'Contact',
+            'emailAddress' => 'audit3-link-acl@example.test',
+            'phoneNumber' => '+15550109999',
+        ]);
+
+        $deniedCases = [
+            [\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, $document->getId(), 'file', 'file'],
+            [User::ENTITY_TYPE, $avatarUser->getId(), 'avatar', 'avatar'],
+            [\Espo\Modules\Crm\Entities\Task::ENTITY_TYPE, $task->getId(), 'attachments', 'attachments'],
+            [Contact::ENTITY_TYPE, $contact->getId(), 'emailAddress', \Espo\Core\Name\Link::EMAIL_ADDRESSES],
+            [Contact::ENTITY_TYPE, $contact->getId(), 'phoneNumber', \Espo\Core\Name\Link::PHONE_NUMBERS],
+        ];
+
+        foreach ($deniedCases as [$scope, $entityId, $field, $deniedLink]) {
+            $aclMock = $this->createMock(\Espo\Core\Acl::class);
+            $aclMock->method('getPermissionLevel')->willReturn(\Espo\Core\Acl\Table::LEVEL_YES);
+            $aclMock->method('check')->willReturn(true);
+            $aclMock->method('getScopeForbiddenFieldList')->willReturn([]);
+            $aclMock->method('checkLink')->willReturnCallback(
+                static fn (string $s, string $l, string $a = \Espo\Core\Acl\Table::ACTION_READ): bool =>
+                    !($s === $scope && $l === $deniedLink && $a === \Espo\Core\Acl\Table::ACTION_EDIT)
+            );
+
+            $restrictedErasor = $this->getInjectableFactory()->createWithBinding(
+                \Espo\Tools\DataPrivacy\Erasor::class,
+                BindingContainerBuilder::create()
+                    ->bindInstance(\Espo\Core\Acl::class, $aclMock)
+                    ->build()
+            );
+
+            $blocked = false;
+            try {
+                $restrictedErasor->erase($scope, $entityId, [$field]);
+            } catch (Forbidden) {
+                $blocked = true;
+            }
+
+            $this->assertTrue(
+                $blocked,
+                "AUDIT3-F2: Erasor must reject {$scope}.{$field} erase when checkLink('{$scope}', '{$deniedLink}', ACTION_EDIT) is false."
+            );
+        }
+
+        // Verify none of the blocked erasures mutated persisted data or removed attachments.
+        $this->assertSame(
+            $docAttachment->getId(),
+            $em->getEntityById(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, $document->getId())?->get('fileId')
+        );
+        $this->assertNotNull($em->getEntityById(\Espo\Entities\Attachment::ENTITY_TYPE, $docAttachment->getId()));
+        $this->assertSame(
+            $avatarAttachment->getId(),
+            $em->getEntityById(User::ENTITY_TYPE, $avatarUser->getId())?->get('avatarId')
+        );
+        $this->assertNotNull($em->getEntityById(\Espo\Entities\Attachment::ENTITY_TYPE, $avatarAttachment->getId()));
+        $this->assertNotNull($em->getEntityById(\Espo\Entities\Attachment::ENTITY_TYPE, $taskAttachment->getId()));
+
+        $reloadedContact = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertSame('audit3-link-acl@example.test', $reloadedContact?->get('emailAddress'));
+        $this->assertSame('+15550109999', $reloadedContact?->get('phoneNumber'));
+
+        // Positive BC controls: Admin Erasor CAN still erase editable FILE, ATTACHMENT_MULTIPLE, EMAIL, PHONE.
+        $adminUser = $this->createUser(['userName' => 'audit3_link_erase_admin', 'type' => User::TYPE_ADMIN]);
+        $adminUser = $em->getEntityById(User::ENTITY_TYPE, $adminUser->getId());
+        $adminErasor = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $adminUser)
+                ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($adminUser))
+                ->build()
+        );
+
+        $adminErasor->erase(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, $document->getId(), ['file']);
+        $this->assertNull($em->getEntityById(\Espo\Modules\Crm\Entities\Document::ENTITY_TYPE, $document->getId())?->get('fileId'));
+
+        $adminErasor->erase(\Espo\Modules\Crm\Entities\Task::ENTITY_TYPE, $task->getId(), ['attachments']);
+        $this->assertNull($em->getEntityById(\Espo\Entities\Attachment::ENTITY_TYPE, $taskAttachment->getId()));
+
+        $adminErasor->erase(Contact::ENTITY_TYPE, $contact->getId(), ['emailAddress', 'phoneNumber']);
+        $erasedContact = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertStringStartsWith('ERASED:', (string) $erasedContact?->get('emailAddress'));
+        $this->assertStringStartsWith('ERASED:', (string) $erasedContact?->get('phoneNumber'));
+    }
 }
