@@ -87,7 +87,7 @@ class BodyCheck
             return;
         }
 
-        $ids = InlineAttachmentUtil::extractIds($contents);
+        $ids = InlineAttachmentUtil::extractDecodedIds($contents);
         $previousIds = InlineAttachmentUtil::extractAttributeIds($previousContents ?? '');
         $repliedIds = $this->getRepliedEmailAttachmentIds($email);
 

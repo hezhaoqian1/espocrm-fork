@@ -29,6 +29,8 @@
 
 namespace Espo\Tools\Pdf\Util;
 
+use Espo\Core\Utils\InlineAttachment\InlineAttachmentUtil as CoreInlineAttachmentUtil;
+
 /**
  * @since 10.2.0
  * @internal
@@ -41,20 +43,6 @@ class InlineAttachmentUtil
      */
     public static function extractIds(string $content): array
     {
-        $ids = [];
-
-        preg_match_all(RegExp::INLINE_ATTACHMENT, $content, $matches, PREG_SET_ORDER);
-
-        foreach ($matches as $match) {
-            $id = $match[1];
-
-            if (!$id) {
-                continue;
-            }
-
-            $ids[] = $id;
-        }
-
-        return $ids;
+        return CoreInlineAttachmentUtil::extractDoubleQuotedSrcIds($content);
     }
 }

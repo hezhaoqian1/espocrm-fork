@@ -92,7 +92,7 @@ class Validation
     private function assertContent(string $content, ?string $previous): void
     {
         $previousIds = InlineAttachmentUtil::extractIds($previous ?? '');
-        $ids = CoreInlineAttachmentUtil::extractIds($content);
+        $ids = CoreInlineAttachmentUtil::extractDecodedIds($content);
 
         foreach (array_diff($ids, $previousIds) as $id) {
             $attachment = $this->entityManager->getRDBRepositoryByClass(Attachment::class)->getById($id);
@@ -121,20 +121,6 @@ class Validation
      */
     public static function parseIds(string $content): array
     {
-        $ids = [];
-
-        preg_match_all(RegExp::INLINE_ATTACHMENT, $content, $matches, PREG_SET_ORDER);
-
-        foreach ($matches as $match) {
-            $id = $match[1];
-
-            if (!$id) {
-                continue;
-            }
-
-            $ids[] = $id;
-        }
-
-        return $ids;
+        return InlineAttachmentUtil::extractIds($content);
     }
 }

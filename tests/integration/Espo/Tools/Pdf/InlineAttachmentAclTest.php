@@ -432,6 +432,197 @@ class InlineAttachmentAclTest extends BaseTestCase
         $this->assertStringContainsString('Updated KB', (string) $updatedKb->get(KnowledgeBaseArticle::FIELD_BODY));
     }
 
+    public function testAudit2EntityEncodedAndCommentedInlineAttachmentsBlockedOnTemplateAndWysiwyg(): void
+    {
+        $em = $this->getEntityManager();
+        $secretOwner = $this->createUser('audit2_secret_owner');
+
+        $editor = $this->createUser('audit2_inline_editor', [
+            Role::FIELD_DATA => [
+                Template::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+                KnowledgeBaseArticle::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+
+        $privateInlineId = $this->createAttachment($secretOwner->getId(), self::OTHER_IMAGE);
+        // Existing live attachment also owned by $secretOwner (unreadable by $editor) to test non-hollow $previousIds BC.
+        $existingPrivateLiveId = $this->createAttachment($secretOwner->getId(), self::TEMPLATE_IMAGE);
+
+        // Admin stores a Template and an HTML KnowledgeBaseArticle containing:
+        // - commented-out & data-src references to $privateInlineId (must NOT be exempted)
+        // - a live rendered reference to $existingPrivateLiveId after a closed comment & title="<!--" (MUST stay exempt on text edits)
+        $commentedTemplate = $em->createEntity(Template::ENTITY_TYPE, [
+            Field::NAME => 'Audit2 Commented Template',
+            Template::FIELD_ENTITY_TYPE => KnowledgeBaseArticle::ENTITY_TYPE,
+            Template::FIELD_BODY =>
+                "<!-- <img src=\"?entryPoint=attachment&id=$privateInlineId\"> -->" .
+                "<div data-src=\"?entryPoint=attachment&id=$privateInlineId\"></div>" .
+                "<div title=\"<!--\">ok</div>" .
+                "<img src=\"?entryPoint=attachment&amp;id=$existingPrivateLiveId\">" .
+                "{{{description}}}",
+        ]);
+
+        $commentedKb = $em->createEntity(KnowledgeBaseArticle::ENTITY_TYPE, [
+            Field::NAME => 'Audit2 Commented KB',
+            Field::IS_HTML => true,
+            KnowledgeBaseArticle::FIELD_BODY =>
+                "<!-- <img src=\"?entryPoint=attachment&id=$privateInlineId\"> -->" .
+                "<div title=\"<!--\">ok</div>" .
+                "<img src=\"?entryPoint=attachment&amp;id=$existingPrivateLiveId\">",
+            'description' => "<img src=\"?entryPoint=attachment&id=$privateInlineId\">",
+        ]);
+
+        // Detach both $privateInlineId and $existingPrivateLiveId so editor truly has zero read access to either.
+        foreach ([$privateInlineId, $existingPrivateLiveId] as $detachId) {
+            $att = $em->getEntityById(Attachment::ENTITY_TYPE, $detachId);
+            $this->assertNotNull($att);
+            $att->set(['relatedType' => null, 'relatedId' => null, 'parentType' => null, 'parentId' => null]);
+            $em->saveEntity($att);
+        }
+
+        $this->authenticate('audit2_inline_editor');
+        $acl = $this->getContainer()->getByClass(Acl::class);
+        $this->assertFalse(
+            $acl->checkEntityRead($this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $privateInlineId)),
+            'Precondition: editor must not have read access to privateInlineId.'
+        );
+        $this->assertFalse(
+            $acl->checkEntityRead($this->getEntityManager()->getEntityById(Attachment::ENTITY_TYPE, $existingPrivateLiveId)),
+            'Precondition: editor must not have read access to existingPrivateLiveId (ensures non-hollow $previousIds BC control).'
+        );
+
+        $serviceContainer = $this->getContainer()->getByClass(ServiceContainer::class);
+        $templateService = $serviceContainer->get(Template::ENTITY_TYPE);
+        $kbService = $serviceContainer->get(KnowledgeBaseArticle::ENTITY_TYPE);
+
+        $midIdEncoded = substr($privateInlineId, 0, 2) . '&#' . ord($privateInlineId[2]) . ';' . substr($privateInlineId, 3);
+        $midIdTab = substr($privateInlineId, 0, 2) . '&#9;' . substr($privateInlineId, 2);
+        $entityEncodedPayloads = [
+            "<img src=\"&#63;entryPoint=attachment&amp;id=$privateInlineId\">",
+            "<img src=\"&#63entryPoint=attachment&amp;id=$privateInlineId\">",
+            "<img src=\"?entryPoint=attachment&#38;id=$privateInlineId\">",
+            "<img src=\"?entryPoint=attachment&amp&#105;d=$privateInlineId\">",
+            "<img src=\"?entryPoint=attachment&AMP&#105;d=$privateInlineId\">",
+            "<img src=\"?entryPoint=attachment&amp;i&#100;=$privateInlineId\">",
+            "<img src=\"?entryPoint=attachment&amp;id=$midIdEncoded\">",
+            "<img src=\"&quest;entryPoint&equals;attachment&amp;id=$privateInlineId\">",
+            "<img src=\"?entryPoint=attach&#9;ment&amp;id=$privateInlineId\">",
+            "<img src=\"?entryPoint=attach&Tab;ment&amp;id=$privateInlineId\">",
+            "<img src=\"?entryPoint=attach\nment&id=$privateInlineId\">",
+            "<img src=\"?entryPoint=attachment&amp;id=$midIdTab\">",
+        ];
+
+        // 1. AUDIT2-F3: Entity-encoded & tab/newline-obfuscated inline attachment references must be blocked on Template & KB.
+        foreach ($entityEncodedPayloads as $payload) {
+            $tplBlocked = false;
+            try {
+                $templateService->update(
+                    $commentedTemplate->getId(),
+                    (object) [Template::FIELD_BODY => $payload],
+                    UpdateParams::create()
+                );
+            } catch (Forbidden) {
+                $tplBlocked = true;
+            }
+            $this->assertTrue($tplBlocked, "AUDIT2-F3: Template update must reject entity-encoded payload: {$payload}");
+
+            $kbBlocked = false;
+            try {
+                $kbService->update(
+                    $commentedKb->getId(),
+                    (object) [KnowledgeBaseArticle::FIELD_BODY => $payload],
+                    UpdateParams::create()
+                );
+            } catch (Forbidden) {
+                $kbBlocked = true;
+            }
+            $this->assertTrue($kbBlocked, "AUDIT2-F3: KnowledgeBaseArticle update must reject entity-encoded payload: {$payload}");
+        }
+
+        // 2. AUDIT2-F4: Uncommenting or promoting data-src reference into live <img> must be blocked on both Template & KB.
+        $tplUncommentBlocked = false;
+        try {
+            $templateService->update(
+                $commentedTemplate->getId(),
+                (object) [Template::FIELD_BODY => "<img src=\"?entryPoint=attachment&id=$privateInlineId\">"],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $tplUncommentBlocked = true;
+        }
+        $this->assertTrue(
+            $tplUncommentBlocked,
+            'AUDIT2-F4: Template update uncommenting/promoting commented or data-src private attachment must throw Forbidden.'
+        );
+
+        $kbUncommentBlocked = false;
+        try {
+            $kbService->update(
+                $commentedKb->getId(),
+                (object) [KnowledgeBaseArticle::FIELD_BODY => "<img src=\"?entryPoint=attachment&id=$privateInlineId\">"],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $kbUncommentBlocked = true;
+        }
+        $this->assertTrue(
+            $kbUncommentBlocked,
+            'AUDIT2-F4: KnowledgeBaseArticle update uncommenting private attachment must throw Forbidden.'
+        );
+
+        // 3. AUDIT2-F4 / BLOCKER-5: Directly exercise Dompdf\HtmlComposer::composeMain() with ACL on $commentedTemplate;
+        //    commented & data-src $privateInlineId must NOT be added to template $attachmentIds (so {{{description}}}
+        //    cannot embed $privateInlineId), while live $existingPrivateLiveId after title="<!--" MUST still embed.
+        $composer = $this->getInjectableFactory()->create(HtmlComposer::class);
+        $reloadedTemplate = $this->getEntityManager()->getEntityById(Template::ENTITY_TYPE, $commentedTemplate->getId());
+        $reloadedKb = $this->getEntityManager()->getEntityById(KnowledgeBaseArticle::ENTITY_TYPE, $commentedKb->getId());
+        $this->assertNotNull($reloadedTemplate);
+        $this->assertNotNull($reloadedKb);
+
+        $renderedHtml = $composer->composeMain(
+            template: new TemplateWrapper($reloadedTemplate),
+            entity: $reloadedKb,
+            params: Params::create()->withAcl(),
+            data: Data::create(),
+        );
+        $this->assertStringNotContainsString(
+            self::OTHER_IMAGE,
+            $renderedHtml,
+            'AUDIT2-F4: HtmlComposer must NOT treat commented or data-src template references as ACL-exempt template attachments.'
+        );
+        $this->assertStringContainsString(
+            self::TEMPLATE_IMAGE,
+            $renderedHtml,
+            'AUDIT2-F4 BC: Live template attachment following title="<!--" must still embed cleanly.'
+        );
+
+        // 4. Non-hollow positive BC control: editor (with NO read access to $existingPrivateLiveId)
+        //    editing unrelated text while keeping the pre-existing live <img> continues to succeed.
+        $updatedTpl = $templateService->update(
+            $commentedTemplate->getId(),
+            (object) [Template::FIELD_BODY => "<p>Clean edit</p><div title=\"<!--\">ok</div><img src=\"?entryPoint=attachment&amp;id=$existingPrivateLiveId\">"],
+            UpdateParams::create()
+        )->getEntity();
+        $this->assertStringContainsString('Clean edit', (string) $updatedTpl->get(Template::FIELD_BODY));
+
+        $updatedKb = $kbService->update(
+            $commentedKb->getId(),
+            (object) [KnowledgeBaseArticle::FIELD_BODY => "<p>Clean KB edit</p><div title=\"<!--\">ok</div><img src=\"?entryPoint=attachment&amp;id=$existingPrivateLiveId\">"],
+            UpdateParams::create()
+        )->getEntity();
+        $this->assertStringContainsString('Clean KB edit', (string) $updatedKb->get(KnowledgeBaseArticle::FIELD_BODY));
+    }
+
     private function createAttachment(string $createdById, string $base64Contents): string
     {
         $em = $this->getEntityManager();

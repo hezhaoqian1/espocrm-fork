@@ -97,7 +97,7 @@ class WysiwygCheck
             return;
         }
 
-        $ids = InlineAttachmentUtil::extractIds($contents);
+        $ids = InlineAttachmentUtil::extractDecodedIds($contents);
         $previousIds = InlineAttachmentUtil::extractAttributeIds(
             is_string($previousContents) ? $previousContents : ''
         );

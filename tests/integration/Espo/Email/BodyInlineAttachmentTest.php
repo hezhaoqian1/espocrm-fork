@@ -557,6 +557,99 @@ class BodyInlineAttachmentTest extends BaseTestCase
         );
     }
 
+    public function testAudit2EmailBodyCheckBlocksEntityEncodedTabObfuscatedAndCommentedAttachments(): void
+    {
+        $em = $this->getEntityManager();
+        $user = $this->createTestUser();
+        $otherUser = $this->createUser('audit2_email_other');
+
+        $privateInlineId = $this->createAttachment(Attachment::ROLE_INLINE_ATTACHMENT, $otherUser->getId());
+
+        // Create a readable received Email whose body only mentions $privateInlineId inside an HTML comment.
+        $repliedEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $repliedEmail
+            ->setSubject('Commented Received Email')
+            ->setStatus(Email::STATUS_ARCHIVED)
+            ->setIsHtml()
+            ->setFromAddress(self::SENDER_ADDRESS)
+            ->setToAddressList([self::USER_ADDRESS])
+            ->setDateSent(DateTime::createNow())
+            ->setBody("<!-- <img src=\"?entryPoint=attachment&id=$privateInlineId\"> -->");
+        $repliedEmail->addUserId($user->getId());
+        $em->saveEntity($repliedEmail, [Saver::SAVE_OPTION_SKIP_INLINE_ATTACHMENTS => true]);
+
+        // Email::getInlineAttachmentList() must NOT resolve commented-out inline images.
+        $this->assertSame(
+            [],
+            $repliedEmail->getInlineAttachmentList(),
+            'AUDIT2-F4/BLOCKER-4: Email::getInlineAttachmentList() must ignore commented-out <img> tags.'
+        );
+
+        // Also create an existing Draft owned by $user containing $privateInlineId inside an HTML comment.
+        $draftEmail = $em->getRDBRepositoryByClass(Email::class)->getNew();
+        $draftEmail
+            ->setSubject('Commented Draft')
+            ->setStatus(Email::STATUS_DRAFT)
+            ->setIsHtml()
+            ->setFromAddress(self::USER_ADDRESS)
+            ->setToAddressList([self::SENDER_ADDRESS])
+            ->setBody("<!-- <img src=\"?entryPoint=attachment&id=$privateInlineId\"> -->");
+        $draftEmail->set('createdById', $user->getId());
+        $draftEmail->addUserId($user->getId());
+        $em->saveEntity($draftEmail, [Saver::SAVE_OPTION_SKIP_INLINE_ATTACHMENTS => true]);
+
+        $this->authenticate('test');
+        $service = $this->getEmailService();
+
+        // 1. AUDIT2-F3/BLOCKER-4: Entity-encoded, semicolon-less &amp, and tab/newline payloads must throw Forbidden in Email\BodyCheck.
+        foreach (
+            [
+                "<img src=\"&#63;entryPoint=attachment&amp;id=$privateInlineId\">",
+                "<img src=\"?entryPoint=attachment&amp&#105;d=$privateInlineId\">",
+                "<img src=\"?entryPoint=attach&#9;ment&amp;id=$privateInlineId\">",
+                "<img src=\"?entryPoint=attach\tment&id=$privateInlineId\">",
+            ] as $payload
+        ) {
+            $blocked = false;
+            try {
+                $service->create($this->composeDraftData($payload), CreateParams::create());
+            } catch (Forbidden) {
+                $blocked = true;
+            }
+            $this->assertTrue($blocked, "AUDIT2-F3/BLOCKER-4: Email\\BodyCheck must reject obfuscated payload: {$payload}");
+        }
+
+        // 2. AUDIT2-F4/BLOCKER-4: Uncommenting a commented attachment in an existing draft or replied email must throw Forbidden.
+        $uncommentDraftBlocked = false;
+        try {
+            $service->update(
+                $draftEmail->getId(),
+                (object) [self::FIELD_BODY => "<img src=\"?entryPoint=attachment&id=$privateInlineId\">"],
+                UpdateParams::create()
+            );
+        } catch (Forbidden) {
+            $uncommentDraftBlocked = true;
+        }
+        $this->assertTrue(
+            $uncommentDraftBlocked,
+            'AUDIT2-F4/BLOCKER-4: Email\\BodyCheck must not exempt commented-out $previousContents inline attachments.'
+        );
+
+        $replyCommentBlocked = false;
+        try {
+            $service->create(
+                $this->composeDraftData("<img src=\"?entryPoint=attachment&id=$privateInlineId\">", $repliedEmail->getId()),
+                CreateParams::create()
+            );
+        } catch (Forbidden) {
+            $replyCommentBlocked = true;
+        }
+        $this->assertTrue(
+            $replyCommentBlocked,
+            'AUDIT2-F4/BLOCKER-4: Email\\BodyCheck must not exempt commented-out replied email inline attachments.'
+        );
+    }
+
     private function createTestUser(): User
     {
         return $this->createUser([
