@@ -74,6 +74,9 @@ use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\Job\Status as JobStatus;
+use Espo\Core\Job\JobRunner;
+use Espo\Core\Job\JobSchedulerFactory;
+use Espo\Core\Job\QueueName;
 use Espo\Core\Job\QueueUtil;
 use Espo\Core\Mail\Exceptions\NoSmtp;
 use Espo\Core\Mail\Sender\TransportPreparator;
@@ -4721,6 +4724,24 @@ function runBug08ExportJobDeactivatedUserAcl(
         $cronApp = new Application($applicationParams);
         $cronApp->setupSystemUser();
 
+        /** @var EntityManager $cronEm */
+        $cronEm = $cronApp->getContainer()->getByClass(EntityManager::class);
+        /** @var ?JobEntity $exportJob */
+        $exportJob = $cronEm->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'className' => ExportProcessJob::class,
+                'targetId' => $exportId,
+                'targetType' => ExportEntity::ENTITY_TYPE,
+                'status' => JobStatus::PENDING,
+            ])
+            ->order('number', 'DESC')
+            ->findOne();
+        if ($exportJob === null) {
+            throw new RuntimeException(
+                "BUG-08 setup failed: Export\\Service did not enqueue a Pending ExportProcessJob for export {$exportId}."
+            );
+        }
+
         $jobException = '';
         $threwForbidden = false;
         $domainRejection = false;
@@ -4728,12 +4749,7 @@ function runBug08ExportJobDeactivatedUserAcl(
         $wrappedEmptyExportError = false;
 
         try {
-            $processJob = $cronApp->getInjectableFactory()->create(ExportProcessJob::class);
-            $processJob->run(
-                JobData::create()
-                    ->withTargetId($exportId)
-                    ->withTargetType(ExportEntity::ENTITY_TYPE)
-            );
+            $cronApp->getInjectableFactory()->create(JobRunner::class)->runThrowingException($exportJob);
         } catch (Forbidden $e) {
             $threwForbidden = true;
             $domainRejection = true;
@@ -4757,8 +4773,18 @@ function runBug08ExportJobDeactivatedUserAcl(
             }
         }
 
-        /** @var EntityManager $cronEm */
-        $cronEm = $cronApp->getContainer()->getByClass(EntityManager::class);
+        $expectedExportJobStatus = $jobException === '' ? JobStatus::SUCCESS : JobStatus::FAILED;
+        /** @var ?JobEntity $exportJobAfter */
+        $exportJobAfter = $cronEm->getRDBRepositoryByClass(JobEntity::class)->getById($exportJob->getId());
+        if ($exportJobAfter === null || $exportJobAfter->getStatus() !== $expectedExportJobStatus) {
+            throw new RuntimeException(sprintf(
+                'BUG-08 failed: ExportProcessJob %s status=%s (expected %s).',
+                $exportJob->getId(),
+                $exportJobAfter?->getStatus() ?? 'missing',
+                $expectedExportJobStatus,
+            ));
+        }
+
         /** @var ?ExportEntity $exportAfter */
         $exportAfter = $cronEm->getRDBRepositoryByClass(ExportEntity::class)->getById($exportId);
         $finalStatus = $exportAfter?->getStatus() ?? 'missing';
@@ -5442,9 +5468,30 @@ function runBug12MassActionIdleBypassAndInactiveUser(
     if ($maCtrlId === null || $maCtrlId === '') {
         throw new RuntimeException('BUG-12 control failed: idle MassDelete returned empty id.');
     }
-    $cronAppControl->getInjectableFactory()->create(MassActionProcessJob::class)->run(
-        JobData::create()->withTargetId($maCtrlId)->withTargetType(MassActionEntity::ENTITY_TYPE)
-    );
+    /** @var EntityManager $cronCtrlEm */
+    $cronCtrlEm = $cronAppControl->getContainer()->getByClass(EntityManager::class);
+    /** @var ?JobEntity $maCtrlJob */
+    $maCtrlJob = $cronCtrlEm->getRDBRepositoryByClass(JobEntity::class)
+        ->where([
+            'className' => MassActionProcessJob::class,
+            'targetId' => $maCtrlId,
+            'targetType' => MassActionEntity::ENTITY_TYPE,
+            'status' => JobStatus::PENDING,
+        ])
+        ->order('number', 'DESC')
+        ->findOne();
+    if ($maCtrlJob === null) {
+        throw new RuntimeException("BUG-12 control failed: MassAction\\Service did not enqueue Pending job for {$maCtrlId}.");
+    }
+    $cronAppControl->getInjectableFactory()->create(JobRunner::class)->runThrowingException($maCtrlJob);
+    /** @var ?JobEntity $maCtrlJobAfter */
+    $maCtrlJobAfter = $cronCtrlEm->getRDBRepositoryByClass(JobEntity::class)->getById($maCtrlJob->getId());
+    if ($maCtrlJobAfter === null || $maCtrlJobAfter->getStatus() !== JobStatus::SUCCESS) {
+        throw new RuntimeException(sprintf(
+            'BUG-12 control failed: control MassAction Job status=%s (expected Success).',
+            $maCtrlJobAfter?->getStatus() ?? 'missing',
+        ));
+    }
     $ctrlAccDeleted = (int) $em->getSqlExecutor()
         ->execute("SELECT deleted FROM account WHERE id = '{$accControl->getId()}'")
         ->fetchColumn();
@@ -5476,15 +5523,29 @@ function runBug12MassActionIdleBypassAndInactiveUser(
     $cronAppAfterDeactivate = new Application($applicationParams);
     $cronAppAfterDeactivate->setupSystemUser();
 
+    /** @var EntityManager $cronDelEm */
+    $cronDelEm = $cronAppAfterDeactivate->getContainer()->getByClass(EntityManager::class);
+    /** @var ?JobEntity $maDelJob */
+    $maDelJob = $cronDelEm->getRDBRepositoryByClass(JobEntity::class)
+        ->where([
+            'className' => MassActionProcessJob::class,
+            'targetId' => $maDelId,
+            'targetType' => MassActionEntity::ENTITY_TYPE,
+            'status' => JobStatus::PENDING,
+        ])
+        ->order('number', 'DESC')
+        ->findOne();
+    if ($maDelJob === null) {
+        throw new RuntimeException("BUG-12 setup failed: MassAction\\Service did not enqueue Pending job for {$maDelId}.");
+    }
+
     $crashPattern = '/TypeError|ArgumentCountError|Undefined|Call to|SQLSTATE|PDOException|Fatal|ParseError|must be of type|Too few arguments|Cannot access|Cannot instantiate|Class .* not found|Division by zero|Allowed memory size/i';
     $domainRejectionPattern = '/\binactive\b|\bdeactivat|\bnot\s+active\b|\buser\s+is\s+disabled\b|\bdisabled\b|\bforbidden\b|\bnot\s+allowed\b|\bno\s+access\b|\baccess\s+denied\b/i';
 
     $delJobErr = '';
     $delWrappedEmptyError = null;
     try {
-        $cronAppAfterDeactivate->getInjectableFactory()->create(MassActionProcessJob::class)->run(
-            JobData::create()->withTargetId($maDelId)->withTargetType(MassActionEntity::ENTITY_TYPE)
-        );
+        $cronAppAfterDeactivate->getInjectableFactory()->create(JobRunner::class)->runThrowingException($maDelJob);
     } catch (Forbidden $e) {
         $delJobErr = get_class($e) . ': ' . $e->getMessage();
     } catch (RuntimeException $e) {
@@ -5505,6 +5566,20 @@ function runBug12MassActionIdleBypassAndInactiveUser(
         } else {
             throw $e;
         }
+    }
+
+    $expectedDelJobStatus = ($delJobErr !== '' || $delWrappedEmptyError !== null)
+        ? JobStatus::FAILED
+        : JobStatus::SUCCESS;
+    /** @var ?JobEntity $maDelJobAfter */
+    $maDelJobAfter = $cronDelEm->getRDBRepositoryByClass(JobEntity::class)->getById($maDelJob->getId());
+    if ($maDelJobAfter === null || $maDelJobAfter->getStatus() !== $expectedDelJobStatus) {
+        throw new RuntimeException(sprintf(
+            'BUG-12 Sub-check A failed: MassAction Job %s status=%s (expected %s).',
+            $maDelJob->getId(),
+            $maDelJobAfter?->getStatus() ?? 'missing',
+            $expectedDelJobStatus,
+        ));
     }
 
     $delMassActionStatusRaw = $em->getSqlExecutor()
@@ -5577,11 +5652,27 @@ function runBug12MassActionIdleBypassAndInactiveUser(
         $cronAppSubB = new Application($applicationParams);
         $cronAppSubB->setupSystemUser();
 
+        /** @var EntityManager $cronSubBEm */
+        $cronSubBEm = $cronAppSubB->getContainer()->getByClass(EntityManager::class);
+        /** @var ?JobEntity $idleNoteJob */
+        $idleNoteJob = $cronSubBEm->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'className' => MassActionProcessJob::class,
+                'targetId' => $idleNoteId,
+                'targetType' => MassActionEntity::ENTITY_TYPE,
+                'status' => JobStatus::PENDING,
+            ])
+            ->order('number', 'DESC')
+            ->findOne();
+        if ($idleNoteJob === null) {
+            throw new RuntimeException(
+                "BUG-12 setup failed: MassAction\\Service did not enqueue Pending job for idle Note mass update {$idleNoteId}."
+            );
+        }
+
         $idleWrappedEmptyError = null;
         try {
-            $cronAppSubB->getInjectableFactory()->create(MassActionProcessJob::class)->run(
-                JobData::create()->withTargetId($idleNoteId)->withTargetType(MassActionEntity::ENTITY_TYPE)
-            );
+            $cronAppSubB->getInjectableFactory()->create(JobRunner::class)->runThrowingException($idleNoteJob);
         } catch (Forbidden $e) {
             $idleErr = get_class($e) . ': ' . $e->getMessage();
         } catch (RuntimeException $e) {
@@ -5598,6 +5689,20 @@ function runBug12MassActionIdleBypassAndInactiveUser(
             } else {
                 throw $e;
             }
+        }
+
+        $expectedIdleJobStatus = ($idleErr !== '' || $idleWrappedEmptyError !== null)
+            ? JobStatus::FAILED
+            : JobStatus::SUCCESS;
+        /** @var ?JobEntity $idleNoteJobAfter */
+        $idleNoteJobAfter = $cronSubBEm->getRDBRepositoryByClass(JobEntity::class)->getById($idleNoteJob->getId());
+        if ($idleNoteJobAfter === null || $idleNoteJobAfter->getStatus() !== $expectedIdleJobStatus) {
+            throw new RuntimeException(sprintf(
+                'BUG-12 Sub-check B failed: MassAction Job %s status=%s (expected %s).',
+                $idleNoteJob->getId(),
+                $idleNoteJobAfter?->getStatus() ?? 'missing',
+                $expectedIdleJobStatus,
+            ));
         }
 
         $idleMassActionStatusRaw = $em->getSqlExecutor()
@@ -7405,34 +7510,48 @@ function runBug20ImportRunIdleCreatedBySystem(
         ->run();
     $idleImportId = $idleResult->getId();
 
-    $findPendingRunIdleJobData = static function (?string $targetImportId) use ($em): stdClass {
+    $findPendingRunIdleJobId = static function (?string $targetImportId) use ($em): string {
         if ($targetImportId === null || $targetImportId === '') {
             throw new RuntimeException('BUG-20 setup failed: idle ImportResult returned empty importId.');
         }
-        $rows = $em->getSqlExecutor()
-            ->execute(
-                "SELECT id, data FROM job WHERE class_name = 'Espo\\\\Tools\\\\Import\\\\Jobs\\\\RunIdle'"
-                . " AND status = 'Pending' AND deleted = 0 ORDER BY number DESC"
-            )
-            ->fetchAll(\PDO::FETCH_ASSOC);
-        foreach ($rows as $jr) {
-            if (!is_array($jr)) {
-                continue;
-            }
-            $dec = json_decode((string) ($jr['data'] ?? ''), false);
-            if ($dec instanceof stdClass && isset($dec->importId) && (string) $dec->importId === $targetImportId) {
-                return $dec;
+        $pendingJobs = $em->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'className' => ImportRunIdleJob::class,
+                'status' => JobStatus::PENDING,
+            ])
+            ->order('number', 'DESC')
+            ->find();
+        foreach ($pendingJobs as $job) {
+            $jobData = $job->getData();
+            if (isset($jobData->importId) && (string) $jobData->importId === $targetImportId) {
+                return $job->getId();
             }
         }
 
         throw new RuntimeException("BUG-20 setup failed: no pending RunIdle job queued for import {$targetImportId}.");
     };
 
-    $jobDataObj = $findPendingRunIdleJobData($idleImportId);
+    $createJobId = $findPendingRunIdleJobId($idleImportId);
 
     $cronApp = new Application($applicationParams);
     $cronApp->setupSystemUser();
-    $cronApp->getInjectableFactory()->create(ImportRunIdleJob::class)->run(JobData::create($jobDataObj));
+    /** @var EntityManager $cronEm */
+    $cronEm = $cronApp->getContainer()->getByClass(EntityManager::class);
+    /** @var ?JobEntity $createJobEntity */
+    $createJobEntity = $cronEm->getRDBRepositoryByClass(JobEntity::class)->getById($createJobId);
+    if ($createJobEntity === null) {
+        throw new RuntimeException("BUG-20 setup failed: queued RunIdle Job {$createJobId} not found.");
+    }
+    $cronApp->getInjectableFactory()->create(JobRunner::class)->runThrowingException($createJobEntity);
+    /** @var ?JobEntity $createJobAfter */
+    $createJobAfter = $cronEm->getRDBRepositoryByClass(JobEntity::class)->getById($createJobId);
+    if ($createJobAfter === null || $createJobAfter->getStatus() !== JobStatus::SUCCESS) {
+        throw new RuntimeException(sprintf(
+            'BUG-20 failed: RunIdle create Job %s status=%s (expected Success).',
+            $createJobId,
+            $createJobAfter?->getStatus() ?? 'missing',
+        ));
+    }
 
     $idleRow = $em->getSqlExecutor()
         ->execute("SELECT id, created_by_id, modified_by_id FROM template WHERE name = '{$idleName}' AND deleted = 0")
@@ -7479,11 +7598,27 @@ function runBug20ImportRunIdleCreatedBySystem(
         ->run();
     $idleUpdateImportId = $idleUpdResult->getId();
 
-    $updJobDataObj = $findPendingRunIdleJobData($idleUpdateImportId);
+    $updJobId = $findPendingRunIdleJobId($idleUpdateImportId);
 
     $cronAppUpd = new Application($applicationParams);
     $cronAppUpd->setupSystemUser();
-    $cronAppUpd->getInjectableFactory()->create(ImportRunIdleJob::class)->run(JobData::create($updJobDataObj));
+    /** @var EntityManager $cronUpdEm */
+    $cronUpdEm = $cronAppUpd->getContainer()->getByClass(EntityManager::class);
+    /** @var ?JobEntity $updJobEntity */
+    $updJobEntity = $cronUpdEm->getRDBRepositoryByClass(JobEntity::class)->getById($updJobId);
+    if ($updJobEntity === null) {
+        throw new RuntimeException("BUG-20 setup failed: queued RunIdle update Job {$updJobId} not found.");
+    }
+    $cronAppUpd->getInjectableFactory()->create(JobRunner::class)->runThrowingException($updJobEntity);
+    /** @var ?JobEntity $updJobAfter */
+    $updJobAfter = $cronUpdEm->getRDBRepositoryByClass(JobEntity::class)->getById($updJobId);
+    if ($updJobAfter === null || $updJobAfter->getStatus() !== JobStatus::SUCCESS) {
+        throw new RuntimeException(sprintf(
+            'BUG-20 failed: RunIdle update Job %s status=%s (expected Success).',
+            $updJobId,
+            $updJobAfter?->getStatus() ?? 'missing',
+        ));
+    }
 
     $updRow = $em->getSqlExecutor()
         ->execute("SELECT body, modified_by_id FROM template WHERE id = '{$syncId}' AND deleted = 0")
@@ -8400,32 +8535,24 @@ function runBug23AssignmentNotificationDeactivatedAndFieldAclLeak(
             $deactivatedMeeting->getId(),
         ];
 
-        $jobRows = $em->getSqlExecutor()
-            ->execute(
-                "SELECT id, data FROM job WHERE class_name = 'Espo\\\\Tools\\\\EmailNotification\\\\Jobs\\\\NotifyAboutAssignment'"
-                . " AND status = 'Pending' AND deleted = 0"
-            )
-            ->fetchAll(\PDO::FETCH_ASSOC);
+        $pendingAssignmentJobs = $em->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'className' => NotifyAboutAssignment::class,
+                'queue' => QueueName::E0,
+                'status' => JobStatus::PENDING,
+            ])
+            ->order('number', 'ASC')
+            ->find();
 
-        /** @var list<array<string, mixed>> $matchedPayloads */
-        $matchedPayloads = [];
-        foreach ($jobRows as $jr) {
-            if (!is_array($jr)) {
-                continue;
-            }
-            $dataStr = (string) ($jr['data'] ?? '');
-            $decoded = json_decode($dataStr, true);
-            if (!is_array($decoded)) {
-                continue;
-            }
-            $eid = isset($decoded['entityId']) && is_string($decoded['entityId']) ? $decoded['entityId'] : '';
-            if (in_array($eid, $targetMeetingIds, true)) {
-                $queuedJobIds[] = (string) $jr['id'];
-                /** @var array<string, mixed> $decoded */
-                $matchedPayloads[] = $decoded;
+        foreach ($pendingAssignmentJobs as $job) {
+            $jobData = $job->getData();
+            $entityType = is_string($jobData->entityType ?? null) ? $jobData->entityType : '';
+            $eid = is_string($jobData->entityId ?? null) ? $jobData->entityId : '';
+            if ($entityType === Meeting::ENTITY_TYPE && in_array($eid, $targetMeetingIds, true)) {
+                $queuedJobIds[] = $job->getId();
             }
         }
-        $queuedJobsValid = count($matchedPayloads) === 4;
+        $queuedJobsValid = count($queuedJobIds) === 4;
 
         // Deactivate user 4 and revoke user 3's Meeting read ACL before jobs execute.
         $deactivatedUser->set(User::FIELD_IS_ACTIVE, false);
@@ -8455,10 +8582,26 @@ function runBug23AssignmentNotificationDeactivatedAndFieldAclLeak(
         $cronApp = new Application($capture['params']);
         $cronApp->setupSystemUser();
 
-        /** @var NotifyAboutAssignment $job */
-        $job = $cronApp->getInjectableFactory()->create(NotifyAboutAssignment::class);
-        foreach ($matchedPayloads as $payloadData) {
-            $job->run(JobData::create($payloadData));
+        /** @var EntityManager $cronEm */
+        $cronEm = $cronApp->getContainer()->getByClass(EntityManager::class);
+        /** @var JobRunner $jobRunner */
+        $jobRunner = $cronApp->getInjectableFactory()->create(JobRunner::class);
+        foreach ($queuedJobIds as $queuedJobId) {
+            /** @var ?JobEntity $jobEntity */
+            $jobEntity = $cronEm->getRDBRepositoryByClass(JobEntity::class)->getById($queuedJobId);
+            if ($jobEntity === null) {
+                throw new RuntimeException("BUG-23 setup failed: queued NotifyAboutAssignment Job {$queuedJobId} not found.");
+            }
+            $jobRunner->runThrowingException($jobEntity);
+            /** @var ?JobEntity $jobAfter */
+            $jobAfter = $cronEm->getRDBRepositoryByClass(JobEntity::class)->getById($queuedJobId);
+            if ($jobAfter === null || $jobAfter->getStatus() !== JobStatus::SUCCESS) {
+                throw new RuntimeException(sprintf(
+                    'BUG-23 failed: NotifyAboutAssignment Job %s status=%s (expected Success).',
+                    $queuedJobId,
+                    $jobAfter?->getStatus() ?? 'missing',
+                ));
+            }
         }
 
         $deliveries = ($capture['getDeliveries'])();
@@ -9164,12 +9307,44 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         $cronStream->followEntity($caseAfter, $portalUserB->getId(), false);
         $portalBFollowedBeforeJob = $cronStream->checkIsFollowed($caseAfter, $portalUserB->getId());
 
-        /** @var ControlFollowers $job */
-        $job = $cronApp->getInjectableFactory()->create(ControlFollowers::class);
-        $job->run(JobData::create([
-            'entityType' => CaseObj::ENTITY_TYPE,
-            'entityId' => $caseId,
-        ]));
+        // Fetch and execute the real persisted Q1 ControlFollowers Job(s) enqueued by Stream\HookProcessor
+        // upon Case reassignment (never bypass scheduling with a hand-crafted JobData).
+        $subAPendingJobs = $cronEm->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'className' => ControlFollowers::class,
+                'queue' => QueueName::Q1,
+                'status' => JobStatus::PENDING,
+            ])
+            ->order('number', 'DESC')
+            ->find();
+        /** @var list<JobEntity> $subAMatchedJobs */
+        $subAMatchedJobs = [];
+        foreach ($subAPendingJobs as $pendingCfJob) {
+            $cfData = $pendingCfJob->getData();
+            if (
+                ($cfData->entityType ?? null) === CaseObj::ENTITY_TYPE
+                && ($cfData->entityId ?? null) === $caseId
+            ) {
+                $subAMatchedJobs[] = $pendingCfJob;
+            }
+        }
+        $subAJobScheduled = count($subAMatchedJobs) >= 1;
+        if ($subAJobScheduled) {
+            /** @var JobRunner $subAJobRunner */
+            $subAJobRunner = $cronApp->getInjectableFactory()->create(JobRunner::class);
+            foreach ($subAMatchedJobs as $matchedCfJob) {
+                $subAJobRunner->runThrowingException($matchedCfJob);
+                /** @var ?JobEntity $matchedCfAfter */
+                $matchedCfAfter = $cronEm->getRDBRepositoryByClass(JobEntity::class)->getById($matchedCfJob->getId());
+                if ($matchedCfAfter === null || $matchedCfAfter->getStatus() !== JobStatus::SUCCESS) {
+                    throw new RuntimeException(sprintf(
+                        'BUG-25 Sub-check A failed: ControlFollowers Job %s status=%s (expected Success).',
+                        $matchedCfJob->getId(),
+                        $matchedCfAfter?->getStatus() ?? 'missing',
+                    ));
+                }
+            }
+        }
 
         $internalStillFollowing = $cronStream->checkIsFollowed($caseAfter, $internalUser->getId());
         $portalStillFollowing = $cronStream->checkIsFollowed($caseAfter, $portalUser->getId());
@@ -9197,14 +9372,44 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         $crossTenantNotificationCount = $rawNotifCount !== false ? (int) $rawNotifCount : -1;
 
         // Sub-check B (Stream\HookProcessor Case.isInternal trigger):
+        //   0. Assert zero leaked Pending ControlFollowers jobs remain for $caseId after Sub-check A.
         //   1. Negative control: editing an unrelated non-ACL field (description) MUST schedule 0 ControlFollowers jobs.
-        //   2. Positive trigger: toggling ONLY Case.isInternal=true MUST schedule a ControlFollowers job with
-        //      valid {entityType: 'Case', entityId: $caseId} payload, AND executing that queued job MUST unfollow
-        //      a subscribed Portal user from the now-internal Case.
-        $em->getSqlExecutor()->execute(
-            "DELETE FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
-            . " AND status = 'Pending' AND data LIKE '%{$caseId}%'"
-        );
+        //   2. Positive trigger: toggling ONLY Case.isInternal=true MUST schedule a Q1 ControlFollowers job with
+        //      valid {entityType: 'Case', entityId: $caseId} payload, AND executing every matched queued job via
+        //      JobRunner MUST transition it to Success and unfollow a subscribed Portal user from the now-internal Case.
+        $findPendingCaseControlFollowersJobs = static function (EntityManager $repoEm) use ($caseId): array {
+            $pending = $repoEm->getRDBRepositoryByClass(JobEntity::class)
+                ->where([
+                    'className' => ControlFollowers::class,
+                    'queue' => QueueName::Q1,
+                    'status' => JobStatus::PENDING,
+                ])
+                ->order('number', 'DESC')
+                ->find();
+            /** @var list<JobEntity> $matched */
+            $matched = [];
+            foreach ($pending as $cfJob) {
+                $cfData = $cfJob->getData();
+                if (
+                    ($cfData->entityType ?? null) === CaseObj::ENTITY_TYPE
+                    && ($cfData->entityId ?? null) === $caseId
+                ) {
+                    $matched[] = $cfJob;
+                }
+            }
+
+            return $matched;
+        };
+
+        $leakedSubAJobs = $findPendingCaseControlFollowersJobs($em);
+        if (count($leakedSubAJobs) > 0) {
+            throw new RuntimeException(sprintf(
+                'BUG-25 Sub-check A leaked %d Pending Q1 ControlFollowers Job(s) for Case %s.',
+                count($leakedSubAJobs),
+                $caseId,
+            ));
+        }
+
         $caseForUnrelated = $em->getEntityById(CaseObj::ENTITY_TYPE, $caseId);
         if ($caseForUnrelated === null) {
             throw new RuntimeException("BUG-25 failed: Case {$caseId} missing before unrelated edit check.");
@@ -9212,13 +9417,7 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         $caseForUnrelated->set('description', 'BUG25 unrelated non-ACL edit');
         $em->saveEntity($caseForUnrelated);
 
-        $rawUnrelatedJobCount = $em->getSqlExecutor()
-            ->execute(
-                "SELECT COUNT(*) FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
-                . " AND status = 'Pending' AND deleted = 0 AND data LIKE '%{$caseId}%'"
-            )
-            ->fetchColumn();
-        $unrelatedEditJobCount = $rawUnrelatedJobCount !== false ? (int) $rawUnrelatedJobCount : -1;
+        $unrelatedEditJobCount = count($findPendingCaseControlFollowersJobs($em));
 
         $caseForInternal = $em->getEntityById(CaseObj::ENTITY_TYPE, $caseId);
         if ($caseForInternal === null) {
@@ -9227,56 +9426,54 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         $caseForInternal->set('isInternal', true);
         $em->saveEntity($caseForInternal);
 
-        $isInternalJobRows = $em->getSqlExecutor()
-            ->execute(
-                "SELECT data FROM job WHERE class_name = 'Espo\\\\Tools\\\\Stream\\\\Jobs\\\\ControlFollowers'"
-                . " AND status = 'Pending' AND deleted = 0 AND data LIKE '%{$caseId}%'"
-                . " ORDER BY number DESC, created_at DESC"
-            )
-            ->fetchAll(\PDO::FETCH_COLUMN);
-        $isInternalJobCount = count($isInternalJobRows);
-        $isInternalJobPayloadValid = false;
+        $isInternalMatchedJobs = $findPendingCaseControlFollowersJobs($em);
+        $isInternalJobCount = count($isInternalMatchedJobs);
+        $isInternalJobPayloadValid = $isInternalJobCount >= 1;
         $isInternalControlUnfollowedPortalB = false;
         $isInternalControlPreservedAdmin = true;
 
-        if ($isInternalJobCount >= 1) {
-            $rawPayload = json_decode((string) $isInternalJobRows[0], true);
-            if (
-                is_array($rawPayload)
-                && ($rawPayload['entityType'] ?? null) === CaseObj::ENTITY_TYPE
-                && ($rawPayload['entityId'] ?? null) === $caseId
-            ) {
-                $isInternalJobPayloadValid = true;
-                // Re-subscribe PortalUserB AND an authorized internal user (admin) to the internal Case and run
-                // the exact queued ControlFollowers payload: PortalUserB MUST be unfollowed while the authorized
-                // internal user MUST remain subscribed (guards against an over-broad unfollow-all bug).
-                $cronAppInternal = new Application($applicationParams);
-                $cronAppInternal->setupSystemUser();
-                /** @var EntityManager $cronInternalEm */
-                $cronInternalEm = $cronAppInternal->getContainer()->getByClass(EntityManager::class);
-                /** @var StreamService $cronInternalStream */
-                $cronInternalStream = $cronAppInternal->getInjectableFactory()->create(StreamService::class);
-                $caseInternalReloaded = $cronInternalEm->getEntityById(CaseObj::ENTITY_TYPE, $caseId);
-                $adminForInternalCheck = $cronInternalEm->getRDBRepositoryByClass(User::class)
-                    ->where(['userName' => $adminUser])
-                    ->findOne();
-                if ($caseInternalReloaded !== null && $adminForInternalCheck !== null) {
-                    $cronInternalStream->followEntity($caseInternalReloaded, $portalUserB->getId(), false);
-                    $cronInternalStream->followEntity($caseInternalReloaded, $adminForInternalCheck->getId(), false);
-                    /** @var ControlFollowers $internalJob */
-                    $internalJob = $cronAppInternal->getInjectableFactory()->create(ControlFollowers::class);
-                    $internalJob->run(JobData::create($rawPayload));
-                    $isInternalControlUnfollowedPortalB = !$cronInternalStream->checkIsFollowed(
-                        $caseInternalReloaded,
-                        $portalUserB->getId(),
-                    );
-                    $isInternalControlPreservedAdmin = $cronInternalStream->checkIsFollowed(
-                        $caseInternalReloaded,
-                        $adminForInternalCheck->getId(),
-                    );
-                } else {
-                    $isInternalControlPreservedAdmin = false;
+        if ($isInternalJobPayloadValid) {
+            // Re-subscribe PortalUserB AND an authorized internal user (admin) to the internal Case and run
+            // EVERY matched queued Q1 ControlFollowers Job via JobRunner: PortalUserB MUST be unfollowed while
+            // the authorized internal user MUST remain subscribed (guards against an over-broad unfollow-all bug).
+            $cronAppInternal = new Application($applicationParams);
+            $cronAppInternal->setupSystemUser();
+            /** @var EntityManager $cronInternalEm */
+            $cronInternalEm = $cronAppInternal->getContainer()->getByClass(EntityManager::class);
+            /** @var StreamService $cronInternalStream */
+            $cronInternalStream = $cronAppInternal->getInjectableFactory()->create(StreamService::class);
+            /** @var JobRunner $cronInternalRunner */
+            $cronInternalRunner = $cronAppInternal->getInjectableFactory()->create(JobRunner::class);
+            $caseInternalReloaded = $cronInternalEm->getEntityById(CaseObj::ENTITY_TYPE, $caseId);
+            $adminForInternalCheck = $cronInternalEm->getRDBRepositoryByClass(User::class)
+                ->where(['userName' => $adminUser])
+                ->findOne();
+            $cronInternalMatchedJobs = $findPendingCaseControlFollowersJobs($cronInternalEm);
+            if ($caseInternalReloaded !== null && $adminForInternalCheck !== null && count($cronInternalMatchedJobs) >= 1) {
+                $cronInternalStream->followEntity($caseInternalReloaded, $portalUserB->getId(), false);
+                $cronInternalStream->followEntity($caseInternalReloaded, $adminForInternalCheck->getId(), false);
+                foreach ($cronInternalMatchedJobs as $internalJobEntity) {
+                    $cronInternalRunner->runThrowingException($internalJobEntity);
+                    /** @var ?JobEntity $internalJobAfter */
+                    $internalJobAfter = $cronInternalEm->getRDBRepositoryByClass(JobEntity::class)->getById($internalJobEntity->getId());
+                    if ($internalJobAfter === null || $internalJobAfter->getStatus() !== JobStatus::SUCCESS) {
+                        throw new RuntimeException(sprintf(
+                            'BUG-25 Sub-check B failed: ControlFollowers Job %s status=%s (expected Success).',
+                            $internalJobEntity->getId(),
+                            $internalJobAfter?->getStatus() ?? 'missing',
+                        ));
+                    }
                 }
+                $isInternalControlUnfollowedPortalB = !$cronInternalStream->checkIsFollowed(
+                    $caseInternalReloaded,
+                    $portalUserB->getId(),
+                );
+                $isInternalControlPreservedAdmin = $cronInternalStream->checkIsFollowed(
+                    $caseInternalReloaded,
+                    $adminForInternalCheck->getId(),
+                );
+            } else {
+                $isInternalControlPreservedAdmin = false;
             }
         }
         $isInternalJobScheduled = $isInternalJobCount >= 1
@@ -9304,6 +9501,7 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         && $internalCanStreamBefore
         && $portalFollowedBefore
         && $internalFollowedBefore
+        && $subAJobScheduled
         && !$portalCanStreamAfter
         && $portalBCanStreamAfter
         && $portalBFollowedBeforeJob
@@ -9333,13 +9531,14 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
             . 'users while preserving authorized internal followers.',
         'actual' => sprintf(
             'before[portalAStream=%s, intStream=%s, portalAFollow=%s, intFollow=%s]; '
-            . 'after[portalAStream=%s, portalBStream=%s, intStream=%s, intStillFollow=%s, '
+            . 'after[subAJob=%s, portalAStream=%s, portalBStream=%s, intStream=%s, intStillFollow=%s, '
             . 'portalBStillFollow=%s, portalAStillFollow=%s, crossTenantNotifs=%d, '
             . 'unrelatedEditJobs=%d, isInternalJobs=%d, payloadOk=%s, internalUnfollowedPortalB=%s, internalPreservedAdmin=%s].',
             $portalCanStreamBefore ? 'true' : 'false',
             $internalCanStreamBefore ? 'true' : 'false',
             $portalFollowedBefore ? 'true' : 'false',
             $internalFollowedBefore ? 'true' : 'false',
+            $subAJobScheduled ? 'YES' : 'NO',
             $portalCanStreamAfter ? 'true' : 'false',
             $portalBCanStreamAfter ? 'true' : 'false',
             $internalCanStreamAfter ? 'true' : 'false',
@@ -9355,6 +9554,7 @@ function runBug25ControlFollowersPortalSkipCrossTenantLeak(
         ),
         'evidence' => [
             'caseId' => $caseId,
+            'subAJobScheduled' => $subAJobScheduled,
             'portalCanStreamBefore' => $portalCanStreamBefore,
             'internalCanStreamBefore' => $internalCanStreamBefore,
             'portalFollowedBefore' => $portalFollowedBefore,
@@ -9449,19 +9649,57 @@ function runBug26SendAccessInfoOverwritesInactiveOrApiPassword(
         $cronApp = new Application($capture['params']);
         $cronApp->setupSystemUser();
 
-        /** @var SendAccessInfo $job */
-        $job = $cronApp->getInjectableFactory()->create(SendAccessInfo::class);
+        /** @var EntityManager $cronEm */
+        $cronEm = $cronApp->getContainer()->getByClass(EntityManager::class);
+        /** @var JobSchedulerFactory $jobSchedulerFactory */
+        $jobSchedulerFactory = $cronApp->getInjectableFactory()->create(JobSchedulerFactory::class);
+        /** @var JobRunner $jobRunner */
+        $jobRunner = $cronApp->getInjectableFactory()->create(JobRunner::class);
 
+        // Enqueue real persisted SendAccessInfo Job entities and execute through JobRunner.
         // Only catch expected Espo domain exceptions (Error|Forbidden); let unexpected PHP/DB crashes
         // (\TypeError, \Error, \PDOException) propagate so broken code can never falsely report FIXED.
-        $runForUser = static function (string $uid) use ($job): ?string {
-            try {
-                $job->run(JobData::create()->withTargetId($uid));
+        $runForUser = static function (string $uid) use ($cronEm, $jobSchedulerFactory, $jobRunner): ?string {
+            $jobSchedulerFactory->create()
+                ->setClassName(SendAccessInfo::class)
+                ->setData(JobData::create()->withTargetId($uid))
+                ->schedule();
 
-                return null;
-            } catch (EspoError|Forbidden $e) {
-                return get_class($e) . ': ' . $e->getMessage();
+            /** @var ?JobEntity $queuedJob */
+            $queuedJob = $cronEm->getRDBRepositoryByClass(JobEntity::class)
+                ->where([
+                    'className' => SendAccessInfo::class,
+                    'targetId' => $uid,
+                    'status' => JobStatus::PENDING,
+                ])
+                ->order('number', 'DESC')
+                ->findOne();
+            if ($queuedJob === null) {
+                throw new RuntimeException(
+                    "BUG-26 setup failed: JobScheduler did not persist Pending SendAccessInfo Job for user {$uid}."
+                );
             }
+
+            $err = null;
+            try {
+                $jobRunner->runThrowingException($queuedJob);
+            } catch (EspoError|Forbidden $e) {
+                $err = get_class($e) . ': ' . $e->getMessage();
+            }
+
+            $expectedJobStatus = $err === null ? JobStatus::SUCCESS : JobStatus::FAILED;
+            /** @var ?JobEntity $jobAfter */
+            $jobAfter = $cronEm->getRDBRepositoryByClass(JobEntity::class)->getById($queuedJob->getId());
+            if ($jobAfter === null || $jobAfter->getStatus() !== $expectedJobStatus) {
+                throw new RuntimeException(sprintf(
+                    'BUG-26 failed: SendAccessInfo Job %s status=%s (expected %s).',
+                    $queuedJob->getId(),
+                    $jobAfter?->getStatus() ?? 'missing',
+                    $expectedJobStatus,
+                ));
+            }
+
+            return $err;
         };
 
         $activeErr = $runForUser($activeUser->getId());
