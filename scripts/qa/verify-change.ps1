@@ -268,9 +268,6 @@ function Test-VcBaseFailureProof {
             }
             $patternMatched = $allErrorsMatched
         }
-        elseif ($RunResult.OutputExcerpt -match $ErrorPattern) {
-            $patternMatched = $true
-        }
     }
 
     $skippedCount = if ($RunResult.Parsed.PSObject.Properties['Skipped'] -and $null -ne $RunResult.Parsed.Skipped) { [int]$RunResult.Parsed.Skipped } else { 0 }
@@ -350,33 +347,39 @@ function Parse-VcJunitXml {
             $nm = if ($tc.Attributes['name']) { [string]$tc.Attributes['name'].Value } else { '' }
             $fullName = if ($cls) { "${cls}::${nm}" } else { $nm }
 
-            $failNode = $tc.SelectSingleNode('failure')
-            $errNode = $tc.SelectSingleNode('error')
+            $failNodes = @($tc.SelectNodes('failure'))
+            $errNodes = @($tc.SelectNodes('error'))
             $skipNode = $tc.SelectSingleNode('skipped')
 
-            if ($null -ne $failNode) {
+            if ($failNodes.Count -gt 0) {
                 $failed++
-                $failureList.Add([PSCustomObject]@{
-                    test    = $fullName
-                    kind    = 'failure'
-                    type    = if ($failNode.Attributes['type']) { [string]$failNode.Attributes['type'].Value } else { 'Failure' }
-                    message = ([string]$failNode.InnerText).Trim()
-                })
+                foreach ($failNode in $failNodes) {
+                    $failureList.Add([PSCustomObject]@{
+                        test    = $fullName
+                        kind    = 'failure'
+                        type    = if ($failNode.Attributes['type']) { [string]$failNode.Attributes['type'].Value } else { 'Failure' }
+                        message = ([string]$failNode.InnerText).Trim()
+                    })
+                }
             }
-            elseif ($null -ne $errNode) {
+            if ($errNodes.Count -gt 0) {
                 $errors++
-                $failureList.Add([PSCustomObject]@{
-                    test    = $fullName
-                    kind    = 'error'
-                    type    = if ($errNode.Attributes['type']) { [string]$errNode.Attributes['type'].Value } else { 'Error' }
-                    message = ([string]$errNode.InnerText).Trim()
-                })
+                foreach ($errNode in $errNodes) {
+                    $failureList.Add([PSCustomObject]@{
+                        test    = $fullName
+                        kind    = 'error'
+                        type    = if ($errNode.Attributes['type']) { [string]$errNode.Attributes['type'].Value } else { 'Error' }
+                        message = ([string]$errNode.InnerText).Trim()
+                    })
+                }
             }
-            elseif ($null -ne $skipNode) {
-                $skipped++
-            }
-            else {
-                $passed++
+            if ($failNodes.Count -eq 0 -and $errNodes.Count -eq 0) {
+                if ($null -ne $skipNode) {
+                    $skipped++
+                }
+                else {
+                    $passed++
+                }
             }
         }
 
@@ -691,6 +694,37 @@ function Select-VcCheck3IntegrationFiles {
         SkippedDeletedRelPaths   = @($skippedDeleted)
         SkippedUntrackedRelPaths = @($skippedUntracked)
     }
+}
+
+function Test-VcDirtyPathsRequireTargetIsolation {
+    param(
+        [AllowEmptyCollection()][string[]]$StatusPorcelainLines = @()
+    )
+
+    foreach ($line in @($StatusPorcelainLines)) {
+        if ([string]::IsNullOrWhiteSpace($line) -or $line.Length -lt 4) { continue }
+        $rawPath = $line.Substring(3).Trim()
+        $paths = [System.Collections.Generic.List[string]]::new()
+        if ($rawPath -match '^(.+?)\s+->\s+(.+)$') {
+            $paths.Add($Matches[1].Trim().Trim('"').Replace('\', '/'))
+            $paths.Add($Matches[2].Trim().Trim('"').Replace('\', '/'))
+        }
+        else {
+            $paths.Add($rawPath.Trim('"').Replace('\', '/'))
+        }
+        foreach ($rel in $paths) {
+            if ([string]::IsNullOrWhiteSpace($rel)) { continue }
+            if (
+                (Test-QaOverlayPath -Path $rel) -or
+                ($rel -match '^tests/(unit|integration)(/|$)') -or
+                ($rel -ieq 'phpunit.xml')
+            ) {
+                return $true
+            }
+        }
+    }
+
+    return $false
 }
 
 function Get-VcDirtyIntegrationOverlayAdjustments {
@@ -2089,21 +2123,21 @@ try {
     Write-VcLog "BaseRef   : $BaseRef ($baseShort) — $baseSubject" 'DarkGray'
     Write-VcLog "TargetRef : $TargetRef ($targetShort) — $targetSubject" 'DarkGray'
 
+    $hasDirtyTargetScope = $false
     if ($targetSha -eq $headSha) {
-        $prevNativeDirtyCheck = $PSNativeCommandUseErrorActionPreference
-        try {
-            $PSNativeCommandUseErrorActionPreference = $false
-            $wtDirtyLines = @(& git -C $repoRoot -c core.quotepath=false status --porcelain -uall 2>$null | ForEach-Object { $_.ToString() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
-        }
-        finally {
-            $PSNativeCommandUseErrorActionPreference = $prevNativeDirtyCheck
-        }
+        $wtDirtyLines = @(Invoke-VcGit -GitArgs @('status', '--porcelain=v1', '-uall') | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
         if ($wtDirtyLines.Count -gt 0) {
+            $hasDirtyTargetScope = Test-VcDirtyPathsRequireTargetIsolation -StatusPorcelainLines @($wtDirtyLines)
             $dirtyPreview = ($wtDirtyLines | Select-Object -First 8 | ForEach-Object { $_.Trim() }) -join ', '
             if ($wtDirtyLines.Count -gt 8) {
                 $dirtyPreview += ", ... (+$($wtDirtyLines.Count - 8) more)"
             }
-            Write-VcLog "[WARN] TargetRef '$TargetRef' resolves to HEAD ($targetShort) against a dirty working tree ($($wtDirtyLines.Count) path(s): $dirtyPreview). Uncommitted working-tree files are included in TargetRef test execution (while git diff BaseRef..TargetRef only reflects committed changes)." 'Yellow'
+            if ($hasDirtyTargetScope) {
+                Write-VcLog "[WARN] TargetRef '$TargetRef' resolves to HEAD ($targetShort) with dirty working-tree edits under runtime overlay or test paths ($($wtDirtyLines.Count) path(s): $dirtyPreview). Isolating TargetRef into a clean committed HEAD overlay and unit workdir so BaseRef..TargetRef strictly compares committed refs." 'Yellow'
+            }
+            else {
+                Write-VcLog "[INFO] TargetRef '$TargetRef' resolves to HEAD ($targetShort) with unrelated dirty path(s) outside overlay/test scope ($($wtDirtyLines.Count) path(s): $dirtyPreview)." 'DarkGray'
+            }
         }
     }
 
@@ -2139,7 +2173,7 @@ try {
 
     Write-VcLog "Diff files: total=$($allChangedEntries.Count) (application=$($changedAppFiles.Count), unitTests=$($changedUnitTests.Count), integrationTests=$($changedIntegrationTests.Count), other=$($changedOtherFiles.Count))" 'Cyan'
 
-    $needsTargetOverlay = ($targetSha -ne $headSha)
+    $needsTargetOverlay = ($targetSha -ne $headSha) -or $hasDirtyTargetScope
     $targetAllIntegrationRelPaths = @()
     $targetIntegrationRelPaths = @()
     if ($needsTargetOverlay) {

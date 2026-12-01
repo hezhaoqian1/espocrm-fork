@@ -120,46 +120,84 @@ function Add-TestCasesFromNode {
             ) | Out-Null
         }
 
-        $failureNode = $tc.SelectSingleNode('failure')
-        $errorNode = $tc.SelectSingleNode('error')
+        $failureNodes = @($tc.SelectNodes('failure'))
+        $errorNodes = @($tc.SelectNodes('error'))
         $skippedNode = $tc.SelectSingleNode('skipped')
 
+        $hasFailure = ($failureNodes.Count -gt 0)
+        $hasError = ($errorNodes.Count -gt 0)
         $status = 'PASS'
-        $detailType = ''
-        $detailMessage = ''
-        $detailTrace = ''
+        $typeParts = [System.Collections.Generic.List[string]]::new()
+        $msgParts = [System.Collections.Generic.List[string]]::new()
+        $traceParts = [System.Collections.Generic.List[string]]::new()
+        $multiDiag = ($failureNodes.Count + $errorNodes.Count) -gt 1
 
-        if ($null -ne $failureNode) {
-            $status = 'FAIL'
-            $detailType = if ($failureNode.Attributes['type']) { [string]$failureNode.Attributes['type'].Value } else { 'AssertionFailure' }
-            $detailMessage = if ($failureNode.Attributes['message']) { [string]$failureNode.Attributes['message'].Value } else { '' }
-            $detailTrace = [string]$failureNode.InnerText
+        if ($hasFailure) {
+            foreach ($fn in $failureNodes) {
+                $tVal = if ($fn.Attributes['type']) { [string]$fn.Attributes['type'].Value } else { 'AssertionFailure' }
+                $mVal = if ($fn.Attributes['message']) { [string]$fn.Attributes['message'].Value } else { '' }
+                $trVal = ([string]$fn.InnerText).Trim()
+                $typeParts.Add($(if ($multiDiag) { "[failure] $tVal" } else { $tVal }))
+                if (-not [string]::IsNullOrWhiteSpace($mVal)) {
+                    $msgParts.Add($(if ($multiDiag) { "[failure] $($mVal.Trim())" } else { $mVal.Trim() }))
+                }
+                if (-not [string]::IsNullOrWhiteSpace($trVal)) {
+                    $traceParts.Add($(if ($multiDiag) { "[failure]`n$trVal" } else { $trVal }))
+                }
+            }
         }
-        elseif ($null -ne $errorNode) {
+        if ($hasError) {
+            foreach ($en in $errorNodes) {
+                $tVal = if ($en.Attributes['type']) { [string]$en.Attributes['type'].Value } else { 'Error' }
+                $mVal = if ($en.Attributes['message']) { [string]$en.Attributes['message'].Value } else { '' }
+                $trVal = ([string]$en.InnerText).Trim()
+                $typeParts.Add($(if ($multiDiag) { "[error] $tVal" } else { $tVal }))
+                if (-not [string]::IsNullOrWhiteSpace($mVal)) {
+                    $msgParts.Add($(if ($multiDiag) { "[error] $($mVal.Trim())" } else { $mVal.Trim() }))
+                }
+                if (-not [string]::IsNullOrWhiteSpace($trVal)) {
+                    $traceParts.Add($(if ($multiDiag) { "[error]`n$trVal" } else { $trVal }))
+                }
+            }
+        }
+
+        if ($hasFailure -and $hasError) {
+            $status = 'FAIL+ERROR'
+        }
+        elseif ($hasFailure) {
+            $status = 'FAIL'
+        }
+        elseif ($hasError) {
             $status = 'ERROR'
-            $detailType = if ($errorNode.Attributes['type']) { [string]$errorNode.Attributes['type'].Value } else { 'Error' }
-            $detailMessage = if ($errorNode.Attributes['message']) { [string]$errorNode.Attributes['message'].Value } else { '' }
-            $detailTrace = [string]$errorNode.InnerText
         }
         elseif ($null -ne $skippedNode) {
             $status = 'SKIPPED'
-            $detailMessage = if ($skippedNode.Attributes['message']) { [string]$skippedNode.Attributes['message'].Value } else { [string]$skippedNode.InnerText }
+            $skipMsg = if ($skippedNode.Attributes['message']) { [string]$skippedNode.Attributes['message'].Value } else { [string]$skippedNode.InnerText }
+            if (-not [string]::IsNullOrWhiteSpace($skipMsg)) {
+                $msgParts.Add($skipMsg.Trim())
+            }
         }
+
+        $detailType = ($typeParts -join '; ')
+        $detailMessage = ($msgParts -join ' | ')
+        $detailTrace = ($traceParts -join "`n---`n")
 
         $fullName = if (-not [string]::IsNullOrWhiteSpace($tcClass)) { "${tcClass}::${tcName}" } else { $tcName }
 
         $CaseBucket.Add([PSCustomObject]@{
-            Suite     = $SuiteLabel
-            ClassName = $tcClass
-            Name      = $tcName
-            FullName  = $fullName
-            File      = $tcFile
-            Line      = $tcLine
-            Time      = $tcTime
-            Status    = $status
-            Type      = $detailType
-            Message   = $detailMessage.Trim()
-            Trace     = $detailTrace.Trim()
+            Suite      = $SuiteLabel
+            ClassName  = $tcClass
+            Name       = $tcName
+            FullName   = $fullName
+            File       = $tcFile
+            Line       = $tcLine
+            Time       = $tcTime
+            Status     = $status
+            HasFailure = $hasFailure
+            HasError   = $hasError
+            Type       = $detailType
+            Message    = $detailMessage.Trim()
+            Trace      = $detailTrace.Trim()
         })
     }
 }
@@ -247,8 +285,8 @@ foreach ($junitFile in @($JunitFiles)) {
             }
 
             $passed = @($bucket | Where-Object { $_.Status -eq 'PASS' }).Count
-            $failed = @($bucket | Where-Object { $_.Status -eq 'FAIL' }).Count
-            $errors = @($bucket | Where-Object { $_.Status -eq 'ERROR' }).Count
+            $failed = @($bucket | Where-Object { $_.HasFailure }).Count
+            $errors = @($bucket | Where-Object { $_.HasError }).Count
             $skipped = @($bucket | Where-Object { $_.Status -eq 'SKIPPED' }).Count
             $total = $bucket.Count
 
@@ -285,8 +323,8 @@ foreach ($junitFile in @($JunitFiles)) {
 }
 
 $totalPassed = @($allCases | Where-Object { $_.Status -eq 'PASS' }).Count
-$totalFailed = @($allCases | Where-Object { $_.Status -eq 'FAIL' }).Count
-$totalErrors = @($allCases | Where-Object { $_.Status -eq 'ERROR' }).Count
+$totalFailed = @($allCases | Where-Object { $_.HasFailure }).Count
+$totalErrors = @($allCases | Where-Object { $_.HasError }).Count
 $totalSkipped = @($allCases | Where-Object { $_.Status -eq 'SKIPPED' }).Count
 $totalCases = $allCases.Count
 $totalTime = if ($suites.Count -gt 0) { [double](($suites | Measure-Object -Property Time -Sum).Sum) } else { 0.0 }
@@ -491,7 +529,9 @@ foreach ($pf in $validProofFiles) {
             -and (& $isStrictNumber $uObj.durationSec) `
             -and $unfixedSkipValid `
             -and ($uSkippedCount -eq 0) `
-            -and (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors + $uSkippedCount) -eq [int]$uObj.total)
+            -and (([int]$uObj.passed + [int]$uObj.failed + $uSkippedCount) -le [int]$uObj.total) `
+            -and (([int]$uObj.passed + [int]$uObj.errors + $uSkippedCount) -le [int]$uObj.total) `
+            -and (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors + $uSkippedCount) -ge [int]$uObj.total)
         $unfixedFailureKindValid = $unfixedCountsValid -and (
             (([int]$uObj.failed -gt 0) -and ([int]$uObj.errors -eq 0)) -or
             ($allowUnfixedErr -and $expectedErrPatternValid -and $errPatternMatched -and ([int]$uObj.errors -gt 0))
@@ -780,7 +820,7 @@ else {
 $null = $sb.AppendLine('')
 
 # Failure Details + EspoCRM Log Tail (includes SKIPPED cases since skipped tests fail overall gate)
-$failedCases = @($allCases | Where-Object { $_.Status -in @('FAIL', 'ERROR', 'SKIPPED') })
+$failedCases = @($allCases | Where-Object { $_.Status -in @('FAIL', 'ERROR', 'FAIL+ERROR', 'SKIPPED') })
 $null = $sb.AppendLine('## Failure Details')
 $null = $sb.AppendLine('')
 if ($failedCases.Count -eq 0) {

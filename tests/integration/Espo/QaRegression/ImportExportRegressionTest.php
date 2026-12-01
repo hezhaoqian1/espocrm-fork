@@ -1637,7 +1637,6 @@ class ImportExportRegressionTest extends BaseTestCase
                 'Narrowed OAuth scope export failure must be a genuine ACL/scope denial, not a PHP/DB crash: ' . $narrowErrMsg
             );
             $isAclDenial = ($e->getPrevious() instanceof Forbidden)
-                || trim($narrowErrMsg) === 'Export job error:'
                 || preg_match("/\b(forbidden|no\s+(?:'read'\s+)?access|access\s+denied|not\s+allowed|scope|export\s+permission)\b/i", $narrowErrMsg) === 1;
             $this->assertTrue(
                 $isAclDenial,

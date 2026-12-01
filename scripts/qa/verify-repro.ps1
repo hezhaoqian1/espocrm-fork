@@ -312,29 +312,41 @@ function Parse-QaJunitFile {
             }
             $duration += $t
 
-            $fNode = $tc.SelectSingleNode('failure')
-            $eNode = $tc.SelectSingleNode('error')
+            $fNodes = @($tc.SelectNodes('failure'))
+            $eNodes = @($tc.SelectNodes('error'))
             $sNode = $tc.SelectSingleNode('skipped')
 
-            if ($null -ne $fNode) {
+            if ($fNodes.Count -gt 0) {
                 $failed++
-                $st = 'F'
-                $failures.Add([PSCustomObject]@{
-                    test    = "${cls}::${name}"
-                    kind    = 'failure'
-                    type    = if ($fNode.Attributes['type']) { [string]$fNode.Attributes['type'].Value } else { '' }
-                    message = ([string]$fNode.InnerText).Trim()
-                })
+                foreach ($fNode in $fNodes) {
+                    $failures.Add([PSCustomObject]@{
+                        test    = "${cls}::${name}"
+                        kind    = 'failure'
+                        type    = if ($fNode.Attributes['type']) { [string]$fNode.Attributes['type'].Value } else { '' }
+                        message = ([string]$fNode.InnerText).Trim()
+                    })
+                }
             }
-            elseif ($null -ne $eNode) {
+            if ($eNodes.Count -gt 0) {
                 $errors++
+                foreach ($eNode in $eNodes) {
+                    $failures.Add([PSCustomObject]@{
+                        test    = "${cls}::${name}"
+                        kind    = 'error'
+                        type    = if ($eNode.Attributes['type']) { [string]$eNode.Attributes['type'].Value } else { '' }
+                        message = ([string]$eNode.InnerText).Trim()
+                    })
+                }
+            }
+
+            if ($fNodes.Count -gt 0 -and $eNodes.Count -gt 0) {
+                $st = 'FE'
+            }
+            elseif ($fNodes.Count -gt 0) {
+                $st = 'F'
+            }
+            elseif ($eNodes.Count -gt 0) {
                 $st = 'E'
-                $failures.Add([PSCustomObject]@{
-                    test    = "${cls}::${name}"
-                    kind    = 'error'
-                    type    = if ($eNode.Attributes['type']) { [string]$eNode.Attributes['type'].Value } else { '' }
-                    message = ([string]$eNode.InnerText).Trim()
-                })
             }
             elseif ($null -ne $sNode) {
                 $skipped++
@@ -427,6 +439,7 @@ $liveBuildDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
 $buildTestRel = "build/test-$DbPort-p$PID"
 $buildTestDir = Join-Path $repoRoot "build\test-$DbPort-p$PID"
 $unfixedDir = Join-Path $defaults.TmpRoot "espocrm-qa-unfixed-$shortSha-$runId"
+$cleanHeadDir = Join-Path $defaults.TmpRoot "espocrm-qa-cleanhead-$shortSha-$runId"
 $headBackupDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion.qa-head-backup-$runId"
 
 $envKeysToSave = @(
@@ -599,20 +612,30 @@ try {
     $env:TEST_DATABASE_USER = $DbUser
     $env:TEST_DATABASE_PASSWORD = $DbPassword
 
-    # Build clean HEAD package and scrub any uncommitted dirty edits under application/, install/, or bootstrap.php
-    # BEFORE mirroring into $unfixedDir so neither the unfixed phase nor the fixed HEAD phase is contaminated.
-    Write-Host "Building clean HEAD package: build/EspoCRM-$espoVersion..." -ForegroundColor Cyan
+    # Build pristine package in build/EspoCRM-<version> (never stamp isOverlay onto $liveBuildDir).
+    # If uncommitted dirty edits exist under runtime overlay paths, construct a scrubbed clean-HEAD copy in
+    # $cleanHeadDir under $defaults.TmpRoot so Phase A ($unfixedDir) and Phase B ($cleanHeadDir) are both
+    # isolated from dirty working-tree files while $liveBuildDir is restored untouched in finally.
+    Write-Host "Building HEAD package: build/EspoCRM-$espoVersion..." -ForegroundColor Cyan
     Build-QaEspoPackage -RepoRoot $repoRoot -DestinationDir $liveBuildDir -Force | Out-Null
 
-    $scrubRes = Sync-QaReproOverlayDir -RepoRoot $repoRoot -TargetDir $liveBuildDir -RefSha $headSha -EspoVersion $espoVersion
-    if ($scrubRes.HasDirty) {
+    $dirtyOverlayInfo = Get-QaDirtyOverlayPaths -RepoRoot $repoRoot
+    $useCleanHeadOverlay = $dirtyOverlayInfo.HasDirty
+    $cleanSourceDir = $liveBuildDir
+    if ($useCleanHeadOverlay) {
+        if (Test-Path -LiteralPath $cleanHeadDir) {
+            Remove-QaDirectorySafe -Path $cleanHeadDir
+        }
+        Invoke-QaRobocopy -SourceDir $liveBuildDir -DestinationDir $cleanHeadDir -Mirror
+        $scrubRes = Sync-QaReproOverlayDir -RepoRoot $repoRoot -TargetDir $cleanHeadDir -RefSha $headSha -EspoVersion $espoVersion
         $dirtyPreview = (@($scrubRes.DirtyPaths | Select-Object -First 8) -join ', ')
         if ($scrubRes.DirtyPaths.Count -gt 8) { $dirtyPreview += ", ... (+$($scrubRes.DirtyPaths.Count - 8) more)" }
-        Write-Host "[WARN] Dirty working tree detected under runtime overlay paths ($($scrubRes.DirtyPaths.Count) path(s): $dirtyPreview). Scrubbed build/EspoCRM-$espoVersion back to clean HEAD ($($headSha.Substring(0, 10))) before mirroring unfixed overlay." -ForegroundColor Yellow
-        $liveAppDir = Join-Path $liveBuildDir 'application'
-        if (Test-Path -LiteralPath $liveAppDir -PathType Container) {
-            (Get-Item -LiteralPath $liveAppDir).LastWriteTimeUtc = [DateTime]::UtcNow
+        Write-Host "[WARN] Dirty working tree detected under runtime overlay paths ($($scrubRes.DirtyPaths.Count) path(s): $dirtyPreview). Constructed isolated scrubbed HEAD copy in '$cleanHeadDir' ($($headSha.Substring(0, 10))) without mutating build/EspoCRM-$espoVersion." -ForegroundColor Yellow
+        $cleanAppDir = Join-Path $cleanHeadDir 'application'
+        if (Test-Path -LiteralPath $cleanAppDir -PathType Container) {
+            (Get-Item -LiteralPath $cleanAppDir).LastWriteTimeUtc = [DateTime]::UtcNow
         }
+        $cleanSourceDir = $cleanHeadDir
     }
 
     # Construct unfixed package in D:\learn-data\.tmp\espocrm-qa-unfixed-<shortSha>
@@ -620,7 +643,7 @@ try {
     if (Test-Path -LiteralPath $unfixedDir) {
         Remove-QaDirectorySafe -Path $unfixedDir
     }
-    Invoke-QaRobocopy -SourceDir $liveBuildDir -DestinationDir $unfixedDir -Mirror
+    Invoke-QaRobocopy -SourceDir $cleanSourceDir -DestinationDir $unfixedDir -Mirror
 
     foreach ($entry in $touchedEntries) {
         $targetFile = Join-Path $unfixedDir ($entry.Path.Replace('/', '\'))
@@ -638,11 +661,15 @@ try {
     Write-QaOverlayBuildMeta -PackageDir $unfixedDir -RefSha "${fullSha}~1" -Reason 'verify-repro-unfixed'
     (Get-Item -LiteralPath (Join-Path $unfixedDir 'application')).LastWriteTimeUtc = [DateTime]::UtcNow
 
-    # Phase A: Swap ONLY build/EspoCRM-<version> to unfixed package, test, and ALWAYS restore HEAD build in finally!
+    # Phase A & B: Back up untouched $liveBuildDir -> $headBackupDir first; swap $unfixedDir for Phase A,
+    # then swap $cleanHeadDir (when dirty) or restore $headBackupDir (when clean) for Phase B, and ALWAYS
+    # restore the untouched non-overlay $headBackupDir into $liveBuildDir in finally.
     $unfixedJunit = Join-Path $runDir "junit-unfixed-$shortSha.xml"
     $headBackedUp = $false
     $unfixedRun = $null
     $liveOverrideAppDir = Join-Path $liveBuildDir 'application\Espo'
+    $fixedRuns = [System.Collections.Generic.List[object]]::new()
+    $lastFixedExcerpt = ''
 
     try {
         if (Test-Path -LiteralPath $headBackupDir) {
@@ -658,6 +685,110 @@ try {
         if (Test-Path -LiteralPath $unfixedJunit -PathType Leaf) {
             $allJunitFiles.Add($unfixedJunit)
         }
+
+        if (Test-Path -LiteralPath $liveBuildDir) {
+            Remove-QaDirectorySafe -Path $liveBuildDir
+        }
+        if (Test-Path -LiteralPath $buildTestDir) {
+            try {
+                Remove-QaDirectorySafe -Path $buildTestDir
+            }
+            catch {
+                # Best-effort cleanup of build/test after unfixed run.
+            }
+        }
+
+        if ($useCleanHeadOverlay) {
+            Move-QaDirectorySafe -SourceDir $cleanHeadDir -DestinationDir $liveBuildDir
+            (Get-Item -LiteralPath (Join-Path $liveBuildDir 'application')).LastWriteTimeUtc = [DateTime]::UtcNow
+        }
+        else {
+            Move-QaDirectorySafe -SourceDir $headBackupDir -DestinationDir $liveBuildDir
+            $headBackedUp = $false
+        }
+
+        if ($unfixedRun.Parsed.ParseError) {
+            Write-Host "WARNING: Failed to parse unfixed JUnit XML ('$unfixedJunit'): $($unfixedRun.Parsed.ParseErrorMessage)" -ForegroundColor Red
+        }
+        elseif ($unfixedRun.Parsed.Total -eq 0 -and $unfixedRun.ExitCode -eq 0) {
+            Write-Host "WARNING: 0 tests executed for TestPath='$TestPath' Filter='$Filter'. Check test method name!" -ForegroundColor Red
+        }
+
+        $unfixedErrorRecords = @($unfixedRun.Parsed.Failures | Where-Object { $_.kind -eq 'error' })
+        $unfixedErrorPatternMatched = $false
+        if ($AllowUnfixedError -and -not [string]::IsNullOrWhiteSpace($ExpectedErrorPattern) -and $unfixedRun.Parsed.Errors -gt 0) {
+            if ($unfixedErrorRecords.Count -gt 0) {
+                $allErrorsMatched = $true
+                foreach ($eItem in $unfixedErrorRecords) {
+                    $haystack = "$($eItem.type) $($eItem.message)"
+                    if ($haystack -notmatch $ExpectedErrorPattern) {
+                        $allErrorsMatched = $false
+                        break
+                    }
+                }
+                $unfixedErrorPatternMatched = $allErrorsMatched
+            }
+        }
+
+        # Strict default: unfixed run MUST fail via assertion failure (Failed > 0, Errors == 0) so
+        # fatal/bootstrap/undefined-method crashes cannot masquerade as valid reproductions.
+        # For bugs whose unfixed behavior is genuinely an uncaught exception, require explicit
+        # -AllowUnfixedError + -ExpectedErrorPattern matching EVERY structured error record.
+        $unfixedFailureModeValid = if ($AllowUnfixedError) {
+            (($unfixedRun.Parsed.Failed -gt 0) -and ($unfixedRun.Parsed.Errors -eq 0)) -or
+            (($unfixedRun.Parsed.Errors -gt 0) -and $unfixedErrorPatternMatched)
+        }
+        else {
+            ($unfixedRun.Parsed.Failed -gt 0) -and ($unfixedRun.Parsed.Errors -eq 0)
+        }
+        $unfixedFailed = (-not $unfixedRun.Parsed.ParseError) -and ($unfixedRun.ExitCode -ne 0) -and ($unfixedRun.Parsed.Total -gt 0) -and ($unfixedRun.Parsed.Skipped -eq 0) -and $unfixedFailureModeValid
+        $unfixedLabel = if ($unfixedFailed) {
+            if ($unfixedRun.Parsed.Errors -gt 0) { 'FAILED AS EXPECTED (all error records matched pattern)' } else { 'FAILED AS EXPECTED (assertion failure)' }
+        }
+        elseif ($unfixedRun.Parsed.Skipped -gt 0) {
+            'REJECTED (one or more tests were skipped on unfixed version)'
+        }
+        elseif ($unfixedRun.Parsed.Errors -gt 0 -and -not $AllowUnfixedError) {
+            'REJECTED (unexpected PHPUnit error; pass -AllowUnfixedError -ExpectedErrorPattern if uncaught exception is the bug)'
+        }
+        elseif ($unfixedRun.Parsed.Errors -gt 0 -and $AllowUnfixedError -and -not $unfixedErrorPatternMatched) {
+            'REJECTED (one or more PHPUnit error records did not match -ExpectedErrorPattern)'
+        }
+        else {
+            'UNEXPECTED RESULT'
+        }
+        Write-Host "Unfixed (${shortSha}~1): exit=$($unfixedRun.ExitCode), total=$($unfixedRun.Parsed.Total), failed=$($unfixedRun.Parsed.Failed), errors=$($unfixedRun.Parsed.Errors), skipped=$($unfixedRun.Parsed.Skipped) -> $unfixedLabel" -ForegroundColor $(if ($unfixedFailed) { 'Green' } else { 'Red' })
+
+        # Phase B: Run against clean HEAD package $RepeatFixed consecutive times
+        for ($i = 1; $i -le $RepeatFixed; $i++) {
+            $fJunit = Join-Path $runDir "junit-fixed-run$i.xml"
+            $fRun = Invoke-ReproPhpUnit -Label "FIXED HEAD run $i/$RepeatFixed" -JunitPath $fJunit -ExtraPhpArgs @($extraPhpArgs) -OverrideAppDir $liveOverrideAppDir
+            if (Test-Path -LiteralPath $fJunit -PathType Leaf) {
+                $fixedJunitFiles.Add($fJunit)
+                $allJunitFiles.Add($fJunit)
+            }
+            $lastFixedExcerpt = $fRun.OutputExcerpt
+            $fixedRuns.Add([PSCustomObject]@{
+                run               = $i
+                exitCode          = $fRun.ExitCode
+                total             = $fRun.Parsed.Total
+                passed            = $fRun.Parsed.Passed
+                failed            = $fRun.Parsed.Failed
+                errors            = $fRun.Parsed.Errors
+                skipped           = $fRun.Parsed.Skipped
+                durationSec       = $fRun.Parsed.DurationSec
+                junitFile         = $fJunit
+                signature         = $fRun.Parsed.Signature
+                parseError        = $fRun.Parsed.ParseError
+                parseErrorMessage = $fRun.Parsed.ParseErrorMessage
+            })
+
+            if ($fRun.Parsed.ParseError) {
+                Write-Host "WARNING: Failed to parse fixed run $i JUnit XML ('$fJunit'): $($fRun.Parsed.ParseErrorMessage)" -ForegroundColor Red
+            }
+            $runColor = if ($fRun.ExitCode -eq 0 -and $fRun.Parsed.Failed -eq 0 -and $fRun.Parsed.Errors -eq 0 -and $fRun.Parsed.Skipped -eq 0 -and $fRun.Parsed.Passed -gt 0 -and -not $fRun.Parsed.ParseError) { 'Green' } else { 'Red' }
+            Write-Host ("Fixed HEAD run $i/$RepeatFixed : exit=$($fRun.ExitCode), total=$($fRun.Parsed.Total), passed=$($fRun.Parsed.Passed), failed=$($fRun.Parsed.Failed), errors=$($fRun.Parsed.Errors), skipped=$($fRun.Parsed.Skipped), time=$($fRun.Parsed.DurationSec)s") -ForegroundColor $runColor
+        }
     }
     finally {
         if ($headBackedUp -and (Test-Path -LiteralPath $headBackupDir)) {
@@ -667,109 +798,12 @@ try {
                 }
             }
             catch {
-                # Best-effort clear of unfixed/partial build dir before restoring HEAD backup.
+                # Best-effort clear of overlay/partial build dir before restoring pristine HEAD backup.
             }
 
             Move-QaDirectorySafe -SourceDir $headBackupDir -DestinationDir $liveBuildDir
             $headBackedUp = $false
-
-            if (Test-Path -LiteralPath $buildTestDir) {
-                try {
-                    Remove-QaDirectorySafe -Path $buildTestDir
-                }
-                catch {
-                    # Best-effort cleanup of build/test after unfixed run.
-                }
-            }
         }
-    }
-
-    if ($unfixedRun.Parsed.ParseError) {
-        Write-Host "WARNING: Failed to parse unfixed JUnit XML ('$unfixedJunit'): $($unfixedRun.Parsed.ParseErrorMessage)" -ForegroundColor Red
-    }
-    elseif ($unfixedRun.Parsed.Total -eq 0 -and $unfixedRun.ExitCode -eq 0) {
-        Write-Host "WARNING: 0 tests executed for TestPath='$TestPath' Filter='$Filter'. Check test method name!" -ForegroundColor Red
-    }
-
-    $unfixedErrorRecords = @($unfixedRun.Parsed.Failures | Where-Object { $_.kind -eq 'error' })
-    $unfixedErrorPatternMatched = $false
-    if ($AllowUnfixedError -and -not [string]::IsNullOrWhiteSpace($ExpectedErrorPattern) -and $unfixedRun.Parsed.Errors -gt 0) {
-        if ($unfixedErrorRecords.Count -gt 0) {
-            $allErrorsMatched = $true
-            foreach ($eItem in $unfixedErrorRecords) {
-                $haystack = "$($eItem.type) $($eItem.message)"
-                if ($haystack -notmatch $ExpectedErrorPattern) {
-                    $allErrorsMatched = $false
-                    break
-                }
-            }
-            $unfixedErrorPatternMatched = $allErrorsMatched
-        }
-        elseif ($unfixedRun.OutputExcerpt -match $ExpectedErrorPattern) {
-            $unfixedErrorPatternMatched = $true
-        }
-    }
-
-    # Strict default: unfixed run MUST fail via assertion failure (Failed > 0, Errors == 0) so
-    # fatal/bootstrap/undefined-method crashes cannot masquerade as valid reproductions.
-    # For bugs whose unfixed behavior is genuinely an uncaught exception, require explicit
-    # -AllowUnfixedError + -ExpectedErrorPattern matching EVERY structured error record.
-    $unfixedFailureModeValid = if ($AllowUnfixedError) {
-        (($unfixedRun.Parsed.Failed -gt 0) -and ($unfixedRun.Parsed.Errors -eq 0)) -or
-        (($unfixedRun.Parsed.Errors -gt 0) -and $unfixedErrorPatternMatched)
-    }
-    else {
-        ($unfixedRun.Parsed.Failed -gt 0) -and ($unfixedRun.Parsed.Errors -eq 0)
-    }
-    $unfixedFailed = (-not $unfixedRun.Parsed.ParseError) -and ($unfixedRun.ExitCode -ne 0) -and ($unfixedRun.Parsed.Total -gt 0) -and ($unfixedRun.Parsed.Skipped -eq 0) -and $unfixedFailureModeValid
-    $unfixedLabel = if ($unfixedFailed) {
-        if ($unfixedRun.Parsed.Errors -gt 0) { 'FAILED AS EXPECTED (all error records matched pattern)' } else { 'FAILED AS EXPECTED (assertion failure)' }
-    }
-    elseif ($unfixedRun.Parsed.Skipped -gt 0) {
-        'REJECTED (one or more tests were skipped on unfixed version)'
-    }
-    elseif ($unfixedRun.Parsed.Errors -gt 0 -and -not $AllowUnfixedError) {
-        'REJECTED (unexpected PHPUnit error; pass -AllowUnfixedError -ExpectedErrorPattern if uncaught exception is the bug)'
-    }
-    elseif ($unfixedRun.Parsed.Errors -gt 0 -and $AllowUnfixedError -and -not $unfixedErrorPatternMatched) {
-        'REJECTED (one or more PHPUnit error records did not match -ExpectedErrorPattern)'
-    }
-    else {
-        'UNEXPECTED RESULT'
-    }
-    Write-Host "Unfixed (${shortSha}~1): exit=$($unfixedRun.ExitCode), total=$($unfixedRun.Parsed.Total), failed=$($unfixedRun.Parsed.Failed), errors=$($unfixedRun.Parsed.Errors), skipped=$($unfixedRun.Parsed.Skipped) -> $unfixedLabel" -ForegroundColor $(if ($unfixedFailed) { 'Green' } else { 'Red' })
-
-    # Phase B: Run against clean restored HEAD package $RepeatFixed consecutive times
-    $fixedRuns = [System.Collections.Generic.List[object]]::new()
-    $lastFixedExcerpt = ''
-    for ($i = 1; $i -le $RepeatFixed; $i++) {
-        $fJunit = Join-Path $runDir "junit-fixed-run$i.xml"
-        $fRun = Invoke-ReproPhpUnit -Label "FIXED HEAD run $i/$RepeatFixed" -JunitPath $fJunit -ExtraPhpArgs @($extraPhpArgs) -OverrideAppDir $liveOverrideAppDir
-        if (Test-Path -LiteralPath $fJunit -PathType Leaf) {
-            $fixedJunitFiles.Add($fJunit)
-            $allJunitFiles.Add($fJunit)
-        }
-        $lastFixedExcerpt = $fRun.OutputExcerpt
-        $fixedRuns.Add([PSCustomObject]@{
-            run               = $i
-            exitCode          = $fRun.ExitCode
-            total             = $fRun.Parsed.Total
-            passed            = $fRun.Parsed.Passed
-            failed            = $fRun.Parsed.Failed
-            errors            = $fRun.Parsed.Errors
-            skipped           = $fRun.Parsed.Skipped
-            durationSec       = $fRun.Parsed.DurationSec
-            junitFile         = $fJunit
-            signature         = $fRun.Parsed.Signature
-            parseError        = $fRun.Parsed.ParseError
-            parseErrorMessage = $fRun.Parsed.ParseErrorMessage
-        })
-
-        if ($fRun.Parsed.ParseError) {
-            Write-Host "WARNING: Failed to parse fixed run $i JUnit XML ('$fJunit'): $($fRun.Parsed.ParseErrorMessage)" -ForegroundColor Red
-        }
-        $runColor = if ($fRun.ExitCode -eq 0 -and $fRun.Parsed.Failed -eq 0 -and $fRun.Parsed.Errors -eq 0 -and $fRun.Parsed.Skipped -eq 0 -and $fRun.Parsed.Passed -gt 0 -and -not $fRun.Parsed.ParseError) { 'Green' } else { 'Red' }
-        Write-Host ("Fixed HEAD run $i/$RepeatFixed : exit=$($fRun.ExitCode), total=$($fRun.Parsed.Total), passed=$($fRun.Parsed.Passed), failed=$($fRun.Parsed.Failed), errors=$($fRun.Parsed.Errors), skipped=$($fRun.Parsed.Skipped), time=$($fRun.Parsed.DurationSec)s") -ForegroundColor $runColor
     }
 
     $allFixedPassed = ($fixedRuns.Count -gt 0) -and (@($fixedRuns | Where-Object { $_.exitCode -ne 0 -or $_.failed -gt 0 -or $_.errors -gt 0 -or $_.skipped -gt 0 -or $_.passed -le 0 -or $_.parseError }).Count -eq 0)
@@ -903,6 +937,14 @@ finally {
         }
         catch {
             # Best-effort cleanup of temporary unfixed directory.
+        }
+    }
+    if (Test-Path -LiteralPath $cleanHeadDir) {
+        try {
+            Remove-QaDirectorySafe -Path $cleanHeadDir
+        }
+        catch {
+            # Best-effort cleanup of temporary scrubbed clean-HEAD directory.
         }
     }
     if (Test-Path -LiteralPath $buildTestDir) {

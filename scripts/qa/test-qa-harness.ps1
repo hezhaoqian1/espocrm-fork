@@ -33,6 +33,7 @@
       T36 (W19-2,5,7):  check-env.php allow_url_fopen=On, 4-table physical sweep, AST zero shared config.php mutation & QA/WINDOWS doc contract parity
       T37 (W20/W21):    AST QaRegression parity & impact mapping, #[NoTransaction] disk unlink, OAuth2/resetDashboard/deployToTeam & BUG-49/50 guards
       T38 (W22-1..10):  Wave-22 impact mapping (TransactionManager/User/Email/Note/FieldDuplicators/FieldProcessing/TwoFactor), AuthUpload Step 8 disk/job, Test-QaLiveReproGate, -SkipBuild fail-fast & BUG-05 try/finally
+      T39 (AUDIT-R8/9/10/12): Dual failure+error across all 4 JUnit parsers + zero OutputExcerpt fallback + proof.json dual bounds, non-poisoned verify-repro liveBuildDir & Phase B DurationSec/log retention, fail-closed dirty-HEAD isolation & non-vacuous Export OAuth ACL assertion
 #>
 [CmdletBinding()]
 param(
@@ -5342,13 +5343,13 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $rrNoSharedCfg36 = & $checkRunnerNoSharedCfg36 (Join-Path $PSScriptRoot 'run-regression.ps1')
     $allNoSharedCfg36 = $vrNoSharedCfg36 -and $vcNoSharedCfg36 -and $rrNoSharedCfg36
 
-    # W21-6 + W22-10 + W24-5: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 38 harness tests, 27 ext incl. session, file_uploads=On, session.save_path auto-create caveat, mysqld.exe MariaDB init, 1b276bf584 NoTransaction/addAfterCommitCallback)
+    # W21-6 + W22-10 + W24-5 + AUDIT-R8/9/10/12: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 39 harness tests, 27 ext incl. session, file_uploads=On, session.save_path auto-create caveat, mysqld.exe MariaDB init, 1b276bf584 NoTransaction/addAfterCommitCallback)
     $qaDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
     $winDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '38\s*项\s*`?T1\.\.T38`?') -and ($qaDoc36 -notmatch '37\s*项\s*`?T1\.\.T37`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '39\s*项\s*`?T1\.\.T39`?') -and ($qaDoc36 -notmatch '38\s*项\s*`?T1\.\.T38`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -5380,7 +5381,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
         -Id 'T36-W19-1' `
         -Name 'check-env allow_url_fopen=On, 4 leaf log/queue physical sweep, AST zero shared config.php mutation & QA/WINDOWS doc contract parity' `
         -Passed $ok36 `
-        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t38Count=$docsHarnessCountOk36,ext27=$docsExt27AndSession36,iniDbNt=$docsIniAndDbParity36)"
+        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t39Count=$docsHarnessCountOk36,ext27=$docsExt27AndSession36,iniDbNt=$docsIniAndDbParity36)"
 }
 catch {
     Add-HarnessTestResult -Id 'T36-W19-1' -Name 'Wave-19/20/21 allow_url_fopen, 4-table physical sweep, AST zero shared config.php & doc parity' -Passed $false -Detail $_.Exception.Message
@@ -6361,6 +6362,299 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T38-W22-1' -Name 'Wave-22 impact mapping, live-repro gate, -SkipBuild fail-fast, Step 8 disk/job & BUG-05 try/finally' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T39 (AUDIT-R8, R9, R10, R12): Dual failure+error JUnit parsing across all 4 parsers + zero OutputExcerpt fallback,
+# verify-repro.ps1 non-poisoned liveBuildDir, verify-change.ps1 fail-closed git status & dirty-HEAD target isolation,
+# and ImportExportRegressionTest removal of vacuous bare 'Export job error:' loophole
+# ---------------------------------------------------------------------------
+try {
+    $t39TmpDir = Join-Path $defaults.TmpRoot ("qa-harness-t39-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t39TmpDir -Force | Out-Null
+    try {
+        $dualXmlPath39 = Join-Path $t39TmpDir 'junit-dual.xml'
+        $dualXml39 = @'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="DualSuite" tests="3" assertions="2" errors="3" failures="1" skipped="0" time="0.5">
+    <testcase name="testDualFailAndError" classname="Espo.Tests.DualTest" file="tests/unit/DualTest.php" line="10" time="0.2">
+      <failure type="PHPUnit\Framework\ExpectationFailedException" message="assert fail">Failed asserting false is true</failure>
+      <error type="RuntimeException" message="tearDown crash">RuntimeException: tearDown crash trace</error>
+    </testcase>
+    <testcase name="testMultiError" classname="Espo.Tests.DualTest" file="tests/unit/DualTest.php" line="25" time="0.2">
+      <error type="DomainError" message="expected domain error">DomainError: expected domain error</error>
+      <error type="TypeError" message="unexpected teardown typeerror">TypeError: unexpected teardown typeerror</error>
+    </testcase>
+    <testcase name="testCleanPass" classname="Espo.Tests.DualTest" file="tests/unit/DualTest.php" line="40" time="0.1"/>
+  </testsuite>
+</testsuites>
+'@
+        [System.IO.File]::WriteAllText($dualXmlPath39, $dualXml39, [System.Text.UTF8Encoding]::new($false))
+
+        $vcPath39 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vrPath39 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $rrPath39 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $grPath39 = Join-Path $PSScriptRoot 'generate-report.ps1'
+
+        # 1a. verify-change.ps1: Parse-VcJunitXml & Test-VcBaseFailureProof
+        $vcParseFn39 = Get-AstFunctionDefinition -ScriptPath $vcPath39 -FunctionName 'Parse-VcJunitXml'
+        $vcProofFn39 = Get-AstFunctionDefinition -ScriptPath $vcPath39 -FunctionName 'Test-VcBaseFailureProof'
+        $vcJunitOk39 = $false
+        $vcJunitDetail39 = 'missing-fn'
+        if ($null -ne $vcParseFn39 -and $null -ne $vcProofFn39) {
+            $vcEval39 = & {
+                Invoke-Expression $vcParseFn39.Extent.Text
+                Invoke-Expression $vcProofFn39.Extent.Text
+                $p = Parse-VcJunitXml -Path $dualXmlPath39
+                $failRecs = @($p.Failures | Where-Object { $_.kind -eq 'failure' })
+                $errRecs = @($p.Failures | Where-Object { $_.kind -eq 'error' })
+
+                $dualOnlyXml = Join-Path $t39TmpDir 'junit-dual-only.xml'
+                [System.IO.File]::WriteAllText($dualOnlyXml, @'
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="SingleDual" tests="1">
+  <testcase name="testDual" classname="Dual" time="0.1">
+    <failure type="ExpectationFailedException">assert fail</failure>
+    <error type="RuntimeException">tearDown crash</error>
+  </testcase>
+</testsuite>
+'@, [System.Text.UTF8Encoding]::new($false))
+                $pDual = Parse-VcJunitXml -Path $dualOnlyXml
+                $proofDual = Test-VcBaseFailureProof -RunResult ([PSCustomObject]@{ ExitCode = 1; Parsed = $pDual; OutputExcerpt = 'assert fail' }) -AllowError $false -ErrorPattern ''
+                $proofMultiErr = Test-VcBaseFailureProof -RunResult ([PSCustomObject]@{ ExitCode = 2; Parsed = $p; OutputExcerpt = 'expected domain error' }) -AllowError $true -ErrorPattern 'expected domain error'
+                $proofExcerptBypass = Test-VcBaseFailureProof -RunResult ([PSCustomObject]@{
+                    ExitCode      = 2
+                    Parsed        = [PSCustomObject]@{ Total = 1; Passed = 0; Failed = 0; Errors = 1; Skipped = 0; Failures = @(); ParseError = $false }
+                    OutputExcerpt = 'expected domain error'
+                }) -AllowError $true -ErrorPattern 'expected domain error'
+                return [PSCustomObject]@{
+                    CountsOk      = ($p.Total -eq 3 -and $p.Passed -eq 1 -and $p.Failed -eq 1 -and $p.Errors -eq 2 -and $failRecs.Count -eq 1 -and $errRecs.Count -eq 3)
+                    DualRejected  = (-not $proofDual.ValidBaseFailure) -and $proofDual.HasUnexpectedErrors
+                    MultiErrRej   = (-not $proofMultiErr.ErrorPatternMatched) -and (-not $proofMultiErr.ValidBaseFailure) -and $proofMultiErr.HasUnexpectedErrors
+                    NoExcerptFall = (-not $proofExcerptBypass.ErrorPatternMatched) -and (-not $proofExcerptBypass.ValidBaseFailure) -and $proofExcerptBypass.HasUnexpectedErrors
+                    Detail        = "tot=$($p.Total),p=$($p.Passed),f=$($p.Failed),e=$($p.Errors),fRec=$($failRecs.Count),eRec=$($errRecs.Count),dualRej=$(-not $proofDual.ValidBaseFailure),multiRej=$(-not $proofMultiErr.ErrorPatternMatched),noEx=$(-not $proofExcerptBypass.ErrorPatternMatched)"
+                }
+            }
+            $vcJunitOk39 = $vcEval39.CountsOk -and $vcEval39.DualRejected -and $vcEval39.MultiErrRej -and $vcEval39.NoExcerptFall
+            $vcJunitDetail39 = $vcEval39.Detail
+        }
+
+        # 1b. verify-repro.ps1: Parse-QaJunitFile & zero OutputExcerpt -match fallback
+        $vrParseFn39 = Get-AstFunctionDefinition -ScriptPath $vrPath39 -FunctionName 'Parse-QaJunitFile'
+        $vrAst39 = Parse-PowerShellAst -ScriptPath $vrPath39
+        $vrNoExcerptFallback39 = @($vrAst39.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.BinaryExpressionAst] -and
+            ($n.Operator -in @([System.Management.Automation.Language.TokenKind]::Imatch, [System.Management.Automation.Language.TokenKind]::Cmatch)) -and
+            ($n.Left.Extent.Text -match 'OutputExcerpt')
+        }, $true)).Count -eq 0
+        $vrJunitOk39 = $false
+        $vrJunitDetail39 = 'missing-fn'
+        if ($null -ne $vrParseFn39) {
+            $vrEval39 = & {
+                Invoke-Expression $vrParseFn39.Extent.Text
+                $p = Parse-QaJunitFile -JunitFile $dualXmlPath39
+                $failRecs = @($p.Failures | Where-Object { $_.kind -eq 'failure' })
+                $errRecs = @($p.Failures | Where-Object { $_.kind -eq 'error' })
+                return [PSCustomObject]@{
+                    Ok     = ($p.Total -eq 3 -and $p.Passed -eq 1 -and $p.Failed -eq 1 -and $p.Errors -eq 2 -and $failRecs.Count -eq 1 -and $errRecs.Count -eq 3 -and ($p.Signature -match 'testDualFailAndError=FE'))
+                    Detail = "tot=$($p.Total),f=$($p.Failed),e=$($p.Errors),eRec=$($errRecs.Count),sig=$($p.Signature)"
+                }
+            }
+            $vrJunitOk39 = $vrEval39.Ok -and $vrNoExcerptFallback39
+            $vrJunitDetail39 = "$($vrEval39.Detail),noExcerptFallback=$vrNoExcerptFallback39"
+        }
+
+        # 1c. run-regression.ps1: Get-JunitSummary
+        $rrParseFn39 = Get-AstFunctionDefinition -ScriptPath $rrPath39 -FunctionName 'Get-JunitSummary'
+        $rrJunitOk39 = $false
+        $rrJunitDetail39 = 'missing-fn'
+        if ($null -ne $rrParseFn39) {
+            $rrEval39 = & {
+                Invoke-Expression $rrParseFn39.Extent.Text
+                $p = Get-JunitSummary -JunitFile $dualXmlPath39
+                return [PSCustomObject]@{
+                    Ok     = ($p.Total -eq 3 -and $p.Passed -eq 1 -and $p.Failed -eq 1 -and $p.Errors -eq 2 -and ($p.Signature -match 'testDualFailAndError=FE'))
+                    Detail = "tot=$($p.Total),f=$($p.Failed),e=$($p.Errors),sig=$($p.Signature)"
+                }
+            }
+            $rrJunitOk39 = $rrEval39.Ok
+            $rrJunitDetail39 = $rrEval39.Detail
+        }
+
+        # 1d. generate-report.ps1: end-to-end dual failure+error rendering & counts + dual allowUnfixedError proof.json bounds
+        $grOutPath39 = Join-Path $t39TmpDir 'dual-report.md'
+        $dualProofPath39 = Join-Path $t39TmpDir 'dual-proof.json'
+        $badSumProofPath39 = Join-Path $t39TmpDir 'badsum-proof.json'
+        $dualProofMdPath39 = Join-Path $t39TmpDir 'dual-proof-report.md'
+        $badSumProofMdPath39 = Join-Path $t39TmpDir 'badsum-proof-report.md'
+        $dualProofObj39 = [ordered]@{
+            verified             = $true
+            fixCommit            = '1111111111111111111111111111111111111111'
+            fixShortSha          = '1111111111'
+            fixSubject           = 'Dual failure+error unfixed proof'
+            testPath             = 'tests/unit/DualTest.php'
+            repeatFixed          = 1
+            allowUnfixedError    = $true
+            expectedErrorPattern = 'tearDown crash'
+            testCountParity      = $true
+            unfixed              = [ordered]@{
+                exitCode            = 2
+                expectedFailure     = $true
+                actualFailed        = $true
+                errorPatternMatched = $true
+                total               = 1
+                passed              = 0
+                failed              = 1
+                errors              = 1
+                skipped             = 0
+                durationSec         = 0.2
+                parseError          = $false
+            }
+            fixed                = [ordered]@{
+                allPassed     = $true
+                deterministic = $true
+                runs          = @(
+                    [ordered]@{
+                        run         = 1
+                        exitCode    = 0
+                        total       = 1
+                        passed      = 1
+                        failed      = 0
+                        errors      = 0
+                        skipped     = 0
+                        durationSec = 0.1
+                        signature   = 'Dual::testDual=P'
+                        parseError  = $false
+                    }
+                )
+            }
+        }
+        [System.IO.File]::WriteAllText($dualProofPath39, ($dualProofObj39 | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+        $badSumProofObj39 = ($dualProofObj39 | ConvertTo-Json -Depth 6 | ConvertFrom-Json)
+        $badSumProofObj39.unfixed.passed = 1
+        $badSumProofObj39.unfixed.errors = 0
+        [System.IO.File]::WriteAllText($badSumProofPath39, ($badSumProofObj39 | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+
+        $prevNative39 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            & $grPath39 -JunitFiles @($dualXmlPath39) -OutputPath $grOutPath39 -PhpVersion '8.4.28' -MariaDbVersion '11.4.14' *> $null
+            & $grPath39 -ProofJson @($dualProofPath39) -OutputPath $dualProofMdPath39 -PhpVersion '8.4.28' -MariaDbVersion '11.4.14' *> $null
+            & $grPath39 -ProofJson @($badSumProofPath39) -OutputPath $badSumProofMdPath39 -PhpVersion '8.4.28' -MariaDbVersion '11.4.14' *> $null
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative39
+        }
+        $grMd39 = if (Test-Path -LiteralPath $grOutPath39) { Get-Content -LiteralPath $grOutPath39 -Raw -Encoding UTF8 } else { '' }
+        $dualProofMd39 = if (Test-Path -LiteralPath $dualProofMdPath39) { Get-Content -LiteralPath $dualProofMdPath39 -Raw -Encoding UTF8 } else { '' }
+        $badSumProofMd39 = if (Test-Path -LiteralPath $badSumProofMdPath39) { Get-Content -LiteralPath $badSumProofMdPath39 -Raw -Encoding UTF8 } else { '' }
+        $grDualProofOk39 = ($dualProofMd39 -match '\|\s*Overall Status\s*\|\s*\*\*PASS\*\*\s*\|') `
+            -and ($badSumProofMd39 -match '\|\s*Overall Status\s*\|\s*\*\*FAIL\*\*\s*\|')
+        $grJunitOk39 = ($grMd39 -match 'FAIL\+ERROR') `
+            -and ($grMd39 -match 'tearDown crash trace') `
+            -and ($grMd39 -match 'unexpected teardown typeerror') `
+            -and ($grMd39 -match '\|\s*junit-dual \(DualSuite\)\s*\|\s*1\s*\|\s*1\s*\|\s*2\s*\|\s*0\s*\|\s*3\s*\|') `
+            -and ($grMd39 -match '\|\s*\*\*Total\*\*\s*\|\s*\*\*1\*\*\s*\|\s*\*\*1\*\*\s*\|\s*\*\*2\*\*\s*\|\s*\*\*0\*\*\s*\|\s*\*\*3\*\*\s*\|') `
+            -and $grDualProofOk39
+
+        # 2. AUDIT-R9: verify-repro.ps1 NEVER calls Sync-QaReproOverlayDir with -TargetDir $liveBuildDir,
+        # uses $fRun.Parsed.DurationSec (never nonexistent $fRun.ElapsedSec), and preserves $buildTestDir until outer finally
+        $vrSyncCmds39 = @($vrAst39.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -eq 'Sync-QaReproOverlayDir'
+        }, $true))
+        $vrSyncHitsLiveDir39 = @($vrSyncCmds39 | Where-Object { $_.Extent.Text -match '-TargetDir\s+\$liveBuildDir\b' }).Count -gt 0
+        $vrSyncUsesCleanHeadDir39 = @($vrSyncCmds39 | Where-Object { $_.Extent.Text -match '-TargetDir\s+\$cleanHeadDir\b' }).Count -ge 1
+        $vrBadElapsedSec39 = @($vrAst39.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.MemberExpressionAst] -and
+            ($n.Extent.Text -match '\$fRun\.ElapsedSec\b')
+        }, $true)).Count
+        $vrUsesParsedDuration39 = @($vrAst39.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.MemberExpressionAst] -and
+            ($n.Extent.Text -match '\$fRun\.Parsed\.DurationSec\b')
+        }, $true)).Count -ge 2
+        $vrInnerFinallyDeletesBuildTest39 = @($vrAst39.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.TryStatementAst] -and
+            $null -ne $n.Finally -and
+            ($n.Finally.Extent.Text -match 'Move-QaDirectorySafe\s+-SourceDir\s+\$headBackupDir') -and
+            ($n.Finally.Extent.Text -match 'Remove-QaDirectorySafe\s+-Path\s+\$buildTestDir')
+        }, $true)).Count
+        $vrNonPoisonOk39 = (-not $vrSyncHitsLiveDir39) -and $vrSyncUsesCleanHeadDir39 -and ($vrBadElapsedSec39 -eq 0) -and $vrUsesParsedDuration39 -and ($vrInnerFinallyDeletesBuildTest39 -eq 0)
+
+        # 3. AUDIT-R8: verify-change.ps1 fail-closed git status (zero 2>$null on git status) + Test-VcDirtyPathsRequireTargetIsolation
+        $vcAst39 = Parse-PowerShellAst -ScriptPath $vcPath39
+        $vcSilentGitStatus39 = @($vcAst39.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -eq 'git' -and
+            ($n.Extent.Text -match '\bstatus\b') -and
+            ($n.Extent.Text -match '2>\s*\$null')
+        }, $true)).Count
+        $vcDirtyIsoFn39 = Get-AstFunctionDefinition -ScriptPath $vcPath39 -FunctionName 'Test-VcDirtyPathsRequireTargetIsolation'
+        $vcCallsDirtyIso39 = @($vcAst39.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -eq 'Test-VcDirtyPathsRequireTargetIsolation'
+        }, $true)).Count -ge 1
+        $vcDirtyIsoRtOk39 = $false
+        if ($null -ne $vcDirtyIsoFn39) {
+            $vcDirtyEval39 = & {
+                Invoke-Expression $vcDirtyIsoFn39.Extent.Text
+                $rApp = Test-VcDirtyPathsRequireTargetIsolation -StatusPorcelainLines @(' M application/Espo/Core/Foo.php')
+                $rUntrackedApp = Test-VcDirtyPathsRequireTargetIsolation -StatusPorcelainLines @('?? application/Espo/New.php')
+                $rUnit = Test-VcDirtyPathsRequireTargetIsolation -StatusPorcelainLines @(' M tests/unit/Espo/FooTest.php')
+                $rInteg = Test-VcDirtyPathsRequireTargetIsolation -StatusPorcelainLines @(' M tests/integration/Espo/FooTest.php')
+                $rPhpunit = Test-VcDirtyPathsRequireTargetIsolation -StatusPorcelainLines @(' M phpunit.xml')
+                $rRenameUnit = Test-VcDirtyPathsRequireTargetIsolation -StatusPorcelainLines @('R  docs/QA.md -> tests/unit/Espo/RenamedTest.php')
+                $rDocsOnly = Test-VcDirtyPathsRequireTargetIsolation -StatusPorcelainLines @(' M docs/QA.md', ' M scripts/qa/repros/verify-live-bugs.php')
+                return ($rApp -and $rUntrackedApp -and $rUnit -and $rInteg -and $rPhpunit -and $rRenameUnit -and (-not $rDocsOnly))
+            }
+            $vcDirtyIsoRtOk39 = [bool]$vcDirtyEval39
+        }
+        $vcAuditR8Ok39 = ($vcSilentGitStatus39 -eq 0) -and $vcCallsDirtyIso39 -and $vcDirtyIsoRtOk39
+
+        # 4. AUDIT-R12: ImportExportRegressionTest removes vacuous bare `trim($narrowErrMsg) === 'Export job error:'` loophole
+        $ieRegPath39 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\ImportExportRegressionTest.php'
+        $ieProbePhp39 = @'
+$tokens = token_get_all(file_get_contents($argv[1]));
+$clean = '';
+foreach ($tokens as $t) {
+    if (is_array($t)) {
+        if ($t[0] === T_COMMENT || $t[0] === T_DOC_COMMENT) { continue; }
+        $clean .= $t[1];
+    } else {
+        $clean .= $t;
+    }
+}
+$hasVacuousBareExportErr = (bool) preg_match('/trim\s*\(\s*\$narrowErrMsg\s*\)\s*===\s*[\'"]Export job error:[\'"]/', $clean);
+$hasStrictAclCheck = str_contains($clean, '$isAclDenial') && str_contains($clean, 'export\\s+permission');
+echo json_encode(['hasVacuous' => $hasVacuousBareExportErr, 'hasStrict' => $hasStrictAclCheck]);
+'@
+        $ieProbeRaw39 = (@(& $toolchain.PhpBin -r $ieProbePhp39 -- $ieRegPath39 2>&1) -join "`n").Trim()
+        $ieProbe39 = $ieProbeRaw39 | ConvertFrom-Json
+        $ieAuditR12Ok39 = (-not [bool]$ieProbe39.hasVacuous) -and [bool]$ieProbe39.hasStrict
+
+        $ok39 = $vcJunitOk39 -and $vrJunitOk39 -and $rrJunitOk39 -and $grJunitOk39 -and $vrNonPoisonOk39 -and $vcAuditR8Ok39 -and $ieAuditR12Ok39
+        Add-HarnessTestResult `
+            -Id 'T39-AUDIT-R8-R10-R12' `
+            -Name 'AUDIT-R8/R9/R10/R12: dual failure+error across all 4 JUnit parsers & zero OutputExcerpt fallback, non-poisoned verify-repro liveBuildDir, fail-closed dirty-HEAD isolation & non-vacuous Export OAuth ACL assertion' `
+            -Passed $ok39 `
+            -Detail "vcJunit=$vcJunitOk39($vcJunitDetail39), vrJunit=$vrJunitOk39($vrJunitDetail39), rrJunit=$rrJunitOk39($rrJunitDetail39), grJunit=$grJunitOk39, vrNonPoison=$vrNonPoisonOk39(hitLive=$vrSyncHitsLiveDir39,useClean=$vrSyncUsesCleanHeadDir39), vcR8=$vcAuditR8Ok39(silentGit=$vcSilentGitStatus39,calls=$vcCallsDirtyIso39,rt=$vcDirtyIsoRtOk39), ieR12=$ieAuditR12Ok39"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t39TmpDir) {
+            Remove-QaDirectorySafe -Path $t39TmpDir
+        }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T39-AUDIT-R8-R10-R12' -Name 'AUDIT-R8/R9/R10/R12 harness regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

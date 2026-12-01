@@ -128,12 +128,21 @@ function Get-JunitSummary {
         foreach ($tc in $nodes) {
             $cls = if ($tc.Attributes['classname']) { [string]$tc.Attributes['classname'].Value } else { '' }
             $name = if ($tc.Attributes['name']) { [string]$tc.Attributes['name'].Value } else { '' }
-            if ($null -ne $tc.SelectSingleNode('failure')) {
+            $hasFailure = @($tc.SelectNodes('failure')).Count -gt 0
+            $hasError = @($tc.SelectNodes('error')).Count -gt 0
+            if ($hasFailure) {
                 $failed++
+            }
+            if ($hasError) {
+                $errors++
+            }
+            if ($hasFailure -and $hasError) {
+                $st = 'FE'
+            }
+            elseif ($hasFailure) {
                 $st = 'F'
             }
-            elseif ($null -ne $tc.SelectSingleNode('error')) {
-                $errors++
+            elseif ($hasError) {
                 $st = 'E'
             }
             elseif ($null -ne $tc.SelectSingleNode('skipped')) {
