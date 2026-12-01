@@ -30,9 +30,14 @@
 namespace tests\unit\Espo\Core\Field\Currency;
 
 use Espo\Core\Field\Currency;
+use Espo\Core\Field\Currency\CurrencyAttributeExtractor;
 use Espo\Core\Field\Currency\CurrencyFactory;
 
+use Espo\ORM\Defs;
+use Espo\ORM\Defs\DefsData;
 use Espo\ORM\Entity;
+use Espo\ORM\Metadata as OrmMetadata;
+use Espo\ORM\MetadataDataProvider;
 
 use PHPUnit\Framework\TestCase;
 use InvalidArgumentException;
@@ -281,5 +286,57 @@ class CurrencyTest extends TestCase
     public function testIsNegative3(): void
     {
         $this->assertFalse(Currency::create(0.0, 'USD')->isNegative());
+    }
+
+    public function testCurrencyAttributeExtractorUsesStringForDecimalAttribute(): void
+    {
+        $provider = $this->createMock(MetadataDataProvider::class);
+        $provider->method('get')->willReturn([
+            'Opportunity' => [
+                'attributes' => [
+                    'amount' => [
+                        'type' => 'float',
+                    ],
+                    'amountCurrency' => [
+                        'type' => 'varchar',
+                    ],
+                    'preciseAmount' => [
+                        'type' => 'varchar',
+                        'dbType' => 'decimal',
+                        'precision' => 20,
+                        'scale' => 6,
+                    ],
+                    'preciseAmountCurrency' => [
+                        'type' => 'varchar',
+                    ],
+                ],
+                'relations' => [],
+                'fields' => [
+                    'amount' => [
+                        'type' => 'currency',
+                    ],
+                    'preciseAmount' => [
+                        'type' => 'currency',
+                        'decimal' => true,
+                    ],
+                ],
+            ],
+        ]);
+
+        $defs = new Defs(new DefsData(new OrmMetadata($provider)));
+        $extractor = new CurrencyAttributeExtractor('Opportunity', $defs);
+
+        // Decimal currency attribute (AttributeType::VARCHAR) must preserve exact string without float round-trip.
+        $smallExtracted = $extractor->extract(Currency::create('0.000039', 'USD'), 'preciseAmount');
+        $this->assertSame('0.000039', $smallExtracted->preciseAmount);
+        $this->assertSame('USD', $smallExtracted->preciseAmountCurrency);
+
+        $highPrecExtracted = $extractor->extract(Currency::create('12345678901234.5678', 'USD'), 'preciseAmount');
+        $this->assertSame('12345678901234.5678', $highPrecExtracted->preciseAmount);
+
+        // Positive BC control: float currency attribute must continue extracting float.
+        $floatExtracted = $extractor->extract(Currency::create('10.5', 'USD'), 'amount');
+        $this->assertSame(10.5, $floatExtracted->amount);
+        $this->assertSame('USD', $floatExtracted->amountCurrency);
     }
 }

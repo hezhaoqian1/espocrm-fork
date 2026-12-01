@@ -29,8 +29,10 @@
 
 namespace Espo\Core\Currency;
 
+use DivisionByZeroError;
 use Espo\Core\Field\Currency;
 
+use InvalidArgumentException;
 use RuntimeException;
 
 /**
@@ -69,6 +71,8 @@ class Converter
      * Base currency should have rate equal to `1.0`.
      *
      * @throws RuntimeException
+     * @throws InvalidArgumentException
+     * @throws DivisionByZeroError
      */
     public function convertWithRates(Currency $value, string $targetCurrencyCode, Rates $rates): Currency
     {

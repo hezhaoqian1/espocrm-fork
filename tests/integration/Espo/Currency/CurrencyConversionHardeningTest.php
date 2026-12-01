@@ -483,4 +483,175 @@ class CurrencyConversionHardeningTest extends BaseTestCase
         $this->assertSame('GBP', $reloaded->get('bonusAmountCurrency'));
         $this->assertEquals(75.0, round((float) $reloaded->get('bonusAmount'), 2));
     }
+
+    #[NoTransaction]
+    public function testAudit2DecimalCurrencyPrecisionSmallRateAndInvalidBatchGracefulSkip(): void
+    {
+        $this->getMetadata()->set('entityDefs', Opportunity::ENTITY_TYPE, [
+            'fields' => [
+                'preciseAmount' => [
+                    'type' => 'currency',
+                    'decimal' => true,
+                ],
+                'microAmount' => [
+                    'type' => 'currency',
+                    'decimal' => true,
+                    'precision' => 18,
+                    'scale' => 6,
+                ],
+                'largePreciseAmount' => [
+                    'type' => 'currency',
+                    'decimal' => true,
+                    'precision' => 20,
+                    'scale' => 4,
+                ],
+            ],
+        ]);
+        $this->getMetadata()->save();
+        $this->getDataManager()->rebuild();
+        $this->reCreateApplication();
+
+        $factory = $this->getInjectableFactory();
+        $configWriter = $factory->create(ConfigWriter::class);
+        $configWriter->set('currencyList', ['USD', 'EUR', 'VND']);
+        $configWriter->set('defaultCurrency', 'USD');
+        $configWriter->set('baseCurrency', 'USD');
+        $configWriter->set('currencyRates', ['EUR' => 1.0, 'VND' => 0.000039]);
+        $configWriter->save();
+        $factory->create(SyncManager::class)->sync();
+
+        $em = $this->getEntityManager();
+
+        // 1. AUDIT2-F1: Convert DECIMAL(13,4), DECIMAL(18,6) with tiny VND rate (3.9E-5)
+        //    and DECIMAL(20,4) with >14 significant digits; must persist exact decimal strings without PDOException/corruption.
+        $oppDecimal = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => 'Audit2 Decimal Currency Opp',
+            'stage' => 'Prospecting',
+            'closeDate' => '2026-12-31',
+            'preciseAmount' => '1.0000',
+            'preciseAmountCurrency' => 'VND',
+            'microAmount' => '1.000000',
+            'microAmountCurrency' => 'VND',
+            'largePreciseAmount' => '12345678901234.5678',
+            'largePreciseAmountCurrency' => 'EUR',
+        ]);
+
+        $convertAction = $factory->create(ConvertCurrency::class);
+        $convertAction->process(
+            new ActionParams(Opportunity::ENTITY_TYPE, $oppDecimal->getId()),
+            ActionData::fromRaw((object) [
+                'targetCurrency' => 'USD',
+                'rates' => (object) ['VND' => 0.000039, 'EUR' => 1.0],
+            ])
+        );
+
+        /** @var Opportunity $reloadedDec */
+        $reloadedDec = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppDecimal->getId());
+        $this->assertSame('USD', $reloadedDec->get('preciseAmountCurrency'));
+        $this->assertSame('0.0000', $reloadedDec->get('preciseAmount'));
+        $this->assertSame('USD', $reloadedDec->get('microAmountCurrency'));
+        $this->assertSame('0.000039', $reloadedDec->get('microAmount'));
+        $this->assertSame('USD', $reloadedDec->get('largePreciseAmountCurrency'));
+        $this->assertSame('12345678901234.5678', $reloadedDec->get('largePreciseAmount'));
+
+        // Also verify MassConvertCurrency on a tiny-rate DECIMAL record succeeds without aborting.
+        $oppMassDec = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => 'Audit2 Mass Decimal Opp',
+            'stage' => 'Prospecting',
+            'closeDate' => '2026-12-31',
+            'preciseAmount' => '1.0000',
+            'preciseAmountCurrency' => 'VND',
+            'microAmount' => '2.000000',
+            'microAmountCurrency' => 'VND',
+        ]);
+
+        // 2. AUDIT2-F5: Dirty legacy record (amountCurrency = '') must throw BadRequest in ConvertCurrency
+        //    and be skipped gracefully (not crash mid-batch) in MassConvertCurrency.
+        $oppDirty = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => 'Audit2 Dirty Empty Currency Opp',
+            'stage' => 'Prospecting',
+            'closeDate' => '2026-12-31',
+            'amount' => 100.0,
+            'amountCurrency' => 'EUR',
+        ]);
+        // Bypass save hooks to persist an actual dirty legacy/imported empty currency code in DB.
+        $em->getQueryExecutor()->execute(
+            $em->getQueryBuilder()
+                ->update()
+                ->in(Opportunity::ENTITY_TYPE)
+                ->set(['amountCurrency' => ''])
+                ->where(['id' => $oppDirty->getId()])
+                ->build()
+        );
+        $preDirty = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppDirty->getId());
+        $this->assertNotNull($preDirty);
+        $this->assertSame('', $preDirty->get('amountCurrency'));
+
+        $dirtyBadRequest = false;
+        try {
+            $convertAction->process(
+                new ActionParams(Opportunity::ENTITY_TYPE, $oppDirty->getId()),
+                ActionData::fromRaw((object) [
+                    'targetCurrency' => 'USD',
+                    'rates' => (object) ['EUR' => 1.0, 'VND' => 0.000039],
+                ])
+            );
+        } catch (BadRequest) {
+            $dirtyBadRequest = true;
+        }
+        $this->assertTrue(
+            $dirtyBadRequest,
+            'AUDIT2-F5: ConvertCurrency on record with empty amountCurrency must throw BadRequest (not 500 InvalidArgumentException).'
+        );
+
+        $massAction = $factory->create(MassConvertCurrency::class);
+        $massResult = $massAction->process(
+            MassActionParams::createWithIds(Opportunity::ENTITY_TYPE, [$oppDirty->getId(), $oppMassDec->getId()]),
+            MassActionData::fromRaw((object) [
+                'targetCurrency' => 'USD',
+                'rates' => (object) ['EUR' => 1.0, 'VND' => 0.000039],
+            ])
+        );
+        $this->assertSame(1, $massResult->getCount());
+        $this->assertSame([$oppMassDec->getId()], $massResult->getIds());
+
+        /** @var Opportunity $reloadedMassDec */
+        $reloadedMassDec = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppMassDec->getId());
+        $this->assertSame('USD', $reloadedMassDec->get('preciseAmountCurrency'));
+        $this->assertSame('0.0000', $reloadedMassDec->get('preciseAmount'));
+        $this->assertSame('USD', $reloadedMassDec->get('microAmountCurrency'));
+        $this->assertSame('0.000078', $reloadedMassDec->get('microAmount'));
+
+        /** @var Opportunity $reloadedDirty */
+        $reloadedDirty = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppDirty->getId());
+        $this->assertSame('', $reloadedDirty->get('amountCurrency'));
+
+        // 3. AUDIT2-F5: DefaultEntityConverter must translate InvalidArgumentException from Converter
+        //    (e.g., no-ext-bcmath floatToString(INF)) into BadRequest without partial mutation.
+        $throwingConverter = $this->createMock(\Espo\Core\Currency\Converter::class);
+        $throwingConverter->method('convertWithRates')
+            ->willThrowException(new \InvalidArgumentException('Non-finite float value is not allowed.'));
+
+        $entityConverterWithMock = $factory->createWithBinding(
+            DefaultEntityConverter::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\Currency\Converter::class, $throwingConverter)
+                ->build()
+        );
+
+        $probeOpp = $em->getNewEntity(Opportunity::ENTITY_TYPE);
+        $probeOpp->set(['amount' => 100.0, 'amountCurrency' => 'EUR']);
+
+        $converterBadRequest = false;
+        try {
+            $entityConverterWithMock->convert($probeOpp, 'USD', Rates::fromAssoc(['USD' => 1.0, 'EUR' => 1.0], 'USD'));
+        } catch (BadRequest) {
+            $converterBadRequest = true;
+        }
+        $this->assertTrue(
+            $converterBadRequest,
+            'AUDIT2-F5: DefaultEntityConverter must convert InvalidArgumentException from Converter into BadRequest.'
+        );
+        $this->assertSame('EUR', $probeOpp->get('amountCurrency'));
+    }
 }

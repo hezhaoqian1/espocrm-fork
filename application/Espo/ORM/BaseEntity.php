@@ -1153,20 +1153,116 @@ class BaseEntity implements Entity
             return null;
         }
 
-        $scale = $this->getAttributeParam($attribute, AttributeParam::SCALE);
-
-        $value = strval($value);
-
-        $parts = explode('.', $value, 2);
-
-        $left = $parts[0];
-        $right = $parts[1] ?? '';
-
-        if (strlen($right) < $scale) {
-            $value = $left . '.' . str_pad($right, $scale, '0');
+        if (is_float($value) && !is_finite($value)) {
+            return null;
         }
 
-        return $value;
+        $rawScale = $this->getAttributeParam($attribute, AttributeParam::SCALE);
+        $hasScale = is_int($rawScale) && $rawScale >= 0;
+        $scale = $hasScale ? $rawScale : 0;
+
+        $normalized = $this->normalizeDecimalString(
+            is_float($value) ? (string) $value : trim((string) $value, " \t\n\r\v\f")
+        );
+
+        if ($normalized === null) {
+            return null;
+        }
+
+        if ($hasScale) {
+            $parts = explode('.', $normalized, 2);
+
+            $left = $parts[0];
+            $right = rtrim($parts[1] ?? '', '0');
+
+            if ($scale > 0) {
+                if (strlen($right) < $scale) {
+                    $right = str_pad($right, $scale, '0');
+                }
+
+                $normalized = $left . '.' . $right;
+            } else {
+                $normalized = $right !== '' ? ($left . '.' . $right) : $left;
+            }
+        }
+
+        return $normalized;
+    }
+
+    private function normalizeDecimalString(string $value): ?string
+    {
+        if ($value === '' || str_contains($value, "\0")) {
+            return null;
+        }
+
+        if (stripos($value, 'e') === false) {
+            if (!preg_match('/^([+-]?)(\d*)(?:\.(\d*))?\z/', $value, $m)) {
+                return null;
+            }
+
+            $sign = $m[1] === '-' ? '-' : '';
+            $intPart = $m[2];
+            $fracPart = $m[3] ?? '';
+
+            if ($intPart === '' && $fracPart === '') {
+                return null;
+            }
+
+            if (ltrim($intPart . $fracPart, '0') === '') {
+                $sign = '';
+            }
+
+            $intPart = ltrim($intPart, '0');
+            $intPart = $intPart === '' ? '0' : $intPart;
+
+            return $fracPart !== '' ?
+                ($sign . $intPart . '.' . $fracPart) :
+                ($sign . $intPart);
+        }
+
+        if (!preg_match('/^([+-]?)(\d*)(?:\.(\d*))?[eE]([+-]?\d+)\z/', $value, $m)) {
+            return null;
+        }
+
+        $sign = $m[1] === '-' ? '-' : '';
+        $intPart = $m[2];
+        $fracPart = $m[3];
+
+        if ($intPart === '' && $fracPart === '') {
+            return null;
+        }
+
+        $exp = (int) $m[4];
+
+        if (abs($exp) > 1000) {
+            return null;
+        }
+
+        $digits = $intPart . $fracPart;
+
+        if (ltrim($digits, '0') === '') {
+            return '0';
+        }
+
+        $decimalPos = strlen($intPart) + $exp;
+
+        if ($decimalPos <= 0) {
+            $right = rtrim(str_repeat('0', -$decimalPos) . $digits, '0');
+
+            return $right !== '' ? ($sign . '0.' . $right) : '0';
+        }
+
+        if ($decimalPos >= strlen($digits)) {
+            $left = ltrim($digits . str_repeat('0', $decimalPos - strlen($digits)), '0');
+
+            return $left !== '' ? ($sign . $left) : '0';
+        }
+
+        $left = ltrim(substr($digits, 0, $decimalPos), '0');
+        $left = $left === '' ? '0' : $left;
+        $right = rtrim(substr($digits, $decimalPos), '0');
+
+        return $right !== '' ? ($sign . $left . '.' . $right) : ($sign . $left);
     }
 
     private function prepareFetched(string $attribute): void

@@ -448,4 +448,71 @@ class EntityTest extends TestCase
 
         $this->assertEquals(3, $entity->get('int'));
     }
+
+    public function testPrepareAttributeValueDecimalNormalizesScientificNotation(): void
+    {
+        $defs = [
+            'attributes' => [
+                'dec4' => [
+                    'type' => 'varchar',
+                    'dbType' => 'decimal',
+                    'precision' => 13,
+                    'scale' => 4,
+                ],
+                'dec6' => [
+                    'type' => 'varchar',
+                    'dbType' => 'decimal',
+                    'precision' => 18,
+                    'scale' => 6,
+                ],
+                'dec20' => [
+                    'type' => 'varchar',
+                    'dbType' => 'decimal',
+                    'precision' => 20,
+                    'scale' => 4,
+                ],
+            ],
+            'relations' => [],
+        ];
+
+        $entity = new BaseEntity('DecimalTest', $defs, $this->entityManager);
+
+        // Small float (3.9E-5) must expand cleanly without corrupting exponent into "3.9E-500".
+        $entity->set('dec6', 3.9E-5);
+        $this->assertSame('0.000039', $entity->get('dec6'));
+
+        $entity->set('dec4', 3.9E-5);
+        $this->assertSame('0.000039', $entity->get('dec4'));
+
+        // Negative & positive exponent strings must expand cleanly.
+        $entity->set('dec6', '-2.5e-5');
+        $this->assertSame('-0.000025', $entity->get('dec6'));
+
+        $entity->set('dec20', '1.5E+14');
+        $this->assertSame('150000000000000.0000', $entity->get('dec20'));
+
+        // Exact >14-digit decimal string must survive intact.
+        $entity->set('dec20', '12345678901234.5678');
+        $this->assertSame('12345678901234.5678', $entity->get('dec20'));
+
+        // Non-finite floats must normalize to null.
+        $entity->set('dec4', INF);
+        $this->assertNull($entity->get('dec4'));
+        $entity->set('dec4', NAN);
+        $this->assertNull($entity->get('dec4'));
+
+        // Trailing zeros beyond scale from bcmath (e.g., Currency::add()) normalize to scale without losing non-zero digits.
+        $entity->set('dec4', '10.20000000000000');
+        $this->assertSame('10.2000', $entity->get('dec4'));
+
+        // Positive BC controls.
+        $entity->set('dec4', 5);
+        $this->assertSame('5.0000', $entity->get('dec4'));
+
+        $entity->set('dec4', '12.3');
+        $this->assertSame('12.3000', $entity->get('dec4'));
+
+        $entity->set('dec4', '-0.25');
+        $this->assertSame('-0.2500', $entity->get('dec4'));
+    }
 }
