@@ -43,6 +43,7 @@ class InlineAttachmentUtil
         '/(?:^|[\s<])(?i:src|href)\s*=\s*(["\'])\?entryPoint=attachment(?:&|&amp;)id=([A-Za-z0-9\-]+)\1/';
 
     private const string HTML_NAMESPACE = 'http://www.w3.org/1999/xhtml';
+    private const string MATHML_NAMESPACE = 'http://www.w3.org/1998/Math/MathML';
     private const string UTF8_BOM = "\xEF\xBB\xBF";
 
     private const int MAX_DOM_HTML_BYTES = 4_000_000;
@@ -105,19 +106,34 @@ class InlineAttachmentUtil
     ];
 
     /**
-     * Inert / non-rendered / document-wrapper HTML elements whose own `src`/`href` attributes
+     * Document-wrapper HTML elements whose own `src`/`href` attributes are ignored
+     * while their rendered child subtrees are still traversed.
+     *
+     * @var array<string, true>
+     */
+    private const array WRAPPER_HTML_TAGS = [
+        'body' => true,
+        'html' => true,
+    ];
+
+    /**
+     * Inert / non-rendered HTML elements whose own attributes AND child subtrees
      * must not receive `$previousIds` or PDF template exemption credit.
      *
      * @var array<string, true>
      */
-    private const array INERT_HTML_TAGS = [
-        'body' => true,
+    private const array INERT_HTML_SUBTREE_TAGS = [
+        'base' => true,
+        'basefont' => true,
+        'bgsound' => true,
+        'datalist' => true,
         'head' => true,
-        'html' => true,
+        'link' => true,
         'meta' => true,
         'noembed' => true,
         'noframes' => true,
         'noscript' => true,
+        'param' => true,
         'plaintext' => true,
         'script' => true,
         'style' => true,
@@ -128,30 +144,93 @@ class InlineAttachmentUtil
     ];
 
     /**
-     * Non-rendered foreign (SVG/MathML) metadata/script/style elements whose own attributes
-     * must not receive `$previousIds` or PDF template exemption credit.
+     * Non-rendered foreign (SVG/MathML) elements (matched case-insensitively via lowercase keys)
+     * whose own attributes AND child subtrees must not receive `$previousIds` or PDF template
+     * exemption credit. Lowercase matching covers both SVG camelCase `localName` values
+     * (`clipPath`, `linearGradient`, `feImage`) and unadjusted MathML/foreign lowercase names
+     * (`<math><clipPath>` -> `clippath`).
      *
      * @var array<string, true>
      */
-    private const array INERT_FOREIGN_TAGS = [
+    private const array INERT_FOREIGN_SUBTREE_TAGS = [
+        'altglyphdef' => true,
+        'altglyphitem' => true,
+        'animate' => true,
+        'animatecolor' => true,
+        'animatemotion' => true,
+        'animatetransform' => true,
+        'annotation' => true,
+        'clippath' => true,
+        'color-profile' => true,
+        'cursor' => true,
+        'definition-src' => true,
+        'defs' => true,
         'desc' => true,
+        'discard' => true,
+        'feblend' => true,
+        'fecolormatrix' => true,
+        'fecomponenttransfer' => true,
+        'fecomposite' => true,
+        'feconvolvematrix' => true,
+        'fediffuselighting' => true,
+        'fedisplacementmap' => true,
+        'fedistantlight' => true,
+        'fedropshadow' => true,
+        'feflood' => true,
+        'fefunca' => true,
+        'fefuncb' => true,
+        'fefuncg' => true,
+        'fefuncr' => true,
+        'fegaussianblur' => true,
+        'feimage' => true,
+        'femerge' => true,
+        'femergenode' => true,
+        'femorphology' => true,
+        'feoffset' => true,
+        'fepointlight' => true,
+        'fespecularlighting' => true,
+        'fespotlight' => true,
+        'fetile' => true,
+        'feturbulence' => true,
+        'filter' => true,
+        'font' => true,
+        'font-face' => true,
+        'font-face-format' => true,
+        'font-face-name' => true,
+        'font-face-src' => true,
+        'font-face-uri' => true,
+        'glyph' => true,
+        'glyphref' => true,
+        'hatch' => true,
+        'hatchpath' => true,
+        'hkern' => true,
+        'lineargradient' => true,
+        'marker' => true,
+        'mask' => true,
+        'mesh' => true,
+        'meshgradient' => true,
+        'meshpatch' => true,
+        'meshrow' => true,
         'metadata' => true,
+        'missing-glyph' => true,
+        'mpath' => true,
+        'pattern' => true,
+        'radialgradient' => true,
         'script' => true,
+        'set' => true,
+        'solidcolor' => true,
+        'stop' => true,
         'style' => true,
+        'symbol' => true,
+        'template' => true,
         'title' => true,
+        'view' => true,
+        'vkern' => true,
     ];
 
     private const string TOKEN = '?entryPoint=attachment';
     /** @noinspection SpellCheckingInspection */
     private const string NEUTRALIZED_TOKEN = '?entryPoint=%61ttachment';
-
-    private const array NAMED_REFS = [
-        '?' => 'quest',
-        '=' => 'equals',
-    ];
-
-    private static ?string $tolerantTokenPattern = null;
-    private static ?string $tolerantSuffixPattern = null;
 
     /**
      * @internal
@@ -412,15 +491,34 @@ class InlineAttachmentUtil
                 continue;
             }
 
+            if ($isHtml && isset(self::INERT_HTML_SUBTREE_TAGS[$localName])) {
+                continue;
+            }
+
+            if (!$isHtml && isset(self::INERT_FOREIGN_SUBTREE_TAGS[strtolower($localName)])) {
+                continue;
+            }
+
+            if (!$isHtml && $localName === 'annotation-xml') {
+                if ($el->namespaceURI !== self::MATHML_NAMESPACE) {
+                    continue;
+                }
+
+                $encoding = strtolower($el->getAttribute('encoding') ?? '');
+
+                if ($encoding !== 'text/html' && $encoding !== 'application/xhtml+xml') {
+                    continue;
+                }
+            }
+
             for ($child = $el->lastElementChild; $child !== null; $child = $child->previousElementSibling) {
                 $stack[] = $child;
             }
 
-            if ($isHtml && isset(self::INERT_HTML_TAGS[$localName])) {
-                continue;
-            }
-
-            if (!$isHtml && isset(self::INERT_FOREIGN_TAGS[$localName])) {
+            if (
+                ($isHtml && isset(self::WRAPPER_HTML_TAGS[$localName])) ||
+                ($el->namespaceURI === self::MATHML_NAMESPACE && $localName === 'annotation-xml')
+            ) {
                 continue;
             }
 
@@ -1414,115 +1512,809 @@ class InlineAttachmentUtil
     }
 
     /**
-     * Neutralizes entity-encoded references, which a browser (and the editor) would decode into a live reference.
-     * Literal references are left unchanged.
+     * Neutralizes entity-encoded or WHATWG URL-whitespace-obfuscated inline attachment references
+     * that a browser (and editor) would decode into a live reference.
+     * Clean literal references are left unchanged.
+     *
+     * Implemented as a strict O(N) monotonic PHP scanner (no PCRE backtracking limits or fail-open).
+     * When literal tab/LF/CR splits an ID inside a document containing `<`, PHP 8.4's WHATWG HTML5
+     * `\Dom\HTMLDocument` (Lexbor, DoS-guarded and fail-closed) resolves whether each candidate lies
+     * inside a quoted attribute value, avoiding both hand-rolled HTML tokenizer desyncs and false
+     * positives on plain text or unquoted attribute wrapping.
      *
      * @internal
      */
     public static function neutralizeEncoded(string $content): string
     {
-        if (
-            str_contains($content, '&#') ||
-            str_contains($content, '&equals;') ||
-            str_contains($content, '&quest;')
-        ) {
-            $result = preg_replace_callback(
-                pattern: self::getTolerantTokenPattern(),
-                callback: fn (array $matches) => $matches[0] === self::TOKEN ? $matches[0] : self::NEUTRALIZED_TOKEN,
-                subject: $content,
-            );
+        $len = strlen($content);
 
-            $content = $result ?? $content;
-        }
-
-        if (!str_contains($content, self::TOKEN)) {
+        if ($len < 22) {
             return $content;
         }
 
-        $suffixResult = preg_replace_callback(
-            pattern: self::getTolerantSuffixPattern(),
-            callback: static function (array $matches): string {
-                $whole = $matches[0];
-                $encodedTail = $matches[1] ?? '';
+        if (
+            !str_contains($content, '?') &&
+            !str_contains($content, '&#') &&
+            !str_contains($content, '&quest;')
+        ) {
+            return $content;
+        }
 
-                $isExactLiteral =
-                    $whole === self::TOKEN . '&id=' ||
-                    $whole === self::TOKEN . '&amp;id=';
+        $tokenLen = strlen(self::TOKEN);
+        $hasLt = str_contains($content, '<');
+        /** @var list<array{int, int}> $forcedRanges */
+        $forcedRanges = [];
+        /** @var list<array{int, int}> $pendingWsCandidates */
+        $pendingWsCandidates = [];
+        $pos = 0;
 
-                if ($isExactLiteral && $encodedTail === '') {
-                    return $whole;
-                }
+        while ($pos < $len) {
+            $skip = strcspn($content, '?&', $pos);
+            $pos += $skip;
 
-                return self::NEUTRALIZED_TOKEN . substr($whole, strlen(self::TOKEN));
-            },
-            subject: $content,
+            if ($pos >= $len) {
+                break;
+            }
+
+            $tokenMatch = self::matchEncodedToken($content, $pos, $len);
+
+            if (!$tokenMatch['matched']) {
+                $pos = max($pos + 1, $tokenMatch['nextPos']);
+
+                continue;
+            }
+
+            $tokenEnd = $tokenMatch['end'];
+            $isExactToken =
+                ($tokenEnd - $pos) === $tokenLen &&
+                substr_compare($content, self::TOKEN, $pos, $tokenLen) === 0;
+
+            if (!$isExactToken) {
+                $forcedRanges[] = [$pos, $tokenEnd];
+                $pos = $tokenEnd;
+
+                continue;
+            }
+
+            $suffix = self::inspectLiteralTokenSuffix($content, $tokenEnd, $len, $hasLt);
+
+            if ($suffix['action'] === 'neutralize') {
+                $forcedRanges[] = [$pos, $tokenEnd];
+            } elseif ($suffix['action'] === 'candidate_ws') {
+                $pendingWsCandidates[] = [$pos, $tokenEnd];
+            }
+
+            $pos = max($tokenEnd, $suffix['nextPos']);
+        }
+
+        /** @var list<array{int, int}> $quotedRanges */
+        $quotedRanges = $pendingWsCandidates !== []
+            ? self::resolveQuotedAttributeCandidates($content, $pendingWsCandidates)
+            : [];
+
+        if ($forcedRanges === [] && $quotedRanges === []) {
+            return $content;
+        }
+
+        $ranges = self::mergeSortedRanges($forcedRanges, $quotedRanges);
+
+        $out = '';
+        $copyFrom = 0;
+
+        foreach ($ranges as [$start, $end]) {
+            $out .= substr($content, $copyFrom, $start - $copyFrom);
+            $out .= self::NEUTRALIZED_TOKEN;
+            $copyFrom = $end;
+        }
+
+        return $out . substr($content, $copyFrom);
+    }
+
+    /**
+     * Match `?entryPoint=attachment` allowing HTML char refs and WHATWG URL-stripped
+     * tab/LF/CR (literal, numeric, or `&Tab;`/`&NewLine;`) between characters.
+     * Because `'?'` and its entities never appear inside chars 1..21 or ignorable whitespace,
+     * any failure at `$p` guarantees no new match starts in `[$pos + 1, $p - 1]`.
+     *
+     * @return array{matched: bool, end: int, nextPos: int}
+     */
+    private static function matchEncodedToken(string $s, int $pos, int $len): array
+    {
+        $p = self::matchCharOrEntity($s, $pos, $len, '?');
+
+        if ($p === null) {
+            return ['matched' => false, 'end' => $pos, 'nextPos' => $pos + 1];
+        }
+
+        $token = self::TOKEN;
+        $tokenLen = strlen($token);
+
+        for ($i = 1; $i < $tokenLen; $i++) {
+            $p = self::skipIgnorableUrlWs($s, $p, $len);
+            $next = self::matchCharOrEntity($s, $p, $len, $token[$i]);
+
+            if ($next === null) {
+                return ['matched' => false, 'end' => $pos, 'nextPos' => $p];
+            }
+
+            $p = $next;
+        }
+
+        return ['matched' => true, 'end' => $p, 'nextPos' => $p];
+    }
+
+    /**
+     * Inspect the suffix immediately following a literal `?entryPoint=attachment` token for
+     * obfuscated `&`, `id=`, or obfuscated/whitespace-split ID values.
+     *
+     * @return array{action: 'none'|'neutralize'|'candidate_ws', nextPos: int}
+     */
+    private static function inspectLiteralTokenSuffix(
+        string $s,
+        int $tokenEnd,
+        int $len,
+        bool $hasLt,
+    ): array {
+        $ampStart = self::skipIgnorableUrlWs($s, $tokenEnd, $len);
+        $afterAmp = self::matchAmp($s, $ampStart, $len);
+
+        if ($afterAmp === null) {
+            return ['action' => 'none', 'nextPos' => $ampStart];
+        }
+
+        $p = self::skipIgnorableUrlWs($s, $afterAmp, $len);
+        $afterI = self::matchCharOrEntity($s, $p, $len, 'i');
+
+        if ($afterI === null) {
+            // If matchAmp fell back to single-byte '&', re-test $ampStart as a possible &#63;/&quest; token start.
+            return ['action' => 'none', 'nextPos' => ($afterAmp === $ampStart + 1) ? $ampStart : $p];
+        }
+
+        $p = self::skipIgnorableUrlWs($s, $afterI, $len);
+        $afterD = self::matchCharOrEntity($s, $p, $len, 'd');
+
+        if ($afterD === null) {
+            return ['action' => 'none', 'nextPos' => $p];
+        }
+
+        $p = self::skipIgnorableUrlWs($s, $afterD, $len);
+        $afterEq = self::matchCharOrEntity($s, $p, $len, '=');
+
+        if ($afterEq === null) {
+            return ['action' => 'none', 'nextPos' => $p];
+        }
+
+        $valStart = self::skipIgnorableUrlWs($s, $afterEq, $len);
+        $suffixLen = $valStart - $tokenEnd;
+        $isExactLiteralSuffix =
+            ($suffixLen === 4 && substr_compare($s, '&id=', $tokenEnd, 4) === 0) ||
+            ($suffixLen === 8 && substr_compare($s, '&amp;id=', $tokenEnd, 8) === 0);
+
+        if (!$isExactLiteralSuffix) {
+            return ['action' => 'neutralize', 'nextPos' => $valStart];
+        }
+
+        $q = $valStart + strspn(
+            $s,
+            'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-',
+            $valStart
         );
 
-        return $suffixResult ?? $content;
+        if ($q >= $len) {
+            return ['action' => 'none', 'nextPos' => $q];
+        }
+
+        if (self::isObfuscatingEntityAt($s, $q, $len)) {
+            return ['action' => 'neutralize', 'nextPos' => $q];
+        }
+
+        $ch = $s[$q];
+
+        if ($hasLt && ($ch === "\t" || $ch === "\n" || $ch === "\r")) {
+            $afterWs = $q + strspn($s, "\t\n\r", $q);
+
+            if (
+                $afterWs < $len &&
+                (
+                    self::isAsciiIdChar($s[$afterWs]) ||
+                    self::isObfuscatingEntityAt($s, $afterWs, $len)
+                )
+            ) {
+                return ['action' => 'candidate_ws', 'nextPos' => $afterWs];
+            }
+        }
+
+        return ['action' => 'none', 'nextPos' => $q];
     }
 
     /**
-     * A pattern matching the token where each character may be written as a character reference.
+     * Resolve which literal whitespace-split ID candidates lie inside quoted HTML/SVG/MathML
+     * attribute values using PHP 8.4's WHATWG HTML5 `\Dom\HTMLDocument` (Lexbor).
+     * Strictly fail-closed: if the masked document exceeds DOM DoS/memory/budget bounds or
+     * `<noscript>` scripting-enabled reconstruction cannot run safely, all candidates are
+     * returned for neutralization.
+     *
+     * @param list<array{int, int}> $candidates
+     * @return list<array{int, int}>
      */
-    private static function getTolerantTokenPattern(): string
+    private static function resolveQuotedAttributeCandidates(string $content, array $candidates): array
     {
-        if (self::$tolerantTokenPattern !== null) {
-            return self::$tolerantTokenPattern;
+        if (strlen($content) > self::MAX_DOM_HTML_BYTES) {
+            return $candidates;
         }
 
-        $parts = [];
+        do {
+            $sentinel = 's' . bin2hex(random_bytes(5));
+        } while (stripos($content, $sentinel) !== false);
 
-        foreach (str_split(self::TOKEN) as $char) {
-            $parts[] = self::buildTolerantCharPattern($char);
+        $masked = '';
+        $copyFrom = 0;
+
+        foreach ($candidates as $idx => [$start, $end]) {
+            $masked .= substr($content, $copyFrom, $start - $copyFrom);
+            $masked .= '?entryPoint=' . $sentinel . '_' . base_convert((string) $idx, 10, 36) . '_';
+            $copyFrom = $end;
         }
 
-        self::$tolerantTokenPattern = '/' . implode('', $parts) . '/';
+        $masked .= substr($content, $copyFrom);
 
-        return self::$tolerantTokenPattern;
+        $allowTemplateSerialization = false;
+
+        if (!self::isSafeForDomParser($masked, $allowTemplateSerialization)) {
+            return $candidates;
+        }
+
+        $pattern = '/\?entryPoint=' . $sentinel . '_([0-9a-z]+)_&id=[A-Za-z0-9\-]+[\t\n\r]/';
+        $domParseBudget = self::MAX_DECODED_DOM_PARSES;
+        $domByteBudget = self::MAX_DECODED_DOM_BYTES;
+        /** @var array<string, true> $seenTemplates */
+        $seenTemplates = [];
+        /** @var array<int, true> $flagged */
+        $flagged = [];
+        $incomplete = false;
+
+        self::collectQuotedCandidatesFromDomVariants(
+            $masked,
+            $sentinel,
+            $pattern,
+            0,
+            $allowTemplateSerialization,
+            $domParseBudget,
+            $domByteBudget,
+            $seenTemplates,
+            $flagged,
+            $incomplete,
+        );
+
+        if ($incomplete) {
+            return $candidates;
+        }
+
+        if ($flagged === []) {
+            return [];
+        }
+
+        /** @var list<array{int, int}> $result */
+        $result = [];
+
+        foreach ($candidates as $idx => $range) {
+            if (isset($flagged[$idx])) {
+                $result[] = $range;
+            }
+        }
+
+        return $result;
     }
 
     /**
-     * Matches literal `?entryPoint=attachment` followed by tolerant-encoded `&` + `id=`,
-     * and optionally captures an entity-encoded start/character inside the ID value.
+     * @param array<string, true> $seenTemplates
+     * @param array<int, true> $flagged
      */
-    private static function getTolerantSuffixPattern(): string
-    {
-        if (self::$tolerantSuffixPattern !== null) {
-            return self::$tolerantSuffixPattern;
+    private static function collectQuotedCandidatesFromDomVariants(
+        string $html,
+        string $sentinel,
+        string $pattern,
+        int $depth,
+        bool $allowTemplateSerialization,
+        int &$domParseBudget,
+        int &$domByteBudget,
+        array &$seenTemplates,
+        array &$flagged,
+        bool &$incomplete,
+    ): void {
+        if ($depth > self::MAX_TEMPLATE_RECURSION) {
+            $incomplete = true;
+
+            return;
         }
 
-        $amp = '(?:&(?i:amp)(?:;|(?![a-zA-Z0-9]))|&#0*+38(?:;|(?![0-9]))|&#[xX]0*+26(?:;|(?![0-9a-fA-F]))|&)';
+        // Append `x"'>` so truncated-EOF unclosed start tags across all 10 WHATWG start-tag states
+        // (including `before attribute value` like `x=`) are closed and inspected without altering
+        // already-closed tags or plain text.
+        $closedHtml = $html . "x\"'>";
+        $standaloneHtml = self::stripLeadingUtf8Bom($closedHtml);
 
-        self::$tolerantSuffixPattern =
-            '/' .
-            preg_quote(self::TOKEN, '/') .
-            $amp .
-            self::buildTolerantCharPattern('i') .
-            self::buildTolerantCharPattern('d') .
-            self::buildTolerantCharPattern('=') .
-            '([A-Za-z0-9\-]*+&#|&[A-Za-z]+;)?' .
-            '/';
+        $hasHtmlNoscript = false;
+        self::collectQuotedCandidatesFromSingleDom(
+            '<!DOCTYPE html><body>' . $closedHtml,
+            $sentinel,
+            $pattern,
+            $depth,
+            $allowTemplateSerialization,
+            $domParseBudget,
+            $domByteBudget,
+            $seenTemplates,
+            $flagged,
+            $hasHtmlNoscript,
+            $incomplete,
+        );
 
-        return self::$tolerantSuffixPattern;
+        if ($incomplete) {
+            return;
+        }
+
+        self::collectQuotedCandidatesFromSingleDom(
+            $standaloneHtml,
+            $sentinel,
+            $pattern,
+            $depth,
+            $allowTemplateSerialization,
+            $domParseBudget,
+            $domByteBudget,
+            $seenTemplates,
+            $flagged,
+            $hasHtmlNoscript,
+            $incomplete,
+        );
+
+        if ($incomplete) {
+            return;
+        }
+
+        if ($hasHtmlNoscript || stripos($html, '<noscript') !== false) {
+            $scriptingHtml = self::buildScriptingEnabledHtml($closedHtml);
+
+            if ($scriptingHtml === null) {
+                $incomplete = true;
+
+                return;
+            }
+
+            $standaloneScriptingHtml = self::stripLeadingUtf8Bom($scriptingHtml);
+            $unused = false;
+            self::collectQuotedCandidatesFromSingleDom(
+                '<!DOCTYPE html><body>' . $scriptingHtml,
+                $sentinel,
+                $pattern,
+                $depth,
+                $allowTemplateSerialization,
+                $domParseBudget,
+                $domByteBudget,
+                $seenTemplates,
+                $flagged,
+                $unused,
+                $incomplete,
+            );
+
+            if ($incomplete) {
+                return;
+            }
+
+            self::collectQuotedCandidatesFromSingleDom(
+                $standaloneScriptingHtml,
+                $sentinel,
+                $pattern,
+                $depth,
+                $allowTemplateSerialization,
+                $domParseBudget,
+                $domByteBudget,
+                $seenTemplates,
+                $flagged,
+                $unused,
+                $incomplete,
+            );
+        }
     }
 
-    private static function buildTolerantCharPattern(string $char): string
-    {
-        $code = ord($char);
-        $hex = dechex($code);
+    /**
+     * @param array<string, true> $seenTemplates
+     * @param array<int, true> $flagged
+     */
+    private static function collectQuotedCandidatesFromSingleDom(
+        string $html,
+        string $sentinel,
+        string $pattern,
+        int $depth,
+        bool $allowTemplateSerialization,
+        int &$domParseBudget,
+        int &$domByteBudget,
+        array &$seenTemplates,
+        array &$flagged,
+        bool &$hasHtmlNoscript,
+        bool &$incomplete,
+    ): void {
+        $htmlLen = strlen($html);
 
-        $alternatives = [
-            preg_quote($char, '/'),
-            // Decimal. Browsers also decode it without ';' if no digit follows.
-            "&#0*+$code(?:;|(?![0-9]))",
-            // Hexadecimal. 'x' or 'X', hex digits in any case.
-            "&#[xX]0*+(?i:$hex)(?:;|(?![0-9a-fA-F]))",
-        ];
+        if ($domParseBudget <= 0 || $htmlLen > $domByteBudget) {
+            $incomplete = true;
 
-        if (isset(self::NAMED_REFS[$char])) {
-            $alternatives[] = '&' . self::NAMED_REFS[$char] . ';';
+            return;
         }
 
-        return '(?:' . implode('|', $alternatives) . ')';
+        $domParseBudget--;
+        $domByteBudget -= $htmlLen;
+
+        $doc = HTMLDocument::createFromString($html, \LIBXML_NOERROR, 'UTF-8');
+        $root = $doc->documentElement;
+
+        if (!$root instanceof Element) {
+            return;
+        }
+
+        /** @var list<Element> $stack */
+        $stack = [$root];
+        /** @var string[] $pendingTemplates */
+        $pendingTemplates = [];
+        $pendingTemplateBytes = 0;
+
+        while ($stack !== []) {
+            $el = array_pop($stack);
+
+            for ($child = $el->lastElementChild; $child !== null; $child = $child->previousElementSibling) {
+                $stack[] = $child;
+            }
+
+            $localName = $el->localName;
+            $isHtml = $el->namespaceURI === self::HTML_NAMESPACE;
+
+            if ($isHtml && $localName === 'noscript') {
+                $hasHtmlNoscript = true;
+            }
+
+            if ($el->attributes->length > 0) {
+                foreach ($el->attributes as $attr) {
+                    $val = $attr->value;
+
+                    if (
+                        str_contains($val, $sentinel) &&
+                        strpbrk($val, "\t\n\r") !== false &&
+                        preg_match_all($pattern, $val, $matches)
+                    ) {
+                        foreach ($matches[1] as $b36Idx) {
+                            $flagged[(int) base_convert($b36Idx, 36, 10)] = true;
+                        }
+                    }
+                }
+            }
+
+            if ($isHtml && $localName === 'template') {
+                if (!$allowTemplateSerialization) {
+                    $incomplete = true;
+
+                    return;
+                }
+
+                $tplHtml = $el->innerHTML;
+                $tplLen = strlen($tplHtml);
+
+                if ($tplLen > 0 && str_contains($tplHtml, $sentinel)) {
+                    // Fail closed if `<template>` contains table-interior elements (WHATWG §13.2.6.4.18)
+                    // that HTML5 `in body`/standalone modes silently discard when re-parsing `$tplHtml`.
+                    if (
+                        preg_match(
+                            '/<(?:td|th|tr|tbody|thead|tfoot|col|colgroup|caption)(?=[\t\n\f\r \/>])/i',
+                            $tplHtml
+                        ) === 1
+                    ) {
+                        $incomplete = true;
+
+                        return;
+                    }
+
+                    if ($tplLen > $domByteBudget || $pendingTemplateBytes + $tplLen > self::MAX_PENDING_TEMPLATE_BYTES) {
+                        $incomplete = true;
+
+                        return;
+                    }
+
+                    $tplKey = hash('xxh3', $tplHtml) . ':' . $tplLen;
+
+                    if (!isset($seenTemplates[$tplKey])) {
+                        $seenTemplates[$tplKey] = true;
+                        $pendingTemplates[] = $tplHtml;
+                        $pendingTemplateBytes += $tplLen;
+                    }
+                }
+            }
+        }
+
+        unset($root, $doc, $stack);
+
+        foreach ($pendingTemplates as $tplHtml) {
+            if ($domParseBudget <= 0 || strlen($tplHtml) > $domByteBudget) {
+                $incomplete = true;
+
+                return;
+            }
+
+            $tplAllowSerialization = false;
+
+            if (!self::isSafeForDomParser($tplHtml, $tplAllowSerialization)) {
+                $incomplete = true;
+
+                return;
+            }
+
+            self::collectQuotedCandidatesFromDomVariants(
+                $tplHtml,
+                $sentinel,
+                $pattern,
+                $depth + 1,
+                $tplAllowSerialization,
+                $domParseBudget,
+                $domByteBudget,
+                $seenTemplates,
+                $flagged,
+                $incomplete,
+            );
+
+            if ($incomplete) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Merge two strictly ascending, disjoint `[start, end]` range lists in O(K).
+     *
+     * @param list<array{int, int}> $a
+     * @param list<array{int, int}> $b
+     * @return list<array{int, int}>
+     */
+    private static function mergeSortedRanges(array $a, array $b): array
+    {
+        if ($a === []) {
+            return $b;
+        }
+
+        if ($b === []) {
+            return $a;
+        }
+
+        /** @var list<array{int, int}> $merged */
+        $merged = [];
+        $i = 0;
+        $j = 0;
+        $aLen = count($a);
+        $bLen = count($b);
+
+        while ($i < $aLen && $j < $bLen) {
+            if ($a[$i][0] <= $b[$j][0]) {
+                $merged[] = $a[$i++];
+            } else {
+                $merged[] = $b[$j++];
+            }
+        }
+
+        while ($i < $aLen) {
+            $merged[] = $a[$i++];
+        }
+
+        while ($j < $bLen) {
+            $merged[] = $b[$j++];
+        }
+
+        return $merged;
+    }
+
+    /**
+     * Check whether `$s[$pos]` starts a numeric character reference (`&#`) or a WHATWG URL-stripped
+     * named whitespace entity (`&Tab;` / `&NewLine;`). No other HTML5 named entity decodes to
+     * ASCII `[A-Za-z0-9\-\t\n\r]`, avoiding false positives on `&nbsp;`, `&gt;`, `&quot;`, etc.
+     */
+    private static function isObfuscatingEntityAt(string $s, int $pos, int $len): bool
+    {
+        if ($pos + 1 >= $len || $s[$pos] !== '&') {
+            return false;
+        }
+
+        if ($s[$pos + 1] === '#') {
+            return true;
+        }
+
+        return ($pos + 5 <= $len && substr_compare($s, '&Tab;', $pos, 5) === 0) ||
+            ($pos + 9 <= $len && substr_compare($s, '&NewLine;', $pos, 9) === 0);
+    }
+
+    private static function matchCharOrEntity(string $s, int $pos, int $len, string $expected): ?int
+    {
+        if ($pos >= $len) {
+            return null;
+        }
+
+        if ($s[$pos] === $expected) {
+            return $pos + 1;
+        }
+
+        if ($s[$pos] !== '&') {
+            return null;
+        }
+
+        if ($expected === '?' && $pos + 7 <= $len && substr_compare($s, '&quest;', $pos, 7) === 0) {
+            return $pos + 7;
+        }
+
+        if ($expected === '=' && $pos + 8 <= $len && substr_compare($s, '&equals;', $pos, 8) === 0) {
+            return $pos + 8;
+        }
+
+        return self::matchNumericEntity($s, $pos, $len, ord($expected));
+    }
+
+    private static function matchAmp(string $s, int $pos, int $len): ?int
+    {
+        if ($pos >= $len || $s[$pos] !== '&') {
+            return null;
+        }
+
+        if ($pos + 4 <= $len && substr_compare($s, 'amp', $pos + 1, 3, true) === 0) {
+            if ($pos + 4 < $len && $s[$pos + 4] === ';') {
+                return $pos + 5;
+            }
+
+            if ($pos + 4 >= $len || !self::isAsciiAlnum($s[$pos + 4])) {
+                return $pos + 4;
+            }
+        }
+
+        $numeric = self::matchNumericEntity($s, $pos, $len, 38);
+
+        if ($numeric !== null) {
+            return $numeric;
+        }
+
+        return $pos + 1;
+    }
+
+    private static function matchNumericEntity(string $s, int $pos, int $len, int $expectedOrd): ?int
+    {
+        if ($pos + 2 >= $len || $s[$pos] !== '&' || $s[$pos + 1] !== '#') {
+            return null;
+        }
+
+        $third = $s[$pos + 2];
+
+        if ($third === 'x' || $third === 'X') {
+            $q = $pos + 3;
+            $q += strspn($s, '0', $q);
+            $hexLen = strspn($s, '0123456789abcdefABCDEF', $q);
+
+            if ($hexLen === 0 || $hexLen > 2) {
+                return null;
+            }
+
+            if ((int) hexdec(substr($s, $q, $hexLen)) !== $expectedOrd) {
+                return null;
+            }
+
+            $end = $q + $hexLen;
+
+            if ($end < $len && $s[$end] === ';') {
+                $end++;
+            }
+
+            return $end;
+        }
+
+        $q = $pos + 2;
+        $q += strspn($s, '0', $q);
+        $decLen = strspn($s, '0123456789', $q);
+
+        if ($decLen === 0 || $decLen > 3) {
+            return null;
+        }
+
+        if ((int) substr($s, $q, $decLen) !== $expectedOrd) {
+            return null;
+        }
+
+        $end = $q + $decLen;
+
+        if ($end < $len && $s[$end] === ';') {
+            $end++;
+        }
+
+        return $end;
+    }
+
+    private static function skipIgnorableUrlWs(string $s, int $pos, int $len): int
+    {
+        while ($pos < $len) {
+            $ws = strspn($s, "\t\n\r", $pos);
+
+            if ($ws > 0) {
+                $pos += $ws;
+
+                continue;
+            }
+
+            if ($s[$pos] !== '&') {
+                break;
+            }
+
+            if ($pos + 5 <= $len && substr_compare($s, '&Tab;', $pos, 5) === 0) {
+                $pos += 5;
+
+                continue;
+            }
+
+            if ($pos + 9 <= $len && substr_compare($s, '&NewLine;', $pos, 9) === 0) {
+                $pos += 9;
+
+                continue;
+            }
+
+            if ($pos + 2 < $len && $s[$pos + 1] === '#') {
+                $third = $s[$pos + 2];
+
+                if ($third === 'x' || $third === 'X') {
+                    $q = $pos + 3;
+                    $q += strspn($s, '0', $q);
+                    $hexLen = strspn($s, '0123456789abcdefABCDEF', $q);
+
+                    if ($hexLen === 1) {
+                        $c = $s[$q];
+
+                        if ($c === '9' || $c === 'a' || $c === 'A' || $c === 'd' || $c === 'D') {
+                            $end = $q + 1;
+
+                            if ($end < $len && $s[$end] === ';') {
+                                $end++;
+                            }
+
+                            $pos = $end;
+
+                            continue;
+                        }
+                    }
+                } else {
+                    $q = $pos + 2;
+                    $q += strspn($s, '0', $q);
+                    $decLen = strspn($s, '0123456789', $q);
+
+                    if ($decLen === 1 || $decLen === 2) {
+                        $num = substr($s, $q, $decLen);
+
+                        if ($num === '9' || $num === '10' || $num === '13') {
+                            $end = $q + $decLen;
+
+                            if ($end < $len && $s[$end] === ';') {
+                                $end++;
+                            }
+
+                            $pos = $end;
+
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            break;
+        }
+
+        return $pos;
+    }
+
+    private static function isAsciiAlnum(string $ch): bool
+    {
+        return ($ch >= 'a' && $ch <= 'z') ||
+            ($ch >= 'A' && $ch <= 'Z') ||
+            ($ch >= '0' && $ch <= '9');
+    }
+
+    private static function isAsciiIdChar(string $ch): bool
+    {
+        return self::isAsciiAlnum($ch) || $ch === '-';
     }
 }

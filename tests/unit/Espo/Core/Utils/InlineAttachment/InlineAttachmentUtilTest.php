@@ -677,4 +677,188 @@ class InlineAttachmentUtilTest extends TestCase
         $this->assertSame(['pdf-slash'], InlineAttachmentUtil::extractAttributeIds('<img/src="?entryPoint=attachment&id=pdf-slash">'));
         $this->assertSame(['pdf-space'], InlineAttachmentUtil::extractAttributeIds('<img src = "?entryPoint=attachment&id=pdf-space">'));
     }
+
+    public function testR7F1NeutralizeEncodedBlocksWhitespaceAndNamedTabNewlineObfuscation(): void
+    {
+        $payloads = [
+            'literal_tab_in_token' => "<img src=\"?entryPoint=attach\tment&id=SECRET1\">",
+            'literal_lf_in_token' => "<img src=\"?entryPoint=attach\nment&id=SECRET2\">",
+            'literal_cr_in_token' => "<img src=\"?entryPoint=attach\rment&id=SECRET2B\">",
+            'dec_tab_in_token' => '<img src="?entryPoint=attach&#9;ment&id=SECRET3">',
+            'hex_lf_in_token' => '<img src="?entryPoint=attach&#x0a;ment&id=SECRET4">',
+            'named_tab_in_token' => '<img src="?entryPoint=attach&Tab;ment&id=SECRET5">',
+            'named_nl_in_token' => '<img src="?entryPoint=attach&NewLine;ment&id=SECRET6">',
+            'tab_before_amp' => "<img src=\"?entryPoint=attachment\t&id=SECRET7\">",
+            'dec_tab_in_id_key' => '<img src="?entryPoint=attachment&i&#9;d=SECRET8">',
+            'named_tab_after_eq' => '<img src="?entryPoint=attachment&amp;id=&Tab;SECRET9">',
+            'amp_no_semi_in_suffix' => '<img src="?entryPoint=attachment&amp&#9;id=SECRET10">',
+            'id_split_named_tab' => '<img src="?entryPoint=attachment&amp;id=SEC&Tab;RET11">',
+            'id_split_literal_tab' => "<img src=\"?entryPoint=attachment&amp;id=SEC\tRET12\">",
+            'id_split_literal_lf' => "<img src=\"?entryPoint=attachment&amp;id=SEC\nRET13\">",
+            // R3 Blocker 1: entity-encoded token immediately after a literal token.
+            'adjacent_dec_quest' => '<img src="?entryPoint=attachment&#63;entryPoint=attach&#9;ment&id=VICTIM1">',
+            'adjacent_named_quest' => '<img src="?entryPoint=attachment&quest;entryPoint=attachment&id=VICTIM2">',
+            'adjacent_hex_quest' => '<img src="?entryPoint=attachment&#x3f;entryPoint=attach&#9;ment&id=VICTIM3">',
+            // R3 Blocker 2: quoted attribute URLs with >4096 prefix, '=', '<', or opposite quote before '?'.
+            'quoted_long_prefix' => '<img src="' . str_repeat(' ', 4_100) . "?entryPoint=attachment&id=LEGIT\tVICTIM4\">",
+            'quoted_path_equals' => "<img src=\"./a=b/../?entryPoint=attachment&id=LEGIT\tVICTIM5\">",
+            'quoted_path_lt' => "<img src=\"</../?entryPoint=attachment&id=LEGIT\tVICTIM6\">",
+            'quoted_path_sq' => "<img src=\"'/../?entryPoint=attachment&id=LEGIT\tVICTIM7\">",
+            // R4: HTML5 RCDATA/RAWTEXT/bogus-comment/foreign-CDATA/script-escaped/noscript/template/EOF-unclosed bypasses.
+            'textarea_unclosed_quote' => "<textarea><a x=\"</textarea><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM8\">",
+            'title_unclosed_quote' => "<title><a x=\"</title><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM9\">",
+            'xmp_unclosed_quote' => "<xmp><a x=\"</xmp><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM10\">",
+            'iframe_unclosed_quote' => "<iframe><a x=\"</iframe><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM11\">",
+            'noembed_unclosed_quote' => "<noembed><a x=\"</noembed><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM12\">",
+            'noframes_unclosed_quote' => "<noframes><a x=\"</noframes><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM13\">",
+            'bogus_pi_unclosed_quote' => "<?<a x=\"><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM14\">",
+            'bogus_bang_unclosed_quote' => "<!<a x=\"><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM15\">",
+            'bogus_endtag_unclosed_quote' => "</1<a x=\"><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM16\">",
+            'doctype_unclosed_quote' => "<!DOCTYPE html PUBLIC \"<a x=\"><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM17\">",
+            'attr_name_eq_quote' => "<a =\"x><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM18\">",
+            'attr_slash_eq_quote' => "<a/=\"x><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM19\">",
+            'attr_after_quoted_eq_quote' => "<a b=\"\"=\"x><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM20\">",
+            'svg_self_closing_script' => "<svg><script/><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM21\"></svg>",
+            'svg_self_closing_style' => "<svg><style/><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM22\"></svg>",
+            'svg_cdata_unclosed_quote' => "<svg><![CDATA[<a x=\"]]><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM23\"></svg>",
+            'script_fake_close_tag' => "<script>/* </scriptx><a x=\" */</script><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM24\">",
+            'style_fake_close_tag' => "<style>/* </stylex><a x=\" */</style><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM25\">",
+            'script_escaped_comment' => "<script><!-- <script>/* </script><a x=\" */</script><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM26\">",
+            'noscript_js_on' => "<noscript><a x=\"</noscript><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM27\">",
+            'template_quoted_ws' => "<template><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM28\"></template>",
+            'eof_unclosed_dq_attr' => "<img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM29",
+            'eof_unclosed_sq_attr' => "<img src='?entryPoint=attachment&id=LEGIT\tVICTIM30",
+            // R5 Blocker 1: EOF before-attribute-value (`x=`, `x=   `, single-quoted, after `<noscript>`).
+            'eof_before_attr_val' => "<img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM31\" x=",
+            'eof_before_attr_val_ws' => "<img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM32\" x=   ",
+            'eof_before_attr_val_sq' => "<img src='?entryPoint=attachment&id=LEGIT\tVICTIM33' x=",
+            'eof_before_attr_val_noscript' => "<noscript><a x=\"</noscript><img src=\"?entryPoint=attachment&id=LEGIT\tVICTIM34\" x=",
+            // R5 Blocker 2: `<template>` table-interior elements (WHATWG §13.2.6.4.18) discarded by `in body` re-parse.
+            'template_td_bg' => "<template><td background=\"?entryPoint=attachment&id=LEGIT\tVICTIM35\"></td></template>",
+            'template_th_bg' => "<template><th background=\"?entryPoint=attachment&id=LEGIT\tVICTIM36\"></th></template>",
+            'template_tr_src' => "<template><tr src=\"?entryPoint=attachment&id=LEGIT\tVICTIM37\"></tr></template>",
+            'template_tbody_src' => "<template><tbody src=\"?entryPoint=attachment&id=LEGIT\tVICTIM38\"></tbody></template>",
+            'template_thead_src' => "<template><thead src=\"?entryPoint=attachment&id=LEGIT\tVICTIM39\"></thead></template>",
+            'template_tfoot_src' => "<template><tfoot src=\"?entryPoint=attachment&id=LEGIT\tVICTIM40\"></tfoot></template>",
+            'template_col_src' => "<template><col src=\"?entryPoint=attachment&id=LEGIT\tVICTIM41\"></template>",
+            'template_colgroup_src' => "<template><colgroup src=\"?entryPoint=attachment&id=LEGIT\tVICTIM42\"></colgroup></template>",
+            'template_caption_src' => "<template><caption src=\"?entryPoint=attachment&id=LEGIT\tVICTIM43\"></caption></template>",
+        ];
+
+        foreach ($payloads as $label => $html) {
+            $neutralized = InlineAttachmentUtil::neutralizeEncoded($html);
+            $this->assertSame(
+                [],
+                InlineAttachmentUtil::extractDecodedIds($neutralized),
+                "R7-F1 ({$label}): neutralizeEncoded() must neutralize obfuscated reference. Got: {$neutralized}"
+            );
+        }
+
+        // R2/R3/R4: >1 MB adversarial &#xD, \t, and repeated `?entryPoint=attachment&id=a\nb`
+        // (plain, trailing `<`, unclosed quote, closed quote) must stay strictly linear and fast.
+        $poc1a = '<!-- ?' . str_repeat('&#xD', 250_000) . 'X --><img src="?entryPoint=attach&#9;ment&id=SECRET14">';
+        $poc1b = '<!-- ?entryPoint=attachment' . str_repeat('&#xD', 250_000) . 'X --><img src="?entryPoint=attachment&amp;id=&#9;SECRET15">';
+        $poc1c = '<!-- ?' . str_repeat("\t", 1_000_050) . 'X --><img src="?entryPoint=attach&#9;ment&id=SECRET16">';
+        $u = "?entryPoint=attachment&id=a\nb";
+        $poc3 = str_repeat($u, intdiv(1_000_000, strlen($u)));
+        $poc3TrailingLt = $poc3 . '<';
+        $poc3UnclosedQuote = '<a x="' . $poc3;
+        $poc3ClosedQuote = '<a x="' . $poc3 . '"';
+
+        $start = microtime(true);
+        foreach ([$poc1a, $poc1b, $poc1c] as $idx => $adv) {
+            $neutralized = InlineAttachmentUtil::neutralizeEncoded($adv);
+            $this->assertStringContainsString(
+                '?entryPoint=%61ttachment',
+                $neutralized,
+                "R7-F1 R2 PoC {$idx}: large adversarial prefix must never fail open."
+            );
+            $this->assertSame(
+                [],
+                InlineAttachmentUtil::extractDecodedIds(substr($neutralized, -120)),
+                "R7-F1 R2 PoC {$idx}: trailing obfuscated reference must be neutralized."
+            );
+        }
+        $this->assertSame($poc3, InlineAttachmentUtil::neutralizeEncoded($poc3));
+        $this->assertStringContainsString('?entryPoint=%61ttachment', InlineAttachmentUtil::neutralizeEncoded($poc3TrailingLt));
+        $this->assertStringContainsString('?entryPoint=%61ttachment', InlineAttachmentUtil::neutralizeEncoded($poc3UnclosedQuote));
+        $this->assertStringContainsString('?entryPoint=%61ttachment', InlineAttachmentUtil::neutralizeEncoded($poc3ClosedQuote));
+        $this->assertLessThan(2.5, microtime(true) - $start, 'O(N) neutralizeEncoded scanner must stay fast on >1 MB adversarial inputs.');
+
+        // Positive BC controls: clean literal references (including multi-param URLs, quoted multi-line,
+        // unquoted attribute wrapping, plain-text lines, and non-obfuscating HTML entities) must remain untouched.
+        $literal1 = '<img src="?entryPoint=attachment&id=legit-1">';
+        $literal2 = '<img src="?entryPoint=attachment&amp;id=legit-2">';
+        $literal3 = '<img src="?entryPoint=attachment&amp;id=legit-3&amp;size=medium">';
+        $literal4 = "<img src=\"?entryPoint=attachment&id=legit-4\"\nalt=\"ok\">";
+        $literal5 = "<img src=?entryPoint=attachment&id=legit-5\nalt=\"ok\">";
+        $literal6 = "<p>?entryPoint=attachment&id=legit-6\nThanks</p>";
+        $literal7 = "<img alt=\"foo=\" src=?entryPoint=attachment&id=legit-7\nalt=\"ok\">";
+        $literal8 = "data=\"x=\" ?entryPoint=attachment&id=legit-8\nThanks";
+        $literal9 = '<p>?entryPoint=attachment&amp;id=legit-9&nbsp;ok</p>';
+        $literal10 = '&lt;?entryPoint=attachment&amp;id=legit-10&gt;';
+        foreach ([$literal1, $literal2, $literal3, $literal4, $literal5, $literal6, $literal7, $literal8, $literal9, $literal10] as $lit) {
+            $this->assertSame($lit, InlineAttachmentUtil::neutralizeEncoded($lit));
+        }
+    }
+
+    public function testR7F2InertHtmlAndForeignSubtreesAreNotTraversedForPreviousIds(): void
+    {
+        $inertSubtrees = [
+            '<head><link href="?entryPoint=attachment&id=inert-head"></head>',
+            '<p>hi</p><base href="?entryPoint=attachment&id=inert-html-base">',
+            '<p>hi</p><base src="?entryPoint=attachment&id=inert-html-base-src">',
+            '<p>hi</p><link href="?entryPoint=attachment&id=inert-html-link-href">',
+            '<p>hi</p><link src="?entryPoint=attachment&id=inert-html-link-src">',
+            '<p>hi</p><basefont src="?entryPoint=attachment&id=inert-html-basefont">',
+            '<p>hi</p><bgsound src="?entryPoint=attachment&id=inert-html-bgsound">',
+            '<datalist><option src="?entryPoint=attachment&id=inert-html-datalist"></option></datalist>',
+            '<object><param src="?entryPoint=attachment&id=inert-html-param"></object>',
+            '<svg><definition-src href="?entryPoint=attachment&id=inert-svg-defsrc"/></svg>',
+            '<svg><metadata><image href="?entryPoint=attachment&id=inert-svg-meta"/></metadata></svg>',
+            '<svg><metadata><x src="?entryPoint=attachment&id=inert-svg-meta-src"/></metadata></svg>',
+            '<svg><desc><a href="?entryPoint=attachment&id=inert-svg-desc">x</a></desc></svg>',
+            '<svg><title><a href="?entryPoint=attachment&id=inert-svg-title">x</a></title></svg>',
+            '<svg><defs><image href="?entryPoint=attachment&id=inert-svg-defs"/></defs></svg>',
+            '<svg><symbol><image href="?entryPoint=attachment&id=inert-svg-symbol"/></symbol></svg>',
+            '<svg><template><x src="?entryPoint=attachment&id=inert-svg-tpl"/></template></svg>',
+            '<svg><style><image href="?entryPoint=attachment&id=inert-svg-style"/></style></svg>',
+            '<svg><script><image href="?entryPoint=attachment&id=inert-svg-script"/></script></svg>',
+            '<svg><annotation-xml encoding="text/html"><x src="?entryPoint=attachment&id=inert-svg-annxml"/></annotation-xml></svg>',
+            '<svg><clipPath><x src="?entryPoint=attachment&id=inert-svg-clip"/></clipPath></svg>',
+            '<svg><mask><x src="?entryPoint=attachment&id=inert-svg-mask"/></mask></svg>',
+            '<svg><marker><x src="?entryPoint=attachment&id=inert-svg-marker"/></marker></svg>',
+            '<svg><pattern><x src="?entryPoint=attachment&id=inert-svg-pattern"/></pattern></svg>',
+            '<svg><filter><x src="?entryPoint=attachment&id=inert-svg-filter"/></filter></svg>',
+            '<svg><feImage href="?entryPoint=attachment&id=inert-svg-feimage"/></svg>',
+            '<svg><feBlend><x src="?entryPoint=attachment&id=inert-svg-feblend"/></feBlend></svg>',
+            '<svg><linearGradient><x src="?entryPoint=attachment&id=inert-svg-lg"/></linearGradient></svg>',
+            '<svg><radialGradient><x src="?entryPoint=attachment&id=inert-svg-rg"/></radialGradient></svg>',
+            '<svg><solidColor><x src="?entryPoint=attachment&id=inert-svg-sc"/></solidColor></svg>',
+            '<svg><meshGradient><x src="?entryPoint=attachment&id=inert-svg-mg"/></meshGradient></svg>',
+            '<svg><view><x src="?entryPoint=attachment&id=inert-svg-vw"/></view></svg>',
+            '<svg><animate><x src="?entryPoint=attachment&id=inert-svg-an"/></animate></svg>',
+            '<svg><animateMotion><x src="?entryPoint=attachment&id=inert-svg-am"/></animateMotion></svg>',
+            '<svg><color-profile><x src="?entryPoint=attachment&id=inert-svg-cp"/></color-profile></svg>',
+            '<svg><font><glyph><x src="?entryPoint=attachment&id=inert-svg-fnt"/></glyph></font></svg>',
+            '<svg><altGlyphItem><x src="?entryPoint=attachment&id=inert-svg-agi"/></altGlyphItem></svg>',
+            '<svg><glyphRef href="?entryPoint=attachment&id=inert-svg-gr"/></svg>',
+            '<math><annotation><x src="?entryPoint=attachment&id=inert-math-ann"/></annotation></math>',
+            '<math><annotation-xml><x src="?entryPoint=attachment&id=inert-math-annxml"/></annotation-xml></math>',
+            '<math><clipPath><x src="?entryPoint=attachment&id=inert-math-clippath"/></clipPath></math>',
+        ];
+
+        foreach ($inertSubtrees as $markup) {
+            $this->assertSame(
+                [],
+                InlineAttachmentUtil::extractAttributeIds($markup),
+                "R7-F2: extractAttributeIds() must not credit inert subtree: {$markup}"
+            );
+            $this->assertSame(
+                [],
+                InlineAttachmentUtil::extractDoubleQuotedSrcIds($markup),
+                "R7-F2: extractDoubleQuotedSrcIds() must not credit inert subtree: {$markup}"
+            );
+        }
+    }
 }
