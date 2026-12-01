@@ -3798,4 +3798,117 @@ class MysqlQueryComposerTest extends TestCase
 
         $this->assertEquals($expected, $sql);
     }
+
+    public function testR5F3AndRound4F5BackslashExpressionInjectionAndCurrencyCodeEscaping(): void
+    {
+        // 1. Util::isArgumentString() must reject single quotes, unclosed escaped quotes, and split literals.
+        $this->assertFalse(Util::isArgumentString("'"));
+        $this->assertFalse(Util::isArgumentString('"'));
+        $this->assertFalse(Util::isArgumentString("'a\\'"));
+        $this->assertFalse(Util::isArgumentString("'a', 'b'"));
+        $this->assertTrue(Util::isArgumentString("''"));
+        $this->assertTrue(Util::isArgumentString("'a\\\\'"));
+        $this->assertTrue(Util::isArgumentString("'a\\\\\\'b'"));
+
+        // 2. Util::parseArgumentListFromFunctionContent() must track escaped backslashes cleanly.
+        $this->assertSame(
+            ["'foo\\\\'", "'bar'"],
+            Util::parseArgumentListFromFunctionContent("'foo\\\\', 'bar'")
+        );
+        $this->assertSame(
+            ["'a\\\\'", "', name, '"],
+            Util::parseArgumentListFromFunctionContent("'a\\\\', ', name, '")
+        );
+
+        // 3. Expr::concat() and Expr::in() with trailing backslash must NEVER inject unquoted columns.
+        $concatQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select(Expression::concat('a\\', ', name, '), 'leaked')
+            ->build();
+        $concatSql = $this->query->composeSelect($concatQuery);
+        $this->assertStringNotContainsString(
+            'account.name',
+            $concatSql,
+            'R5-F3: Trailing backslash in Expr::concat() must not inject column reference.'
+        );
+
+        $inQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select('id')
+            ->where(Expression::in(Expression::column('name'), ['a\\', ', name']))
+            ->build();
+        $inSql = $this->query->composeSelect($inQuery);
+        $this->assertStringNotContainsString(
+            ', account.name',
+            $inSql,
+            'R5-F3: Trailing backslash in Expr::in() must not inject column tautology.'
+        );
+
+        // 4. Verify exact unescaping round-trip passed to PDO::quote() for backslashes & quotes.
+        $quotedInputs = [];
+        $spyPdo = $this->createMock('MockPDO');
+        $spyPdo->method('quote')->willReturnCallback(static function (string $s) use (&$quotedInputs): string {
+            $quotedInputs[] = $s;
+
+            return "'" . str_replace(["\\", "'"], ["\\\\", "\\'"], $s) . "'";
+        });
+        $spyComposer = new QueryComposer($spyPdo, $this->entityFactory, $this->metadata);
+
+        $roundTripQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select(Expression::concat('a\\', "a\\'b", 'a\\\\b', "a'b"), 'rt')
+            ->build();
+        $spyComposer->composeSelect($roundTripQuery);
+        $this->assertSame(['a\\', "a\\'b", 'a\\\\b', "a'b"], $quotedInputs);
+
+        // 5. ROUND4-F5: FieldConverters\Currency::convert() must safely compose CURRENCY_RATE without raw interpolation.
+        $malCode = "USD'), IF:(EQUAL:(1, 1), name, 0), CONCAT:('";
+        $shortCode = "a')";
+        $config = $this->createMock(\Espo\Core\Utils\Config::class);
+        $config->method('get')->willReturnCallback(static fn (string $k): mixed => match ($k) {
+            'currencyNoJoinMode' => true,
+            default => null,
+        });
+        $configDataProvider = $this->createMock(\Espo\Core\Currency\ConfigDataProvider::class);
+        $configDataProvider->method('getDefaultCurrency')->willReturn('USD');
+        $configDataProvider->method('getCurrencyList')->willReturn([$malCode, $shortCode, 'USD']);
+
+        $converter = new \Espo\Core\Utils\Database\Orm\FieldConverters\Currency($config, $configDataProvider);
+        $fieldDefs = \Espo\ORM\Defs\FieldDefs::fromRaw(['type' => 'currency'], 'amount');
+        $entityDefs = $converter->convert($fieldDefs, 'Account');
+        $convertedSelect = $entityDefs->getAttribute('amountConverted')->getParam('select')['select'] ?? '';
+        $this->assertIsString($convertedSelect);
+
+        $seenCurrencyArgs = [];
+        $rateConverter = new class ($seenCurrencyArgs) implements FunctionConverter {
+            /** @param list<string> $seen */
+            public function __construct(private array &$seen) {}
+
+            public function convert(string ...$argumentList): string
+            {
+                $this->seen[] = $argumentList[0] ?? '';
+
+                return '1.0';
+            }
+        };
+        $fcFactory = $this->createMock(FunctionConverterFactory::class);
+        $fcFactory->method('isCreatable')->willReturnCallback(static fn (string $name): bool => $name === 'CURRENCY_RATE');
+        $fcFactory->method('create')->willReturn($rateConverter);
+
+        $currencyComposer = new QueryComposer($spyPdo, $this->entityFactory, $this->metadata, $fcFactory);
+        $currQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select(Expression::create($convertedSelect), 'converted')
+            ->build();
+        $currSql = $currencyComposer->composeSelect($currQuery);
+        $this->assertStringNotContainsString(
+            'account.name',
+            $currSql,
+            'ROUND4-F5: Malicious currency code must not inject unquoted column expressions via CURRENCY_RATE.'
+        );
+        $this->assertCount(3, $seenCurrencyArgs);
+        $this->assertSame("'USD\'), IF:(EQUAL:(1, 1), name, 0), CONCAT:(\''", $seenCurrencyArgs[0]);
+        $this->assertSame("'a\')'", $seenCurrencyArgs[1]);
+        $this->assertSame("'USD'", $seenCurrencyArgs[2]);
+    }
 }

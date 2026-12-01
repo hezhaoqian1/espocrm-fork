@@ -40,6 +40,7 @@ use Espo\ORM\Defs\FieldDefs;
 use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Defs\Params\FieldParam;
 use Espo\ORM\Query\Part\Expression as Expr;
+use Espo\ORM\Query\Part\Expression\Util as ExpressionUtil;
 use Espo\ORM\Type\AttributeType;
 
 class Currency implements FieldConverter
@@ -224,7 +225,7 @@ class Currency implements FieldConverter
 
         return Expr::if(
             Expr::equal(Expr::column($currencyAttribute), $currency),
-            Expr::create("CURRENCY_RATE:('$currency')"),
+            ExpressionUtil::composeFunction('CURRENCY_RATE', $currency),
             $this->buildExpression($currencyAttribute, $rates)
         );
     }

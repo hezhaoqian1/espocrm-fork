@@ -448,4 +448,22 @@ class PostgresqlQueryComposerTest extends TestCase
 
         $this->assertEquals($expectedSql, $sql);
     }
+
+    public function testR5F3BackslashExpressionInjectionBlockedInPostgresql(): void
+    {
+        $concatQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select(Expression::concat('a\\', ', name, '), 'leaked')
+            ->build();
+        $concatSql = $this->queryComposer->composeSelect($concatQuery);
+        $this->assertStringNotContainsString('"account"."name"', $concatSql);
+
+        $inQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select('id')
+            ->where(Expression::in(Expression::column('name'), ['a\\', ', name']))
+            ->build();
+        $inSql = $this->queryComposer->composeSelect($inQuery);
+        $this->assertStringNotContainsString(', "account"."name"', $inSql);
+    }
 }

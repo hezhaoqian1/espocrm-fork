@@ -54,7 +54,11 @@ class CurrencyRate implements FunctionConverter
             throw new RuntimeException("CURRENCY_RATE function accepts only literal string argument.");
         }
 
+        $isSingleQuote = $arg[0] === "'";
         $code = substr($arg, 1, -1);
+        $code = $isSingleQuote ?
+            strtr($code, ['\\\\' => '\\', "\\'" => "'"]) :
+            strtr($code, ['\\\\' => '\\', '\\"' => '"']);
 
         $baseCurrency = $this->config->getBaseCurrency();
         $defaultCurrency = $this->config->getDefaultCurrency();

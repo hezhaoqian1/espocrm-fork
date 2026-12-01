@@ -124,10 +124,39 @@ class Util
 
     public static function isArgumentString(string $argument): bool
     {
-        return
-            str_starts_with($argument, '\'') && str_ends_with($argument, '\'')
-            ||
-            str_starts_with($argument, '"') && str_ends_with($argument, '"');
+        $len = strlen($argument);
+
+        if ($len < 2) {
+            return false;
+        }
+
+        $quote = $argument[0];
+
+        if (($quote !== '\'' && $quote !== '"') || $argument[$len - 1] !== $quote) {
+            return false;
+        }
+
+        $escaped = false;
+
+        for ($i = 1; $i < $len - 1; $i++) {
+            if ($escaped) {
+                $escaped = false;
+
+                continue;
+            }
+
+            if ($argument[$i] === '\\') {
+                $escaped = true;
+
+                continue;
+            }
+
+            if ($argument[$i] === $quote) {
+                return false;
+            }
+        }
+
+        return !$escaped;
     }
 
     public static function isArgumentNumeric(string $argument): bool
@@ -200,6 +229,7 @@ class Util
 
         $isString = false;
         $isSingleQuote = false;
+        $isEscaped = false;
 
         if ($functionContent === '') {
             return [];
@@ -207,42 +237,57 @@ class Util
 
         $commaIndexList = [];
         $braceCounter = 0;
+        $len = strlen($functionContent);
 
-        for ($i = 0; $i < strlen($functionContent); $i++) {
-            if ($functionContent[$i] === "'" && ($i === 0 || $functionContent[$i - 1] !== "\\")) {
-                if (!$isString) {
-                    $isString = true;
-                    $isSingleQuote = true;
-                } else {
-                    if ($isSingleQuote) {
-                        $isString = false;
-                    }
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $functionContent[$i];
+
+            if ($isString) {
+                if ($isEscaped) {
+                    $isEscaped = false;
+
+                    continue;
                 }
-            } else if ($functionContent[$i] === "\"" && ($i === 0 || $functionContent[$i - 1] !== "\\")) {
-                if (!$isString) {
-                    $isString = true;
-                    $isSingleQuote = false;
-                } else {
-                    if (!$isSingleQuote) {
-                        $isString = false;
-                    }
+
+                if ($ch === '\\') {
+                    $isEscaped = true;
+
+                    continue;
                 }
+
+                if (($isSingleQuote && $ch === "'") || (!$isSingleQuote && $ch === '"')) {
+                    $isString = false;
+                }
+
+                continue;
             }
 
-            if (!$isString) {
-                if ($functionContent[$i] === '(') {
-                    $braceCounter++;
-                } else if ($functionContent[$i] === ')') {
-                    $braceCounter--;
-                }
+            if ($ch === "'") {
+                $isString = true;
+                $isSingleQuote = true;
+                $isEscaped = false;
+
+                continue;
             }
 
-            if ($braceCounter === 0 && !$isString && $functionContent[$i] === ',') {
+            if ($ch === '"') {
+                $isString = true;
+                $isSingleQuote = false;
+                $isEscaped = false;
+
+                continue;
+            }
+
+            if ($ch === '(') {
+                $braceCounter++;
+            } else if ($ch === ')') {
+                $braceCounter--;
+            } else if ($braceCounter === 0 && $ch === ',') {
                 $commaIndexList[] = $i;
             }
         }
 
-        $commaIndexList[] = strlen($functionContent);
+        $commaIndexList[] = $len;
 
         $argumentList = [];
 

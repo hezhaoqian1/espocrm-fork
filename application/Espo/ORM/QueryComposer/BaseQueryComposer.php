@@ -1218,8 +1218,8 @@ abstract class BaseQueryComposer implements QueryComposer
             $string = substr($argument, 1, -1);
 
             $string = $isSingleQuote ?
-                str_replace("\\'", "'", $string) :
-                str_replace('\\"', '"', $string);
+                strtr($string, ['\\\\' => '\\', "\\'" => "'"]) :
+                strtr($string, ['\\\\' => '\\', '\\"' => '"']);
 
             return $this->quote($string);
         }

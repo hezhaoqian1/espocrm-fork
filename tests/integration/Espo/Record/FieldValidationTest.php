@@ -414,6 +414,47 @@ class FieldValidationTest extends BaseTestCase
         ]);
     }
 
+    public function testRound4F5SettingsRejectsInvalidCurrencyCodesAndAcceptsThreeLetterUppercaseCodes(): void
+    {
+        $service = $this->getInjectableFactory()->create(SettingsService::class);
+
+        $invalidPayloads = [
+            ['currencyList' => ['USD', "a')"]],
+            ['currencyList' => ["USD'), IF:(EQUAL:(1, 1), name, 0), CONCAT:('"]],
+            ['currencyList' => ['us']],
+            ['currencyList' => ['USDX']],
+            ['currencyList' => ['US1']],
+            ['currencyList' => [123]],
+            ['defaultCurrency' => "a')"],
+            ['defaultCurrency' => 'usd'],
+            ['baseCurrency' => "a')"],
+            ['baseCurrency' => 'US1'],
+        ];
+
+        foreach ($invalidPayloads as $payload) {
+            $threw = false;
+
+            try {
+                $service->setConfigData((object) $payload);
+            } catch (BadRequest) {
+                $threw = true;
+            }
+
+            $this->assertTrue(
+                $threw,
+                'ROUND4-F5: SettingsService::setConfigData() must reject invalid currency payload: ' . json_encode($payload)
+            );
+        }
+
+        // Positive BC control: standard ISO-4217 and valid 3-letter uppercase codes (including BTC) remain accepted.
+        $service->setConfigData((object) [
+            'currencyList' => ['USD', 'EUR', 'BTC'],
+            'defaultCurrency' => 'USD',
+            'baseCurrency' => 'USD',
+        ]);
+        $this->assertTrue(true);
+    }
+
     public function testCurrencyValid(): void
     {
         $service = $this->getContainer()
