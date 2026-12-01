@@ -190,7 +190,9 @@ abstract class BaseQueryComposer implements QueryComposer
 
     protected function quoteIdentifier(string $string): string
     {
-        return $this->identifierQuoteCharacter . $string . $this->identifierQuoteCharacter;
+        $q = $this->identifierQuoteCharacter;
+
+        return $q . str_replace($q, $q . $q, $string) . $q;
     }
 
     protected function quoteColumn(string $column): string
@@ -469,6 +471,14 @@ abstract class BaseQueryComposer implements QueryComposer
 
             if (is_bool($direction)) {
                 $direction = $direction ? 'DESC' : 'ASC';
+            } else if (is_string($direction)) {
+                $direction = strtoupper($direction);
+
+                if (!in_array($direction, ['ASC', 'DESC'], true)) {
+                    $direction = 'ASC';
+                }
+            } else {
+                $direction = 'ASC';
             }
 
             if (is_int($item[0])) {
@@ -1126,18 +1136,26 @@ abstract class BaseQueryComposer implements QueryComposer
             $offsetHoursString = substr($offsetHoursString, 1, -1);
         }
 
+        if (!is_numeric($offsetHoursString)) {
+            throw new RuntimeException("ORM Query: Non-numeric offset for function TZ.");
+        }
+
         $offset = floatval($offsetHoursString);
 
-        $offsetHours = (int) (floor(abs($offset)));
+        if (!is_finite($offset) || abs($offset) > 24) {
+            throw new RuntimeException("ORM Query: Invalid offset for function TZ.");
+        }
 
-        $offsetMinutes = (abs($offset) - $offsetHours) * 60;
+        $totalMinutes = (int) round(abs($offset) * 60);
+        $offsetHours = intdiv($totalMinutes, 60);
+        $offsetMinutes = $totalMinutes % 60;
 
         $offsetString =
             str_pad((string) $offsetHours, 2, '0', STR_PAD_LEFT) .
             ':' .
             str_pad((string) $offsetMinutes, 2, '0', STR_PAD_LEFT);
 
-        $offsetString = $offset < 0 ?
+        $offsetString = $offset < 0 && $totalMinutes > 0 ?
             '-' . $offsetString :
             '+' . $offsetString;
 
@@ -1162,7 +1180,9 @@ abstract class BaseQueryComposer implements QueryComposer
 
         $entityType = $entity->getEntityType();
 
-        if (strpos($attribute, ':') && !Util::isArgumentString($attribute)) {
+        $attribute = trim($attribute);
+
+        if (str_contains($attribute, ':') && !Util::isArgumentString($attribute)) {
             $delimiterPosition = (int) strpos($attribute, ':');
             $function = substr($attribute, 0, $delimiterPosition);
             $attribute = substr($attribute, $delimiterPosition + 1);
@@ -1172,13 +1192,11 @@ abstract class BaseQueryComposer implements QueryComposer
             }
         }
 
-        if (!empty($function)) {
-            $function = strtoupper($this->sanitize($function));
-        }
-
-        if (!$function) {
+        if ($function === null) {
             return $this->getFunctionArgumentPart($entity, $attribute, $distinct, $params);
         }
+
+        $function = strtoupper($this->sanitize($function));
 
         $argumentList = Util::parseArgumentListFromFunctionContent($attribute);
 
@@ -1238,7 +1256,7 @@ abstract class BaseQueryComposer implements QueryComposer
             return strtoupper($argument);
         }
 
-        if (strpos($argument, ':')) {
+        if (str_contains($argument, ':')) {
             return $this->convertComplexExpression($entity, $argument, $distinct, $params);
         }
 
@@ -1630,8 +1648,12 @@ abstract class BaseQueryComposer implements QueryComposer
 
             $expression = $item[0];
 
-            if (str_starts_with($expression, 'LIST:') && substr_count($expression, ':') === 2) {
-                $expression = explode(':', $expression)[1];
+            if (str_starts_with($expression, 'LIST:')) {
+                $parts = explode(':', $expression, 3);
+
+                if (count($parts) === 3) {
+                    $expression = $parts[1];
+                }
             }
 
             $attributeList = Util::getAllAttributesFromComplexExpression($expression);
@@ -2188,16 +2210,20 @@ abstract class BaseQueryComposer implements QueryComposer
         }
 
         if (str_starts_with($orderBy, 'LIST:')) {
-            [, $field, $listString] = explode(':', $orderBy);
+            $parts = explode(':', $orderBy, 3);
 
-            $list = explode(',', $listString);
-            $list = array_map(fn($item) => str_replace('_COMMA_', ',', $item), $list);
-            $list = array_map(fn($item) => $this->quote($item), $list);
-            $list = array_reverse($list);
-            $listString = implode(', ', $list);
+            if (count($parts) === 3) {
+                [, $field, $listString] = $parts;
 
-            $orderBy = "POSITION_IN_LIST:($field, $listString)";
-            $order = 'DESC';
+                $list = explode(',', $listString);
+                $list = array_map(fn($item) => str_replace('_COMMA_', ',', $item), $list);
+                $list = array_map(fn($item) => Expression\Util::stringifyArgument($item), $list);
+                $list = array_reverse($list);
+                $listString = implode(', ', $list);
+
+                $orderBy = "POSITION_IN_LIST:($field, $listString)";
+                $order = 'DESC';
+            }
         }
 
         if (!is_null($order)) {
@@ -3778,8 +3804,14 @@ abstract class BaseQueryComposer implements QueryComposer
 
     private function getWithRecursivePartItem(Union $query, string $name): string
     {
+        $sanitizedName = $this->sanitize($name);
+
+        if ($sanitizedName === '') {
+            throw new RuntimeException("ORM Query: Empty CTE name.");
+        }
+
         $unionPart = $this->composeUnion($query);
-        $namePart = $this->quoteIdentifier($this->toDb($name));
+        $namePart = $this->quoteIdentifier($this->toDb($sanitizedName));
 
         return "$namePart AS ($unionPart)";
     }

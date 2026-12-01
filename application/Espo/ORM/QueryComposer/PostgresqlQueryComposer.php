@@ -188,18 +188,30 @@ class PostgresqlQueryComposer extends BaseQueryComposer
             }
 
             $offsetHoursString = $argumentPartList[1];
+
             if (str_starts_with($offsetHoursString, '\'') && str_ends_with($offsetHoursString, '\'')) {
                 $offsetHoursString = substr($offsetHoursString, 1, -1);
             }
 
-            if (str_contains($offsetHoursString, '.')) {
-                $minutes = (int) (floatval($offsetHoursString) * 60);
-                $minutesString = (string) $minutes;
-
-                return "$argumentPartList[0] + INTERVAL '$minutesString MINUTE'";
+            if (!is_numeric($offsetHoursString)) {
+                throw new RuntimeException("ORM Query: Non-numeric offset for function TZ.");
             }
 
-            return "$argumentPartList[0] + INTERVAL '$offsetHoursString HOUR'";
+            $offset = floatval($offsetHoursString);
+
+            if (!is_finite($offset) || abs($offset) > 24) {
+                throw new RuntimeException("ORM Query: Invalid offset for function TZ.");
+            }
+
+            $minutes = (int) round($offset * 60);
+
+            if ($minutes % 60 === 0 && !str_contains($offsetHoursString, '.')) {
+                $hours = intdiv($minutes, 60);
+
+                return "$argumentPartList[0] + INTERVAL '$hours HOUR'";
+            }
+
+            return "$argumentPartList[0] + INTERVAL '$minutes MINUTE'";
         }
 
         if ($function === 'POSITION_IN_LIST') {

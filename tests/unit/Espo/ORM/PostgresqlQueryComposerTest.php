@@ -53,6 +53,8 @@ class PostgresqlQueryComposerTest extends TestCase
 {
     private ?QueryComposer $queryComposer;
     private ?EntityManager $entityManager;
+    private ?EntityFactory $entityFactory = null;
+    private ?Metadata $metadata = null;
 
     private $queryBuilder;
 
@@ -97,6 +99,8 @@ class PostgresqlQueryComposerTest extends TestCase
                 }
             );
 
+        $this->metadata = $metadata;
+        $this->entityFactory = $entityFactory;
         $this->queryComposer = new QueryComposer($pdo, $entityFactory, $metadata);
     }
 
@@ -465,5 +469,183 @@ class PostgresqlQueryComposerTest extends TestCase
             ->build();
         $inSql = $this->queryComposer->composeSelect($inQuery);
         $this->assertStringNotContainsString(', "account"."name"', $inSql);
+    }
+
+    public function testR12F1F2F3PostgresqlIdentifierListAndTzInjectionBlocked(): void
+    {
+        // 1. R12-F1: quoteIdentifier() must double embedded double-quotes in select aliases & auto-aliases.
+        $aliasQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select('id', 'x", (SELECT 1) AS "y')
+            ->build();
+        $aliasSql = $this->queryComposer->composeSelect($aliasQuery);
+        $this->assertStringContainsString(
+            'AS "x"", (SELECT 1) AS ""y"',
+            $aliasSql,
+            'R12-F1: Embedded double quotes in PostgreSQL identifiers must be escaped by doubling.'
+        );
+
+        $autoAliasQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select(Expression::create('CONCAT:("a", name)'))
+            ->build();
+        $autoAliasSql = $this->queryComposer->composeSelect($autoAliasQuery);
+        $this->assertStringContainsString(
+            'AS "CONCAT:(""a"", name)"',
+            $autoAliasSql,
+            'R12-F1: Auto-generated alias containing double quotes must produce valid PostgreSQL SQL.'
+        );
+
+        // CTE name sanitization & Union ORDER BY direction allowlist.
+        $cteUnion = \Espo\ORM\Query\UnionBuilder::create()
+            ->all()
+            ->query(SelectBuilder::create()->from('Account')->select('id')->build())
+            ->build();
+        $cteQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select('id')
+            ->withRecursive($cteUnion, 'cte" as (select 1), "x')
+            ->build();
+        $cteSql = $this->queryComposer->composeSelect($cteQuery);
+        $this->assertStringNotContainsString('"cte" as (select 1)', $cteSql);
+
+        $unionQuery = \Espo\ORM\Query\Union::fromRaw([
+            'queries' => [
+                SelectBuilder::create()->from('Account')->select('id')->build(),
+            ],
+            'orderBy' => [
+                ['id', 'DESC; DROP TABLE account'],
+            ],
+        ]);
+        $unionSql = $this->queryComposer->composeUnion($unionQuery);
+        $this->assertStringNotContainsString('DROP TABLE', $unionSql);
+        $this->assertStringEndsWith('ORDER BY "id" ASC', $unionSql);
+
+        // 2. R12-F2 / QA 01:04 F1: LIST: with apostrophes, trailing backslash, and colons on PostgreSQL.
+        // Simulate real PostgreSQL PDO::quote (doubles single quotes, leaves backslashes unescaped).
+        $pgPdo = $this->createMock('MockPDO');
+        $pgPdo->method('quote')->willReturnCallback(
+            static fn (string $v): string => "'" . str_replace("'", "''", $v) . "'"
+        );
+        $pgComposer = new \Espo\ORM\QueryComposer\PostgresqlQueryComposer(
+            $pgPdo,
+            $this->entityFactory,
+            $this->metadata,
+        );
+
+        $aposListQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select('id')
+            ->order("LIST:name:O'Brien,secret'")
+            ->build();
+        $aposSql = $pgComposer->composeSelect($aposListQuery);
+        $this->assertStringNotContainsString(
+            '"account"."secret"',
+            $aposSql,
+            'R12-F2: PostgreSQL LIST: apostrophe must not fall through to column resolution.'
+        );
+        $this->assertStringNotContainsString('"account"."o_brien"', $aposSql);
+        $this->assertStringContainsString("'O''Brien'", $aposSql);
+
+        $bsListQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select('id')
+            ->order("LIST:name:_COMMA_secret_COMMA_,a\\")
+            ->build();
+        $bsSql = $pgComposer->composeSelect($bsListQuery);
+        $this->assertStringNotContainsString(
+            '"account"."secret"',
+            $bsSql,
+            'R12-F2: PostgreSQL LIST: trailing backslash must not split arguments into column references.'
+        );
+
+        $colonListQuery = SelectBuilder::create()
+            ->from('Account')
+            ->select('id')
+            ->order('LIST:name:A:B,C')
+            ->build();
+        $colonSql = $pgComposer->composeSelect($colonListQuery);
+        $this->assertStringContainsString("'A:B'", $colonSql);
+
+        // 3. R12-F3 / QA 01:04 F2: PostgreSQL TZ: must reject non-numeric / SQLi expressions and round minutes.
+        $tzInjectedThrown = false;
+        try {
+            $pgComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(Expression::create("TZ:(createdAt, EQUAL:('1 HOUR', 'x'))"), 't')
+                    ->build()
+            );
+        } catch (\RuntimeException) {
+            $tzInjectedThrown = true;
+        }
+        $this->assertTrue(
+            $tzInjectedThrown,
+            'R12-F3: PostgreSQL TZ: must reject non-numeric/injected second arguments.'
+        );
+
+        $tzRoundedSql = $pgComposer->composeSelect(
+            SelectBuilder::create()
+                ->from('Comment')
+                ->select(Expression::create("TZ:(createdAt, '5.3')"), 't')
+                ->build()
+        );
+        $this->assertStringContainsString("INTERVAL '318 MINUTE'", $tzRoundedSql);
+
+        $tzHalfSql = $pgComposer->composeSelect(
+            SelectBuilder::create()
+                ->from('Comment')
+                ->select(Expression::create("TZ:(createdAt, '-2.5')"), 't')
+                ->build()
+        );
+        $this->assertStringContainsString("INTERVAL '-150 MINUTE'", $tzHalfSql);
+
+        // 4. R12 R2 blockers: falsy/empty function names (!:, 0:) & TZ: extreme/out-of-range offsets.
+        foreach (
+            [
+                "!:('name', '')",
+                "0:('name', '')",
+                " :('name', '')=",
+                ":('name', '')=",
+                ":name",
+                "CONCAT:(name, :('name', ''))",
+                "!:('post', '.name')",
+            ] as $falsyFnExpr
+        ) {
+            $thrown = false;
+            try {
+                $pgComposer->composeSelect(
+                    SelectBuilder::create()
+                        ->from('Comment')
+                        ->select('id')
+                        ->where([$falsyFnExpr => 'x'])
+                        ->build()
+                );
+            } catch (\RuntimeException) {
+                $thrown = true;
+            }
+            $this->assertTrue(
+                $thrown,
+                "R12 R2: PostgreSQL falsy/empty function expression '{$falsyFnExpr}' must throw RuntimeException."
+            );
+        }
+
+        foreach (['1e307', '1.6e17', '1e18', '100', '-25'] as $badOffset) {
+            $thrown = false;
+            try {
+                $pgComposer->composeSelect(
+                    SelectBuilder::create()
+                        ->from('Comment')
+                        ->select(Expression::create("TZ:(createdAt, '{$badOffset}')"), 't')
+                        ->build()
+                );
+            } catch (\RuntimeException) {
+                $thrown = true;
+            }
+            $this->assertTrue(
+                $thrown,
+                "R12 R2: PostgreSQL TZ: must reject out-of-range/overflow offset '{$badOffset}'."
+            );
+        }
     }
 }

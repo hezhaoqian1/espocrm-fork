@@ -596,4 +596,230 @@ class CheckerTest extends TestCase
             $this->assertTrue($blocked, "Checker must reject nonexistent/malformed foreign attribute '{$badAttr}'.");
         }
     }
+
+    public function testR12F7ColonLiteralColumnScopeAclAndForbiddenLinkField(): void
+    {
+        // 1. QA 01:04 F3 / R12-F7: String literals containing ':' in complex expressions must NOT be split into bogus attributes.
+        $paramsAllowComplex = $this->createMock(Params::class);
+        $paramsAllowComplex->method('forbidComplexExpressions')->willReturn(false);
+        $paramsAllowComplex->method('applyPermissionCheck')->willReturn(true);
+
+        $this->entity
+            ->method('hasAttribute')
+            ->willReturnCallback(
+                static fn (string $attr): bool => in_array($attr, ['name', 'createdAt', 'acceptanceStatusMeetings'], true)
+            );
+        $this->entity
+            ->method('hasRelation')
+            ->willReturnCallback(
+                static fn (string $rel): bool => in_array($rel, ['test3', 'meetings'], true)
+            );
+        $this->entityHelper
+            ->method('getRelationEntityType')
+            ->willReturnMap([
+                [$this->entity, 'test3', $this->foreignEntityType],
+                [$this->entity, 'meetings', 'Meeting'],
+            ]);
+        $this->foreignEntity
+            ->method('hasAttribute')
+            ->willReturnCallback(
+                static fn (string $attr): bool => $attr === 'validAttr'
+            );
+
+        $allowMeeting = false;
+        $this->acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenFieldList')->willReturn(['test3']);
+        $this->acl->method('checkScope')->willReturnCallback(
+            static function (string $scope) use (&$allowMeeting): bool {
+                return $scope !== 'Meeting' || $allowMeeting;
+            }
+        );
+
+        // Must NOT throw BadRequest on ':' inside string literals.
+        $colonException = null;
+        try {
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'equals',
+                    'attribute' => "CONCAT:(name, ':')",
+                    'value' => 'x',
+                ]),
+                $paramsAllowComplex
+            );
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'equals',
+                    'attribute' => "EQUAL:(createdAt, '2026-01-01 12:00:00')",
+                    'value' => true,
+                ]),
+                $paramsAllowComplex
+            );
+        } catch (BadRequest | Forbidden $e) {
+            $colonException = $e->getMessage();
+        }
+        $this->assertNull(
+            $colonException,
+            'QA 01:04 F3 / R12-F7: Colon inside string literals must not trigger BadRequest/Forbidden.'
+        );
+
+        // 2. R12-F7: checkAttributePermissionWithLink() must enforce getScopeForbiddenFieldList($entityType).
+        $forbiddenLinkFieldBlocked = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'equals',
+                    'attribute' => 'test3.validAttr',
+                    'value' => 'secret',
+                ]),
+                $paramsAllowComplex
+            );
+        } catch (Forbidden) {
+            $forbiddenLinkFieldBlocked = true;
+        }
+        $this->assertTrue(
+            $forbiddenLinkFieldBlocked,
+            'R12-F7: link.attr filter must reject links listed in getScopeForbiddenFieldList().'
+        );
+
+        // 3. R12-F7: column* where types must enforce link & foreign scope ACL (e.g. Meeting.read=no).
+        $metadata = $this->createMock(\Espo\Core\Utils\Metadata::class);
+        $metadata->method('get')->willReturnCallback(static fn (array $path): mixed => match ($path) {
+            ['entityDefs', 'Test', 'fields', 'acceptanceStatusMeetings', 'link'] => 'meetings',
+            ['entityDefs', 'Test', 'fields', 'acceptanceStatusMeetings', 'column'] => 'status',
+            default => null,
+        });
+        if (method_exists($this->checker, 'setMetadata')) {
+            $this->checker->setMetadata($metadata);
+        }
+
+        $paramsStrict = $this->createMock(Params::class);
+        $paramsStrict->method('forbidComplexExpressions')->willReturn(true);
+        $paramsStrict->method('applyPermissionCheck')->willReturn(true);
+
+        $columnBlocked = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'columnEquals',
+                    'attribute' => 'acceptanceStatusMeetings',
+                    'value' => 'Accepted',
+                ]),
+                $paramsStrict
+            );
+        } catch (Forbidden) {
+            $columnBlocked = true;
+        }
+        $this->assertTrue(
+            $columnBlocked,
+            'R12-F7: columnEquals on acceptanceStatusMeetings must throw Forbidden when Meeting scope is denied.'
+        );
+
+        // Positive BC control: columnEquals must PASS when Meeting scope is allowed.
+        $allowMeeting = true;
+        $this->checker->check(
+            Item::fromRaw([
+                'type' => 'columnEquals',
+                'attribute' => 'acceptanceStatusMeetings',
+                'value' => 'Accepted',
+            ]),
+            $paramsStrict
+        );
+
+        // 4. R12 R2 blocker: Type::EXPRESSION with trailing ':' (e.g. 'password:', 'test3.validAttr:', ':')
+        //    must NOT bypass Checker ACL or existence checks.
+        foreach (['nonexistentSecret:', 'test3.validAttr:'] as $trailingColonAttr) {
+            $blocked = false;
+            try {
+                $this->checker->check(
+                    Item::fromRaw([
+                        'type' => 'expression',
+                        'attribute' => $trailingColonAttr,
+                    ]),
+                    $paramsAllowComplex
+                );
+            } catch (BadRequest | Forbidden) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "R12 R2: Type::EXPRESSION trailing colon attribute '{$trailingColonAttr}' must not bypass Checker."
+            );
+        }
+
+        $bareColonBlocked = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'expression',
+                    'attribute' => ':',
+                ]),
+                $paramsAllowComplex
+            );
+        } catch (BadRequest | Forbidden) {
+            $bareColonBlocked = true;
+        }
+        $this->assertTrue($bareColonBlocked, "R12 R2: Type::EXPRESSION attribute ':' must throw BadRequest.");
+
+        // 5. R12 R3 blockers: leading-colon with whitespace & trailing-whitespace outer-paren differentials.
+        foreach (
+            [
+                " :('test3.validAttr', '')",
+                " :('nonexistent', '')",
+                "COALESCE:(test3.validAttr, NOW:() ",
+                "CONCAT:(nonexistent, LOWER:('a') ",
+            ] as $wsBypassAttr
+        ) {
+            $blocked = false;
+            try {
+                $this->checker->check(
+                    Item::fromRaw([
+                        'type' => 'equals',
+                        'attribute' => $wsBypassAttr,
+                        'value' => 'x',
+                    ]),
+                    $paramsAllowComplex
+                );
+            } catch (BadRequest | Forbidden) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "R12 R3: Whitespace/colon differential '{$wsBypassAttr}' must be blocked by Checker."
+            );
+        }
+
+        foreach ([" :", " 'test3.validAttr' "] as $wsExprAttr) {
+            $blocked = false;
+            try {
+                $this->checker->check(
+                    Item::fromRaw([
+                        'type' => 'expression',
+                        'attribute' => $wsExprAttr,
+                    ]),
+                    $paramsStrict
+                );
+            } catch (BadRequest | Forbidden) {
+                $blocked = true;
+            }
+            $this->assertTrue(
+                $blocked,
+                "R12 R3: Strict Checker must reject whitespace-padded expression '{$wsExprAttr}'."
+            );
+        }
+
+        $wsBlankExprBlocked = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'expression',
+                    'attribute' => ' :',
+                ]),
+                $paramsAllowComplex
+            );
+        } catch (BadRequest | Forbidden) {
+            $wsBlankExprBlocked = true;
+        }
+        $this->assertTrue($wsBlankExprBlocked, "R12 R3: Type::EXPRESSION ' :' must throw BadRequest.");
+    }
 }

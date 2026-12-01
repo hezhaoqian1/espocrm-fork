@@ -29,11 +29,14 @@
 
 namespace Espo\Core\Select\Where;
 
+use Espo\Core\Di\MetadataAware;
+use Espo\Core\Di\MetadataSetter;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Acl;
 use Espo\Core\Select\Helpers\EntityHelper;
 use Espo\Core\Select\Where\Item\Type;
+use Espo\Core\Utils\Metadata;
 use Espo\Entities\Team;
 use Espo\ORM\QueryComposer\Util;
 use Espo\ORM\QueryComposer\Util as QueryUtil;
@@ -46,8 +49,10 @@ use Espo\ORM\Type\RelationType;
  *
  * @todo Check read access to foreign entity for belongs-to, belongs-to-parent, has-one.
  */
-class Checker
+class Checker implements MetadataAware
 {
+    use MetadataSetter;
+
     private ?Entity $seed = null;
     /** @var array<string, Entity> */
     private array $foreignSeedMap = [];
@@ -89,6 +94,17 @@ class Checker
         Type::IS_LINKED_WITH,
         Type::IS_NOT_LINKED_WITH,
         Type::IS_LINKED_WITH_ALL,
+    ];
+
+    /** @var string[] */
+    private array $columnTypeList = [
+        'columnEquals',
+        'columnNotEquals',
+        'columnLike',
+        'columnIn',
+        'columnNotIn',
+        'columnIsNull',
+        'columnIsNotNull',
     ];
 
     public function __construct(
@@ -140,7 +156,15 @@ class Checker
         }
 
         if ($attribute) {
-            $argumentList = Util::getAllAttributesFromComplexExpression($attribute);
+            $attributeToCheck = $type === Type::EXPRESSION && str_ends_with($attribute, ':') ?
+                substr($attribute, 0, -1) :
+                $attribute;
+
+            if (trim($attributeToCheck) === '') {
+                throw new BadRequest("Bad attribute in where.");
+            }
+
+            $argumentList = Util::getAllAttributesFromComplexExpression($attributeToCheck);
 
             foreach ($argumentList as $argument) {
                 $this->checkAttributeExistence($argument, $type);
@@ -261,6 +285,35 @@ class Checker
             return;
         }
 
+        if (in_array($type, $this->columnTypeList, true)) {
+            if (!$aclCheck) {
+                $this->assertAttributeSystemRead($entityType, $attribute);
+            } else if (in_array($attribute, $this->acl->getScopeForbiddenAttributeList($entityType))) {
+                throw new Forbidden("Forbidden attribute '$attribute' in where.");
+            }
+
+            if (!$this->metadata instanceof Metadata) {
+                throw new Forbidden("Cannot verify column where item '$attribute' without metadata.");
+            }
+
+            $link = $this->metadata->get(['entityDefs', $entityType, 'fields', $attribute, 'link']);
+            $column = $this->metadata->get(['entityDefs', $entityType, 'fields', $attribute, 'column']);
+
+            if (!is_string($link) || $link === '' || !is_string($column) || $column === '') {
+                throw new BadRequest("Bad where item 'column'.");
+            }
+
+            $this->checkLink(
+                type: $type,
+                entityType: $entityType,
+                link: $link,
+                value: null,
+                aclCheck: $aclCheck,
+            );
+
+            return;
+        }
+
         if (!$aclCheck) {
             $this->assertAttributeSystemRead($entityType, $attribute);
 
@@ -300,6 +353,7 @@ class Checker
 
         if (!$aclCheck) {
             $this->assertLinkSystemRead($entityType, $link);
+            $this->assertFieldSystemRead($entityType, $link);
 
             if ($this->getSeed()->getRelationType($link) === RelationType::BELONGS_TO_PARENT) {
                 $entityTypeList = $this->entityManager
@@ -329,6 +383,7 @@ class Checker
         }
 
         if (
+            in_array($link, $this->acl->getScopeForbiddenFieldList($entityType)) ||
             !$this->acl->checkScope($foreignEntityType) ||
             in_array($link, $this->acl->getScopeForbiddenLinkList($entityType))
         ) {

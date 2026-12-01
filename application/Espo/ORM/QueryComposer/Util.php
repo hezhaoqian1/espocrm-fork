@@ -99,6 +99,8 @@ class Util
 
     public static function isComplexExpression(string $string): bool
     {
+        $string = trim($string);
+
         if (
            self::isArgumentString($string) ||
            self::isArgumentNumeric($string) ||
@@ -191,13 +193,18 @@ class Util
             $list = [];
         }
 
+        $expression = trim($expression);
+
+        if (
+            self::isArgumentString($expression) ||
+            self::isArgumentNumeric($expression) ||
+            self::isArgumentBoolOrNull($expression)
+        ) {
+            return $list;
+        }
+
         if (!strpos($expression, ':')) {
-            if (
-                !self::isArgumentString($expression) &&
-                !self::isArgumentNumeric($expression) &&
-                !self::isArgumentBoolOrNull($expression) &&
-                !str_contains($expression, '#')
-            ) {
+            if (!self::isAliasArgument($expression)) {
                 $list[] = $expression;
             }
 
@@ -218,6 +225,21 @@ class Util
         }
 
         return $list ?? [];
+    }
+
+    private static function isAliasArgument(string $expression): bool
+    {
+        if (str_starts_with($expression, '#')) {
+            return true;
+        }
+
+        $dotPos = strpos($expression, '.');
+
+        if ($dotPos !== false && $dotPos > 0) {
+            return str_starts_with(substr($expression, $dotPos + 1), '#');
+        }
+
+        return false;
     }
 
     /**
