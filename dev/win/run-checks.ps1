@@ -189,6 +189,11 @@ try {
             $targetTestDb = if ($TestDatabase) { $TestDatabase } else { $creds.DbTestName }
             Assert-SqlIdentifier -Name $targetTestDb
 
+            $protectedTestDbs = @($creds.DbName, 'espocrm_qa', 'espocrm_qa_test', 'mysql', 'information_schema', 'performance_schema', 'sys')
+            if ($protectedTestDbs -contains $targetTestDb) {
+                throw "Refusing to use protected database '$targetTestDb' as -TestDatabase."
+            }
+
             $wasDbListening = $false
             $probe = New-Object System.Net.Sockets.TcpClient
             try {
@@ -220,6 +225,10 @@ try {
                 if (-not $wasDbListening) {
                     & (Join-Path $PSScriptRoot 'db.ps1') -Action start -Port $effectiveDbPort
                     $startedDbHere = $true
+                }
+
+                if ($TestDatabase -and $targetTestDb -ne $creds.DbTestName) {
+                    & (Join-Path $PSScriptRoot 'db.ps1') -Action reset-db -Database $targetTestDb -Port $effectiveDbPort
                 }
 
                 if (Test-Path -LiteralPath $integrationConfigPath) {
