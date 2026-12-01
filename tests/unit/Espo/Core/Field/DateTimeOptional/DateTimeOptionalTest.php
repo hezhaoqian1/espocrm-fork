@@ -434,4 +434,25 @@ class DateTimeOptionalTest extends TestCase
 
         $this->assertEquals($timestamp, $value->getTimestamp());
     }
+
+    public function testR18F1FromDateTimeAndWithTimezonePreserveDstFallbackInstant(): void
+    {
+        $ny = new DateTimeZone('America/New_York');
+
+        $utc = DateTimeOptional::fromString('2026-11-01 06:30:00');
+        $inNy = $utc->withTimezone($ny);
+
+        $this->assertSame(
+            '2026-11-01 06:30:00',
+            $inNy->toString(),
+            'R18-F1: DateTimeOptional::withTimezone() across DST fall-back ambiguous hour must preserve UTC instant.'
+        );
+        $this->assertSame($utc->getTimestamp(), $inNy->getTimestamp());
+        $this->assertSame('America/New_York', $inNy->getTimezone()->getName());
+
+        $rawEstNy = (new \DateTimeImmutable('2026-11-01 01:30:00.654321 -05:00'))->setTimezone($ny);
+        $wrapped = DateTimeOptional::fromDateTime($rawEstNy);
+        $this->assertSame('2026-11-01 06:30:00', $wrapped->toString());
+        $this->assertSame(-18000, $wrapped->getDateTime()->getOffset());
+    }
 }

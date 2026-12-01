@@ -467,4 +467,40 @@ class CurrencyTest extends TestCase
             $validator->checkInPermittedRange($makeHighScaleEntity('-9999.9999999999999999'), 'microAmount')
         );
     }
+
+    public function testR18F2CurrencyFloatToStringIsLocaleIndependentAndRejectsNonFiniteAndInvalidValues(): void
+    {
+        // 1. Reject non-finite floats (INF, -INF, NAN) and invalid strings.
+        foreach ([INF, -INF, NAN, 'INF', 'NaN', '12,5', 'abc', ''] as $badAmount) {
+            $threw = false;
+            try {
+                Currency::create($badAmount, 'USD');
+            } catch (InvalidArgumentException) {
+                $threw = true;
+            }
+            $this->assertTrue($threw, 'R18-F2: Currency::create() must reject non-finite or invalid numeric amount.');
+        }
+
+        // 2. Tiny floats must not collapse to '-0' or '0'; -0.0 maps to '0'.
+        $this->assertSame('0', Currency::create(-0.0, 'USD')->getAmountAsString());
+        $this->assertSame('0.000000000000001', Currency::create(1e-15, 'USD')->getAmountAsString());
+        $this->assertSame('-0.0000000000000001', Currency::create(-1e-16, 'USD')->getAmountAsString());
+        $this->assertSame('0.00001', Currency::create('1e-5', 'USD')->getAmountAsString());
+
+        // 3. Locale-independent float formatting under comma-decimal LC_NUMERIC (if installed on OS).
+        $prevLocale = setlocale(LC_NUMERIC, '0');
+        try {
+            $commaLocale = setlocale(LC_NUMERIC, 'de_DE.UTF-8', 'de_DE', 'German_Germany.1252', 'fr_FR.UTF-8', 'French_France.1252');
+            if ($commaLocale !== false) {
+                $val = Currency::create(12.5, 'USD');
+                $this->assertSame('12.5', $val->getAmountAsString());
+                $this->assertSame('15.00000000000000', $val->add(Currency::create(2.5, 'USD'))->getAmountAsString());
+                $this->assertSame('25.00000000000000', $val->multiply(2.0)->getAmountAsString());
+            }
+        } finally {
+            if (is_string($prevLocale)) {
+                setlocale(LC_NUMERIC, $prevLocale);
+            }
+        }
+    }
 }
