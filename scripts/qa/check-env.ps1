@@ -512,13 +512,29 @@ else {
     finally {
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
     }
+    $daemonStatus = if ($daemonOk) { 'PASS' } elseif ($CheckLiveDb) { 'WARN' } else { 'FAIL' }
+    $daemonRequired = if ($CheckLiveDb) {
+        'mariadbd.exe / mysqld.exe (>=MariaDB 10.6.0 or MySQL 8.0.0; optional when -CheckLiveDb / -UseExistingDb connects to an external server)'
+    }
+    else {
+        'mariadbd.exe / mysqld.exe (>=MariaDB 10.6.0 or MySQL 8.0.0)'
+    }
+    $daemonRemediation = if ($daemonOk) {
+        ''
+    }
+    elseif ($CheckLiveDb) {
+        "Local server binary is incompatible/unusable ($daemonReason), but optional under -CheckLiveDb / -UseExistingDb (live target DB version is checked by 'Live Database Version'). Install MariaDB >=10.6.0 or MySQL >=8.0.0 into $mariaToolsHint only if you need local managed DB runs."
+    }
+    else {
+        "Install a working MariaDB >=10.6.0 or MySQL >=8.0.0 server binary into $mariaToolsHint ($daemonReason; override via `$env:ESPO_MARIADB_BIN_DIR / -MariaDbBinDir)."
+    }
     Add-EnvCheck `
         -Name 'MariaDB/MySQL Server Binary' `
         -Category 'database' `
-        -Status $(if ($daemonOk) { 'PASS' } else { 'FAIL' }) `
+        -Status $daemonStatus `
         -Value $daemonDetail `
-        -Required 'mariadbd.exe / mysqld.exe (>=MariaDB 10.6.0 or MySQL 8.0.0)' `
-        -Remediation $(if ($daemonOk) { '' } else { "Install a working MariaDB >=10.6.0 or MySQL >=8.0.0 server binary into $mariaToolsHint ($daemonReason; override via `$env:ESPO_MARIADB_BIN_DIR / -MariaDbBinDir)." })
+        -Required $daemonRequired `
+        -Remediation $daemonRemediation
 }
 
 if (-not $toolchain.MariaDbClient) {

@@ -825,7 +825,7 @@ $null = $sb.AppendLine('## Failure Details')
 $null = $sb.AppendLine('')
 if ($failedCases.Count -eq 0) {
     if ($overallStatus -eq 'FAIL') {
-        $null = $sb.AppendLine('_No individual failing testcases were parsed, but the overall gate FAILED (see Report Input Errors, Install & HTTP Smoke, or Commit-Gate Proof above)._')
+        $null = $sb.AppendLine('_No individual failing testcases were parsed, but the overall gate FAILED (see Report Input Errors, Install & HTTP Smoke, or Commit-Gate Proof in this report)._')
     }
     else {
         $null = $sb.AppendLine('_No failures, errors, or skipped tests._')

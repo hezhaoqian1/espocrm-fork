@@ -40,6 +40,7 @@
       T43 (AUDIT-2037A):      repro-bootstrap auto_prepend_file SaveContext/classMap override, InlineAttachment/ORM/DataPrivacy impact mapping, InnoDB=DEFAULT/transaction_isolation, Dom\HTMLDocument/finfo/GD/getmypid/escapeshellarg/CLI OPcache preflight & Tester::reset OPcache invalidation
       T44 (AUDIT-2037B):      verify-change failure-artifact order/DB-dump/worker-logs, verify-repro/run-regression passing-log exclusion, run-live-repros -SkipBuild hash parity & failure artifacts, http-smoke S3d/S4a-verify/S2f/S2g tightening
       T45 (AUDIT-2150A):      MariaDB 10.6-11.0 tx_isolation fallback, OPcache restrict_api/file_cache_only FAIL + CLI opcache.enable_cli=0, 0-testcase failure report logs & MySQL 8 partial_revokes REVOKE handling
+      T46 (AUDIT-2240A):      Get-QaPhpServerArgs -d opcache.enable=0 & per-callsite CLI OPcache checks, verify-change live-repro log snapshotting before cleanup, check-env -CheckLiveDb old local daemon WARN & QA/WINDOWS doc parity (incl. dd12c8ac10)
 #>
 [CmdletBinding()]
 param(
@@ -5365,7 +5366,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '45\s*项\s*`?T1\.\.T45`?') -and ($qaDoc36 -notmatch '44\s*项\s*`?T1\.\.T44`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '46\s*项\s*`?T1\.\.T46`?') -and ($qaDoc36 -notmatch '45\s*项\s*`?T1\.\.T45`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -8113,16 +8114,16 @@ echo json_encode([
                 $ec = $LASTEXITCODE
                 $obj = if ($raw.Contains('{')) { $raw.Substring($raw.IndexOf('{')) | ConvertFrom-Json } else { $null }
                 $chk = if ($null -ne $obj) { @($obj.checks | Where-Object { $_.name -eq 'PHP CLI OPcache' }) | Select-Object -First 1 } else { $null }
-                return [PSCustomObject]@{ ExitCode = $ec; Status = if ($null -ne $chk) { [string]$chk.status } else { '' } }
+                return [PSCustomObject]@{ ExitCode = $ec; Status = if ($null -ne $chk) { [string]$chk.status } else { '' }; Value = if ($null -ne $chk) { [string]$chk.value } else { '' } }
             }
-            $opRestrict45 = & $runOpCheck45 @('opcache.restrict_api=C:\qa-nonexistent-restrict')
+            $opRestrict45 = & $runOpCheck45 @('opcache.restrict_api=C:\qa-nonexistent-restrict', 'opcache.file_cache_only=0')
             $fcoDir45 = Join-Path $t45Dir 'opcache-fco'
             New-Item -ItemType Directory -Path $fcoDir45 -Force | Out-Null
-            $opFileCacheOnly45 = & $runOpCheck45 @("opcache.file_cache=$fcoDir45", 'opcache.file_cache_only=1')
+            $opFileCacheOnly45 = & $runOpCheck45 @('opcache.restrict_api=', "opcache.file_cache=$fcoDir45", 'opcache.file_cache_only=1')
         }
         finally { $PSNativeCommandUseErrorActionPreference = $prevNative45b }
-        $opRestrictFail45 = ($opRestrict45.ExitCode -ne 0) -and ($opRestrict45.Status -eq 'FAIL')
-        $opFileCacheFail45 = ($opFileCacheOnly45.ExitCode -ne 0) -and ($opFileCacheOnly45.Status -eq 'FAIL')
+        $opRestrictFail45 = ($opRestrict45.ExitCode -ne 0) -and ($opRestrict45.Status -eq 'FAIL') -and ($opRestrict45.Value -match 'restrict_api=')
+        $opFileCacheFail45 = ($opFileCacheOnly45.ExitCode -ne 0) -and ($opFileCacheOnly45.Status -eq 'FAIL') -and ($opFileCacheOnly45.Value -match 'file_cache_only=On')
         $cliOpOffWired45 = $true
         foreach ($scName45 in @('run-regression.ps1', 'verify-repro.ps1', 'verify-change.ps1', 'run-live-repros.ps1', 'common.ps1')) {
             $scTxt45 = Get-Content -LiteralPath (Join-Path $PSScriptRoot $scName45) -Raw -Encoding UTF8
@@ -8177,6 +8178,176 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T45-AUDIT-2150A' -Name 'AUDIT-2150A regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T46 (AUDIT-2240A — StrictQualityAuditor2240 #3, #4, #5, #6 + dd12c8ac10 sync):
+#   1. OPcache hardening: Get-QaPhpServerArgs injects -d opcache.enable=0; check-env.php warns on
+#      opcache.enable=1 + enable_cli=0 + unsafe validate_timestamps/restrict_api/file_cache_only;
+#      per-callsite opcache.enable_cli=0 parity across all 5 QA CLI runner scripts
+#   2. verify-change.ps1 Invoke-VcLiveBugReproOnPackage snapshots $installDir\data\logs & runner output
+#      before deleting $installDir in finally (even on thrown crash), and callers add snapshots to $vcFailureLogDirs on failure
+#   3. check-env.ps1 -CheckLiveDb downgrades an unusable/old local mysqld.exe/mariadbd.exe to WARN (not FAIL),
+#      while keeping FAIL when -CheckLiveDb is NOT passed
+#   4. Docs parity: docs/QA.md & docs/WINDOWS.md do not claim max_execution_time=-1 is valid; docs/WINDOWS.md
+#      synced with ef824fef52 (restrict_api/file_cache_only/opcache.enable=0/tx_isolation/partial_revokes) & dd12c8ac10 (git archive tar pipe)
+# ---------------------------------------------------------------------------
+try {
+    $t46Dir = Join-Path $tmpRoot ("qa-harness-t46-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t46Dir -Force | Out-Null
+    try {
+        # 1. OPcache: Get-QaPhpServerArgs -d opcache.enable=0 + check-env.php web-OPcache WARN + per-callsite counts
+        $srvArgs46 = @(Get-QaPhpServerArgs -HttpPort 8081 -PublicDir 'C:\pub' -RouterPhp 'C:\r.php')
+        $srvOpOff46 = $false
+        for ($i46 = 0; $i46 -lt ($srvArgs46.Count - 1); $i46++) {
+            if ($srvArgs46[$i46] -eq '-d' -and $srvArgs46[$i46 + 1] -eq 'opcache.enable=0') { $srvOpOff46 = $true; break }
+        }
+        $cePath46 = Join-Path $PSScriptRoot 'check-env.php'
+        $prevNative46 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $hasOp46 = ((@(& $toolchain.PhpBin -r "echo extension_loaded('Zend OPcache') ? '1' : '0';" 2>&1) -join '').Trim() -eq '1')
+            $webOpArgs46 = [System.Collections.Generic.List[string]]::new()
+            if (-not $hasOp46) { $webOpArgs46.Add('-d'); $webOpArgs46.Add('zend_extension=opcache') }
+            $webOpArgs46.Add('-d'); $webOpArgs46.Add('opcache.enable=1')
+            $webOpArgs46.Add('-d'); $webOpArgs46.Add('opcache.enable_cli=0')
+            $webOpArgs46.Add('-d'); $webOpArgs46.Add('opcache.validate_timestamps=0')
+            $webOpArgs46.Add('-d'); $webOpArgs46.Add('opcache.restrict_api=')
+            $webOpArgs46.Add('-d'); $webOpArgs46.Add('opcache.file_cache_only=0')
+            $webOpArgs46.Add($cePath46)
+            $webOpRaw46 = (@(& $toolchain.PhpBin @webOpArgs46 2>&1) -join "`n").Trim()
+            $webOpObj46 = if ($webOpRaw46.Contains('{')) { $webOpRaw46.Substring($webOpRaw46.IndexOf('{')) | ConvertFrom-Json } else { $null }
+            $webOpChk46 = if ($null -ne $webOpObj46) { @($webOpObj46.checks | Where-Object { $_.name -eq 'PHP CLI OPcache' }) | Select-Object -First 1 } else { $null }
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative46 }
+        $webOpWarn46 = ($null -ne $webOpChk46) -and ([string]$webOpChk46.status -eq 'WARN') -and ([string]$webOpChk46.value -match 'validate_timestamps=Off')
+
+        $perCallsiteExpect46 = @{
+            'common.ps1'          = 2
+            'run-regression.ps1'  = 2
+            'verify-repro.ps1'    = 1
+            'verify-change.ps1'   = 3
+            'run-live-repros.ps1' = 1
+        }
+        $perCallsiteOk46 = $true
+        foreach ($kv46 in $perCallsiteExpect46.GetEnumerator()) {
+            $txt46 = Get-Content -LiteralPath (Join-Path $PSScriptRoot $kv46.Key) -Raw -Encoding UTF8
+            $cnt46 = ([regex]::Matches($txt46, 'opcache\.enable_cli=0')).Count
+            if ($cnt46 -lt $kv46.Value) { $perCallsiteOk46 = $false }
+        }
+        $f1Opcache46 = $srvOpOff46 -and $webOpWarn46 -and $perCallsiteOk46
+
+        # 2. verify-change.ps1 Invoke-VcLiveBugReproOnPackage snapshots logs before deleting $installDir (both return-error & throw)
+        $vcPath46 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vcSrc46 = Get-Content -LiteralPath $vcPath46 -Raw -Encoding UTF8
+        $fnVcLive46 = Get-AstFunctionDefinition -ScriptPath $vcPath46 -FunctionName 'Invoke-VcLiveBugReproOnPackage'
+        $vcLiveSnapRtOk46 = $false
+        if ($null -ne $fnVcLive46 -and $fnVcLive46.Extent.Text -match 'LogSnapshotDir') {
+            $stubLive46 = Join-Path $t46Dir 'stub-live46.php'
+            [System.IO.File]::WriteAllText($stubLive46, @'
+<?php
+$targetDir = '';
+foreach ($argv as $a) {
+    if (str_starts_with($a, '--target-dir=')) {
+        $targetDir = substr($a, strlen('--target-dir='));
+    }
+}
+$logDir = $targetDir . DIRECTORY_SEPARATOR . 'data' . DIRECTORY_SEPARATOR . 'logs';
+if (!is_dir($logDir)) { mkdir($logDir, 0777, true); }
+file_put_contents($logDir . DIRECTORY_SEPARATOR . 'espo-live46.log', "[2026-12-01 23:00:00] ERROR: LIVE_REPRO_MARKER_T46\n");
+if (getenv('QA_T46_CRASH') === '1') {
+    fwrite(STDERR, "FATAL_CRASH_T46\n");
+    exit(1);
+}
+echo json_encode(['ok' => false, 'summary' => ['total' => 1, 'reproduced' => 0, 'fixed' => 0, 'errors' => 1], 'results' => [['bugId' => 'BUG-1', 'status' => 'ERROR']]]);
+exit(1);
+'@, [System.Text.UTF8Encoding]::new($false))
+            $pkg46 = Join-Path $t46Dir 'pkg46'
+            New-Item -ItemType Directory -Path $pkg46 -Force | Out-Null
+            $snapErr46 = Join-Path $t46Dir 'snap-err'
+            $snapCrash46 = Join-Path $t46Dir 'snap-crash'
+            $evalLive46 = & {
+                $repoRoot = $t46Dir
+                $ReproDbName = 'espocrm_qa_repro_t46'
+                $DbHost = '127.0.0.1'; $DbPort = 3307; $DbUser = 'root'; $DbPassword = ''
+                function Reset-QaDatabase { param($Toolchain, $DatabaseName, $DbHost, $DbPort, $DbUser, $DbPassword) }
+                function Remove-QaDirectorySafe { param([string]$Path) if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue } }
+                function Invoke-QaRobocopy { param([string]$SourceDir, [string]$DestinationDir, [switch]$Mirror) New-Item -ItemType Directory -Path $DestinationDir -Force | Out-Null }
+                Invoke-Expression $fnVcLive46.Extent.Text
+                $tc46 = [PSCustomObject]@{ PhpBin = $toolchain.PhpBin }
+                $env:QA_T46_CRASH = '0'
+                $rErr = Invoke-VcLiveBugReproOnPackage -RefLabel 't46err' -PackageDirPath $pkg46 -BugIds @('BUG-1') -ToolchainObj $tc46 -VerifyLiveScript $stubLive46 -RunTag 'r1' -LogSnapshotDir $snapErr46
+                $instErrGone = -not (Test-Path -LiteralPath (Join-Path $t46Dir 'build\repro-vc-t46err-r1'))
+                $errLogFile = Join-Path $snapErr46 'espo-live46.log'
+                $errLogOk = (Test-Path -LiteralPath $errLogFile -PathType Leaf) -and ((Get-Content -LiteralPath $errLogFile -Raw -Encoding UTF8) -match 'LIVE_REPRO_MARKER_T46')
+                $env:QA_T46_CRASH = '1'
+                $threwCrash = $false
+                try {
+                    $null = Invoke-VcLiveBugReproOnPackage -RefLabel 't46crash' -PackageDirPath $pkg46 -BugIds @('BUG-1') -ToolchainObj $tc46 -VerifyLiveScript $stubLive46 -RunTag 'r2' -LogSnapshotDir $snapCrash46
+                }
+                catch { $threwCrash = $true }
+                finally { Remove-Item Env:QA_T46_CRASH -ErrorAction SilentlyContinue }
+                $instCrashGone = -not (Test-Path -LiteralPath (Join-Path $t46Dir 'build\repro-vc-t46crash-r2'))
+                $crashLogFile = Join-Path $snapCrash46 'espo-live46.log'
+                $crashOutFile = Join-Path $snapCrash46 'runner-output.log'
+                $crashLogOk = $threwCrash -and $instCrashGone `
+                    -and (Test-Path -LiteralPath $crashLogFile -PathType Leaf) -and ((Get-Content -LiteralPath $crashLogFile -Raw -Encoding UTF8) -match 'LIVE_REPRO_MARKER_T46') `
+                    -and (Test-Path -LiteralPath $crashOutFile -PathType Leaf) -and ((Get-Content -LiteralPath $crashOutFile -Raw -Encoding UTF8) -match 'FATAL_CRASH_T46')
+                return ($instErrGone -and $errLogOk -and $crashLogOk)
+            }
+            $vcLiveSnapRtOk46 = [bool]$evalLive46
+        }
+        $vcLiveSnapWired46 = (([regex]::Matches($vcSrc46, '-LogSnapshotDir\b')).Count -ge 2) -and ($vcSrc46 -match 'live-repro-logs-')
+        $f2VcLiveLogs46 = $vcLiveSnapRtOk46 -and $vcLiveSnapWired46
+
+        # 3. check-env.ps1 -CheckLiveDb downgrades old/unusable local mysqld.exe to WARN (while keeping FAIL without -CheckLiveDb)
+        $fakeDbBin46 = Join-Path $t46Dir 'fake-old-db'
+        New-Item -ItemType Directory -Path $fakeDbBin46 -Force | Out-Null
+        $fakeExeSrc46 = Join-Path $env:SystemRoot 'System32\hostname.exe'
+        Copy-Item -LiteralPath $fakeExeSrc46 -Destination (Join-Path $fakeDbBin46 'mysqld.exe') -Force
+        if (-not [string]::IsNullOrWhiteSpace($toolchain.MariaDbClient) -and (Test-Path -LiteralPath $toolchain.MariaDbClient -PathType Leaf)) {
+            Copy-Item -LiteralPath $toolchain.MariaDbClient -Destination (Join-Path $fakeDbBin46 (Split-Path -Leaf $toolchain.MariaDbClient)) -Force
+        }
+        $cePsPath46 = Join-Path $PSScriptRoot 'check-env.ps1'
+        $pwshExe46 = (Get-Process -Id $PID).Path
+        $prevNative46c = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $rawNoLive46 = (@(& $pwshExe46 -NoProfile -File $cePsPath46 -Json -MariaDbBinDir $fakeDbBin46 2>&1) -join "`n").Trim()
+            $rawLive46 = (@(& $pwshExe46 -NoProfile -File $cePsPath46 -Json -CheckLiveDb -DbPort 59997 -MariaDbBinDir $fakeDbBin46 2>&1) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative46c }
+        $objNoLive46 = if ($rawNoLive46.Contains('{')) { $rawNoLive46.Substring($rawNoLive46.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $objLive46 = if ($rawLive46.Contains('{')) { $rawLive46.Substring($rawLive46.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $srvNoLive46 = if ($null -ne $objNoLive46) { @($objNoLive46.checks | Where-Object { $_.name -eq 'MariaDB/MySQL Server Binary' }) | Select-Object -First 1 } else { $null }
+        $srvLive46 = if ($null -ne $objLive46) { @($objLive46.checks | Where-Object { $_.name -eq 'MariaDB/MySQL Server Binary' }) | Select-Object -First 1 } else { $null }
+        $f3CheckLiveDbDaemon46 = ($null -ne $srvNoLive46) -and ([string]$srvNoLive46.status -eq 'FAIL') `
+            -and ($null -ne $srvLive46) -and ([string]$srvLive46.status -eq 'WARN')
+
+        # 4. Docs parity: max_execution_time != -1 + docs/WINDOWS.md synced with ef824fef52 & dd12c8ac10 + generate-report wording
+        $qaDoc46 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc46 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $grSrc46 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'generate-report.ps1') -Raw -Encoding UTF8
+        $qaNoExecNeg1 = $qaDoc46 -notmatch 'max_execution_time`\s*与\s*`max_input_time`\s*为\s*`0`/`-1`'
+        $winNoExecNeg1 = $winDoc46 -notmatch 'max_execution_time\s*=\s*180`（或\s*`0`/`-1`'
+        $winSyncedEf82 = ($winDoc46 -match 'restrict_api') -and ($winDoc46 -match 'file_cache_only') -and ($winDoc46 -match 'opcache\.enable_cli=0') -and ($winDoc46 -match 'opcache\.enable=0') -and ($winDoc46 -match 'tx_isolation') -and ($winDoc46 -match 'partial_revokes')
+        $winSyncedDd12 = ($winDoc46 -match 'dd12c8ac10') -and ($winDoc46 -match 'git archive') -and ($winDoc46 -match 'tape0')
+        $grWording46 = $grSrc46 -notmatch 'Commit-Gate Proof above'
+        $f4Docs46 = $qaNoExecNeg1 -and $winNoExecNeg1 -and $winSyncedEf82 -and $winSyncedDd12 -and $grWording46
+
+        $ok46 = $f1Opcache46 -and $f2VcLiveLogs46 -and $f3CheckLiveDbDaemon46 -and $f4Docs46
+        Add-HarnessTestResult `
+            -Id 'T46-AUDIT-2240A' `
+            -Name 'AUDIT-2240A: Get-QaPhpServerArgs opcache.enable=0 + per-callsite OPcache, verify-change live-repro failure logs, check-env -CheckLiveDb old daemon WARN & QA/WINDOWS doc parity' `
+            -Passed $ok46 `
+            -Detail "f1Op=$f1Opcache46(srv=$srvOpOff46,webWarn=$webOpWarn46,cnt=$perCallsiteOk46), f2VcLive=$f2VcLiveLogs46(rt=$vcLiveSnapRtOk46,wired=$vcLiveSnapWired46), f3OldDaemon=$f3CheckLiveDbDaemon46(noLive=$(if($srvNoLive46){$srvNoLive46.status}else{''}),live=$(if($srvLive46){$srvLive46.status}else{''})), f4Docs=$f4Docs46(qaEx=$qaNoExecNeg1,winEx=$winNoExecNeg1,ef82=$winSyncedEf82,dd12=$winSyncedDd12,gr=$grWording46)"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t46Dir) { Remove-QaDirectorySafe -Path $t46Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T46-AUDIT-2240A' -Name 'AUDIT-2240A regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

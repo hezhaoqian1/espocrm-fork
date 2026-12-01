@@ -2054,7 +2054,8 @@ function Invoke-VcLiveBugReproOnPackage {
         [Parameter(Mandatory = $true)][string[]]$BugIds,
         [Parameter(Mandatory = $true)][object]$ToolchainObj,
         [Parameter(Mandatory = $true)][string]$VerifyLiveScript,
-        [string]$RunTag = ''
+        [string]$RunTag = '',
+        [string]$LogSnapshotDir = ''
     )
 
     $effectiveRunTag = if (-not [string]::IsNullOrWhiteSpace($RunTag)) {
@@ -2067,6 +2068,7 @@ function Invoke-VcLiveBugReproOnPackage {
     $savedDbPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
     $savedAdmPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    $rawLines = @()
     try {
         Reset-QaDatabase -Toolchain $ToolchainObj -DatabaseName $ReproDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
         if (Test-Path -LiteralPath $installDir) {
@@ -2094,6 +2096,7 @@ function Invoke-VcLiveBugReproOnPackage {
 
         $PSNativeCommandUseErrorActionPreference = $false
         $raw = @(& $ToolchainObj.PhpBin @phpArgs 2>&1)
+        $rawLines = @($raw | ForEach-Object { $_.ToString() })
         $code = $LASTEXITCODE
         $stdout = (@($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { $_.ToString() }) -join "`n").Trim()
         $jStart = $stdout.IndexOf('{')
@@ -2113,6 +2116,26 @@ function Invoke-VcLiveBugReproOnPackage {
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
         if ($null -eq $savedDbPwd) { Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue } else { $env:ESPO_QA_DB_PASSWORD = $savedDbPwd }
         if ($null -eq $savedAdmPwd) { Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue } else { $env:ESPO_QA_ADMIN_PASSWORD = $savedAdmPwd }
+        if (-not [string]::IsNullOrWhiteSpace($LogSnapshotDir)) {
+            try {
+                $srcLogDir = Join-Path $installDir 'data\logs'
+                $hasLogs = (Test-Path -LiteralPath $srcLogDir -PathType Container) -and (@(Get-ChildItem -LiteralPath $srcLogDir -File -ErrorAction SilentlyContinue).Count -gt 0)
+                if ($hasLogs -or $rawLines.Count -gt 0) {
+                    New-Item -ItemType Directory -Path $LogSnapshotDir -Force | Out-Null
+                    if ($hasLogs) {
+                        Copy-Item -Path (Join-Path $srcLogDir '*') -Destination $LogSnapshotDir -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                    if ($rawLines.Count -gt 0) {
+                        [System.IO.File]::WriteAllText(
+                            (Join-Path $LogSnapshotDir 'runner-output.log'),
+                            ($rawLines -join "`n") + "`n",
+                            [System.Text.UTF8Encoding]::new($false)
+                        )
+                    }
+                }
+            }
+            catch { }
+        }
         if (Test-Path -LiteralPath $installDir) {
             try { Remove-QaDirectorySafe -Path $installDir } catch { }
         }
@@ -2863,24 +2886,41 @@ try {
     # 2c. Live-HEAD bug repro checks on TargetRef (and BaseRef below)
     $liveTargetMap = @{}
     $liveTargetError = ''
+    $liveTargetLogSnapDir = ''
     if ($effectiveLiveBugIds.Count -gt 0) {
         Write-VcLog "  [live-repro TargetRef=$targetShort] Running verify-live-bugs.php ($($effectiveLiveBugIds -join ', '))..." 'Cyan'
-        $liveTargetReport = Invoke-VcLiveBugReproOnPackage `
-            -RefLabel "target-$targetShort" `
-            -PackageDirPath $liveBuildDir `
-            -BugIds @($effectiveLiveBugIds) `
-            -ToolchainObj $toolchain `
-            -VerifyLiveScript $verifyLiveScript `
-            -RunTag $runId
+        $liveTargetLogSnapDir = Join-Path $runDir "live-repro-logs-target-$targetShort"
+        try {
+            $liveTargetReport = Invoke-VcLiveBugReproOnPackage `
+                -RefLabel "target-$targetShort" `
+                -PackageDirPath $liveBuildDir `
+                -BugIds @($effectiveLiveBugIds) `
+                -ToolchainObj $toolchain `
+                -VerifyLiveScript $verifyLiveScript `
+                -RunTag $runId `
+                -LogSnapshotDir $liveTargetLogSnapDir
+        }
+        catch {
+            if (Test-Path -LiteralPath $liveTargetLogSnapDir -PathType Container) {
+                $vcFailureLogDirs.Add($liveTargetLogSnapDir)
+            }
+            throw
+        }
         $liveTargetState = Get-VcLiveReproRunnerState -Report $liveTargetReport -RefDescription "TargetRef($targetShort)" -ExpectedBugIds @($effectiveLiveBugIds)
         if (-not [string]::IsNullOrWhiteSpace($liveTargetState.RunnerError)) {
             $liveTargetError = $liveTargetState.RunnerError
             Write-VcLog "  [live-repro ERROR] $liveTargetError" 'Red'
             $reproSectionPass = $false
+            if (Test-Path -LiteralPath $liveTargetLogSnapDir -PathType Container) {
+                $vcFailureLogDirs.Add($liveTargetLogSnapDir)
+            }
         }
         elseif ($liveTargetState.HasFailureSignal) {
             Write-VcLog "  [live-repro ERROR] TargetRef($targetShort) reported $($liveTargetState.BugErrorCount) per-bug ERROR(s) in batch of $($liveTargetState.ResultCount) bug(s)." 'Red'
             $reproSectionPass = $false
+            if (Test-Path -LiteralPath $liveTargetLogSnapDir -PathType Container) {
+                $vcFailureLogDirs.Add($liveTargetLogSnapDir)
+            }
         }
         if ($null -ne $liveTargetReport -and $liveTargetReport.PSObject.Properties['results'] -and $null -ne $liveTargetReport.results) {
             foreach ($item in @($liveTargetReport.results)) {
@@ -3022,23 +3062,37 @@ try {
 
         # 2c-base: Live-HEAD bug repro on BaseRef
         $liveBaseError = ''
+        $liveBaseLogSnapDir = ''
         if ($effectiveLiveBugIds.Count -gt 0) {
-            $liveBaseReport = Invoke-VcLiveBugReproOnPackage `
-                -RefLabel "base-$baseShort" `
-                -PackageDirPath $basePkgDir `
-                -BugIds @($effectiveLiveBugIds) `
-                -ToolchainObj $toolchain `
-                -VerifyLiveScript $verifyLiveScript `
-                -RunTag $runId
+            $liveBaseLogSnapDir = Join-Path $runDir "live-repro-logs-base-$baseShort"
+            try {
+                $liveBaseReport = Invoke-VcLiveBugReproOnPackage `
+                    -RefLabel "base-$baseShort" `
+                    -PackageDirPath $basePkgDir `
+                    -BugIds @($effectiveLiveBugIds) `
+                    -ToolchainObj $toolchain `
+                    -VerifyLiveScript $verifyLiveScript `
+                    -RunTag $runId `
+                    -LogSnapshotDir $liveBaseLogSnapDir
+            }
+            catch {
+                if (Test-Path -LiteralPath $liveBaseLogSnapDir -PathType Container) {
+                    $vcFailureLogDirs.Add($liveBaseLogSnapDir)
+                }
+                throw
+            }
             $liveBaseState = Get-VcLiveReproRunnerState -Report $liveBaseReport -RefDescription "BaseRef($baseShort)" -ExpectedBugIds @($effectiveLiveBugIds)
+            $anyLiveTransitionFailed = $false
             if (-not [string]::IsNullOrWhiteSpace($liveBaseState.RunnerError)) {
                 $liveBaseError = $liveBaseState.RunnerError
                 Write-VcLog "  [live-repro ERROR] $liveBaseError" 'Red'
                 $reproSectionPass = $false
+                $anyLiveTransitionFailed = $true
             }
             elseif ($liveBaseState.HasFailureSignal) {
                 Write-VcLog "  [live-repro ERROR] BaseRef($baseShort) reported $($liveBaseState.BugErrorCount) per-bug ERROR(s) in batch of $($liveBaseState.ResultCount) bug(s)." 'Red'
                 $reproSectionPass = $false
+                $anyLiveTransitionFailed = $true
             }
             $liveBaseMap = @{}
             if ($null -ne $liveBaseReport -and $liveBaseReport.PSObject.Properties['results'] -and $null -ne $liveBaseReport.results) {
@@ -3061,7 +3115,10 @@ try {
                 $verdict = $transEval.Verdict
                 $transitionOk = [bool]$transEval.TransitionOk
 
-                if (-not $transitionOk) { $reproSectionPass = $false }
+                if (-not $transitionOk) {
+                    $reproSectionPass = $false
+                    $anyLiveTransitionFailed = $true
+                }
                 $bActualRaw = if ($null -ne $bItem -and $bItem.PSObject.Properties['actual']) { [string]$bItem.actual } else { '' }
                 $tActualRaw = if ($null -ne $tItem -and $tItem.PSObject.Properties['actual']) { [string]$tItem.actual } else { '' }
                 $liveBugCompareResults.Add([PSCustomObject]@{
@@ -3075,6 +3132,13 @@ try {
                 })
                 $logColor = if (-not $transitionOk) { 'Red' } elseif ($verdict -eq 'STILL_OPEN') { 'Yellow' } else { 'Green' }
                 Write-VcLog "  [live-repro] ${bugId}: Base($baseShort)=$bStatus -> Target($targetShort)=$tStatus => $verdict" $logColor
+            }
+            if ($anyLiveTransitionFailed) {
+                foreach ($lDir in @($liveTargetLogSnapDir, $liveBaseLogSnapDir)) {
+                    if (-not [string]::IsNullOrWhiteSpace($lDir) -and (Test-Path -LiteralPath $lDir -PathType Container) -and -not ($vcFailureLogDirs -contains $lDir)) {
+                        $vcFailureLogDirs.Add($lDir)
+                    }
+                }
             }
         }
 

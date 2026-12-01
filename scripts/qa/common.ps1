@@ -3207,6 +3207,7 @@ function Get-QaPhpServerArgs {
 
     return @(
         '-d', "memory_limit=$MemoryLimit",
+        '-d', 'opcache.enable=0',
         '-d', 'date.timezone=UTC',
         '-d', 'file_uploads=1',
         '-d', 'post_max_size=50M',
