@@ -37,6 +37,7 @@ use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\Job\Status as JobStatus;
 use Espo\Core\Job\JobRunner;
+use Espo\Core\Job\QueueName;
 use Espo\Core\Job\QueueUtil;
 use Espo\Core\MassAction\Jobs\Process as MassActionProcessJob;
 use Espo\Core\MassAction\Params as MassActionParams;
@@ -53,6 +54,7 @@ use Espo\Entities\AuthToken;
 use Espo\Entities\Job as JobEntity;
 use Espo\Entities\MassAction as MassActionEntity;
 use Espo\Entities\Note;
+use Espo\Entities\Notification;
 use Espo\Entities\Portal;
 use Espo\Entities\Preferences;
 use Espo\Entities\Role;
@@ -64,6 +66,7 @@ use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\Modules\Crm\Entities\Task;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Stream\Jobs\ControlFollowers;
@@ -718,17 +721,34 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertNotNull($allDeleteMassActionId);
         $this->assertValidId($allDeleteMassActionId);
 
-        // Execute queued MassAction as `system` background worker.
+        // Execute real queued MassAction Job row via JobRunner as `system` background worker.
         $this->authenticate(null);
         $em = $this->getEntityManager();
         $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
 
-        $processJob = $this->getInjectableFactory()->create(MassActionProcessJob::class);
-        $processJob->run(
-            JobData::create()
-                ->withTargetId($allDeleteMassActionId)
-                ->withTargetType(MassActionEntity::ENTITY_TYPE)
+        $allDeleteJob = $em->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'className' => MassActionProcessJob::class,
+                'targetId' => $allDeleteMassActionId,
+                'targetType' => MassActionEntity::ENTITY_TYPE,
+                'status' => JobStatus::PENDING,
+            ])
+            ->findOne();
+        $this->assertInstanceOf(
+            JobEntity::class,
+            $allDeleteJob,
+            'MassAction\Service::schedule() must persist a Pending Job row for idle MassDelete.'
         );
+        $this->assertNull(
+            $allDeleteJob->getData()->{MassActionProcessJob::PARAM_USER_SCOPES} ?? null,
+            'Non-OAuth user idle MassDelete Job.data PARAM_USER_SCOPES must be null.'
+        );
+
+        $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($allDeleteJob);
+
+        $reloadedAllDeleteJob = $em->getRDBRepositoryByClass(JobEntity::class)->getById($allDeleteJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $reloadedAllDeleteJob);
+        $this->assertSame(JobStatus::SUCCESS, $reloadedAllDeleteJob->getStatus());
 
         $this->assertSame(1, $this->fetchDeletedFlag('account', $targetAccountId));
         $this->assertNull($em->getRDBRepositoryByClass(Account::class)->getById($targetAccountId));
@@ -820,6 +840,14 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $ownDeleteMassActionId = $ownDeleteResult->getId();
         $this->assertNotNull($ownDeleteMassActionId);
 
+        // Positive notification subscription control: owner (`qa-mass-del-own`) subscribes to finish notification.
+        $ownMassActionService->subscribeToNotificationOnSuccess($ownDeleteMassActionId);
+        $this->assertSame(
+            1,
+            $this->queryScalarInt("SELECT notify_on_finish FROM mass_action WHERE id = '{$ownDeleteMassActionId}'"),
+            'Owner subscribeToNotificationOnSuccess() must persist notify_on_finish = 1 in MariaDB.'
+        );
+
         // Positive MassAction ownership control: creating user (`qa-mass-del-all`) CAN read its own status data.
         $this->authenticate('qa-mass-del-all');
         $ownerMassActionService = $this->getInjectableFactory()->create(MassActionService::class);
@@ -827,17 +855,38 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertSame(MassActionEntity::STATUS_SUCCESS, $ownerStatusData->status);
         $this->assertSame(1, $ownerStatusData->processedCount);
 
-        // Execute queued MassAction as `system`: must enforce `ownDeleteUser` per-record ACL.
+        // Execute real queued MassAction Job via JobRunner as `system`: must enforce `ownDeleteUser` per-record ACL
+        // and emit a finish Notification for the subscribing owner.
         $this->authenticate(null);
         $em = $this->getEntityManager();
         $this->assertSame('system', $this->getContainer()->getByClass(User::class)->getId());
 
-        $processJobOwn = $this->getInjectableFactory()->create(MassActionProcessJob::class);
-        $processJobOwn->run(
-            JobData::create()
-                ->withTargetId($ownDeleteMassActionId)
-                ->withTargetType(MassActionEntity::ENTITY_TYPE)
+        $ownNotifBefore = $em->getRDBRepositoryByClass(Notification::class)
+            ->where([
+                'userId' => $ownDeleteUser->getId(),
+                'type' => Notification::TYPE_MESSAGE,
+            ])
+            ->count();
+
+        $ownDeleteJob = $em->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'className' => MassActionProcessJob::class,
+                'targetId' => $ownDeleteMassActionId,
+                'targetType' => MassActionEntity::ENTITY_TYPE,
+                'status' => JobStatus::PENDING,
+            ])
+            ->findOne();
+        $this->assertInstanceOf(
+            JobEntity::class,
+            $ownDeleteJob,
+            'MassAction\Service::schedule() must persist a Pending Job row for own-scoped idle MassDelete.'
         );
+
+        $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($ownDeleteJob);
+
+        $reloadedOwnDeleteJob = $em->getRDBRepositoryByClass(JobEntity::class)->getById($ownDeleteJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $reloadedOwnDeleteJob);
+        $this->assertSame(JobStatus::SUCCESS, $reloadedOwnDeleteJob->getStatus());
 
         $this->assertSame(
             0,
@@ -855,6 +904,153 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         $this->assertNotNull($ownDeleteMassAction);
         $this->assertSame(MassActionEntity::STATUS_SUCCESS, $ownDeleteMassAction->getStatus());
         $this->assertSame(1, $ownDeleteMassAction->getProcessedCount());
+
+        $ownNotifAfter = $em->getRDBRepositoryByClass(Notification::class)
+            ->where([
+                'userId' => $ownDeleteUser->getId(),
+                'type' => Notification::TYPE_MESSAGE,
+            ])
+            ->count();
+        $this->assertSame(
+            $ownNotifBefore + 1,
+            $ownNotifAfter,
+            'Completed MassAction with notifyOnFinish=true must persist a TYPE_MESSAGE Notification for the owner.'
+        );
+
+        // Part 3b: OAuth PARAM_USER_SCOPES persistence + enforcement & failure lifecycle in MassAction\Jobs\Process:
+        //   (a) Positive control: user with scopes=[Account] persists userScopes=[Account] in Job.data and succeeds via JobRunner.
+        //   (b) Negative/failure lifecycle: Job.data with PARAM_USER_SCOPES=[Task] (excluding Account) and notifyOnFinish=true
+        //       MUST fail via JobRunner (RuntimeException, Job=FAILED, MassAction=STATUS_FAILED, 0 Accounts deleted, 0 notifications).
+        $scopedAllowedAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA Scoped MassDelete Allowed Account',
+        ]);
+        $scopedProtectedAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA Scoped MassDelete Protected Account',
+        ]);
+        $scopedAllowedAccountId = $scopedAllowedAccount->getId();
+        $scopedProtectedAccountId = $scopedProtectedAccount->getId();
+
+        $this->authenticate('qa-mass-del-all');
+        $this->getContainer()->getByClass(User::class)->setScopes([Account::ENTITY_TYPE]);
+        $scopedMassActionService = $this->getInjectableFactory()->create(MassActionService::class);
+        $scopedAllowedResult = $scopedMassActionService->process(
+            Account::ENTITY_TYPE,
+            'delete',
+            MassActionServiceParams::create(
+                MassActionParams::createWithIds(Account::ENTITY_TYPE, [$scopedAllowedAccountId])
+            )->withIsIdle(true),
+            (object) []
+        );
+        $scopedAllowedMaId = $scopedAllowedResult->getId();
+        $this->assertIsString($scopedAllowedMaId);
+
+        $scopedFailResult = $scopedMassActionService->process(
+            Account::ENTITY_TYPE,
+            'delete',
+            MassActionServiceParams::create(
+                MassActionParams::createWithIds(Account::ENTITY_TYPE, [$scopedProtectedAccountId])
+            )->withIsIdle(true),
+            (object) []
+        );
+        $scopedFailMaId = $scopedFailResult->getId();
+        $this->assertIsString($scopedFailMaId);
+        $scopedMassActionService->subscribeToNotificationOnSuccess($scopedFailMaId);
+
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+
+        $scopedAllowedJob = $em->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'className' => MassActionProcessJob::class,
+                'targetId' => $scopedAllowedMaId,
+                'targetType' => MassActionEntity::ENTITY_TYPE,
+                'status' => JobStatus::PENDING,
+            ])
+            ->findOne();
+        $this->assertInstanceOf(JobEntity::class, $scopedAllowedJob);
+        $this->assertSame(
+            [Account::ENTITY_TYPE],
+            $scopedAllowedJob->getData()->{MassActionProcessJob::PARAM_USER_SCOPES} ?? null,
+            'MassAction\Service::schedule() must persist userScopes=[Account] into Job.data.'
+        );
+        $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($scopedAllowedJob);
+        $reloadedScopedAllowedJob = $em->getRDBRepositoryByClass(JobEntity::class)->getById($scopedAllowedJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $reloadedScopedAllowedJob);
+        $this->assertSame(JobStatus::SUCCESS, $reloadedScopedAllowedJob->getStatus());
+        $this->assertSame(1, $this->fetchDeletedFlag('account', $scopedAllowedAccountId));
+
+        $scopedFailJob = $em->getRDBRepositoryByClass(JobEntity::class)
+            ->where([
+                'className' => MassActionProcessJob::class,
+                'targetId' => $scopedFailMaId,
+                'targetType' => MassActionEntity::ENTITY_TYPE,
+                'status' => JobStatus::PENDING,
+            ])
+            ->findOne();
+        $this->assertInstanceOf(JobEntity::class, $scopedFailJob);
+        $scopedFailJob->set('data', (object) [MassActionProcessJob::PARAM_USER_SCOPES => [Task::ENTITY_TYPE]]);
+        $em->saveEntity($scopedFailJob);
+
+        // Reset container AclManager before executing the narrowed-scope Job (matches an isolated cron worker
+        // and avoids 10.1.4 HEAD AclManager::$tableHashMap keying solely on userId across different scopes).
+        $this->authenticate(null);
+        $em = $this->getEntityManager();
+        $scopedFailJob = $em->getRDBRepositoryByClass(JobEntity::class)->getById($scopedFailJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $scopedFailJob);
+
+        $allUserNotifBeforeFail = $em->getRDBRepositoryByClass(Notification::class)
+            ->where([
+                'userId' => $allDeleteUser->getId(),
+                'type' => Notification::TYPE_MESSAGE,
+            ])
+            ->count();
+
+        $scopedFailException = null;
+        try {
+            $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($scopedFailJob);
+        } catch (RuntimeException $e) {
+            $scopedFailException = $e;
+        }
+        $this->assertInstanceOf(
+            RuntimeException::class,
+            $scopedFailException,
+            'JobRunner executing MassAction with narrowed PARAM_USER_SCOPES=[Task] on Account must throw RuntimeException.'
+        );
+        $scopedFailErrMsg = $scopedFailException->getMessage();
+        $this->assertStringContainsString('Mass action job error:', $scopedFailErrMsg);
+        $this->assertDoesNotMatchRegularExpression(
+            '/(?:TypeError|ArgumentCountError|Undefined|Call to|SQLSTATE|PDOException|Fatal|ParseError|must be of type|Too few arguments|Cannot access|Cannot instantiate|Class .* not found|Division by zero)/i',
+            $scopedFailErrMsg,
+            'Narrowed-scope MassAction failure must be a genuine ACL/scope denial, not a PHP/DB crash: ' . $scopedFailErrMsg
+        );
+        $this->assertMatchesRegularExpression(
+            '/\b(no\s+(?:delete\s+)?access|forbidden|not\s+allowed|access\s+denied|scope)\b/i',
+            $scopedFailErrMsg,
+            'Narrowed-scope MassAction failure must report ACL/scope denial, got: ' . $scopedFailErrMsg
+        );
+
+        $reloadedScopedFailJob = $em->getRDBRepositoryByClass(JobEntity::class)->getById($scopedFailJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $reloadedScopedFailJob);
+        $this->assertSame(JobStatus::FAILED, $reloadedScopedFailJob->getStatus());
+
+        $reloadedScopedFailMa = $em->getRDBRepositoryByClass(MassActionEntity::class)->getById($scopedFailMaId);
+        $this->assertInstanceOf(MassActionEntity::class, $reloadedScopedFailMa);
+        $this->assertSame(MassActionEntity::STATUS_FAILED, $reloadedScopedFailMa->getStatus());
+        $this->assertSame(
+            0,
+            $this->fetchDeletedFlag('account', $scopedProtectedAccountId),
+            'Failed narrowed-scope MassDelete must NOT delete the protected Account.'
+        );
+        $this->assertSame(
+            $allUserNotifBeforeFail,
+            $em->getRDBRepositoryByClass(Notification::class)
+                ->where([
+                    'userId' => $allDeleteUser->getId(),
+                    'type' => Notification::TYPE_MESSAGE,
+                ])
+                ->count(),
+            'Failed MassAction must create 0 finish notifications even when notifyOnFinish=true.'
+        );
 
         // Part 4: ControlFollowers on Account with authorized (stream=all), unauthorized (stream=no),
         //         entity-level `stream=own` (subscribed to both own and foreign Accounts), and inactive users.
@@ -1002,15 +1198,66 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             'Pre-condition: Stream\\Service::checkIsFollowed() must see inactive user subscription row before ControlFollowers::run().'
         );
 
-        $controlFollowers = $this->getInjectableFactory()->create(ControlFollowers::class);
-        $controlFollowers->run(JobData::create([
-            'entityType' => Account::ENTITY_TYPE,
-            'entityId' => $streamAccountId,
-        ]));
-        $controlFollowers->run(JobData::create([
-            'entityType' => Account::ENTITY_TYPE,
-            'entityId' => $ownStreamAccountId,
-        ]));
+        // Trigger Stream\HookProcessor::afterSaveStreamNotNew2() via real ACL-affecting Account updates
+        // (`assignedUserId` on `$streamAccount`, `teamsIds` on `$ownStreamAccount`) and execute the real
+        // persisted QueueName::Q1 ControlFollowers Job rows through JobRunner.
+        $controlTriggerTeam = $em->createEntity(Team::ENTITY_TYPE, [
+            Field::NAME => 'QA ControlFollowers Hook Trigger Team',
+        ]);
+
+        $streamAccount->set('assignedUserId', $authorizedId);
+        $em->saveEntity($streamAccount);
+
+        $ownStreamAccount->set('teamsIds', [$controlTriggerTeam->getId()]);
+        $em->saveEntity($ownStreamAccount);
+
+        $findQueuedControlFollowersJob = static function (string $targetEntityId) use ($em): ?JobEntity {
+            $pendingJobs = $em->getRDBRepositoryByClass(JobEntity::class)
+                ->where([
+                    'className' => ControlFollowers::class,
+                    'queue' => QueueName::Q1,
+                    'status' => JobStatus::PENDING,
+                ])
+                ->order('number', 'DESC')
+                ->find();
+
+            foreach ($pendingJobs as $job) {
+                $data = $job->getData();
+                if (
+                    ($data->entityType ?? null) === Account::ENTITY_TYPE
+                    && ($data->entityId ?? null) === $targetEntityId
+                ) {
+                    return $job;
+                }
+            }
+
+            return null;
+        };
+
+        $streamAccountControlJob = $findQueuedControlFollowersJob($streamAccountId);
+        $this->assertInstanceOf(
+            JobEntity::class,
+            $streamAccountControlJob,
+            'Updating Account.assignedUserId must trigger Stream\\HookProcessor to enqueue a Pending Q1 ControlFollowers Job.'
+        );
+        $ownStreamAccountControlJob = $findQueuedControlFollowersJob($ownStreamAccountId);
+        $this->assertInstanceOf(
+            JobEntity::class,
+            $ownStreamAccountControlJob,
+            'Updating Account.teamsIds must trigger Stream\\HookProcessor to enqueue a Pending Q1 ControlFollowers Job.'
+        );
+
+        $jobRunner = $this->getInjectableFactory()->create(JobRunner::class);
+        $jobRunner->runThrowingException($streamAccountControlJob);
+        $jobRunner->runThrowingException($ownStreamAccountControlJob);
+
+        $reloadedStreamControlJob = $em->getRDBRepositoryByClass(JobEntity::class)->getById($streamAccountControlJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $reloadedStreamControlJob);
+        $this->assertSame(JobStatus::SUCCESS, $reloadedStreamControlJob->getStatus());
+
+        $reloadedOwnControlJob = $em->getRDBRepositoryByClass(JobEntity::class)->getById($ownStreamAccountControlJob->getId());
+        $this->assertInstanceOf(JobEntity::class, $reloadedOwnControlJob);
+        $this->assertSame(JobStatus::SUCCESS, $reloadedOwnControlJob->getStatus());
 
         // Authorized internal follower remains subscribed; unauthorized (stream=no) and foreign (stream=own) are unfollowed.
         $this->assertTrue($streamService->checkIsFollowed($streamAccount, $authorizedId));
