@@ -38,6 +38,7 @@ use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Entity\EmptyValue;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Relation\EmptyRelations;
+use Espo\ORM\Relation\RDBRelations;
 use Espo\ORM\Relation\Relations;
 use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Value\ValueAccessorFactory;
@@ -993,6 +994,7 @@ class BaseEntity implements Entity
      *     fetchedValuesContainer: array<string, mixed>,
      *     writtenMap: array<string, bool>,
      *     clearedMap: array<string, true>,
+     *     relationsSetData: ?array<string, ?Entity>,
      * }
      */
     public function captureSaveState(): array
@@ -1007,6 +1009,9 @@ class BaseEntity implements Entity
             'fetchedValuesContainer' => $this->cloneStateContainer($this->fetchedValuesContainer),
             'writtenMap' => $this->writtenMap,
             'clearedMap' => $this->clearedMap,
+            'relationsSetData' => $this->relations instanceof RDBRelations ?
+                $this->relations->captureSetData() :
+                null,
         ];
     }
 
@@ -1024,6 +1029,7 @@ class BaseEntity implements Entity
      *     fetchedValuesContainer: array<string, mixed>,
      *     writtenMap: array<string, bool>,
      *     clearedMap: array<string, true>,
+     *     relationsSetData?: ?array<string, ?Entity>,
      * } $state
      */
     public function restoreSaveState(array $state): void
@@ -1037,6 +1043,14 @@ class BaseEntity implements Entity
         $this->fetchedValuesContainer = $this->cloneStateContainer($state['fetchedValuesContainer']);
         $this->writtenMap = $state['writtenMap'];
         $this->clearedMap = $state['clearedMap'];
+
+        $relationsSetData = $state['relationsSetData'] ?? null;
+
+        if ($this->relations instanceof RDBRelations && $relationsSetData !== null) {
+            $this->relations->restoreSetData($relationsSetData);
+        } else {
+            $this->relations->resetAll();
+        }
     }
 
     /**

@@ -121,18 +121,7 @@ class Database extends RDBRepository
      * @param TEntity $entity
      * @param array<string, mixed> $options
      */
-    public function save(Entity $entity, array $options = []): void
-    {
-        $this->prepareSaveInternal($entity, $options);
-
-        parent::save($entity, $options);
-    }
-
-    /**
-     * @param TEntity $entity
-     * @param array<string, mixed> $options
-     */
-    private function prepareSaveInternal(Entity $entity, array $options = []): void
+    protected function prepareSave(Entity $entity, array $options = []): void
     {
         if (
             $entity->isNew() &&

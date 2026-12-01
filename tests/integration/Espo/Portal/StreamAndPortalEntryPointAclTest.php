@@ -234,7 +234,7 @@ class StreamAndPortalEntryPointAclTest extends BaseTestCase
         );
 
         // Also test internal user with User.read = own cannot read another user's avatar.
-        $this->auth('admin');
+        $this->auth(null);
         $appAdmin = $this->createApplication(reuse: true);
         $this->setApplication($appAdmin);
 
@@ -412,7 +412,7 @@ class StreamAndPortalEntryPointAclTest extends BaseTestCase
 
         // 2. Internal user WITH Calendar scope but userCalendarPermission=no calling >20-day range
         //    must NOT receive targetUser's key or NonWorkingRange items.
-        $this->auth('admin');
+        $this->auth(null);
         $appAdmin = $this->createApplication(reuse: true);
         $this->setApplication($appAdmin);
 
@@ -458,7 +458,7 @@ class StreamAndPortalEntryPointAclTest extends BaseTestCase
         // 3. Blocker 1 regression: Internal user with Meeting access and Calendar=false
         //    MUST succeed on Meeting Scheduler busyRanges, while non-calendar entityType='Account'
         //    or user with neither Calendar nor any calendar scope MUST receive Forbidden.
-        $this->auth('admin');
+        $this->auth(null);
         $appAdminCal = $this->createApplication(reuse: true);
         $this->setApplication($appAdminCal);
 

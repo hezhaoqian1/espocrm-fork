@@ -47,6 +47,7 @@ use Espo\ORM\Repository\RDBRelationSelectBuilder as Builder;
 use Espo\ORM\SthCollection;
 use LogicException;
 use RuntimeException;
+use WeakReference;
 
 /**
  * An access point for a specific relation of a record.
@@ -585,6 +586,7 @@ class RDBRelation
     public function relate(Entity $entity, ?array $columnData = null, array $options = []): void
     {
         $this->processCheckForeignEntity($entity);
+        $this->registerEntityRollbackSnapshot();
         $this->beforeRelate($entity, $columnData, $options);
 
         $result = $this->getMapper()->relate($this->entity, $this->relationName, $entity, $columnData);
@@ -604,9 +606,43 @@ class RDBRelation
     public function unrelate(Entity $entity, array $options = []): void
     {
         $this->processCheckForeignEntity($entity);
+        $this->registerEntityRollbackSnapshot();
         $this->beforeUnrelate($entity, $options);
         $this->getMapper()->unrelate($this->entity, $this->relationName, $entity);
         $this->afterUnrelate($entity, $options);
+    }
+
+    private function registerEntityRollbackSnapshot(): void
+    {
+        if (
+            $this->relationType !== Entity::BELONGS_TO &&
+            $this->relationType !== Entity::BELONGS_TO_PARENT
+        ) {
+            return;
+        }
+
+        if (!$this->entity instanceof BaseEntity) {
+            return;
+        }
+
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        if (!$transactionManager->isStarted()) {
+            return;
+        }
+
+        $entityRef = WeakReference::create($this->entity);
+        $entityState = $this->entity->captureSaveState();
+
+        $transactionManager->addAfterRollbackCallback(
+            static function () use ($entityRef, $entityState): void {
+                $restoredEntity = $entityRef->get();
+
+                if ($restoredEntity !== null) {
+                    $restoredEntity->restoreSaveState($entityState);
+                }
+            }
+        );
     }
 
     /**

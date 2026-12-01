@@ -867,9 +867,6 @@ class BaseMapper implements RDBMapper
                     $this->queryExecutor->execute($query0);
                 }
 
-                $entity->set($key, $relEntity->getId());
-                $entity->setFetched($key, $relEntity->getId());
-
                 $where = [self::ATTR_ID => $entity->getId()];
 
                 if (self::hasDeletedAttribute($entity)) {
@@ -884,16 +881,14 @@ class BaseMapper implements RDBMapper
 
                 $this->queryExecutor->execute($query);
 
+                $entity->set($key, $relEntity->getId());
+                $entity->setFetched($key, $relEntity->getId());
+
                 return true;
 
             case Entity::BELONGS_TO_PARENT:
                 $key = $relationName . 'Id';
                 $typeKey = $relationName . 'Type';
-
-                $entity->set($key, $relEntity->getId());
-                $entity->set($typeKey, $relEntity->getEntityType());
-                $entity->setFetched($key, $relEntity->getId());
-                $entity->setFetched($typeKey, $relEntity->getEntityType());
 
                 $where = [self::ATTR_ID => $entity->getId()];
 
@@ -911,6 +906,11 @@ class BaseMapper implements RDBMapper
                     ->build();
 
                 $this->queryExecutor->execute($query);
+
+                $entity->set($key, $relEntity->getId());
+                $entity->set($typeKey, $relEntity->getEntityType());
+                $entity->setFetched($key, $relEntity->getId());
+                $entity->setFetched($typeKey, $relEntity->getEntityType());
 
                 return true;
 
@@ -1152,9 +1152,6 @@ class BaseMapper implements RDBMapper
                     $where[$key] = $id;
                 }
 
-                $entity->set($key, null);
-                $entity->setFetched($key, null);
-
                 if ($relType === Entity::BELONGS_TO_PARENT) {
                     $typeKey = $relationName . 'Type';
                     $update[$typeKey] = null;
@@ -1162,9 +1159,6 @@ class BaseMapper implements RDBMapper
                     if (!$all) {
                         $where[$typeKey] = $foreignEntityType;
                     }
-
-                    $entity->set($typeKey, null);
-                    $entity->setFetched($typeKey, null);
                 }
 
                 if (self::hasDeletedAttribute($entity)) {
@@ -1178,6 +1172,16 @@ class BaseMapper implements RDBMapper
                     ->build();
 
                 $this->queryExecutor->execute($query);
+
+                $entity->set($key, null);
+                $entity->setFetched($key, null);
+
+                if ($relType === Entity::BELONGS_TO_PARENT) {
+                    $typeKey = $relationName . 'Type';
+
+                    $entity->set($typeKey, null);
+                    $entity->setFetched($typeKey, null);
+                }
 
                 return;
 
@@ -1527,8 +1531,34 @@ class BaseMapper implements RDBMapper
             return;
         }
 
+        $valueMap = $this->getValueMapForUpdate($entity);
+
+        if (
+            !$this->getAttributeParam($entity, self::ATTR_DELETED, AttributeParam::NOT_STORABLE) &&
+            (!$entity->hasFetched(self::ATTR_DELETED) || $entity->getFetched(self::ATTR_DELETED) !== true)
+        ) {
+            $valueMap[self::ATTR_DELETED] = $this->prepareValueForInsert(
+                $entity->getAttributeType(self::ATTR_DELETED),
+                true
+            );
+        } else {
+            unset($valueMap[self::ATTR_DELETED]);
+        }
+
+        if (count($valueMap) > 0) {
+            $query = UpdateBuilder::create()
+                ->in($entity->getEntityType())
+                ->set($valueMap)
+                ->where([
+                    self::ATTR_ID => $entity->getId(),
+                    self::ATTR_DELETED => false,
+                ])
+                ->build();
+
+            $this->queryExecutor->execute($query);
+        }
+
         $entity->set(self::ATTR_DELETED, true);
-        $this->update($entity);
     }
 
     /**

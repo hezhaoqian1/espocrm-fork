@@ -168,46 +168,11 @@ class RDBRepository implements Repository
         $this->processCheckEntity($entity);
 
         $context = $options[SaveContext::NAME] ?? null;
-        $transactionManager = $this->entityManager->getTransactionManager();
 
-        if ($transactionManager->isStarted()) {
-            $entityRef = $entity instanceof BaseEntity ? WeakReference::create($entity) : null;
-            $entityState = $entity instanceof BaseEntity ? $entity->captureSaveState() : null;
-            $relations = $this->relationsMap?->get($entity);
-            $relationsRef = $relations instanceof RDBRelations ? WeakReference::create($relations) : null;
-            $relationsSetData = $relations instanceof RDBRelations ? $relations->captureSetData() : null;
-            $contextRef = $context instanceof SaveContext ? WeakReference::create($context) : null;
-            $contextState = $context instanceof SaveContext ? $context->captureState() : null;
-
-            $transactionManager->addAfterRollbackCallback(
-                static function () use (
-                    $entityRef,
-                    $entityState,
-                    $relationsRef,
-                    $relationsSetData,
-                    $contextRef,
-                    $contextState,
-                ): void {
-                    $restoredEntity = $entityRef?->get();
-
-                    if ($restoredEntity !== null && $entityState !== null) {
-                        $restoredEntity->restoreSaveState($entityState);
-                    }
-
-                    $restoredRelations = $relationsRef?->get();
-
-                    if ($restoredRelations !== null && $relationsSetData !== null) {
-                        $restoredRelations->restoreSetData($relationsSetData);
-                    }
-
-                    $restoredContext = $contextRef?->get();
-
-                    if ($restoredContext !== null && $contextState !== null) {
-                        $restoredContext->restoreState($contextState);
-                    }
-                }
-            );
-        }
+        $this->registerEntityRollbackSnapshot(
+            $entity,
+            $context instanceof SaveContext ? $context : null
+        );
 
         if ($context instanceof SaveContext) {
             $context->setIsNew($entity->isNew());
@@ -220,6 +185,8 @@ class RDBRepository implements Repository
         }
 
         try {
+            $this->prepareSave($entity, $options);
+
             if (empty($options['skipBeforeSave']) && empty($options[SaveOption::SKIP_ALL])) {
                 $this->beforeSave($entity, $options);
             }
@@ -273,8 +240,67 @@ class RDBRepository implements Repository
      * @param TEntity $entity
      * @param array<string, mixed> $options
      */
+    protected function prepareSave(Entity $entity, array $options = []): void
+    {}
+
+    /**
+     * @param TEntity $entity
+     * @param array<string, mixed> $options
+     */
     protected function lateAfterSave(Entity $entity, array $options): void
     {}
+
+    private function registerEntityRollbackSnapshot(
+        Entity $entity,
+        ?SaveContext $context = null
+    ): void {
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        if (!$transactionManager->isStarted()) {
+            return;
+        }
+
+        $entityRef = $entity instanceof BaseEntity ? WeakReference::create($entity) : null;
+        $entityState = $entity instanceof BaseEntity ? $entity->captureSaveState() : null;
+        $relations = $this->relationsMap?->get($entity);
+        $relationsRef = $relations instanceof RDBRelations ? WeakReference::create($relations) : null;
+        $relationsSetData = $relations instanceof RDBRelations ? $relations->captureSetData() : null;
+        $contextRef = $context instanceof SaveContext ? WeakReference::create($context) : null;
+        $contextState = $context instanceof SaveContext ? $context->captureState() : null;
+
+        if ($entityRef === null && $relationsRef === null && $contextRef === null) {
+            return;
+        }
+
+        $transactionManager->addAfterRollbackCallback(
+            static function () use (
+                $entityRef,
+                $entityState,
+                $relationsRef,
+                $relationsSetData,
+                $contextRef,
+                $contextState,
+            ): void {
+                $restoredEntity = $entityRef?->get();
+
+                if ($restoredEntity !== null && $entityState !== null) {
+                    $restoredEntity->restoreSaveState($entityState);
+                }
+
+                $restoredRelations = $relationsRef?->get();
+
+                if ($restoredRelations !== null && $relationsSetData !== null) {
+                    $restoredRelations->restoreSetData($relationsSetData);
+                }
+
+                $restoredContext = $contextRef?->get();
+
+                if ($restoredContext !== null && $contextState !== null) {
+                    $restoredContext->restoreState($contextState);
+                }
+            }
+        );
+    }
 
     /**
      * Restore a record flagged as deleted.
@@ -331,6 +357,7 @@ class RDBRepository implements Repository
     private function removeInternal(Entity $entity, array $options = []): void
     {
         $this->processCheckEntity($entity);
+        $this->registerEntityRollbackSnapshot($entity);
         $this->beforeRemove($entity, $options);
         $this->getMapper()->delete($entity);
         $this->cascadeRemoveRelated($entity, $options);
@@ -821,6 +848,8 @@ class RDBRepository implements Repository
         if (!$related) {
             return;
         }
+
+        $this->registerEntityRollbackSnapshot($related);
 
         $this->getRelation($entity, $name)->relate($related);
 
