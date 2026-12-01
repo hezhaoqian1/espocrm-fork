@@ -42,6 +42,7 @@ use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\EntityProvider;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\FieldUtil;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\TargetList;
 use Espo\ORM\Defs\Params\RelationParam;
@@ -64,6 +65,7 @@ class OptOutService
         private Acl $acl,
         private ?InjectableFactory $injectableFactory = null,
         private ?User $user = null,
+        private ?FieldUtil $fieldUtil = null,
     ) {}
 
     /**
@@ -225,6 +227,8 @@ class OptOutService
 
         /** @var array<string, string[]> $forbiddenAttributeListMap */
         $forbiddenAttributeListMap = [];
+        /** @var array<string, bool> $nameReadForbiddenMap */
+        $nameReadForbiddenMap = [];
 
         while ($row = $sth->fetch(PDO::FETCH_ASSOC)) {
             $rowEntityType = $row['entityType'];
@@ -242,9 +246,17 @@ class OptOutService
                 $rowEntityType,
                 Table::ACTION_READ
             );
+            $nameReadForbiddenMap[$rowEntityType] ??= $this->isNameReadForbidden(
+                $rowEntityType,
+                $forbiddenAttributeListMap[$rowEntityType]
+            );
 
             foreach ($forbiddenAttributeListMap[$rowEntityType] as $attribute) {
                 $itemEntity->clear($attribute);
+            }
+
+            if ($nameReadForbiddenMap[$rowEntityType]) {
+                $itemEntity->clear(Field::NAME);
             }
 
             $collection[] = $itemEntity;
@@ -294,7 +306,7 @@ class OptOutService
             Table::ACTION_READ
         );
 
-        $nameSelect = in_array(Field::NAME, $forbiddenAttributeList, true) ?
+        $nameSelect = $this->isNameReadForbidden($entityType, $forbiddenAttributeList) ?
             Selection::create(Expression::value(null), Field::NAME) :
             Selection::create(Expression::column(Field::NAME));
 
@@ -327,22 +339,52 @@ class OptOutService
             ->build();
     }
 
+    /**
+     * @param string[] $forbiddenAttributeList
+     */
+    private function isNameReadForbidden(string $entityType, array $forbiddenAttributeList): bool
+    {
+        if (in_array(Field::NAME, $forbiddenAttributeList, true)) {
+            return true;
+        }
+
+        foreach ($this->getFieldUtil()->getAttributeList($entityType, Field::NAME) as $attribute) {
+            if (in_array($attribute, $forbiddenAttributeList, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function getFieldUtil(): FieldUtil
+    {
+        if ($this->fieldUtil !== null) {
+            return $this->fieldUtil;
+        }
+
+        if ($this->injectableFactory === null) {
+            throw new RuntimeException("FieldUtil or InjectableFactory is required to enforce ACL in OptOutService.");
+        }
+
+        $this->fieldUtil = $this->injectableFactory->create(FieldUtil::class);
+
+        return $this->fieldUtil;
+    }
+
     private function getSelectBuilderFactory(): SelectBuilderFactory
     {
-        if ($this->injectableFactory === null) {
-            throw new RuntimeException("InjectableFactory is required to enforce ACL in OptOutService.");
+        if ($this->injectableFactory === null || $this->user === null) {
+            throw new RuntimeException("InjectableFactory and User are required to enforce ACL in OptOutService.");
         }
 
-        if ($this->user !== null) {
-            return $this->injectableFactory->createWithBinding(
-                SelectBuilderFactory::class,
-                BindingContainerBuilder::create()
-                    ->bindInstance(User::class, $this->user)
-                    ->build()
-            );
-        }
-
-        return $this->injectableFactory->create(SelectBuilderFactory::class);
+        return $this->injectableFactory->createWithBinding(
+            SelectBuilderFactory::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $this->user)
+                ->bindInstance(Acl::class, $this->acl)
+                ->build()
+        );
     }
 
     /**

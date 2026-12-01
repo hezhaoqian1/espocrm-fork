@@ -152,7 +152,11 @@ class Erasor implements
             $fieldType = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'type']);
 
             if (
-                in_array($fieldType, [FieldType::LINK, FieldType::LINK_ONE, FieldType::LINK_MULTIPLE], true) &&
+                in_array(
+                    $fieldType,
+                    [FieldType::LINK, FieldType::LINK_ONE, FieldType::LINK_MULTIPLE, FieldType::LINK_PARENT],
+                    true
+                ) &&
                 !$this->acl->checkLink($entityType, $field, Table::ACTION_EDIT)
             ) {
                 throw new Forbidden("Link '$field' is forbidden to edit.");

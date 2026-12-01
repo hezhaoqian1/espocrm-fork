@@ -2092,4 +2092,173 @@ class UserSecurityHardeningTest extends BaseTestCase
         );
         $optOutWithSpy->cancelOptOut($targetList->getId(), \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, $secretContact->getId());
     }
+
+    public function testQa0515High2OptOutPersonNameSubfieldAndErasorLinkParentAcl(): void
+    {
+        $em = $this->getEntityManager();
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+
+        $targetList = $em->createEntity(\Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE, [
+            'name' => 'QA0515 PersonName OptOut List',
+        ]);
+        $contact = $em->createEntity(\Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE, [
+            'salutationName' => 'Dr.',
+            'firstName' => 'AliceSecret',
+            'lastName' => 'ConfidentialSurname',
+        ]);
+        $account = $em->createEntity(\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE, [
+            'name' => 'Public Acme Corp',
+        ]);
+
+        $tlRepo = $em->getRDBRepository(\Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE);
+        $tlRepo->getRelation($targetList, 'contacts')->relate($contact, ['optedOut' => true]);
+        $tlRepo->getRelation($targetList, 'accounts')->relate($account, ['optedOut' => true]);
+
+        // 1. QA 05:15 HIGH-2: Restricting any personName sub-field (lastName / firstName / salutationName)
+        //    MUST suppress composite Contact.name in OptOutService::find(), while leaving Account.name intact.
+        foreach (['lastName', 'firstName', 'salutationName'] as $deniedSubField) {
+            $userName = 'qa0515_deny_' . strtolower($deniedSubField);
+            $this->createUser([
+                'userName' => $userName,
+                'type' => User::TYPE_REGULAR,
+            ], [
+                'data' => [
+                    \Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE => ['read' => 'all'],
+                    \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE => ['read' => 'all'],
+                    \Espo\Modules\Crm\Entities\Account::ENTITY_TYPE => ['read' => 'all'],
+                ],
+                'fieldData' => [
+                    \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE => [
+                        $deniedSubField => ['read' => 'no', 'edit' => 'no'],
+                    ],
+                ],
+            ]);
+
+            $this->authenticate($userName, password: '1');
+            $optOutService = $this->getInjectableFactory()->create(\Espo\Modules\Crm\Tools\TargetList\OptOutService::class);
+            $result = $optOutService->find($targetList->getId(), SearchParams::create()->withMaxSize(20));
+
+            $this->assertSame(2, $result->getTotal());
+            $contactRow = null;
+            $accountRow = null;
+            foreach ($result->getCollection() as $item) {
+                if ($item->getId() === $contact->getId()) {
+                    $contactRow = $item;
+                }
+                if ($item->getId() === $account->getId()) {
+                    $accountRow = $item;
+                }
+            }
+            $this->assertNotNull($contactRow);
+            $this->assertNotNull($accountRow);
+            $this->assertFalse(
+                $contactRow->has('name'),
+                "QA 05:15 HIGH-2: Denying Contact.{$deniedSubField} must clear composite Contact.name in OptOutService::find()."
+            );
+            $this->assertNull(
+                $contactRow->get('name'),
+                "QA 05:15 HIGH-2: Denying Contact.{$deniedSubField} must not leak personName value."
+            );
+            $this->assertSame(
+                'Public Acme Corp',
+                $accountRow->get('name'),
+                "QA 05:15 HIGH-2 BC: Account.name must remain readable when Contact.{$deniedSubField} is denied."
+            );
+        }
+
+        // Positive BC control: user without Contact name subfield restrictions still sees full Contact.name.
+        $this->createUser([
+            'userName' => 'qa0515_allow_contact_name',
+            'type' => User::TYPE_REGULAR,
+        ], [
+            'data' => [
+                \Espo\Modules\Crm\Entities\TargetList::ENTITY_TYPE => ['read' => 'all'],
+                \Espo\Modules\Crm\Entities\Contact::ENTITY_TYPE => ['read' => 'all'],
+            ],
+        ]);
+        $this->authenticate('qa0515_allow_contact_name', password: '1');
+        $allowedOptOut = $this->getInjectableFactory()->create(\Espo\Modules\Crm\Tools\TargetList\OptOutService::class);
+        $allowedResult = $allowedOptOut->find($targetList->getId(), SearchParams::create()->withMaxSize(20));
+        $allowedName = null;
+        foreach ($allowedResult->getCollection() as $item) {
+            if ($item->getId() === $contact->getId()) {
+                $allowedName = $item->get('name');
+            }
+        }
+        $this->assertSame('AliceSecret ConfidentialSurname', $allowedName);
+
+        // 2. QA 05:15 LOW: OptOutService::find() must fail closed when constructed with $user = null
+        //    (preventing silent fallback to container's default/system User).
+        $nullUserService = new \Espo\Modules\Crm\Tools\TargetList\OptOutService(
+            $em,
+            $this->getInjectableFactory()->create(\Espo\Modules\Crm\Tools\TargetList\MetadataProvider::class),
+            $this->getInjectableFactory()->create(\Espo\Core\Record\EntityProvider::class),
+            $this->getContainer()->getByClass(\Espo\Core\HookManager::class),
+            $this->getContainer()->getByClass(\Espo\Core\Acl::class),
+            $this->getInjectableFactory(),
+            null
+        );
+        $nullUserBlocked = false;
+        try {
+            $nullUserService->find($targetList->getId(), SearchParams::create()->withMaxSize(20));
+        } catch (\RuntimeException) {
+            $nullUserBlocked = true;
+        }
+        $this->assertTrue(
+            $nullUserBlocked,
+            'QA 05:15 LOW: OptOutService::find() must fail closed with RuntimeException when $this->user is null.'
+        );
+
+        // 3. QA 05:15 LOW: DataPrivacy\Erasor must enforce Acl::checkLink(..., ACTION_EDIT) on FieldType::LINK_PARENT.
+        $this->authenticate(null);
+        $task = $em->createEntity(\Espo\Modules\Crm\Entities\Task::ENTITY_TYPE, [
+            'name' => 'QA0515 Parent Link Task',
+            'parentType' => \Espo\Modules\Crm\Entities\Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+        ]);
+
+        $aclMock = $this->createMock(\Espo\Core\Acl::class);
+        $aclMock->method('getPermissionLevel')->willReturn(\Espo\Core\Acl\Table::LEVEL_YES);
+        $aclMock->method('check')->willReturn(true);
+        $aclMock->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclMock->method('checkLink')->willReturnCallback(
+            static fn (string $scope, string $link, string $action = \Espo\Core\Acl\Table::ACTION_READ): bool =>
+                !($scope === \Espo\Modules\Crm\Entities\Task::ENTITY_TYPE && $link === 'parent' && $action === \Espo\Core\Acl\Table::ACTION_EDIT)
+        );
+
+        $restrictedErasor = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(\Espo\Core\Acl::class, $aclMock)
+                ->build()
+        );
+        $parentEraseBlocked = false;
+        try {
+            $restrictedErasor->erase(\Espo\Modules\Crm\Entities\Task::ENTITY_TYPE, $task->getId(), ['parent']);
+        } catch (Forbidden) {
+            $parentEraseBlocked = true;
+        }
+        $this->assertTrue(
+            $parentEraseBlocked,
+            'QA 05:15 LOW: DataPrivacy\\Erasor must reject LINK_PARENT erase when checkLink(..., ACTION_EDIT) is false.'
+        );
+        $reloadedTask = $em->getEntityById(\Espo\Modules\Crm\Entities\Task::ENTITY_TYPE, $task->getId());
+        $this->assertSame($account->getId(), $reloadedTask->get('parentId'));
+        $this->assertSame(\Espo\Modules\Crm\Entities\Account::ENTITY_TYPE, $reloadedTask->get('parentType'));
+
+        // Positive BC control: Admin Erasor CAN still erase editable LINK_PARENT Task.parent.
+        $adminUser = $this->createUser(['userName' => 'qa0515_parent_erase_admin', 'type' => User::TYPE_ADMIN]);
+        $adminUser = $em->getEntityById(User::ENTITY_TYPE, $adminUser->getId());
+        $adminErasor = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $adminUser)
+                ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($adminUser))
+                ->build()
+        );
+        $adminErasor->erase(\Espo\Modules\Crm\Entities\Task::ENTITY_TYPE, $task->getId(), ['parent']);
+        $erasedTask = $em->getEntityById(\Espo\Modules\Crm\Entities\Task::ENTITY_TYPE, $task->getId());
+        $this->assertNull($erasedTask->get('parentId'));
+        $this->assertNull($erasedTask->get('parentType'));
+    }
 }
