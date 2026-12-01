@@ -48,12 +48,13 @@ use Espo\Core\HttpClient;
 use RuntimeException;
 
 use const PATHINFO_EXTENSION;
+use const PATHINFO_FILENAME;
 use const PHP_URL_PATH;
 
 class UploadUrlService
 {
-
     private const int CHUNK_SIZE = 8 * 1024;
+    private const int MAX_NAME_LENGTH = 255;
 
     public function __construct(
         private AccessChecker $accessChecker,
@@ -120,32 +121,63 @@ class UploadUrlService
         }
 
         $attachment
+            ->setName($this->resolveNormalizedFileName($url, $type))
             ->setType($type)
             ->setContents($contents);
 
-        $checkAttachment = clone $attachment;
-        $path = (string) (parse_url($url, PHP_URL_PATH) ?? '');
-        $pathExt = pathinfo($path, PATHINFO_EXTENSION);
-
-        if ($pathExt !== '' && $this->mimeType->getMimeTypeByExtension($pathExt) === $type) {
-            $checkAttachment->setName(basename($path));
-        } else {
-            $resolvedExt = $this->findPrimaryExtensionForMimeType($type);
-
-            if ($resolvedExt !== null) {
-                $checkAttachment->setName('image.' . $resolvedExt);
-            }
-        }
-
         $checker = $this->injectableFactory->create(Checker::class);
-        $checker->checkTypeImage($checkAttachment);
-        $checker->checkType($checkAttachment);
+        $checker->checkTypeImage($attachment);
+        $checker->checkType($attachment);
 
         $this->getAttachmentRepository()->save($attachment);
 
         $attachment->clear(Attachment::FIELD_CONTENTS);
 
         return $attachment;
+    }
+
+    private function resolveNormalizedFileName(string $url, string $type): string
+    {
+        $path = (string) (parse_url($url, PHP_URL_PATH) ?? '');
+        $rawBase = basename($path);
+        $pathExt = strtolower(pathinfo($rawBase, PATHINFO_EXTENSION));
+
+        if ($pathExt !== '' && $this->mimeType->getMimeTypeByExtension($pathExt) === $type) {
+            $ext = $pathExt;
+            $stem = pathinfo($rawBase, PATHINFO_FILENAME);
+        } else {
+            $resolvedExt = $this->findPrimaryExtensionForMimeType($type);
+
+            if ($resolvedExt !== null) {
+                $ext = strtolower($resolvedExt);
+                $stem = $pathExt !== '' ?
+                    pathinfo($rawBase, PATHINFO_FILENAME) :
+                    $rawBase;
+            } else {
+                $ext = '';
+                $stem = $rawBase;
+            }
+        }
+
+        $sanitized = preg_replace('/[\x00-\x1F\x7F\/\\\\]+/', '', $stem);
+        $stem = trim($sanitized ?? '', " \t\n\r\0\x0B.");
+
+        if ($stem === '') {
+            $stem = 'image';
+        }
+
+        $suffix = $ext !== '' ? '.' . $ext : '';
+        $maxStemBytes = max(1, self::MAX_NAME_LENGTH - strlen($suffix));
+
+        if (strlen($stem) > $maxStemBytes) {
+            $stem = rtrim(mb_strcut($stem, 0, $maxStemBytes, 'UTF-8'), " .");
+
+            if ($stem === '') {
+                $stem = 'image';
+            }
+        }
+
+        return $stem . $suffix;
     }
 
     private function findPrimaryExtensionForMimeType(string $mimeType): ?string

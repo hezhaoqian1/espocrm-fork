@@ -51,6 +51,7 @@ use Espo\Tools\Attachment\FieldData;
 use Espo\Tools\Attachment\Service as AttachmentService;
 use Espo\Tools\Attachment\UploadService;
 use Espo\Tools\Attachment\UploadUrlService;
+use Espo\Tools\Pdf\Dompdf\ImageSourceProvider;
 use GuzzleHttp\Psr7\Utils as Psr7Utils;
 use Psr\Http\Message\ResponseInterface;
 use Throwable;
@@ -517,28 +518,59 @@ class AttachmentSecurityHardeningTest extends \tests\integration\Core\BaseTestCa
             }
             $this->assertTrue($acceptBlocked);
 
-            // 5e. Positive controls: query-string URL, extensionless URL, and CDN format-converted URL with uppercase Content-Type.
+            // 5e. Positive controls: query-string URL, extensionless URL, CDN format-converted URL (uppercase Content-Type),
+            //     and >255-char presigned CDN URL must persist clean normalized filenames so Service::copy() into
+            //     FieldType::IMAGE and Dompdf\ImageSourceProvider::get() both succeed (AUDIT-F4).
             $okQueryUrlAtt = $makeUrlService('image/png', $validPngBytes)->uploadImage(
                 'https://example.test/pic.png?w=400',
                 new FieldData('avatar', null, User::ENTITY_TYPE)
             );
             $filesToUnlink[] = $okQueryUrlAtt;
-            $this->assertSame('https://example.test/pic.png?w=400', $okQueryUrlAtt->getName());
+            $this->assertSame('pic.png', $okQueryUrlAtt->getName());
 
             $okExtlessUrlAtt = $makeUrlService('image/png', $validPngBytes)->uploadImage(
                 'https://example.test/avatar/42',
                 new FieldData('avatar', null, User::ENTITY_TYPE)
             );
             $filesToUnlink[] = $okExtlessUrlAtt;
-            $this->assertSame('https://example.test/avatar/42', $okExtlessUrlAtt->getName());
+            $this->assertSame('42.png', $okExtlessUrlAtt->getName());
 
             $okCdnUrlAtt = $makeUrlService('IMAGE/PNG; charset=binary', $validPngBytes)->uploadImage(
                 'https://cdn.example.test/photo.jpg?format=png',
                 new FieldData('avatar', null, User::ENTITY_TYPE)
             );
             $filesToUnlink[] = $okCdnUrlAtt;
-            $this->assertSame('https://cdn.example.test/photo.jpg?format=png', $okCdnUrlAtt->getName());
+            $this->assertSame('photo.png', $okCdnUrlAtt->getName());
             $this->assertSame('image/png', $okCdnUrlAtt->getType());
+
+            $longSignedUrl = 'https://cdn.example.test/assets/' . str_repeat('a', 260) . '.png?X-Amz-Signature=' . str_repeat('f', 64);
+            $okLongUrlAtt = $makeUrlService('image/png', $validPngBytes)->uploadImage(
+                $longSignedUrl,
+                new FieldData('avatar', null, User::ENTITY_TYPE)
+            );
+            $filesToUnlink[] = $okLongUrlAtt;
+            $this->assertLessThanOrEqual(255, strlen((string) $okLongUrlAtt->getName()));
+            $this->assertStringEndsWith('.png', (string) $okLongUrlAtt->getName());
+
+            // AUDIT-F4: Copying URL-uploaded images into FieldType::IMAGE and rendering them in Dompdf PDFs MUST succeed.
+            $copyService = $this->getInjectableFactory()->create(AttachmentService::class);
+            $imageSourceProvider = $this->getInjectableFactory()->create(ImageSourceProvider::class);
+
+            foreach ([$okQueryUrlAtt, $okExtlessUrlAtt, $okCdnUrlAtt, $okLongUrlAtt] as $uploadedImg) {
+                $copiedImg = $copyService->copy(
+                    $uploadedImg->getId(),
+                    new FieldData('avatar', null, User::ENTITY_TYPE)
+                );
+                $filesToUnlink[] = $copiedImg;
+                $this->assertSame('image/png', $copiedImg->getType());
+
+                $dataUri = $imageSourceProvider->get($uploadedImg->getId(), false);
+                $this->assertNotNull(
+                    $dataUri,
+                    'AUDIT-F4: Dompdf ImageSourceProvider::get() must not silently drop URL-uploaded image: ' . $uploadedImg->getName()
+                );
+                $this->assertStringStartsWith('data:image/png;base64,', $dataUri);
+            }
         } finally {
             foreach ($filesToUnlink as $att) {
                 try {
