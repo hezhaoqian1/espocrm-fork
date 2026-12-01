@@ -1228,4 +1228,160 @@ class ConverterTest extends TestCase
             'AUDIT-06: LAST_MONTH on 2024-03-31 must return leap February 1..29 without overflowing.'
         );
     }
+
+    public function testR14F5bArrayNoneOfIsEmptyAndNotLinkedWithCorrelateForeignAliasAndSnakeCaseTable(): void
+    {
+        $config = $this->createMock(Config::class);
+        $applicationConfig = $this->createMock(Config\ApplicationConfig::class);
+        $applicationConfig->method('getTimeZone')->willReturn('UTC');
+        $metadata = $this->createMock(Metadata::class);
+
+        $randomStringGenerator = $this->createMock(RandomStringGenerator::class);
+        $randomStringGenerator->method('generate')->willReturn('Rnd1');
+
+        $parentAccountRelDefs = $this->createMock(\Espo\ORM\Defs\RelationDefs::class);
+        $parentAccountRelDefs->method('getForeignEntityType')->willReturn('Account');
+        $parentAccountRelDefs->method('getType')->willReturn(Entity::BELONGS_TO);
+
+        $teamsRelDefs = $this->createMock(\Espo\ORM\Defs\RelationDefs::class);
+        $teamsRelDefs->method('getType')->willReturn(Entity::MANY_MANY);
+        $teamsRelDefs->method('getForeignMidKey')->willReturn('teamId');
+
+        $childrenRelDefs = $this->createMock(\Espo\ORM\Defs\RelationDefs::class);
+        $childrenRelDefs->method('getType')->willReturn(Entity::HAS_MANY);
+
+        $tagsAttrDefs = $this->createMock(\Espo\ORM\Defs\AttributeDefs::class);
+        $tagsAttrDefs->method('getType')->willReturn(Entity::JSON_ARRAY);
+
+        $entityDefs = $this->createMock(EntityDefs::class);
+        $entityDefs->method('hasRelation')->willReturn(true);
+        $entityDefs->method('getRelation')->willReturnMap([
+            ['parentAccount', $parentAccountRelDefs],
+            ['teams', $teamsRelDefs],
+            ['children', $childrenRelDefs],
+        ]);
+        $entityDefs->method('getAttribute')->willReturnMap([
+            ['tags', $tagsAttrDefs],
+        ]);
+
+        $ormDefs = $this->createMock(ORMDefs::class);
+        $ormDefs->method('getEntity')->with('DocumentFolder')->willReturn($entityDefs);
+
+        $itemConverter = new ItemGeneralConverter(
+            'DocumentFolder',
+            $this->user,
+            new DefaultDateTimeItemTransformer($config, $applicationConfig),
+            $this->scanner,
+            $this->itemConverterFactory,
+            $randomStringGenerator,
+            $ormDefs,
+            $config,
+            $metadata,
+            $applicationConfig,
+        );
+
+        // 1. Foreign arrayNoneOf must correlate against the LEFT JOIN alias ($arrayAlias.id), NOT account.id.
+        $qb1 = QueryBuilder::create()->from('DocumentFolder');
+        $whereNoneOf = $itemConverter->convert(
+            $qb1,
+            Item::fromRaw([
+                'type' => Type::ARRAY_NONE_OF,
+                'attribute' => 'parentAccount.tags',
+                'value' => ['vip'],
+            ])
+        );
+        $subNoneOf = $whereNoneOf->getRaw()['NOT']['EXISTS'];
+        $this->assertInstanceOf(Select::class, $subNoneOf);
+        $this->assertSame(
+            'parentAccountArrayFilterRnd1.id',
+            $subNoneOf->getRaw()['whereClause']['entityId:'] ?? null,
+            'R14-F5B: Foreign arrayNoneOf must correlate against joined alias parentAccountArrayFilterRnd1.id.'
+        );
+
+        // 2. Foreign arrayIsEmpty must correlate against the LEFT JOIN alias ($arrayAlias.id), NOT account.id.
+        $qb2 = QueryBuilder::create()->from('DocumentFolder');
+        $whereIsEmpty = $itemConverter->convert(
+            $qb2,
+            Item::fromRaw([
+                'type' => Type::ARRAY_IS_EMPTY,
+                'attribute' => 'parentAccount.tags',
+            ])
+        );
+        $subIsEmpty = $whereIsEmpty->getRaw()['NOT']['EXISTS'];
+        $this->assertInstanceOf(Select::class, $subIsEmpty);
+        $this->assertSame(
+            'parentAccountArrayFilterRnd1.id',
+            $subIsEmpty->getRaw()['whereClause']['entityId:'] ?? null,
+            'R14-F5B: Foreign arrayIsEmpty must correlate against joined alias parentAccountArrayFilterRnd1.id.'
+        );
+
+        // 3. Direct arrayNoneOf / arrayIsEmpty on multi-word DocumentFolder must use snake_case table name document_folder.id.
+        $qb3 = QueryBuilder::create()->from('DocumentFolder');
+        $whereDirectNoneOf = $itemConverter->convert(
+            $qb3,
+            Item::fromRaw([
+                'type' => Type::ARRAY_NONE_OF,
+                'attribute' => 'tags',
+                'value' => ['vip'],
+            ])
+        );
+        $subDirectNoneOf = $whereDirectNoneOf->getRaw()['NOT']['EXISTS'];
+        $this->assertInstanceOf(Select::class, $subDirectNoneOf);
+        $this->assertSame(
+            'document_folder.id',
+            $subDirectNoneOf->getRaw()['whereClause']['entityId:'] ?? null,
+            'R14-F5B: Direct arrayNoneOf on multi-word entity must correlate against snake_case document_folder.id.'
+        );
+
+        // 4. Custom fromAlias must be respected for direct arrayIsEmpty and notLinkedWith.
+        $qb4 = QueryBuilder::create()->from('DocumentFolder', 'df');
+        $whereAliasIsEmpty = $itemConverter->convert(
+            $qb4,
+            Item::fromRaw([
+                'type' => Type::ARRAY_IS_EMPTY,
+                'attribute' => 'tags',
+            ])
+        );
+        $subAliasIsEmpty = $whereAliasIsEmpty->getRaw()['NOT']['EXISTS'];
+        $this->assertInstanceOf(Select::class, $subAliasIsEmpty);
+        $this->assertSame(
+            'df.id',
+            $subAliasIsEmpty->getRaw()['whereClause']['entityId:'] ?? null,
+            'R14-F5B: Direct arrayIsEmpty must respect custom fromAlias.'
+        );
+
+        $qb5 = QueryBuilder::create()->from('DocumentFolder');
+        $whereNotLinkedMany = $itemConverter->convert(
+            $qb5,
+            Item::fromRaw([
+                'type' => Type::IS_NOT_LINKED_WITH,
+                'attribute' => 'teams',
+                'value' => ['team-1'],
+            ])
+        );
+        $subNotLinkedMany = $whereNotLinkedMany->getRaw()['NOT']['EXISTS'];
+        $this->assertInstanceOf(Select::class, $subNotLinkedMany);
+        $this->assertStringContainsString(
+            'document_folder.id',
+            json_encode($subNotLinkedMany->getRaw()['whereClause'] ?? [], JSON_THROW_ON_ERROR),
+            'R14-F5B: notLinkedWith MANY_MANY on multi-word entity must correlate against document_folder.id.'
+        );
+
+        $qb6 = QueryBuilder::create()->from('DocumentFolder');
+        $whereNotLinkedHasMany = $itemConverter->convert(
+            $qb6,
+            Item::fromRaw([
+                'type' => Type::IS_NOT_LINKED_WITH,
+                'attribute' => 'children',
+                'value' => ['child-1'],
+            ])
+        );
+        $subNotLinkedHasMany = $whereNotLinkedHasMany->getRaw()['NOT']['EXISTS'];
+        $this->assertInstanceOf(Select::class, $subNotLinkedHasMany);
+        $this->assertStringContainsString(
+            'document_folder.id',
+            json_encode($subNotLinkedHasMany->getRaw()['whereClause'] ?? [], JSON_THROW_ON_ERROR),
+            'R14-F5B: notLinkedWith HAS_MANY on multi-word entity must correlate against document_folder.id.'
+        );
+    }
 }

@@ -822,4 +822,111 @@ class CheckerTest extends TestCase
         }
         $this->assertTrue($wsBlankExprBlocked, "R12 R3: Type::EXPRESSION ' :' must throw BadRequest.");
     }
+
+    public function testR14F1bIsUserFromTeamsEnforcesUserAndTeamScopesAndRejectsNonUserLinks(): void
+    {
+        $params = $this->createMock(Params::class);
+        $params->method('forbidComplexExpressions')->willReturn(true);
+        $params->method('applyPermissionCheck')->willReturn(true);
+
+        $this->entity
+            ->method('hasRelation')
+            ->willReturnCallback(static fn (string $rel): bool => in_array($rel, ['assignedUser', 'account'], true));
+
+        $this->entityHelper
+            ->method('getRelationEntityType')
+            ->willReturnMap([
+                [$this->entity, 'assignedUser', 'User'],
+                [$this->entity, 'account', 'Account'],
+            ]);
+
+        $team = $this->createMock(Entity::class);
+
+        $this->entityManager
+            ->method('getEntityById')
+            ->willReturnMap([
+                ['Team', 'team-1', $team],
+            ]);
+
+        $this->acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $this->acl->method('checkEntityRead')->with($team)->willReturn(true);
+
+        $allowedScopes = ['Team' => true, 'User' => false, 'Account' => true];
+        $this->acl->method('checkScope')->willReturnCallback(
+            static function (string $scope) use (&$allowedScopes): bool {
+                return $allowedScopes[$scope] ?? false;
+            }
+        );
+
+        // 1. User scope denied, Team scope allowed => MUST throw Forbidden.
+        $blockedUserDenied = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'isUserFromTeams',
+                    'attribute' => 'assignedUser',
+                    'value' => ['team-1'],
+                ]),
+                $params
+            );
+        } catch (Forbidden) {
+            $blockedUserDenied = true;
+        }
+        $this->assertTrue(
+            $blockedUserDenied,
+            'R14-F1B: isUserFromTeams must deny access when User scope is forbidden.'
+        );
+
+        // 2. Non-User link (Account) with both Account & Team allowed => MUST throw Forbidden.
+        $blockedNonUserLink = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'isUserFromTeams',
+                    'attribute' => 'account',
+                    'value' => ['team-1'],
+                ]),
+                $params
+            );
+        } catch (Forbidden) {
+            $blockedNonUserLink = true;
+        }
+        $this->assertTrue(
+            $blockedNonUserLink,
+            'R14-F1B: isUserFromTeams must reject links whose foreign entity type is not User.'
+        );
+
+        // 3. User scope allowed, Team scope denied => MUST throw Forbidden.
+        $allowedScopes['User'] = true;
+        $allowedScopes['Team'] = false;
+        $blockedTeamDenied = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'isUserFromTeams',
+                    'attribute' => 'assignedUser',
+                    'value' => ['team-1'],
+                ]),
+                $params
+            );
+        } catch (Forbidden) {
+            $blockedTeamDenied = true;
+        }
+        $this->assertTrue(
+            $blockedTeamDenied,
+            'R14-F1B: isUserFromTeams must deny access when Team scope is forbidden.'
+        );
+
+        // 4. Positive BC control: both User and Team scopes allowed + Team readable => PASSES.
+        $allowedScopes['Team'] = true;
+        $this->checker->check(
+            Item::fromRaw([
+                'type' => 'isUserFromTeams',
+                'attribute' => 'assignedUser',
+                'value' => ['team-1'],
+            ]),
+            $params
+        );
+    }
 }

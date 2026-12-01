@@ -38,6 +38,7 @@ use Espo\Core\Select\Helpers\RandomStringGenerator;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Metadata;
+use Espo\Core\Utils\Util;
 use Espo\Entities\ArrayValue;
 use Espo\Entities\User;
 use Espo\ORM\Defs as ORMDefs;
@@ -45,6 +46,7 @@ use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Join;
 use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\Part\WhereItem as WhereClauseItem;
@@ -155,7 +157,7 @@ class ItemGeneralConverter implements ItemConverter
         }
 
         if ($type === Type::IS_NOT_LINKED_WITH) {
-            return WhereClause::fromRaw($this->processNotLinkedWith($attribute, $value));
+            return WhereClause::fromRaw($this->processNotLinkedWith($queryBuilder, $attribute, $value));
         }
 
         if ($type === Type::IS_LINKED_WITH_ALL) {
@@ -558,6 +560,8 @@ class ItemGeneralConverter implements ItemConverter
                 throw new BadRequest("Bad where item 'array'. No value.");
             }
 
+            $correlatedId = $isForeign ? $idPart : $this->getOuterEntityIdColumn($queryBuilder);
+
             return Cond::not(
                 Cond::exists(
                     SelectBuilder::create()
@@ -567,7 +571,7 @@ class ItemGeneralConverter implements ItemConverter
                             'entityType' => $arrayEntityType,
                             'attribute' => $arrayAttribute,
                             'value' => $value,
-                            'entityId:' => lcfirst($arrayEntityType) . '.id'
+                            'entityId:' => $correlatedId,
                         ])
                         ->build()
                 )
@@ -575,6 +579,8 @@ class ItemGeneralConverter implements ItemConverter
         }
 
         if ($type === Type::ARRAY_IS_EMPTY) {
+            $correlatedId = $isForeign ? $idPart : $this->getOuterEntityIdColumn($queryBuilder);
+
             return Cond::not(
                 Cond::exists(
                     SelectBuilder::create()
@@ -583,7 +589,7 @@ class ItemGeneralConverter implements ItemConverter
                         ->where([
                             'entityType' => $arrayEntityType,
                             'attribute' => $arrayAttribute,
-                            'entityId:' => lcfirst($arrayEntityType) . '.id'
+                            'entityId:' => $correlatedId,
                         ])
                         ->build()
                 )
@@ -1546,7 +1552,7 @@ class ItemGeneralConverter implements ItemConverter
      * @return array<string|int, mixed>
      * @throws BadRequest
      */
-    private function processNotLinkedWith(string $attribute, $value): array
+    private function processNotLinkedWith(SelectBuilder $queryBuilder, string $attribute, $value): array
     {
         $link = $attribute;
 
@@ -1569,6 +1575,7 @@ class ItemGeneralConverter implements ItemConverter
         }
 
         $relationType = $defs->getType();
+        $outerEntityIdColumn = $this->getOuterEntityIdColumn($queryBuilder);
 
         if ($relationType == Entity::MANY_MANY) {
             $key = $defs->getForeignMidKey();
@@ -1586,7 +1593,7 @@ class ItemGeneralConverter implements ItemConverter
                         ->where(
                             Cond::equal(
                                 Cond::column('sq.id'),
-                                Cond::column(lcfirst($this->entityType) . '.id')
+                                Expression::create($outerEntityIdColumn)
                             )
                         )
                         ->build()
@@ -1605,7 +1612,7 @@ class ItemGeneralConverter implements ItemConverter
                         ->from($this->entityType, 'sq')
                         ->join($link, $alias)
                         ->where(["$alias.id" => $value])
-                        ->where(['sq.id:' => lcfirst($this->entityType) . '.id'])
+                        ->where(['sq.id:' => $outerEntityIdColumn])
                         ->build()
                 )
             )->getRaw();
@@ -1720,5 +1727,16 @@ class ItemGeneralConverter implements ItemConverter
         } catch (Exception $e) {
             throw new BadRequest($e->getMessage());
         }
+    }
+
+    private function getOuterEntityIdColumn(SelectBuilder $queryBuilder): string
+    {
+        $fromAlias = $queryBuilder->build()->getFromAlias();
+
+        if ($fromAlias !== null && $fromAlias !== '') {
+            return $fromAlias . '.' . Attribute::ID;
+        }
+
+        return Util::toUnderScore($this->entityType) . '.' . Attribute::ID;
     }
 }

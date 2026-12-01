@@ -38,6 +38,7 @@ use Espo\Core\Select\Helpers\EntityHelper;
 use Espo\Core\Select\Where\Item\Type;
 use Espo\Core\Utils\Metadata;
 use Espo\Entities\Team;
+use Espo\Entities\User;
 use Espo\ORM\QueryComposer\Util;
 use Espo\ORM\QueryComposer\Util as QueryUtil;
 use Espo\ORM\EntityManager;
@@ -436,14 +437,24 @@ class Checker implements MetadataAware
             throw new Forbidden("Bad relation '$link' in where, no foreign entity type.");
         }
 
+        $linkForeignEntityType = $foreignEntityType;
+
         if ($type === self::TYPE_IS_USER_FROM_TEAMS) {
+            if ($linkForeignEntityType !== User::ENTITY_TYPE) {
+                throw new Forbidden("Bad relation '$link' in where.");
+            }
+
             $foreignEntityType = Team::ENTITY_TYPE;
         }
 
         if ($aclCheck) {
             if (
                 in_array($link, $this->acl->getScopeForbiddenFieldList($entityType)) ||
-                !$this->acl->checkScope($foreignEntityType) ||
+                !$this->acl->checkScope($linkForeignEntityType) ||
+                (
+                    $foreignEntityType !== $linkForeignEntityType &&
+                    !$this->acl->checkScope($foreignEntityType)
+                ) ||
                 in_array($link, $this->acl->getScopeForbiddenLinkList($entityType))
             ) {
                 throw new Forbidden("Forbidden link '$link' in where.");

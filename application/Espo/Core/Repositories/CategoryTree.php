@@ -32,7 +32,9 @@ namespace Espo\Core\Repositories;
 use Espo\ORM\Entity;
 use Espo\ORM\Mapper\BaseMapper;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Query\Part\Selection;
 
 /**
  * @template TEntity of Entity
@@ -145,10 +147,15 @@ class CategoryTree extends Database
 
         if ($entity->isNew()) {
             if ($parentId) {
+                $idExpression = Expression::value($entity->getId());
+
                 $subSelect1 = $em->getQueryBuilder()
                     ->select()
                     ->from($pathEntityType)
-                    ->select(['ascendorId', "'" . $entity->getId() . "'"])
+                    ->select([
+                        self::PATH_ATTR_ASCENDOR_ID,
+                        Selection::create($idExpression, self::PATH_ATTR_DESCENDOR_ID),
+                    ])
                     ->where([
                         'descendorId' => $parentId,
                     ])
@@ -156,7 +163,10 @@ class CategoryTree extends Database
 
                 $subSelect2 = $em->getQueryBuilder()
                     ->select()
-                    ->select(["'" . $entity->getId() . "'", "'" . $entity->getId() . "'"])
+                    ->select([
+                        Selection::create($idExpression, self::PATH_ATTR_ASCENDOR_ID),
+                        Selection::create($idExpression, self::PATH_ATTR_DESCENDOR_ID),
+                    ])
                     ->build();
 
                 $select = $em->getQueryBuilder()

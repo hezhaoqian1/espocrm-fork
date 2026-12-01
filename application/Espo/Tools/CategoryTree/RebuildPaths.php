@@ -33,6 +33,8 @@ use Espo\Core\Exceptions\Error;
 use Espo\ORM\Entity;
 use Espo\Core\Repositories\CategoryTree;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Selection;
 
 /**
  * Rebuild category tree paths.
@@ -97,7 +99,10 @@ class RebuildPaths
                 ->getQueryBuilder()
                 ->select()
                 ->from($pathEntityType)
-                ->select(['ascendorId', "'" . $entity->getId() . "'"])
+                ->select([
+                    'ascendorId',
+                    Selection::create(Expression::value($entity->getId()), 'descendorId'),
+                ])
                 ->where([
                     'descendorId' => $parentId,
                 ])
