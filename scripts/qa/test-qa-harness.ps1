@@ -1849,6 +1849,20 @@ echo json_encode([
     'latin1' => $run(['cs' => 'latin1', 'col' => 'latin1_swedish_ci']),
     'nonUtc' => $run(['tz' => '+08:00', 'tz_diff' => '08:00:00', 'tz_offset_sec' => 28800]),
     'nonUtcEmptyOffset' => $run(['tz' => '+08:00', 'tz_diff' => '08:00:00', 'tz_offset_sec' => '']),
+    'dstLondonZeroOffset' => $run(['tz' => 'Europe/London', 'sys_tz' => 'GMT', 'tz_diff' => '00:00:00', 'tz_offset_sec' => 0]),
+    'dstSystemGmtZeroOffset' => $run(['tz' => 'SYSTEM', 'sys_tz' => 'GMT Standard Time', 'tz_diff' => '00:00:00', 'tz_offset_sec' => 0]),
+    'systemEmptyZeroOffset' => $run(['tz' => 'SYSTEM', 'sys_tz' => '', 'tz_diff' => '00:00:00', 'tz_offset_sec' => 0]),
+    'utcNonZeroOffset' => $run(['tz' => 'UTC', 'sys_tz' => 'UTC', 'tz_diff' => '01:00:00', 'tz_offset_sec' => 3600]),
+    'utcZeroOffBadDiff' => $run(['tz' => 'UTC', 'sys_tz' => 'UTC', 'tz_diff' => '01:00:00', 'tz_offset_sec' => 0]),
+    'utcBadOffZeroDiff' => $run(['tz' => 'UTC', 'sys_tz' => 'UTC', 'tz_diff' => '00:00:00', 'tz_offset_sec' => 3600]),
+    'utcMissingOffAndDiff' => $run(['tz' => 'UTC', 'sys_tz' => 'UTC', 'tz_diff' => '', 'tz_offset_sec' => '']),
+    'utcMalformedOffStr' => $run(['tz' => 'UTC', 'sys_tz' => 'UTC', 'tz_diff' => '00:00:00', 'tz_offset_sec' => 'abc']),
+    'utcFractionalOffStr' => $run(['tz' => 'UTC', 'sys_tz' => 'UTC', 'tz_diff' => '', 'tz_offset_sec' => '0.5']),
+    'utcFractionalOffFloat' => $run(['tz' => 'UTC', 'sys_tz' => 'UTC', 'tz_diff' => '', 'tz_offset_sec' => 0.5]),
+    'utcStringZeroOff' => $run(['tz' => 'UTC', 'sys_tz' => 'UTC', 'tz_diff' => '00:00:00', 'tz_offset_sec' => '0']),
+    'systemUtcZeroOffset' => $run(['tz' => 'SYSTEM', 'sys_tz' => 'UTC', 'tz_diff' => '00:00:00', 'tz_offset_sec' => 0]),
+    'plusZeroHostCst' => $run(['tz' => '+00:00', 'sys_tz' => 'China Standard Time', 'tz_diff' => '00:00:00', 'tz_offset_sec' => 0]),
+    'etcUtcZeroOffset' => $run(['tz' => 'Etc/UTC', 'sys_tz' => 'CST', 'tz_diff' => '00:00:00', 'tz_offset_sec' => 0]),
     'smallPkt' => $run(['max_packet' => 4194304]),
     'noInno' => $run(['innoDbSupport' => 'NO']),
     'ansiQuotes' => $run(['sql_mode' => 'STRICT_TRANS_TABLES,ANSI_QUOTES']),
@@ -1927,7 +1941,21 @@ echo json_encode([
                     $oldMysqlFail = (& $getMapVal $dbRes19.oldMysql 'Live Database Version') -eq 'FAIL'
                     $latin1Fail = (& $getMapVal $dbRes19.latin1 'Live Database Charset') -eq 'FAIL'
                     $nonUtcFail = (& $getMapVal $dbRes19.nonUtc 'Live Database Timezone') -eq 'FAIL' `
-                        -and (& $getMapVal $dbRes19.nonUtcEmptyOffset 'Live Database Timezone') -eq 'FAIL'
+                        -and (& $getMapVal $dbRes19.nonUtcEmptyOffset 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.dstLondonZeroOffset 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.dstSystemGmtZeroOffset 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.systemEmptyZeroOffset 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.utcNonZeroOffset 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.utcZeroOffBadDiff 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.utcBadOffZeroDiff 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.utcMissingOffAndDiff 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.utcMalformedOffStr 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.utcFractionalOffStr 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.utcFractionalOffFloat 'Live Database Timezone') -eq 'FAIL' `
+                        -and (& $getMapVal $dbRes19.utcStringZeroOff 'Live Database Timezone') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.systemUtcZeroOffset 'Live Database Timezone') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.plusZeroHostCst 'Live Database Timezone') -eq 'PASS' `
+                        -and (& $getMapVal $dbRes19.etcUtcZeroOffset 'Live Database Timezone') -eq 'PASS'
                     $smallPktFail = (& $getMapVal $dbRes19.smallPkt 'Live Database Max Allowed Packet') -eq 'FAIL'
                     $noInnoFail = (& $getMapVal $dbRes19.noInno 'Live Database InnoDB Engine') -eq 'FAIL'
                     $sqlModeOk = ((& $getMapVal $dbRes19.ansiQuotes 'Live Database SQL Mode') -eq 'FAIL') `
@@ -2714,6 +2742,27 @@ try {
         $vGoodMysql2Part = Test-QaDbRequirementsValues -VersionRaw '8.0' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'YES'
         $vOldVer = Test-QaDbRequirementsValues -VersionRaw '10.5.9-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
         $vNonUtc = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+08:00' -OffsetSeconds 28800 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+        $hasSysTzParam = $valCmd.Parameters.ContainsKey('SystemTimeZone')
+        $vDstTzOk = $false
+        if ($hasSysTzParam) {
+            $vLondonZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'Europe/London' -SystemTimeZone 'GMT' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+            $vSysGmtZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'SYSTEM' -SystemTimeZone 'GMT Standard Time' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+            $vSysEmptyZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'SYSTEM' -SystemTimeZone '' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+            $vUtcBadOff = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'UTC' -SystemTimeZone 'UTC' -OffsetSeconds 3600 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+            $vSysUtcZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'SYSTEM' -SystemTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+            $vPlusZeroCst = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -SystemTimeZone 'China Standard Time' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+            $vEtcUtcZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'Etc/UTC' -SystemTimeZone 'CST' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+            $hasUtcHelper = $null -ne (Get-Command -Name 'Test-QaDbUtcTimeZone' -ErrorAction SilentlyContinue)
+            $utcHelperOk = $hasUtcHelper `
+                -and (Test-QaDbUtcTimeZone -SessionTimeZone 'Z' -SystemTimeZone 'CST' -OffsetSeconds 0) `
+                -and (Test-QaDbUtcTimeZone -SessionTimeZone 'SYSTEM' -SystemTimeZone '+00:00' -OffsetSeconds 0) `
+                -and (Test-QaDbUtcTimeZone -SessionTimeZone 'SYSTEM' -SystemTimeZone 'Etc/UTC' -OffsetSeconds 0) `
+                -and (Test-QaDbUtcTimeZone -SessionTimeZone 'SYSTEM' -SystemTimeZone 'Z' -OffsetSeconds 0) `
+                -and (-not (Test-QaDbUtcTimeZone -SessionTimeZone 'SYSTEM' -SystemTimeZone 'GMT' -OffsetSeconds 0)) `
+                -and (-not (Test-QaDbUtcTimeZone -SessionTimeZone 'Europe/London' -SystemTimeZone 'GMT' -OffsetSeconds 0)) `
+                -and (-not (Test-QaDbUtcTimeZone -SessionTimeZone 'UTC' -SystemTimeZone 'UTC' -OffsetSeconds 1))
+            $vDstTzOk = (-not $vLondonZero.Ok) -and (-not $vSysGmtZero.Ok) -and (-not $vSysEmptyZero.Ok) -and (-not $vUtcBadOff.Ok) -and $vSysUtcZero.Ok -and $vPlusZeroCst.Ok -and $vEtcUtcZero.Ok -and $utcHelperOk
+        }
         $vLatin1 = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'latin1' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
         $vSmallPkt = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 4194304 -InnoDbSupport 'DEFAULT'
         $vNoInno = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'NO'
@@ -2735,8 +2784,8 @@ try {
             }
         }
 
-        $valOk = $vGoodMaria.Ok -and $vGoodMaria2Part.Ok -and $vGoodMysql.Ok -and $vGoodMysql2Part.Ok -and (-not $vOldVer.Ok) -and (-not $vNonUtc.Ok) -and (-not $vLatin1.Ok) -and (-not $vSmallPkt.Ok) -and (-not $vNoInno.Ok) -and $sqlModeGrantOk -and $customReqSchemasOk
-        $valDetail = "maria=$($vGoodMaria.Ok), maria2Part=$($vGoodMaria2Part.Ok), mysql=$($vGoodMysql.Ok), mysql2Part=$($vGoodMysql2Part.Ok), oldVerFail=$(-not $vOldVer.Ok), nonUtcFail=$(-not $vNonUtc.Ok), latin1Fail=$(-not $vLatin1.Ok), smallPktFail=$(-not $vSmallPkt.Ok), noInnoFail=$(-not $vNoInno.Ok), sqlModeGrant=$sqlModeGrantOk, customReqSchemas=$customReqSchemasOk"
+        $valOk = $vGoodMaria.Ok -and $vGoodMaria2Part.Ok -and $vGoodMysql.Ok -and $vGoodMysql2Part.Ok -and (-not $vOldVer.Ok) -and (-not $vNonUtc.Ok) -and $vDstTzOk -and (-not $vLatin1.Ok) -and (-not $vSmallPkt.Ok) -and (-not $vNoInno.Ok) -and $sqlModeGrantOk -and $customReqSchemasOk
+        $valDetail = "maria=$($vGoodMaria.Ok), maria2Part=$($vGoodMaria2Part.Ok), mysql=$($vGoodMysql.Ok), mysql2Part=$($vGoodMysql2Part.Ok), oldVerFail=$(-not $vOldVer.Ok), nonUtcFail=$(-not $vNonUtc.Ok), dstTzStrict=$vDstTzOk(hasSysTzParam=$hasSysTzParam), latin1Fail=$(-not $vLatin1.Ok), smallPktFail=$(-not $vSmallPkt.Ok), noInnoFail=$(-not $vNoInno.Ok), sqlModeGrant=$sqlModeGrantOk, customReqSchemas=$customReqSchemasOk"
     }
     if ($hasGrantFn) {
         $grantCmd = Get-Command -Name 'Test-QaDbCreateDropGrants' -ErrorAction Stop
@@ -2782,12 +2831,26 @@ try {
         $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -eq 'RequiredDbNames'
     }, $true)).Count -ge 1)
 
-    $ok = $hasReqFn -and $assertHasReqSchemasParam -and $hasValFn -and $hasGrantFn -and $valOk -and $grantOk -and ($missingReqCallers.Count -eq 0) -and ($missingTargetSchemaCallers.Count -eq 0) -and $rrForwardsReqDbNames
+    $commonAst24 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'common.ps1')
+    $utcFnAst24 = @($commonAst24.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-QaDbUtcTimeZone'
+    }, $true) | Select-Object -First 1)
+    $reqFnAst24 = @($commonAst24.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-QaDbRequirements'
+    }, $true) | Select-Object -First 1)
+    $queriesSysTz24 = ($utcFnAst24.Count -eq 1) -and ($utcFnAst24[0].Extent.Text -match '@@system_time_zone') `
+        -and ($utcFnAst24[0].Extent.Text -notmatch '-or\s*\(\s*\$parsedOffset\s*-and\s*\$offsetSec\s*-eq\s*0\s*\)') `
+        -and ($reqFnAst24.Count -eq 1) -and ($reqFnAst24[0].Extent.Text -match '@@system_time_zone') `
+        -and ($reqFnAst24[0].Extent.Text -notmatch '\[void\]\[int\]::TryParse')
+
+    $ok = $hasReqFn -and $assertHasReqSchemasParam -and $hasValFn -and $hasGrantFn -and $valOk -and $grantOk -and $queriesSysTz24 -and ($missingReqCallers.Count -eq 0) -and ($missingTargetSchemaCallers.Count -eq 0) -and $rrForwardsReqDbNames
     Add-HarnessTestResult `
         -Id 'T24-W9-5' `
-        -Name 'Assert-QaDbRequirements (incl. sql_mode & target-schema CREATE/DROP grants) enforced across all 5 MariaDB scripts' `
+        -Name 'Assert-QaDbRequirements (incl. strict non-DST UTC, sql_mode & target-schema CREATE/DROP grants) enforced across all 5 MariaDB scripts' `
         -Passed $ok `
-        -Detail "$valDetail, grantHelper=$grantOk, assertHasParam=$assertHasReqSchemasParam, rrReqDbNames=$rrForwardsReqDbNames; missingCallers=[$($missingReqCallers -join ', ')]; missingRequiredSchemas=[$($missingTargetSchemaCallers -join ', ')]"
+        -Detail "$valDetail, grantHelper=$grantOk, queriesSysTz=$queriesSysTz24, assertHasParam=$assertHasReqSchemasParam, rrReqDbNames=$rrForwardsReqDbNames; missingCallers=[$($missingReqCallers -join ', ')]; missingRequiredSchemas=[$($missingTargetSchemaCallers -join ', ')]"
 }
 catch {
     Add-HarnessTestResult -Id 'T24-W9-5' -Name 'Assert-QaDbRequirements enforced on -UseExistingDb across all 5 MariaDB scripts' -Passed $false -Detail $_.Exception.Message

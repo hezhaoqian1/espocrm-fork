@@ -250,9 +250,25 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
     $globalTz = (string) ($probe['global_tz'] ?? '');
     $sysTz = (string) ($probe['sys_tz'] ?? '');
     $tzDiff = (string) ($probe['tz_diff'] ?? '');
-    $tzOffsetSec = array_key_exists('tz_offset_sec', $probe) && is_numeric($probe['tz_offset_sec'])
-        ? (int) $probe['tz_offset_sec']
-        : null;
+    $tzOffsetSec = null;
+    $tzOffsetInvalid = false;
+    if (array_key_exists('tz_offset_sec', $probe)) {
+        $rawOffset = $probe['tz_offset_sec'];
+        if (is_int($rawOffset)) {
+            $tzOffsetSec = $rawOffset;
+        } elseif (is_string($rawOffset)) {
+            $trimmedOffset = trim($rawOffset);
+            if ($trimmedOffset !== '') {
+                if (preg_match('/^[+-]?\d+$/', $trimmedOffset) === 1) {
+                    $tzOffsetSec = (int) $trimmedOffset;
+                } else {
+                    $tzOffsetInvalid = true;
+                }
+            }
+        } elseif ($rawOffset !== null) {
+            $tzOffsetInvalid = true;
+        }
+    }
     $cs = (string) ($probe['cs'] ?? '');
     $col = (string) ($probe['col'] ?? '');
     $maxPacketBytes = array_key_exists('max_packet', $probe) && is_numeric($probe['max_packet'])
@@ -305,10 +321,18 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
     $engine = $isMariaDb ? 'MariaDB' : 'MySQL';
     $verOk = version_compare($verNumNormalized, $minVer, '>=');
 
+    $fixedUtcZones = ['UTC', '+00:00', 'ETC/UTC', 'Z'];
     $tzUpper = strtoupper(trim($tz));
-    $tzIsUtc = in_array($tzUpper, ['UTC', '+00:00'], true)
-        || (preg_match('/^00:00:00(?:\.0+)?$/', trim($tzDiff)) === 1)
-        || ($tzOffsetSec !== null && $tzOffsetSec === 0);
+    $sysTzUpper = strtoupper(trim($sysTz));
+    $zoneIsFixedUtc = in_array($tzUpper, $fixedUtcZones, true)
+        || ($tzUpper === 'SYSTEM' && in_array($sysTzUpper, $fixedUtcZones, true));
+    $diffTrim = trim($tzDiff);
+    $diffIsZero = preg_match('/^-?00:00:00(?:\.0+)?$/', $diffTrim) === 1;
+    $offsetIsZero = !$tzOffsetInvalid
+        && ($tzOffsetSec !== null
+            ? ($tzOffsetSec === 0 && ($diffTrim === '' || $diffIsZero))
+            : $diffIsZero);
+    $tzIsUtc = $zoneIsFixedUtc && $offsetIsZero;
 
     $minMaxPacketBytes = 16 * 1024 * 1024;
     $maxPacketOk = $maxPacketBytes >= $minMaxPacketBytes;
@@ -359,7 +383,7 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
             'category' => 'database',
             'status' => $tzIsUtc ? 'PASS' : 'FAIL',
             'value' => "tz={$tz}, global={$globalTz}, sys={$sysTz}, diff={$tzDiff}",
-            'required' => 'UTC (+00:00 / offset 00:00:00)',
+            'required' => 'Fixed non-DST UTC (+00:00 / UTC / Etc/UTC / Z, or SYSTEM with UTC host; offset 00:00:00)',
             'remediation' => $tzIsUtc
                 ? ''
                 : 'Start MariaDB/MySQL with --default-time-zone=+00:00 (or SET GLOBAL time_zone = \'+00:00\'), or omit -UseExistingDb so QA scripts manage an isolated UTC MariaDB instance.',

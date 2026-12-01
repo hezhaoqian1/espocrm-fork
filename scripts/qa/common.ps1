@@ -689,6 +689,22 @@ function Reset-QaDatabase {
     Invoke-QaSql -Toolchain $Toolchain -Sql $sql -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw | Out-Null
 }
 
+function Test-QaDbUtcTimeZone {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$SessionTimeZone,
+        [AllowEmptyString()][string]$SystemTimeZone = '',
+        [Parameter(Mandatory = $true)][int]$OffsetSeconds
+    )
+
+    $fixedUtcZones = @('UTC', '+00:00', 'Etc/UTC', 'Z')
+    $tzTrim = $SessionTimeZone.Trim()
+    $sysTzTrim = $SystemTimeZone.Trim()
+    $zoneIsFixedUtc = ($tzTrim -iin $fixedUtcZones) `
+        -or (($tzTrim -ieq 'SYSTEM') -and ($sysTzTrim -iin $fixedUtcZones))
+
+    return ($zoneIsFixedUtc -and ($OffsetSeconds -eq 0))
+}
+
 function Assert-QaDbUtcTimeZone {
     param(
         [Parameter(Mandatory = $true)]$Toolchain,
@@ -700,7 +716,7 @@ function Assert-QaDbUtcTimeZone {
 
     $rows = @(Invoke-QaSql `
         -Toolchain $Toolchain `
-        -Sql 'SELECT @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW());' `
+        -Sql 'SELECT @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()), @@system_time_zone;' `
         -DbHost $DbHost `
         -DbPort $DbPort `
         -DbUser $DbUser `
@@ -712,13 +728,14 @@ function Assert-QaDbUtcTimeZone {
         throw "Failed to query database time_zone on ${DbHost}:${DbPort} (empty result)."
     }
 
-    $parts = $firstLine.Trim() -split "`t"
-    if ($parts.Count -lt 2) {
+    $parts = $firstLine.TrimEnd("`r", "`n") -split "`t"
+    if ($parts.Count -lt 3) {
         throw "Unexpected database time_zone query output on ${DbHost}:${DbPort}: '$firstLine'"
     }
 
     $sessionTz = $parts[0].Trim()
     $offsetRaw = $parts[1].Trim()
+    $systemTz = $parts[2].Trim()
     $offsetSec = 0
     $parsedOffset = [int]::TryParse(
         $offsetRaw,
@@ -727,14 +744,15 @@ function Assert-QaDbUtcTimeZone {
         [ref]$offsetSec
     )
 
-    $isUtc = ($sessionTz -iin @('UTC', '+00:00')) -or ($parsedOffset -and $offsetSec -eq 0)
+    $isUtc = $parsedOffset -and (Test-QaDbUtcTimeZone -SessionTimeZone $sessionTz -SystemTimeZone $systemTz -OffsetSeconds $offsetSec)
     if (-not $isUtc) {
-        throw "Database on ${DbHost}:${DbPort} is NOT running in UTC (@@session.time_zone='$sessionTz', offsetSeconds='$offsetRaw'). Start MariaDB/MySQL with --default-time-zone=+00:00 (or SET GLOBAL time_zone = '+00:00'), or omit -UseExistingDb so QA scripts manage an isolated UTC MariaDB instance."
+        throw "Database on ${DbHost}:${DbPort} is NOT running in fixed non-DST UTC (@@session.time_zone='$sessionTz', @@system_time_zone='$systemTz', offsetSeconds='$offsetRaw'). Start MariaDB/MySQL with --default-time-zone=+00:00 (or SET GLOBAL time_zone = '+00:00'), or omit -UseExistingDb so QA scripts manage an isolated UTC MariaDB instance."
     }
 
     return [PSCustomObject]@{
         SessionTimeZone = $sessionTz
-        OffsetSeconds   = if ($parsedOffset) { $offsetSec } else { 0 }
+        SystemTimeZone  = $systemTz
+        OffsetSeconds   = $offsetSec
     }
 }
 
@@ -894,6 +912,7 @@ function Test-QaDbRequirementsValues {
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$CharacterSetServer,
         [Parameter(Mandatory = $true)][long]$MaxAllowedPacket,
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$InnoDbSupport,
+        [AllowEmptyString()][string]$SystemTimeZone = '',
         [AllowEmptyString()][string]$SqlMode = '',
         [AllowNull()][AllowEmptyCollection()][string[]]$GrantLines = $null,
         [AllowNull()][AllowEmptyCollection()][string[]]$RequiredSchemas = @(
@@ -924,9 +943,10 @@ function Test-QaDbRequirementsValues {
     }
 
     $tzTrim = $SessionTimeZone.Trim()
-    $tzIsUtc = ($tzTrim -iin @('UTC', '+00:00')) -or ($OffsetSeconds -eq 0)
+    $sysTzTrim = $SystemTimeZone.Trim()
+    $tzIsUtc = Test-QaDbUtcTimeZone -SessionTimeZone $tzTrim -SystemTimeZone $sysTzTrim -OffsetSeconds $OffsetSeconds
     if (-not $tzIsUtc) {
-        $failures.Add("time_zone='$tzTrim' (offset=${OffsetSeconds}s) is not UTC (+00:00)")
+        $failures.Add("time_zone='$tzTrim' (system_time_zone='$sysTzTrim', offset=${OffsetSeconds}s) is not fixed non-DST UTC (+00:00)")
     }
 
     $csOk = $CharacterSetServer.Trim() -match '(?i)^utf8mb4'
@@ -970,6 +990,7 @@ function Test-QaDbRequirementsValues {
         Engine              = $engine
         Version             = $VersionRaw
         SessionTimeZone     = $tzTrim
+        SystemTimeZone      = $sysTzTrim
         OffsetSeconds       = $OffsetSeconds
         CharacterSetServer  = $CharacterSetServer
         MaxAllowedPacket    = $MaxAllowedPacket
@@ -1001,7 +1022,7 @@ function Assert-QaDbRequirements {
 
     $rows = @(Invoke-QaSql `
         -Toolchain $Toolchain `
-        -Sql 'SELECT VERSION(), @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()), @@character_set_server, @@max_allowed_packet, @@session.sql_mode;' `
+        -Sql 'SELECT VERSION(), @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()), @@character_set_server, @@max_allowed_packet, @@session.sql_mode, @@system_time_zone;' `
         -DbHost $DbHost `
         -DbPort $DbPort `
         -DbUser $DbUser `
@@ -1014,18 +1035,20 @@ function Assert-QaDbRequirements {
     }
 
     $parts = $firstLine.TrimEnd("`r", "`n") -split "`t"
-    if ($parts.Count -lt 6) {
+    if ($parts.Count -lt 7) {
         throw "Unexpected database requirements query output on ${DbHost}:${DbPort}: '$firstLine'"
     }
 
     $verRaw = $parts[0].Trim()
     $sessionTz = $parts[1].Trim()
-    $offsetSec = 999999
-    [void][int]::TryParse($parts[2].Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$offsetSec)
+    $parsedOffsetSec = 0
+    $offsetParsed = [int]::TryParse($parts[2].Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedOffsetSec)
+    $offsetSec = if ($offsetParsed) { $parsedOffsetSec } else { 999999 }
     $csRaw = $parts[3].Trim()
     $maxPkt = 0L
     [void][long]::TryParse($parts[4].Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$maxPkt)
     $sqlModeRaw = $parts[5].Trim()
+    $sysTzRaw = $parts[6].Trim()
 
     $innoSupport = 'MISSING'
     $engineRows = @(Invoke-QaSql -Toolchain $Toolchain -Sql 'SHOW ENGINES;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw)
@@ -1043,6 +1066,7 @@ function Assert-QaDbRequirements {
     $eval = Test-QaDbRequirementsValues `
         -VersionRaw $verRaw `
         -SessionTimeZone $sessionTz `
+        -SystemTimeZone $sysTzRaw `
         -OffsetSeconds $offsetSec `
         -CharacterSetServer $csRaw `
         -MaxAllowedPacket $maxPkt `
