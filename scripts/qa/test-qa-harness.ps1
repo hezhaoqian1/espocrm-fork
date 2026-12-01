@@ -37,6 +37,7 @@
       T40 (AUDIT-R7/R11/f897): Shared Assert-QaEnvironmentPreflight across all 5 entrypoints, shared Get-QaPhpServerArgs explicit php -S INI overrides, check-env.php max_execution_time/max_input_time evaluator, 8 latest-core impact-mapping rules & f897dbf6d9/2bdf763099 WINDOWS.md pitfall parity
       T41 (AUDIT-1658 #1-#5): Save-QaFailureArtifacts stale-log isolation & ExtraLogDirs dedup, verify-repro/verify-change log snapshotting & report ordering, BUG-51 narrow catches, strict sql_mode enforcement, Tester OPcache realpath/clearstatcache invalidation & QA.md cleanHead sync
       T42 (AUDIT-1815 #1-#6): JobRunner Log::pushHandler exception capture (ImportExport/BUG-08/BUG-12), verify-change single-integ phpunit.xml isolation, UploadUrlService Options/ACL/streaming/Portal Dompdf coverage, BUG-51/52 tightening, runtime Sync/INI/preflight harness & max_input_time fallback semantics
+      T43 (AUDIT-2037A):      repro-bootstrap auto_prepend_file SaveContext/classMap override, InlineAttachment/ORM/DataPrivacy impact mapping, InnoDB=DEFAULT/transaction_isolation, Dom\HTMLDocument/finfo/GD/getmypid/escapeshellarg/CLI OPcache preflight & Tester::reset OPcache invalidation
 #>
 [CmdletBinding()]
 param(
@@ -1816,6 +1817,8 @@ $base = [
     'col' => 'utf8mb4_unicode_ci',
     'max_packet' => 67108864,
     'innoDbSupport' => 'DEFAULT',
+    'default_storage_engine' => 'InnoDB',
+    'transaction_isolation' => 'REPEATABLE-READ',
     'sql_mode' => 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION',
     'grants' => ["GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION"],
 ];
@@ -1846,8 +1849,8 @@ echo json_encode([
     'exists' => true,
     'goodMaria' => $run([]),
     'goodMaria2Part' => $run(['ver' => '10.6-MariaDB']),
-    'goodMysql' => $run(['ver' => '8.0.36', 'tz' => 'UTC', 'max_packet' => 16777216, 'innoDbSupport' => 'YES']),
-    'goodMysql2Part' => $run(['ver' => '8.0', 'tz' => 'UTC', 'max_packet' => 16777216, 'innoDbSupport' => 'YES']),
+    'goodMysql' => $run(['ver' => '8.0.36', 'tz' => 'UTC', 'max_packet' => 16777216, 'innoDbSupport' => 'DEFAULT']),
+    'goodMysql2Part' => $run(['ver' => '8.0', 'tz' => 'UTC', 'max_packet' => 16777216, 'innoDbSupport' => 'DEFAULT']),
     'oldMaria' => $run(['ver' => '10.5.25-MariaDB']),
     'oldMysql' => $run(['ver' => '5.7.44']),
     'latin1' => $run(['cs' => 'latin1', 'col' => 'latin1_swedish_ci']),
@@ -2743,8 +2746,8 @@ try {
         $strictMode24 = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'
         $vGoodMaria = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
         $vGoodMaria2Part = Test-QaDbRequirementsValues -VersionRaw '10.6-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
-        $vGoodMysql = Test-QaDbRequirementsValues -VersionRaw '8.0.36' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'YES' -SqlMode $strictMode24
-        $vGoodMysql2Part = Test-QaDbRequirementsValues -VersionRaw '8.0' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'YES' -SqlMode $strictMode24
+        $vGoodMysql = Test-QaDbRequirementsValues -VersionRaw '8.0.36' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+        $vGoodMysql2Part = Test-QaDbRequirementsValues -VersionRaw '8.0' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
         $vOldVer = Test-QaDbRequirementsValues -VersionRaw '10.5.9-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
         $vNonUtc = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+08:00' -OffsetSeconds 28800 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
         $hasSysTzParam = $valCmd.Parameters.ContainsKey('SystemTimeZone')
@@ -5360,7 +5363,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '42\s*项\s*`?T1\.\.T42`?') -and ($qaDoc36 -notmatch '41\s*项\s*`?T1\.\.T41`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '43\s*项\s*`?T1\.\.T43`?') -and ($qaDoc36 -notmatch '42\s*项\s*`?T1\.\.T42`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -7041,6 +7044,8 @@ $mk = static function (string $mode): array {
         'col' => 'utf8mb4_unicode_ci',
         'max_packet' => 67108864,
         'innoDbSupport' => 'DEFAULT',
+        'default_storage_engine' => 'InnoDB',
+        'transaction_isolation' => 'REPEATABLE-READ',
         'sql_mode' => $mode,
         'grants' => ["GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION"],
     ], 'D:\\learn-data\\tools\\mariadb\\bin');
@@ -7087,8 +7092,9 @@ echo json_encode(['allOk' => !in_array(false, $cases, true), 'cases' => $cases])
         # 4. Tester::restoreCleanSnapshot() clearstatcache(true) + realpath() opcache_invalidate() (real PHP 8.4 CLI OPcache)
         $testerPath41 = Join-Path $repoRoot 'tests\integration\Core\Tester.php'
         $testerSrc41 = Get-Content -LiteralPath $testerPath41 -Raw -Encoding UTF8
-        $testerStaticOk41 = ($testerSrc41 -match 'function restoreCleanSnapshot[\s\S]{0,1600}clearstatcache\s*\(\s*true\s*\)') `
-            -and ($testerSrc41 -match 'function restoreCleanSnapshot[\s\S]{0,1600}realpath\s*\(\s*\$targetPath\s*\)')
+        $testerStaticOk41 = ($testerSrc41 -match 'function restoreCleanSnapshot[\s\S]{0,1800}invalidateInstallOpcache\s*\(') `
+            -and ($testerSrc41 -match 'function invalidateInstallOpcache[\s\S]{0,4000}clearstatcache\s*\(\s*true\s*\)') `
+            -and ($testerSrc41 -match 'function invalidateInstallOpcache[\s\S]{0,4000}realpath\s*\(')
         $opWorkDir41 = Join-Path $t41Dir 'opcache-tester'
         New-Item -ItemType Directory -Path (Join-Path $opWorkDir41 'sub\data'), (Join-Path $opWorkDir41 'sub\custom\Espo\Custom'), (Join-Path $opWorkDir41 'sub\client\custom') -Force | Out-Null
         $opProbeScript41 = Join-Path $t41Dir 'probe-tester-opcache.php'
@@ -7514,6 +7520,330 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T42-AUDIT-1815' -Name 'AUDIT-1815 #1-#6 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T43 (AUDIT-2037A):
+#   1. repro-bootstrap.php auto_prepend_file beats vendor/bin/phpunit class-aliases.php race (real SaveContext override),
+#      ESPO_QA_REPRO_BOOTSTRAPPED idempotency, require_once, trait/enum guards, and tests\integration\ classMap rewrite;
+#      verify-change.ps1 & verify-repro.ps1 pass -d auto_prepend_file=<repro-bootstrap.php> when overriding
+#   2. Resolve-VcImpactMapping covers InlineAttachmentUtil & ORM concurrency (BaseEntity/RDBRelations/RDBRepository/Database)
+#   3. Live DB preflight (check-env.php + common.ps1 + Start-QaMariaDb) requires InnoDB=DEFAULT & valid transaction_isolation
+#   4. check-env.php probes Dom\HTMLDocument, finfo, GD JPG/GIF/WEBP, getmypid/escapeshellarg, and PHP CLI OPcache
+#   5. Tester::reset() force-invalidates OPcache (real PHP 8.4 CLI OPcache validate_timestamps=0 proof)
+# ---------------------------------------------------------------------------
+try {
+    $t43Dir = Join-Path $tmpRoot ("qa-harness-t43-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t43Dir -Force | Out-Null
+    try {
+        $reproBoot43 = Join-Path $PSScriptRoot 'repro-bootstrap.php'
+        $vcPath43 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vrPath43 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $cePath43 = Join-Path $PSScriptRoot 'check-env.php'
+        $commonPath43 = Join-Path $PSScriptRoot 'common.ps1'
+        $phpunitBin43 = Join-Path $repoRoot 'vendor\bin\phpunit'
+
+        # 1a. Real PHPUnit runtime proof: modified SaveContext in ESPO_QA_OVERRIDE_APP_DIR beats class-aliases.php via auto_prepend_file
+        $ovApp43 = Join-Path $t43Dir 'ov-app'
+        $ovSaveCtxPath43 = Join-Path $ovApp43 'ORM\Repository\Option\SaveContext.php'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $ovSaveCtxPath43) -Force | Out-Null
+        $origSaveCtx43 = Get-Content -LiteralPath (Join-Path $repoRoot 'application\Espo\ORM\Repository\Option\SaveContext.php') -Raw -Encoding UTF8
+        $modSaveCtx43 = $origSaveCtx43 -replace '\}\s*$', "`n    public static function qaT43OverrideMarker(): string { return 'FROM_OVERRIDE'; }`n}`n"
+        [System.IO.File]::WriteAllText($ovSaveCtxPath43, $modSaveCtx43, [System.Text.UTF8Encoding]::new($false))
+
+        $miniTest43 = Join-Path $t43Dir 'T43SaveContextPrependTest.php'
+        [System.IO.File]::WriteAllText($miniTest43, @"
+<?php
+declare(strict_types=1);
+use PHPUnit\Framework\TestCase;
+final class T43SaveContextPrependTest extends TestCase {
+    public function testSaveContextLoadedFromOverride(): void {
+        `$this->assertTrue(defined('ESPO_QA_REPRO_BOOTSTRAPPED'));
+        `$this->assertTrue(method_exists(\Espo\ORM\Repository\Option\SaveContext::class, 'qaT43OverrideMarker'));
+        `$this->assertSame('FROM_OVERRIDE', \Espo\ORM\Repository\Option\SaveContext::qaT43OverrideMarker());
+    }
+}
+"@, [System.Text.UTF8Encoding]::new($false))
+        $shardCfg43 = Join-Path $t43Dir 'phpunit-t43.xml'
+        $null = New-QaPhpUnitShardConfig -OutputPath $shardCfg43 -RepoRoot $repoRoot -SuiteName 't43-prepend' -TestFiles @($miniTest43)
+
+        $prevNative43 = $PSNativeCommandUseErrorActionPreference
+        $prevOv43 = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', 'Process')
+        $prependPassExit43 = -1
+        $noPrependFailExit43 = 0
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $env:ESPO_QA_OVERRIDE_APP_DIR = $ovApp43
+            $null = & $toolchain.PhpBin -d "auto_prepend_file=$reproBoot43" $phpunitBin43 --bootstrap $reproBoot43 -c $shardCfg43 --no-progress 2>&1
+            $prependPassExit43 = $LASTEXITCODE
+            $null = & $toolchain.PhpBin $phpunitBin43 --bootstrap $reproBoot43 -c $shardCfg43 --no-progress 2>&1
+            $noPrependFailExit43 = $LASTEXITCODE
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_APP_DIR', $prevOv43, 'Process')
+            $PSNativeCommandUseErrorActionPreference = $prevNative43
+        }
+        $prependRtOk43 = ($prependPassExit43 -eq 0) -and ($noPrependFailExit43 -ne 0)
+
+        # 1b. Optimized Composer ClassLoader::$classMap rewrite for tests\integration\ + static checks
+        $ovInteg43 = Join-Path $t43Dir 'ov-integ'
+        $ovIntegClsFile43 = Join-Path $ovInteg43 'Espo\T43ClassMapProbe.php'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $ovIntegClsFile43) -Force | Out-Null
+        [System.IO.File]::WriteAllText($ovIntegClsFile43, "<?php namespace tests\integration\Espo; final class T43ClassMapProbe {}`n", [System.Text.UTF8Encoding]::new($false))
+        $cmProbeScript43 = Join-Path $t43Dir 'probe-cm43.php'
+        [System.IO.File]::WriteAllText($cmProbeScript43, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$reproBoot = $argv[2];
+$ovInteg = $argv[3];
+/** @var \Composer\Autoload\ClassLoader $loader */
+$loader = require $repoRoot . '/vendor/autoload.php';
+$loader->addClassMap([
+    'tests\\integration\\Espo\\T43ClassMapProbe' => $repoRoot . '/tests/integration/Espo/T43ClassMapProbe.php',
+]);
+putenv('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR=' . $ovInteg);
+require $reproBoot;
+$found = $loader->findFile('tests\\integration\\Espo\\T43ClassMapProbe');
+$expected = realpath($ovInteg . '/Espo/T43ClassMapProbe.php');
+$foundReal = is_string($found) ? realpath($found) : false;
+echo json_encode([
+    'found' => $found,
+    'expected' => $expected,
+    'matched' => ($foundReal !== false && $expected !== false && strtolower($foundReal) === strtolower($expected)),
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevNative43b = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $cmRaw43 = (@(& $toolchain.PhpBin $cmProbeScript43 $repoRoot $reproBoot43 $ovInteg43 2>&1) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative43b }
+        $cmObj43 = if ($cmRaw43.Contains('{')) { $cmRaw43.Substring($cmRaw43.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $reproBootSrc43 = Get-Content -LiteralPath $reproBoot43 -Raw -Encoding UTF8
+        $bootStaticOk43 = ($reproBootSrc43 -match 'ESPO_QA_REPRO_BOOTSTRAPPED') `
+            -and ($reproBootSrc43 -notmatch '(?m)^\s*require\s+\$candidate\s*;') `
+            -and ($reproBootSrc43 -match 'require_once\s+\$candidate\s*;') `
+            -and ($reproBootSrc43 -match 'trait_exists') -and ($reproBootSrc43 -match 'enum_exists')
+        $vcSrc43 = Get-Content -LiteralPath $vcPath43 -Raw -Encoding UTF8
+        $vrSrc43 = Get-Content -LiteralPath $vrPath43 -Raw -Encoding UTF8
+        $vcPrependWired43 = ([regex]::Matches($vcSrc43, 'auto_prepend_file=')).Count -ge 2
+        $vrPrependWired43 = ([regex]::Matches($vrSrc43, 'auto_prepend_file=')).Count -ge 1
+        $f1Ok43 = $prependRtOk43 -and ($null -ne $cmObj43) -and [bool]$cmObj43.matched -and $bootStaticOk43 -and $vcPrependWired43 -and $vrPrependWired43
+
+        # 2. Resolve-VcImpactMapping: InlineAttachmentUtil & ORM concurrency (BaseEntity/RDBRelations/RDBRepository/Database)
+        $fnResolve43 = Get-AstFunctionDefinition -ScriptPath $vcPath43 -FunctionName 'Resolve-VcImpactMapping'
+        Invoke-Expression $fnResolve43.Extent.Text
+        $impHtml43 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Utils/InlineAttachment/InlineAttachmentUtil.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $impHtmlPaths43 = @($impHtml43.Files | ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_).Replace('\', '/') })
+        $impHtmlFallback43 = @($impHtml43.MappingReasons | Where-Object { $_.Reason -like '*Safety fallback*' }).Count
+        $impHtmlOk43 = ($impHtmlFallback43 -eq 0) `
+            -and ($impHtmlPaths43 -contains 'tests/integration/Espo/Record/WysiwygInlineAttachmentTest.php') `
+            -and ($impHtmlPaths43 -contains 'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') `
+            -and (@($impHtmlPaths43 | Where-Object { $_ -like 'tests/integration/Espo/Email/*' }).Count -gt 0) `
+            -and (@($impHtmlPaths43 | Where-Object { $_ -like 'tests/integration/Espo/Tools/Pdf/*' }).Count -gt 0) `
+            -and (@($impHtmlPaths43 | Where-Object { $_ -like 'tests/integration/Espo/Attachment/*' }).Count -gt 0)
+
+        $ormTargets43 = @(
+            'application/Espo/ORM/BaseEntity.php',
+            'application/Espo/ORM/Relation/RDBRelations.php',
+            'application/Espo/ORM/Repository/RDBRepository.php',
+            'application/Espo/Core/Repositories/Database.php'
+        )
+        $impOrmOk43 = $true
+        foreach ($ormSrc43 in $ormTargets43) {
+            $impOrm43 = Resolve-VcImpactMapping -ChangedAppFiles @($ormSrc43) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+            $ormPaths43 = @($impOrm43.Files | ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_).Replace('\', '/') })
+            $ormFb43 = @($impOrm43.MappingReasons | Where-Object { $_.Reason -like '*Safety fallback*' }).Count
+            if (
+                $ormFb43 -ne 0 -or
+                ($ormPaths43 -notcontains 'tests/integration/Espo/QaRegression/ConcurrentWriteRegressionTest.php') -or
+                ($ormPaths43 -notcontains 'tests/integration/Espo/QaRegression/MultiProcessConcurrentWriteRegressionTest.php') -or
+                (@($ormPaths43 | Where-Object { $_ -like 'tests/integration/Espo/Core/ORM/*' }).Count -eq 0)
+            ) {
+                $impOrmOk43 = $false
+            }
+        }
+        $impDp43 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/DataPrivacy/Erasor.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot -TargetIntegrationRelPaths @('tests/integration/Espo/User/ExternalAccountTest.php')
+        $dpPaths43 = @($impDp43.Files | ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_).Replace('\', '/') })
+        $impDpOk43 = ($dpPaths43 -contains 'tests/integration/Espo/Core/Job/JobTest.php') `
+            -and ($dpPaths43 -contains 'tests/integration/Espo/User/ExternalAccountTest.php')
+        $f2Ok43 = $impHtmlOk43 -and $impOrmOk43 -and $impDpOk43
+
+        # 3. Live DB strict InnoDB=DEFAULT + transaction_isolation (check-env.php + common.ps1 + Start-QaMariaDb)
+        $dbProbeScript43 = Join-Path $t43Dir 'probe-db43.php'
+        [System.IO.File]::WriteAllText($dbProbeScript43, @'
+<?php
+declare(strict_types=1);
+require $argv[1];
+$base = [
+    'ver' => '11.4.14-MariaDB',
+    'tz' => '+00:00',
+    'global_tz' => '+00:00',
+    'sys_tz' => 'UTC',
+    'tz_diff' => '00:00:00',
+    'tz_offset_sec' => 0,
+    'cs' => 'utf8mb4',
+    'col' => 'utf8mb4_unicode_ci',
+    'max_packet' => 67108864,
+    'innoDbSupport' => 'DEFAULT',
+    'default_storage_engine' => 'InnoDB',
+    'transaction_isolation' => 'REPEATABLE-READ',
+    'sql_mode' => 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION',
+    'grants' => ["GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION"],
+];
+$eval = static function (array $ov) use ($base): array {
+    $r = evaluateLiveDbRequirements(array_merge($base, $ov), 'D:\\tools\\mariadb');
+    $m = [];
+    foreach ($r['checks'] as $c) { $m[$c['name']] = $c['status']; }
+    return $m;
+};
+$yesNonDef = $eval(['innoDbSupport' => 'YES']);
+$myisamDef = $eval(['innoDbSupport' => 'DEFAULT', 'default_storage_engine' => 'MyISAM']);
+$isoSer = $eval(['transaction_isolation' => 'SERIALIZABLE']);
+$isoUncomm = $eval(['transaction_isolation' => 'READ-UNCOMMITTED']);
+$isoEmpty = $eval(['transaction_isolation' => '']);
+$isoRr = $eval(['transaction_isolation' => 'REPEATABLE-READ']);
+$isoRrSpace = $eval(['transaction_isolation' => 'REPEATABLE READ']);
+$isoRc = $eval(['transaction_isolation' => 'READ-COMMITTED']);
+echo json_encode([
+    'yesNonDefFail' => ($yesNonDef['Live Database InnoDB Engine'] ?? '') === 'FAIL',
+    'myisamDefFail' => ($myisamDef['Live Database InnoDB Engine'] ?? '') === 'FAIL',
+    'isoSerFail' => ($isoSer['Live Database Transaction Isolation'] ?? '') === 'FAIL',
+    'isoUncommFail' => ($isoUncomm['Live Database Transaction Isolation'] ?? '') === 'FAIL',
+    'isoEmptyFail' => ($isoEmpty['Live Database Transaction Isolation'] ?? '') === 'FAIL',
+    'isoRrPass' => ($isoRr['Live Database Transaction Isolation'] ?? '') === 'PASS',
+    'isoRrSpacePass' => ($isoRrSpace['Live Database Transaction Isolation'] ?? '') === 'PASS',
+    'isoRcPass' => ($isoRc['Live Database Transaction Isolation'] ?? '') === 'PASS',
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevNative43c = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $db43Raw = (@(& $toolchain.PhpBin $dbProbeScript43 $cePath43 2>&1) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative43c }
+        $db43Obj = if ($db43Raw.Contains('{')) { $db43Raw.Substring($db43Raw.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $phpDbStrictOk43 = ($null -ne $db43Obj) -and [bool]$db43Obj.yesNonDefFail -and [bool]$db43Obj.myisamDefFail `
+            -and [bool]$db43Obj.isoSerFail -and [bool]$db43Obj.isoUncommFail -and [bool]$db43Obj.isoEmptyFail `
+            -and [bool]$db43Obj.isoRrPass -and [bool]$db43Obj.isoRrSpacePass -and [bool]$db43Obj.isoRcPass
+
+        $valCmd43 = Get-Command -Name 'Test-QaDbRequirementsValues' -ErrorAction Stop
+        $psHasIsoParam43 = $valCmd43.Parameters.ContainsKey('TransactionIsolation')
+        $psDbStrictOk43 = $false
+        if ($psHasIsoParam43) {
+            $psYesFail43 = -not (Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'YES' -SqlMode 'STRICT_TRANS_TABLES').Ok
+            $psSerFail43 = -not (Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_TRANS_TABLES' -TransactionIsolation 'SERIALIZABLE').Ok
+            $psRuFail43 = -not (Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_TRANS_TABLES' -TransactionIsolation 'READ-UNCOMMITTED').Ok
+            $psEmptyIsoFail43 = -not (Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_TRANS_TABLES' -TransactionIsolation '').Ok
+            $psRcPass43 = (Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_TRANS_TABLES' -TransactionIsolation 'READ-COMMITTED').Ok
+            $psDbStrictOk43 = $psYesFail43 -and $psSerFail43 -and $psRuFail43 -and $psEmptyIsoFail43 -and $psRcPass43
+        }
+        $commonSrc43 = Get-Content -LiteralPath $commonPath43 -Raw -Encoding UTF8
+        $startDbPinsEngineIso43 = ($commonSrc43 -match 'default-storage-engine=InnoDB') -and ($commonSrc43 -match 'transaction-isolation=REPEATABLE-READ')
+        $f3Ok43 = $phpDbStrictOk43 -and $psDbStrictOk43 -and $startDbPinsEngineIso43
+
+        # 4. check-env.php probes Dom\HTMLDocument, finfo, GD JPG/GIF/WEBP, getmypid/escapeshellarg, and PHP CLI OPcache
+        $prevNative43d = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $ceNormRaw43 = (@(& $toolchain.PhpBin $cePath43 2>&1) -join "`n").Trim()
+            $ceNormExit43 = $LASTEXITCODE
+            $ceDisRaw43 = (@(& $toolchain.PhpBin -d 'disable_functions=getmypid,escapeshellarg' $cePath43 2>&1) -join "`n").Trim()
+            $ceDisExit43 = $LASTEXITCODE
+            $hasOpcache43 = ((@(& $toolchain.PhpBin -r "echo extension_loaded('Zend OPcache') ? '1' : '0';" 2>&1) -join '').Trim() -eq '1')
+            $opCheckArgs43 = [System.Collections.Generic.List[string]]::new()
+            if (-not $hasOpcache43) { $opCheckArgs43.Add('-d'); $opCheckArgs43.Add('zend_extension=opcache') }
+            $opCheckArgs43.Add('-d'); $opCheckArgs43.Add('opcache.enable=1')
+            $opCheckArgs43.Add('-d'); $opCheckArgs43.Add('opcache.enable_cli=1')
+            $opCheckArgs43.Add('-d'); $opCheckArgs43.Add('opcache.validate_timestamps=0')
+            $opCheckArgs43.Add($cePath43)
+            $ceOpFailRaw43 = (@(& $toolchain.PhpBin @opCheckArgs43 2>&1) -join "`n").Trim()
+            $ceOpFailExit43 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative43d }
+        $ceNormObj43 = if ($ceNormRaw43.Contains('{')) { $ceNormRaw43.Substring($ceNormRaw43.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $ceDisObj43 = if ($ceDisRaw43.Contains('{')) { $ceDisRaw43.Substring($ceDisRaw43.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $ceOpFailObj43 = if ($ceOpFailRaw43.Contains('{')) { $ceOpFailRaw43.Substring($ceOpFailRaw43.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $capChk43 = if ($null -ne $ceNormObj43) { @($ceNormObj43.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+        $capHasAll43 = ($null -ne $capChk43) -and ($capChk43.status -eq 'PASS') `
+            -and ($capChk43.value -match 'HTMLDocument') -and ($capChk43.value -match 'finfo') -and ($capChk43.value -match 'JPG/GIF/WEBP')
+        $procChkDis43 = if ($null -ne $ceDisObj43) { @($ceDisObj43.checks | Where-Object { $_.name -like 'PHP Process Functions*' }) | Select-Object -First 1 } else { $null }
+        $disFails43 = ($ceDisExit43 -ne 0) -and ($null -ne $procChkDis43) -and ($procChkDis43.status -eq 'FAIL') `
+            -and ($procChkDis43.value -match 'getmypid') -and ($procChkDis43.value -match 'escapeshellarg')
+        $opChkFail43 = if ($null -ne $ceOpFailObj43) { @($ceOpFailObj43.checks | Where-Object { $_.name -eq 'PHP CLI OPcache' }) | Select-Object -First 1 } else { $null }
+        $opCliFail43 = ($ceOpFailExit43 -ne 0) -and ($null -ne $opChkFail43) -and ($opChkFail43.status -eq 'FAIL')
+        $f4Ok43 = ($ceNormExit43 -eq 0) -and $capHasAll43 -and $disFails43 -and $opCliFail43
+
+        # 5. Tester::reset() fullReset branch (Windows robocopy /MIR) force-invalidates OPcache (real PHP 8.4 CLI OPcache validate_timestamps=0 proof)
+        $resetWork43 = Join-Path $t43Dir 'reset-opcache'
+        $resetPkg43 = Join-Path $resetWork43 'pkg'
+        $resetSub43 = Join-Path $resetWork43 'sub'
+        New-Item -ItemType Directory -Path (Join-Path $resetPkg43 'application'), (Join-Path $resetPkg43 'data'), (Join-Path $resetSub43 'application'), (Join-Path $resetSub43 'data') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $resetPkg43 'bootstrap.php'), "<?php`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $resetPkg43 'data\config.php'), "<?php return ['v' => 'new_after_full_reset'];`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $resetSub43 'bootstrap.php'), "<?php`n", [System.Text.UTF8Encoding]::new($false))
+        $resetProbe43 = Join-Path $t43Dir 'probe-reset-opcache43.php'
+        [System.IO.File]::WriteAllText($resetProbe43, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$workDir = $argv[2];
+require $repoRoot . '/vendor/autoload.php';
+require $repoRoot . '/tests/integration/Core/Tester.php';
+chdir($workDir);
+file_put_contents('sub/data/config.php', "<?php return ['v' => 'old_before_full_reset'];\n");
+$before = include 'sub/data/config.php';
+$cachedBefore = function_exists('opcache_is_script_cached') && opcache_is_script_cached('sub/data/config.php');
+
+$rc = new ReflectionClass(\tests\integration\Core\Tester::class);
+$tester = $rc->newInstanceWithoutConstructor();
+$rc->getProperty('installPath')->setValue($tester, 'sub');
+$rc->getProperty('params')->setValue($tester, ['fullReset' => true]);
+
+$fm = new \Espo\Core\Utils\File\Manager();
+$rc->getMethod('reset')->invoke($tester, $fm, 'pkg');
+$after = include 'sub/data/config.php';
+echo json_encode([
+    'opcacheLoaded' => extension_loaded('Zend OPcache'),
+    'cachedBefore'  => $cachedBefore,
+    'before'        => $before['v'] ?? null,
+    'after'         => $after['v'] ?? null,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevNative43e = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $resetOpArgs43 = [System.Collections.Generic.List[string]]::new()
+            if (-not $hasOpcache43) { $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('zend_extension=opcache') }
+            $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.enable=1')
+            $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.enable_cli=1')
+            $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.restrict_api=')
+            $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.file_update_protection=0')
+            $resetOpArgs43.Add('-d'); $resetOpArgs43.Add('opcache.validate_timestamps=0')
+            $resetOpArgs43.Add($resetProbe43)
+            $resetOpArgs43.Add($repoRoot)
+            $resetOpArgs43.Add($resetWork43)
+            $resetOpRaw43 = (@(& $toolchain.PhpBin @resetOpArgs43 2>&1) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative43e }
+        $resetOpObj43 = if ($resetOpRaw43.Contains('{')) { $resetOpRaw43.Substring($resetOpRaw43.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $f5Ok43 = ($null -ne $resetOpObj43) -and [bool]$resetOpObj43.opcacheLoaded -and [bool]$resetOpObj43.cachedBefore `
+            -and ($resetOpObj43.before -eq 'old_before_full_reset') -and ($resetOpObj43.after -eq 'new_after_full_reset')
+
+        $ok43 = $f1Ok43 -and $f2Ok43 -and $f3Ok43 -and $f4Ok43 -and $f5Ok43
+        Add-HarnessTestResult `
+            -Id 'T43-AUDIT-2037A' `
+            -Name 'AUDIT-2037A: auto_prepend_file SaveContext/classMap override, InlineAttachment/ORM mapping, InnoDB=DEFAULT/tx_isolation, PHP caps/OPcache, Tester::reset OPcache' `
+            -Passed $ok43 `
+            -Detail "f1Prepend=$f1Ok43(rt=$prependRtOk43[pass=$prependPassExit43,noPrepend=$noPrependFailExit43],cm=$($null -ne $cmObj43 -and $cmObj43.matched),static=$bootStaticOk43,vc=$vcPrependWired43,vr=$vrPrependWired43), f2Impact=$f2Ok43(html=$impHtmlOk43,orm=$impOrmOk43,dp=$impDpOk43), f3Db=$f3Ok43(php=$phpDbStrictOk43,ps=$psDbStrictOk43,ini=$startDbPinsEngineIso43), f4Php=$f4Ok43(norm=$ceNormExit43,caps=$capHasAll43,dis=$disFails43,opCli=$opCliFail43), f5ResetOp=$f5Ok43(after=$($resetOpObj43.after))"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t43Dir) { Remove-QaDirectorySafe -Path $t43Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T43-AUDIT-2037A' -Name 'AUDIT-2037A regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

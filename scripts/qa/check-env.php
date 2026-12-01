@@ -275,7 +275,13 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
         ? (int) $probe['max_packet']
         : 0;
     $innoDbSupport = strtoupper(trim((string) ($probe['innoDbSupport'] ?? 'MISSING')));
-    $innoDbOk = in_array($innoDbSupport, ['YES', 'DEFAULT'], true);
+    $defaultStorageEngine = trim((string) ($probe['default_storage_engine'] ?? ''));
+    $defaultEngineOk = $defaultStorageEngine === '' || strcasecmp($defaultStorageEngine, 'InnoDB') === 0;
+    $innoDbOk = $innoDbSupport === 'DEFAULT' && $defaultEngineOk;
+
+    $txIsolationRaw = trim((string) ($probe['transaction_isolation'] ?? ''));
+    $txIsolationNorm = strtoupper((string) preg_replace('/\s+/', '-', $txIsolationRaw));
+    $txIsolationOk = in_array($txIsolationNorm, ['REPEATABLE-READ', 'READ-COMMITTED'], true);
 
     $sqlModeRaw = trim((string) ($probe['sql_mode'] ?? ''));
     $sqlModeTokens = [];
@@ -353,6 +359,8 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
         'collationServer' => $col,
         'maxAllowedPacket' => $maxPacketBytes,
         'innoDbSupport' => $innoDbSupport,
+        'defaultStorageEngine' => $defaultStorageEngine,
+        'transactionIsolation' => $txIsolationNorm,
         'sqlMode' => $sqlModeRaw,
         'requiredSchemas' => $effectiveRequiredSchemas,
         'hasCreateDropGrants' => $hasCreateDropGrants,
@@ -403,11 +411,23 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
             'name' => 'Live Database InnoDB Engine',
             'category' => 'database',
             'status' => $innoDbOk ? 'PASS' : 'FAIL',
-            'value' => "InnoDB={$innoDbSupport}",
-            'required' => 'YES or DEFAULT',
+            'value' => $defaultStorageEngine !== ''
+                ? "InnoDB={$innoDbSupport}, default_storage_engine={$defaultStorageEngine}"
+                : "InnoDB={$innoDbSupport}",
+            'required' => 'DEFAULT (default_storage_engine=InnoDB; EspoCRM Schema\\Builder omits ENGINE=InnoDB)',
             'remediation' => $innoDbOk
                 ? ''
-                : 'Enable InnoDB storage engine on MariaDB/MySQL (required for transactional integration tests) or omit -UseExistingDb.',
+                : 'Configure default-storage-engine=InnoDB on MariaDB/MySQL (EspoCRM omits ENGINE=InnoDB on CREATE TABLE so non-default InnoDB silently creates non-transactional tables) or omit -UseExistingDb.',
+        ],
+        [
+            'name' => 'Live Database Transaction Isolation',
+            'category' => 'database',
+            'status' => $txIsolationOk ? 'PASS' : 'FAIL',
+            'value' => $txIsolationNorm !== '' ? $txIsolationNorm : '(empty)',
+            'required' => 'REPEATABLE-READ or READ-COMMITTED (recommend REPEATABLE-READ)',
+            'remediation' => $txIsolationOk
+                ? ''
+                : 'Configure transaction-isolation=REPEATABLE-READ (or READ-COMMITTED) on MariaDB/MySQL (SERIALIZABLE causes shared-lock deadlocks and READ-UNCOMMITTED breaks MVCC isolation) or omit -UseExistingDb.',
         ],
         [
             'name' => 'Live Database SQL Mode',
@@ -758,6 +778,38 @@ if (!extension_loaded('gd') || !function_exists('imagepng') || !function_exists(
     $missingCapabilities[] = 'gd(PNG/imagepng)';
     $capabilityRemediations[] = "Ensure PHP GD extension is built with PNG (libpng / IMG_PNG) support and imagepng is not in disable_functions in {$iniLabel} (required by EntryPoints\\Avatar & BUG-40 live radar)";
 }
+/** @phpstan-ignore function.alreadyNarrowedType */
+if (!extension_loaded('gd') || !function_exists('imagetypes')) {
+    $missingCapabilities[] = 'gd(JPG/GIF/WEBP)';
+    $capabilityRemediations[] = "Ensure PHP GD extension supports JPEG, GIF, and WebP (IMG_JPG/IMG_GIF/IMG_WEBP) in {$iniLabel} (required by EntryPoints\\Image)";
+} else {
+    $gdFormats = [
+        'JPG' => IMG_JPG,
+        'GIF' => IMG_GIF,
+        'WEBP' => IMG_WEBP,
+    ];
+    $missingGdFormats = [];
+    $gdMask = imagetypes();
+    foreach ($gdFormats as $fmtName => $fmtBit) {
+        if (($gdMask & $fmtBit) === 0) {
+            $missingGdFormats[] = $fmtName;
+        }
+    }
+    if (count($missingGdFormats) > 0) {
+        $missingGdFmtStr = implode('/', $missingGdFormats);
+        $missingCapabilities[] = "gd({$missingGdFmtStr})";
+        $capabilityRemediations[] = "Ensure PHP GD extension is built with {$missingGdFmtStr} image format support in {$iniLabel} (required by EntryPoints\\Image)";
+    }
+}
+if (!extension_loaded('fileinfo') || !class_exists('finfo', false) || !defined('FILEINFO_MIME_TYPE')) {
+    $missingCapabilities[] = 'fileinfo(finfo/FILEINFO_MIME_TYPE)';
+    $capabilityRemediations[] = "Ensure ext-fileinfo provides \\finfo and FILEINFO_MIME_TYPE in {$iniLabel} (required by Attachment MIME sniffing & AttachmentAndSettingsSecurityRegressionTest)";
+}
+/** @phpstan-ignore function.alreadyNarrowedType */
+if (!class_exists('Dom\\HTMLDocument', false) || !method_exists('Dom\\HTMLDocument', 'createFromString')) {
+    $missingCapabilities[] = 'dom(Dom\\HTMLDocument::createFromString)';
+    $capabilityRemediations[] = "Ensure PHP 8.4+ ext-dom with Lexbor HTML5 \\Dom\\HTMLDocument::createFromString() is available in {$iniLabel} (required by InlineAttachmentUtil HTML5 parser)";
+}
 $requiredCurlFuncs = ['curl_init', 'curl_exec'];
 $missingCurlFuncs = [];
 if (!extension_loaded('curl')) {
@@ -794,13 +846,13 @@ if (count($missingSessionFuncs) > 0) {
 }
 
 $checks[] = [
-    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG + cURL + Session)',
+    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG/JPG/GIF/WEBP + finfo + Dom\\HTMLDocument + cURL + Session)',
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG (imagepng) + curl(curl_init/curl_exec) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG/JPG/GIF/WEBP + fileinfo(finfo/FILEINFO_MIME_TYPE) + dom(Dom\\HTMLDocument) + curl(curl_init/curl_exec) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG (imagepng/IMG_PNG), curl_init, curl_exec, session_start, session_status, session_unset, session_cache_limiter, session_cache_expire',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG/JPG/GIF/WEBP, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, curl_init, curl_exec, session_start, session_status, session_unset, session_cache_limiter, session_cache_expire',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 
@@ -826,8 +878,8 @@ $checks[] = [
         : 'Enable ' . implode(', ', array_map(static fn (string $e): string => "extension={$e}", $missingRecommended)) . " in {$iniLabel}.",
 ];
 
-// 3b. Required PHP process functions (used by Symfony Process / multi-process QA suite & Windows robocopy mirror)
-$requiredProcFunctions = ['proc_open', 'proc_close', 'proc_get_status', 'proc_terminate'];
+// 3b. Required PHP process functions (used by Symfony Process / multi-process QA suite & Windows Tester robocopy mirror)
+$requiredProcFunctions = ['proc_open', 'proc_close', 'proc_get_status', 'proc_terminate', 'getmypid', 'escapeshellarg'];
 $missingProcFunctions = [];
 foreach ($requiredProcFunctions as $fn) {
     /** @phpstan-ignore function.alreadyNarrowedType */
@@ -837,7 +889,7 @@ foreach ($requiredProcFunctions as $fn) {
 }
 $allProcEnabled = count($missingProcFunctions) === 0;
 $checks[] = [
-    'name' => 'PHP Process Functions (proc_*)',
+    'name' => 'PHP Process Functions (proc_*, getmypid, escapeshellarg)',
     'category' => 'php',
     'status' => $allProcEnabled ? 'PASS' : 'FAIL',
     'value' => $allProcEnabled
@@ -847,7 +899,7 @@ $checks[] = [
     'remediation' => $allProcEnabled
         ? ''
         : 'Remove ' . implode(', ', $missingProcFunctions)
-            . " from disable_functions in {$iniLabel} (required by Symfony Process / multi-process concurrency tests and Windows Tester robocopy mirror).",
+            . " from disable_functions in {$iniLabel} (required by Symfony Process / multi-process concurrency tests and Tester.php).",
 ];
 
 // 4. php.ini: memory_limit
@@ -981,6 +1033,37 @@ $checks[] = [
     'value' => $fileUploadsOn ? 'On' : sprintf('Off (%s)', is_string($rawFileUploads) && $rawFileUploads !== '' ? $rawFileUploads : '0'),
     'required' => 'On (required for HTTP file uploads)',
     'remediation' => $fileUploadsOn ? '' : "Set file_uploads = On in {$iniLabel} (required for HTTP file uploads).",
+];
+
+// 7a3. php.ini: CLI OPcache (opcache.enable_cli=1 + validate_timestamps=0 serves stale config/cache across resets)
+$opcacheLoaded = extension_loaded('Zend OPcache');
+$rawOpcacheEnable = $opcacheLoaded ? ini_get('opcache.enable') : false;
+$rawOpcacheCli = $opcacheLoaded ? ini_get('opcache.enable_cli') : false;
+$rawOpcacheValidate = $opcacheLoaded ? ini_get('opcache.validate_timestamps') : false;
+$opcacheCliActive = $opcacheLoaded
+    && filter_var($rawOpcacheEnable, FILTER_VALIDATE_BOOL)
+    && filter_var($rawOpcacheCli, FILTER_VALIDATE_BOOL);
+$opcacheValidateOn = $opcacheLoaded && filter_var($rawOpcacheValidate, FILTER_VALIDATE_BOOL);
+if (!$opcacheCliActive) {
+    $opCliStatus = 'PASS';
+    $opCliValue = $opcacheLoaded ? 'Zend OPcache loaded (enable_cli=Off)' : 'Zend OPcache not loaded on CLI';
+    $opCliRemediation = '';
+} elseif (!$opcacheValidateOn) {
+    $opCliStatus = 'FAIL';
+    $opCliValue = 'enable_cli=On, validate_timestamps=Off';
+    $opCliRemediation = "Set opcache.enable_cli = 0 (or opcache.validate_timestamps = 1) in {$iniLabel}; CLI OPcache with validate_timestamps=0 serves stale data/config.php across test resets.";
+} else {
+    $opCliStatus = 'WARN';
+    $opCliValue = 'enable_cli=On, validate_timestamps=On';
+    $opCliRemediation = "Set opcache.enable_cli = 0 in {$iniLabel} to avoid opcache.file_update_protection staleness on rapid config writes during CLI integration tests.";
+}
+$checks[] = [
+    'name' => 'PHP CLI OPcache',
+    'category' => 'php-ini',
+    'status' => $opCliStatus,
+    'value' => $opCliValue,
+    'required' => 'opcache.enable_cli=Off (or validate_timestamps=On; enable_cli=On with validate_timestamps=Off fails)',
+    'remediation' => $opCliRemediation,
 ];
 
 // 7b. php.ini / TLS CA Bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE / default cert locations)
@@ -1411,7 +1494,9 @@ if ($checkLiveDb) {
                 '@@system_time_zone AS sys_tz, TIMEDIFF(NOW(), UTC_TIMESTAMP()) AS tz_diff, ' .
                 'TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()) AS tz_offset_sec, ' .
                 '@@character_set_server AS cs, @@collation_server AS col, ' .
-                '@@max_allowed_packet AS max_packet, @@session.sql_mode AS sql_mode'
+                '@@max_allowed_packet AS max_packet, @@session.sql_mode AS sql_mode, ' .
+                '@@default_storage_engine AS default_storage_engine, ' .
+                '@@session.transaction_isolation AS transaction_isolation'
             );
             $row = $stmt !== false ? ($stmt->fetch(PDO::FETCH_ASSOC) ?: []) : [];
 

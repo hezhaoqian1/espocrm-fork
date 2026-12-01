@@ -748,7 +748,77 @@ class Tester
     }
 
     /**
-     * Restores clean post-install config/marker files (called while CWD is repo root).
+     * Force-invalidate OPcache for specific PHP files (both logical and realpath keys)
+     * plus any OPcache-cached scripts living under `$this->installPath`, then flush stat caches.
+     *
+     * @param string[] $explicitPaths
+     */
+    private function invalidateInstallOpcache(array $explicitPaths = []): void
+    {
+        $canInvalidate = function_exists('opcache_invalidate');
+
+        if ($canInvalidate) {
+            $seen = [];
+
+            $invalidateOne = static function (string $path) use (&$seen): void {
+                if ($path === '' || !str_ends_with(strtolower($path), '.php')) {
+                    return;
+                }
+
+                $normKey = DIRECTORY_SEPARATOR === '\\' ? strtolower($path) : $path;
+
+                if (!isset($seen[$normKey])) {
+                    $seen[$normKey] = true;
+                    @opcache_invalidate($path, true);
+                }
+
+                $realPath = @realpath($path);
+
+                if (is_string($realPath) && $realPath !== '' && $realPath !== $path) {
+                    $realKey = DIRECTORY_SEPARATOR === '\\' ? strtolower($realPath) : $realPath;
+
+                    if (!isset($seen[$realKey])) {
+                        $seen[$realKey] = true;
+                        @opcache_invalidate($realPath, true);
+                    }
+                }
+            };
+
+            foreach ($explicitPaths as $p) {
+                $invalidateOne($p);
+            }
+
+            $installReal = @realpath($this->installPath);
+
+            if (is_string($installReal) && $installReal !== '' && function_exists('opcache_get_status')) {
+                $status = @opcache_get_status(true);
+
+                if (is_array($status) && isset($status['scripts']) && is_array($status['scripts'])) {
+                    $prefix = rtrim($installReal, "\\/") . DIRECTORY_SEPARATOR;
+                    $prefixCmp = DIRECTORY_SEPARATOR === '\\' ? strtolower($prefix) : $prefix;
+
+                    foreach (array_keys($status['scripts']) as $scriptPath) {
+                        if (!is_string($scriptPath)) {
+                            continue;
+                        }
+
+                        $scriptCmp = DIRECTORY_SEPARATOR === '\\'
+                            ? strtolower(str_replace('/', '\\', $scriptPath))
+                            : $scriptPath;
+
+                        if (str_starts_with($scriptCmp, $prefixCmp)) {
+                            $invalidateOne($scriptPath);
+                        }
+                    }
+                }
+            }
+        }
+
+        clearstatcache(true);
+    }
+
+    /**
+     * Restore a cached clean install state into the test install directory.
      *
      * @param array<string, string> $files
      */
@@ -769,6 +839,8 @@ class Tester
                 return false;
             }
 
+            $writtenPhpPaths = [];
+
             foreach ($files as $relPath => $contents) {
                 $targetPath = $this->installPath . '/' . $relPath;
 
@@ -776,18 +848,12 @@ class Tester
                     return false;
                 }
 
-                if (str_ends_with($targetPath, '.php') && function_exists('opcache_invalidate')) {
-                    @opcache_invalidate($targetPath, true);
-
-                    $realPath = realpath($targetPath);
-
-                    if (is_string($realPath) && $realPath !== $targetPath) {
-                        @opcache_invalidate($realPath, true);
-                    }
+                if (str_ends_with($targetPath, '.php')) {
+                    $writtenPhpPaths[] = $targetPath;
                 }
             }
 
-            clearstatcache(true);
+            $this->invalidateInstallOpcache($writtenPhpPaths);
 
             return true;
         } catch (\Throwable) {
@@ -913,8 +979,15 @@ class Tester
             }
         }
 
+        $defaultConfigPaths = [
+            $this->installPath . '/data/config.php',
+            $this->installPath . '/data/config-internal.php',
+            $this->installPath . '/install/config.php',
+        ];
+
         if ($fullReset) {
             $this->clearInstallState();
+            $this->invalidateInstallOpcache($defaultConfigPaths);
 
             $copySucceeded = false;
 
@@ -950,8 +1023,7 @@ class Tester
 
             $bootstrapPath = $this->installPath . '/bootstrap.php';
             $appDirPath = $this->installPath . '/application';
-            clearstatcache(true, $bootstrapPath);
-            clearstatcache(true, $appDirPath);
+            $this->invalidateInstallOpcache($defaultConfigPaths);
 
             if (
                 $rawModifiedTime !== null &&
@@ -964,6 +1036,8 @@ class Tester
 
             return;
         }
+
+        $this->invalidateInstallOpcache($defaultConfigPaths);
 
         $dirsToClean = [
             $this->installPath . '/data',
@@ -993,6 +1067,8 @@ class Tester
                 "Failed to remove '$installConfigPath' during incremental reset of '$this->installPath'."
             );
         }
+
+        $this->invalidateInstallOpcache($defaultConfigPaths);
     }
 
     public function hasDataToLoad(): bool

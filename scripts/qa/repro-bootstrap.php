@@ -31,6 +31,11 @@ declare(strict_types=1);
 
 use Composer\Autoload\ClassLoader;
 
+if (defined('ESPO_QA_REPRO_BOOTSTRAPPED')) {
+    return;
+}
+define('ESPO_QA_REPRO_BOOTSTRAPPED', true);
+
 /**
  * PHPUnit bootstrap wrapper for scripts/qa/verify-repro.ps1.
  *
@@ -83,7 +88,7 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null) {
             $rel = substr($class, 5);
             $candidate = $realOverrideDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php';
             if (is_file($candidate)) {
-                require $candidate;
+                require_once $candidate;
             }
 
             return;
@@ -93,7 +98,7 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null) {
             $rel = substr($class, 18);
             $candidate = $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php';
             if (is_file($candidate)) {
-                require $candidate;
+                require_once $candidate;
             }
         }
     };
@@ -118,7 +123,12 @@ if ($realOverrideDir !== null || $realOverrideIntegDir !== null) {
             }
         }
         foreach ($aliasTargets as $targetClass) {
-            if (!class_exists($targetClass, false) && !interface_exists($targetClass, false)) {
+            if (
+                !class_exists($targetClass, false)
+                && !interface_exists($targetClass, false)
+                && !trait_exists($targetClass, false)
+                && !enum_exists($targetClass, false)
+            ) {
                 $overrideAutoloader($targetClass);
             }
         }
@@ -198,6 +208,27 @@ if ($realOverrideIntegDir !== null) {
         $loader->setPsr4('tests\\integration\\Espo\\', $integEspoPaths);
         if ($loader->isClassMapAuthoritative()) {
             $loader->setClassMapAuthoritative(false);
+        }
+        $classMap = $loader->getClassMap();
+        if ($classMap !== []) {
+            $updatedClassMap = $classMap;
+            $classMapChanged = false;
+            foreach ($classMap as $cls => $_path) {
+                if (str_starts_with($cls, 'tests\\integration\\')) {
+                    $rel = substr($cls, 18);
+                    $mappedPath = $realOverrideIntegDir . DIRECTORY_SEPARATOR . str_replace('\\', DIRECTORY_SEPARATOR, $rel) . '.php';
+                    if (is_file($mappedPath)) {
+                        $updatedClassMap[$cls] = $mappedPath;
+                    } else {
+                        unset($updatedClassMap[$cls]);
+                    }
+                    $classMapChanged = true;
+                }
+            }
+            if ($classMapChanged) {
+                $classMapProp = new ReflectionProperty(ClassLoader::class, 'classMap');
+                $classMapProp->setValue($loader, $updatedClassMap);
+            }
         }
     }
 }

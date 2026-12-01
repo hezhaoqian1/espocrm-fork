@@ -529,6 +529,10 @@ function Invoke-ReproPhpUnit {
     $phpunitArgs = [System.Collections.Generic.List[string]]::new()
     $phpunitArgs.Add('-d')
     $phpunitArgs.Add('memory_limit=1024M')
+    if (-not [string]::IsNullOrWhiteSpace($OverrideAppDir)) {
+        $phpunitArgs.Add('-d')
+        $phpunitArgs.Add("auto_prepend_file=$reproBootstrapPath")
+    }
     foreach ($ea in @($ExtraPhpArgs)) {
         $phpunitArgs.Add($ea)
     }

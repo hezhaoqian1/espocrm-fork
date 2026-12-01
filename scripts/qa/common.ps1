@@ -912,6 +912,8 @@ function Test-QaDbRequirementsValues {
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$CharacterSetServer,
         [Parameter(Mandatory = $true)][long]$MaxAllowedPacket,
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$InnoDbSupport,
+        [AllowEmptyString()][string]$DefaultStorageEngine = '',
+        [AllowEmptyString()][string]$TransactionIsolation = 'REPEATABLE-READ',
         [AllowEmptyString()][string]$SystemTimeZone = '',
         [AllowEmptyString()][string]$SqlMode = '',
         [AllowNull()][AllowEmptyCollection()][string[]]$GrantLines = $null,
@@ -960,8 +962,17 @@ function Test-QaDbRequirementsValues {
     }
 
     $innoNorm = $InnoDbSupport.Trim().ToUpperInvariant()
-    if ($innoNorm -notin @('YES', 'DEFAULT')) {
-        $failures.Add("InnoDB storage engine support='$innoNorm' (expected YES or DEFAULT)")
+    $defEngineTrim = $DefaultStorageEngine.Trim()
+    $defEngineOk = [string]::IsNullOrWhiteSpace($defEngineTrim) -or ($defEngineTrim -ieq 'InnoDB')
+    if ($innoNorm -ne 'DEFAULT' -or -not $defEngineOk) {
+        $defNote = if (-not [string]::IsNullOrWhiteSpace($defEngineTrim)) { ", default_storage_engine='$defEngineTrim'" } else { '' }
+        $failures.Add("InnoDB storage engine support='$innoNorm'$defNote (expected InnoDB=DEFAULT because EspoCRM Schema\\Builder omits ENGINE=InnoDB)")
+    }
+
+    $txIsoNorm = ($TransactionIsolation.Trim() -replace '\s+', '-').ToUpperInvariant()
+    if ($txIsoNorm -notin @('REPEATABLE-READ', 'READ-COMMITTED')) {
+        $isoLabel = if ([string]::IsNullOrWhiteSpace($txIsoNorm)) { '(empty)' } else { $txIsoNorm }
+        $failures.Add("transaction_isolation='$isoLabel' (expected REPEATABLE-READ or READ-COMMITTED)")
     }
 
     $sqlModeTrim = $SqlMode.Trim()
@@ -998,12 +1009,14 @@ function Test-QaDbRequirementsValues {
         SystemTimeZone      = $sysTzTrim
         OffsetSeconds       = $OffsetSeconds
         CharacterSetServer  = $CharacterSetServer
-        MaxAllowedPacket    = $MaxAllowedPacket
-        InnoDbSupport       = $innoNorm
-        SqlMode             = $sqlModeTrim
-        RequiredSchemas     = @($effectiveRequiredSchemas)
-        HasCreateDropGrants = $hasCreateDropGrants
-        Failures            = @($failures)
+        MaxAllowedPacket     = $MaxAllowedPacket
+        InnoDbSupport        = $innoNorm
+        DefaultStorageEngine = $defEngineTrim
+        TransactionIsolation = $txIsoNorm
+        SqlMode              = $sqlModeTrim
+        RequiredSchemas      = @($effectiveRequiredSchemas)
+        HasCreateDropGrants  = $hasCreateDropGrants
+        Failures             = @($failures)
     }
 }
 
@@ -1027,7 +1040,7 @@ function Assert-QaDbRequirements {
 
     $rows = @(Invoke-QaSql `
         -Toolchain $Toolchain `
-        -Sql 'SELECT VERSION(), @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()), @@character_set_server, @@max_allowed_packet, @@session.sql_mode, @@system_time_zone;' `
+        -Sql 'SELECT VERSION(), @@session.time_zone, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW()), @@character_set_server, @@max_allowed_packet, @@session.sql_mode, @@system_time_zone, @@default_storage_engine, @@session.transaction_isolation;' `
         -DbHost $DbHost `
         -DbPort $DbPort `
         -DbUser $DbUser `
@@ -1040,7 +1053,7 @@ function Assert-QaDbRequirements {
     }
 
     $parts = $firstLine.TrimEnd("`r", "`n") -split "`t"
-    if ($parts.Count -lt 7) {
+    if ($parts.Count -lt 9) {
         throw "Unexpected database requirements query output on ${DbHost}:${DbPort}: '$firstLine'"
     }
 
@@ -1054,6 +1067,8 @@ function Assert-QaDbRequirements {
     [void][long]::TryParse($parts[4].Trim(), [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$maxPkt)
     $sqlModeRaw = $parts[5].Trim()
     $sysTzRaw = $parts[6].Trim()
+    $defaultEngineRaw = $parts[7].Trim()
+    $txIsoRaw = $parts[8].Trim()
 
     $innoSupport = 'MISSING'
     $engineRows = @(Invoke-QaSql -Toolchain $Toolchain -Sql 'SHOW ENGINES;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw)
@@ -1076,12 +1091,14 @@ function Assert-QaDbRequirements {
         -CharacterSetServer $csRaw `
         -MaxAllowedPacket $maxPkt `
         -InnoDbSupport $innoSupport `
+        -DefaultStorageEngine $defaultEngineRaw `
+        -TransactionIsolation $txIsoRaw `
         -SqlMode $sqlModeRaw `
         -GrantLines $grantRows `
         -RequiredSchemas $effectiveRequiredSchemas
 
     if (-not $eval.Ok) {
-        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, InnoDB, strict compatible sql_mode (STRICT_TRANS_TABLES/STRICT_ALL_TABLES/TRADITIONAL and no ANSI_QUOTES/NO_BACKSLASH_ESCAPES), and ALL PRIVILEGES (or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX) on required schema(s) ($($effectiveRequiredSchemas -join ', ')), or omit -UseExistingDb so QA scripts manage an isolated instance."
+        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, default-storage-engine=InnoDB, transaction-isolation=REPEATABLE-READ (or READ-COMMITTED), strict compatible sql_mode (STRICT_TRANS_TABLES/STRICT_ALL_TABLES/TRADITIONAL and no ANSI_QUOTES/NO_BACKSLASH_ESCAPES), and ALL PRIVILEGES (or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX) on required schema(s) ($($effectiveRequiredSchemas -join ', ')), or omit -UseExistingDb so QA scripts manage an isolated instance."
     }
 
     return $eval
@@ -1245,6 +1262,8 @@ function Start-QaMariaDb {
             $iniLines.Add('default-time-zone=+00:00')
         }
         $iniLines.Add('max-allowed-packet=64M')
+        $iniLines.Add('default-storage-engine=InnoDB')
+        $iniLines.Add('transaction-isolation=REPEATABLE-READ')
         $iniLines.Add('sql-mode=STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION')
         if ($IncludePerfTuning) {
             # Ephemeral QA test-DB InnoDB tuning: 100% real MariaDB InnoDB SQL/DDL/transactions/locks/constraints,

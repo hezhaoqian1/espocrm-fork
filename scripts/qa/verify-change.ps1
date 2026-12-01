@@ -1147,6 +1147,8 @@ function Resolve-VcImpactMapping {
         elseif ($norm -match '^application/Espo/(Tools/DataPrivacy/|Controllers/DataPrivacy\.php$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (DataPrivacy)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Security') $norm 'Core/Security integration tests (DataPrivacy)')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Job\JobTest.php') $norm 'Core/Job Erasor integration tests (DataPrivacy)')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'User\ExternalAccountTest.php') $norm 'User ExternalAccount Erasor integration tests (DataPrivacy)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA DataPrivacy Erasor regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (DataPrivacy)')
         }
@@ -1376,13 +1378,34 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (entityAcl)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Secret/Settings security regression (entityAcl)')
         }
+        if ($norm -match '^application/Espo/Core/Utils/InlineAttachment/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (InlineAttachmentUtil)')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\WysiwygInlineAttachmentTest.php') $norm 'Record WysiwygInlineAttachment integration tests (InlineAttachmentUtil)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pdf') $norm 'Tools/Pdf integration tests (InlineAttachmentUtil)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\EmailTemplate') $norm 'Tools/EmailTemplate integration tests (InlineAttachmentUtil)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Mail') $norm 'Core/Mail integration tests (InlineAttachmentUtil)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Attachment') $norm 'Attachment integration tests (InlineAttachmentUtil)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Attachment security regression (InlineAttachmentUtil)')
+        }
+        if ($norm -match '^application/Espo/Core/Repositories/Database\.php$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (Core/Repositories/Database)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests (Core/Repositories/Database)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (Core/Repositories/Database)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency/OCC regression (Core/Repositories/Database)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Multi-process concurrency regression (Core/Repositories/Database)')
+        }
         if ($norm -match '^application/Espo/(Core/)?ORM/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests')
             if ($norm -match '^application/Espo/Core/ORM/') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests')
             }
+            if ($norm -match '^application/Espo/ORM/(BaseEntity\.php$|Relation/|Repository/)') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests (ORM entity/relation/repository)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (ORM entity/relation/repository)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency/OCC regression (ORM entity/relation/repository)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Multi-process concurrency regression (ORM entity/relation/repository)')
+            }
             if ($norm -match '^application/Espo/ORM/BaseEntity\.php$') {
-                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests (BaseEntity)')
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Currency') $norm 'Currency integration tests (BaseEntity DECIMAL)')
                 $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Field\ValueObjectTest.php') $norm 'Core Field ValueObject tests (BaseEntity)')
                 $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Utils\Database\Fields\CurrencyFieldTest.php') $norm 'CurrencyField DB integration tests (BaseEntity)')
@@ -1596,6 +1619,13 @@ function Invoke-VcPhpUnitSingle {
     $phpArgs = [System.Collections.Generic.List[string]]::new()
     $phpArgs.Add('-d')
     $phpArgs.Add('memory_limit=1024M')
+    if (
+        (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) -and
+        (-not [string]::IsNullOrWhiteSpace($BootstrapFile))
+    ) {
+        $phpArgs.Add('-d')
+        $phpArgs.Add("auto_prepend_file=$BootstrapFile")
+    }
     foreach ($ea in @($ExtraPhpArgs)) {
         if (-not [string]::IsNullOrWhiteSpace($ea)) {
             $phpArgs.Add($ea)
@@ -1848,6 +1878,13 @@ function Invoke-VcIntegrationParallel {
             $psi.CreateNoWindow = $true
             $psi.ArgumentList.Add('-d')
             $psi.ArgumentList.Add('memory_limit=1024M')
+            if (
+                (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) -and
+                (-not [string]::IsNullOrWhiteSpace($BootstrapFile))
+            ) {
+                $psi.ArgumentList.Add('-d')
+                $psi.ArgumentList.Add("auto_prepend_file=$BootstrapFile")
+            }
             foreach ($ea in @($ExtraPhpArgs)) {
                 if (-not [string]::IsNullOrWhiteSpace($ea)) {
                     $psi.ArgumentList.Add($ea)
