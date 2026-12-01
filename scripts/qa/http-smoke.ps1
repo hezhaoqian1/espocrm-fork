@@ -741,6 +741,21 @@ try {
             throw "MariaDB/MySQL daemon (mariadbd.exe / mysqld.exe) not found ($($toolchain.MariaDbSource)). Pass -MariaDbBinDir or -UseExistingDb."
         }
 
+        $preflight = Assert-QaEnvironmentPreflight `
+            -ScriptDir $PSScriptRoot `
+            -NeedsDb $true `
+            -CheckLiveDb:$UseExistingDb `
+            -RequiredDbNames @($InstallDbName) `
+            -RequireComposer $false `
+            -DbHost $effectiveDbHost `
+            -DbPort $DbPort `
+            -DbUser $DbUser `
+            -DbPassword $DbPassword `
+            -HttpPort $HttpPort `
+            -PhpBin $PhpBin `
+            -MariaDbBinDir $MariaDbBinDir
+        Write-QaSmokeLog "Environment preflight passed (PHP=$($preflight.PhpVersion))." 'Green'
+
         $routerPhp = Join-Path $PSScriptRoot 'router.php'
         $installScript = Join-Path $PSScriptRoot 'install-app.php'
         if (-not (Test-Path -LiteralPath $routerPhp -PathType Leaf)) {
@@ -880,7 +895,7 @@ try {
         }
 
         $publicDir = Join-Path $smokeDir 'public'
-        $phpServerArgs = @('-d', 'memory_limit=512M', '-S', "127.0.0.1:$HttpPort", '-t', $publicDir, $routerPhp)
+        $phpServerArgs = @(Get-QaPhpServerArgs -HttpPort $HttpPort -PublicDir $publicDir -RouterPhp $routerPhp)
         $phpServerProc = Start-Process `
             -FilePath $toolchain.PhpBin `
             -ArgumentList (Format-QaProcessArgumentList -Arguments $phpServerArgs) `

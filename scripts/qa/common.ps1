@@ -3103,3 +3103,131 @@ function Test-QaDaemonRequiresMariaDbInstallDb {
         $PSNativeCommandUseErrorActionPreference = $prevNative
     }
 }
+
+function Get-QaPhpServerArgs {
+    param(
+        [Parameter(Mandatory = $true)][int]$HttpPort,
+        [Parameter(Mandatory = $true)][string]$PublicDir,
+        [Parameter(Mandatory = $true)][string]$RouterPhp,
+        [string]$MemoryLimit = '512M'
+    )
+
+    return @(
+        '-d', "memory_limit=$MemoryLimit",
+        '-d', 'date.timezone=UTC',
+        '-d', 'file_uploads=1',
+        '-d', 'post_max_size=50M',
+        '-d', 'upload_max_filesize=50M',
+        '-d', 'max_execution_time=180',
+        '-d', 'max_input_time=180',
+        '-S', "127.0.0.1:$HttpPort",
+        '-t', $PublicDir,
+        $RouterPhp
+    )
+}
+
+function Assert-QaEnvironmentPreflight {
+    param(
+        [string]$ScriptDir = $PSScriptRoot,
+        [bool]$NeedsDb = $true,
+        [switch]$CheckLiveDb,
+        [AllowEmptyCollection()][string[]]$RequiredDbNames = @(),
+        [bool]$RequireComposer = $true,
+        [string]$DbHost = '127.0.0.1',
+        [int]$DbPort = 3307,
+        [string]$DbUser = 'root',
+        [string]$DbPassword = '',
+        [int]$HttpPort = 8081,
+        [string]$PhpBin = '',
+        [string]$ComposerBin = '',
+        [string]$MariaDbBinDir = ''
+    )
+
+    $checkEnvScript = Join-Path $ScriptDir 'check-env.ps1'
+    if (-not (Test-Path -LiteralPath $checkEnvScript -PathType Leaf)) {
+        throw "QA environment preflight script not found: '$checkEnvScript'."
+    }
+
+    $checkEnvArgs = @{
+        Json          = $true
+        DbHost        = $DbHost
+        DbPort        = $DbPort
+        DbUser        = $DbUser
+        DbPassword    = $DbPassword
+        HttpPort      = $HttpPort
+        PhpBin        = $PhpBin
+        ComposerBin   = $ComposerBin
+        MariaDbBinDir = $MariaDbBinDir
+    }
+    if ($CheckLiveDb -and $NeedsDb) {
+        $checkEnvArgs['CheckLiveDb'] = $true
+        $cleanSchemas = @($RequiredDbNames | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($cleanSchemas.Count -gt 0) {
+            $checkEnvArgs['RequiredDbNames'] = $cleanSchemas
+        }
+    }
+
+    $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $envJsonRaw = & $checkEnvScript @checkEnvArgs
+        $envExit = $LASTEXITCODE
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativePref
+    }
+
+    $rawText = (@($envJsonRaw) | Out-String).Trim()
+    $startIdx = $rawText.IndexOf('{')
+    $endIdx = $rawText.LastIndexOf('}')
+    if ($startIdx -lt 0 -or $endIdx -le $startIdx) {
+        throw "QA environment preflight (check-env.ps1) produced no parseable JSON output (exit=$envExit)."
+    }
+
+    $envReport = $rawText.Substring($startIdx, $endIdx - $startIdx + 1) | ConvertFrom-Json
+    if ($null -eq $envReport -or -not $envReport.PSObject.Properties['checks'] -or $null -eq $envReport.checks) {
+        throw "QA environment preflight (check-env.ps1) returned malformed JSON without 'checks' (exit=$envExit)."
+    }
+    $allChecks = @($envReport.checks)
+    if ($allChecks.Count -eq 0) {
+        throw "QA environment preflight (check-env.ps1) returned an empty 'checks' list (exit=$envExit)."
+    }
+
+    $phpVersion = 'unknown'
+    if ($envReport.PSObject.Properties['php'] -and $envReport.php -and $envReport.php.PSObject.Properties['version'] -and -not [string]::IsNullOrWhiteSpace([string]$envReport.php.version)) {
+        $phpVersion = [string]$envReport.php.version
+    }
+
+    $blockingFails = @($allChecks | Where-Object {
+        $_.status -eq 'FAIL' -and
+        ($NeedsDb -or $_.category -ne 'database') -and
+        ($RequireComposer -or $_.name -ne 'Composer Binary')
+    })
+
+    if ($blockingFails.Count -gt 0) {
+        $detailLines = @($blockingFails | ForEach-Object {
+            "  [FAIL] $($_.name): $($_.value) -> $($_.remediation)"
+        })
+        throw ("Environment self-check failed ($($blockingFails.Count) blocking issue(s)):`n" + ($detailLines -join "`n"))
+    }
+
+    $ignoredFailCount = @($allChecks | Where-Object {
+        $_.status -eq 'FAIL' -and (
+            (-not $NeedsDb -and $_.category -eq 'database') -or
+            (-not $RequireComposer -and $_.name -eq 'Composer Binary')
+        )
+    }).Count
+
+    if ($envExit -ne 0 -and $ignoredFailCount -eq 0) {
+        throw "Environment self-check (check-env.ps1) exited non-zero ($envExit) without any matching ignored non-blocking FAIL check."
+    }
+    if ($envReport.PSObject.Properties['ok'] -and ($envReport.ok -is [bool]) -and (-not $envReport.ok) -and $ignoredFailCount -eq 0) {
+        throw "Environment self-check (check-env.ps1) reported ok=false without any matching ignored non-blocking FAIL check."
+    }
+
+    return [PSCustomObject]@{
+        Report     = $envReport
+        PhpVersion = $phpVersion
+        ExitCode   = $envExit
+    }
+}

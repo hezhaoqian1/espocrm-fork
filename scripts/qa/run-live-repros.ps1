@@ -133,6 +133,20 @@ if (-not $toolchain.MariaDbClient -or (-not $UseExistingDb -and -not $toolchain.
     throw 'MariaDB binaries not found. Run scripts/qa/check-env.ps1 for details.'
 }
 
+$null = Assert-QaEnvironmentPreflight `
+    -ScriptDir $PSScriptRoot `
+    -NeedsDb $true `
+    -CheckLiveDb:$UseExistingDb `
+    -RequiredDbNames @($DbName) `
+    -RequireComposer $false `
+    -DbHost $DbHost `
+    -DbPort $DbPort `
+    -DbUser $DbUser `
+    -DbPassword $DbPassword `
+    -PhpBin $PhpBin `
+    -ComposerBin $ComposerBin `
+    -MariaDbBinDir $MariaDbBinDir
+
 $vendorAutoload = Join-Path $repoRoot 'vendor\autoload.php'
 if (-not (Test-Path -LiteralPath $vendorAutoload -PathType Leaf)) {
     throw "vendor/autoload.php not found at '$vendorAutoload'. Run composer install first."

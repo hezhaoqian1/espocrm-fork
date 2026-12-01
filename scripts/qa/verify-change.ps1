@@ -963,7 +963,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Crm/Jobs/(SubmitPopupReminders|SendEmailReminders)\.php$|Crm/Tools/Reminder/Sender/EmailReminder\.php$|Crm/Tools/Activities/PopupNotificationsProvider\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-16-reminders-deactivated-and-revoked-acl-leak')
         }
-        if ($norm -match 'Core/FieldProcessing/(EmailAddress|PhoneNumber)/Saver\.php$') {
+        if ($norm -match 'Core/FieldProcessing/(EmailAddress|PhoneNumber)/(Saver|AccessChecker)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-17-email-phone-scalar-wipe-and-acl-bypass')
         }
         if ($norm -match 'Core/Record/Access/LinkCheck\.php$') {
@@ -1041,7 +1041,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Classes/Jobs/SendScheduledEmails\.php$|Classes/RecordHooks/Email/CheckFromAddress\.php$|Tools/Email/SendService\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-42-scheduled-email-impersonation-bypass')
         }
-        if ($norm -match 'Core/Currency/(Converter|Rates)\.php$|Core/Action/Actions/ConvertCurrency\.php$|Core/MassAction/Actions/MassConvertCurrency\.php$|Tools/Currency/Conversion/') {
+        if ($norm -match 'Core/Currency/(Converter|Rates|CalculatorUtil)\.php$|Core/Field/Currency/|Core/Action/Actions/ConvertCurrency\.php$|Core/MassAction/Actions/MassConvertCurrency\.php$|Tools/Currency/Conversion/') {
             [void]$autoDetectedBugIds.Add('BUG-43-currency-convert-scientific-negative-and-mass-continue')
         }
         if ($norm -match 'Controllers/Preferences\.php$|Tools/App/PreferencesService\.php$|Repositories/Preferences\.php$') {
@@ -1085,6 +1085,9 @@ function Resolve-VcImpactMapping {
         }
         elseif ($norm -match 'Currency|AmountWeightedConverted') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Currency') $norm 'Currency integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Actions') $norm 'Actions integration tests (Currency)')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Field\ValueObjectTest.php') $norm 'Core Field ValueObject currency tests')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Utils\Database\Fields\CurrencyFieldTest.php') $norm 'CurrencyField DB integration tests')
             $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Formula\FormulaTest.php') $norm 'Formula currency tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Currency concurrency regression')
         }
@@ -1092,6 +1095,9 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Attachment') $norm 'Attachment integration tests')
             if ($norm -match 'AclPortal') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (AclPortal Attachment)')
+            }
+            if ($norm -match 'Tools/Attachment/(UploadUrlService|Checker|DetailsObtainer|Service)\.php$') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pdf') $norm 'Tools/Pdf integration tests (Attachment image/URL)')
             }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Attachment security regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA Chunked Upload regression (Attachment)')
@@ -1111,6 +1117,10 @@ function Resolve-VcImpactMapping {
         elseif ($norm -match '^application/Espo/Tools/App/Settings|Core/Utils/Config') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\App') $norm 'Tools/App integration tests')
+            if ($norm -match 'Core/Utils/Config') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Security') $norm 'Core/Security integration tests (ConfigWriter/Config)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User/ExternalAccount integration tests (ConfigWriter/Config)')
+            }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings security regression')
         }
         elseif ($norm -match '^application/Espo/(Controllers/Preferences\.php$|Tools/App/PreferencesService\.php$|Repositories/Preferences\.php$|Entities/Preferences\.php$|Classes/Acl(Portal)?/Preferences/|Resources/metadata/(recordDefs|aclDefs|entityAcl|entityDefs|scopes)/Preferences\.json$)') {
@@ -1127,6 +1137,8 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA DashboardTemplate controller/ACL regression')
         }
         elseif ($norm -match '^application/Espo/(Tools/DataPrivacy/|Controllers/DataPrivacy\.php$)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (DataPrivacy)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Security') $norm 'Core/Security integration tests (DataPrivacy)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA DataPrivacy Erasor regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (DataPrivacy)')
         }
@@ -1160,6 +1172,11 @@ function Resolve-VcImpactMapping {
             if ($norm -match 'Core/Portal/') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (Core/Portal)')
             }
+            if ($norm -match 'Core/Acl/SystemRestriction\.php$') {
+                $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Formula\FormulaTest.php') $norm 'Formula integration tests (SystemRestriction)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Security') $norm 'Core/Security integration tests (SystemRestriction)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\FieldProcessing') $norm 'Core/FieldProcessing integration tests (SystemRestriction)')
+            }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression')
         }
         elseif ($norm -match '^application/Espo/Core/Select/|Where/.*DateTime|Where/Item\.php$') {
@@ -1174,6 +1191,12 @@ function Resolve-VcImpactMapping {
             if ($norm -match '^application/Espo/Core/Record/Access/') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Record/Access)')
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Record/Access)')
+                if ($norm -match 'WysiwygCheck\.php$') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (WysiwygCheck)')
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Attachment') $norm 'Attachment integration tests (WysiwygCheck)')
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pdf') $norm 'Tools/Pdf integration tests (WysiwygCheck)')
+                    $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Attachment security regression (WysiwygCheck)')
+                }
             }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency/OCC regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteOrphanRegressionTest.php') $norm 'QA Cascade/Orphan regression')
@@ -1192,7 +1215,9 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Email)')
         }
         elseif ($norm -match 'TargetList') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (TargetList)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA TargetList opt-out regression')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (TargetList)')
         }
         elseif ($norm -match '^application/Espo/Modules/Crm/.*MassEmail') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM MassEmail integration tests')
@@ -1275,6 +1300,12 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (EmailTemplate)')
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Secret/Template security regression (EmailTemplate)')
             }
+            elseif ($toolSub -eq 'Pdf') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Attachment') $norm 'Attachment integration tests (Tools/Pdf)')
+                $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\WysiwygInlineAttachmentTest.php') $norm 'Record WysiwygInlineAttachment integration tests (Tools/Pdf)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Attachment security regression (Tools/Pdf)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Tools/Pdf)')
+            }
             elseif ($toolSub -eq 'EmailNotification') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (EmailNotification)')
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Notification') $norm 'Core/Notification integration tests (EmailNotification)')
@@ -1342,6 +1373,12 @@ function Resolve-VcImpactMapping {
             if ($norm -match '^application/Espo/Core/ORM/') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests')
             }
+            if ($norm -match '^application/Espo/ORM/BaseEntity\.php$') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests (BaseEntity)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Currency') $norm 'Currency integration tests (BaseEntity DECIMAL)')
+                $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Field\ValueObjectTest.php') $norm 'Core Field ValueObject tests (BaseEntity)')
+                $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Utils\Database\Fields\CurrencyFieldTest.php') $norm 'CurrencyField DB integration tests (BaseEntity)')
+            }
             if ($norm -match '^application/Espo/(Core/)?ORM/TransactionManager\.php$') {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency/OCC regression (TransactionManager)')
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Multi-process concurrency regression (TransactionManager)')
@@ -1355,6 +1392,10 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA Chunked Upload regression (FieldProcessing File/Wysiwyg)')
         }
         if ($norm -match '^application/Espo/Core/FieldProcessing/(EmailAddress|PhoneNumber|Relation)/') {
+            if ($norm -match '^application/Espo/Core/FieldProcessing/(EmailAddress|PhoneNumber)/') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Security') $norm 'Core/Security integration tests (FieldProcessing EmailAddress/PhoneNumber)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA DataPrivacy/Email/Phone regression (FieldProcessing)')
+            }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (FieldProcessing EmailAddress/PhoneNumber/Relation)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (FieldProcessing EmailAddress/PhoneNumber/Relation)')
         }
@@ -2284,23 +2325,55 @@ try {
     $vcHasIntegrationRepro = (-not [string]::IsNullOrWhiteSpace($ReproTestPath)) -and (-not $isUnitRepro)
     $needsDb = ($vcCheck3Count -gt 0) -or ($changedIntegrationTests.Count -gt 0) -or $vcHasIntegrationRepro -or ($effectiveLiveBugIds.Count -gt 0)
 
+    $vcRequiredSchemas = [System.Collections.Generic.List[string]]::new()
+    if ($needsDb) {
+        $vcSeenSchemas = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $addVcSchema = {
+            param([string]$SchemaName)
+            if (-not [string]::IsNullOrWhiteSpace($SchemaName) -and $vcSeenSchemas.Add($SchemaName)) {
+                $vcRequiredSchemas.Add($SchemaName)
+            }
+        }
+        $vcCanUseWorkers = ($Workers -gt 1) -and ($vcCheck3Count -ge 2)
+        $vcNeedsBaseTestDb = ($changedIntegrationTests.Count -gt 0) `
+            -or $vcHasIntegrationRepro `
+            -or ($vcCheck3Count -gt 0 -and -not $vcCanUseWorkers)
+        if ($vcNeedsBaseTestDb) {
+            & $addVcSchema $TestDbName
+        }
+        if ($vcCanUseWorkers) {
+            for ($wIdx = 1; $wIdx -le $Workers; $wIdx++) {
+                & $addVcSchema "${TestDbName}_w${wIdx}"
+            }
+        }
+        if ($effectiveLiveBugIds.Count -gt 0) {
+            & $addVcSchema $ReproDbName
+        }
+        if ($vcRequiredSchemas.Count -eq 0) {
+            & $addVcSchema $TestDbName
+        }
+    }
+
+    $preflight = Assert-QaEnvironmentPreflight `
+        -ScriptDir $PSScriptRoot `
+        -NeedsDb $needsDb `
+        -CheckLiveDb:($UseExistingDb -and $needsDb) `
+        -RequiredDbNames @($vcRequiredSchemas) `
+        -RequireComposer $false `
+        -DbHost $DbHost `
+        -DbPort $DbPort `
+        -DbUser $DbUser `
+        -DbPassword $DbPassword `
+        -PhpBin $PhpBin `
+        -ComposerBin $ComposerBin `
+        -MariaDbBinDir $MariaDbBinDir
+    $phpVersion = $preflight.PhpVersion
+
     if (Test-VcPackageMissingOrStale -RepoRootPath $repoRoot -PackageDirPath $liveBuildDir) {
         Write-VcLog "Building/syncing clean HEAD package build/EspoCRM-$espoVersion..." 'Cyan'
         $null = Build-QaEspoPackage -RepoRoot $repoRoot -DestinationDir $liveBuildDir
     }
 
-    $phpVersion = 'unknown'
-    $prevNativePref = $PSNativeCommandUseErrorActionPreference
-    try {
-        $PSNativeCommandUseErrorActionPreference = $false
-        $phpVersionOut = ((& $toolchain.PhpBin -r 'echo PHP_VERSION;' 2>$null) -join '').Trim()
-        if (-not [string]::IsNullOrWhiteSpace($phpVersionOut)) {
-            $phpVersion = $phpVersionOut
-        }
-    }
-    finally {
-        $PSNativeCommandUseErrorActionPreference = $prevNativePref
-    }
     $mariaDbVersion = 'n/a (not required)'
     if ($needsDb) {
         if (-not $toolchain.MariaDbClient -or (-not $UseExistingDb -and -not $toolchain.MariaDbDaemon)) {
@@ -2309,32 +2382,6 @@ try {
         if ($UseExistingDb) {
             $ping = (@(Invoke-QaSql -Toolchain $toolchain -Sql 'SELECT 1;' -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -Raw) -join '').Trim()
             if ($ping -ne '1') { throw "Existing MariaDB check failed on ${DbHost}:$DbPort." }
-            $vcRequiredSchemas = [System.Collections.Generic.List[string]]::new()
-            $vcSeenSchemas = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-            $addVcSchema = {
-                param([string]$SchemaName)
-                if (-not [string]::IsNullOrWhiteSpace($SchemaName) -and $vcSeenSchemas.Add($SchemaName)) {
-                    $vcRequiredSchemas.Add($SchemaName)
-                }
-            }
-            $vcCanUseWorkers = ($Workers -gt 1) -and ($vcCheck3Count -ge 2)
-            $vcNeedsBaseTestDb = ($changedIntegrationTests.Count -gt 0) `
-                -or $vcHasIntegrationRepro `
-                -or ($vcCheck3Count -gt 0 -and -not $vcCanUseWorkers)
-            if ($vcNeedsBaseTestDb) {
-                & $addVcSchema $TestDbName
-            }
-            if ($vcCanUseWorkers) {
-                for ($wIdx = 1; $wIdx -le $Workers; $wIdx++) {
-                    & $addVcSchema "${TestDbName}_w${wIdx}"
-                }
-            }
-            if ($effectiveLiveBugIds.Count -gt 0) {
-                & $addVcSchema $ReproDbName
-            }
-            if ($vcRequiredSchemas.Count -eq 0) {
-                & $addVcSchema $TestDbName
-            }
             $dbReq = Assert-QaDbRequirements -Toolchain $toolchain -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword -RequiredSchemas @($vcRequiredSchemas)
             Write-VcLog "Using existing MariaDB on ${DbHost}:$DbPort (version=$($dbReq.Version), time_zone=$($dbReq.SessionTimeZone), charset=$($dbReq.CharacterSetServer), maxPacket=$($dbReq.MaxAllowedPacket), InnoDB=$($dbReq.InnoDbSupport))." 'Green'
         }

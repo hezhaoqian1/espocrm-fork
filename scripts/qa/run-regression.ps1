@@ -453,54 +453,31 @@ try {
     Write-QaLog 'Step 1/7: Running environment self-check (check-env.ps1)...' 'Cyan'
     $toolchain = Resolve-QaToolchain -RepoRoot $repoRoot -PhpBin $PhpBin -ComposerBin $ComposerBin -MariaDbBinDir $MariaDbBinDir
 
-    $checkEnvArgs = @{
-        Json          = $true
-        DbHost        = $DbHost
-        DbPort        = $DbPort
-        DbUser        = $DbUser
-        DbPassword    = $DbPassword
-        HttpPort      = $HttpPort
-        PhpBin        = $PhpBin
-        ComposerBin   = $ComposerBin
-        MariaDbBinDir = $MariaDbBinDir
-    }
-    if ($UseExistingDb -and $needsDb) {
-        $checkEnvArgs['CheckLiveDb'] = $true
-        if ($requiredDbSchemas.Count -gt 0) {
-            $checkEnvArgs['RequiredDbNames'] = @($requiredDbSchemas)
-        }
-    }
-
-    $prevNativePref = $PSNativeCommandUseErrorActionPreference
     try {
-        $PSNativeCommandUseErrorActionPreference = $false
-        $envJsonRaw = & (Join-Path $PSScriptRoot 'check-env.ps1') @checkEnvArgs
-        $envExit = $LASTEXITCODE
+        $preflight = Assert-QaEnvironmentPreflight `
+            -ScriptDir $PSScriptRoot `
+            -NeedsDb $needsDb `
+            -CheckLiveDb:($UseExistingDb -and $needsDb) `
+            -RequiredDbNames @($requiredDbSchemas) `
+            -RequireComposer $true `
+            -DbHost $DbHost `
+            -DbPort $DbPort `
+            -DbUser $DbUser `
+            -DbPassword $DbPassword `
+            -HttpPort $HttpPort `
+            -PhpBin $PhpBin `
+            -ComposerBin $ComposerBin `
+            -MariaDbBinDir $MariaDbBinDir
     }
-    finally {
-        $PSNativeCommandUseErrorActionPreference = $prevNativePref
-    }
-
-    $envReport = (@($envJsonRaw) | Out-String) | ConvertFrom-Json
-    if ($envReport.php -and $envReport.php.version) {
-        $phpVersion = [string]$envReport.php.version
-    }
-
-    $blockingFails = @($envReport.checks | Where-Object {
-        $_.status -eq 'FAIL' -and ($needsDb -or $_.category -ne 'database')
-    })
-
-    if ($blockingFails.Count -gt 0) {
-        Write-QaLog "Environment self-check failed ($($blockingFails.Count) blocking issue(s)):" 'Red'
-        foreach ($bf in $blockingFails) {
-            Write-QaLog "  [FAIL] $($bf.name): $($bf.value) -> $($bf.remediation)" 'Red'
-        }
+    catch {
+        Write-QaLog $_.Exception.Message 'Red'
         $pipelineFailed = $true
         $failureReason = 'Environment self-check failed.'
         throw $failureReason
     }
 
-    if ($envExit -ne 0 -and -not $needsDb) {
+    $phpVersion = $preflight.PhpVersion
+    if ($preflight.ExitCode -ne 0 -and -not $needsDb) {
         Write-QaLog 'Non-blocking database warnings ignored because -Suite unit -SkipInstallSmoke does not require MariaDB.' 'Yellow'
     }
     else {
@@ -657,7 +634,7 @@ try {
         }
 
         try {
-            $phpServerArgs = @('-d', 'memory_limit=512M', '-S', "127.0.0.1:$HttpPort", '-t', $publicDir, $routerPhp)
+            $phpServerArgs = @(Get-QaPhpServerArgs -HttpPort $HttpPort -PublicDir $publicDir -RouterPhp $routerPhp)
             $phpServerProc = Start-Process `
                 -FilePath $toolchain.PhpBin `
                 -ArgumentList (Format-QaProcessArgumentList -Arguments $phpServerArgs) `

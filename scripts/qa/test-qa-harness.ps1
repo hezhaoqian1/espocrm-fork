@@ -34,6 +34,7 @@
       T37 (W20/W21):    AST QaRegression parity & impact mapping, #[NoTransaction] disk unlink, OAuth2/resetDashboard/deployToTeam & BUG-49/50 guards
       T38 (W22-1..10):  Wave-22 impact mapping (TransactionManager/User/Email/Note/FieldDuplicators/FieldProcessing/TwoFactor), AuthUpload Step 8 disk/job, Test-QaLiveReproGate, -SkipBuild fail-fast & BUG-05 try/finally
       T39 (AUDIT-R8/9/10/12): Dual failure+error across all 4 JUnit parsers + zero OutputExcerpt fallback + proof.json dual bounds, non-poisoned verify-repro liveBuildDir & Phase B DurationSec/log retention, fail-closed dirty-HEAD isolation & non-vacuous Export OAuth ACL assertion
+      T40 (AUDIT-R7/R11/f897): Shared Assert-QaEnvironmentPreflight across all 5 entrypoints, shared Get-QaPhpServerArgs explicit php -S INI overrides, check-env.php max_execution_time/max_input_time evaluator, 8 latest-core impact-mapping rules & f897dbf6d9 WINDOWS.md pitfall parity
 #>
 [CmdletBinding()]
 param(
@@ -2827,12 +2828,19 @@ try {
         }
     }
     $rrAst24 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'run-regression.ps1')
-    $rrForwardsReqDbNames = (@($rrAst24.FindAll({
-        param($n)
-        $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -eq 'RequiredDbNames'
-    }, $true)).Count -ge 1)
-
     $commonAst24 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'common.ps1')
+    $rrCallsPreflightReqDb24 = (@($rrAst24.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.CommandAst] -and
+        $n.GetCommandName() -eq 'Assert-QaEnvironmentPreflight' -and
+        ($n.Extent.Text -match '-RequiredDbNames\b')
+    }, $true)).Count -ge 1)
+    $commonPreflightFnAst24 = @($commonAst24.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-QaEnvironmentPreflight'
+    }, $true) | Select-Object -First 1)
+    $commonForwardsReqDb24 = ($commonPreflightFnAst24.Count -eq 1) -and ($commonPreflightFnAst24[0].Extent.Text -match "'RequiredDbNames'")
+    $rrForwardsReqDbNames = $rrCallsPreflightReqDb24 -and $commonForwardsReqDb24
     $utcFnAst24 = @($commonAst24.FindAll({
         param($n)
         $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-QaDbUtcTimeZone'
@@ -5343,13 +5351,13 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $rrNoSharedCfg36 = & $checkRunnerNoSharedCfg36 (Join-Path $PSScriptRoot 'run-regression.ps1')
     $allNoSharedCfg36 = $vrNoSharedCfg36 -and $vcNoSharedCfg36 -and $rrNoSharedCfg36
 
-    # W21-6 + W22-10 + W24-5 + AUDIT-R8/9/10/12: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 39 harness tests, 27 ext incl. session, file_uploads=On, session.save_path auto-create caveat, mysqld.exe MariaDB init, 1b276bf584 NoTransaction/addAfterCommitCallback)
+    # W21-6 + W22-10 + W24-5 + AUDIT-R7..R12: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 40 harness tests, 27 ext incl. session, file_uploads=On, session.save_path auto-create caveat, mysqld.exe MariaDB init, 1b276bf584 NoTransaction/addAfterCommitCallback)
     $qaDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
     $winDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '39\s*项\s*`?T1\.\.T39`?') -and ($qaDoc36 -notmatch '38\s*项\s*`?T1\.\.T38`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '40\s*项\s*`?T1\.\.T40`?') -and ($qaDoc36 -notmatch '39\s*项\s*`?T1\.\.T39`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -5381,7 +5389,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
         -Id 'T36-W19-1' `
         -Name 'check-env allow_url_fopen=On, 4 leaf log/queue physical sweep, AST zero shared config.php mutation & QA/WINDOWS doc contract parity' `
         -Passed $ok36 `
-        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t39Count=$docsHarnessCountOk36,ext27=$docsExt27AndSession36,iniDbNt=$docsIniAndDbParity36)"
+        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t40Count=$docsHarnessCountOk36,ext27=$docsExt27AndSession36,iniDbNt=$docsIniAndDbParity36)"
 }
 catch {
     Add-HarnessTestResult -Id 'T36-W19-1' -Name 'Wave-19/20/21 allow_url_fopen, 4-table physical sweep, AST zero shared config.php & doc parity' -Passed $false -Detail $_.Exception.Message
@@ -6655,6 +6663,240 @@ echo json_encode(['hasVacuous' => $hasVacuousBareExportErr, 'hasStrict' => $hasS
 }
 catch {
     Add-HarnessTestResult -Id 'T39-AUDIT-R8-R10-R12' -Name 'AUDIT-R8/R9/R10/R12 harness regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T40 (AUDIT-R7, R11, f897dbf6d9, latest-core impact mapping):
+#   1. Shared Assert-QaEnvironmentPreflight wired across ALL 5 standalone QA entrypoints
+#   2. Shared Get-QaPhpServerArgs with explicit php -S INI overrides wired in run-regression.ps1 & http-smoke.ps1
+#   3. check-env.php evaluatePhpWebTimeoutIni() vector matrix (0/-1/180 PASS; 30/false-exec/invalid WARN)
+#   4. 8 latest-core Resolve-VcImpactMapping rules & auto-detect BUG-17/BUG-43 expansion
+#   5. docs/WINDOWS.md & docs/QA.md f897dbf6d9 / preflight / php -S INI parity
+# ---------------------------------------------------------------------------
+try {
+    $hasPreflightFn40 = $null -ne (Get-Command -Name 'Assert-QaEnvironmentPreflight' -ErrorAction SilentlyContinue)
+    $hasServerArgsFn40 = $null -ne (Get-Command -Name 'Get-QaPhpServerArgs' -ErrorAction SilentlyContinue)
+
+    $entrypoints40 = @(
+        'run-regression.ps1',
+        'verify-change.ps1',
+        'verify-repro.ps1',
+        'http-smoke.ps1',
+        'run-live-repros.ps1'
+    )
+    $preflightMissing40 = [System.Collections.Generic.List[string]]::new()
+    foreach ($ep in $entrypoints40) {
+        $epAst = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $ep)
+        $callsPf = @($epAst.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -eq 'Assert-QaEnvironmentPreflight'
+        }, $true)).Count -ge 1
+        if (-not $callsPf) { $preflightMissing40.Add($ep) }
+    }
+    $preflightWiredOk40 = $hasPreflightFn40 -and ($preflightMissing40.Count -eq 0)
+
+    # Runtime fail-closed verification of Assert-QaEnvironmentPreflight (stub check-env.ps1 under TmpRoot)
+    $preflightRtOk40 = $false
+    if ($hasPreflightFn40) {
+        $pfStubDir40 = Join-Path $defaults.TmpRoot ("qa-harness-t40-pf-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Path $pfStubDir40 -Force | Out-Null
+        try {
+            $pfStubScript40 = Join-Path $pfStubDir40 'check-env.ps1'
+            # Case A: empty checks + exit 1 with -RequireComposer $false -> MUST throw
+            [System.IO.File]::WriteAllText($pfStubScript40, "param([switch]`$Json)`nWrite-Output '{""ok"":false,""checks"":[]}'`nexit 1`n", [System.Text.UTF8Encoding]::new($false))
+            $pfEmptyThrew40 = $false
+            try { $null = Assert-QaEnvironmentPreflight -ScriptDir $pfStubDir40 -NeedsDb $true -RequireComposer $false } catch { $pfEmptyThrew40 = $true }
+
+            # Case B: non-empty PASS-only checks + exit 1 with -RequireComposer $false -> MUST throw (fail-closed)
+            [System.IO.File]::WriteAllText($pfStubScript40, "param([switch]`$Json)`nWrite-Output '{""ok"":true,""php"":{""version"":""8.4.28""},""checks"":[{""name"":""PHP Binary"",""category"":""toolchain"",""status"":""PASS"",""value"":""ok"",""remediation"":""""}]}'`nexit 1`n", [System.Text.UTF8Encoding]::new($false))
+            $pfSilentExitThrew40 = $false
+            try { $null = Assert-QaEnvironmentPreflight -ScriptDir $pfStubDir40 -NeedsDb $true -RequireComposer $false } catch { $pfSilentExitThrew40 = $true }
+
+            # Case C: ignored Composer Binary FAIL + exit 1 with -RequireComposer $false -> MUST pass; with -RequireComposer $true -> MUST throw
+            [System.IO.File]::WriteAllText($pfStubScript40, "param([switch]`$Json)`nWrite-Output '{""ok"":false,""php"":{""version"":""8.4.28""},""checks"":[{""name"":""Composer Binary"",""category"":""toolchain"",""status"":""FAIL"",""value"":""missing"",""remediation"":""install""}]}'`nexit 1`n", [System.Text.UTF8Encoding]::new($false))
+            $pfIgnoredCompPass40 = $false
+            try {
+                $pfRes40 = Assert-QaEnvironmentPreflight -ScriptDir $pfStubDir40 -NeedsDb $true -RequireComposer $false
+                $pfIgnoredCompPass40 = ($pfRes40.PhpVersion -eq '8.4.28')
+            } catch { $pfIgnoredCompPass40 = $false }
+            $pfReqCompThrew40 = $false
+            try { $null = Assert-QaEnvironmentPreflight -ScriptDir $pfStubDir40 -NeedsDb $true -RequireComposer $true } catch { $pfReqCompThrew40 = $true }
+
+            # Case D: blocking PHP FAIL + exit 1 even with -RequireComposer $false -> MUST throw
+            [System.IO.File]::WriteAllText($pfStubScript40, "param([switch]`$Json)`nWrite-Output '{""ok"":false,""php"":{""version"":""8.4.28""},""checks"":[{""name"":""PHP file_uploads"",""category"":""php-ini"",""status"":""FAIL"",""value"":""Off"",""remediation"":""On""}]}'`nexit 1`n", [System.Text.UTF8Encoding]::new($false))
+            $pfBlockPhpThrew40 = $false
+            try { $null = Assert-QaEnvironmentPreflight -ScriptDir $pfStubDir40 -NeedsDb $true -RequireComposer $false } catch { $pfBlockPhpThrew40 = $true }
+
+            $preflightRtOk40 = $pfEmptyThrew40 -and $pfSilentExitThrew40 -and $pfIgnoredCompPass40 -and $pfReqCompThrew40 -and $pfBlockPhpThrew40
+        }
+        finally {
+            if (Test-Path -LiteralPath $pfStubDir40) { Remove-QaDirectorySafe -Path $pfStubDir40 }
+        }
+    }
+    $preflightWiredOk40 = $preflightWiredOk40 -and $preflightRtOk40
+
+    # Check Get-QaPhpServerArgs runtime output + AST wiring in run-regression.ps1 & http-smoke.ps1
+    $srvArgsRtOk40 = $false
+    if ($hasServerArgsFn40) {
+        $argsList40 = @(Get-QaPhpServerArgs -HttpPort 8081 -PublicDir 'C:\pub' -RouterPhp 'C:\router.php')
+        $joined40 = $argsList40 -join ' '
+        $srvArgsRtOk40 = ($joined40 -match '-d memory_limit=512M') `
+            -and ($joined40 -match '-d date\.timezone=UTC') `
+            -and ($joined40 -match '-d file_uploads=1') `
+            -and ($joined40 -match '-d post_max_size=50M') `
+            -and ($joined40 -match '-d upload_max_filesize=50M') `
+            -and ($joined40 -match '-d max_execution_time=180') `
+            -and ($joined40 -match '-d max_input_time=180') `
+            -and ($joined40 -match '-S 127\.0\.0\.1:8081')
+    }
+    $srvArgsWiredOk40 = $true
+    foreach ($epSrv in @('run-regression.ps1', 'http-smoke.ps1')) {
+        $srvAst = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $epSrv)
+        $callsSrv = @($srvAst.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -eq 'Get-QaPhpServerArgs'
+        }, $true)).Count -ge 1
+        if (-not $callsSrv) { $srvArgsWiredOk40 = $false }
+    }
+    $phpServerIniOk40 = $srvArgsRtOk40 -and $srvArgsWiredOk40
+
+    # Check check-env.php evaluatePhpWebTimeoutIni() pure evaluator + live CLI JSON checks
+    $checkEnvPhp40 = Join-Path $PSScriptRoot 'check-env.php'
+    $timeoutProbePhp40 = @'
+require $argv[1];
+if (!function_exists('evaluatePhpWebTimeoutIni')) {
+    echo json_encode(['exists' => false]);
+    exit(0);
+}
+$cases = [
+    'execZero'     => evaluatePhpWebTimeoutIni('0', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'PASS',
+    'execNegOne'   => evaluatePhpWebTimeoutIni('-1', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'PASS',
+    'exec180'      => evaluatePhpWebTimeoutIni('180', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'PASS',
+    'exec30Warn'   => evaluatePhpWebTimeoutIni('30', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'WARN',
+    'execUnsetW'   => evaluatePhpWebTimeoutIni(false, 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'WARN',
+    'execBadWarn'  => evaluatePhpWebTimeoutIni('abc', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'WARN',
+    'execNeg2Warn' => ($r = evaluatePhpWebTimeoutIni('-2', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true))['status'] === 'WARN' && str_contains($r['value'], 'invalid'),
+    'inputUnsetP'  => evaluatePhpWebTimeoutIni(false, 'PHP max_input_time (php.ini)', 180, 'php.ini', false)['status'] === 'PASS',
+    'input60Warn'  => evaluatePhpWebTimeoutIni('60', 'PHP max_input_time (php.ini)', 180, 'php.ini', false)['status'] === 'WARN',
+    'input180Pass' => evaluatePhpWebTimeoutIni('180', 'PHP max_input_time (php.ini)', 180, 'php.ini', false)['status'] === 'PASS',
+];
+echo json_encode(['exists' => true, 'cases' => $cases, 'allOk' => !in_array(false, $cases, true)]);
+'@
+    $prevNative40 = $PSNativeCommandUseErrorActionPreference
+    try {
+        $PSNativeCommandUseErrorActionPreference = $false
+        $t40EvalRaw = (@(& $toolchain.PhpBin -r $timeoutProbePhp40 -- $checkEnvPhp40 2>&1) -join "`n").Trim()
+        $t40CliRaw = (@(& $toolchain.PhpBin $checkEnvPhp40 --json 2>&1) -join "`n").Trim()
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNative40
+    }
+    $t40EvalObj = $t40EvalRaw.Substring($t40EvalRaw.IndexOf('{')) | ConvertFrom-Json
+    $t40CliObj = $t40CliRaw.Substring($t40CliRaw.IndexOf('{')) | ConvertFrom-Json
+    $hasExecCli40 = @($t40CliObj.checks | Where-Object { $_.name -eq 'PHP max_execution_time (php.ini)' }).Count -eq 1
+    $hasInputCli40 = @($t40CliObj.checks | Where-Object { $_.name -eq 'PHP max_input_time (php.ini)' }).Count -eq 1
+    $timeoutIniOk40 = [bool]$t40EvalObj.exists -and [bool]$t40EvalObj.allOk -and $hasExecCli40 -and $hasInputCli40
+
+    # Check 8 latest-core Resolve-VcImpactMapping rules + BUG-17 / BUG-43 auto-detect expansion
+    $targetHardeningInteg40 = @(
+        'tests/integration/Espo/Core/Security/ConfigWriterAndGoogleMapsRollbackTest.php',
+        'tests/integration/Espo/Core/Security/EmailPhoneAccessCheckerHardeningTest.php',
+        'tests/integration/Espo/Core/Security/ClearAttributeHardeningTest.php',
+        'tests/integration/Espo/Currency/CurrencyConversionHardeningTest.php',
+        'tests/integration/Espo/Tools/Pdf/InlineAttachmentAclTest.php',
+        'tests/integration/Espo/User/ExternalAccountTest.php',
+        'tests/integration/Espo/UserSecurity/UserSecurityHardeningTest.php'
+    )
+    $impactSpecs40 = @(
+        @{
+            Path = 'application/Espo/Core/Utils/Config/ConfigWriterFileManager.php'
+            Must = @('tests/integration/Espo/Core/Security/ConfigWriterAndGoogleMapsRollbackTest.php', 'tests/integration/Espo/User/ExternalAccountTest.php')
+            Bugs = @()
+        },
+        @{
+            Path = 'application/Espo/Core/Currency/CalculatorUtil.php'
+            Must = @('tests/integration/Espo/Currency/CurrencyConversionHardeningTest.php', 'tests/integration/Espo/Actions/ActionTest.php', 'tests/integration/Espo/Core/Field/ValueObjectTest.php', 'tests/integration/Espo/Core/Utils/Database/Fields/CurrencyFieldTest.php')
+            Bugs = @('BUG-43-currency-convert-scientific-negative-and-mass-continue')
+        },
+        @{
+            Path = 'application/Espo/Core/Field/Currency/CurrencyAttributeExtractor.php'
+            Must = @('tests/integration/Espo/Currency/CurrencyConversionHardeningTest.php', 'tests/integration/Espo/Core/Field/ValueObjectTest.php')
+            Bugs = @('BUG-43-currency-convert-scientific-negative-and-mass-continue')
+        },
+        @{
+            Path = 'application/Espo/ORM/BaseEntity.php'
+            Must = @('tests/integration/Espo/Currency/CurrencyConversionHardeningTest.php', 'tests/integration/Espo/Core/Field/ValueObjectTest.php', 'tests/integration/Espo/Core/Utils/Database/Fields/CurrencyFieldTest.php')
+            Bugs = @()
+        },
+        @{
+            Path = 'application/Espo/Modules/Crm/Tools/TargetList/OptOutService.php'
+            Must = @('tests/integration/Espo/UserSecurity/UserSecurityHardeningTest.php', 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php')
+            Bugs = @()
+        },
+        @{
+            Path = 'application/Espo/Tools/DataPrivacy/Erasor.php'
+            Must = @('tests/integration/Espo/UserSecurity/UserSecurityHardeningTest.php', 'tests/integration/Espo/Core/Security/EmailPhoneAccessCheckerHardeningTest.php')
+            Bugs = @()
+        },
+        @{
+            Path = 'application/Espo/Core/Record/Access/LinkCheck/WysiwygCheck.php'
+            Must = @('tests/integration/Espo/Tools/Pdf/InlineAttachmentAclTest.php', 'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php')
+            Bugs = @()
+        },
+        @{
+            Path = 'application/Espo/Tools/Pdf/Util/Validation.php'
+            Must = @('tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php', 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php')
+            Bugs = @()
+        },
+        @{
+            Path = 'application/Espo/Tools/Attachment/UploadUrlService.php'
+            Must = @('tests/integration/Espo/Tools/Pdf/InlineAttachmentAclTest.php', 'tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php')
+            Bugs = @()
+        },
+        @{
+            Path = 'application/Espo/Core/FieldProcessing/EmailAddress/AccessChecker.php'
+            Must = @('tests/integration/Espo/Core/Security/EmailPhoneAccessCheckerHardeningTest.php', 'tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php')
+            Bugs = @('BUG-17-email-phone-scalar-wipe-and-acl-bypass')
+        },
+        @{
+            Path = 'application/Espo/Core/Acl/SystemRestriction.php'
+            Must = @('tests/integration/Espo/Core/Formula/FormulaTest.php', 'tests/integration/Espo/Core/Security/ClearAttributeHardeningTest.php')
+            Bugs = @()
+        }
+    )
+    $impactMiss40 = [System.Collections.Generic.List[string]]::new()
+    foreach ($sp40 in $impactSpecs40) {
+        $imp40 = Resolve-VcImpactMapping -ChangedAppFiles @($sp40.Path) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot -TargetIntegrationRelPaths $targetHardeningInteg40
+        $rel40 = @($imp40.Files | ForEach-Object { [System.IO.Path]::GetRelativePath($repoRoot, $_).Replace('\', '/') })
+        $mFiles = @($sp40.Must | Where-Object { $rel40 -notcontains $_ })
+        $mBugs = @($sp40.Bugs | Where-Object { @($imp40.AutoDetectedBugIds) -notcontains $_ })
+        if ($mFiles.Count -gt 0 -or $mBugs.Count -gt 0) {
+            $impactMiss40.Add("$($sp40.Path)(files=[$($mFiles -join ',')],bugs=[$($mBugs -join ',')])")
+        }
+    }
+    $impactOk40 = ($impactMiss40.Count -eq 0)
+
+    # Check docs/WINDOWS.md & docs/QA.md f897dbf6d9 + AUDIT-R7/R11 parity
+    $winDoc40 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+    $qaDoc40 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+    $docsF897Ok40 = ($winDoc40 -match 'Hooks\\Common\\InlineAttachment') `
+        -and ($winDoc40 -match 'KnowledgeBaseArticle\.isHtml') `
+        -and ($winDoc40 -match 'get_object_vars') `
+        -and ($qaDoc40 -match 'Assert-QaEnvironmentPreflight') `
+        -and ($qaDoc40 -match 'Get-QaPhpServerArgs') `
+        -and ($qaDoc40 -match 'max_execution_time')
+
+    $ok40 = $preflightWiredOk40 -and $phpServerIniOk40 -and $timeoutIniOk40 -and $impactOk40 -and $docsF897Ok40
+    Add-HarnessTestResult `
+        -Id 'T40-AUDIT-R7-R11-IMPACT' `
+        -Name 'AUDIT-R7/R11, f897dbf6d9 docs parity & latest-core Resolve-VcImpactMapping coverage' `
+        -Passed $ok40 `
+        -Detail "preflight=$preflightWiredOk40(fn=$hasPreflightFn40,miss=[$($preflightMissing40 -join ',')]), phpSrv=$phpServerIniOk40(rt=$srvArgsRtOk40,wired=$srvArgsWiredOk40), timeoutIni=$timeoutIniOk40(exists=$($t40EvalObj.exists),execCli=$hasExecCli40,inputCli=$hasInputCli40), impact=$impactOk40(missCount=$($impactMiss40.Count)), docs=$docsF897Ok40"
+}
+catch {
+    Add-HarnessTestResult -Id 'T40-AUDIT-R7-R11-IMPACT' -Name 'AUDIT-R7/R11, f897dbf6d9 & impact mapping' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -428,6 +428,20 @@ if (-not $toolchain.MariaDbClient -or (-not $UseExistingDb -and -not $toolchain.
     throw 'MariaDB binaries not found. Run scripts/qa/check-env.ps1 first.'
 }
 
+$null = Assert-QaEnvironmentPreflight `
+    -ScriptDir $PSScriptRoot `
+    -NeedsDb $true `
+    -CheckLiveDb:$UseExistingDb `
+    -RequiredDbNames @($TestDbName) `
+    -RequireComposer $false `
+    -DbHost $DbHost `
+    -DbPort $DbPort `
+    -DbUser $DbUser `
+    -DbPassword $DbPassword `
+    -PhpBin $PhpBin `
+    -ComposerBin $ComposerBin `
+    -MariaDbBinDir $MariaDbBinDir
+
 $vendorAutoload = Join-Path $repoRoot 'vendor\autoload.php'
 $phpunitBin = Join-Path $repoRoot 'vendor\bin\phpunit'
 if (-not (Test-Path -LiteralPath $vendorAutoload -PathType Leaf) -or -not (Test-Path -LiteralPath $phpunitBin -PathType Leaf)) {
