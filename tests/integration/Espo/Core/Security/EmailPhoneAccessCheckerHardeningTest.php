@@ -336,5 +336,130 @@ class EmailPhoneAccessCheckerHardeningTest extends \tests\integration\Core\BaseT
         $this->assertTrue($phoneAccessChecker->checkEdit($ownOnlyUser, $portalPhone, $portalContactA));
         $this->assertFalse($emailAccessChecker->checkEdit($ownOnlyUser, $portalEmail, $portalContactB));
         $this->assertFalse($phoneAccessChecker->checkEdit($ownOnlyUser, $portalPhone, $portalContactB));
+
+        // 7. AUDIT-F2: Soft-deleted & inactive NON-protected (regular) users must NOT poison shared
+        //    EmailAddress/PhoneNumber records for non-admin edits or GDPR erasure (restoring BC),
+        //    while an active regular user MUST still deny non-admin edits.
+        $inactiveRegularUser = $this->createUser([
+            'userName' => 'epac_inactive_reg',
+            'type' => User::TYPE_REGULAR,
+            'isActive' => false,
+            'emailAddress' => 'epac-inactive-reg@example.test',
+            'phoneNumber' => '+1-555-881-7001',
+        ], []);
+        $inactiveRegContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'InactiveReg',
+            'lastName' => 'Shared',
+            'assignedUserId' => $ownOnlyUser->getId(),
+            'emailAddress' => 'epac-inactive-reg@example.test',
+            'phoneNumber' => '+1-555-881-7001',
+        ]);
+        $inactiveRegEmail = $em->getRDBRepositoryByClass(EmailAddress::class)
+            ->where(['lower' => 'epac-inactive-reg@example.test'])
+            ->findOne();
+        $inactiveRegPhone = $em->getRDBRepositoryByClass(PhoneNumber::class)
+            ->where(['name' => '+1-555-881-7001'])
+            ->findOne();
+        $this->assertNotNull($inactiveRegEmail);
+        $this->assertNotNull($inactiveRegPhone);
+
+        $this->assertTrue(
+            $emailAccessChecker->checkEdit($ownOnlyUser, $inactiveRegEmail, $inactiveRegContact),
+            'AUDIT-F2: Inactive non-protected regular user must not poison shared EmailAddress for non-admin edits.'
+        );
+        $this->assertTrue(
+            $phoneAccessChecker->checkEdit($ownOnlyUser, $inactiveRegPhone, $inactiveRegContact),
+            'AUDIT-F2: Inactive non-protected regular user must not poison shared PhoneNumber for non-admin edits.'
+        );
+
+        $deletedRegularUser = $this->createUser([
+            'userName' => 'epac_deleted_reg',
+            'type' => User::TYPE_REGULAR,
+            'isActive' => true,
+            'emailAddress' => 'epac-deleted-reg@example.test',
+            'phoneNumber' => '+1-555-881-7002',
+        ], []);
+        $deletedRegContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'DeletedReg',
+            'lastName' => 'Shared',
+            'assignedUserId' => $ownOnlyUser->getId(),
+            'emailAddress' => 'epac-deleted-reg@example.test',
+            'phoneNumber' => '+1-555-881-7002',
+        ]);
+        $em->removeEntity($deletedRegularUser);
+
+        $deletedRegEmail = $em->getRDBRepositoryByClass(EmailAddress::class)
+            ->where(['lower' => 'epac-deleted-reg@example.test'])
+            ->findOne();
+        $deletedRegPhone = $em->getRDBRepositoryByClass(PhoneNumber::class)
+            ->where(['name' => '+1-555-881-7002'])
+            ->findOne();
+        $this->assertNotNull($deletedRegEmail);
+        $this->assertNotNull($deletedRegPhone);
+
+        $this->assertTrue(
+            $emailAccessChecker->checkEdit($ownOnlyUser, $deletedRegEmail, $deletedRegContact),
+            'AUDIT-F2: Soft-deleted non-protected regular user must not permanently poison shared EmailAddress.'
+        );
+        $this->assertTrue(
+            $phoneAccessChecker->checkEdit($ownOnlyUser, $deletedRegPhone, $deletedRegContact),
+            'AUDIT-F2: Soft-deleted non-protected regular user must not permanently poison shared PhoneNumber.'
+        );
+
+        // Negative control: an active regular user MUST still block non-admin edits.
+        $this->createUser([
+            'userName' => 'epac_active_reg',
+            'type' => User::TYPE_REGULAR,
+            'isActive' => true,
+            'emailAddress' => 'epac-active-reg@example.test',
+            'phoneNumber' => '+1-555-881-7003',
+        ], []);
+        $activeRegContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'ActiveReg',
+            'lastName' => 'Shared',
+            'assignedUserId' => $ownOnlyUser->getId(),
+            'emailAddress' => 'epac-active-reg@example.test',
+            'phoneNumber' => '+1-555-881-7003',
+        ]);
+        $activeRegEmail = $em->getRDBRepositoryByClass(EmailAddress::class)
+            ->where(['lower' => 'epac-active-reg@example.test'])
+            ->findOne();
+        $activeRegPhone = $em->getRDBRepositoryByClass(PhoneNumber::class)
+            ->where(['name' => '+1-555-881-7003'])
+            ->findOne();
+        $this->assertNotNull($activeRegEmail);
+        $this->assertNotNull($activeRegPhone);
+        $this->assertFalse($emailAccessChecker->checkEdit($ownOnlyUser, $activeRegEmail, $activeRegContact));
+        $this->assertFalse($phoneAccessChecker->checkEdit($ownOnlyUser, $activeRegPhone, $activeRegContact));
+
+        // 8. AUDIT-F3: Unscoped system user must be allowed to edit EmailAddress/PhoneNumber linked to
+        //    super-admin or system users (e.g., DataPrivacy\Erasor under system user), while scoped system
+        //    user without User/Admin scope must remain denied.
+        $this->assertTrue(
+            $emailAccessChecker->checkEdit($systemUser, $inactiveSaEmail, $inactiveSharedContact),
+            'AUDIT-F3: Unscoped system user must be allowed on super-admin-linked EmailAddress.'
+        );
+        $this->assertTrue(
+            $phoneAccessChecker->checkEdit($systemUser, $inactiveSaPhone, $inactiveSharedContact),
+            'AUDIT-F3: Unscoped system user must be allowed on super-admin-linked PhoneNumber.'
+        );
+        $this->assertTrue(
+            $emailAccessChecker->checkEdit($systemUser, $sysEmail, $sysContact),
+            'AUDIT-F3: Unscoped system user must be allowed on system-linked EmailAddress.'
+        );
+        $this->assertTrue(
+            $phoneAccessChecker->checkEdit($systemUser, $sysPhone, $sysContact),
+            'AUDIT-F3: Unscoped system user must be allowed on system-linked PhoneNumber.'
+        );
+        $this->assertTrue($emailAccessChecker->checkEdit($systemUser, $activeRegEmail, $activeRegContact));
+        $this->assertTrue($phoneAccessChecker->checkEdit($systemUser, $activeRegPhone, $activeRegContact));
+
+        $scopedSystemUser = $em->getEntityById(User::ENTITY_TYPE, $systemUser->getId());
+        $this->assertNotNull($scopedSystemUser);
+        $scopedSystemUser->setScopes([Contact::ENTITY_TYPE]);
+        $this->assertFalse($emailAccessChecker->checkEdit($scopedSystemUser, $inactiveSaEmail, $inactiveSharedContact));
+        $this->assertFalse($phoneAccessChecker->checkEdit($scopedSystemUser, $inactiveSaPhone, $inactiveSharedContact));
+        $this->assertFalse($emailAccessChecker->checkEdit($scopedSystemUser, $sysEmail, $sysContact));
+        $this->assertFalse($phoneAccessChecker->checkEdit($scopedSystemUser, $sysPhone, $sysContact));
     }
 }

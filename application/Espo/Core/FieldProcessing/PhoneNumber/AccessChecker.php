@@ -178,7 +178,11 @@ class AccessChecker
             }
 
             if ($linkedUser->isSuperAdmin() || $linkedUser->isSystem()) {
-                if (!$user->isSuperAdmin() && !$user->isSystem()) {
+                if ($user->isSystem() && $user->getScopes() === null) {
+                    continue;
+                }
+
+                if (!$user->isSuperAdmin()) {
                     return false;
                 }
 
@@ -186,6 +190,10 @@ class AccessChecker
                     return false;
                 }
 
+                continue;
+            }
+
+            if ((bool) $linkedUser->get(Attribute::DELETED) || !$linkedUser->isActive()) {
                 continue;
             }
 
