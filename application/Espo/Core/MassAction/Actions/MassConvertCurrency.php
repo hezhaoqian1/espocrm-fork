@@ -49,7 +49,6 @@ use Espo\Core\Utils\Metadata;
 use Espo\Entities\User;
 use Espo\Tools\Currency\Conversion\EntityConverterFactory;
 use RuntimeException;
-use Throwable;
 
 /**
  * @noinspection PhpUnused
@@ -83,22 +82,31 @@ class MassConvertCurrency implements MassAction
 
         $dataRaw = $data->getRaw();
 
-        if (empty($dataRaw->targetCurrency)) {
+        $targetCurrency = $dataRaw->targetCurrency ?? null;
+
+        if (!is_string($targetCurrency) || $targetCurrency === '') {
             throw new BadRequest("No target currency.");
         }
 
-        if (isset($dataRaw->rates) && !is_object($dataRaw->rates)) {
-            throw new BadRequest();
+        if (!$this->configDataProvider->hasCurrency($targetCurrency)) {
+            throw new BadRequest("Unknown target currency '{$targetCurrency}'.");
         }
 
         $baseCurrency = $this->configDataProvider->getBaseCurrency();
-        $targetCurrency = $dataRaw->targetCurrency;
 
         $rates = $this->getRatesFromData($data) ??
             $this->configDataProvider->getCurrencyRates();
 
         if ($targetCurrency !== $baseCurrency && !$rates->hasRate($targetCurrency)) {
             throw new BadRequest("Target currency rate is not specified.");
+        }
+
+        if ($rates->hasRate($targetCurrency)) {
+            $targetRate = $rates->getRate($targetCurrency);
+
+            if (!is_finite($targetRate) || $targetRate <= 0.0) {
+                throw new BadRequest("Invalid target currency rate.");
+            }
         }
 
         $query = $this->queryBuilder->build($params);
@@ -130,6 +138,8 @@ class MassConvertCurrency implements MassAction
                     'id' => $entity->getId(),
                     'exception' => $e,
                 ]);
+
+                continue;
             }
 
             $this->entityManager->saveEntity($entity, [SaveOption::MODIFIED_BY_ID => $this->user->getId()]);
@@ -141,14 +151,46 @@ class MassConvertCurrency implements MassAction
         return new Result($count, $ids);
     }
 
+    /**
+     * @throws BadRequest
+     */
     private function getRatesFromData(Data $data): ?CurrencyRates
     {
-        if ($data->get('rates') === null) {
+        $rawRates = $data->get('rates');
+
+        if ($rawRates === null) {
             return null;
         }
 
+        if (!is_object($rawRates)) {
+            throw new BadRequest("Invalid rates.");
+        }
+
         $baseCurrency = $this->configDataProvider->getBaseCurrency();
-        $ratesArray = get_object_vars($data->get('rates'));
+        /** @var array<string, float> $ratesArray */
+        $ratesArray = [];
+
+        foreach (get_object_vars($rawRates) as $code => $rate) {
+            if (is_numeric($code) || trim($code) === '') {
+                throw new BadRequest("Invalid currency code.");
+            }
+
+            if (
+                !is_int($rate) &&
+                !is_float($rate) &&
+                !(is_string($rate) && is_numeric($rate))
+            ) {
+                throw new BadRequest("Invalid currency rate for '{$code}'.");
+            }
+
+            $floatRate = (float) $rate;
+
+            if (!is_finite($floatRate) || $floatRate <= 0.0) {
+                throw new BadRequest("Invalid currency rate for '{$code}'.");
+            }
+
+            $ratesArray[$code] = $floatRate;
+        }
 
         $ratesArray[$baseCurrency] = 1.0;
 

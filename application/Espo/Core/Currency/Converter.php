@@ -103,12 +103,41 @@ class Converter
     /**
      * @param numeric-string $amount
      * @return numeric-string
+     * @throws RuntimeException
      */
     private function convertAmount(string $amount, float $rate, float $targetRate): string
     {
-        return CalculatorUtil::divide(
-            CalculatorUtil::multiply($amount, (string) $rate),
-            (string) $targetRate
+        if (!is_finite($rate) || $rate <= 0.0) {
+            throw new RuntimeException("Invalid currency rate.");
+        }
+
+        if (!is_finite($targetRate) || $targetRate <= 0.0) {
+            throw new RuntimeException("Invalid target currency rate.");
+        }
+
+        $normalizedAmount = CalculatorUtil::normalizeNumericString($amount);
+        $rateString = CalculatorUtil::floatToDecimalString($rate);
+        $targetRateString = CalculatorUtil::floatToDecimalString($targetRate);
+
+        $intermediateScale = max(
+            14,
+            self::countFractionalDigits($normalizedAmount) + self::countFractionalDigits($rateString)
         );
+
+        return CalculatorUtil::divide(
+            CalculatorUtil::multiply($normalizedAmount, $rateString, $intermediateScale),
+            $targetRateString
+        );
+    }
+
+    private static function countFractionalDigits(string $decimal): int
+    {
+        $dotPos = strpos($decimal, '.');
+
+        if ($dotPos === false) {
+            return 0;
+        }
+
+        return strlen($decimal) - $dotPos - 1;
     }
 }

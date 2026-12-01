@@ -30,6 +30,7 @@
 namespace Espo\Core\Currency;
 
 use DivisionByZeroError;
+use InvalidArgumentException;
 
 class CalculatorUtil
 {
@@ -42,6 +43,9 @@ class CalculatorUtil
      */
     public static function add(string $arg1, string $arg2): string
     {
+        $arg1 = self::normalizeOperand($arg1);
+        $arg2 = self::normalizeOperand($arg2);
+
         if (!function_exists('bcadd')) {
             return self::floatToString((float) $arg1 + (float) $arg2);
         }
@@ -56,6 +60,9 @@ class CalculatorUtil
      */
     public static function subtract(string $arg1, string $arg2): string
     {
+        $arg1 = self::normalizeOperand($arg1);
+        $arg2 = self::normalizeOperand($arg2);
+
         if (!function_exists('bcsub')) {
             return self::floatToString((float) $arg1 - (float) $arg2);
         }
@@ -70,13 +77,17 @@ class CalculatorUtil
      *
      * @todo For the result, trim right zeros. Then, trim dot.
      */
-    public static function multiply(string $arg1, string $arg2): string
+    public static function multiply(string $arg1, string $arg2, ?int $scale = null): string
     {
+        $arg1 = self::normalizeOperand($arg1);
+        $arg2 = self::normalizeOperand($arg2);
+        $effectiveScale = $scale !== null && $scale >= 0 ? $scale : self::SCALE;
+
         if (!function_exists('bcmul')) {
-            return self::floatToString((float) $arg1 * (float) $arg2);
+            return self::floatToString((float) $arg1 * (float) $arg2, $effectiveScale);
         }
 
-        return bcmul($arg1, $arg2, self::SCALE);
+        return bcmul($arg1, $arg2, $effectiveScale);
     }
 
     /**
@@ -86,13 +97,23 @@ class CalculatorUtil
      *
      * @todo For the result, trim right zeros. Then, trim dot.
      */
-    public static function divide(string $arg1, string $arg2): string
+    public static function divide(string $arg1, string $arg2, ?int $scale = null): string
     {
+        $arg1 = self::normalizeOperand($arg1);
+        $arg2 = self::normalizeOperand($arg2);
+        $effectiveScale = $scale !== null && $scale >= 0 ? $scale : self::SCALE;
+
         if (!function_exists('bcdiv')) {
-            return self::floatToString((float) $arg1 / (float) $arg2);
+            $divisor = (float) $arg2;
+
+            if ($divisor == 0.0) {
+                throw new DivisionByZeroError();
+            }
+
+            return self::floatToString((float) $arg1 / $divisor, $effectiveScale);
         }
 
-        $result = bcdiv($arg1, $arg2, self::SCALE);
+        $result = bcdiv($arg1, $arg2, $effectiveScale);
 
         if ($result === null) { /** @phpstan-ignore-line  */
             throw new DivisionByZeroError();
@@ -107,7 +128,9 @@ class CalculatorUtil
      */
     public static function round(string $arg, int $precision = 0): string
     {
-        if (!function_exists('bcadd')) {
+        $arg = self::normalizeOperand($arg);
+
+        if ($precision < 0 || !function_exists('bcadd')) {
             return self::floatToString(
                 round((float) $arg, $precision)
             );
@@ -115,7 +138,7 @@ class CalculatorUtil
 
         $addition = '0.' . str_repeat('0', $precision) . '5';
 
-        if ($arg[0] === '-') {
+        if ($arg !== '' && $arg[0] === '-') {
             $addition = '-' . $addition;
         }
 
@@ -130,6 +153,9 @@ class CalculatorUtil
      */
     public static function compare(string $arg1, string $arg2): int
     {
+        $arg1 = self::normalizeOperand($arg1);
+        $arg2 = self::normalizeOperand($arg2);
+
         if (!function_exists('bccomp')) {
             return (float) $arg1 <=> (float) $arg2;
         }
@@ -138,11 +164,160 @@ class CalculatorUtil
     }
 
     /**
+     * Convert a finite float to an exact plain decimal string without scientific notation.
+     *
+     * @return numeric-string
+     * @throws InvalidArgumentException
+     */
+    public static function floatToDecimalString(float $value): string
+    {
+        if (!is_finite($value)) {
+            throw new InvalidArgumentException("Non-finite float value is not allowed.");
+        }
+
+        if ($value == 0.0) {
+            return '0';
+        }
+
+        return self::normalizeOperand((string) $value);
+    }
+
+    /**
+     * Normalize a numeric string (including scientific notation) into a plain decimal string.
+     *
+     * @return numeric-string
+     * @throws InvalidArgumentException
+     */
+    public static function normalizeNumericString(string $arg): string
+    {
+        return self::normalizeOperand($arg);
+    }
+
+    /**
      * @return numeric-string
      */
-    private static function floatToString(float $amount): string
+    private static function normalizeOperand(string $arg): string
     {
-        /** @var numeric-string */
-        return rtrim(rtrim(sprintf('%.' . self::SCALE . 'f', $amount), '0'), '.');
+        if (str_contains($arg, "\0")) {
+            throw new InvalidArgumentException("Invalid numeric operand.");
+        }
+
+        $trimmed = trim($arg, " \t\n\r\v\f");
+
+        if ($trimmed === '') {
+            throw new InvalidArgumentException("Invalid numeric operand.");
+        }
+
+        if (stripos($trimmed, 'e') === false) {
+            if (!preg_match('/^([+-]?)(\d*)(?:\.(\d*))?\z/', $trimmed, $m)) {
+                throw new InvalidArgumentException("Invalid numeric operand.");
+            }
+
+            $sign = $m[1] === '-' ? '-' : '';
+            $intPart = $m[2];
+            $fracPart = $m[3] ?? '';
+
+            if ($intPart === '' && $fracPart === '') {
+                throw new InvalidArgumentException("Invalid numeric operand.");
+            }
+
+            if (ltrim($intPart . $fracPart, '0') === '') {
+                return '0';
+            }
+
+            $normalizedInt = ltrim($intPart, '0');
+            $normalizedInt = $normalizedInt === '' ? '0' : $normalizedInt;
+
+            $plain = $fracPart !== '' ?
+                ($normalizedInt . '.' . $fracPart) :
+                $normalizedInt;
+
+            $final = $sign . $plain;
+
+            if (!is_numeric($final)) {
+                throw new InvalidArgumentException("Invalid numeric operand.");
+            }
+
+            return $final;
+        }
+
+        if (!preg_match('/^([+-]?)(\d*)(?:\.(\d*))?[eE]([+-]?\d+)\z/', $trimmed, $m)) {
+            throw new InvalidArgumentException("Invalid numeric operand.");
+        }
+
+        $sign = $m[1] === '-' ? '-' : '';
+        $intPart = $m[2];
+        $fracPart = $m[3];
+
+        if ($intPart === '' && $fracPart === '') {
+            throw new InvalidArgumentException("Invalid numeric operand.");
+        }
+
+        $exp = (int) $m[4];
+
+        if (abs($exp) > 1000) {
+            throw new InvalidArgumentException("Numeric exponent out of range.");
+        }
+
+        $digits = $intPart . $fracPart;
+
+        if (ltrim($digits, '0') === '') {
+            return '0';
+        }
+
+        $decimalPos = strlen($intPart) + $exp;
+
+        if ($decimalPos <= 0) {
+            $result = '0.' . str_repeat('0', -$decimalPos) . $digits;
+            $result = rtrim($result, '0');
+            $result = rtrim($result, '.');
+        } elseif ($decimalPos >= strlen($digits)) {
+            $result = $digits . str_repeat('0', $decimalPos - strlen($digits));
+            $result = ltrim($result, '0');
+        } else {
+            $left = ltrim(substr($digits, 0, $decimalPos), '0');
+            $left = $left === '' ? '0' : $left;
+            $right = rtrim(substr($digits, $decimalPos), '0');
+            $result = $right === '' ? $left : ($left . '.' . $right);
+        }
+
+        if ($result === '' || $result === '0') {
+            return '0';
+        }
+
+        $final = $sign . $result;
+
+        if (!is_numeric($final)) {
+            throw new InvalidArgumentException("Invalid numeric operand.");
+        }
+
+        return $final;
+    }
+
+    /**
+     * @return numeric-string
+     */
+    private static function floatToString(float $amount, int $scale = self::SCALE): string
+    {
+        if (!is_finite($amount)) {
+            throw new InvalidArgumentException("Non-finite float value is not allowed.");
+        }
+
+        $effectiveScale = max(0, $scale);
+        $formatted = sprintf('%.' . $effectiveScale . 'F', $amount);
+
+        if (str_contains($formatted, '.')) {
+            $formatted = rtrim(rtrim($formatted, '0'), '.');
+        }
+
+        if ($formatted === '' || $formatted === '-0') {
+            return '0';
+        }
+
+        if (!is_numeric($formatted)) {
+            throw new InvalidArgumentException("Invalid numeric value.");
+        }
+
+        return $formatted;
     }
 }

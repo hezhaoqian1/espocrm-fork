@@ -75,8 +75,12 @@ class ConvertCurrency implements Action
         $baseCurrency = $this->configDataProvider->getBaseCurrency();
         $targetCurrency = $data->get('targetCurrency');
 
-        if (!$targetCurrency) {
+        if (!is_string($targetCurrency) || $targetCurrency === '') {
             throw new BadRequest("No target currency.");
+        }
+
+        if (!$this->configDataProvider->hasCurrency($targetCurrency)) {
+            throw new BadRequest("Unknown target currency '{$targetCurrency}'.");
         }
 
         $rates = $this->getRatesFromData($data) ??
@@ -84,6 +88,14 @@ class ConvertCurrency implements Action
 
         if ($targetCurrency !== $baseCurrency && !$rates->hasRate($targetCurrency)) {
             throw new BadRequest("Target currency rate is not specified.");
+        }
+
+        if ($rates->hasRate($targetCurrency)) {
+            $targetRate = $rates->getRate($targetCurrency);
+
+            if (!is_finite($targetRate) || $targetRate <= 0.0) {
+                throw new BadRequest("Invalid target currency rate.");
+            }
         }
 
         $entity = $this->entityManager->getEntityById($entityType, $id);
@@ -107,15 +119,47 @@ class ConvertCurrency implements Action
         $this->entityManager->saveEntity($entity, [SaveOption::MODIFIED_BY_ID => $this->user->getId()]);
     }
 
+    /**
+     * @throws BadRequest
+     */
     private function getRatesFromData(Data $data): ?CurrencyRates
     {
-        if ($data->get('rates') === null) {
+        $rawRates = $data->get('rates');
+
+        if ($rawRates === null) {
             return null;
         }
 
-        $baseCurrency = $this->configDataProvider->getBaseCurrency();
+        if (!is_object($rawRates)) {
+            throw new BadRequest("Invalid rates.");
+        }
 
-        $ratesArray = get_object_vars($data->get('rates'));
+        $baseCurrency = $this->configDataProvider->getBaseCurrency();
+        /** @var array<string, float> $ratesArray */
+        $ratesArray = [];
+
+        foreach (get_object_vars($rawRates) as $code => $rate) {
+            if (is_numeric($code) || trim($code) === '') {
+                throw new BadRequest("Invalid currency code.");
+            }
+
+            if (
+                !is_int($rate) &&
+                !is_float($rate) &&
+                !(is_string($rate) && is_numeric($rate))
+            ) {
+                throw new BadRequest("Invalid currency rate for '{$code}'.");
+            }
+
+            $floatRate = (float) $rate;
+
+            if (!is_finite($floatRate) || $floatRate <= 0.0) {
+                throw new BadRequest("Invalid currency rate for '{$code}'.");
+            }
+
+            $ratesArray[$code] = $floatRate;
+        }
+
         $ratesArray[$baseCurrency] = 1.0;
 
         return CurrencyRates::fromAssoc($ratesArray, $baseCurrency);
