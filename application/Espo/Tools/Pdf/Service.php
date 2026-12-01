@@ -30,6 +30,7 @@
 namespace Espo\Tools\Pdf;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
@@ -93,7 +94,6 @@ class Service
         }
 
         if (
-            $applyAcl &&
             in_array(
                 $entityType,
                 [\Espo\Entities\Integration::ENTITY_TYPE, \Espo\Entities\ExternalAccount::ENTITY_TYPE],
@@ -169,10 +169,33 @@ class Service
             return null;
         }
 
-        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entity->getEntityType());
+        $entityType = $entity->getEntityType();
+        $restrictedAttributeList = $this->acl->getScopeRestrictedAttributeList(
+            $entityType,
+            [
+                GlobalRestriction::TYPE_FORBIDDEN,
+                GlobalRestriction::TYPE_INTERNAL,
+                GlobalRestriction::TYPE_ONLY_ADMIN,
+            ]
+        );
+
+        $forbiddenAttributeList = $params->applyAcl()
+            ? array_merge(
+                $restrictedAttributeList,
+                $this->acl->getScopeForbiddenAttributeList($entityType)
+            )
+            : $restrictedAttributeList;
+
+        $forbiddenMap = array_fill_keys($forbiddenAttributeList, true);
+        /** @var array<string, string> $replacements */
+        $replacements = [];
 
         foreach ($entity->getAttributeList() as $attribute) {
             if ($entity->getAttributeType($attribute) === Entity::PASSWORD) {
+                continue;
+            }
+
+            if (isset($forbiddenMap[$attribute])) {
                 continue;
             }
 
@@ -182,15 +205,11 @@ class Service
                 continue;
             }
 
-            if ($params->applyAcl() && in_array($attribute, $forbiddenAttributeList)) {
-                continue;
-            }
-
-            $filename = str_replace('{{' . $attribute . '}}', (string) $value, $filename);
+            $replacements['{{' . $attribute . '}}'] = (string) $value;
         }
 
-        $today = $this->dateTime->getToday()->toString();
-        $filename = str_replace('{{today}}', $today, $filename);
+        $replacements['{{today}}'] ??= $this->dateTime->getToday()->toString();
+        $filename = strtr($filename, $replacements);
 
         if (!str_ends_with(strtolower($filename), '.pdf')) {
             $filename .= '.pdf';

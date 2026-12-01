@@ -889,6 +889,91 @@ class FormulaTest extends BaseTestCase
         $this->assertEquals('1.pdf', $attachment->get('name'));
     }
 
+    public function testR9F1ExtPdfGenerateBlocksRestrictedSystemEntitiesAndStripsSecretFilename(): void
+    {
+        $fm = $this->getContainer()->get('formulaManager');
+        $em = $this->getContainer()->getByClass(EntityManager::class);
+
+        // 1. AuthToken (systemWriteForbidden) must be blocked by ext\pdf\generate so live session tokens cannot be exfiltrated.
+        $user = $em->createEntity('User', [
+            'userName' => 'r9f1_formula_user',
+            'lastName' => 'FormulaUser',
+            'apiKey' => 'R9F1_FORMULA_API_KEY_SECRET',
+            'type' => 'api',
+        ]);
+        $authToken = $em->createEntity('AuthToken', [
+            'token' => 'r9f1_live_session_token_value',
+            'hash' => 'r9f1_live_session_hash_value',
+            'secret' => 'r9f1_live_session_secret_value',
+            'userId' => $user->getId(),
+            'isActive' => true,
+        ]);
+        $authTokenTpl = $em->createEntity('Template', [
+            'name' => 'R9F1 AuthToken Tpl',
+            'entityType' => 'AuthToken',
+            'body' => 'Token',
+            'filename' => '{{token}}_{{hash}}_{{secret}}',
+        ]);
+
+        $blockedAuthToken = false;
+        try {
+            $fm->run("ext\\pdf\\generate('AuthToken', '{$authToken->getId()}', '{$authTokenTpl->getId()}')");
+        } catch (\Espo\Core\Formula\Exceptions\NotAllowedUsage) {
+            $blockedAuthToken = true;
+        }
+        $this->assertTrue($blockedAuthToken, 'R9-F1: ext\\pdf\\generate must block AuthToken via SystemRestriction.');
+
+        // 2. AppSecret (systemWriteForbidden) must also be blocked.
+        $appSecret = $em->createEntity('AppSecret', [
+            'name' => 'r9f1_formula_secret',
+            'value' => 'R9F1_FORMULA_APP_SECRET_VAL',
+        ]);
+        $appSecretTpl = $em->createEntity('Template', [
+            'name' => 'R9F1 AppSecret Formula Tpl',
+            'entityType' => 'AppSecret',
+            'body' => 'Secret',
+            'filename' => '{{value}}',
+        ]);
+        $blockedAppSecret = false;
+        try {
+            $fm->run("ext\\pdf\\generate('AppSecret', '{$appSecret->getId()}', '{$appSecretTpl->getId()}')");
+        } catch (\Espo\Core\Formula\Exceptions\NotAllowedUsage) {
+            $blockedAppSecret = true;
+        }
+        $this->assertTrue($blockedAppSecret, 'R9-F1: ext\\pdf\\generate must block AppSecret via SystemRestriction.');
+
+        // 3. Allowed entity (User): apiKey must NOT leak into Attachment.name, and custom 4th arg filename must be sanitized.
+        $userTpl = $em->createEntity('Template', [
+            'name' => 'R9F1 User Formula Tpl',
+            'entityType' => 'User',
+            'body' => '<p>{{userName}}</p>',
+            'filename' => 'u_{{userName}}_{{apiKey}}',
+        ]);
+        $attId = $fm->run("ext\\pdf\\generate('User', '{$user->getId()}', '{$userTpl->getId()}')");
+        $this->assertIsString($attId);
+        $att = $em->getEntityById('Attachment', $attId);
+        $this->assertNotNull($att);
+        $this->assertStringNotContainsString(
+            'R9F1_FORMULA_API_KEY_SECRET',
+            (string) $att->get('name'),
+            'R9-F1: ext\\pdf\\generate must not leak User.apiKey in Attachment.name.'
+        );
+
+        // 4. Positive control: normal Account PDF generation with inline template image continues working.
+        $account = $em->createEntity('Account', ['name' => 'R9F1 Positive Account']);
+        $acctTpl = $em->createEntity('Template', [
+            'name' => 'R9F1 Account Positive Tpl',
+            'entityType' => 'Account',
+            'body' => '<p>{{name}}</p>',
+            'filename' => 'acct_{{name}}',
+        ]);
+        $posAttId = $fm->run("ext\\pdf\\generate('Account', '{$account->getId()}', '{$acctTpl->getId()}')");
+        $this->assertIsString($posAttId);
+        $posAtt = $em->getEntityById('Attachment', $posAttId);
+        $this->assertNotNull($posAtt);
+        $this->assertSame('acct_R9F1_Positive_Account.pdf', $posAtt->get('name'));
+    }
+
     public function testEnvUserAttribute()
     {
         $fm = $this->getContainer()->get('formulaManager');

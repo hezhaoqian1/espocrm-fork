@@ -424,4 +424,68 @@ class HtmlizerTest extends TestCase
         );
         $this->assertSame($expected, $rendered);
     }
+
+    public function testR9F1PostProcessHtmlWithoutAclRestrictsToInlineAttachmentRole(): void
+    {
+        $inlineAttachment = $this->createMock(\Espo\Entities\Attachment::class);
+        $inlineAttachment->method('getId')->willReturn('att-inline-1');
+        $inlineAttachment->method('isBeingUploaded')->willReturn(false);
+        $inlineAttachment->method('getRole')->willReturn(\Espo\Entities\Attachment::ROLE_INLINE_ATTACHMENT);
+
+        $exportAttachment = $this->createMock(\Espo\Entities\Attachment::class);
+        $exportAttachment->method('getId')->willReturn('att-export-1');
+        $exportAttachment->method('isBeingUploaded')->willReturn(false);
+        $exportAttachment->method('getRole')->willReturn(\Espo\Entities\Attachment::ROLE_EXPORT_FILE);
+
+        $regularAttachment = $this->createMock(\Espo\Entities\Attachment::class);
+        $regularAttachment->method('getId')->willReturn('att-regular-1');
+        $regularAttachment->method('isBeingUploaded')->willReturn(false);
+        $regularAttachment->method('getRole')->willReturn(\Espo\Entities\Attachment::ROLE_ATTACHMENT);
+
+        $attachmentRepo = $this->createMock(\Espo\Repositories\Attachment::class);
+        $attachmentRepo->method('getFilePath')->willReturnCallback(
+            static fn (\Espo\Entities\Attachment $a): string => '/upload/' . $a->getId()
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getEntityById')->willReturnCallback(
+            static fn (string $type, string $id): ?\Espo\Entities\Attachment => match ($id) {
+                'att-inline-1' => $inlineAttachment,
+                'att-export-1' => $exportAttachment,
+                'att-regular-1' => $regularAttachment,
+                default => null,
+            }
+        );
+        $em->method('getRepository')->willReturn($attachmentRepo);
+
+        // No Acl injected ($this->acl === null, matching HtmlizerFactory::createNoAcl()).
+        $htmlizer = new Htmlizer(
+            dateTime: $this->dateTime,
+            number: $this->number,
+            user: null,
+            entityManager: $em,
+            metadata: $this->createMock(Metadata::class),
+            language: $this->createMock(Language::class),
+            config: $this->createMock(Config::class),
+            log: $this->createMock(Log::class),
+            injectableFactory: $this->createMock(InjectableFactory::class),
+            precisionProvider: $this->createMock(PrecisionProvider::class),
+            aclManager: $this->createMock(AclManager::class),
+            acl: null,
+        );
+
+        $rendered = $htmlizer->render(
+            null,
+            'inline=[?entryPoint=attachment&amp;id=att-inline-1] ' .
+            'export=[?entryPoint=attachment&amp;id=att-export-1] ' .
+            'regular=[?entryPoint=attachment&amp;id=att-regular-1]',
+            skipInlineAttachmentHandling: false,
+        );
+
+        $this->assertSame(
+            'inline=[/upload/att-inline-1] export=[] regular=[]',
+            $rendered,
+            'R9-F1: Htmlizer::postProcessHtml() with $acl === null must allow only ROLE_INLINE_ATTACHMENT.'
+        );
+    }
 }

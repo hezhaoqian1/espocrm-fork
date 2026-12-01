@@ -775,4 +775,115 @@ class PdfAclHardeningTest extends BaseTestCase
             'B1m/MED-5: TemplateRenderer must default skipInlineAttachmentHandling to true.'
         );
     }
+
+    public function testR9F1PdfServicePrepareFilenameStripsGlobalRestrictedAttributesAndBlocksSecretEntities(): void
+    {
+        $em = $this->getEntityManager();
+        /** @var \Espo\Tools\Pdf\Service $pdfService */
+        $pdfService = $this->getInjectableFactory()->create(\Espo\Tools\Pdf\Service::class);
+
+        $targetUser = $em->createEntity(\Espo\Entities\User::ENTITY_TYPE, [
+            'userName' => 'r9f1_pdf_user',
+            'lastName' => 'PdfTarget',
+            'apiKey' => 'R9F1_SECRET_API_KEY_123',
+            'secretKey' => 'R9F1_SECRET_HMAC_KEY_456',
+            'type' => \Espo\Entities\User::TYPE_API,
+        ]);
+
+        $userTemplate = $em->createEntity(Template::ENTITY_TYPE, [
+            Field::NAME => 'R9F1 User Secret Filename Tpl',
+            Template::FIELD_ENTITY_TYPE => \Espo\Entities\User::ENTITY_TYPE,
+            Template::FIELD_BODY => '<p>{{userName}}</p>',
+            'filename' => 'user_{{userName}}_{{apiKey}}_{{secretKey}}',
+            'status' => 'Active',
+        ]);
+
+        // 1. Even with applyAcl=false (Formula / background job path), TYPE_ONLY_ADMIN / TYPE_FORBIDDEN / TYPE_INTERNAL
+        //    attributes must NEVER be interpolated into the PDF filename.
+        $noAclResult = $pdfService->generate(
+            \Espo\Entities\User::ENTITY_TYPE,
+            $targetUser->getId(),
+            $userTemplate->getId(),
+            Params::create()->withAcl(false),
+        );
+        $this->assertNotNull($noAclResult->getFilename());
+        $this->assertStringContainsString('r9f1_pdf_user', $noAclResult->getFilename());
+        $this->assertStringNotContainsString(
+            'R9F1_SECRET_API_KEY_123',
+            $noAclResult->getFilename(),
+            'R9-F1: prepareFilename() must strip TYPE_ONLY_ADMIN apiKey when applyAcl=false.'
+        );
+        $this->assertStringNotContainsString(
+            'R9F1_SECRET_HMAC_KEY_456',
+            $noAclResult->getFilename(),
+            'R9-F1: prepareFilename() must strip TYPE_ONLY_ADMIN secretKey when applyAcl=false.'
+        );
+
+        // 2. AppSecret.value (TYPE_INTERNAL, varchar/text, not Entity::PASSWORD) must never leak into filename.
+        $secret = $em->createEntity(\Espo\Entities\AppSecret::ENTITY_TYPE, [
+            'name' => 'r9f1_secret_name',
+            'value' => 'R9F1_APP_SECRET_PLAINTEXT_789',
+        ]);
+        $secretTemplate = $em->createEntity(Template::ENTITY_TYPE, [
+            Field::NAME => 'R9F1 AppSecret Filename Tpl',
+            Template::FIELD_ENTITY_TYPE => \Espo\Entities\AppSecret::ENTITY_TYPE,
+            Template::FIELD_BODY => '<p>secret</p>',
+            'filename' => 'sec_{{name}}_{{value}}',
+            'status' => 'Active',
+        ]);
+        $secretResult = $pdfService->generate(
+            \Espo\Entities\AppSecret::ENTITY_TYPE,
+            $secret->getId(),
+            $secretTemplate->getId(),
+            Params::create()->withAcl(false),
+        );
+        $this->assertNotNull($secretResult->getFilename());
+        $this->assertStringNotContainsString(
+            'R9F1_APP_SECRET_PLAINTEXT_789',
+            $secretResult->getFilename(),
+            'R9-F1: prepareFilename() must strip TYPE_INTERNAL AppSecret.value.'
+        );
+
+        // 3. Second-order placeholder expansion: an attribute value containing '{{today}}' must not re-expand.
+        $account = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'Literal_{{today}}_Acct',
+            'description' => 'SecondOrderDesc',
+        ]);
+        $acctTemplate = $em->createEntity(Template::ENTITY_TYPE, [
+            Field::NAME => 'R9F1 Second Order Tpl',
+            Template::FIELD_ENTITY_TYPE => Account::ENTITY_TYPE,
+            Template::FIELD_BODY => '<p>{{name}}</p>',
+            'filename' => '{{name}}',
+            'status' => 'Active',
+        ]);
+        $acctResult = $pdfService->generate(
+            Account::ENTITY_TYPE,
+            $account->getId(),
+            $acctTemplate->getId(),
+            Params::create()->withAcl(false),
+        );
+        $this->assertSame('Literal___today___Acct.pdf', $acctResult->getFilename());
+
+        // 4. Integration / ExternalAccount must be blocked unconditionally even when applyAcl=false.
+        $integration = $em->getEntityById(\Espo\Entities\Integration::ENTITY_TYPE, 'GoogleMaps');
+        $this->assertNotNull($integration);
+        $integrationTpl = $em->createEntity(Template::ENTITY_TYPE, [
+            Field::NAME => 'R9F1 Integration Tpl',
+            Template::FIELD_ENTITY_TYPE => \Espo\Entities\Integration::ENTITY_TYPE,
+            Template::FIELD_BODY => '<p>x</p>',
+            'status' => 'Active',
+        ]);
+        $blocked = false;
+        try {
+            $pdfService->generate(
+                \Espo\Entities\Integration::ENTITY_TYPE,
+                'GoogleMaps',
+                $integrationTpl->getId(),
+                Params::create()->withAcl(false),
+            );
+        } catch (Forbidden) {
+            $blocked = true;
+        }
+        $this->assertTrue($blocked, 'R9-F1: Integration must be blocked in Pdf\\Service::generate() even when applyAcl=false.');
+    }
 }

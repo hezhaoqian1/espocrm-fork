@@ -1268,7 +1268,8 @@ class Htmlizer
                         !$attachment ||
                         $attachment->getId() !== $id ||
                         $attachment->isBeingUploaded() ||
-                        ($this->acl && !$this->acl->checkEntityRead($attachment))
+                        ($this->acl && !$this->acl->checkEntityRead($attachment)) ||
+                        (!$this->acl && $attachment->getRole() !== Attachment::ROLE_INLINE_ATTACHMENT)
                     ) {
                         return '';
                     }
