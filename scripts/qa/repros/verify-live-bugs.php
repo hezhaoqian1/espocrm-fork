@@ -78,8 +78,11 @@ use Espo\Core\HttpClient\Client as HttpClientInstance;
 use Espo\Core\HttpClient\ClientFactory as HttpClientFactory;
 use Espo\Core\HttpClient\Options as HttpClientOptions;
 use Espo\Core\HttpClient\Protocol as HttpClientProtocol;
+use Espo\Core\Job\Job as JobInterface;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\Job\Status as JobStatus;
+use Espo\Core\Job\JobDataLess as JobDataLessInterface;
+use Espo\Core\Job\JobFactory;
 use Espo\Core\Job\JobRunner;
 use Espo\Core\Job\JobSchedulerFactory;
 use Espo\Core\Job\QueueName;
@@ -91,7 +94,10 @@ use Espo\Core\Mail\SmtpParams;
 use Espo\Core\MassAction\Actions\MassConvertCurrency;
 use Espo\Core\MassAction\Data as MassActionData;
 use Espo\Core\MassAction\Jobs\Process as MassActionProcessJob;
+use Espo\Core\MassAction\MassAction as MassActionInterface;
+use Espo\Core\MassAction\MassActionFactory;
 use Espo\Core\MassAction\Params as MassActionParams;
+use Espo\Core\MassAction\Result as MassActionResult;
 use Espo\Core\MassAction\Service as MassActionService;
 use Espo\Core\MassAction\ServiceParams as MassActionServiceParams;
 use Espo\Core\ORM\ConfigDataProvider as OrmConfigDataProvider;
@@ -196,6 +202,7 @@ use Espo\Modules\Crm\Tools\Lead\ConvertService as LeadConvertService;
 use Espo\Modules\Crm\Tools\MassEmail\QueueCreator as MassEmailQueueCreator;
 use Espo\Modules\Crm\Tools\Meeting\Service as MeetingService;
 use Espo\Modules\Crm\Tools\TargetList\OptOutService;
+use Espo\ORM\Collection as OrmCollection;
 use Espo\ORM\Entity;
 use Espo\ORM\Query\Part\Condition;
 use Espo\ORM\Query\Part\Expression;
@@ -220,8 +227,11 @@ use Espo\Tools\EmailNotification\Jobs\NotifyAboutAssignment;
 use Espo\Tools\EmailTemplate\Data as EmailTemplateData;
 use Espo\Tools\EmailTemplate\Params as EmailTemplateParams;
 use Espo\Tools\EmailTemplate\Processor as EmailTemplateProcessor;
+use Espo\Tools\Export\Export as ExportTool;
+use Espo\Tools\Export\Factory as ExportFactory;
 use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
 use Espo\Tools\Export\Params as ExportParams;
+use Espo\Tools\Export\Result as ExportResult;
 use Espo\Tools\Export\Service as ExportService;
 use Espo\Tools\Export\ServiceParams as ExportServiceParams;
 use Espo\Tools\GlobalSearch\Service as GlobalSearchService;
@@ -791,11 +801,15 @@ function reproExceptionChainHasForbidden(?Throwable $exception): bool
 }
 
 /**
- * Executes a persisted Job via JobRunner::runThrowingException() while capturing the unstripped
- * original exception logged to Espo\Core\Utils\Log (because JobRunner::runThrowingException()
- * rethrows `new $exception($exception->getMessage())`, dropping `$exception->getPrevious()`).
+ * Executes a persisted Job via JobRunner::runThrowingException() while capturing BOTH:
+ * 1. The unstripped exception logged to Espo\Core\Utils\Log (before JobRunner::runThrowingException()
+ *    rethrows `new $exception($exception->getMessage())`, dropping `$previous`), AND
+ * 2. Any real inner exception thrown inside Export\Factory / Export::run() or
+ *    MassActionFactory / MassAction::process() BEFORE Export\Jobs\Process::run() or
+ *    MassAction\Jobs\Process::run() wraps it into `new RuntimeException("... job error: " . $e->getMessage())`
+ *    without `$previous` (100% transparent pass-through decorators; zero production logic mocked).
  *
- * @return array{rethrown: ?Throwable, logged: ?Throwable}
+ * @return array{rethrown: ?Throwable, logged: ?Throwable, inner: ?Throwable}
  */
 function reproRunJobCapturingLoggedException(Application $app, JobEntity $job): array
 {
@@ -816,13 +830,181 @@ function reproRunJobCapturingLoggedException(Application $app, JobEntity $job): 
         }
     };
 
+    /** @var ?Throwable $capturedInner */
+    $capturedInner = null;
+    $recordInner = static function (Throwable $e) use (&$capturedInner): void {
+        $capturedInner = $e;
+    };
+
+    $injectableFactory = $app->getInjectableFactory();
+    $realExportFactory = $injectableFactory->create(ExportFactory::class);
+    $spyExportFactory = new class ($realExportFactory, $recordInner) extends ExportFactory {
+        /**
+         * @param \Closure(Throwable): void $recordInner
+         */
+        public function __construct(
+            private ExportFactory $delegate,
+            private \Closure $recordInner,
+        ) {}
+
+        public function create(): ExportTool
+        {
+            try {
+                $realExport = $this->delegate->create();
+            } catch (Throwable $e) {
+                ($this->recordInner)($e);
+                throw $e;
+            }
+
+            return $this->wrapExport($realExport);
+        }
+
+        public function createForUser(User $user): ExportTool
+        {
+            try {
+                $realExport = $this->delegate->createForUser($user);
+            } catch (Throwable $e) {
+                ($this->recordInner)($e);
+                throw $e;
+            }
+
+            return $this->wrapExport($realExport);
+        }
+
+        private function wrapExport(ExportTool $realExport): ExportTool
+        {
+            return new class ($realExport, $this->recordInner) extends ExportTool {
+                /**
+                 * @param \Closure(Throwable): void $recordInner
+                 */
+                public function __construct(
+                    private ExportTool $delegate,
+                    private \Closure $recordInner,
+                ) {}
+
+                public function setParams(ExportParams $params): self
+                {
+                    $this->delegate->setParams($params);
+
+                    return $this;
+                }
+
+                /**
+                 * @param OrmCollection<Entity> $collection
+                 */
+                public function setCollection(OrmCollection $collection): self
+                {
+                    $this->delegate->setCollection($collection);
+
+                    return $this;
+                }
+
+                public function run(): ExportResult
+                {
+                    try {
+                        return $this->delegate->run();
+                    } catch (Throwable $e) {
+                        ($this->recordInner)($e);
+                        throw $e;
+                    }
+                }
+            };
+        }
+    };
+
+    $realMassActionFactory = $injectableFactory->create(MassActionFactory::class);
+    $spyMassActionFactory = new class ($realMassActionFactory, $recordInner) extends MassActionFactory {
+        /**
+         * @param \Closure(Throwable): void $recordInner
+         */
+        public function __construct(
+            private MassActionFactory $delegate,
+            private \Closure $recordInner,
+        ) {}
+
+        public function create(string $action, string $entityType): MassActionInterface
+        {
+            try {
+                $realAction = $this->delegate->create($action, $entityType);
+            } catch (Throwable $e) {
+                ($this->recordInner)($e);
+                throw $e;
+            }
+
+            return $this->wrapMassAction($realAction);
+        }
+
+        public function createForUser(string $action, string $entityType, User $user): MassActionInterface
+        {
+            try {
+                $realAction = $this->delegate->createForUser($action, $entityType, $user);
+            } catch (Throwable $e) {
+                ($this->recordInner)($e);
+                throw $e;
+            }
+
+            return $this->wrapMassAction($realAction);
+        }
+
+        private function wrapMassAction(MassActionInterface $realAction): MassActionInterface
+        {
+            return new class ($realAction, $this->recordInner) implements MassActionInterface {
+                /**
+                 * @param \Closure(Throwable): void $recordInner
+                 */
+                public function __construct(
+                    private MassActionInterface $delegate,
+                    private \Closure $recordInner,
+                ) {}
+
+                public function process(MassActionParams $params, MassActionData $data): MassActionResult
+                {
+                    try {
+                        return $this->delegate->process($params, $data);
+                    } catch (Throwable $e) {
+                        ($this->recordInner)($e);
+                        throw $e;
+                    }
+                }
+            };
+        }
+    };
+
+    $jobInnerBinding = BindingContainerBuilder::create()
+        ->bindInstance(ExportFactory::class, $spyExportFactory)
+        ->bindInstance(MassActionFactory::class, $spyMassActionFactory)
+        ->build();
+
+    $realJobFactory = $injectableFactory->create(JobFactory::class);
+    $spyJobFactory = new class ($realJobFactory, $injectableFactory, $jobInnerBinding) extends JobFactory {
+        public function __construct(
+            private JobFactory $delegate,
+            private \Espo\Core\InjectableFactory $factory,
+            private \Espo\Core\Binding\BindingContainer $binding,
+        ) {}
+
+        public function create(string $name): JobInterface|JobDataLessInterface
+        {
+            return $this->delegate->create($name);
+        }
+
+        public function createByClassName(string $className): JobInterface|JobDataLessInterface
+        {
+            return $this->factory->createWithBinding($className, $this->binding);
+        }
+    };
+
+    $runnerBinding = BindingContainerBuilder::create()
+        ->bindInstance(JobFactory::class, $spyJobFactory)
+        ->build();
+
     /** @var Log $log */
     $log = $app->getContainer()->getByClass(Log::class);
     $log->pushHandler($handler);
 
     $rethrown = null;
     try {
-        $app->getInjectableFactory()->create(JobRunner::class)->runThrowingException($job);
+        $injectableFactory->createWithBinding(JobRunner::class, $runnerBinding)->runThrowingException($job);
     } catch (Throwable $e) {
         $rethrown = $e;
     } finally {
@@ -832,6 +1014,7 @@ function reproRunJobCapturingLoggedException(Application $app, JobEntity $job): 
     return [
         'rethrown' => $rethrown,
         'logged' => $handler->captured,
+        'inner' => $capturedInner,
     ];
 }
 
@@ -1131,6 +1314,9 @@ function reproSweepableDomainEntityTypes(): array
         Pipeline::ENTITY_TYPE,
         CurrencyRecordRate::ENTITY_TYPE,
         CurrencyRecord::ENTITY_TYPE,
+        OAuthAccessToken::ENTITY_TYPE,
+        OAuthRefreshToken::ENTITY_TYPE,
+        OAuthAuthorizationCode::ENTITY_TYPE,
         OAuthClientSecret::ENTITY_TYPE,
         OAuthClient::ENTITY_TYPE,
         ActionHistoryRecord::ENTITY_TYPE,
@@ -4834,6 +5020,7 @@ function runBug08ExportJobDeactivatedUserAcl(
         $jobRun = reproRunJobCapturingLoggedException($cronApp, $exportJob);
         $e = $jobRun['rethrown'];
         $loggedEx = $jobRun['logged'];
+        $innerEx = $jobRun['inner'];
         if ($e instanceof Forbidden) {
             $threwForbidden = true;
             $domainRejection = true;
@@ -4844,7 +5031,8 @@ function runBug08ExportJobDeactivatedUserAcl(
             if (preg_match($crashPattern, $rawMsg) === 1) {
                 $unexpectedCrash = true;
             } elseif (
-                reproExceptionChainHasForbidden($loggedEx)
+                reproExceptionChainHasForbidden($innerEx)
+                || reproExceptionChainHasForbidden($loggedEx)
                 || preg_match($domainRejectionPattern, $rawMsg) === 1
             ) {
                 $domainRejection = true;
@@ -5616,6 +5804,7 @@ function runBug12MassActionIdleBypassAndInactiveUser(
     $delJobRun = reproRunJobCapturingLoggedException($cronAppAfterDeactivate, $maDelJob);
     $delEx = $delJobRun['rethrown'];
     $delLogged = $delJobRun['logged'];
+    $delInner = $delJobRun['inner'];
     if ($delEx instanceof Forbidden) {
         $delJobErr = get_class($delEx) . ': ' . $delEx->getMessage();
     } elseif ($delEx instanceof RuntimeException) {
@@ -5625,7 +5814,8 @@ function runBug12MassActionIdleBypassAndInactiveUser(
             throw $delEx;
         }
         if (
-            reproExceptionChainHasForbidden($delLogged)
+            reproExceptionChainHasForbidden($delInner)
+            || reproExceptionChainHasForbidden($delLogged)
             || preg_match($domainRejectionPattern, $delEx->getMessage()) === 1
         ) {
             $delJobErr = get_class($delEx) . ': ' . $delEx->getMessage();
@@ -5733,6 +5923,7 @@ function runBug12MassActionIdleBypassAndInactiveUser(
         $idleJobRun = reproRunJobCapturingLoggedException($cronAppSubB, $idleNoteJob);
         $idleEx = $idleJobRun['rethrown'];
         $idleLogged = $idleJobRun['logged'];
+        $idleInner = $idleJobRun['inner'];
         if ($idleEx instanceof Forbidden) {
             $idleErr = get_class($idleEx) . ': ' . $idleEx->getMessage();
         } elseif ($idleEx instanceof RuntimeException) {
@@ -5740,7 +5931,8 @@ function runBug12MassActionIdleBypassAndInactiveUser(
                 throw $idleEx;
             }
             if (
-                reproExceptionChainHasForbidden($idleLogged)
+                reproExceptionChainHasForbidden($idleInner)
+                || reproExceptionChainHasForbidden($idleLogged)
                 || preg_match($domainRejectionPattern, $idleEx->getMessage()) === 1
             ) {
                 $idleErr = get_class($idleEx) . ': ' . $idleEx->getMessage();
@@ -16112,7 +16304,12 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
                 foreach ($appEm->getRDBRepositoryByClass(Contact::class)->clone($query)->find() as $item) {
                     $ids[] = $item->getId();
                 }
-            } catch (Forbidden|BadRequest) {
+            } catch (Forbidden) {
+                $blocked = true;
+            } catch (BadRequest $e) {
+                if (!reproExceptionChainHasForbidden($e)) {
+                    throw $e;
+                }
                 $blocked = true;
             }
 
@@ -16139,6 +16336,7 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
             'value' => [$ownAccountId],
         ]);
         $posCtrlDotted = $runDottedSelectBuilder($userDApp, 'account.name', 'Own Acct 45');
+        $posCtrlDottedDesc = $runDottedSelectBuilder($userDApp, 'account.description', 'OWN-MARKER-45');
         $posCtrlIsLinked = $runRecordServiceLinkWhere($userDApp, [
             'type' => WhereItemType::IS_LINKED_WITH_ANY,
             'attribute' => 'accounts',
@@ -16155,6 +16353,10 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
             && $posCtrlDotted['matchedOwn']
             && !$posCtrlDotted['matchedSecret']
             && !$posCtrlDotted['matchedUnlinked']
+            && !$posCtrlDottedDesc['blocked']
+            && $posCtrlDottedDesc['matchedOwn']
+            && !$posCtrlDottedDesc['matchedSecret']
+            && !$posCtrlDottedDesc['matchedUnlinked']
             && !$posCtrlIsLinked['blocked']
             && $posCtrlIsLinked['matchedOwn']
             && $posCtrlIsLinked['matchedSecret']
@@ -19907,7 +20109,12 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
 
             return $n;
         };
-        $attCountBeforeSpoof = $em->getRDBRepositoryByClass(Attachment::class)->count();
+        $countAllAttachmentRows = static function () use ($em): int {
+            return (int) $em->getSqlExecutor()
+                ->execute('SELECT COUNT(*) FROM attachment')
+                ->fetchColumn();
+        };
+        $attCountBeforeSpoof = $countAllAttachmentRows();
         $uploadCountBeforeSpoof = $countUploadDirFiles($uploadDir);
         $v5RejectedForbidden = false;
         $v5Error = null;
@@ -19923,7 +20130,7 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             $v5RejectedForbidden = true;
             $v5Error = $e::class . ': ' . $e->getMessage();
         }
-        $v5PersistedRows = $em->getRDBRepositoryByClass(Attachment::class)->count() - $attCountBeforeSpoof;
+        $v5PersistedRows = $countAllAttachmentRows() - $attCountBeforeSpoof;
         $v5NewUploadFiles = $countUploadDirFiles($uploadDir) - $uploadCountBeforeSpoof;
         $v5BlockedCleanly = $v5RejectedForbidden && $v5PersistedRows === 0 && $v5NewUploadFiles === 0;
 

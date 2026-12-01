@@ -37,10 +37,16 @@ use Espo\Core\Api\Method;
 use Espo\Core\Authentication\Authentication;
 use Espo\Core\Authentication\Oidc\PkceUtil;
 use Espo\Core\Binding\Binder;
+use Espo\Core\Binding\BindingContainer;
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\Date;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\InjectableFactory;
+use Espo\Core\Job\Job as JobInterface;
 use Espo\Core\Job\Job\Status as JobStatus;
+use Espo\Core\Job\JobDataLess as JobDataLessInterface;
+use Espo\Core\Job\JobFactory;
 use Espo\Core\Job\JobRunner;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
@@ -64,9 +70,13 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Task;
+use Espo\ORM\Collection as OrmCollection;
+use Espo\ORM\Entity;
+use Espo\Tools\Export\Export as ExportTool;
 use Espo\Tools\Export\Factory as ExportFactory;
 use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
 use Espo\Tools\Export\Params as ExportParams;
+use Espo\Tools\Export\Result as ExportResult;
 use Espo\Tools\Export\Service as ExportService;
 use Espo\Tools\Export\ServiceParams as ExportServiceParams;
 use Espo\Tools\Import\Import;
@@ -1649,8 +1659,116 @@ class ImportExportRegressionTest extends BaseTestCase
         };
         $this->getContainer()->getByClass(Log::class)->pushHandler($logCaptureHandler);
 
+        // Transparently observe any Throwable thrown inside Export\Factory / Export::run() BEFORE
+        // Export\Jobs\Process::run() rethrows `new RuntimeException("Export job error: " . $e->getMessage())`
+        // without $previous (zero production logic mocked).
+        /** @var ?Throwable $capturedExportInner */
+        $capturedExportInner = null;
+        $recordExportInner = static function (Throwable $e) use (&$capturedExportInner): void {
+            $capturedExportInner = $e;
+        };
+        $injectableFactory = $this->getInjectableFactory();
+        $realExportFactory = $injectableFactory->create(ExportFactory::class);
+        $spyExportFactory = new class ($realExportFactory, $recordExportInner) extends ExportFactory {
+            /**
+             * @param \Closure(Throwable): void $recordInner
+             */
+            public function __construct(
+                private ExportFactory $delegate,
+                private \Closure $recordInner,
+            ) {}
+
+            public function create(): ExportTool
+            {
+                try {
+                    $realExport = $this->delegate->create();
+                } catch (Throwable $e) {
+                    ($this->recordInner)($e);
+                    throw $e;
+                }
+
+                return $this->wrapExport($realExport);
+            }
+
+            public function createForUser(User $user): ExportTool
+            {
+                try {
+                    $realExport = $this->delegate->createForUser($user);
+                } catch (Throwable $e) {
+                    ($this->recordInner)($e);
+                    throw $e;
+                }
+
+                return $this->wrapExport($realExport);
+            }
+
+            private function wrapExport(ExportTool $realExport): ExportTool
+            {
+                return new class ($realExport, $this->recordInner) extends ExportTool {
+                    /**
+                     * @param \Closure(Throwable): void $recordInner
+                     */
+                    public function __construct(
+                        private ExportTool $delegate,
+                        private \Closure $recordInner,
+                    ) {}
+
+                    public function setParams(ExportParams $params): self
+                    {
+                        $this->delegate->setParams($params);
+
+                        return $this;
+                    }
+
+                    /**
+                     * @param OrmCollection<Entity> $collection
+                     */
+                    public function setCollection(OrmCollection $collection): self
+                    {
+                        $this->delegate->setCollection($collection);
+
+                        return $this;
+                    }
+
+                    public function run(): ExportResult
+                    {
+                        try {
+                            return $this->delegate->run();
+                        } catch (Throwable $e) {
+                            ($this->recordInner)($e);
+                            throw $e;
+                        }
+                    }
+                };
+            }
+        };
+        $exportJobBinding = BindingContainerBuilder::create()
+            ->bindInstance(ExportFactory::class, $spyExportFactory)
+            ->build();
+        $realJobFactory = $injectableFactory->create(JobFactory::class);
+        $spyJobFactory = new class ($realJobFactory, $injectableFactory, $exportJobBinding) extends JobFactory {
+            public function __construct(
+                private JobFactory $delegate,
+                private InjectableFactory $factory,
+                private BindingContainer $binding,
+            ) {}
+
+            public function create(string $name): JobInterface|JobDataLessInterface
+            {
+                return $this->delegate->create($name);
+            }
+
+            public function createByClassName(string $className): JobInterface|JobDataLessInterface
+            {
+                return $this->factory->createWithBinding($className, $this->binding);
+            }
+        };
+        $runnerBinding = BindingContainerBuilder::create()
+            ->bindInstance(JobFactory::class, $spyJobFactory)
+            ->build();
+
         try {
-            $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($narrowJob);
+            $injectableFactory->createWithBinding(JobRunner::class, $runnerBinding)->runThrowingException($narrowJob);
         } catch (RuntimeException $e) {
             $narrowErrMsg = $e->getMessage();
             $this->assertStringContainsString('Export job error:', $narrowErrMsg);
@@ -1659,18 +1777,19 @@ class ImportExportRegressionTest extends BaseTestCase
                 $narrowErrMsg,
                 'Narrowed OAuth scope export failure must be a genuine ACL/scope denial, not a PHP/DB crash: ' . $narrowErrMsg
             );
-            // JobRunner::runThrowingException() rethrows `new $exception($exception->getMessage())`, stripping
-            // $previous; inspect the unstripped exception chain captured from Espo\Core\Utils\Log instead.
-            $loggedHasForbidden = false;
-            $cursor = $logCaptureHandler->captured;
-            for ($hop = 0; $cursor !== null && $hop < 6; $hop++) {
-                if ($cursor instanceof Forbidden) {
-                    $loggedHasForbidden = true;
-                    break;
+            $hasForbiddenInChain = static function (?Throwable $ex): bool {
+                $cursor = $ex;
+                for ($hop = 0; $cursor !== null && $hop < 6; $hop++) {
+                    if ($cursor instanceof Forbidden) {
+                        return true;
+                    }
+                    $cursor = $cursor->getPrevious();
                 }
-                $cursor = $cursor->getPrevious();
-            }
-            $isAclDenial = $loggedHasForbidden
+
+                return false;
+            };
+            $capturedHasForbidden = $hasForbiddenInChain($capturedExportInner) || $hasForbiddenInChain($logCaptureHandler->captured);
+            $isAclDenial = $capturedHasForbidden
                 || preg_match("/\b(forbidden|no\s+(?:'read'\s+)?access|access\s+denied|not\s+allowed|scope|export\s+permission)\b/i", $narrowErrMsg) === 1;
             $this->assertTrue(
                 $isAclDenial,

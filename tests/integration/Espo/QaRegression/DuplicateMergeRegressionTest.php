@@ -1122,6 +1122,100 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         $this->assertSame("No 'attributes'.", $badAttrEx->getMessage());
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId));
 
+        // 2b. Boundary sourceIdList cases: empty list, duplicate IDs, self-merge, and non-string item.
+        //     - Empty `sourceIdList: []`: either updates target only without deleting any source (10.1.4) or rejects with BadRequest.
+        try {
+            $fieldAclAction->process(
+                new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
+                ActionData::fromRaw((object) [
+                    'sourceIdList' => [],
+                    'attributes' => (object) [],
+                ]),
+            );
+        } catch (BadRequest $e) {
+            $this->assertSame(400, $e->getCode());
+        }
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId), 'Empty sourceIdList must not delete source Contact.');
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldTargetId), 'Empty sourceIdList must not delete target Contact.');
+
+        //     - Duplicate `[$fieldSourceId, $fieldSourceId]`: must reject (NotFound/BadRequest) and roll back atomically.
+        $dupSourceEx = null;
+        try {
+            $fieldAclAction->process(
+                new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
+                ActionData::fromRaw((object) [
+                    'sourceIdList' => [$fieldSourceId, $fieldSourceId],
+                    'attributes' => (object) ['firstName' => 'ShouldRollbackDup'],
+                ]),
+            );
+        } catch (NotFound|BadRequest $e) {
+            $dupSourceEx = $e;
+        }
+        $this->assertNotNull($dupSourceEx, 'Duplicate sourceIdList entries must throw NotFound or BadRequest.');
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId), 'Duplicate sourceIdList failure must roll back source deletion.');
+        $this->assertSame(
+            'OriginalFirst',
+            $this->fetchRow("SELECT first_name FROM contact WHERE id = '$fieldTargetId'")['first_name'],
+            'Duplicate sourceIdList failure must roll back target attribute edits.'
+        );
+
+        //     - Self-merge `[$fieldTargetId]`: must reject (NotFound/BadRequest) and leave target intact & undeleted.
+        $selfMergeEx = null;
+        try {
+            $fieldAclAction->process(
+                new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
+                ActionData::fromRaw((object) [
+                    'sourceIdList' => [$fieldTargetId],
+                    'attributes' => (object) ['firstName' => 'ShouldRollbackSelf'],
+                ]),
+            );
+        } catch (NotFound|BadRequest $e) {
+            $selfMergeEx = $e;
+        }
+        $this->assertNotNull($selfMergeEx, 'Self-merge (target ID in sourceIdList) must throw NotFound or BadRequest.');
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldTargetId), 'Self-merge failure must leave target undeleted.');
+        $this->assertSame(
+            'OriginalFirst',
+            $this->fetchRow("SELECT first_name FROM contact WHERE id = '$fieldTargetId'")['first_name']
+        );
+
+        //     - Non-string sourceIdList elements (`[(object) ['bad' => 1]]` & `[123]`): must reject with zero DB mutation.
+        //       (Note: Merger.php lacks strict_types=1 so scalar int 123 coerces to '123' -> NotFound on 10.1.4,
+        //       whereas a non-scalar object throws TypeError unless Merge::process() validates item types as BadRequest.)
+        $nonScalarSourceEx = null;
+        try {
+            $fieldAclAction->process(
+                new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
+                ActionData::fromRaw((object) [
+                    'sourceIdList' => [(object) ['bad' => 1]],
+                    'attributes' => (object) ['firstName' => 'ShouldRollbackObj'],
+                ]),
+            );
+        } catch (BadRequest|\TypeError $e) {
+            $nonScalarSourceEx = $e;
+        }
+        $this->assertNotNull($nonScalarSourceEx, 'Non-scalar sourceIdList item must throw BadRequest or TypeError.');
+
+        $intSourceEx = null;
+        try {
+            $fieldAclAction->process(
+                new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
+                ActionData::fromRaw((object) [
+                    'sourceIdList' => [123],
+                    'attributes' => (object) ['firstName' => 'ShouldRollbackInt'],
+                ]),
+            );
+        } catch (BadRequest|NotFound|\TypeError $e) {
+            $intSourceEx = $e;
+        }
+        $this->assertNotNull($intSourceEx, 'Integer sourceIdList item must throw BadRequest, NotFound, or TypeError.');
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldTargetId));
+        $this->assertSame(
+            'OriginalFirst',
+            $this->fetchRow("SELECT first_name FROM contact WHERE id = '$fieldTargetId'")['first_name']
+        );
+
         // 3. Field-level edit=no (`description`) MUST be stripped while permitted `firstName` persists.
         $fieldAclAction->process(
             new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),

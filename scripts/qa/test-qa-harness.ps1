@@ -41,6 +41,7 @@
       T44 (AUDIT-2037B):      verify-change failure-artifact order/DB-dump/worker-logs, verify-repro/run-regression passing-log exclusion, run-live-repros -SkipBuild hash parity & failure artifacts, http-smoke S3d/S4a-verify/S2f/S2g tightening
       T45 (AUDIT-2150A):      MariaDB 10.6-11.0 tx_isolation fallback, OPcache restrict_api/file_cache_only FAIL + CLI opcache.enable_cli=0, 0-testcase failure report logs & MySQL 8 partial_revokes REVOKE handling
       T46 (AUDIT-2240A):      Get-QaPhpServerArgs -d opcache.enable=0 & per-callsite CLI OPcache checks, verify-change live-repro log snapshotting before cleanup, check-env -CheckLiveDb old local daemon WARN & QA/WINDOWS doc parity (incl. dd12c8ac10)
+      T47 (AUDIT-2240B):      Real Export/MassAction Process::run() inner-exception spy (no fabricated $previous), UploadUrlService SendException/headerless/param-MIME, buildWorkerCommand conf.d + opcache.enable_cli=0, QueueUtil active-period unconfounded check, Erasor IMAGE/BC, Merge boundaries & BUG-45/51/OAuth-sweep tightening
 #>
 [CmdletBinding()]
 param(
@@ -1436,8 +1437,9 @@ if (!method_exists($cls, 'resolveWorkerScriptPath')) {
     exit(0);
 }
 $hasBuildCmd = method_exists($cls, 'buildWorkerCommand');
-$cmdWithIni = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', 'C:/qa/custom.ini') : [];
-$cmdNoIni = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', false) : [];
+$cmdWithIni = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', 'C:/qa/custom.ini', false) : [];
+$cmdScannedOnly = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', false, '/usr/local/etc/php/conf.d/docker-php-ext-pdo_mysql.ini') : [];
+$cmdNoIni = $hasBuildCmd ? $cls::buildWorkerCommand('/w.php', '/j.json', false, false) : [];
 $src = file_get_contents($argv[2]) ?: '';
 $procUsesBuilder = substr_count($src, 'self::buildWorkerCommand(') >= 2;
 echo json_encode([
@@ -1445,6 +1447,7 @@ echo json_encode([
     'path' => $cls::resolveWorkerScriptPath(),
     'hasBuildCmd' => $hasBuildCmd,
     'cmdWithIni' => $cmdWithIni,
+    'cmdScannedOnly' => $cmdScannedOnly,
     'cmdNoIni' => $cmdNoIni,
     'procUsesBuilder' => $procUsesBuilder,
 ]);
@@ -1477,11 +1480,14 @@ echo json_encode([
         $repoResolvedOk = ($null -ne $resRepo) -and [bool]$resRepo.hasMethod -and ([string]$resRepo.path -ieq $expectedRepoWorker)
         $overrideResolvedOk = ($null -ne $resOver) -and [bool]$resOver.hasMethod -and ([string]$resOver.path -ieq $expectedOverrideWorker)
         $cmdWithIniArr = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['cmdWithIni']) { @($resRepo.cmdWithIni) } else { @() }
+        $cmdScannedArr = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['cmdScannedOnly']) { @($resRepo.cmdScannedOnly) } else { @() }
         $cmdNoIniArr = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['cmdNoIni']) { @($resRepo.cmdNoIni) } else { @() }
         $iniIdx = if ($cmdWithIniArr.Count -gt 0) { [Array]::IndexOf([object[]]$cmdWithIniArr, '-c') } else { -1 }
         $iniForwardOk = ($null -ne $resRepo) -and [bool]$resRepo.hasBuildCmd -and [bool]$resRepo.procUsesBuilder `
             -and ($iniIdx -ge 1) -and ($iniIdx + 1 -lt $cmdWithIniArr.Count) -and ($cmdWithIniArr[$iniIdx + 1] -eq 'C:/qa/custom.ini') `
-            -and ($cmdNoIniArr -contains '-n') -and ($cmdNoIniArr -notcontains '-c')
+            -and ($cmdWithIniArr -contains 'opcache.enable_cli=0') `
+            -and ($cmdScannedArr -notcontains '-n') -and ($cmdScannedArr -notcontains '-c') -and ($cmdScannedArr -contains 'opcache.enable_cli=0') `
+            -and ($cmdNoIniArr -contains '-n') -and ($cmdNoIniArr -notcontains '-c') -and ($cmdNoIniArr -contains 'opcache.enable_cli=0')
 
         $gotRepoPath = if ($null -ne $resRepo -and $null -ne $resRepo.PSObject.Properties['path']) { [string]$resRepo.path } else { "<exit=$codeRepo>" }
         $gotOverPath = if ($null -ne $resOver -and $null -ne $resOver.PSObject.Properties['path']) { [string]$resOver.path } else { "<exit=$codeOver>" }
@@ -5366,7 +5372,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '46\s*项\s*`?T1\.\.T46`?') -and ($qaDoc36 -notmatch '45\s*项\s*`?T1\.\.T45`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '47\s*项\s*`?T1\.\.T47`?') -and ($qaDoc36 -notmatch '46\s*项\s*`?T1\.\.T46`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -7241,43 +7247,139 @@ $vlbCode = $strip($argv[2]);
 $ieCode = $strip($argv[3]);
 $attCode = $strip($argv[4]);
 
-// #1: Runtime proof that Log::pushHandler captures unstripped previous Forbidden exception
-$log = new \Espo\Core\Utils\Log('t42');
-$capturedLogged = null;
-$active = true;
-$log->pushHandler(new class ($capturedLogged, $active) extends \Monolog\Handler\AbstractProcessingHandler {
-    public function __construct(private ?\Throwable &$captured, private bool &$active) {
-        parent::__construct(\Monolog\Level::Debug, true);
-    }
-    protected function write(\Monolog\LogRecord $record): void {
-        if ($this->active && ($record->context['exception'] ?? null) instanceof \Throwable) {
-            $this->captured = $record->context['exception'];
+// #1: Runtime proof against REAL Espo\Tools\Export\Jobs\Process::run() & Espo\Core\MassAction\Jobs\Process::run()
+//     that both production jobs strip $previous when throwing RuntimeException("... job error: "), AND that
+//     transparent Export\Factory / MassActionFactory spies capture the real inner message-less ForbiddenSilent!
+$makeProcessProbe = static function (string $kind): bool {
+    $refClass = $kind === 'export'
+        ? new \ReflectionClass(\Espo\Tools\Export\Jobs\Process::class)
+        : new \ReflectionClass(\Espo\Core\MassAction\Jobs\Process::class);
+    $spyBox = new \stdClass();
+    $spyBox->inner = null;
+
+    $em = new class ($kind) extends \Espo\ORM\EntityManager {
+        public function __construct(private string $kind) {}
+        public function getRDBRepositoryByClass(string $className): \Espo\ORM\Repository\RDBRepository
+        {
+            $kind = $this->kind;
+            return new class ($kind, $className) extends \Espo\ORM\Repository\RDBRepository {
+                public function __construct(private string $kind, private string $className) {}
+                public function getById(string $id): ?\Espo\ORM\Entity
+                {
+                    if ($this->className === \Espo\Entities\User::class) {
+                        return new class () extends \Espo\Entities\User {
+                            public function __construct() {}
+                            public function getId(): string { return 'u1'; }
+                            public function getUserName(): ?string { return 'u1'; }
+                        };
+                    }
+                    if ($this->kind === 'export') {
+                        return new class () extends \Espo\Entities\Export {
+                            public function __construct() {}
+                            public function getId(): string { return 'e1'; }
+                            public function getCreatedBy(): \Espo\Core\Field\Link { return \Espo\Core\Field\Link::create('u1'); }
+                            public function getParams(): \Espo\Tools\Export\Params { return \Espo\Tools\Export\Params::create('Contact'); }
+                            public function setStatus(string $status): self { return $this; }
+                        };
+                    }
+                    return new class () extends \Espo\Entities\MassAction {
+                        public function __construct() {}
+                        public function getId(): string { return 'm1'; }
+                        public function getAction(): string { return 'update'; }
+                        public function getCreatedBy(): \Espo\Core\Field\Link { return \Espo\Core\Field\Link::create('u1'); }
+                        public function getParams(): \Espo\Core\MassAction\Params { return \Espo\Core\MassAction\Params::createWithIds('Note', ['n1']); }
+                        public function getData(): \Espo\Core\MassAction\Data { return \Espo\Core\MassAction\Data::fromRaw((object) []); }
+                        public function setStatus(string $status): self { return $this; }
+                    };
+                }
+            };
         }
+        public function getEntityById(string $entityType, string $id): ?\Espo\ORM\Entity
+        {
+            return new class () extends \Espo\Entities\User {
+                public function __construct() {}
+                public function getId(): string { return 'u1'; }
+                public function getUserName(): ?string { return 'u1'; }
+            };
+        }
+        public function saveEntity(\Espo\ORM\Entity $entity, array $options = []): void {}
+    };
+    $lang = (new \ReflectionClass(\Espo\Core\Utils\Language::class))->newInstanceWithoutConstructor();
+
+    if ($kind === 'export') {
+        $factory = new class ($spyBox) extends \Espo\Tools\Export\Factory {
+            public function __construct(private \stdClass $spyBox) {}
+            public function createForUser(\Espo\Entities\User $user): \Espo\Tools\Export\Export
+            {
+                return new class ($this->spyBox) extends \Espo\Tools\Export\Export {
+                    public function __construct(private \stdClass $spyBox) {}
+                    public function setParams(\Espo\Tools\Export\Params $params): self { return $this; }
+                    public function run(): \Espo\Tools\Export\Result
+                    {
+                        $ex = new \Espo\Core\Exceptions\ForbiddenSilent();
+                        $this->spyBox->inner = $ex;
+                        throw $ex;
+                    }
+                };
+            }
+        };
+        $job = new \Espo\Tools\Export\Jobs\Process($em, $factory, $lang);
+        $expectedPrefix = 'Export job error: ';
+    } else {
+        $factory = new class ($spyBox) extends \Espo\Core\MassAction\MassActionFactory {
+            public function __construct(private \stdClass $spyBox) {}
+            public function createForUser(string $action, string $entityType, \Espo\Entities\User $user): \Espo\Core\MassAction\MassAction
+            {
+                return new class ($this->spyBox) implements \Espo\Core\MassAction\MassAction {
+                    public function __construct(private \stdClass $spyBox) {}
+                    public function process(\Espo\Core\MassAction\Params $params, \Espo\Core\MassAction\Data $data): \Espo\Core\MassAction\Result
+                    {
+                        $ex = new \Espo\Core\Exceptions\ForbiddenSilent();
+                        $this->spyBox->inner = $ex;
+                        throw $ex;
+                    }
+                };
+            }
+        };
+        $job = new \Espo\Core\MassAction\Jobs\Process($em, $factory, $lang);
+        $expectedPrefix = 'Mass action job error: ';
     }
-});
-$orig = new \RuntimeException('Export job error: ', 0, new \Espo\Core\Exceptions\ForbiddenSilent());
-$log->critical('Failed job {id}.', ['exception' => $orig, 'id' => 'j1']);
-$active = false;
-$rethrownLikeJobRunner = new $orig($orig->getMessage());
-$rtLogCaptureOk = ($rethrownLikeJobRunner->getPrevious() === null)
-    && ($capturedLogged instanceof \RuntimeException)
-    && ($capturedLogged->getPrevious() instanceof \Espo\Core\Exceptions\Forbidden);
+
+    $caught = null;
+    try {
+        $job->run(\Espo\Core\Job\Job\Data::create()->withTargetId($kind === 'export' ? 'e1' : 'm1'));
+    } catch (\RuntimeException $e) {
+        $caught = $e;
+    }
+
+    return ($caught instanceof \RuntimeException)
+        && ($caught->getMessage() === $expectedPrefix)
+        && ($caught->getPrevious() === null)
+        && ($spyBox->inner instanceof \Espo\Core\Exceptions\ForbiddenSilent);
+};
+$rtLogCaptureOk = $makeProcessProbe('export') && $makeProcessProbe('massAction');
 
 $bug08Fn = $extractFn($vlbCode, 'runBug08ExportJobDeactivatedUserAcl');
 $bug12Fn = $extractFn($vlbCode, 'runBug12MassActionIdleBypassAndInactiveUser');
 $ieExportFn = $extractFn($ieCode, 'testIdleExportServiceLifecycleEnforcesOwnerIdorFieldAclExportDisabledAndPortalGuards');
-$hasJobLogHelper = str_contains($vlbCode, 'function reproRunJobCapturingLoggedException(');
+$hasJobLogHelper = str_contains($vlbCode, 'function reproRunJobCapturingLoggedException(')
+    && str_contains($vlbCode, 'ExportFactory::class, $spyExportFactory')
+    && str_contains($vlbCode, 'MassActionFactory::class, $spyMassActionFactory')
+    && str_contains($vlbCode, 'JobFactory::class, $spyJobFactory');
 
 $ieNoDeadPrev = !str_contains($ieExportFn, '$e->getPrevious() instanceof Forbidden');
-$ieUsesLogCapture = str_contains($ieExportFn, 'pushHandler(') && str_contains($ieExportFn, 'context[\'exception\']');
+$ieUsesLogCapture = str_contains($ieExportFn, 'pushHandler(')
+    && str_contains($ieExportFn, 'context[\'exception\']')
+    && str_contains($ieExportFn, 'ExportFactory::class, $spyExportFactory')
+    && str_contains($ieExportFn, 'JobFactory::class, $spyJobFactory');
 $b08NoDeadPrev = !str_contains($bug08Fn, '$e->getPrevious() instanceof Forbidden');
 $b08NoBareLoophole = !(bool) preg_match('/trim\s*\(\s*\$rawMsg\s*\)\s*===\s*[\'"]Export job error:[\'"]/', $bug08Fn);
-$b08UsesHelper = str_contains($bug08Fn, 'reproRunJobCapturingLoggedException(');
+$b08UsesHelper = str_contains($bug08Fn, 'reproRunJobCapturingLoggedException(') && str_contains($bug08Fn, '$jobRun[\'inner\']');
 $b12NoDeadPrev = !str_contains($bug12Fn, '$e->getPrevious() instanceof Forbidden');
 $b12NoBareLoophole = !(bool) preg_match('/trim\s*\(\s*\$e->getMessage\(\)\s*\)\s*===\s*[\'"]Mass action job error:[\'"]/', $bug12Fn);
-$b12UsesHelper = str_contains($bug12Fn, 'reproRunJobCapturingLoggedException(');
+$b12UsesHelper = str_contains($bug12Fn, 'reproRunJobCapturingLoggedException(') && str_contains($bug12Fn, '$delJobRun[\'inner\']') && str_contains($bug12Fn, '$idleJobRun[\'inner\']');
 
-// #3: UploadUrlService HttpClientOptions invariants + regular-user/streaming/Portal coverage
+// #3: UploadUrlService HttpClientOptions invariants + regular-user/streaming/Portal/SendException/fallback coverage
 $attUploadFn = $extractFn($attCode, 'testUploadUrlServicePositiveFlowCopyAndDompdfImageSourceProviderAcl');
 $bug51Fn = $extractFn($vlbCode, 'runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow');
 
@@ -7291,12 +7393,15 @@ $b51ChecksOpts = str_contains($bug51Fn, 'redirect->allow')
     && str_contains($bug51Fn, '->protocols');
 $attRegUserAndBounds = str_contains($attUploadFn, 'Image size should not exceed')
     && str_contains($attUploadFn, 'emptyBodyUrl')
-    && str_contains($attUploadFn, 'notFoundUrl')
+    && str_contains($attUploadFn, 'HttpClientSendException')
+    && str_contains($attUploadFn, 'noHeaderQueryUrl')
+    && str_contains($attUploadFn, 'paramMimeUrl')
+    && !str_contains($attUploadFn, 'notFoundUrl')
     && str_contains($attUploadFn, 'portalImageProvider')
     && str_contains($attUploadFn, "'attachmentUploadMaxSize'")
     && str_contains($attUploadFn, 'assertLessThan')
     && str_contains($attUploadFn, "'relatedType'")
-    && (substr_count($attUploadFn, '->uploadImage(') >= 8);
+    && (substr_count($attUploadFn, '->uploadImage(') >= 10);
 
 // #4: BUG-51 narrow per-vector upload catches + V5 ErrorSilent/disk check + Checker.php source;
 //     BUG-52 multi-field atomicity & sibling attributes
@@ -8348,6 +8453,38 @@ exit(1);
 }
 catch {
     Add-HarnessTestResult -Id 'T46-AUDIT-2240A' -Name 'AUDIT-2240A regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T47 (AUDIT-2240B — StrictQualityAuditor2240 #1,#2,#3-worker + SpotCheck2015 #1/#9 + QualityAudit2130 #2,#4,#5,#7,#8,#10):
+#   1. QueueUtil unconfounded Windows markJobsFailedByPeriod(true) sub-phase (jobPeriod=72000 vs jobPeriodForActiveProcess=3600)
+#   2. AuthUploadAndDataPrivacyRegressionTest nonExistentPiiField 10.1.4/3fe0b6fc6b BC + FieldType::IMAGE (User.avatar) erasure
+#   3. DuplicateMergeRegressionTest boundary sourceIdList cases (empty, duplicate, self-merge, non-string)
+#   4. verify-live-bugs.php BUG-45 posCtrlDottedDesc & narrow BadRequest, BUG-51 V5 raw SELECT COUNT(*) attachment,
+#      and reproSweepableDomainEntityTypes OAuthAccessToken/OAuthRefreshToken/OAuthAuthorizationCode
+# ---------------------------------------------------------------------------
+try {
+    $bgSrc47 = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression\BackgroundJobsAndRestoreRegressionTest.php') -Raw -Encoding UTF8
+    $auSrc47 = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression\AuthUploadAndDataPrivacyRegressionTest.php') -Raw -Encoding UTF8
+    $dmSrc47 = Get-Content -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression\DuplicateMergeRegressionTest.php') -Raw -Encoding UTF8
+    $vlbSrc47 = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts\qa\repros\verify-live-bugs.php') -Raw -Encoding UTF8
+
+    $f1BgActive47 = ($bgSrc47 -match "'jobPeriod',\s*72000") -and ($bgSrc47 -match "'jobPeriodForActiveProcess',\s*3600") -and ($bgSrc47 -match 'time\(\)\s*-\s*5400') -and ($bgSrc47 -match 'time\(\)\s*-\s*1800')
+    $f2DpImage47 = ($auSrc47 -match 'Invalid field') -and ($auSrc47 -match 'qa-dp-avatar-target') -and ($auSrc47 -match "fieldList'\s*=>\s*\['avatar'\]")
+    $f3MergeBound47 = ($dmSrc47 -match "'sourceIdList'\s*=>\s*\[\]") -and ($dmSrc47 -match '\[\$fieldSourceId,\s*\$fieldSourceId\]') -and ($dmSrc47 -match '\[\$fieldTargetId\]') -and ($dmSrc47 -match "'sourceIdList'\s*=>\s*\[123\]")
+    $f4Vlb47 = ($vlbSrc47 -match '\$posCtrlDottedDesc') -and ($vlbSrc47 -match 'catch\s*\(BadRequest\s+\$e\)[\s\S]{0,120}reproExceptionChainHasForbidden\(\$e\)') `
+        -and ($vlbSrc47 -match "SELECT COUNT\(\*\) FROM attachment") `
+        -and ($vlbSrc47 -match 'OAuthAccessToken::ENTITY_TYPE,[\r\n\s]+OAuthRefreshToken::ENTITY_TYPE,[\r\n\s]+OAuthAuthorizationCode::ENTITY_TYPE,')
+
+    $ok47 = $f1BgActive47 -and $f2DpImage47 -and $f3MergeBound47 -and $f4Vlb47
+    Add-HarnessTestResult `
+        -Id 'T47-AUDIT-2240B' `
+        -Name 'AUDIT-2240B: QueueUtil active-period unconfounded check, DataPrivacy IMAGE/BC, Merge boundaries & BUG-45/51/OAuth-sweep tightening' `
+        -Passed $ok47 `
+        -Detail "f1BgActive=$f1BgActive47, f2DpImage=$f2DpImage47, f3MergeBound=$f3MergeBound47, f4Vlb=$f4Vlb47"
+}
+catch {
+    Add-HarnessTestResult -Id 'T47-AUDIT-2240B' -Name 'AUDIT-2240B regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -41,6 +41,8 @@ use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\HttpClient\Client as HttpClientInstance;
 use Espo\Core\HttpClient\ClientFactory as HttpClientFactory;
+use Espo\Core\HttpClient\Exceptions\ConnectException as HttpClientConnectException;
+use Espo\Core\HttpClient\Exceptions\SendException as HttpClientSendException;
 use Espo\Core\HttpClient\Options as HttpClientOptions;
 use Espo\Core\HttpClient\Protocol as HttpClientProtocol;
 use Espo\Core\InjectableFactory;
@@ -1054,9 +1056,12 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $fileStorageManager = $this->getContainer()->get('fileStorageManager');
 
         $cleanUrl = 'https://cdn.example.test/qa-reg-avatar.png';
+        $paramMimeUrl = 'https://cdn.example.test/qa-reg-avatar-param.png';
+        $noHeaderQueryUrl = 'https://cdn.example.test/no-header-avatar.png?token=qa123&v=2';
         $badMimeUrl = 'https://cdn.example.test/not-an-image.txt';
         $emptyBodyUrl = 'https://cdn.example.test/empty-avatar.png';
-        $notFoundUrl = 'https://cdn.example.test/missing-avatar.png';
+        $noHeaderUnknownExtUrl = 'https://cdn.example.test/missing-ext-avatar.unknownext?x=1';
+        $sendErrorUrl = 'https://cdn.example.test/transport-failure.png';
         $oversizedUrl = 'https://cdn.example.test/oversized-avatar.png';
         $httpRequests = 0;
         /** @var list<HttpClientOptions> $capturedHttpOptions */
@@ -1122,9 +1127,11 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
 
         $routeTable = [
             $cleanUrl => ['status' => 200, 'contentType' => 'image/png', 'body' => $validPngBytes],
+            $paramMimeUrl => ['status' => 200, 'contentType' => 'image/png; charset=binary', 'body' => $validPngBytes],
+            $noHeaderQueryUrl => ['status' => 200, 'contentType' => null, 'body' => $validPngBytes],
             $badMimeUrl => ['status' => 200, 'contentType' => 'text/plain', 'body' => 'plain-text-not-image'],
             $emptyBodyUrl => ['status' => 200, 'contentType' => 'image/png', 'body' => ''],
-            $notFoundUrl => ['status' => 404, 'contentType' => 'text/plain', 'body' => 'not found'],
+            $noHeaderUnknownExtUrl => ['status' => 200, 'contentType' => null, 'body' => $validPngBytes],
         ];
 
         $urlCheck = new class ($realHostCheck) extends UrlCheck {
@@ -1141,14 +1148,15 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $makeHttpClientFactory = static function (InjectableFactory $factory) use (
             $urlCheck,
             $routeTable,
+            $sendErrorUrl,
             $oversizedUrl,
             $makeOversizedStream,
             $recordHttpRequest,
             $recordHttpOptions,
         ): HttpClientFactory {
-            return new class ($factory, $urlCheck, $routeTable, $oversizedUrl, $makeOversizedStream, $recordHttpRequest, $recordHttpOptions) extends HttpClientFactory {
+            return new class ($factory, $urlCheck, $routeTable, $sendErrorUrl, $oversizedUrl, $makeOversizedStream, $recordHttpRequest, $recordHttpOptions) extends HttpClientFactory {
                 /**
-                 * @param array<string, array{status: int, contentType: string, body: string}> $routeTable
+                 * @param array<string, array{status: int, contentType: ?string, body: string}> $routeTable
                  * @param callable(): StreamInterface $makeOversizedStream
                  * @param \Closure(): void $onRequest
                  * @param \Closure(HttpClientOptions): void $onCreate
@@ -1157,6 +1165,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                     InjectableFactory $injectableFactory,
                     private UrlCheck $boundUrlCheck,
                     private array $routeTable,
+                    private string $sendErrorUrl,
                     private string $oversizedUrl,
                     private $makeOversizedStream,
                     private \Closure $onRequest,
@@ -1169,9 +1178,9 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                 {
                     ($this->onCreate)($options);
 
-                    return new class ($options, $this->boundUrlCheck, $this->routeTable, $this->oversizedUrl, $this->makeOversizedStream, $this->onRequest) extends HttpClientInstance {
+                    return new class ($options, $this->boundUrlCheck, $this->routeTable, $this->sendErrorUrl, $this->oversizedUrl, $this->makeOversizedStream, $this->onRequest) extends HttpClientInstance {
                         /**
-                         * @param array<string, array{status: int, contentType: string, body: string}> $routeTable
+                         * @param array<string, array{status: int, contentType: ?string, body: string}> $routeTable
                          * @param callable(): StreamInterface $makeOversizedStream
                          * @param \Closure(): void $onRequest
                          */
@@ -1179,6 +1188,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                             HttpClientOptions $options,
                             UrlCheck $urlCheck,
                             private array $routeTable,
+                            private string $sendErrorUrl,
                             private string $oversizedUrl,
                             private $makeOversizedStream,
                             private \Closure $onRequest,
@@ -1190,6 +1200,10 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                         {
                             ($this->onRequest)();
                             $uri = (string) $request->getUri();
+
+                            if ($uri === $this->sendErrorUrl) {
+                                throw new HttpClientConnectException('Simulated upstream connect failure.');
+                            }
 
                             if ($uri === $this->oversizedUrl) {
                                 return new GuzzlePsr7Response(
@@ -1204,10 +1218,13 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                             }
 
                             $entry = $this->routeTable[$uri];
+                            $headers = $entry['contentType'] !== null
+                                ? ['Content-Type' => $entry['contentType']]
+                                : [];
 
                             return new GuzzlePsr7Response(
                                 $entry['status'],
-                                ['Content-Type' => $entry['contentType']],
+                                $headers,
                                 $entry['body'],
                             );
                         }
@@ -1267,9 +1284,27 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             'Admin must render clean URL-uploaded image via Dompdf ImageSourceProvider::get() with applyAcl=true.'
         );
 
+        // 1b. Parameterized Content-Type (`image/png; charset=binary`) normalization and missing Content-Type
+        //     URL `?query`-stripped `.png` extension fallback (UploadUrlService.php:141-150).
+        $reqBeforeParamMime = $getHttpRequests();
+        $paramMimeUploaded = $uploadUrlService->uploadImage($paramMimeUrl, $avatarFieldData);
+        $this->assertSame($reqBeforeParamMime + 1, $getHttpRequests());
+        $persistedParamMime = $em->getRDBRepositoryByClass(Attachment::class)->getById($paramMimeUploaded->getId());
+        $this->assertInstanceOf(Attachment::class, $persistedParamMime);
+        $this->assertSame('image/png', $persistedParamMime->getType(), 'Content-Type parameters (`; charset=binary`) must be stripped to `image/png`.');
+        $this->assertSame($validPngBytes, $fileStorageManager->getContents($persistedParamMime));
+
+        $reqBeforeNoHeader = $getHttpRequests();
+        $noHeaderUploaded = $uploadUrlService->uploadImage($noHeaderQueryUrl, $avatarFieldData);
+        $this->assertSame($reqBeforeNoHeader + 1, $getHttpRequests());
+        $persistedNoHeader = $em->getRDBRepositoryByClass(Attachment::class)->getById($noHeaderUploaded->getId());
+        $this->assertInstanceOf(Attachment::class, $persistedNoHeader);
+        $this->assertSame('image/png', $persistedNoHeader->getType(), 'Missing Content-Type must infer `image/png` from query-stripped `.png` extension.');
+        $this->assertSame($validPngBytes, $fileStorageManager->getContents($persistedNoHeader));
+
         // 2. Negative SSRF guard: loopback IP must throw ForbiddenSilent with 0 HTTP requests & 0 new DB rows.
         $attCountBeforeNeg = $em->getRDBRepositoryByClass(Attachment::class)->count();
-        $reqCountBeforeSsrf = $httpRequests;
+        $reqCountBeforeSsrf = $getHttpRequests();
         $this->assertForbiddenThrown(
             static function () use ($uploadUrlService, $avatarFieldData): void {
                 $uploadUrlService->uploadImage('http://127.0.0.1/ssrf-secret.png', $avatarFieldData);
@@ -1277,11 +1312,11 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             'Not allowed URL.',
             ForbiddenSilent::class,
         );
-        $this->assertSame($reqCountBeforeSsrf, $httpRequests, 'SSRF URL must be blocked before any HTTP request.');
+        $this->assertSame($reqCountBeforeSsrf, $getHttpRequests(), 'SSRF URL must be blocked before any HTTP request.');
         $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
 
         // 3. Negative field-type guard: non-image field (Task.description) must throw Forbidden before HTTP.
-        $reqCountBeforeField = $httpRequests;
+        $reqCountBeforeField = $getHttpRequests();
         $this->assertForbiddenThrown(
             static function () use ($uploadUrlService, $cleanUrl): void {
                 $uploadUrlService->uploadImage(
@@ -1291,11 +1326,14 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             },
             'is not allowed for Attachment',
         );
-        $this->assertSame($reqCountBeforeField, $httpRequests, 'Disallowed field type must fail before HTTP.');
+        $this->assertSame($reqCountBeforeField, $getHttpRequests(), 'Disallowed field type must fail before HTTP.');
         $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
 
-        // 4. Negative MIME / empty body / HTTP 404 / streaming maxSize guards: 0 DB rows & 0 new disk files.
-        $reqBeforeBadMime = $httpRequests;
+        // 4. Negative MIME / empty body / unknown extension without Content-Type / transport SendException /
+        //    streaming maxSize guards: 0 DB rows & 0 new disk files, and every transport probe must increment $httpRequests.
+        //    (Note: Espo\Core\HttpClient\Client sets `'http_errors' => false` and UploadUrlService does not
+        //    inspect HTTP status codes directly — responses are filtered by Content-Type/extension/body/size.)
+        $reqBeforeBadMime = $getHttpRequests();
         $diskBeforeNeg = $countUploadFiles();
         $caughtMimeErr = null;
         try {
@@ -1306,11 +1344,12 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $this->assertInstanceOf(ErrorSilent::class, $caughtMimeErr);
         $this->assertSame(500, $caughtMimeErr->getCode());
         $this->assertStringContainsString('Bad image data.', $caughtMimeErr->getMessage());
-        $this->assertSame($reqBeforeBadMime + 1, $httpRequests, 'Bad MIME probe must actually invoke HTTP transport.');
+        $this->assertSame($reqBeforeBadMime + 1, $getHttpRequests(), 'Bad MIME probe must actually invoke HTTP transport.');
         $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
         $this->assertSame($diskBeforeNeg, $countUploadFiles(), 'Bad MIME rejection must leave 0 new files in data/upload.');
 
-        foreach ([$emptyBodyUrl, $notFoundUrl] as $badDataUrl) {
+        foreach ([$emptyBodyUrl, $noHeaderUnknownExtUrl] as $badDataUrl) {
+            $reqBeforeBadData = $getHttpRequests();
             $caughtBadData = null;
             try {
                 $uploadUrlService->uploadImage($badDataUrl, $avatarFieldData);
@@ -1319,10 +1358,30 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             }
             $this->assertInstanceOf(ErrorSilent::class, $caughtBadData);
             $this->assertStringContainsString('Bad image data.', $caughtBadData->getMessage());
+            $this->assertSame($reqBeforeBadData + 1, $getHttpRequests(), "Probe ($badDataUrl) must actually invoke HTTP transport.");
             $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
             $this->assertSame($diskBeforeNeg, $countUploadFiles());
         }
 
+        $reqBeforeSendErr = $getHttpRequests();
+        $caughtSendErr = null;
+        try {
+            $uploadUrlService->uploadImage($sendErrorUrl, $avatarFieldData);
+        } catch (EspoError $e) {
+            $caughtSendErr = $e;
+        }
+        $this->assertInstanceOf(EspoError::class, $caughtSendErr);
+        $this->assertSame(500, $caughtSendErr->getCode());
+        $this->assertInstanceOf(
+            HttpClientSendException::class,
+            $caughtSendErr->getPrevious(),
+            'UploadUrlService must wrap HttpClient SendException into Espo Error(500) preserving previous.'
+        );
+        $this->assertSame($reqBeforeSendErr + 1, $getHttpRequests());
+        $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+        $this->assertSame($diskBeforeNeg, $countUploadFiles());
+
+        $reqBeforeOversized = $getHttpRequests();
         $caughtOversized = null;
         try {
             $uploadUrlService->uploadImage($oversizedUrl, $avatarFieldData);
@@ -1331,6 +1390,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         }
         $this->assertInstanceOf(EspoError::class, $caughtOversized);
         $this->assertStringContainsString('Image size should not exceed', $caughtOversized->getMessage());
+        $this->assertSame($reqBeforeOversized + 1, $getHttpRequests());
         $this->assertTrue($oversizedStreamClosed, 'Oversized streaming download must close the response body stream.');
         $this->assertGreaterThan($avatarMaxSize, $oversizedBytesRead);
         $this->assertLessThan(

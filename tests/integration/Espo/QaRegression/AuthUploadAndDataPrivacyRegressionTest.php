@@ -2913,19 +2913,27 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             'DataPrivacy erase on missing record ID must throw NotFound (404).'
         );
 
-        $noOpResponse = $this->invokeControllerJson(
-            controller: 'DataPrivacy',
-            action: 'erase',
-            method: Method::POST,
-            payload: [
-                'entityType' => Contact::ENTITY_TYPE,
-                'id' => $contactId,
-                'fieldList' => ['nonExistentPiiField'],
-            ],
-            resourcePath: '/DataPrivacy/action/erase',
-        );
-        $this->assertSame(200, $noOpResponse->getStatusCode());
-        $this->assertSame('true', (string) $noOpResponse->getBody());
+        // EspoCRM 10.1.4 silently ignores unknown field names (200 'true'), whereas hardened builds
+        // (3fe0b6fc6b+) reject unknown fields fail-closed with 403 Forbidden("Invalid field ...").
+        // Either outcome is valid as long as all existing PII rows remain completely unchanged in MariaDB.
+        try {
+            $noOpResponse = $this->invokeControllerJson(
+                controller: 'DataPrivacy',
+                action: 'erase',
+                method: Method::POST,
+                payload: [
+                    'entityType' => Contact::ENTITY_TYPE,
+                    'id' => $contactId,
+                    'fieldList' => ['nonExistentPiiField'],
+                ],
+                resourcePath: '/DataPrivacy/action/erase',
+            );
+            $this->assertSame(200, $noOpResponse->getStatusCode());
+            $this->assertSame('true', (string) $noOpResponse->getBody());
+        } catch (Forbidden $e) {
+            $this->assertSame(403, $e->getCode());
+            $this->assertStringContainsString('Invalid field', $e->getMessage());
+        }
 
         $em = $this->getEntityManager();
         $contactAfterNoOp = $em->getRDBRepositoryByClass(Contact::class)->getById($contactId);
@@ -3138,6 +3146,82 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             1,
             $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $dpAttachmentId),
             'Erasing FieldType::FILE field via DataPrivacy must soft-delete Attachment in MariaDB.'
+        );
+
+        // 6. FieldType::IMAGE erasure (`User.avatar`):
+        //    Non-admin officer without User edit access MUST be denied (403) leaving avatarId & Attachment intact;
+        //    authorized admin erasure clears User.avatarId and soft-deletes the underlying Attachment in MariaDB.
+        //    (Note: FieldType::ATTACHMENT_MULTIPLE on 10.1.4 calls `$entity->get($field)` at Erasor.php:170 which
+        //    evaluates to null before hardening's `lockRelatedAttachmentsForErase()` fix, so it is not asserted green on 10.1.4.)
+        $this->authenticate();
+        $emImg = $this->getEntityManager();
+        $avatarAtt = $emImg->createEntity(Attachment::ENTITY_TYPE, [
+            Field::NAME => 'qa-dp-avatar.png',
+            'type' => 'image/png',
+            'size' => 16,
+            Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
+            'relatedType' => User::ENTITY_TYPE,
+            'field' => 'avatar',
+            'isBeingUploaded' => false,
+        ]);
+        $avatarAttId = $avatarAtt->getId();
+        $avatarTargetUser = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-dp-avatar-target',
+            'lastName' => 'AvatarTarget',
+            'avatarId' => $avatarAttId,
+        ], []);
+        $avatarTargetUserId = $avatarTargetUser->getId();
+        $this->assertSame(
+            $avatarAttId,
+            $emImg->getRDBRepositoryByClass(User::class)->getById($avatarTargetUserId)?->get('avatarId')
+        );
+
+        $this->authenticate('qa-dp-officer');
+        $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($avatarTargetUserId): void {
+                $this->invokeControllerJson(
+                    controller: 'DataPrivacy',
+                    action: 'erase',
+                    method: Method::POST,
+                    payload: [
+                        'entityType' => User::ENTITY_TYPE,
+                        'id' => $avatarTargetUserId,
+                        'fieldList' => ['avatar'],
+                    ],
+                    resourcePath: '/DataPrivacy/action/erase',
+                );
+            },
+            'Regular DataPrivacy officer without User edit access must be denied erasing another user avatar.'
+        );
+        $this->assertSame(0, $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $avatarAttId));
+
+        $this->authenticate();
+        $imgEraseResp = $this->invokeControllerJson(
+            controller: 'DataPrivacy',
+            action: 'erase',
+            method: Method::POST,
+            payload: [
+                'entityType' => User::ENTITY_TYPE,
+                'id' => $avatarTargetUserId,
+                'fieldList' => ['avatar'],
+            ],
+            resourcePath: '/DataPrivacy/action/erase',
+        );
+        $this->assertSame(200, $imgEraseResp->getStatusCode());
+        $this->assertSame('true', (string) $imgEraseResp->getBody());
+
+        $reloadedAvatarUser = $this->getEntityManager()->getRDBRepositoryByClass(User::class)->getById($avatarTargetUserId);
+        $this->assertNotNull($reloadedAvatarUser);
+        $this->assertNull(
+            $reloadedAvatarUser->get('avatarId'),
+            'Erasing FieldType::IMAGE (User.avatar) via DataPrivacy must clear User.avatarId in MariaDB.'
+        );
+        $this->assertSame(
+            1,
+            $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $avatarAttId),
+            'Erasing FieldType::IMAGE (User.avatar) via DataPrivacy must soft-delete Attachment in MariaDB.'
         );
     }
 

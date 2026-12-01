@@ -842,8 +842,11 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
     }
 
     /**
-     * Build the child PHP command preserving the parent's loaded php.ini (`-c <ini>` or `-n`
-     * when running without an INI file) so custom/portable PHP setups propagate extensions cleanly.
+     * Build the child PHP command preserving the parent's loaded php.ini (`-c <ini>`) or
+     * scanned conf.d directory (omitting `-n` when `php_ini_scanned_files()` is non-empty,
+     * as on standard Linux/Docker `php:8.4-cli` containers where `php_ini_loaded_file()` is false)
+     * while explicitly disabling CLI OPcache (`-d opcache.enable_cli=0`) so freshly written
+     * metadata/config files are never served stale to child workers.
      *
      * @return list<string>
      */
@@ -851,17 +854,28 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
         string $workerScript,
         string $jobFile,
         string|false|null $iniFile = null,
+        string|false|null $scannedFiles = null,
     ): array {
         $resolvedIni = $iniFile === null ? php_ini_loaded_file() : $iniFile;
-        $iniArgs = (is_string($resolvedIni) && $resolvedIni !== '')
-            ? ['-c', $resolvedIni]
-            : ['-n'];
+        $resolvedScanned = $scannedFiles === null ? php_ini_scanned_files() : $scannedFiles;
+        $hasLoadedIni = is_string($resolvedIni) && $resolvedIni !== '';
+        $hasScannedIni = is_string($resolvedScanned) && trim($resolvedScanned) !== '';
+
+        if ($hasLoadedIni) {
+            $iniArgs = ['-c', $resolvedIni];
+        } elseif ($hasScannedIni) {
+            $iniArgs = [];
+        } else {
+            $iniArgs = ['-n'];
+        }
 
         return [
             PHP_BINARY,
             ...$iniArgs,
             '-d',
             'memory_limit=512M',
+            '-d',
+            'opcache.enable_cli=0',
             '-d',
             'display_errors=stderr',
             $workerScript,

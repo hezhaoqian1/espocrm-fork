@@ -49,6 +49,7 @@ use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ReadParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
+use Espo\Core\Utils\Config\ConfigWriter;
 use Espo\Core\Utils\System;
 use Espo\Entities\AuthToken;
 use Espo\Entities\Job as JobEntity;
@@ -2237,6 +2238,76 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             $logCount,
             'QueueUtil::markJobsFailed() must write exactly 4 Failed ScheduledJobLogRecord rows (one per failed job, zero for preserved jobs).'
         );
+
+        // 2b. Unconfounded Windows-compatible verification of markJobsFailedByPeriod(true) (jobPeriodForActiveProcess):
+        //     Configure jobPeriod (72000s) >> jobPeriodForActiveProcess (3600s) so markJobsFailedByPeriod(false)
+        //     CANNOT match a job with execute_time = now - 5400s (fresh started_at excludes markJobsFailedByNotExistingProcesses),
+        //     proving markJobsFailedByPeriod(true) independently fails the 5400s job while preserving the 1800s negative control.
+        $config = $this->getConfig();
+        /** @var ConfigWriter $configWriter */
+        $configWriter = $this->getInjectableFactory()->create(ConfigWriter::class);
+        $hadJobPeriod = $config->has('jobPeriod');
+        $prevJobPeriod = $config->get('jobPeriod');
+        $hadActivePeriod = $config->has('jobPeriodForActiveProcess');
+        $prevActivePeriod = $config->get('jobPeriodForActiveProcess');
+        try {
+            $configWriter->set('jobPeriod', 72000);
+            $configWriter->set('jobPeriodForActiveProcess', 3600);
+            $configWriter->save();
+            $config->update();
+
+            $activeOnlyFailTs = gmdate('Y-m-d H:i:s', time() - 5400);
+            $activeOnlyKeepTs = gmdate('Y-m-d H:i:s', time() - 1800);
+            $activeOnlyFreshStartTs = gmdate('Y-m-d H:i:s', time() - 30);
+
+            $activeOnlyFailId = $createTrackedJob(
+                'QA ActivePeriodOnly Exceeded Running Job',
+                JobStatus::RUNNING,
+                $currentPid,
+                $activeOnlyFreshStartTs,
+                $activeOnlyFailTs,
+            );
+            $activeOnlyKeepId = $createTrackedJob(
+                'QA ActivePeriodOnly Within Threshold Running Job',
+                JobStatus::RUNNING,
+                $currentPid,
+                $activeOnlyFreshStartTs,
+                $activeOnlyKeepTs,
+            );
+
+            $this->getInjectableFactory()->create(QueueUtil::class)->markJobsFailed();
+
+            $reloadedActiveFail = $em->getRDBRepositoryByClass(JobEntity::class)->getById($activeOnlyFailId);
+            $this->assertNotNull($reloadedActiveFail);
+            $this->assertSame(
+                JobStatus::FAILED,
+                $reloadedActiveFail->getStatus(),
+                'markJobsFailedByPeriod(true) must fail Running job between jobPeriodForActiveProcess (3600s) and jobPeriod (72000s).'
+            );
+            $this->assertSame(0, $reloadedActiveFail->getAttempts());
+
+            $reloadedActiveKeep = $em->getRDBRepositoryByClass(JobEntity::class)->getById($activeOnlyKeepId);
+            $this->assertNotNull($reloadedActiveKeep);
+            $this->assertSame(
+                JobStatus::RUNNING,
+                $reloadedActiveKeep->getStatus(),
+                'Running job within jobPeriodForActiveProcess (1800s < 3600s) must stay Running.'
+            );
+            $this->assertSame(3, $reloadedActiveKeep->getAttempts());
+        } finally {
+            if ($hadJobPeriod) {
+                $configWriter->set('jobPeriod', $prevJobPeriod);
+            } else {
+                $configWriter->remove('jobPeriod');
+            }
+            if ($hadActivePeriod) {
+                $configWriter->set('jobPeriodForActiveProcess', $prevActivePeriod);
+            } else {
+                $configWriter->remove('jobPeriodForActiveProcess');
+            }
+            $configWriter->save();
+            $config->update();
+        }
 
         // 3. AuthTokenControl per-Portal overrides (unconfounded), $ignorePortalIds isolation, explicit (0,0) opt-out,
         //    null inheritance, & global (0, 0) disabled no-op guard.
