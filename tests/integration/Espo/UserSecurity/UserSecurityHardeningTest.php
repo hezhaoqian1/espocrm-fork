@@ -2402,4 +2402,273 @@ class UserSecurityHardeningTest extends BaseTestCase
         $this->assertStringStartsWith('ERASED:', (string) $erasedContact?->get('emailAddress'));
         $this->assertStringStartsWith('ERASED:', (string) $erasedContact?->get('phoneNumber'));
     }
+
+    public function testRound4F1Bug52ErasorEnforcesCompositeFieldAndSubfieldBidirectionalAcl(): void
+    {
+        $em = $this->getEntityManager();
+        $aclManager = $this->getContainer()->getByClass(\Espo\Core\AclManager::class);
+
+        $this->authenticate(null);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'salutationName' => 'Dr.',
+            'firstName' => 'Alice',
+            'lastName' => 'Confidential',
+            'addressStreet' => '100 Secret Ave',
+            'addressCity' => 'Zurich',
+            'description' => 'Erasable note',
+        ]);
+
+        // V1: Sub-field Contact.lastName edit=no must block erasing composite parent ['name'].
+        $userV1 = $this->createUser(
+            ['userName' => 'bug52_v1_sub_denied', 'type' => User::TYPE_REGULAR],
+            [
+                'dataPrivacyPermission' => 'yes',
+                'data' => [
+                    Contact::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+                ],
+                'fieldData' => [
+                    Contact::ENTITY_TYPE => [
+                        'lastName' => ['read' => 'yes', 'edit' => 'no'],
+                    ],
+                ],
+            ]
+        );
+        $userV1 = $em->getEntityById(User::ENTITY_TYPE, $userV1->getId());
+        $erasorV1 = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $userV1)
+                ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($userV1))
+                ->build()
+        );
+
+        $blockedV1 = false;
+        try {
+            $erasorV1->erase(Contact::ENTITY_TYPE, $contact->getId(), ['name']);
+        } catch (Forbidden) {
+            $blockedV1 = true;
+        }
+        $this->assertTrue(
+            $blockedV1,
+            'ROUND4-F1/BUG-52 V1: Contact.lastName edit=no must block erasing composite parent field name.'
+        );
+
+        $afterV1 = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertSame('Confidential', $afterV1?->get('lastName'));
+        $this->assertSame('Alice', $afterV1?->get('firstName'));
+
+        // V2: Role UI default — composite parent Contact.name edit=no must block erasing sub-fields ['lastName'], ['firstName'], ['salutationName'].
+        $userV2 = $this->createUser(
+            ['userName' => 'bug52_v2_parent_denied', 'type' => User::TYPE_REGULAR],
+            [
+                'dataPrivacyPermission' => 'yes',
+                'data' => [
+                    Contact::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+                ],
+                'fieldData' => [
+                    Contact::ENTITY_TYPE => [
+                        'name' => ['read' => 'yes', 'edit' => 'no'],
+                    ],
+                ],
+            ]
+        );
+        $userV2 = $em->getEntityById(User::ENTITY_TYPE, $userV2->getId());
+        $erasorV2 = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $userV2)
+                ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($userV2))
+                ->build()
+        );
+
+        foreach (['lastName', 'firstName', 'salutationName'] as $subField) {
+            $blockedV2 = false;
+            try {
+                $erasorV2->erase(Contact::ENTITY_TYPE, $contact->getId(), [$subField]);
+            } catch (Forbidden) {
+                $blockedV2 = true;
+            }
+            $this->assertTrue(
+                $blockedV2,
+                "ROUND4-F1/BUG-52 V2: Contact.name edit=no must block erasing sub-field '{$subField}'."
+            );
+        }
+
+        $afterV2 = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertSame('Dr.', $afterV2?->get('salutationName'));
+        $this->assertSame('Alice', $afterV2?->get('firstName'));
+        $this->assertSame('Confidential', $afterV2?->get('lastName'));
+
+        // V3a & V3b: Address composite <-> sub-field bidirectional enforcement.
+        $userV3a = $this->createUser(
+            ['userName' => 'bug52_v3a_street_denied', 'type' => User::TYPE_REGULAR],
+            [
+                'dataPrivacyPermission' => 'yes',
+                'data' => [
+                    Contact::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+                ],
+                'fieldData' => [
+                    Contact::ENTITY_TYPE => [
+                        'addressStreet' => ['read' => 'yes', 'edit' => 'no'],
+                    ],
+                ],
+            ]
+        );
+        $userV3a = $em->getEntityById(User::ENTITY_TYPE, $userV3a->getId());
+        $erasorV3a = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $userV3a)
+                ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($userV3a))
+                ->build()
+        );
+
+        $blockedV3a = false;
+        try {
+            $erasorV3a->erase(Contact::ENTITY_TYPE, $contact->getId(), ['address']);
+        } catch (Forbidden) {
+            $blockedV3a = true;
+        }
+        $this->assertTrue(
+            $blockedV3a,
+            'ROUND4-F1/BUG-52 V3a: Contact.addressStreet edit=no must block erasing composite field address.'
+        );
+
+        $userV3b = $this->createUser(
+            ['userName' => 'bug52_v3b_address_denied', 'type' => User::TYPE_REGULAR],
+            [
+                'dataPrivacyPermission' => 'yes',
+                'data' => [
+                    Contact::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+                ],
+                'fieldData' => [
+                    Contact::ENTITY_TYPE => [
+                        'address' => ['read' => 'yes', 'edit' => 'no'],
+                    ],
+                ],
+            ]
+        );
+        $userV3b = $em->getEntityById(User::ENTITY_TYPE, $userV3b->getId());
+        $erasorV3b = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $userV3b)
+                ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($userV3b))
+                ->build()
+        );
+
+        $blockedV3b = false;
+        try {
+            $erasorV3b->erase(Contact::ENTITY_TYPE, $contact->getId(), ['addressStreet']);
+        } catch (Forbidden) {
+            $blockedV3b = true;
+        }
+        $this->assertTrue(
+            $blockedV3b,
+            'ROUND4-F1/BUG-52 V3b: Contact.address edit=no must block erasing sub-field addressStreet.'
+        );
+
+        // Unknown field name must also be rejected rather than acquiring locks / triggering save hooks.
+        $blockedUnknown = false;
+        try {
+            $erasorV3b->erase(Contact::ENTITY_TYPE, $contact->getId(), ['nonExistentBogusField']);
+        } catch (Forbidden) {
+            $blockedUnknown = true;
+        }
+        $this->assertTrue(
+            $blockedUnknown,
+            'ROUND4-F1: Unknown field name must be rejected with Forbidden.'
+        );
+
+        $afterV3 = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertSame('100 Secret Ave', $afterV3?->get('addressStreet'));
+        $this->assertSame('Zurich', $afterV3?->get('addressCity'));
+
+        // V4: Link-level edit ACL on emailAddresses / phoneNumbers must also block synthesized sub-fields
+        //     (emailAddressIsOptedOut / emailAddressIsInvalid / phoneNumberIsOptedOut / phoneNumberIsInvalid)
+        //     so GDPR opt-out/invalid flags cannot be silently wiped to false.
+        $contactOptOut = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'OptOut',
+            'lastName' => 'Protected',
+            'emailAddress' => 'bug52-optout-protected@example.test',
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+            'phoneNumber' => '+15550198888',
+            'phoneNumberIsOptedOut' => true,
+            'phoneNumberIsInvalid' => true,
+        ]);
+
+        $linkDeniedCases = [
+            ['emailAddresses', 'emailAddressIsOptedOut'],
+            ['emailAddresses', 'emailAddressIsInvalid'],
+            ['phoneNumbers', 'phoneNumberIsOptedOut'],
+            ['phoneNumbers', 'phoneNumberIsInvalid'],
+        ];
+
+        foreach ($linkDeniedCases as [$deniedLink, $subField]) {
+            $aclMock = $this->createMock(\Espo\Core\Acl::class);
+            $aclMock->method('getPermissionLevel')->willReturn(\Espo\Core\Acl\Table::LEVEL_YES);
+            $aclMock->method('check')->willReturn(true);
+            $aclMock->method('getScopeForbiddenFieldList')->willReturn([]);
+            $aclMock->method('getScopeForbiddenAttributeList')->willReturn([]);
+            $aclMock->method('checkLink')->willReturnCallback(
+                static fn (string $s, string $l, string $a = \Espo\Core\Acl\Table::ACTION_READ): bool =>
+                    !($s === Contact::ENTITY_TYPE && $l === $deniedLink && $a === \Espo\Core\Acl\Table::ACTION_EDIT)
+            );
+
+            $linkRestrictedErasor = $this->getInjectableFactory()->createWithBinding(
+                \Espo\Tools\DataPrivacy\Erasor::class,
+                BindingContainerBuilder::create()
+                    ->bindInstance(\Espo\Core\Acl::class, $aclMock)
+                    ->build()
+            );
+
+            $blockedSubLink = false;
+            try {
+                $linkRestrictedErasor->erase(Contact::ENTITY_TYPE, $contactOptOut->getId(), [$subField]);
+            } catch (Forbidden) {
+                $blockedSubLink = true;
+            }
+            $this->assertTrue(
+                $blockedSubLink,
+                "ROUND4-F1/R2: Denying link '{$deniedLink}' edit must block erasing synthesized sub-field '{$subField}'."
+            );
+        }
+
+        $reloadedOptOut = $em->getEntityById(Contact::ENTITY_TYPE, $contactOptOut->getId());
+        $this->assertTrue((bool) $reloadedOptOut?->get('emailAddressIsOptedOut'));
+        $this->assertTrue((bool) $reloadedOptOut?->get('emailAddressIsInvalid'));
+        $this->assertTrue((bool) $reloadedOptOut?->get('phoneNumberIsOptedOut'));
+        $this->assertTrue((bool) $reloadedOptOut?->get('phoneNumberIsInvalid'));
+
+        // Positive BC controls: user with address edit=no can still erase unrelated editable description;
+        // unrestricted DataPrivacy user can still erase composite name & address.
+        $erasorV3b->erase(Contact::ENTITY_TYPE, $contact->getId(), ['description']);
+        $this->assertNull($em->getEntityById(Contact::ENTITY_TYPE, $contact->getId())?->get('description'));
+
+        $allowedUser = $this->createUser(
+            ['userName' => 'bug52_allowed_user', 'type' => User::TYPE_REGULAR],
+            [
+                'dataPrivacyPermission' => 'yes',
+                'data' => [
+                    Contact::ENTITY_TYPE => ['read' => 'all', 'edit' => 'all'],
+                ],
+            ]
+        );
+        $allowedUser = $em->getEntityById(User::ENTITY_TYPE, $allowedUser->getId());
+        $allowedErasor = $this->getInjectableFactory()->createWithBinding(
+            \Espo\Tools\DataPrivacy\Erasor::class,
+            BindingContainerBuilder::create()
+                ->bindInstance(User::class, $allowedUser)
+                ->bindInstance(\Espo\Core\Acl::class, $aclManager->createUserAcl($allowedUser))
+                ->build()
+        );
+        $allowedErasor->erase(Contact::ENTITY_TYPE, $contact->getId(), ['name', 'address']);
+        $erased = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertNull($erased?->get('firstName'));
+        $this->assertNull($erased?->get('lastName'));
+        $this->assertNull($erased?->get('addressStreet'));
+        $this->assertNull($erased?->get('addressCity'));
+    }
 }

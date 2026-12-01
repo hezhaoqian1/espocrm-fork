@@ -134,44 +134,34 @@ class Erasor implements
             throw new Forbidden("Cannot erase '$entityType' entity.");
         }
 
-        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
+        [
+            'entityFieldDefs' => $entityFieldDefs,
+            'forbiddenAttributeMap' => $forbiddenAttributeMap,
+            'readOnlyAfterCreateAttributeMap' => $readOnlyAfterCreateAttributeMap,
+            'forbiddenLinkAttributeMap' => $forbiddenLinkAttributeMap,
+        ] = $this->buildEditRestrictionMaps($entityType);
 
         foreach ($fieldList as $field) {
-            if (!is_string($field)) {
+            if (!is_string($field) || $field === '') {
                 throw new Forbidden("Invalid field name.");
             }
 
-            if (in_array($field, $forbiddenFieldList, true)) {
+            if (!array_key_exists($field, $entityFieldDefs)) {
+                throw new Forbidden("Invalid field '$field'.");
+            }
+
+            if ($this->isFieldInAttributeMap($entityType, $field, $forbiddenAttributeMap)) {
                 throw new Forbidden("Field '$field' is forbidden to edit.");
             }
 
-            if ($this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'readOnlyAfterCreate'])) {
+            if ($this->isFieldInAttributeMap($entityType, $field, $readOnlyAfterCreateAttributeMap)) {
                 throw new Forbidden("Field '$field' is read-only after create.");
             }
 
-            $fieldType = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'type']);
+            $deniedLink = $this->findDeniedLinkForField($entityType, $field, $forbiddenLinkAttributeMap);
 
-            $linkToCheck = match (true) {
-                in_array(
-                    $fieldType,
-                    [
-                        FieldType::LINK,
-                        FieldType::LINK_ONE,
-                        FieldType::LINK_MULTIPLE,
-                        FieldType::LINK_PARENT,
-                        FieldType::FILE,
-                        FieldType::IMAGE,
-                        FieldType::ATTACHMENT_MULTIPLE,
-                    ],
-                    true
-                ) => $field,
-                $fieldType === FieldType::EMAIL => Link::EMAIL_ADDRESSES,
-                $fieldType === FieldType::PHONE => Link::PHONE_NUMBERS,
-                default => null,
-            };
-
-            if ($linkToCheck !== null && !$this->acl->checkLink($entityType, $linkToCheck, Table::ACTION_EDIT)) {
-                throw new Forbidden("Link '$linkToCheck' is forbidden to edit.");
+            if ($deniedLink !== null) {
+                throw new Forbidden("Link '$deniedLink' is forbidden to edit.");
             }
         }
 
@@ -179,14 +169,30 @@ class Erasor implements
 
         if ($entityType === Email::ENTITY_TYPE) {
             $this->entityManager->getTransactionManager()->run(
-                function () use ($entityType, $id, $fieldList, $service): void {
+                function () use (
+                    $entityType,
+                    $id,
+                    $fieldList,
+                    $service,
+                    $forbiddenAttributeMap,
+                    $readOnlyAfterCreateAttributeMap,
+                    $forbiddenLinkAttributeMap,
+                ): void {
                     $lockedEmail = $this->lockEmailForErase($id);
 
                     $entity = $this->loadAndCheckEntity($entityType, $id);
 
                     $this->assertLockedEmailErasable($lockedEmail, $fieldList);
 
-                    $this->eraseEntity($entity, $entityType, $fieldList, $service);
+                    $this->eraseEntity(
+                        $entity,
+                        $entityType,
+                        $fieldList,
+                        $service,
+                        $forbiddenAttributeMap,
+                        $readOnlyAfterCreateAttributeMap,
+                        $forbiddenLinkAttributeMap,
+                    );
                 }
             );
 
@@ -194,12 +200,28 @@ class Erasor implements
         }
 
         $this->entityManager->getTransactionManager()->run(
-            function () use ($entityType, $id, $fieldList, $service): void {
+            function () use (
+                $entityType,
+                $id,
+                $fieldList,
+                $service,
+                $forbiddenAttributeMap,
+                $readOnlyAfterCreateAttributeMap,
+                $forbiddenLinkAttributeMap,
+            ): void {
                 $this->lockEntityForErase($entityType, $id);
 
                 $entity = $this->loadAndCheckEntity($entityType, $id);
 
-                $this->eraseEntity($entity, $entityType, $fieldList, $service);
+                $this->eraseEntity(
+                    $entity,
+                    $entityType,
+                    $fieldList,
+                    $service,
+                    $forbiddenAttributeMap,
+                    $readOnlyAfterCreateAttributeMap,
+                    $forbiddenLinkAttributeMap,
+                );
             }
         );
     }
@@ -331,10 +353,20 @@ class Erasor implements
     /**
      * @param string[] $fieldList
      * @param \Espo\Core\Record\Service<Entity> $service
+     * @param array<string, true> $forbiddenAttributeMap
+     * @param array<string, true> $readOnlyAfterCreateAttributeMap
+     * @param array<string, string> $forbiddenLinkAttributeMap
      * @throws Forbidden
      */
-    private function eraseEntity(Entity $entity, string $entityType, array $fieldList, \Espo\Core\Record\Service $service): void
-    {
+    private function eraseEntity(
+        Entity $entity,
+        string $entityType,
+        array $fieldList,
+        \Espo\Core\Record\Service $service,
+        array $forbiddenAttributeMap,
+        array $readOnlyAfterCreateAttributeMap,
+        array $forbiddenLinkAttributeMap,
+    ): void {
         $service->loadAdditionalFields($entity);
 
         $fieldUtil = $this->fieldUtil;
@@ -399,10 +431,10 @@ class Erasor implements
                 }
 
                 if ($primaryLink !== null) {
-                    $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
                     $primaryIsForbidden =
-                        in_array($primaryLink, $forbiddenFieldList, true) ||
-                        (bool) $this->metadata->get(['entityDefs', $entityType, 'fields', $primaryLink, 'readOnlyAfterCreate']) ||
+                        $this->isFieldInAttributeMap($entityType, $primaryLink, $forbiddenAttributeMap) ||
+                        $this->isFieldInAttributeMap($entityType, $primaryLink, $readOnlyAfterCreateAttributeMap) ||
+                        $this->findDeniedLinkForField($entityType, $primaryLink, $forbiddenLinkAttributeMap) !== null ||
                         !$this->acl->checkLink($entityType, $primaryLink, Table::ACTION_EDIT);
                     $currentPrimaryId = $entity->get($primaryLink . 'Id');
                     $hasPrimaryValue = $currentPrimaryId !== null && $currentPrimaryId !== '';
@@ -650,5 +682,143 @@ class Erasor implements
         ) {
             throw new Forbidden("Attachment role is not allowed for {$entityType}.{$field}.");
         }
+    }
+
+    /**
+     * @return array{
+     *     entityFieldDefs: array<string, mixed>,
+     *     forbiddenAttributeMap: array<string, true>,
+     *     readOnlyAfterCreateAttributeMap: array<string, true>,
+     *     forbiddenLinkAttributeMap: array<string, string>,
+     * }
+     */
+    private function buildEditRestrictionMaps(string $entityType): array
+    {
+        $rawEntityFieldDefs = $this->metadata->get(['entityDefs', $entityType, 'fields']);
+        /** @var array<string, mixed> $entityFieldDefs */
+        $entityFieldDefs = is_array($rawEntityFieldDefs) ? $rawEntityFieldDefs : [];
+
+        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_EDIT);
+
+        $forbiddenAttributeMap = [];
+
+        foreach ($forbiddenAttributeList as $forbiddenAttribute) {
+            $forbiddenAttributeMap[$forbiddenAttribute] = true;
+        }
+
+        foreach ($forbiddenFieldList as $forbiddenField) {
+            $forbiddenAttributeMap[$forbiddenField] = true;
+
+            foreach ($this->fieldUtil->getAttributeList($entityType, $forbiddenField) as $forbiddenAttribute) {
+                $forbiddenAttributeMap[$forbiddenAttribute] = true;
+            }
+        }
+
+        $readOnlyAfterCreateAttributeMap = [];
+        $forbiddenLinkAttributeMap = [];
+        $checkedLinks = [];
+
+        foreach ($entityFieldDefs as $definedField => $fieldDef) {
+            if (!is_array($fieldDef)) {
+                continue;
+            }
+
+            if (!empty($fieldDef['readOnlyAfterCreate'])) {
+                $readOnlyAfterCreateAttributeMap[$definedField] = true;
+
+                foreach ($this->fieldUtil->getAttributeList($entityType, $definedField) as $roAttribute) {
+                    $readOnlyAfterCreateAttributeMap[$roAttribute] = true;
+                }
+            }
+
+            $link = $this->resolveFieldLink($definedField, $fieldDef['type'] ?? null);
+
+            if ($link === null) {
+                continue;
+            }
+
+            if (!array_key_exists($link, $checkedLinks)) {
+                $checkedLinks[$link] = $this->acl->checkLink($entityType, $link, Table::ACTION_EDIT);
+            }
+
+            if ($checkedLinks[$link]) {
+                continue;
+            }
+
+            $forbiddenLinkAttributeMap[$definedField] = $link;
+
+            foreach ($this->fieldUtil->getAttributeList($entityType, $definedField) as $linkAttribute) {
+                $forbiddenLinkAttributeMap[$linkAttribute] = $link;
+            }
+        }
+
+        return [
+            'entityFieldDefs' => $entityFieldDefs,
+            'forbiddenAttributeMap' => $forbiddenAttributeMap,
+            'readOnlyAfterCreateAttributeMap' => $readOnlyAfterCreateAttributeMap,
+            'forbiddenLinkAttributeMap' => $forbiddenLinkAttributeMap,
+        ];
+    }
+
+    private function resolveFieldLink(string $field, mixed $fieldType): ?string
+    {
+        return match (true) {
+            in_array(
+                $fieldType,
+                [
+                    FieldType::LINK,
+                    FieldType::LINK_ONE,
+                    FieldType::LINK_MULTIPLE,
+                    FieldType::LINK_PARENT,
+                    FieldType::FILE,
+                    FieldType::IMAGE,
+                    FieldType::ATTACHMENT_MULTIPLE,
+                ],
+                true
+            ) => $field,
+            $fieldType === FieldType::EMAIL => Link::EMAIL_ADDRESSES,
+            $fieldType === FieldType::PHONE => Link::PHONE_NUMBERS,
+            default => null,
+        };
+    }
+
+    /**
+     * @param array<string, true> $attributeMap
+     */
+    private function isFieldInAttributeMap(string $entityType, string $field, array $attributeMap): bool
+    {
+        if (isset($attributeMap[$field])) {
+            return true;
+        }
+
+        foreach ($this->fieldUtil->getAttributeList($entityType, $field) as $attribute) {
+            if (isset($attributeMap[$attribute])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, string> $forbiddenLinkAttributeMap
+     */
+    private function findDeniedLinkForField(
+        string $entityType,
+        string $field,
+        array $forbiddenLinkAttributeMap,
+    ): ?string {
+        if (isset($forbiddenLinkAttributeMap[$field])) {
+            return $forbiddenLinkAttributeMap[$field];
+        }
+
+        foreach ($this->fieldUtil->getAttributeList($entityType, $field) as $attribute) {
+            if (isset($forbiddenLinkAttributeMap[$attribute])) {
+                return $forbiddenLinkAttributeMap[$attribute];
+            }
+        }
+
+        return null;
     }
 }
