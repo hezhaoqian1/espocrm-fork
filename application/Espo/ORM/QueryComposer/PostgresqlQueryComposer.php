@@ -294,7 +294,7 @@ class PostgresqlQueryComposer extends BaseQueryComposer
                     $part = "DATE " . $part;
                 }
 
-                return "CONCAT(TO_CHAR($part, 'YYYY'), '/', TRIM(LEADING '0' FROM TO_CHAR($part, 'IW')))";
+                return "CONCAT(TO_CHAR($part, 'IYYY'), '/', TRIM(LEADING '0' FROM TO_CHAR($part, 'IW')))";
 
             case 'QUARTER':
                 return "CONCAT(TO_CHAR($part, 'YYYY'), '_', TO_CHAR($part, 'Q'))";
@@ -388,7 +388,7 @@ class PostgresqlQueryComposer extends BaseQueryComposer
         ) {
             $subQueryBuilder = SelectBuilder::create()
                 ->select(Attribute::ID)
-                ->from($query->getFrom())
+                ->from($query->getFrom(), $query->getFromAlias())
                 ->order($query->getOrder());
 
             foreach ($query->getJoins() as $join) {

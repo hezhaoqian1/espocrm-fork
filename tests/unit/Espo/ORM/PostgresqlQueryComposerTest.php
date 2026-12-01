@@ -648,4 +648,57 @@ class PostgresqlQueryComposerTest extends TestCase
             );
         }
     }
+
+    public function testR17F4DeleteWithAliasAndJoinPreservesFromAliasAndWeekUsesIsoYear(): void
+    {
+        // 1. R17-F4 / QA 05:15 MEDIUM #1: Aliased DELETE with JOIN (e.g. CategoryTree::afterSave() move-node)
+        //    must preserve fromAlias inside the rewritten IN (SELECT ...) subquery so JOIN/WHERE references
+        //    resolve inside the subquery rather than crashing with PostgreSQL 42P01.
+        $deleteQuery = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->join('post', 'p')
+            ->where(['a.name' => 'moved', 'p.name' => 'root'])
+            ->build();
+
+        $deleteSql = $this->queryComposer->composeDelete($deleteQuery);
+
+        $this->assertStringContainsString(
+            'DELETE FROM "comment" AS "a" WHERE "a"."id" IN (SELECT "a"."id" AS "id" FROM "comment" AS "a" ',
+            $deleteSql,
+            'R17-F4: PostgresqlQueryComposer::composeDelete() must pass fromAlias into the rewritten subquery.'
+        );
+        $this->assertStringContainsString(
+            'JOIN "post" AS "p" ON "a"."post_id" = "p"."id"',
+            $deleteSql
+        );
+
+        // 2. R17-F4: WEEK / WEEK_0 / WEEK_1 must pair ISO week ('IW') with ISO week-numbering year ('IYYY'),
+        //    not calendar year ('YYYY') which corrupts year-boundary dates (e.g. 2025-12-29 -> 2025/1 vs 2026/1).
+        foreach (['WEEK', 'WEEK_0', 'WEEK_1'] as $fn) {
+            $weekSql = $this->queryComposer->composeSelect(
+                SelectBuilder::create()
+                    ->from('Comment')
+                    ->select(Expression::create("{$fn}:(createdAt)"), 'w')
+                    ->build()
+            );
+
+            $this->assertStringContainsString(
+                "TO_CHAR(\"comment\".\"created_at\", 'IYYY')",
+                $weekSql,
+                "R17-F4: {$fn} must use ISO week-year 'IYYY' alongside 'IW'."
+            );
+            $this->assertStringNotContainsString(
+                "TO_CHAR(\"comment\".\"created_at\", 'YYYY')",
+                $weekSql
+            );
+        }
+
+        $literalWeekSql = $this->queryComposer->composeSelect(
+            SelectBuilder::create()
+                ->from('Comment')
+                ->select(Expression::create("WEEK:('2025-12-29')"), 'w')
+                ->build()
+        );
+        $this->assertStringContainsString("TO_CHAR(DATE '2025-12-29', 'IYYY')", $literalWeekSql);
+    }
 }
