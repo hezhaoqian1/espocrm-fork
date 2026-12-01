@@ -75,6 +75,7 @@ use Espo\Tools\Attachment\Service as AttachmentToolService;
 use Espo\Tools\Attachment\UploadUrlService;
 use Espo\Tools\Pdf\Dompdf\ImageSourceProvider;
 use GuzzleHttp\Psr7\Response as GuzzlePsr7Response;
+use integration\Core\NoTransaction;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
@@ -106,22 +107,25 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testAttachmentMultipleDuplicatorChecksActualFieldAclNotHardcodedAttachments(): void
     {
-        $metadata = $this->getMetadata();
+        try {
+            $metadata = $this->getMetadata();
 
-        $metadata->set('entityDefs', Task::ENTITY_TYPE, [
-            'fields' => [
-                'cDocuments' => [
-                    'type' => FieldType::ATTACHMENT_MULTIPLE,
+            $metadata->set('entityDefs', Task::ENTITY_TYPE, [
+                'fields' => [
+                    'cDocuments' => [
+                        'type' => FieldType::ATTACHMENT_MULTIPLE,
+                    ],
                 ],
-            ],
-        ]);
-        $metadata->save();
+            ]);
+            $metadata->save();
 
-        $this->getDataManager()->clearCache();
-        $this->getDataManager()->rebuildMetadata();
-        $this->reCreateApplication();
+            $this->getDataManager()->clearCache();
+            $this->getDataManager()->rebuildMetadata();
+            $this->reCreateApplication();
 
         $em = $this->getEntityManager();
 
@@ -396,6 +400,14 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $origCustomAttachments,
             'Task update() by a read=yes/edit=no user must not clear existing cDocuments attachments.'
         );
+        } finally {
+            $this->authenticate();
+            $cleanupMeta = $this->getMetadata();
+            $cleanupMeta->clearChanges();
+            $cleanupMeta->delete('entityDefs', Task::ENTITY_TYPE, ['fields.cDocuments']);
+            $cleanupMeta->save();
+            $this->getDataManager()->clearCache();
+        }
     }
 
     /**

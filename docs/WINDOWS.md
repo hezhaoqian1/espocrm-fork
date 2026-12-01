@@ -499,7 +499,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   - `systemConfig.php`（L280–287）补充：`iconv`
   - MariaDB / MySQL 集成测试必选：`pdo_mysql`
   - `composer.lock` 传递依赖强要求：`sodium`（`league/oauth2-server` → `lcobucci/jwt`）、`sockets`（`php-amqplib/php-amqplib`，Windows PHP zip 默认注释 `;extension=sockets`）、`xmlwriter`、`xmlreader`、`simplexml`、`libxml`、`zlib`、`filter`、`phar`、`tokenizer`、`hash`（`phpoffice/phpspreadsheet`、`openspout/openspout`、`maennchen/zipstream-php`、`async-aws/core`、`phpunit/phpunit`、`nikic/php-parser` 等）
-  - 附件 MIME 嗅探与 QA 安全回归套件必选：`fileinfo`（Windows 官方 PHP zip 同样默认注释 `;extension=fileinfo`；未启用时 `Attachment\Checker` 会静默跳过真实 MIME 嗅探且 `AttachmentAndSettingsSecurityRegressionTest` 硬失败）
+  - 附件 MIME 嗅探与 QA 安全回归套件必选：`fileinfo`（Windows 官方 PHP zip 同样默认注释 `;extension=fileinfo`；未启用时 `Attachment\Checker` 会静默跳过真实 MIME 嗅探且 `AttachmentAndSettingsSecurityRegressionTest` 硬失败；另与 Linux/Docker `php:8.4-cli` 默认 `--enable-fileinfo` 静态编入不同，Windows 动态加载的 `php_fileinfo.dll` 在 `php -n` 下会被卸载，`test-qa-harness.ps1` `T49`/`T51` 已兼容动/静态两种编译形态）
   - 高精度货币运算与 `BUG-43` 活雷达必选：`bcmath`（Windows 官方 PHP zip 默认内置启用；若未启用或 `bcadd`/`bcsub`/`bcmul`/`bcdiv`/`bccomp` 任一函数被禁用，`CalculatorUtil` 会静默退化为浮点运算导致精度丢失或 `BUG-43` B1 无法测出 `4.0E-5` `ValueError`，`check-env.php` 与 `BUG-43` 运行时均主动强检拦截）
   - HTTP 会话与 OAuth 授权流必选：`session`（`Espo\Core\Session\DefaultSession::__construct()` 及 `clearAll()` 无条件依赖 `session_status()`/`session_cache_limiter()`/`session_cache_expire()`/`session_start()`/`session_unset()`；`check-env.php` 同时校验扩展已加载、上述 5 项函数未被 `disable_functions` 禁用，并通过隔离 `PHP Session Runtime` 探针完成真实写入、关闭、重开回读与销毁，并清理 `session.auto_start=1` 预启会话零残留）
 - **推荐扩展（1 项，与 `scripts/qa/check-env.php` `$recommendedExtensions` 对齐）**：

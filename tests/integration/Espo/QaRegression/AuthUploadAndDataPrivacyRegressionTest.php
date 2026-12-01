@@ -3305,6 +3305,117 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $avatarAttId),
             'Erasing FieldType::IMAGE (User.avatar) via DataPrivacy must soft-delete Attachment in MariaDB.'
         );
+
+        // 7. Composite fields (`personName` Contact.name & `address` Contact.address):
+        //    Direct field-level edit=no MUST be rejected with 403 ("Field '<field>' is forbidden to edit.")
+        //    leaving sub-attributes intact in MariaDB; authorized erasure clears all composite sub-attributes.
+        //    (Note: sub-attribute edit=no bypass `firstName`/`addressStreet` is tracked live in BUG-52.)
+        $this->authenticate();
+        $compositeContact = $this->getEntityManager()->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'QaCompFirst',
+            'lastName' => 'QaCompLast',
+            'addressStreet' => '123 QA Privacy St',
+            'addressCity' => 'Zurich',
+            'addressPostalCode' => '8001',
+        ]);
+        $compositeContactId = $compositeContact->getId();
+
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-dp-composite-denied',
+            'lastName' => 'DpCompositeDenied',
+        ], [
+            'dataPrivacyPermission' => Table::LEVEL_YES,
+            Role::FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_ALL,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Contact::ENTITY_TYPE => [
+                    'name' => [
+                        Table::ACTION_READ => Table::LEVEL_YES,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                    'address' => [
+                        Table::ACTION_READ => Table::LEVEL_YES,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $this->authenticate('qa-dp-composite-denied');
+        $denyNameEx = $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($compositeContactId): void {
+                $this->invokeControllerJson(
+                    controller: 'DataPrivacy',
+                    action: 'erase',
+                    method: Method::POST,
+                    payload: [
+                        'entityType' => Contact::ENTITY_TYPE,
+                        'id' => $compositeContactId,
+                        'fieldList' => ['name'],
+                    ],
+                    resourcePath: '/DataPrivacy/action/erase',
+                );
+            },
+            'DataPrivacy officer with Contact.name edit=no must be denied erasing composite personName field.'
+        );
+        $this->assertStringContainsString("Field 'name' is forbidden to edit.", $denyNameEx->getMessage());
+
+        $denyAddressEx = $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($compositeContactId): void {
+                $this->invokeControllerJson(
+                    controller: 'DataPrivacy',
+                    action: 'erase',
+                    method: Method::POST,
+                    payload: [
+                        'entityType' => Contact::ENTITY_TYPE,
+                        'id' => $compositeContactId,
+                        'fieldList' => ['address'],
+                    ],
+                    resourcePath: '/DataPrivacy/action/erase',
+                );
+            },
+            'DataPrivacy officer with Contact.address edit=no must be denied erasing composite address field.'
+        );
+        $this->assertStringContainsString("Field 'address' is forbidden to edit.", $denyAddressEx->getMessage());
+
+        $this->authenticate();
+        $intactComposite = $this->getEntityManager()->getRDBRepositoryByClass(Contact::class)->getById($compositeContactId);
+        $this->assertNotNull($intactComposite);
+        $this->assertSame('QaCompFirst', $intactComposite->get('firstName'));
+        $this->assertSame('QaCompLast', $intactComposite->get('lastName'));
+        $this->assertSame('123 QA Privacy St', $intactComposite->get('addressStreet'));
+        $this->assertSame('Zurich', $intactComposite->get('addressCity'));
+        $this->assertSame('8001', $intactComposite->get('addressPostalCode'));
+
+        $compEraseResp = $this->invokeControllerJson(
+            controller: 'DataPrivacy',
+            action: 'erase',
+            method: Method::POST,
+            payload: [
+                'entityType' => Contact::ENTITY_TYPE,
+                'id' => $compositeContactId,
+                'fieldList' => ['name', 'address'],
+            ],
+            resourcePath: '/DataPrivacy/action/erase',
+        );
+        $this->assertSame(200, $compEraseResp->getStatusCode());
+        $this->assertSame('true', (string) $compEraseResp->getBody());
+
+        $erasedComposite = $this->getEntityManager()->getRDBRepositoryByClass(Contact::class)->getById($compositeContactId);
+        $this->assertNotNull($erasedComposite);
+        $this->assertNull($erasedComposite->get('firstName'), 'Authorized DataPrivacy erasure of name must clear firstName.');
+        $this->assertNull($erasedComposite->get('lastName'), 'Authorized DataPrivacy erasure of name must clear lastName.');
+        $this->assertNull($erasedComposite->get('addressStreet'), 'Authorized DataPrivacy erasure of address must clear addressStreet.');
+        $this->assertNull($erasedComposite->get('addressCity'), 'Authorized DataPrivacy erasure of address must clear addressCity.');
+        $this->assertNull($erasedComposite->get('addressPostalCode'), 'Authorized DataPrivacy erasure of address must clear addressPostalCode.');
     }
 
     /**

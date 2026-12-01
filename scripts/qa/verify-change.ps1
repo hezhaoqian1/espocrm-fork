@@ -1071,7 +1071,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Tools/Attachment/(UploadUrlService|Checker)\.php$|Tools/Pdf/Dompdf/ImageSourceProvider\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow')
         }
-        if ($norm -match 'Tools/DataPrivacy/Erasor\.php$') {
+        if ($norm -match 'Tools/DataPrivacy/Erasor\.php$|Controllers/DataPrivacy\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass')
         }
         if ($norm -match 'Core/Duplicate/(Finder|WhereBuilderFactory)\.php$|Classes/DuplicateWhereBuilders/(General|Person|Company|Name)\.php$|Modules/Crm/Tools/Lead/ConvertService\.php$|Tools/Import/(Import|Jobs/RunIdle)\.php$') {
@@ -1088,7 +1088,9 @@ function Resolve-VcImpactMapping {
         # 2. High-precision domain rules
         if ($norm -match '^application/Espo/Tools/Import/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Import') $norm 'Import tool tests')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\DuplicateFindTest.php') $norm 'Record DuplicateFind integration test (Import)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ImportExportRegressionTest.php') $norm 'QA Import/Export regression')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Import)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Multi-process Import regression')
         }
         elseif ($norm -match '^application/Espo/Tools/Export/') {
@@ -1467,6 +1469,7 @@ function Resolve-VcImpactMapping {
             if ($norm -match 'Core/Duplicate/|Classes/DuplicateWhereBuilders/') {
                 $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\DuplicateFindTest.php') $norm 'Record DuplicateFind integration test')
                 $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Tools\Import\ImportTest.php') $norm 'Tools/Import integration test (duplicate check)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ImportExportRegressionTest.php') $norm 'QA Import/Export regression (duplicate check)')
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (duplicate check)')
             }
         }

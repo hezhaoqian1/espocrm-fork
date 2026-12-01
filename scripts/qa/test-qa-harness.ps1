@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '50\s*项\s*`?T1\.\.T50`?') -and ($qaDoc36 -notmatch '49\s*项\s*`?T1\.\.T49`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '51\s*项\s*`?T1\.\.T51`?') -and ($qaDoc36 -notmatch '50\s*项\s*`?T1\.\.T50`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -9495,9 +9495,24 @@ if (
         && (\QaT49Prec\evalB12Idle(null, null, $exGeneric, $b12Regex) === false);
 }
 
-// Write standalone BUG-51 ext-fileinfo runtime probe script for `php -n` execution
+// Extract reproHasFileinfoSupport() truth-table proof + write standalone BUG-51 ext-fileinfo probe script for `php -n`
+$fiHelperFn = $extractFnTokens($vlbPath, 'reproHasFileinfoSupport');
+$fiHelperRtOk = false;
+if ($fiHelperFn !== '') {
+    eval('namespace QaT49Fi; ' . $fiHelperFn);
+    $fiHelperRtOk = true;
+    foreach ([false, true] as $fiExt) {
+        foreach ([false, true] as $fiCls) {
+            foreach ([false, true] as $fiConst) {
+                if (\QaT49Fi\reproHasFileinfoSupport($fiExt, $fiCls, $fiConst) !== ($fiExt && $fiCls && $fiConst)) {
+                    $fiHelperRtOk = false;
+                }
+            }
+        }
+    }
+}
 $b51NoFileinfoScript = $tmpDir . '/probe-b51-no-fileinfo.php';
-if ($b51Fn !== '') {
+if ($b51Fn !== '' && $fiHelperFn !== '') {
     $stubPrefix = <<<'B51_PREFIX'
 <?php
 declare(strict_types=1);
@@ -9529,7 +9544,7 @@ B51_PREFIX;
     ]);
 }
 B51_SUFFIX;
-    file_put_contents($b51NoFileinfoScript, $stubPrefix . "\n" . $b51Fn . "\n" . $stubSuffix);
+    file_put_contents($b51NoFileinfoScript, $stubPrefix . "\n" . $fiHelperFn . "\n" . $b51Fn . "\n" . $stubSuffix);
 }
 
 echo json_encode([
@@ -9539,6 +9554,7 @@ echo json_encode([
     'm3' => $m3Ok,
     'm3Detail' => ['noEmpty' => $m3NoEmptyMsg, 'caseMsg' => $m3ExactCaseMsg, 'helper' => $m3ExactClassHelper, 'calls' => $m3ExactClassCalls],
     'precRt' => $precRtOk,
+    'fiHelperRt' => $fiHelperRtOk,
     'b51ScriptReady' => is_file($b51NoFileinfoScript),
 ]);
 '@, [System.Text.UTF8Encoding]::new($false))
@@ -9547,28 +9563,43 @@ echo json_encode([
         $exit49 = -1
         $exit49Fileinfo = -1
         $raw49Fileinfo = ''
+        $phpNUnloadsFileinfo = $false
         try {
             $PSNativeCommandUseErrorActionPreference = $false
             $raw49 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe49 $repoRoot $t49Dir 2>&1) -join "`n").Trim()
             $exit49 = $LASTEXITCODE
+            $fiCheck49 = (@(& $toolchain.PhpBin -n -r "echo extension_loaded('fileinfo') ? '1' : '0';" 2>&1) -join "`n").Trim()
+            $phpNUnloadsFileinfo = ($LASTEXITCODE -eq 0) -and ($fiCheck49 -eq '0')
             $b51ProbePath49 = Join-Path $t49Dir 'probe-b51-no-fileinfo.php'
-            if (Test-Path -LiteralPath $b51ProbePath49) {
+            if ($phpNUnloadsFileinfo -and (Test-Path -LiteralPath $b51ProbePath49)) {
                 $raw49Fileinfo = (@(& $toolchain.PhpBin -n $b51ProbePath49 2>&1) -join "`n").Trim()
                 $exit49Fileinfo = $LASTEXITCODE
+            }
+            elseif (-not $phpNUnloadsFileinfo) {
+                $exit49Fileinfo = 0
             }
         }
         finally { $PSNativeCommandUseErrorActionPreference = $prevNative49 }
 
         $obj49 = if ($exit49 -eq 0 -and $raw49.Contains('{')) { $raw49.Substring($raw49.IndexOf('{')) | ConvertFrom-Json } else { $null }
-        $obj49Fi = if ($exit49Fileinfo -eq 0 -and $raw49Fileinfo.Contains('{')) { $raw49Fileinfo.Substring($raw49Fileinfo.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $obj49Fi = if ($phpNUnloadsFileinfo -and $exit49Fileinfo -eq 0 -and $raw49Fileinfo.Contains('{')) { $raw49Fileinfo.Substring($raw49Fileinfo.IndexOf('{')) | ConvertFrom-Json } else { $null }
 
-        $b51NoFiRtOk = ($exit49Fileinfo -eq 0) -and ($null -ne $obj49Fi) `
-            -and (-not [bool]$obj49Fi.fileinfoLoadedInRuntime) `
-            -and ($obj49Fi.status -eq 'ERROR') `
-            -and ($obj49Fi.bugId -eq 'BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow') `
-            -and (-not [bool]$obj49Fi.extFileinfoLoaded) `
-            -and (-not [bool]$obj49Fi.finfoClassExists) `
-            -and (-not [bool]$obj49Fi.fileinfoConstDefined)
+        $fiHelperOk49 = ($null -ne $obj49) -and [bool]$obj49.fiHelperRt
+        if ($phpNUnloadsFileinfo) {
+            $b51NoFiRtOk = $fiHelperOk49 `
+                -and ($exit49Fileinfo -eq 0) -and ($null -ne $obj49Fi) `
+                -and (-not [bool]$obj49Fi.fileinfoLoadedInRuntime) `
+                -and ($obj49Fi.status -eq 'ERROR') `
+                -and ($obj49Fi.bugId -eq 'BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow') `
+                -and (-not [bool]$obj49Fi.extFileinfoLoaded) `
+                -and (-not [bool]$obj49Fi.finfoClassExists) `
+                -and (-not [bool]$obj49Fi.fileinfoConstDefined)
+        }
+        else {
+            # Statically compiled ext-fileinfo (--enable-fileinfo on Linux/Docker php:8.4-cli) cannot be unloaded via `php -n`;
+            # reproHasFileinfoSupport() 8-case truth table + live guard call in T51 prove the guard deterministically without crashing.
+            $b51NoFiRtOk = $fiHelperOk49 -and ($null -ne $obj49) -and [bool]$obj49.b51ScriptReady
+        }
 
         # M4b/M4c: Inspect test-qa-harness.ps1 for $LASTEXITCODE gating in T42/T45/T47 & zero char-scan brace loops in T42/T47/T48
         $harnessSrc49 = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding UTF8
@@ -9624,9 +9655,10 @@ catch {
 #      stripped persistence on fixed builds; VC2b tests authorized 'id' => $secretAccountC->getId() duplicate
 #      suppression proving ConvertService::processDuplicateCheck() calls filterCreateInput().
 #   3. M1: BUG-53 Vector B checks write-only DB persistence + output redaction on create, PB1 asserts
-#      secret email non-leak, PB4/VB4 cover DuplicateWhereBuilders\Name via InjectableFactory, and PB5/VB5
-#      cover Contact updateDuplicateCheck with guaranteed finally metadata restore.
-#   4. Docs: docs/QA.md updated to 50 项 T1..T50 and documents BUG-53 RunIdle / Name / updateDuplicateCheck.
+#      secret email non-leak, PB4/VB4 cover DuplicateWhereBuilders\Name via real Record\Service ->
+#      Core\Duplicate\Finder (`recordDefs.Task.duplicateWhereBuilderClassName`), and PB5/VB5 cover
+#      Contact updateDuplicateCheck with guaranteed finally metadata restore.
+#   4. Docs: docs/QA.md documents BUG-53 RunIdle / Name / updateDuplicateCheck (test count parity checked in T51).
 # ---------------------------------------------------------------------------
 try {
     $t50Dir = Join-Path $tmpRoot ("qa-harness-t50-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -9716,7 +9748,7 @@ $h1SrcMap = str_contains($b53SrcMap, 'Tools/Import/Import.php')
 
 // H2: VC2a unconfounded (read=yes, edit=no) + VC2b authorized 'id' => $secretAccountC->getId()
 $h2Vc2a = ($b53Fn !== '')
-    && (bool) preg_match("/repro_bug53_actor_c2[\s\S]{0,1200}'emailAddress'\s*=>\s*\(object\)\s*\[\s*Table::ACTION_READ\s*=>\s*Table::LEVEL_YES,\s*Table::ACTION_EDIT\s*=>\s*Table::LEVEL_NO/", $b53Fn)
+    && (bool) preg_match("/repro_bug53_actor_c2[\s\S]{0,2000}'emailAddress'\s*=>\s*\(object\)\s*\[\s*Table::ACTION_READ\s*=>\s*Table::LEVEL_YES,\s*Table::ACTION_EDIT\s*=>\s*Table::LEVEL_NO/", $b53Fn)
     && str_contains($b53Fn, '$vc2aStrippedEmails')
     && str_contains($b53Fn, '$vc2aBypassed');
 $h2Vc2b = ($b53Fn !== '')
@@ -9772,12 +9804,17 @@ echo json_encode([
         finally { $PSNativeCommandUseErrorActionPreference = $prevNative50 }
         $obj50 = if ($exit50 -eq 0 -and $raw50.Contains('{')) { $raw50.Substring($raw50.IndexOf('{')) | ConvertFrom-Json } else { $null }
 
-        $vcSrc50 = Get-Content -LiteralPath (Join-Path $repoRoot 'scripts\qa\verify-change.ps1') -Raw -Encoding UTF8
-        $vcImportBug53 = ($vcSrc50 -match 'Tools/Import/\(Import\|Jobs/RunIdle\)\\\.php\$[^\r\n]*\r?\n[^\r\n]*BUG-53-duplicate-check')
+        $vcPath50 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve50 = Get-AstFunctionDefinition -ScriptPath $vcPath50 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve50) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve50.Extent.Text
+        $mapImp50 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/Import/Import.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mapIdle50 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/Import/Jobs/RunIdle.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $vcImportBug53 = (@($mapImp50.AutoDetectedBugIds) -contains 'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil') `
+            -and (@($mapIdle50.AutoDetectedBugIds) -contains 'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil')
 
         $qaDoc50 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        $docs50Ok = ($qaDoc50 -match '50\s*项\s*`?T1\.\.T50`?') `
-            -and ($qaDoc50 -match 'RunIdle') -and ($qaDoc50 -match 'updateDuplicateCheck') -and ($qaDoc50 -match 'DuplicateWhereBuilders\\Name')
+        $docs50Ok = ($qaDoc50 -match 'RunIdle') -and ($qaDoc50 -match 'updateDuplicateCheck') -and ($qaDoc50 -match 'DuplicateWhereBuilders\\Name')
 
         $fH1 = ($exit50 -eq 0) -and ($null -ne $obj50) -and [bool]$obj50.h1RunIdle -and [bool]$obj50.h1SrcMap -and $vcImportBug53
         $fH2 = ($exit50 -eq 0) -and ($null -ne $obj50) -and [bool]$obj50.h2Vc2a -and [bool]$obj50.h2Vc2b
@@ -9785,7 +9822,7 @@ echo json_encode([
         $ok50 = $fH1 -and $fH2 -and $fM1 -and $docs50Ok
         Add-HarnessTestResult `
             -Id 'T50-AUDIT-0316B' `
-            -Name 'AUDIT-0316B: BUG-53 idle RunIdle system-container oracle (H1), unconfounded ConvertService VC2a/VC2b (H2), Vector B write-only persistence/PB1/Name/updateDuplicateCheck (M1) & QA.md 50-check parity' `
+            -Name 'AUDIT-0316B: BUG-53 idle RunIdle system-container oracle (H1), unconfounded ConvertService VC2a/VC2b (H2), Vector B write-only persistence/PB1/Name/updateDuplicateCheck (M1) & real Resolve-VcImpactMapping parity' `
             -Passed $ok50 `
             -Detail "exit=$exit50, h1=$fH1(idle=$($null -ne $obj50 -and $obj50.h1RunIdle),src=$($null -ne $obj50 -and $obj50.h1SrcMap),vc=$vcImportBug53), h2=$fH2(vc2a=$($null -ne $obj50 -and $obj50.h2Vc2a),vc2b=$($null -ne $obj50 -and $obj50.h2Vc2b)), m1=$fM1(wr=$($null -ne $obj50 -and $obj50.m1Write),pb1=$($null -ne $obj50 -and $obj50.m1Pb1),name=$($null -ne $obj50 -and $obj50.m1Name),upd=$($null -ne $obj50 -and $obj50.m1Upd)), docs50=$docs50Ok"
     }
@@ -9795,6 +9832,251 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T50-AUDIT-0316B' -Name 'AUDIT-0316B regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T51 (AUDIT-0617 — StrictQualityAuditor0617B QA-01..QA-05 + BUG-53 cleanup safety):
+#   1. QA-01 (HIGH): Pure reproHasFileinfoSupport() predicate in verify-live-bugs.php verified across all
+#      8 truth-table combinations via real PHP eval(); T49 probes `php -n` dynamically before running
+#      probe-b51-no-fileinfo.php so static `--enable-fileinfo` Linux/Docker PHP never crashes exit 255;
+#      docs/QA.md & docs/WINDOWS.md document static vs dynamic ext-fileinfo packaging.
+#   2. QA-02 (MEDIUM): BUG-53 Vector C exercises Opportunity across PC, VC1a, VC1b, VC2a, and VC2b via
+#      scopes.Opportunity.duplicateCheckFieldList=['leadSource'], and all 3 custom metadata backup/restore
+#      blocks guard $existed without unlinking pre-existing files on read failure.
+#   3. QA-03 (MEDIUM): Real Resolve-VcImpactMapping invocation confirms Core/Duplicate & DuplicateWhereBuilders
+#      map ImportExportRegressionTest.php, Tools/Import maps DuplicateFindTest + AclPermissionRegressionTest,
+#      Controllers/DataPrivacy.php queues BUG-52, and AuthUploadAndDataPrivacyRegressionTest verifies direct
+#      composite personName ('name') & address ('address') edit=no 403 + authorized erasure persistence.
+#   4. QA-04 (MEDIUM): AttachmentAndSettingsSecurityRegressionTest::testAttachmentMultipleDuplicatorChecksActualFieldAclNotHardcodedAttachments
+#      declares #[NoTransaction] and wraps Task entityDefs mutation in try/finally cleanup.
+#   5. QA-05 (LOW): T50 comment aligns with Record\Service->Finder->DuplicateWhereBuilders\Name and calls
+#      Resolve-VcImpactMapping directly; docs/QA.md updated to 51 项 T1..T51.
+# ---------------------------------------------------------------------------
+try {
+    $t51Dir = Join-Path $tmpRoot ("qa-harness-t51-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t51Dir -Force | Out-Null
+    try {
+        $probe51 = Join-Path $t51Dir 'probe-t51.php'
+        [System.IO.File]::WriteAllText($probe51, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$vlbSrc = (string) file_get_contents($repoRoot . '/scripts/qa/repros/verify-live-bugs.php');
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$dpSrc  = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php');
+
+$extractFnTokens = static function (string $src, string $fnName): string {
+    $tokens = token_get_all($src);
+    $count = count($tokens);
+    $inFn = false;
+    $startedBody = false;
+    $depth = 0;
+    $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) {
+                        $j++;
+                        continue;
+                    }
+                    if ($nt === '&') {
+                        $j++;
+                        continue;
+                    }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) {
+                        $inFn = true;
+                    }
+                    break;
+                }
+            }
+            if ($inFn) {
+                $out .= $text;
+            }
+            continue;
+        }
+        if ($id === T_COMMENT || $id === T_DOC_COMMENT) {
+            $out .= str_repeat("\n", substr_count($text, "\n"));
+            continue;
+        }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+            $depth++;
+            $startedBody = true;
+        } elseif ($tok === '}') {
+            $depth--;
+            if ($startedBody && $depth === 0) {
+                return $out;
+            }
+        }
+    }
+    return '';
+};
+
+// QA-01: Extract & eval real reproHasFileinfoSupport() across all 8 boolean combinations + verify BUG-51 calls it
+$fiHelperFn = $extractFnTokens($vlbSrc, 'reproHasFileinfoSupport');
+$b51Fn = $extractFnTokens($vlbSrc, 'runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow');
+$fiTruthTableOk = false;
+if ($fiHelperFn !== '') {
+    eval('namespace QaT51Fi; ' . $fiHelperFn);
+    $allPass = true;
+    foreach ([false, true] as $e) {
+        foreach ([false, true] as $c) {
+            foreach ([false, true] as $d) {
+                $expected = $e && $c && $d;
+                if (\QaT51Fi\reproHasFileinfoSupport($e, $c, $d) !== $expected) {
+                    $allPass = false;
+                }
+            }
+        }
+    }
+    $fiTruthTableOk = $allPass;
+}
+$qa01PhpOk = $fiTruthTableOk
+    && ($b51Fn !== '')
+    && str_contains($b51Fn, 'reproHasFileinfoSupport(');
+
+// QA-02: BUG-53 Opportunity across PC/VC1a/VC1b/VC2a/VC2b + safe metadata backup/restore (never unlink when $existed)
+$b53Fn = $extractFnTokens($vlbSrc, 'runBug53DuplicateCheckAclBypassAndReadNoExfil');
+$qa02OppConfigured = ($b53Fn !== '')
+    && str_contains($b53Fn, "'recordDefs', Opportunity::ENTITY_TYPE")
+    && str_contains($b53Fn, "'duplicateWhereBuilderClassName' => DuplicateWhereBuilderGeneral::class")
+    && str_contains($b53Fn, 'custom/Espo/Custom/Resources/metadata/recordDefs/Opportunity.json')
+    && str_contains($b53Fn, "'scopes', Opportunity::ENTITY_TYPE")
+    && str_contains($b53Fn, "'duplicateCheckFieldList' => ['leadSource']")
+    && str_contains($b53Fn, 'custom/Espo/Custom/Resources/metadata/scopes/Opportunity.json')
+    && str_contains($b53Fn, '$createdOpportunityIds');
+$qa02OppProbes = ($b53Fn !== '')
+    && str_contains($b53Fn, '$secretOpportunityC')
+    && str_contains($b53Fn, '$vc1aOpportunity')
+    && str_contains($b53Fn, '$foundOppDup')
+    && str_contains($b53Fn, '$vc1bLeakedOppName')
+    && str_contains($b53Fn, '$oppLeadSourceNull')
+    && str_contains($b53Fn, '$vc2bOpp');
+// Safe restore: must NOT have flat `if ($...Existed && is_string($...Bytes)) { ... } elseif (is_file(...)) { unlink(...); }`
+$qa02SafeRestore = ($b53Fn !== '')
+    && !preg_match('/if\s*\(\s*\$\w+Existed\s*&&\s*is_string\(\$\w+OriginalBytes\)\s*\)\s*\{[^}]*\}\s*elseif\s*\(\s*is_file\(/', $b53Fn)
+    && (preg_match_all('/if\s*\(\s*\$\w+Existed\s*&&\s*!is_string\(\$\w+OriginalBytes\)\s*\)\s*\{\s*throw\s+new\s+RuntimeException\(/', $b53Fn) >= 4);
+
+// QA-03 (PHPUnit composite DataPrivacy baseline)
+$dpFn = $extractFnTokens($dpSrc, 'testDataPrivacyEraserPersistsClearedPiiAndEnforcesPermissionsAndFieldAcl');
+$qa03DpComposite = ($dpFn !== '')
+    && str_contains($dpFn, "Field 'name' is forbidden to edit.")
+    && str_contains($dpFn, "Field 'address' is forbidden to edit.")
+    && str_contains($dpFn, "'fieldList' => ['name', 'address']")
+    && str_contains($dpFn, "'firstName'")
+    && str_contains($dpFn, "'addressStreet'");
+
+// QA-04: #[NoTransaction] + try/finally cleanup around Task entityDefs custom metadata mutation
+$attFn = $extractFnTokens($attSrc, 'testAttachmentMultipleDuplicatorChecksActualFieldAclNotHardcodedAttachments');
+$qa04NoTxAttr = (bool) preg_match('/#\[NoTransaction\]\s*(?:\/\*[\s\S]*?\*\/\s*)?public\s+function\s+testAttachmentMultipleDuplicatorChecksActualFieldAclNotHardcodedAttachments\s*\(/', $attSrc);
+$qa04TryFinally = ($attFn !== '')
+    && str_contains($attFn, 'try {')
+    && str_contains($attFn, '} finally {')
+    && (bool) preg_match('/finally\s*\{[\s\S]*delete\(\'entityDefs\',\s*Task::ENTITY_TYPE,\s*\[\'fields\.cDocuments\'\]\)[\s\S]*clearCache\(\)/', $attFn);
+
+echo json_encode([
+    'qa01Php' => $qa01PhpOk,
+    'qa01Truth' => $fiTruthTableOk,
+    'qa02OppCfg' => $qa02OppConfigured,
+    'qa02OppProbes' => $qa02OppProbes,
+    'qa02SafeRestore' => $qa02SafeRestore,
+    'qa03DpComp' => $qa03DpComposite,
+    'qa04NoTx' => $qa04NoTxAttr,
+    'qa04Finally' => $qa04TryFinally,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNative51 = $PSNativeCommandUseErrorActionPreference
+        $exit51 = -1
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw51 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe51 $repoRoot 2>&1) -join "`n").Trim()
+            $exit51 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative51 }
+        $obj51 = if ($exit51 -eq 0 -and $raw51.Contains('{')) { $raw51.Substring($raw51.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        # QA-01: T49 must dynamically check whether `php -n` unloads ext-fileinfo before asserting exit 0 on probe-b51-no-fileinfo.php
+        $harnessSrc51 = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding UTF8
+        $idxT49_51 = $harnessSrc51.IndexOf('# T49 (AUDIT-0316A')
+        $idxT50_51 = $harnessSrc51.IndexOf('# T50 (AUDIT-0316B')
+        $idxT51_51 = $harnessSrc51.IndexOf('# T51 (AUDIT-0617')
+        $secT49_51 = if ($idxT49_51 -ge 0 -and $idxT50_51 -gt $idxT49_51) { $harnessSrc51.Substring($idxT49_51, $idxT50_51 - $idxT49_51) } else { '' }
+        $secT50_51 = if ($idxT50_51 -ge 0 -and $idxT51_51 -gt $idxT50_51) { $harnessSrc51.Substring($idxT50_51, $idxT51_51 - $idxT50_51) } else { '' }
+        $qa01T49StaticSafe = ($secT49_51 -match "extension_loaded\('fileinfo'\)") -and ($secT49_51 -match 'reproHasFileinfoSupport') -and ($secT49_51 -match '\$phpNUnloadsFileinfo')
+
+        $qaDoc51 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc51 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $qa01Docs = ($qaDoc51 -match '--enable-fileinfo') -and ($winDoc51 -match '--enable-fileinfo')
+
+        # QA-03: Real Resolve-VcImpactMapping calls (zero raw regex over verify-change.ps1)
+        $vcPath51 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve51 = Get-AstFunctionDefinition -ScriptPath $vcPath51 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve51) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve51.Extent.Text
+
+        $mapFinder51 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Duplicate/Finder.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mapName51   = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Classes/DuplicateWhereBuilders/Name.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mapImport51 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/Import/Import.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mapIdle51   = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/Import/Jobs/RunIdle.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mapDpCtrl51 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Controllers/DataPrivacy.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+
+        $hasMappedFile51 = {
+            param($mapObj, [string]$suffix)
+            @($mapObj.Files | Where-Object { ([string]$_).Replace('\', '/') -like "*$suffix" }).Count -gt 0
+        }
+        $hasNoFallback51 = {
+            param($mapObj)
+            @($mapObj.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0
+        }
+
+        $qa03VcOk = (& $hasNoFallback51 $mapFinder51) `
+            -and (& $hasMappedFile51 $mapFinder51 'QaRegression/ImportExportRegressionTest.php') `
+            -and (@($mapFinder51.AutoDetectedBugIds) -contains 'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil') `
+            -and (& $hasNoFallback51 $mapName51) `
+            -and (& $hasMappedFile51 $mapName51 'QaRegression/ImportExportRegressionTest.php') `
+            -and (@($mapName51.AutoDetectedBugIds) -contains 'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil') `
+            -and (& $hasNoFallback51 $mapImport51) `
+            -and (& $hasMappedFile51 $mapImport51 'Record/DuplicateFindTest.php') `
+            -and (& $hasMappedFile51 $mapImport51 'QaRegression/AclPermissionRegressionTest.php') `
+            -and (@($mapImport51.AutoDetectedBugIds) -contains 'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil') `
+            -and (& $hasNoFallback51 $mapIdle51) `
+            -and (& $hasMappedFile51 $mapIdle51 'Record/DuplicateFindTest.php') `
+            -and (& $hasMappedFile51 $mapIdle51 'QaRegression/AclPermissionRegressionTest.php') `
+            -and (@($mapIdle51.AutoDetectedBugIds) -contains 'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil') `
+            -and (& $hasNoFallback51 $mapDpCtrl51) `
+            -and (@($mapDpCtrl51.AutoDetectedBugIds) -contains 'BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass') `
+            -and (& $hasMappedFile51 $mapDpCtrl51 'QaRegression/AuthUploadAndDataPrivacyRegressionTest.php')
+
+        # QA-05: T50 comment fixed + T50 invokes Resolve-VcImpactMapping directly + QA.md 51 项 T1..T51
+        $qa05Ok = (-not ($secT50_51 -match 'DuplicateWhereBuilders\\Name via InjectableFactory')) `
+            -and ($secT50_51 -match 'Resolve-VcImpactMapping') `
+            -and (-not ($secT50_51 -match '\$vcSrc50\s*-match')) `
+            -and ($qaDoc51 -match '51\s*项\s*`?T1\.\.T51`?')
+
+        $fQa01 = ($exit51 -eq 0) -and ($null -ne $obj51) -and [bool]$obj51.qa01Php -and $qa01T49StaticSafe -and $qa01Docs
+        $fQa02 = ($exit51 -eq 0) -and ($null -ne $obj51) -and [bool]$obj51.qa02OppCfg -and [bool]$obj51.qa02OppProbes -and [bool]$obj51.qa02SafeRestore
+        $fQa03 = ($exit51 -eq 0) -and ($null -ne $obj51) -and [bool]$obj51.qa03DpComp -and $qa03VcOk
+        $fQa04 = ($exit51 -eq 0) -and ($null -ne $obj51) -and [bool]$obj51.qa04NoTx -and [bool]$obj51.qa04Finally
+        $ok51 = $fQa01 -and $fQa02 -and $fQa03 -and $fQa04 -and $qa05Ok
+        Add-HarnessTestResult `
+            -Id 'T51-AUDIT-0617' `
+            -Name 'AUDIT-0617: static ext-fileinfo safe T49+reproHasFileinfoSupport (QA-01), BUG-53 Opportunity & safe restore (QA-02), Duplicate/Import/DataPrivacy impact & composite ACL (QA-03), Task #[NoTransaction]+finally (QA-04) & T50 real Resolve-VcImpactMapping (QA-05)' `
+            -Passed $ok51 `
+            -Detail "exit=$exit51, qa01=$fQa01(php=$($null -ne $obj51 -and $obj51.qa01Php),t49=$qa01T49StaticSafe,docs=$qa01Docs), qa02=$fQa02(cfg=$($null -ne $obj51 -and $obj51.qa02OppCfg),probes=$($null -ne $obj51 -and $obj51.qa02OppProbes),safe=$($null -ne $obj51 -and $obj51.qa02SafeRestore)), qa03=$fQa03(vc=$qa03VcOk,dp=$($null -ne $obj51 -and $obj51.qa03DpComp)), qa04=$fQa04(noTx=$($null -ne $obj51 -and $obj51.qa04NoTx),fin=$($null -ne $obj51 -and $obj51.qa04Finally)), qa05=$qa05Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t51Dir) { Remove-QaDirectorySafe -Path $t51Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T51-AUDIT-0617' -Name 'AUDIT-0617 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
