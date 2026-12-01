@@ -97,17 +97,17 @@ class Event extends Database implements
             $dateEndDate = $entity->get(Meeting::FIELD_DATE_END_DATE);
 
             if (!empty($dateEndDate)) {
+                if (!is_string($dateEndDate)) {
+                    throw new RuntimeException("Bad date-time.");
+                }
+
                 try {
-                    $dt = new DateTime(
-                        $this->convertDateTimeToDefaultTimezone($dateEndDate . ' 00:00:00')
-                    );
+                    $nextDay = Date::fromString($dateEndDate)->addDays(1)->toString();
+                    $dateEnd = $this->convertDateTimeToDefaultTimezone($nextDay . ' 00:00:00');
                 } catch (Exception) {
                     throw new RuntimeException("Bad date-time.");
                 }
 
-                $dt->modify('+1 day');
-
-                $dateEnd = $dt->format(DateTimeUtil::SYSTEM_DATE_TIME_FORMAT);
                 $entity->set(Meeting::FIELD_DATE_END, $dateEnd);
             } else {
                 $entity->set(Meeting::FIELD_DATE_END_DATE, null);
@@ -115,6 +115,28 @@ class Event extends Database implements
         }
 
         if ($entity->hasAttribute(self::FIELD_DURATION)) {
+            if ($entity->get(Meeting::FIELD_DATE_START_DATE) && !$entity->get(Meeting::FIELD_DATE_END_DATE)) {
+                $start = Date::fromString($entity->get(Meeting::FIELD_DATE_START_DATE));
+                $duration = $entity->get(self::FIELD_DURATION) ?? 0;
+
+                $days = max(1, (int) floor($duration / (3600 * 24)));
+
+                $end = $start->addDays($days - 1);
+
+                $entity->set(Meeting::FIELD_DATE_END_DATE, $end->toString());
+
+                if (!$entity->get(Meeting::FIELD_DATE_END)) {
+                    try {
+                        $nextDay = $end->addDays(1)->toString();
+                        $dateEnd = $this->convertDateTimeToDefaultTimezone($nextDay . ' 00:00:00');
+                    } catch (Exception) {
+                        throw new RuntimeException("Bad date-time.");
+                    }
+
+                    $entity->set(Meeting::FIELD_DATE_END, $dateEnd);
+                }
+            }
+
             if ($entity->get(Meeting::FIELD_DATE_START) && !$entity->get(Meeting::FIELD_DATE_END)) {
                 $start = DateTimeField::fromString($entity->get(Meeting::FIELD_DATE_START));
                 $duration = $entity->get(self::FIELD_DURATION) ?? 0;
@@ -122,17 +144,6 @@ class Event extends Database implements
                 $end = $start->addSeconds($duration);
 
                 $entity->set(Meeting::FIELD_DATE_END, $end->toString());
-            }
-
-            if ($entity->get(Meeting::FIELD_DATE_START_DATE) && !$entity->get(Meeting::FIELD_DATE_END_DATE)) {
-                $start = Date::fromString($entity->get(Meeting::FIELD_DATE_START_DATE));
-                $duration = $entity->get(self::FIELD_DURATION) ?? 0;
-
-                $days = (int) floor($duration / (3600 * 24));
-
-                $end = $start->addDays($days - 1);
-
-                $entity->set(Meeting::FIELD_DATE_END_DATE, $end->toString());
             }
         }
 
