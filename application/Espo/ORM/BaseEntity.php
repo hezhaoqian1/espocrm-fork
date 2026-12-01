@@ -1232,16 +1232,16 @@ class BaseEntity implements Entity
             return null;
         }
 
-        $exp = (int) $m[4];
-
-        if (abs($exp) > 1000) {
-            return null;
-        }
-
         $digits = $intPart . $fracPart;
 
         if (ltrim($digits, '0') === '') {
             return '0';
+        }
+
+        $exp = (int) $m[4];
+
+        if ($exp > 1000 || $exp < -1000) {
+            return null;
         }
 
         $decimalPos = strlen($intPart) + $exp;

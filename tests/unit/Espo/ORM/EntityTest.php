@@ -495,6 +495,12 @@ class EntityTest extends TestCase
         $entity->set('dec20', '12345678901234.5678');
         $this->assertSame('12345678901234.5678', $entity->get('dec20'));
 
+        // Zero mantissa with extreme exponent must normalize to zero (not null).
+        $entity->set('dec4', '0e+1001');
+        $this->assertSame('0.0000', $entity->get('dec4'));
+        $entity->set('dec4', '-0.0e-1001');
+        $this->assertSame('0.0000', $entity->get('dec4'));
+
         // Non-finite floats must normalize to null.
         $entity->set('dec4', INF);
         $this->assertNull($entity->get('dec4'));

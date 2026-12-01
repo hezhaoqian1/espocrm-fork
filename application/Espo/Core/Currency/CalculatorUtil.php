@@ -253,16 +253,16 @@ class CalculatorUtil
             throw new InvalidArgumentException("Invalid numeric operand.");
         }
 
-        $exp = (int) $m[4];
-
-        if (abs($exp) > 1000) {
-            throw new InvalidArgumentException("Numeric exponent out of range.");
-        }
-
         $digits = $intPart . $fracPart;
 
         if (ltrim($digits, '0') === '') {
             return '0';
+        }
+
+        $exp = (int) $m[4];
+
+        if ($exp > 1000 || $exp < -1000) {
+            throw new InvalidArgumentException("Numeric exponent out of range.");
         }
 
         $decimalPos = strlen($intPart) + $exp;

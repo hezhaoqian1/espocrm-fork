@@ -339,4 +339,81 @@ class CurrencyTest extends TestCase
         $this->assertSame(10.5, $floatExtracted->amount);
         $this->assertSame('USD', $floatExtracted->amountCurrency);
     }
+
+    public function testCurrencyTypeRawCheckValidRejectsExtremeExponentAndNonFiniteValues(): void
+    {
+        $config = $this->createMock(\Espo\Core\Utils\Config::class);
+        $validator = new \Espo\Classes\FieldValidators\CurrencyType($config);
+
+        foreach (['1e+1001', ' 1e+1001 ', '-1e+1001', '1e-1001', '1E+999999', '1e-9223372036854775808', INF, -INF, NAN] as $invalid) {
+            $this->assertFalse(
+                $validator->rawCheckValid((object) ['preciseAmount' => $invalid], 'preciseAmount'),
+                'AUDIT3-F1: CurrencyType::rawCheckValid() must reject extreme-exponent/non-finite value.'
+            );
+        }
+
+        // Positive BC controls: null, empty string, plain numbers, normal scientific notation, and zero-mantissa.
+        foreach ([null, '', 0, '0', '123.45', '-99.5', '3.9e-5', '1e+5', 3.9E-5, '0e+1001', '-0.0e-1001'] as $valid) {
+            $this->assertTrue(
+                $validator->rawCheckValid((object) ['preciseAmount' => $valid], 'preciseAmount'),
+                'AUDIT3-F1 BC: CurrencyType::rawCheckValid() must accept valid currency input.'
+            );
+        }
+
+        // Non-finite floats on float-backed currency fields must fail checkValid() both WITH and WITHOUT *Currency set (LeadCapture path).
+        foreach ([INF, -INF, NAN] as $nonFinite) {
+            foreach ([true, false] as $hasCurrency) {
+                $floatEntity = $this->createMock(\Espo\ORM\Entity::class);
+                $floatEntity->method('has')->willReturnCallback(
+                    static fn (string $attr): bool => $attr === 'amount' || ($hasCurrency && $attr === 'amountCurrency')
+                );
+                $floatEntity->method('getAttributeType')->willReturn(\Espo\ORM\Entity::FLOAT);
+                $floatEntity->method('get')->willReturnCallback(
+                    static fn (string $attr): mixed => match ($attr) {
+                        'amount' => $nonFinite,
+                        'amountCurrency' => $hasCurrency ? 'USD' : null,
+                        default => null,
+                    }
+                );
+                $this->assertFalse(
+                    $validator->checkValid($floatEntity, 'amount'),
+                    'AUDIT3-F1 R2: checkValid() must reject non-finite float even when amountCurrency is unset.'
+                );
+            }
+        }
+
+        // checkInPermittedRange() must enforce DECIMAL(precision, scale) bounds even when *Currency is unset (LeadCapture path)
+        // and reject negative extreme values without multiply(-1) overflow.
+        $makeDecimalEntity = static function (string $val, bool $hasCurrency): \Espo\ORM\BaseEntity {
+            $e = new \Espo\ORM\BaseEntity('Opportunity', [
+                'attributes' => [
+                    'preciseAmount' => [
+                        'type' => \Espo\ORM\Entity::VARCHAR,
+                        'dbType' => \Doctrine\DBAL\Types\Types::DECIMAL,
+                        'precision' => 13,
+                        'scale' => 4,
+                    ],
+                    'preciseAmountCurrency' => [
+                        'type' => \Espo\ORM\Entity::VARCHAR,
+                    ],
+                ],
+            ]);
+            $e->set('preciseAmount', $val);
+            if ($hasCurrency) {
+                $e->set('preciseAmountCurrency', 'USD');
+            }
+            return $e;
+        };
+
+        $this->assertFalse($validator->checkInPermittedRange($makeDecimalEntity('1e+1000', false), 'preciseAmount'));
+        $this->assertFalse($validator->checkInPermittedRange($makeDecimalEntity('-1e+1000', false), 'preciseAmount'));
+        $this->assertFalse($validator->checkInPermittedRange($makeDecimalEntity('1000000000.0000', false), 'preciseAmount'));
+        $this->assertFalse($validator->checkInPermittedRange($makeDecimalEntity('-1000000000.0000', true), 'preciseAmount'));
+        $this->assertTrue($validator->checkInPermittedRange($makeDecimalEntity('999999999.9999', false), 'preciseAmount'));
+        $this->assertTrue($validator->checkInPermittedRange($makeDecimalEntity('-999999999.9999', true), 'preciseAmount'));
+
+        // CalculatorUtil::normalizeNumericString() parity for zero-mantissa extreme exponent.
+        $this->assertSame('0', \Espo\Core\Currency\CalculatorUtil::normalizeNumericString('0e+1001'));
+        $this->assertSame('0', \Espo\Core\Currency\CalculatorUtil::normalizeNumericString('-0.0e-1001'));
+    }
 }

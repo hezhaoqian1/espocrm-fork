@@ -653,5 +653,102 @@ class CurrencyConversionHardeningTest extends BaseTestCase
             'AUDIT2-F5: DefaultEntityConverter must convert InvalidArgumentException from Converter into BadRequest.'
         );
         $this->assertSame('EUR', $probeOpp->get('amountCurrency'));
+
+        // 4. AUDIT3-F1: REST Record\Service::update() with extreme scientific exponent ("1e+1001" / "1e-1001")
+        //    on a DECIMAL currency field must fail validation (BadRequest) and NEVER silently wipe the DB value to NULL.
+        $oppApiDec = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => 'Audit3 Decimal API Validation Opp',
+            'stage' => 'Prospecting',
+            'closeDate' => '2026-12-31',
+            'preciseAmount' => '5000.0000',
+            'preciseAmountCurrency' => 'USD',
+        ]);
+
+        $oppService = $this->getContainer()
+            ->getByClass(\Espo\Core\Record\ServiceContainer::class)
+            ->get(Opportunity::ENTITY_TYPE);
+
+        foreach (['1e+1001', ' 1e+1001 ', '-1e+1001', '1e-1001'] as $badScientific) {
+            $rejected = false;
+            try {
+                $oppService->update($oppApiDec->getId(), (object) [
+                    'preciseAmount' => $badScientific,
+                    'preciseAmountCurrency' => 'USD',
+                ]);
+            } catch (BadRequest) {
+                $rejected = true;
+            }
+            $this->assertTrue(
+                $rejected,
+                "AUDIT3-F1: Record\\Service::update() must reject extreme exponent '{$badScientific}' with BadRequest."
+            );
+
+            $reloadedApiDec = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppApiDec->getId());
+            $this->assertNotNull($reloadedApiDec);
+            $this->assertSame(
+                '5000.0000',
+                $reloadedApiDec->get('preciseAmount'),
+                "AUDIT3-F1: Rejected '{$badScientific}' must not silently wipe persisted preciseAmount to NULL."
+            );
+        }
+
+        // Positive BC control: '0e+1001' (exact zero) normalizes to '0.0000' cleanly.
+        $oppService->update($oppApiDec->getId(), (object) [
+            'preciseAmount' => '0e+1001',
+            'preciseAmountCurrency' => 'USD',
+        ]);
+        $reloadedZero = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppApiDec->getId());
+        $this->assertNotNull($reloadedZero);
+        $this->assertSame('0.0000', $reloadedZero->get('preciseAmount'));
+
+        // 5. AUDIT3-F1 R2: Float-backed Opportunity.amount overflow ('1e+309' / '-1e+309') and
+        //    DECIMAL(13,4) integer-digit overflow ('1e+9' / '1e+1000') must fail with BadRequest
+        //    (never 500 PDOException) and preserve existing persisted amounts.
+        $oppFloat = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => 'Audit3 Float Overflow Opp',
+            'stage' => 'Prospecting',
+            'closeDate' => '2026-12-31',
+            'amount' => 250.0,
+            'amountCurrency' => 'USD',
+            'preciseAmount' => '1234.5678',
+            'preciseAmountCurrency' => 'USD',
+        ]);
+
+        foreach (['1e+309', '-1e+309'] as $overflowFloat) {
+            $rejectedFloat = false;
+            try {
+                $oppService->update($oppFloat->getId(), (object) [
+                    'amount' => $overflowFloat,
+                    'amountCurrency' => 'USD',
+                ]);
+            } catch (BadRequest) {
+                $rejectedFloat = true;
+            }
+            $this->assertTrue(
+                $rejectedFloat,
+                "AUDIT3-F1 R2: Float-backed amount '{$overflowFloat}' must throw BadRequest (not 500 PDOException)."
+            );
+        }
+
+        foreach (['1e+9', '1e+1000', '-1e+1000'] as $overflowDec) {
+            $rejectedDec = false;
+            try {
+                $oppService->update($oppFloat->getId(), (object) [
+                    'preciseAmount' => $overflowDec,
+                    'preciseAmountCurrency' => 'USD',
+                ]);
+            } catch (BadRequest) {
+                $rejectedDec = true;
+            }
+            $this->assertTrue(
+                $rejectedDec,
+                "AUDIT3-F1 R2: DECIMAL(13,4) overflow '{$overflowDec}' must throw BadRequest (not 500 PDOException)."
+            );
+        }
+
+        $reloadedFloat = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppFloat->getId());
+        $this->assertNotNull($reloadedFloat);
+        $this->assertEquals(250.0, (float) $reloadedFloat->get('amount'));
+        $this->assertSame('1234.5678', $reloadedFloat->get('preciseAmount'));
     }
 }
