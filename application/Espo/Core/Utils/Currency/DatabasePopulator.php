@@ -29,19 +29,22 @@
 
 namespace Espo\Core\Utils\Currency;
 
+use Espo\Core\Currency\CalculatorUtil;
 use Espo\Core\Currency\ConfigDataProvider;
 use Espo\Entities\Currency;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\Tools\Currency\RateEntryProvider;
 use Espo\Tools\Currency\Exceptions\NotEnabled;
+use InvalidArgumentException;
 
 /**
  * Populates currency rates into database.
  */
 class DatabasePopulator
 {
-    private const int PRECISION = 6;
+    private const int MIN_SCALE = 14;
+    private const int MAX_SCALE = 30;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -62,41 +65,77 @@ class DatabasePopulator
     }
 
     /**
-     * @param array<string, float> $currencyRates
-     * @return array<string, float>
+     * @param array<string, numeric-string> $currencyRates
+     * @return array<string, numeric-string>
      */
     private function exchangeRates(string $baseCurrency, string $defaultCurrency, array $currencyRates): array
     {
-        $defaultRate = $currencyRates[$defaultCurrency] ?? 0.0;
+        $defaultRate = $currencyRates[$defaultCurrency] ?? '0';
 
-        if (!is_finite($defaultRate) || $defaultRate <= 0.0) {
+        if (CalculatorUtil::compare($defaultRate, '0') <= 0) {
             $exchangedRates = [];
 
             foreach (array_keys($currencyRates) as $currencyName) {
-                $exchangedRates[$currencyName] = 0.0;
+                $exchangedRates[$currencyName] = '0';
             }
 
             return $exchangedRates;
         }
 
-        $defaultCurrencyRate = round(1 / $defaultRate, self::PRECISION);
-
         $exchangedRates = [];
-        $exchangedRates[$baseCurrency] = $defaultCurrencyRate;
+        $exchangedRates[$baseCurrency] = $this->dividePositive('1', $defaultRate);
 
         unset($currencyRates[$baseCurrency], $currencyRates[$defaultCurrency]);
 
         foreach ($currencyRates as $currencyName => $rate) {
-            if (!is_finite($rate) || $rate <= 0.0) {
-                $exchangedRates[$currencyName] = 0.0;
+            if (CalculatorUtil::compare($rate, '0') <= 0) {
+                $exchangedRates[$currencyName] = '0';
 
                 continue;
             }
 
-            $exchangedRates[$currencyName] = round($rate * $defaultCurrencyRate, self::PRECISION);
+            $exchangedRates[$currencyName] = $this->dividePositive($rate, $defaultRate);
         }
 
         return $exchangedRates;
+    }
+
+    /**
+     * @param numeric-string $numerator
+     * @param numeric-string $denominator
+     * @return numeric-string
+     */
+    private function dividePositive(string $numerator, string $denominator): string
+    {
+        $orderDiff = $this->decimalOrderOfMagnitude($numerator) - $this->decimalOrderOfMagnitude($denominator);
+        $scale = min(self::MAX_SCALE, max(self::MIN_SCALE, (self::MIN_SCALE + 1) - $orderDiff));
+
+        try {
+            return CalculatorUtil::divide($numerator, $denominator, $scale);
+        } catch (InvalidArgumentException) {
+            return '0';
+        }
+    }
+
+    private function decimalOrderOfMagnitude(string $positiveDecimal): int
+    {
+        [$intPart, $fracPart] = str_contains($positiveDecimal, '.') ?
+            explode('.', $positiveDecimal, 2) :
+            [$positiveDecimal, ''];
+
+        $intPart = ltrim($intPart, '0');
+
+        if ($intPart !== '') {
+            return strlen($intPart) - 1;
+        }
+
+        $trimmedFrac = ltrim($fracPart, '0');
+
+        if ($trimmedFrac === '') {
+            return 0;
+        }
+
+        return -(strlen($fracPart) - strlen($trimmedFrac) + 1);
     }
 
     /**
@@ -104,12 +143,13 @@ class DatabasePopulator
      */
     private function prepareRates(string $defaultCurrency, string $baseCurrency): array
     {
+        /** @var array<string, numeric-string> $currencyRates */
         $currencyRates = [];
 
         foreach ($this->configDataProvider->getCurrencyList() as $itCode) {
             try {
-                $rate = (float) ($this->rateEntryProvider->getRate($itCode) ?? 1);
-                $currencyRates[$itCode] = (!is_finite($rate) || $rate <= 0.0) ? 0.0 : $rate;
+                $rawRate = $this->rateEntryProvider->getRate($itCode) ?? '1';
+                $currencyRates[$itCode] = $this->normalizePositiveRate($rawRate);
             } catch (NotEnabled) {
                 continue;
             }
@@ -119,9 +159,40 @@ class DatabasePopulator
             $currencyRates = $this->exchangeRates($baseCurrency, $defaultCurrency, $currencyRates);
         }
 
-        $currencyRates[$defaultCurrency] = 1.00;
+        $result = [];
 
-        return $currencyRates;
+        foreach ($currencyRates as $code => $rateStr) {
+            $floatRate = (float) $rateStr;
+            $result[$code] = (!is_finite($floatRate) || $floatRate <= 0.0) ? 0.0 : $floatRate;
+        }
+
+        $result[$defaultCurrency] = 1.00;
+
+        return $result;
+    }
+
+    /**
+     * @return numeric-string
+     */
+    private function normalizePositiveRate(string $rawRate): string
+    {
+        try {
+            $normalized = CalculatorUtil::normalizeNumericString($rawRate);
+        } catch (InvalidArgumentException) {
+            return '0';
+        }
+
+        if (CalculatorUtil::compare($normalized, '0') <= 0) {
+            return '0';
+        }
+
+        $floatRate = (float) $normalized;
+
+        if (!is_finite($floatRate) || $floatRate <= 0.0) {
+            return '0';
+        }
+
+        return $normalized;
     }
 
     /**

@@ -439,4 +439,153 @@ class RateServiceAndCurrencyRateTest extends TestCase
         $this->assertLessThan($readIndex, $firstClearIndex, 'Disk cache must be cleared before reading rates.');
         $this->assertLessThan($readIndex, $firstDispatchIndex, 'In-memory cache event must fire before reading rates.');
     }
+
+    public function testR17F2CurrencyRateAndDatabasePopulatorPreservePrecisionAndAvoidScientificNotation(): void
+    {
+        $makeConverter = function (array $currencyList, string $base, string $default, array $rates): CurrencyRate {
+            $config = $this->createMock(ConfigDataProvider::class);
+            $config->method('getCurrencyList')->willReturn($currencyList);
+            $config->method('getBaseCurrency')->willReturn($base);
+            $config->method('getDefaultCurrency')->willReturn($default);
+            $config->method('getCurrencyRates')->willReturn(Rates::fromAssoc($rates, $base));
+
+            return new CurrencyRate($config);
+        };
+
+        // 1. IDR -> USD (16000) -> EUR (17280): exact ratio is 17280 / 16000 = 1.08 (not 1.0368 from 5-decimal reciprocal).
+        $convIdr = $makeConverter(['IDR', 'USD', 'EUR'], 'IDR', 'USD', ['USD' => 16000.0, 'EUR' => 17280.0]);
+        $this->assertSame('1.08', $convIdr->convert("'EUR'"));
+        $this->assertSame('0.0000625', $convIdr->convert("'IDR'"));
+        $this->assertStringNotContainsString('E', strtoupper($convIdr->convert("'IDR'")));
+
+        // 2. IRR -> USD (250000) -> EUR (270000): exact ratio is 1.08 (not 0 from round(1/250000, 5)).
+        $convIrr = $makeConverter(['IRR', 'USD', 'EUR'], 'IRR', 'USD', ['USD' => 250000.0, 'EUR' => 270000.0]);
+        $this->assertSame('1.08', $convIrr->convert("'EUR'"));
+        $this->assertSame('0.000004', $convIrr->convert("'IRR'"));
+
+        // 3. USD -> BTC (90000) -> EUR (1.08): exact ratio is 0.000012 (not 1.0E-5 scientific notation).
+        $convBtc = $makeConverter(['USD', 'BTC', 'EUR'], 'USD', 'BTC', ['BTC' => 90000.0, 'EUR' => 1.08]);
+        $this->assertSame('0.000012', $convBtc->convert("'EUR'"));
+        $this->assertStringNotContainsString('E', strtoupper($convBtc->convert("'EUR'")));
+
+        // 4. Same-base small rate USD -> VND (0.00004): must emit plain decimal '0.00004', never '4.0E-5'.
+        $convVnd = $makeConverter(['USD', 'VND'], 'USD', 'USD', ['VND' => 0.00004]);
+        $this->assertSame('0.00004', $convVnd->convert("'VND'"));
+        $this->assertStringNotContainsString('E', strtoupper($convVnd->convert("'VND'")));
+
+        // 5. DatabasePopulator twin: IDR/IRR cross-currency exchange rates must not lose precision or zero out.
+        $runPopulator = function (string $base, string $default, array $currencyList, array $entryRates): array {
+            $inserted = [];
+
+            $deleteBuilder = $this->createMock(DeleteBuilder::class);
+            $deleteBuilder->method('from')->willReturnSelf();
+            $deleteBuilder->method('build')->willReturn($this->createMock(Delete::class));
+
+            $queryBuilder = $this->createMock(QueryBuilder::class);
+            $queryBuilder->method('delete')->willReturn($deleteBuilder);
+
+            $queryExecutor = $this->createMock(QueryExecutor::class);
+            $queryExecutor->expects($this->once())->method('execute');
+
+            $txManager = $this->createMock(TransactionManager::class);
+            $txManager->expects($this->once())->method('run')->willReturnCallback(static function (callable $fn): void {
+                $fn();
+            });
+
+            $em = $this->createMock(EntityManager::class);
+            $em->method('getTransactionManager')->willReturn($txManager);
+            $em->method('getQueryBuilder')->willReturn($queryBuilder);
+            $em->method('getQueryExecutor')->willReturn($queryExecutor);
+            $em->method('createEntity')->willReturnCallback(
+                function (string $entityType, array $data) use (&$inserted): Currency {
+                    $inserted[$data['id']] = $data[Currency::FIELD_RATE];
+
+                    return $this->createMock(Currency::class);
+                }
+            );
+
+            $config = $this->createMock(ConfigDataProvider::class);
+            $config->method('getBaseCurrency')->willReturn($base);
+            $config->method('getDefaultCurrency')->willReturn($default);
+            $config->method('getCurrencyList')->willReturn($currencyList);
+
+            $provider = $this->createMock(RateEntryProvider::class);
+            $provider->method('getRate')->willReturnCallback(
+                static fn (string $code): ?string => $entryRates[$code] ?? null
+            );
+
+            (new DatabasePopulator($em, $config, $provider))->process();
+
+            return $inserted;
+        };
+
+        $popIdr = $runPopulator('IDR', 'USD', ['IDR', 'USD', 'EUR'], ['IDR' => '1', 'USD' => '16000', 'EUR' => '17280']);
+        $this->assertSame(1.0, $popIdr['USD']);
+        $this->assertEqualsWithDelta(1.08, $popIdr['EUR'], 1e-12, 'DatabasePopulator must not corrupt IDR->USD->EUR to 1.08864.');
+        $this->assertEqualsWithDelta(0.0000625, $popIdr['IDR'], 1e-12);
+
+        $popIrr = $runPopulator('IRR', 'USD', ['IRR', 'USD', 'EUR'], ['IRR' => '1', 'USD' => '2500000', 'EUR' => '2700000']);
+        $this->assertSame(1.0, $popIrr['USD']);
+        $this->assertEqualsWithDelta(1.08, $popIrr['EUR'], 1e-12, 'DatabasePopulator must not zero out IRR->USD->EUR.');
+        $this->assertEqualsWithDelta(0.0000004, $popIrr['IRR'], 1e-12);
+
+        // 6. R17-F2 R1 blocker #1: missing currency in $rates when default != base must use 1 / defaultRate (matching DatabasePopulator/Converter).
+        $convMissing = $makeConverter(['IDR', 'USD', 'GBP'], 'IDR', 'USD', ['USD' => 16000.0]);
+        $this->assertSame('0.0000625', $convMissing->convert("'GBP'"));
+        $this->assertSame('0.0000625', $convMissing->convert("'IDR'"));
+
+        // 7. R17-F2 R1 blocker #2: extreme cross-rates within RateService bounds (and programmatic 1e-10/1e11) must NOT zero out at scale 14.
+        $convExtreme = $makeConverter(['USD', 'BIG', 'SML', 'TNY'], 'USD', 'BIG', [
+            'BIG' => 1e11,
+            'SML' => 0.0001,
+            'TNY' => 1e-10,
+        ]);
+        $this->assertSame('0.000000000000001', $convExtreme->convert("'SML'"));
+        $this->assertSame('0.000000000000000000001', $convExtreme->convert("'TNY'"));
+
+        $convSigFigs = $makeConverter(['USD', 'BIG'], 'USD', 'BIG', ['BIG' => 1.23456789e11]);
+        $this->assertStringStartsWith('0.0000000000081000000737', $convSigFigs->convert("'USD'"));
+
+        $popExtreme = $runPopulator('USD', 'BIG', ['USD', 'BIG', 'SML', 'TNY'], [
+            'USD' => '1',
+            'BIG' => '100000000000',
+            'SML' => '0.0001',
+            'TNY' => '1e-10',
+        ]);
+        $this->assertEqualsWithDelta(1e-15, $popExtreme['SML'], 1e-26);
+        $this->assertEqualsWithDelta(1e-21, $popExtreme['TNY'], 1e-30);
+
+        // 8. DatabasePopulator normalizePositiveRate adversarial inputs (NAN, INF, 1e-7, 1e309, 1e-400, whitespace, invalid, missing default).
+        $popAdv = $runPopulator(
+            'USD',
+            'USD',
+            ['USD', 'NAN', 'INF', 'SCI', 'OVF', 'UND', 'WSP', 'BAD', 'NUL'],
+            [
+                'USD' => '1',
+                'NAN' => 'NAN',
+                'INF' => 'INF',
+                'SCI' => '1e-7',
+                'OVF' => '1e309',
+                'UND' => '1e-400',
+                'WSP' => '  1.5  ',
+                'BAD' => 'abc',
+                'NUL' => null,
+            ]
+        );
+        $this->assertSame(1.0, $popAdv['USD']);
+        $this->assertSame(0.0, $popAdv['NAN']);
+        $this->assertSame(0.0, $popAdv['INF']);
+        $this->assertEqualsWithDelta(1e-7, $popAdv['SCI'], 1e-18);
+        $this->assertSame(0.0, $popAdv['OVF']);
+        $this->assertSame(0.0, $popAdv['UND']);
+        $this->assertSame(1.5, $popAdv['WSP']);
+        $this->assertSame(0.0, $popAdv['BAD']);
+        $this->assertSame(1.0, $popAdv['NUL']);
+
+        // Missing default currency entry in exchange mode zeroes others while keeping default = 1.0.
+        $popMissingDefault = $runPopulator('EUR', 'USD', ['EUR', 'GBP'], ['EUR' => '1', 'GBP' => '1.2']);
+        $this->assertSame(1.0, $popMissingDefault['USD']);
+        $this->assertSame(0.0, $popMissingDefault['EUR']);
+        $this->assertSame(0.0, $popMissingDefault['GBP']);
+    }
 }
