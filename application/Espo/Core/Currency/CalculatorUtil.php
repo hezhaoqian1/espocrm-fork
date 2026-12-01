@@ -148,6 +148,8 @@ class CalculatorUtil
     }
 
     /**
+     * Exact arbitrary-precision decimal comparison (no scale-14 truncation or float precision loss).
+     *
      * @param numeric-string $arg1
      * @param numeric-string $arg2
      */
@@ -156,11 +158,32 @@ class CalculatorUtil
         $arg1 = self::normalizeOperand($arg1);
         $arg2 = self::normalizeOperand($arg2);
 
-        if (!function_exists('bccomp')) {
-            return (float) $arg1 <=> (float) $arg2;
+        $neg1 = $arg1[0] === '-';
+        $neg2 = $arg2[0] === '-';
+
+        if ($neg1 !== $neg2) {
+            return $neg1 ? -1 : 1;
         }
 
-        return bccomp($arg1, $arg2, self::SCALE);
+        $abs1 = $neg1 ? substr($arg1, 1) : $arg1;
+        $abs2 = $neg2 ? substr($arg2, 1) : $arg2;
+
+        [$int1, $frac1] = str_contains($abs1, '.') ? explode('.', $abs1, 2) : [$abs1, ''];
+        [$int2, $frac2] = str_contains($abs2, '.') ? explode('.', $abs2, 2) : [$abs2, ''];
+
+        $cmp = strlen($int1) <=> strlen($int2);
+
+        if ($cmp === 0) {
+            $cmp = strcmp($int1, $int2) <=> 0;
+        }
+
+        if ($cmp === 0) {
+            $frac1 = rtrim($frac1, '0');
+            $frac2 = rtrim($frac2, '0');
+            $cmp = strcmp($frac1, $frac2) <=> 0;
+        }
+
+        return $neg1 ? -$cmp : $cmp;
     }
 
     /**

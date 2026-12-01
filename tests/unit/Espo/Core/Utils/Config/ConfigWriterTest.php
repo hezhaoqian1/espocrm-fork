@@ -581,6 +581,24 @@ if (($after1['v'] ?? null) !== 'new1' || ($after2['v'] ?? null) !== 'new2') {
     exit(11);
 }
 
+// 4. R7-F4: StateConfigDirect::getCacheTimestamp() MUST invalidate OPcache so long-running
+//    workers (ExitPolicy::toExit()) immediately observe cross-process cacheTimestamp bumps.
+$writePhp($statePath, ['cacheTimestamp' => 1001]);
+opcache_invalidate(realpath($statePath), true);
+$stateConfigDirect = new \Espo\Core\Utils\Config\StateConfigDirect($configFileManager);
+$ts1 = $stateConfigDirect->getCacheTimestamp();
+if ($ts1 !== 1001 || !opcache_is_script_cached(realpath($statePath))) {
+    fwrite(STDERR, 'STEP4_WARM_FAILED:' . json_encode(['ts1' => $ts1]) . "\n");
+    exit(12);
+}
+// Simulate Process A updating data/state.php in the same second without invalidating Process B's OPcache.
+$writePhp($statePath, ['cacheTimestamp' => 2002]);
+$ts2 = $stateConfigDirect->getCacheTimestamp();
+if ($ts2 !== 2002) {
+    fwrite(STDERR, 'STATE_CONFIG_DIRECT_STALE:' . json_encode(['ts2' => $ts2]) . "\n");
+    exit(13);
+}
+
 echo "OK\n";
 PHP;
 

@@ -416,4 +416,55 @@ class CurrencyTest extends TestCase
         $this->assertSame('0', \Espo\Core\Currency\CalculatorUtil::normalizeNumericString('0e+1001'));
         $this->assertSame('0', \Espo\Core\Currency\CalculatorUtil::normalizeNumericString('-0.0e-1001'));
     }
+
+    public function testCalculatorUtilComparePreservesArbitraryDecimalPrecision(): void
+    {
+        // R7-F3: compare() must not truncate past scale 14 or lose precision via float fallback.
+        $this->assertSame(1, \Espo\Core\Currency\CalculatorUtil::compare('0.000000000000001', '0'));
+        $this->assertSame(-1, \Espo\Core\Currency\CalculatorUtil::compare('-0.000000000000001', '0'));
+        $this->assertSame(1, \Espo\Core\Currency\CalculatorUtil::compare('1e-20', '1e-21'));
+        $this->assertSame(-1, \Espo\Core\Currency\CalculatorUtil::compare('-1e-20', '-1e-21'));
+        $this->assertSame(1, \Espo\Core\Currency\CalculatorUtil::compare('9999.99999999999999999', '9999.9999999999999999'));
+        $this->assertSame(-1, \Espo\Core\Currency\CalculatorUtil::compare('-9999.99999999999999999', '-9999.9999999999999999'));
+        $this->assertSame(0, \Espo\Core\Currency\CalculatorUtil::compare('9999.9999999999999999000', '9999.9999999999999999'));
+        $this->assertSame(0, \Espo\Core\Currency\CalculatorUtil::compare('-0.0000000000000000', '0'));
+        $this->assertSame(1, \Espo\Core\Currency\CalculatorUtil::compare('9007199254740993', '9007199254740992'));
+        $this->assertSame(1, \Espo\Core\Currency\CalculatorUtil::compare('1e+500', '1e+499'));
+        $this->assertSame(-1, \Espo\Core\Currency\CalculatorUtil::compare('-1e+500', '-1e+499'));
+
+        // CurrencyType::checkInPermittedRange() on DECIMAL(20, 16) must reject 17-digit overflow above 9999.9999999999999999.
+        $config = $this->createMock(\Espo\Core\Utils\Config::class);
+        $validator = new \Espo\Classes\FieldValidators\CurrencyType($config);
+
+        $makeHighScaleEntity = static function (string $val): \Espo\ORM\BaseEntity {
+            $e = new \Espo\ORM\BaseEntity('Opportunity', [
+                'attributes' => [
+                    'microAmount' => [
+                        'type' => \Espo\ORM\Entity::VARCHAR,
+                        'dbType' => \Doctrine\DBAL\Types\Types::DECIMAL,
+                        'precision' => 20,
+                        'scale' => 16,
+                    ],
+                ],
+            ]);
+            $e->set('microAmount', $val);
+
+            return $e;
+        };
+
+        $this->assertFalse(
+            $validator->checkInPermittedRange($makeHighScaleEntity('9999.99999999999999999'), 'microAmount'),
+            'R7-F3: DECIMAL(20,16) value exceeding 9999.9999999999999999 past scale 14 must be rejected.'
+        );
+        $this->assertFalse(
+            $validator->checkInPermittedRange($makeHighScaleEntity('-9999.99999999999999999'), 'microAmount'),
+            'R7-F3: Negative DECIMAL(20,16) overflow past scale 14 must be rejected.'
+        );
+        $this->assertTrue(
+            $validator->checkInPermittedRange($makeHighScaleEntity('9999.9999999999999999'), 'microAmount')
+        );
+        $this->assertTrue(
+            $validator->checkInPermittedRange($makeHighScaleEntity('-9999.9999999999999999'), 'microAmount')
+        );
+    }
 }
