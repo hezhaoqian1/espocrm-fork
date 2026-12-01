@@ -1498,7 +1498,9 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                     new FieldData('attachments', CaseObj::ENTITY_TYPE, null),
                 );
             },
-            '',
+            'No access to Case.',
+            Forbidden::class,
+            exactClass: true,
         );
         $this->assertSame($reqBeforeRegNeg, $getHttpRequests(), 'Unauthorized scope UploadUrlService call must fail before HTTP.');
         $this->assertSame($attCountBeforeRegNeg, $countAllAttachments());
@@ -1524,6 +1526,8 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                 );
             },
             "No access to field 'attachments'.",
+            Forbidden::class,
+            exactClass: true,
         );
         $this->assertSame($reqBeforeFieldDeny, $getHttpRequests(), 'Field-level edit=no UploadUrlService call must fail before HTTP.');
         $this->assertSame($attCountBeforeFieldDeny, $countAllAttachments());
@@ -1593,7 +1597,9 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                     new FieldData('attachments', CaseObj::ENTITY_TYPE, null),
                 );
             },
-            '',
+            'No access to Case.',
+            Forbidden::class,
+            exactClass: true,
         );
         $this->assertSame($reqBeforePortal, $getHttpRequests(), 'Portal unauthorized UploadUrlService call must fail before HTTP.');
         $this->assertSame($attCountBeforePortal, $countAllAttachments());
@@ -1991,6 +1997,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         callable $callback,
         ?string $expectedMessageSubstring = null,
         string $expectedClass = Forbidden::class,
+        bool $exactClass = false,
     ): void {
         $caught = null;
 
@@ -2001,6 +2008,9 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         }
 
         $this->assertInstanceOf($expectedClass, $caught, "Expected $expectedClass to be thrown.");
+        if ($exactClass) {
+            $this->assertSame($expectedClass, $caught::class, "Expected exact exception class $expectedClass.");
+        }
         $this->assertSame(403, $caught->getCode(), "Expected $expectedClass to carry HTTP status code 403.");
 
         if ($expectedMessageSubstring !== null) {

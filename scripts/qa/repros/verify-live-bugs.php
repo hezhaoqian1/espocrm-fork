@@ -16229,6 +16229,7 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
         $runRecordServiceLinkWhere = static function (
             Application $app,
             array $rawWhere,
+            bool $allowPlainBadRequest = false,
         ) use ($contactOnSecretId, $contactOnOwnId, $contactUnlinkedId): array {
             /** @var ServiceContainer $svcContainer */
             $svcContainer = $app->getContainer()->get('recordServiceContainer');
@@ -16249,17 +16250,22 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
                 $forbidden = true;
             } catch (BadRequest $e) {
                 // Record\Service::find() wraps Checker::checkLink()'s Forbidden into
-                // BadRequest($e->getMessage(), 400, $e); unwrap getPrevious() so a fixed
-                // Checker::checkLink() is cleanly distinguished from Converter's plain BadRequest.
+                // BadRequest($e->getMessage(), 400, $e); inspect the full exception chain so
+                // a fixed Checker::checkLink() is cleanly distinguished from a plain BadRequest.
+                // Rethrow unexpected non-Forbidden BadRequest on valid link filters so broken fixes
+                // surface as ERROR instead of false-passing as blocked.
                 $badRequest = true;
-                if ($e->getPrevious() instanceof Forbidden) {
+                if (reproExceptionChainHasForbidden($e)) {
                     $forbidden = true;
                     $forbiddenViaPrevious = true;
+                }
+                if (!$forbidden && !$allowPlainBadRequest) {
+                    throw $e;
                 }
             }
 
             return [
-                'blocked' => $forbidden || $badRequest,
+                'blocked' => $forbidden,
                 'forbidden' => $forbidden,
                 'forbiddenViaPrevious' => $forbiddenViaPrevious,
                 'badRequest' => $badRequest,
@@ -16390,7 +16396,7 @@ function runBug45WhereDottedRelationAclAndFieldBypass(
             'type' => WhereItemType::IS_LINKED_WITH,
             'attribute' => 'accounts',
             'value' => null,
-        ]);
+        ], allowPlainBadRequest: true);
         $a1cLeaked = !$vecA1c['forbidden'];
 
         $vecA1Leaked = $a1aLeaked || $a1bLeaked || $a1cLeaked;

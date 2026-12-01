@@ -43,6 +43,7 @@
       T46 (AUDIT-2240A):      Get-QaPhpServerArgs -d opcache.enable=0 & per-callsite CLI OPcache checks, verify-change live-repro log snapshotting before cleanup, check-env -CheckLiveDb old local daemon WARN & QA/WINDOWS doc parity (incl. dd12c8ac10)
       T47 (AUDIT-2240B):      Real Export/MassAction Process::run() inner-exception spy (no fabricated $previous), UploadUrlService SendException/headerless/param-MIME, buildWorkerCommand conf.d + opcache.enable_cli=0, QueueUtil active-period unconfounded check, Erasor IMAGE/BC, Merge boundaries & BUG-45/51/OAuth-sweep tightening
       T48 (AUDIT-0045B):      Strict inner-exception precedence + runtime regex negative/positive probes (ImportExport/BUG-08/12), BUG-51 ext-fileinfo ERROR guard, DuplicateMerge HTTP/TypeError/Note invariants, raw SQL attachment counts + SSRF/field-ACL/Portal probes & DataPrivacy User.avatar edit=own field-ACL guard
+      T49 (AUDIT-0316A):      BUG-45 $runRecordServiceLinkWhere strict Forbidden-chain/plain-BadRequest guard (M2), Attachment UploadUrlService exact Case scope message + Forbidden::class exact-class guard (M3), T42/45/47 $LASTEXITCODE gating + token-aware PHP brace extractor + real php -n BUG-51 ext-fileinfo guard + real non-Forbidden inner-exception precedence runtime proof (M4) & 5003cd9314 QA.md pitfalls
 #>
 [CmdletBinding()]
 param(
@@ -5397,7 +5398,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '48\s*项\s*`?T1\.\.T48`?') -and ($qaDoc36 -notmatch '47\s*项\s*`?T1\.\.T47`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '49\s*项\s*`?T1\.\.T49`?') -and ($qaDoc36 -notmatch '48\s*项\s*`?T1\.\.T48`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -7268,16 +7269,49 @@ $strip = static function (string $path): string {
     return $out;
 };
 $extractFn = static function (string $code, string $fnName): string {
-    $pos = strpos($code, 'function ' . $fnName . '(');
-    if ($pos === false) { return ''; }
-    $brace = strpos($code, '{', $pos);
-    if ($brace === false) { return ''; }
-    $depth = 0; $len = strlen($code);
-    for ($i = $brace; $i < $len; $i++) {
-        if ($code[$i] === '{') { $depth++; }
-        elseif ($code[$i] === '}') {
+    $tokens = token_get_all($code);
+    $count = count($tokens);
+    $inFn = false;
+    $startedBody = false;
+    $depth = 0;
+    $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) {
+                        $j++;
+                        continue;
+                    }
+                    if ($nt === '&') {
+                        $j++;
+                        continue;
+                    }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) {
+                        $inFn = true;
+                    }
+                    break;
+                }
+            }
+            if ($inFn) {
+                $out .= $text;
+            }
+            continue;
+        }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+            $depth++;
+            $startedBody = true;
+        } elseif ($tok === '}') {
             $depth--;
-            if ($depth === 0) { return substr($code, $brace, $i - $brace + 1); }
+            if ($startedBody && $depth === 0) {
+                return $out;
+            }
         }
     }
     return '';
@@ -7293,25 +7327,7 @@ $attCode = $strip($argv[4]);
 //     (b) the real transparent delegate spies capture & rethrow message-less `ForbiddenSilent`,
 //     (c) `JobRunner` logs & rethrows `RuntimeException`, and (d) the pushed `Log` handler is deactivated in `finally`!
 $evalJobHelperOk = false;
-$helperDef = '';
-if (preg_match('/\bfunction\s+reproRunJobCapturingLoggedException\s*\(/', $vlbCode, $hm, PREG_OFFSET_CAPTURE)) {
-    $hPos = $hm[0][1];
-    $hBrace = strpos($vlbCode, '{', $hPos);
-    if ($hBrace !== false) {
-        $hd = 0;
-        $hlen = strlen($vlbCode);
-        for ($hi = $hBrace; $hi < $hlen; $hi++) {
-            if ($vlbCode[$hi] === '{') { $hd++; }
-            elseif ($vlbCode[$hi] === '}') {
-                $hd--;
-                if ($hd === 0) {
-                    $helperDef = substr($vlbCode, $hPos, $hi - $hPos + 1);
-                    break;
-                }
-            }
-        }
-    }
-}
+$helperDef = $extractFn($vlbCode, 'reproRunJobCapturingLoggedException');
 if ($helperDef !== '') {
     $nsCode = <<<'PHP_NS'
 namespace QaT42RealHelper;
@@ -7659,22 +7675,24 @@ echo json_encode([
 '@
         [System.IO.File]::WriteAllText($probeScript42, $probeCode42, [System.Text.UTF8Encoding]::new($false))
         $prevNative42 = $PSNativeCommandUseErrorActionPreference
+        $exit42 = -1
         try {
             $PSNativeCommandUseErrorActionPreference = $false
             $p42Raw = (@(& $toolchain.PhpBin $probeScript42 $repoRoot $vlbPath42 $iePath42 $attPath42 $cePath42 2>&1) -join "`n").Trim()
+            $exit42 = $LASTEXITCODE
         }
         finally {
             $PSNativeCommandUseErrorActionPreference = $prevNative42
         }
-        $p42Obj = $p42Raw.Substring($p42Raw.IndexOf('{')) | ConvertFrom-Json
-        $f1Ok42 = [bool]$p42Obj.f1.ok
-        $f3Ok42 = [bool]$p42Obj.f3.ok
+        $p42Obj = if ($exit42 -eq 0 -and $p42Raw.Contains('{')) { $p42Raw.Substring($p42Raw.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $f1Ok42 = ($exit42 -eq 0) -and ($null -ne $p42Obj) -and [bool]$p42Obj.f1.ok
+        $f3Ok42 = ($exit42 -eq 0) -and ($null -ne $p42Obj) -and [bool]$p42Obj.f3.ok
 
         # #4b: verify-change.ps1 BUG-51 auto-detect includes Tools/Attachment/Checker.php
         $vcSrc42 = Get-Content -LiteralPath $vcPath42 -Raw -Encoding UTF8
         $b51CheckerTrigger42 = ($vcSrc42 -match 'Tools/Attachment/Checker\\\.php\$[^\r\n]*\r?\n[^\r\n]*BUG-51-upload-url') `
             -or ($vcSrc42 -match 'UploadUrlService[^\r\n]*Checker[^\r\n]*\r?\n[^\r\n]*BUG-51-upload-url')
-        $f4Ok42 = [bool]$p42Obj.f4.ok -and $b51CheckerTrigger42
+        $f4Ok42 = ($exit42 -eq 0) -and ($null -ne $p42Obj) -and [bool]$p42Obj.f4.ok -and $b51CheckerTrigger42
 
         # #2: verify-change.ps1 single-file integration runs isolate via New-QaPhpUnitShardConfig (-c)
         #     + repo-root anchoring for relative -ReproTestPath + --no-configuration fallback
@@ -7800,14 +7818,14 @@ echo json_encode([
             }
         }
         $f5Ok42 = $syncRtOk42 -and $srvIniRtOk42 -and $pfParamOk42
-        $f6Ok42 = [bool]$p42Obj.f6.ok
+        $f6Ok42 = ($exit42 -eq 0) -and ($null -ne $p42Obj) -and [bool]$p42Obj.f6.ok
 
-        $ok42 = $f1Ok42 -and $f2Ok42 -and $f3Ok42 -and $f4Ok42 -and $f5Ok42 -and $f6Ok42
+        $ok42 = ($exit42 -eq 0) -and $f1Ok42 -and $f2Ok42 -and $f3Ok42 -and $f4Ok42 -and $f5Ok42 -and $f6Ok42
         Add-HarnessTestResult `
             -Id 'T42-AUDIT-1815' `
             -Name 'AUDIT-1815 #1-#6: JobRunner Log::pushHandler capture, single-integ phpunit.xml isolation, UploadUrlService Options/ACL/bounds, BUG-51/52 tightening, runtime harness & max_input_time fallback' `
             -Passed $ok42 `
-            -Detail "f1JobLog=$f1Ok42(rt=$($p42Obj.f1.rt),hlp=$($p42Obj.f1.hlp),ie=$($p42Obj.f1.ie),b08=$($p42Obj.f1.b08),b12=$($p42Obj.f1.b12)), f2SingleIso=$f2Ok42(ast=$vcSingleIsoAstOk42,rt=$f2RtOk42), f3UploadOpts=$f3Ok42(att=$($p42Obj.f3.attOpts),b51=$($p42Obj.f3.b51Opts),bounds=$($p42Obj.f3.attBounds)), f4Bug51_52=$f4Ok42(b51=$($p42Obj.f4.b51),b52=$($p42Obj.f4.b52),chk=$b51CheckerTrigger42), f5Runtime=$f5Ok42(sync=$syncRtOk42,ini=$srvIniRtOk42,pf=$pfParamOk42), f6TimeoutIni=$f6Ok42(exNeg1=$($p42Obj.f6.exNeg1),inUnset30=$($p42Obj.f6.inUnset30),inNeg1_30=$($p42Obj.f6.inNeg1_30))"
+            -Detail "exit=$exit42, f1JobLog=$f1Ok42(rt=$($null -ne $p42Obj -and $p42Obj.f1.rt),hlp=$($null -ne $p42Obj -and $p42Obj.f1.hlp),ie=$($null -ne $p42Obj -and $p42Obj.f1.ie),b08=$($null -ne $p42Obj -and $p42Obj.f1.b08),b12=$($null -ne $p42Obj -and $p42Obj.f1.b12)), f2SingleIso=$f2Ok42(ast=$vcSingleIsoAstOk42,rt=$f2RtOk42), f3UploadOpts=$f3Ok42(att=$($null -ne $p42Obj -and $p42Obj.f3.attOpts),b51=$($null -ne $p42Obj -and $p42Obj.f3.b51Opts),bounds=$($null -ne $p42Obj -and $p42Obj.f3.attBounds)), f4Bug51_52=$f4Ok42(b51=$($null -ne $p42Obj -and $p42Obj.f4.b51),b52=$($null -ne $p42Obj -and $p42Obj.f4.b52),chk=$b51CheckerTrigger42), f5Runtime=$f5Ok42(sync=$syncRtOk42,ini=$srvIniRtOk42,pf=$pfParamOk42), f6TimeoutIni=$f6Ok42(exNeg1=$(if ($null -ne $p42Obj) { $p42Obj.f6.exNeg1 } else { 'null' }),inUnset30=$(if ($null -ne $p42Obj) { $p42Obj.f6.inUnset30 } else { 'null' }),inNeg1_30=$(if ($null -ne $p42Obj) { $p42Obj.f6.inNeg1_30 } else { 'null' }))"
     }
     finally {
         if (Test-Path -LiteralPath $t42Dir) { Remove-QaDirectorySafe -Path $t42Dir }
@@ -8396,12 +8414,14 @@ echo json_encode([
 ]);
 '@, [System.Text.UTF8Encoding]::new($false))
         $prevNative45 = $PSNativeCommandUseErrorActionPreference
+        $exit45 = -1
         try {
             $PSNativeCommandUseErrorActionPreference = $false
             $txRaw45 = (@(& $toolchain.PhpBin $txPhpScript45 $cePath45 2>&1) -join "`n").Trim()
+            $exit45 = $LASTEXITCODE
         }
         finally { $PSNativeCommandUseErrorActionPreference = $prevNative45 }
-        $txObj45 = if ($txRaw45.Contains('{')) { $txRaw45.Substring($txRaw45.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $txObj45 = if ($exit45 -eq 0 -and $txRaw45.Contains('{')) { $txRaw45.Substring($txRaw45.IndexOf('{')) | ConvertFrom-Json } else { $null }
         $psHasTxFn45 = $null -ne (Get-Command -Name 'Resolve-QaDbTransactionIsolation' -ErrorAction SilentlyContinue)
         $psTxOk45 = $false
         if ($psHasTxFn45) {
@@ -8410,7 +8430,7 @@ echo json_encode([
             $pEmp = Resolve-QaDbTransactionIsolation -VariableRows @()
             $psTxOk45 = ($p106 -eq 'REPEATABLE-READ') -and ($p111 -eq 'READ-COMMITTED') -and ($pEmp -eq '')
         }
-        $f1TxIsoOk45 = $noHardcodedSql45 -and ($null -ne $txObj45) -and [bool]$txObj45.hasTxFn -and [bool]$txObj45.txOk -and $psTxOk45
+        $f1TxIsoOk45 = ($exit45 -eq 0) -and $noHardcodedSql45 -and ($null -ne $txObj45) -and [bool]$txObj45.hasTxFn -and [bool]$txObj45.txOk -and $psTxOk45
 
         # 2. OPcache restrict_api / file_cache_only FAIL + CLI runners pass -d opcache.enable_cli=0
         $prevNative45b = $PSNativeCommandUseErrorActionPreference
@@ -8501,14 +8521,14 @@ echo json_encode([
             'GRANT ALL PRIVILEGES ON *.* TO `qa`@`localhost`',
             'REVOKE DROP ON `espocrm_qa_test`.`account` FROM `qa`@`localhost`'
         ) -RequiredSchemas @('espocrm_qa_test'))
-        $f4RevokeOk45 = ($null -ne $txObj45) -and [bool]$txObj45.revOk -and $psRevDropFail45 -and $psRevOtherPass45 -and $psRevWildFail45 -and $psRevRegrantPass45 -and $psRevEscUnderscoreFail45 -and $psRevTableLevelPass45
+        $f4RevokeOk45 = ($exit45 -eq 0) -and ($null -ne $txObj45) -and [bool]$txObj45.revOk -and $psRevDropFail45 -and $psRevOtherPass45 -and $psRevWildFail45 -and $psRevRegrantPass45 -and $psRevEscUnderscoreFail45 -and $psRevTableLevelPass45
 
-        $ok45 = $f1TxIsoOk45 -and $f2OpcacheOk45 -and $f3ReportOk45 -and $f4RevokeOk45
+        $ok45 = ($exit45 -eq 0) -and $f1TxIsoOk45 -and $f2OpcacheOk45 -and $f3ReportOk45 -and $f4RevokeOk45
         Add-HarnessTestResult `
             -Id 'T45-AUDIT-2150A' `
             -Name 'AUDIT-2150A: MariaDB 10.6-11.0 tx_isolation fallback, OPcache restrict_api/file_cache_only FAIL + CLI opcache off, 0-testcase failure report logs & MySQL 8 partial_revokes' `
             -Passed $ok45 `
-            -Detail "f1TxIso=$f1TxIsoOk45(sql=$noHardcodedSql45,php=$($null -ne $txObj45 -and $txObj45.txOk),ps=$psTxOk45), f2Opcache=$f2OpcacheOk45(restrict=$opRestrictFail45,fco=$opFileCacheFail45,cli=$cliOpOffWired45), f3Report0Tc=$f3ReportOk45, f4Revoke=$f4RevokeOk45(php=$($null -ne $txObj45 -and $txObj45.revOk),ps=$($psRevDropFail45 -and $psRevOtherPass45 -and $psRevWildFail45 -and $psRevRegrantPass45))"
+            -Detail "exit=$exit45, f1TxIso=$f1TxIsoOk45(sql=$noHardcodedSql45,php=$($null -ne $txObj45 -and $txObj45.txOk),ps=$psTxOk45), f2Opcache=$f2OpcacheOk45(restrict=$opRestrictFail45,fco=$opFileCacheFail45,cli=$cliOpOffWired45), f3Report0Tc=$f3ReportOk45, f4Revoke=$f4RevokeOk45(php=$($null -ne $txObj45 -and $txObj45.revOk),ps=$($psRevDropFail45 -and $psRevOtherPass45 -and $psRevWildFail45 -and $psRevRegrantPass45))"
     }
     finally {
         if (Test-Path -LiteralPath $t45Dir) { Remove-QaDirectorySafe -Path $t45Dir }
@@ -8821,21 +8841,48 @@ $strip = static function (string $path): string {
 };
 
 $extractFn = static function (string $code, string $fnName): string {
-    if (!preg_match('/\bfunction\s+' . preg_quote($fnName, '/') . '\s*\(/', $code, $m, PREG_OFFSET_CAPTURE)) {
-        return '';
-    }
-    $pos = $m[0][1];
-    $braceStart = strpos($code, '{', $pos);
-    if ($braceStart === false) { return ''; }
+    $tokens = token_get_all($code);
+    $count = count($tokens);
+    $inFn = false;
+    $startedBody = false;
     $depth = 0;
-    $len = strlen($code);
-    for ($i = $braceStart; $i < $len; $i++) {
-        $ch = $code[$i];
-        if ($ch === '{') { $depth++; }
-        elseif ($ch === '}') {
+    $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) {
+                        $j++;
+                        continue;
+                    }
+                    if ($nt === '&') {
+                        $j++;
+                        continue;
+                    }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) {
+                        $inFn = true;
+                    }
+                    break;
+                }
+            }
+            if ($inFn) {
+                $out .= $text;
+            }
+            continue;
+        }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+            $depth++;
+            $startedBody = true;
+        } elseif ($tok === '}') {
             $depth--;
-            if ($depth === 0) {
-                return substr($code, $pos, $i - $pos + 1);
+            if ($startedBody && $depth === 0) {
+                return $out;
             }
         }
     }
@@ -8914,23 +8961,25 @@ echo json_encode([
 ]);
 '@, [System.Text.UTF8Encoding]::new($false))
         $prevNative47 = $PSNativeCommandUseErrorActionPreference
+        $exit47 = -1
         try {
             $PSNativeCommandUseErrorActionPreference = $false
             $raw47 = (@(& $toolchain.PhpBin $probe47 $repoRoot 2>&1) -join "`n").Trim()
+            $exit47 = $LASTEXITCODE
         }
         finally { $PSNativeCommandUseErrorActionPreference = $prevNative47 }
-        $obj47 = if ($raw47.Contains('{')) { $raw47.Substring($raw47.IndexOf('{')) | ConvertFrom-Json } else { $null }
-        $f1BgActive47 = ($null -ne $obj47) -and [bool]$obj47.f1Bg
-        $f2DpImage47 = ($null -ne $obj47) -and [bool]$obj47.f2Dp
-        $f3MergeBound47 = ($null -ne $obj47) -and [bool]$obj47.f3Merge
-        $f4Vlb47 = ($null -ne $obj47) -and [bool]$obj47.b45Ok -and [bool]$obj47.b51Ok -and [bool]$obj47.oauthSweepRtOk
+        $obj47 = if ($exit47 -eq 0 -and $raw47.Contains('{')) { $raw47.Substring($raw47.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $f1BgActive47 = ($exit47 -eq 0) -and ($null -ne $obj47) -and [bool]$obj47.f1Bg
+        $f2DpImage47 = ($exit47 -eq 0) -and ($null -ne $obj47) -and [bool]$obj47.f2Dp
+        $f3MergeBound47 = ($exit47 -eq 0) -and ($null -ne $obj47) -and [bool]$obj47.f3Merge
+        $f4Vlb47 = ($exit47 -eq 0) -and ($null -ne $obj47) -and [bool]$obj47.b45Ok -and [bool]$obj47.b51Ok -and [bool]$obj47.oauthSweepRtOk
 
-        $ok47 = $f1BgActive47 -and $f2DpImage47 -and $f3MergeBound47 -and $f4Vlb47
+        $ok47 = ($exit47 -eq 0) -and $f1BgActive47 -and $f2DpImage47 -and $f3MergeBound47 -and $f4Vlb47
         Add-HarnessTestResult `
             -Id 'T47-AUDIT-2240B' `
             -Name 'AUDIT-2240B/0045A: Token-stripped function-scoped QueueUtil/DataPrivacy/Merge/BUG-45/51 & live PHP OAuth-sweep checks' `
             -Passed $ok47 `
-            -Detail "f1BgActive=$f1BgActive47, f2DpImage=$f2DpImage47, f3MergeBound=$f3MergeBound47, f4Vlb=$f4Vlb47(b45=$($null -ne $obj47 -and $obj47.b45Ok),b51=$($null -ne $obj47 -and $obj47.b51Ok),oauthRt=$($null -ne $obj47 -and $obj47.oauthSweepRtOk))"
+            -Detail "exit=$exit47, f1BgActive=$f1BgActive47, f2DpImage=$f2DpImage47, f3MergeBound=$f3MergeBound47, f4Vlb=$f4Vlb47(b45=$($null -ne $obj47 -and $obj47.b45Ok),b51=$($null -ne $obj47 -and $obj47.b51Ok),oauthRt=$($null -ne $obj47 -and $obj47.oauthSweepRtOk))"
     }
     finally {
         if (Test-Path -LiteralPath $t47Dir) { Remove-QaDirectorySafe -Path $t47Dir }
@@ -8985,21 +9034,48 @@ $strip = static function (string $path): string {
 };
 
 $extractFn = static function (string $code, string $fnName): string {
-    if (!preg_match('/\bfunction\s+' . preg_quote($fnName, '/') . '\s*\(/', $code, $m, PREG_OFFSET_CAPTURE)) {
-        return '';
-    }
-    $pos = $m[0][1];
-    $braceStart = strpos($code, '{', $pos);
-    if ($braceStart === false) { return ''; }
+    $tokens = token_get_all($code);
+    $count = count($tokens);
+    $inFn = false;
+    $startedBody = false;
     $depth = 0;
-    $len = strlen($code);
-    for ($i = $braceStart; $i < $len; $i++) {
-        $ch = $code[$i];
-        if ($ch === '{') { $depth++; }
-        elseif ($ch === '}') {
+    $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) {
+                        $j++;
+                        continue;
+                    }
+                    if ($nt === '&') {
+                        $j++;
+                        continue;
+                    }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) {
+                        $inFn = true;
+                    }
+                    break;
+                }
+            }
+            if ($inFn) {
+                $out .= $text;
+            }
+            continue;
+        }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+            $depth++;
+            $startedBody = true;
+        } elseif ($tok === '}') {
             $depth--;
-            if ($depth === 0) {
-                return substr($code, $pos, $i - $pos + 1);
+            if ($startedBody && $depth === 0) {
+                return $out;
             }
         }
     }
@@ -9156,6 +9232,387 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T48-AUDIT-0045B' -Name 'AUDIT-0045B regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T49 (AUDIT-0316A — StrictQualityAuditor0316 M2, M3, M4 + 5003cd9314 QA.md pitfalls):
+#   1. M2: BUG-45 $runRecordServiceLinkWhere uses reproExceptionChainHasForbidden($e), accepts optional
+#      bool $allowPlainBadRequest = false (true ONLY on vecA1c), rethrows non-Forbidden BadRequest when
+#      !$allowPlainBadRequest, and returns 'blocked' => $forbidden (never $forbidden || $badRequest).
+#   2. M3: AttachmentAndSettingsSecurityRegressionTest UploadUrlService scope-ACL denials (regular + Portal)
+#      assert exact "No access to Case." + exact Forbidden::class (excluding ForbiddenSilent from UrlCheck).
+#   3. M4: test-qa-harness.ps1 T42/T45/T47 gate PHP probes on $LASTEXITCODE -eq 0; zero string-unaware
+#      char-scan brace loops remain in T42/T47/T48 (replaced by token_get_all() brace extractor verified
+#      against an unmatched '}' inside a PHP string); real `php -n` execution of extracted BUG-51 guard
+#      returns status=ERROR with extFileinfoLoaded=false; real runtime proof that non-Forbidden captured
+#      inner exception is rejected even when message matches fallback regex.
+#   4. Docs: docs/QA.md reflects 49 项 T1..T49 and records 5003cd9314 InjectableFactory nullable-DI &
+#      ORM\Defs vs Metadata pitfalls.
+# ---------------------------------------------------------------------------
+try {
+    $t49Dir = Join-Path $tmpRoot ("qa-harness-t49-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t49Dir -Force | Out-Null
+    try {
+        $probe49 = Join-Path $t49Dir 'probe-t49.php'
+        [System.IO.File]::WriteAllText($probe49, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$tmpDir = $argv[2];
+
+$extractFnTokens = static function (string $path, string $fnName): string {
+    $src = (string) file_get_contents($path);
+    $tokens = token_get_all($src);
+    $count = count($tokens);
+    $inFn = false;
+    $startedBody = false;
+    $depth = 0;
+    $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) {
+                        $j++;
+                        continue;
+                    }
+                    if ($nt === '&') {
+                        $j++;
+                        continue;
+                    }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) {
+                        $inFn = true;
+                    }
+                    break;
+                }
+            }
+            if ($inFn) {
+                $out .= $text;
+            }
+            continue;
+        }
+        if ($id === T_COMMENT || $id === T_DOC_COMMENT) {
+            $out .= str_repeat("\n", substr_count($text, "\n"));
+            continue;
+        }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+            $depth++;
+            $startedBody = true;
+        } elseif ($tok === '}') {
+            $depth--;
+            if ($startedBody && $depth === 0) {
+                return $out;
+            }
+        }
+    }
+    return '';
+};
+
+// M4a: Token-aware brace extractor runtime proof against unmatched '}' inside string/regex/heredoc
+$braceFixture = $tmpDir . '/brace-fixture.php';
+file_put_contents($braceFixture, <<<'FIX_PHP'
+<?php
+function trickyBraceFn(): string {
+    $a = "unmatched } close brace in double-quoted string";
+    $b = 'unmatched } close brace in single-quoted string';
+    $c = "{$a} and bare } after interpolation";
+    $d = <<<'EOT'
+unmatched } inside nowdoc
+EOT;
+    return 'TAIL_MARKER_PRESERVED';
+}
+function afterFn(): void {}
+FIX_PHP);
+$extractedTricky = $extractFnTokens($braceFixture, 'trickyBraceFn');
+$tokenExtractorRtOk = str_contains($extractedTricky, 'TAIL_MARKER_PRESERVED')
+    && !str_contains($extractedTricky, 'afterFn');
+
+$vlbPath = $repoRoot . '/scripts/qa/repros/verify-live-bugs.php';
+$attPath = $repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php';
+$iePath = $repoRoot . '/tests/integration/Espo/QaRegression/ImportExportRegressionTest.php';
+
+$b45Fn = $extractFnTokens($vlbPath, 'runBug45WhereDottedRelationAclAndFieldBypass');
+$b51Fn = $extractFnTokens($vlbPath, 'runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow');
+$b08Fn = $extractFnTokens($vlbPath, 'runBug08ExportJobDeactivatedUserAcl');
+$b12Fn = $extractFnTokens($vlbPath, 'runBug12MassActionIdleBypassAndInactiveUser');
+$attFn = $extractFnTokens($attPath, 'testUploadUrlServicePositiveFlowCopyAndDompdfImageSourceProviderAcl');
+$attHelperFn = $extractFnTokens($attPath, 'assertForbiddenThrown');
+$ieFn = $extractFnTokens($iePath, 'testIdleExportServiceLifecycleEnforcesOwnerIdorFieldAclExportDisabledAndPortalGuards');
+
+// M2: BUG-45 $runRecordServiceLinkWhere strict Forbidden-chain & allowPlainBadRequest=false (true ONLY on vecA1c)
+$m2Sig = str_contains($b45Fn, 'bool $allowPlainBadRequest = false');
+$m2NoOldPrev = !str_contains($b45Fn, '$e->getPrevious() instanceof Forbidden');
+$m2NoLooseBlocked = !str_contains($b45Fn, "'blocked' => \$forbidden || \$badRequest");
+$m2StrictBlocked = str_contains($b45Fn, "'blocked' => \$forbidden,");
+$m2ChainAndRethrow = (bool) preg_match(
+    '/reproExceptionChainHasForbidden\(\$e\)[\s\S]{0,250}!\$forbidden\s*&&\s*!\$allowPlainBadRequest[\s\S]{0,80}throw\s+\$e;/',
+    $b45Fn
+);
+$m2OnlyA1cTrue = (substr_count($b45Fn, 'allowPlainBadRequest: true') === 1)
+    && (bool) preg_match('/\$vecA1c\s*=\s*\$runRecordServiceLinkWhere\([\s\S]{0,260}allowPlainBadRequest:\s*true/', $b45Fn);
+$m2Ok = ($b45Fn !== '') && $m2Sig && $m2NoOldPrev && $m2NoLooseBlocked && $m2StrictBlocked && $m2ChainAndRethrow && $m2OnlyA1cTrue;
+
+// M3: UploadUrlService regular + Portal scope denials assert exact "No access to Case." + exactClass=true
+$m3NoEmptyMsg = !preg_match('/\$regularUploadUrlService->uploadImage\([\s\S]{0,250}\'\'\s*,?\s*\);/', $attFn)
+    && !preg_match('/\$portalUploadUrlService->uploadImage\([\s\S]{0,250}\'\'\s*,?\s*\);/', $attFn);
+$m3ExactCaseMsg = (substr_count($attFn, '"No access to Case."') + substr_count($attFn, "'No access to Case.'")) >= 2;
+$m3ExactClassHelper = str_contains($attHelperFn, 'bool $exactClass = false')
+    && str_contains($attHelperFn, '$caught::class');
+$m3ExactClassCalls = substr_count($attFn, 'exactClass: true') >= 3;
+$m3Ok = ($attFn !== '') && ($attHelperFn !== '') && $m3NoEmptyMsg && $m3ExactCaseMsg && $m3ExactClassHelper && $m3ExactClassCalls;
+
+// M4d: REAL runtime eval proof of extracted reproExceptionChainHasForbidden() + extracted precedence blocks
+//      from ImportExportRegressionTest.php, BUG-08, and BUG-12 (zero hand-written duplicate closures!).
+$precRtOk = false;
+$chainHelperFn = $extractFnTokens($vlbPath, 'reproExceptionChainHasForbidden');
+$extractSingleQuoted = static function (string $code, string $pattern): string {
+    if (!preg_match($pattern, $code, $m)) { return ''; }
+    return str_replace(["\\\\", "\\'"], ["\\", "'"], $m[1]);
+};
+$b08Regex = $extractSingleQuoted($b08Fn, '/\$domainRejectionPattern\s*=\s*\'((?:\\\\.|[^\'\\\\])*)\'/');
+$b12Regex = $extractSingleQuoted($b12Fn, '/\$domainRejectionPattern\s*=\s*\'((?:\\\\.|[^\'\\\\])*)\'/');
+
+// 1. ImportExport: extract verbatim from `$hasForbiddenInChain =` up to `$this->assertTrue(...$isAclDenial`
+$ieBlock = '';
+if (preg_match('/(\$hasForbiddenInChain\s*=[\s\S]+?)\$this->assertTrue\s*\(\s*\$isAclDenial\b/', $ieFn, $mIeBlk)) {
+    $ieBlock = $mIeBlk[1];
+}
+
+// 2. BUG-08: extract token-balanced `elseif (...)` condition containing `$innerEx !== null`
+$b08Cond = '';
+if ($b08Fn !== '') {
+    $b08Toks = token_get_all("<?php\n" . $b08Fn);
+    $b08Cnt = count($b08Toks);
+    for ($ti = 0; $ti < $b08Cnt; $ti++) {
+        if (is_array($b08Toks[$ti]) && $b08Toks[$ti][0] === T_ELSEIF) {
+            $tj = $ti + 1;
+            while ($tj < $b08Cnt && $b08Toks[$tj] !== '(') { $tj++; }
+            if ($tj >= $b08Cnt) { continue; }
+            $pDepth = 0;
+            $condBuf = '';
+            for ($tk = $tj; $tk < $b08Cnt; $tk++) {
+                $tkText = is_array($b08Toks[$tk]) ? $b08Toks[$tk][1] : $b08Toks[$tk];
+                if ($b08Toks[$tk] === '(') {
+                    $pDepth++;
+                    if ($pDepth > 1) { $condBuf .= $tkText; }
+                } elseif ($b08Toks[$tk] === ')') {
+                    $pDepth--;
+                    if ($pDepth === 0) { break; }
+                    $condBuf .= $tkText;
+                } else {
+                    $condBuf .= $tkText;
+                }
+            }
+            if (str_contains($condBuf, '$innerEx !== null')) {
+                $b08Cond = $condBuf;
+                break;
+            }
+        }
+    }
+}
+
+// 3. BUG-12: extract verbatim from `$delIsDomainRejection =` to `if ($delIsDomainRejection)`
+//    and from `$idleIsDomainRejection =` to `if ($idleIsDomainRejection)`
+$b12DelBlock = '';
+if (preg_match('/(\$delIsDomainRejection\s*=[\s\S]+?)if\s*\(\s*\$delIsDomainRejection\s*\)/', $b12Fn, $mDelBlk)) {
+    $b12DelBlock = $mDelBlk[1];
+}
+$b12IdleBlock = '';
+if (preg_match('/(\$idleIsDomainRejection\s*=[\s\S]+?)if\s*\(\s*\$idleIsDomainRejection\s*\)/', $b12Fn, $mIdleBlk)) {
+    $b12IdleBlock = $mIdleBlk[1];
+}
+
+if (
+    $chainHelperFn !== ''
+    && $ieBlock !== ''
+    && $b08Cond !== ''
+    && $b12DelBlock !== ''
+    && $b12IdleBlock !== ''
+    && $b08Regex !== ''
+    && $b12Regex !== ''
+) {
+    require_once $repoRoot . '/vendor/autoload.php';
+    $evalNs = "namespace QaT49Prec;\n"
+        . "use Espo\\Core\\Exceptions\\Forbidden;\n"
+        . "use RuntimeException;\n"
+        . "use Throwable;\n"
+        . $chainHelperFn . "\n"
+        . "function evalIe(?Throwable \$capturedExportInner, object \$logCaptureHandler, string \$narrowErrMsg): bool {\n"
+        . $ieBlock . "\n"
+        . "    return (bool) \$isAclDenial;\n"
+        . "}\n"
+        . "function evalB08(?Throwable \$innerEx, ?Throwable \$loggedEx, string \$rawMsg, string \$domainRejectionPattern): bool {\n"
+        . "    return (bool) (" . $b08Cond . ");\n"
+        . "}\n"
+        . "function evalB12Del(?Throwable \$delInner, ?Throwable \$delLogged, RuntimeException \$delEx, string \$domainRejectionPattern): bool {\n"
+        . $b12DelBlock . "\n"
+        . "    return (bool) \$delIsDomainRejection;\n"
+        . "}\n"
+        . "function evalB12Idle(?Throwable \$idleInner, ?Throwable \$idleLogged, RuntimeException \$idleEx, string \$domainRejectionPattern): bool {\n"
+        . $b12IdleBlock . "\n"
+        . "    return (bool) \$idleIsDomainRejection;\n"
+        . "}\n";
+    eval($evalNs);
+
+    $fakeNonAclInner = new \RuntimeException('Export permission denied');
+    $loggedForb = new \Espo\Core\Exceptions\Forbidden('logged forbidden');
+    $wrappedForbSilentInner = new \RuntimeException('outer wrap', 0, new \Espo\Core\Exceptions\ForbiddenSilent());
+    $rawMsgMatchesAll = 'Export job error: Export permission denied; User is inactive';
+    $exMatchesAll = new \RuntimeException($rawMsgMatchesAll);
+    $exGeneric = new \RuntimeException('Cache is disabled');
+    $exInactive = new \RuntimeException('Mass action job error: User is inactive');
+    $exDisabledNote = new \RuntimeException("Mass action 'update' is disabled for 'Note'");
+
+    $logWithForb = (object) ['captured' => $loggedForb];
+    $logNull = (object) ['captured' => null];
+
+    $precRtOk =
+        // When non-Forbidden inner is captured, ALL 4 real blocks MUST return false even when logged=Forbidden & msg matches fallback regex!
+        (\QaT49Prec\evalIe($fakeNonAclInner, $logWithForb, $rawMsgMatchesAll) === false)
+        && (\QaT49Prec\evalB08($fakeNonAclInner, $loggedForb, $rawMsgMatchesAll, $b08Regex) === false)
+        && (\QaT49Prec\evalB12Del($fakeNonAclInner, $loggedForb, $exMatchesAll, $b12Regex) === false)
+        && (\QaT49Prec\evalB12Idle($fakeNonAclInner, $loggedForb, $exMatchesAll, $b12Regex) === false)
+        // When wrapped ForbiddenSilent inner is captured, ALL 4 real blocks MUST return true even with non-matching msg!
+        && (\QaT49Prec\evalIe($wrappedForbSilentInner, $logNull, 'opaque error') === true)
+        && (\QaT49Prec\evalB08($wrappedForbSilentInner, null, 'opaque error', $b08Regex) === true)
+        && (\QaT49Prec\evalB12Del($wrappedForbSilentInner, null, $exGeneric, $b12Regex) === true)
+        && (\QaT49Prec\evalB12Idle($wrappedForbSilentInner, null, $exGeneric, $b12Regex) === true)
+        // When inner === null & logged === null, matching domain messages return true and non-matching return false!
+        && (\QaT49Prec\evalIe(null, $logNull, 'Export job error: OAuth scope denied') === true)
+        && (\QaT49Prec\evalIe(null, $logNull, 'Cache is disabled') === false)
+        && (\QaT49Prec\evalB08(null, null, 'Export job error: User is inactive', $b08Regex) === true)
+        && (\QaT49Prec\evalB08(null, null, 'Cache is disabled', $b08Regex) === false)
+        && (\QaT49Prec\evalB12Del(null, null, $exInactive, $b12Regex) === true)
+        && (\QaT49Prec\evalB12Del(null, null, $exGeneric, $b12Regex) === false)
+        && (\QaT49Prec\evalB12Idle(null, null, $exDisabledNote, $b12Regex) === true)
+        && (\QaT49Prec\evalB12Idle(null, null, $exGeneric, $b12Regex) === false);
+}
+
+// Write standalone BUG-51 ext-fileinfo runtime probe script for `php -n` execution
+$b51NoFileinfoScript = $tmpDir . '/probe-b51-no-fileinfo.php';
+if ($b51Fn !== '') {
+    $stubPrefix = <<<'B51_PREFIX'
+<?php
+declare(strict_types=1);
+namespace Espo\Core {
+    class Application {}
+    class ApplicationParams {}
+}
+namespace {
+    use Espo\Core\Application;
+    use Espo\Core\ApplicationParams;
+    const BUG_51_ID = 'BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow';
+    const BUG_SOURCE_FILES = [BUG_51_ID => 'stub-source'];
+B51_PREFIX;
+    $stubSuffix = <<<'B51_SUFFIX'
+
+    $res = runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
+        new Application(),
+        new ApplicationParams(),
+        'admin',
+        'pass'
+    );
+    echo json_encode([
+        'fileinfoLoadedInRuntime' => extension_loaded('fileinfo'),
+        'status' => $res['status'] ?? null,
+        'bugId' => $res['bugId'] ?? null,
+        'extFileinfoLoaded' => $res['evidence']['extFileinfoLoaded'] ?? null,
+        'finfoClassExists' => $res['evidence']['finfoClassExists'] ?? null,
+        'fileinfoConstDefined' => $res['evidence']['fileinfoConstDefined'] ?? null,
+    ]);
+}
+B51_SUFFIX;
+    file_put_contents($b51NoFileinfoScript, $stubPrefix . "\n" . $b51Fn . "\n" . $stubSuffix);
+}
+
+echo json_encode([
+    'tokenExtractorRt' => $tokenExtractorRtOk,
+    'm2' => $m2Ok,
+    'm2Detail' => ['sig' => $m2Sig, 'noPrev' => $m2NoOldPrev, 'noLoose' => $m2NoLooseBlocked, 'strict' => $m2StrictBlocked, 'chain' => $m2ChainAndRethrow, 'a1c' => $m2OnlyA1cTrue],
+    'm3' => $m3Ok,
+    'm3Detail' => ['noEmpty' => $m3NoEmptyMsg, 'caseMsg' => $m3ExactCaseMsg, 'helper' => $m3ExactClassHelper, 'calls' => $m3ExactClassCalls],
+    'precRt' => $precRtOk,
+    'b51ScriptReady' => is_file($b51NoFileinfoScript),
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNative49 = $PSNativeCommandUseErrorActionPreference
+        $exit49 = -1
+        $exit49Fileinfo = -1
+        $raw49Fileinfo = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw49 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe49 $repoRoot $t49Dir 2>&1) -join "`n").Trim()
+            $exit49 = $LASTEXITCODE
+            $b51ProbePath49 = Join-Path $t49Dir 'probe-b51-no-fileinfo.php'
+            if (Test-Path -LiteralPath $b51ProbePath49) {
+                $raw49Fileinfo = (@(& $toolchain.PhpBin -n $b51ProbePath49 2>&1) -join "`n").Trim()
+                $exit49Fileinfo = $LASTEXITCODE
+            }
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative49 }
+
+        $obj49 = if ($exit49 -eq 0 -and $raw49.Contains('{')) { $raw49.Substring($raw49.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $obj49Fi = if ($exit49Fileinfo -eq 0 -and $raw49Fileinfo.Contains('{')) { $raw49Fileinfo.Substring($raw49Fileinfo.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        $b51NoFiRtOk = ($exit49Fileinfo -eq 0) -and ($null -ne $obj49Fi) `
+            -and (-not [bool]$obj49Fi.fileinfoLoadedInRuntime) `
+            -and ($obj49Fi.status -eq 'ERROR') `
+            -and ($obj49Fi.bugId -eq 'BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow') `
+            -and (-not [bool]$obj49Fi.extFileinfoLoaded) `
+            -and (-not [bool]$obj49Fi.finfoClassExists) `
+            -and (-not [bool]$obj49Fi.fileinfoConstDefined)
+
+        # M4b/M4c: Inspect test-qa-harness.ps1 for $LASTEXITCODE gating in T42/T45/T47 & zero char-scan brace loops in T42/T47/T48
+        $harnessSrc49 = Get-Content -LiteralPath $PSCommandPath -Raw -Encoding UTF8
+        $idxT42 = $harnessSrc49.IndexOf('# T42 (AUDIT-1815')
+        $idxT43 = $harnessSrc49.IndexOf('# T43 (AUDIT-2037A')
+        $idxT45 = $harnessSrc49.IndexOf('# T45 (AUDIT-2150A')
+        $idxT46 = $harnessSrc49.IndexOf('# T46 (AUDIT-2240A')
+        $idxT47 = $harnessSrc49.IndexOf('# T47 (AUDIT-2240B')
+        $idxT48 = $harnessSrc49.IndexOf('# T48 (AUDIT-0045B')
+        $idxT49 = $harnessSrc49.IndexOf('# T49 (AUDIT-0316A')
+        $secT42 = if ($idxT42 -ge 0 -and $idxT43 -gt $idxT42) { $harnessSrc49.Substring($idxT42, $idxT43 - $idxT42) } else { '' }
+        $secT45 = if ($idxT45 -ge 0 -and $idxT46 -gt $idxT45) { $harnessSrc49.Substring($idxT45, $idxT46 - $idxT45) } else { '' }
+        $secT47 = if ($idxT47 -ge 0 -and $idxT48 -gt $idxT47) { $harnessSrc49.Substring($idxT47, $idxT48 - $idxT47) } else { '' }
+        $secT48 = if ($idxT48 -ge 0 -and $idxT49 -gt $idxT48) { $harnessSrc49.Substring($idxT48, $idxT49 - $idxT48) } else { '' }
+
+        $t42ExitGated = ($secT42 -match '\$exit42\s*=\s*\$LASTEXITCODE') -and ($secT42 -match '\$exit42\s*-eq\s*0') -and ($secT42 -match '\$p42Raw\.Contains\(''\{''\)')
+        $t45ExitGated = ($secT45 -match '\$exit45\s*=\s*\$LASTEXITCODE') -and ($secT45 -match '\$exit45\s*-eq\s*0')
+        $t47ExitGated = ($secT47 -match '\$exit47\s*=\s*\$LASTEXITCODE') -and ($secT47 -match '\$exit47\s*-eq\s*0')
+        $noCharScan42 = ($secT42 -notmatch 'for\s*\(\s*\$h?i\s*=\s*\$h?brace') -and ($secT42 -match 'T_CURLY_OPEN')
+        $noCharScan47 = ($secT47 -notmatch 'for\s*\(\s*\$i\s*=\s*\$braceStart') -and ($secT47 -match 'T_CURLY_OPEN')
+        $noCharScan48 = ($secT48 -notmatch 'for\s*\(\s*\$i\s*=\s*\$braceStart') -and ($secT48 -match 'T_CURLY_OPEN')
+
+        $qaDoc49 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $docs5003Ok = ($qaDoc49 -match '49\s*项\s*`?T1\.\.T49`?') `
+            -and ($qaDoc49 -match 'InjectableFactory') -and ($qaDoc49 -match 'Di\\\*Aware|Aware') `
+            -and ($qaDoc49 -match 'ormMetadata\.php') -and ($qaDoc49 -match 'Metadata')
+
+        $fM2 = ($exit49 -eq 0) -and ($null -ne $obj49) -and [bool]$obj49.m2
+        $fM3 = ($exit49 -eq 0) -and ($null -ne $obj49) -and [bool]$obj49.m3
+        $fM4 = ($exit49 -eq 0) -and ($null -ne $obj49) -and [bool]$obj49.tokenExtractorRt -and [bool]$obj49.precRt `
+            -and $b51NoFiRtOk -and $t42ExitGated -and $t45ExitGated -and $t47ExitGated `
+            -and $noCharScan42 -and $noCharScan47 -and $noCharScan48
+        $ok49 = $fM2 -and $fM3 -and $fM4 -and $docs5003Ok
+        Add-HarnessTestResult `
+            -Id 'T49-AUDIT-0316A' `
+            -Name 'AUDIT-0316A: BUG-45 Forbidden-chain/plain-BadRequest guard, UploadUrlService exact Case/Forbidden::class, T42/45/47 exit-code & token brace extractor, real php -n BUG-51 ext-fileinfo & inner-exception precedence runtime proofs, and 5003cd9314 QA.md pitfalls' `
+            -Passed $ok49 `
+            -Detail "exit=$exit49/$exit49Fileinfo, m2=$fM2, m3=$fM3, m4=$fM4(tokRt=$($null -ne $obj49 -and $obj49.tokenExtractorRt),precRt=$($null -ne $obj49 -and $obj49.precRt),b51NoFi=$b51NoFiRtOk,ex42=$t42ExitGated,ex45=$t45ExitGated,ex47=$t47ExitGated,nc42=$noCharScan42,nc47=$noCharScan47,nc48=$noCharScan48), docs5003=$docs5003Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t49Dir) { Remove-QaDirectorySafe -Path $t49Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T49-AUDIT-0316A' -Name 'AUDIT-0316A regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
