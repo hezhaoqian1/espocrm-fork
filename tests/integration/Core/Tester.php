@@ -778,8 +778,16 @@ class Tester
 
                 if (str_ends_with($targetPath, '.php') && function_exists('opcache_invalidate')) {
                     @opcache_invalidate($targetPath, true);
+
+                    $realPath = realpath($targetPath);
+
+                    if (is_string($realPath) && $realPath !== $targetPath) {
+                        @opcache_invalidate($realPath, true);
+                    }
                 }
             }
+
+            clearstatcache(true);
 
             return true;
         } catch (\Throwable) {

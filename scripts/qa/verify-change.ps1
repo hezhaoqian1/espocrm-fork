@@ -916,7 +916,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..50)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..52)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -1728,17 +1728,18 @@ function Invoke-VcIntegrationParallel {
 
     if ($TestFiles.Count -eq 0) {
         return [PSCustomObject]@{
-            Label      = $Label
-            Status     = 'SKIPPED'
-            Workers    = 0
-            Total      = 0
-            Passed     = 0
-            Failed     = 0
-            Errors     = 0
-            Skipped    = 0
-            WallSec    = 0.0
-            Failures   = @()
-            WorkerRuns = @()
+            Label         = $Label
+            Status        = 'SKIPPED'
+            Workers       = 0
+            Total         = 0
+            Passed        = 0
+            Failed        = 0
+            Errors        = 0
+            Skipped       = 0
+            WallSec       = 0.0
+            Failures      = @()
+            WorkerRuns    = @()
+            FailedLogDirs = @()
         }
     }
 
@@ -1766,18 +1767,34 @@ function Invoke-VcIntegrationParallel {
             -ExtraPhpArgs $ExtraPhpArgs
         $sw.Stop()
         $ok = ($res.ExitCode -eq 0) -and (-not $res.Parsed.ParseError) -and ($res.Parsed.Failed -eq 0) -and ($res.Parsed.Errors -eq 0) -and ($res.Parsed.Skipped -eq 0) -and ($res.Parsed.Total -gt 0)
+        $singleFailedLogDirs = [System.Collections.Generic.List[string]]::new()
+        if (-not $ok) {
+            $singleLogsSrc = Join-Path $buildTestDir 'data\logs'
+            if (Test-Path -LiteralPath $singleLogsSrc -PathType Container) {
+                $singleLogFiles = @(Get-ChildItem -LiteralPath $singleLogsSrc -File -ErrorAction SilentlyContinue)
+                if ($singleLogFiles.Count -gt 0) {
+                    $safeSingleName = "${Label}-w1" -replace '[^A-Za-z0-9._-]', '_'
+                    $snapDst = Join-Path $WorkRunDir "failed-logs-$safeSingleName"
+                    New-Item -ItemType Directory -Path $snapDst -Force | Out-Null
+                    foreach ($lf in $singleLogFiles) {
+                        Copy-Item -LiteralPath $lf.FullName -Destination (Join-Path $snapDst $lf.Name) -Force -ErrorAction SilentlyContinue
+                    }
+                    $singleFailedLogDirs.Add($snapDst)
+                }
+            }
+        }
         return [PSCustomObject]@{
-            Label      = $Label
-            Status     = if ($ok) { 'PASS' } else { 'FAIL' }
-            Workers    = 1
-            Total      = $res.Parsed.Total
-            Passed     = $res.Parsed.Passed
-            Failed     = $res.Parsed.Failed
-            Errors     = $res.Parsed.Errors
-            Skipped    = $res.Parsed.Skipped
-            WallSec    = [Math]::Round($sw.Elapsed.TotalSeconds, 3)
-            Failures   = @($res.Parsed.Failures)
-            WorkerRuns = @([PSCustomObject]@{
+            Label         = $Label
+            Status        = if ($ok) { 'PASS' } else { 'FAIL' }
+            Workers       = 1
+            Total         = $res.Parsed.Total
+            Passed        = $res.Parsed.Passed
+            Failed        = $res.Parsed.Failed
+            Errors        = $res.Parsed.Errors
+            Skipped       = $res.Parsed.Skipped
+            WallSec       = [Math]::Round($sw.Elapsed.TotalSeconds, 3)
+            Failures      = @($res.Parsed.Failures)
+            WorkerRuns    = @([PSCustomObject]@{
                 Name       = "${Label}-w1"
                 Files      = $TestFiles.Count
                 ElapsedSec = $res.ElapsedSec
@@ -1787,6 +1804,7 @@ function Invoke-VcIntegrationParallel {
                 Errors     = $res.Parsed.Errors
                 ExitCode   = $res.ExitCode
             })
+            FailedLogDirs = @($singleFailedLogDirs)
         }
     }
 
@@ -1908,6 +1926,7 @@ function Invoke-VcIntegrationParallel {
         $total = 0; $passed = 0; $failed = 0; $errors = 0; $skipped = 0
         $allFailures = [System.Collections.Generic.List[object]]::new()
         $workerSummaries = [System.Collections.Generic.List[object]]::new()
+        $failedWorkerLogDirs = [System.Collections.Generic.List[string]]::new()
         $allOk = $true
 
         foreach ($w in $workers) {
@@ -1926,7 +1945,22 @@ function Invoke-VcIntegrationParallel {
                 $allFailures.Add($fl)
             }
             $wOk = ($w.Process.ExitCode -eq 0) -and (-not $parsed.ParseError) -and ($parsed.Failed -eq 0) -and ($parsed.Errors -eq 0) -and ($parsed.Skipped -eq 0) -and ($parsed.Total -gt 0)
-            if (-not $wOk) { $allOk = $false }
+            if (-not $wOk) {
+                $allOk = $false
+                $wLogsSrc = Join-Path $w.InstallAbs 'data\logs'
+                if (Test-Path -LiteralPath $wLogsSrc -PathType Container) {
+                    $wLogFiles = @(Get-ChildItem -LiteralPath $wLogsSrc -File -ErrorAction SilentlyContinue)
+                    if ($wLogFiles.Count -gt 0) {
+                        $safeWName = $w.Name -replace '[^A-Za-z0-9._-]', '_'
+                        $snapDst = Join-Path $WorkRunDir "failed-logs-$safeWName"
+                        New-Item -ItemType Directory -Path $snapDst -Force | Out-Null
+                        foreach ($lf in $wLogFiles) {
+                            Copy-Item -LiteralPath $lf.FullName -Destination (Join-Path $snapDst $lf.Name) -Force -ErrorAction SilentlyContinue
+                        }
+                        $failedWorkerLogDirs.Add($snapDst)
+                    }
+                }
+            }
 
             $workerSummaries.Add([PSCustomObject]@{
                 Name       = $w.Name
@@ -1941,17 +1975,18 @@ function Invoke-VcIntegrationParallel {
         }
 
         return [PSCustomObject]@{
-            Label      = $Label
-            Status     = if ($allOk -and $total -gt 0) { 'PASS' } else { 'FAIL' }
-            Workers    = $workers.Count
-            Total      = $total
-            Passed     = $passed
-            Failed     = $failed
-            Errors     = $errors
-            Skipped    = $skipped
-            WallSec    = [Math]::Round($sw.Elapsed.TotalSeconds, 3)
-            Failures   = @($allFailures)
-            WorkerRuns = @($workerSummaries)
+            Label         = $Label
+            Status        = if ($allOk -and $total -gt 0) { 'PASS' } else { 'FAIL' }
+            Workers       = $workers.Count
+            Total         = $total
+            Passed        = $passed
+            Failed        = $failed
+            Errors        = $errors
+            Skipped       = $skipped
+            WallSec       = [Math]::Round($sw.Elapsed.TotalSeconds, 3)
+            Failures      = @($allFailures)
+            WorkerRuns    = @($workerSummaries)
+            FailedLogDirs = @($failedWorkerLogDirs)
         }
     }
     finally {
@@ -2149,6 +2184,26 @@ $headSwapped = $false
 $liveBuildDir = ''
 $vcInstallRel = "build/test-$DbPort-p$PID"
 $buildTestDir = Join-Path $repoRoot "build\test-$DbPort-p$PID"
+$vcFailureLogDirs = [System.Collections.Generic.List[string]]::new()
+
+$snapshotVcBuildTestLogs = {
+    param([string]$Tag)
+    $srcLogs = Join-Path $buildTestDir 'data\logs'
+    if (-not (Test-Path -LiteralPath $srcLogs -PathType Container)) {
+        return
+    }
+    $logFiles = @(Get-ChildItem -LiteralPath $srcLogs -File -ErrorAction SilentlyContinue)
+    if ($logFiles.Count -eq 0) {
+        return
+    }
+    $safeTag = $Tag -replace '[^A-Za-z0-9._-]', '_'
+    $snapDst = Join-Path $runDir "failed-logs-$safeTag"
+    New-Item -ItemType Directory -Path $snapDst -Force | Out-Null
+    foreach ($lf in $logFiles) {
+        Copy-Item -LiteralPath $lf.FullName -Destination (Join-Path $snapDst $lf.Name) -Force -ErrorAction SilentlyContinue
+    }
+    $vcFailureLogDirs.Add($snapDst)
+}
 
 $overallPass = $false
 
@@ -2677,7 +2732,10 @@ try {
             -ConfigPathForRun $cfgPath `
             -ExtraPhpArgs $extraPhpArgs
         $ok = ($r.ExitCode -eq 0) -and (-not $r.Parsed.ParseError) -and ($r.Parsed.Failed -eq 0) -and ($r.Parsed.Errors -eq 0) -and ($r.Parsed.Skipped -eq 0) -and ($r.Parsed.Passed -gt 0)
-        if (-not $ok) { $reproSectionPass = $false }
+        if (-not $ok) {
+            $reproSectionPass = $false
+            & $snapshotVcBuildTestLogs "new-integ-$label"
+        }
         $newTestsTargetResults.Add([PSCustomObject]@{
             Kind       = 'integration'
             File       = $iRel
@@ -2775,6 +2833,12 @@ try {
                 -InstallPathForRun $(if ($isUnitRepro) { '' } else { $vcInstallRel }) `
                 -ConfigPathForRun $(if ($isUnitRepro) { '' } else { Join-Path $runDir 'integration-config-repro-target.php' }) `
                 -ExtraPhpArgs $extraPhpArgs
+            if (-not $isUnitRepro) {
+                $reproTargetOk = ($explicitReproTargetRun.ExitCode -eq 0) -and (-not $explicitReproTargetRun.Parsed.ParseError) -and ($explicitReproTargetRun.Parsed.Failed -eq 0) -and ($explicitReproTargetRun.Parsed.Errors -eq 0) -and ($explicitReproTargetRun.Parsed.Skipped -eq 0) -and ($explicitReproTargetRun.Parsed.Passed -gt 0)
+                if (-not $reproTargetOk) {
+                    & $snapshotVcBuildTestLogs 'repro-target'
+                }
+            }
         }
     }
 
@@ -2815,6 +2879,13 @@ try {
         -WorkRunDir $runDir `
         -ExtraPhpArgs $extraPhpArgs
     Write-VcLog "[3/3] Affected Integration: $($affectedIntegSummary.Status) ($($affectedIntegSummary.Passed)/$($affectedIntegSummary.Total), failed=$($affectedIntegSummary.Failed), errors=$($affectedIntegSummary.Errors), wall=$($affectedIntegSummary.WallSec)s)" $(if ($affectedIntegSummary.Status -eq 'PASS' -or $affectedIntegSummary.Status -eq 'SKIPPED') { 'Green' } else { 'Red' })
+    if ($affectedIntegSummary.PSObject.Properties['FailedLogDirs']) {
+        foreach ($fDir in @($affectedIntegSummary.FailedLogDirs)) {
+            if (-not [string]::IsNullOrWhiteSpace($fDir)) {
+                $vcFailureLogDirs.Add($fDir)
+            }
+        }
+    }
 
     # =========================================================================
     # OPTIONAL BASE-REF BEFORE-PROOF (when BaseRef repro comparison is requested)
@@ -2964,7 +3035,12 @@ try {
                     $targetPassedValid = ($explicitReproTargetRun.ExitCode -eq 0) -and (-not $explicitReproTargetRun.Parsed.ParseError) -and ($explicitReproTargetRun.Parsed.Failed -eq 0) -and ($explicitReproTargetRun.Parsed.Errors -eq 0) -and ($explicitReproTargetRun.Parsed.Skipped -eq 0) -and ($explicitReproTargetRun.Parsed.Passed -gt 0)
                     $countParity = ($baseReproRun.Parsed.Total -eq $explicitReproTargetRun.Parsed.Total) -and ($baseReproRun.Parsed.Total -gt 0)
                     $reproVerified = $baseFailedValid -and $targetPassedValid -and $countParity
-                    if (-not $reproVerified) { $reproSectionPass = $false }
+                    if (-not $reproVerified) {
+                        $reproSectionPass = $false
+                        if (-not $isUnitRepro -and (-not $baseFailedValid -or -not $countParity)) {
+                            & $snapshotVcBuildTestLogs 'repro-base'
+                        }
+                    }
 
                     $explicitReproResult = [PSCustomObject]@{
                         TestPath         = $ReproTestPath
@@ -3097,6 +3173,9 @@ try {
                             'NO VALID FAILURE'
                         }
                         Write-VcLog "  [base new-integ] ${iRel}: failed=$($rb.Parsed.Failed), errors=$($rb.Parsed.Errors), skipped=$($rb.Parsed.Skipped), total=$($rb.Parsed.Total)/$iTargetTotal (parity=$iCountParity) -> $iStatusNote ($($rb.ElapsedSec)s)" $(if ($iProof.ValidBaseFailure -and $iCountParity) { 'Green' } elseif ($rb.Parsed.ParseError -or $iProof.HasSkippedOnBase -or ($iProof.ErrorsOnlyOnBase -and -not ($AllowUnfixedError -and $iProof.ErrorPatternMatched)) -or $iProof.HasUnexpectedErrors -or (-not $iCountParity)) { 'Red' } else { 'Yellow' })
+                        if (-not $iProof.ValidBaseFailure -or -not $iCountParity) {
+                            & $snapshotVcBuildTestLogs "base-integ-$lbl"
+                        }
                     }
                     $gateEval = Test-VcNewTestsBaseProofGate -BaseResults @($newTestsBaseResults) -AllowUnfixedError $AllowUnfixedError.IsPresent
                     if (-not $gateEval.Passed) {
@@ -3332,6 +3411,26 @@ try {
     Write-VcLog "=== CHANGE VERIFICATION $(if ($overallPass) { 'PASSED' } else { 'FAILED' }) (wall=${totalWallSec}s) ===" $(if ($overallPass) { 'Green' } else { 'Red' })
 }
 finally {
+    if (-not $overallPass) {
+        try {
+            $vcJunitList = @(Get-ChildItem -LiteralPath $runDir -Filter 'junit-*.xml' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+            $vcExtraDirs = [System.Collections.Generic.List[string]]::new()
+            foreach ($sd in @($vcFailureLogDirs)) { $vcExtraDirs.Add($sd) }
+            $vcExtraDirs.Add((Join-Path $buildTestDir 'data\logs'))
+            $vcArt = Save-QaFailureArtifacts `
+                -RepoRoot $repoRoot `
+                -RunId "change-verify-$runId" `
+                -JunitFiles @($vcJunitList) `
+                -ConsoleLogPath $consoleLogPath `
+                -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+                -ExtraLogDirs @($vcExtraDirs) `
+                -Metadata @{ baseRef = $BaseRef; targetRef = $TargetRef }
+            Write-VcLog "Failure artifacts saved: $vcArt" 'Yellow'
+        }
+        catch {
+            Write-VcLog "[WARN] Failed saving failure artifacts: $($_.Exception.Message)" 'Yellow'
+        }
+    }
     if ($null -ne $mariaDbHandle) {
         try {
             Stop-QaMariaDb -Handle $mariaDbHandle

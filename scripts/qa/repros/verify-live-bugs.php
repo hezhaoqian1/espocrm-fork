@@ -19511,6 +19511,8 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
  *     or broken truncation.
  *   - V5 (spoofed HTML payload served with `Content-Type: image/png`): accepted and persisted into MariaDB
  *     because `Checker::checkTypeImage()` is never invoked on `uploadImage()`.
+ *   - V6 (persisted spoofed HTML bytes disguised as `.png`): `Dompdf\ImageSourceProvider::get()` loads the
+ *     `Attachment` without in-memory `contents`, so `10.1.4` skips `finfo` sniffing and returns `data:image/png;base64,<HTML>`.
  *
  * @return array<string, mixed>
  */
@@ -19752,11 +19754,32 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             try {
                 $uploaded = $uploadUrlService->uploadImage($url, $avatarFieldData);
                 $createdAttachmentIds[] = $uploaded->getId();
-            } catch (Throwable $e) {
+            } catch (EspoError|Forbidden $e) {
                 return [
                     'ok' => false,
                     'uploadError' => $e::class . ': ' . $e->getMessage(),
                     'threwErrorSilent' => $e instanceof EspoErrorSilent,
+                    'persistedName' => null,
+                    'persistedType' => null,
+                    'nameNormalized' => false,
+                    'copyOk' => false,
+                    'copyError' => null,
+                    'dompdfOk' => false,
+                ];
+            } catch (\PDOException $e) {
+                $sqlState = (string) ($e->errorInfo[0] ?? $e->getCode());
+                $driverCode = isset($e->errorInfo[1]) && is_numeric($e->errorInfo[1]) ? (int) $e->errorInfo[1] : 0;
+                $isLengthOverflow = $sqlState === '22001'
+                    || $driverCode === 1406
+                    || str_contains($e->getMessage(), 'Data too long');
+                if (!$isLengthOverflow) {
+                    throw $e;
+                }
+
+                return [
+                    'ok' => false,
+                    'uploadError' => $e::class . ': ' . $e->getMessage(),
+                    'threwErrorSilent' => false,
                     'persistedName' => null,
                     'persistedType' => null,
                     'nameNormalized' => false,
@@ -19785,7 +19808,7 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
                 $createdAttachmentIds[] = $copied->getId();
                 $copiedBytes = $fileStorageManager->getContents($copied);
                 $copyOk = $copied->getType() === 'image/png' && $copiedBytes === $validPngBytes;
-            } catch (Throwable $e) {
+            } catch (Forbidden|EspoErrorSilent|BadRequest $e) {
                 $copyError = $e::class . ': ' . $e->getMessage();
             }
 
@@ -19819,7 +19842,7 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             $createdAttachmentIds[] = $spoofAtt->getId();
         } catch (Forbidden) {
             $v5RejectedForbidden = true;
-        } catch (Throwable $e) {
+        } catch (EspoError $e) {
             $v5Error = $e::class . ': ' . $e->getMessage();
         }
         $v5PersistedRows = $em->getRDBRepositoryByClass(Attachment::class)->count() - $attCountBeforeSpoof;

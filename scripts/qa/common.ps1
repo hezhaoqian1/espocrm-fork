@@ -976,6 +976,11 @@ function Test-QaDbRequirementsValues {
     if ($badSqlModes.Count -gt 0) {
         $failures.Add("sql_mode='$sqlModeTrim' contains incompatible mode(s): $($badSqlModes -join ', ')")
     }
+    $hasStrictSqlMode = @('STRICT_TRANS_TABLES', 'STRICT_ALL_TABLES', 'TRADITIONAL' | Where-Object { $sqlModeTokens.Contains($_) }).Count -gt 0
+    if (-not $hasStrictSqlMode) {
+        $modeLabel = if ([string]::IsNullOrWhiteSpace($sqlModeTrim)) { '(empty)' } else { $sqlModeTrim }
+        $failures.Add("sql_mode='$modeLabel' lacks strict mode (expected STRICT_TRANS_TABLES, STRICT_ALL_TABLES, or TRADITIONAL)")
+    }
 
     $hasCreateDropGrants = $true
     if ($null -ne $GrantLines) {
@@ -1076,7 +1081,7 @@ function Assert-QaDbRequirements {
         -RequiredSchemas $effectiveRequiredSchemas
 
     if (-not $eval.Ok) {
-        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, InnoDB, compatible sql_mode (no ANSI_QUOTES/NO_BACKSLASH_ESCAPES), and ALL PRIVILEGES (or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX) on required schema(s) ($($effectiveRequiredSchemas -join ', ')), or omit -UseExistingDb so QA scripts manage an isolated instance."
+        throw "Database on ${DbHost}:${DbPort} failed QA requirements: $($eval.Failures -join '; '). Configure MariaDB >=10.6 / MySQL >=8.0 with --default-time-zone=+00:00, --character-set-server=utf8mb4, max_allowed_packet >=16M, InnoDB, strict compatible sql_mode (STRICT_TRANS_TABLES/STRICT_ALL_TABLES/TRADITIONAL and no ANSI_QUOTES/NO_BACKSLASH_ESCAPES), and ALL PRIVILEGES (or SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, INDEX) on required schema(s) ($($effectiveRequiredSchemas -join ', ')), or omit -UseExistingDb so QA scripts manage an isolated instance."
     }
 
     return $eval
@@ -1240,6 +1245,7 @@ function Start-QaMariaDb {
             $iniLines.Add('default-time-zone=+00:00')
         }
         $iniLines.Add('max-allowed-packet=64M')
+        $iniLines.Add('sql-mode=STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION')
         if ($IncludePerfTuning) {
             # Ephemeral QA test-DB InnoDB tuning: 100% real MariaDB InnoDB SQL/DDL/transactions/locks/constraints,
             # skipping only power-loss disk fsyncs for disposable QA schemas dropped every run.
@@ -2180,7 +2186,8 @@ function Save-QaFailureArtifacts {
         [string[]]$DumpDatabases = @(),
         [string[]]$ExtraLogDirs = @(),
         [string[]]$ExtraFiles = @(),
-        [hashtable]$Metadata = @{}
+        [hashtable]$Metadata = @{},
+        [switch]$IncludeLegacyBuildTestLogs
     )
 
     $artifactDir = Join-Path $ArtifactsRoot $RunId
@@ -2232,19 +2239,43 @@ function Save-QaFailureArtifacts {
         }
     }
 
-    # 1. EspoCRM integration test logs (build/test/data/logs)
-    $testLogsSrc = Join-Path $RepoRoot 'build\test\data\logs'
-    if (Test-Path -LiteralPath $testLogsSrc -PathType Container) {
-        $testLogsDst = Join-Path $artifactDir 'espo-test-logs'
-        Get-ChildItem -LiteralPath $testLogsSrc -File -ErrorAction SilentlyContinue | ForEach-Object {
-            & $copyArtifactFile $_.FullName (Join-Path $testLogsDst $_.Name) "espo-test-logs/$($_.Name)"
+    # 1. Optional legacy EspoCRM integration test logs (build/test/data/logs) — opt-in only so
+    #    unrelated stale manual runs never pollute port/PID-isolated failure archives.
+    if ($IncludeLegacyBuildTestLogs) {
+        $testLogsSrc = Join-Path $RepoRoot 'build\test\data\logs'
+        if (Test-Path -LiteralPath $testLogsSrc -PathType Container) {
+            $testLogsDst = Join-Path $artifactDir 'espo-test-logs'
+            Get-ChildItem -LiteralPath $testLogsSrc -File -ErrorAction SilentlyContinue | ForEach-Object {
+                & $copyArtifactFile $_.FullName (Join-Path $testLogsDst $_.Name) "espo-test-logs/$($_.Name)"
+            }
         }
     }
 
-    # 1b. Per-iteration failure log snapshots (prevents later repeats from wiping failing logs)
+    # 1b. Per-iteration / per-worker failure log snapshots (collision-free subdirectory naming)
+    $usedExtraSubNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($extraDir in @($ExtraLogDirs)) {
         if (-not [string]::IsNullOrWhiteSpace($extraDir) -and (Test-Path -LiteralPath $extraDir -PathType Container)) {
-            $subName = Split-Path -Leaf $extraDir
+            $normExtra = $extraDir.TrimEnd('\', '/')
+            $leafName = Split-Path -Leaf $normExtra
+            $parentDir = Split-Path -Parent $normExtra
+            $parentLeaf = if (-not [string]::IsNullOrWhiteSpace($parentDir)) { Split-Path -Leaf $parentDir } else { '' }
+            $grandParentDir = if (-not [string]::IsNullOrWhiteSpace($parentDir)) { Split-Path -Parent $parentDir } else { '' }
+            $grandParentLeaf = if (-not [string]::IsNullOrWhiteSpace($grandParentDir)) { Split-Path -Leaf $grandParentDir } else { '' }
+
+            $baseSubName = if ($leafName -ieq 'logs' -and $parentLeaf -ieq 'data' -and -not [string]::IsNullOrWhiteSpace($grandParentLeaf)) {
+                "failed-logs-$($grandParentLeaf -replace '[^A-Za-z0-9._-]', '_')"
+            }
+            else {
+                $leafName
+            }
+
+            $subName = $baseSubName
+            $dedupIdx = 2
+            while (-not $usedExtraSubNames.Add($subName)) {
+                $subName = "${baseSubName}-${dedupIdx}"
+                $dedupIdx++
+            }
+
             $extraDst = Join-Path $artifactDir $subName
             Get-ChildItem -LiteralPath $extraDir -File -ErrorAction SilentlyContinue | ForEach-Object {
                 & $copyArtifactFile $_.FullName (Join-Path $extraDst $_.Name) "$subName/$($_.Name)"

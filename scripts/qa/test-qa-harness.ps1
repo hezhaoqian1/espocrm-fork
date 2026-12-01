@@ -34,7 +34,8 @@
       T37 (W20/W21):    AST QaRegression parity & impact mapping, #[NoTransaction] disk unlink, OAuth2/resetDashboard/deployToTeam & BUG-49/50 guards
       T38 (W22-1..10):  Wave-22 impact mapping (TransactionManager/User/Email/Note/FieldDuplicators/FieldProcessing/TwoFactor), AuthUpload Step 8 disk/job, Test-QaLiveReproGate, -SkipBuild fail-fast & BUG-05 try/finally
       T39 (AUDIT-R8/9/10/12): Dual failure+error across all 4 JUnit parsers + zero OutputExcerpt fallback + proof.json dual bounds, non-poisoned verify-repro liveBuildDir & Phase B DurationSec/log retention, fail-closed dirty-HEAD isolation & non-vacuous Export OAuth ACL assertion
-      T40 (AUDIT-R7/R11/f897): Shared Assert-QaEnvironmentPreflight across all 5 entrypoints, shared Get-QaPhpServerArgs explicit php -S INI overrides, check-env.php max_execution_time/max_input_time evaluator, 8 latest-core impact-mapping rules & f897dbf6d9 WINDOWS.md pitfall parity
+      T40 (AUDIT-R7/R11/f897): Shared Assert-QaEnvironmentPreflight across all 5 entrypoints, shared Get-QaPhpServerArgs explicit php -S INI overrides, check-env.php max_execution_time/max_input_time evaluator, 8 latest-core impact-mapping rules & f897dbf6d9/2bdf763099 WINDOWS.md pitfall parity
+      T41 (AUDIT-1658 #1-#5): Save-QaFailureArtifacts stale-log isolation & ExtraLogDirs dedup, verify-repro/verify-change log snapshotting & report ordering, BUG-51 narrow catches, strict sql_mode enforcement, Tester OPcache realpath/clearstatcache invalidation & QA.md cleanHead sync
 #>
 [CmdletBinding()]
 param(
@@ -2738,22 +2739,23 @@ try {
         $hasSqlModeParam = $valCmd.Parameters.ContainsKey('SqlMode')
         $hasGrantLinesParam = $valCmd.Parameters.ContainsKey('GrantLines')
 
-        $vGoodMaria = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
-        $vGoodMaria2Part = Test-QaDbRequirementsValues -VersionRaw '10.6-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
-        $vGoodMysql = Test-QaDbRequirementsValues -VersionRaw '8.0.36' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'YES'
-        $vGoodMysql2Part = Test-QaDbRequirementsValues -VersionRaw '8.0' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'YES'
-        $vOldVer = Test-QaDbRequirementsValues -VersionRaw '10.5.9-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
-        $vNonUtc = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+08:00' -OffsetSeconds 28800 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+        $strictMode24 = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION'
+        $vGoodMaria = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+        $vGoodMaria2Part = Test-QaDbRequirementsValues -VersionRaw '10.6-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+        $vGoodMysql = Test-QaDbRequirementsValues -VersionRaw '8.0.36' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'YES' -SqlMode $strictMode24
+        $vGoodMysql2Part = Test-QaDbRequirementsValues -VersionRaw '8.0' -SessionTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 16777216 -InnoDbSupport 'YES' -SqlMode $strictMode24
+        $vOldVer = Test-QaDbRequirementsValues -VersionRaw '10.5.9-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+        $vNonUtc = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+08:00' -OffsetSeconds 28800 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
         $hasSysTzParam = $valCmd.Parameters.ContainsKey('SystemTimeZone')
         $vDstTzOk = $false
         if ($hasSysTzParam) {
-            $vLondonZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'Europe/London' -SystemTimeZone 'GMT' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
-            $vSysGmtZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'SYSTEM' -SystemTimeZone 'GMT Standard Time' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
-            $vSysEmptyZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'SYSTEM' -SystemTimeZone '' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
-            $vUtcBadOff = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'UTC' -SystemTimeZone 'UTC' -OffsetSeconds 3600 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
-            $vSysUtcZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'SYSTEM' -SystemTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
-            $vPlusZeroCst = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -SystemTimeZone 'China Standard Time' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
-            $vEtcUtcZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'Etc/UTC' -SystemTimeZone 'CST' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
+            $vLondonZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'Europe/London' -SystemTimeZone 'GMT' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+            $vSysGmtZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'SYSTEM' -SystemTimeZone 'GMT Standard Time' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+            $vSysEmptyZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'SYSTEM' -SystemTimeZone '' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+            $vUtcBadOff = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'UTC' -SystemTimeZone 'UTC' -OffsetSeconds 3600 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+            $vSysUtcZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'SYSTEM' -SystemTimeZone 'UTC' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+            $vPlusZeroCst = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -SystemTimeZone 'China Standard Time' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+            $vEtcUtcZero = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone 'Etc/UTC' -SystemTimeZone 'CST' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
             $hasUtcHelper = $null -ne (Get-Command -Name 'Test-QaDbUtcTimeZone' -ErrorAction SilentlyContinue)
             $utcHelperOk = $hasUtcHelper `
                 -and (Test-QaDbUtcTimeZone -SessionTimeZone 'Z' -SystemTimeZone 'CST' -OffsetSeconds 0) `
@@ -2765,22 +2767,22 @@ try {
                 -and (-not (Test-QaDbUtcTimeZone -SessionTimeZone 'UTC' -SystemTimeZone 'UTC' -OffsetSeconds 1))
             $vDstTzOk = (-not $vLondonZero.Ok) -and (-not $vSysGmtZero.Ok) -and (-not $vSysEmptyZero.Ok) -and (-not $vUtcBadOff.Ok) -and $vSysUtcZero.Ok -and $vPlusZeroCst.Ok -and $vEtcUtcZero.Ok -and $utcHelperOk
         }
-        $vLatin1 = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'latin1' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT'
-        $vSmallPkt = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 4194304 -InnoDbSupport 'DEFAULT'
-        $vNoInno = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'NO'
+        $vLatin1 = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'latin1' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+        $vSmallPkt = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 4194304 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24
+        $vNoInno = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'NO' -SqlMode $strictMode24
 
         $sqlModeGrantOk = $false
         $customReqSchemasOk = $false
         $hasReqSchemasParamVal = $valCmd.Parameters.ContainsKey('RequiredSchemas')
         if ($hasSqlModeParam -and $hasGrantLinesParam) {
-            $vGoodModeGrant = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION' -GrantLines @("GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION")
+            $vGoodModeGrant = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24 -GrantLines @("GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION")
             $vAnsiQuotes = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_TRANS_TABLES,ANSI_QUOTES'
             $vNoBackslash = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'NO_BACKSLASH_ESCAPES'
-            $vSelectOnly = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -GrantLines @("GRANT SELECT ON *.* TO 'qa'@'localhost'")
+            $vSelectOnly = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24 -GrantLines @("GRANT SELECT ON *.* TO 'qa'@'localhost'")
             $sqlModeGrantOk = $vGoodModeGrant.Ok -and (-not $vAnsiQuotes.Ok) -and (-not $vNoBackslash.Ok) -and (-not $vSelectOnly.Ok)
             if ($hasReqSchemasParamVal) {
-                $vCustomPass = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -GrantLines @('GRANT ALL PRIVILEGES ON `custom_ci`.* TO ''ci''@''localhost''') -RequiredSchemas @('custom_ci')
-                $vCustomFail = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -GrantLines @('GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO ''qa''@''localhost''') -RequiredSchemas @('custom_ci')
+                $vCustomPass = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24 -GrantLines @('GRANT ALL PRIVILEGES ON `custom_ci`.* TO ''ci''@''localhost''') -RequiredSchemas @('custom_ci')
+                $vCustomFail = Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode $strictMode24 -GrantLines @('GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO ''qa''@''localhost''') -RequiredSchemas @('custom_ci')
                 $vCustomFailMsg = (@($vCustomFail.Failures) -join '; ')
                 $customReqSchemasOk = $vCustomPass.Ok -and (-not $vCustomFail.Ok) -and ($vCustomFailMsg -match 'custom_ci')
             }
@@ -5351,13 +5353,13 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $rrNoSharedCfg36 = & $checkRunnerNoSharedCfg36 (Join-Path $PSScriptRoot 'run-regression.ps1')
     $allNoSharedCfg36 = $vrNoSharedCfg36 -and $vcNoSharedCfg36 -and $rrNoSharedCfg36
 
-    # W21-6 + W22-10 + W24-5 + AUDIT-R7..R12: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 40 harness tests, 27 ext incl. session, file_uploads=On, session.save_path auto-create caveat, mysqld.exe MariaDB init, 1b276bf584 NoTransaction/addAfterCommitCallback)
+    # W21-6 + W22-10 + W24-5 + AUDIT-R7..R12 + AUDIT-1658: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 41 harness tests, 27 ext incl. session, file_uploads=On, session.save_path auto-create caveat, mysqld.exe MariaDB init, 1b276bf584 NoTransaction/addAfterCommitCallback)
     $qaDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
     $winDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '40\s*项\s*`?T1\.\.T40`?') -and ($qaDoc36 -notmatch '39\s*项\s*`?T1\.\.T39`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '41\s*项\s*`?T1\.\.T41`?') -and ($qaDoc36 -notmatch '40\s*项\s*`?T1\.\.T40`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -5389,7 +5391,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
         -Id 'T36-W19-1' `
         -Name 'check-env allow_url_fopen=On, 4 leaf log/queue physical sweep, AST zero shared config.php mutation & QA/WINDOWS doc contract parity' `
         -Passed $ok36 `
-        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t40Count=$docsHarnessCountOk36,ext27=$docsExt27AndSession36,iniDbNt=$docsIniAndDbParity36)"
+        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t41Count=$docsHarnessCountOk36,ext27=$docsExt27AndSession36,iniDbNt=$docsIniAndDbParity36)"
 }
 catch {
     Add-HarnessTestResult -Id 'T36-W19-1' -Name 'Wave-19/20/21 allow_url_fopen, 4-table physical sweep, AST zero shared config.php & doc parity' -Passed $false -Detail $_.Exception.Message
@@ -6902,7 +6904,261 @@ echo json_encode(['exists' => true, 'cases' => $cases, 'allOk' => !in_array(fals
         -Detail "preflight=$preflightWiredOk40(fn=$hasPreflightFn40,miss=[$($preflightMissing40 -join ',')]), phpSrv=$phpServerIniOk40(rt=$srvArgsRtOk40,wired=$srvArgsWiredOk40), timeoutIni=$timeoutIniOk40(exists=$($t40EvalObj.exists),execCli=$hasExecCli40,inputCli=$hasInputCli40), impact=$impactOk40(missCount=$($impactMiss40.Count)), docs=$docsF897Ok40"
 }
 catch {
-    Add-HarnessTestResult -Id 'T40-AUDIT-R7-R11-IMPACT' -Name 'AUDIT-R7/R11, f897dbf6d9 & impact mapping' -Passed $false -Detail $_.Exception.Message
+    Add-HarnessTestResult -Id 'T40-AUDIT-R7-R11-IMPACT' -Name 'AUDIT-R7/R11, f897dbf6d9/2bdf763099 & impact mapping' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T41 (AUDIT-1658 Findings #1-#5):
+#   1. Save-QaFailureArtifacts omits stale build\test\data\logs by default, deduplicates colliding
+#      ...\data\logs ExtraLogDirs into failed-logs-<parent>, verify-repro.ps1 snapshots per-run
+#      logs & archives before generate-report.ps1 (-ArtifactDir), verify-change.ps1 snapshots & archives
+#   2. BUG-51 narrows catch blocks (zero bare catch (Throwable in V1-V5 upload/copy) so crashes -> ERROR
+#   3. Strict sql_mode (STRICT_TRANS_TABLES/STRICT_ALL_TABLES/TRADITIONAL) enforced in check-env.php,
+#      Test-QaDbRequirementsValues, Start-QaMariaDb INI, docs/QA.md & docs/WINDOWS.md
+#   4. Tester::restoreCleanSnapshot() calls clearstatcache(true) + realpath() opcache_invalidate()
+#      (verified via real PHP 8.4 CLI OPcache subprocess)
+#   5. docs/QA.md:181 reflects verify-repro.ps1 isolated cleanHeadDir without poisoning build/EspoCRM-<ver>
+# ---------------------------------------------------------------------------
+try {
+    $t41Dir = Join-Path $defaults.TmpRoot ("qa-harness-t41-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t41Dir -Force | Out-Null
+    try {
+        # 1. Save-QaFailureArtifacts runtime check (no stale build\test leak, no ...\data\logs leaf collision, opt-in works)
+        $fakeRepo41 = Join-Path $t41Dir 'repo'
+        $artRoot41 = Join-Path $t41Dir 'artifacts'
+        $staleDir41 = Join-Path $fakeRepo41 'build\test\data\logs'
+        $w1Logs41 = Join-Path $fakeRepo41 'build\test-3307-p100-w1\data\logs'
+        $w2Logs41 = Join-Path $fakeRepo41 'build\test-3307-p100-w2\data\logs'
+        New-Item -ItemType Directory -Path $staleDir41, $w1Logs41, $w2Logs41, $artRoot41 -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $staleDir41 'stale.log'), 'STALE_LOG', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $w1Logs41 'espo.log'), 'W1_REAL_ERR', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $w2Logs41 'espo.log'), 'W2_REAL_ERR', [System.Text.UTF8Encoding]::new($false))
+
+        $saveArtCmd41 = Get-Command -Name 'Save-QaFailureArtifacts' -ErrorAction Stop
+        $hasLegacySwitch41 = $saveArtCmd41.Parameters.ContainsKey('IncludeLegacyBuildTestLogs')
+
+        $artDirDefault41 = Save-QaFailureArtifacts `
+            -RepoRoot $fakeRepo41 `
+            -RunId 'default-run' `
+            -ArtifactsRoot $artRoot41 `
+            -ExtraLogDirs @($w1Logs41, $w2Logs41)
+
+        $staleLeaked41 = Test-Path -LiteralPath (Join-Path $artDirDefault41 'espo-test-logs\stale.log')
+        $w1Snap41 = Join-Path $artDirDefault41 'failed-logs-test-3307-p100-w1\espo.log'
+        $w2Snap41 = Join-Path $artDirDefault41 'failed-logs-test-3307-p100-w2\espo.log'
+        $w1Preserved41 = (Test-Path -LiteralPath $w1Snap41) -and ((Get-Content -LiteralPath $w1Snap41 -Raw) -eq 'W1_REAL_ERR')
+        $w2Preserved41 = (Test-Path -LiteralPath $w2Snap41) -and ((Get-Content -LiteralPath $w2Snap41 -Raw) -eq 'W2_REAL_ERR')
+
+        $optInLegacyOk41 = $false
+        if ($hasLegacySwitch41) {
+            $artDirLegacy41 = Save-QaFailureArtifacts `
+                -RepoRoot $fakeRepo41 `
+                -RunId 'legacy-run' `
+                -ArtifactsRoot $artRoot41 `
+                -IncludeLegacyBuildTestLogs
+            $optInLegacyOk41 = Test-Path -LiteralPath (Join-Path $artDirLegacy41 'espo-test-logs\stale.log')
+        }
+
+        $vrSrc41 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
+        $vrAst41 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'verify-repro.ps1')
+        $vrArtCalls41 = @($vrAst41.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Save-QaFailureArtifacts' }, $true))
+        $vrGenCalls41 = @($vrAst41.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.Extent.Text -match 'generate-report\.ps1' }, $true))
+        $vrOrderBeforeReport41 = ($vrArtCalls41.Count -ge 1) -and ($vrGenCalls41.Count -ge 1) -and ($vrArtCalls41[0].Extent.StartOffset -lt $vrGenCalls41[0].Extent.StartOffset)
+        $vrPassesArtifactDir41 = ($vrSrc41 -match 'ArtifactDir\s*=') -and ($vrSrc41 -match 'failed-logs-')
+
+        $vcAst41 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1')
+        $vcSrc41 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
+        $vcCallsSaveArt41 = @($vcAst41.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Save-QaFailureArtifacts' }, $true)).Count -ge 1
+        $vcParFn41 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'verify-change.ps1') -FunctionName 'Invoke-VcIntegrationParallel'
+        $vcSingleW1Snap41 = ($null -ne $vcParFn41) -and ($vcParFn41.Extent.Text -match 'singleFailedLogDirs') -and ($vcParFn41.Extent.Text -match 'failed-logs-\$safeSingleName')
+        $vcAllSingleSnaps41 = ($vcSrc41 -match 'snapshotVcBuildTestLogs\s+"new-integ-\$label"') `
+            -and ($vcSrc41 -match "snapshotVcBuildTestLogs\s+'repro-target'") `
+            -and ($vcSrc41 -match "snapshotVcBuildTestLogs\s+'repro-base'") `
+            -and ($vcSrc41 -match 'snapshotVcBuildTestLogs\s+"base-integ-\$lbl"')
+        $vcSnapshotsLogs41 = $vcSingleW1Snap41 -and $vcAllSingleSnaps41 -and ($vcSrc41 -match 'failed-logs-')
+
+        $f1ArtifactsOk41 = $hasLegacySwitch41 -and (-not $staleLeaked41) -and $w1Preserved41 -and $w2Preserved41 -and $optInLegacyOk41 `
+            -and $vrOrderBeforeReport41 -and $vrPassesArtifactDir41 -and $vcCallsSaveArt41 -and $vcSnapshotsLogs41
+
+        # 2. BUG-51 narrow catches (zero bare catch (Throwable in V1-V5 probes; only P0 control may catch Throwable)
+        $vlbPath41 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $bug51ProbePhp41 = @'
+$src = file_get_contents($argv[1]);
+$start = strpos($src, 'function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(');
+$end = strpos($src, 'function runBug52DataPrivacyErasorCompositeFieldEditAclBypass(');
+if ($start === false || $end === false || $end <= $start) { echo json_encode(['ok' => false, 'reason' => 'bounds']); exit(0); }
+$fnSrc = "<?php\n" . substr($src, $start, $end - $start);
+$tokens = token_get_all($fnSrc);
+$clean = '';
+foreach ($tokens as $t) {
+    if (is_array($t)) {
+        if ($t[0] === T_COMMENT || $t[0] === T_DOC_COMMENT) { continue; }
+        $clean .= $t[1];
+    } else {
+        $clean .= $t;
+    }
+}
+$catchThrowableCount = preg_match_all('/catch\s*\(\s*\\\\?Throwable\b/', $clean);
+$hasPdo22001 = str_contains($clean, 'PDOException') && (str_contains($clean, '22001') || str_contains($clean, '1406'));
+$hasNarrowUploadCatch = (bool) preg_match('/catch\s*\(\s*EspoError\s*\|\s*Forbidden\b/', $clean);
+$hasNarrowCopyCatch = (bool) preg_match('/catch\s*\(\s*Forbidden\s*\|\s*EspoErrorSilent\s*\|\s*BadRequest/', $clean);
+echo json_encode([
+    'ok' => ($catchThrowableCount === 1 && $hasPdo22001 && $hasNarrowUploadCatch && $hasNarrowCopyCatch),
+    'catchThrowableCount' => $catchThrowableCount,
+    'hasPdo22001' => $hasPdo22001,
+    'hasNarrowUploadCatch' => $hasNarrowUploadCatch,
+    'hasNarrowCopyCatch' => $hasNarrowCopyCatch,
+]);
+'@
+        $prevNative41 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $b51Raw41 = (@(& $toolchain.PhpBin -r $bug51ProbePhp41 -- $vlbPath41 2>&1) -join "`n").Trim()
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative41
+        }
+        $b51Obj41 = $b51Raw41.Substring($b51Raw41.IndexOf('{')) | ConvertFrom-Json
+        $f2Bug51Ok41 = [bool]$b51Obj41.ok
+
+        # 3. Strict sql_mode enforced in check-env.php, Test-QaDbRequirementsValues, Start-QaMariaDb INI, docs
+        $checkEnvPhp41 = Join-Path $PSScriptRoot 'check-env.php'
+        $sqlModePhp41 = @'
+require $argv[1];
+$mk = static function (string $mode): array {
+    return evaluateLiveDbRequirements([
+        'ver' => '11.4.14-MariaDB',
+        'tz' => '+00:00',
+        'global_tz' => '+00:00',
+        'sys_tz' => 'UTC',
+        'tz_diff' => '00:00:00',
+        'tz_offset_sec' => 0,
+        'cs' => 'utf8mb4',
+        'col' => 'utf8mb4_unicode_ci',
+        'max_packet' => 67108864,
+        'innoDbSupport' => 'DEFAULT',
+        'sql_mode' => $mode,
+        'grants' => ["GRANT ALL PRIVILEGES ON *.* TO 'root'@'localhost' WITH GRANT OPTION"],
+    ], 'D:\\learn-data\\tools\\mariadb\\bin');
+};
+$getSt = static function (array $res, string $name = 'Live Database SQL Mode'): string {
+    foreach ($res['checks'] as $c) {
+        if ($c['name'] === $name) { return (string) $c['status']; }
+    }
+    return 'MISSING';
+};
+$goodProbe = $mk('STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION');
+$cases = [
+    'probeVerPass'    => $getSt($goodProbe, 'Live Database Version') === 'PASS',
+    'probeCsPass'     => $getSt($goodProbe, 'Live Database Charset') === 'PASS',
+    'emptyFail'       => $getSt($mk('')) === 'FAIL',
+    'nonStrictFail'   => $getSt($mk('NO_ENGINE_SUBSTITUTION')) === 'FAIL',
+    'strictTransPass' => $getSt($goodProbe) === 'PASS',
+    'strictAllPass'   => $getSt($mk('STRICT_ALL_TABLES')) === 'PASS',
+    'tradPass'        => $getSt($mk('TRADITIONAL')) === 'PASS',
+    'tradAnsiFail'    => $getSt($mk('TRADITIONAL,ANSI_QUOTES')) === 'FAIL',
+];
+echo json_encode(['allOk' => !in_array(false, $cases, true), 'cases' => $cases]);
+'@
+        $prevNative41b = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $sqlRaw41 = (@(& $toolchain.PhpBin -r $sqlModePhp41 -- $checkEnvPhp41 2>&1) -join "`n").Trim()
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative41b
+        }
+        $sqlObj41 = $sqlRaw41.Substring($sqlRaw41.IndexOf('{')) | ConvertFrom-Json
+        $psEmptyModeFail41 = -not (Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode '').Ok
+        $psNonStrictFail41 = -not (Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'NO_ENGINE_SUBSTITUTION').Ok
+        $psStrictAllPass41 = (Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'STRICT_ALL_TABLES').Ok
+        $psTradPass41 = (Test-QaDbRequirementsValues -VersionRaw '11.4.14-MariaDB' -SessionTimeZone '+00:00' -OffsetSeconds 0 -CharacterSetServer 'utf8mb4' -MaxAllowedPacket 67108864 -InnoDbSupport 'DEFAULT' -SqlMode 'TRADITIONAL').Ok
+        $startDbAst41 = Get-AstFunctionDefinition -ScriptPath (Join-Path $PSScriptRoot 'common.ps1') -FunctionName 'Start-QaMariaDb'
+        $startDbPinsSqlMode41 = ($null -ne $startDbAst41) -and ($startDbAst41.Extent.Text -match 'sql-mode=STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION')
+        $qaDoc41 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc41 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docsStrictMode41 = ($qaDoc41 -match 'STRICT_TRANS_TABLES') -and ($winDoc41 -match 'STRICT_TRANS_TABLES')
+        $f3SqlModeOk41 = [bool]$sqlObj41.allOk -and $psEmptyModeFail41 -and $psNonStrictFail41 -and $psStrictAllPass41 -and $psTradPass41 -and $startDbPinsSqlMode41 -and $docsStrictMode41
+
+        # 4. Tester::restoreCleanSnapshot() clearstatcache(true) + realpath() opcache_invalidate() (real PHP 8.4 CLI OPcache)
+        $testerPath41 = Join-Path $repoRoot 'tests\integration\Core\Tester.php'
+        $testerSrc41 = Get-Content -LiteralPath $testerPath41 -Raw -Encoding UTF8
+        $testerStaticOk41 = ($testerSrc41 -match 'function restoreCleanSnapshot[\s\S]{0,1600}clearstatcache\s*\(\s*true\s*\)') `
+            -and ($testerSrc41 -match 'function restoreCleanSnapshot[\s\S]{0,1600}realpath\s*\(\s*\$targetPath\s*\)')
+        $opWorkDir41 = Join-Path $t41Dir 'opcache-tester'
+        New-Item -ItemType Directory -Path (Join-Path $opWorkDir41 'sub\data'), (Join-Path $opWorkDir41 'sub\custom\Espo\Custom'), (Join-Path $opWorkDir41 'sub\client\custom') -Force | Out-Null
+        $opProbeScript41 = Join-Path $t41Dir 'probe-tester-opcache.php'
+        $opProbeCode41 = @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$workDir = $argv[2];
+require $repoRoot . '/vendor/autoload.php';
+require $repoRoot . '/tests/integration/Core/Tester.php';
+chdir($workDir);
+file_put_contents('sub/data/config.php', "<?php return ['v' => 'mutated'];\n");
+$before = include 'sub/data/config.php';
+$cachedBefore = function_exists('opcache_is_script_cached') && opcache_is_script_cached('sub/data/config.php');
+
+$rc = new ReflectionClass(\tests\integration\Core\Tester::class);
+$tester = $rc->newInstanceWithoutConstructor();
+$prop = $rc->getProperty('installPath');
+$prop->setValue($tester, 'sub');
+$meth = $rc->getMethod('restoreCleanSnapshot');
+$fm = new \Espo\Core\Utils\File\Manager();
+$ok = $meth->invoke($tester, $fm, ['data/config.php' => "<?php return ['v' => 'restored'];\n"]);
+$after = include 'sub/data/config.php';
+echo json_encode([
+    'opcacheLoaded' => extension_loaded('Zend OPcache'),
+    'cachedBefore'  => $cachedBefore,
+    'before'        => $before['v'] ?? null,
+    'restoreOk'     => $ok,
+    'after'         => $after['v'] ?? null,
+]);
+'@
+        [System.IO.File]::WriteAllText($opProbeScript41, $opProbeCode41, [System.Text.UTF8Encoding]::new($false))
+        $prevNative41c = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $hasOpcache41 = ((@(& $toolchain.PhpBin -r "echo extension_loaded('Zend OPcache') ? '1' : '0';" 2>&1) -join '').Trim() -eq '1')
+            $opArgs41 = [System.Collections.Generic.List[string]]::new()
+            if (-not $hasOpcache41) { $opArgs41.Add('-d'); $opArgs41.Add('zend_extension=opcache') }
+            $opArgs41.Add('-d'); $opArgs41.Add('opcache.enable=1')
+            $opArgs41.Add('-d'); $opArgs41.Add('opcache.enable_cli=1')
+            $opArgs41.Add('-d'); $opArgs41.Add('opcache.restrict_api=')
+            $opArgs41.Add('-d'); $opArgs41.Add('opcache.file_update_protection=0')
+            $opArgs41.Add('-d'); $opArgs41.Add('opcache.validate_timestamps=0')
+            $opArgs41.Add($opProbeScript41)
+            $opArgs41.Add($repoRoot)
+            $opArgs41.Add($opWorkDir41)
+            $opRaw41 = (@(& $toolchain.PhpBin @opArgs41 2>&1) -join "`n").Trim()
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative41c
+        }
+        $opObj41 = $opRaw41.Substring($opRaw41.IndexOf('{')) | ConvertFrom-Json
+        $f4TesterOpcacheOk41 = $testerStaticOk41 -and [bool]$opObj41.opcacheLoaded -and [bool]$opObj41.cachedBefore `
+            -and ($opObj41.before -eq 'mutated') -and [bool]$opObj41.restoreOk -and ($opObj41.after -eq 'restored')
+
+        # 5. docs/QA.md:181 reflects isolated cleanHeadDir without poisoning build/EspoCRM-<version>
+        $f5DocsSyncOk41 = ($qaDoc41 -notmatch '将 `build/EspoCRM-<version>` 清洗回干净 `HEAD`') `
+            -and ($qaDoc41 -match 'espocrm-qa-cleanhead-')
+
+        $ok41 = $f1ArtifactsOk41 -and $f2Bug51Ok41 -and $f3SqlModeOk41 -and $f4TesterOpcacheOk41 -and $f5DocsSyncOk41
+        Add-HarnessTestResult `
+            -Id 'T41-AUDIT-1658' `
+            -Name 'AUDIT-1658 #1-#5: failure log isolation/order, BUG-51 narrow catches, strict sql_mode, Tester OPcache invalidation & QA.md cleanHead sync' `
+            -Passed $ok41 `
+            -Detail "f1Art=$f1ArtifactsOk41(legSw=$hasLegacySwitch41,noStale=$(-not $staleLeaked41),w1=$w1Preserved41,w2=$w2Preserved41,optIn=$optInLegacyOk41,vrOrd=$vrOrderBeforeReport41,vrArt=$vrPassesArtifactDir41,vcArt=$vcCallsSaveArt41,vcSnap=$vcSnapshotsLogs41), f2Bug51=$f2Bug51Ok41(catchTh=$($b51Obj41.catchThrowableCount),pdo=$($b51Obj41.hasPdo22001),up=$($b51Obj41.hasNarrowUploadCatch),cp=$($b51Obj41.hasNarrowCopyCatch)), f3Sql=$f3SqlModeOk41(php=$($sqlObj41.allOk),psEmpty=$psEmptyModeFail41,psNonStr=$psNonStrictFail41,psAll=$psStrictAllPass41,psTrad=$psTradPass41,ini=$startDbPinsSqlMode41,docs=$docsStrictMode41), f4Opcache=$f4TesterOpcacheOk41(static=$testerStaticOk41,loaded=$($opObj41.opcacheLoaded),cached=$($opObj41.cachedBefore),after=$($opObj41.after)), f5Doc=$f5DocsSyncOk41"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t41Dir) {
+            Remove-QaDirectorySafe -Path $t41Dir
+        }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T41-AUDIT-1658' -Name 'AUDIT-1658 #1-#5 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -479,10 +479,32 @@ foreach ($k in $envKeysToSave) {
 $mariaDbHandle = $null
 $dbReady = $false
 $verified = $false
+$artifactsSaved = $false
+$savedArtifactDir = ''
 $headBackedUp = $false
 $phpVersion = 'n/a'
 $mariaDbVersion = 'n/a'
 $fixedJunitFiles = [System.Collections.Generic.List[string]]::new()
+$reproSnapshotLogDirs = [System.Collections.Generic.List[string]]::new()
+
+$snapshotReproLogs = {
+    param([string]$Tag)
+    $srcLogs = Join-Path $buildTestDir 'data\logs'
+    if (-not (Test-Path -LiteralPath $srcLogs -PathType Container)) {
+        return ''
+    }
+    $logFiles = @(Get-ChildItem -LiteralPath $srcLogs -File -ErrorAction SilentlyContinue)
+    if ($logFiles.Count -eq 0) {
+        return ''
+    }
+    $safeTag = $Tag -replace '[^A-Za-z0-9._-]', '_'
+    $dstDir = Join-Path $runDir "failed-logs-$safeTag"
+    New-Item -ItemType Directory -Path $dstDir -Force | Out-Null
+    foreach ($lf in $logFiles) {
+        Copy-Item -LiteralPath $lf.FullName -Destination (Join-Path $dstDir $lf.Name) -Force -ErrorAction SilentlyContinue
+    }
+    return $dstDir
+}
 $allJunitFiles = [System.Collections.Generic.List[string]]::new()
 $reproBootstrapPath = Join-Path $PSScriptRoot 'repro-bootstrap.php'
 
@@ -699,6 +721,7 @@ try {
         if (Test-Path -LiteralPath $unfixedJunit -PathType Leaf) {
             $allJunitFiles.Add($unfixedJunit)
         }
+        $unfixedLogSnapDir = & $snapshotReproLogs "unfixed-$shortSha"
 
         if (Test-Path -LiteralPath $liveBuildDir) {
             Remove-QaDirectorySafe -Path $liveBuildDir
@@ -772,6 +795,9 @@ try {
             'UNEXPECTED RESULT'
         }
         Write-Host "Unfixed (${shortSha}~1): exit=$($unfixedRun.ExitCode), total=$($unfixedRun.Parsed.Total), failed=$($unfixedRun.Parsed.Failed), errors=$($unfixedRun.Parsed.Errors), skipped=$($unfixedRun.Parsed.Skipped) -> $unfixedLabel" -ForegroundColor $(if ($unfixedFailed) { 'Green' } else { 'Red' })
+        if (-not $unfixedFailed -and -not [string]::IsNullOrWhiteSpace($unfixedLogSnapDir)) {
+            $reproSnapshotLogDirs.Add($unfixedLogSnapDir)
+        }
 
         # Phase B: Run against clean HEAD package $RepeatFixed consecutive times
         for ($i = 1; $i -le $RepeatFixed; $i++) {
@@ -780,6 +806,13 @@ try {
             if (Test-Path -LiteralPath $fJunit -PathType Leaf) {
                 $fixedJunitFiles.Add($fJunit)
                 $allJunitFiles.Add($fJunit)
+            }
+            $fRunCleanPass = ($fRun.ExitCode -eq 0 -and $fRun.Parsed.Failed -eq 0 -and $fRun.Parsed.Errors -eq 0 -and $fRun.Parsed.Skipped -eq 0 -and $fRun.Parsed.Passed -gt 0 -and -not $fRun.Parsed.ParseError)
+            if (-not $fRunCleanPass) {
+                $fSnap = & $snapshotReproLogs "fixed-run$i"
+                if (-not [string]::IsNullOrWhiteSpace($fSnap)) {
+                    $reproSnapshotLogDirs.Add($fSnap)
+                }
             }
             $lastFixedExcerpt = $fRun.OutputExcerpt
             $fixedRuns.Add([PSCustomObject]@{
@@ -892,6 +925,31 @@ try {
     [System.IO.File]::WriteAllText($OutputJson, ($proofObj | ConvertTo-Json -Depth 8), [System.Text.UTF8Encoding]::new($false))
     Write-Host "Proof JSON written: $OutputJson" -ForegroundColor Cyan
 
+    if (-not $verified) {
+        try {
+            $dumpList = if ($dbReady) { @($TestDbName) } else { @() }
+            $savedArtifactDir = Save-QaFailureArtifacts `
+                -RepoRoot $repoRoot `
+                -RunId "repro-$shortSha-$runId" `
+                -JunitFiles @($allJunitFiles) `
+                -ConsoleLogPath $consoleLogPath `
+                -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
+                -ExtraLogDirs (@($reproSnapshotLogDirs) + @((Join-Path $buildTestDir 'data\logs'))) `
+                -Toolchain $toolchain `
+                -DbHost $DbHost `
+                -DbPort $DbPort `
+                -DbUser $DbUser `
+                -DbPassword $DbPassword `
+                -DumpDatabases $dumpList `
+                -Metadata @{ fixCommit = $fullSha; testPath = $TestPath; filter = $Filter }
+            $artifactsSaved = $true
+            Write-Host "Failure artifacts saved: $savedArtifactDir" -ForegroundColor Yellow
+        }
+        catch {
+            # Best effort artifact capture.
+        }
+    }
+
     if (-not [string]::IsNullOrWhiteSpace($ReportPath)) {
         $allowErrFlags = if ($AllowUnfixedError) {
             " -AllowUnfixedError -ExpectedErrorPattern '$($ExpectedErrorPattern -replace "'", "''")'"
@@ -907,6 +965,9 @@ try {
             PhpVersion     = $phpVersion
             MariaDbVersion = $mariaDbVersion
         }
+        if (-not [string]::IsNullOrWhiteSpace($savedArtifactDir)) {
+            $reportParams.ArtifactDir = $savedArtifactDir
+        }
         if (-not $verified) {
             $reportParams.OverallStatusOverride = 'FAIL'
         }
@@ -917,7 +978,7 @@ try {
     Write-Host ("Commit-Gate Proof Verdict for $shortSha : " + $(if ($verified) { "VERIFIED (Unfixed FAILED, Fixed ${RepeatFixed}x PASS deterministic)" } else { 'FAILED' })) -ForegroundColor $(if ($verified) { 'Green' } else { 'Red' })
 }
 finally {
-    if (-not $verified) {
+    if (-not $verified -and -not $artifactsSaved) {
         try {
             $dumpList = if ($dbReady) { @($TestDbName) } else { @() }
             $art = Save-QaFailureArtifacts `
@@ -926,7 +987,7 @@ finally {
                 -JunitFiles @($allJunitFiles) `
                 -ConsoleLogPath $consoleLogPath `
                 -MariaDbErrorLog $(if ($mariaDbHandle) { $mariaDbHandle.ErrorLog } else { '' }) `
-                -ExtraLogDirs @((Join-Path $buildTestDir 'data\logs')) `
+                -ExtraLogDirs (@($reproSnapshotLogDirs) + @((Join-Path $buildTestDir 'data\logs'))) `
                 -Toolchain $toolchain `
                 -DbHost $DbHost `
                 -DbPort $DbPort `

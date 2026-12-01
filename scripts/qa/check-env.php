@@ -286,7 +286,8 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
         }
     }
     $badSqlModes = array_values(array_intersect(['ANSI_QUOTES', 'NO_BACKSLASH_ESCAPES'], $sqlModeTokens));
-    $sqlModeOk = count($badSqlModes) === 0;
+    $hasStrictSqlMode = count(array_intersect(['STRICT_TRANS_TABLES', 'STRICT_ALL_TABLES', 'TRADITIONAL'], $sqlModeTokens)) > 0;
+    $sqlModeOk = count($badSqlModes) === 0 && $hasStrictSqlMode;
 
     $grantLines = [];
     if (array_key_exists('grants', $probe) && is_array($probe['grants'])) {
@@ -413,10 +414,17 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
             'category' => 'database',
             'status' => $sqlModeOk ? 'PASS' : 'FAIL',
             'value' => $sqlModeRaw !== '' ? $sqlModeRaw : '(empty)',
-            'required' => 'No ANSI_QUOTES or NO_BACKSLASH_ESCAPES',
+            'required' => 'Strict mode (STRICT_TRANS_TABLES, STRICT_ALL_TABLES, or TRADITIONAL) and no ANSI_QUOTES or NO_BACKSLASH_ESCAPES',
             'remediation' => $sqlModeOk
                 ? ''
-                : 'Remove ' . implode(', ', $badSqlModes) . ' from MariaDB/MySQL sql_mode (incompatible with EspoCRM SQL quoting/escaping), or omit -UseExistingDb.',
+                : implode('; ', array_filter([
+                    count($badSqlModes) > 0
+                        ? 'Remove ' . implode(', ', $badSqlModes) . ' from MariaDB/MySQL sql_mode (incompatible with EspoCRM SQL quoting/escaping)'
+                        : '',
+                    !$hasStrictSqlMode
+                        ? 'Enable STRICT_TRANS_TABLES (or STRICT_ALL_TABLES / TRADITIONAL) in MariaDB/MySQL sql_mode so VARCHAR/NOT NULL/range checks fail instead of silently truncating'
+                        : '',
+                ])) . ', or omit -UseExistingDb.',
         ],
         [
             'name' => 'Live Database CREATE/DROP Privileges',
