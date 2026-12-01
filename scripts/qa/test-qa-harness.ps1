@@ -6878,12 +6878,18 @@ echo json_encode(['exists' => true, 'cases' => $cases, 'allOk' => !in_array(fals
     }
     $impactOk40 = ($impactMiss40.Count -eq 0)
 
-    # Check docs/WINDOWS.md & docs/QA.md f897dbf6d9 + AUDIT-R7/R11 parity
+    # Check docs/WINDOWS.md & docs/QA.md f897dbf6d9 + 2bdf763099 + AUDIT-R7/R11 parity
     $winDoc40 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
     $qaDoc40 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
     $docsF897Ok40 = ($winDoc40 -match 'Hooks\\Common\\InlineAttachment') `
         -and ($winDoc40 -match 'KnowledgeBaseArticle\.isHtml') `
         -and ($winDoc40 -match 'get_object_vars') `
+        -and ($winDoc40 -match 'clearstatcache\(true\)') `
+        -and ($winDoc40 -match 'set_include_path\(dirname\(__FILE__\)\)') `
+        -and ($winDoc40 -match 'opcache\.file_update_protection') `
+        -and ($winDoc40 -match 'ctype_alpha') `
+        -and ($winDoc40 -match 'pcre\.backtrack_limit') `
+        -and ($winDoc40 -match '\\Dom\\HTMLDocument') `
         -and ($qaDoc40 -match 'Assert-QaEnvironmentPreflight') `
         -and ($qaDoc40 -match 'Get-QaPhpServerArgs') `
         -and ($qaDoc40 -match 'max_execution_time')
@@ -6891,7 +6897,7 @@ echo json_encode(['exists' => true, 'cases' => $cases, 'allOk' => !in_array(fals
     $ok40 = $preflightWiredOk40 -and $phpServerIniOk40 -and $timeoutIniOk40 -and $impactOk40 -and $docsF897Ok40
     Add-HarnessTestResult `
         -Id 'T40-AUDIT-R7-R11-IMPACT' `
-        -Name 'AUDIT-R7/R11, f897dbf6d9 docs parity & latest-core Resolve-VcImpactMapping coverage' `
+        -Name 'AUDIT-R7/R11, f897dbf6d9/2bdf763099 docs parity & latest-core Resolve-VcImpactMapping coverage' `
         -Passed $ok40 `
         -Detail "preflight=$preflightWiredOk40(fn=$hasPreflightFn40,miss=[$($preflightMissing40 -join ',')]), phpSrv=$phpServerIniOk40(rt=$srvArgsRtOk40,wired=$srvArgsWiredOk40), timeoutIni=$timeoutIniOk40(exists=$($t40EvalObj.exists),execCli=$hasExecCli40,inputCli=$hasInputCli40), impact=$impactOk40(missCount=$($impactMiss40.Count)), docs=$docsF897Ok40"
 }
