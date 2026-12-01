@@ -37,6 +37,7 @@ use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\EntityFactory;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Relation\RDBRelations;
 use Espo\ORM\Relation\Relations;
 use Espo\ORM\Relation\RelationsMap;
 use Espo\ORM\Repository\Deprecation\RDBRepositoryDeprecationTrait;
@@ -54,6 +55,7 @@ use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Mapper\BaseMapper;
 use Espo\ORM\Type\RelationType;
 use RuntimeException;
+use WeakReference;
 
 /**
  * A relation database repository.
@@ -146,12 +148,6 @@ class RDBRepository implements Repository
             $options[SaveContext::NAME] = new SaveContext();
         }
 
-        $context = $options[SaveContext::NAME];
-
-        if ($context instanceof SaveContext) {
-            $context->setIsNew($entity->isNew());
-        }
-
         if ($this->transactionalSave) {
             $this->entityManager->getTransactionManager()->run(function () use ($entity, $options) {
                 $this->saveInternal($entity, $options);
@@ -171,55 +167,105 @@ class RDBRepository implements Repository
     {
         $this->processCheckEntity($entity);
 
+        $context = $options[SaveContext::NAME] ?? null;
+        $transactionManager = $this->entityManager->getTransactionManager();
+
+        if ($transactionManager->isStarted()) {
+            $entityRef = $entity instanceof BaseEntity ? WeakReference::create($entity) : null;
+            $entityState = $entity instanceof BaseEntity ? $entity->captureSaveState() : null;
+            $relations = $this->relationsMap?->get($entity);
+            $relationsRef = $relations instanceof RDBRelations ? WeakReference::create($relations) : null;
+            $relationsSetData = $relations instanceof RDBRelations ? $relations->captureSetData() : null;
+            $contextRef = $context instanceof SaveContext ? WeakReference::create($context) : null;
+            $contextState = $context instanceof SaveContext ? $context->captureState() : null;
+
+            $transactionManager->addAfterRollbackCallback(
+                static function () use (
+                    $entityRef,
+                    $entityState,
+                    $relationsRef,
+                    $relationsSetData,
+                    $contextRef,
+                    $contextState,
+                ): void {
+                    $restoredEntity = $entityRef?->get();
+
+                    if ($restoredEntity !== null && $entityState !== null) {
+                        $restoredEntity->restoreSaveState($entityState);
+                    }
+
+                    $restoredRelations = $relationsRef?->get();
+
+                    if ($restoredRelations !== null && $relationsSetData !== null) {
+                        $restoredRelations->restoreSetData($relationsSetData);
+                    }
+
+                    $restoredContext = $contextRef?->get();
+
+                    if ($restoredContext !== null && $contextState !== null) {
+                        $restoredContext->restoreState($contextState);
+                    }
+                }
+            );
+        }
+
+        if ($context instanceof SaveContext) {
+            $context->setIsNew($entity->isNew());
+        }
+
+        $wasBeingSaved = $entity instanceof BaseEntity && $entity->isBeingSaved();
+
         if ($entity instanceof BaseEntity) {
             $entity->setAsBeingSaved();
         }
 
-        if (empty($options['skipBeforeSave']) && empty($options[SaveOption::SKIP_ALL])) {
-            $this->beforeSave($entity, $options);
-        }
+        try {
+            if (empty($options['skipBeforeSave']) && empty($options[SaveOption::SKIP_ALL])) {
+                $this->beforeSave($entity, $options);
+            }
 
-        $isSaved = false;
+            $isSaved = false;
 
-        if ($entity instanceof BaseEntity) {
-            $isSaved = $entity->isSaved();
-        }
+            if ($entity instanceof BaseEntity) {
+                $isSaved = $entity->isSaved();
+            }
 
-        if ($entity->isNew() && !$isSaved) {
-            $this->getMapper()->insert($entity);
-        } else {
-            $this->getMapper()->update($entity);
-        }
+            if ($entity->isNew() && !$isSaved) {
+                $this->getMapper()->insert($entity);
+            } else {
+                $this->getMapper()->update($entity);
+            }
 
-        $this->saveSetRelations($entity);
+            $this->saveSetRelations($entity);
 
-        if ($entity instanceof BaseEntity) {
-            $entity->setAsSaved();
-        }
+            if ($entity instanceof BaseEntity) {
+                $entity->setAsSaved();
+            }
 
-        if (
-            empty($options['skipAfterSave']) &&
-            empty($options[SaveOption::SKIP_ALL])
-        ) {
-            $this->afterSave($entity, $options);
-        }
+            if (
+                empty($options['skipAfterSave']) &&
+                empty($options[SaveOption::SKIP_ALL])
+            ) {
+                $this->afterSave($entity, $options);
+            }
 
-        if ($entity->isNew()) {
-            if (empty($options[SaveOption::KEEP_NEW])) {
-                $entity->setAsNotNew();
+            if ($entity->isNew()) {
+                if (empty($options[SaveOption::KEEP_NEW])) {
+                    $entity->setAsNotNew();
 
+                    $entity->updateFetchedValues();
+                }
+            } else if (empty($options[SaveOption::KEEP_DIRTY])) {
                 $entity->updateFetchedValues();
             }
-        } else if (empty($options[SaveOption::KEEP_DIRTY])) {
-            $entity->updateFetchedValues();
-        }
 
-        if ($entity instanceof BaseEntity) {
-            $entity->setAsNotBeingSaved();
-        }
-
-        if (empty($options[SaveOption::KEEP_RELATIONS])) {
-            $this->relationsMap?->get($entity)?->resetAll();
+            if (empty($options[SaveOption::KEEP_RELATIONS])) {
+                $this->relationsMap?->get($entity)?->resetAll();
+            }
+        } finally {
+            if ($entity instanceof BaseEntity && !$wasBeingSaved) {
+                $entity->setAsNotBeingSaved();
+            }
         }
     }
 

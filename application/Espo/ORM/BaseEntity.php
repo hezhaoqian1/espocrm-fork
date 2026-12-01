@@ -44,8 +44,10 @@ use Espo\ORM\Value\ValueAccessorFactory;
 use Espo\ORM\Value\ValueAccessor;
 use stdClass;
 use InvalidArgumentException;
+use ReflectionClass;
 use RuntimeException;
 use Throwable;
+use UnitEnum;
 
 use const JSON_THROW_ON_ERROR;
 
@@ -975,6 +977,114 @@ class BaseEntity implements Entity
     public function setAsNotBeingSaved(): void
     {
         $this->isBeingSaved = false;
+    }
+
+    /**
+     * Capture persistence state for transactional rollback restoration.
+     *
+     * @internal
+     * @return array{
+     *     isNotNew: bool,
+     *     isSaved: bool,
+     *     isFetched: bool,
+     *     isPartiallyLoaded: bool,
+     *     id: ?string,
+     *     valuesContainer: array<string, mixed>,
+     *     fetchedValuesContainer: array<string, mixed>,
+     *     writtenMap: array<string, bool>,
+     *     clearedMap: array<string, true>,
+     * }
+     */
+    public function captureSaveState(): array
+    {
+        return [
+            'isNotNew' => $this->isNotNew,
+            'isSaved' => $this->isSaved,
+            'isFetched' => $this->isFetched,
+            'isPartiallyLoaded' => $this->isPartiallyLoaded,
+            'id' => $this->id,
+            'valuesContainer' => $this->cloneStateContainer($this->valuesContainer),
+            'fetchedValuesContainer' => $this->cloneStateContainer($this->fetchedValuesContainer),
+            'writtenMap' => $this->writtenMap,
+            'clearedMap' => $this->clearedMap,
+        ];
+    }
+
+    /**
+     * Restore persistence state captured before a rolled-back save.
+     *
+     * @internal
+     * @param array{
+     *     isNotNew: bool,
+     *     isSaved: bool,
+     *     isFetched: bool,
+     *     isPartiallyLoaded: bool,
+     *     id: ?string,
+     *     valuesContainer: array<string, mixed>,
+     *     fetchedValuesContainer: array<string, mixed>,
+     *     writtenMap: array<string, bool>,
+     *     clearedMap: array<string, true>,
+     * } $state
+     */
+    public function restoreSaveState(array $state): void
+    {
+        $this->isNotNew = $state['isNotNew'];
+        $this->isSaved = $state['isSaved'];
+        $this->isFetched = $state['isFetched'];
+        $this->isPartiallyLoaded = $state['isPartiallyLoaded'];
+        $this->id = $state['id'];
+        $this->valuesContainer = $this->cloneStateContainer($state['valuesContainer']);
+        $this->fetchedValuesContainer = $this->cloneStateContainer($state['fetchedValuesContainer']);
+        $this->writtenMap = $state['writtenMap'];
+        $this->clearedMap = $state['clearedMap'];
+    }
+
+    /**
+     * @param array<string, mixed> $container
+     * @return array<string, mixed>
+     */
+    private function cloneStateContainer(array $container): array
+    {
+        $copy = [];
+
+        foreach ($container as $key => $value) {
+            $copy[$key] = $this->cloneStateValue($value);
+        }
+
+        return $copy;
+    }
+
+    private function cloneStateValue(mixed $value): mixed
+    {
+        if ($value instanceof stdClass) {
+            $copy = (object) [];
+
+            foreach (get_object_vars($value) as $key => $item) {
+                $copy->$key = $this->cloneStateValue($item);
+            }
+
+            return $copy;
+        }
+
+        if (is_array($value)) {
+            $copy = [];
+
+            foreach ($value as $key => $item) {
+                $copy[$key] = $this->cloneStateValue($item);
+            }
+
+            return $copy;
+        }
+
+        if ($value instanceof UnitEnum) {
+            return $value;
+        }
+
+        if (is_object($value)) {
+            return (new ReflectionClass($value))->isCloneable() ? clone $value : $value;
+        }
+
+        return $value;
     }
 
     /**
