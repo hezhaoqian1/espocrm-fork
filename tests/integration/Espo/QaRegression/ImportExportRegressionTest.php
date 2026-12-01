@@ -50,6 +50,7 @@ use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Select\Where\Item\Type as WhereType;
 use Espo\Core\Session\Session;
 use Espo\Core\Utils\Json;
+use Espo\Core\Utils\Log;
 use Espo\Entities\Attachment;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\Export as ExportEntity;
@@ -77,8 +78,12 @@ use Espo\Tools\OAuthServer\Entities\ClientSecret as OAuthClientSecret;
 use Espo\Tools\OAuthServer\EntryPoints\Authorize as OAuthAuthorize;
 use Espo\Tools\OAuthServer\EntryPoints\AuthorizeComplete as OAuthAuthorizeComplete;
 use Espo\Tools\OAuthServer\EntryPoints\Token as OAuthToken;
+use Monolog\Handler\AbstractProcessingHandler;
+use Monolog\Level;
+use Monolog\LogRecord;
 use RuntimeException;
 use stdClass;
+use Throwable;
 use TypeError;
 use tests\integration\Core\BaseTestCase;
 
@@ -1626,6 +1631,24 @@ class ImportExportRegressionTest extends BaseTestCase
         $crashErrorPattern = '/(?:TypeError|ArgumentCountError|Undefined|Call to|SQLSTATE|PDOException|Fatal|ParseError|must be of type|Too few arguments|Cannot access|Cannot instantiate|Class .* not found|Division by zero)/i';
 
         $narrowJobFailedClosed = false;
+        $logCaptureHandler = new class () extends AbstractProcessingHandler {
+            public ?Throwable $captured = null;
+            public bool $active = true;
+
+            public function __construct()
+            {
+                parent::__construct(Level::Debug, true);
+            }
+
+            protected function write(LogRecord $record): void
+            {
+                if ($this->active && ($record->context['exception'] ?? null) instanceof Throwable) {
+                    $this->captured = $record->context['exception'];
+                }
+            }
+        };
+        $this->getContainer()->getByClass(Log::class)->pushHandler($logCaptureHandler);
+
         try {
             $this->getInjectableFactory()->create(JobRunner::class)->runThrowingException($narrowJob);
         } catch (RuntimeException $e) {
@@ -1636,13 +1659,26 @@ class ImportExportRegressionTest extends BaseTestCase
                 $narrowErrMsg,
                 'Narrowed OAuth scope export failure must be a genuine ACL/scope denial, not a PHP/DB crash: ' . $narrowErrMsg
             );
-            $isAclDenial = ($e->getPrevious() instanceof Forbidden)
+            // JobRunner::runThrowingException() rethrows `new $exception($exception->getMessage())`, stripping
+            // $previous; inspect the unstripped exception chain captured from Espo\Core\Utils\Log instead.
+            $loggedHasForbidden = false;
+            $cursor = $logCaptureHandler->captured;
+            for ($hop = 0; $cursor !== null && $hop < 6; $hop++) {
+                if ($cursor instanceof Forbidden) {
+                    $loggedHasForbidden = true;
+                    break;
+                }
+                $cursor = $cursor->getPrevious();
+            }
+            $isAclDenial = $loggedHasForbidden
                 || preg_match("/\b(forbidden|no\s+(?:'read'\s+)?access|access\s+denied|not\s+allowed|scope|export\s+permission)\b/i", $narrowErrMsg) === 1;
             $this->assertTrue(
                 $isAclDenial,
                 'Narrowed OAuth scope export RuntimeException must indicate an ACL/scope denial, got: ' . $narrowErrMsg
             );
             $narrowJobFailedClosed = true;
+        } finally {
+            $logCaptureHandler->active = false;
         }
 
         $reloadedNarrowJob = $this->getEntityManager()->getRDBRepositoryByClass(JobEntity::class)->getById($narrowJob->getId());

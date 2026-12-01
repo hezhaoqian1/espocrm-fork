@@ -453,6 +453,7 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
  * (`max_execution_time`, `max_input_time`) read via `get_cfg_var()`, since PHP CLI
  * overrides `ini_get('max_execution_time')` to `'0'` and `ini_get('max_input_time')` to `'-1'`.
  *
+ * @param ?array{name: string, category: string, status: string, value: string, required: string, remediation: string} $fallbackExecCheck
  * @return array{name: string, category: string, status: string, value: string, required: string, remediation: string}
  */
 function evaluatePhpWebTimeoutIni(
@@ -461,21 +462,47 @@ function evaluatePhpWebTimeoutIni(
     int $minSeconds,
     string $iniLabel,
     bool $unsetIsWarning = true,
+    ?array $fallbackExecCheck = null,
 ): array {
-    $directive = str_contains($name, 'max_input_time') ? 'max_input_time' : 'max_execution_time';
+    $isInputTime = str_contains($name, 'max_input_time');
+    $directive = $isInputTime ? 'max_input_time' : 'max_execution_time';
+    $requiredLabel = $isInputTime ? "0, -1 (with max_execution_time>={$minSeconds}/0), or >={$minSeconds}" : "0 or >={$minSeconds}";
+
+    $buildInheritedInputResult = static function (string $prefix) use ($name, $minSeconds, $iniLabel, $requiredLabel, $fallbackExecCheck): array {
+        $execOk = is_array($fallbackExecCheck) && ($fallbackExecCheck['status'] ?? '') === 'PASS';
+        $execVal = is_array($fallbackExecCheck) && is_string($fallbackExecCheck['value'] ?? null) && $fallbackExecCheck['value'] !== ''
+            ? $fallbackExecCheck['value']
+            : '30s default';
+
+        return [
+            'name' => $name,
+            'category' => 'php-ini',
+            'status' => $execOk ? 'PASS' : 'WARN',
+            'value' => "{$prefix} (inherits max_execution_time={$execVal})",
+            'required' => $requiredLabel,
+            'remediation' => $execOk
+                ? ''
+                : "Set max_execution_time = {$minSeconds} (or 0 for unlimited) or explicitly set max_input_time = {$minSeconds} (or 0 for unlimited) in {$iniLabel}.",
+        ];
+    };
+
     if ($rawValue === false) {
+        if ($isInputTime) {
+            return $buildInheritedInputResult('(unset in php.ini; -1)');
+        }
+
         $status = $unsetIsWarning ? 'WARN' : 'PASS';
-        $defaultLabel = $unsetIsWarning ? '30s web default' : '-1 (unlimited default)';
+        $defaultLabel = $unsetIsWarning ? '30s web default' : '0 (unlimited default)';
 
         return [
             'name' => $name,
             'category' => 'php-ini',
             'status' => $status,
             'value' => "(unset in php.ini; {$defaultLabel})",
-            'required' => "0, -1, or >={$minSeconds}",
+            'required' => $requiredLabel,
             'remediation' => $status === 'PASS'
                 ? ''
-                : "Set {$directive} = {$minSeconds} (or 0/-1 for unlimited) in {$iniLabel}.",
+                : "Set {$directive} = {$minSeconds} (or 0 for unlimited) in {$iniLabel}.",
         ];
     }
 
@@ -486,23 +513,28 @@ function evaluatePhpWebTimeoutIni(
             'category' => 'php-ini',
             'status' => 'WARN',
             'value' => $trimmed !== '' ? "{$trimmed} (invalid)" : '(empty)',
-            'required' => "0, -1, or >={$minSeconds}",
-            'remediation' => "Set {$directive} = {$minSeconds} (or 0/-1 for unlimited) in {$iniLabel}.",
+            'required' => $requiredLabel,
+            'remediation' => "Set {$directive} = {$minSeconds} (or 0 for unlimited) in {$iniLabel}.",
         ];
     }
 
     $sec = (int) $trimmed;
-    $isUnlimited = ($sec === 0) || ($sec === -1);
-    if ($sec < -1) {
+    if ($isInputTime && $sec === -1) {
+        return $buildInheritedInputResult('-1');
+    }
+
+    if ($sec < 0) {
         return [
             'name' => $name,
             'category' => 'php-ini',
             'status' => 'WARN',
             'value' => "{$trimmed} (invalid)",
-            'required' => "0, -1, or >={$minSeconds}",
-            'remediation' => "Set {$directive} = {$minSeconds} (or 0/-1 for unlimited) in {$iniLabel}.",
+            'required' => $requiredLabel,
+            'remediation' => "Set {$directive} = {$minSeconds} (or 0 for unlimited) in {$iniLabel}.",
         ];
     }
+
+    $isUnlimited = ($sec === 0);
     $ok = $isUnlimited || ($sec >= $minSeconds);
 
     return [
@@ -510,8 +542,8 @@ function evaluatePhpWebTimeoutIni(
         'category' => 'php-ini',
         'status' => $ok ? 'PASS' : 'WARN',
         'value' => $isUnlimited ? "{$trimmed} (unlimited)" : "{$trimmed}s",
-        'required' => "0, -1, or >={$minSeconds}",
-        'remediation' => $ok ? '' : "Set {$directive} = {$minSeconds} (or 0/-1 for unlimited) in {$iniLabel}.",
+        'required' => $requiredLabel,
+        'remediation' => $ok ? '' : "Set {$directive} = {$minSeconds} (or 0 for unlimited) in {$iniLabel}.",
     ];
 }
 
@@ -876,13 +908,14 @@ $checks[] = [
 
 // 6b. php.ini: max_execution_time & max_input_time (read via get_cfg_var() because CLI overrides ini_get)
 $cfgExecTime = get_cfg_var('max_execution_time');
-$checks[] = evaluatePhpWebTimeoutIni(
+$execTimeCheck = evaluatePhpWebTimeoutIni(
     is_string($cfgExecTime) ? $cfgExecTime : false,
     'PHP max_execution_time (php.ini)',
     180,
     $iniLabel,
     true,
 );
+$checks[] = $execTimeCheck;
 $cfgInputTime = get_cfg_var('max_input_time');
 $checks[] = evaluatePhpWebTimeoutIni(
     is_string($cfgInputTime) ? $cfgInputTime : false,
@@ -890,6 +923,7 @@ $checks[] = evaluatePhpWebTimeoutIni(
     180,
     $iniLabel,
     false,
+    $execTimeCheck,
 );
 
 // 7. php.ini: date.timezone (explicitly set, valid IANA identifier, UTC recommended)

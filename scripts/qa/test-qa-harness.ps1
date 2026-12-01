@@ -36,6 +36,7 @@
       T39 (AUDIT-R8/9/10/12): Dual failure+error across all 4 JUnit parsers + zero OutputExcerpt fallback + proof.json dual bounds, non-poisoned verify-repro liveBuildDir & Phase B DurationSec/log retention, fail-closed dirty-HEAD isolation & non-vacuous Export OAuth ACL assertion
       T40 (AUDIT-R7/R11/f897): Shared Assert-QaEnvironmentPreflight across all 5 entrypoints, shared Get-QaPhpServerArgs explicit php -S INI overrides, check-env.php max_execution_time/max_input_time evaluator, 8 latest-core impact-mapping rules & f897dbf6d9/2bdf763099 WINDOWS.md pitfall parity
       T41 (AUDIT-1658 #1-#5): Save-QaFailureArtifacts stale-log isolation & ExtraLogDirs dedup, verify-repro/verify-change log snapshotting & report ordering, BUG-51 narrow catches, strict sql_mode enforcement, Tester OPcache realpath/clearstatcache invalidation & QA.md cleanHead sync
+      T42 (AUDIT-1815 #1-#6): JobRunner Log::pushHandler exception capture (ImportExport/BUG-08/BUG-12), verify-change single-integ phpunit.xml isolation, UploadUrlService Options/ACL/streaming/Portal Dompdf coverage, BUG-51/52 tightening, runtime Sync/INI/preflight harness & max_input_time fallback semantics
 #>
 [CmdletBinding()]
 param(
@@ -5353,13 +5354,13 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $rrNoSharedCfg36 = & $checkRunnerNoSharedCfg36 (Join-Path $PSScriptRoot 'run-regression.ps1')
     $allNoSharedCfg36 = $vrNoSharedCfg36 -and $vcNoSharedCfg36 -and $rrNoSharedCfg36
 
-    # W21-6 + W22-10 + W24-5 + AUDIT-R7..R12 + AUDIT-1658: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 41 harness tests, 27 ext incl. session, file_uploads=On, session.save_path auto-create caveat, mysqld.exe MariaDB init, 1b276bf584 NoTransaction/addAfterCommitCallback)
+    # W21-6 + W22-10 + W24-5 + AUDIT-R7..R12 + AUDIT-1658 + AUDIT-1815: docs/QA.md & docs/WINDOWS.md contract drift guard (8-privilege DML/DDL, zero shared config.php backup/restore, 42 harness tests, 27 ext incl. session, file_uploads=On, session.save_path auto-create caveat, mysqld.exe MariaDB init, 1b276bf584 NoTransaction/addAfterCommitCallback)
     $qaDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
     $winDoc36 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '41\s*项\s*`?T1\.\.T41`?') -and ($qaDoc36 -notmatch '40\s*项\s*`?T1\.\.T40`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '42\s*项\s*`?T1\.\.T42`?') -and ($qaDoc36 -notmatch '41\s*项\s*`?T1\.\.T41`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -5391,7 +5392,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
         -Id 'T36-W19-1' `
         -Name 'check-env allow_url_fopen=On, 4 leaf log/queue physical sweep, AST zero shared config.php mutation & QA/WINDOWS doc contract parity' `
         -Passed $ok36 `
-        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t41Count=$docsHarnessCountOk36,ext27=$docsExt27AndSession36,iniDbNt=$docsIniAndDbParity36)"
+        -Detail "fopen(offFail=$fopenOffFails,onPass=$fopenOnPasses), sweep(domain=$sweepDomainOk36,phys=$sweepPhysOk36,auxActHist=$sweepAuxOk36), noSharedCfgAst(vr=$vrNoSharedCfg36,vc=$vcNoSharedCfg36,rr=$rrNoSharedCfg36), docs(noStalePriv=$docsNoStalePriv36,noStaleCfg=$docsNoStaleCfgBackup36,t42Count=$docsHarnessCountOk36,ext27=$docsExt27AndSession36,iniDbNt=$docsIniAndDbParity36)"
 }
 catch {
     Add-HarnessTestResult -Id 'T36-W19-1' -Name 'Wave-19/20/21 allow_url_fopen, 4-table physical sweep, AST zero shared config.php & doc parity' -Passed $false -Detail $_.Exception.Message
@@ -6772,17 +6773,20 @@ if (!function_exists('evaluatePhpWebTimeoutIni')) {
     echo json_encode(['exists' => false]);
     exit(0);
 }
+$ex30 = evaluatePhpWebTimeoutIni('30', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true);
+$ex180 = evaluatePhpWebTimeoutIni('180', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true);
 $cases = [
     'execZero'     => evaluatePhpWebTimeoutIni('0', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'PASS',
-    'execNegOne'   => evaluatePhpWebTimeoutIni('-1', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'PASS',
-    'exec180'      => evaluatePhpWebTimeoutIni('180', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'PASS',
-    'exec30Warn'   => evaluatePhpWebTimeoutIni('30', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'WARN',
+    'execNegOneW'  => ($rNeg1 = evaluatePhpWebTimeoutIni('-1', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true))['status'] === 'WARN' && str_contains($rNeg1['value'], 'invalid'),
+    'exec180'      => $ex180['status'] === 'PASS',
+    'exec30Warn'   => $ex30['status'] === 'WARN',
     'execUnsetW'   => evaluatePhpWebTimeoutIni(false, 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'WARN',
     'execBadWarn'  => evaluatePhpWebTimeoutIni('abc', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true)['status'] === 'WARN',
     'execNeg2Warn' => ($r = evaluatePhpWebTimeoutIni('-2', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true))['status'] === 'WARN' && str_contains($r['value'], 'invalid'),
-    'inputUnsetP'  => evaluatePhpWebTimeoutIni(false, 'PHP max_input_time (php.ini)', 180, 'php.ini', false)['status'] === 'PASS',
-    'input60Warn'  => evaluatePhpWebTimeoutIni('60', 'PHP max_input_time (php.ini)', 180, 'php.ini', false)['status'] === 'WARN',
-    'input180Pass' => evaluatePhpWebTimeoutIni('180', 'PHP max_input_time (php.ini)', 180, 'php.ini', false)['status'] === 'PASS',
+    'inputUnsetP'  => evaluatePhpWebTimeoutIni(false, 'PHP max_input_time (php.ini)', 180, 'php.ini', false, $ex180)['status'] === 'PASS',
+    'inputUnsetW'  => evaluatePhpWebTimeoutIni(false, 'PHP max_input_time (php.ini)', 180, 'php.ini', false, $ex30)['status'] === 'WARN',
+    'input60Warn'  => evaluatePhpWebTimeoutIni('60', 'PHP max_input_time (php.ini)', 180, 'php.ini', false, $ex180)['status'] === 'WARN',
+    'input180Pass' => evaluatePhpWebTimeoutIni('180', 'PHP max_input_time (php.ini)', 180, 'php.ini', false, $ex30)['status'] === 'PASS',
 ];
 echo json_encode(['exists' => true, 'cases' => $cases, 'allOk' => !in_array(false, $cases, true)]);
 '@
@@ -7000,7 +7004,7 @@ foreach ($tokens as $t) {
 }
 $catchThrowableCount = preg_match_all('/catch\s*\(\s*\\\\?Throwable\b/', $clean);
 $hasPdo22001 = str_contains($clean, 'PDOException') && (str_contains($clean, '22001') || str_contains($clean, '1406'));
-$hasNarrowUploadCatch = (bool) preg_match('/catch\s*\(\s*EspoError\s*\|\s*Forbidden\b/', $clean);
+$hasNarrowUploadCatch = (bool) preg_match('/catch\s*\(\s*EspoErrorSilent\b/', $clean);
 $hasNarrowCopyCatch = (bool) preg_match('/catch\s*\(\s*Forbidden\s*\|\s*EspoErrorSilent\s*\|\s*BadRequest/', $clean);
 echo json_encode([
     'ok' => ($catchThrowableCount === 1 && $hasPdo22001 && $hasNarrowUploadCatch && $hasNarrowCopyCatch),
@@ -7159,6 +7163,357 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T41-AUDIT-1658' -Name 'AUDIT-1658 #1-#5 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T42 (AUDIT-1815 #1-#6):
+#   1. JobRunner::runThrowingException() Log::pushHandler() captures unstripped Forbidden previous;
+#      zero dead `$e->getPrevious() instanceof Forbidden` or vacuous bare job error loopholes in ImportExport/BUG-08/BUG-12
+#   2. verify-change.ps1 isolates single-file integration runs (new-integ, repro-target, repro-base, base-integ)
+#      from dirty $repoRoot\phpunit.xml via New-QaPhpUnitShardConfig (-c) (AST + runtime poisoned phpunit.xml proof)
+#   3. UploadUrlService fake HttpClientFactory asserts HttpClientOptions SSRF/stream invariants in both
+#      AttachmentAndSettingsSecurityRegressionTest & BUG-51; regular-user ACL, empty/404/streaming-maxSize,
+#      data/upload disk invariance & Portal Dompdf ACL covered
+#   4. BUG-51 narrow per-vector upload catches + V5 ErrorSilent/disk check + Checker.php impact/auto-detect;
+#      BUG-52 multi-field atomicity & sibling attribute invariance
+#   5. Runtime execution of Sync-QaReproOverlayDir (non-poisoning liveBuildDir), Get-QaPhpServerArgs -d INI probe,
+#      and Assert-QaEnvironmentPreflight AST parameter binding across all 5 entrypoints
+#   6. check-env.php evaluatePhpWebTimeoutIni() max_input_time=-1/unset inherits max_execution_time and
+#      max_execution_time=-1 is WARN (only 0 is unlimited)
+# ---------------------------------------------------------------------------
+try {
+    $t42Dir = Join-Path $tmpRoot ("qa-harness-t42-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t42Dir -Force | Out-Null
+    try {
+        $vlbPath42 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $iePath42 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\ImportExportRegressionTest.php'
+        $attPath42 = Join-Path $repoRoot 'tests\integration\Espo\QaRegression\AttachmentAndSettingsSecurityRegressionTest.php'
+        $vcPath42 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $vrPath42 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $cePath42 = Join-Path $PSScriptRoot 'check-env.php'
+
+        # 1 + 3 + 4: PHP runtime + token-stripped verification
+        $probeScript42 = Join-Path $t42Dir 'probe42.php'
+        $probeCode42 = @'
+<?php
+declare(strict_types=1);
+require $argv[1] . '/vendor/autoload.php';
+
+$strip = static function (string $path): string {
+    $tokens = token_get_all((string) file_get_contents($path));
+    $out = '';
+    foreach ($tokens as $t) {
+        if (is_array($t)) {
+            if ($t[0] === T_COMMENT || $t[0] === T_DOC_COMMENT) { continue; }
+            $out .= $t[1];
+        } else {
+            $out .= $t;
+        }
+    }
+    return $out;
+};
+$extractFn = static function (string $code, string $fnName): string {
+    $pos = strpos($code, 'function ' . $fnName . '(');
+    if ($pos === false) { return ''; }
+    $brace = strpos($code, '{', $pos);
+    if ($brace === false) { return ''; }
+    $depth = 0; $len = strlen($code);
+    for ($i = $brace; $i < $len; $i++) {
+        if ($code[$i] === '{') { $depth++; }
+        elseif ($code[$i] === '}') {
+            $depth--;
+            if ($depth === 0) { return substr($code, $brace, $i - $brace + 1); }
+        }
+    }
+    return '';
+};
+
+$vlbCode = $strip($argv[2]);
+$ieCode = $strip($argv[3]);
+$attCode = $strip($argv[4]);
+
+// #1: Runtime proof that Log::pushHandler captures unstripped previous Forbidden exception
+$log = new \Espo\Core\Utils\Log('t42');
+$capturedLogged = null;
+$active = true;
+$log->pushHandler(new class ($capturedLogged, $active) extends \Monolog\Handler\AbstractProcessingHandler {
+    public function __construct(private ?\Throwable &$captured, private bool &$active) {
+        parent::__construct(\Monolog\Level::Debug, true);
+    }
+    protected function write(\Monolog\LogRecord $record): void {
+        if ($this->active && ($record->context['exception'] ?? null) instanceof \Throwable) {
+            $this->captured = $record->context['exception'];
+        }
+    }
+});
+$orig = new \RuntimeException('Export job error: ', 0, new \Espo\Core\Exceptions\ForbiddenSilent());
+$log->critical('Failed job {id}.', ['exception' => $orig, 'id' => 'j1']);
+$active = false;
+$rethrownLikeJobRunner = new $orig($orig->getMessage());
+$rtLogCaptureOk = ($rethrownLikeJobRunner->getPrevious() === null)
+    && ($capturedLogged instanceof \RuntimeException)
+    && ($capturedLogged->getPrevious() instanceof \Espo\Core\Exceptions\Forbidden);
+
+$bug08Fn = $extractFn($vlbCode, 'runBug08ExportJobDeactivatedUserAcl');
+$bug12Fn = $extractFn($vlbCode, 'runBug12MassActionIdleBypassAndInactiveUser');
+$ieExportFn = $extractFn($ieCode, 'testIdleExportServiceLifecycleEnforcesOwnerIdorFieldAclExportDisabledAndPortalGuards');
+$hasJobLogHelper = str_contains($vlbCode, 'function reproRunJobCapturingLoggedException(');
+
+$ieNoDeadPrev = !str_contains($ieExportFn, '$e->getPrevious() instanceof Forbidden');
+$ieUsesLogCapture = str_contains($ieExportFn, 'pushHandler(') && str_contains($ieExportFn, 'context[\'exception\']');
+$b08NoDeadPrev = !str_contains($bug08Fn, '$e->getPrevious() instanceof Forbidden');
+$b08NoBareLoophole = !(bool) preg_match('/trim\s*\(\s*\$rawMsg\s*\)\s*===\s*[\'"]Export job error:[\'"]/', $bug08Fn);
+$b08UsesHelper = str_contains($bug08Fn, 'reproRunJobCapturingLoggedException(');
+$b12NoDeadPrev = !str_contains($bug12Fn, '$e->getPrevious() instanceof Forbidden');
+$b12NoBareLoophole = !(bool) preg_match('/trim\s*\(\s*\$e->getMessage\(\)\s*\)\s*===\s*[\'"]Mass action job error:[\'"]/', $bug12Fn);
+$b12UsesHelper = str_contains($bug12Fn, 'reproRunJobCapturingLoggedException(');
+
+// #3: UploadUrlService HttpClientOptions invariants + regular-user/streaming/Portal coverage
+$attUploadFn = $extractFn($attCode, 'testUploadUrlServicePositiveFlowCopyAndDompdfImageSourceProviderAcl');
+$bug51Fn = $extractFn($vlbCode, 'runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow');
+
+$attChecksOpts = str_contains($attUploadFn, 'redirect->allow')
+    && str_contains($attUploadFn, 'internalHostRestriction->restrict')
+    && str_contains($attUploadFn, '->stream')
+    && str_contains($attUploadFn, '->protocols');
+$b51ChecksOpts = str_contains($bug51Fn, 'redirect->allow')
+    && str_contains($bug51Fn, 'internalHostRestriction->restrict')
+    && str_contains($bug51Fn, '->stream')
+    && str_contains($bug51Fn, '->protocols');
+$attRegUserAndBounds = str_contains($attUploadFn, 'Image size should not exceed')
+    && str_contains($attUploadFn, 'emptyBodyUrl')
+    && str_contains($attUploadFn, 'notFoundUrl')
+    && str_contains($attUploadFn, 'portalImageProvider')
+    && str_contains($attUploadFn, "'attachmentUploadMaxSize'")
+    && str_contains($attUploadFn, 'assertLessThan')
+    && str_contains($attUploadFn, "'relatedType'")
+    && (substr_count($attUploadFn, '->uploadImage(') >= 8);
+
+// #4: BUG-51 narrow per-vector upload catches + V5 ErrorSilent/disk check + Checker.php source;
+//     BUG-52 multi-field atomicity & sibling attributes
+$b51NarrowProbe = str_contains($bug51Fn, 'allowBadImageUploadError')
+    && str_contains($bug51Fn, 'allowPdoOverflow')
+    && !(bool) preg_match('/catch\s*\(\s*EspoError\s*\|\s*Forbidden\s+\$e\s*\)/', $bug51Fn)
+    && str_contains($bug51Fn, 'v5NewUploadFiles')
+    && str_contains($vlbCode, 'application/Espo/Tools/Attachment/Checker.php');
+
+$bug52Fn = $extractFn($vlbCode, 'runBug52DataPrivacyErasorCompositeFieldEditAclBypass');
+$b52Atomicity = (bool) preg_match("/\['description',\s*'lastName'\]/", $bug52Fn)
+    && (bool) preg_match("/\['description',\s*'address'\]/", $bug52Fn)
+    && str_contains($bug52Fn, "'firstName'")
+    && str_contains($bug52Fn, "'addressCity'");
+
+// #6: check-env.php evaluatePhpWebTimeoutIni()
+require $argv[5];
+$exNeg1 = evaluatePhpWebTimeoutIni('-1', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true);
+$exZero = evaluatePhpWebTimeoutIni('0', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true);
+$ex30   = evaluatePhpWebTimeoutIni('30', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true);
+$ex180  = evaluatePhpWebTimeoutIni('180', 'PHP max_execution_time (php.ini)', 180, 'php.ini', true);
+$inUnsetWith30  = evaluatePhpWebTimeoutIni(false, 'PHP max_input_time (php.ini)', 180, 'php.ini', false, $ex30);
+$inNeg1With30   = evaluatePhpWebTimeoutIni('-1', 'PHP max_input_time (php.ini)', 180, 'php.ini', false, $ex30);
+$inUnsetWith180 = evaluatePhpWebTimeoutIni(false, 'PHP max_input_time (php.ini)', 180, 'php.ini', false, $ex180);
+$inNeg1With0    = evaluatePhpWebTimeoutIni('-1', 'PHP max_input_time (php.ini)', 180, 'php.ini', false, $exZero);
+$inZeroWith30   = evaluatePhpWebTimeoutIni('0', 'PHP max_input_time (php.ini)', 180, 'php.ini', false, $ex30);
+
+$f6Ok = ($exNeg1['status'] === 'WARN')
+    && ($exZero['status'] === 'PASS')
+    && ($ex30['status'] === 'WARN')
+    && ($ex180['status'] === 'PASS')
+    && ($inUnsetWith30['status'] === 'WARN') && str_contains($inUnsetWith30['value'], 'inherits')
+    && ($inNeg1With30['status'] === 'WARN') && str_contains($inNeg1With30['value'], 'inherits')
+    && ($inUnsetWith180['status'] === 'PASS') && str_contains($inUnsetWith180['value'], 'inherits')
+    && ($inNeg1With0['status'] === 'PASS') && str_contains($inNeg1With0['value'], 'inherits')
+    && ($inZeroWith30['status'] === 'PASS');
+
+echo json_encode([
+    'f1' => [
+        'ok' => $rtLogCaptureOk && $hasJobLogHelper && $ieNoDeadPrev && $ieUsesLogCapture
+            && $b08NoDeadPrev && $b08NoBareLoophole && $b08UsesHelper
+            && $b12NoDeadPrev && $b12NoBareLoophole && $b12UsesHelper,
+        'rt' => $rtLogCaptureOk,
+        'hlp' => $hasJobLogHelper,
+        'ie' => $ieNoDeadPrev && $ieUsesLogCapture,
+        'b08' => $b08NoDeadPrev && $b08NoBareLoophole && $b08UsesHelper,
+        'b12' => $b12NoDeadPrev && $b12NoBareLoophole && $b12UsesHelper,
+    ],
+    'f3' => [
+        'ok' => $attChecksOpts && $b51ChecksOpts && $attRegUserAndBounds,
+        'attOpts' => $attChecksOpts,
+        'b51Opts' => $b51ChecksOpts,
+        'attBounds' => $attRegUserAndBounds,
+    ],
+    'f4' => [
+        'ok' => $b51NarrowProbe && $b52Atomicity,
+        'b51' => $b51NarrowProbe,
+        'b52' => $b52Atomicity,
+    ],
+    'f6' => [
+        'ok' => $f6Ok,
+        'exNeg1' => $exNeg1['status'],
+        'inUnset30' => $inUnsetWith30['status'],
+        'inNeg1_30' => $inNeg1With30['status'],
+        'inNeg1_0' => $inNeg1With0['status'],
+    ],
+]);
+'@
+        [System.IO.File]::WriteAllText($probeScript42, $probeCode42, [System.Text.UTF8Encoding]::new($false))
+        $prevNative42 = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $p42Raw = (@(& $toolchain.PhpBin $probeScript42 $repoRoot $vlbPath42 $iePath42 $attPath42 $cePath42 2>&1) -join "`n").Trim()
+        }
+        finally {
+            $PSNativeCommandUseErrorActionPreference = $prevNative42
+        }
+        $p42Obj = $p42Raw.Substring($p42Raw.IndexOf('{')) | ConvertFrom-Json
+        $f1Ok42 = [bool]$p42Obj.f1.ok
+        $f3Ok42 = [bool]$p42Obj.f3.ok
+
+        # #4b: verify-change.ps1 BUG-51 auto-detect includes Tools/Attachment/Checker.php
+        $vcSrc42 = Get-Content -LiteralPath $vcPath42 -Raw -Encoding UTF8
+        $b51CheckerTrigger42 = ($vcSrc42 -match 'Tools/Attachment/Checker\\\.php\$[^\r\n]*\r?\n[^\r\n]*BUG-51-upload-url') `
+            -or ($vcSrc42 -match 'UploadUrlService[^\r\n]*Checker[^\r\n]*\r?\n[^\r\n]*BUG-51-upload-url')
+        $f4Ok42 = [bool]$p42Obj.f4.ok -and $b51CheckerTrigger42
+
+        # #2: verify-change.ps1 single-file integration runs isolate via New-QaPhpUnitShardConfig (-c)
+        #     + repo-root anchoring for relative -ReproTestPath + --no-configuration fallback
+        #     + runtime proof running PHPUnit with -c <shardCfg> from a directory containing a broken phpunit.xml
+        $vcAst42 = Parse-PowerShellAst -ScriptPath $vcPath42
+        $vcSingleShardCalls42 = @($vcAst42.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -eq 'New-QaPhpUnitShardConfig'
+        }, $true))
+        $vcShardSuiteNames42 = @($vcSingleShardCalls42 | ForEach-Object { $_.Extent.Text })
+        $hasShardNewInteg42 = @($vcShardSuiteNames42 | Where-Object { $_ -match '\$newIntegPhpUnitCfg\b' }).Count -ge 1
+        $hasShardReproTarget42 = @($vcShardSuiteNames42 | Where-Object { $_ -match '\$reproTargetPhpUnitCfg\b' }).Count -ge 1
+        $hasShardReproBase42 = @($vcShardSuiteNames42 | Where-Object { $_ -match '\$reproBasePhpUnitCfg\b' }).Count -ge 1
+        $hasShardBaseInteg42 = @($vcShardSuiteNames42 | Where-Object { $_ -match '\$baseIntegPhpUnitCfg\b' }).Count -ge 1
+        $hasReproAnchored42 = ($vcSrc42 -match 'repoAnchoredRepro') -and ($vcSrc42 -match 'GetUnresolvedProviderPathFromPSPath')
+        $hasNoConfigFallback42 = ([regex]::Matches($vcSrc42, '--no-configuration')).Count -ge 2
+        $vcSingleIsoAstOk42 = ($vcSingleShardCalls42.Count -ge 6) `
+            -and $hasShardNewInteg42 -and $hasShardReproTarget42 -and $hasShardReproBase42 -and $hasShardBaseInteg42 `
+            -and $hasReproAnchored42 -and $hasNoConfigFallback42
+
+        $poisonDir42 = Join-Path $t42Dir 'poison-cwd'
+        New-Item -ItemType Directory -Path $poisonDir42 -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $poisonDir42 'phpunit.xml'), '<broken-xml-must-not-be-loaded', [System.Text.UTF8Encoding]::new($false))
+        $miniTest42 = Join-Path $t42Dir 'T42IsolatedDummyTest.php'
+        [System.IO.File]::WriteAllText($miniTest42, "<?php`nuse PHPUnit\Framework\TestCase;`nfinal class T42IsolatedDummyTest extends TestCase { public function testOk(): void { `$this->assertTrue(true); } }`n", [System.Text.UTF8Encoding]::new($false))
+        $shardCfg42 = Join-Path $t42Dir 'phpunit-isolated-t42.xml'
+        $null = New-QaPhpUnitShardConfig -OutputPath $shardCfg42 -RepoRoot $repoRoot -SuiteName 't42-iso' -TestFiles @($miniTest42)
+        $phpunitBin42 = Join-Path $repoRoot 'vendor\bin\phpunit'
+        $prevNative42b = $PSNativeCommandUseErrorActionPreference
+        $isoPoisonExit42 = -1
+        $unisoPoisonExit42 = 0
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            Push-Location $poisonDir42
+            try {
+                $null = & $toolchain.PhpBin $phpunitBin42 -c $shardCfg42 --no-progress 2>&1
+                $isoPoisonExit42 = $LASTEXITCODE
+                $null = & $toolchain.PhpBin $phpunitBin42 $miniTest42 --no-progress 2>&1
+                $unisoPoisonExit42 = $LASTEXITCODE
+            }
+            finally { Pop-Location }
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative42b }
+        $f2RtOk42 = ($isoPoisonExit42 -eq 0) -and ($unisoPoisonExit42 -ne 0)
+        $f2Ok42 = $vcSingleIsoAstOk42 -and $f2RtOk42
+
+        # #5: Runtime execution of Sync-QaReproOverlayDir + Get-QaPhpServerArgs -d INI probe + Assert-QaEnvironmentPreflight args
+        $fnSync42 = Get-AstFunctionDefinition -ScriptPath $vrPath42 -FunctionName 'Sync-QaReproOverlayDir'
+        if ($null -eq $fnSync42) { throw 'Sync-QaReproOverlayDir not found in verify-repro.ps1.' }
+        Invoke-Expression $fnSync42.Extent.Text
+        $syncRepo42 = Join-Path $t42Dir 'sync-repo'
+        $syncLive42 = Join-Path $t42Dir 'sync-live'
+        $syncClean42 = Join-Path $t42Dir 'sync-clean'
+        New-Item -ItemType Directory -Path (Join-Path $syncRepo42 'application\Espo\Core'), (Join-Path $syncLive42 'application\Espo\Core') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $syncRepo42 'application\Espo\Core\Sample.php'), "<?php // HEAD_CLEAN`n", [System.Text.UTF8Encoding]::new($false))
+        $prevNative42c = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $null = & git -C $syncRepo42 init -q 2>&1
+            $null = & git -C $syncRepo42 config user.email 'qa@example.test' 2>&1
+            $null = & git -C $syncRepo42 config user.name 'QA' 2>&1
+            $null = & git -C $syncRepo42 add -A 2>&1
+            $null = & git -C $syncRepo42 commit -q -m 'init' 2>&1
+            $syncHeadSha42 = ((& git -C $syncRepo42 rev-parse HEAD 2>&1) -join '').Trim()
+            # Mutate tracked file + add untracked dirty file in fake repo & live build dir
+            [System.IO.File]::WriteAllText((Join-Path $syncRepo42 'application\Espo\Core\Sample.php'), "<?php // DIRTY_WORKTREE`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $syncRepo42 'application\Espo\Core\UntrackedDirty.php'), "<?php // UNTRACKED`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $syncLive42 'application\Espo\Core\Sample.php'), "<?php // DIRTY_WORKTREE`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $syncLive42 'application\Espo\Core\UntrackedDirty.php'), "<?php // UNTRACKED`n", [System.Text.UTF8Encoding]::new($false))
+            [System.IO.File]::WriteAllText((Join-Path $syncLive42 '.qa-build-meta.json'), '{"version":"10.1.4","headSha":"' + $syncHeadSha42 + '","isOverlay":false,"dirtyAppInstall":0}', [System.Text.UTF8Encoding]::new($false))
+            Copy-Item -LiteralPath $syncLive42 -Destination $syncClean42 -Recurse -Force
+            $syncRes42 = Sync-QaReproOverlayDir -RepoRoot $syncRepo42 -TargetDir $syncClean42 -RefSha $syncHeadSha42 -EspoVersion '10.1.4'
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative42c }
+        $liveMetaAfter42 = Get-Content -LiteralPath (Join-Path $syncLive42 '.qa-build-meta.json') -Raw | ConvertFrom-Json
+        $cleanMetaAfter42 = Get-Content -LiteralPath (Join-Path $syncClean42 '.qa-build-meta.json') -Raw | ConvertFrom-Json
+        $cleanSample42 = Get-Content -LiteralPath (Join-Path $syncClean42 'application\Espo\Core\Sample.php') -Raw
+        $syncRtOk42 = (-not [bool]$liveMetaAfter42.isOverlay) `
+            -and (Test-Path -LiteralPath (Join-Path $syncLive42 'application\Espo\Core\UntrackedDirty.php')) `
+            -and [bool]$cleanMetaAfter42.isOverlay `
+            -and ($cleanSample42 -match 'HEAD_CLEAN') `
+            -and (-not (Test-Path -LiteralPath (Join-Path $syncClean42 'application\Espo\Core\UntrackedDirty.php')))
+
+        # Runtime PHP subprocess using -d slice from Get-QaPhpServerArgs
+        $rawSrvArgs42 = @(Get-QaPhpServerArgs -HttpPort 8081 -PublicDir 'C:\pub' -RouterPhp 'C:\router.php')
+        $dArgs42 = [System.Collections.Generic.List[string]]::new()
+        for ($di = 0; $di -lt $rawSrvArgs42.Count - 1; $di++) {
+            if ($rawSrvArgs42[$di] -eq '-d') {
+                $dArgs42.Add('-d')
+                $dArgs42.Add($rawSrvArgs42[$di + 1])
+                $di++
+            }
+        }
+        $dArgs42.Add('-r')
+        $dArgs42.Add('echo json_encode(["mem"=>ini_get("memory_limit"),"tz"=>ini_get("date.timezone"),"fu"=>ini_get("file_uploads"),"pm"=>ini_get("post_max_size"),"um"=>ini_get("upload_max_filesize"),"met"=>ini_get("max_execution_time"),"mit"=>ini_get("max_input_time")]);')
+        $prevNative42d = $PSNativeCommandUseErrorActionPreference
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $iniOut42 = (@(& $toolchain.PhpBin @dArgs42 2>&1) -join "`n").Trim()
+            $iniExit42 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative42d }
+        $iniObj42 = if ($iniExit42 -eq 0 -and $iniOut42.StartsWith('{')) { $iniOut42 | ConvertFrom-Json } else { $null }
+        $srvIniRtOk42 = ($iniExit42 -eq 0) -and ($null -ne $iniObj42) `
+            -and ($iniObj42.mem -eq '512M') -and ($iniObj42.tz -eq 'UTC') `
+            -and ($iniObj42.fu -eq '1') -and ($iniObj42.pm -eq '50M') -and ($iniObj42.um -eq '50M') `
+            -and ($iniObj42.met -eq '180') -and ($iniObj42.mit -eq '180')
+
+        # AST bound parameters on Assert-QaEnvironmentPreflight across all 5 entrypoints
+        $pfParamOk42 = $true
+        foreach ($epName42 in @('run-regression.ps1', 'verify-change.ps1', 'verify-repro.ps1', 'http-smoke.ps1', 'run-live-repros.ps1')) {
+            $epAst42 = Parse-PowerShellAst -ScriptPath (Join-Path $PSScriptRoot $epName42)
+            $pfCmd42 = @($epAst42.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.CommandAst] -and
+                $n.GetCommandName() -eq 'Assert-QaEnvironmentPreflight'
+            }, $true)) | Select-Object -First 1
+            if ($null -eq $pfCmd42) { $pfParamOk42 = $false; continue }
+            $pfParams42 = @($pfCmd42.CommandElements | Where-Object { $_ -is [System.Management.Automation.Language.CommandParameterAst] } | ForEach-Object { $_.ParameterName })
+            if ($pfParams42 -notcontains 'NeedsDb' -or $pfParams42 -notcontains 'CheckLiveDb' -or $pfParams42 -notcontains 'RequiredDbNames') {
+                $pfParamOk42 = $false
+            }
+        }
+        $f5Ok42 = $syncRtOk42 -and $srvIniRtOk42 -and $pfParamOk42
+        $f6Ok42 = [bool]$p42Obj.f6.ok
+
+        $ok42 = $f1Ok42 -and $f2Ok42 -and $f3Ok42 -and $f4Ok42 -and $f5Ok42 -and $f6Ok42
+        Add-HarnessTestResult `
+            -Id 'T42-AUDIT-1815' `
+            -Name 'AUDIT-1815 #1-#6: JobRunner Log::pushHandler capture, single-integ phpunit.xml isolation, UploadUrlService Options/ACL/bounds, BUG-51/52 tightening, runtime harness & max_input_time fallback' `
+            -Passed $ok42 `
+            -Detail "f1JobLog=$f1Ok42(rt=$($p42Obj.f1.rt),hlp=$($p42Obj.f1.hlp),ie=$($p42Obj.f1.ie),b08=$($p42Obj.f1.b08),b12=$($p42Obj.f1.b12)), f2SingleIso=$f2Ok42(ast=$vcSingleIsoAstOk42,rt=$f2RtOk42), f3UploadOpts=$f3Ok42(att=$($p42Obj.f3.attOpts),b51=$($p42Obj.f3.b51Opts),bounds=$($p42Obj.f3.attBounds)), f4Bug51_52=$f4Ok42(b51=$($p42Obj.f4.b51),b52=$($p42Obj.f4.b52),chk=$b51CheckerTrigger42), f5Runtime=$f5Ok42(sync=$syncRtOk42,ini=$srvIniRtOk42,pf=$pfParamOk42), f6TimeoutIni=$f6Ok42(exNeg1=$($p42Obj.f6.exNeg1),inUnset30=$($p42Obj.f6.inUnset30),inNeg1_30=$($p42Obj.f6.inNeg1_30))"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t42Dir) { Remove-QaDirectorySafe -Path $t42Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T42-AUDIT-1815' -Name 'AUDIT-1815 #1-#6 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -34,6 +34,7 @@ use Espo\Core\Acl\Table;
 use Espo\Core\Api\ControllerActionProcessor;
 use Espo\Core\Api\Method;
 use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Exceptions\Error as EspoError;
 use Espo\Core\Exceptions\ErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
@@ -41,6 +42,7 @@ use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\HttpClient\Client as HttpClientInstance;
 use Espo\Core\HttpClient\ClientFactory as HttpClientFactory;
 use Espo\Core\HttpClient\Options as HttpClientOptions;
+use Espo\Core\HttpClient\Protocol as HttpClientProtocol;
 use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
@@ -48,6 +50,7 @@ use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
+use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Json;
 use Espo\Core\Utils\Security\HostCheck;
 use Espo\Core\Utils\Security\UrlCheck;
@@ -63,6 +66,7 @@ use Espo\Modules\Crm\Entities\Task;
 use Espo\Tools\App\SettingsService;
 use Espo\Tools\Attachment\AccessChecker as AttachmentAccessChecker;
 use Espo\Tools\Attachment\Checker as AttachmentChecker;
+use Espo\Tools\Attachment\DetailsObtainer;
 use Espo\Tools\Attachment\FieldData;
 use Espo\Tools\Attachment\Service as AttachmentToolService;
 use Espo\Tools\Attachment\UploadUrlService;
@@ -70,6 +74,8 @@ use Espo\Tools\Pdf\Dompdf\ImageSourceProvider;
 use GuzzleHttp\Psr7\Response as GuzzlePsr7Response;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamInterface;
+use RuntimeException;
 use tests\integration\Core\BaseTestCase;
 
 class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
@@ -1036,6 +1042,11 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         ]);
 
         $this->authenticate();
+        $originalUploadMaxSize = $this->getContainer()->getByClass(Config::class)->get('attachmentUploadMaxSize');
+        $this->setConfigParams(['attachmentUploadMaxSize' => 1]);
+        $this->authenticate();
+
+        try {
         $em = $this->getEntityManager();
         $injectableFactory = $this->getInjectableFactory();
         $realHostCheck = $injectableFactory->create(HostCheck::class);
@@ -1044,11 +1055,76 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
 
         $cleanUrl = 'https://cdn.example.test/qa-reg-avatar.png';
         $badMimeUrl = 'https://cdn.example.test/not-an-image.txt';
+        $emptyBodyUrl = 'https://cdn.example.test/empty-avatar.png';
+        $notFoundUrl = 'https://cdn.example.test/missing-avatar.png';
+        $oversizedUrl = 'https://cdn.example.test/oversized-avatar.png';
         $httpRequests = 0;
+        /** @var list<HttpClientOptions> $capturedHttpOptions */
+        $capturedHttpOptions = [];
+        $recordHttpRequest = static function () use (&$httpRequests): void {
+            $httpRequests++;
+        };
+        $getHttpRequests = static function () use (&$httpRequests): int {
+            return $httpRequests;
+        };
+        $recordHttpOptions = static function (HttpClientOptions $options) use (&$capturedHttpOptions): void {
+            $capturedHttpOptions[] = $options;
+        };
+
+        $detailsObtainer = $injectableFactory->create(DetailsObtainer::class);
+        $probeAvatarAtt = $em->getRDBRepositoryByClass(Attachment::class)->getNew()
+            ->setTargetField('avatar')
+            ->set('relatedType', User::ENTITY_TYPE);
+        $avatarMaxSize = $detailsObtainer->getUploadMaxSize($probeAvatarAtt);
+        $this->assertSame(1024 * 1024, $avatarMaxSize, 'Temporarily lowered attachmentUploadMaxSize=1 must yield 1 MiB upload limit.');
+
+        $oversizedStreamClosed = false;
+        $oversizedBytesRead = 0;
+        $makeOversizedStream = static function () use ($avatarMaxSize, &$oversizedStreamClosed, &$oversizedBytesRead): StreamInterface {
+            $totalLimit = $avatarMaxSize + 65536;
+
+            return new class ($totalLimit, $oversizedStreamClosed, $oversizedBytesRead) implements StreamInterface {
+                private int $pos = 0;
+
+                public function __construct(
+                    private int $totalLength,
+                    private bool &$closed,
+                    private int &$bytesRead,
+                ) {}
+
+                public function __toString(): string { return ''; }
+                public function close(): void { $this->closed = true; }
+                public function detach() { $this->closed = true; return null; }
+                public function getSize(): ?int { return null; }
+                public function tell(): int { return $this->pos; }
+                public function eof(): bool { return $this->closed || $this->pos >= $this->totalLength; }
+                public function isSeekable(): bool { return false; }
+                public function seek(int $offset, int $whence = SEEK_SET): void { throw new RuntimeException('Not seekable'); }
+                public function rewind(): void { $this->pos = 0; }
+                public function isWritable(): bool { return false; }
+                public function write(string $string): int { throw new RuntimeException('Not writable'); }
+                public function isReadable(): bool { return !$this->closed; }
+                public function read(int $length): string
+                {
+                    if ($this->eof()) {
+                        return '';
+                    }
+                    $chunkLen = min($length, $this->totalLength - $this->pos);
+                    $this->pos += $chunkLen;
+                    $this->bytesRead += $chunkLen;
+
+                    return str_repeat('A', $chunkLen);
+                }
+                public function getContents(): string { return ''; }
+                public function getMetadata(?string $key = null): mixed { return $key === null ? [] : null; }
+            };
+        };
 
         $routeTable = [
-            $cleanUrl => ['contentType' => 'image/png', 'body' => $validPngBytes],
-            $badMimeUrl => ['contentType' => 'text/plain', 'body' => 'plain-text-not-image'],
+            $cleanUrl => ['status' => 200, 'contentType' => 'image/png', 'body' => $validPngBytes],
+            $badMimeUrl => ['status' => 200, 'contentType' => 'text/plain', 'body' => 'plain-text-not-image'],
+            $emptyBodyUrl => ['status' => 200, 'contentType' => 'image/png', 'body' => ''],
+            $notFoundUrl => ['status' => 404, 'contentType' => 'text/plain', 'body' => 'not found'],
         ];
 
         $urlCheck = new class ($realHostCheck) extends UrlCheck {
@@ -1062,58 +1138,106 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             }
         };
 
-        $httpClientFactory = new class ($injectableFactory, $urlCheck, $routeTable, $httpRequests) extends HttpClientFactory {
-            /**
-             * @param array<string, array{contentType: string, body: string}> $routeTable
-             */
-            public function __construct(
-                InjectableFactory $injectableFactory,
-                private UrlCheck $boundUrlCheck,
-                private array $routeTable,
-                private int &$requestCount,
-            ) {
-                parent::__construct($injectableFactory);
-            }
+        $makeHttpClientFactory = static function (InjectableFactory $factory) use (
+            $urlCheck,
+            $routeTable,
+            $oversizedUrl,
+            $makeOversizedStream,
+            $recordHttpRequest,
+            $recordHttpOptions,
+        ): HttpClientFactory {
+            return new class ($factory, $urlCheck, $routeTable, $oversizedUrl, $makeOversizedStream, $recordHttpRequest, $recordHttpOptions) extends HttpClientFactory {
+                /**
+                 * @param array<string, array{status: int, contentType: string, body: string}> $routeTable
+                 * @param callable(): StreamInterface $makeOversizedStream
+                 * @param \Closure(): void $onRequest
+                 * @param \Closure(HttpClientOptions): void $onCreate
+                 */
+                public function __construct(
+                    InjectableFactory $injectableFactory,
+                    private UrlCheck $boundUrlCheck,
+                    private array $routeTable,
+                    private string $oversizedUrl,
+                    private $makeOversizedStream,
+                    private \Closure $onRequest,
+                    private \Closure $onCreate,
+                ) {
+                    parent::__construct($injectableFactory);
+                }
 
-            public function create(HttpClientOptions $options): HttpClientInstance
-            {
-                return new class ($options, $this->boundUrlCheck, $this->routeTable, $this->requestCount) extends HttpClientInstance {
-                    /**
-                     * @param array<string, array{contentType: string, body: string}> $routeTable
-                     */
-                    public function __construct(
-                        HttpClientOptions $options,
-                        UrlCheck $urlCheck,
-                        private array $routeTable,
-                        private int &$requestCount,
-                    ) {
-                        parent::__construct($options, $urlCheck);
-                    }
+                public function create(HttpClientOptions $options): HttpClientInstance
+                {
+                    ($this->onCreate)($options);
 
-                    public function send(RequestInterface $request): ResponseInterface
-                    {
-                        $this->requestCount++;
-                        $uri = (string) $request->getUri();
-
-                        if (!isset($this->routeTable[$uri])) {
-                            return new GuzzlePsr7Response(404, ['Content-Type' => 'text/plain'], 'not found');
+                    return new class ($options, $this->boundUrlCheck, $this->routeTable, $this->oversizedUrl, $this->makeOversizedStream, $this->onRequest) extends HttpClientInstance {
+                        /**
+                         * @param array<string, array{status: int, contentType: string, body: string}> $routeTable
+                         * @param callable(): StreamInterface $makeOversizedStream
+                         * @param \Closure(): void $onRequest
+                         */
+                        public function __construct(
+                            HttpClientOptions $options,
+                            UrlCheck $urlCheck,
+                            private array $routeTable,
+                            private string $oversizedUrl,
+                            private $makeOversizedStream,
+                            private \Closure $onRequest,
+                        ) {
+                            parent::__construct($options, $urlCheck);
                         }
 
-                        $entry = $this->routeTable[$uri];
+                        public function send(RequestInterface $request): ResponseInterface
+                        {
+                            ($this->onRequest)();
+                            $uri = (string) $request->getUri();
 
-                        return new GuzzlePsr7Response(
-                            200,
-                            ['Content-Type' => $entry['contentType']],
-                            $entry['body'],
-                        );
-                    }
-                };
+                            if ($uri === $this->oversizedUrl) {
+                                return new GuzzlePsr7Response(
+                                    200,
+                                    ['Content-Type' => 'image/png'],
+                                    ($this->makeOversizedStream)(),
+                                );
+                            }
+
+                            if (!isset($this->routeTable[$uri])) {
+                                return new GuzzlePsr7Response(404, ['Content-Type' => 'text/plain'], 'not found');
+                            }
+
+                            $entry = $this->routeTable[$uri];
+
+                            return new GuzzlePsr7Response(
+                                $entry['status'],
+                                ['Content-Type' => $entry['contentType']],
+                                $entry['body'],
+                            );
+                        }
+                    };
+                }
+            };
+        };
+
+        $countUploadFiles = static function (): int {
+            $dir = 'data/upload';
+            if (!is_dir($dir)) {
+                return 0;
             }
+            $entries = scandir($dir);
+            if (!is_array($entries)) {
+                return 0;
+            }
+            $n = 0;
+            foreach ($entries as $entry) {
+                if ($entry !== '.' && $entry !== '..' && is_file($dir . '/' . $entry)) {
+                    $n++;
+                }
+            }
+
+            return $n;
         };
 
         $binding = BindingContainerBuilder::create()
             ->bindInstance(UrlCheck::class, $urlCheck)
-            ->bindInstance(HttpClientFactory::class, $httpClientFactory)
+            ->bindInstance(HttpClientFactory::class, $makeHttpClientFactory($injectableFactory))
             ->build();
 
         $uploadUrlService = $injectableFactory->createWithBinding(UploadUrlService::class, $binding);
@@ -1170,7 +1294,9 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $this->assertSame($reqCountBeforeField, $httpRequests, 'Disallowed field type must fail before HTTP.');
         $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
 
-        // 4. Negative MIME guard: text/plain response must throw ErrorSilent and persist 0 rows.
+        // 4. Negative MIME / empty body / HTTP 404 / streaming maxSize guards: 0 DB rows & 0 new disk files.
+        $reqBeforeBadMime = $httpRequests;
+        $diskBeforeNeg = $countUploadFiles();
         $caughtMimeErr = null;
         try {
             $uploadUrlService->uploadImage($badMimeUrl, $avatarFieldData);
@@ -1180,9 +1306,42 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $this->assertInstanceOf(ErrorSilent::class, $caughtMimeErr);
         $this->assertSame(500, $caughtMimeErr->getCode());
         $this->assertStringContainsString('Bad image data.', $caughtMimeErr->getMessage());
+        $this->assertSame($reqBeforeBadMime + 1, $httpRequests, 'Bad MIME probe must actually invoke HTTP transport.');
         $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+        $this->assertSame($diskBeforeNeg, $countUploadFiles(), 'Bad MIME rejection must leave 0 new files in data/upload.');
 
-        // 5. Dompdf\ImageSourceProvider::get($id, applyAcl: true) cross-user ACL + non-image extension check.
+        foreach ([$emptyBodyUrl, $notFoundUrl] as $badDataUrl) {
+            $caughtBadData = null;
+            try {
+                $uploadUrlService->uploadImage($badDataUrl, $avatarFieldData);
+            } catch (ErrorSilent $e) {
+                $caughtBadData = $e;
+            }
+            $this->assertInstanceOf(ErrorSilent::class, $caughtBadData);
+            $this->assertStringContainsString('Bad image data.', $caughtBadData->getMessage());
+            $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+            $this->assertSame($diskBeforeNeg, $countUploadFiles());
+        }
+
+        $caughtOversized = null;
+        try {
+            $uploadUrlService->uploadImage($oversizedUrl, $avatarFieldData);
+        } catch (EspoError $e) {
+            $caughtOversized = $e;
+        }
+        $this->assertInstanceOf(EspoError::class, $caughtOversized);
+        $this->assertStringContainsString('Image size should not exceed', $caughtOversized->getMessage());
+        $this->assertTrue($oversizedStreamClosed, 'Oversized streaming download must close the response body stream.');
+        $this->assertGreaterThan($avatarMaxSize, $oversizedBytesRead);
+        $this->assertLessThan(
+            $avatarMaxSize + 65536,
+            $oversizedBytesRead,
+            'Streaming size check must abort early as soon as maxSize is exceeded without draining the remaining tail.'
+        );
+        $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+        $this->assertSame($diskBeforeNeg, $countUploadFiles());
+
+        // 5. Dompdf\ImageSourceProvider::get($id, applyAcl: true) cross-user & Portal ACL + non-image extension check.
         //    (Note: persisted spoofed-HTML-as-.png finfo bypass on 10.1.4 is covered as a live defect in BUG-51 V6.)
         $privateCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
             'name' => 'QA Private Case Image For Dompdf ACL',
@@ -1205,6 +1364,13 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             ->setContents('plain-text-secret');
         $em->saveEntity($nonImageTxtAtt);
 
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, ['name' => 'QA Dompdf ACL Portal']);
+        $this->createUser([
+            'userName' => 'url-upload-portal',
+            'lastName' => 'UrlUploadPortal',
+            'portalsIds' => [$portal->getId()],
+        ], ['data' => []], true);
+
         // Admin positive control on private Case image + non-image extension rejection even with applyAcl=false.
         $this->assertSame($expectedDataUri, $adminImageProvider->get($privateCaseImg->getId(), true));
         $this->assertNull(
@@ -1212,9 +1378,43 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             'Dompdf ImageSourceProvider::get() must return null for non-image (.txt) attachment.'
         );
 
-        // Regular user (Case read=no, Task read=own) MUST NOT read private Case image via Dompdf,
-        // while reading their own Task image MUST succeed.
+        // 6. Regular user (Case create/read/edit=no, Task create=yes, read/edit=own):
+        //    - UploadUrlService must deny unauthorized Case.attachments BEFORE HTTP (0 rows/0 disk files)
+        //    - UploadUrlService positive control on allowed Task.attachments must succeed
+        //    - Dompdf ImageSourceProvider::get($id, applyAcl: true) must deny private Case image & render own Task image
         $this->authenticate('url-upload-regular');
+        $regFactory = $this->getInjectableFactory();
+        $regBinding = BindingContainerBuilder::create()
+            ->bindInstance(UrlCheck::class, $urlCheck)
+            ->bindInstance(HttpClientFactory::class, $makeHttpClientFactory($regFactory))
+            ->build();
+        $regularUploadUrlService = $regFactory->createWithBinding(UploadUrlService::class, $regBinding);
+
+        $attCountBeforeRegNeg = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count();
+        $diskBeforeRegNeg = $countUploadFiles();
+        $reqBeforeRegNeg = $getHttpRequests();
+        $this->assertForbiddenThrown(
+            static function () use ($regularUploadUrlService, $cleanUrl): void {
+                $regularUploadUrlService->uploadImage(
+                    $cleanUrl,
+                    new FieldData('attachments', CaseObj::ENTITY_TYPE, null),
+                );
+            },
+            '',
+        );
+        $this->assertSame($reqBeforeRegNeg, $getHttpRequests(), 'Unauthorized scope UploadUrlService call must fail before HTTP.');
+        $this->assertSame($attCountBeforeRegNeg, $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count());
+        $this->assertSame($diskBeforeRegNeg, $countUploadFiles());
+
+        $regUploaded = $regularUploadUrlService->uploadImage(
+            $cleanUrl,
+            new FieldData('attachments', Task::ENTITY_TYPE, null),
+        );
+        $this->assertSame('image/png', $regUploaded->getType());
+        /** @var FileStorageManager $regFileStorage */
+        $regFileStorage = $this->getContainer()->get('fileStorageManager');
+        $this->assertSame($validPngBytes, $regFileStorage->getContents($regUploaded));
+
         $regularUserId = $this->getContainer()->getByClass(User::class)->getId();
         $ownTask = $this->getEntityManager()->createEntity(Task::ENTITY_TYPE, [
             'name' => 'QA Own Task Image For Dompdf Control',
@@ -1239,6 +1439,31 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $regularImageProvider->get($ownTaskImg->getId(), true),
             'Positive control: regular user must render their own readable Task image via Dompdf.'
         );
+
+        // 7. Portal user with zero roles MUST be denied private Case image via Dompdf ImageSourceProvider.
+        $this->auth('url-upload-portal', portalId: $portal->getId());
+        $portalApp = $this->createApplication(portalId: $portal->getId(), reuse: true);
+        $this->setApplication($portalApp);
+        $portalImageProvider = $this->getInjectableFactory()->create(ImageSourceProvider::class);
+        $this->assertNull(
+            $portalImageProvider->get($privateCaseImg->getId(), true),
+            'Portal user must not render unreadable internal Case image via Dompdf ImageSourceProvider.'
+        );
+
+        // 8. Verify EVERY HttpClientOptions passed by UploadUrlService enforced SSRF & streaming invariants.
+        $this->assertNotEmpty($capturedHttpOptions);
+        foreach ($capturedHttpOptions as $opt) {
+            $this->assertFalse($opt->redirect->allow, 'UploadUrlService must disable HTTP redirects (anti-SSRF).');
+            $this->assertTrue($opt->internalHostRestriction->restrict, 'UploadUrlService must enforce internalHostRestriction.');
+            $this->assertTrue($opt->stream, 'UploadUrlService must enable streaming response reads.');
+            $this->assertSame([HttpClientProtocol::https, HttpClientProtocol::http], $opt->protocols);
+        }
+        } finally {
+            $this->auth(null);
+            $restoreApp = $this->createApplication(reuse: true);
+            $this->setApplication($restoreApp);
+            $this->setConfigParams(['attachmentUploadMaxSize' => $originalUploadMaxSize]);
+        }
     }
 
     /**

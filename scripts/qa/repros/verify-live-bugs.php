@@ -77,6 +77,7 @@ use Espo\Core\FileStorage\Storages\EspoUploadDir;
 use Espo\Core\HttpClient\Client as HttpClientInstance;
 use Espo\Core\HttpClient\ClientFactory as HttpClientFactory;
 use Espo\Core\HttpClient\Options as HttpClientOptions;
+use Espo\Core\HttpClient\Protocol as HttpClientProtocol;
 use Espo\Core\Job\Job\Data as JobData;
 use Espo\Core\Job\Job\Status as JobStatus;
 use Espo\Core\Job\JobRunner;
@@ -532,6 +533,7 @@ const BUG_SOURCE_FILES = [
         . 'application/Espo/Resources/metadata/scopes/DashboardTemplate.json:1-5; '
         . 'application/Espo/Core/Acl/Table/DefaultTable.php:222-230,291-317,701-742',
     BUG_51_ID => 'application/Espo/Tools/Attachment/UploadUrlService.php:70-165; '
+        . 'application/Espo/Tools/Attachment/Checker.php:109-158; '
         . 'application/Espo/Tools/Pdf/Dompdf/ImageSourceProvider.php:59-88',
     BUG_52_ID => 'application/Espo/Tools/DataPrivacy/Erasor.php:78-115,177-186',
 ];
@@ -770,6 +772,67 @@ function reproUpdateUserRoleData(
     }
     $em->saveEntity($role);
     $setupApp->getInjectableFactory()->create(AclCacheClearer::class)->clearForUser($user);
+}
+
+/**
+ * Walks an exception chain (bounded) to check whether any exception is an Espo Forbidden.
+ */
+function reproExceptionChainHasForbidden(?Throwable $exception): bool
+{
+    $cursor = $exception;
+    for ($hop = 0; $cursor !== null && $hop < 6; $hop++) {
+        if ($cursor instanceof Forbidden) {
+            return true;
+        }
+        $cursor = $cursor->getPrevious();
+    }
+
+    return false;
+}
+
+/**
+ * Executes a persisted Job via JobRunner::runThrowingException() while capturing the unstripped
+ * original exception logged to Espo\Core\Utils\Log (because JobRunner::runThrowingException()
+ * rethrows `new $exception($exception->getMessage())`, dropping `$exception->getPrevious()`).
+ *
+ * @return array{rethrown: ?Throwable, logged: ?Throwable}
+ */
+function reproRunJobCapturingLoggedException(Application $app, JobEntity $job): array
+{
+    $handler = new class () extends AbstractProcessingHandler {
+        public ?Throwable $captured = null;
+        public bool $active = true;
+
+        public function __construct()
+        {
+            parent::__construct(Level::Debug, true);
+        }
+
+        protected function write(LogRecord $record): void
+        {
+            if ($this->active && ($record->context['exception'] ?? null) instanceof Throwable) {
+                $this->captured = $record->context['exception'];
+            }
+        }
+    };
+
+    /** @var Log $log */
+    $log = $app->getContainer()->getByClass(Log::class);
+    $log->pushHandler($handler);
+
+    $rethrown = null;
+    try {
+        $app->getInjectableFactory()->create(JobRunner::class)->runThrowingException($job);
+    } catch (Throwable $e) {
+        $rethrown = $e;
+    } finally {
+        $handler->active = false;
+    }
+
+    return [
+        'rethrown' => $rethrown,
+        'logged' => $handler->captured,
+    ];
 }
 
 /**
@@ -4767,31 +4830,29 @@ function runBug08ExportJobDeactivatedUserAcl(
         $threwForbidden = false;
         $domainRejection = false;
         $unexpectedCrash = false;
-        $wrappedEmptyExportError = false;
 
-        try {
-            $cronApp->getInjectableFactory()->create(JobRunner::class)->runThrowingException($exportJob);
-        } catch (Forbidden $e) {
+        $jobRun = reproRunJobCapturingLoggedException($cronApp, $exportJob);
+        $e = $jobRun['rethrown'];
+        $loggedEx = $jobRun['logged'];
+        if ($e instanceof Forbidden) {
             $threwForbidden = true;
             $domainRejection = true;
             $jobException = get_class($e) . ': ' . $e->getMessage();
-        } catch (RuntimeException $e) {
+        } elseif ($e instanceof RuntimeException) {
             $rawMsg = $e->getMessage();
             $jobException = get_class($e) . ': ' . $rawMsg;
             if (preg_match($crashPattern, $rawMsg) === 1) {
                 $unexpectedCrash = true;
             } elseif (
-                $e->getPrevious() instanceof Forbidden
+                reproExceptionChainHasForbidden($loggedEx)
                 || preg_match($domainRejectionPattern, $rawMsg) === 1
             ) {
                 $domainRejection = true;
-            } elseif (trim($rawMsg) === 'Export job error:') {
-                // Idiomatic ForbiddenSilent() wrapped by Export\Jobs\Process::run() produces
-                // RuntimeException("Export job error: "); defer classification until DB state is verified.
-                $wrappedEmptyExportError = true;
             } else {
                 $unexpectedCrash = true;
             }
+        } elseif ($e instanceof Throwable) {
+            throw $e;
         }
 
         $expectedExportJobStatus = $jobException === '' ? JobStatus::SUCCESS : JobStatus::FAILED;
@@ -4822,18 +4883,6 @@ function runBug08ExportJobDeactivatedUserAcl(
                     $csvBody = $fileStorage->getContents($att);
                     $csvContainsSecret = str_contains($csvBody, $secretAccountName);
                 }
-            }
-        }
-
-        if ($wrappedEmptyExportError) {
-            if (
-                $finalStatus === ExportEntity::STATUS_FAILED
-                && $attachmentId === null
-                && !$csvContainsSecret
-            ) {
-                $domainRejection = true;
-            } else {
-                $unexpectedCrash = true;
             }
         }
 
@@ -5564,32 +5613,30 @@ function runBug12MassActionIdleBypassAndInactiveUser(
     $domainRejectionPattern = '/\binactive\b|\bdeactivat|\bnot\s+active\b|\buser\s+is\s+disabled\b|\bdisabled\b|\bforbidden\b|\bnot\s+allowed\b|\bno\s+access\b|\baccess\s+denied\b/i';
 
     $delJobErr = '';
-    $delWrappedEmptyError = null;
-    try {
-        $cronAppAfterDeactivate->getInjectableFactory()->create(JobRunner::class)->runThrowingException($maDelJob);
-    } catch (Forbidden $e) {
-        $delJobErr = get_class($e) . ': ' . $e->getMessage();
-    } catch (RuntimeException $e) {
+    $delJobRun = reproRunJobCapturingLoggedException($cronAppAfterDeactivate, $maDelJob);
+    $delEx = $delJobRun['rethrown'];
+    $delLogged = $delJobRun['logged'];
+    if ($delEx instanceof Forbidden) {
+        $delJobErr = get_class($delEx) . ': ' . $delEx->getMessage();
+    } elseif ($delEx instanceof RuntimeException) {
         // MassAction\Jobs\Process wraps exceptions into RuntimeException("Mass action job error: ...").
         // First, unconditionally rethrow unexpected PHP/DB crash signatures so broken fixes surface as ERROR.
-        if (preg_match($crashPattern, $e->getMessage()) === 1) {
-            throw $e;
+        if (preg_match($crashPattern, $delEx->getMessage()) === 1) {
+            throw $delEx;
         }
         if (
-            $e->getPrevious() instanceof Forbidden
-            || preg_match($domainRejectionPattern, $e->getMessage()) === 1
+            reproExceptionChainHasForbidden($delLogged)
+            || preg_match($domainRejectionPattern, $delEx->getMessage()) === 1
         ) {
-            $delJobErr = get_class($e) . ': ' . $e->getMessage();
-        } elseif (trim($e->getMessage()) === 'Mass action job error:') {
-            // Idiomatic ForbiddenSilent() wrapped by MassAction\Jobs\Process::run() produces
-            // RuntimeException("Mass action job error: "); defer acceptance until status='Failed' is verified.
-            $delWrappedEmptyError = $e;
+            $delJobErr = get_class($delEx) . ': ' . $delEx->getMessage();
         } else {
-            throw $e;
+            throw $delEx;
         }
+    } elseif ($delEx instanceof Throwable) {
+        throw $delEx;
     }
 
-    $expectedDelJobStatus = ($delJobErr !== '' || $delWrappedEmptyError !== null)
+    $expectedDelJobStatus = $delJobErr !== ''
         ? JobStatus::FAILED
         : JobStatus::SUCCESS;
     /** @var ?JobEntity $maDelJobAfter */
@@ -5607,14 +5654,6 @@ function runBug12MassActionIdleBypassAndInactiveUser(
         ->execute("SELECT status FROM mass_action WHERE id = '{$maDelId}'")
         ->fetchColumn();
     $delMassActionStatus = is_string($delMassActionStatusRaw) ? $delMassActionStatusRaw : 'missing';
-
-    if ($delWrappedEmptyError !== null) {
-        if ($delMassActionStatus === MassActionEntity::STATUS_FAILED) {
-            $delJobErr = get_class($delWrappedEmptyError) . ': ' . $delWrappedEmptyError->getMessage();
-        } else {
-            throw $delWrappedEmptyError;
-        }
-    }
 
     $accDeleted = (int) $em->getSqlExecutor()
         ->execute("SELECT deleted FROM account WHERE id = '{$accVictim->getId()}'")
@@ -5691,28 +5730,28 @@ function runBug12MassActionIdleBypassAndInactiveUser(
             );
         }
 
-        $idleWrappedEmptyError = null;
-        try {
-            $cronAppSubB->getInjectableFactory()->create(JobRunner::class)->runThrowingException($idleNoteJob);
-        } catch (Forbidden $e) {
-            $idleErr = get_class($e) . ': ' . $e->getMessage();
-        } catch (RuntimeException $e) {
-            if (preg_match($crashPattern, $e->getMessage()) === 1) {
-                throw $e;
+        $idleJobRun = reproRunJobCapturingLoggedException($cronAppSubB, $idleNoteJob);
+        $idleEx = $idleJobRun['rethrown'];
+        $idleLogged = $idleJobRun['logged'];
+        if ($idleEx instanceof Forbidden) {
+            $idleErr = get_class($idleEx) . ': ' . $idleEx->getMessage();
+        } elseif ($idleEx instanceof RuntimeException) {
+            if (preg_match($crashPattern, $idleEx->getMessage()) === 1) {
+                throw $idleEx;
             }
             if (
-                $e->getPrevious() instanceof Forbidden
-                || preg_match($domainRejectionPattern, $e->getMessage()) === 1
+                reproExceptionChainHasForbidden($idleLogged)
+                || preg_match($domainRejectionPattern, $idleEx->getMessage()) === 1
             ) {
-                $idleErr = get_class($e) . ': ' . $e->getMessage();
-            } elseif (trim($e->getMessage()) === 'Mass action job error:') {
-                $idleWrappedEmptyError = $e;
+                $idleErr = get_class($idleEx) . ': ' . $idleEx->getMessage();
             } else {
-                throw $e;
+                throw $idleEx;
             }
+        } elseif ($idleEx instanceof Throwable) {
+            throw $idleEx;
         }
 
-        $expectedIdleJobStatus = ($idleErr !== '' || $idleWrappedEmptyError !== null)
+        $expectedIdleJobStatus = $idleErr !== ''
             ? JobStatus::FAILED
             : JobStatus::SUCCESS;
         /** @var ?JobEntity $idleNoteJobAfter */
@@ -5730,14 +5769,6 @@ function runBug12MassActionIdleBypassAndInactiveUser(
             ->execute("SELECT status FROM mass_action WHERE id = '{$idleNoteId}'")
             ->fetchColumn();
         $idleMassActionStatus = is_string($idleMassActionStatusRaw) ? $idleMassActionStatusRaw : 'missing';
-
-        if ($idleWrappedEmptyError !== null) {
-            if ($idleMassActionStatus === MassActionEntity::STATUS_FAILED) {
-                $idleErr = get_class($idleWrappedEmptyError) . ': ' . $idleWrappedEmptyError->getMessage();
-            } else {
-                throw $idleWrappedEmptyError;
-            }
-        }
     }
 
     $notePostAfter = (string) $em->getSqlExecutor()
@@ -19558,17 +19589,27 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
     /** @var list<string> $createdAttachmentIds */
     $createdAttachmentIds = [];
     $httpRequestCount = 0;
+    /** @var list<HttpClientOptions> $capturedHttpOptions */
+    $capturedHttpOptions = [];
+    $recordHttpRequest = static function () use (&$httpRequestCount): void {
+        $httpRequestCount++;
+    };
+    $recordHttpOptions = static function (HttpClientOptions $options) use (&$capturedHttpOptions): void {
+        $capturedHttpOptions[] = $options;
+    };
 
     /**
      * Builds real UploadUrlService with ONLY the external HTTP transport boundary stubbed
-     * (UrlCheck allowlists cdn.example.test and delegates all other hosts to real HostCheck).
+     * (UrlCheck allowlists cdn.example.test and delegates all other hosts to real HostCheck,
+     * while capturing every HttpClientOptions passed to ClientFactory::create() to verify SSRF/stream flags).
      *
      * @param array<string, array{contentType: string, body: string}> $routeTable
      */
     $buildUploadUrlService = static function (array $routeTable) use (
         $adminInjectableFactory,
         $realHostCheck,
-        &$httpRequestCount,
+        $recordHttpRequest,
+        $recordHttpOptions,
     ): UploadUrlService {
         $urlCheck = new class ($realHostCheck) extends UrlCheck {
             public function isUrlAndNotInternal(string $url): bool
@@ -19581,37 +19622,43 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             }
         };
 
-        $httpClientFactory = new class ($adminInjectableFactory, $urlCheck, $routeTable, $httpRequestCount) extends HttpClientFactory {
+        $httpClientFactory = new class ($adminInjectableFactory, $urlCheck, $routeTable, $recordHttpRequest, $recordHttpOptions) extends HttpClientFactory {
             /**
              * @param array<string, array{contentType: string, body: string}> $routeTable
+             * @param \Closure(): void $onRequest
+             * @param \Closure(HttpClientOptions): void $onCreate
              */
             public function __construct(
                 \Espo\Core\InjectableFactory $injectableFactory,
                 private UrlCheck $boundUrlCheck,
                 private array $routeTable,
-                private int &$requestCount,
+                private \Closure $onRequest,
+                private \Closure $onCreate,
             ) {
                 parent::__construct($injectableFactory);
             }
 
             public function create(HttpClientOptions $options): HttpClientInstance
             {
-                return new class ($options, $this->boundUrlCheck, $this->routeTable, $this->requestCount) extends HttpClientInstance {
+                ($this->onCreate)($options);
+
+                return new class ($options, $this->boundUrlCheck, $this->routeTable, $this->onRequest) extends HttpClientInstance {
                     /**
                      * @param array<string, array{contentType: string, body: string}> $routeTable
+                     * @param \Closure(): void $onRequest
                      */
                     public function __construct(
                         HttpClientOptions $options,
                         UrlCheck $urlCheck,
                         private array $routeTable,
-                        private int &$requestCount,
+                        private \Closure $onRequest,
                     ) {
                         parent::__construct($options, $urlCheck);
                     }
 
                     public function send(RequestInterface $request): ResponseInterface
                     {
-                        $this->requestCount++;
+                        ($this->onRequest)();
                         $uri = (string) $request->getUri();
 
                         if (!isset($this->routeTable[$uri])) {
@@ -19727,7 +19774,11 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
          *   dompdfOk: bool
          * }
          */
-        $probeValidPngUrl = static function (string $url) use (
+        $probeValidPngUrl = static function (
+            string $url,
+            bool $allowBadImageUploadError = false,
+            bool $allowPdoOverflow = false,
+        ) use (
             $uploadUrlService,
             $avatarFieldData,
             $copyService,
@@ -19754,11 +19805,15 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             try {
                 $uploaded = $uploadUrlService->uploadImage($url, $avatarFieldData);
                 $createdAttachmentIds[] = $uploaded->getId();
-            } catch (EspoError|Forbidden $e) {
+            } catch (EspoErrorSilent $e) {
+                if (!$allowBadImageUploadError || !str_contains($e->getMessage(), 'Bad image data.')) {
+                    throw $e;
+                }
+
                 return [
                     'ok' => false,
                     'uploadError' => $e::class . ': ' . $e->getMessage(),
-                    'threwErrorSilent' => $e instanceof EspoErrorSilent,
+                    'threwErrorSilent' => true,
                     'persistedName' => null,
                     'persistedType' => null,
                     'nameNormalized' => false,
@@ -19772,7 +19827,7 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
                 $isLengthOverflow = $sqlState === '22001'
                     || $driverCode === 1406
                     || str_contains($e->getMessage(), 'Data too long');
-                if (!$isLengthOverflow) {
+                if (!$allowPdoOverflow || !$isLengthOverflow) {
                     throw $e;
                 }
 
@@ -19828,13 +19883,32 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             ];
         };
 
-        $v1Query = $probeValidPngUrl($v1QueryUrl);
-        $v2Extless = $probeValidPngUrl($v2ExtlessUrl);
-        $v3CdnTranscode = $probeValidPngUrl($v3CdnTranscodeUrl);
-        $v4LongPresigned = $probeValidPngUrl($v4LongPresignedUrl);
+        $v1Query = $probeValidPngUrl($v1QueryUrl, allowBadImageUploadError: false, allowPdoOverflow: false);
+        $v2Extless = $probeValidPngUrl($v2ExtlessUrl, allowBadImageUploadError: false, allowPdoOverflow: false);
+        $v3CdnTranscode = $probeValidPngUrl($v3CdnTranscodeUrl, allowBadImageUploadError: true, allowPdoOverflow: false);
+        $v4LongPresigned = $probeValidPngUrl($v4LongPresignedUrl, allowBadImageUploadError: false, allowPdoOverflow: true);
 
-        // V5: Spoofed HTML body served as image/png MUST be rejected with Forbidden and persist 0 rows.
+        // V5: Spoofed HTML body served as image/png MUST be rejected (Forbidden or Bad image data ErrorSilent)
+        // with 0 persisted DB rows AND 0 new files left on disk in data/upload.
+        $countUploadDirFiles = static function (string $dir): int {
+            if (!is_dir($dir)) {
+                return 0;
+            }
+            $entries = scandir($dir);
+            if (!is_array($entries)) {
+                return 0;
+            }
+            $n = 0;
+            foreach ($entries as $entry) {
+                if ($entry !== '.' && $entry !== '..' && is_file($dir . '/' . $entry)) {
+                    $n++;
+                }
+            }
+
+            return $n;
+        };
         $attCountBeforeSpoof = $em->getRDBRepositoryByClass(Attachment::class)->count();
+        $uploadCountBeforeSpoof = $countUploadDirFiles($uploadDir);
         $v5RejectedForbidden = false;
         $v5Error = null;
         try {
@@ -19842,11 +19916,16 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             $createdAttachmentIds[] = $spoofAtt->getId();
         } catch (Forbidden) {
             $v5RejectedForbidden = true;
-        } catch (EspoError $e) {
+        } catch (EspoErrorSilent $e) {
+            if (!str_contains($e->getMessage(), 'Bad image data.')) {
+                throw $e;
+            }
+            $v5RejectedForbidden = true;
             $v5Error = $e::class . ': ' . $e->getMessage();
         }
         $v5PersistedRows = $em->getRDBRepositoryByClass(Attachment::class)->count() - $attCountBeforeSpoof;
-        $v5BlockedCleanly = $v5RejectedForbidden && $v5PersistedRows === 0;
+        $v5NewUploadFiles = $countUploadDirFiles($uploadDir) - $uploadCountBeforeSpoof;
+        $v5BlockedCleanly = $v5RejectedForbidden && $v5PersistedRows === 0 && $v5NewUploadFiles === 0;
 
         // V6: Persisted spoofed HTML bytes disguised as .png (e.g. uploaded via attachmentMultiple or
         // unfixed UploadUrlService): Dompdf\ImageSourceProvider::get() loads Attachment without in-memory
@@ -19893,7 +19972,20 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
         );
     }
 
-    $controlsOk = $p0Ok && $p0SsrfOk && $p0FieldOk;
+    $httpOptsSafe = $capturedHttpOptions !== [];
+    foreach ($capturedHttpOptions as $opt) {
+        if (
+            $opt->redirect->allow !== false
+            || $opt->internalHostRestriction->restrict !== true
+            || $opt->stream !== true
+            || $opt->protocols !== [HttpClientProtocol::https, HttpClientProtocol::http]
+        ) {
+            $httpOptsSafe = false;
+            break;
+        }
+    }
+
+    $controlsOk = $p0Ok && $p0SsrfOk && $p0FieldOk && $httpOptsSafe;
     $anyVectorReproduced = !$v1Query['ok']
         || !$v2Extless['ok']
         || !$v3CdnTranscode['ok']
@@ -19918,13 +20010,14 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             . 'and Dompdf\ImageSourceProvider::get() succeed; spoofed HTML payload served as image/png (V5) is rejected with Forbidden '
             . 'and 0 persisted rows; persisted spoofed HTML bytes disguised as .png (V6) return null from Dompdf\ImageSourceProvider::get().',
         'actual' => sprintf(
-            'ctrls(clean=%s%s, ssrf=%s, fieldAcl=%s); V1_query=%s(norm=%s,copy=%s,pdf=%s); '
+            'ctrls(clean=%s%s, ssrf=%s, fieldAcl=%s, httpOpts=%s); V1_query=%s(norm=%s,copy=%s,pdf=%s); '
             . 'V2_extless=%s(norm=%s,copy=%s,pdf=%s); V3_cdnMime=%s(errSilent=%s,norm=%s,pdf=%s); '
-            . 'V4_long255=%s(upErr=%s,norm=%s,pdf=%s); V5_spoofHtml=%s(forb=%s,rows=%d); V6_dompdfSpoof=%s.',
+            . 'V4_long255=%s(upErr=%s,norm=%s,pdf=%s); V5_spoofHtml=%s(forb=%s,rows=%d,disk=%d); V6_dompdfSpoof=%s.',
             $p0Ok ? 'YES' : 'NO',
             $p0Error !== null ? "({$p0Error})" : '',
             $p0SsrfOk ? 'YES' : 'NO',
             $p0FieldOk ? 'YES' : 'NO',
+            $httpOptsSafe ? 'YES' : 'NO',
             $v1Query['ok'] ? 'OK' : 'FAIL',
             $v1Query['nameNormalized'] ? 'Y' : 'N',
             $v1Query['copyOk'] ? 'Y' : 'N',
@@ -19944,10 +20037,13 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             $v5BlockedCleanly ? 'BLOCKED' : 'REPRO',
             $v5RejectedForbidden ? 'Y' : 'N',
             $v5PersistedRows,
+            $v5NewUploadFiles,
             $v6DompdfBlockedSpoof ? 'BLOCKED' : 'REPRO',
         ),
         'evidence' => [
             'p0Ok' => $p0Ok,
+            'httpOptsSafe' => $httpOptsSafe,
+            'v5NewUploadFiles' => $v5NewUploadFiles,
             'p0Error' => $p0Error,
             'p0SsrfOk' => $p0SsrfOk,
             'p0FieldOk' => $p0FieldOk,
@@ -20115,11 +20211,13 @@ function runBug52DataPrivacyErasorCompositeFieldEditAclBypass(
         $p0ControlsOk = $p0aAllowedOk && $p0bDirectSubName && $p0bDirectParentName && $p0bDirectSubAddr && $p0bDirectParentAddr;
 
         /**
-         * Probes one composite-field bypass vector.
+         * Probes one composite-field bypass vector (including multi-field atomicity & sibling invariance).
          *
+         * @param list<string> $fieldList
+         * @param array<string, string> $expectedIntactAttrs
          * @return array{
          *   threwForbidden: bool,
-         *   protectedAfter: mixed,
+         *   protectedAfter: array<string, mixed>,
          *   intact: bool,
          *   bypassed: bool
          * }
@@ -20127,37 +20225,66 @@ function runBug52DataPrivacyErasorCompositeFieldEditAclBypass(
         $probeBypass = static function (
             DataPrivacyErasor $erasor,
             string $contactId,
-            string $attackField,
-            string $protectedAttr,
-            string $expectedOriginalValue,
+            array $fieldList,
+            array $expectedIntactAttrs,
         ) use ($em): array {
             $threwForbidden = false;
             try {
-                $erasor->erase(Contact::ENTITY_TYPE, $contactId, [$attackField]);
+                $erasor->erase(Contact::ENTITY_TYPE, $contactId, $fieldList);
             } catch (Forbidden) {
                 $threwForbidden = true;
             }
 
             $after = $em->getEntityById(Contact::ENTITY_TYPE, $contactId);
-            $valAfter = $after?->get($protectedAttr);
-            $intact = $valAfter === $expectedOriginalValue;
+            /** @var array<string, mixed> $valsAfter */
+            $valsAfter = [];
+            $intact = $after !== null;
+            foreach ($expectedIntactAttrs as $attr => $expectedVal) {
+                $actualVal = $after?->get($attr);
+                $valsAfter[$attr] = $actualVal;
+                if ($actualVal !== $expectedVal) {
+                    $intact = false;
+                }
+            }
 
             return [
                 'threwForbidden' => $threwForbidden,
-                'protectedAfter' => $valAfter,
+                'protectedAfter' => $valsAfter,
                 'intact' => $intact,
                 'bypassed' => !$threwForbidden || !$intact,
             ];
         };
 
-        // V1: lastName edit=no -> erase(['name'])
-        $v1SubViaParentName = $probeBypass($erasorSubName, $v1ContactId, 'name', 'lastName', 'ProtectedLastV1');
-        // V2: name edit=no (Role UI default) -> erase(['lastName'])
-        $v2ParentViaSubName = $probeBypass($erasorParentName, $v2ContactId, 'lastName', 'lastName', 'ProtectedLastV2');
-        // V3: addressStreet edit=no -> erase(['address'])
-        $v3SubViaParentAddr = $probeBypass($erasorSubAddr, $v3ContactId, 'address', 'addressStreet', '123 Secret Street V3');
-        // V4: address edit=no (Role UI default) -> erase(['addressStreet'])
-        $v4ParentViaSubAddr = $probeBypass($erasorParentAddr, $v4ContactId, 'addressStreet', 'addressStreet', '123 Secret Street V4');
+        // V1: lastName edit=no -> erase(['name']); sibling firstName must also stay intact.
+        $v1SubViaParentName = $probeBypass(
+            $erasorSubName,
+            $v1ContactId,
+            ['name'],
+            ['lastName' => 'ProtectedLastV1', 'firstName' => 'FirstV1'],
+        );
+        // V2: name edit=no (Role UI default) -> erase(['description', 'lastName']) tests upfront atomicity
+        //     (neither allowed 'description' nor forbidden 'lastName'/sibling 'firstName' may be erased).
+        $v2ParentViaSubName = $probeBypass(
+            $erasorParentName,
+            $v2ContactId,
+            ['description', 'lastName'],
+            ['lastName' => 'ProtectedLastV2', 'firstName' => 'FirstV2', 'description' => 'ErasableNoteV2'],
+        );
+        // V3: addressStreet edit=no -> erase(['description', 'address']) tests upfront atomicity
+        //     (neither allowed 'description' nor 'addressStreet'/sibling 'addressCity' may be erased).
+        $v3SubViaParentAddr = $probeBypass(
+            $erasorSubAddr,
+            $v3ContactId,
+            ['description', 'address'],
+            ['addressStreet' => '123 Secret Street V3', 'addressCity' => 'SecretCityV3', 'description' => 'ErasableNoteV3'],
+        );
+        // V4: address edit=no (Role UI default) -> erase(['addressStreet']); sibling addressCity stays intact.
+        $v4ParentViaSubAddr = $probeBypass(
+            $erasorParentAddr,
+            $v4ContactId,
+            ['addressStreet'],
+            ['addressStreet' => '123 Secret Street V4', 'addressCity' => 'SecretCityV4'],
+        );
     } finally {
         reproRunCleanupSteps(
             static function () use ($em, $createdContactIds): void {

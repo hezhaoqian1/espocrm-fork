@@ -1067,7 +1067,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match '(Controllers|Services|Repositories|Entities)/DashboardTemplate\.php$|Tools/Dashboard/Service\.php$|Classes/Acl/DashboardTemplate/AccessChecker\.php$|Resources/metadata/(scopes|aclDefs|recordDefs|entityDefs)/DashboardTemplate\.json$|Core/Acl/Table/DefaultTable\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-50-dashboard-template-scoped-admin-acl-bypass')
         }
-        if ($norm -match 'Tools/Attachment/UploadUrlService\.php$|Tools/Pdf/Dompdf/ImageSourceProvider\.php$') {
+        if ($norm -match 'Tools/Attachment/(UploadUrlService|Checker)\.php$|Tools/Pdf/Dompdf/ImageSourceProvider\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow')
         }
         if ($norm -match 'Tools/DataPrivacy/Erasor\.php$') {
@@ -2566,6 +2566,16 @@ try {
                 $reproExportedFromTarget = $true
             }
         }
+
+        if (-not $reproExportedFromTarget -and -not [System.IO.Path]::IsPathRooted($effectiveReproTestTarget)) {
+            $repoAnchoredRepro = Join-Path $repoRoot ($reproRelPath -replace '/', '\')
+            if (Test-Path -LiteralPath $repoAnchoredRepro) {
+                $effectiveReproTestTarget = [System.IO.Path]::GetFullPath($repoAnchoredRepro)
+            }
+            else {
+                $effectiveReproTestTarget = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($effectiveReproTestTarget)
+            }
+        }
     }
 
     # Swap TargetRef package into build/EspoCRM-<ver> if TargetRef != HEAD (restored unconditionally in finally)
@@ -2717,12 +2727,14 @@ try {
         $label = "i$($iIdx + 1)-$([System.IO.Path]::GetFileNameWithoutExtension($iFile))"
         $jPath = Join-Path $runDir "junit-new-integ-$label.xml"
         $cfgPath = Join-Path $runDir "integration-config-new-$label.php"
+        $newIntegPhpUnitCfg = Join-Path $runDir "phpunit-new-integ-$label.xml"
+        $null = New-QaPhpUnitShardConfig -OutputPath $newIntegPhpUnitCfg -RepoRoot $repoRoot -SuiteName "new-integ-$label" -TestFiles @($iFile)
         $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
         $r = Invoke-VcPhpUnitSingle `
             -Label "new-integ-$label" `
             -PhpExe $toolchain.PhpBin `
             -PhpUnitBin $phpunitBin `
-            -TargetArgs @($iFile) `
+            -TargetArgs @('-c', $newIntegPhpUnitCfg) `
             -JunitPath $jPath `
             -BootstrapFile $(if ($needsTargetOverlay) { $reproBootstrap } else { '' }) `
             -OverrideAppDir $activeAppOverrideDir `
@@ -2812,7 +2824,24 @@ try {
         }
         else {
             $reproTargetArgs = [System.Collections.Generic.List[string]]::new()
-            $reproTargetArgs.Add($effectiveReproTestTarget)
+            if (-not $isUnitRepro) {
+                $reproTargetFiles = if (Test-Path -LiteralPath $effectiveReproTestTarget -PathType Container) {
+                    @(Get-ChildItem -LiteralPath $effectiveReproTestTarget -Filter '*Test.php' -File -Recurse | Sort-Object FullName | ForEach-Object { $_.FullName })
+                } else {
+                    @($effectiveReproTestTarget)
+                }
+                if ($reproTargetFiles.Count -gt 0) {
+                    $reproTargetPhpUnitCfg = Join-Path $runDir 'phpunit-repro-target.xml'
+                    $null = New-QaPhpUnitShardConfig -OutputPath $reproTargetPhpUnitCfg -RepoRoot $repoRoot -SuiteName 'repro-target' -TestFiles $reproTargetFiles
+                    $reproTargetArgs.Add('-c')
+                    $reproTargetArgs.Add($reproTargetPhpUnitCfg)
+                } else {
+                    $reproTargetArgs.Add('--no-configuration')
+                    $reproTargetArgs.Add($effectiveReproTestTarget)
+                }
+            } else {
+                $reproTargetArgs.Add($effectiveReproTestTarget)
+            }
             if (-not [string]::IsNullOrWhiteSpace($ReproFilter)) {
                 $reproTargetArgs.Add('--filter')
                 $reproTargetArgs.Add($ReproFilter)
@@ -3007,7 +3036,24 @@ try {
                     }
                     else {
                         $reproBaseArgs = [System.Collections.Generic.List[string]]::new()
-                        $reproBaseArgs.Add($effectiveReproTestTarget)
+                        if (-not $isUnitRepro) {
+                            $reproBaseFiles = if (Test-Path -LiteralPath $effectiveReproTestTarget -PathType Container) {
+                                @(Get-ChildItem -LiteralPath $effectiveReproTestTarget -Filter '*Test.php' -File -Recurse | Sort-Object FullName | ForEach-Object { $_.FullName })
+                            } else {
+                                @($effectiveReproTestTarget)
+                            }
+                            if ($reproBaseFiles.Count -gt 0) {
+                                $reproBasePhpUnitCfg = Join-Path $runDir 'phpunit-repro-base.xml'
+                                $null = New-QaPhpUnitShardConfig -OutputPath $reproBasePhpUnitCfg -RepoRoot $repoRoot -SuiteName 'repro-base' -TestFiles $reproBaseFiles
+                                $reproBaseArgs.Add('-c')
+                                $reproBaseArgs.Add($reproBasePhpUnitCfg)
+                            } else {
+                                $reproBaseArgs.Add('--no-configuration')
+                                $reproBaseArgs.Add($effectiveReproTestTarget)
+                            }
+                        } else {
+                            $reproBaseArgs.Add($effectiveReproTestTarget)
+                        }
                         if (-not [string]::IsNullOrWhiteSpace($ReproFilter)) {
                             $reproBaseArgs.Add('--filter')
                             $reproBaseArgs.Add($ReproFilter)
@@ -3129,8 +3175,10 @@ try {
                         $iFile = $exportedIntegFiles[$iIdx]
                         $iRel = $changedIntegrationTests[$iIdx]
                         $lbl = "i$($iIdx + 1)-$([System.IO.Path]::GetFileNameWithoutExtension($iFile))"
+                        $baseIntegPhpUnitCfg = Join-Path $runDir "phpunit-base-integ-$lbl.xml"
+                        $null = New-QaPhpUnitShardConfig -OutputPath $baseIntegPhpUnitCfg -RepoRoot $repoRoot -SuiteName "base-integ-$lbl" -TestFiles @($iFile)
                         $null = Reset-QaDatabase -Toolchain $toolchain -DatabaseName $TestDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
-                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @($iFile) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir -DbNameForRun $TestDbName -InstallPathForRun $vcInstallRel -ConfigPathForRun (Join-Path $runDir "integration-config-base-$lbl.php") -ExtraPhpArgs $extraPhpArgs
+                        $rb = Invoke-VcPhpUnitSingle -Label "base-integ-$lbl" -PhpExe $toolchain.PhpBin -PhpUnitBin $phpunitBin -TargetArgs @('-c', $baseIntegPhpUnitCfg) -JunitPath (Join-Path $runDir "junit-base-integ-$lbl.xml") -BootstrapFile $reproBootstrap -OverrideAppDir $baseAppOverride -OverrideIntegrationTestsDir $activeIntegTestsOverrideDir -DbNameForRun $TestDbName -InstallPathForRun $vcInstallRel -ConfigPathForRun (Join-Path $runDir "integration-config-base-$lbl.php") -ExtraPhpArgs $extraPhpArgs
                         $iProof = Test-VcBaseFailureProof -RunResult $rb -AllowError ([bool]$AllowUnfixedError) -ErrorPattern $ExpectedErrorPattern
                         $iTargetTotal = if ($targetTotalByFile.ContainsKey("integration:$iRel")) { [int]$targetTotalByFile["integration:$iRel"] } else { 0 }
                         $iCountParity = (-not $rb.Parsed.ParseError) -and ($rb.Parsed.Total -gt 0) -and ($rb.Parsed.Total -eq $iTargetTotal)
