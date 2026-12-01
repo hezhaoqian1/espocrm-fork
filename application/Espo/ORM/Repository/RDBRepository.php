@@ -326,8 +326,10 @@ class RDBRepository implements Repository
             return null;
         }
 
-        $restored = false;
-
+        // Keep this callback idempotent (no one-shot guard): catch() may restore S0 immediately
+        // on a pre-write failure while TransactionManager::rollback() later drains callbacks in
+        // LIFO order — re-running this outer callback last guarantees clean S0 wins over any
+        // inner callback registered after prepareSave()/beforeSave()/beforeRemove().
         return static function () use (
             $entityRef,
             $entityState,
@@ -335,14 +337,7 @@ class RDBRepository implements Repository
             $relationsSetData,
             $contextRef,
             $contextState,
-            &$restored,
         ): void {
-            if ($restored) {
-                return;
-            }
-
-            $restored = true;
-
             $restoredEntity = $entityRef?->get();
 
             if ($restoredEntity !== null && $entityState !== null) {

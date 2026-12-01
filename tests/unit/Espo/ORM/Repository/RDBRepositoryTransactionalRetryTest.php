@@ -2675,4 +2675,241 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
         $this->assertSame('acc-real', $task->get('accountId'), 'QA 02:13: Rolled-back BaseMapper::unrelateAll() must restore BELONGS_TO FK.');
         $this->assertSame('acc-real', $task->getFetched('accountId'));
     }
+
+    public function testR17F1SaveDeadlockRetryAndRollbackPreserveLifoWhenBeforeSaveRegistersInnerCallback(): void
+    {
+        $pdo = $this->createMock(PDO::class);
+        $inTx = false;
+        $pdo->method('beginTransaction')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = true;
+            return true;
+        });
+        $pdo->method('inTransaction')->willReturnCallback(static function () use (&$inTx): bool {
+            return $inTx;
+        });
+        $pdo->method('rollBack')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+            return true;
+        });
+        $pdo->method('commit')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+            return true;
+        });
+
+        $tm = new TransactionManager($pdo, $this->createMock(QueryComposer::class));
+        $insertAttempt = 0;
+        $mapper = $this->getMockBuilder(BaseMapper::class)->disableOriginalConstructor()->getMock();
+        $mapper->method('insert')->willReturnCallback(static function () use (&$insertAttempt): bool {
+            $insertAttempt++;
+            if ($insertAttempt === 1) {
+                throw new DeadlockException('Deadlock during insert');
+            }
+
+            return true;
+        });
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getMapper')->willReturn($mapper);
+
+        $attempt = 0;
+        $seenAtPrepareSave = [];
+
+        $repo = new class ('Account', $em, $this->createMock(EntityFactory::class), $tm, $attempt, $seenAtPrepareSave) extends RDBRepository {
+            protected bool $transactionalSave = true;
+
+            /** @param array<int, array{id: mixed, modifiedAt: mixed}> $seen */
+            public function __construct(
+                string $entityType,
+                EntityManager $em,
+                EntityFactory $ef,
+                private TransactionManager $tmRef,
+                private int &$attemptRef,
+                private array &$seenRef,
+            ) {
+                parent::__construct($entityType, $em, $ef);
+            }
+
+            protected function prepareSave(Entity $entity, array $options = []): void
+            {
+                $this->attemptRef++;
+                $this->seenRef[] = [
+                    'id' => $entity->has('id') ? $entity->get('id') : null,
+                    'modifiedAt' => $entity->has('modifiedAt') ? $entity->get('modifiedAt') : null,
+                ];
+                $entity->set('id', 'gen-id-attempt-' . $this->attemptRef);
+                $entity->set('modifiedAt', '2026-12-02 00:00:0' . $this->attemptRef);
+            }
+
+            protected function beforeSave(Entity $entity, array $options = []): void
+            {
+                // Simulate an inner ORM operation (e.g. relate/unrelate/nested save) capturing post-prepareSave state S1.
+                if ($entity instanceof BaseEntity) {
+                    $dirtySnapshot = $entity->captureSaveState();
+                    $this->tmRef->addAfterRollbackCallback(static function () use ($entity, $dirtySnapshot): void {
+                        $entity->restoreSaveState($dirtySnapshot);
+                    });
+                }
+            }
+        };
+
+        $entityDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'modifiedAt' => ['type' => Entity::DATETIME],
+            ],
+            'relations' => [],
+        ];
+
+        // 1. Deadlock retry on insert() must unwind CB1 then CB0 (LIFO) so Attempt 2 starts from clean S0.
+        $entity = new BaseEntity('Account', $entityDefs, $em);
+        $entity->set('name', 'Acme');
+        $repo->save($entity);
+
+        $this->assertSame(2, $attempt);
+        $this->assertSame(
+            [
+                ['id' => null, 'modifiedAt' => null],
+                ['id' => null, 'modifiedAt' => null],
+            ],
+            $seenAtPrepareSave,
+            'R17-F1: Deadlock retry Attempt 2 must see clean pre-save S0, not Attempt 1 dirty state S1 restored by CB1.'
+        );
+        $this->assertSame('gen-id-attempt-2', $entity->getId());
+
+        // 2. Non-retryable throw in beforeSave inside outer tx must still leave clean S0 after rollback.
+        $throwingRepo = new class ('Account', $em, $this->createMock(EntityFactory::class), $tm) extends RDBRepository {
+            public function __construct(
+                string $entityType,
+                EntityManager $em,
+                EntityFactory $ef,
+                private TransactionManager $tmRef,
+            ) {
+                parent::__construct($entityType, $em, $ef);
+            }
+
+            protected function prepareSave(Entity $entity, array $options = []): void
+            {
+                $entity->set('id', 'leaked-id-on-rollback');
+                $entity->set('modifiedAt', '2026-12-02 01:02:03');
+            }
+
+            protected function beforeSave(Entity $entity, array $options = []): void
+            {
+                if ($entity instanceof BaseEntity) {
+                    $dirtySnapshot = $entity->captureSaveState();
+                    $this->tmRef->addAfterRollbackCallback(static function () use ($entity, $dirtySnapshot): void {
+                        $entity->restoreSaveState($dirtySnapshot);
+                    });
+                }
+
+                throw new RuntimeException('Validation failed in beforeSave');
+            }
+        };
+
+        $entity2 = new BaseEntity('Account', $entityDefs, $em);
+        $entity2->set('name', 'Beta');
+
+        try {
+            $tm->run(static function () use ($throwingRepo, $entity2): void {
+                $throwingRepo->save($entity2);
+            });
+            $this->fail('Expected RuntimeException');
+        } catch (RuntimeException) {
+            // Expected.
+        }
+
+        $this->assertFalse($entity2->has('id'), 'R17-F1: Rolled-back transactional save must not leak generated ID from CB1.');
+        $this->assertFalse($entity2->has('modifiedAt'), 'R17-F1: Rolled-back transactional save must not leak modifiedAt from CB1.');
+
+        // 3. Caller catches beforeSave error inside active tx and commits outer tx => immediate S0 restoration still works.
+        $entity3 = new BaseEntity('Account', $entityDefs, $em);
+        $entity3->set('name', 'Gamma');
+        $tm->run(static function () use ($throwingRepo, $entity3): void {
+            try {
+                $throwingRepo->save($entity3);
+            } catch (RuntimeException) {
+                // Caller catches without rolling back outer tx.
+            }
+        });
+        $this->assertFalse($entity3->has('id'), 'R17-F1: Caught pre-write failure inside active tx must still restore S0 immediately.');
+        $this->assertFalse($entity3->has('modifiedAt'));
+    }
+
+    public function testR17F1RemoveRollbackPreservesLifoWhenBeforeRemoveRegistersInnerCallback(): void
+    {
+        $pdo = $this->createMock(PDO::class);
+        $inTx = false;
+        $pdo->method('beginTransaction')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = true;
+            return true;
+        });
+        $pdo->method('inTransaction')->willReturnCallback(static function () use (&$inTx): bool {
+            return $inTx;
+        });
+        $pdo->method('rollBack')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+            return true;
+        });
+        $pdo->method('commit')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+            return true;
+        });
+
+        $tm = new TransactionManager($pdo, $this->createMock(QueryComposer::class));
+        $mapper = $this->getMockBuilder(BaseMapper::class)->disableOriginalConstructor()->getMock();
+        $mapper->method('delete')->willThrowException(new RuntimeException('SQL delete failure'));
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getMapper')->willReturn($mapper);
+
+        $repo = new class ('User', $em, $this->createMock(EntityFactory::class), $tm) extends RDBRepository {
+            public function __construct(
+                string $entityType,
+                EntityManager $em,
+                EntityFactory $ef,
+                private TransactionManager $tmRef,
+            ) {
+                parent::__construct($entityType, $em, $ef);
+            }
+
+            protected function beforeRemove(Entity $entity, array $options = []): void
+            {
+                $entity->set('deleteId', 'dirty-del-id');
+                $entity->set('modifiedAt', '2026-12-02 09:09:09');
+
+                if ($entity instanceof BaseEntity) {
+                    $dirtySnapshot = $entity->captureSaveState();
+                    $this->tmRef->addAfterRollbackCallback(static function () use ($entity, $dirtySnapshot): void {
+                        $entity->restoreSaveState($dirtySnapshot);
+                    });
+                }
+            }
+        };
+
+        $entity = new BaseEntity('User', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'deleteId' => ['type' => Entity::VARCHAR],
+                'modifiedAt' => ['type' => Entity::DATETIME],
+            ],
+            'relations' => [],
+        ], $em);
+        $entity->set(['id' => 'u1', 'deleteId' => '0', 'modifiedAt' => '2026-12-01 00:00:00']);
+        $entity->setAsFetched();
+
+        try {
+            $tm->run(static function () use ($repo, $entity): void {
+                $repo->remove($entity);
+            });
+            $this->fail('Expected RuntimeException');
+        } catch (RuntimeException) {
+            // Expected.
+        }
+
+        $this->assertSame('0', $entity->get('deleteId'), 'R17-F1: Rolled-back transactional remove must restore clean deleteId=0, not dirty CB1 state.');
+        $this->assertSame('2026-12-01 00:00:00', $entity->get('modifiedAt'));
+    }
 }
