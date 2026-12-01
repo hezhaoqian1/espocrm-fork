@@ -317,7 +317,7 @@ class CheckerTest extends TestCase
         $this->acl
             ->expects($this->any())
             ->method('checkScope')
-            ->with($this->foreignEntityType)
+            ->with($this->foreignEntityType, Table::ACTION_READ)
             ->willReturn(true);
 
         $foreign = $this->createMock(Entity::class);
@@ -449,7 +449,7 @@ class CheckerTest extends TestCase
         $this->acl
             ->expects($this->any())
             ->method('checkScope')
-            ->with($this->foreignEntityType)
+            ->with($this->foreignEntityType, Table::ACTION_READ)
             ->willReturn(false);
 
         $this->expectException(Forbidden::class);
@@ -508,7 +508,7 @@ class CheckerTest extends TestCase
         $this->acl
             ->expects($this->any())
             ->method('checkScope')
-            ->with($this->foreignEntityType)
+            ->with($this->foreignEntityType, Table::ACTION_READ)
             ->willReturn(false);
 
         $this->expectException(Forbidden::class);
@@ -928,5 +928,196 @@ class CheckerTest extends TestCase
             ]),
             $params
         );
+    }
+
+    public function testR16F2IsUserFromTeamsEnforcesReadActionAndUserTeamsAndTeamUsersAcl(): void
+    {
+        $params = $this->createMock(Params::class);
+        $params->method('forbidComplexExpressions')->willReturn(true);
+        $params->method('applyPermissionCheck')->willReturn(true);
+
+        $this->entity
+            ->method('hasRelation')
+            ->willReturnCallback(static fn (string $rel): bool => $rel === 'assignedUser');
+
+        $this->entityHelper
+            ->method('getRelationEntityType')
+            ->willReturnMap([
+                [$this->entity, 'assignedUser', 'User'],
+            ]);
+
+        $team = $this->createMock(Entity::class);
+        $this->entityManager
+            ->method('getEntityById')
+            ->willReturnMap([
+                ['Team', 'team-1', $team],
+            ]);
+
+        $this->acl->method('checkEntityRead')->with($team)->willReturn(true);
+
+        $checkScopeArgs = [];
+        $this->acl->method('checkScope')->willReturnCallback(
+            static function (string $scope, ?string $action = null) use (&$checkScopeArgs): bool {
+                $checkScopeArgs[] = [$scope, $action];
+
+                return true;
+            }
+        );
+
+        $forbiddenFields = ['User' => ['teams'], 'Test' => []];
+        $forbiddenLinks = ['User' => [], 'Team' => [], 'Test' => []];
+        $this->acl->method('getScopeForbiddenFieldList')->willReturnCallback(
+            static function (string $scope) use (&$forbiddenFields): array {
+                return $forbiddenFields[$scope] ?? [];
+            }
+        );
+        $this->acl->method('getScopeForbiddenLinkList')->willReturnCallback(
+            static function (string $scope) use (&$forbiddenLinks): array {
+                return $forbiddenLinks[$scope] ?? [];
+            }
+        );
+
+        // 1. User.teams field read=no => MUST throw Forbidden.
+        $blockedUserTeamsField = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'isUserFromTeams',
+                    'attribute' => 'assignedUser',
+                    'value' => ['team-1'],
+                ]),
+                $params
+            );
+        } catch (Forbidden) {
+            $blockedUserTeamsField = true;
+        }
+        $this->assertTrue($blockedUserTeamsField, 'R16-F2: isUserFromTeams must deny when User.teams field is forbidden.');
+
+        // 2. Team.users link forbidden => MUST throw Forbidden.
+        $forbiddenFields['User'] = [];
+        $forbiddenLinks['Team'] = ['users'];
+        $blockedTeamUsersLink = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw([
+                    'type' => 'isUserFromTeams',
+                    'attribute' => 'assignedUser',
+                    'value' => ['team-1'],
+                ]),
+                $params
+            );
+        } catch (Forbidden) {
+            $blockedTeamUsersLink = true;
+        }
+        $this->assertTrue($blockedTeamUsersLink, 'R16-F2: isUserFromTeams must deny when Team.users link is forbidden.');
+
+        // 3. Allowed case passes and MUST have checked checkScope(..., Table::ACTION_READ) on both User and Team.
+        $forbiddenLinks['Team'] = [];
+        $checkScopeArgs = [];
+        $this->checker->check(
+            Item::fromRaw([
+                'type' => 'isUserFromTeams',
+                'attribute' => 'assignedUser',
+                'value' => ['team-1'],
+            ]),
+            $params
+        );
+        $this->assertContains(['User', Table::ACTION_READ], $checkScopeArgs, 'QA 05:15: checkScope must pass Table::ACTION_READ for User.');
+        $this->assertContains(['Team', Table::ACTION_READ], $checkScopeArgs, 'QA 05:15: checkScope must pass Table::ACTION_READ for Team.');
+    }
+
+    public function testR16F2CheckScopeReadFailsClosedOnNotImplemented(): void
+    {
+        $params = $this->createMock(Params::class);
+        $params->method('forbidComplexExpressions')->willReturn(true);
+        $params->method('applyPermissionCheck')->willReturn(true);
+
+        $this->entity
+            ->method('hasRelation')
+            ->willReturnCallback(static fn (string $rel): bool => $rel === 'test3');
+
+        $this->entityHelper
+            ->method('getRelationEntityType')
+            ->willReturnMap([
+                [$this->entity, 'test3', $this->foreignEntityType],
+            ]);
+
+        $this->foreignEntity
+            ->method('hasAttribute')
+            ->willReturnCallback(static fn (string $attr): bool => $attr === 'validAttr');
+
+        // Simulate a write-only custom AccessChecker (e.g. ImportEml implementing only AccessCreateChecker):
+        // checkScope($scope, ACTION_READ) throws NotImplemented, whereas action-less checkScope($scope) returns true.
+        $this->acl->method('checkScope')->willReturnCallback(
+            static function (string $scope, ?string $action = null): bool {
+                if ($action === Table::ACTION_READ) {
+                    throw new \Espo\Core\Acl\Exceptions\NotImplemented();
+                }
+
+                return true;
+            }
+        );
+
+        $this->acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $this->expectException(Forbidden::class);
+
+        $this->checker->check(
+            Item::fromRaw([
+                'type' => 'equals',
+                'attribute' => 'test3.validAttr',
+                'value' => 'secret',
+            ]),
+            $params
+        );
+    }
+
+    public function testR15F1LeadingColonAndColonAliasRejectedEvenWithoutAclCheck(): void
+    {
+        $params = $this->createMock(Params::class);
+        $params->method('forbidComplexExpressions')->willReturn(false);
+        $params->method('applyPermissionCheck')->willReturn(false);
+
+        $this->entity
+            ->method('hasAttribute')
+            ->willReturnCallback(static fn (string $attr): bool => $attr === 'name');
+        $this->entity
+            ->method('hasRelation')
+            ->willReturnCallback(static fn (string $rel): bool => $rel === 'test3');
+
+        // Util::isAliasArgument() must NOT skip tokens containing ':' (e.g. ':test3.#alias').
+        $this->assertSame(
+            [':test3.#alias'],
+            \Espo\ORM\QueryComposer\Util::getAllAttributesFromComplexExpression(':test3.#alias'),
+            'QA 04:05: Util::isAliasArgument() must return false for tokens containing a colon.'
+        );
+
+        foreach (
+            [
+                ':(test3.validAttr)',
+                "CONCAT:(name, :('test3.validAttr', ''))",
+            ] as $badAttr
+        ) {
+            $blocked = false;
+            try {
+                $this->checker->check(
+                    Item::fromRaw([
+                        'type' => 'equals',
+                        'attribute' => $badAttr,
+                        'value' => 'x',
+                    ]),
+                    $params
+                );
+            } catch (BadRequest | Forbidden) {
+                $blocked = true;
+            }
+
+            $this->assertTrue(
+                $blocked,
+                "R15-F1: Checker must reject malformed colon expression/alias '{$badAttr}' even when applyPermissionCheck=false."
+            );
+        }
     }
 }

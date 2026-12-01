@@ -1315,7 +1315,8 @@ class ConverterTest extends TestCase
             'R14-F5B: Foreign arrayIsEmpty must correlate against joined alias parentAccountArrayFilterRnd1.id.'
         );
 
-        // 3. Direct arrayNoneOf / arrayIsEmpty on multi-word DocumentFolder must use snake_case table name document_folder.id.
+        // 3. Direct arrayNoneOf / arrayIsEmpty on multi-word DocumentFolder must pin fromAlias=documentFolder
+        //    and correlate against documentFolder.id (matching BaseMapper::addFromAliasToSelectQuery()).
         $qb3 = QueryBuilder::create()->from('DocumentFolder');
         $whereDirectNoneOf = $itemConverter->convert(
             $qb3,
@@ -1328,9 +1329,14 @@ class ConverterTest extends TestCase
         $subDirectNoneOf = $whereDirectNoneOf->getRaw()['NOT']['EXISTS'];
         $this->assertInstanceOf(Select::class, $subDirectNoneOf);
         $this->assertSame(
-            'document_folder.id',
+            'documentFolder',
+            $qb3->build()->getFromAlias(),
+            'R16-F1: Direct arrayNoneOf must pin fromAlias=documentFolder on outer SelectBuilder.'
+        );
+        $this->assertSame(
+            'documentFolder.id',
             $subDirectNoneOf->getRaw()['whereClause']['entityId:'] ?? null,
-            'R14-F5B: Direct arrayNoneOf on multi-word entity must correlate against snake_case document_folder.id.'
+            'R16-F1: Direct arrayNoneOf on multi-word entity must correlate against pinned documentFolder.id.'
         );
 
         // 4. Custom fromAlias must be respected for direct arrayIsEmpty and notLinkedWith.
@@ -1361,10 +1367,11 @@ class ConverterTest extends TestCase
         );
         $subNotLinkedMany = $whereNotLinkedMany->getRaw()['NOT']['EXISTS'];
         $this->assertInstanceOf(Select::class, $subNotLinkedMany);
+        $this->assertSame('documentFolder', $qb5->build()->getFromAlias());
         $this->assertStringContainsString(
-            'document_folder.id',
+            'documentFolder.id',
             json_encode($subNotLinkedMany->getRaw()['whereClause'] ?? [], JSON_THROW_ON_ERROR),
-            'R14-F5B: notLinkedWith MANY_MANY on multi-word entity must correlate against document_folder.id.'
+            'R16-F1: notLinkedWith MANY_MANY on multi-word entity must correlate against pinned documentFolder.id.'
         );
 
         $qb6 = QueryBuilder::create()->from('DocumentFolder');
@@ -1378,10 +1385,34 @@ class ConverterTest extends TestCase
         );
         $subNotLinkedHasMany = $whereNotLinkedHasMany->getRaw()['NOT']['EXISTS'];
         $this->assertInstanceOf(Select::class, $subNotLinkedHasMany);
+        $this->assertSame('documentFolder', $qb6->build()->getFromAlias());
         $this->assertStringContainsString(
-            'document_folder.id',
+            'documentFolder.id',
             json_encode($subNotLinkedHasMany->getRaw()['whereClause'] ?? [], JSON_THROW_ON_ERROR),
-            'R14-F5B: notLinkedWith HAS_MANY on multi-word entity must correlate against document_folder.id.'
+            'R16-F1: notLinkedWith HAS_MANY on multi-word entity must correlate against pinned documentFolder.id.'
+        );
+
+        // 5. groupProcessSubQuery (NOT / SUBQUERY_IN / SUBQUERY_NOT_IN) must preserve pinned fromAlias.
+        $qb7 = QueryBuilder::create()->from('DocumentFolder');
+        $whereNotSub = $itemConverter->convert(
+            $qb7,
+            Item::fromRaw([
+                'type' => Type::NOT,
+                'value' => [
+                    [
+                        'type' => Type::IS_NOT_LINKED_WITH,
+                        'attribute' => 'teams',
+                        'value' => ['team-1'],
+                    ],
+                ],
+            ])
+        );
+        $innerSub = $whereNotSub->getRaw()['id!=s'] ?? null;
+        $this->assertInstanceOf(Select::class, $innerSub);
+        $this->assertSame(
+            'documentFolder',
+            $innerSub->getFromAlias(),
+            'R16-F1: groupProcessSubQuery() must preserve pinned fromAlias on inner subquery.'
         );
     }
 }

@@ -34,6 +34,7 @@ use DateTimeZone;
 use Espo\Core\Acl\Table;
 use Espo\Core\Application;
 use Espo\Core\Container;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\ServiceContainer;
@@ -1499,5 +1500,327 @@ class SelectBuilderTest extends BaseTestCase
             $afterXIds,
             'AFTER_X_DAYS must exclude day +5 and include day +6 consistently for both timed and all-day Meetings.'
         );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testR16F1F2MultiWordEntityNotLinkedWithAndReadScopeAndUserTeamsAcl(): void
+    {
+        $em = $this->getEntityManager();
+        $factory = $this->factory;
+
+        // 1. R16-F1 / QA 05:15 CRITICAL: Multi-word entities (TargetList, DocumentFolder) MUST work
+        //    with notLinkedWith (MANY_MANY + HAS_MANY) & NOT subquery via BOTH RDBRepository (BaseMapper)
+        //    AND direct QueryExecutor::execute().
+        $team1 = $em->createEntity('Team', [Field::NAME => 'R16Team1']);
+        $tlLinked = $em->createEntity('TargetList', [
+            Field::NAME => 'R16TL_Linked',
+            'teamsIds' => [$team1->getId()],
+        ]);
+        $tlUnlinked = $em->createEntity('TargetList', [
+            Field::NAME => 'R16TL_Unlinked',
+        ]);
+
+        $notLinkedQuery = $factory->create()
+            ->from('TargetList')
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::IS_NOT_LINKED_WITH,
+                        'attribute' => 'teams',
+                        'value' => [$team1->getId()],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$tlLinked->getId(), $tlUnlinked->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        // 1a. Via RDBRepository::clone()->find() & count() (passes through BaseMapper::addFromAliasToSelectQuery()).
+        $foundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository('TargetList')->clone($notLinkedQuery)->find())
+        );
+        $this->assertSame([$tlUnlinked->getId()], $foundIds);
+        $this->assertSame(1, $em->getRDBRepository('TargetList')->clone($notLinkedQuery)->count());
+
+        // 1b. Via direct QueryExecutor::execute() (bypasses BaseMapper).
+        $directRows = $em->getQueryExecutor()->execute($notLinkedQuery)->fetchAll();
+        $this->assertCount(1, $directRows);
+
+        // 1c. Multi-word entity DocumentFolder with HAS_MANY notLinkedWith (children) & wrapped in NOT subquery.
+        $parentA = $em->createEntity('DocumentFolder', [Field::NAME => 'R16ParentA']);
+        $parentB = $em->createEntity('DocumentFolder', [Field::NAME => 'R16ParentB']);
+        $childA = $em->createEntity('DocumentFolder', [
+            Field::NAME => 'R16ChildA',
+            'parentId' => $parentA->getId(),
+        ]);
+
+        $folderNotLinkedQuery = $factory->create()
+            ->from('DocumentFolder')
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::IS_NOT_LINKED_WITH,
+                        'attribute' => 'children',
+                        'value' => [$childA->getId()],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$parentA->getId(), $parentB->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $folderFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository('DocumentFolder')->clone($folderNotLinkedQuery)->find())
+        );
+        $this->assertSame([$parentB->getId()], $folderFoundIds);
+
+        // Wrapped inside NOT subquery (groupProcessSubQuery must preserve fromAlias).
+        $subNotLinkedQuery = $factory->create()
+            ->from('TargetList')
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::NOT,
+                        'value' => [
+                            [
+                                'type' => Type::IS_NOT_LINKED_WITH,
+                                'attribute' => 'teams',
+                                'value' => [$team1->getId()],
+                            ],
+                        ],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$tlLinked->getId(), $tlUnlinked->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $subFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository('TargetList')->clone($subNotLinkedQuery)->find())
+        );
+        $this->assertSame([$tlLinked->getId()], $subFoundIds);
+
+        // Multi-word entity direct arrayNoneOf and arrayIsEmpty (convertArrayNoneOf / convertArrayIsEmpty).
+        $lsWithVal = $em->createEntity('LayoutSet', [
+            Field::NAME => 'R16LsWithVal',
+            'layoutList' => ['Account.list'],
+        ]);
+        $lsEmpty = $em->createEntity('LayoutSet', [
+            Field::NAME => 'R16LsEmpty',
+            'layoutList' => [],
+        ]);
+        $em->createEntity('ArrayValue', [
+            'entityType' => 'LayoutSet',
+            'entityId' => $lsWithVal->getId(),
+            'attribute' => 'layoutList',
+            'value' => 'Account.list',
+        ]);
+
+        $arrayNoneOfQuery = $factory->create()
+            ->from('LayoutSet')
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::ARRAY_NONE_OF,
+                        'attribute' => 'layoutList',
+                        'value' => ['Account.list'],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$lsWithVal->getId(), $lsEmpty->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $arrayNoneOfIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository('LayoutSet')->clone($arrayNoneOfQuery)->find())
+        );
+        $this->assertSame([$lsEmpty->getId()], $arrayNoneOfIds);
+
+        $arrayIsEmptyQuery = $factory->create()
+            ->from('LayoutSet')
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::ARRAY_IS_EMPTY,
+                        'attribute' => 'layoutList',
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$lsWithVal->getId(), $lsEmpty->getId()],
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $arrayIsEmptyIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository('LayoutSet')->clone($arrayIsEmptyQuery)->find())
+        );
+        $this->assertSame([$lsEmpty->getId()], $arrayIsEmptyIds);
+
+        // 2. QA 05:15 HIGH: Role with User {read=no, edit=own} & Team {read=all} MUST be blocked on isUserFromTeams;
+        //    Role with Account {create=yes, read=no} MUST be blocked on account.name.
+        $noUserReadCreated = $this->createUser('r16_no_user_read', [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                'Team' => ['read' => Table::LEVEL_ALL],
+                User::ENTITY_TYPE => ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_OWN],
+            ],
+        ]);
+        /** @var User $noUserRead */
+        $noUserRead = $em->getEntityById(User::ENTITY_TYPE, $noUserReadCreated->getId());
+
+        $userReadBlocked = false;
+        try {
+            $factory->create()
+                ->from(Account::ENTITY_TYPE)
+                ->forUser($noUserRead)
+                ->withWherePermissionCheck()
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => 'isUserFromTeams',
+                    'attribute' => 'assignedUser',
+                    'value' => [$team1->getId()],
+                ]))
+                ->build();
+        } catch (Forbidden) {
+            $userReadBlocked = true;
+        }
+        $this->assertTrue(
+            $userReadBlocked,
+            'QA 05:15 HIGH: isUserFromTeams must deny access when User scope has read=no (even if edit=own).'
+        );
+
+        $createOnlyAccountCreated = $this->createUser('r16_create_only_acc', [
+            'data' => [
+                Opportunity::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                Account::ENTITY_TYPE => ['create' => Table::LEVEL_YES, 'read' => Table::LEVEL_NO],
+            ],
+        ]);
+        /** @var User $createOnlyAccount */
+        $createOnlyAccount = $em->getEntityById(User::ENTITY_TYPE, $createOnlyAccountCreated->getId());
+
+        $foreignReadBlocked = false;
+        try {
+            $factory->create()
+                ->from(Opportunity::ENTITY_TYPE)
+                ->forUser($createOnlyAccount)
+                ->withWherePermissionCheck()
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => Type::EQUALS,
+                    'attribute' => 'account.name',
+                    'value' => 'Secret',
+                ]))
+                ->build();
+        } catch (Forbidden) {
+            $foreignReadBlocked = true;
+        }
+        $this->assertTrue(
+            $foreignReadBlocked,
+            'QA 05:15 HIGH: Foreign attribute filter account.name must deny access when Account has create=yes, read=no.'
+        );
+
+        // 3. R16-F2 HIGH: Role with User {read=all} & Team {read=all} but fieldData.User.teams.read=no
+        //    MUST be blocked on isUserFromTeams, whereas unrestricted reader succeeds.
+        $hiddenUserTeamsCreated = $this->createUser('r16_hidden_user_teams', [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                User::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                'Team' => ['read' => Table::LEVEL_ALL],
+            ],
+            'fieldData' => [
+                User::ENTITY_TYPE => [
+                    'teams' => ['read' => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+        /** @var User $hiddenUserTeams */
+        $hiddenUserTeams = $em->getEntityById(User::ENTITY_TYPE, $hiddenUserTeamsCreated->getId());
+
+        $userTeamsFieldBlocked = false;
+        try {
+            $factory->create()
+                ->from(Account::ENTITY_TYPE)
+                ->forUser($hiddenUserTeams)
+                ->withWherePermissionCheck()
+                ->withWhere(WhereItem::fromRaw([
+                    'type' => 'isUserFromTeams',
+                    'attribute' => 'assignedUser',
+                    'value' => [$team1->getId()],
+                ]))
+                ->build();
+        } catch (Forbidden) {
+            $userTeamsFieldBlocked = true;
+        }
+        $this->assertTrue(
+            $userTeamsFieldBlocked,
+            'R16-F2 HIGH: isUserFromTeams must deny access when User.teams field read is forbidden.'
+        );
+
+        $allowedReaderCreated = $this->createUser('r16_allowed_reader', [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                User::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                'Team' => ['read' => Table::LEVEL_ALL],
+            ],
+        ]);
+        /** @var User $allowedReader */
+        $allowedReader = $em->getEntityById(User::ENTITY_TYPE, $allowedReaderCreated->getId());
+
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($allowedReader, 'teams')->relate($team1);
+        $accountInTeam = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'R16AccountInTeam',
+            'assignedUserId' => $allowedReader->getId(),
+        ]);
+
+        $allowedQuery = $factory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->forUser($allowedReader)
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => 'isUserFromTeams',
+                        'attribute' => 'assignedUser',
+                        'value' => [$team1->getId()],
+                    ],
+                    [
+                        'type' => Type::EQUALS,
+                        'attribute' => 'id',
+                        'value' => $accountInTeam->getId(),
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $allowedFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository(Account::ENTITY_TYPE)->clone($allowedQuery)->find())
+        );
+        $this->assertSame([$accountInTeam->getId()], $allowedFoundIds);
     }
 }

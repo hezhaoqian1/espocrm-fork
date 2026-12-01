@@ -38,7 +38,6 @@ use Espo\Core\Select\Helpers\RandomStringGenerator;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\Metadata;
-use Espo\Core\Utils\Util;
 use Espo\Entities\ArrayValue;
 use Espo\Entities\User;
 use Espo\ORM\Defs as ORMDefs;
@@ -414,14 +413,20 @@ class ItemGeneralConverter implements ItemConverter
 
         $key = $type === Type::SUBQUERY_IN ? 'id=s' : 'id!=s';
 
+        $subQueryRaw = [
+            'select' => [Attribute::ID],
+            'from' => $this->entityType,
+            'whereClause' => $whereClause,
+            'leftJoins' => $rawParams['leftJoins'] ?? [],
+            'joins' => $rawParams['joins'] ?? [],
+        ];
+
+        if (!empty($rawParams['fromAlias'])) {
+            $subQueryRaw['fromAlias'] = $rawParams['fromAlias'];
+        }
+
         return [
-            $key => Select::fromRaw([
-                'select' => [Attribute::ID],
-                'from' => $this->entityType,
-                'whereClause' => $whereClause,
-                'leftJoins' => $rawParams['leftJoins'] ?? [],
-                'joins' => $rawParams['joins'] ?? [],
-            ]),
+            $key => Select::fromRaw($subQueryRaw),
         ];
     }
 
@@ -1575,10 +1580,10 @@ class ItemGeneralConverter implements ItemConverter
         }
 
         $relationType = $defs->getType();
-        $outerEntityIdColumn = $this->getOuterEntityIdColumn($queryBuilder);
 
         if ($relationType == Entity::MANY_MANY) {
             $key = $defs->getForeignMidKey();
+            $outerEntityIdColumn = $this->getOuterEntityIdColumn($queryBuilder);
 
             // MariaDB and MySQL perform slow, PostgreSQL – fast.
             return Cond::not(
@@ -1605,6 +1610,8 @@ class ItemGeneralConverter implements ItemConverter
             $relationType == Entity::HAS_MANY ||
             $relationType == Entity::HAS_ONE
         ) {
+            $outerEntityIdColumn = $this->getOuterEntityIdColumn($queryBuilder);
+
             return Cond::not(
                 Cond::exists(
                     SelectBuilder::create()
@@ -1731,12 +1738,19 @@ class ItemGeneralConverter implements ItemConverter
 
     private function getOuterEntityIdColumn(SelectBuilder $queryBuilder): string
     {
-        $fromAlias = $queryBuilder->build()->getFromAlias();
+        $select = $queryBuilder->build();
+        $fromAlias = $select->getFromAlias();
 
         if ($fromAlias !== null && $fromAlias !== '') {
             return $fromAlias . '.' . Attribute::ID;
         }
 
-        return Util::toUnderScore($this->entityType) . '.' . Attribute::ID;
+        $defaultAlias = lcfirst($this->entityType);
+
+        if ($select->getFrom() !== null && $select->getFromQuery() === null) {
+            $queryBuilder->from($select->getFrom(), $defaultAlias);
+        }
+
+        return $defaultAlias . '.' . Attribute::ID;
     }
 }

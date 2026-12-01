@@ -286,4 +286,102 @@ class ScannerTest extends TestCase
             ],
         ];
     }
+
+    public function testR15F1ExpressionTrailingColonParityAndNoInfiniteRecursionOnLeadingColon(): void
+    {
+        // 1. QA 04:05 MEDIUM: Type::EXPRESSION with single trailing ':' must match Checker parity
+        //    for both hasRelatedMany() and apply() (LEFT JOIN link2).
+        $this->entity
+            ->method('hasRelation')
+            ->willReturnMap([
+                ['link2', true],
+            ]);
+        $this->entity
+            ->method('getRelationType')
+            ->willReturnMap([
+                ['link2', RelationType::HAS_MANY],
+            ]);
+
+        $joined = [];
+        $this->queryBuilder
+            ->method('leftJoin')
+            ->willReturnCallback(function (string $link) use (&$joined) {
+                $joined[] = $link;
+
+                return $this->queryBuilder;
+            });
+
+        $exprItem1 = Item::fromRaw([
+            'type' => 'expression',
+            'attribute' => "EQUAL:(link2.test2, 'Demo'):",
+        ]);
+        $exprItem2 = Item::fromRaw([
+            'type' => 'expression',
+            'attribute' => 'link2.test2:',
+        ]);
+
+        $this->assertTrue(
+            $this->scanner->hasRelatedMany('Test', $exprItem1),
+            "QA 04:05: hasRelatedMany() must strip single trailing ':' on Type::EXPRESSION function."
+        );
+        $this->assertTrue(
+            $this->scanner->hasRelatedMany('Test', $exprItem2),
+            "QA 04:05: hasRelatedMany() must strip single trailing ':' on Type::EXPRESSION relation attribute."
+        );
+
+        $this->scanner->apply($this->queryBuilder, $exprItem1);
+        $this->scanner->apply($this->queryBuilder, $exprItem2);
+
+        $this->assertSame(
+            ['link2', 'link2'],
+            $joined,
+            "QA 04:05: Scanner::apply() must apply LEFT JOIN for Type::EXPRESSION with single trailing ':'."
+        );
+
+        // 2. R15-F1 / QA 04:05: Leading-colon attributes (':name', ' :foo', ':(link2.test2)',
+        //    'CONCAT:(link2.test2, :foo)') must NEVER cause infinite recursion OOM in Scanner::apply().
+        //    Run in an isolated 64M PHP subprocess so a pre-fix OOM becomes a clean assertion failure.
+        $repoRoot = realpath(__DIR__ . '/../../../../../..');
+        $this->assertNotFalse($repoRoot);
+        $autoload = str_replace('\\', '/', $repoRoot . '/vendor/autoload.php');
+        $probeScript = <<<'PHP'
+require '__AUTOLOAD__';
+$entity = new Espo\ORM\BaseEntity('Test', [
+    'attributes' => ['name' => ['type' => 'varchar']],
+    'relations' => ['link2' => ['type' => 'hasMany', 'entity' => 'Other']],
+]);
+$em = new class ($entity) extends Espo\ORM\EntityManager {
+    public function __construct(private Espo\ORM\BaseEntity $e) {}
+    public function getNewEntity(string $entityType): Espo\ORM\Entity { return $this->e; }
+};
+$scanner = new Espo\Core\Select\Where\Scanner($em);
+foreach ([':name', ' :foo', ':(link2.test2)', 'CONCAT:(link2.test2, :foo)'] as $attr) {
+    $qb = Espo\ORM\Query\SelectBuilder::create()->from('Test');
+    $scanner->apply($qb, Espo\Core\Select\Where\Item::fromRaw(['type' => 'equals', 'attribute' => $attr, 'value' => 'x']));
+}
+echo 'OK_NO_RECURSION';
+PHP;
+        $probeScript = str_replace('__AUTOLOAD__', $autoload, $probeScript);
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = proc_open([PHP_BINARY, '-d', 'memory_limit=64M', '-r', $probeScript], $descriptors, $pipes);
+        $this->assertIsResource($proc);
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exitCode = proc_close($proc);
+
+        $this->assertSame(
+            0,
+            $exitCode,
+            "R15-F1: Scanner::apply() must not crash/OOM on leading-colon attributes. stderr: {$stderr}"
+        );
+        $this->assertSame('OK_NO_RECURSION', trim((string) $stdout));
+    }
 }

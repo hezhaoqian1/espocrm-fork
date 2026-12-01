@@ -71,7 +71,6 @@ class Scanner
     public function hasRelatedMany(string $entityType, Item $item): bool
     {
         $type = $item->getType();
-        $attribute = $item->getAttribute();
 
         if (in_array($type, $this->subQueryTypeList)) {
             return false;
@@ -86,6 +85,8 @@ class Scanner
 
             return false;
         }
+
+        $attribute = $this->normalizeAttribute($item);
 
         if (!$attribute) {
             return false;
@@ -157,7 +158,6 @@ class Scanner
     {
         $type = $item->getType();
         $value = $item->getValue();
-        $attribute = $item->getAttribute();
 
         if (in_array($type, $this->subQueryTypeList)) {
             return;
@@ -175,11 +175,28 @@ class Scanner
             return;
         }
 
+        $attribute = $this->normalizeAttribute($item);
+
         if (!$attribute) {
             return;
         }
 
         $this->applyLeftJoinsFromAttribute($queryBuilder, $attribute, $entityType);
+    }
+
+    private function normalizeAttribute(Item $item): ?string
+    {
+        $attribute = $item->getAttribute();
+
+        if (!$attribute) {
+            return null;
+        }
+
+        if ($item->getType() === Type::EXPRESSION && str_ends_with($attribute, ':')) {
+            $attribute = substr($attribute, 0, -1);
+        }
+
+        return $attribute !== '' ? $attribute : null;
     }
 
     private function applyLeftJoinsFromAttribute(
@@ -192,12 +209,24 @@ class Scanner
             $argumentList = QueryComposerUtil::getAllAttributesFromComplexExpression($attribute);
 
             foreach ($argumentList as $argument) {
-                $this->applyLeftJoinsFromAttribute($queryBuilder, $argument, $entityType);
+                if (str_contains($argument, ':')) {
+                    continue;
+                }
+
+                $this->applyLeftJoinsFromLeafAttribute($queryBuilder, $argument, $entityType);
             }
 
             return;
         }
 
+        $this->applyLeftJoinsFromLeafAttribute($queryBuilder, $attribute, $entityType);
+    }
+
+    private function applyLeftJoinsFromLeafAttribute(
+        QueryBuilder $queryBuilder,
+        string $attribute,
+        string $entityType
+    ): void {
         $seed = $this->getSeed($entityType);
 
         if (str_contains($attribute, '.')) {

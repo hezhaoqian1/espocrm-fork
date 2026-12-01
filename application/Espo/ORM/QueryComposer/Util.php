@@ -229,6 +229,10 @@ class Util
 
     private static function isAliasArgument(string $expression): bool
     {
+        if (str_contains($expression, ':')) {
+            return false;
+        }
+
         if (str_starts_with($expression, '#')) {
             return true;
         }

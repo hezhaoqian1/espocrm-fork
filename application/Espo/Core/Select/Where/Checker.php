@@ -34,6 +34,8 @@ use Espo\Core\Di\MetadataSetter;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
+use Espo\Core\Acl\Table;
 use Espo\Core\Select\Helpers\EntityHelper;
 use Espo\Core\Select\Where\Item\Type;
 use Espo\Core\Utils\Metadata;
@@ -385,7 +387,7 @@ class Checker implements MetadataAware
 
         if (
             in_array($link, $this->acl->getScopeForbiddenFieldList($entityType)) ||
-            !$this->acl->checkScope($foreignEntityType) ||
+            !$this->checkScopeRead($foreignEntityType) ||
             in_array($link, $this->acl->getScopeForbiddenLinkList($entityType))
         ) {
             throw new Forbidden("Forbidden relation '$link' in where.");
@@ -450,12 +452,23 @@ class Checker implements MetadataAware
         if ($aclCheck) {
             if (
                 in_array($link, $this->acl->getScopeForbiddenFieldList($entityType)) ||
-                !$this->acl->checkScope($linkForeignEntityType) ||
+                !$this->checkScopeRead($linkForeignEntityType) ||
                 (
                     $foreignEntityType !== $linkForeignEntityType &&
-                    !$this->acl->checkScope($foreignEntityType)
+                    !$this->checkScopeRead($foreignEntityType)
                 ) ||
                 in_array($link, $this->acl->getScopeForbiddenLinkList($entityType))
+            ) {
+                throw new Forbidden("Forbidden link '$link' in where.");
+            }
+
+            if (
+                $type === self::TYPE_IS_USER_FROM_TEAMS &&
+                (
+                    in_array('teams', $this->acl->getScopeForbiddenFieldList(User::ENTITY_TYPE), true) ||
+                    in_array('teams', $this->acl->getScopeForbiddenLinkList(User::ENTITY_TYPE), true) ||
+                    in_array('users', $this->acl->getScopeForbiddenLinkList(Team::ENTITY_TYPE), true)
+                )
             ) {
                 throw new Forbidden("Forbidden link '$link' in where.");
             }
@@ -534,6 +547,15 @@ class Checker implements MetadataAware
     {
         if (!$this->systemRestriction->checkAttributeRead($entityType, $attribute)) {
             throw new Forbidden("System restricted attribute '$link.$attribute' in where.");
+        }
+    }
+
+    private function checkScopeRead(string $scope): bool
+    {
+        try {
+            return $this->acl->checkScope($scope, Table::ACTION_READ);
+        } catch (NotImplemented) {
+            return false;
         }
     }
 }
