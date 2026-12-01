@@ -113,6 +113,11 @@ class GlobalRestriction
                 array_keys($this->metadata->get(['entityDefs', $scope, 'fields']) ?? []),
                 array_keys($this->metadata->get(['entityAcl', $scope, 'fields']) ?? []),
             )));
+
+            if ($this->metadata->get(['entityDefs', $scope, 'deleteId'])) {
+                $fieldList[] = 'deleteId';
+                $fieldList = array_values(array_unique($fieldList));
+            }
             /** @var string[] $linkList */
             $linkList = array_values(array_unique(array_merge(
                 array_keys($this->metadata->get(['entityDefs', $scope, 'links']) ?? []),
@@ -140,7 +145,10 @@ class GlobalRestriction
 
                     if (
                         $type === self::TYPE_FORBIDDEN &&
-                        $this->metadata->get("entityDefs.$scope.fields.$field.disabled")
+                        (
+                            $this->metadata->get("entityDefs.$scope.fields.$field.disabled") ||
+                            ($field === 'deleteId' && $this->metadata->get(['entityDefs', $scope, 'deleteId']))
+                        )
                     ) {
                         $value = true;
                     }
