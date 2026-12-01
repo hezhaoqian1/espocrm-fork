@@ -1769,6 +1769,9 @@ class ImportExportRegressionTest extends BaseTestCase
 
         try {
             $injectableFactory->createWithBinding(JobRunner::class, $runnerBinding)->runThrowingException($narrowJob);
+        } catch (Forbidden $e) {
+            $this->assertSame(403, $e->getCode());
+            $narrowJobFailedClosed = true;
         } catch (RuntimeException $e) {
             $narrowErrMsg = $e->getMessage();
             $this->assertStringContainsString('Export job error:', $narrowErrMsg);
@@ -1788,9 +1791,18 @@ class ImportExportRegressionTest extends BaseTestCase
 
                 return false;
             };
-            $capturedHasForbidden = $hasForbiddenInChain($capturedExportInner) || $hasForbiddenInChain($logCaptureHandler->captured);
-            $isAclDenial = $capturedHasForbidden
-                || preg_match("/\b(forbidden|no\s+(?:'read'\s+)?access|access\s+denied|not\s+allowed|scope|export\s+permission)\b/i", $narrowErrMsg) === 1;
+            // When the transparent ExportFactory spy captured an inner exception, require Forbidden in its chain
+            // so a non-ACL RuntimeException/LogicException inside Export::run() can NEVER false-pass via regex.
+            // Only fall back to logged-exception / tightened message regex when thrown outside the spied boundary.
+            if ($capturedExportInner !== null) {
+                $isAclDenial = $hasForbiddenInChain($capturedExportInner);
+            } else {
+                $isAclDenial = $hasForbiddenInChain($logCaptureHandler->captured)
+                    || preg_match(
+                        "/\b(forbidden|no\s+(?:'read'\s+)?access|access\s+denied|not\s+allowed|(?:oauth\s+)?scope\s+(?:denied|forbidden|not\s+allowed|restricted|insufficient)|export\s+permission)\b/i",
+                        $narrowErrMsg
+                    ) === 1;
+            }
             $this->assertTrue(
                 $isAclDenial,
                 'Narrowed OAuth scope export RuntimeException must indicate an ACL/scope denial, got: ' . $narrowErrMsg

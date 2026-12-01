@@ -59,6 +59,7 @@ use Espo\Core\Utils\Security\UrlCheck;
 use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\Portal;
+use Espo\Entities\Role;
 use Espo\Entities\Settings;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
@@ -1043,13 +1044,39 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             ],
         ]);
 
+        $this->createUser([
+            'userName' => 'url-upload-field-denied',
+            'lastName' => 'UrlUploadFieldDenied',
+        ], [
+            'data' => [
+                Task::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Task::ENTITY_TYPE => [
+                    'attachments' => [
+                        Table::ACTION_READ => Table::LEVEL_YES,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
         $this->authenticate();
         $originalUploadMaxSize = $this->getContainer()->getByClass(Config::class)->get('attachmentUploadMaxSize');
-        $this->setConfigParams(['attachmentUploadMaxSize' => 1]);
-        $this->authenticate();
 
         try {
+        $this->setConfigParams(['attachmentUploadMaxSize' => 1]);
+        $this->authenticate();
         $em = $this->getEntityManager();
+        $countAllAttachments = fn (): int => (int) $this->getEntityManager()
+            ->getSqlExecutor()
+            ->execute('SELECT COUNT(*) FROM attachment')
+            ->fetchColumn();
         $injectableFactory = $this->getInjectableFactory();
         $realHostCheck = $injectableFactory->create(HostCheck::class);
         /** @var FileStorageManager $fileStorageManager */
@@ -1302,18 +1329,29 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $this->assertSame('image/png', $persistedNoHeader->getType(), 'Missing Content-Type must infer `image/png` from query-stripped `.png` extension.');
         $this->assertSame($validPngBytes, $fileStorageManager->getContents($persistedNoHeader));
 
-        // 2. Negative SSRF guard: loopback IP must throw ForbiddenSilent with 0 HTTP requests & 0 new DB rows.
-        $attCountBeforeNeg = $em->getRDBRepositoryByClass(Attachment::class)->count();
-        $reqCountBeforeSsrf = $getHttpRequests();
-        $this->assertForbiddenThrown(
-            static function () use ($uploadUrlService, $avatarFieldData): void {
-                $uploadUrlService->uploadImage('http://127.0.0.1/ssrf-secret.png', $avatarFieldData);
-            },
-            'Not allowed URL.',
-            ForbiddenSilent::class,
-        );
-        $this->assertSame($reqCountBeforeSsrf, $getHttpRequests(), 'SSRF URL must be blocked before any HTTP request.');
-        $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+        // 2. Negative SSRF guards: loopback, cloud metadata (169.254.169.254), and file:// scheme
+        //    must throw ForbiddenSilent with 0 HTTP requests, 0 raw DB rows (incl. soft-deleted), & 0 disk files.
+        $attCountBeforeNeg = $countAllAttachments();
+        $diskBeforeSsrf = $countUploadFiles();
+        foreach (
+            [
+                'http://127.0.0.1/ssrf-secret.png',
+                'http://169.254.169.254/latest/meta-data/',
+                'file:///etc/passwd',
+            ] as $ssrfUrl
+        ) {
+            $reqCountBeforeSsrf = $getHttpRequests();
+            $this->assertForbiddenThrown(
+                static function () use ($uploadUrlService, $avatarFieldData, $ssrfUrl): void {
+                    $uploadUrlService->uploadImage($ssrfUrl, $avatarFieldData);
+                },
+                'Not allowed URL.',
+                ForbiddenSilent::class,
+            );
+            $this->assertSame($reqCountBeforeSsrf, $getHttpRequests(), "SSRF URL ($ssrfUrl) must be blocked before any HTTP request.");
+            $this->assertSame($attCountBeforeNeg, $countAllAttachments(), "SSRF URL ($ssrfUrl) must insert 0 rows in attachment table.");
+            $this->assertSame($diskBeforeSsrf, $countUploadFiles(), "SSRF URL ($ssrfUrl) must write 0 files to data/upload.");
+        }
 
         // 3. Negative field-type guard: non-image field (Task.description) must throw Forbidden before HTTP.
         $reqCountBeforeField = $getHttpRequests();
@@ -1327,10 +1365,10 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             'is not allowed for Attachment',
         );
         $this->assertSame($reqCountBeforeField, $getHttpRequests(), 'Disallowed field type must fail before HTTP.');
-        $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+        $this->assertSame($attCountBeforeNeg, $countAllAttachments());
 
         // 4. Negative MIME / empty body / unknown extension without Content-Type / transport SendException /
-        //    streaming maxSize guards: 0 DB rows & 0 new disk files, and every transport probe must increment $httpRequests.
+        //    streaming maxSize guards: 0 raw DB rows & 0 new disk files, and every transport probe must increment $httpRequests.
         //    (Note: Espo\Core\HttpClient\Client sets `'http_errors' => false` and UploadUrlService does not
         //    inspect HTTP status codes directly — responses are filtered by Content-Type/extension/body/size.)
         $reqBeforeBadMime = $getHttpRequests();
@@ -1345,7 +1383,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $this->assertSame(500, $caughtMimeErr->getCode());
         $this->assertStringContainsString('Bad image data.', $caughtMimeErr->getMessage());
         $this->assertSame($reqBeforeBadMime + 1, $getHttpRequests(), 'Bad MIME probe must actually invoke HTTP transport.');
-        $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+        $this->assertSame($attCountBeforeNeg, $countAllAttachments());
         $this->assertSame($diskBeforeNeg, $countUploadFiles(), 'Bad MIME rejection must leave 0 new files in data/upload.');
 
         foreach ([$emptyBodyUrl, $noHeaderUnknownExtUrl] as $badDataUrl) {
@@ -1359,7 +1397,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $this->assertInstanceOf(ErrorSilent::class, $caughtBadData);
             $this->assertStringContainsString('Bad image data.', $caughtBadData->getMessage());
             $this->assertSame($reqBeforeBadData + 1, $getHttpRequests(), "Probe ($badDataUrl) must actually invoke HTTP transport.");
-            $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+            $this->assertSame($attCountBeforeNeg, $countAllAttachments());
             $this->assertSame($diskBeforeNeg, $countUploadFiles());
         }
 
@@ -1378,7 +1416,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             'UploadUrlService must wrap HttpClient SendException into Espo Error(500) preserving previous.'
         );
         $this->assertSame($reqBeforeSendErr + 1, $getHttpRequests());
-        $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+        $this->assertSame($attCountBeforeNeg, $countAllAttachments());
         $this->assertSame($diskBeforeNeg, $countUploadFiles());
 
         $reqBeforeOversized = $getHttpRequests();
@@ -1398,7 +1436,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $oversizedBytesRead,
             'Streaming size check must abort early as soon as maxSize is exceeded without draining the remaining tail.'
         );
-        $this->assertSame($attCountBeforeNeg, $em->getRDBRepositoryByClass(Attachment::class)->count());
+        $this->assertSame($attCountBeforeNeg, $countAllAttachments());
         $this->assertSame($diskBeforeNeg, $countUploadFiles());
 
         // 5. Dompdf\ImageSourceProvider::get($id, applyAcl: true) cross-user & Portal ACL + non-image extension check.
@@ -1450,7 +1488,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             ->build();
         $regularUploadUrlService = $regFactory->createWithBinding(UploadUrlService::class, $regBinding);
 
-        $attCountBeforeRegNeg = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count();
+        $attCountBeforeRegNeg = $countAllAttachments();
         $diskBeforeRegNeg = $countUploadFiles();
         $reqBeforeRegNeg = $getHttpRequests();
         $this->assertForbiddenThrown(
@@ -1463,8 +1501,42 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             '',
         );
         $this->assertSame($reqBeforeRegNeg, $getHttpRequests(), 'Unauthorized scope UploadUrlService call must fail before HTTP.');
-        $this->assertSame($attCountBeforeRegNeg, $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count());
+        $this->assertSame($attCountBeforeRegNeg, $countAllAttachments());
         $this->assertSame($diskBeforeRegNeg, $countUploadFiles());
+
+        // 6b. Field-level ACL guard (AccessChecker.php:121-123): Task create/edit=own WITH Task.attachments edit=no
+        //     MUST be denied BEFORE any HTTP call, leaving 0 raw DB rows & 0 disk files.
+        $this->authenticate('url-upload-field-denied');
+        $fieldDeniedFactory = $this->getInjectableFactory();
+        $fieldDeniedBinding = BindingContainerBuilder::create()
+            ->bindInstance(UrlCheck::class, $urlCheck)
+            ->bindInstance(HttpClientFactory::class, $makeHttpClientFactory($fieldDeniedFactory))
+            ->build();
+        $fieldDeniedUploadUrlService = $fieldDeniedFactory->createWithBinding(UploadUrlService::class, $fieldDeniedBinding);
+        $attCountBeforeFieldDeny = $countAllAttachments();
+        $diskBeforeFieldDeny = $countUploadFiles();
+        $reqBeforeFieldDeny = $getHttpRequests();
+        $this->assertForbiddenThrown(
+            static function () use ($fieldDeniedUploadUrlService, $cleanUrl): void {
+                $fieldDeniedUploadUrlService->uploadImage(
+                    $cleanUrl,
+                    new FieldData('attachments', Task::ENTITY_TYPE, null),
+                );
+            },
+            "No access to field 'attachments'.",
+        );
+        $this->assertSame($reqBeforeFieldDeny, $getHttpRequests(), 'Field-level edit=no UploadUrlService call must fail before HTTP.');
+        $this->assertSame($attCountBeforeFieldDeny, $countAllAttachments());
+        $this->assertSame($diskBeforeFieldDeny, $countUploadFiles());
+
+        // Switch back to url-upload-regular for positive Task.attachments upload & Dompdf controls.
+        $this->authenticate('url-upload-regular');
+        $regFactory = $this->getInjectableFactory();
+        $regBinding = BindingContainerBuilder::create()
+            ->bindInstance(UrlCheck::class, $urlCheck)
+            ->bindInstance(HttpClientFactory::class, $makeHttpClientFactory($regFactory))
+            ->build();
+        $regularUploadUrlService = $regFactory->createWithBinding(UploadUrlService::class, $regBinding);
 
         $regUploaded = $regularUploadUrlService->uploadImage(
             $cleanUrl,
@@ -1500,11 +1572,34 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             'Positive control: regular user must render their own readable Task image via Dompdf.'
         );
 
-        // 7. Portal user with zero roles MUST be denied private Case image via Dompdf ImageSourceProvider.
+        // 7. Portal user with zero roles MUST be denied both UploadUrlService::uploadImage() BEFORE HTTP
+        //    and private Case image via Dompdf ImageSourceProvider.
         $this->auth('url-upload-portal', portalId: $portal->getId());
         $portalApp = $this->createApplication(portalId: $portal->getId(), reuse: true);
         $this->setApplication($portalApp);
-        $portalImageProvider = $this->getInjectableFactory()->create(ImageSourceProvider::class);
+        $portalFactory = $this->getInjectableFactory();
+        $portalBinding = BindingContainerBuilder::create()
+            ->bindInstance(UrlCheck::class, $urlCheck)
+            ->bindInstance(HttpClientFactory::class, $makeHttpClientFactory($portalFactory))
+            ->build();
+        $portalUploadUrlService = $portalFactory->createWithBinding(UploadUrlService::class, $portalBinding);
+        $attCountBeforePortal = $countAllAttachments();
+        $diskBeforePortal = $countUploadFiles();
+        $reqBeforePortal = $getHttpRequests();
+        $this->assertForbiddenThrown(
+            static function () use ($portalUploadUrlService, $cleanUrl): void {
+                $portalUploadUrlService->uploadImage(
+                    $cleanUrl,
+                    new FieldData('attachments', CaseObj::ENTITY_TYPE, null),
+                );
+            },
+            '',
+        );
+        $this->assertSame($reqBeforePortal, $getHttpRequests(), 'Portal unauthorized UploadUrlService call must fail before HTTP.');
+        $this->assertSame($attCountBeforePortal, $countAllAttachments());
+        $this->assertSame($diskBeforePortal, $countUploadFiles());
+
+        $portalImageProvider = $portalFactory->create(ImageSourceProvider::class);
         $this->assertNull(
             $portalImageProvider->get($privateCaseImg->getId(), true),
             'Portal user must not render unreadable internal Case image via Dompdf ImageSourceProvider.'

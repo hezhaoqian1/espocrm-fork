@@ -1043,6 +1043,13 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         ]);
         $fieldTargetId = $fieldTarget->getId();
         $fieldSourceId = $fieldSource->getId();
+        $sourceNote = $em->createEntity(Note::ENTITY_TYPE, [
+            'type' => Note::TYPE_POST,
+            'post' => 'QA Merge Action Rollback Source Note',
+            'parentType' => Contact::ENTITY_TYPE,
+            'parentId' => $fieldSourceId,
+        ]);
+        $sourceNoteId = $sourceNote->getId();
 
         // 1. Scope edit=no user MUST be rejected at Merge::process() scope guard (before payload validation & Merger).
         $this->authenticate('merge-action-no-edit');
@@ -1123,13 +1130,15 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId));
 
         // 2b. Boundary sourceIdList cases: empty list, duplicate IDs, self-merge, and non-string item.
-        //     - Empty `sourceIdList: []`: either updates target only without deleting any source (10.1.4) or rejects with BadRequest.
+        //     - Empty `sourceIdList: []`: either updates target only (still stripping edit=no description!) or rejects with 400.
         try {
             $fieldAclAction->process(
                 new ActionParams(Contact::ENTITY_TYPE, $fieldTargetId),
                 ActionData::fromRaw((object) [
                     'sourceIdList' => [],
-                    'attributes' => (object) [],
+                    'attributes' => (object) [
+                        Field::DESCRIPTION => 'ForbiddenEmptySourceDesc',
+                    ],
                 ]),
             );
         } catch (BadRequest $e) {
@@ -1137,8 +1146,15 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         }
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId), 'Empty sourceIdList must not delete source Contact.');
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldTargetId), 'Empty sourceIdList must not delete target Contact.');
+        $emptySrcTargetRow = $this->fetchRow("SELECT first_name, description FROM contact WHERE id = '$fieldTargetId'");
+        $this->assertSame('OriginalFirst', $emptySrcTargetRow['first_name']);
+        $this->assertSame(
+            'Original Protected Description',
+            $emptySrcTargetRow['description'],
+            'Empty sourceIdList must still enforce field-level edit=no ACL on description.'
+        );
 
-        //     - Duplicate `[$fieldSourceId, $fieldSourceId]`: must reject (NotFound/BadRequest) and roll back atomically.
+        //     - Duplicate `[$fieldSourceId, $fieldSourceId]`: must reject (400/404) and roll back source, target & linked Note atomically.
         $dupSourceEx = null;
         try {
             $fieldAclAction->process(
@@ -1152,14 +1168,22 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $dupSourceEx = $e;
         }
         $this->assertNotNull($dupSourceEx, 'Duplicate sourceIdList entries must throw NotFound or BadRequest.');
+        $this->assertSame(
+            $dupSourceEx instanceof BadRequest ? 400 : 404,
+            $dupSourceEx->getCode(),
+            'Duplicate sourceIdList rejection must carry exact HTTP 400/404 status code.'
+        );
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId), 'Duplicate sourceIdList failure must roll back source deletion.');
         $this->assertSame(
             'OriginalFirst',
             $this->fetchRow("SELECT first_name FROM contact WHERE id = '$fieldTargetId'")['first_name'],
             'Duplicate sourceIdList failure must roll back target attribute edits.'
         );
+        $dupNoteRow = $this->fetchRow("SELECT parent_id, deleted FROM note WHERE id = '$sourceNoteId'");
+        $this->assertSame($fieldSourceId, $dupNoteRow['parent_id'], 'Duplicate sourceIdList failure must roll back Merger::updateNotes().');
+        $this->assertSame(0, (int) $dupNoteRow['deleted']);
 
-        //     - Self-merge `[$fieldTargetId]`: must reject (NotFound/BadRequest) and leave target intact & undeleted.
+        //     - Self-merge `[$fieldTargetId]`: must reject (400/404) and leave target & source Note intact.
         $selfMergeEx = null;
         try {
             $fieldAclAction->process(
@@ -1173,13 +1197,21 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $selfMergeEx = $e;
         }
         $this->assertNotNull($selfMergeEx, 'Self-merge (target ID in sourceIdList) must throw NotFound or BadRequest.');
+        $this->assertSame(
+            $selfMergeEx instanceof BadRequest ? 400 : 404,
+            $selfMergeEx->getCode(),
+            'Self-merge rejection must carry exact HTTP 400/404 status code.'
+        );
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldTargetId), 'Self-merge failure must leave target undeleted.');
         $this->assertSame(
             'OriginalFirst',
             $this->fetchRow("SELECT first_name FROM contact WHERE id = '$fieldTargetId'")['first_name']
         );
+        $selfNoteRow = $this->fetchRow("SELECT parent_id, deleted FROM note WHERE id = '$sourceNoteId'");
+        $this->assertSame($fieldSourceId, $selfNoteRow['parent_id']);
+        $this->assertSame(0, (int) $selfNoteRow['deleted']);
 
-        //     - Non-string sourceIdList elements (`[(object) ['bad' => 1]]` & `[123]`): must reject with zero DB mutation.
+        //     - Non-string sourceIdList elements (`[(object) ['bad' => 1]]` & `[123]`): must reject with exact code/origin & immediate DB invariance.
         //       (Note: Merger.php lacks strict_types=1 so scalar int 123 coerces to '123' -> NotFound on 10.1.4,
         //       whereas a non-scalar object throws TypeError unless Merge::process() validates item types as BadRequest.)
         $nonScalarSourceEx = null;
@@ -1195,6 +1227,25 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $nonScalarSourceEx = $e;
         }
         $this->assertNotNull($nonScalarSourceEx, 'Non-scalar sourceIdList item must throw BadRequest or TypeError.');
+        if ($nonScalarSourceEx instanceof BadRequest) {
+            $this->assertSame(400, $nonScalarSourceEx->getCode());
+        } else {
+            $this->assertMatchesRegularExpression(
+                '/getEntityById|fetchSourceEntityList|sourceIdList|\bstdClass\b/i',
+                $nonScalarSourceEx->getMessage(),
+                'TypeError on non-scalar sourceIdList item must originate from source ID handling, got: ' . $nonScalarSourceEx->getMessage()
+            );
+        }
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldTargetId));
+        $this->assertSame(
+            'OriginalFirst',
+            $this->fetchRow("SELECT first_name FROM contact WHERE id = '$fieldTargetId'")['first_name'],
+            'Non-scalar sourceIdList failure must leave target firstName unchanged immediately.'
+        );
+        $nonScalarNoteRow = $this->fetchRow("SELECT parent_id, deleted FROM note WHERE id = '$sourceNoteId'");
+        $this->assertSame($fieldSourceId, $nonScalarNoteRow['parent_id']);
+        $this->assertSame(0, (int) $nonScalarNoteRow['deleted']);
 
         $intSourceEx = null;
         try {
@@ -1209,12 +1260,26 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $intSourceEx = $e;
         }
         $this->assertNotNull($intSourceEx, 'Integer sourceIdList item must throw BadRequest, NotFound, or TypeError.');
+        if ($intSourceEx instanceof BadRequest) {
+            $this->assertSame(400, $intSourceEx->getCode());
+        } elseif ($intSourceEx instanceof NotFound) {
+            $this->assertSame(404, $intSourceEx->getCode());
+        } else {
+            $this->assertMatchesRegularExpression(
+                '/getEntityById|fetchSourceEntityList|sourceIdList|must be of type string,\s*int given/i',
+                $intSourceEx->getMessage(),
+                'TypeError on integer sourceIdList item must originate from source ID handling, got: ' . $intSourceEx->getMessage()
+            );
+        }
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldSourceId));
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $fieldTargetId));
         $this->assertSame(
             'OriginalFirst',
             $this->fetchRow("SELECT first_name FROM contact WHERE id = '$fieldTargetId'")['first_name']
         );
+        $intNoteRow = $this->fetchRow("SELECT parent_id, deleted FROM note WHERE id = '$sourceNoteId'");
+        $this->assertSame($fieldSourceId, $intNoteRow['parent_id']);
+        $this->assertSame(0, (int) $intNoteRow['deleted']);
 
         // 3. Field-level edit=no (`description`) MUST be stripped while permitted `firstName` persists.
         $fieldAclAction->process(
@@ -1239,6 +1304,13 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $targetRowAfterFieldMerge['description'],
             'Field-level description.edit=no must strip description mutation during Merge::process().'
         );
+        $mergedNoteRow = $this->fetchRow("SELECT parent_id, deleted FROM note WHERE id = '$sourceNoteId'");
+        $this->assertSame(
+            $fieldTargetId,
+            $mergedNoteRow['parent_id'],
+            'Positive control: valid merge must re-parent source Note to target Contact.'
+        );
+        $this->assertSame(0, (int) $mergedNoteRow['deleted']);
 
         // 4. assignmentPermission=team MUST reject merging with out-of-team assignedUserId (403) & roll back.
         $this->authenticate();

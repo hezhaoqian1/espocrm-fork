@@ -42,6 +42,7 @@
       T45 (AUDIT-2150A):      MariaDB 10.6-11.0 tx_isolation fallback, OPcache restrict_api/file_cache_only FAIL + CLI opcache.enable_cli=0, 0-testcase failure report logs & MySQL 8 partial_revokes REVOKE handling
       T46 (AUDIT-2240A):      Get-QaPhpServerArgs -d opcache.enable=0 & per-callsite CLI OPcache checks, verify-change live-repro log snapshotting before cleanup, check-env -CheckLiveDb old local daemon WARN & QA/WINDOWS doc parity (incl. dd12c8ac10)
       T47 (AUDIT-2240B):      Real Export/MassAction Process::run() inner-exception spy (no fabricated $previous), UploadUrlService SendException/headerless/param-MIME, buildWorkerCommand conf.d + opcache.enable_cli=0, QueueUtil active-period unconfounded check, Erasor IMAGE/BC, Merge boundaries & BUG-45/51/OAuth-sweep tightening
+      T48 (AUDIT-0045B):      Strict inner-exception precedence + runtime regex negative/positive probes (ImportExport/BUG-08/12), BUG-51 ext-fileinfo ERROR guard, DuplicateMerge HTTP/TypeError/Note invariants, raw SQL attachment counts + SSRF/field-ACL/Portal probes & DataPrivacy User.avatar edit=own field-ACL guard
 #>
 [CmdletBinding()]
 param(
@@ -5396,7 +5397,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '47\s*项\s*`?T1\.\.T47`?') -and ($qaDoc36 -notmatch '46\s*项\s*`?T1\.\.T46`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '48\s*项\s*`?T1\.\.T48`?') -and ($qaDoc36 -notmatch '47\s*项\s*`?T1\.\.T47`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -8937,6 +8938,224 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T47-AUDIT-2240B' -Name 'AUDIT-2240B regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T48 (AUDIT-0045B — StrictQualityAuditor0045A #3, #4, #5, #7, #8):
+#   1. A#3: ImportExportRegressionTest catches direct Forbidden AND in ImportExport/BUG-08/BUG-12,
+#      when $capturedInner !== null, message regex CANNOT override a known non-Forbidden inner exception
+#      (and bare \bscope\b / \bdisabled\b are tightened).
+#   2. A#4: BUG-51 has upfront ext-fileinfo runtime guard (extension_loaded('fileinfo') / \finfo / FILEINFO_MIME_TYPE)
+#      returning status=ERROR instead of silent false REPRODUCED when ext-fileinfo is absent.
+#   3. A#5: DuplicateMergeRegressionTest asserts exact HTTP 400/404 codes & TypeError origin signature,
+#      checks DB invariance immediately after non-scalar probe, tests edit=no description in empty sourceIdList,
+#      and verifies linked Note parent_id rollback on duplicate-ID & self-merge failures.
+#   4. A#7: AttachmentAndSettingsSecurityRegressionTest & BUG-51 P0_ssrf/P0_fieldAcl use raw SQL SELECT COUNT(*)
+#      FROM attachment (catching soft-deleted rows), setConfigParams inside try, plus 169.254.169.254 / file://
+#      SSRF, field-level Task.attachments edit=no ACL, and Portal UploadUrlService negative ACL probes.
+#   5. A#8: AuthUploadAndDataPrivacyRegressionTest asserts User.avatarId invariance immediately after 403 denial
+#      AND adds field-level User.avatar edit=no officer denial check.
+# ---------------------------------------------------------------------------
+try {
+    $t48Dir = Join-Path $tmpRoot ("qa-harness-t48-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t48Dir -Force | Out-Null
+    try {
+        $probe48 = Join-Path $t48Dir 'probe-t48.php'
+        [System.IO.File]::WriteAllText($probe48, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+
+$strip = static function (string $path): string {
+    $src = file_get_contents($path);
+    if ($src === false) { return ''; }
+    $out = '';
+    foreach (token_get_all($src) as $tok) {
+        if (is_array($tok)) {
+            if ($tok[0] === T_COMMENT || $tok[0] === T_DOC_COMMENT) {
+                $out .= str_repeat("\n", substr_count($tok[1], "\n"));
+            } else {
+                $out .= $tok[1];
+            }
+        } else {
+            $out .= $tok;
+        }
+    }
+    return $out;
+};
+
+$extractFn = static function (string $code, string $fnName): string {
+    if (!preg_match('/\bfunction\s+' . preg_quote($fnName, '/') . '\s*\(/', $code, $m, PREG_OFFSET_CAPTURE)) {
+        return '';
+    }
+    $pos = $m[0][1];
+    $braceStart = strpos($code, '{', $pos);
+    if ($braceStart === false) { return ''; }
+    $depth = 0;
+    $len = strlen($code);
+    for ($i = $braceStart; $i < $len; $i++) {
+        $ch = $code[$i];
+        if ($ch === '{') { $depth++; }
+        elseif ($ch === '}') {
+            $depth--;
+            if ($depth === 0) {
+                return substr($code, $pos, $i - $pos + 1);
+            }
+        }
+    }
+    return '';
+};
+
+$ieCode = $strip($repoRoot . '/tests/integration/Espo/QaRegression/ImportExportRegressionTest.php');
+$vlbCode = $strip($repoRoot . '/scripts/qa/repros/verify-live-bugs.php');
+$dmCode = $strip($repoRoot . '/tests/integration/Espo/QaRegression/DuplicateMergeRegressionTest.php');
+$attCode = $strip($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$auCode = $strip($repoRoot . '/tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php');
+
+$ieFn = $extractFn($ieCode, 'testIdleExportServiceLifecycleEnforcesOwnerIdorFieldAclExportDisabledAndPortalGuards');
+$b08Fn = $extractFn($vlbCode, 'runBug08ExportJobDeactivatedUserAcl');
+$b12Fn = $extractFn($vlbCode, 'runBug12MassActionIdleBypassAndInactiveUser');
+$b51Fn = $extractFn($vlbCode, 'runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow');
+$dmFn = $extractFn($dmCode, 'testMergeActionEntrypointEnforcesEditScopePayloadValidationFieldAclAssignmentAndMultiSource');
+$attFn = $extractFn($attCode, 'testUploadUrlServicePositiveFlowCopyAndDompdfImageSourceProviderAcl');
+$auFn = $extractFn($auCode, 'testDataPrivacyEraserPersistsClearedPiiAndEnforcesPermissionsAndFieldAcl');
+
+// A#3: direct Forbidden catch in ImportExport + strict inner-exception precedence (non-null inner branch uses Forbidden chain ONLY without regex fallback) + runtime regex tests on extracted patterns
+$extractSingleQuoted = static function (string $code, string $pattern): string {
+    if (!preg_match($pattern, $code, $m)) {
+        return '';
+    }
+    $raw = $m[1];
+    return str_replace(["\\\\", "\\'"], ["\\", "'"], $raw);
+};
+$ieRegex = '';
+if (preg_match('/preg_match\(\s*"([^"]+)",\s*\$narrowErrMsg/', $ieFn, $mIe)) {
+    $ieRegex = str_replace(['\\\\', '\\"'], ['\\', '"'], $mIe[1]);
+}
+$b08Regex = $extractSingleQuoted($b08Fn, '/\$domainRejectionPattern\s*=\s*\'((?:\\\\.|[^\'\\\\])*)\'/');
+$b12Regex = $extractSingleQuoted($b12Fn, '/\$domainRejectionPattern\s*=\s*\'((?:\\\\.|[^\'\\\\])*)\'/');
+
+$a3IeRuntimeOk = ($ieRegex !== '')
+    && (@preg_match($ieRegex, 'Invalid scope parameter') === 0)
+    && (@preg_match($ieRegex, 'Cache is disabled') === 0)
+    && (@preg_match($ieRegex, 'Database connection timeout') === 0)
+    && (@preg_match($ieRegex, 'OAuth scope denied') === 1)
+    && (@preg_match($ieRegex, 'Export permission denied') === 1);
+$a3B08RuntimeOk = ($b08Regex !== '')
+    && (@preg_match($b08Regex, 'Cache is disabled') === 0)
+    && (@preg_match($b08Regex, 'Feature disabled in config') === 0)
+    && (@preg_match($b08Regex, 'User is inactive') === 1)
+    && (@preg_match($b08Regex, 'User is disabled') === 1)
+    && (@preg_match($b08Regex, 'Export permission denied') === 1);
+$a3B12RuntimeOk = ($b12Regex !== '')
+    && (@preg_match($b12Regex, 'Cache is disabled') === 0)
+    && (@preg_match($b12Regex, 'Feature disabled in config') === 0)
+    && (@preg_match($b12Regex, 'User is inactive') === 1)
+    && (@preg_match($b12Regex, "Mass action 'update' is disabled for 'Note'") === 1);
+
+$a3IeOk = ($ieFn !== '')
+    && (bool) preg_match('/catch\s*\(\s*Forbidden\b/', $ieFn)
+    && (bool) preg_match('/if\s*\(\s*\$capturedExportInner\s*!==\s*null\s*\)\s*\{\s*\$isAclDenial\s*=\s*\$hasForbiddenInChain\(\$capturedExportInner\)\s*;\s*\}\s*else\s*\{/', $ieFn)
+    && !str_contains($ieFn, '|scope|')
+    && $a3IeRuntimeOk;
+$a3B08Ok = ($b08Fn !== '')
+    && (bool) preg_match('/\$innerEx\s*!==\s*null\s*\?\s*reproExceptionChainHasForbidden\(\$innerEx\)\s*:\s*\(/', $b08Fn)
+    && !str_contains($b08Fn, '|\bdisabled\b|')
+    && $a3B08RuntimeOk;
+$a3B12Ok = ($b12Fn !== '')
+    && (bool) preg_match('/\$delInner\s*!==\s*null\s*\?\s*reproExceptionChainHasForbidden\(\$delInner\)\s*:\s*\(/', $b12Fn)
+    && (bool) preg_match('/\$idleInner\s*!==\s*null\s*\?\s*reproExceptionChainHasForbidden\(\$idleInner\)\s*:\s*\(/', $b12Fn)
+    && !str_contains($b12Fn, '|\bdisabled\b|')
+    && $a3B12RuntimeOk;
+
+// A#4: BUG-51 ext-fileinfo runtime guard returning status => 'ERROR'
+$a4FileinfoOk = ($b51Fn !== '')
+    && (bool) preg_match('/extension_loaded\(\'fileinfo\'\)[\s\S]{0,400}\'status\'\s*=>\s*\'ERROR\'[\s\S]{0,400}extFileinfoLoaded/', $b51Fn)
+    && str_contains($b51Fn, 'FILEINFO_MIME_TYPE');
+
+// A#5: DuplicateMerge exact HTTP 400/404 codes, tightened TypeError origin regexes (no bare |string or |int), immediate post-non-scalar DB/Note check, empty-source forbidden description & Note rollback/move positive control
+$a5MergeOk = ($dmFn !== '')
+    && str_contains($dmFn, 'ForbiddenEmptySourceDesc')
+    && str_contains($dmFn, 'Original Protected Description')
+    && str_contains($dmFn, 'Note::ENTITY_TYPE')
+    && str_contains($dmFn, 'SELECT parent_id, deleted FROM note')
+    && str_contains($dmFn, 'assertSame(400, $nonScalarSourceEx->getCode())')
+    && str_contains($dmFn, 'assertSame(400, $intSourceEx->getCode())')
+    && str_contains($dmFn, 'assertSame(404, $intSourceEx->getCode())')
+    && str_contains($dmFn, '\bstdClass\b')
+    && str_contains($dmFn, 'must be of type string,\s*int given')
+    && !str_contains($dmFn, 'stdClass|string')
+    && !str_contains($dmFn, '|int|string')
+    && str_contains($dmFn, '$intNoteRow')
+    && str_contains($dmFn, '$mergedNoteRow')
+    && (bool) preg_match('/assertNotNull\(\$nonScalarSourceEx[\s\S]{0,1500}SELECT first_name FROM contact[\s\S]{0,600}\$intSourceEx\s*=\s*null;/', $dmFn);
+
+// A#7: raw SELECT COUNT(*) FROM attachment (0 ORM Attachment::class ->count() in attFn & b51Fn), setConfigParams inside try, 169.254.169.254 / file://, Task.attachments edit=no message, Portal UploadUrlService
+$a7AttRawSql = ($attFn !== '')
+    && !str_contains($attFn, 'getRDBRepositoryByClass(Attachment::class)->count()')
+    && str_contains($attFn, 'SELECT COUNT(*) FROM attachment');
+$a7B51RawSql = ($b51Fn !== '')
+    && !str_contains($b51Fn, 'getRDBRepositoryByClass(Attachment::class)->count()')
+    && str_contains($b51Fn, 'SELECT COUNT(*) FROM attachment')
+    && (substr_count($b51Fn, '$countAllAttachments()') >= 6);
+$a7TryCfg = ($attFn !== '')
+    && (bool) preg_match('/try\s*\{[\s\S]{0,200}setConfigParams\(\[\'attachmentUploadMaxSize\'\s*=>\s*1\]\)/', $attFn);
+$a7Probes = ($attFn !== '')
+    && str_contains($attFn, 'http://169.254.169.254/latest/meta-data/')
+    && str_contains($attFn, 'file:///etc/passwd')
+    && str_contains($attFn, 'url-upload-field-denied')
+    && str_contains($attFn, "No access to field 'attachments'.")
+    && str_contains($attFn, 'portalUploadUrlService');
+
+// A#8: User.avatarId invariance after 403 + real field-level User.avatar edit=no on own User (User edit=own -> hits Erasor.php:100)
+$a8AvatarOk = ($auFn !== '')
+    && str_contains($auFn, 'qa-dp-avatar-field-denied')
+    && str_contains($auFn, 'Table::LEVEL_OWN')
+    && str_contains($auFn, 'No edit access.')
+    && str_contains($auFn, "Field 'avatar' is forbidden to edit.")
+    && str_contains($auFn, '$ownAvatarAttId')
+    && (substr_count($auFn, "get('avatarId')") >= 5);
+
+echo json_encode([
+    'a3Ie' => $a3IeOk,
+    'a3B08' => $a3B08Ok,
+    'a3B12' => $a3B12Ok,
+    'a4Fileinfo' => $a4FileinfoOk,
+    'a5Merge' => $a5MergeOk,
+    'a7AttSql' => $a7AttRawSql,
+    'a7B51Sql' => $a7B51RawSql,
+    'a7TryCfg' => $a7TryCfg,
+    'a7Probes' => $a7Probes,
+    'a8Avatar' => $a8AvatarOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevNative48 = $PSNativeCommandUseErrorActionPreference
+        $exit48 = -1
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw48 = (@(& $toolchain.PhpBin $probe48 $repoRoot 2>&1) -join "`n").Trim()
+            $exit48 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative48 }
+        $obj48 = if ($exit48 -eq 0 -and $raw48.Contains('{')) { $raw48.Substring($raw48.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $f1A3 = ($exit48 -eq 0) -and ($null -ne $obj48) -and [bool]$obj48.a3Ie -and [bool]$obj48.a3B08 -and [bool]$obj48.a3B12
+        $f2A4 = ($exit48 -eq 0) -and ($null -ne $obj48) -and [bool]$obj48.a4Fileinfo
+        $f3A5 = ($exit48 -eq 0) -and ($null -ne $obj48) -and [bool]$obj48.a5Merge
+        $f4A7 = ($exit48 -eq 0) -and ($null -ne $obj48) -and [bool]$obj48.a7AttSql -and [bool]$obj48.a7B51Sql -and [bool]$obj48.a7TryCfg -and [bool]$obj48.a7Probes
+        $f5A8 = ($exit48 -eq 0) -and ($null -ne $obj48) -and [bool]$obj48.a8Avatar
+        $ok48 = $f1A3 -and $f2A4 -and $f3A5 -and $f4A7 -and $f5A8
+        Add-HarnessTestResult `
+            -Id 'T48-AUDIT-0045B' `
+            -Name 'AUDIT-0045B: Strict Export/MassAction inner-exception precedence, BUG-51 ext-fileinfo guard, Merge Note rollback/HTTP codes, Attachment raw SQL/field-ACL/Portal/SSRF & DataPrivacy avatarId field-ACL' `
+            -Passed $ok48 `
+            -Detail "exit=$exit48, a3=$f1A3(ie=$($null -ne $obj48 -and $obj48.a3Ie),b08=$($null -ne $obj48 -and $obj48.a3B08),b12=$($null -ne $obj48 -and $obj48.a3B12)), a4Fileinfo=$f2A4, a5Merge=$f3A5, a7Att=$f4A7(attSql=$($null -ne $obj48 -and $obj48.a7AttSql),b51Sql=$($null -ne $obj48 -and $obj48.a7B51Sql),tryCfg=$($null -ne $obj48 -and $obj48.a7TryCfg),probes=$($null -ne $obj48 -and $obj48.a7Probes)), a8Avatar=$f5A8"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t48Dir) { Remove-QaDirectorySafe -Path $t48Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T48-AUDIT-0045B' -Name 'AUDIT-0045B regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -3177,7 +3177,7 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
         );
 
         $this->authenticate('qa-dp-officer');
-        $this->assertThrows(
+        $scopeDenyEx = $this->assertThrows(
             Forbidden::class,
             403,
             function () use ($avatarTargetUserId): void {
@@ -3195,7 +3195,89 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             },
             'Regular DataPrivacy officer without User edit access must be denied erasing another user avatar.'
         );
+        $this->assertStringContainsString(
+            'No edit access.',
+            $scopeDenyEx->getMessage(),
+            'Scope-level denial on another user must hit Erasor entity edit ACL.'
+        );
         $this->assertSame(0, $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $avatarAttId));
+        $this->assertSame(
+            $avatarAttId,
+            $this->getEntityManager()->getRDBRepositoryByClass(User::class)->getById($avatarTargetUserId)?->get('avatarId'),
+            'Denied DataPrivacy scope erasure must leave User.avatarId intact in MariaDB.'
+        );
+
+        // 6b. Field-level FieldType::IMAGE ACL (`User edit=own` WITH `User.avatar edit=no`):
+        //     User editing their OWN record passes User\AccessChecker::checkEntityEdit() (Erasor.php:92)
+        //     and MUST hit field-level Erasor ACL (Erasor.php:100: "Field 'avatar' is forbidden to edit."),
+        //     leaving both own User.avatarId and Attachment.deleted=0 intact in MariaDB.
+        $this->authenticate();
+        $ownAvatarAtt = $this->getEntityManager()->createEntity(Attachment::ENTITY_TYPE, [
+            Field::NAME => 'qa-dp-own-avatar.png',
+            'type' => 'image/png',
+            'size' => 16,
+            Attachment::FIELD_ROLE => Attachment::ROLE_ATTACHMENT,
+            'relatedType' => User::ENTITY_TYPE,
+            'field' => 'avatar',
+            'isBeingUploaded' => false,
+        ]);
+        $ownAvatarAttId = $ownAvatarAtt->getId();
+        $avatarFieldDeniedUser = $this->createUser([
+            User::FIELD_USER_NAME => 'qa-dp-avatar-field-denied',
+            'lastName' => 'DpAvatarFieldDenied',
+            'avatarId' => $ownAvatarAttId,
+        ], [
+            'dataPrivacyPermission' => Table::LEVEL_YES,
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_EDIT => Table::LEVEL_OWN,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    'avatar' => [
+                        Table::ACTION_READ => Table::LEVEL_YES,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+        $avatarFieldDeniedUserId = $avatarFieldDeniedUser->getId();
+        $this->assertSame(
+            $ownAvatarAttId,
+            $this->getEntityManager()->getRDBRepositoryByClass(User::class)->getById($avatarFieldDeniedUserId)?->get('avatarId')
+        );
+        $this->authenticate('qa-dp-avatar-field-denied');
+        $fieldDenyEx = $this->assertThrows(
+            Forbidden::class,
+            403,
+            function () use ($avatarFieldDeniedUserId): void {
+                $this->invokeControllerJson(
+                    controller: 'DataPrivacy',
+                    action: 'erase',
+                    method: Method::POST,
+                    payload: [
+                        'entityType' => User::ENTITY_TYPE,
+                        'id' => $avatarFieldDeniedUserId,
+                        'fieldList' => ['avatar'],
+                    ],
+                    resourcePath: '/DataPrivacy/action/erase',
+                );
+            },
+            'DataPrivacy officer with User edit=own but User.avatar edit=no must be denied erasing own avatar.'
+        );
+        $this->assertStringContainsString(
+            "Field 'avatar' is forbidden to edit.",
+            $fieldDenyEx->getMessage(),
+            'User editing own avatar with User.avatar edit=no must pass entity edit=own and hit field-level Erasor ACL.'
+        );
+        $this->assertSame(0, $this->fetchRawDeletedFlag(Attachment::ENTITY_TYPE, $ownAvatarAttId));
+        $this->assertSame(
+            $ownAvatarAttId,
+            $this->getEntityManager()->getRDBRepositoryByClass(User::class)->getById($avatarFieldDeniedUserId)?->get('avatarId'),
+            'Field-level User.avatar edit=no denial must leave own User.avatarId intact in MariaDB.'
+        );
 
         $this->authenticate();
         $imgEraseResp = $this->invokeControllerJson(

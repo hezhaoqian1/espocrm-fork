@@ -4973,7 +4973,7 @@ function runBug08ExportJobDeactivatedUserAcl(
         );
 
     $crashPattern = '/TypeError|ArgumentCountError|PDOException|SQLSTATE|Undefined|Call to|Fatal|ParseError|must be of type|Too few arguments|Cannot access|Cannot instantiate|Class .* not found|Division by zero|Allowed memory size/i';
-    $domainRejectionPattern = '/\binactive\b|\bdeactivat|\bnot\s+active\b|\buser\s+is\s+disabled\b|\bdisabled\b|\bforbidden\b|\bnot\s+allowed\b|\bno\s+access\b|\baccess\s+denied\b|\bpermission\b/i';
+    $domainRejectionPattern = '/\binactive\b|\bdeactivat|\bnot\s+active\b|\b(?:user|export)\s+is\s+disabled\b|\bdisabled\s+for\b|\bforbidden\b|\bnot\s+allowed\b|\bno\s+access\b|\baccess\s+denied\b|\bpermission\b/i';
 
     /**
      * Execute Export\Jobs\Process::run() in a fresh system Application container so stale in-memory
@@ -5036,9 +5036,9 @@ function runBug08ExportJobDeactivatedUserAcl(
             if (preg_match($crashPattern, $rawMsg) === 1) {
                 $unexpectedCrash = true;
             } elseif (
-                reproExceptionChainHasForbidden($innerEx)
-                || reproExceptionChainHasForbidden($loggedEx)
-                || preg_match($domainRejectionPattern, $rawMsg) === 1
+                $innerEx !== null
+                    ? reproExceptionChainHasForbidden($innerEx)
+                    : (reproExceptionChainHasForbidden($loggedEx) || preg_match($domainRejectionPattern, $rawMsg) === 1)
             ) {
                 $domainRejection = true;
             } else {
@@ -5803,7 +5803,7 @@ function runBug12MassActionIdleBypassAndInactiveUser(
     }
 
     $crashPattern = '/TypeError|ArgumentCountError|Undefined|Call to|SQLSTATE|PDOException|Fatal|ParseError|must be of type|Too few arguments|Cannot access|Cannot instantiate|Class .* not found|Division by zero|Allowed memory size/i';
-    $domainRejectionPattern = '/\binactive\b|\bdeactivat|\bnot\s+active\b|\buser\s+is\s+disabled\b|\bdisabled\b|\bforbidden\b|\bnot\s+allowed\b|\bno\s+access\b|\baccess\s+denied\b/i';
+    $domainRejectionPattern = '/\binactive\b|\bdeactivat|\bnot\s+active\b|\b(?:user|mass\s+action|action)(?:\s+[\'"\w]+)?\s+is\s+disabled\b|\bdisabled\s+for\b|\bforbidden\b|\bnot\s+allowed\b|\bno\s+access\b|\baccess\s+denied\b/i';
 
     $delJobErr = '';
     $delJobRun = reproRunJobCapturingLoggedException($cronAppAfterDeactivate, $maDelJob);
@@ -5818,11 +5818,10 @@ function runBug12MassActionIdleBypassAndInactiveUser(
         if (preg_match($crashPattern, $delEx->getMessage()) === 1) {
             throw $delEx;
         }
-        if (
-            reproExceptionChainHasForbidden($delInner)
-            || reproExceptionChainHasForbidden($delLogged)
-            || preg_match($domainRejectionPattern, $delEx->getMessage()) === 1
-        ) {
+        $delIsDomainRejection = $delInner !== null
+            ? reproExceptionChainHasForbidden($delInner)
+            : (reproExceptionChainHasForbidden($delLogged) || preg_match($domainRejectionPattern, $delEx->getMessage()) === 1);
+        if ($delIsDomainRejection) {
             $delJobErr = get_class($delEx) . ': ' . $delEx->getMessage();
         } else {
             throw $delEx;
@@ -5935,11 +5934,10 @@ function runBug12MassActionIdleBypassAndInactiveUser(
             if (preg_match($crashPattern, $idleEx->getMessage()) === 1) {
                 throw $idleEx;
             }
-            if (
-                reproExceptionChainHasForbidden($idleInner)
-                || reproExceptionChainHasForbidden($idleLogged)
-                || preg_match($domainRejectionPattern, $idleEx->getMessage()) === 1
-            ) {
+            $idleIsDomainRejection = $idleInner !== null
+                ? reproExceptionChainHasForbidden($idleInner)
+                : (reproExceptionChainHasForbidden($idleLogged) || preg_match($domainRejectionPattern, $idleEx->getMessage()) === 1);
+            if ($idleIsDomainRejection) {
                 $idleErr = get_class($idleEx) . ': ' . $idleEx->getMessage();
             } else {
                 throw $idleEx;
@@ -19761,6 +19759,20 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
     string $adminPassword,
 ): array {
     $sourceFile = BUG_SOURCE_FILES[BUG_51_ID];
+    if (!extension_loaded('fileinfo') || !class_exists(\finfo::class) || !defined('FILEINFO_MIME_TYPE')) {
+        return [
+            'bugId' => BUG_51_ID,
+            'status' => 'ERROR',
+            'expected' => 'PHP ext-fileinfo (\\finfo / FILEINFO_MIME_TYPE) is required for BUG-51 V5/V6 MIME sniffing verification.',
+            'actual' => 'ext-fileinfo is unavailable in the active PHP runtime; Attachment\\Checker silently skips MIME sniffing without it.',
+            'evidence' => [
+                'extFileinfoLoaded' => extension_loaded('fileinfo'),
+                'finfoClassExists' => class_exists(\finfo::class),
+                'fileinfoConstDefined' => defined('FILEINFO_MIME_TYPE'),
+            ],
+            'sourceFile' => $sourceFile,
+        ];
+    }
     $validPngBytes = base64_decode(
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
         true,
@@ -19934,9 +19946,13 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             $p0Error = $e::class . ': ' . $e->getMessage();
         }
 
-        // Control P0_ssrf: internal loopback URL MUST be rejected before any HTTP call.
+        $countAllAttachments = static fn (): int => (int) $em->getSqlExecutor()
+            ->execute('SELECT COUNT(*) FROM attachment')
+            ->fetchColumn();
+
+        // Control P0_ssrf: internal loopback URL MUST be rejected before any HTTP call (raw SQL catches soft-deleted rows too).
         $reqCountBeforeSsrf = $httpRequestCount;
-        $attCountBeforeSsrf = $em->getRDBRepositoryByClass(Attachment::class)->count();
+        $attCountBeforeSsrf = $countAllAttachments();
         $p0SsrfBlocked = false;
         try {
             $ssrfAtt = $uploadUrlService->uploadImage('http://127.0.0.1/internal.png', $avatarFieldData);
@@ -19946,11 +19962,11 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
         }
         $p0SsrfOk = $p0SsrfBlocked
             && $httpRequestCount === $reqCountBeforeSsrf
-            && $em->getRDBRepositoryByClass(Attachment::class)->count() === $attCountBeforeSsrf;
+            && $countAllAttachments() === $attCountBeforeSsrf;
 
         // Control P0_fieldAcl: non-image field (Task.description) MUST be rejected before any HTTP call.
         $reqCountBeforeField = $httpRequestCount;
-        $attCountBeforeField = $em->getRDBRepositoryByClass(Attachment::class)->count();
+        $attCountBeforeField = $countAllAttachments();
         $p0FieldBlocked = false;
         try {
             $badFieldAtt = $uploadUrlService->uploadImage(
@@ -19963,7 +19979,7 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
         }
         $p0FieldOk = $p0FieldBlocked
             && $httpRequestCount === $reqCountBeforeField
-            && $em->getRDBRepositoryByClass(Attachment::class)->count() === $attCountBeforeField;
+            && $countAllAttachments() === $attCountBeforeField;
 
         /**
          * Probes one valid-PNG URL vector end-to-end: uploadImage() -> persisted name/type -> copy() -> Dompdf.
@@ -20114,12 +20130,7 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
 
             return $n;
         };
-        $countAllAttachmentRows = static function () use ($em): int {
-            return (int) $em->getSqlExecutor()
-                ->execute('SELECT COUNT(*) FROM attachment')
-                ->fetchColumn();
-        };
-        $attCountBeforeSpoof = $countAllAttachmentRows();
+        $attCountBeforeSpoof = $countAllAttachments();
         $uploadCountBeforeSpoof = $countUploadDirFiles($uploadDir);
         $v5RejectedForbidden = false;
         $v5Error = null;
@@ -20135,7 +20146,7 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
             $v5RejectedForbidden = true;
             $v5Error = $e::class . ': ' . $e->getMessage();
         }
-        $v5PersistedRows = $countAllAttachmentRows() - $attCountBeforeSpoof;
+        $v5PersistedRows = $countAllAttachments() - $attCountBeforeSpoof;
         $v5NewUploadFiles = $countUploadDirFiles($uploadDir) - $uploadCountBeforeSpoof;
         $v5BlockedCleanly = $v5RejectedForbidden && $v5PersistedRows === 0 && $v5NewUploadFiles === 0;
 
