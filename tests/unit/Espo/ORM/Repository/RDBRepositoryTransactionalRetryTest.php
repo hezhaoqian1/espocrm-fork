@@ -60,7 +60,9 @@ use Espo\ORM\Repository\RDBRelation;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\TransactionManager;
 use PDO;
+use PDOException;
 use PHPUnit\Framework\TestCase;
+use ReflectionProperty;
 use RuntimeException;
 use stdClass;
 
@@ -1640,7 +1642,11 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
         $ormMetadata = new Metadata($metadataDataProvider);
         $defs = new Defs(new DefsData($ormMetadata));
 
+        $affectedStatement = $this->createMock(\PDOStatement::class);
+        $affectedStatement->method('rowCount')->willReturn(1);
+
         $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturn($affectedStatement);
         $mapper = new BaseMapper(
             $pdo,
             $this->createMock(EntityFactory::class),
@@ -1712,9 +1718,13 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
 
         // 2. Rolled-back BELONGS_TO & BELONGS_TO_PARENT unrelate() must restore prior IDs & fetched values.
         try {
-            $tm->run(static function () use ($entityManager, $task, $origAccount, $hookMediator): void {
+            $tm->run(function () use ($entityManager, $task, $origAccount, $hookMediator): void {
                 (new RDBRelation($entityManager, $task, 'account', $hookMediator))->unrelate($origAccount);
                 (new RDBRelation($entityManager, $task, 'parent', $hookMediator))->unrelate($origAccount);
+
+                $this->assertNull($task->get('accountId'));
+                $this->assertNull($task->get('parentId'));
+                $this->assertNull($task->get('parentType'));
 
                 throw new RuntimeException('Abort unrelate transaction');
             });
@@ -1948,7 +1958,11 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
         $ormMetadata = new Metadata($metadataDataProvider);
         $defs = new Defs(new DefsData($ormMetadata));
 
+        $affectedStatement = $this->createMock(\PDOStatement::class);
+        $affectedStatement->method('rowCount')->willReturn(1);
+
         $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturn($affectedStatement);
         $mapper = new BaseMapper(
             $pdo,
             $this->createMock(EntityFactory::class),
@@ -2141,5 +2155,524 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
             $dataProp->getValue($accountRelations),
             'R11-F2 R2: Rolled-back removeInternal() must invalidate cached loaded relations.'
         );
+    }
+
+    /**
+     * @return array{0: PDO, 1: TransactionManager}
+     */
+    private function createTransactionalPdoAndManager(): array
+    {
+        $inTx = false;
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('beginTransaction')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = true;
+
+            return true;
+        });
+        $pdo->method('inTransaction')->willReturnCallback(static fn (): bool => $inTx);
+        $pdo->method('rollBack')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+
+            return true;
+        });
+        $pdo->method('commit')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+
+            return true;
+        });
+        $pdo->method('exec')->willReturn(0);
+
+        $queryComposer = $this->createMock(QueryComposer::class);
+        $queryComposer->method('composeCreateSavepoint')->willReturn('SAVEPOINT sp');
+        $queryComposer->method('composeReleaseSavepoint')->willReturn('RELEASE SAVEPOINT sp');
+        $queryComposer->method('composeRollbackToSavepoint')->willReturn('ROLLBACK TO SAVEPOINT sp');
+
+        return [$pdo, new TransactionManager($pdo, $queryComposer)];
+    }
+
+    public function testR13F1LateAfterSaveAndRemoveDeferUntilOutermostCommitAndSkipRollbackOrRetry(): void
+    {
+        [$pdo, $tm] = $this->createTransactionalPdoAndManager();
+        $mapper = $this->getMockBuilder(BaseMapper::class)->disableOriginalConstructor()->getMock();
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getMapper')->willReturn($mapper);
+
+        $events = [];
+
+        $makeRepo = function (bool $transactional) use ($em, &$events, $tm): RDBRepository {
+            return new class ('Account', $em, $this->createMock(EntityFactory::class), $transactional, $events, $tm) extends RDBRepository {
+                /** @var list<string> */
+                private array $eventsRef;
+
+                /**
+                 * @param list<string> $events
+                 */
+                public function __construct(
+                    string $entityType,
+                    EntityManager $entityManager,
+                    EntityFactory $entityFactory,
+                    bool $transactional,
+                    array &$events,
+                    private TransactionManager $tmRef,
+                ) {
+                    parent::__construct($entityType, $entityManager, $entityFactory);
+                    $this->transactionalSave = $transactional;
+                    $this->eventsRef = &$events;
+                }
+
+                protected function lateAfterSave(Entity $entity, array $options): void
+                {
+                    $ctx = $options[SaveContext::NAME] ?? null;
+                    $isNew = $ctx instanceof SaveContext ? ($ctx->isNew() ? 'new' : 'old') : 'none';
+                    $this->eventsRef[] = sprintf(
+                        'lateAfterSave(%s,started=%s,isNew=%s)',
+                        $entity->getId(),
+                        $this->tmRef->isStarted() ? 'true' : 'false',
+                        $isNew
+                    );
+                }
+
+                protected function lateAfterRemove(Entity $entity, array $options): void
+                {
+                    $this->eventsRef[] = sprintf(
+                        'lateAfterRemove(%s,started=%s)',
+                        $entity->getId(),
+                        $this->tmRef->isStarted() ? 'true' : 'false'
+                    );
+                }
+            };
+        };
+
+        foreach ([false, true] as $txFlag) {
+            $events = [];
+            $repo = $makeRepo($txFlag);
+
+            $entity = new BaseEntity('Account', [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                ],
+                'relations' => [],
+            ]);
+            $entity->set(['id' => 'acc-rb', 'name' => 'Rollback', 'deleted' => false]);
+
+            // 1. Rolled-back outer transaction must fire 0 lateAfterSave / lateAfterRemove hooks.
+            try {
+                $tm->run(static function () use ($repo, $entity): void {
+                    $repo->save($entity);
+                    $repo->remove($entity);
+
+                    throw new RuntimeException('Force rollback');
+                });
+                $this->fail('Expected RuntimeException');
+            } catch (RuntimeException) {
+                // Expected.
+            }
+
+            $this->assertSame(
+                [],
+                $events,
+                "R13-F1 (transactionalSave=" . ($txFlag ? 'true' : 'false') . "): lateAfterSave/lateAfterRemove must NOT fire when outer tx rolls back."
+            );
+
+            // 2. Deadlock retry (attempt 1 fails with SQLSTATE 40001, attempt 2 commits) must fire late hooks ONCE post-commit.
+            $events = [];
+            $attempts = 0;
+
+            $tm->run(function () use (&$attempts, $repo, $entity, &$events): void {
+                $attempts++;
+                $repo->save($entity);
+
+                $this->assertSame([], $events, 'R13-F1: lateAfterSave must NOT fire synchronously while outer tx is active.');
+
+                if ($attempts === 1) {
+                    throw new DeadlockException('Deadlock found when trying to get lock');
+                }
+            });
+
+            $this->assertSame(2, $attempts);
+            $this->assertSame(
+                ['lateAfterSave(acc-rb,started=false,isNew=new)'],
+                $events,
+                'R13-F1: lateAfterSave must fire exactly once after outermost commit with isStarted() === false.'
+            );
+        }
+
+        // 3. BC control: standalone non-transactional save/remove executes late hooks synchronously.
+        $events = [];
+        $nonTxRepo = $makeRepo(false);
+        $solo = new BaseEntity('Account', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'deleted' => ['type' => Entity::BOOL, 'default' => false],
+            ],
+            'relations' => [],
+        ]);
+        $solo->set(['id' => 'acc-solo', 'deleted' => false]);
+        $nonTxRepo->save($solo);
+        $nonTxRepo->remove($solo);
+        $this->assertSame(
+            [
+                'lateAfterSave(acc-solo,started=false,isNew=new)',
+                'lateAfterRemove(acc-solo,started=false)',
+            ],
+            $events,
+            'R13-F1 BC: Standalone non-transactional save/remove must fire late hooks immediately.'
+        );
+    }
+
+    public function testQa0213NonTransactionalRemoveAndSaveFailureRestorePreWriteStateOnly(): void
+    {
+        [$pdo, $tm] = $this->createTransactionalPdoAndManager();
+
+        $failDelete = true;
+        $failInsert = true;
+        $failAfterSave = false;
+        $failAfterRemove = false;
+
+        $mapper = $this->getMockBuilder(BaseMapper::class)->disableOriginalConstructor()->getMock();
+        $mapper->method('delete')->willReturnCallback(static function (Entity $entity) use (&$failDelete): void {
+            if ($failDelete) {
+                throw new PDOException('Lock wait timeout on DELETE');
+            }
+            $entity->set('deleted', true);
+        });
+        $mapper->method('insert')->willReturnCallback(static function () use (&$failInsert): void {
+            if ($failInsert) {
+                throw new PDOException('Lock wait timeout on INSERT');
+            }
+        });
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getMapper')->willReturn($mapper);
+
+        $hookMediator = $this->createMock(HookMediator::class);
+        $hookMediator->method('beforeRemove')->willReturnCallback(static function (Entity $entity): void {
+            // Simulates DeleteId::beforeRemove() + Database::beforeRemove().
+            $entity->set('deleteId', 'del-dirty-999');
+            $entity->set('modifiedAt', '2026-12-02 04:00:00');
+        });
+        $hookMediator->method('beforeSave')->willReturnCallback(static function (Entity $entity): void {
+            $entity->set('versionNumber', 2);
+        });
+        $hookMediator->method('afterSave')->willReturnCallback(static function () use (&$failAfterSave): void {
+            if ($failAfterSave) {
+                throw new RuntimeException('Post-commit afterSave failure');
+            }
+        });
+        $hookMediator->method('afterRemove')->willReturnCallback(static function () use (&$failAfterRemove): void {
+            if ($failAfterRemove) {
+                throw new RuntimeException('Post-commit afterRemove failure');
+            }
+        });
+
+        $repo = new class ('User', $em, $this->createMock(EntityFactory::class), $hookMediator) extends RDBRepository {
+            protected function prepareSave(Entity $entity, array $options = []): void
+            {
+                if ($entity->isNew() && !$entity->hasId()) {
+                    $entity->set('id', 'gen-id-1');
+                    $entity->set('createdAt', '2026-12-02 04:00:00');
+                }
+            }
+        };
+
+        // 1. Non-transactional remove() failing in BaseMapper::delete() must revert dirty deleteId & modifiedAt.
+        $user = new BaseEntity('User', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'userName' => ['type' => Entity::VARCHAR],
+                'deleteId' => ['type' => Entity::VARCHAR, 'default' => '0'],
+                'modifiedAt' => ['type' => Entity::DATETIME],
+                'deleted' => ['type' => Entity::BOOL, 'default' => false],
+            ],
+            'relations' => [],
+        ]);
+        $user->set([
+            'id' => 'usr-1',
+            'userName' => 'alice',
+            'deleteId' => '0',
+            'modifiedAt' => '2026-01-01 00:00:00',
+            'deleted' => false,
+        ]);
+        $user->setAsFetched();
+
+        try {
+            $repo->remove($user);
+            $this->fail('Expected PDOException');
+        } catch (PDOException) {
+            // Expected.
+        }
+
+        $this->assertSame('0', $user->get('deleteId'), 'QA 02:13 HIGH: Failed non-tx remove() must revert dirty deleteId to 0.');
+        $this->assertFalse($user->isAttributeChanged('deleteId'), 'QA 02:13 HIGH: deleteId must not remain dirty after failed non-tx remove().');
+        $this->assertSame('2026-01-01 00:00:00', $user->get('modifiedAt'));
+        $this->assertFalse($user->get('deleted'));
+
+        // 2. Non-transactional save() failing in insert() must revert prepareSave() ID/createdAt & beforeSave() versionNumber.
+        $newUser = new BaseEntity('User', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'userName' => ['type' => Entity::VARCHAR],
+                'createdAt' => ['type' => Entity::DATETIME],
+                'versionNumber' => ['type' => Entity::INT],
+            ],
+            'relations' => [],
+        ]);
+        $newUser->set('userName', 'bob');
+        $saveCtx = new SaveContext();
+
+        try {
+            $repo->save($newUser, [SaveContext::NAME => $saveCtx]);
+            $this->fail('Expected PDOException');
+        } catch (PDOException) {
+            // Expected.
+        }
+
+        $this->assertFalse($newUser->hasId(), 'QA 02:13 HIGH: Failed non-tx insert must revert generated ID.');
+        $this->assertTrue($newUser->isNew());
+        $this->assertNull($newUser->get('createdAt'));
+        $this->assertNull($newUser->get('versionNumber'));
+        $this->assertSame('bob', $newUser->get('userName'));
+
+        // 3. Negative control: when DB write succeeded outside tx and afterSave()/afterRemove() throws, do NOT falsely revert committed state.
+        $failInsert = false;
+        $failAfterSave = true;
+        try {
+            $repo->save($newUser);
+            $this->fail('Expected RuntimeException');
+        } catch (RuntimeException) {
+            // Expected.
+        }
+        $this->assertTrue($newUser->hasId(), 'Non-tx post-insert afterSave() failure must NOT revert already-committed ID.');
+        $this->assertTrue($newUser->isSaved());
+
+        $failDelete = false;
+        $failAfterRemove = true;
+        try {
+            $repo->remove($user);
+            $this->fail('Expected RuntimeException');
+        } catch (RuntimeException) {
+            // Expected.
+        }
+        $this->assertTrue($user->get('deleted'), 'Non-tx post-delete afterRemove() failure must NOT revert already-committed deleted=true.');
+        $this->assertSame('del-dirty-999', $user->get('deleteId'));
+    }
+
+    public function testQa0213RelationCacheInvalidationAndZeroRowMutationGuards(): void
+    {
+        [$pdo, $tm] = $this->createTransactionalPdoAndManager();
+
+        $metadataDataProvider = $this->createMock(MetadataDataProvider::class);
+        $metadataDataProvider->method('get')->willReturn([
+            'Account' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                ],
+                'relations' => [
+                    'teams' => [
+                        'type' => Entity::MANY_MANY,
+                        'entity' => 'Team',
+                        'relationName' => 'entityTeam',
+                        'key' => 'id',
+                        'foreignKey' => 'id',
+                        'midKeys' => ['entityId', 'teamId'],
+                    ],
+                    'profile' => [
+                        'type' => Entity::HAS_ONE,
+                        'entity' => 'Profile',
+                        'foreignKey' => 'accountId',
+                        'foreign' => 'account',
+                    ],
+                ],
+            ],
+            'Team' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                ],
+                'relations' => [
+                    'accounts' => [
+                        'type' => Entity::MANY_MANY,
+                        'entity' => 'Account',
+                        'relationName' => 'entityTeam',
+                        'key' => 'id',
+                        'foreignKey' => 'id',
+                        'midKeys' => ['teamId', 'entityId'],
+                    ],
+                ],
+            ],
+            'Task' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'accountId' => ['type' => Entity::FOREIGN_ID],
+                    'parentId' => ['type' => Entity::FOREIGN_ID],
+                    'parentType' => ['type' => Entity::FOREIGN_TYPE],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                ],
+                'relations' => [
+                    'account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account', 'key' => 'accountId'],
+                    'parent' => ['type' => Entity::BELONGS_TO_PARENT],
+                ],
+            ],
+            'Profile' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'accountId' => ['type' => Entity::FOREIGN_ID],
+                    'accountName' => ['type' => Entity::FOREIGN, 'relation' => 'account', 'foreign' => 'name'],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                ],
+                'relations' => [
+                    'account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account', 'key' => 'accountId', 'foreign' => 'profile'],
+                ],
+            ],
+        ]);
+        $ormMetadata = new Metadata($metadataDataProvider);
+        $defs = new Defs(new DefsData($ormMetadata));
+
+        // 1. BaseMapper::removeRelation() 0-row guard for BELONGS_TO & BELONGS_TO_PARENT (when !$all).
+        $zeroStmt = $this->createMock(\PDOStatement::class);
+        $zeroStmt->method('rowCount')->willReturn(0);
+        $zeroStmt->method('fetch')->willReturn(['value' => 1]);
+        $zeroExec = $this->createMock(QueryExecutor::class);
+        $zeroExec->method('execute')->willReturn($zeroStmt);
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $entityFactory->method('create')->willReturnCallback(
+            static fn (string $type): BaseEntity => new BaseEntity($type, $ormMetadata->get($type) ?? [])
+        );
+
+        $relationsMap = new RelationsMap();
+        $mapper = new BaseMapper(
+            $pdo,
+            $entityFactory,
+            $this->createMock(CollectionFactory::class),
+            $ormMetadata,
+            $zeroExec,
+            $tm,
+            $relationsMap,
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getMapper')->willReturn($mapper);
+        $em->method('getDefs')->willReturn($defs);
+
+        $task = new BaseEntity('Task', $ormMetadata->get('Task'), $em);
+        $task->set(['id' => 't1', 'accountId' => 'acc-real', 'parentId' => 'acc-real', 'parentType' => 'Account']);
+        $task->setAsFetched();
+
+        $wrongAccount = new BaseEntity('Account', $ormMetadata->get('Account'), $em);
+        $wrongAccount->set('id', 'acc-wrong');
+        $wrongAccount->setAsFetched();
+
+        $mapper->unrelate($task, 'account', $wrongAccount);
+        $mapper->unrelate($task, 'parent', $wrongAccount);
+
+        $this->assertSame('acc-real', $task->get('accountId'), 'QA 02:13: 0-row unrelate() must NOT clear BELONGS_TO FK.');
+        $this->assertSame('acc-real', $task->getFetched('accountId'));
+        $this->assertSame('acc-real', $task->get('parentId'), 'QA 02:13: 0-row unrelate() must NOT clear BELONGS_TO_PARENT FK.');
+        $this->assertSame('Account', $task->get('parentType'));
+
+        // 2. BaseMapper::addRelation() HAS_ONE returns false when query2 hits 0 rows, and saveSetRelationHasOne() leaves $related untouched.
+        $profile = new BaseEntity('Profile', $ormMetadata->get('Profile'), $em);
+        $profile->set(['id' => 'prof-gone', 'accountId' => 'acc-old', 'accountName' => 'Old Name']);
+        $profile->setAsFetched();
+
+        $account = new BaseEntity('Account', $ormMetadata->get('Account'), $em);
+        $account->set('id', 'acc-1');
+        $account->setAsFetched();
+
+        $this->assertFalse(
+            $mapper->relate($account, 'profile', $profile),
+            'QA 02:13: BaseMapper::relate() HAS_ONE must return false when query2 updates 0 rows.'
+        );
+
+        $accountRel = new RDBRelations($em);
+        $accountWithRel = new BaseEntity('Account', $ormMetadata->get('Account'), $em, null, $accountRel);
+        $accountRel->setEntity($accountWithRel);
+        $accountWithRel->set(['id' => 'acc-new', 'deleted' => false]);
+        $accountRel->set('profile', $profile);
+        $relationsMap->set($accountWithRel, $accountRel);
+
+        $profileRepo = $this->createMock(RDBRepository::class);
+        $profileSb = $this->createMock(\Espo\ORM\Repository\RDBSelectBuilder::class);
+        $profileSb->method('where')->willReturnSelf();
+        $profileSb->method('findOne')->willReturn(null);
+        $profileRepo->method('where')->willReturn($profileSb);
+
+        $emHasOne = $this->createMock(EntityManager::class);
+        $emHasOne->method('getTransactionManager')->willReturn($tm);
+        $emHasOne->method('getMapper')->willReturn($mapper);
+        $emHasOne->method('getDefs')->willReturn($defs);
+        $emHasOne->method('getRDBRepository')->with('Profile')->willReturn($profileRepo);
+
+        $repoHasOne = new RDBRepository('Account', $emHasOne, $this->createMock(EntityFactory::class), null, $relationsMap);
+        $repoHasOne->save($accountWithRel);
+
+        $this->assertSame('acc-old', $profile->get('accountId'), 'QA 02:13: saveSetRelationHasOne() must leave $related FK untouched when relate() returns false.');
+        $this->assertSame('acc-old', $profile->getFetched('accountId'));
+        $this->assertSame('Old Name', $profile->get('accountName'));
+
+        // 3. Rolled-back RDBRelation::relate() on MANY_MANY invalidates RDBRelations::$data on BOTH sides,
+        //    and rolled-back BaseMapper::unrelateAll() restores BELONGS_TO FK & invalidates cache.
+        $dataProp = new ReflectionProperty(RDBRelations::class, 'data');
+
+        $accRel = new RDBRelations($em);
+        $acc = new BaseEntity('Account', $ormMetadata->get('Account'), $em, null, $accRel);
+        $accRel->setEntity($acc);
+        $acc->set('id', 'acc-mm');
+        $acc->setAsFetched();
+        $relationsMap->set($acc, $accRel);
+
+        $teamRel = new RDBRelations($em);
+        $team = new BaseEntity('Team', $ormMetadata->get('Team'), $em, null, $teamRel);
+        $teamRel->setEntity($team);
+        $team->set('id', 'team-mm');
+        $team->setAsFetched();
+        $relationsMap->set($team, $teamRel);
+
+        $hookMediator = $this->createMock(HookMediator::class);
+        $okMapper = $this->getMockBuilder(BaseMapper::class)->disableOriginalConstructor()->getMock();
+        $okMapper->method('relate')->willReturn(true);
+
+        $emMm = $this->createMock(EntityManager::class);
+        $emMm->method('getTransactionManager')->willReturn($tm);
+        $emMm->method('getMapper')->willReturn($okMapper);
+        $emMm->method('getDefs')->willReturn($defs);
+
+        try {
+            $tm->run(static function () use ($emMm, $acc, $team, $hookMediator, $relationsMap, $accRel, $teamRel, $dataProp): void {
+                (new RDBRelation($emMm, $acc, 'teams', $hookMediator, $relationsMap))->relate($team);
+                $dataProp->setValue($accRel, ['teams' => new \Espo\ORM\EntityCollection([$team])]);
+                $dataProp->setValue($teamRel, ['accounts' => new \Espo\ORM\EntityCollection([$acc])]);
+
+                throw new RuntimeException('Abort MANY_MANY tx');
+            });
+            $this->fail('Expected RuntimeException');
+        } catch (RuntimeException) {
+            // Expected.
+        }
+
+        $this->assertSame([], $dataProp->getValue($accRel), 'QA 02:13: Rolled-back MANY_MANY relate() must invalidate $entity RDBRelations cache.');
+        $this->assertSame([], $dataProp->getValue($teamRel), 'QA 02:13: Rolled-back MANY_MANY relate() must invalidate $foreignEntity RDBRelations cache.');
+
+        // BaseMapper::unrelateAll() inside rolled-back tx must restore BELONGS_TO FK.
+        try {
+            $tm->run(static function () use ($mapper, $task): void {
+                $mapper->unrelateAll($task, 'account');
+                throw new RuntimeException('Abort unrelateAll tx');
+            });
+            $this->fail('Expected RuntimeException');
+        } catch (RuntimeException) {
+            // Expected.
+        }
+
+        $this->assertSame('acc-real', $task->get('accountId'), 'QA 02:13: Rolled-back BaseMapper::unrelateAll() must restore BELONGS_TO FK.');
+        $this->assertSame('acc-real', $task->getFetched('accountId'));
     }
 }

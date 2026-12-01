@@ -46,10 +46,14 @@ use Espo\ORM\EntityFactory;
 use Espo\ORM\CollectionFactory;
 use Espo\ORM\Metadata;
 use Espo\ORM\Query\Select;
+use Espo\ORM\Relation\RDBRelations;
+use Espo\ORM\Relation\RelationsMap;
+use Espo\ORM\TransactionManager;
 use Espo\ORM\Type\AttributeType;
 use PDO;
 use LogicException;
 use RuntimeException;
+use WeakReference;
 
 /**
  * Abstraction for DB. Mapping of Entity to DB. Supposed to be used only internally. Use repositories instead.
@@ -69,7 +73,9 @@ class BaseMapper implements RDBMapper
         private EntityFactory $entityFactory,
         private CollectionFactory $collectionFactory,
         private Metadata $metadata,
-        private QueryExecutor $queryExecutor
+        private QueryExecutor $queryExecutor,
+        private ?TransactionManager $transactionManager = null,
+        private ?RelationsMap $relationsMap = null,
     ) {
         $this->helper = new Helper($metadata);
     }
@@ -947,7 +953,11 @@ class BaseMapper implements RDBMapper
                     ->build();
 
                 $this->queryExecutor->execute($query1);
-                $this->queryExecutor->execute($query2);
+                $sth = $this->queryExecutor->execute($query2);
+
+                if ($sth->rowCount() === 0) {
+                    return false;
+                }
 
                 return true;
 
@@ -1135,6 +1145,10 @@ class BaseMapper implements RDBMapper
 
         $keySet = $this->helper->getRelationKeys($entity, $relationName);
 
+        if ($all) {
+            $this->registerUnrelateAllRollbackSnapshot($entity, $relType);
+        }
+
         switch ($relType) {
             case Entity::BELONGS_TO:
             case Entity::BELONGS_TO_PARENT:
@@ -1171,7 +1185,11 @@ class BaseMapper implements RDBMapper
                     ->set($update)
                     ->build();
 
-                $this->queryExecutor->execute($query);
+                $sth = $this->queryExecutor->execute($query);
+
+                if (!$all && $sth->rowCount() === 0) {
+                    return;
+                }
 
                 $entity->set($key, null);
                 $entity->setFetched($key, null);
@@ -1764,5 +1782,61 @@ class BaseMapper implements RDBMapper
     {
         return $entity->hasAttribute(self::ATTR_DELETED) &&
             $entity->getAttributeType(self::ATTR_DELETED) === AttributeType::BOOL;
+    }
+
+    private function registerUnrelateAllRollbackSnapshot(Entity $entity, string $relType): void
+    {
+        if ($this->transactionManager === null || !$this->transactionManager->isStarted()) {
+            return;
+        }
+
+        $mutatesEntityAttributes =
+            $relType === Entity::BELONGS_TO ||
+            $relType === Entity::BELONGS_TO_PARENT;
+
+        $entityRef = $entity instanceof BaseEntity ? WeakReference::create($entity) : null;
+        $entityState = ($mutatesEntityAttributes && $entity instanceof BaseEntity) ?
+            $entity->captureSaveState() :
+            null;
+
+        $relations = $this->relationsMap?->get($entity);
+        $relationsRef = $relations instanceof RDBRelations ? WeakReference::create($relations) : null;
+        $relationsSetData = ($mutatesEntityAttributes && $relations instanceof RDBRelations) ?
+            $relations->captureSetData() :
+            null;
+
+        if ($entityRef === null && $relationsRef === null) {
+            return;
+        }
+
+        $this->transactionManager->addAfterRollbackCallback(
+            static function () use (
+                $mutatesEntityAttributes,
+                $entityRef,
+                $entityState,
+                $relationsRef,
+                $relationsSetData,
+            ): void {
+                $restoredEntity = $entityRef?->get();
+
+                if ($restoredEntity !== null) {
+                    if ($mutatesEntityAttributes && $entityState !== null) {
+                        $restoredEntity->restoreSaveState($entityState);
+                    } else {
+                        $restoredEntity->clearLoadedRelations();
+                    }
+                }
+
+                $restoredRelations = $relationsRef?->get();
+
+                if ($restoredRelations !== null) {
+                    if ($mutatesEntityAttributes && $relationsSetData !== null) {
+                        $restoredRelations->restoreSetData($relationsSetData);
+                    } else {
+                        $restoredRelations->clearLoadedData();
+                    }
+                }
+            }
+        );
     }
 }

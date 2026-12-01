@@ -192,7 +192,9 @@ class EntityManager
                 $this->entityFactory,
                 $this->collectionFactory,
                 $this->metadata,
-                $this->queryExecutor
+                $this->queryExecutor,
+                $this->transactionManager,
+                $this->relationsMap,
             );
 
             $this->mappers[$name] = $mapper;

@@ -42,6 +42,8 @@ use Espo\ORM\Query\Part\Join;
 use Espo\ORM\Mapper\RDBMapper;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Relation\RDBRelations;
+use Espo\ORM\Relation\RelationsMap;
 use Espo\ORM\Repository\RDBRelationSelectBuilder as Builder;
 
 use Espo\ORM\SthCollection;
@@ -66,7 +68,8 @@ class RDBRelation
         private EntityManager $entityManager,
         private Entity $entity,
         string $relationName,
-        private HookMediator $hookMediator
+        private HookMediator $hookMediator,
+        private ?RelationsMap $relationsMap = null,
     ) {
 
         if (!$entity->hasId()) {
@@ -585,17 +588,31 @@ class RDBRelation
      */
     public function relate(Entity $entity, ?array $columnData = null, array $options = []): void
     {
+        $this->relateWithResult($entity, $columnData, $options);
+    }
+
+    /**
+     * Relate with an entity and return whether the relation was actually updated/created.
+     *
+     * @internal
+     * @param array<string, mixed>|null $columnData Role values.
+     * @param array<string, mixed> $options
+     */
+    public function relateWithResult(Entity $entity, ?array $columnData = null, array $options = []): bool
+    {
         $this->processCheckForeignEntity($entity);
-        $this->registerEntityRollbackSnapshot();
+        $this->registerEntityRollbackSnapshot($entity);
         $this->beforeRelate($entity, $columnData, $options);
 
         $result = $this->getMapper()->relate($this->entity, $this->relationName, $entity, $columnData);
 
         if (!$result) {
-            return;
+            return false;
         }
 
         $this->afterRelate($entity, $columnData, $options);
+
+        return true;
     }
 
     /**
@@ -606,40 +623,90 @@ class RDBRelation
     public function unrelate(Entity $entity, array $options = []): void
     {
         $this->processCheckForeignEntity($entity);
-        $this->registerEntityRollbackSnapshot();
+        $this->registerEntityRollbackSnapshot($entity);
         $this->beforeUnrelate($entity, $options);
         $this->getMapper()->unrelate($this->entity, $this->relationName, $entity);
         $this->afterUnrelate($entity, $options);
     }
 
-    private function registerEntityRollbackSnapshot(): void
+    private function registerEntityRollbackSnapshot(?Entity $foreignEntity = null): void
     {
-        if (
-            $this->relationType !== Entity::BELONGS_TO &&
-            $this->relationType !== Entity::BELONGS_TO_PARENT
-        ) {
-            return;
-        }
-
-        if (!$this->entity instanceof BaseEntity) {
-            return;
-        }
-
         $transactionManager = $this->entityManager->getTransactionManager();
 
         if (!$transactionManager->isStarted()) {
             return;
         }
 
-        $entityRef = WeakReference::create($this->entity);
-        $entityState = $this->entity->captureSaveState();
+        $mutatesEntityAttributes =
+            $this->relationType === Entity::BELONGS_TO ||
+            $this->relationType === Entity::BELONGS_TO_PARENT;
+
+        $entityRef = $this->entity instanceof BaseEntity ? WeakReference::create($this->entity) : null;
+        $entityState = ($mutatesEntityAttributes && $this->entity instanceof BaseEntity) ?
+            $this->entity->captureSaveState() :
+            null;
+
+        $relations = $this->relationsMap?->get($this->entity);
+        $relationsRef = $relations instanceof RDBRelations ? WeakReference::create($relations) : null;
+        $relationsSetData = ($mutatesEntityAttributes && $relations instanceof RDBRelations) ?
+            $relations->captureSetData() :
+            null;
+
+        $foreignEntityRef = $foreignEntity instanceof BaseEntity ? WeakReference::create($foreignEntity) : null;
+        $foreignRelations = $foreignEntity !== null ? $this->relationsMap?->get($foreignEntity) : null;
+        $foreignRelationsRef = $foreignRelations instanceof RDBRelations ?
+            WeakReference::create($foreignRelations) :
+            null;
+
+        if (
+            $entityRef === null &&
+            $relationsRef === null &&
+            $foreignEntityRef === null &&
+            $foreignRelationsRef === null
+        ) {
+            return;
+        }
 
         $transactionManager->addAfterRollbackCallback(
-            static function () use ($entityRef, $entityState): void {
-                $restoredEntity = $entityRef->get();
+            static function () use (
+                $mutatesEntityAttributes,
+                $entityRef,
+                $entityState,
+                $relationsRef,
+                $relationsSetData,
+                $foreignEntityRef,
+                $foreignRelationsRef,
+            ): void {
+                $restoredEntity = $entityRef?->get();
 
                 if ($restoredEntity !== null) {
-                    $restoredEntity->restoreSaveState($entityState);
+                    if ($mutatesEntityAttributes && $entityState !== null) {
+                        $restoredEntity->restoreSaveState($entityState);
+                    } else {
+                        $restoredEntity->clearLoadedRelations();
+                    }
+                }
+
+                $restoredRelations = $relationsRef?->get();
+
+                if ($restoredRelations !== null) {
+                    if ($mutatesEntityAttributes && $relationsSetData !== null) {
+                        $restoredRelations->restoreSetData($relationsSetData);
+                    } else {
+                        $restoredRelations->clearLoadedData();
+                    }
+                }
+
+                $restoredForeignEntity = $foreignEntityRef?->get();
+
+                if ($restoredForeignEntity !== null) {
+                    $restoredForeignEntity->clearLoadedRelations();
+                }
+
+                $restoredForeignRelations = $foreignRelationsRef?->get();
+
+                if ($restoredForeignRelations !== null) {
+                    $restoredForeignRelations->clearLoadedData();
                 }
             }
         );
@@ -660,6 +727,7 @@ class RDBRelation
             throw new RuntimeException("Passed query doesn't match foreign entity type.");
         }
 
+        $this->registerEntityRollbackSnapshot();
         $this->beforeMassRelate($query, $options);
         $this->getMapper()->massRelate($this->entity, $this->relationName, $query);
         $this->afterMassRelate($query, $options);
@@ -684,6 +752,7 @@ class RDBRelation
 
         $id = $entity->getId();
 
+        $this->registerEntityRollbackSnapshot($entity);
         $this->getMapper()->updateRelationColumns($this->entity, $this->relationName, $id, $columnData);
     }
 

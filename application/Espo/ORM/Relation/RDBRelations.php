@@ -126,6 +126,16 @@ class RDBRelations implements Relations
         $this->setData = $setData;
     }
 
+    /**
+     * Invalidate cached loaded relation data while preserving staged set-relation assignments.
+     *
+     * @internal
+     */
+    public function clearLoadedData(): void
+    {
+        $this->data = [];
+    }
+
     public function isSet(string $relation): bool
     {
         return array_key_exists($relation, $this->setData);

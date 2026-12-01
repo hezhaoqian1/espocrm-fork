@@ -1054,6 +1054,23 @@ class BaseEntity implements Entity
     }
 
     /**
+     * Invalidate cached loaded relation data without discarding staged set-relation assignments
+     * or entity attributes.
+     *
+     * @internal
+     */
+    public function clearLoadedRelations(): void
+    {
+        if ($this->relations instanceof RDBRelations) {
+            $this->relations->clearLoadedData();
+
+            return;
+        }
+
+        $this->relations->resetAll();
+    }
+
+    /**
      * @param array<string, mixed> $container
      * @return array<string, mixed>
      */
