@@ -107,7 +107,8 @@ $knownLiveBugIds = @(
     'BUG-49-external-account-integration-acl-and-token-theft',
     'BUG-50-dashboard-template-scoped-admin-acl-bypass',
     'BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow',
-    'BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass'
+    'BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass',
+    'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil'
 )
 $explicitLiveBugIds = [System.Collections.Generic.List[string]]::new()
 $seenLiveBugIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -916,7 +917,7 @@ function Resolve-VcImpactMapping {
         $norm = $appRel.Replace('\', '/')
         $matchedAny = 0
 
-        # Auto-detect live-HEAD bug overlaps (BUG-01..52)
+        # Auto-detect live-HEAD bug overlaps (BUG-01..53)
         if ($norm -match 'Meeting/Where/DateTimeItemTransformer\.php$|Core/Select/Where/Item\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-01-timezone-allday-date-filter')
         }
@@ -1072,6 +1073,9 @@ function Resolve-VcImpactMapping {
         }
         if ($norm -match 'Tools/DataPrivacy/Erasor\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass')
+        }
+        if ($norm -match 'Core/Duplicate/(Finder|WhereBuilderFactory)\.php$|Classes/DuplicateWhereBuilders/(General|Person|Company|Name)\.php$|Modules/Crm/Tools/Lead/ConvertService\.php$') {
+            [void]$autoDetectedBugIds.Add('BUG-53-duplicate-check-acl-bypass-and-read-no-exfil')
         }
 
         # 1. Exact stem match: application/Espo/<Sub>/<Class>.php -> tests/integration/Espo/<Sub>/<Class>Test.php
@@ -1460,6 +1464,11 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Merge') $norm 'Tools/Merge integration tests (cross-cutting)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Actions') $norm 'Actions integration tests (cross-cutting)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (cross-cutting)')
+            if ($norm -match 'Core/Duplicate/|Classes/DuplicateWhereBuilders/') {
+                $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\DuplicateFindTest.php') $norm 'Record DuplicateFind integration test')
+                $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Tools\Import\ImportTest.php') $norm 'Tools/Import integration test (duplicate check)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (duplicate check)')
+            }
         }
         if ($norm -match '(^|/)Core/Select/(AccessControl|Text|Where)/') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL & Select access-control regression')
@@ -1474,6 +1483,11 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Job') $norm 'Core/Job integration tests')
             }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs & Deleted Restore regression')
+        }
+        if ($norm -match '^application/Espo/Modules/Crm/Tools/Lead/ConvertService\.php$') {
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\DuplicateFindTest.php') $norm 'Record DuplicateFind integration test (Lead ConvertService)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (Lead ConvertService)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Lead ConvertService)')
         }
         if ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj)(/|\.php$)|(^|/)Core/Record/Service(\.php)?$') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'UserWorkflowSequenceRegressionTest.php') $norm 'QA CRM Workflow Sequence regression')

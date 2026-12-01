@@ -84,7 +84,8 @@ $knownBugIds = @(
     'BUG-49-external-account-integration-acl-and-token-theft',
     'BUG-50-dashboard-template-scoped-admin-acl-bypass',
     'BUG-51-upload-url-raw-filename-copy-dompdf-and-varchar-overflow',
-    'BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass'
+    'BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass',
+    'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil'
 )
 
 $requestedIds = [System.Collections.Generic.List[string]]::new()

@@ -3545,7 +3545,7 @@ echo json_encode($map);
             }
         }
 
-        $ok = ($totalBugs -ge 52) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0) -and ($fallbackFiles.Count -eq 0)
+        $ok = ($totalBugs -ge 53) -and ($totalFiles -gt 0) -and ($emptyBugs.Count -eq 0) -and ($blindSpots.Count -eq 0) -and ($fallbackFiles.Count -eq 0)
         Add-HarnessTestResult `
             -Id 'T28-W10-4' `
             -Name '100% parity (auto-detect + zero safety-fallback) between verify-live-bugs.php BUG_SOURCE_FILES and verify-change.ps1 Resolve-VcImpactMapping' `
@@ -6882,6 +6882,21 @@ echo json_encode(['exists' => true, 'cases' => $cases, 'allOk' => !in_array(fals
             Path = 'application/Espo/Core/Acl/SystemRestriction.php'
             Must = @('tests/integration/Espo/Core/Formula/FormulaTest.php', 'tests/integration/Espo/Core/Security/ClearAttributeHardeningTest.php')
             Bugs = @()
+        },
+        @{
+            Path = 'application/Espo/Core/Duplicate/Finder.php'
+            Must = @('tests/integration/Espo/Record/DuplicateFindTest.php', 'tests/integration/Espo/Tools/Import/ImportTest.php', 'tests/integration/Espo/QaRegression/DuplicateMergeRegressionTest.php', 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php')
+            Bugs = @('BUG-53-duplicate-check-acl-bypass-and-read-no-exfil')
+        },
+        @{
+            Path = 'application/Espo/Classes/DuplicateWhereBuilders/General.php'
+            Must = @('tests/integration/Espo/Record/DuplicateFindTest.php', 'tests/integration/Espo/Tools/Import/ImportTest.php', 'tests/integration/Espo/QaRegression/DuplicateMergeRegressionTest.php', 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php')
+            Bugs = @('BUG-53-duplicate-check-acl-bypass-and-read-no-exfil')
+        },
+        @{
+            Path = 'application/Espo/Modules/Crm/Tools/Lead/ConvertService.php'
+            Must = @('tests/integration/Espo/Record/DuplicateFindTest.php', 'tests/integration/Espo/QaRegression/DuplicateMergeRegressionTest.php', 'tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php', 'tests/integration/Espo/QaRegression/UserWorkflowSequenceRegressionTest.php')
+            Bugs = @('BUG-38-lead-convert-hijacks-unrelated-activities-and-edit-no-acl', 'BUG-53-duplicate-check-acl-bypass-and-read-no-exfil')
         }
     )
     $impactMiss40 = [System.Collections.Generic.List[string]]::new()
