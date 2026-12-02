@@ -353,6 +353,82 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             [$accOtherAssignee->getId()],
             $runAliasQuery('acc', ['type' => WhereType::IS_NOT_LINKED_WITH, 'attribute' => 'assignedUser', 'value' => [$assignee->getId()]])
         );
+
+        // 5. Multi-word entity (`DocumentFolder`) explicit custom `fromAlias` ('df') + `withAccessControlFilter()` (read=team)
+        $folderWhereApplier = $applierFactory->createWhere(DocumentFolder::ENTITY_TYPE, $systemUser);
+        $runFolderAliasQuery = static function (string $alias, array $filter) use ($em, $folderWhereApplier, $whereParams, $folderPool): array {
+            $qb = OrmSelectBuilder::create()
+                ->from(DocumentFolder::ENTITY_TYPE, $alias)
+                ->select(["{$alias}.id"]);
+            $folderWhereApplier->apply(
+                $qb,
+                WhereItem::fromRaw([
+                    'type' => WhereType::AND,
+                    'value' => [
+                        ['type' => WhereType::IN, 'attribute' => 'id', 'value' => $folderPool],
+                        $filter,
+                    ],
+                ]),
+                $whereParams,
+            );
+            $rows = $em->getQueryExecutor()->execute($qb->build())->fetchAll(\PDO::FETCH_COLUMN);
+
+            return array_values(array_map('strval', $rows));
+        };
+
+        $this->assertEqualsCanonicalizing(
+            [$folderWithTeamBOnly->getId(), $folderEmpty->getId(), $childFolder->getId()],
+            $runFolderAliasQuery('documentFolder', ['type' => WhereType::IS_NOT_LINKED_WITH, 'attribute' => 'teams', 'value' => [$teamA->getId()]]),
+            'Multi-word DocumentFolder with canonical fromAlias "documentFolder" must execute isNotLinkedWith cleanly.'
+        );
+        $this->assertEqualsCanonicalizing(
+            [$folderEmpty->getId(), $childFolder->getId()],
+            $runFolderAliasQuery('df', ['type' => WhereType::IS_LINKED_WITH_NONE, 'attribute' => 'teams']),
+            'Multi-word DocumentFolder with custom fromAlias "df" must execute isLinkedWithNone cleanly.'
+        );
+        $this->assertSame(
+            [$folderWithAll->getId()],
+            $runFolderAliasQuery('df', ['type' => WhereType::IS_LINKED_WITH, 'attribute' => 'teams', 'value' => [$teamA->getId()]])
+        );
+        $this->assertEqualsCanonicalizing(
+            [$folderWithTeamBOnly->getId(), $folderEmpty->getId(), $childFolder->getId()],
+            $runFolderAliasQuery('df', [
+                'type' => WhereType::NOT,
+                'value' => [['type' => WhereType::IS_LINKED_WITH, 'attribute' => 'teams', 'value' => [$teamA->getId()]]],
+            ])
+        );
+
+        $teamAReaderStub = $this->createUser([
+            'userName' => 'orm-mw-team-a-reader',
+            'lastName' => 'MwTeamAReader',
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            'data' => [
+                DocumentFolder::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_TEAM],
+            ],
+        ]);
+        /** @var ?User $teamAReader */
+        $teamAReader = $em->getEntityById(User::ENTITY_TYPE, $teamAReaderStub->getId());
+        $this->assertInstanceOf(User::class, $teamAReader);
+        $aclFolderQuery = $selectBuilderFactory->create()
+            ->from(DocumentFolder::ENTITY_TYPE)
+            ->forUser($teamAReader)
+            ->withAccessControlFilter()
+            ->withSearchParams(
+                SearchParams::create()->withWhere(
+                    WhereItem::fromRaw(['type' => WhereType::IN, 'attribute' => 'id', 'value' => $folderPool])
+                )
+            )
+            ->build();
+        $aclFolderIds = array_map(
+            static fn (Entity $e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepositoryByClass(DocumentFolder::class)->clone($aclFolderQuery)->find())
+        );
+        $this->assertSame(
+            [$folderWithAll->getId()],
+            $aclFolderIds,
+            'Multi-word DocumentFolder withAccessControlFilter() (read=team) must return only Team A folders.'
+        );
     }
 
     /**
@@ -713,17 +789,58 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 'Persisted Opportunity.amountConverted must reflect EUR defaultCurrency rate (100 GBP * 0.75 = 75.0).'
             );
 
-            // 5. RateService authorization boundary: regular user without Currency edit permission -> Forbidden
+            // 5. RateService validation & authorization boundaries:
+            //    - Negative rate -> BadRequest (as admin)
+            //    - Unauthorized user -> Forbidden on BOTH get() and set()
+            //    - Currency read=yes, edit=no positive control -> get() succeeds (EUR=0.8), set() -> Forbidden
+            $negRateEx = null;
+            try {
+                /** @var RateService $adminRateService */
+                $adminRateService = $this->getInjectableFactory()->create(RateService::class);
+                $adminRateService->set(Rates::fromAssoc(['EUR' => -0.5], 'USD'));
+            } catch (BadRequest $e) {
+                $negRateEx = $e;
+            }
+            $this->assertInstanceOf(BadRequest::class, $negRateEx, 'RateService::set() must reject negative currency rates.');
+
             $this->createUser([
                 'userName' => 'orm-cur-noedit',
                 'lastName' => 'CurNoEdit',
             ], []);
+            $this->createUser([
+                'userName' => 'orm-cur-readonly',
+                'lastName' => 'CurReadOnly',
+            ], [
+                'data' => [
+                    'Currency' => [
+                        Table::ACTION_READ => Table::LEVEL_YES,
+                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                    ],
+                ],
+            ]);
+
             $this->authenticate('orm-cur-noedit');
             /** @var RateService $unauthRateService */
             $unauthRateService = $this->getInjectableFactory()->create(RateService::class);
             $this->assertForbiddenThrown(
                 static function () use ($unauthRateService): void {
+                    $unauthRateService->get();
+                }
+            );
+            $this->assertForbiddenThrown(
+                static function () use ($unauthRateService): void {
                     $unauthRateService->set(Rates::fromAssoc(['EUR' => 0.9], 'USD'));
+                }
+            );
+
+            $this->authenticate('orm-cur-readonly');
+            /** @var RateService $readonlyRateService */
+            $readonlyRateService = $this->getInjectableFactory()->create(RateService::class);
+            $readRates = $readonlyRateService->get();
+            $this->assertEqualsWithDelta(0.8, $readRates->getRate('EUR'), 1e-6);
+            $this->assertForbiddenThrown(
+                static function () use ($readonlyRateService): void {
+                    $readonlyRateService->set(Rates::fromAssoc(['EUR' => 0.9], 'USD'));
                 }
             );
         } finally {
@@ -845,10 +962,12 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             }
         );
 
-        // Negative control 2: reader with Team read=own cannot query foreign Team ID -> Forbidden.
+        // Negative & positive control 2: reader with Team read=own CAN query own Team ($team1),
+        // and CANNOT query foreign Team ($team2) -> Forbidden.
         $ownTeamReaderStub = $this->createUser([
             'userName' => 'iuft-reader-own-team',
             'lastName' => 'ReaderOwnTeam',
+            'teamsIds' => [$team1->getId()],
         ], [
             'data' => [
                 Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
@@ -859,18 +978,72 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         /** @var ?User $fetchedOwnTeamReader */
         $fetchedOwnTeamReader = $em->getEntityById(User::ENTITY_TYPE, $ownTeamReaderStub->getId());
         $this->assertInstanceOf(User::class, $fetchedOwnTeamReader);
+
+        $ownTeamQuery = $selectBuilderFactory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->forUser($fetchedOwnTeamReader)
+            ->withWherePermissionCheck()
+            ->withSearchParams(SearchParams::create()->withWhere($whereItem))
+            ->build();
+        $ownTeamMatched = array_map(
+            static fn (Entity $e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepositoryByClass(Account::class)->clone($ownTeamQuery)->find())
+        );
+        $this->assertSame(
+            [$accT1->getId()],
+            $ownTeamMatched,
+            'Team read=own reader must be allowed to filter isUserFromTeams against their own team.'
+        );
+
+        $foreignTeamWhere = WhereItem::fromRaw([
+            'type' => WhereType::AND,
+            'value' => [
+                ['type' => WhereType::IN, 'attribute' => 'id', 'value' => $pool],
+                ['type' => 'isUserFromTeams', 'attribute' => 'assignedUser', 'value' => [$team2->getId()]],
+            ],
+        ]);
         $this->assertForbiddenThrown(
-            static function () use ($selectBuilderFactory, $fetchedOwnTeamReader, $whereItem): void {
+            static function () use ($selectBuilderFactory, $fetchedOwnTeamReader, $foreignTeamWhere): void {
                 $selectBuilderFactory->create()
                     ->from(Account::ENTITY_TYPE)
                     ->forUser($fetchedOwnTeamReader)
+                    ->withWherePermissionCheck()
+                    ->withSearchParams(SearchParams::create()->withWhere($foreignTeamWhere))
+                    ->build();
+            }
+        );
+
+        // Negative control 2b: field-level Account.assignedUser read=no -> Forbidden.
+        $noAssignFieldStub = $this->createUser([
+            'userName' => 'iuft-reader-no-assign-field',
+            'lastName' => 'ReaderNoAssignField',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                Team::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                User::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    'assignedUser' => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+        /** @var ?User $fetchedNoAssignField */
+        $fetchedNoAssignField = $em->getEntityById(User::ENTITY_TYPE, $noAssignFieldStub->getId());
+        $this->assertInstanceOf(User::class, $fetchedNoAssignField);
+        $this->assertForbiddenThrown(
+            static function () use ($selectBuilderFactory, $fetchedNoAssignField, $whereItem): void {
+                $selectBuilderFactory->create()
+                    ->from(Account::ENTITY_TYPE)
+                    ->forUser($fetchedNoAssignField)
                     ->withWherePermissionCheck()
                     ->withSearchParams(SearchParams::create()->withWhere($whereItem))
                     ->build();
             }
         );
 
-        // Negative control 3: nonexistent Team ID -> Forbidden; non-string Team ID -> BadRequest.
+        // Negative control 3: nonexistent Team ID -> Forbidden; non-string Team ID or non-User link -> BadRequest.
         $missingTeamWhere = WhereItem::fromRaw([
             'type' => 'isUserFromTeams',
             'attribute' => 'assignedUser',
@@ -904,6 +1077,24 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $badReqEx = $e;
         }
         $this->assertInstanceOf(BadRequest::class, $badReqEx, 'Non-string team ID in isUserFromTeams must throw BadRequest.');
+
+        $nonUserLinkWhere = WhereItem::fromRaw([
+            'type' => 'isUserFromTeams',
+            'attribute' => 'teams',
+            'value' => [$team1->getId()],
+        ]);
+        $nonUserLinkEx = null;
+        try {
+            $selectBuilderFactory->create()
+                ->from(Account::ENTITY_TYPE)
+                ->forUser($fetchedReader)
+                ->withWherePermissionCheck()
+                ->withSearchParams(SearchParams::create()->withWhere($nonUserLinkWhere))
+                ->build();
+        } catch (BadRequest $e) {
+            $nonUserLinkEx = $e;
+        }
+        $this->assertInstanceOf(BadRequest::class, $nonUserLinkEx, 'Non-User link attribute in isUserFromTeams must throw BadRequest.');
     }
 
     private function assertForbiddenThrown(callable $callback): void

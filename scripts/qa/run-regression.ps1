@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+﻿#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [ValidateSet('all', 'qa-regression', 'unit', 'integration', 'fast', 'slow')]
@@ -271,6 +271,7 @@ $failedLogSnapshots = [System.Collections.Generic.List[string]]::new()
 $activeWorkerProcs = [System.Collections.Generic.List[object]]::new()
 $usedWorkerDbs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 $usedWorkerInstallDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+$usedWorkerTempDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 $snapshottedLogSources = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 $workerExtraArtifactFiles = [System.Collections.Generic.List[string]]::new()
 $usedDefaultTestDb = $false
@@ -282,6 +283,9 @@ $toolchain = $null
 
 $envKeysToSave = @(
     'PATH',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
     'TEST_DATABASE_PLATFORM',
     'TEST_DATABASE_CHARSET',
     'TEST_DATABASE_HOST',
@@ -871,9 +875,12 @@ try {
                     $workerJunitPath = Join-Path $runDir "junit-${workerLabel}.xml"
                     $workerStdoutLog = Join-Path $runDir "worker-${workerLabel}-stdout.log"
                     $workerStderrLog = Join-Path $runDir "worker-${workerLabel}-stderr.log"
+                    $workerTmpDir = Join-Path $runDir "php-tmp-${workerLabel}"
+                    New-Item -ItemType Directory -Path $workerTmpDir -Force | Out-Null
 
                     $null = $usedWorkerDbs.Add($workerDbName)
                     $null = $usedWorkerInstallDirs.Add($workerInstallAbs)
+                    $null = $usedWorkerTempDirs.Add($workerTmpDir)
 
                     Reset-QaDatabase -Toolchain $toolchain -DatabaseName $workerDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
                     $null = $snapshottedLogSources.Remove((Join-Path $workerInstallAbs 'data\logs'))
@@ -896,6 +903,7 @@ try {
                         JunitPath      = $workerJunitPath
                         StdoutLog      = $workerStdoutLog
                         StderrLog      = $workerStderrLog
+                        TmpDir         = $workerTmpDir
                         FileCount      = $shard.FileCount
                     })
                 }
@@ -911,6 +919,8 @@ try {
                         $workerPhpArgs.Add('opcache.enable_cli=0')
                         $workerPhpArgs.Add('-d')
                         $workerPhpArgs.Add('opcache.restrict_api=')
+                        $workerPhpArgs.Add('-d')
+                        $workerPhpArgs.Add("sys_temp_dir=$($spec.TmpDir)")
                         foreach ($ea in $extraPhpArgs) {
                             $workerPhpArgs.Add($ea)
                         }
@@ -931,6 +941,9 @@ try {
                         foreach ($argItem in $workerPhpArgs) {
                             $psi.ArgumentList.Add($argItem)
                         }
+                        $psi.Environment['TEMP'] = $spec.TmpDir
+                        $psi.Environment['TMP'] = $spec.TmpDir
+                        $psi.Environment['TMPDIR'] = $spec.TmpDir
                         $psi.Environment['TEST_DATABASE_PLATFORM'] = 'Mysql'
                         $psi.Environment['TEST_DATABASE_CHARSET'] = 'utf8mb4'
                         $psi.Environment['TEST_DATABASE_HOST'] = $DbHost
@@ -1156,6 +1169,10 @@ try {
                     $env:TEST_CONFIG_PATH = $singleConfigPath
                 }
 
+                $singleTmpDir = Join-Path $runDir "php-tmp-$runLabel"
+                New-Item -ItemType Directory -Path $singleTmpDir -Force | Out-Null
+                $null = $usedWorkerTempDirs.Add($singleTmpDir)
+
                 $phpunitArgs = [System.Collections.Generic.List[string]]::new()
                 $phpunitArgs.Add('-d')
                 $phpunitArgs.Add('memory_limit=1024M')
@@ -1163,6 +1180,8 @@ try {
                 $phpunitArgs.Add('opcache.enable_cli=0')
                 $phpunitArgs.Add('-d')
                 $phpunitArgs.Add('opcache.restrict_api=')
+                $phpunitArgs.Add('-d')
+                $phpunitArgs.Add("sys_temp_dir=$singleTmpDir")
                 foreach ($ea in $extraPhpArgs) {
                     $phpunitArgs.Add($ea)
                 }
@@ -1202,8 +1221,14 @@ try {
 
                 $singleSw = [System.Diagnostics.Stopwatch]::StartNew()
                 $prevNativePref = $PSNativeCommandUseErrorActionPreference
+                $prevSingleTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+                $prevSingleTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+                $prevSingleTmpDir = [Environment]::GetEnvironmentVariable('TMPDIR', 'Process')
                 Push-Location -LiteralPath $repoRoot
                 try {
+                    $env:TEMP = $singleTmpDir
+                    $env:TMP = $singleTmpDir
+                    $env:TMPDIR = $singleTmpDir
                     $PSNativeCommandUseErrorActionPreference = $false
                     & $toolchain.PhpBin @phpunitArgs 2>&1 | Tee-Object -FilePath $consoleLogPath -Append
                     $puExit = $LASTEXITCODE
@@ -1211,6 +1236,9 @@ try {
                 finally {
                     $singleSw.Stop()
                     Pop-Location
+                    [Environment]::SetEnvironmentVariable('TEMP', $prevSingleTemp, 'Process')
+                    [Environment]::SetEnvironmentVariable('TMP', $prevSingleTmp, 'Process')
+                    [Environment]::SetEnvironmentVariable('TMPDIR', $prevSingleTmpDir, 'Process')
                     $PSNativeCommandUseErrorActionPreference = $prevNativePref
                 }
 
@@ -1435,6 +1463,18 @@ finally {
             }
             catch {
                 Write-Host "[WARN] Could not remove worker directory '$wDir': $($_.Exception.Message)" -ForegroundColor Yellow
+            }
+        }
+    }
+
+    # Always clean up per-worker isolated PHP temp directories
+    foreach ($tDir in @($usedWorkerTempDirs)) {
+        if (Test-Path -LiteralPath $tDir) {
+            try {
+                Remove-QaDirectorySafe -Path $tDir
+            }
+            catch {
+                Write-Host "[WARN] Could not remove worker temp directory '$tDir': $($_.Exception.Message)" -ForegroundColor Yellow
             }
         }
     }

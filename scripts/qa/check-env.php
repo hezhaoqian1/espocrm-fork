@@ -933,9 +933,15 @@ $checks[] = [
             . " from disable_functions in {$iniLabel} (required by Symfony Process / multi-process concurrency tests, Tester.php, and NO_PROXY loopback env isolation).",
 ];
 
-// 3c. Required PHP loopback socket functions & ephemeral 127.0.0.1 bind probe
-//     (used by real loopback HttpClient::send() SSRF/redirect/timeout tests & T53 harness probe)
-$requiredLoopbackSocketFunctions = ['stream_socket_server', 'stream_socket_get_name', 'fsockopen'];
+// 3c. Required PHP loopback socket functions & ephemeral 127.0.0.1 bind+connect probe
+//     (used by real loopback HttpClient::send() SSRF/redirect/timeout tests & T53/T55 harness probes)
+$requiredLoopbackSocketFunctions = [
+    'stream_socket_server',
+    'stream_socket_get_name',
+    'fsockopen',
+    'stream_set_timeout',
+    'stream_get_contents',
+];
 $missingLoopbackSocketFunctions = [];
 foreach ($requiredLoopbackSocketFunctions as $fn) {
     /** @phpstan-ignore function.alreadyNarrowedType */
@@ -950,13 +956,31 @@ if (count($missingLoopbackSocketFunctions) === 0) {
     $lbErrstr = '';
     $lbSock = @stream_socket_server('tcp://127.0.0.1:0', $lbErrno, $lbErrstr);
     if (is_resource($lbSock)) {
-        $lbName = @stream_socket_get_name($lbSock, false);
-        fclose($lbSock);
-        if (is_string($lbName) && str_contains($lbName, ':')) {
-            $loopbackBindOk = true;
-            $loopbackBindDetail = $lbName;
-        } else {
-            $loopbackBindDetail = 'stream_socket_get_name() failed to resolve bound ephemeral loopback address';
+        try {
+            $lbName = @stream_socket_get_name($lbSock, false);
+            if (is_string($lbName) && str_contains($lbName, ':')) {
+                $lbPort = (int) substr($lbName, strrpos($lbName, ':') + 1);
+                $cErrno = 0;
+                $cErrstr = '';
+                $cSock = @fsockopen('127.0.0.1', $lbPort, $cErrno, $cErrstr, 0.5);
+                if (is_resource($cSock)) {
+                    @stream_set_timeout($cSock, 0, 200_000);
+                    fclose($cSock);
+                    $loopbackBindOk = true;
+                    $loopbackBindDetail = $lbName;
+                } else {
+                    $loopbackBindDetail = sprintf(
+                        'loopback fsockopen(127.0.0.1:%d) failed (errno=%d: %s)',
+                        $lbPort,
+                        $cErrno,
+                        $cErrstr !== '' ? $cErrstr : 'unknown error'
+                    );
+                }
+            } else {
+                $loopbackBindDetail = 'stream_socket_get_name() failed to resolve bound ephemeral loopback address';
+            }
+        } finally {
+            fclose($lbSock);
         }
     } else {
         $loopbackBindDetail = sprintf(
@@ -968,21 +992,21 @@ if (count($missingLoopbackSocketFunctions) === 0) {
 }
 $loopbackSocketOk = count($missingLoopbackSocketFunctions) === 0 && $loopbackBindOk;
 $checks[] = [
-    'name' => 'PHP Loopback Socket Functions (stream_socket_server, stream_socket_get_name, fsockopen)',
+    'name' => 'PHP Loopback Socket Functions (stream_socket_server, stream_socket_get_name, fsockopen, stream_set_timeout, stream_get_contents)',
     'category' => 'php',
     'status' => $loopbackSocketOk ? 'PASS' : 'FAIL',
     'value' => count($missingLoopbackSocketFunctions) > 0
         ? 'Disabled: ' . implode(', ', $missingLoopbackSocketFunctions)
         : ($loopbackBindOk
-            ? sprintf('All %d enabled + ephemeral bind OK (%s)', count($requiredLoopbackSocketFunctions), $loopbackBindDetail)
-            : 'Bind probe failed: ' . $loopbackBindDetail),
-    'required' => implode(', ', $requiredLoopbackSocketFunctions) . ' enabled & tcp://127.0.0.1:0 bindable',
+            ? sprintf('All %d enabled + ephemeral bind/connect OK (%s)', count($requiredLoopbackSocketFunctions), $loopbackBindDetail)
+            : 'Bind/connect probe failed: ' . $loopbackBindDetail),
+    'required' => implode(', ', $requiredLoopbackSocketFunctions) . ' enabled & tcp://127.0.0.1:0 bindable/connectable',
     'remediation' => count($missingLoopbackSocketFunctions) > 0
         ? 'Remove ' . implode(', ', $missingLoopbackSocketFunctions)
-            . " from disable_functions in {$iniLabel} (required by real loopback HttpClient::send() SSRF/redirect tests and T53 harness probe)."
+            . " from disable_functions in {$iniLabel} (required by real loopback HttpClient::send() SSRF/redirect tests and T53/T55 harness probes)."
         : ($loopbackBindOk
             ? ''
-            : 'Allow PHP to bind ephemeral local loopback sockets (tcp://127.0.0.1:0) in OS firewall/sandbox (required by real loopback HttpClient::send() tests); also ensure NO_PROXY/no_proxy includes 127.0.0.1,localhost when HTTP_PROXY is set.'),
+            : 'Allow PHP to bind and connect to ephemeral local loopback sockets (tcp://127.0.0.1:0) in OS firewall/sandbox (required by real loopback HttpClient::send() tests); also ensure NO_PROXY/no_proxy includes 127.0.0.1,localhost when HTTP_PROXY is set.'),
 ];
 
 // 4. php.ini: memory_limit
@@ -1405,6 +1429,10 @@ $probePhpTempDir = static function (string $dir, string $label): ?string {
     }
     $resolvedDir = realpath($trimmed);
     $expectedDir = $resolvedDir !== false ? rtrim($resolvedDir, '/\\') : rtrim($trimmed, '/\\');
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (!function_exists('tempnam')) {
+        return "{$label}='{$trimmed}' tempnam() is disabled in disable_functions";
+    }
     $probeFile = @tempnam($expectedDir, 'qa_env_');
     if ($probeFile === false) {
         return "{$label}='{$trimmed}' tempnam() failed";

@@ -89,10 +89,13 @@ use Espo\Tools\Attachment\DetailsObtainer;
 use Espo\Tools\Attachment\FieldData;
 use Espo\Tools\Attachment\Service as AttachmentToolService;
 use Espo\Tools\Attachment\UploadUrlService;
+use Espo\Tools\Pdf\Data as PdfData;
+use Espo\Tools\Pdf\Dompdf\HtmlComposer;
 use Espo\Tools\Pdf\Dompdf\ImageSourceProvider;
 use Espo\Tools\Pdf\MassService as PdfMassService;
 use Espo\Tools\Pdf\Params as PdfParams;
 use Espo\Tools\Pdf\Service as PdfService;
+use Espo\Tools\Pdf\TemplateWrapper;
 use GuzzleHttp\Psr7\Request as GuzzlePsr7Request;
 use GuzzleHttp\Psr7\Response as GuzzlePsr7Response;
 use integration\Core\NoTransaction;
@@ -2267,10 +2270,21 @@ PHP;
             'name' => 'QA Active Account PDF Template',
             Template::FIELD_ENTITY_TYPE => Account::ENTITY_TYPE,
             'status' => 'Active',
-            Template::FIELD_BODY => '<h1>{{name}}</h1>',
+            Template::FIELD_BODY => '<h1>{{name}}</h1><p>{{description}}</p>',
+            'printHeader' => true,
+            'header' => '<div>HDR:{{name}}|{{description}}</div>',
             'filename' => '{{name}}-{{description}}.pdf',
             'pageOrientation' => 'Portrait',
             'pageFormat' => 'A4',
+        ]);
+        $this->createUser([
+            'userName' => 'pdf-baseline-noacc',
+            'lastName' => 'PdfNoAcc',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => false,
+                Template::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
         ]);
         $inactiveTemplate = $em->createEntity(Template::ENTITY_TYPE, [
             'name' => 'QA Inactive Account PDF Template',
@@ -2395,27 +2409,74 @@ PHP;
             $this->assertNotNull($massAtt);
             $this->assertTrue($fileStorageManager->exists($massAtt));
             $massBytes = $fileStorageManager->getContents($massAtt);
-            if ($massAtt->getType() === 'application/zip') {
-                $tmpZip = $tmpDir . DIRECTORY_SEPARATOR . 'qa-masspdf-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
-                file_put_contents($tmpZip, $massBytes);
-                try {
-                    $zip = new \ZipArchive();
-                    $this->assertTrue($zip->open($tmpZip) === true, 'Pdf\\MassService ZIP attachment must be a valid ZipArchive.');
-                    $this->assertSame(1, $zip->numFiles, 'Pdf\\MassService with ACL must exclude foreign Account from ZIP.');
-                    $this->assertSame($ownAccount->getId() . '.pdf', $zip->getNameIndex(0));
-                    $firstEntry = $zip->getFromIndex(0);
-                    $zip->close();
-                    $this->assertIsString($firstEntry);
-                    $this->assertStringStartsWith('%PDF-', $firstEntry);
-                } finally {
-                    if (is_file($tmpZip)) {
-                        @unlink($tmpZip);
-                    }
+            $this->assertSame('application/zip', $massAtt->getType(), 'Dompdf Pdf\\MassService must produce a ZIP archive.');
+            $tmpZip = $tmpDir . DIRECTORY_SEPARATOR . 'qa-masspdf-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
+            file_put_contents($tmpZip, $massBytes);
+            try {
+                $zip = new \ZipArchive();
+                $this->assertTrue($zip->open($tmpZip) === true, 'Pdf\\MassService ZIP attachment must be a valid ZipArchive.');
+                $this->assertSame(1, $zip->numFiles, 'Pdf\\MassService with ACL must exclude foreign Account from ZIP.');
+                $this->assertSame($ownAccount->getId() . '.pdf', $zip->getNameIndex(0));
+                $firstEntry = $zip->getFromIndex(0);
+                $zip->close();
+                $this->assertIsString($firstEntry);
+                $this->assertStringStartsWith('%PDF-', $firstEntry);
+            } finally {
+                if (is_file($tmpZip)) {
+                    @unlink($tmpZip);
                 }
-            } else {
-                $this->assertSame('application/pdf', $massAtt->getType());
-                $this->assertStringStartsWith('%PDF-', $massBytes);
             }
+
+            // Positive control: Pdf\MassService::generate() with withAcl=false MUST include BOTH own + foreign Account IDs.
+            $massNoAclAttId = $pdfMassService->generate(
+                Account::ENTITY_TYPE,
+                [$ownAccount->getId(), $foreignAccount->getId()],
+                $activeTemplate->getId(),
+                false,
+            );
+            $createdAttachmentIds[] = $massNoAclAttId;
+            $massNoAclAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($massNoAclAttId);
+            $this->assertNotNull($massNoAclAtt);
+            $this->assertSame('application/zip', $massNoAclAtt->getType());
+            $tmpZipNoAcl = $tmpDir . DIRECTORY_SEPARATOR . 'qa-masspdf-noacl-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
+            file_put_contents($tmpZipNoAcl, $fileStorageManager->getContents($massNoAclAtt));
+            try {
+                $zipNoAcl = new \ZipArchive();
+                $this->assertTrue($zipNoAcl->open($tmpZipNoAcl) === true);
+                $this->assertSame(2, $zipNoAcl->numFiles, 'Pdf\\MassService withAcl=false control must include both Account PDFs.');
+                $noAclNames = [(string) $zipNoAcl->getNameIndex(0), (string) $zipNoAcl->getNameIndex(1)];
+                $zipNoAcl->close();
+                $this->assertEqualsCanonicalizing(
+                    [$ownAccount->getId() . '.pdf', $foreignAccount->getId() . '.pdf'],
+                    $noAclNames
+                );
+            } finally {
+                if (is_file($tmpZipNoAcl)) {
+                    @unlink($tmpZipNoAcl);
+                }
+            }
+
+            // Real Dompdf\HtmlComposer::composeMain() & composeHeaderFooter() field-level read=no redaction vs admin positive control
+            // (Note: on 10.1.4 HtmlizerFactory::createForUser() omits nulling acl/user when applyAcl=false, falling back to
+            // the active container session's Acl, so the positive control authenticates as admin to prove {{description}} renders.)
+            /** @var HtmlComposer $htmlComposer */
+            $htmlComposer = $this->getInjectableFactory()->create(HtmlComposer::class);
+            $tplWrapper = new TemplateWrapper($activeTemplate);
+            $mainAclHtml = $htmlComposer->composeMain($tplWrapper, $ownAccount, PdfParams::create()->withAcl(true), PdfData::create());
+            $hdrAclHtml = $htmlComposer->composeHeaderFooter($tplWrapper, $ownAccount, PdfParams::create()->withAcl(true), PdfData::create());
+            $this->assertStringContainsString('Acme', $mainAclHtml);
+            $this->assertStringNotContainsString('TOP_SECRET_DESC', $mainAclHtml, 'HtmlComposer::composeMain() with ACL must redact read=no description.');
+            $this->assertStringContainsString('HDR:Acme|', $hdrAclHtml);
+            $this->assertStringNotContainsString('TOP_SECRET_DESC', $hdrAclHtml, 'HtmlComposer::composeHeaderFooter() with ACL must redact read=no description.');
+
+            $this->authenticate();
+            /** @var HtmlComposer $adminHtmlComposer */
+            $adminHtmlComposer = $this->getInjectableFactory()->create(HtmlComposer::class);
+            $mainAdminHtml = $adminHtmlComposer->composeMain($tplWrapper, $ownAccount, PdfParams::create()->withAcl(false), PdfData::create());
+            $hdrAdminHtml = $adminHtmlComposer->composeHeaderFooter($tplWrapper, $ownAccount, PdfParams::create()->withAcl(false), PdfData::create());
+            $this->assertStringContainsString('TOP_SECRET_DESC', $mainAdminHtml, 'HtmlComposer::composeMain() admin control must render description.');
+            $this->assertStringContainsString('TOP_SECRET_DESC', $hdrAdminHtml, 'HtmlComposer::composeHeaderFooter() admin control must render description.');
+            $this->authenticate('pdf-baseline-reader');
 
             // Pdf\MassService negative controls: NotFound template, massPrintPdfMaxCount exceeded (Error).
             $massNotFound = null;
@@ -2462,6 +2523,16 @@ PHP;
             $this->assertForbiddenThrown(
                 static function () use ($noTplMassService, $ownAccount, $activeTemplate): void {
                     $noTplMassService->generate(Account::ENTITY_TYPE, [$ownAccount->getId()], $activeTemplate->getId(), true);
+                }
+            );
+
+            // Scope check control: Template read=all, Account read=no -> MassService::generate() throws Forbidden (MassService.php:115-117)
+            $this->authenticate('pdf-baseline-noacc');
+            /** @var PdfMassService $noAccMassService */
+            $noAccMassService = $this->getInjectableFactory()->create(PdfMassService::class);
+            $this->assertForbiddenThrown(
+                static function () use ($noAccMassService, $ownAccount, $activeTemplate): void {
+                    $noAccMassService->generate(Account::ENTITY_TYPE, [$ownAccount->getId()], $activeTemplate->getId(), true);
                 }
             );
 
@@ -2569,7 +2640,7 @@ PHP;
                     continue;
                 }
                 $head = @file_get_contents($fullPath, false, null, 0, 5);
-                if (is_string($head) && (str_starts_with($head, '%PDF-') || str_starts_with($head, "PK\x03\x04"))) {
+                if (is_string($head) && (str_starts_with($head, '%PDF-') || str_starts_with($head, "PK\x03\x04") || str_starts_with($head, "PK\x05\x06"))) {
                     @unlink($fullPath);
                 }
             }

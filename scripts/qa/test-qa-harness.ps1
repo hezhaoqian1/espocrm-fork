@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+﻿#Requires -Version 7.3
 <#
 .SYNOPSIS
     Self-contained regression & contract test suite for EspoCRM QA harness scripts,
@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -10851,7 +10851,7 @@ $extractFinallyBlocks = static function (string $fnSrc): array {
             $text = is_array($t) ? $t[1] : $t;
             if ($id === T_COMMENT || $id === T_DOC_COMMENT) { continue; }
             $rawBlock .= $text;
-            $codeOnlyBlock .= ($id === T_CONSTANT_ENCAPSED_STRING) ? "''" : $text;
+            $codeOnlyBlock .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $text;
             if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; $started = true; }
             elseif ($t === '}') { $depth--; if ($started && $depth === 0) { $blocks[] = ['raw' => $rawBlock, 'code' => $codeOnlyBlock]; $i = $j; break; } }
         }
@@ -11047,18 +11047,14 @@ require $repoRoot . '/vendor/autoload.php';
 
 use Symfony\Component\Process\Process;
 
-// Runtime Q10-02 TOCTOU proof: foreign TCP listener occupies attempt 1's port -> nonce /__qa_health rejects it and succeeds on attempt 2
-$foreignSock = @stream_socket_server('tcp://127.0.0.1:0', $fErrno, $fErrstr);
+// Runtime Q10-02/Q12-03 TOCTOU proof: live foreign HTTP 200 OK responder occupies attempt 1's port ->
+// nonce /__qa_health actually receives FOREIGN_LISTENER_BODY, rejects it, and succeeds on attempt 2.
 $toctouOk = false;
+$foreignRouter = null;
+$foreignSrv = null;
 $router55 = null;
 $srv55 = null;
 try {
-    if (!is_resource($foreignSock)) {
-        throw new RuntimeException('Cannot open foreign test socket');
-    }
-    $foreignName = stream_socket_get_name($foreignSock, false);
-    $foreignPort = (int) substr((string) $foreignName, strrpos((string) $foreignName, ':') + 1);
-
     $reservePort = static function (): int {
         $s = @stream_socket_server('tcp://127.0.0.1:0', $e1, $e2);
         if (!is_resource($s)) { throw new RuntimeException('reserve failed'); }
@@ -11067,6 +11063,35 @@ try {
         return (int) substr((string) $n, strrpos((string) $n, ':') + 1);
     };
 
+    $foreignPort = $reservePort();
+    $foreignRouter = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'qa-t55-foreign-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.php';
+    file_put_contents($foreignRouter, "<?php http_response_code(200); echo 'FOREIGN_LISTENER_BODY'; return true;");
+    $foreignSrv = new Process([PHP_BINARY, '-d', 'opcache.enable=0', '-d', 'opcache.restrict_api=', '-S', "127.0.0.1:{$foreignPort}", $foreignRouter]);
+    $foreignSrv->setTimeout(null);
+    $foreignSrv->start();
+
+    $foreignReady = false;
+    $fDeadline = microtime(true) + 3.0;
+    while (microtime(true) < $fDeadline) {
+        if (!$foreignSrv->isRunning()) { break; }
+        $fs = @fsockopen('127.0.0.1', $foreignPort, $fe, $fes, 0.2);
+        if (is_resource($fs)) {
+            stream_set_timeout($fs, 0, 200_000);
+            @fwrite($fs, "GET /__qa_health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+            $fBody = (string) @stream_get_contents($fs);
+            fclose($fs);
+            if (str_contains($fBody, 'FOREIGN_LISTENER_BODY')) {
+                $foreignReady = true;
+                break;
+            }
+        }
+        usleep(40_000);
+    }
+    if (!$foreignReady) {
+        throw new RuntimeException('Foreign HTTP 200 test responder did not become ready');
+    }
+
+    $foreignRespSeen = false;
     $attempt1Rejected = false;
     $attempt2Ready = false;
     for ($attempt = 1; $attempt <= 2; $attempt++) {
@@ -11082,22 +11107,25 @@ try {
         $ready = false;
         $deadline = microtime(true) + 3.0;
         while (microtime(true) < $deadline) {
-            if (!$srv55->isRunning()) { break; }
             $ps = @fsockopen('127.0.0.1', $port, $en, $es, 0.2);
             if (is_resource($ps)) {
                 stream_set_timeout($ps, 0, 200_000);
                 @fwrite($ps, "GET /__qa_health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
                 $resp = (string) @stream_get_contents($ps);
                 fclose($ps);
+                if ($attempt === 1 && str_contains($resp, 'FOREIGN_LISTENER_BODY')) {
+                    $foreignRespSeen = true;
+                }
                 if (str_contains($resp, "QA_HEALTH_{$probeToken}") && $srv55->isRunning()) {
                     $ready = true;
                     break;
                 }
             }
+            if (!$srv55->isRunning()) { break; }
             usleep(40_000);
         }
         if ($attempt === 1) {
-            $attempt1Rejected = !$ready;
+            $attempt1Rejected = !$ready && $foreignRespSeen;
             $srv55->stop(1);
         } else {
             $attempt2Ready = $ready;
@@ -11107,8 +11135,9 @@ try {
     $toctouOk = $attempt1Rejected && $attempt2Ready;
 } finally {
     if ($srv55 !== null) { $srv55->stop(1); }
+    if ($foreignSrv !== null) { $foreignSrv->stop(1); }
     if ($router55 !== null && is_file($router55)) { @unlink($router55); }
-    if (is_resource($foreignSock)) { fclose($foreignSock); }
+    if ($foreignRouter !== null && is_file($foreignRouter)) { @unlink($foreignRouter); }
 }
 
 $attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
@@ -11161,7 +11190,7 @@ $extractFinallyBlocks = static function (string $fnSrc): array {
             $text = is_array($t) ? $t[1] : $t;
             if ($id === T_COMMENT || $id === T_DOC_COMMENT) { continue; }
             $raw .= $text;
-            $code .= ($id === T_CONSTANT_ENCAPSED_STRING) ? "''" : $text;
+            $code .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $text;
             if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; $started = true; }
             elseif ($t === '}') { $depth--; if ($started && $depth === 0) { $blocks[] = ['raw' => $raw, 'code' => $code]; $i = $j; break; } }
         }
@@ -11196,7 +11225,10 @@ foreach ($finHttpBlocks as $b) {
     }
 }
 $q1002StructOk = str_contains($fnHttp, '/__qa_health')
+    && str_contains($fnHttp, 'random_bytes(')
     && str_contains($fnHttp, 'stream_set_timeout(')
+    && str_contains($fnHttp, 'stream_get_contents(')
+    && str_contains($fnHttp, 'QA_HEALTH_')
     && str_contains($fnHttp, '$attemptError')
     && str_contains($fnHttp, 'while ($blockedPort === $port')
     && $httpPutenvGuarded;
@@ -11249,9 +11281,10 @@ echo json_encode([
         $obj55 = if ($exit55 -eq 0 -and $raw55.Contains('{')) { $raw55.Substring($raw55.IndexOf('{')) | ConvertFrom-Json } else { $null }
 
         $qaDoc55 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        $winDoc55Lines = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Encoding UTF8
-        $winDoc55SummaryTail = ($winDoc55Lines | Select-Object -Skip 550) -join "`n"
-        $docs55Ok = ($qaDoc55 -match '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc55 -match 'putenv') `
+        $winDoc55Raw = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $winDoc55Sec54Match = [regex]::Match($winDoc55Raw, '(?s)### 5\.4\b.*$')
+        $winDoc55SummaryTail = if ($winDoc55Sec54Match.Success) { $winDoc55Sec54Match.Value } else { '' }
+        $docs55Ok = ($qaDoc55 -match '5[5-9]\s*项\s*`?T1\.\.T5[5-9]`?') -and ($qaDoc55 -match 'putenv') `
             -and ($winDoc55SummaryTail -match 'putenv') -and ($winDoc55SummaryTail -match 'stream_socket_server') -and ($winDoc55SummaryTail -match 'fsockopen')
 
         $phpOk55 = ($exit55 -eq 0) -and ($null -ne $obj55) -and [bool]$obj55.toctou -and [bool]$obj55.q1001 -and [bool]$obj55.q1002Struct `
@@ -11270,6 +11303,239 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T55-AUDIT-1018' -Name 'AUDIT-1018 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T56: AUDIT-1218 regression gate (Q12-01..Q12-06)
+# ---------------------------------------------------------------------------
+try {
+    $t56Dir = Join-Path $tmpRoot ("t56-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t56Dir -Force | Out-Null
+    try {
+        $checkEnvPhp56 = Join-Path $PSScriptRoot 'check-env.php'
+        $runDisabledCheck56 = {
+            param([string]$FnName)
+            $prevNat56 = $PSNativeCommandUseErrorActionPreference
+            $exit56c = -1; $raw56c = ''
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $raw56c = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d "disable_functions=$FnName" $checkEnvPhp56 --json --repo-root=$repoRoot 2>&1) -join "`n").Trim()
+                $exit56c = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevNat56 }
+            $parsed56 = $null
+            if ($raw56c.Contains('{')) {
+                try { $parsed56 = $raw56c.Substring($raw56c.IndexOf('{')) | ConvertFrom-Json } catch { $parsed56 = $null }
+            }
+            return ($exit56c -ne 0) -and ($null -ne $parsed56) -and ($parsed56.ok -eq $false) -and (@($parsed56.checks | Where-Object { $_.status -eq 'FAIL' -and ($_.value -match [regex]::Escape($FnName) -or $_.remediation -match [regex]::Escape($FnName)) }).Count -ge 1)
+        }
+
+        # Q12-04: check-env.php runtime negative gates for stream_set_timeout, stream_get_contents, and tempnam
+        $ceTimeoutFail56 = & $runDisabledCheck56 'stream_set_timeout'
+        $ceGetContentsFail56 = & $runDisabledCheck56 'stream_get_contents'
+        $ceTempnamFail56 = & $runDisabledCheck56 'tempnam'
+
+        # Q12-01: Per-worker sys_temp_dir + TEMP/TMP/TMPDIR isolation in run-regression.ps1 & verify-change.ps1
+        $rrSrc56 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
+        $vcSrc56 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
+        $hSrc56  = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
+
+        $q1201ScriptsOk = ($rrSrc56 -match 'sys_temp_dir=') -and ($rrSrc56 -match "Environment\['TEMP'\]") -and ($rrSrc56 -match "Environment\['TMP'\]") -and ($rrSrc56 -match "Environment\['TMPDIR'\]") `
+            -and ($vcSrc56 -match 'sys_temp_dir=') -and ($vcSrc56 -match "Environment\['TEMP'\]") -and ($vcSrc56 -match "Environment\['TMP'\]") -and ($vcSrc56 -match "Environment\['TMPDIR'\]")
+
+        # Q12-03: T54 & T55 interpolated-string masking, heading-anchored WINDOWS.md check, T55 live foreign HTTP 200 responder + nonce struct checks
+        $t54And55InterpSafe = ($hSrc56 -match 'T_ENCAPSED_AND_WHITESPACE') `
+            -and (-not ($hSrc56 -match 'Select-Object\s+-Skip\s+550')) `
+            -and ($hSrc56 -match 'FOREIGN_LISTENER_BODY') `
+            -and ($hSrc56 -match 'foreignRespSeen') `
+            -and ($hSrc56 -match 'str_contains\(\$fnHttp,\s*''random_bytes\(''\)') `
+            -and ($hSrc56 -match 'str_contains\(\$fnHttp,\s*''stream_get_contents\(''\)') `
+            -and ($hSrc56 -match 'str_contains\(\$fnHttp,\s*''QA_HEALTH_''\)')
+
+        # Runtime PHP probe for Q12-01 isolation, Q12-02 DB Reminder assertions, Q12-03 T_ENCAPSED_AND_WHITESPACE token guard, Q12-05 HtmlComposer/MassService, Q12-06 OrmSelect controls
+        $probe56 = Join-Path $t56Dir 'probe-t56.php'
+        $w1Tmp56 = Join-Path $t56Dir 'php-tmp-w1'
+        $w2Tmp56 = Join-Path $t56Dir 'php-tmp-w2'
+        New-Item -ItemType Directory -Path $w1Tmp56 -Force | Out-Null
+        New-Item -ItemType Directory -Path $w2Tmp56 -Force | Out-Null
+
+        [System.IO.File]::WriteAllText($probe56, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$w1Tmp = $argv[2];
+$w2Tmp = $argv[3];
+require $repoRoot . '/vendor/autoload.php';
+
+use Symfony\Component\Process\Process;
+
+// 1. Q12-01 runtime cross-worker temp isolation proof (w1 sweep of PK\x03\x04 / PK\x05\x06 never deletes w2's file)
+$w2Seed = new Process(
+    [PHP_BINARY, '-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', "sys_temp_dir={$w2Tmp}", '-r', '$f = tempnam(sys_get_temp_dir(), "espo-export"); file_put_contents($f, "PK\x03\x04XLSX"); echo $f;'],
+    null,
+    ['TEMP' => $w2Tmp, 'TMP' => $w2Tmp, 'TMPDIR' => $w2Tmp]
+);
+$w2Seed->mustRun();
+$w2File = trim($w2Seed->getOutput());
+
+$w1Sweep = new Process(
+    [PHP_BINARY, '-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', "sys_temp_dir={$w1Tmp}", '-r', '
+        $dir = sys_get_temp_dir();
+        $f1 = tempnam($dir, "espo-pdf-zip");
+        file_put_contents($f1, "PK\x05\x06EMPTY");
+        foreach ((array) scandir($dir) as $n) {
+            if (preg_match("/^(?:espo-pdf-zip|esp[0-9a-f]{1,4}\\.tmp$)/i", (string) $n) === 1) {
+                $p = $dir . DIRECTORY_SEPARATOR . $n;
+                $h = @file_get_contents($p, false, null, 0, 5);
+                if (is_string($h) && (str_starts_with($h, "%PDF-") || str_starts_with($h, "PK\x03\x04") || str_starts_with($h, "PK\x05\x06"))) {
+                    @unlink($p);
+                }
+            }
+        }
+        echo json_encode(["w1Exists" => is_file($f1), "dir" => $dir]);
+    '],
+    null,
+    ['TEMP' => $w1Tmp, 'TMP' => $w1Tmp, 'TMPDIR' => $w1Tmp]
+);
+$w1Sweep->mustRun();
+$w1Res = json_decode(trim($w1Sweep->getOutput()), true);
+$q1201RuntimeOk = is_array($w1Res) && ($w1Res['w1Exists'] === false) && ($w2File !== '') && is_file($w2File);
+
+// 2. Q12-03 runtime token masking proof for T_ENCAPSED_AND_WHITESPACE (interpolated string in finally must NOT satisfy code-only check)
+$syntheticFin = '<?php function f() { try {} finally { $s = "$a ->stop( unlink( putenv("; $h = <<<TXT
+->stop( $a unlink(
+TXT;
+} }';
+$toks = token_get_all($syntheticFin);
+$codeOnly = '';
+foreach ($toks as $t) {
+    $id = is_array($t) ? $t[0] : null;
+    $tx = is_array($t) ? $t[1] : $t;
+    if ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) {
+        $codeOnly .= "''";
+    } else {
+        $codeOnly .= $tx;
+    }
+}
+$q1203TokenOk = !str_contains($codeOnly, '->stop(') && !str_contains($codeOnly, 'unlink(') && !str_contains($codeOnly, 'putenv(');
+
+$extractFn = static function (string $src, string $fnName): string {
+    $tokens = token_get_all($src);
+    $count = count($tokens);
+    $inFn = false; $started = false; $depth = 0; $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) { $j++; continue; }
+                    if ($nt === '&') { $j++; continue; }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) { $inFn = true; }
+                    break;
+                }
+            }
+            if ($inFn) { $out .= $text; }
+            continue;
+        }
+        if ($id === T_COMMENT || $id === T_DOC_COMMENT) { continue; }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; $started = true; }
+        elseif ($tok === '}') { $depth--; if ($started && $depth === 0) { return $out; } }
+    }
+    return '';
+};
+
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$tzSrc  = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/TimezoneDateFilterRegressionTest.php');
+$ormSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/OrmSelectAndAliasRegressionTest.php');
+$ceSrc  = (string) file_get_contents($repoRoot . '/scripts/qa/check-env.php');
+
+$fnPdf  = $extractFn($attSrc, 'testPdfServiceMassServiceHtmlizerAndFormulaGenerateBaselines');
+$fnTz   = $extractFn($tzSrc,  'testAllDayEventNonDstTimezoneConversionAndDateTimeValueObjectBaselines');
+$fnOrmM = $extractFn($ormSrc, 'testMultiWordEntityCorrelatedSubqueriesAndFromAliasConsistency');
+$fnOrmC = $extractFn($ormSrc, 'testCurrencyRateSqlDatabasePopulatorAndCurrencyValueObjectBaselines');
+$fnOrmT = $extractFn($ormSrc, 'testIsUserFromTeamsFilterWithFetchedUserAndScopeAcl');
+
+$q1201SweepEocd = str_contains($fnPdf, 'PK\\x05\\x06');
+
+// Q12-02: real DB Reminder rows (usersIds + future dateStart + DB Reminder count 1->0 on Held & removeEntity)
+$q1202Ok = str_contains($fnTz, 'Reminder::ENTITY_TYPE')
+    && str_contains($fnTz, "'usersIds'")
+    && str_contains($fnTz, "modify('+1 day')")
+    && str_contains($fnTz, '->count()')
+    && str_contains($fnTz, '->removeEntity(');
+
+// Q12-04: check-env.php checks stream_set_timeout, stream_get_contents, loopback fsockopen, and guards tempnam
+$q1204CeOk = str_contains($ceSrc, "'stream_set_timeout'")
+    && str_contains($ceSrc, "'stream_get_contents'")
+    && str_contains($ceSrc, "function_exists('tempnam')")
+    && str_contains($ceSrc, '@fsockopen(');
+
+// Q12-05: Dompdf\HtmlComposer composeMain + composeHeaderFooter ACL + MassService withAcl=false (2 files) + scope Forbidden
+$q1205Ok = str_contains($fnPdf, 'HtmlComposer::class')
+    && str_contains($fnPdf, 'composeMain(')
+    && str_contains($fnPdf, 'composeHeaderFooter(')
+    && str_contains($fnPdf, 'assertSame(2, $zipNoAcl->numFiles')
+    && str_contains($fnPdf, 'pdf-baseline-noacc');
+
+// Q12-06: OrmSelectAndAliasRegressionTest expanded controls
+$q1206Ok = str_contains($fnOrmT, "'teamsIds' => [\$team1->getId()]")
+    && str_contains($fnOrmT, 'Role::FIELD_FIELD_DATA')
+    && str_contains($fnOrmT, "'attribute' => 'teams'")
+    && str_contains($fnOrmC, '-0.5')
+    && str_contains($fnOrmC, '->get()')
+    && str_contains($fnOrmM, "'df'")
+    && str_contains($fnOrmM, 'withAccessControlFilter()');
+
+echo json_encode([
+    'q1201Runtime' => $q1201RuntimeOk,
+    'q1201Eocd' => $q1201SweepEocd,
+    'q1202' => $q1202Ok,
+    'q1203Token' => $q1203TokenOk,
+    'q1204Ce' => $q1204CeOk,
+    'q1205' => $q1205Ok,
+    'q1206' => $q1206Ok,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNat56p = $PSNativeCommandUseErrorActionPreference
+        $exit56 = -1; $raw56 = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw56 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe56 $repoRoot $w1Tmp56 $w2Tmp56 2>&1) -join "`n").Trim()
+            $exit56 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNat56p }
+        $obj56 = if ($exit56 -eq 0 -and $raw56.Contains('{')) { $raw56.Substring($raw56.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        $qaDoc56 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc56 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $winSec54Match = [regex]::Match($winDoc56, '(?s)### 5\.4\b.*$')
+        $winSec54Text = if ($winSec54Match.Success) { $winSec54Match.Value } else { '' }
+        $docs56Ok = ($qaDoc56 -match '56\s*项\s*`?T1\.\.T56`?') `
+            -and ($qaDoc56 -match 'stream_set_timeout') -and ($qaDoc56 -match 'stream_get_contents') `
+            -and ($winSec54Text -match 'stream_set_timeout') -and ($winSec54Text -match 'stream_get_contents')
+
+        $phpOk56 = ($exit56 -eq 0) -and ($null -ne $obj56) -and [bool]$obj56.q1201Runtime -and [bool]$obj56.q1201Eocd `
+            -and [bool]$obj56.q1202 -and [bool]$obj56.q1203Token -and [bool]$obj56.q1204Ce -and [bool]$obj56.q1205 -and [bool]$obj56.q1206
+
+        $ok56 = $ceTimeoutFail56 -and $ceGetContentsFail56 -and $ceTempnamFail56 -and $q1201ScriptsOk -and $t54And55InterpSafe -and $phpOk56 -and $docs56Ok
+        Add-HarnessTestResult `
+            -Id 'T56-AUDIT-1218' `
+            -Name 'AUDIT-1218 Q12-01..Q12-06: Per-worker sys_temp_dir isolation, Event DB Reminder count/afterRemove, live HTTP 200 TOCTOU + T_ENCAPSED_AND_WHITESPACE guard, stream_set_timeout/stream_get_contents/tempnam check-env gates, HtmlComposer/MassService & OrmSelect controls' `
+            -Passed $ok56 `
+            -Detail "exit=$exit56, ce(to=$ceTimeoutFail56,gc=$ceGetContentsFail56,tn=$ceTempnamFail56), q1201(scr=$q1201ScriptsOk,rt=$($null -ne $obj56 -and $obj56.q1201Runtime),eocd=$($null -ne $obj56 -and $obj56.q1201Eocd)), q1202=$($null -ne $obj56 -and $obj56.q1202), q1203(h=$t54And55InterpSafe,tok=$($null -ne $obj56 -and $obj56.q1203Token)), q1204Ce=$($null -ne $obj56 -and $obj56.q1204Ce), q1205=$($null -ne $obj56 -and $obj56.q1205), q1206=$($null -ne $obj56 -and $obj56.q1206), docs56=$docs56Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t56Dir) { Remove-QaDirectorySafe -Path $t56Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T56-AUDIT-1218' -Name 'AUDIT-1218 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

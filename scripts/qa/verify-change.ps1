@@ -1,4 +1,4 @@
-#Requires -Version 7.3
+﻿#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [string]$BaseRef = 'HEAD~1',
@@ -1706,6 +1706,8 @@ function Invoke-VcPhpUnitSingle {
         [string[]]$ExtraPhpArgs = @()
     )
 
+    $singleTmpDir = Join-Path (Split-Path -Parent $JunitPath) ("php-tmp-" + ($Label -replace '[^A-Za-z0-9._-]', '_') + "-" + [Guid]::NewGuid().ToString('N').Substring(0, 6))
+
     $phpArgs = [System.Collections.Generic.List[string]]::new()
     $phpArgs.Add('-d')
     $phpArgs.Add('memory_limit=1024M')
@@ -1713,6 +1715,8 @@ function Invoke-VcPhpUnitSingle {
     $phpArgs.Add('opcache.enable_cli=0')
     $phpArgs.Add('-d')
     $phpArgs.Add('opcache.restrict_api=')
+    $phpArgs.Add('-d')
+    $phpArgs.Add("sys_temp_dir=$singleTmpDir")
     if (
         (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) -and
         (-not [string]::IsNullOrWhiteSpace($BootstrapFile))
@@ -1740,6 +1744,9 @@ function Invoke-VcPhpUnitSingle {
     }
 
     $envKeys = @(
+        'TEMP',
+        'TMP',
+        'TMPDIR',
         'ESPO_QA_OVERRIDE_APP_DIR',
         'ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR',
         'TEST_DATABASE_HOST',
@@ -1761,9 +1768,13 @@ function Invoke-VcPhpUnitSingle {
     $pushedLoc = $false
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try {
+        New-Item -ItemType Directory -Path $singleTmpDir -Force | Out-Null
         $effectiveWorkDir = if (-not [string]::IsNullOrWhiteSpace($WorkingDir)) { $WorkingDir } else { $repoRoot }
         Push-Location -LiteralPath $effectiveWorkDir
         $pushedLoc = $true
+        $env:TEMP = $singleTmpDir
+        $env:TMP = $singleTmpDir
+        $env:TMPDIR = $singleTmpDir
         if (-not [string]::IsNullOrWhiteSpace($OverrideAppDir)) {
             $env:ESPO_QA_OVERRIDE_APP_DIR = $OverrideAppDir
         }
@@ -1816,6 +1827,9 @@ function Invoke-VcPhpUnitSingle {
             else {
                 [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process')
             }
+        }
+        if (Test-Path -LiteralPath $singleTmpDir) {
+            try { Remove-QaDirectorySafe -Path $singleTmpDir } catch { }
         }
     }
 
@@ -1945,6 +1959,7 @@ function Invoke-VcIntegrationParallel {
     Write-VcLog ("LPT shard plan [$Label]: $($plan.TotalFiles) files -> " + (($nonEmptyShards | ForEach-Object { "w$($_.Index)=$($_.FileCount) (~$($_.PredictedSeconds)s)" }) -join ', ') + ", imbalance=$($plan.ImbalancePercent)%") 'DarkCyan'
 
     $workers = [System.Collections.Generic.List[object]]::new()
+    $createdWorkerTmpDirs = [System.Collections.Generic.List[string]]::new()
     try {
         foreach ($shard in $nonEmptyShards) {
             $wIdx = $shard.Index
@@ -1956,6 +1971,9 @@ function Invoke-VcIntegrationParallel {
             $wJunit = Join-Path $WorkRunDir "junit-${Label}-w${wIdx}.xml"
             $wStdout = Join-Path $WorkRunDir "worker-${Label}-w${wIdx}-stdout.log"
             $wStderr = Join-Path $WorkRunDir "worker-${Label}-w${wIdx}-stderr.log"
+            $wTmpDir = Join-Path $WorkRunDir "php-tmp-${Label}-w${wIdx}"
+            New-Item -ItemType Directory -Path $wTmpDir -Force | Out-Null
+            $createdWorkerTmpDirs.Add($wTmpDir)
 
             $null = Reset-QaDatabase -Toolchain $ToolchainObj -DatabaseName $wDb -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
             if (Test-Path -LiteralPath $wInstallAbs) {
@@ -1976,6 +1994,8 @@ function Invoke-VcIntegrationParallel {
             $psi.ArgumentList.Add('opcache.enable_cli=0')
             $psi.ArgumentList.Add('-d')
             $psi.ArgumentList.Add('opcache.restrict_api=')
+            $psi.ArgumentList.Add('-d')
+            $psi.ArgumentList.Add("sys_temp_dir=$wTmpDir")
             if (
                 (-not [string]::IsNullOrWhiteSpace($OverrideAppDir) -or -not [string]::IsNullOrWhiteSpace($OverrideIntegrationTestsDir)) -and
                 (-not [string]::IsNullOrWhiteSpace($BootstrapFile))
@@ -1997,6 +2017,9 @@ function Invoke-VcIntegrationParallel {
             )) {
                 $psi.ArgumentList.Add($arg)
             }
+            $psi.Environment['TEMP'] = $wTmpDir
+            $psi.Environment['TMP'] = $wTmpDir
+            $psi.Environment['TMPDIR'] = $wTmpDir
             $psi.Environment['TEST_DATABASE_HOST'] = $DbHost
             $psi.Environment['TEST_DATABASE_PORT'] = [string]$DbPort
             $psi.Environment['TEST_DATABASE_NAME'] = $wDb
@@ -2032,6 +2055,7 @@ function Invoke-VcIntegrationParallel {
                 Name       = "${Label}-w${wIdx}"
                 DbName     = $wDb
                 InstallAbs = $wInstallAbs
+                TmpDir     = $wTmpDir
                 FileCount  = $shard.FileCount
                 JunitPath  = $wJunit
                 StdoutLog  = $wStdout
@@ -2136,6 +2160,11 @@ function Invoke-VcIntegrationParallel {
             try { $w.Process.Dispose() } catch { }
             if (Test-Path -LiteralPath $w.InstallAbs) {
                 try { Remove-QaDirectorySafe -Path $w.InstallAbs } catch { }
+            }
+        }
+        foreach ($tmpDirToClean in $createdWorkerTmpDirs) {
+            if (-not [string]::IsNullOrWhiteSpace($tmpDirToClean) -and (Test-Path -LiteralPath $tmpDirToClean)) {
+                try { Remove-QaDirectorySafe -Path $tmpDirToClean } catch { }
             }
         }
     }

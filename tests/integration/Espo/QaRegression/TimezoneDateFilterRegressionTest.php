@@ -47,7 +47,9 @@ use Espo\Core\Select\Where\Item\Type as WhereType;
 use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\Preferences;
 use Espo\Entities\Role;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Meeting;
+use Espo\Modules\Crm\Entities\Reminder;
 use InvalidArgumentException;
 use RuntimeException;
 use tests\integration\Core\BaseTestCase;
@@ -1068,11 +1070,18 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             $this->assertSame('2026-01-14 15:00:00', $reloadedMulti->get(Meeting::FIELD_DATE_START));
             $this->assertSame('2026-01-17 15:00:00', $reloadedMulti->get(Meeting::FIELD_DATE_END));
 
-            // 2c. Event::beforeSave(): isAllDay = false clears dateStartDate/dateEndDate; status = Held clears reminders
+            // 2c. Event::beforeSave() + Reminder\Saver + Event::afterRemove():
+            //     isAllDay = false clears dateStartDate/dateEndDate; real DB Reminder rows (with usersIds + future
+            //     dateStart) drop 1 -> 0 on status = Held and on removeEntity().
+            /** @var User $currentUser */
+            $currentUser = $this->getContainer()->getByClass(User::class);
+            $futureStart = DateTimeField::createNow()->modify('+1 day');
+            $futureEnd = $futureStart->modify('+1 hour');
             $reloadedMulti->set([
                 Meeting::FIELD_IS_ALL_DAY => false,
-                Meeting::FIELD_DATE_START => '2026-01-15 10:00:00',
-                Meeting::FIELD_DATE_END => '2026-01-15 11:00:00',
+                Meeting::FIELD_DATE_START => $futureStart->toString(),
+                Meeting::FIELD_DATE_END => $futureEnd->toString(),
+                'usersIds' => [$currentUser->getId()],
                 'reminders' => [(object) ['type' => 'Popup', 'seconds' => 300]],
             ]);
             $this->getEntityManager()->saveEntity($reloadedMulti);
@@ -1081,9 +1090,52 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             $this->assertNull($afterTimed->get(Meeting::FIELD_DATE_START_DATE));
             $this->assertNull($afterTimed->get(Meeting::FIELD_DATE_END_DATE));
 
+            $reminderRepo = $this->getEntityManager()->getRDBRepository(Reminder::ENTITY_TYPE);
+            $this->assertSame(
+                1,
+                $reminderRepo->where([
+                    'entityId' => $multiDayMeeting->getId(),
+                    'entityType' => Meeting::ENTITY_TYPE,
+                ])->count(),
+                'Future Meeting with usersIds and reminders must persist 1 DB Reminder row before Held transition.'
+            );
+
             $afterTimed->set(Meeting::FIELD_STATUS, Meeting::STATUS_HELD);
             $this->getEntityManager()->saveEntity($afterTimed);
             $this->assertSame([], $afterTimed->get('reminders'));
+            $this->assertSame(
+                0,
+                $reminderRepo->where([
+                    'entityId' => $multiDayMeeting->getId(),
+                    'entityType' => Meeting::ENTITY_TYPE,
+                ])->count(),
+                'Marking Meeting Held must remove persisted DB Reminder rows.'
+            );
+
+            $removableMeeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
+                Field::NAME => 'QA Removable Reminder Meeting',
+                Meeting::FIELD_DATE_START => $futureStart->toString(),
+                Meeting::FIELD_DATE_END => $futureEnd->toString(),
+                'usersIds' => [$currentUser->getId()],
+                'reminders' => [(object) ['type' => 'Popup', 'seconds' => 300]],
+            ]);
+            $this->assertSame(
+                1,
+                $reminderRepo->where([
+                    'entityId' => $removableMeeting->getId(),
+                    'entityType' => Meeting::ENTITY_TYPE,
+                ])->count(),
+                'Future removable Meeting must persist 1 DB Reminder row before removeEntity().'
+            );
+            $this->getEntityManager()->removeEntity($removableMeeting);
+            $this->assertSame(
+                0,
+                $reminderRepo->where([
+                    'entityId' => $removableMeeting->getId(),
+                    'entityType' => Meeting::ENTITY_TYPE,
+                ])->count(),
+                'Event::afterRemove() must delete persisted DB Reminder rows.'
+            );
 
             // 2d. Invalid dateEndDate string -> RuntimeException from Event::beforeSave()
             $badEventEx = null;
