@@ -3202,10 +3202,12 @@ function Get-QaPhpServerArgs {
         [Parameter(Mandatory = $true)][int]$HttpPort,
         [Parameter(Mandatory = $true)][string]$PublicDir,
         [Parameter(Mandatory = $true)][string]$RouterPhp,
-        [string]$MemoryLimit = '512M'
+        [string]$MemoryLimit = '512M',
+        [string]$TempDir = ''
     )
 
-    return @(
+    $argsList = [System.Collections.Generic.List[string]]::new()
+    foreach ($a in @(
         '-d', "memory_limit=$MemoryLimit",
         '-d', 'opcache.enable=0',
         '-d', 'opcache.restrict_api=',
@@ -3214,11 +3216,21 @@ function Get-QaPhpServerArgs {
         '-d', 'post_max_size=50M',
         '-d', 'upload_max_filesize=50M',
         '-d', 'max_execution_time=180',
-        '-d', 'max_input_time=180',
-        '-S', "127.0.0.1:$HttpPort",
-        '-t', $PublicDir,
-        $RouterPhp
-    )
+        '-d', 'max_input_time=180'
+    )) {
+        $argsList.Add($a)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TempDir)) {
+        $argsList.Add('-d')
+        $argsList.Add("sys_temp_dir=$TempDir")
+        $argsList.Add('-d')
+        $argsList.Add("upload_tmp_dir=$TempDir")
+    }
+    foreach ($tail in @('-S', "127.0.0.1:$HttpPort", '-t', $PublicDir, $RouterPhp)) {
+        $argsList.Add($tail)
+    }
+
+    return @($argsList)
 }
 
 function Assert-QaEnvironmentPreflight {

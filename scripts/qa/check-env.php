@@ -841,7 +841,16 @@ if (!class_exists('Dom\\HTMLDocument', false) || !method_exists('Dom\\HTMLDocume
     $missingCapabilities[] = 'dom(Dom\\HTMLDocument::createFromString)';
     $capabilityRemediations[] = "Ensure PHP 8.4+ ext-dom with Lexbor HTML5 \\Dom\\HTMLDocument::createFromString() is available in {$iniLabel} (required by InlineAttachmentUtil HTML5 parser)";
 }
-$requiredCurlFuncs = ['curl_init', 'curl_exec'];
+$requiredCurlFuncs = [
+    'curl_init',
+    'curl_setopt',
+    'curl_exec',
+    'curl_errno',
+    'curl_error',
+    'curl_getinfo',
+    'curl_reset',
+    'curl_close',
+];
 $missingCurlFuncs = [];
 if (!extension_loaded('curl')) {
     $missingCurlFuncs = $requiredCurlFuncs;
@@ -881,9 +890,9 @@ $checks[] = [
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG/JPG/GIF/WEBP + fileinfo(finfo/FILEINFO_MIME_TYPE) + dom(Dom\\HTMLDocument) + curl(curl_init/curl_exec) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG/JPG/GIF/WEBP + fileinfo(finfo/FILEINFO_MIME_TYPE) + dom(Dom\\HTMLDocument) + curl(curl_init/curl_setopt/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG/JPG/GIF/WEBP, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, curl_init, curl_exec, session_start, session_status, session_unset, session_cache_limiter, session_cache_expire',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG/JPG/GIF/WEBP, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, curl_init, curl_setopt, curl_exec, curl_errno, curl_error, curl_getinfo, curl_reset, curl_close, session_start, session_status, session_unset, session_cache_limiter, session_cache_expire',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 

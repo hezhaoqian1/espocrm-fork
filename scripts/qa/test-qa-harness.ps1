@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.3
+#Requires -Version 7.3
 <#
 .SYNOPSIS
     Self-contained regression & contract test suite for EspoCRM QA harness scripts,
@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -11335,22 +11335,39 @@ try {
         $ceGetContentsFail56 = & $runDisabledCheck56 'stream_get_contents'
         $ceTempnamFail56 = & $runDisabledCheck56 'tempnam'
 
-        # Q12-01: Per-worker sys_temp_dir + TEMP/TMP/TMPDIR isolation in run-regression.ps1 & verify-change.ps1
+        # Q12-01 / Q13-02: Verify BOTH single-worker AND multi-worker sys_temp_dir + TEMP/TMP/TMPDIR isolation via AST/section slices
         $rrSrc56 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
-        $vcSrc56 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
-        $hSrc56  = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
+        $vcAst56 = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'verify-change.ps1'), [ref]$null, [ref]$null)
+        $vcSingleAst56 = $vcAst56.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-VcPhpUnitSingle' }, $true)
+        $vcParAst56 = $vcAst56.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Invoke-VcIntegrationParallel' }, $true)
+        $vcSingleTxt56 = if ($null -ne $vcSingleAst56) { $vcSingleAst56.Extent.Text } else { '' }
+        $vcParTxt56 = if ($null -ne $vcParAst56) { $vcParAst56.Extent.Text } else { '' }
 
-        $q1201ScriptsOk = ($rrSrc56 -match 'sys_temp_dir=') -and ($rrSrc56 -match "Environment\['TEMP'\]") -and ($rrSrc56 -match "Environment\['TMP'\]") -and ($rrSrc56 -match "Environment\['TMPDIR'\]") `
-            -and ($vcSrc56 -match 'sys_temp_dir=') -and ($vcSrc56 -match "Environment\['TEMP'\]") -and ($vcSrc56 -match "Environment\['TMP'\]") -and ($vcSrc56 -match "Environment\['TMPDIR'\]")
+        $rrSingleIdx56 = $rrSrc56.IndexOf('$singleTmpDir =')
+        $rrParSlice56 = if ($rrSingleIdx56 -gt 0) { $rrSrc56.Substring(0, $rrSingleIdx56) } else { '' }
+        $rrSingleSlice56 = if ($rrSingleIdx56 -gt 0) { $rrSrc56.Substring($rrSingleIdx56) } else { '' }
 
-        # Q12-03: T54 & T55 interpolated-string masking, heading-anchored WINDOWS.md check, T55 live foreign HTTP 200 responder + nonce struct checks
-        $t54And55InterpSafe = ($hSrc56 -match 'T_ENCAPSED_AND_WHITESPACE') `
-            -and (-not ($hSrc56 -match 'Select-Object\s+-Skip\s+550')) `
-            -and ($hSrc56 -match 'FOREIGN_LISTENER_BODY') `
-            -and ($hSrc56 -match 'foreignRespSeen') `
-            -and ($hSrc56 -match 'str_contains\(\$fnHttp,\s*''random_bytes\(''\)') `
-            -and ($hSrc56 -match 'str_contains\(\$fnHttp,\s*''stream_get_contents\(''\)') `
-            -and ($hSrc56 -match 'str_contains\(\$fnHttp,\s*''QA_HEALTH_''\)')
+        $q1201ScriptsOk = ($rrParSlice56 -match 'sys_temp_dir=') -and ($rrParSlice56 -match "Environment\['TEMP'\]") -and ($rrParSlice56 -match "Environment\['TMP'\]") -and ($rrParSlice56 -match "Environment\['TMPDIR'\]") `
+            -and ($rrSingleSlice56 -match 'sys_temp_dir=') -and ($rrSingleSlice56 -match 'env:TEMP') -and ($rrSingleSlice56 -match 'env:TMP\b') -and ($rrSingleSlice56 -match 'env:TMPDIR') `
+            -and ($vcSingleTxt56 -match 'sys_temp_dir=') -and ($vcSingleTxt56 -match 'env:TEMP') -and ($vcSingleTxt56 -match 'env:TMP\b') -and ($vcSingleTxt56 -match 'env:TMPDIR') `
+            -and ($vcParTxt56 -match 'sys_temp_dir=') -and ($vcParTxt56 -match "Environment\['TEMP'\]") -and ($vcParTxt56 -match "Environment\['TMP'\]") -and ($vcParTxt56 -match "Environment\['TMPDIR'\]")
+
+        # Q12-03 / Q13-02: Slice STRICTLY to T54 & T55 sections (before '# T56:') to prevent self-matching literals inside T56
+        $hFull56 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
+        $idx54s56 = $hFull56.IndexOf('# T54 (')
+        $idx55s56 = $hFull56.IndexOf('# T55 (')
+        $idx56s56 = $hFull56.IndexOf('# T56:')
+        $hSec54 = if ($idx54s56 -ge 0 -and $idx55s56 -gt $idx54s56) { $hFull56.Substring($idx54s56, $idx55s56 - $idx54s56) } else { '' }
+        $hSec55 = if ($idx55s56 -ge 0 -and $idx56s56 -gt $idx55s56) { $hFull56.Substring($idx55s56, $idx56s56 - $idx55s56) } else { '' }
+
+        $t54And55InterpSafe = ($hSec54 -match 'T_ENCAPSED_AND_WHITESPACE') `
+            -and ($hSec55 -match 'T_ENCAPSED_AND_WHITESPACE') `
+            -and (-not ($hSec55 -match 'Select-Object\s+-Skip\s+550')) `
+            -and ($hSec55 -match 'FOREIGN_LISTENER_BODY') `
+            -and ($hSec55 -match 'foreignRespSeen') `
+            -and ($hSec55 -match 'str_contains\(\$fnHttp,\s*''random_bytes\(''\)') `
+            -and ($hSec55 -match 'str_contains\(\$fnHttp,\s*''stream_get_contents\(''\)') `
+            -and ($hSec55 -match 'str_contains\(\$fnHttp,\s*''QA_HEALTH_''\)')
 
         # Runtime PHP probe for Q12-01 isolation, Q12-02 DB Reminder assertions, Q12-03 T_ENCAPSED_AND_WHITESPACE token guard, Q12-05 HtmlComposer/MassService, Q12-06 OrmSelect controls
         $probe56 = Join-Path $t56Dir 'probe-t56.php'
@@ -11462,10 +11479,12 @@ $fnOrmT = $extractFn($ormSrc, 'testIsUserFromTeamsFilterWithFetchedUserAndScopeA
 
 $q1201SweepEocd = str_contains($fnPdf, 'PK\\x05\\x06');
 
-// Q12-02: real DB Reminder rows (usersIds + future dateStart + DB Reminder count 1->0 on Held & removeEntity)
+// Q12-02 / Q13-02: real DB Reminder rows (usersIds + future dateStart + strict assertSame(1/0) DB Reminder count on Held & removeEntity)
 $q1202Ok = str_contains($fnTz, 'Reminder::ENTITY_TYPE')
     && str_contains($fnTz, "'usersIds'")
     && str_contains($fnTz, "modify('+1 day')")
+    && preg_match('/assertSame\(\s*1\s*,/', $fnTz) === 1
+    && preg_match('/assertSame\(\s*0\s*,/', $fnTz) === 1
     && str_contains($fnTz, '->count()')
     && str_contains($fnTz, '->removeEntity(');
 
@@ -11516,7 +11535,7 @@ echo json_encode([
         $winDoc56 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $winSec54Match = [regex]::Match($winDoc56, '(?s)### 5\.4\b.*$')
         $winSec54Text = if ($winSec54Match.Success) { $winSec54Match.Value } else { '' }
-        $docs56Ok = ($qaDoc56 -match '56\s*项\s*`?T1\.\.T56`?') `
+        $docs56Ok = ($qaDoc56 -match '5[6-9]\s*项\s*`?T1\.\.T5[6-9]`?') `
             -and ($qaDoc56 -match 'stream_set_timeout') -and ($qaDoc56 -match 'stream_get_contents') `
             -and ($winSec54Text -match 'stream_set_timeout') -and ($winSec54Text -match 'stream_get_contents')
 
@@ -11536,6 +11555,172 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T56-AUDIT-1218' -Name 'AUDIT-1218 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T57: AUDIT-1318 regression gate (Q13-01..Q13-06)
+# ---------------------------------------------------------------------------
+try {
+    $t57Dir = Join-Path $tmpRoot ("t57-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t57Dir -Force | Out-Null
+    try {
+        $getFnAstText57 = {
+            param([string]$FilePath, [string]$FnName)
+            $ast57 = [System.Management.Automation.Language.Parser]::ParseFile($FilePath, [ref]$null, [ref]$null)
+            $fn57 = $ast57.Find({
+                param($node)
+                $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $FnName
+            }, $true)
+            if ($null -eq $fn57) { return '' }
+            return $fn57.Extent.Text
+        }
+
+        # Q13-01: Per-run sys_temp_dir + TEMP/TMP/TMPDIR isolation across verify-repro, run-live-repros, verify-change live-repro, and Get-QaPhpServerArgs
+        $vrFn57 = & $getFnAstText57 (Join-Path $PSScriptRoot 'verify-repro.ps1') 'Invoke-ReproPhpUnit'
+        $vcLiveFn57 = & $getFnAstText57 (Join-Path $PSScriptRoot 'verify-change.ps1') 'Invoke-VcLiveBugReproOnPackage'
+        $vcSingleFn57 = & $getFnAstText57 (Join-Path $PSScriptRoot 'verify-change.ps1') 'Invoke-VcPhpUnitSingle'
+        $vcParFn57 = & $getFnAstText57 (Join-Path $PSScriptRoot 'verify-change.ps1') 'Invoke-VcIntegrationParallel'
+        $rlrSrc57 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-live-repros.ps1') -Raw -Encoding UTF8
+        $hsSrc57  = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'http-smoke.ps1') -Raw -Encoding UTF8
+        $rrSrc57  = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
+
+        $srvTmpArgsOk57 = $false
+        try {
+            $srvArgsWithTmp57 = @(Get-QaPhpServerArgs -HttpPort 8081 -PublicDir 'C:\pub' -RouterPhp 'C:\r.php' -TempDir 'C:\qa-srv-tmp')
+            $srvTmpArgsOk57 = ($srvArgsWithTmp57 -contains 'sys_temp_dir=C:\qa-srv-tmp') -and ($srvArgsWithTmp57 -contains 'upload_tmp_dir=C:\qa-srv-tmp')
+        }
+        catch { $srvTmpArgsOk57 = $false }
+        $srvCallersWired57 = ($hsSrc57 -match 'Get-QaPhpServerArgs[^\r\n]*-TempDir\b') -and ($rrSrc57 -match 'Get-QaPhpServerArgs[^\r\n]*-TempDir\b')
+
+        $q1301Ok = ($vrFn57 -match 'sys_temp_dir=') -and ($vrFn57 -match 'env:TEMP') -and ($vrFn57 -match 'env:TMP\b') -and ($vrFn57 -match 'env:TMPDIR') `
+            -and ($vcLiveFn57 -match 'sys_temp_dir=') -and ($vcLiveFn57 -match 'env:TEMP') -and ($vcLiveFn57 -match 'env:TMP\b') -and ($vcLiveFn57 -match 'env:TMPDIR') `
+            -and ($vcSingleFn57 -match 'sys_temp_dir=') -and ($vcParFn57 -match 'sys_temp_dir=') `
+            -and ($rlrSrc57 -match 'sys_temp_dir=') -and ($rlrSrc57 -match 'env:TEMP') -and ($rlrSrc57 -match 'env:TMP\b') -and ($rlrSrc57 -match 'env:TMPDIR') `
+            -and $srvTmpArgsOk57 -and $srvCallersWired57
+
+        # Q13-02: Zero self-matching in T56 + execute ACTUAL $extractFinallyBlocks from T54 and T55 against interpolated-string payload
+        $hRaw57 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
+        $idx54Start = $hRaw57.IndexOf('# T54 (')
+        $idx55Start = $hRaw57.IndexOf('# T55 (')
+        $idx56Start = $hRaw57.IndexOf('# T56:')
+        $idx57Start = $hRaw57.IndexOf('# T57:')
+        $sec54 = if ($idx54Start -ge 0 -and $idx55Start -gt $idx54Start) { $hRaw57.Substring($idx54Start, $idx55Start - $idx54Start) } else { '' }
+        $sec55 = if ($idx55Start -ge 0 -and $idx56Start -gt $idx55Start) { $hRaw57.Substring($idx55Start, $idx56Start - $idx55Start) } else { '' }
+        $sec56 = if ($idx56Start -ge 0 -and $idx57Start -gt $idx56Start) { $hRaw57.Substring($idx56Start, $idx57Start - $idx56Start) } else { '' }
+
+        $t56NoSelfMatch57 = ($sec56 -match 'Substring\(') -and ($sec56 -match 'assertSame\\\(\\s\*1') -and ($sec56 -match 'assertSame\\\(\\s\*0') `
+            -and ($sec56 -match 'Invoke-VcPhpUnitSingle') -and ($sec56 -match 'Invoke-VcIntegrationParallel')
+
+        $probe57 = Join-Path $t57Dir 'probe-t57.php'
+        $sec54Path = Join-Path $t57Dir 'sec54.txt'
+        $sec55Path = Join-Path $t57Dir 'sec55.txt'
+        [System.IO.File]::WriteAllText($sec54Path, $sec54, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($sec55Path, $sec55, [System.Text.UTF8Encoding]::new($false))
+
+        [System.IO.File]::WriteAllText($probe57, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$sec54 = (string) file_get_contents($argv[2]);
+$sec55 = (string) file_get_contents($argv[3]);
+
+$testActualFinallyClosure = static function (string $secSrc): bool {
+    if (preg_match('/(\$extractFinallyBlocks\s*=\s*static function.*?return \$blocks;\s*\};)/s', $secSrc, $m) !== 1) {
+        return false;
+    }
+    $fn = eval($m[1] . ' return $extractFinallyBlocks;');
+    if (!is_callable($fn)) {
+        return false;
+    }
+    $synthetic = 'function f() { try {} finally { $s = "$a ->stop( unlink( putenv("; $h = <<<TXT' . "\n" . '->stop( $a unlink( putenv(' . "\n" . 'TXT;' . "\n" . '} }';
+    $blocks = $fn($synthetic);
+    if (!is_array($blocks) || count($blocks) !== 1 || !isset($blocks[0]['code'])) {
+        return false;
+    }
+    $code = (string) $blocks[0]['code'];
+    return !str_contains($code, '->stop(') && !str_contains($code, 'unlink(') && !str_contains($code, 'putenv(');
+};
+
+$t54ActualFinOk = $testActualFinallyClosure($sec54);
+$t55ActualFinOk = $testActualFinallyClosure($sec55);
+
+// Q13-04: AttachmentAndSettingsSecurityRegressionTest all-denied foreign-only Pdf\MassService boundary check
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$q1304Ok = str_contains($attSrc, '[$foreignAccount->getId()]') && str_contains($attSrc, 'foreign-only');
+
+// Q13-05: CascadeDeleteRegressionTest uses 'cascadeRemoval' string literal (no RelationParam::CASCADE_REMOVAL constant)
+$casSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/CascadeDeleteRegressionTest.php');
+$q1305Ok = str_contains($casSrc, "'cascadeRemoval' => true") && !str_contains($casSrc, 'RelationParam::CASCADE_REMOVAL');
+
+echo json_encode([
+    't54Fin' => $t54ActualFinOk,
+    't55Fin' => $t55ActualFinOk,
+    'q1304' => $q1304Ok,
+    'q1305' => $q1305Ok,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNat57 = $PSNativeCommandUseErrorActionPreference
+        $exit57p = -1; $raw57p = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw57p = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe57 $repoRoot $sec54Path $sec55Path 2>&1) -join "`n").Trim()
+            $exit57p = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNat57 }
+        $obj57 = if ($exit57p -eq 0 -and $raw57p.Contains('{')) { $raw57p.Substring($raw57p.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        # Q13-03: check-env.php runtime negative checks for curl_setopt, curl_getinfo, curl_reset
+        $checkEnvPhp57 = Join-Path $PSScriptRoot 'check-env.php'
+        $runCurlDisabled57 = {
+            param([string]$FnName)
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            $ec = -1; $ro = ''
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $ro = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d "disable_functions=$FnName" $checkEnvPhp57 --json --repo-root=$repoRoot 2>&1) -join "`n").Trim()
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $p = if ($ro.Contains('{')) { try { $ro.Substring($ro.IndexOf('{')) | ConvertFrom-Json } catch { $null } } else { $null }
+            return ($ec -ne 0) -and ($null -ne $p) -and ($p.ok -eq $false) -and (@($p.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match [regex]::Escape($FnName) }).Count -ge 1)
+        }
+        $ceCurlSetoptFail57 = & $runCurlDisabled57 'curl_setopt'
+        $ceCurlGetinfoFail57 = & $runCurlDisabled57 'curl_getinfo'
+        $ceCurlResetFail57 = & $runCurlDisabled57 'curl_reset'
+        $q1303RtOk = $ceCurlSetoptFail57 -and $ceCurlGetinfoFail57 -and $ceCurlResetFail57
+
+        # Q13-06: Zero UTF-8 BOM across all QA PowerShell & PHP scripts and QaRegression tests
+        $bomCount57 = 0
+        $bomTargets57 = @(Get-ChildItem -LiteralPath $PSScriptRoot -Include '*.ps1','*.php' -Recurse -File) + @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression') -Filter '*.php' -File)
+        foreach ($bt57 in $bomTargets57) {
+            $b57 = [System.IO.File]::ReadAllBytes($bt57.FullName)
+            if ($b57.Length -ge 3 -and $b57[0] -eq 0xEF -and $b57[1] -eq 0xBB -and $b57[2] -eq 0xBF) { $bomCount57++ }
+        }
+        $q1306BomOk = ($bomCount57 -eq 0)
+
+        $qaDoc57 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc57 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $winSec54m57 = [regex]::Match($winDoc57, '(?s)### 5\.4\b.*$')
+        $winSec54t57 = if ($winSec54m57.Success) { $winSec54m57.Value } else { '' }
+        $docs57Ok = ($qaDoc57 -match '57\s*项\s*`?T1\.\.T57`?') `
+            -and ($qaDoc57 -match 'curl_setopt') -and ($qaDoc57 -match 'curl_getinfo') `
+            -and ($winSec54t57 -match 'curl_setopt') -and ($winSec54t57 -match 'curl_getinfo')
+
+        $phpOk57 = ($exit57p -eq 0) -and ($null -ne $obj57) -and [bool]$obj57.t54Fin -and [bool]$obj57.t55Fin -and [bool]$obj57.q1304 -and [bool]$obj57.q1305
+        $ok57 = $q1301Ok -and $t56NoSelfMatch57 -and $phpOk57 -and $q1303RtOk -and $q1306BomOk -and $docs57Ok
+        Add-HarnessTestResult `
+            -Id 'T57-AUDIT-1318' `
+            -Name 'AUDIT-1318 Q13-01..Q13-06: Per-run sys_temp_dir across all QA entrypoints, zero self-match T56 + live T54/T55 closure check, full curl_* check-env gates, foreign-only MassService boundary, RelationParam::CASCADE_REMOVAL compat & zero BOM' `
+            -Passed $ok57 `
+            -Detail "exit=$exit57p, q1301=$q1301Ok(srv=$srvTmpArgsOk57,wired=$srvCallersWired57), q1302(t56=$t56NoSelfMatch57,t54F=$($null -ne $obj57 -and $obj57.t54Fin),t55F=$($null -ne $obj57 -and $obj57.t55Fin)), q1303(setopt=$ceCurlSetoptFail57,getinfo=$ceCurlGetinfoFail57,reset=$ceCurlResetFail57), q1304=$($null -ne $obj57 -and $obj57.q1304), q1305=$($null -ne $obj57 -and $obj57.q1305), q1306Bom0=$q1306BomOk(bom=$bomCount57), docs57=$docs57Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t57Dir) { Remove-QaDirectorySafe -Path $t57Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T57-AUDIT-1318' -Name 'AUDIT-1318 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

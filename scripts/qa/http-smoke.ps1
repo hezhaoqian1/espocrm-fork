@@ -942,7 +942,9 @@ try {
         }
 
         $publicDir = Join-Path $smokeDir 'public'
-        $phpServerArgs = @(Get-QaPhpServerArgs -HttpPort $HttpPort -PublicDir $publicDir -RouterPhp $routerPhp)
+        $phpSrvTmpDir = Join-Path $runLogDir 'php-srv-tmp'
+        New-Item -ItemType Directory -Path $phpSrvTmpDir -Force | Out-Null
+        $phpServerArgs = @(Get-QaPhpServerArgs -HttpPort $HttpPort -PublicDir $publicDir -RouterPhp $routerPhp -TempDir $phpSrvTmpDir)
         $phpServerProc = Start-Process `
             -FilePath $toolchain.PhpBin `
             -ArgumentList (Format-QaProcessArgumentList -Arguments $phpServerArgs) `
@@ -2267,6 +2269,10 @@ finally {
         elseif (Test-Path -LiteralPath $smokeDir) {
             Write-QaSmokeLog "Preserved failed smoke directory for inspection: $smokeDir" 'Yellow'
         }
+    }
+
+    if ($isSelfHosted -and (Get-Variable -Name 'phpSrvTmpDir' -ErrorAction SilentlyContinue) -and -not [string]::IsNullOrWhiteSpace($phpSrvTmpDir) -and (Test-Path -LiteralPath $phpSrvTmpDir)) {
+        try { Remove-QaDirectorySafe -Path $phpSrvTmpDir } catch { }
     }
 
     # 5. Always restore process environment variables.

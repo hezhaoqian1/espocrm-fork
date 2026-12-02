@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.3
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [ValidateSet('all', 'qa-regression', 'unit', 'integration', 'fast', 'slow')]
@@ -638,7 +638,10 @@ try {
         }
 
         try {
-            $phpServerArgs = @(Get-QaPhpServerArgs -HttpPort $HttpPort -PublicDir $publicDir -RouterPhp $routerPhp)
+            $phpSrvTmpDir = Join-Path $runDir 'php-srv-tmp'
+            New-Item -ItemType Directory -Path $phpSrvTmpDir -Force | Out-Null
+            $null = $usedWorkerTempDirs.Add($phpSrvTmpDir)
+            $phpServerArgs = @(Get-QaPhpServerArgs -HttpPort $HttpPort -PublicDir $publicDir -RouterPhp $routerPhp -TempDir $phpSrvTmpDir)
             $phpServerProc = Start-Process `
                 -FilePath $toolchain.PhpBin `
                 -ArgumentList (Format-QaProcessArgumentList -Arguments $phpServerArgs) `

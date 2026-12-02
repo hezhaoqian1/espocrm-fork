@@ -459,6 +459,9 @@ $headBackupDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion.qa-head-backup-
 
 $envKeysToSave = @(
     'PATH',
+    'TEMP',
+    'TMP',
+    'TMPDIR',
     'ESPO_QA_OVERRIDE_APP_DIR',
     'ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR',
     'TEST_INSTALL_PATH',
@@ -527,6 +530,8 @@ function Invoke-ReproPhpUnit {
         Remove-QaDirectorySafe -Path $buildTestDir
     }
 
+    $reproTmpDir = Join-Path $runDir "php-tmp-$safeLabel"
+
     $phpunitArgs = [System.Collections.Generic.List[string]]::new()
     $phpunitArgs.Add('-d')
     $phpunitArgs.Add('memory_limit=1024M')
@@ -534,6 +539,8 @@ function Invoke-ReproPhpUnit {
     $phpunitArgs.Add('opcache.enable_cli=0')
     $phpunitArgs.Add('-d')
     $phpunitArgs.Add('opcache.restrict_api=')
+    $phpunitArgs.Add('-d')
+    $phpunitArgs.Add("sys_temp_dir=$reproTmpDir")
     if (-not [string]::IsNullOrWhiteSpace($OverrideAppDir)) {
         $phpunitArgs.Add('-d')
         $phpunitArgs.Add("auto_prepend_file=$reproBootstrapPath")
@@ -563,8 +570,15 @@ function Invoke-ReproPhpUnit {
     $prevOverrideInteg = [Environment]::GetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', 'Process')
     $prevTestInstall = [Environment]::GetEnvironmentVariable('TEST_INSTALL_PATH', 'Process')
     $prevTestConfig = [Environment]::GetEnvironmentVariable('TEST_CONFIG_PATH', 'Process')
+    $prevTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+    $prevTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+    $prevTmpDir = [Environment]::GetEnvironmentVariable('TMPDIR', 'Process')
     Push-Location -LiteralPath $repoRoot
     try {
+        New-Item -ItemType Directory -Path $reproTmpDir -Force | Out-Null
+        $env:TEMP = $reproTmpDir
+        $env:TMP = $reproTmpDir
+        $env:TMPDIR = $reproTmpDir
         $env:TEST_INSTALL_PATH = $buildTestRel
         $env:TEST_CONFIG_PATH = $runConfigPath
         $PSNativeCommandUseErrorActionPreference = $false
@@ -583,8 +597,14 @@ function Invoke-ReproPhpUnit {
         [Environment]::SetEnvironmentVariable('ESPO_QA_OVERRIDE_INTEGRATION_TESTS_DIR', $prevOverrideInteg, 'Process')
         [Environment]::SetEnvironmentVariable('TEST_INSTALL_PATH', $prevTestInstall, 'Process')
         [Environment]::SetEnvironmentVariable('TEST_CONFIG_PATH', $prevTestConfig, 'Process')
+        [Environment]::SetEnvironmentVariable('TEMP', $prevTemp, 'Process')
+        [Environment]::SetEnvironmentVariable('TMP', $prevTmp, 'Process')
+        [Environment]::SetEnvironmentVariable('TMPDIR', $prevTmpDir, 'Process')
         Pop-Location
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
+        if (Test-Path -LiteralPath $reproTmpDir) {
+            try { Remove-QaDirectorySafe -Path $reproTmpDir } catch { }
+        }
     }
 
     $outText = (@($rawOut) | Out-String)

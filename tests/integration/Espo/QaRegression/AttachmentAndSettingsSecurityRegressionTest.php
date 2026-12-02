@@ -2478,6 +2478,52 @@ PHP;
             $this->assertStringContainsString('TOP_SECRET_DESC', $hdrAdminHtml, 'HtmlComposer::composeHeaderFooter() admin control must render description.');
             $this->authenticate('pdf-baseline-reader');
 
+            // Boundary control: foreign-only all-denied Pdf\MassService::generate() MUST leak zero PDFs
+            // (on 10.1.4 Dompdf Zipper closes 0-entry archive without writing disk file -> ZipContents RuntimeException
+            // with 0 persisted Attachment; on hardened builds with valid empty PK\x05\x06 ZIP, assert numFiles === 0).
+            $attCountBeforeForeignOnly = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count();
+            $foreignOnlyAttId = null;
+            $foreignOnlyZipErr = null;
+            try {
+                $foreignOnlyAttId = $pdfMassService->generate(
+                    Account::ENTITY_TYPE,
+                    [$foreignAccount->getId()],
+                    $activeTemplate->getId(),
+                    true,
+                );
+                $createdAttachmentIds[] = $foreignOnlyAttId;
+            } catch (RuntimeException $e) {
+                $foreignOnlyZipErr = $e;
+            }
+            if ($foreignOnlyAttId !== null) {
+                $foreignOnlyAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($foreignOnlyAttId);
+                $this->assertNotNull($foreignOnlyAtt);
+                $this->assertSame('application/zip', $foreignOnlyAtt->getType());
+                $tmpZipEmpty = $tmpDir . DIRECTORY_SEPARATOR . 'qa-masspdf-empty-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
+                file_put_contents($tmpZipEmpty, $fileStorageManager->getContents($foreignOnlyAtt));
+                try {
+                    $zipEmpty = new \ZipArchive();
+                    $this->assertTrue($zipEmpty->open($tmpZipEmpty) === true);
+                    $this->assertSame(0, $zipEmpty->numFiles, 'Foreign-only Pdf\\MassService with ACL must produce 0 PDFs.');
+                    $zipEmpty->close();
+                } finally {
+                    if (is_file($tmpZipEmpty)) {
+                        @unlink($tmpZipEmpty);
+                    }
+                }
+            } else {
+                $this->assertInstanceOf(
+                    RuntimeException::class,
+                    $foreignOnlyZipErr,
+                    'Foreign-only Pdf\\MassService must either return a 0-entry ZIP or fail before persisting any attachment.'
+                );
+                $this->assertSame(
+                    $attCountBeforeForeignOnly,
+                    $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count(),
+                    'Failed foreign-only Pdf\\MassService must not persist any Attachment row.'
+                );
+            }
+
             // Pdf\MassService negative controls: NotFound template, massPrintPdfMaxCount exceeded (Error).
             $massNotFound = null;
             try {

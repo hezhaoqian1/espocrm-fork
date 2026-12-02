@@ -216,7 +216,7 @@ class CascadeDeleteRegressionTest extends BaseTestCase
         $metadata->set('entityDefs', Account::ENTITY_TYPE, [
             'links' => [
                 'opportunities' => [
-                    RelationParam::CASCADE_REMOVAL => true,
+                    'cascadeRemoval' => true,
                 ],
             ],
         ]);
@@ -224,7 +224,7 @@ class CascadeDeleteRegressionTest extends BaseTestCase
         $metadata->set('entityDefs', Opportunity::ENTITY_TYPE, [
             'links' => [
                 'tasks' => [
-                    RelationParam::CASCADE_REMOVAL => true,
+                    'cascadeRemoval' => true,
                 ],
             ],
         ]);
@@ -520,14 +520,14 @@ class CascadeDeleteRegressionTest extends BaseTestCase
         $metadata->set('entityDefs', Account::ENTITY_TYPE, [
             'links' => [
                 'opportunities' => [
-                    RelationParam::CASCADE_REMOVAL => true,
+                    'cascadeRemoval' => true,
                 ],
             ],
         ]);
         $metadata->set('entityDefs', Opportunity::ENTITY_TYPE, [
             'links' => [
                 'tasks' => [
-                    RelationParam::CASCADE_REMOVAL => true,
+                    'cascadeRemoval' => true,
                 ],
             ],
         ]);

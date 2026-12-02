@@ -161,6 +161,9 @@ $packageDir = Join-Path $repoRoot "build\EspoCRM-$espoVersion"
 $reproInstallDir = Join-Path $repoRoot "build\repro-live-$DbPort-p$PID"
 
 $envKeysToSave = @(
+    'TEMP',
+    'TMP',
+    'TMPDIR',
     'ESPO_QA_DB_PASSWORD',
     'ESPO_QA_ADMIN_PASSWORD',
     'MYSQL_PWD'
@@ -173,6 +176,7 @@ foreach ($k in $envKeysToSave) {
 $mariaDbHandle = $null
 $dbReady = $false
 $runId = "$(Get-Date -Format 'yyyyMMdd-HHmmss')-p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
+$livePhpTmpDir = Join-Path $defaults.RunsRoot "php-tmp-live-$runId"
 $exitCode = 1
 $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 
@@ -536,6 +540,10 @@ try {
     }
 
     # 4. Run verify-live-bugs.php against real MariaDB & isolated build/repro-live
+    New-Item -ItemType Directory -Path $livePhpTmpDir -Force | Out-Null
+    $env:TEMP = $livePhpTmpDir
+    $env:TMP = $livePhpTmpDir
+    $env:TMPDIR = $livePhpTmpDir
     $env:ESPO_QA_DB_PASSWORD = $DbPassword
     $env:ESPO_QA_ADMIN_PASSWORD = 'QaRepro123!'
 
@@ -546,6 +554,8 @@ try {
     $phpArgs.Add('opcache.enable_cli=0')
     $phpArgs.Add('-d')
     $phpArgs.Add('opcache.restrict_api=')
+    $phpArgs.Add('-d')
+    $phpArgs.Add("sys_temp_dir=$livePhpTmpDir")
     $phpArgs.Add($verifyScript)
     $phpArgs.Add("--target-dir=$reproInstallDir")
     $phpArgs.Add("--db-host=$DbHost")
@@ -792,6 +802,10 @@ finally {
         catch {
             Write-Host "[WARN] Failed to remove '$reproInstallDir': $($_.Exception.Message)" -ForegroundColor Yellow
         }
+    }
+
+    if (Test-Path -LiteralPath $livePhpTmpDir) {
+        try { Remove-QaDirectorySafe -Path $livePhpTmpDir } catch { }
     }
 
     foreach ($k in $envKeysToSave) {

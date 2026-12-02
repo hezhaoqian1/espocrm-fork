@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.3
+#Requires -Version 7.3
 [CmdletBinding()]
 param(
     [string]$BaseRef = 'HEAD~1',
@@ -2188,23 +2188,38 @@ function Invoke-VcLiveBugReproOnPackage {
         "p$PID-$([Guid]::NewGuid().ToString('N').Substring(0, 6))"
     }
     $installDir = Join-Path $repoRoot "build\repro-vc-$RefLabel-$effectiveRunTag"
+    $liveTmpBase = if ((Get-Variable -Name 'runDir' -ErrorAction SilentlyContinue) -and -not [string]::IsNullOrWhiteSpace($runDir)) {
+        $runDir
+    }
+    else {
+        Join-Path $repoRoot 'build'
+    }
+    $liveTmpDir = Join-Path $liveTmpBase "php-tmp-live-$RefLabel-$effectiveRunTag"
     $savedDbPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
     $savedAdmPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
+    $savedTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+    $savedTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+    $savedTmpDir = [Environment]::GetEnvironmentVariable('TMPDIR', 'Process')
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     $rawLines = @()
     try {
+        New-Item -ItemType Directory -Path $liveTmpDir -Force | Out-Null
         Reset-QaDatabase -Toolchain $ToolchainObj -DatabaseName $ReproDbName -DbHost $DbHost -DbPort $DbPort -DbUser $DbUser -DbPassword $DbPassword
         if (Test-Path -LiteralPath $installDir) {
             Remove-QaDirectorySafe -Path $installDir
         }
         Invoke-QaRobocopy -SourceDir $PackageDirPath -DestinationDir $installDir -Mirror
 
+        $env:TEMP = $liveTmpDir
+        $env:TMP = $liveTmpDir
+        $env:TMPDIR = $liveTmpDir
         $env:ESPO_QA_DB_PASSWORD = $DbPassword
         $env:ESPO_QA_ADMIN_PASSWORD = 'QaRepro123!'
         $phpArgs = @(
             '-d', 'memory_limit=1024M',
             '-d', 'opcache.enable_cli=0',
             '-d', 'opcache.restrict_api=',
+            '-d', "sys_temp_dir=$liveTmpDir",
             $VerifyLiveScript,
             "--target-dir=$installDir",
             "--db-host=$DbHost",
@@ -2240,6 +2255,12 @@ function Invoke-VcLiveBugReproOnPackage {
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
         if ($null -eq $savedDbPwd) { Remove-Item Env:ESPO_QA_DB_PASSWORD -ErrorAction SilentlyContinue } else { $env:ESPO_QA_DB_PASSWORD = $savedDbPwd }
         if ($null -eq $savedAdmPwd) { Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue } else { $env:ESPO_QA_ADMIN_PASSWORD = $savedAdmPwd }
+        [Environment]::SetEnvironmentVariable('TEMP', $savedTemp, 'Process')
+        [Environment]::SetEnvironmentVariable('TMP', $savedTmp, 'Process')
+        [Environment]::SetEnvironmentVariable('TMPDIR', $savedTmpDir, 'Process')
+        if (Test-Path -LiteralPath $liveTmpDir) {
+            try { Remove-QaDirectorySafe -Path $liveTmpDir } catch { }
+        }
         if (-not [string]::IsNullOrWhiteSpace($LogSnapshotDir)) {
             try {
                 $srcLogDir = Join-Path $installDir 'data\logs'
