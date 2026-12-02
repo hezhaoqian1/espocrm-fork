@@ -68,7 +68,13 @@ class RecordTree extends Record
         }
 
         if ($maxDepth !== null) {
-            $maxDepth = (int) $maxDepth;
+            $parsedMaxDepth = filter_var($maxDepth, FILTER_VALIDATE_INT);
+
+            if ($parsedMaxDepth === false || $parsedMaxDepth < 1) {
+                throw new BadRequest("Bad maxDepth.");
+            }
+
+            $maxDepth = $parsedMaxDepth;
         }
 
         $params = new ReadTreeParams(
@@ -80,6 +86,8 @@ class RecordTree extends Record
         );
 
         $service = $this->getRecordTreeService();
+
+        $categoryData = $service->getCategoryData($parentId);
 
         $collection = $service->getTree($params);
 
@@ -96,7 +104,7 @@ class RecordTree extends Record
         return (object) [
             'list' => $collection->getValueMapList(),
             'path' => $service->getTreeItemPath($parentId),
-            'data' => $service->getCategoryData($parentId),
+            'data' => $categoryData,
             'openPath' => $openPath,
         ];
     }

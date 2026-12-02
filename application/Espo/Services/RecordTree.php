@@ -91,26 +91,46 @@ class RecordTree extends Record
             throw new Forbidden();
         }
 
+        $this->checkParentReadAccess($params->parentId);
+
         $path = $params->currentId ? $this->getTreeItemPath($params->currentId) : null;
 
         return $this->getTreeInternal($params->parentId, $params, $path);
     }
 
     /**
-     * @param string[] $path
+     * @param ?string[] $path
+     * @param array<string, true> $visited
      * @return ?Collection<Entity>
      * @throws BadRequest
      * @throws Forbidden
      */
-    private function getTreeInternal(?string $parentId, ReadTreeParams $params, ?array $path, int $level = 0): ?Collection
-    {
-        $maxDepth = $params->maxDepth ?? self::MAX_DEPTH;
+    private function getTreeInternal(
+        ?string $parentId,
+        ReadTreeParams $params,
+        ?array $path,
+        int $level = 0,
+        array $visited = [],
+    ): ?Collection {
+        $maxDepth = max(0, $params->maxDepth ?? self::MAX_DEPTH);
 
-        if ($level === $maxDepth) {
-            if ($path === null || !in_array($parentId, $path)) {
+        if ($level >= $maxDepth) {
+            if ($path === null || !in_array($parentId, $path, true)) {
                 return null;
             }
         }
+
+        if ($parentId !== null) {
+            if (isset($visited[$parentId])) {
+                return null;
+            }
+
+            $visited[$parentId] = true;
+        }
+
+        $isParentForbidden = $this->isParentFieldForbidden();
+        $isNameForbidden = $this->isNameFieldForbidden();
+        $isOrderForbidden = $this->isFieldOrAttributeForbidden('order', 'order');
 
         $searchParams = SearchParams::create();
 
@@ -122,16 +142,23 @@ class RecordTree extends Record
             ->from($this->entityType)
             ->withStrictAccessControl()
             ->withSearchParams($searchParams)
-            ->buildQueryBuilder()
-            ->where(['parentId' => $parentId]);
+            ->buildQueryBuilder();
+
+        if (!$isParentForbidden) {
+            $selectBuilder->where(['parentId' => $parentId]);
+        }
 
         $selectBuilder->order([]);
 
-        if ($this->hasOrder()) {
+        if ($this->hasOrder() && !$isOrderForbidden) {
             $selectBuilder->order('order', Order::ASC);
         }
 
-        $selectBuilder->order(Field::NAME, Order::ASC);
+        if (!$isNameForbidden) {
+            $selectBuilder->order(Field::NAME, Order::ASC);
+        } else {
+            $selectBuilder->order(Attribute::ID, Order::ASC);
+        }
 
         $filterItems = false;
 
@@ -155,7 +182,15 @@ class RecordTree extends Record
         }
 
         foreach ($collection as $entity) {
-            $childList = $this->getTreeInternal($entity->getId(), $params, $path, $level + 1);
+            $childList = $isParentForbidden
+                ? null
+                : $this->getTreeInternal($entity->getId(), $params, $path, $level + 1, $visited);
+
+            $this->prepareEntityForOutput($entity);
+
+            if ($isNameForbidden) {
+                $entity->clear('parentName');
+            }
 
             $entity->set('childList', $childList?->getValueMapList());
         }
@@ -265,11 +300,35 @@ class RecordTree extends Record
             throw new Forbidden();
         }
 
+        $isParentForbidden = $this->isParentFieldForbidden();
+        $isNameForbidden = $this->isNameFieldForbidden();
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($this->entityType);
+
+        $upperId = null;
+        $upperName = null;
+
+        if (!$isParentForbidden) {
+            $rawUpperId = $category->get('parentId');
+
+            if (is_string($rawUpperId) && $rawUpperId !== '') {
+                $upper = $this->entityManager->getEntityById($this->entityType, $rawUpperId);
+
+                if ($upper && $this->acl->check($upper, AclTable::ACTION_READ)) {
+                    $upperId = $rawUpperId;
+                    $upperName = ($isNameForbidden || in_array('parentName', $forbiddenAttributeList, true))
+                        ? null
+                        : $category->get('parentName');
+                }
+            }
+        }
+
+        $name = $isNameForbidden ? null : $category->get(Field::NAME);
+
         return (object) [
-            'upperId' => $category->get('parentId'),
-            'upperName' => $category->get('parentName'),
+            'upperId' => $upperId,
+            'upperName' => $upperName,
             'id' => $id,
-            'name' => $category->get(Field::NAME),
+            'name' => $name,
         ];
     }
 
@@ -283,25 +342,72 @@ class RecordTree extends Record
             throw new Forbidden();
         }
 
-        $arr = [];
+        $isParentForbidden = $this->isParentFieldForbidden();
 
-        while (1) {
-            if (empty($parentId)) {
+        $arr = [];
+        $visited = [];
+
+        while ($parentId !== null && $parentId !== '') {
+            if (isset($visited[$parentId])) {
                 break;
             }
 
+            $visited[$parentId] = true;
+
             $parent = $this->entityManager->getEntityById($this->entityType, $parentId);
 
-            if ($parent) {
-                $parentId = $parent->get('parentId');
-
-                array_unshift($arr, $parent->getId());
-            } else {
-                $parentId = null;
+            if (!$parent || !$this->acl->check($parent, AclTable::ACTION_READ)) {
+                break;
             }
+
+            array_unshift($arr, $parent->getId());
+
+            if ($isParentForbidden) {
+                break;
+            }
+
+            $nextParentId = $parent->get('parentId');
+            $parentId = is_string($nextParentId) ? $nextParentId : null;
         }
 
         return $arr;
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function checkParentReadAccess(?string $parentId): void
+    {
+        if ($parentId === null || $parentId === '') {
+            return;
+        }
+
+        if ($this->isParentFieldForbidden()) {
+            throw new Forbidden("No read access to 'parent' field.");
+        }
+
+        $parent = $this->entityManager->getEntityById($this->entityType, $parentId);
+
+        if ($parent && !$this->acl->check($parent, Table::ACTION_READ)) {
+            throw new Forbidden();
+        }
+    }
+
+    private function isParentFieldForbidden(): bool
+    {
+        return $this->isFieldOrAttributeForbidden('parent', 'parentId');
+    }
+
+    private function isNameFieldForbidden(): bool
+    {
+        return $this->isFieldOrAttributeForbidden(Field::NAME, Field::NAME);
+    }
+
+    private function isFieldOrAttributeForbidden(string $field, string $attribute): bool
+    {
+        return
+            in_array($field, $this->acl->getScopeForbiddenFieldList($this->entityType), true) ||
+            in_array($attribute, $this->acl->getScopeForbiddenAttributeList($this->entityType), true);
     }
 
     private function getSeed(): Entity
@@ -435,6 +541,12 @@ class RecordTree extends Record
         if (!$this->acl->check($this->entityType, Table::ACTION_READ)) {
             throw new Forbidden();
         }
+
+        if ($this->isParentFieldForbidden()) {
+            throw new Forbidden("No read access to 'parent' field.");
+        }
+
+        $this->checkParentReadAccess($parentId);
 
         $query = $this->createUserSelectBuilder()
             ->from($this->entityType)
