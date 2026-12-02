@@ -48,6 +48,8 @@ use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\Preferences;
 use Espo\Entities\Role;
 use Espo\Modules\Crm\Entities\Meeting;
+use InvalidArgumentException;
+use RuntimeException;
 use tests\integration\Core\BaseTestCase;
 
 class TimezoneDateFilterRegressionTest extends BaseTestCase
@@ -1053,13 +1055,56 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             $this->assertNotNull($reloadedTokyo);
             $this->assertSame('2026-01-14 15:00:00', $reloadedTokyo->get(Meeting::FIELD_DATE_START));
             $this->assertSame('2026-01-15 15:00:00', $reloadedTokyo->get(Meeting::FIELD_DATE_END));
+
+            // 2b. Multi-day all-day Meeting (3 days: 2026-01-15..2026-01-17 under Asia/Tokyo)
+            $multiDayMeeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
+                Field::NAME => 'QA Multi-Day Tokyo',
+                Meeting::FIELD_IS_ALL_DAY => true,
+                Meeting::FIELD_DATE_START_DATE => '2026-01-15',
+                Meeting::FIELD_DATE_END_DATE => '2026-01-17',
+            ]);
+            $reloadedMulti = $this->getEntityManager()->getRDBRepositoryByClass(Meeting::class)->getById($multiDayMeeting->getId());
+            $this->assertNotNull($reloadedMulti);
+            $this->assertSame('2026-01-14 15:00:00', $reloadedMulti->get(Meeting::FIELD_DATE_START));
+            $this->assertSame('2026-01-17 15:00:00', $reloadedMulti->get(Meeting::FIELD_DATE_END));
+
+            // 2c. Event::beforeSave(): isAllDay = false clears dateStartDate/dateEndDate; status = Held clears reminders
+            $reloadedMulti->set([
+                Meeting::FIELD_IS_ALL_DAY => false,
+                Meeting::FIELD_DATE_START => '2026-01-15 10:00:00',
+                Meeting::FIELD_DATE_END => '2026-01-15 11:00:00',
+                'reminders' => [(object) ['type' => 'Popup', 'seconds' => 300]],
+            ]);
+            $this->getEntityManager()->saveEntity($reloadedMulti);
+            $afterTimed = $this->getEntityManager()->getRDBRepositoryByClass(Meeting::class)->getById($multiDayMeeting->getId());
+            $this->assertNotNull($afterTimed);
+            $this->assertNull($afterTimed->get(Meeting::FIELD_DATE_START_DATE));
+            $this->assertNull($afterTimed->get(Meeting::FIELD_DATE_END_DATE));
+
+            $afterTimed->set(Meeting::FIELD_STATUS, Meeting::STATUS_HELD);
+            $this->getEntityManager()->saveEntity($afterTimed);
+            $this->assertSame([], $afterTimed->get('reminders'));
+
+            // 2d. Invalid dateEndDate string -> RuntimeException from Event::beforeSave()
+            $badEventEx = null;
+            try {
+                $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
+                    Field::NAME => 'QA Invalid Date Meeting',
+                    Meeting::FIELD_IS_ALL_DAY => true,
+                    Meeting::FIELD_DATE_START_DATE => '2026-01-15',
+                    Meeting::FIELD_DATE_END_DATE => 'not-a-date',
+                ]);
+            } catch (RuntimeException $e) {
+                $badEventEx = $e;
+            }
+            $this->assertInstanceOf(RuntimeException::class, $badEventEx, 'Malformed dateEndDate must throw RuntimeException.');
         } finally {
             $this->setConfigParams(['timeZone' => $originalTz]);
             $this->getConfig()->update();
             $this->authenticate(null);
         }
 
-        // 3. Core\Field\DateTime & DateTimeOptional non-ambiguous + 1st DST fall-back hour baselines
+        // 3. Core\Field\DateTime & DateTimeOptional non-ambiguous + 1st DST fall-back hour + invalid string baselines
         $nyTz = new DateTimeZone('America/New_York');
         $tokyoTz = new DateTimeZone('Asia/Tokyo');
 
@@ -1083,6 +1128,23 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
         $firstFallDto = DateTimeOptional::fromString('2026-11-01 05:45:00')->withTimezone($nyTz);
         $this->assertSame('2026-11-01 05:45:00', $firstFallDto->toString());
         $this->assertSame('2026-11-01 05:55:00', $firstFallDto->add(new DateInterval('PT10M'))->toString());
+
+        // Invalid value-object inputs -> InvalidArgumentException
+        $badDtEx = null;
+        try {
+            DateTimeField::fromString('invalid-datetime');
+        } catch (InvalidArgumentException $e) {
+            $badDtEx = $e;
+        }
+        $this->assertInstanceOf(InvalidArgumentException::class, $badDtEx);
+
+        $badDtoEx = null;
+        try {
+            DateTimeOptional::fromString('not-a-date-or-datetime');
+        } catch (InvalidArgumentException $e) {
+            $badDtoEx = $e;
+        }
+        $this->assertInstanceOf(InvalidArgumentException::class, $badDtoEx);
     }
 
     /**

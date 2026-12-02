@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -10384,10 +10384,14 @@ try {
     $ready = false;
     $lastStartErr = '';
     for ($attempt = 1; $attempt <= 3; $attempt++) {
+        $attemptErr = '';
+        $probeToken = bin2hex(random_bytes(8));
         $port = $reservePort();
         $blockedPort = $reservePort();
-        if ($blockedPort === $port) {
+        $guardTries = 0;
+        while ($blockedPort === $port && $guardTries < 5) {
             $blockedPort = $reservePort();
+            $guardTries++;
         }
 
         if ($routerFile !== null && is_file($routerFile)) {
@@ -10397,6 +10401,12 @@ try {
         file_put_contents($routerFile, <<<PHP
 <?php
 \$path = parse_url(\$_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if (\$path === '/__qa_health') {
+    http_response_code(200);
+    header('Content-Type: text/plain');
+    echo 'QA_HEALTH_{$probeToken}';
+    return true;
+}
 if (\$path === '/ok') {
     http_response_code(200);
     header('Content-Type: text/plain');
@@ -10442,7 +10452,7 @@ PHP);
         $deadline = microtime(true) + 5.0;
         while (microtime(true) < $deadline) {
             if (!$server->isRunning()) {
-                $lastStartErr = sprintf(
+                $attemptErr = sprintf(
                     'attempt %d exited early on 127.0.0.1:%d (code=%s, stderr=%s, stdout=%s)',
                     $attempt,
                     $port,
@@ -10454,9 +10464,14 @@ PHP);
             }
             $probeSock = @fsockopen('127.0.0.1', $port, $eNo, $eStr, 0.2);
             if (is_resource($probeSock)) {
+                stream_set_timeout($probeSock, 0, 300_000);
+                @fwrite($probeSock, "GET /__qa_health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+                $probeResp = (string) @stream_get_contents($probeSock);
                 fclose($probeSock);
-                $ready = true;
-                break;
+                if (str_contains($probeResp, "QA_HEALTH_{$probeToken}") && $server->isRunning()) {
+                    $ready = true;
+                    break;
+                }
             }
             usleep(50_000);
         }
@@ -10464,9 +10479,9 @@ PHP);
         if ($ready) {
             break;
         }
-        if ($lastStartErr === '') {
-            $lastStartErr = "attempt {$attempt} timed out waiting for 127.0.0.1:{$port}";
-        }
+        $lastStartErr = $attemptErr !== ''
+            ? $attemptErr
+            : "attempt {$attempt} timed out waiting for verified /__qa_health on 127.0.0.1:{$port}";
         $server->stop(1);
     }
     if (!$ready) {
@@ -10557,8 +10572,10 @@ PHP);
     if ($routerFile !== null && is_file($routerFile)) {
         @unlink($routerFile);
     }
-    putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");
-    putenv($prevNoProxyLower === false ? 'no_proxy' : "no_proxy={$prevNoProxyLower}");
+    if (function_exists('putenv')) {
+        putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");
+        putenv($prevNoProxyLower === false ? 'no_proxy' : "no_proxy={$prevNoProxyLower}");
+    }
 }
 
 $attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
@@ -10619,9 +10636,7 @@ $extractFnTokens = static function (string $src, string $fnName): string {
 
 $httpFn = $extractFnTokens($attSrc, 'testHttpClientRealSendEnforcesInternalHostRestrictionCurlResolveAndNoRedirects');
 $qa0802StructOk = ($httpFn !== '')
-    && !str_contains($httpFn, 'ReflectionMethod')
-    && !str_contains($httpFn, 'MockHandler')
-    && !str_contains($httpFn, 'GuzzleClient')
+    && !preg_match('/(?:GuzzleHttp\\\\Client|GuzzleClient|MockHandler|Reflection(?:Method|Function|Object|Class))/', $httpFn)
     && str_contains($httpFn, 'TooManyRedirectsException')
     && str_contains($httpFn, 'ConnectErrorReason::Timeout')
     && str_contains($httpFn, 'NotAllowedInternalHost')
@@ -10821,26 +10836,39 @@ $extractFnTokens = static function (string $src, string $fnName): string {
     return '';
 };
 
-$extractFinallyBlocks = static function (string $fnSrc): string {
-    if ($fnSrc === '') { return ''; }
+$extractFinallyBlocks = static function (string $fnSrc): array {
+    if ($fnSrc === '') { return []; }
     $tokens = token_get_all('<?php ' . $fnSrc);
     $count = count($tokens);
-    $collected = '';
+    $blocks = [];
     for ($i = 0; $i < $count; $i++) {
         $tok = $tokens[$i];
         if (!is_array($tok) || $tok[0] !== T_FINALLY) { continue; }
-        $depth = 0; $started = false;
+        $depth = 0; $started = false; $rawBlock = ''; $codeOnlyBlock = '';
         for ($j = $i + 1; $j < $count; $j++) {
             $t = $tokens[$j];
             $id = is_array($t) ? $t[0] : null;
             $text = is_array($t) ? $t[1] : $t;
             if ($id === T_COMMENT || $id === T_DOC_COMMENT) { continue; }
-            $collected .= $text;
+            $rawBlock .= $text;
+            $codeOnlyBlock .= ($id === T_CONSTANT_ENCAPSED_STRING) ? "''" : $text;
             if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; $started = true; }
-            elseif ($t === '}') { $depth--; if ($started && $depth === 0) { $collected .= "\n"; $i = $j; break; } }
+            elseif ($t === '}') { $depth--; if ($started && $depth === 0) { $blocks[] = ['raw' => $rawBlock, 'code' => $codeOnlyBlock]; $i = $j; break; } }
         }
     }
-    return $collected;
+    return $blocks;
+};
+
+$anyFinallyHasAll = static function (array $blocks, array $codeNeedles, array $rawNeedles = []): bool {
+    foreach ($blocks as $b) {
+        $ok = true;
+        foreach ($codeNeedles as $n) { if (!str_contains($b['code'], $n)) { $ok = false; break; } }
+        if ($ok) {
+            foreach ($rawNeedles as $n) { if (!str_contains($b['raw'], $n)) { $ok = false; break; } }
+        }
+        if ($ok) { return true; }
+    }
+    return false;
 };
 
 $fnMulti = $extractFnTokens($ormSrc, 'testMultiWordEntityCorrelatedSubqueriesAndFromAliasConsistency');
@@ -10853,9 +10881,9 @@ $finWhere = $extractFinallyBlocks($fnWhere);
 $finCur   = $extractFinallyBlocks($fnCur);
 
 $ormOk = ($fnMulti !== '') && str_contains($fnMulti, 'DocumentFolder::ENTITY_TYPE') && str_contains($fnMulti, 'EmailFilter::ENTITY_TYPE') && str_contains($fnMulti, 'distinct()')
-    && ($fnWhere !== '') && str_contains($fnWhere, 'NO_BACKSLASH_ESCAPES') && str_contains($finWhere, 'SET SESSION sql_mode') && str_contains($fnWhere, 'LIST:') && str_contains($fnWhere, 'withWherePermissionCheck')
+    && ($fnWhere !== '') && str_contains($fnWhere, 'NO_BACKSLASH_ESCAPES') && $anyFinallyHasAll($finWhere, ['->execute('], ['SET SESSION sql_mode']) && str_contains($fnWhere, 'LIST:') && str_contains($fnWhere, 'withWherePermissionCheck')
     && ($fnWeek !== '') && str_contains($fnWeek, 'WEEK_0:') && str_contains($fnWeek, 'WEEK_1:') && str_contains($fnWeek, '2025-12-29')
-    && ($fnCur !== '') && str_contains($fnCur, 'CURRENCY_RATE:') && str_contains($fnCur, 'DatabasePopulator::class') && str_contains($finCur, 'setConfigParams(') && str_contains($finCur, 'DatabasePopulator::class')
+    && ($fnCur !== '') && str_contains($fnCur, 'CURRENCY_RATE:') && str_contains($fnCur, 'DatabasePopulator::class') && $anyFinallyHasAll($finCur, ['setConfigParams(', 'DatabasePopulator::class'])
     && ($fnTeam !== '') && str_contains($fnTeam, 'isUserFromTeams') && str_contains($fnTeam, 'withWherePermissionCheck');
 
 $fnHttp   = $extractFnTokens($attSrc, 'testHttpClientRealSendEnforcesInternalHostRestrictionCurlResolveAndNoRedirects');
@@ -10869,19 +10897,18 @@ $finPdf    = $extractFinallyBlocks($fnPdf);
 $httpRetryOk = ($fnHttp !== '')
     && str_contains($fnHttp, '->isRunning()')
     && str_contains($fnHttp, 'for ($attempt = 1')
-    && str_contains($finHttp, '->stop(')
-    && str_contains($finHttp, 'unlink(')
-    && str_contains($finHttp, 'NO_PROXY');
+    && $anyFinallyHasAll($finHttp, ['->stop(', 'unlink(', 'putenv('], ['NO_PROXY']);
 
 $attOk = $httpRetryOk
     && ($fnSetCur !== '') && str_contains($fnSetCur, "'BTC'") && str_contains($fnSetCur, 'SettingsService::class')
     && str_contains($fnSetCur, 'STATUS_INACTIVE') && str_contains($fnSetCur, 'BadRequest::class') && str_contains($fnSetCur, 'Forbidden::class')
-    && str_contains($finSetCur, 'setConfigParams(') && str_contains($finSetCur, 'DatabasePopulator::class')
-    && ($fnPdf !== '') && str_contains($fnPdf, 'PdfService::class') && str_contains($fnPdf, 'PdfMassService::class') && str_contains($fnPdf, 'HtmlizerFactory::class') && str_contains($fnPdf, 'pdf\\\\generate') && str_contains($finPdf, 'unlink(');
+    && $anyFinallyHasAll($finSetCur, ['setConfigParams(', 'DatabasePopulator::class'])
+    && ($fnPdf !== '') && str_contains($fnPdf, 'PdfService::class') && str_contains($fnPdf, 'PdfMassService::class') && str_contains($fnPdf, 'HtmlizerFactory::class') && str_contains($fnPdf, 'pdf\\\\generate')
+    && $anyFinallyHasAll($finPdf, ['$fileStorageManager->unlink(', '->removeEntity(']);
 
 $fnTzEvt = $extractFnTokens($tzSrc, 'testAllDayEventNonDstTimezoneConversionAndDateTimeValueObjectBaselines');
 $finTzEvt = $extractFinallyBlocks($fnTzEvt);
-$tzOk = ($fnTzEvt !== '') && str_contains($fnTzEvt, 'America/New_York') && str_contains($fnTzEvt, 'Asia/Tokyo') && str_contains($fnTzEvt, 'DateTimeOptional::fromDateTime') && str_contains($finTzEvt, 'setConfigParams(');
+$tzOk = ($fnTzEvt !== '') && str_contains($fnTzEvt, 'America/New_York') && str_contains($fnTzEvt, 'Asia/Tokyo') && str_contains($fnTzEvt, 'DateTimeOptional::fromDateTime') && str_contains($fnTzEvt, 'assertSame(') && $anyFinallyHasAll($finTzEvt, ['setConfigParams(']);
 
 $fnNotif = $extractFnTokens($strSrc, 'testNotificationServiceNotifyAboutNoteEnforcesScopeInactiveSelfAndPortalBoundaries');
 $strOk = ($fnNotif !== '')
@@ -10890,7 +10917,8 @@ $strOk = ($fnNotif !== '')
     && str_contains($fnNotif, 'User::ATTR_IS_ACTIVE')
     && str_contains($fnNotif, 'Table::ACTION_STREAM => Table::LEVEL_ALL')
     && str_contains($fnNotif, 'Email::ENTITY_TYPE =>')
-    && str_contains($fnNotif, "'usersIds'");
+    && str_contains($fnNotif, "'usersIds'")
+    && str_contains($fnNotif, 'assertSame(0,');
 
 echo json_encode([
     'orm' => $ormOk,
@@ -10913,15 +10941,14 @@ echo json_encode([
 
         $qaDoc54 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc54 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs54Ok = ($qaDoc54 -match '54\s*项\s*`?T1\.\.T54`?') `
-            -and ($qaDoc54 -match 'stream_socket_server') -and ($qaDoc54 -match 'stream_socket_get_name') -and ($qaDoc54 -match 'fsockopen') -and ($qaDoc54 -match 'NO_PROXY') `
+        $docs54Ok = ($qaDoc54 -match 'stream_socket_server') -and ($qaDoc54 -match 'stream_socket_get_name') -and ($qaDoc54 -match 'fsockopen') -and ($qaDoc54 -match 'NO_PROXY') `
             -and ($winDoc54 -match 'stream_socket_server') -and ($winDoc54 -match 'stream_socket_get_name') -and ($winDoc54 -match 'fsockopen') -and ($winDoc54 -match 'NO_PROXY')
         $phpOk54 = ($exit54 -eq 0) -and ($null -ne $obj54) -and [bool]$obj54.orm -and [bool]$obj54.att -and [bool]$obj54.tz -and [bool]$obj54.str
 
         $ok54 = $vcMap54Ok -and $ceLoopbackFailOk54 -and $phpOk54 -and $docs54Ok
         Add-HarnessTestResult `
             -Id 'T54-WAVE-C1' `
-            -Name 'WAVE-C1 + AUDIT-0918: OrmSelect/Settings(BTC+deact+400+403)/Pdf/Event/Notification baselines, (Core/)?ORM/QueryComposer/Applier/SyncManager/ReminderTest mapping, check-env loopback socket gate, block-scoped finally & docs parity' `
+            -Name 'WAVE-C1 + AUDIT-0918: OrmSelect/Settings(BTC+deact+400+403)/Pdf/Event/Notification baselines, (Core/)?ORM/QueryComposer/Applier/SyncManager/ReminderTest/ArrayValue mapping, check-env loopback socket gate, block-scoped finally & docs parity' `
             -Passed $ok54 `
             -Detail "exit=$exit54, vcMap=$vcMap54Ok, ceLbFail=$ceLoopbackFailOk54, orm=$($null -ne $obj54 -and $obj54.orm), att=$($null -ne $obj54 -and $obj54.att)(httpRetry=$($null -ne $obj54 -and $obj54.httpRetry)), tz=$($null -ne $obj54 -and $obj54.tz), str=$($null -ne $obj54 -and $obj54.str), docs54=$docs54Ok"
     }
@@ -10931,6 +10958,318 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T54-WAVE-C1' -Name 'WAVE-C1 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T55 (AUDIT-1018 Q10-01..Q10-08):
+#   1. Q10-01: PdfMassService Zipper temp-file leak snapshot & cleanup strictly inside outer finally.
+#   2. Q10-02: Real runtime foreign-TCP-listener TOCTOU negative test proving /__qa_health nonce
+#      readiness check rejects a stolen port on attempt 1 and succeeds on attempt 2; per-attempt
+#      $attemptError reset & while ($blockedPort === $port) loop in AttachmentAndSettingsSecurityRegressionTest.
+#   3. Q10-03: PdfMassService dual-ID ACL filtering (assertSame(1, $zip->numFiles)), Htmlizer/TemplateRenderer/
+#      prepareFilename field-level read=no redaction + skipAcl: true control, Pdf\Service/MassService
+#      NotFound/Error/Forbidden & ext\pdf\generate FunctionRuntimeError coverage.
+#   4. Q10-04/06: Real runtime check-env.php negative checks for disable_functions=stream_socket_get_name
+#      AND disable_functions=putenv; guarded function_exists('putenv') in finally; docs/QA.md &
+#      docs/WINDOWS.md (incl. L556/L586 checklists) document putenv + loopback socket functions + 55 项 T1..T55.
+#   5. Q10-05: OrmSelect (amountConverted, Currency/RateService/isUserFromTeams negative checks,
+#      NO_BACKSLASH_ESCAPES Order::createByPositionInList), Notification (Email self-suppression,
+#      relatedType scope=no, non-Case portal denial, persisted Notification fields), Event/DateTime
+#      (multi-day, isAllDay=false, Held reminders, invalid date/TZ/DateTime exceptions).
+#   6. Q10-07: Real Resolve-VcImpactMapping maps ORM/Query/Part/(Expression|Order|Condition).php &
+#      ORM/Query/SelectBuilder.php -> Core/Select/SelectBuilderTest.php + OrmSelectAndAliasRegressionTest.php.
+#   7. Q10-08: ImportExportRegressionTest::createImportAttachment() uses 'Import File' (zero Import::FILE_ROLE)
+#      for backward-compatible unfixed repro on 4473dc9565~1 and a782f4443a~1.
+# ---------------------------------------------------------------------------
+try {
+    $t55Dir = Join-Path $tmpRoot ("qa-harness-t55-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t55Dir -Force | Out-Null
+    try {
+        # Q10-07: Real Resolve-VcImpactMapping for ORM/Query/Part/*.php and ORM/Query/SelectBuilder.php
+        $vcPath55 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve55 = Get-AstFunctionDefinition -ScriptPath $vcPath55 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve55) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve55.Extent.Text
+
+        $hasMapped55 = {
+            param($m, [string]$suffix)
+            @($m.Files | Where-Object { ([string]$_).Replace('\', '/') -like "*$suffix" }).Count -gt 0
+        }
+        $noFb55 = {
+            param($m)
+            @($m.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0
+        }
+
+        $q1007Ok = $true
+        foreach ($qFile55 in @(
+            'application/Espo/ORM/Query/Part/Expression.php',
+            'application/Espo/ORM/Query/Part/Order.php',
+            'application/Espo/ORM/Query/Part/Condition.php',
+            'application/Espo/ORM/Query/SelectBuilder.php'
+        )) {
+            $mQ55 = Resolve-VcImpactMapping -ChangedAppFiles @($qFile55) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+            if (-not ((& $noFb55 $mQ55) -and (& $hasMapped55 $mQ55 'Core/Select/SelectBuilderTest.php') -and (& $hasMapped55 $mQ55 'QaRegression/OrmSelectAndAliasRegressionTest.php'))) {
+                $q1007Ok = $false
+            }
+        }
+
+        # Q10-04 + Q10-06: Real runtime check-env.php negative checks for stream_socket_get_name alone AND putenv alone
+        $cePath55 = Join-Path $PSScriptRoot 'check-env.php'
+        $prevNative55 = $PSNativeCommandUseErrorActionPreference
+        $ceGetNameExit55 = -1; $ceGetNameRaw55 = ''
+        $cePutenvExit55  = -1; $cePutenvRaw55  = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $ceGetNameRaw55 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d 'disable_functions=stream_socket_get_name' $cePath55 2>&1) -join "`n").Trim()
+            $ceGetNameExit55 = $LASTEXITCODE
+            $cePutenvRaw55 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d 'disable_functions=putenv' $cePath55 2>&1) -join "`n").Trim()
+            $cePutenvExit55 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative55 }
+
+        $ceGetNameObj55 = if ($ceGetNameRaw55.Contains('{')) { $ceGetNameRaw55.Substring($ceGetNameRaw55.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $ceGetNameChk55 = if ($null -ne $ceGetNameObj55) { @($ceGetNameObj55.checks | Where-Object { $_.name -like '*Loopback Socket*' }) | Select-Object -First 1 } else { $null }
+        $ceGetNameFail55 = ($ceGetNameExit55 -ne 0) -and ($null -ne $ceGetNameObj55) -and (-not [bool]$ceGetNameObj55.ok) `
+            -and ($null -ne $ceGetNameChk55) -and ($ceGetNameChk55.status -eq 'FAIL') -and ($ceGetNameChk55.value -match 'stream_socket_get_name')
+
+        $cePutenvObj55 = if ($cePutenvRaw55.Contains('{')) { $cePutenvRaw55.Substring($cePutenvRaw55.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $cePutenvChk55 = if ($null -ne $cePutenvObj55) { @($cePutenvObj55.checks | Where-Object { $_.name -like 'PHP Process Functions*' }) | Select-Object -First 1 } else { $null }
+        $cePutenvFail55 = ($cePutenvExit55 -ne 0) -and ($null -ne $cePutenvObj55) -and (-not [bool]$cePutenvObj55.ok) `
+            -and ($null -ne $cePutenvChk55) -and ($cePutenvChk55.status -eq 'FAIL') -and ($cePutenvChk55.value -match 'putenv')
+
+        # Q10-02 runtime foreign-listener TOCTOU negative test + Q10-01/02/03/05/08 token checks
+        $probe55 = Join-Path $t55Dir 'probe-t55.php'
+        [System.IO.File]::WriteAllText($probe55, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+require $repoRoot . '/vendor/autoload.php';
+
+use Symfony\Component\Process\Process;
+
+// Runtime Q10-02 TOCTOU proof: foreign TCP listener occupies attempt 1's port -> nonce /__qa_health rejects it and succeeds on attempt 2
+$foreignSock = @stream_socket_server('tcp://127.0.0.1:0', $fErrno, $fErrstr);
+$toctouOk = false;
+$router55 = null;
+$srv55 = null;
+try {
+    if (!is_resource($foreignSock)) {
+        throw new RuntimeException('Cannot open foreign test socket');
+    }
+    $foreignName = stream_socket_get_name($foreignSock, false);
+    $foreignPort = (int) substr((string) $foreignName, strrpos((string) $foreignName, ':') + 1);
+
+    $reservePort = static function (): int {
+        $s = @stream_socket_server('tcp://127.0.0.1:0', $e1, $e2);
+        if (!is_resource($s)) { throw new RuntimeException('reserve failed'); }
+        $n = stream_socket_get_name($s, false);
+        fclose($s);
+        return (int) substr((string) $n, strrpos((string) $n, ':') + 1);
+    };
+
+    $attempt1Rejected = false;
+    $attempt2Ready = false;
+    for ($attempt = 1; $attempt <= 2; $attempt++) {
+        $probeToken = bin2hex(random_bytes(8));
+        $port = ($attempt === 1) ? $foreignPort : $reservePort();
+        if ($router55 !== null && is_file($router55)) { @unlink($router55); }
+        $router55 = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'qa-t55-toctou-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.php';
+        file_put_contents($router55, "<?php if ((\$_SERVER['REQUEST_URI'] ?? '') === '/__qa_health') { echo 'QA_HEALTH_{$probeToken}'; return true; } return false;");
+        $srv55 = new Process([PHP_BINARY, '-d', 'opcache.enable=0', '-d', 'opcache.restrict_api=', '-S', "127.0.0.1:{$port}", $router55]);
+        $srv55->setTimeout(null);
+        $srv55->start();
+
+        $ready = false;
+        $deadline = microtime(true) + 3.0;
+        while (microtime(true) < $deadline) {
+            if (!$srv55->isRunning()) { break; }
+            $ps = @fsockopen('127.0.0.1', $port, $en, $es, 0.2);
+            if (is_resource($ps)) {
+                stream_set_timeout($ps, 0, 200_000);
+                @fwrite($ps, "GET /__qa_health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+                $resp = (string) @stream_get_contents($ps);
+                fclose($ps);
+                if (str_contains($resp, "QA_HEALTH_{$probeToken}") && $srv55->isRunning()) {
+                    $ready = true;
+                    break;
+                }
+            }
+            usleep(40_000);
+        }
+        if ($attempt === 1) {
+            $attempt1Rejected = !$ready;
+            $srv55->stop(1);
+        } else {
+            $attempt2Ready = $ready;
+            $srv55->stop(1);
+        }
+    }
+    $toctouOk = $attempt1Rejected && $attempt2Ready;
+} finally {
+    if ($srv55 !== null) { $srv55->stop(1); }
+    if ($router55 !== null && is_file($router55)) { @unlink($router55); }
+    if (is_resource($foreignSock)) { fclose($foreignSock); }
+}
+
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$ormSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/OrmSelectAndAliasRegressionTest.php');
+$strSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/StreamPortalAndEmailFolderRegressionTest.php');
+$tzSrc  = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/TimezoneDateFilterRegressionTest.php');
+$impSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/ImportExportRegressionTest.php');
+
+$extractFnTokens = static function (string $src, string $fnName): string {
+    $tokens = token_get_all($src);
+    $count = count($tokens);
+    $inFn = false; $startedBody = false; $depth = 0; $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) { $j++; continue; }
+                    if ($nt === '&') { $j++; continue; }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) { $inFn = true; }
+                    break;
+                }
+            }
+            if ($inFn) { $out .= $text; }
+            continue;
+        }
+        if ($id === T_COMMENT || $id === T_DOC_COMMENT) { $out .= str_repeat("\n", substr_count($text, "\n")); continue; }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; $startedBody = true; }
+        elseif ($tok === '}') { $depth--; if ($startedBody && $depth === 0) { return $out; } }
+    }
+    return '';
+};
+
+$extractFinallyBlocks = static function (string $fnSrc): array {
+    $tokens = token_get_all('<?php ' . $fnSrc);
+    $count = count($tokens);
+    $blocks = [];
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        if (!is_array($tok) || $tok[0] !== T_FINALLY) { continue; }
+        $depth = 0; $started = false; $raw = ''; $code = '';
+        for ($j = $i + 1; $j < $count; $j++) {
+            $t = $tokens[$j];
+            $id = is_array($t) ? $t[0] : null;
+            $text = is_array($t) ? $t[1] : $t;
+            if ($id === T_COMMENT || $id === T_DOC_COMMENT) { continue; }
+            $raw .= $text;
+            $code .= ($id === T_CONSTANT_ENCAPSED_STRING) ? "''" : $text;
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; $started = true; }
+            elseif ($t === '}') { $depth--; if ($started && $depth === 0) { $blocks[] = ['raw' => $raw, 'code' => $code]; $i = $j; break; } }
+        }
+    }
+    return $blocks;
+};
+
+$fnPdf  = $extractFnTokens($attSrc, 'testPdfServiceMassServiceHtmlizerAndFormulaGenerateBaselines');
+$fnHttp = $extractFnTokens($attSrc, 'testHttpClientRealSendEnforcesInternalHostRestrictionCurlResolveAndNoRedirects');
+$fnOrmW = $extractFnTokens($ormSrc, 'testWhereCheckerColonInLiteralOrderByListAndNoBackslashEscapes');
+$fnOrmC = $extractFnTokens($ormSrc, 'testCurrencyRateSqlDatabasePopulatorAndCurrencyValueObjectBaselines');
+$fnOrmT = $extractFnTokens($ormSrc, 'testIsUserFromTeamsFilterWithFetchedUserAndScopeAcl');
+$fnNot  = $extractFnTokens($strSrc, 'testNotificationServiceNotifyAboutNoteEnforcesScopeInactiveSelfAndPortalBoundaries');
+$fnTz   = $extractFnTokens($tzSrc,  'testAllDayEventNonDstTimezoneConversionAndDateTimeValueObjectBaselines');
+$fnImp  = $extractFnTokens($impSrc, 'createImportAttachment');
+
+$finPdfBlocks = $extractFinallyBlocks($fnPdf);
+$q1001Ok = false;
+foreach ($finPdfBlocks as $b) {
+    if (str_contains($b['code'], '$fileStorageManager->unlink(') && str_contains($b['code'], '->removeEntity(') && str_contains($b['code'], '@unlink(') && str_contains($b['code'], '$listZipperCandidates(') && str_contains($b['raw'], 'PK')) {
+        $q1001Ok = true;
+        break;
+    }
+}
+
+$finHttpBlocks = $extractFinallyBlocks($fnHttp);
+$httpPutenvGuarded = false;
+foreach ($finHttpBlocks as $b) {
+    if (str_contains($b['code'], 'function_exists(') && str_contains($b['raw'], "'putenv'")) {
+        $httpPutenvGuarded = true;
+        break;
+    }
+}
+$q1002StructOk = str_contains($fnHttp, '/__qa_health')
+    && str_contains($fnHttp, 'stream_set_timeout(')
+    && str_contains($fnHttp, '$attemptError')
+    && str_contains($fnHttp, 'while ($blockedPort === $port')
+    && $httpPutenvGuarded;
+
+$q1003Ok = str_contains($fnPdf, 'Role::FIELD_FIELD_DATA')
+    && str_contains($fnPdf, '[$ownAccount->getId(), $foreignAccount->getId()]')
+    && str_contains($fnPdf, 'assertSame(1, $zip->numFiles')
+    && str_contains($fnPdf, 'skipAcl: true')
+    && str_contains($fnPdf, 'NotFound::class')
+    && str_contains($fnPdf, 'FormulaError::class')
+    && str_contains($fnPdf, 'instanceof FunctionRuntimeError')
+    && str_contains($fnPdf, 'massPrintPdfMaxCount');
+
+$q1005OrmOk = str_contains($fnOrmW, 'Order::createByPositionInList(') && str_contains($fnOrmW, '$accQuote->getId()')
+    && str_contains($fnOrmC, 'amountConverted') && str_contains($fnOrmC, 'InvalidArgumentException::class') && str_contains($fnOrmC, 'RuntimeException::class')
+    && str_contains($fnOrmT, 'BadRequest::class') && str_contains($fnOrmT, 'Table::LEVEL_OWN');
+
+$q1005NotifOk = str_contains($fnNot, 'Notification::TYPE_NOTE')
+    && str_contains($fnNot, 'relatedParentType')
+    && str_contains($fnNot, 'sentById')
+    && str_contains($fnNot, 'relatedType');
+
+$q1005TzOk = str_contains($fnTz, 'Meeting::STATUS_HELD')
+    && str_contains($fnTz, 'Meeting::FIELD_IS_ALL_DAY => false')
+    && str_contains($fnTz, 'InvalidArgumentException::class')
+    && str_contains($fnTz, 'RuntimeException::class');
+
+$q1008Ok = ($fnImp !== '') && str_contains($fnImp, "'Import File'") && !str_contains($fnImp, 'Import::FILE_ROLE');
+
+echo json_encode([
+    'toctou' => $toctouOk,
+    'q1001' => $q1001Ok,
+    'q1002Struct' => $q1002StructOk,
+    'q1003' => $q1003Ok,
+    'q1005Orm' => $q1005OrmOk,
+    'q1005Notif' => $q1005NotifOk,
+    'q1005Tz' => $q1005TzOk,
+    'q1008' => $q1008Ok,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNative55p = $PSNativeCommandUseErrorActionPreference
+        $exit55 = -1; $raw55 = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw55 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe55 $repoRoot 2>&1) -join "`n").Trim()
+            $exit55 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative55p }
+        $obj55 = if ($exit55 -eq 0 -and $raw55.Contains('{')) { $raw55.Substring($raw55.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        $qaDoc55 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc55Lines = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Encoding UTF8
+        $winDoc55SummaryTail = ($winDoc55Lines | Select-Object -Skip 550) -join "`n"
+        $docs55Ok = ($qaDoc55 -match '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc55 -match 'putenv') `
+            -and ($winDoc55SummaryTail -match 'putenv') -and ($winDoc55SummaryTail -match 'stream_socket_server') -and ($winDoc55SummaryTail -match 'fsockopen')
+
+        $phpOk55 = ($exit55 -eq 0) -and ($null -ne $obj55) -and [bool]$obj55.toctou -and [bool]$obj55.q1001 -and [bool]$obj55.q1002Struct `
+            -and [bool]$obj55.q1003 -and [bool]$obj55.q1005Orm -and [bool]$obj55.q1005Notif -and [bool]$obj55.q1005Tz -and [bool]$obj55.q1008
+
+        $ok55 = $q1007Ok -and $ceGetNameFail55 -and $cePutenvFail55 -and $phpOk55 -and $docs55Ok
+        Add-HarnessTestResult `
+            -Id 'T55-AUDIT-1018' `
+            -Name 'AUDIT-1018 Q10-01..Q10-08: Zipper temp cleanup, /__qa_health TOCTOU nonce retry, Pdf/MassService/Htmlizer ACL+negatives, stream_socket_get_name+putenv check-env gates, Orm/Notif/Event negatives, ORM/Query/Part mapping & Import::FILE_ROLE compat' `
+            -Passed $ok55 `
+            -Detail "exit=$exit55, q1007=$q1007Ok, ceGetName=$ceGetNameFail55, cePutenv=$cePutenvFail55, toctou=$($null -ne $obj55 -and $obj55.toctou), q1001=$($null -ne $obj55 -and $obj55.q1001), q1002S=$($null -ne $obj55 -and $obj55.q1002Struct), q1003=$($null -ne $obj55 -and $obj55.q1003), q1005(orm=$($null -ne $obj55 -and $obj55.q1005Orm),notif=$($null -ne $obj55 -and $obj55.q1005Notif),tz=$($null -ne $obj55 -and $obj55.q1005Tz)), q1008=$($null -ne $obj55 -and $obj55.q1008), docs55=$docs55Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t55Dir) { Remove-QaDirectorySafe -Path $t55Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T55-AUDIT-1018' -Name 'AUDIT-1018 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -31,8 +31,11 @@ namespace tests\integration\Espo\QaRegression;
 
 use Espo\Core\Acl\Table;
 use Espo\Core\Currency\Rates;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Field\Currency as CurrencyValueObject;
+use InvalidArgumentException;
+use RuntimeException;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\Applier\Factory as SelectApplierFactory;
 use Espo\Core\Select\SearchParams;
@@ -512,6 +515,16 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 array_map(static fn (Entity $e): string => (string) $e->get('name'), iterator_to_array($orderedNoBs)),
             );
 
+            $orderedQuoteNoBs = $em->getRDBRepositoryByClass(Account::class)
+                ->where(['id' => [$accQuote->getId(), $accAlpha->getId(), $accBravo->getId()]])
+                ->order(Order::createByPositionInList(Expression::column('name'), ["O'Reilly", 'Alpha,One', 'Bravo']))
+                ->find();
+            $this->assertSame(
+                ["O'Reilly", 'Alpha,One', 'Bravo'],
+                array_map(static fn (Entity $e): string => (string) $e->get('name'), iterator_to_array($orderedQuoteNoBs)),
+                'Order::createByPositionInList() must preserve exact order with single-quoted literals under NO_BACKSLASH_ESCAPES.'
+            );
+
             $quoteMatch = $em->getRDBRepositoryByClass(Account::class)
                 ->where([
                     'id' => [$accQuote->getId(), $accSlash->getId()],
@@ -599,7 +612,9 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $rateService = $this->getInjectableFactory()->create(RateService::class);
             $rateService->set(Rates::fromAssoc(['EUR' => 0.8, 'GBP' => 0.6], 'USD'));
 
-            // Refresh services so ConfigDataProvider & QueryComposer pick up updated rates/config.
+            // Rebuild in-memory ORM metadata (currencyNoJoinMode CASE) & refresh services for updated currencyList/rates.
+            $this->getDataManager()->clearCache();
+            $this->getDataManager()->rebuildMetadata();
             $this->authenticate(null);
             $em = $this->getEntityManager();
 
@@ -633,7 +648,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $this->assertEqualsWithDelta(1.0, (float) $eurRow->get(Currency::FIELD_RATE), 1e-6);
             $this->assertEqualsWithDelta(0.75, (float) $gbpRow->get(Currency::FIELD_RATE), 1e-6);
 
-            // 3. Core\Field\Currency value object immutable arithmetic
+            // 3. Core\Field\Currency value object immutable arithmetic + negative validation boundaries
             $c1 = CurrencyValueObject::create('10.25', 'USD');
             $c2 = CurrencyValueObject::create(12.5, 'USD');
             $sum = $c1->add($c2);
@@ -647,16 +662,70 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $this->assertSame('25.00', $quot->round(2)->getAmountAsString());
             $this->assertSame(1, $c2->compare($c1));
 
-            // 4. Opportunity persistence round-trip with EUR/GBP
+            $cEur = CurrencyValueObject::create('5.00', 'EUR');
+            $mismatchEx = null;
+            try {
+                $c1->add($cEur);
+            } catch (InvalidArgumentException $e) {
+                $mismatchEx = $e;
+            }
+            $this->assertInstanceOf(InvalidArgumentException::class, $mismatchEx, 'Currency::add() must reject mismatched codes.');
+
+            $badCodeEx = null;
+            try {
+                CurrencyValueObject::create('10.00', 'US');
+            } catch (InvalidArgumentException $e) {
+                $badCodeEx = $e;
+            }
+            $this->assertInstanceOf(InvalidArgumentException::class, $badCodeEx, 'Currency::create() must reject 2-char currency code.');
+
+            // Non-literal CURRENCY_RATE:(column) argument must fail cleanly with RuntimeException
+            $nonLitEx = null;
+            try {
+                $badRateQuery = OrmSelectBuilder::create()
+                    ->from(Account::ENTITY_TYPE)
+                    ->select(Expression::create('CURRENCY_RATE:(name)'), 'badRate')
+                    ->build();
+                $em->getQueryExecutor()->execute($badRateQuery);
+            } catch (RuntimeException $e) {
+                $nonLitEx = $e;
+            }
+            $this->assertInstanceOf(RuntimeException::class, $nonLitEx, 'CURRENCY_RATE:(non-literal) must throw RuntimeException.');
+
+            // 4. Opportunity persistence round-trip with EUR/GBP + SQL amountConverted evaluation (100 GBP * 0.75 = 75.0 EUR)
             $opp = $em->createEntity(Opportunity::ENTITY_TYPE, [
                 'name' => 'QA Currency Baseline Opp',
                 'amount' => 100.0,
                 'amountCurrency' => 'GBP',
             ]);
-            $reloadedOpp = $em->getRDBRepositoryByClass(Opportunity::class)->getById($opp->getId());
+            $reloadedOpp = $em->getRDBRepositoryByClass(Opportunity::class)
+                ->select(['id', 'amount', 'amountCurrency', 'amountConverted'])
+                ->where(['id' => $opp->getId()])
+                ->findOne();
             $this->assertNotNull($reloadedOpp);
             $this->assertEqualsWithDelta(100.0, (float) $reloadedOpp->get('amount'), 1e-4);
             $this->assertSame('GBP', $reloadedOpp->get('amountCurrency'));
+            $this->assertNotNull($reloadedOpp->get('amountConverted'));
+            $this->assertEqualsWithDelta(
+                75.0,
+                (float) $reloadedOpp->get('amountConverted'),
+                1e-4,
+                'Persisted Opportunity.amountConverted must reflect EUR defaultCurrency rate (100 GBP * 0.75 = 75.0).'
+            );
+
+            // 5. RateService authorization boundary: regular user without Currency edit permission -> Forbidden
+            $this->createUser([
+                'userName' => 'orm-cur-noedit',
+                'lastName' => 'CurNoEdit',
+            ], []);
+            $this->authenticate('orm-cur-noedit');
+            /** @var RateService $unauthRateService */
+            $unauthRateService = $this->getInjectableFactory()->create(RateService::class);
+            $this->assertForbiddenThrown(
+                static function () use ($unauthRateService): void {
+                    $unauthRateService->set(Rates::fromAssoc(['EUR' => 0.9], 'USD'));
+                }
+            );
         } finally {
             $this->setConfigParams([
                 'currencyList' => $origCurrencyList,
@@ -666,6 +735,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             ]);
             $this->getConfig()->update();
             $this->getDataManager()->clearCache();
+            $this->getDataManager()->rebuildMetadata();
             $this->authenticate(null);
             $this->getInjectableFactory()->create(DatabasePopulator::class)->process();
         }
@@ -763,7 +833,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         $matchedIds = array_map(static fn (Entity $e): string => $e->getId(), iterator_to_array($matched));
         $this->assertSame([$accT1->getId()], $matchedIds);
 
-        // Negative control: reader with Team scope=no MUST be rejected with Forbidden.
+        // Negative control 1: reader with Team scope=no MUST be rejected with Forbidden.
         $this->assertForbiddenThrown(
             static function () use ($selectBuilderFactory, $fetchedNoTeamReader, $whereItem): void {
                 $selectBuilderFactory->create()
@@ -774,6 +844,66 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                     ->build();
             }
         );
+
+        // Negative control 2: reader with Team read=own cannot query foreign Team ID -> Forbidden.
+        $ownTeamReaderStub = $this->createUser([
+            'userName' => 'iuft-reader-own-team',
+            'lastName' => 'ReaderOwnTeam',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                Team::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_OWN],
+                User::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+        ]);
+        /** @var ?User $fetchedOwnTeamReader */
+        $fetchedOwnTeamReader = $em->getEntityById(User::ENTITY_TYPE, $ownTeamReaderStub->getId());
+        $this->assertInstanceOf(User::class, $fetchedOwnTeamReader);
+        $this->assertForbiddenThrown(
+            static function () use ($selectBuilderFactory, $fetchedOwnTeamReader, $whereItem): void {
+                $selectBuilderFactory->create()
+                    ->from(Account::ENTITY_TYPE)
+                    ->forUser($fetchedOwnTeamReader)
+                    ->withWherePermissionCheck()
+                    ->withSearchParams(SearchParams::create()->withWhere($whereItem))
+                    ->build();
+            }
+        );
+
+        // Negative control 3: nonexistent Team ID -> Forbidden; non-string Team ID -> BadRequest.
+        $missingTeamWhere = WhereItem::fromRaw([
+            'type' => 'isUserFromTeams',
+            'attribute' => 'assignedUser',
+            'value' => ['nonexistent-team-id-999'],
+        ]);
+        $this->assertForbiddenThrown(
+            static function () use ($selectBuilderFactory, $fetchedReader, $missingTeamWhere): void {
+                $selectBuilderFactory->create()
+                    ->from(Account::ENTITY_TYPE)
+                    ->forUser($fetchedReader)
+                    ->withWherePermissionCheck()
+                    ->withSearchParams(SearchParams::create()->withWhere($missingTeamWhere))
+                    ->build();
+            }
+        );
+
+        $badTypeWhere = WhereItem::fromRaw([
+            'type' => 'isUserFromTeams',
+            'attribute' => 'assignedUser',
+            'value' => [12345],
+        ]);
+        $badReqEx = null;
+        try {
+            $selectBuilderFactory->create()
+                ->from(Account::ENTITY_TYPE)
+                ->forUser($fetchedReader)
+                ->withWherePermissionCheck()
+                ->withSearchParams(SearchParams::create()->withWhere($badTypeWhere))
+                ->build();
+        } catch (BadRequest $e) {
+            $badReqEx = $e;
+        }
+        $this->assertInstanceOf(BadRequest::class, $badReqEx, 'Non-string team ID in isUserFromTeams must throw BadRequest.');
     }
 
     private function assertForbiddenThrown(callable $callback): void

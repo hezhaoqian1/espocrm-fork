@@ -1577,11 +1577,59 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
         };
 
         $this->assertSame(1, $countNotifs($activeReader->getId(), $accountNote->getId()), 'Active authorized user must receive Notification.');
+        $persistedNotif = $em->getRDBRepositoryByClass(Notification::class)
+            ->where([
+                'userId' => $activeReader->getId(),
+                'relatedType' => Note::ENTITY_TYPE,
+                'relatedId' => $accountNote->getId(),
+            ])
+            ->findOne();
+        $this->assertNotNull($persistedNotif);
+        $this->assertSame(Notification::TYPE_NOTE, $persistedNotif->getType());
+        $this->assertSame(Account::ENTITY_TYPE, $persistedNotif->get('relatedParentType'));
+        $this->assertSame($account->getId(), $persistedNotif->get('relatedParentId'));
+        $notifData = $persistedNotif->get('data');
+        $this->assertIsObject($notifData);
+        $this->assertSame($accountNote->getId(), $notifData->noteId ?? null);
+
         $this->assertSame(0, $countNotifs($author->getId(), $accountNote->getId()), 'Note author must not receive self-notification.');
         $this->assertSame(0, $countNotifs($scopeNoUser->getId(), $accountNote->getId()), 'Scope=no user must receive 0 Notifications.');
         $this->assertSame(0, $countNotifs($inactiveUser->getId(), $accountNote->getId()), 'Inactive user must receive 0 Notifications.');
 
-        // Portal user: non-Email relatedType on Case MUST be denied; Email relatedType on Case MUST succeed.
+        // Regular user with Account read+stream=all but relatedType (Opportunity) scope=no MUST receive 0 Notifications.
+        $noOppReader = $this->createUser([
+            'userName' => 'notif-no-opp-reader',
+            'lastName' => 'NoOppReader',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Opportunity::ENTITY_TYPE => false,
+            ],
+        ]);
+        $opp = $em->createEntity(Opportunity::ENTITY_TYPE, [
+            'name' => 'Notif Secret Opportunity',
+            'accountId' => $account->getId(),
+        ]);
+        $oppRelatedNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $oppRelatedNote->set([
+            'type' => Note::TYPE_CREATE_RELATED,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => Opportunity::ENTITY_TYPE,
+            'relatedId' => $opp->getId(),
+        ]);
+        $em->saveEntity($oppRelatedNote, [SaveOption::CREATED_BY_ID => $author->getId()]);
+        $notificationService->notifyAboutNote([$noOppReader->getId()], $oppRelatedNote);
+        $this->assertSame(
+            0,
+            $countNotifs($noOppReader->getId(), $oppRelatedNote->getId()),
+            'Regular user with relatedType scope=no must receive 0 Notifications.'
+        );
+
+        // Portal user: non-Email relatedType on Case AND Email relatedType on non-Case (Account) MUST both be denied.
         $nonEmailCaseNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
         $nonEmailCaseNote->set([
             'type' => Note::TYPE_CREATE_RELATED,
@@ -1598,14 +1646,41 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             'Portal user must not receive Notification for non-Email relatedType Note.'
         );
 
+        $caseEmailRoleData = [
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
+                Email::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+        ];
+        $emailSender = $this->createUser([
+            'userName' => 'notif-email-sender',
+            'lastName' => 'EmailSender',
+        ], $caseEmailRoleData);
+        $emailCreator = $this->createUser([
+            'userName' => 'notif-email-creator',
+            'lastName' => 'EmailCreator',
+        ], $caseEmailRoleData);
+        $caseEmailReader = $this->createUser([
+            'userName' => 'notif-case-email-reader',
+            'lastName' => 'CaseEmailReader',
+        ], $caseEmailRoleData);
         $staffEmail = $em->createEntity(Email::ENTITY_TYPE, [
             'name' => 'Staff Reply on Case',
             'status' => Email::STATUS_SENT,
             'accountId' => $account->getId(),
-            'usersIds' => [$portalUser->getId()],
+            'sentById' => $emailSender->getId(),
+            'usersIds' => [
+                $portalUser->getId(),
+                $emailSender->getId(),
+                $emailCreator->getId(),
+                $caseEmailReader->getId(),
+            ],
             'parentType' => CaseObj::ENTITY_TYPE,
             'parentId' => $caseObj->getId(),
-        ], [SaveOption::CREATED_BY_ID => $author->getId()]);
+        ], [SaveOption::CREATED_BY_ID => $emailCreator->getId()]);
         $emailCaseNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
         $emailCaseNote->set([
             'type' => Note::TYPE_EMAIL_SENT,
@@ -1614,12 +1689,49 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             'relatedType' => Email::ENTITY_TYPE,
             'relatedId' => $staffEmail->getId(),
         ]);
-        $em->saveEntity($emailCaseNote, [SaveOption::CREATED_BY_ID => $author->getId()]);
-        $notificationService->notifyAboutNote([$portalUser->getId()], $emailCaseNote);
+        $em->saveEntity($emailCaseNote, [SaveOption::CREATED_BY_ID => '1']);
+        // Self-suppression: Email sentById ($emailSender) and createdById ($emailCreator) MUST receive 0 Notifications,
+        // while identically-privileged $caseEmailReader (regular positive control) & $portalUser each receive 1.
+        $notificationService->notifyAboutNote(
+            [$portalUser->getId(), $caseEmailReader->getId(), $emailSender->getId(), $emailCreator->getId()],
+            $emailCaseNote
+        );
         $this->assertSame(
             1,
             $countNotifs($portalUser->getId(), $emailCaseNote->getId()),
             'Positive control: Portal user must receive Notification for Email-related Case Note.'
+        );
+        $this->assertSame(
+            1,
+            $countNotifs($caseEmailReader->getId(), $emailCaseNote->getId()),
+            'Positive control: Identically-privileged staff user must receive Notification for Email-related Case Note.'
+        );
+        $this->assertSame(
+            0,
+            $countNotifs($emailSender->getId(), $emailCaseNote->getId()),
+            'Email sentById user must not receive self-notification.'
+        );
+        $this->assertSame(
+            0,
+            $countNotifs($emailCreator->getId(), $emailCaseNote->getId()),
+            'Email createdById user must not receive self-notification.'
+        );
+
+        // Portal user: Email relatedType on non-Case parent (Account) MUST be denied.
+        $emailAccountNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $emailAccountNote->set([
+            'type' => Note::TYPE_EMAIL_SENT,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $staffEmail->getId(),
+        ]);
+        $em->saveEntity($emailAccountNote, [SaveOption::CREATED_BY_ID => '1']);
+        $notificationService->notifyAboutNote([$portalUser->getId()], $emailAccountNote);
+        $this->assertSame(
+            0,
+            $countNotifs($portalUser->getId(), $emailAccountNote->getId()),
+            'Portal user must not receive Notification for Email-related Note on non-Case parent.'
         );
     }
 

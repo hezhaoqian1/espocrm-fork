@@ -909,8 +909,8 @@ $checks[] = [
         : 'Enable ' . implode(', ', array_map(static fn (string $e): string => "extension={$e}", $missingRecommended)) . " in {$iniLabel}.",
 ];
 
-// 3b. Required PHP process functions (used by Symfony Process / multi-process QA suite & Windows Tester robocopy mirror)
-$requiredProcFunctions = ['proc_open', 'proc_close', 'proc_get_status', 'proc_terminate', 'getmypid', 'escapeshellarg'];
+// 3b. Required PHP process & env functions (used by Symfony Process / multi-process QA suite, Windows Tester robocopy mirror & NO_PROXY loopback isolation)
+$requiredProcFunctions = ['proc_open', 'proc_close', 'proc_get_status', 'proc_terminate', 'getmypid', 'escapeshellarg', 'putenv'];
 $missingProcFunctions = [];
 foreach ($requiredProcFunctions as $fn) {
     /** @phpstan-ignore function.alreadyNarrowedType */
@@ -920,7 +920,7 @@ foreach ($requiredProcFunctions as $fn) {
 }
 $allProcEnabled = count($missingProcFunctions) === 0;
 $checks[] = [
-    'name' => 'PHP Process Functions (proc_*, getmypid, escapeshellarg)',
+    'name' => 'PHP Process Functions (proc_*, getmypid, escapeshellarg, putenv)',
     'category' => 'php',
     'status' => $allProcEnabled ? 'PASS' : 'FAIL',
     'value' => $allProcEnabled
@@ -930,7 +930,7 @@ $checks[] = [
     'remediation' => $allProcEnabled
         ? ''
         : 'Remove ' . implode(', ', $missingProcFunctions)
-            . " from disable_functions in {$iniLabel} (required by Symfony Process / multi-process concurrency tests and Tester.php).",
+            . " from disable_functions in {$iniLabel} (required by Symfony Process / multi-process concurrency tests, Tester.php, and NO_PROXY loopback env isolation).",
 ];
 
 // 3c. Required PHP loopback socket functions & ephemeral 127.0.0.1 bind probe

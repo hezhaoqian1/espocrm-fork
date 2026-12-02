@@ -1543,7 +1543,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match '(^|/)Core/ORM/|(^|/)ORM/Repository/|(^|/)Core/Record/Deleted/|(^|/)Hooks/Contact/Accounts(\.php)?$|(^|/)Hooks/Account/') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteRegressionTest.php') $norm 'QA Cascade Delete regression')
         }
-        if ($norm -match '^application/Espo/(Core/Select/(Where|Order|Applier)/|Core/Select/SelectBuilder(Factory)?\.php$|(Core/)?ORM/QueryComposer/|ORM/Query/Part/Expression/|ORM/Mapper/|Core/Repositories/CategoryTree\.php$|Tools/CategoryTree/)') {
+        if ($norm -match '^application/Espo/(Core/Select/(Where|Order|Applier)/|Core/Select/SelectBuilder(Factory)?\.php$|(Core/)?ORM/QueryComposer/|ORM/Query/(Select(Builder)?\.php$|Part/)|ORM/Mapper/|Core/Repositories/CategoryTree\.php$|Tools/CategoryTree/)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (Select/QueryComposer/CategoryTree)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Alias/QueryComposer regression')
             if ($norm -match 'CategoryTree') {

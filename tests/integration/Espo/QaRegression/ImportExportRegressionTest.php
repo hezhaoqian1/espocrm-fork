@@ -2023,7 +2023,8 @@ class ImportExportRegressionTest extends BaseTestCase
         $attachment
             ->setName('qa-import.csv')
             ->setType('text/csv')
-            ->setRole(Import::FILE_ROLE)
+            // Use literal role string (matching Import::FILE_ROLE) for pre-FILE_ROLE unfixed repro commits (e.g. 4473dc9565~1, a782f4443a~1).
+            ->setRole('Import File')
             ->setContents($contents);
 
         $em->saveEntity($attachment);

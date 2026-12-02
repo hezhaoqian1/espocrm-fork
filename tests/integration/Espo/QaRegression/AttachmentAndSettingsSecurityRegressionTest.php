@@ -39,7 +39,10 @@ use Espo\Core\Exceptions\Error as EspoError;
 use Espo\Core\Exceptions\ErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\Formula\Exceptions\Error as FormulaError;
+use Espo\Core\Formula\Exceptions\FunctionRuntimeError;
 use Espo\Core\Formula\Manager as FormulaManager;
 use Espo\Core\Htmlizer\HtmlizerFactory;
 use Espo\Core\Htmlizer\TemplateRendererFactory;
@@ -1819,10 +1822,14 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $lastStartError = '';
 
             for ($attempt = 1; $attempt <= 3; $attempt++) {
+                $attemptError = '';
+                $probeToken = bin2hex(random_bytes(8));
                 $port = $reserveLoopbackPort();
                 $blockedPort = $reserveLoopbackPort();
-                if ($blockedPort === $port) {
+                $portGuard = 0;
+                while ($blockedPort === $port && $portGuard < 5) {
                     $blockedPort = $reserveLoopbackPort();
+                    $portGuard++;
                 }
                 $this->assertNotSame($port, $blockedPort, 'Loopback server port and blocked SSRF port must differ.');
 
@@ -1834,6 +1841,12 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                 $routerScript = <<<PHP
 <?php
 \$path = parse_url(\$_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if (\$path === '/__qa_health') {
+    http_response_code(200);
+    header('Content-Type: text/plain');
+    echo 'QA_HEALTH_{$probeToken}';
+    return true;
+}
 if (\$path === '/ok') {
     http_response_code(200);
     header('Content-Type: text/plain');
@@ -1880,7 +1893,7 @@ PHP;
                 $deadline = microtime(true) + 5.0;
                 while (microtime(true) < $deadline) {
                     if (!$loopbackServer->isRunning()) {
-                        $lastStartError = sprintf(
+                        $attemptError = sprintf(
                             'attempt %d on 127.0.0.1:%d exited early (code=%s, stderr=%s, stdout=%s)',
                             $attempt,
                             $port,
@@ -1892,9 +1905,15 @@ PHP;
                     }
                     $probeSock = @fsockopen('127.0.0.1', $port, $eNo, $eStr, 0.2);
                     if (is_resource($probeSock)) {
+                        stream_set_timeout($probeSock, 0, 300_000);
+                        @fwrite($probeSock, "GET /__qa_health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+                        $probeResp = (string) @stream_get_contents($probeSock);
                         fclose($probeSock);
-                        $ready = true;
-                        break;
+                        /** @phpstan-ignore booleanAnd.rightAlwaysTrue */
+                        if (str_contains($probeResp, "QA_HEALTH_{$probeToken}") && $loopbackServer->isRunning()) {
+                            $ready = true;
+                            break;
+                        }
                     }
                     usleep(50_000);
                 }
@@ -1902,9 +1921,9 @@ PHP;
                 if ($ready) {
                     break;
                 }
-                if ($lastStartError === '') {
-                    $lastStartError = "attempt {$attempt} timed out waiting for 127.0.0.1:{$port}";
-                }
+                $lastStartError = $attemptError !== ''
+                    ? $attemptError
+                    : "attempt {$attempt} timed out waiting for verified /__qa_health on 127.0.0.1:{$port}";
                 $loopbackServer->stop(1);
             }
 
@@ -2026,8 +2045,10 @@ PHP;
             if ($routerFile !== null && is_file($routerFile)) {
                 @unlink($routerFile);
             }
-            putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");
-            putenv($prevNoProxyLower === false ? 'no_proxy' : "no_proxy={$prevNoProxyLower}");
+            if (function_exists('putenv')) {
+                putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");
+                putenv($prevNoProxyLower === false ? 'no_proxy' : "no_proxy={$prevNoProxyLower}");
+            }
         }
     }
 
@@ -2194,8 +2215,9 @@ PHP;
 
     /**
      * Verifies `Pdf\Service::generate()`, `Pdf\MassService::generate()`, `HtmlizerFactory`,
-     * `TemplateRendererFactory`, and Formula `ext\pdf\generate` ACL/rendering baselines on real
-     * MariaDB with deterministic disk cleanup (`FileStorageManager::unlink()`) in `finally`.
+     * `TemplateRendererFactory`, and Formula `ext\pdf\generate` ACL/rendering/error baselines on real
+     * MariaDB with deterministic disk cleanup (`FileStorageManager::unlink()` + `Zipper` temp-file
+     * snapshot sweep) and `massPrintPdfMaxCount` restoration in `finally`.
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -2204,6 +2226,7 @@ PHP;
         $em = $this->getEntityManager();
         /** @var FileStorageManager $fileStorageManager */
         $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+        $origMassPrintMaxCount = $this->getConfig()->get('massPrintPdfMaxCount');
 
         $this->createUser([
             'userName' => 'pdf-baseline-reader',
@@ -2213,23 +2236,39 @@ PHP;
                 Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_OWN],
                 Template::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
             ],
+            Role::FIELD_FIELD_DATA => [
+                Account::ENTITY_TYPE => [
+                    'description' => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+        $this->createUser([
+            'userName' => 'pdf-baseline-notpl',
+            'lastName' => 'PdfNoTpl',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                Template::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_NO],
+            ],
         ]);
         $readerUser = $em->getRDBRepositoryByClass(User::class)->where(['userName' => 'pdf-baseline-reader'])->findOne();
         $this->assertNotNull($readerUser);
 
         $ownAccount = $em->createEntity(Account::ENTITY_TYPE, [
             'name' => 'Acme',
+            'description' => 'TOP_SECRET_DESC',
             'assignedUserId' => $readerUser->getId(),
         ]);
         $foreignAccount = $em->createEntity(Account::ENTITY_TYPE, [
             'name' => 'Foreign Secret Corp',
+            'description' => 'FOREIGN_SECRET_DESC',
         ]);
         $activeTemplate = $em->createEntity(Template::ENTITY_TYPE, [
             'name' => 'QA Active Account PDF Template',
             Template::FIELD_ENTITY_TYPE => Account::ENTITY_TYPE,
             'status' => 'Active',
             Template::FIELD_BODY => '<h1>{{name}}</h1>',
-            'filename' => '{{name}}.pdf',
+            'filename' => '{{name}}-{{description}}.pdf',
             'pageOrientation' => 'Portrait',
             'pageFormat' => 'A4',
         ]);
@@ -2239,9 +2278,31 @@ PHP;
             'status' => 'Inactive',
             Template::FIELD_BODY => '<h1>{{name}}</h1>',
         ]);
+        $contactTemplate = $em->createEntity(Template::ENTITY_TYPE, [
+            'name' => 'QA Contact Mismatch Template',
+            Template::FIELD_ENTITY_TYPE => Contact::ENTITY_TYPE,
+            'status' => 'Active',
+            Template::FIELD_BODY => '<h1>{{name}}</h1>',
+        ]);
 
         /** @var list<string> $createdAttachmentIds */
         $createdAttachmentIds = [];
+        $tmpDir = sys_get_temp_dir();
+        $listZipperCandidates = static function (string $dir): array {
+            $entries = @scandir($dir);
+            if (!is_array($entries)) {
+                return [];
+            }
+            $out = [];
+            foreach ($entries as $name) {
+                if (preg_match('/^(?:espo-pdf-zip|esp[0-9a-f]{1,4}\.tmp$)/i', $name) === 1) {
+                    $out[$name] = true;
+                }
+            }
+
+            return $out;
+        };
+        $zipperTmpBefore = $listZipperCandidates($tmpDir);
 
         try {
             $this->authenticate('pdf-baseline-reader');
@@ -2256,9 +2317,22 @@ PHP;
             );
             $this->assertStringStartsWith('%PDF-', $result->getString());
             $this->assertGreaterThan(0, $result->getLength());
-            $this->assertSame('Acme.pdf', $result->getFilename());
+            $this->assertSame(
+                'Acme-__description__.pdf',
+                $result->getFilename(),
+                'Pdf\\Service::prepareFilename() with ACL must NOT interpolate read=no field description.'
+            );
 
-            // Negative controls: unreadable foreign Account -> Forbidden; inactive Template -> Forbidden.
+            // Control: withAcl(false) interpolates description in filename.
+            $noAclResult = $pdfService->generate(
+                Account::ENTITY_TYPE,
+                $ownAccount->getId(),
+                $activeTemplate->getId(),
+                PdfParams::create()->withAcl(false),
+            );
+            $this->assertSame('Acme-TOP_SECRET_DESC.pdf', $noAclResult->getFilename());
+
+            // Negative controls for Pdf\Service::generate(): foreign Account, inactive Template, missing record/template, mismatched entityType.
             $this->assertForbiddenThrown(
                 static function () use ($pdfService, $foreignAccount, $activeTemplate): void {
                     $pdfService->generate(
@@ -2282,12 +2356,37 @@ PHP;
                 'Template is not active.'
             );
 
-            // Pdf\MassService::generate() with ACL enabled
+            $notFoundRec = null;
+            try {
+                $pdfService->generate(Account::ENTITY_TYPE, 'nonexistent-acc-id-999', $activeTemplate->getId(), PdfParams::create()->withAcl(true));
+            } catch (NotFound $e) {
+                $notFoundRec = $e;
+            }
+            $this->assertInstanceOf(NotFound::class, $notFoundRec);
+
+            $notFoundTpl = null;
+            try {
+                $pdfService->generate(Account::ENTITY_TYPE, $ownAccount->getId(), 'nonexistent-tpl-id-999', PdfParams::create()->withAcl(true));
+            } catch (NotFound $e) {
+                $notFoundTpl = $e;
+            }
+            $this->assertInstanceOf(NotFound::class, $notFoundTpl);
+
+            $mismatchErr = null;
+            try {
+                $pdfService->generate(Account::ENTITY_TYPE, $ownAccount->getId(), $contactTemplate->getId(), PdfParams::create()->withAcl(true));
+            } catch (EspoError $e) {
+                $mismatchErr = $e;
+            }
+            $this->assertInstanceOf(EspoError::class, $mismatchErr);
+            $this->assertStringContainsString('Not matching entity types.', $mismatchErr->getMessage());
+
+            // Pdf\MassService::generate() with ACL enabled: pass BOTH own + foreign Account IDs -> foreign MUST be filtered out!
             /** @var PdfMassService $pdfMassService */
             $pdfMassService = $this->getInjectableFactory()->create(PdfMassService::class);
             $massAttId = $pdfMassService->generate(
                 Account::ENTITY_TYPE,
-                [$ownAccount->getId()],
+                [$ownAccount->getId(), $foreignAccount->getId()],
                 $activeTemplate->getId(),
                 true,
             );
@@ -2297,12 +2396,13 @@ PHP;
             $this->assertTrue($fileStorageManager->exists($massAtt));
             $massBytes = $fileStorageManager->getContents($massAtt);
             if ($massAtt->getType() === 'application/zip') {
-                $tmpZip = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'qa-masspdf-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
+                $tmpZip = $tmpDir . DIRECTORY_SEPARATOR . 'qa-masspdf-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
                 file_put_contents($tmpZip, $massBytes);
                 try {
                     $zip = new \ZipArchive();
                     $this->assertTrue($zip->open($tmpZip) === true, 'Pdf\\MassService ZIP attachment must be a valid ZipArchive.');
-                    $this->assertGreaterThanOrEqual(1, $zip->numFiles);
+                    $this->assertSame(1, $zip->numFiles, 'Pdf\\MassService with ACL must exclude foreign Account from ZIP.');
+                    $this->assertSame($ownAccount->getId() . '.pdf', $zip->getNameIndex(0));
                     $firstEntry = $zip->getFromIndex(0);
                     $zip->close();
                     $this->assertIsString($firstEntry);
@@ -2317,21 +2417,76 @@ PHP;
                 $this->assertStringStartsWith('%PDF-', $massBytes);
             }
 
-            // HtmlizerFactory & TemplateRendererFactory
+            // Pdf\MassService negative controls: NotFound template, massPrintPdfMaxCount exceeded (Error).
+            $massNotFound = null;
+            try {
+                $pdfMassService->generate(Account::ENTITY_TYPE, [$ownAccount->getId()], 'nonexistent-mass-tpl-999', true);
+            } catch (NotFound $e) {
+                $massNotFound = $e;
+            }
+            $this->assertInstanceOf(NotFound::class, $massNotFound);
+
+            // HtmlizerFactory & TemplateRendererFactory field-level read=no redaction vs skipAcl: true positive control
             /** @var HtmlizerFactory $htmlizerFactory */
             $htmlizerFactory = $this->getInjectableFactory()->create(HtmlizerFactory::class);
-            $renderedHtmlizer = $htmlizerFactory->create(skipAcl: false)->render($ownAccount, '<p>{{name}}</p>');
-            $this->assertSame('<p>Acme</p>', $renderedHtmlizer);
+            $renderedHtmlizer = $htmlizerFactory->create(skipAcl: false)->render($ownAccount, '<p>{{name}}|{{description}}</p>');
+            $this->assertSame('<p>Acme|</p>', $renderedHtmlizer, 'HtmlizerFactory(skipAcl: false) must redact read=no field description.');
+            $renderedHtmlizerNoAcl = $htmlizerFactory->create(skipAcl: true)->render($ownAccount, '<p>{{name}}|{{description}}</p>');
+            $this->assertSame('<p>Acme|TOP_SECRET_DESC</p>', $renderedHtmlizerNoAcl);
 
             /** @var TemplateRendererFactory $rendererFactory */
             $rendererFactory = $this->getInjectableFactory()->create(TemplateRendererFactory::class);
             $renderedTpl = $rendererFactory->create()
                 ->setEntity($ownAccount)
                 ->setApplyAcl(true)
-                ->renderTemplate('<p>{{name}}</p>');
-            $this->assertSame('<p>Acme</p>', $renderedTpl);
+                ->renderTemplate('<p>{{name}}|{{description}}</p>');
+            $this->assertSame('<p>Acme|</p>', $renderedTpl, 'TemplateRenderer(applyAcl: true) must redact read=no field description.');
 
-            // Formula ext\pdf\generate
+            // Template read=no Forbidden check for BOTH Pdf\Service and Pdf\MassService
+            $this->authenticate('pdf-baseline-notpl');
+            /** @var PdfService $noTplPdfService */
+            $noTplPdfService = $this->getInjectableFactory()->create(PdfService::class);
+            $this->assertForbiddenThrown(
+                static function () use ($noTplPdfService, $ownAccount, $activeTemplate): void {
+                    $noTplPdfService->generate(
+                        Account::ENTITY_TYPE,
+                        $ownAccount->getId(),
+                        $activeTemplate->getId(),
+                        PdfParams::create()->withAcl(true),
+                    );
+                },
+                'No access to template.'
+            );
+            /** @var PdfMassService $noTplMassService */
+            $noTplMassService = $this->getInjectableFactory()->create(PdfMassService::class);
+            $this->assertForbiddenThrown(
+                static function () use ($noTplMassService, $ownAccount, $activeTemplate): void {
+                    $noTplMassService->generate(Account::ENTITY_TYPE, [$ownAccount->getId()], $activeTemplate->getId(), true);
+                }
+            );
+
+            // massPrintPdfMaxCount exceeded -> EspoError
+            $this->authenticate();
+            $this->setConfigParams(['massPrintPdfMaxCount' => 1]);
+            $this->getConfig()->update();
+            $this->authenticate('pdf-baseline-reader');
+            /** @var PdfMassService $cappedMassService */
+            $cappedMassService = $this->getInjectableFactory()->create(PdfMassService::class);
+            $maxCountErr = null;
+            try {
+                $cappedMassService->generate(
+                    Account::ENTITY_TYPE,
+                    [$ownAccount->getId(), $foreignAccount->getId()],
+                    $activeTemplate->getId(),
+                    true,
+                );
+            } catch (EspoError $e) {
+                $maxCountErr = $e;
+            }
+            $this->assertInstanceOf(EspoError::class, $maxCountErr);
+            $this->assertStringContainsString('max count exceeded', strtolower($maxCountErr->getMessage()));
+
+            // Formula ext\pdf\generate positive + negative controls (inactive template & nonexistent record -> FunctionRuntimeError)
             $this->authenticate();
             /** @var FormulaManager $formulaManager */
             $formulaManager = $this->getInjectableFactory()->create(FormulaManager::class);
@@ -2350,8 +2505,49 @@ PHP;
             $this->assertSame($ownAccount->getId(), $formulaAtt->getRelatedId());
             $this->assertTrue($fileStorageManager->exists($formulaAtt));
             $this->assertStringStartsWith('%PDF-', $fileStorageManager->getContents($formulaAtt));
+
+            $hasFunctionRuntimeCause = static function (?\Throwable $ex): bool {
+                while ($ex !== null) {
+                    if ($ex instanceof FunctionRuntimeError) {
+                        return true;
+                    }
+                    $ex = $ex->getPrevious();
+                }
+
+                return false;
+            };
+
+            $formulaInactiveErr = null;
+            try {
+                $formulaManager->run(
+                    "ext\\pdf\\generate('Account', '{$ownAccount->getId()}', '{$inactiveTemplate->getId()}')"
+                );
+            } catch (FormulaError $e) {
+                $formulaInactiveErr = $e;
+            }
+            $this->assertInstanceOf(FormulaError::class, $formulaInactiveErr);
+            $this->assertTrue(
+                $hasFunctionRuntimeCause($formulaInactiveErr),
+                'Formula ext\\pdf\\generate on inactive template must wrap FunctionRuntimeError.'
+            );
+
+            $formulaMissingRecErr = null;
+            try {
+                $formulaManager->run(
+                    "ext\\pdf\\generate('Account', 'nonexistent-formula-acc-999', '{$activeTemplate->getId()}')"
+                );
+            } catch (FormulaError $e) {
+                $formulaMissingRecErr = $e;
+            }
+            $this->assertInstanceOf(FormulaError::class, $formulaMissingRecErr);
+            $this->assertTrue(
+                $hasFunctionRuntimeCause($formulaMissingRecErr),
+                'Formula ext\\pdf\\generate on nonexistent record must wrap FunctionRuntimeError.'
+            );
         } finally {
             $this->authenticate();
+            $this->setConfigParams(['massPrintPdfMaxCount' => $origMassPrintMaxCount]);
+            $this->getConfig()->update();
             $cleanupEm = $this->getEntityManager();
             foreach ($createdAttachmentIds as $attId) {
                 $att = $cleanupEm->getRDBRepositoryByClass(Attachment::class)->getById($attId);
@@ -2360,6 +2556,21 @@ PHP;
                         $fileStorageManager->unlink($att);
                     }
                     $cleanupEm->removeEntity($att);
+                }
+            }
+            // Sweep Zipper temp files leaked by Dompdf collection fallback in sys_get_temp_dir()
+            // (matching only newly created files whose magic header is %PDF- or PK\x03\x04).
+            foreach (array_keys($listZipperCandidates($tmpDir)) as $name) {
+                if (isset($zipperTmpBefore[$name])) {
+                    continue;
+                }
+                $fullPath = $tmpDir . DIRECTORY_SEPARATOR . $name;
+                if (!is_file($fullPath)) {
+                    continue;
+                }
+                $head = @file_get_contents($fullPath, false, null, 0, 5);
+                if (is_string($head) && (str_starts_with($head, '%PDF-') || str_starts_with($head, "PK\x03\x04"))) {
+                    @unlink($fullPath);
                 }
             }
         }
