@@ -41,9 +41,11 @@ use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\HttpClient\Client as HttpClientInstance;
 use Espo\Core\HttpClient\ClientFactory as HttpClientFactory;
+use Espo\Core\HttpClient\ConnectErrorReason;
 use Espo\Core\HttpClient\Exceptions\ConnectException as HttpClientConnectException;
 use Espo\Core\HttpClient\Exceptions\NotAllowedInternalHost;
 use Espo\Core\HttpClient\Exceptions\SendException as HttpClientSendException;
+use Espo\Core\HttpClient\Exceptions\TooManyRedirectsException;
 use Espo\Core\HttpClient\Options as HttpClientOptions;
 use Espo\Core\HttpClient\Options\InternalHostRestriction;
 use Espo\Core\HttpClient\Options\Redirect as HttpClientRedirect;
@@ -77,17 +79,14 @@ use Espo\Tools\Attachment\FieldData;
 use Espo\Tools\Attachment\Service as AttachmentToolService;
 use Espo\Tools\Attachment\UploadUrlService;
 use Espo\Tools\Pdf\Dompdf\ImageSourceProvider;
-use GuzzleHttp\Client as GuzzleClient;
-use GuzzleHttp\Handler\MockHandler;
-use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request as GuzzlePsr7Request;
 use GuzzleHttp\Psr7\Response as GuzzlePsr7Response;
 use integration\Core\NoTransaction;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
-use ReflectionMethod;
 use RuntimeException;
+use Symfony\Component\Process\Process;
 use tests\integration\Core\BaseTestCase;
 
 class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
@@ -1648,15 +1647,20 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
     }
 
     /**
-     * Exercises REAL Espo\Core\HttpClient\Client::send(), Client::prepareOptions(), and
-     * UrlCheck::validateCurlResolveNotInternal() WITHOUT overriding Client::send():
+     * Exercises REAL Espo\Core\HttpClient\Client::send() and UrlCheck::validateCurlResolveNotInternal()
+     * end-to-end with ZERO Client subclassing, ZERO ReflectionMethod, and ZERO MockHandler:
      * 1. Real Client::send() rejects loopback/link-local/IPv6/localhost URLs with NotAllowedInternalHost.
      * 2. Real Client::send() catches 2-step DNS rebinding (middleware #1 sees public IP, middleware #2
      *    getCurlResolve() sees 127.0.0.1 or empty []) via validateCurlResolveNotInternal().
      * 3. Real UrlCheck::validateCurlResolveNotInternal() enforces private/loopback/IPv6/mixed/malformed/allowlist rules.
-     * 4. Real Client::prepareOptions() HandlerStack + Guzzle RedirectMiddleware proves Redirect(allow: false)
-     *    returns 302 without following, while Redirect(allow: true) + InternalHostRestriction(restrict: true)
-     *    throws NotAllowedInternalHost on redirect to http://127.0.0.1/admin.
+     * 4. Real Client::send() over real CurlHandler against an ephemeral local loopback php -S server
+     *    (allowlisted via InternalHostRestriction(restrict: true, allowed: ["127.0.0.1:$port"])):
+     *    - Positive 200 OK payload return through Client::send().
+     *    - Redirect(allow: false) returns 302 + Location without following.
+     *    - Redirect(allow: true) follows 302 -> 200 OK on allowlisted target.
+     *    - Redirect(allow: true, maxNumber: 1) on /redirect-loop translates Guzzle exception to Espo TooManyRedirectsException.
+     *    - Redirect(allow: true) on 302 -> unallowlisted 127.0.0.1:<otherPort> throws NotAllowedInternalHost.
+     *    - Timeout on /slow translates Guzzle ConnectException via Util::handleConnectException() to ConnectException(Timeout).
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
@@ -1773,72 +1777,210 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $this->assertTrue($realUrlCheck->validateCurlResolveNotInternal(['public.test:443:93.184.216.34']));
         $this->assertTrue($realUrlCheck->validateCurlResolveNotInternal(['local.test:8081:127.0.0.1'], ['127.0.0.1:8081']));
 
-        // 4. Real Client::prepareOptions() + Guzzle RedirectMiddleware end-to-end verification (offline MockHandler ONLY at terminal transport):
-        $stablePublicHostCheck = new class () extends HostCheck {
-            /**
-             * @return string[]
-             */
-            public function getHostIpAddresses(string $host): array
-            {
-                if ($host === 'cdn.example.test') {
-                    return ['93.184.216.34'];
-                }
+        // 4. End-to-end REAL Client::send() over real CurlHandler against an ephemeral loopback php -S server
+        //    (zero ReflectionMethod, zero MockHandler, zero external network).
+        $prevNoProxy = getenv('NO_PROXY');
+        $prevNoProxyLower = getenv('no_proxy');
+        putenv('NO_PROXY=127.0.0.1,localhost');
+        putenv('no_proxy=127.0.0.1,localhost');
 
-                return parent::getHostIpAddresses($host);
+        $reserveLoopbackPort = static function (): int {
+            $sock = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+            if (!is_resource($sock)) {
+                throw new RuntimeException("Could not reserve loopback port: {$errstr}");
             }
+            $name = stream_socket_get_name($sock, false);
+            fclose($sock);
+            if (!is_string($name) || !str_contains($name, ':')) {
+                throw new RuntimeException('Could not determine reserved loopback port.');
+            }
+
+            return (int) substr($name, strrpos($name, ':') + 1);
         };
-        $stableUrlCheck = new UrlCheck($stablePublicHostCheck);
-        $prepareOptionsMethod = new ReflectionMethod(HttpClientInstance::class, 'prepareOptions');
 
-        // 4a. UploadUrlService options (allow_redirects = false): 302 to http://127.0.0.1/admin MUST NOT be followed.
-        $noRedirectClient = new HttpClientInstance($uploadUrlOptions, $stableUrlCheck);
-        /** @var array<string, mixed> $noRedirectGuzzleOpts */
-        $noRedirectGuzzleOpts = $prepareOptionsMethod->invoke($noRedirectClient);
-        $this->assertFalse($noRedirectGuzzleOpts['allow_redirects']);
-        $this->assertTrue($noRedirectGuzzleOpts['stream']);
-        $this->assertSame(['https', 'http'], $noRedirectGuzzleOpts['protocols']);
-        $this->assertInstanceOf(HandlerStack::class, $noRedirectGuzzleOpts['handler']);
-
-        $noRedirMock = new MockHandler([
-            new GuzzlePsr7Response(302, ['Location' => 'http://127.0.0.1/admin'], 'redirect'),
-            new GuzzlePsr7Response(200, [], 'SHOULD-NEVER-BE-REACHED'),
-        ]);
-        $noRedirectGuzzleOpts['handler']->setHandler($noRedirMock);
-        $resp302 = (new GuzzleClient($noRedirectGuzzleOpts))->send(new GuzzlePsr7Request('GET', 'https://cdn.example.test/pic.png'));
-        $this->assertSame(302, $resp302->getStatusCode(), 'Redirect(allow: false) must return 302 without following.');
-        $this->assertSame(1, $noRedirMock->count(), 'Second mocked response must remain unconsumed when redirects are disabled.');
-
-        // 4b. When Redirect(allow: true) IS enabled with InternalHostRestriction(restrict: true), following
-        //     302 -> http://127.0.0.1/admin MUST still be blocked by real Client's internalHostRestriction middleware!
-        $allowRedirectOpts = new HttpClientOptions(
-            protocols: [HttpClientProtocol::https, HttpClientProtocol::http],
-            redirect: new HttpClientRedirect(allow: true, protocols: [HttpClientProtocol::https, HttpClientProtocol::http], maxNumber: 3),
-            internalHostRestriction: new InternalHostRestriction(restrict: true),
-            stream: true,
-        );
-        $allowRedirectClient = new HttpClientInstance($allowRedirectOpts, $stableUrlCheck);
-        /** @var array<string, mixed> $allowRedirGuzzleOpts */
-        $allowRedirGuzzleOpts = $prepareOptionsMethod->invoke($allowRedirectClient);
-        $this->assertIsArray($allowRedirGuzzleOpts['allow_redirects']);
-        $this->assertInstanceOf(HandlerStack::class, $allowRedirGuzzleOpts['handler']);
-
-        $redirSsrfMock = new MockHandler([
-            new GuzzlePsr7Response(302, ['Location' => 'http://127.0.0.1/admin'], 'redirect'),
-            new GuzzlePsr7Response(200, [], 'SSRF-LEAK'),
-        ]);
-        $allowRedirGuzzleOpts['handler']->setHandler($redirSsrfMock);
-        $redirSsrfCaught = null;
-        try {
-            (new GuzzleClient($allowRedirGuzzleOpts))->send(new GuzzlePsr7Request('GET', 'https://cdn.example.test/pic.png'));
-        } catch (NotAllowedInternalHost $e) {
-            $redirSsrfCaught = $e;
+        $port = $reserveLoopbackPort();
+        $blockedPort = $reserveLoopbackPort();
+        if ($blockedPort === $port) {
+            $blockedPort = $reserveLoopbackPort();
         }
-        $this->assertInstanceOf(
-            NotAllowedInternalHost::class,
-            $redirSsrfCaught,
-            'Real Client HandlerStack must block 302 redirects pointing to http://127.0.0.1/admin.'
-        );
-        $this->assertSame(1, $redirSsrfMock->count(), 'Redirect to internal host must abort before reaching second transport call.');
+        $this->assertNotSame($port, $blockedPort, 'Loopback server port and blocked SSRF port must differ.');
+
+        $routerFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR
+            . 'qa-httpclient-router-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.php';
+        $routerScript = <<<PHP
+<?php
+\$path = parse_url(\$_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if (\$path === '/ok') {
+    http_response_code(200);
+    header('Content-Type: text/plain');
+    echo 'QA_HTTP_CLIENT_REAL_OK';
+    return true;
+}
+if (\$path === '/redirect-ok') {
+    http_response_code(302);
+    header('Location: http://127.0.0.1:{$port}/ok');
+    return true;
+}
+if (\$path === '/redirect-loop') {
+    http_response_code(302);
+    header('Location: http://127.0.0.1:{$port}/redirect-loop');
+    return true;
+}
+if (\$path === '/redirect-ssrf') {
+    http_response_code(302);
+    header('Location: http://127.0.0.1:{$blockedPort}/secret');
+    return true;
+}
+if (\$path === '/slow') {
+    usleep(1_700_000);
+    http_response_code(200);
+    echo 'LATE_BODY';
+    return true;
+}
+http_response_code(404);
+echo 'NOT_FOUND';
+return true;
+PHP;
+        $this->assertNotFalse(file_put_contents($routerFile, $routerScript));
+
+        $loopbackServer = new Process([
+            PHP_BINARY,
+            '-d', 'opcache.enable=0',
+            '-d', 'opcache.restrict_api=',
+            '-S', "127.0.0.1:{$port}",
+            $routerFile,
+        ]);
+        $loopbackServer->setTimeout(null);
+        $loopbackServer->start();
+
+        try {
+            $ready = false;
+            $deadline = microtime(true) + 5.0;
+            while (microtime(true) < $deadline) {
+                $probeSock = @fsockopen('127.0.0.1', $port, $eNo, $eStr, 0.2);
+                if (is_resource($probeSock)) {
+                    fclose($probeSock);
+                    $ready = true;
+                    break;
+                }
+                usleep(50_000);
+            }
+            $this->assertTrue($ready, "Ephemeral loopback php -S must become ready on 127.0.0.1:{$port}.");
+
+            $allowedList = ["127.0.0.1:{$port}"];
+
+            // 4a. Un-allowlisted Client::send() MUST reject even the live loopback server before hitting transport.
+            $blockedDirect = null;
+            try {
+                $realClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/ok"));
+            } catch (NotAllowedInternalHost $e) {
+                $blockedDirect = $e;
+            }
+            $this->assertInstanceOf(
+                NotAllowedInternalHost::class,
+                $blockedDirect,
+                'Client::send() without allowlist must block live 127.0.0.1 server.'
+            );
+
+            // 4b. Allowlisted Client::send() with Redirect(allow: false): 200 OK succeeds, 302 is NOT followed.
+            $allowNoRedirClient = new HttpClientInstance(
+                new HttpClientOptions(
+                    protocols: [HttpClientProtocol::http],
+                    redirect: new HttpClientRedirect(allow: false),
+                    timeout: 5,
+                    connectTimeout: 3,
+                    internalHostRestriction: new InternalHostRestriction(restrict: true, allowed: $allowedList),
+                    stream: true,
+                ),
+                $realUrlCheck,
+            );
+            $okResp = $allowNoRedirClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/ok"));
+            $this->assertSame(200, $okResp->getStatusCode());
+            $this->assertSame('QA_HTTP_CLIENT_REAL_OK', (string) $okResp->getBody());
+
+            $resp302 = $allowNoRedirClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/redirect-ok"));
+            $this->assertSame(302, $resp302->getStatusCode(), 'Redirect(allow: false) must return 302 without following.');
+            $this->assertSame("http://127.0.0.1:{$port}/ok", $resp302->getHeaderLine('Location'));
+
+            // 4c. Allowlisted Client::send() with Redirect(allow: true, maxNumber: 1):
+            //     - /redirect-ok -> follows to 200 OK
+            //     - /redirect-loop -> throws Espo TooManyRedirectsException (real exception translation)
+            //     - /redirect-ssrf -> throws NotAllowedInternalHost before hitting unallowlisted 127.0.0.1:<blockedPort>
+            $allowRedirClient = new HttpClientInstance(
+                new HttpClientOptions(
+                    protocols: [HttpClientProtocol::http],
+                    redirect: new HttpClientRedirect(allow: true, protocols: [HttpClientProtocol::http], maxNumber: 1),
+                    timeout: 5,
+                    connectTimeout: 3,
+                    internalHostRestriction: new InternalHostRestriction(restrict: true, allowed: $allowedList),
+                    stream: true,
+                ),
+                $realUrlCheck,
+            );
+            $followedResp = $allowRedirClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/redirect-ok"));
+            $this->assertSame(200, $followedResp->getStatusCode());
+            $this->assertSame('QA_HTTP_CLIENT_REAL_OK', (string) $followedResp->getBody());
+
+            $tooManyCaught = null;
+            try {
+                $allowRedirClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/redirect-loop"));
+            } catch (TooManyRedirectsException $e) {
+                $tooManyCaught = $e;
+            }
+            $this->assertInstanceOf(
+                TooManyRedirectsException::class,
+                $tooManyCaught,
+                'Real Client::send() must translate Guzzle redirect overflow into Espo TooManyRedirectsException.'
+            );
+
+            $redirSsrfCaught = null;
+            try {
+                $allowRedirClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/redirect-ssrf"));
+            } catch (NotAllowedInternalHost $e) {
+                $redirSsrfCaught = $e;
+            }
+            $this->assertInstanceOf(
+                NotAllowedInternalHost::class,
+                $redirSsrfCaught,
+                'Real Client::send() must block 302 redirect targeting unallowlisted internal port.'
+            );
+
+            // 4d. Real Client::send() timeout -> Util::handleConnectException() -> ConnectException(Timeout)
+            //     (executed last immediately before stopping php -S).
+            $timeoutClient = new HttpClientInstance(
+                new HttpClientOptions(
+                    protocols: [HttpClientProtocol::http],
+                    redirect: new HttpClientRedirect(allow: false),
+                    timeout: 1,
+                    connectTimeout: 1,
+                    internalHostRestriction: new InternalHostRestriction(restrict: true, allowed: $allowedList),
+                ),
+                $realUrlCheck,
+            );
+            $timeoutCaught = null;
+            try {
+                $timeoutClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/slow"));
+            } catch (HttpClientConnectException $e) {
+                $timeoutCaught = $e;
+            }
+            $this->assertInstanceOf(
+                HttpClientConnectException::class,
+                $timeoutCaught,
+                'Real Client::send() must translate cURL operation timeout into Espo ConnectException.'
+            );
+            $this->assertSame(
+                ConnectErrorReason::Timeout,
+                $timeoutCaught->getReason(),
+                'Real Util::handleConnectException() must classify CURLE_OPERATION_TIMEDOUT as ConnectErrorReason::Timeout.'
+            );
+        } finally {
+            $loopbackServer->stop(1);
+            if (is_file($routerFile)) {
+                @unlink($routerFile);
+            }
+            putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");
+            putenv($prevNoProxyLower === false ? 'no_proxy' : "no_proxy={$prevNoProxyLower}");
+        }
     }
 
     /**

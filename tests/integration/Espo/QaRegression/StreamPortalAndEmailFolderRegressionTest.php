@@ -31,6 +31,7 @@ namespace tests\integration\Espo\QaRegression;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\Api\Method;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\ORM\Repository\Option\SaveOption;
@@ -56,6 +57,7 @@ use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\Modules\Crm\Entities\TargetList;
 use Espo\Modules\Crm\Tools\TargetList\OptOutService;
+use Espo\Tools\Attachment\Api\GetFile;
 use Espo\Tools\Email\Folder;
 use Espo\Tools\Stream\Api\PostNotePin;
 use Espo\Tools\Stream\RecordService as StreamRecordService;
@@ -349,84 +351,156 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             'isInternal' => false,
         ], [SaveOption::CREATED_BY_ID => '1']);
 
-        $createNoteWithAttachment = static function (array $noteAttrs, string $fileName) use ($em): string {
+        /**
+         * @param array<string, mixed> $noteAttrs
+         * @return array{noteId: string, attId: string, body: string, fileName: string}
+         */
+        $createNoteWithAttachment = function (
+            array $noteAttrs,
+            string $fileName,
+            string $body,
+            bool $useRelatedFallback = false,
+        ) use ($em): array {
             $note = $em->getRDBRepositoryByClass(Note::class)->getNew();
             $note->set($noteAttrs);
             $em->saveEntity($note, [SaveOption::CREATED_BY_ID => '1']);
 
-            $att = $em->createEntity(Attachment::ENTITY_TYPE, [
+            // Espo\Hooks\Note\SetFields resets isInternal=false on insert when parentType is null
+            // (e.g. TARGET_PORTALS/TARGET_USERS). Explicitly persist isInternal=true on update when
+            // requested so MariaDB truly holds is_internal=1 alongside note_portal/note_user rows,
+            // exercising AccessChecker::checkEntityReadNoteParent()'s defense-in-depth short-circuit.
+            if (($noteAttrs['isInternal'] ?? false) === true && !$note->isInternal()) {
+                $note->setIsInternal(true);
+                $em->saveEntity($note, [SaveOption::MODIFIED_BY_ID => '1']);
+                $reloadedNote = $em->getRDBRepositoryByClass(Note::class)->getById($note->getId());
+                $this->assertNotNull($reloadedNote);
+                $this->assertTrue(
+                    $reloadedNote->isInternal(),
+                    "Fixture Note ({$fileName}) must persist isInternal=true in MariaDB."
+                );
+            }
+
+            $att = $em->getRDBRepositoryByClass(Attachment::class)->getNew();
+            $att->set([
                 'name' => $fileName,
                 'type' => 'text/plain',
-                'size' => 12,
                 'role' => Attachment::ROLE_ATTACHMENT,
-                'parentType' => Note::ENTITY_TYPE,
-                'parentId' => $note->getId(),
+                'parentType' => $useRelatedFallback ? null : Note::ENTITY_TYPE,
+                'parentId' => $useRelatedFallback ? null : $note->getId(),
+                'relatedType' => $useRelatedFallback ? Note::ENTITY_TYPE : null,
+                'relatedId' => $useRelatedFallback ? $note->getId() : null,
                 'field' => 'attachments',
-            ], [SaveOption::CREATED_BY_ID => '1']);
+            ]);
+            $att->setContents($body);
+            $em->saveEntity($att, [SaveOption::CREATED_BY_ID => '1']);
 
-            return $att->getId();
+            return [
+                'noteId' => $note->getId(),
+                'attId' => $att->getId(),
+                'body' => $body,
+                'fileName' => $fileName,
+            ];
         };
 
-        $internalNoteAttId = $createNoteWithAttachment([
+        $internalNoteAtt = $createNoteWithAttachment([
             'type' => Note::TYPE_POST,
             'parentType' => CaseObj::ENTITY_TYPE,
             'parentId' => $ownCase->getId(),
             'post' => 'Internal staff note with secret attachment',
             'isInternal' => true,
-        ], 'internal-secret.txt');
+        ], 'internal-secret.txt', 'INTERNAL-CASE-SECRET-PAYLOAD');
 
-        $publicNoteAttId = $createNoteWithAttachment([
+        $publicNoteAtt = $createNoteWithAttachment([
             'type' => Note::TYPE_POST,
             'parentType' => CaseObj::ENTITY_TYPE,
             'parentId' => $ownCase->getId(),
             'post' => 'Public customer note with attachment',
             'isInternal' => false,
-        ], 'public-visible.txt');
+        ], 'public-visible.txt', 'PUBLIC-CASE-VISIBLE-PAYLOAD');
 
-        $foreignCaseAttId = $createNoteWithAttachment([
+        $foreignCaseAtt = $createNoteWithAttachment([
             'type' => Note::TYPE_POST,
             'parentType' => CaseObj::ENTITY_TYPE,
             'parentId' => $foreignCase->getId(),
             'post' => 'Foreign tenant public note with attachment',
             'isInternal' => false,
-        ], 'foreign-case.txt');
+        ], 'foreign-case.txt', 'FOREIGN-TENANT-SECRET-PAYLOAD');
 
-        $ownPortalTargetAttId = $createNoteWithAttachment([
+        $ownPortalTargetAtt = $createNoteWithAttachment([
             'type' => Note::TYPE_POST,
             'targetType' => Note::TARGET_PORTALS,
             'portalsIds' => [$portalOwn->getId()],
             'post' => 'Announcement for own portal',
             'isInternal' => false,
-        ], 'own-portal-target.txt');
+        ], 'own-portal-target.txt', 'OWN-PORTAL-TARGET-PAYLOAD');
 
-        $otherPortalTargetAttId = $createNoteWithAttachment([
+        $ownPortalInternalTargetAtt = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_PORTALS,
+            'portalsIds' => [$portalOwn->getId()],
+            'post' => 'Internal note targeting own portal (must still be denied by isInternal)',
+            'isInternal' => true,
+        ], 'own-portal-internal-target.txt', 'OWN-PORTAL-INTERNAL-SECRET');
+
+        $otherPortalTargetAtt = $createNoteWithAttachment([
             'type' => Note::TYPE_POST,
             'targetType' => Note::TARGET_PORTALS,
             'portalsIds' => [$portalOther->getId()],
             'post' => 'Announcement for other portal',
             'isInternal' => false,
-        ], 'other-portal-target.txt');
+        ], 'other-portal-target.txt', 'OTHER-PORTAL-SECRET-PAYLOAD');
 
-        $ownUserTargetAttId = $createNoteWithAttachment([
+        $ownUserTargetAtt = $createNoteWithAttachment([
             'type' => Note::TYPE_POST,
             'targetType' => Note::TARGET_USERS,
             'usersIds' => [$portalUser->getId()],
             'post' => 'Direct message to portal user',
             'isInternal' => false,
-        ], 'own-user-target.txt');
+        ], 'own-user-target.txt', 'OWN-USER-TARGET-PAYLOAD');
 
-        $staffUserTargetAttId = $createNoteWithAttachment([
+        $ownUserInternalTargetAtt = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_USERS,
+            'usersIds' => [$portalUser->getId()],
+            'post' => 'Internal direct note targeting portal user (must still be denied by isInternal)',
+            'isInternal' => true,
+        ], 'own-user-internal-target.txt', 'OWN-USER-INTERNAL-SECRET');
+
+        $staffUserTargetAtt = $createNoteWithAttachment([
             'type' => Note::TYPE_POST,
             'targetType' => Note::TARGET_USERS,
             'usersIds' => [$staffUser->getId()],
             'post' => 'Direct message to internal staff only',
             'isInternal' => false,
-        ], 'staff-user-target.txt');
+        ], 'staff-user-target.txt', 'STAFF-USER-SECRET-PAYLOAD');
+
+        $targetAllNoteAtt = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_ALL,
+            'post' => 'Internal all-users broadcast note (no portal grant)',
+            'isInternal' => false,
+        ], 'target-all-internal-broadcast.txt', 'TARGET-ALL-INTERNAL-BROADCAST');
+
+        $relatedFallbackPublicAtt = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $ownCase->getId(),
+            'post' => 'Public Case note linked via relatedType/relatedId fallback',
+            'isInternal' => false,
+        ], 'related-fallback-public.txt', 'RELATED-FALLBACK-PUBLIC-PAYLOAD', true);
+
+        $relatedFallbackInternalAtt = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $ownCase->getId(),
+            'post' => 'Internal Case note linked via relatedType/relatedId fallback',
+            'isInternal' => true,
+        ], 'related-fallback-internal.txt', 'RELATED-FALLBACK-INTERNAL-SECRET', true);
 
         $portalOwnId = $portalOwn->getId();
 
         try {
-            // 1-5. Portal user with Case read=account, stream=account
+            // 1-6. Portal user with Case read=account, stream=account
             $this->auth(userName: 'portal-att-reader', portalId: $portalOwnId);
             $portalApp = $this->createApplication(portalId: $portalOwnId, reuse: true);
             $this->setApplication($portalApp);
@@ -437,7 +511,11 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
                 ->getByClass(ServiceContainer::class)
                 ->getByClass(Attachment::class);
 
-            $assertDenied = function (string $attId, string $label) use ($portalEm, $acl, $attService): void {
+            /**
+             * @param array{noteId: string, attId: string, body: string, fileName: string} $fixture
+             */
+            $assertDenied = function (array $fixture, string $label) use ($portalEm, $acl, $attService): void {
+                $attId = $fixture['attId'];
                 $att = $portalEm->getRDBRepositoryByClass(Attachment::class)->getById($attId);
                 $this->assertNotNull($att, "Fixture attachment {$label} must exist.");
                 $this->assertFalse(
@@ -449,9 +527,25 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
                         $attService->getEntity($attId);
                     }
                 );
+                $getFileResponse = null;
+                $this->assertForbiddenThrown(
+                    function () use ($attId, &$getFileResponse): void {
+                        $request = $this->createRequest(
+                            method: Method::GET,
+                            routeParams: ['id' => $attId],
+                            resourcePath: '/Attachment/file/' . $attId,
+                        );
+                        $getFileResponse = $this->getInjectableFactory()->create(GetFile::class)->process($request);
+                    }
+                );
+                $this->assertNull($getFileResponse, "Denied GetFile::process() must not return a response for {$label}.");
             };
 
-            $assertAllowed = function (string $attId, string $label) use ($portalEm, $acl, $attService): void {
+            /**
+             * @param array{noteId: string, attId: string, body: string, fileName: string} $fixture
+             */
+            $assertAllowed = function (array $fixture, string $label) use ($portalEm, $acl, $attService): void {
+                $attId = $fixture['attId'];
                 $att = $portalEm->getRDBRepositoryByClass(Attachment::class)->getById($attId);
                 $this->assertNotNull($att, "Fixture attachment {$label} must exist.");
                 $this->assertTrue(
@@ -461,17 +555,34 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
                 $fetched = $attService->getEntity($attId);
                 $this->assertNotNull($fetched);
                 $this->assertSame($attId, $fetched->getId());
+
+                $request = $this->createRequest(
+                    method: Method::GET,
+                    routeParams: ['id' => $attId],
+                    resourcePath: '/Attachment/file/' . $attId,
+                );
+                $response = $this->getInjectableFactory()->create(GetFile::class)->process($request);
+                $this->assertSame(200, $response->getStatusCode(), "Positive control GetFile 200 for {$label}.");
+                $this->assertSame($fixture['body'], (string) $response->getBody(), "Exact payload body for {$label}.");
+                $disposition = $response->getHeader('Content-Disposition');
+                $this->assertIsString($disposition);
+                $this->assertStringContainsString($fixture['fileName'], $disposition);
             };
 
-            $assertDenied($internalNoteAttId, 'isInternal=true Note on own Case');
-            $assertAllowed($publicNoteAttId, 'public Note on own Case');
-            $assertDenied($foreignCaseAttId, 'public Note on foreign tenant Case');
-            $assertAllowed($ownPortalTargetAttId, 'TARGET_PORTALS Note for own Portal');
-            $assertDenied($otherPortalTargetAttId, 'TARGET_PORTALS Note for other Portal');
-            $assertAllowed($ownUserTargetAttId, 'TARGET_USERS Note targeting portal user');
-            $assertDenied($staffUserTargetAttId, 'TARGET_USERS Note targeting internal staff user');
+            $assertDenied($internalNoteAtt, 'isInternal=true Note on own Case');
+            $assertAllowed($publicNoteAtt, 'public Note on own Case');
+            $assertDenied($foreignCaseAtt, 'public Note on foreign tenant Case');
+            $assertAllowed($ownPortalTargetAtt, 'TARGET_PORTALS Note for own Portal');
+            $assertDenied($ownPortalInternalTargetAtt, 'isInternal=true TARGET_PORTALS Note for own Portal');
+            $assertDenied($otherPortalTargetAtt, 'TARGET_PORTALS Note for other Portal');
+            $assertAllowed($ownUserTargetAtt, 'TARGET_USERS Note targeting portal user');
+            $assertDenied($ownUserInternalTargetAtt, 'isInternal=true TARGET_USERS Note targeting portal user');
+            $assertDenied($staffUserTargetAtt, 'TARGET_USERS Note targeting internal staff user');
+            $assertDenied($targetAllNoteAtt, 'TARGET_ALL broadcast Note without portal grant');
+            $assertAllowed($relatedFallbackPublicAtt, 'relatedType/relatedId fallback public Note on own Case');
+            $assertDenied($relatedFallbackInternalAtt, 'relatedType/relatedId fallback isInternal=true Note on own Case');
 
-            // 6. Portal user with Case read=account, stream=no MUST be denied public Case Note attachment
+            // 7. Portal user with Case read=account, stream=no MUST be denied public Case Note attachment (including GetFile)
             $this->auth(userName: 'portal-att-nostream', portalId: $portalOwnId);
             $noStreamApp = $this->createApplication(portalId: $portalOwnId, reuse: true);
             $this->setApplication($noStreamApp);
@@ -487,6 +598,7 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             $this->assertTrue($noStreamAcl->checkEntityRead($freshOwnCase));
             $this->assertFalse($noStreamAcl->checkEntityStream($freshOwnCase));
 
+            $publicNoteAttId = $publicNoteAtt['attId'];
             $freshPublicAtt = $noStreamEm->getRDBRepositoryByClass(Attachment::class)->getById($publicNoteAttId);
             $this->assertNotNull($freshPublicAtt);
             $this->assertFalse(
@@ -496,6 +608,16 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             $this->assertForbiddenThrown(
                 static function () use ($noStreamAttSvc, $publicNoteAttId): void {
                     $noStreamAttSvc->getEntity($publicNoteAttId);
+                }
+            );
+            $this->assertForbiddenThrown(
+                function () use ($publicNoteAttId): void {
+                    $request = $this->createRequest(
+                        method: Method::GET,
+                        routeParams: ['id' => $publicNoteAttId],
+                        resourcePath: '/Attachment/file/' . $publicNoteAttId,
+                    );
+                    $this->getInjectableFactory()->create(GetFile::class)->process($request);
                 }
             );
         } finally {

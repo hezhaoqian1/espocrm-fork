@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '52\s*项\s*`?T1\.\.T52`?') -and ($qaDoc36 -notmatch '51\s*项\s*`?T1\.\.T51`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '53\s*项\s*`?T1\.\.T53`?') -and ($qaDoc36 -notmatch '52\s*项\s*`?T1\.\.T52`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -10195,14 +10195,13 @@ $nqa03Ok = ($httpFn !== '')
     && str_contains($httpFn, 'NotAllowedInternalHost')
     && str_contains($httpFn, 'validateCurlResolveNotInternal')
     && str_contains($httpFn, 'getHostIpAddresses')
-    && str_contains($httpFn, 'MockHandler')
-    && str_contains($httpFn, 'prepareOptions')
+    && str_contains($httpFn, '->send(')
     && str_contains($httpFn, '127.0.0.1')
     && str_contains($httpFn, '169.254.169.254');
 
 $portalAttFn = $extractFnTokens($strSrc, 'testPortalNoteAttachmentAccessEnforcesInternalFlagPortalsUsersAndCrossTenantAcl');
 $nqa05Ok = ($portalAttFn !== '')
-    && str_contains($portalAttFn, 'Attachment::ENTITY_TYPE')
+    && (str_contains($portalAttFn, 'Attachment::ENTITY_TYPE') || str_contains($portalAttFn, 'Attachment::class'))
     && str_contains($portalAttFn, "'isInternal'")
     && str_contains($portalAttFn, 'Note::TARGET_PORTALS')
     && str_contains($portalAttFn, 'Note::TARGET_USERS')
@@ -10263,9 +10262,8 @@ exit 0
         $nqa04Docs = ($qaDoc52 -match '-RequireVendor') -and ($winDoc52 -match 'composer install') -and ($winDoc52 -match 'http-smoke\.ps1[\s\S]{0,160}vendor/')
         $nqa04Ok = $hasRequireVendorParam52 -and $nqa04AllowsWhenFalse -and $nqa04BlocksWhenTrue -and $nqa04Wired4 -and $nqa04Docs
 
-        # Docs: 52 项 T1..T52 + 519c706744 pitfalls synced to docs/QA.md
-        $docs519cOk = ($qaDoc52 -match '52\s*项\s*`?T1\.\.T52`?') `
-            -and ($qaDoc52 -match 'createUser\(') -and ($qaDoc52 -match 'isFetched\(\)') `
+        # Docs: 519c706744 pitfalls synced to docs/QA.md (53-check parity checked in T36 & T53)
+        $docs519cOk = ($qaDoc52 -match 'createUser\(') -and ($qaDoc52 -match 'isFetched\(\)') `
             -and ($qaDoc52 -match 'addFromAliasToSelectQuery')
 
         $fNqa03 = ($exit52 -eq 0) -and ($null -ne $obj52) -and [bool]$obj52.nqa03
@@ -10283,6 +10281,376 @@ exit 0
 }
 catch {
     Add-HarnessTestResult -Id 'T52-AUDIT-0717' -Name 'AUDIT-0717 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T53 (AUDIT-0817 — Strict QA Quality Auditor QA08-01..QA08-04):
+#   1. QA08-01 (HIGH): Real Resolve-VcImpactMapping maps Classes/AclPortal/Attachment/AccessChecker.php
+#      and generic Classes/AclPortal/ files to StreamPortalAndEmailFolderRegressionTest.php (fallback=0).
+#   2. QA08-02 & QA08-04 (HIGH + MEDIUM): Executable PHP behavioral probe (zero MariaDB) drives REAL
+#      Espo\Core\HttpClient\Client::send() against an ephemeral local loopback php -S server with
+#      InternalHostRestriction(restrict: true, allowed: ["127.0.0.1:<port>"]) across 200 OK,
+#      Redirect(allow: false)->302, Redirect(allow: true)->200, TooManyRedirectsException, SSRF redirect
+#      NotAllowedInternalHost, and ConnectException(Timeout); AND AttachmentAndSettingsSecurityRegressionTest
+#      uses zero ReflectionMethod/MockHandler/GuzzleClient transport bypasses.
+#   3. QA08-03 (MEDIUM): StreamPortalAndEmailFolderRegressionTest Portal Note-Attachment ACL test persists
+#      real contents via setContents(), verifies real GetFile::process() downloads, and covers
+#      isInternal=true on TARGET_PORTALS & TARGET_USERS, Note::TARGET_ALL, and relatedType/relatedId fallback.
+#   4. Docs parity: docs/QA.md updated to 53 项 T1..T53.
+# ---------------------------------------------------------------------------
+try {
+    $t53Dir = Join-Path $tmpRoot ("qa-harness-t53-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t53Dir -Force | Out-Null
+    try {
+        # QA08-01: Real Resolve-VcImpactMapping checks
+        $vcPath53 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve53 = Get-AstFunctionDefinition -ScriptPath $vcPath53 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve53) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve53.Extent.Text
+
+        $hasMapped53 = {
+            param($m, [string]$suffix)
+            @($m.Files | Where-Object { ([string]$_).Replace('\', '/') -like "*$suffix" }).Count -gt 0
+        }
+        $noFb53 = {
+            param($m)
+            @($m.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0
+        }
+
+        $mAclPortalAtt53 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Classes/AclPortal/Attachment/AccessChecker.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mAclPortalGen53 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Classes/AclPortal/CaseObj/AccessChecker.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+
+        $qa0801Ok = (& $noFb53 $mAclPortalAtt53) `
+            -and (& $hasMapped53 $mAclPortalAtt53 'QaRegression/StreamPortalAndEmailFolderRegressionTest.php') `
+            -and (& $hasMapped53 $mAclPortalAtt53 'QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') `
+            -and (& $noFb53 $mAclPortalGen53) `
+            -and (& $hasMapped53 $mAclPortalGen53 'QaRegression/StreamPortalAndEmailFolderRegressionTest.php') `
+            -and (& $hasMapped53 $mAclPortalGen53 'QaRegression/AclPermissionRegressionTest.php')
+
+        # QA08-02, QA08-03 & QA08-04: Real executable HttpClient::send() behavioral probe + AST/token structural checks
+        $probe53 = Join-Path $t53Dir 'probe-t53.php'
+        [System.IO.File]::WriteAllText($probe53, @'
+<?php
+declare(strict_types=1);
+
+$repoRoot = $argv[1];
+require $repoRoot . '/vendor/autoload.php';
+
+use Espo\Core\HttpClient\Client as HttpClientInstance;
+use Espo\Core\HttpClient\ConnectErrorReason;
+use Espo\Core\HttpClient\Exceptions\ConnectException as HttpClientConnectException;
+use Espo\Core\HttpClient\Exceptions\NotAllowedInternalHost;
+use Espo\Core\HttpClient\Exceptions\TooManyRedirectsException;
+use Espo\Core\HttpClient\Options as HttpClientOptions;
+use Espo\Core\HttpClient\Options\InternalHostRestriction;
+use Espo\Core\HttpClient\Options\Redirect as HttpClientRedirect;
+use Espo\Core\HttpClient\Protocol as HttpClientProtocol;
+use Espo\Core\Utils\Security\HostCheck;
+use Espo\Core\Utils\Security\UrlCheck;
+use GuzzleHttp\Psr7\Request as GuzzlePsr7Request;
+use Symfony\Component\Process\Process;
+
+$prevNoProxy = getenv('NO_PROXY');
+$prevNoProxyLower = getenv('no_proxy');
+putenv('NO_PROXY=127.0.0.1,localhost');
+putenv('no_proxy=127.0.0.1,localhost');
+
+$reservePort = static function (): int {
+    $sock = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+    if (!is_resource($sock)) {
+        throw new RuntimeException("Could not reserve loopback port: {$errstr}");
+    }
+    $name = stream_socket_get_name($sock, false);
+    fclose($sock);
+    if (!is_string($name) || !str_contains($name, ':')) {
+        throw new RuntimeException('Could not parse reserved loopback port.');
+    }
+    return (int) substr($name, strrpos($name, ':') + 1);
+};
+
+$port = $reservePort();
+$blockedPort = $reservePort();
+if ($blockedPort === $port) {
+    $blockedPort = $reservePort();
+}
+
+$routerFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'qa-t53-http-router-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.php';
+file_put_contents($routerFile, <<<PHP
+<?php
+\$path = parse_url(\$_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
+if (\$path === '/ok') {
+    http_response_code(200);
+    header('Content-Type: text/plain');
+    echo 'QA_T53_REAL_HTTP_OK';
+    return true;
+}
+if (\$path === '/redirect-ok') {
+    http_response_code(302);
+    header('Location: http://127.0.0.1:{$port}/ok');
+    return true;
+}
+if (\$path === '/redirect-loop') {
+    http_response_code(302);
+    header('Location: http://127.0.0.1:{$port}/redirect-loop');
+    return true;
+}
+if (\$path === '/redirect-ssrf') {
+    http_response_code(302);
+    header('Location: http://127.0.0.1:{$blockedPort}/secret');
+    return true;
+}
+if (\$path === '/slow') {
+    usleep(1_700_000);
+    http_response_code(200);
+    echo 'LATE';
+    return true;
+}
+http_response_code(404);
+echo 'NOT_FOUND';
+return true;
+PHP);
+
+$server = new Process([
+    PHP_BINARY,
+    '-d', 'opcache.enable=0',
+    '-d', 'opcache.restrict_api=',
+    '-S', "127.0.0.1:{$port}",
+    $routerFile,
+]);
+$server->setTimeout(null);
+$server->start();
+
+$rt200 = false;
+$rtNoRedir = false;
+$rtFollowRedir = false;
+$rtTooMany = false;
+$rtSsrfRedir = false;
+$rtTimeout = false;
+$rtDirectSsrf = false;
+
+try {
+    $ready = false;
+    $deadline = microtime(true) + 5.0;
+    while (microtime(true) < $deadline) {
+        $probeSock = @fsockopen('127.0.0.1', $port, $eNo, $eStr, 0.2);
+        if (is_resource($probeSock)) {
+            fclose($probeSock);
+            $ready = true;
+            break;
+        }
+        usleep(50_000);
+    }
+    if (!$ready) {
+        throw new RuntimeException("Loopback php -S did not start on 127.0.0.1:{$port}");
+    }
+
+    $urlCheck = new UrlCheck(new HostCheck());
+    $allowed = ["127.0.0.1:{$port}"];
+
+    // Direct SSRF without allowlist
+    $strictClient = new HttpClientInstance(
+        new HttpClientOptions(
+            protocols: [HttpClientProtocol::http, HttpClientProtocol::https],
+            redirect: new HttpClientRedirect(allow: false),
+            internalHostRestriction: new InternalHostRestriction(restrict: true),
+        ),
+        $urlCheck,
+    );
+    try {
+        $strictClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/ok"));
+    } catch (NotAllowedInternalHost) {
+        $rtDirectSsrf = true;
+    }
+
+    // Allowed loopback: 200 OK + Redirect(allow: false) returns 302
+    $noRedirClient = new HttpClientInstance(
+        new HttpClientOptions(
+            protocols: [HttpClientProtocol::http],
+            redirect: new HttpClientRedirect(allow: false),
+            timeout: 5,
+            connectTimeout: 3,
+            internalHostRestriction: new InternalHostRestriction(restrict: true, allowed: $allowed),
+        ),
+        $urlCheck,
+    );
+    $r200 = $noRedirClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/ok"));
+    $rt200 = ($r200->getStatusCode() === 200) && ((string) $r200->getBody() === 'QA_T53_REAL_HTTP_OK');
+
+    $r302 = $noRedirClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/redirect-ok"));
+    $rtNoRedir = ($r302->getStatusCode() === 302) && ($r302->getHeaderLine('Location') === "http://127.0.0.1:{$port}/ok");
+
+    // Allowed loopback: Redirect(allow: true, maxNumber: 1) -> follow to 200, TooManyRedirectsException on loop, NotAllowedInternalHost on SSRF redirect
+    $redirClient = new HttpClientInstance(
+        new HttpClientOptions(
+            protocols: [HttpClientProtocol::http],
+            redirect: new HttpClientRedirect(allow: true, protocols: [HttpClientProtocol::http], maxNumber: 1),
+            timeout: 5,
+            connectTimeout: 3,
+            internalHostRestriction: new InternalHostRestriction(restrict: true, allowed: $allowed),
+        ),
+        $urlCheck,
+    );
+    $rFollowed = $redirClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/redirect-ok"));
+    $rtFollowRedir = ($rFollowed->getStatusCode() === 200) && ((string) $rFollowed->getBody() === 'QA_T53_REAL_HTTP_OK');
+
+    try {
+        $redirClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/redirect-loop"));
+    } catch (TooManyRedirectsException) {
+        $rtTooMany = true;
+    }
+
+    try {
+        $redirClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/redirect-ssrf"));
+    } catch (NotAllowedInternalHost) {
+        $rtSsrfRedir = true;
+    }
+
+    // Timeout -> ConnectException(ConnectErrorReason::Timeout) (run LAST before stopping php -S)
+    $timeoutClient = new HttpClientInstance(
+        new HttpClientOptions(
+            protocols: [HttpClientProtocol::http],
+            redirect: new HttpClientRedirect(allow: false),
+            timeout: 1,
+            connectTimeout: 1,
+            internalHostRestriction: new InternalHostRestriction(restrict: true, allowed: $allowed),
+        ),
+        $urlCheck,
+    );
+    try {
+        $timeoutClient->send(new GuzzlePsr7Request('GET', "http://127.0.0.1:{$port}/slow"));
+    } catch (HttpClientConnectException $e) {
+        $rtTimeout = ($e->getReason() === ConnectErrorReason::Timeout);
+    }
+} finally {
+    $server->stop(1);
+    if (is_file($routerFile)) {
+        @unlink($routerFile);
+    }
+    putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");
+    putenv($prevNoProxyLower === false ? 'no_proxy' : "no_proxy={$prevNoProxyLower}");
+}
+
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$strSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/StreamPortalAndEmailFolderRegressionTest.php');
+
+$extractFnTokens = static function (string $src, string $fnName): string {
+    $tokens = token_get_all($src);
+    $count = count($tokens);
+    $inFn = false;
+    $startedBody = false;
+    $depth = 0;
+    $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) {
+                        $j++;
+                        continue;
+                    }
+                    if ($nt === '&') {
+                        $j++;
+                        continue;
+                    }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) {
+                        $inFn = true;
+                    }
+                    break;
+                }
+            }
+            if ($inFn) {
+                $out .= $text;
+            }
+            continue;
+        }
+        if ($id === T_COMMENT || $id === T_DOC_COMMENT) {
+            $out .= str_repeat("\n", substr_count($text, "\n"));
+            continue;
+        }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+            $depth++;
+            $startedBody = true;
+        } elseif ($tok === '}') {
+            $depth--;
+            if ($startedBody && $depth === 0) {
+                return $out;
+            }
+        }
+    }
+    return '';
+};
+
+$httpFn = $extractFnTokens($attSrc, 'testHttpClientRealSendEnforcesInternalHostRestrictionCurlResolveAndNoRedirects');
+$qa0802StructOk = ($httpFn !== '')
+    && !str_contains($httpFn, 'ReflectionMethod')
+    && !str_contains($httpFn, 'MockHandler')
+    && !str_contains($httpFn, 'GuzzleClient')
+    && str_contains($httpFn, 'TooManyRedirectsException')
+    && str_contains($httpFn, 'ConnectErrorReason::Timeout')
+    && str_contains($httpFn, 'NotAllowedInternalHost')
+    && str_contains($httpFn, 'InternalHostRestriction')
+    && str_contains($httpFn, '->send(');
+
+$portalFn = $extractFnTokens($strSrc, 'testPortalNoteAttachmentAccessEnforcesInternalFlagPortalsUsersAndCrossTenantAcl');
+$qa0803StructOk = ($portalFn !== '')
+    && str_contains($portalFn, 'setContents(')
+    && str_contains($portalFn, 'GetFile::class')
+    && str_contains($portalFn, 'Note::TARGET_ALL')
+    && str_contains($portalFn, "'relatedType'")
+    && str_contains($portalFn, "'relatedId'")
+    && (bool) preg_match("/Note::TARGET_PORTALS[^;]{0,300}'isInternal'\s*=>\s*true/", $portalFn)
+    && (bool) preg_match("/Note::TARGET_USERS[^;]{0,300}'isInternal'\s*=>\s*true/", $portalFn);
+
+echo json_encode([
+    'rtDirectSsrf' => $rtDirectSsrf,
+    'rt200' => $rt200,
+    'rtNoRedir' => $rtNoRedir,
+    'rtFollowRedir' => $rtFollowRedir,
+    'rtTooMany' => $rtTooMany,
+    'rtSsrfRedir' => $rtSsrfRedir,
+    'rtTimeout' => $rtTimeout,
+    'qa0802Struct' => $qa0802StructOk,
+    'qa0803Struct' => $qa0803StructOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNative53 = $PSNativeCommandUseErrorActionPreference
+        $exit53 = -1
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw53 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe53 $repoRoot 2>&1) -join "`n").Trim()
+            $exit53 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative53 }
+        $obj53 = if ($exit53 -eq 0 -and $raw53.Contains('{')) { $raw53.Substring($raw53.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        $rtAllOk53 = ($exit53 -eq 0) -and ($null -ne $obj53) `
+            -and [bool]$obj53.rtDirectSsrf -and [bool]$obj53.rt200 -and [bool]$obj53.rtNoRedir `
+            -and [bool]$obj53.rtFollowRedir -and [bool]$obj53.rtTooMany -and [bool]$obj53.rtSsrfRedir -and [bool]$obj53.rtTimeout
+        $qa0802Ok = $rtAllOk53 -and [bool]$obj53.qa0802Struct
+        $qa0803Ok = ($exit53 -eq 0) -and ($null -ne $obj53) -and [bool]$obj53.qa0803Struct
+        $qaDoc53 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $docs53Ok = ($qaDoc53 -match '53\s*项\s*`?T1\.\.T53`?')
+
+        $ok53 = $qa0801Ok -and $qa0802Ok -and $qa0803Ok -and $docs53Ok
+        Add-HarnessTestResult `
+            -Id 'T53-AUDIT-0817' `
+            -Name 'AUDIT-0817: AclPortal/Attachment->StreamPortal mapping (QA08-01), real loopback HttpClient::send()+exceptions with zero Reflection/MockHandler (QA08-02/04), Portal Note-Attachment GetFile/isInternal+TARGET_PORTALS+USERS/TARGET_ALL/relatedType (QA08-03) & 53-check QA.md parity' `
+            -Passed $ok53 `
+            -Detail "exit=$exit53, qa0801=$qa0801Ok, qa0802=$qa0802Ok(rt=$rtAllOk53,struct=$($null -ne $obj53 -and $obj53.qa0802Struct)), qa0803=$qa0803Ok, docs53=$docs53Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t53Dir) { Remove-QaDirectorySafe -Path $t53Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T53-AUDIT-0817' -Name 'AUDIT-0817 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
