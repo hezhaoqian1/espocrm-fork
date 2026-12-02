@@ -251,4 +251,70 @@ class EventTest extends TestCase
         $this->assertSame('2026-11-01 04:00:00', $moved->get('dateStart'));
         $this->assertSame('2026-11-03 05:00:00', $moved->get('dateEnd'));
     }
+
+    public function testMultiDaySpringForwardAllDayEventDoesNotTruncateByOneDay(): void
+    {
+        $nyRepo = $this->createRepository('America/New_York');
+
+        // 1. Existing fetched 2-day spring-forward all-day event (2026-03-08..2026-03-09 in America/New_York)
+        //    has real DB TIMESTAMPDIFF_SECOND duration = 169200s (47h), not 172800s (48h).
+        //    Moving it to 2026-11-01 while clearing dateEndDate MUST preserve 2 calendar days.
+        $fetched2Day = $this->createEventEntity([
+            'id' => 'm-dst-2d',
+            'isAllDay' => true,
+            'dateStartDate' => '2026-03-08',
+            'dateEndDate' => '2026-03-09',
+            'dateStart' => '2026-03-08 05:00:00',
+            'dateEnd' => '2026-03-10 04:00:00',
+            'duration' => 169200,
+        ]);
+        $fetched2Day->setAsFetched();
+        $fetched2Day->set([
+            'dateStartDate' => '2026-11-01',
+            'dateEndDate' => null,
+        ]);
+
+        $nyRepo->callBeforeSave($fetched2Day);
+
+        $this->assertSame('2026-11-02', $fetched2Day->get('dateEndDate'));
+        $this->assertSame('2026-11-01 04:00:00', $fetched2Day->get('dateStart'));
+        $this->assertSame('2026-11-03 05:00:00', $fetched2Day->get('dateEnd'));
+
+        // 2. New/duration-derived 5-day spring-forward duration (428400s = 119h) must round to 5 days, not floor to 4.
+        $new5Day = $this->createEventEntity([
+            'id' => 'm-dst-5d',
+            'isAllDay' => true,
+            'dateStartDate' => '2026-03-08',
+            'dateEndDate' => null,
+            'duration' => 428400,
+        ]);
+
+        $nyRepo->callBeforeSave($new5Day);
+
+        $this->assertSame('2026-03-12', $new5Day->get('dateEndDate'));
+        $this->assertSame('2026-03-08 05:00:00', $new5Day->get('dateStart'));
+        $this->assertSame('2026-03-13 04:00:00', $new5Day->get('dateEnd'));
+
+        // 3. Explicit duration update on an existing all-day event must honor the newly set duration (3 days).
+        $resized = $this->createEventEntity([
+            'id' => 'm-dst-resize',
+            'isAllDay' => true,
+            'dateStartDate' => '2026-03-08',
+            'dateEndDate' => '2026-03-09',
+            'dateStart' => '2026-03-08 05:00:00',
+            'dateEnd' => '2026-03-10 04:00:00',
+            'duration' => 169200,
+        ]);
+        $resized->setAsFetched();
+        $resized->set([
+            'dateStartDate' => '2026-11-01',
+            'dateEndDate' => null,
+            'duration' => 3 * 86400,
+        ]);
+
+        $nyRepo->callBeforeSave($resized);
+
+        $this->assertSame('2026-11-03', $resized->get('dateEndDate'));
+        $this->assertSame('2026-11-04 05:00:00', $resized->get('dateEnd'));
+    }
 }

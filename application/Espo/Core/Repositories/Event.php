@@ -119,7 +119,7 @@ class Event extends Database implements
                 $start = Date::fromString($entity->get(Meeting::FIELD_DATE_START_DATE));
                 $duration = $entity->get(self::FIELD_DURATION) ?? 0;
 
-                $days = max(1, (int) floor($duration / (3600 * 24)));
+                $days = max(1, (int) round($duration / (3600 * 24)));
 
                 $end = $start->addDays($days - 1);
 
