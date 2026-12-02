@@ -30,32 +30,51 @@
 namespace Espo\Core\Action\Actions\Merge;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\LinkChecker\LinkCheckerFactory;
 use Espo\Core\Acl\Table;
 use Espo\Core\Action\Params;
+use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Name\Field;
 use Espo\Core\Name\Link;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\DeleteParams;
+use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Metadata;
 use Espo\Core\Utils\ObjectUtil;
 use Espo\Entities\Attachment;
-use Espo\Entities\Note;
-use Espo\ORM\Entity;
 use Espo\Entities\EmailAddress;
+use Espo\Entities\Note;
 use Espo\Entities\PhoneNumber;
+use Espo\Entities\User;
+use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Type\RelationType;
+use Espo\Repositories\EmailAddress as EmailAddressRepository;
+use Espo\Repositories\PhoneNumber as PhoneNumberRepository;
 use stdClass;
 
-class Merger
+class Merger implements Di\InjectableFactoryAware, Di\UserAware
 {
+    use Di\InjectableFactorySetter;
+    use Di\UserSetter;
+
+    /** @var string[] */
+    private const array ASSIGNMENT_LINK_LIST = [
+        'teams',
+        'assignedUsers',
+        'collaborators',
+        'users',
+    ];
+
     public function __construct(
         private Acl $acl,
         private Metadata $metadata,
@@ -92,46 +111,95 @@ class Merger
         $entityType = $params->getEntityType();
         $id = $params->getId();
 
-        $entity = $this->entityManager->getEntityById($entityType, $id);
+        $this->validateRawSourceIdList($sourceIdList, $id);
+
+        $lockedById = $this->lockRecords($entityType, $id, $sourceIdList);
+
+        $entity = $this->resolveLockedEntity($entityType, $id, $lockedById);
 
         if (!$entity) {
             throw new NotFound("Record not found.");
         }
 
-        if (!$this->acl->check($entity, Table::ACTION_EDIT)) {
-            throw new Forbidden("No edit access.");
+        if (
+            !$this->acl->check($entity, Table::ACTION_READ) ||
+            !$this->acl->check($entity, Table::ACTION_EDIT)
+        ) {
+            throw new Forbidden("No read or edit access.");
+        }
+
+        if ($entity->hasAttribute(Field::IS_LOCKED) && $entity->get(Field::IS_LOCKED)) {
+            throw new Conflict("Target record is locked.");
         }
 
         $service = $this->serviceContainer->get($entityType);
 
         $service->filterUpdateInput($clonedData);
 
-        $entity->setMultiple($clonedData);
+        $stagedEntity = clone $entity;
+        $stagedEntity->setMultiple($clonedData);
 
-        $this->unsetNotActualAttributes($entity);
+        $this->unsetNotActualAttributes($stagedEntity);
 
-        if (!$service->checkAssignment($entity)) {
+        if (!$service->checkAssignment($stagedEntity)) {
             throw new Forbidden("Assignment permission failure.");
         }
 
-        $sourceEntityList = $this->fetchSourceEntityList($entityType, $sourceIdList);
+        $sourceEntityList = $this->resolveAndValidateSourceEntities(
+            $entityType,
+            $sourceIdList,
+            $entity->getId(),
+            $lockedById,
+        );
 
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
 
-        $hasPhoneNumber =
+        $entityHasPhoneNumber =
             $entityDefs->hasField(Field::PHONE_NUMBER) &&
             $entityDefs->getField(Field::PHONE_NUMBER)->getType() === FieldType::PHONE;
 
-        $hasEmailAddress =
+        $hasPhoneNumber =
+            $entityHasPhoneNumber &&
+            $this->acl->checkField($entityType, Field::PHONE_NUMBER, Table::ACTION_READ) &&
+            $this->acl->checkField($entityType, Field::PHONE_NUMBER, Table::ACTION_EDIT);
+
+        $entityHasEmailAddress =
             $entityDefs->hasField(Field::EMAIL_ADDRESS) &&
             $entityDefs->getField(Field::EMAIL_ADDRESS)->getType() === FieldType::EMAIL;
 
-        if ($hasPhoneNumber) {
-            $phoneNumberToRelateList = $this->fetchEntityPhoneNumberList($entity);
+        $hasEmailAddress =
+            $entityHasEmailAddress &&
+            $this->acl->checkField($entityType, Field::EMAIL_ADDRESS, Table::ACTION_READ) &&
+            $this->acl->checkField($entityType, Field::EMAIL_ADDRESS, Table::ACTION_EDIT);
+
+        // Pre-flight all note, link, foreign-entity, lock, merged-assignment, and email/phone ACL checks before any DB mutation.
+        $authorizedNoteIdList = $this->collectAuthorizedNoteIds($sourceEntityList, $entity);
+
+        [$plannedRelations, $mergedAssignmentLinkIds] = $this->prepareLinkMergePlan($entity, $sourceEntityList);
+
+        $this->assertMergedAssignmentAllowed($service, $entity, $stagedEntity, $mergedAssignmentLinkIds);
+
+        $phoneNumberToRelateList = [];
+        $emailAddressToRelateList = [];
+
+        if ($entityHasPhoneNumber) {
+            $targetPhoneNumbers = $this->fetchEntityPhoneNumberList($entity);
+
+            if ($hasPhoneNumber) {
+                $phoneNumberToRelateList = $targetPhoneNumbers;
+            } else {
+                $this->assertNoDistinctSourcePhoneNumbers($targetPhoneNumbers, $sourceEntityList);
+            }
         }
 
-        if ($hasEmailAddress) {
-            $emailAddressToRelateList = $this->fetchEntityEmailAddressList($entity);
+        if ($entityHasEmailAddress) {
+            $targetEmailAddresses = $this->fetchEntityEmailAddressList($entity);
+
+            if ($hasEmailAddress) {
+                $emailAddressToRelateList = $targetEmailAddresses;
+            } else {
+                $this->assertNoDistinctSourceEmailAddresses($targetEmailAddresses, $sourceEntityList);
+            }
         }
 
         foreach ($sourceEntityList as $sourceEntity) {
@@ -148,11 +216,17 @@ class Merger
                     $this->fetchEntityEmailAddressList($sourceEntity)
                 );
             }
-
-            $this->updateNotes($sourceEntity, $entity);
         }
 
-        $this->mergeLinks($entity, $sourceEntityList);
+        if ($authorizedNoteIdList !== []) {
+            $this->updateNotes($authorizedNoteIdList, $entity);
+        }
+
+        foreach ($plannedRelations as [$link, $relatedEntity, $map]) {
+            $this->entityManager
+                ->getRelation($entity, $link)
+                ->relate($relatedEntity, $map);
+        }
 
         foreach ($sourceEntityList as $sourceEntity) {
             $service->delete($sourceEntity->getId(), DeleteParams::create());
@@ -166,27 +240,136 @@ class Merger
             $this->prepareEmailAddressData($emailAddressToRelateList, $clonedData);
         }
 
-        $service->update($id, $clonedData, UpdateParams::create()->withSkipDuplicateCheck());
+        $service->update($entity->getId(), $clonedData, UpdateParams::create()->withSkipDuplicateCheck());
+    }
+
+    /**
+     * @param mixed[] $sourceIdList
+     * @throws BadRequest
+     */
+    private function validateRawSourceIdList(array $sourceIdList, string $targetId): void
+    {
+        if ($targetId === '') {
+            throw new BadRequest("Empty target ID.");
+        }
+
+        if ($sourceIdList === []) {
+            throw new BadRequest("Empty 'sourceIdList'.");
+        }
+
+        $seen = [];
+
+        foreach ($sourceIdList as $sourceId) {
+            if (!is_string($sourceId) || $sourceId === '') {
+                throw new BadRequest("Bad 'sourceIdList'.");
+            }
+
+            if ($sourceId === $targetId) {
+                throw new BadRequest("Cannot merge a record into itself.");
+            }
+
+            $key = "\0" . $sourceId;
+
+            if (isset($seen[$key])) {
+                throw new BadRequest("Duplicate source record ID.");
+            }
+
+            $seen[$key] = true;
+        }
+    }
+
+    /**
+     * Lock target and source records in deterministic sorted ID order via FOR UPDATE
+     * to prevent opposing-merge double deletion and stale isLocked/deleted reads.
+     *
+     * @param string[] $sourceIdList
+     * @return array<string, Entity> Keyed by "\0" . canonicalId
+     */
+    private function lockRecords(
+        string $entityType,
+        string $targetId,
+        array $sourceIdList,
+    ): array {
+        $lockIds = array_values(array_unique(array_merge([$targetId], $sourceIdList)));
+        sort($lockIds, SORT_STRING);
+
+        $lockedCollection = $this->entityManager
+            ->getRDBRepository($entityType)
+            ->where([Attribute::ID => $lockIds])
+            ->order(Attribute::ID)
+            ->forUpdate()
+            ->find();
+
+        $lockedById = [];
+
+        foreach ($lockedCollection as $lockedEntity) {
+            $lockedById["\0" . $lockedEntity->getId()] = $lockedEntity;
+        }
+
+        return $lockedById;
+    }
+
+    /**
+     * @param array<string, Entity> $lockedById
+     */
+    private function resolveLockedEntity(string $entityType, string $lookupId, array $lockedById): ?Entity
+    {
+        $key = "\0" . $lookupId;
+
+        if (isset($lockedById[$key])) {
+            return $lockedById[$key];
+        }
+
+        if ($lockedById === []) {
+            return null;
+        }
+
+        // Case-insensitive DB collation fallback (row is already locked by lockRecords()).
+        return $this->entityManager
+            ->getRDBRepository($entityType)
+            ->where([Attribute::ID => $lookupId])
+            ->forUpdate()
+            ->findOne();
     }
 
     /**
      * @param string[] $sourceIdList
-     * @return Entity[]
+     * @param array<string, Entity> $lockedById
+     * @return list<Entity>
+     * @throws BadRequest
+     * @throws Conflict
      * @throws Forbidden
      * @throws NotFound
      */
-    private function fetchSourceEntityList(string $entityType, array $sourceIdList): array
-    {
-        $list = [];
+    private function resolveAndValidateSourceEntities(
+        string $entityType,
+        array $sourceIdList,
+        string $canonicalTargetId,
+        array $lockedById,
+    ): array {
+        $sourceEntityList = [];
+        $seenCanonicalIds = [];
 
         foreach ($sourceIdList as $sourceId) {
-            $sourceEntity = $this->entityManager->getEntityById($entityType, $sourceId);
+            $sourceEntity = $this->resolveLockedEntity($entityType, $sourceId, $lockedById);
 
             if (!$sourceEntity) {
                 throw new NotFound("Source record not found.");
             }
 
-            $list[] = $sourceEntity;
+            $canonicalSourceId = $sourceEntity->getId();
+
+            if ($canonicalSourceId === $canonicalTargetId) {
+                throw new BadRequest("Cannot merge a record into itself.");
+            }
+
+            $canonicalKey = "\0" . $canonicalSourceId;
+
+            if (isset($seenCanonicalIds[$canonicalKey])) {
+                throw new BadRequest("Duplicate source record ID.");
+            }
+
+            $seenCanonicalIds[$canonicalKey] = true;
 
             if (
                 !$this->acl->check($sourceEntity, Table::ACTION_READ) ||
@@ -195,9 +378,549 @@ class Merger
             ) {
                 throw new Forbidden("No read, edit or delete access for one of source entities.");
             }
+
+            if ($sourceEntity->hasAttribute(Field::IS_LOCKED) && $sourceEntity->get(Field::IS_LOCKED)) {
+                throw new Conflict("Source record is locked.");
+            }
+
+            $sourceEntityList[] = $sourceEntity;
         }
 
-        return $list;
+        return $sourceEntityList;
+    }
+
+    /**
+     * @param PhoneNumber[] $targetPhoneNumbers
+     * @param Entity[] $sourceEntityList
+     * @throws Forbidden
+     */
+    private function assertNoDistinctSourcePhoneNumbers(array $targetPhoneNumbers, array $sourceEntityList): void
+    {
+        $targetKeys = [];
+
+        foreach ($targetPhoneNumbers as $phoneNumber) {
+            $number = trim($phoneNumber->getNumber());
+
+            if ($number !== '') {
+                $targetKeys["\0" . $number] = true;
+            }
+        }
+
+        foreach ($sourceEntityList as $sourceEntity) {
+            foreach ($this->fetchEntityPhoneNumberList($sourceEntity) as $phoneNumber) {
+                $number = trim($phoneNumber->getNumber());
+
+                if ($number !== '' && !isset($targetKeys["\0" . $number])) {
+                    throw new Forbidden("No field access to merge 'phoneNumber'.");
+                }
+            }
+        }
+    }
+
+    /**
+     * @param EmailAddress[] $targetEmailAddresses
+     * @param Entity[] $sourceEntityList
+     * @throws Forbidden
+     */
+    private function assertNoDistinctSourceEmailAddresses(array $targetEmailAddresses, array $sourceEntityList): void
+    {
+        $targetKeys = [];
+
+        foreach ($targetEmailAddresses as $emailAddress) {
+            $address = trim($emailAddress->getAddress());
+
+            if ($address !== '') {
+                $targetKeys["\0" . strtolower($address)] = true;
+            }
+        }
+
+        foreach ($sourceEntityList as $sourceEntity) {
+            foreach ($this->fetchEntityEmailAddressList($sourceEntity) as $emailAddress) {
+                $address = trim($emailAddress->getAddress());
+
+                if ($address !== '' && !isset($targetKeys["\0" . strtolower($address)])) {
+                    throw new Forbidden("No field access to merge 'emailAddress'.");
+                }
+            }
+        }
+    }
+
+    /**
+     * @param Entity[] $sourceEntityList
+     * @return string[]
+     * @throws Forbidden
+     */
+    private function collectAuthorizedNoteIds(array $sourceEntityList, Entity $targetEntity): array
+    {
+        $noteIdList = [];
+        $seen = [];
+        $targetStreamChecked = false;
+
+        foreach ($sourceEntityList as $sourceEntity) {
+            $notes = $this->entityManager
+                ->getRDBRepository(Note::ENTITY_TYPE)
+                ->where([
+                    'type' => [
+                        Note::TYPE_POST,
+                        Note::TYPE_EMAIL_SENT,
+                        Note::TYPE_EMAIL_RECEIVED,
+                    ],
+                    'parentId' => $sourceEntity->getId(),
+                    'parentType' => $sourceEntity->getEntityType(),
+                    'deleted' => false,
+                ])
+                ->find();
+
+            $sourceStreamChecked = false;
+
+            foreach ($notes as $note) {
+                if (!$sourceStreamChecked) {
+                    if (!$this->acl->tryCheck($sourceEntity, Table::ACTION_STREAM)) {
+                        throw new Forbidden("No stream access for source record.");
+                    }
+
+                    $sourceStreamChecked = true;
+                }
+
+                if (!$targetStreamChecked) {
+                    if (!$this->acl->tryCheck($targetEntity, Table::ACTION_STREAM)) {
+                        throw new Forbidden("No stream access for target record.");
+                    }
+
+                    $targetStreamChecked = true;
+                }
+
+                if (!$this->acl->checkEntityRead($note)) {
+                    throw new Forbidden("No read access to source note.");
+                }
+
+                $noteId = $note->getId();
+                $key = "\0" . $noteId;
+
+                if (!isset($seen[$key])) {
+                    $seen[$key] = true;
+                    $noteIdList[] = $noteId;
+                }
+            }
+        }
+
+        return $noteIdList;
+    }
+
+    /**
+     * @param string[] $noteIdList
+     */
+    private function updateNotes(array $noteIdList, Entity $targetEntity): void
+    {
+        $updateQuery = $this->entityManager
+            ->getQueryBuilder()
+            ->update()
+            ->in(Note::ENTITY_TYPE)
+            ->set([
+                'parentId' => $targetEntity->getId(),
+                'parentType' => $targetEntity->getEntityType(),
+            ])
+            ->where([
+                'id' => $noteIdList,
+                'deleted' => false,
+            ])
+            ->build();
+
+        $this->entityManager
+            ->getQueryExecutor()
+            ->execute($updateQuery);
+    }
+
+    /**
+     * @param Entity[] $sourceEntityList
+     * @return array{0: list<array{0: string, 1: Entity, 2: ?array<string, mixed>}>, 1: array<string, list<string>>}
+     * @throws Conflict
+     * @throws Forbidden
+     */
+    private function prepareLinkMergePlan(Entity $targetEntity, array $sourceEntityList): array
+    {
+        $entityType = $targetEntity->getEntityType();
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $mergeLinkList = $this->getMergeLinkList($entityType);
+
+        $planned = [];
+        $plannedManyManyKeys = [];
+        $mergedAssignmentLinkIds = [];
+        $mergedEntityIdSet = ["\0" . $targetEntity->getId() => true];
+
+        foreach ($sourceEntityList as $sourceEntity) {
+            $mergedEntityIdSet["\0" . $sourceEntity->getId()] = true;
+        }
+
+        foreach ($sourceEntityList as $sourceEntity) {
+            foreach ($mergeLinkList as $link) {
+                $relationDefs = $entityDefs->tryGetRelation($link);
+
+                if (!$relationDefs) {
+                    continue;
+                }
+
+                $type = $relationDefs->getType();
+                $columnAttributeMap = $this->getLinkColumnAttributeMap($entityType, $link);
+
+                $collection = $this->entityManager
+                    ->getRelation($sourceEntity, $link)
+                    ->find();
+
+                $relatedEntities = [];
+
+                foreach ($collection as $relatedEntity) {
+                    if (
+                        $relatedEntity->getEntityType() === $entityType &&
+                        isset($mergedEntityIdSet["\0" . $relatedEntity->getId()])
+                    ) {
+                        continue;
+                    }
+
+                    $relatedEntities[] = $relatedEntity;
+                }
+
+                if ($relatedEntities === []) {
+                    continue;
+                }
+
+                $this->assertLinkMergeAllowed($targetEntity, $sourceEntity, $link);
+
+                foreach ($relatedEntities as $relatedEntity) {
+                    if ($type === RelationType::MANY_MANY) {
+                        $mmKey = $link . "\0" . $relatedEntity->getId();
+
+                        if (isset($plannedManyManyKeys[$mmKey])) {
+                            continue;
+                        }
+
+                        if ($this->entityManager->getRelation($targetEntity, $link)->isRelated($relatedEntity)) {
+                            $plannedManyManyKeys[$mmKey] = true;
+
+                            continue;
+                        }
+
+                        $plannedManyManyKeys[$mmKey] = true;
+                    }
+
+                    $this->assertForeignEntityMergeAllowed($targetEntity, $link, $type, $relatedEntity);
+
+                    $map = null;
+
+                    if ($columnAttributeMap) {
+                        $map = array_map(
+                            static fn ($attribute) => $relatedEntity->get($attribute),
+                            $columnAttributeMap
+                        );
+                    }
+
+                    $planned[] = [$link, $relatedEntity, $map];
+
+                    if (in_array($link, self::ASSIGNMENT_LINK_LIST, true)) {
+                        $mergedAssignmentLinkIds[$link][] = $relatedEntity->getId();
+                    }
+                }
+            }
+        }
+
+        return [$planned, $mergedAssignmentLinkIds];
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function assertLinkMergeAllowed(Entity $targetEntity, Entity $sourceEntity, string $link): void
+    {
+        $entityType = $targetEntity->getEntityType();
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $relationDefs = $entityDefs->tryGetRelation($link);
+
+        if (!$relationDefs) {
+            throw new Forbidden("Invalid relation '$link'.");
+        }
+
+        if (!$this->acl->checkLink($entityType, $link, Table::ACTION_READ)) {
+            throw new Forbidden("No read access to link '$link'.");
+        }
+
+        if ($entityDefs->hasField($link)) {
+            if (
+                !$this->acl->checkField($entityType, $link, Table::ACTION_READ) ||
+                !$this->acl->checkField($entityType, $link, Table::ACTION_EDIT)
+            ) {
+                throw new Forbidden("No field access to link '$link'.");
+            }
+        }
+
+        /** @var Table::ACTION_* $requiredAccess */
+        $requiredAccess = $this->metadata->get(['recordDefs', $entityType, 'relationships', $link, 'linkRequiredAccess'])
+            ?? Table::ACTION_EDIT;
+
+        if (
+            !$this->acl->tryCheck($targetEntity, $requiredAccess) ||
+            !$this->acl->tryCheck($sourceEntity, $requiredAccess)
+        ) {
+            throw new Forbidden("No required access for link '$link'.");
+        }
+
+        $type = $relationDefs->getType();
+        $fieldType = $entityDefs->tryGetField($link)?->getType();
+        $isManyField =
+            $fieldType === FieldType::LINK_MULTIPLE ||
+            $fieldType === FieldType::ATTACHMENT_MULTIPLE;
+
+        $foreignEntityType = $relationDefs->tryGetForeignEntityType();
+        $foreignRel = $relationDefs->tryGetForeignRelationName();
+
+        if ($type === RelationType::MANY_MANY) {
+            // Link-multiple / attachment-multiple fields (e.g. Case.collaborators, Task.collaborators)
+            // are already gated by checkLink(..., ACTION_READ) and checkField(..., ACTION_READ & ACTION_EDIT),
+            // matching LinkCheck::processCheckLinkWithoutField() so readOnly link-endpoint markers do not
+            // break legitimate merges while User.teams / Email.users remain blocked via field ACL.
+            if (!$isManyField && !$this->acl->checkLink($entityType, $link, Table::ACTION_EDIT)) {
+                throw new Forbidden("No edit access to link '$link'.");
+            }
+
+            if ($foreignEntityType !== null && $foreignRel !== null) {
+                if (!$this->acl->checkLink($foreignEntityType, $foreignRel, Table::ACTION_READ)) {
+                    throw new Forbidden("No read access to foreign link '$foreignEntityType.$foreignRel'.");
+                }
+
+                $foreignDefs = $this->entityManager->getDefs()->getEntity($foreignEntityType);
+                $foreignFieldType = $foreignDefs->tryGetField($foreignRel)?->getType();
+                $isForeignManyField =
+                    $foreignFieldType === FieldType::LINK_MULTIPLE ||
+                    $foreignFieldType === FieldType::ATTACHMENT_MULTIPLE;
+
+                if ($foreignDefs->hasField($foreignRel)) {
+                    if (
+                        !$this->acl->checkField($foreignEntityType, $foreignRel, Table::ACTION_READ) ||
+                        !$this->acl->checkField($foreignEntityType, $foreignRel, Table::ACTION_EDIT)
+                    ) {
+                        throw new Forbidden("No field access to foreign link '$foreignEntityType.$foreignRel'.");
+                    }
+                }
+
+                if (!$isForeignManyField && !$this->acl->checkLink($foreignEntityType, $foreignRel, Table::ACTION_EDIT)) {
+                    throw new Forbidden("No edit access to foreign link '$foreignEntityType.$foreignRel'.");
+                }
+            }
+
+            return;
+        }
+
+        // HAS_MANY / HAS_CHILDREN: reject entityAcl-level link restrictions while allowing entityDefs-only
+        // readOnly links (e.g. Lead.meetingsChildren) whose foreign belongs-to/parent link is editable.
+        $entityAclLink = $this->metadata->get(['entityAcl', $entityType, 'links', $link]);
+
+        if (is_array($entityAclLink)) {
+            if (!empty($entityAclLink['forbidden']) || !empty($entityAclLink['readOnly'])) {
+                throw new Forbidden("Link '$link' is read-only or forbidden.");
+            }
+
+            if (
+                !$this->acl->checkAdmin() &&
+                (!empty($entityAclLink['onlyAdmin']) || !empty($entityAclLink['nonAdminReadOnly']))
+            ) {
+                throw new Forbidden("No edit access to link '$link'.");
+            }
+        }
+
+        if ($foreignEntityType !== null && $foreignRel !== null) {
+            if (
+                !$this->acl->checkLink($foreignEntityType, $foreignRel, Table::ACTION_READ) ||
+                !$this->acl->checkLink($foreignEntityType, $foreignRel, Table::ACTION_EDIT)
+            ) {
+                throw new Forbidden("No edit access to foreign link '$foreignEntityType.$foreignRel'.");
+            }
+
+            $foreignDefs = $this->entityManager->getDefs()->getEntity($foreignEntityType);
+
+            if ($foreignDefs->hasField($foreignRel)) {
+                if (!$this->acl->checkField($foreignEntityType, $foreignRel, Table::ACTION_READ)) {
+                    throw new Forbidden("No read access to foreign field '$foreignEntityType.$foreignRel'.");
+                }
+
+                $this->assertForeignHasManyFieldEditAllowed($foreignEntityType, $foreignRel);
+            }
+        }
+    }
+
+    /**
+     * Enforce edit ACL on the foreign belongs-to/parent field of a HAS_MANY / HAS_CHILDREN relation.
+     *
+     * Allows entityDefs-only readOnly derived belongs-to links (e.g. Meeting.account, Call.account,
+     * Task.account, Email.account, Task.contact) while still blocking disabled fields, entityAcl
+     * restrictions (forbidden/readOnly/onlyAdmin/nonAdminReadOnly), and Role fieldTable edit='no'.
+     *
+     * @throws Forbidden
+     */
+    private function assertForeignHasManyFieldEditAllowed(string $foreignEntityType, string $foreignRel): void
+    {
+        $isEntityDefsReadOnly = (bool) $this->metadata->get(
+            ['entityDefs', $foreignEntityType, 'fields', $foreignRel, 'readOnly']
+        );
+
+        if (!$isEntityDefsReadOnly) {
+            if (!$this->acl->checkField($foreignEntityType, $foreignRel, Table::ACTION_EDIT)) {
+                throw new Forbidden("No edit access to foreign field '$foreignEntityType.$foreignRel'.");
+            }
+
+            return;
+        }
+
+        if ($this->metadata->get(['entityDefs', $foreignEntityType, 'fields', $foreignRel, 'disabled'])) {
+            throw new Forbidden("Foreign field '$foreignEntityType.$foreignRel' is disabled.");
+        }
+
+        $entityAclField = $this->metadata->get(['entityAcl', $foreignEntityType, 'fields', $foreignRel]);
+
+        if (is_array($entityAclField)) {
+            if (!empty($entityAclField['forbidden']) || !empty($entityAclField['readOnly'])) {
+                throw new Forbidden("Foreign field '$foreignEntityType.$foreignRel' is read-only or forbidden.");
+            }
+
+            if (
+                !$this->acl->checkAdmin() &&
+                (!empty($entityAclField['onlyAdmin']) || !empty($entityAclField['nonAdminReadOnly']))
+            ) {
+                throw new Forbidden("No edit access to foreign field '$foreignEntityType.$foreignRel'.");
+            }
+        }
+
+        $mapData = $this->acl->getMapData();
+        $fieldTable = $mapData->fieldTable ?? null;
+        $scopeTable = is_object($fieldTable) ? ($fieldTable->$foreignEntityType ?? null) : null;
+        $fieldRule = is_object($scopeTable) ? ($scopeTable->$foreignRel ?? null) : null;
+
+        if (is_object($fieldRule) && ($fieldRule->edit ?? null) === Table::LEVEL_NO) {
+            throw new Forbidden("No edit access to foreign field '$foreignEntityType.$foreignRel'.");
+        }
+    }
+
+    /**
+     * @throws Conflict
+     * @throws Forbidden
+     */
+    private function assertForeignEntityMergeAllowed(
+        Entity $targetEntity,
+        string $link,
+        string $relationType,
+        Entity $relatedEntity,
+    ): void {
+        $entityType = $targetEntity->getEntityType();
+
+        if (
+            ($relationType === RelationType::HAS_MANY || $relationType === RelationType::HAS_CHILDREN) &&
+            $relatedEntity->hasAttribute(Field::IS_LOCKED) &&
+            $relatedEntity->get(Field::IS_LOCKED)
+        ) {
+            throw new Conflict("Related record is locked.");
+        }
+
+        if ($relatedEntity instanceof Attachment && $relatedEntity->get('isBeingUploaded')) {
+            throw new Forbidden("Cannot merge an attachment that is still being uploaded.");
+        }
+
+        $foreignCheckDisabled = (bool) $this->metadata->get(
+            ['recordDefs', $entityType, 'relationships', $link, 'linkForeignAccessCheckDisabled']
+        );
+
+        $hasLinkChecker = (bool) $this->metadata->get(['aclDefs', $entityType, 'linkCheckerClassNameMap', $link]);
+
+        if (!$foreignCheckDisabled) {
+            if ($relationType === RelationType::HAS_MANY || $relationType === RelationType::HAS_CHILDREN) {
+                $requiredForeignAction = Table::ACTION_EDIT;
+            } else {
+                $fieldType = $this->entityManager
+                    ->getDefs()
+                    ->getEntity($entityType)
+                    ->tryGetField($link)
+                    ?->getType();
+
+                if (
+                    $fieldType === FieldType::LINK_MULTIPLE ||
+                    $fieldType === FieldType::ATTACHMENT_MULTIPLE
+                ) {
+                    $requiredForeignAction = Table::ACTION_READ;
+                } else {
+                    /** @var Table::ACTION_* $requiredForeignAction */
+                    $requiredForeignAction = $this->metadata->get(
+                        ['recordDefs', $entityType, 'relationships', $link, 'linkRequiredForeignAccess']
+                    ) ?? Table::ACTION_EDIT;
+                }
+            }
+
+            if (!$this->acl->tryCheck($relatedEntity, $requiredForeignAction) && !$hasLinkChecker) {
+                throw new Forbidden("No foreign record access for link '$link'.");
+            }
+        }
+
+        if ($hasLinkChecker) {
+            if (
+                !$this->injectableFactory instanceof InjectableFactory ||
+                !$this->user instanceof User
+            ) {
+                throw new Forbidden("Cannot verify link checker for '$entityType.$link'.");
+            }
+
+            $checker = $this->injectableFactory
+                ->create(LinkCheckerFactory::class)
+                ->create($entityType, $link, $this->user, $this->acl);
+
+            if (!$checker->check($this->user, $targetEntity, $relatedEntity)) {
+                throw new Forbidden("Link checker denied '$entityType.$link'.");
+            }
+        }
+    }
+
+    /**
+     * @param RecordService<Entity> $service
+     * @param array<string, list<string>> $mergedAssignmentLinkIds
+     * @throws Forbidden
+     */
+    private function assertMergedAssignmentAllowed(
+        RecordService $service,
+        Entity $targetEntity,
+        Entity $stagedEntity,
+        array $mergedAssignmentLinkIds,
+    ): void {
+        if ($mergedAssignmentLinkIds === []) {
+            return;
+        }
+
+        $entityDefs = $this->entityManager->getDefs()->getEntity($targetEntity->getEntityType());
+        $validationEntity = clone $stagedEntity;
+        $hasCheckableLink = false;
+
+        foreach ($mergedAssignmentLinkIds as $link => $addedIds) {
+            if (
+                !$entityDefs->hasField($link) ||
+                $entityDefs->getField($link)->getType() !== FieldType::LINK_MULTIPLE
+            ) {
+                continue;
+            }
+
+            $idsAttr = $link . 'Ids';
+
+            $existingIds = [];
+            foreach ($this->entityManager->getRelation($targetEntity, $link)->find() as $existingRelated) {
+                $existingIds[] = $existingRelated->getId();
+            }
+
+            $stagedIds = $stagedEntity->get($idsAttr);
+            $stagedList = is_array($stagedIds) ? array_values(array_filter($stagedIds, 'is_string')) : [];
+
+            $combinedIds = array_values(array_unique(array_merge($existingIds, $stagedList, $addedIds)));
+
+            $validationEntity->setFetched($idsAttr, $existingIds);
+            $validationEntity->set($idsAttr, $combinedIds);
+            $hasCheckableLink = true;
+        }
+
+        if ($hasCheckableLink && !$service->checkAssignment($validationEntity)) {
+            throw new Forbidden("Assignment permission failure.");
+        }
     }
 
     /**
@@ -213,8 +936,8 @@ class Merger
             ->order('@relation.primary', Order::DESC)
             ->find();
 
-        foreach ($collection as $entity) {
-            $list[] = $entity;
+        foreach ($collection as $item) {
+            $list[] = $item;
         }
 
         return $list;
@@ -233,60 +956,11 @@ class Merger
             ->order('@relation.primary', Order::DESC)
             ->find();
 
-        foreach ($collection as $entity) {
-            $list[] = $entity;
+        foreach ($collection as $item) {
+            $list[] = $item;
         }
 
         return $list;
-    }
-
-    private function updateNotes(Entity $sourceEntity, Entity $targetEntity): void
-    {
-        $updateQuery = $this->entityManager
-            ->getQueryBuilder()
-            ->update()
-            ->in(Note::ENTITY_TYPE)
-            ->set([
-                'parentId' => $targetEntity->getId(),
-                'parentType' => $targetEntity->getEntityType(),
-            ])
-            ->where([
-                'type' => [
-                    Note::TYPE_POST,
-                    Note::TYPE_EMAIL_SENT,
-                    Note::TYPE_EMAIL_RECEIVED,
-                ],
-                'parentId' => $sourceEntity->getId(),
-                'parentType' => $sourceEntity->getEntityType(),
-            ])
-            ->build();
-
-        $this->entityManager
-            ->getQueryExecutor()
-            ->execute($updateQuery);
-    }
-
-    private function updateRelations(Entity $sourceEntity, Entity $targetEntity, string $link): void
-    {
-        $entityType = $sourceEntity->getEntityType();
-
-        $columnAttributeMap = $this->getLinkColumnAttributeMap($entityType, $link);
-
-        $collection = $this->entityManager
-            ->getRelation($sourceEntity, $link)
-            ->find();
-
-        foreach ($collection as $relatedEntity) {
-            $map = null;
-
-            if ($columnAttributeMap) {
-                $map = array_map(fn ($attribute) => $relatedEntity->get($attribute), $columnAttributeMap);
-            }
-
-            $this->entityManager
-                ->getRelation($targetEntity, $link)
-                ->relate($relatedEntity, $map);
-        }
     }
 
     /**
@@ -307,7 +981,7 @@ class Merger
             $name = $relationDefs->getName();
             $type = $relationDefs->getType();
 
-            if (in_array($name, $ignoreList)) {
+            if (in_array($name, $ignoreList, true)) {
                 continue;
             }
 
@@ -344,20 +1018,58 @@ class Merger
      */
     private function preparePhoneNumberData(array $phoneNumberList, stdClass $data): void
     {
-        $phoneNumberData = [];
+        $deduped = [];
+        $seen = [];
 
-        foreach ($phoneNumberList as $i => $phoneNumber) {
-            $o = (object) [];
+        foreach ($phoneNumberList as $phoneNumber) {
+            $number = trim($phoneNumber->getNumber());
+            $key = "\0" . $number;
 
-            $o->phoneNumber = $phoneNumber->getNumber();
-            $o->primary = false;
-
-            if (empty($data->phoneNumber) && $i === 0) {
-                $o->primary = true;
+            if ($number === '' || isset($seen[$key])) {
+                continue;
             }
 
-            if (!empty($data->phoneNumber)) {
-                $o->primary = $o->phoneNumber === $data->phoneNumber;
+            $seen[$key] = true;
+            $deduped[] = $phoneNumber;
+        }
+
+        if ($deduped === []) {
+            return;
+        }
+
+        $explicitPrimary = isset($data->phoneNumber) && is_string($data->phoneNumber)
+            ? trim($data->phoneNumber)
+            : '';
+
+        $phoneNumberData = [];
+        $explicitPrimaryPrepend = false;
+
+        if ($explicitPrimary !== '' && !isset($seen["\0" . $explicitPrimary])) {
+            $existing = $this->findExistingPhoneNumber($explicitPrimary);
+
+            $phoneNumberData[] = (object) [
+                'phoneNumber' => $explicitPrimary,
+                'primary' => true,
+                'optOut' => $existing ? $existing->isOptedOut() : false,
+                'invalid' => $existing ? $existing->isInvalid() : false,
+                'type' => $existing?->getType(),
+            ];
+            $explicitPrimaryPrepend = true;
+        }
+
+        foreach ($deduped as $i => $phoneNumber) {
+            $o = (object) [];
+            $number = trim($phoneNumber->getNumber());
+
+            $o->phoneNumber = $number;
+            $o->primary = false;
+
+            if (!$explicitPrimaryPrepend) {
+                if ($explicitPrimary === '' && $i === 0) {
+                    $o->primary = true;
+                } elseif ($explicitPrimary !== '' && $number === $explicitPrimary) {
+                    $o->primary = true;
+                }
             }
 
             $o->optOut = $phoneNumber->isOptedOut();
@@ -375,20 +1087,58 @@ class Merger
      */
     private function prepareEmailAddressData(array $emailAddressList, stdClass $data): void
     {
-        $emailAddressData = [];
+        $deduped = [];
+        $seen = [];
 
-        foreach ($emailAddressList as $i => $emailAddress) {
-            $o = (object) [];
+        foreach ($emailAddressList as $emailAddress) {
+            $address = trim($emailAddress->getAddress());
+            $key = "\0" . strtolower($address);
 
-            $o->emailAddress = $emailAddress->getAddress();
-            $o->primary = false;
-
-            if (empty($data->emailAddress) && $i === 0) {
-                $o->primary = true;
+            if ($address === '' || isset($seen[$key])) {
+                continue;
             }
 
-            if (!empty($data->emailAddress)) {
-                $o->primary = $o->emailAddress === $data->emailAddress;
+            $seen[$key] = true;
+            $deduped[] = $emailAddress;
+        }
+
+        if ($deduped === []) {
+            return;
+        }
+
+        $explicitPrimary = isset($data->emailAddress) && is_string($data->emailAddress)
+            ? trim($data->emailAddress)
+            : '';
+        $explicitPrimaryLower = strtolower($explicitPrimary);
+
+        $emailAddressData = [];
+        $explicitPrimaryPrepend = false;
+
+        if ($explicitPrimary !== '' && !isset($seen["\0" . $explicitPrimaryLower])) {
+            $existing = $this->findExistingEmailAddress($explicitPrimary);
+
+            $emailAddressData[] = (object) [
+                'emailAddress' => $explicitPrimary,
+                'primary' => true,
+                'optOut' => $existing ? $existing->isOptedOut() : false,
+                'invalid' => $existing ? $existing->isInvalid() : false,
+            ];
+            $explicitPrimaryPrepend = true;
+        }
+
+        foreach ($deduped as $i => $emailAddress) {
+            $o = (object) [];
+            $address = trim($emailAddress->getAddress());
+
+            $o->emailAddress = $address;
+            $o->primary = false;
+
+            if (!$explicitPrimaryPrepend) {
+                if ($explicitPrimary === '' && $i === 0) {
+                    $o->primary = true;
+                } elseif ($explicitPrimary !== '' && strtolower($address) === $explicitPrimaryLower) {
+                    $o->primary = true;
+                }
             }
 
             $o->optOut = $emailAddress->isOptedOut();
@@ -398,6 +1148,28 @@ class Merger
         }
 
         $data->emailAddressData = $emailAddressData;
+    }
+
+    private function findExistingPhoneNumber(string $number): ?PhoneNumber
+    {
+        $repository = $this->entityManager->getRepository(PhoneNumber::ENTITY_TYPE);
+
+        if ($repository instanceof PhoneNumberRepository) {
+            return $repository->getByNumber($number);
+        }
+
+        return null;
+    }
+
+    private function findExistingEmailAddress(string $address): ?EmailAddress
+    {
+        $repository = $this->entityManager->getRepository(EmailAddress::ENTITY_TYPE);
+
+        if ($repository instanceof EmailAddressRepository) {
+            return $repository->getByAddress($address);
+        }
+
+        return null;
     }
 
     private function unsetNotActualAttributes(Entity $entity): void
@@ -445,19 +1217,5 @@ class Merger
         }
 
         return $columnAttributeMap;
-    }
-
-    /**
-     * @param Entity[] $sourceEntityList
-     */
-    private function mergeLinks(Entity $entity, array $sourceEntityList): void
-    {
-        $mergeLinkList = $this->getMergeLinkList($entity->getEntityType());
-
-        foreach ($sourceEntityList as $sourceEntity) {
-            foreach ($mergeLinkList as $link) {
-                $this->updateRelations($sourceEntity, $entity, $link);
-            }
-        }
     }
 }

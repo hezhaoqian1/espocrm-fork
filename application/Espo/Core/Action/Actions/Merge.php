@@ -49,15 +49,25 @@ class Merge implements Action
     {
         $entityType = $params->getEntityType();
 
-        if (!$this->acl->checkScope($entityType, Table::ACTION_EDIT)) {
+        if (
+            !$this->acl->checkScope($entityType, Table::ACTION_READ) ||
+            !$this->acl->checkScope($entityType, Table::ACTION_EDIT) ||
+            !$this->acl->checkScope($entityType, Table::ACTION_DELETE)
+        ) {
             throw new Forbidden();
         }
 
         $sourceIdList = $data->get('sourceIdList');
         $attributes = $data->get('attributes');
 
-        if (!is_array($sourceIdList)) {
+        if (!is_array($sourceIdList) || $sourceIdList === []) {
             throw new BadRequest("No 'sourceIdList'.");
+        }
+
+        foreach ($sourceIdList as $sourceId) {
+            if (!is_string($sourceId) || $sourceId === '') {
+                throw new BadRequest("Bad 'sourceIdList'.");
+            }
         }
 
         if (!$attributes instanceof stdClass) {

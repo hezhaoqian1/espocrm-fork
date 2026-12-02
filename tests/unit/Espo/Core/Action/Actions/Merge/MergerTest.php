@@ -1,0 +1,1442 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\unit\Espo\Core\Action\Actions\Merge;
+
+use Closure;
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Action\Actions\Merge;
+use Espo\Core\Action\Actions\Merge\Merger;
+use Espo\Core\Action\Data;
+use Espo\Core\Action\Params;
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Conflict;
+use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\ORM\EntityManager;
+use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Record\Service as RecordService;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Utils\Metadata;
+use Espo\Entities\EmailAddress;
+use Espo\Entities\Note;
+use Espo\Entities\PhoneNumber;
+use Espo\ORM\BaseEntity;
+use Espo\ORM\Defs\Defs;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Defs\FieldDefs;
+use Espo\ORM\Defs\RelationDefs;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
+use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Query\Query;
+use Espo\ORM\Query\Update;
+use Espo\ORM\QueryBuilder;
+use Espo\ORM\Repository\RDBRelation;
+use Espo\ORM\Repository\RDBRelationSelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\ORM\TransactionManager;
+use Espo\ORM\Type\AttributeType;
+use Espo\ORM\Type\RelationType;
+use Espo\Repositories\EmailAddress as EmailAddressRepository;
+use Espo\Repositories\PhoneNumber as PhoneNumberRepository;
+use PDOStatement;
+use PHPUnit\Framework\TestCase;
+use stdClass;
+
+class MergerTest extends TestCase
+{
+    private function createEntity(
+        string $entityType,
+        string $id,
+        array $extra = [],
+        array $extraAttrDefs = [],
+    ): BaseEntity {
+        $attrDefs = array_merge([
+            'id' => ['type' => AttributeType::ID],
+            'name' => ['type' => AttributeType::VARCHAR],
+            'isLocked' => ['type' => AttributeType::BOOL],
+            'teamsIds' => ['type' => AttributeType::JSON_ARRAY, 'notStorable' => true],
+        ], $extraAttrDefs);
+
+        $entity = new BaseEntity($entityType, ['attributes' => $attrDefs]);
+        $entity->set(array_merge(['id' => $id], $extra));
+        $entity->setAsFetched();
+
+        return $entity;
+    }
+
+    /**
+     * @param array<string, Entity> $entitiesByLookup
+     * @param array<string, array<string, list<Entity>>> $relationsByEntityId  [entityId => [link => Entity[]]]
+     * @param array<string, array<string, list<string>>> $alreadyRelatedIds    [targetId => [link => foreignId[]]]
+     * @param array<string, list<Entity>> $notesBySourceId
+     * @param array<string, array<string, mixed>> $relationDefsSpec            [link => ['type'=>..., 'foreignEntityType'=>..., 'foreignRelationName'=>..., 'fieldType'=>...]]
+     * @param array<string, mixed> $metadataMap
+     * @param list<string> $relatedLog
+     * @param list<string> $deletedLog
+     * @param list<stdClass> $updatedDataLog
+     * @param list<Query> $executedQueries
+     */
+    private function createMergerContext(
+        string $entityType,
+        array $entitiesByLookup,
+        array $relationsByEntityId = [],
+        array $alreadyRelatedIds = [],
+        array $notesBySourceId = [],
+        array $relationDefsSpec = [],
+        array $metadataMap = [],
+        ?Acl $acl = null,
+        ?Closure $checkAssignmentCallback = null,
+        bool $hasEmailField = false,
+        bool $hasPhoneField = false,
+        array &$relatedLog = [],
+        array &$deletedLog = [],
+        array &$updatedDataLog = [],
+        array &$executedQueries = [],
+        array &$lockQueryLog = [],
+        array $existingEmailsByLower = [],
+        array $existingPhonesByNumber = [],
+        array &$relateEntitySnapshots = [],
+    ): Merger {
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturnCallback(
+            function (Query $q) use (&$executedQueries): PDOStatement {
+                $executedQueries[] = $q;
+
+                return $this->createMock(PDOStatement::class);
+            }
+        );
+
+        $relationDefsList = [];
+        $relationDefsMap = [];
+        $fieldDefsMap = [];
+
+        foreach ($relationDefsSpec as $linkName => $spec) {
+            $relDefs = $this->createMock(RelationDefs::class);
+            $relDefs->method('getName')->willReturn($linkName);
+            $relDefs->method('getType')->willReturn($spec['type']);
+            $foreignType = $spec['foreignEntityType'] ?? null;
+            $foreignRel = $spec['foreignRelationName'] ?? null;
+            $relDefs->method('hasForeignEntityType')->willReturn($foreignType !== null);
+            $relDefs->method('tryGetForeignEntityType')->willReturn($foreignType);
+            if ($foreignType !== null) {
+                $relDefs->method('getForeignEntityType')->willReturn($foreignType);
+            }
+            $relDefs->method('hasForeignRelationName')->willReturn($foreignRel !== null);
+            $relDefs->method('tryGetForeignRelationName')->willReturn($foreignRel);
+            if ($foreignRel !== null) {
+                $relDefs->method('getForeignRelationName')->willReturn($foreignRel);
+            }
+            $relDefs->method('getParam')->willReturn(null);
+
+            $relationDefsList[] = $relDefs;
+            $relationDefsMap[$linkName] = $relDefs;
+
+            if (isset($spec['fieldType'])) {
+                $fd = $this->createMock(FieldDefs::class);
+                $fd->method('getName')->willReturn($linkName);
+                $fd->method('getType')->willReturn($spec['fieldType']);
+                $fieldDefsMap[$linkName] = $fd;
+            }
+        }
+
+        if ($hasEmailField) {
+            $fd = $this->createMock(FieldDefs::class);
+            $fd->method('getName')->willReturn('emailAddress');
+            $fd->method('getType')->willReturn(FieldType::EMAIL);
+            $fieldDefsMap['emailAddress'] = $fd;
+        }
+        if ($hasPhoneField) {
+            $fd = $this->createMock(FieldDefs::class);
+            $fd->method('getName')->willReturn('phoneNumber');
+            $fd->method('getType')->willReturn(FieldType::PHONE);
+            $fieldDefsMap['phoneNumber'] = $fd;
+        }
+
+        $mainEntityDefs = $this->createMock(EntityDefs::class);
+        $mainEntityDefs->method('getRelationList')->willReturn($relationDefsList);
+        $mainEntityDefs->method('tryGetRelation')->willReturnCallback(
+            static fn (string $name): ?RelationDefs => $relationDefsMap[$name] ?? null
+        );
+        $mainEntityDefs->method('getFieldList')->willReturn(array_values($fieldDefsMap));
+        $mainEntityDefs->method('hasField')->willReturnCallback(
+            static fn (string $name): bool => isset($fieldDefsMap[$name])
+        );
+        $mainEntityDefs->method('getField')->willReturnCallback(
+            static fn (string $name): FieldDefs => $fieldDefsMap[$name]
+        );
+        $mainEntityDefs->method('tryGetField')->willReturnCallback(
+            static fn (string $name): ?FieldDefs => $fieldDefsMap[$name] ?? null
+        );
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->willReturnCallback(
+            function (string $type) use ($entityType, $mainEntityDefs, $relationDefsSpec): EntityDefs {
+                if ($type === $entityType) {
+                    return $mainEntityDefs;
+                }
+
+                $foreignFields = [];
+                foreach ($relationDefsSpec as $spec) {
+                    if (($spec['foreignEntityType'] ?? null) === $type && isset($spec['foreignFieldType']) && isset($spec['foreignRelationName'])) {
+                        $fd = $this->createMock(FieldDefs::class);
+                        $fd->method('getName')->willReturn($spec['foreignRelationName']);
+                        $fd->method('getType')->willReturn($spec['foreignFieldType']);
+                        $foreignFields[$spec['foreignRelationName']] = $fd;
+                    }
+                }
+
+                $fDefs = $this->createMock(EntityDefs::class);
+                $fDefs->method('hasField')->willReturnCallback(
+                    static fn (string $f): bool => isset($foreignFields[$f])
+                );
+                $fDefs->method('tryGetField')->willReturnCallback(
+                    static fn (string $f): ?FieldDefs => $foreignFields[$f] ?? null
+                );
+                $fDefs->method('getRelation')->willReturnCallback(function (): RelationDefs {
+                    $r = $this->createMock(RelationDefs::class);
+                    $r->method('getParam')->willReturn(null);
+
+                    return $r;
+                });
+
+                return $fDefs;
+            }
+        );
+
+        $entityRepo = $this->createMock(RDBRepository::class);
+        $entityRepo->method('where')->willReturnCallback(
+            function (array $where) use ($entityType, $entitiesByLookup, &$lockQueryLog): RDBSelectBuilder {
+                $idClause = $where['id'] ?? null;
+                $orderedBy = null;
+                $isForUpdate = false;
+
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('order')->willReturnCallback(
+                    static function (string $col) use ($sb, &$orderedBy): RDBSelectBuilder {
+                        $orderedBy = $col;
+
+                        return $sb;
+                    }
+                );
+                $sb->method('forUpdate')->willReturnCallback(
+                    static function () use ($sb, &$isForUpdate): RDBSelectBuilder {
+                        $isForUpdate = true;
+
+                        return $sb;
+                    }
+                );
+                $sb->method('find')->willReturnCallback(
+                    static function () use ($entityType, $entitiesByLookup, $idClause, &$orderedBy, &$isForUpdate, &$lockQueryLog): EntityCollection {
+                        $lockQueryLog[] = [
+                            'method' => 'find',
+                            'ids' => $idClause,
+                            'order' => $orderedBy,
+                            'forUpdate' => $isForUpdate,
+                        ];
+
+                        $found = [];
+                        $seen = [];
+                        foreach (is_array($idClause) ? $idClause : [$idClause] as $lookupId) {
+                            if (is_string($lookupId) && isset($entitiesByLookup[$lookupId])) {
+                                $e = $entitiesByLookup[$lookupId];
+                                $k = "\0" . $e->getId();
+                                if (!isset($seen[$k])) {
+                                    $seen[$k] = true;
+                                    $found[] = $e;
+                                }
+                            }
+                        }
+
+                        return new EntityCollection($found, $entityType);
+                    }
+                );
+                $sb->method('findOne')->willReturnCallback(
+                    static function () use ($entitiesByLookup, $idClause, &$isForUpdate, &$lockQueryLog): ?Entity {
+                        $lockQueryLog[] = [
+                            'method' => 'findOne',
+                            'ids' => $idClause,
+                            'forUpdate' => $isForUpdate,
+                        ];
+
+                        return is_string($idClause) ? ($entitiesByLookup[$idClause] ?? null) : null;
+                    }
+                );
+
+                return $sb;
+            }
+        );
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteRepo->method('where')->willReturnCallback(
+            function (array $where) use ($notesBySourceId): RDBSelectBuilder {
+                $parentId = is_string($where['parentId'] ?? null) ? $where['parentId'] : '';
+                $notes = $notesBySourceId[$parentId] ?? [];
+
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('find')->willReturn(new EntityCollection($notes, Note::ENTITY_TYPE));
+
+                return $sb;
+            }
+        );
+
+        $emailRepo = $this->createMock(EmailAddressRepository::class);
+        $emailRepo->method('getByAddress')->willReturnCallback(
+            static fn (string $addr): ?EmailAddress => $existingEmailsByLower[strtolower($addr)] ?? null
+        );
+        $phoneRepo = $this->createMock(PhoneNumberRepository::class);
+        $phoneRepo->method('getByNumber')->willReturnCallback(
+            static fn (string $num): ?PhoneNumber => $existingPhonesByNumber[$num] ?? null
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
+        $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getRepository')->willReturnCallback(
+            static fn (string $type) => match ($type) {
+                EmailAddress::ENTITY_TYPE => $emailRepo,
+                PhoneNumber::ENTITY_TYPE => $phoneRepo,
+                default => null,
+            }
+        );
+        $em->method('getRDBRepository')->willReturnCallback(
+            static fn (string $type): RDBRepository => match ($type) {
+                Note::ENTITY_TYPE => $noteRepo,
+                $entityType => $entityRepo,
+                default => throw new \LogicException("Unexpected repo $type"),
+            }
+        );
+        $em->method('getEntityById')->willReturnCallback(
+            static fn (string $type, string $id): ?Entity => $entitiesByLookup[$id] ?? null
+        );
+        $em->method('getRelation')->willReturnCallback(
+            function (Entity $entity, string $link) use ($relationsByEntityId, $alreadyRelatedIds, &$relatedLog, &$relateEntitySnapshots): RDBRelation {
+                $entityId = $entity->getId();
+                $items = $relationsByEntityId[$entityId][$link] ?? [];
+                $already = $alreadyRelatedIds[$entityId][$link] ?? [];
+
+                $rel = $this->createMock(RDBRelation::class);
+                $rel->method('find')->willReturn(new EntityCollection($items));
+                $rel->method('order')->willReturnCallback(function () use ($items): RDBRelationSelectBuilder {
+                    $sb = $this->createMock(RDBRelationSelectBuilder::class);
+                    $sb->method('find')->willReturn(new EntityCollection($items));
+
+                    return $sb;
+                });
+                $rel->method('isRelated')->willReturnCallback(
+                    static fn (Entity $related): bool => in_array($related->getId(), $already, true)
+                );
+                $rel->method('relate')->willReturnCallback(
+                    static function (Entity $related) use ($entity, $entityId, $link, &$relatedLog, &$relateEntitySnapshots): void {
+                        $relatedLog[] = "{$entityId}:{$link}:{$related->getId()}";
+                        $relateEntitySnapshots[] = clone $entity;
+                    }
+                );
+
+                return $rel;
+            }
+        );
+
+        if ($acl === null) {
+            $acl = $this->createMock(Acl::class);
+            $acl->method('check')->willReturn(true);
+            $acl->method('tryCheck')->willReturn(true);
+            $acl->method('checkLink')->willReturn(true);
+            $acl->method('checkField')->willReturn(true);
+            $acl->method('checkEntityRead')->willReturn(true);
+            $acl->method('checkAdmin')->willReturn(false);
+        }
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')->willReturnCallback(
+            static function (array|string $path) use ($metadataMap): mixed {
+                $key = is_array($path) ? implode('.', $path) : $path;
+
+                return $metadataMap[$key] ?? null;
+            }
+        );
+
+        $recordService = $this->createMock(RecordService::class);
+        $recordService->method('checkAssignment')->willReturnCallback(
+            $checkAssignmentCallback ?? static fn (Entity $e): bool => true
+        );
+        $recordService->method('delete')->willReturnCallback(
+            function (string $id) use (&$deletedLog): \Espo\Core\Record\DeleteResult {
+                $deletedLog[] = $id;
+
+                return $this->createMock(\Espo\Core\Record\DeleteResult::class);
+            }
+        );
+        $recordService->method('update')->willReturnCallback(
+            function (string $id, stdClass $data) use (&$updatedDataLog, $entitiesByLookup): \Espo\Core\Record\UpdateResult {
+                $updatedDataLog[] = clone $data;
+
+                return $this->createMock(\Espo\Core\Record\UpdateResult::class);
+            }
+        );
+
+        $serviceContainer = $this->createMock(ServiceContainer::class);
+        $serviceContainer->method('get')->with($entityType)->willReturn($recordService);
+
+        return new Merger($acl, $metadata, $em, $serviceContainer);
+    }
+
+    public function testMergeActionChecksScopeReadEditDeleteAndValidatesSourceIdList(): void
+    {
+        // 1. Missing ACTION_DELETE scope access throws Forbidden before calling Merger.
+        $aclNoDelete = $this->createMock(Acl::class);
+        $aclNoDelete->method('checkScope')->willReturnCallback(
+            static fn (string $scope, ?string $action): bool => $action !== Table::ACTION_DELETE
+        );
+        $mergerNever = $this->createMock(Merger::class);
+        $mergerNever->expects($this->never())->method('process');
+
+        $action = new Merge($aclNoDelete, $mergerNever);
+
+        $threwForbidden = false;
+        try {
+            $action->process(
+                new Params('Contact', 'c1'),
+                Data::fromRaw((object) ['sourceIdList' => ['c2'], 'attributes' => (object) []])
+            );
+        } catch (Forbidden) {
+            $threwForbidden = true;
+        }
+        $this->assertTrue($threwForbidden, 'Merge action must require ACTION_DELETE scope access.');
+
+        // 2. Empty sourceIdList or non-string/empty elements throw BadRequest (never TypeError).
+        $aclAllow = $this->createMock(Acl::class);
+        $aclAllow->method('checkScope')->willReturn(true);
+        $actionAllow = new Merge($aclAllow, $mergerNever);
+
+        foreach ([[], [123], [''], [null], ['c2', 456]] as $badList) {
+            $threwBadRequest = false;
+            try {
+                $actionAllow->process(
+                    new Params('Contact', 'c1'),
+                    Data::fromRaw((object) ['sourceIdList' => $badList, 'attributes' => (object) []])
+                );
+            } catch (BadRequest) {
+                $threwBadRequest = true;
+            }
+            $this->assertTrue($threwBadRequest, 'Merge action must reject invalid sourceIdList with BadRequest.');
+        }
+    }
+
+    public function testSelfMergeAndDuplicateSourceIdsThrowBadRequestBeforeAnyDelete(): void
+    {
+        $c1 = $this->createEntity('Contact', 'c1');
+        $c2 = $this->createEntity('Contact', 'c2');
+        $deletedLog = [];
+
+        $merger = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'C1' => $c1, 'c2' => $c2, 'C2' => $c2],
+            deletedLog: $deletedLog,
+        );
+
+        foreach ([['c1'], ['C1'], ['c2', 'c2'], ['c2', 'C2'], []] as $badSources) {
+            $threw = false;
+            try {
+                $merger->process(new Params('Contact', 'c1'), $badSources, (object) []);
+            } catch (BadRequest) {
+                $threw = true;
+            }
+            $this->assertTrue($threw, 'Expected BadRequest for sourceIdList: ' . json_encode($badSources));
+        }
+
+        $this->assertSame([], $deletedLog, 'Self-merge or duplicate sources must NEVER delete any record.');
+    }
+
+    public function testTargetReadAclAndLockedRecordsFailBeforeMutation(): void
+    {
+        $c1 = $this->createEntity('Contact', 'c1');
+        $c2 = $this->createEntity('Contact', 'c2');
+        $deletedLog = [];
+
+        // 1. Target unreadable (edit=true, read=false) -> Forbidden.
+        $aclNoTargetRead = $this->createMock(Acl::class);
+        $aclNoTargetRead->method('check')->willReturnCallback(
+            static fn (Entity|string $subj, ?string $action): bool => !($subj === $c1 && $action === Table::ACTION_READ)
+        );
+        $merger1 = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            acl: $aclNoTargetRead,
+            deletedLog: $deletedLog,
+        );
+
+        $threwForbidden = false;
+        try {
+            $merger1->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Forbidden) {
+            $threwForbidden = true;
+        }
+        $this->assertTrue($threwForbidden);
+        $this->assertSame([], $deletedLog);
+
+        // 2. Locked target and locked source -> Conflict before any delete.
+        $lockedTarget = $this->createEntity('Contact', 'c1', ['isLocked' => true]);
+        $mergerLockedTarget = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $lockedTarget, 'c2' => $c2],
+            deletedLog: $deletedLog,
+        );
+
+        $threwLockedTarget = false;
+        try {
+            $mergerLockedTarget->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Conflict) {
+            $threwLockedTarget = true;
+        }
+        $this->assertTrue($threwLockedTarget);
+
+        $lockedSource = $this->createEntity('Contact', 'c2', ['isLocked' => true]);
+        $mergerLockedSource = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $lockedSource],
+            deletedLog: $deletedLog,
+        );
+
+        $threwLockedSource = false;
+        try {
+            $mergerLockedSource->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Conflict) {
+            $threwLockedSource = true;
+        }
+        $this->assertTrue($threwLockedSource);
+        $this->assertSame([], $deletedLog);
+    }
+
+    public function testNoteReparentingRequiresStreamAclAndNoteReadAclAndFiltersDeleted(): void
+    {
+        $c1 = $this->createEntity('Contact', 'c1');
+        $c2 = $this->createEntity('Contact', 'c2');
+        $note = $this->createEntity(Note::ENTITY_TYPE, 'n1');
+
+        // 1. Source has a note, user lacks ACTION_STREAM on source -> Forbidden, 0 queries, 0 deletes.
+        $queries1 = [];
+        $deleted1 = [];
+        $aclNoStream = $this->createMock(Acl::class);
+        $aclNoStream->method('check')->willReturn(true);
+        $aclNoStream->method('tryCheck')->willReturnCallback(
+            static fn (Entity|string $subj, ?string $action): bool => $action !== Table::ACTION_STREAM
+        );
+        $aclNoStream->method('checkEntityRead')->willReturn(true);
+        $aclNoStream->method('checkLink')->willReturn(true);
+        $aclNoStream->method('checkField')->willReturn(true);
+
+        $merger1 = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            notesBySourceId: ['c2' => [$note]],
+            acl: $aclNoStream,
+            deletedLog: $deleted1,
+            executedQueries: $queries1,
+        );
+
+        $threwStream = false;
+        try {
+            $merger1->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Forbidden) {
+            $threwStream = true;
+        }
+        $this->assertTrue($threwStream, 'Merging a source with notes without ACTION_STREAM must throw Forbidden.');
+        $this->assertSame([], $queries1);
+        $this->assertSame([], $deleted1);
+
+        // 2. User has ACTION_STREAM, but Note::checkEntityRead() denies (e.g. internal/unreadable email note) -> Forbidden.
+        $queries2 = [];
+        $aclNoNoteRead = $this->createMock(Acl::class);
+        $aclNoNoteRead->method('check')->willReturn(true);
+        $aclNoNoteRead->method('tryCheck')->willReturn(true);
+        $aclNoNoteRead->method('checkEntityRead')->willReturn(false);
+        $aclNoNoteRead->method('checkLink')->willReturn(true);
+        $aclNoNoteRead->method('checkField')->willReturn(true);
+
+        $merger2 = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            notesBySourceId: ['c2' => [$note]],
+            acl: $aclNoNoteRead,
+            executedQueries: $queries2,
+        );
+
+        $threwNoteRead = false;
+        try {
+            $merger2->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Forbidden) {
+            $threwNoteRead = true;
+        }
+        $this->assertTrue($threwNoteRead, 'Merging an unreadable Note must throw Forbidden.');
+        $this->assertSame([], $queries2);
+
+        // 3. Source has 0 notes & ACTION_STREAM=false -> succeeds cleanly without running UPDATE note.
+        $queries3 = [];
+        $merger3 = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            notesBySourceId: ['c2' => []],
+            acl: $aclNoStream,
+            executedQueries: $queries3,
+        );
+        $merger3->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        $this->assertSame([], $queries3);
+
+        // 4. Authorized note -> UPDATE targets verified IDs with deleted => false.
+        $queries4 = [];
+        $merger4 = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            notesBySourceId: ['c2' => [$note]],
+            executedQueries: $queries4,
+        );
+        $merger4->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        $this->assertCount(1, $queries4);
+        $this->assertInstanceOf(Update::class, $queries4[0]);
+        $where = $queries4[0]->getRaw()['whereClause'] ?? [];
+        $this->assertSame(['n1'], $where['id'] ?? null);
+        $this->assertSame(false, $where['deleted'] ?? null);
+    }
+
+    public function testLinkAndForeignEntityAclAndLockedRelatedRecordFailClosed(): void
+    {
+        $c1 = $this->createEntity('Contact', 'c1');
+        $c2 = $this->createEntity('Contact', 'c2');
+        $opp = $this->createEntity('Opportunity', 'opp1');
+        $team = $this->createEntity('Team', 'team1');
+        $meeting = $this->createEntity('Meeting', 'm1');
+        $lockedMeeting = $this->createEntity('Meeting', 'm-locked', ['isLocked' => true]);
+
+        // 1. MANY_MANY non-linkMultiple (opportunities) requires ACTION_EDIT on Opportunity; read-only denies.
+        $related1 = [];
+        $deleted1 = [];
+        $aclReadOnlyOpp = $this->createMock(Acl::class);
+        $aclReadOnlyOpp->method('check')->willReturn(true);
+        $aclReadOnlyOpp->method('tryCheck')->willReturnCallback(
+            static fn (Entity|string $subj, ?string $action): bool => !($subj === $opp && $action === Table::ACTION_EDIT)
+        );
+        $aclReadOnlyOpp->method('checkLink')->willReturn(true);
+        $aclReadOnlyOpp->method('checkField')->willReturn(true);
+        $aclReadOnlyOpp->method('checkEntityRead')->willReturn(true);
+
+        $mergerOpp = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: ['c2' => ['opportunities' => [$opp]]],
+            relationDefsSpec: [
+                'opportunities' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'Opportunity'],
+            ],
+            acl: $aclReadOnlyOpp,
+            relatedLog: $related1,
+            deletedLog: $deleted1,
+        );
+        $threwOpp = false;
+        try {
+            $mergerOpp->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Forbidden) {
+            $threwOpp = true;
+        }
+        $this->assertTrue($threwOpp, 'Non-linkMultiple MANY_MANY merge must require foreign ACTION_EDIT.');
+        $this->assertSame([], $related1);
+        $this->assertSame([], $deleted1);
+
+        // 2. MANY_MANY linkMultiple (teams) requires ACTION_READ on Team (succeeds even when Team ACTION_EDIT=false).
+        $related2 = [];
+        $aclTeamReadOnly = $this->createMock(Acl::class);
+        $aclTeamReadOnly->method('check')->willReturn(true);
+        $aclTeamReadOnly->method('tryCheck')->willReturnCallback(
+            static fn (Entity|string $subj, ?string $action): bool => !($subj === $team && $action === Table::ACTION_EDIT)
+        );
+        $aclTeamReadOnly->method('checkLink')->willReturn(true);
+        $aclTeamReadOnly->method('checkField')->willReturn(true);
+        $aclTeamReadOnly->method('checkEntityRead')->willReturn(true);
+
+        $mergerTeam = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: ['c2' => ['teams' => [$team]]],
+            relationDefsSpec: [
+                'teams' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'Team', 'fieldType' => FieldType::LINK_MULTIPLE],
+            ],
+            acl: $aclTeamReadOnly,
+            relatedLog: $related2,
+        );
+        $mergerTeam->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        $this->assertSame(['c1:teams:team1'], $related2);
+
+        // 3. HAS_CHILDREN with entityAcl.links.<link>.readOnly=true (e.g. Email.tasks) is blocked.
+        $e1 = $this->createEntity('Email', 'e1');
+        $e2 = $this->createEntity('Email', 'e2');
+        $task = $this->createEntity('Task', 't1');
+        $mergerReadOnlyAclLink = $this->createMergerContext(
+            entityType: 'Email',
+            entitiesByLookup: ['e1' => $e1, 'e2' => $e2],
+            relationsByEntityId: ['e2' => ['tasks' => [$task]]],
+            relationDefsSpec: [
+                'tasks' => ['type' => RelationType::HAS_MANY, 'foreignEntityType' => 'Task', 'foreignRelationName' => 'email'],
+            ],
+            metadataMap: [
+                'entityAcl.Email.links.tasks' => ['readOnly' => true],
+            ],
+        );
+        $threwReadOnlyLink = false;
+        try {
+            $mergerReadOnlyAclLink->process(new Params('Email', 'e1'), ['e2'], (object) []);
+        } catch (Forbidden) {
+            $threwReadOnlyLink = true;
+        }
+        $this->assertTrue($threwReadOnlyLink, 'entityAcl readOnly HAS_MANY link must be rejected.');
+
+        // 4. Locked HAS_CHILDREN related record throws Conflict before mutating.
+        $mergerLockedChild = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: ['c2' => ['meetingsChildren' => [$lockedMeeting]]],
+            relationDefsSpec: [
+                'meetingsChildren' => ['type' => RelationType::HAS_CHILDREN, 'foreignEntityType' => 'Meeting', 'foreignRelationName' => 'parent'],
+            ],
+        );
+        $threwLockedChild = false;
+        try {
+            $mergerLockedChild->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Conflict) {
+            $threwLockedChild = true;
+        }
+        $this->assertTrue($threwLockedChild, 'Locked HAS_CHILDREN related record must fail with Conflict.');
+
+        // 5. Unlocked HAS_CHILDREN (Lead.meetingsChildren pattern: entityDefs readOnly only, NOT entityAcl) succeeds.
+        $related5 = [];
+        $mergerMeeting = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: ['c2' => ['meetingsChildren' => [$meeting]]],
+            relationDefsSpec: [
+                'meetingsChildren' => ['type' => RelationType::HAS_CHILDREN, 'foreignEntityType' => 'Meeting', 'foreignRelationName' => 'parent'],
+            ],
+            relatedLog: $related5,
+        );
+        $mergerMeeting->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        $this->assertSame(['c1:meetingsChildren:m1'], $related5);
+    }
+
+    public function testAssignmentPermissionCheckedOnMergedTeamsBeforeMutation(): void
+    {
+        $c1 = $this->createEntity('Contact', 'c1', ['teamsIds' => ['t-own']]);
+        $c2 = $this->createEntity('Contact', 'c2', ['teamsIds' => ['t-exec']]);
+        $teamOwn = $this->createEntity('Team', 't-own');
+        $teamExec = $this->createEntity('Team', 't-exec');
+        $relatedLog = [];
+        $deletedLog = [];
+
+        $merger = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: [
+                'c1' => ['teams' => [$teamOwn]],
+                'c2' => ['teams' => [$teamExec]],
+            ],
+            relationDefsSpec: [
+                'teams' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'Team', 'fieldType' => FieldType::LINK_MULTIPLE],
+            ],
+            checkAssignmentCallback: static function (Entity $e): bool {
+                $ids = $e->get('teamsIds') ?? [];
+
+                return !in_array('t-exec', $ids, true);
+            },
+            relatedLog: $relatedLog,
+            deletedLog: $deletedLog,
+        );
+
+        $threw = false;
+        try {
+            $merger->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Forbidden) {
+            $threw = true;
+        }
+
+        $this->assertTrue($threw, 'Merged teams must be checked via checkAssignment() before relating/deleting.');
+        $this->assertSame([], $relatedLog);
+        $this->assertSame([], $deletedLog);
+    }
+
+    public function testDeduplicatesEmailsAndPhonesAndSkipsSelfAndAlreadyRelatedManyMany(): void
+    {
+        $c1 = $this->createEntity('Contact', 'c1');
+        $c2 = $this->createEntity('Contact', 'c2');
+        $accShared = $this->createEntity('Account', 'acc-shared');
+        $accNew = $this->createEntity('Account', 'acc-new');
+
+        $emailShared1 = $this->createMock(EmailAddress::class);
+        $emailShared1->method('getAddress')->willReturn('Shared@Example.com');
+        $emailShared1->method('isOptedOut')->willReturn(false);
+        $emailShared1->method('isInvalid')->willReturn(false);
+
+        $emailShared2 = $this->createMock(EmailAddress::class);
+        $emailShared2->method('getAddress')->willReturn('shared@example.com');
+        $emailShared2->method('isOptedOut')->willReturn(true);
+        $emailShared2->method('isInvalid')->willReturn(false);
+
+        $emailExtra = $this->createMock(EmailAddress::class);
+        $emailExtra->method('getAddress')->willReturn('extra@example.com');
+        $emailExtra->method('isOptedOut')->willReturn(false);
+        $emailExtra->method('isInvalid')->willReturn(true);
+
+        $phoneShared1 = $this->createMock(PhoneNumber::class);
+        $phoneShared1->method('getNumber')->willReturn('+15550001111');
+        $phoneShared1->method('isOptedOut')->willReturn(false);
+        $phoneShared1->method('isInvalid')->willReturn(false);
+        $phoneShared1->method('getType')->willReturn('Mobile');
+
+        $phoneShared2 = $this->createMock(PhoneNumber::class);
+        $phoneShared2->method('getNumber')->willReturn('+15550001111');
+        $phoneShared2->method('isOptedOut')->willReturn(true);
+        $phoneShared2->method('isInvalid')->willReturn(false);
+        $phoneShared2->method('getType')->willReturn('Office');
+
+        $phoneExtra = $this->createMock(PhoneNumber::class);
+        $phoneExtra->method('getNumber')->willReturn('+15550002222');
+        $phoneExtra->method('isOptedOut')->willReturn(false);
+        $phoneExtra->method('isInvalid')->willReturn(false);
+        $phoneExtra->method('getType')->willReturn('Office');
+
+        $relatedLog = [];
+        $updatedDataLog = [];
+
+        $merger = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: [
+                'c1' => [
+                    'emailAddresses' => [$emailShared1],
+                    'phoneNumbers' => [$phoneShared1],
+                ],
+                'c2' => [
+                    'emailAddresses' => [$emailShared2, $emailExtra],
+                    'phoneNumbers' => [$phoneShared2, $phoneExtra],
+                    'accounts' => [$accShared, $accNew],
+                    'peers' => [$c1],
+                ],
+            ],
+            alreadyRelatedIds: [
+                'c1' => ['accounts' => ['acc-shared']],
+            ],
+            relationDefsSpec: [
+                'accounts' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'Account', 'fieldType' => FieldType::LINK_MULTIPLE],
+                'peers' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'Contact'],
+            ],
+            hasEmailField: true,
+            hasPhoneField: true,
+            relatedLog: $relatedLog,
+            updatedDataLog: $updatedDataLog,
+        );
+
+        $merger->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+
+        // 1. Self-link ('c1') and already-related M:M ('acc-shared') must both be skipped.
+        $this->assertSame(['c1:accounts:acc-new'], $relatedLog);
+
+        // 2. Deduplicated emails & phones preserve target's primary=true (never overwritten by duplicate primary=false).
+        $this->assertCount(1, $updatedDataLog);
+        $updatePayload = $updatedDataLog[0];
+
+        $this->assertCount(2, $updatePayload->emailAddressData);
+        $this->assertSame('Shared@Example.com', $updatePayload->emailAddressData[0]->emailAddress);
+        $this->assertTrue($updatePayload->emailAddressData[0]->primary);
+        $this->assertFalse($updatePayload->emailAddressData[0]->optOut);
+        $this->assertSame('extra@example.com', $updatePayload->emailAddressData[1]->emailAddress);
+        $this->assertFalse($updatePayload->emailAddressData[1]->primary);
+
+        $this->assertCount(2, $updatePayload->phoneNumberData);
+        $this->assertSame('+15550001111', $updatePayload->phoneNumberData[0]->phoneNumber);
+        $this->assertTrue($updatePayload->phoneNumberData[0]->primary);
+        $this->assertFalse($updatePayload->phoneNumberData[0]->optOut);
+        $this->assertSame('+15550002222', $updatePayload->phoneNumberData[1]->phoneNumber);
+        $this->assertFalse($updatePayload->phoneNumberData[1]->primary);
+    }
+
+    public function testAcquiresDeterministicSortedForUpdateLocks(): void
+    {
+        $c1 = $this->createEntity('Contact', 'c1');
+        $c2 = $this->createEntity('Contact', 'c2');
+        $c3 = $this->createEntity('Contact', 'c3');
+        $lockQueryLog = [];
+
+        $merger = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2, 'c3' => $c3],
+            lockQueryLog: $lockQueryLog,
+        );
+
+        // Pass unsorted target ('c3') + sources (['c2', 'c1']) -> lock IDs MUST be sorted ascending with FOR UPDATE.
+        $merger->process(new Params('Contact', 'c3'), ['c2', 'c1'], (object) []);
+
+        $this->assertCount(1, $lockQueryLog);
+        $this->assertSame('find', $lockQueryLog[0]['method']);
+        $this->assertSame(['c1', 'c2', 'c3'], $lockQueryLog[0]['ids']);
+        $this->assertSame('id', $lockQueryLog[0]['order']);
+        $this->assertTrue($lockQueryLog[0]['forUpdate']);
+    }
+
+    public function testManyManyCollaboratorsAllowedWhileForeignLinkAclBlocksPortalUsers(): void
+    {
+        // 1. Case.collaborators: MANY_MANY + linkMultiple field, entityAcl marks links.collaborators readOnly=true
+        //    (checkLink EDIT=false, READ=true), fields.collaborators READ & EDIT=true -> MUST succeed (matches LinkCheck).
+        $case1 = $this->createEntity('Case', 'case1');
+        $case2 = $this->createEntity('Case', 'case2');
+        $user1 = $this->createEntity('User', 'u1');
+        $relatedCase = [];
+
+        $aclCase = $this->createMock(Acl::class);
+        $aclCase->method('check')->willReturn(true);
+        $aclCase->method('tryCheck')->willReturn(true);
+        $aclCase->method('checkField')->willReturn(true);
+        $aclCase->method('checkEntityRead')->willReturn(true);
+        $aclCase->method('checkLink')->willReturnCallback(
+            static fn (string $scope, string $link, string $action = Table::ACTION_READ): bool =>
+                !($scope === 'Case' && $link === 'collaborators' && $action === Table::ACTION_EDIT)
+        );
+
+        $mergerCase = $this->createMergerContext(
+            entityType: 'Case',
+            entitiesByLookup: ['case1' => $case1, 'case2' => $case2],
+            relationsByEntityId: ['case2' => ['collaborators' => [$user1]]],
+            relationDefsSpec: [
+                'collaborators' => [
+                    'type' => RelationType::MANY_MANY,
+                    'foreignEntityType' => 'User',
+                    'fieldType' => FieldType::LINK_MULTIPLE,
+                ],
+            ],
+            acl: $aclCase,
+            relatedLog: $relatedCase,
+        );
+
+        $mergerCase->process(new Params('Case', 'case1'), ['case2'], (object) []);
+        $this->assertSame(['case1:collaborators:u1'], $relatedCase);
+
+        // 2. Account.portalUsers -> foreign User.accounts (entityAcl/User.json: links.accounts onlyAdmin,
+        //    fields.accounts nonAdminReadOnly). Non-admin with Account merge & User edit MUST be blocked!
+        $acc1 = $this->createEntity('Account', 'acc1');
+        $acc2 = $this->createEntity('Account', 'acc2');
+        $portalUser = $this->createEntity('User', 'pu1');
+        $relatedAcc = [];
+        $deletedAcc = [];
+
+        $aclNonAdmin = $this->createMock(Acl::class);
+        $aclNonAdmin->method('check')->willReturn(true);
+        $aclNonAdmin->method('tryCheck')->willReturn(true);
+        $aclNonAdmin->method('checkEntityRead')->willReturn(true);
+        $aclNonAdmin->method('checkLink')->willReturnCallback(
+            static fn (string $scope, string $link, string $action = Table::ACTION_READ): bool =>
+                !($scope === 'User' && $link === 'accounts')
+        );
+        $aclNonAdmin->method('checkField')->willReturnCallback(
+            static fn (string $scope, string $field, string $action = Table::ACTION_READ): bool =>
+                !($scope === 'User' && $field === 'accounts' && $action === Table::ACTION_EDIT)
+        );
+
+        $mergerPortal = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationsByEntityId: ['acc2' => ['portalUsers' => [$portalUser]]],
+            relationDefsSpec: [
+                'portalUsers' => [
+                    'type' => RelationType::MANY_MANY,
+                    'foreignEntityType' => 'User',
+                    'foreignRelationName' => 'accounts',
+                    'foreignFieldType' => FieldType::LINK_MULTIPLE,
+                ],
+            ],
+            acl: $aclNonAdmin,
+            relatedLog: $relatedAcc,
+            deletedLog: $deletedAcc,
+        );
+
+        $threwPortal = false;
+        try {
+            $mergerPortal->process(new Params('Account', 'acc1'), ['acc2'], (object) []);
+        } catch (Forbidden) {
+            $threwPortal = true;
+        }
+
+        $this->assertTrue($threwPortal, 'Account.portalUsers merge must enforce foreign User.accounts link/field ACL.');
+        $this->assertSame([], $relatedAcc);
+        $this->assertSame([], $deletedAcc);
+    }
+
+    public function testSkipsMultiSourceCrossLinksAndFailsClosedOnMissingLinkCheckerContext(): void
+    {
+        $c1 = $this->createEntity('Contact', 'c1');
+        $c2 = $this->createEntity('Contact', 'c2');
+        $c3 = $this->createEntity('Contact', 'c3');
+        $c4 = $this->createEntity('Contact', 'c4');
+        $relatedLog = [];
+
+        $merger = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2, 'c3' => $c3, 'c4' => $c4],
+            relationsByEntityId: [
+                'c2' => ['peers' => [$c1, $c3, $c4]],
+                'c3' => ['peers' => [$c2]],
+            ],
+            relationDefsSpec: [
+                'peers' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'Contact'],
+            ],
+            relatedLog: $relatedLog,
+        );
+
+        $merger->process(new Params('Contact', 'c1'), ['c2', 'c3'], (object) []);
+
+        // Self-link c1 AND in-batch cross-links c2<->c3 must all be skipped; only external c4 is related.
+        $this->assertSame(['c1:peers:c4'], $relatedLog);
+
+        // LinkChecker configured in metadata without InjectableFactory/User must fail closed with Forbidden.
+        $relatedLc = [];
+        $mergerLc = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2, 'c4' => $c4],
+            relationsByEntityId: ['c2' => ['peers' => [$c4]]],
+            relationDefsSpec: [
+                'peers' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'Contact'],
+            ],
+            metadataMap: [
+                'aclDefs.Contact.linkCheckerClassNameMap.peers' => 'Espo\\Classes\\Acl\\DummyLinkChecker',
+            ],
+            relatedLog: $relatedLc,
+        );
+
+        $threwLc = false;
+        try {
+            $mergerLc->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Forbidden) {
+            $threwLc = true;
+        }
+
+        $this->assertTrue($threwLc, 'Configured linkChecker must fail closed if DI context is unavailable.');
+        $this->assertSame([], $relatedLc);
+    }
+
+    public function testEmailAndPhoneAclFailClosedAndPreserveExplicitNewPrimary(): void
+    {
+        $c1 = $this->createEntity('Contact', 'c1');
+        $c2 = $this->createEntity('Contact', 'c2');
+
+        $emailTarget = $this->createMock(EmailAddress::class);
+        $emailTarget->method('getAddress')->willReturn('target@example.com');
+        $emailTarget->method('isOptedOut')->willReturn(false);
+        $emailTarget->method('isInvalid')->willReturn(false);
+
+        $emailDistinct = $this->createMock(EmailAddress::class);
+        $emailDistinct->method('getAddress')->willReturn('source-only@example.com');
+        $emailDistinct->method('isOptedOut')->willReturn(false);
+        $emailDistinct->method('isInvalid')->willReturn(false);
+
+        $phoneTarget = $this->createMock(PhoneNumber::class);
+        $phoneTarget->method('getNumber')->willReturn('+15551110000');
+        $phoneTarget->method('isOptedOut')->willReturn(false);
+        $phoneTarget->method('isInvalid')->willReturn(false);
+        $phoneTarget->method('getType')->willReturn('Mobile');
+
+        $phoneDistinct = $this->createMock(PhoneNumber::class);
+        $phoneDistinct->method('getNumber')->willReturn('+15552220000');
+        $phoneDistinct->method('isOptedOut')->willReturn(false);
+        $phoneDistinct->method('isInvalid')->willReturn(false);
+        $phoneDistinct->method('getType')->willReturn('Office');
+
+        // 1. Denied emailAddress EDIT with distinct source email -> Forbidden before any delete (no silent drop).
+        $aclNoEmailEdit = $this->createMock(Acl::class);
+        $aclNoEmailEdit->method('check')->willReturn(true);
+        $aclNoEmailEdit->method('tryCheck')->willReturn(true);
+        $aclNoEmailEdit->method('checkLink')->willReturn(true);
+        $aclNoEmailEdit->method('checkEntityRead')->willReturn(true);
+        $aclNoEmailEdit->method('checkField')->willReturnCallback(
+            static fn (string $scope, string $field, string $action = Table::ACTION_READ): bool =>
+                !($field === 'emailAddress' && $action === Table::ACTION_EDIT)
+        );
+
+        $deletedBlocked = [];
+        $mergerBlocked = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: [
+                'c1' => ['emailAddresses' => [$emailTarget]],
+                'c2' => ['emailAddresses' => [$emailDistinct]],
+            ],
+            acl: $aclNoEmailEdit,
+            hasEmailField: true,
+            deletedLog: $deletedBlocked,
+        );
+
+        $threwEmailAcl = false;
+        try {
+            $mergerBlocked->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Forbidden) {
+            $threwEmailAcl = true;
+        }
+        $this->assertTrue($threwEmailAcl, 'Merging distinct source email without emailAddress EDIT must throw Forbidden.');
+        $this->assertSame([], $deletedBlocked);
+
+        // 2. Denied emailAddress EDIT when source ONLY has email already on target -> allowed cleanly.
+        $deletedSame = [];
+        $mergerSame = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: [
+                'c1' => ['emailAddresses' => [$emailTarget]],
+                'c2' => ['emailAddresses' => [$emailTarget]],
+            ],
+            acl: $aclNoEmailEdit,
+            hasEmailField: true,
+            deletedLog: $deletedSame,
+        );
+        $mergerSame->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        $this->assertSame(['c2'], $deletedSame);
+
+        // 3. Explicit brand-new trimmed primary email & phone must be prepended as primary=true without losing merged ones.
+        $updatedDataLog = [];
+        $mergerNewPrimary = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: [
+                'c1' => [
+                    'emailAddresses' => [$emailTarget],
+                    'phoneNumbers' => [$phoneTarget],
+                ],
+                'c2' => [
+                    'emailAddresses' => [$emailDistinct],
+                    'phoneNumbers' => [$phoneDistinct],
+                ],
+            ],
+            hasEmailField: true,
+            hasPhoneField: true,
+            updatedDataLog: $updatedDataLog,
+        );
+
+        $mergerNewPrimary->process(
+            new Params('Contact', 'c1'),
+            ['c2'],
+            (object) [
+                'emailAddress' => '  brand-new@example.com  ',
+                'phoneNumber' => '  +15559998888  ',
+            ]
+        );
+
+        $this->assertCount(1, $updatedDataLog);
+        $payload = $updatedDataLog[0];
+
+        $this->assertCount(3, $payload->emailAddressData);
+        $this->assertSame('brand-new@example.com', $payload->emailAddressData[0]->emailAddress);
+        $this->assertTrue($payload->emailAddressData[0]->primary);
+        $this->assertSame('target@example.com', $payload->emailAddressData[1]->emailAddress);
+        $this->assertFalse($payload->emailAddressData[1]->primary);
+        $this->assertSame('source-only@example.com', $payload->emailAddressData[2]->emailAddress);
+        $this->assertFalse($payload->emailAddressData[2]->primary);
+
+        $this->assertCount(3, $payload->phoneNumberData);
+        $this->assertSame('+15559998888', $payload->phoneNumberData[0]->phoneNumber);
+        $this->assertTrue($payload->phoneNumberData[0]->primary);
+        $this->assertSame('+15551110000', $payload->phoneNumberData[1]->phoneNumber);
+        $this->assertFalse($payload->phoneNumberData[1]->primary);
+        $this->assertSame('+15552220000', $payload->phoneNumberData[2]->phoneNumber);
+        $this->assertFalse($payload->phoneNumberData[2]->primary);
+    }
+
+    public function testEntityDefsOnlyReadOnlyForeignBelongsToAllowedWhileEntityAclAndRoleFieldTableBlock(): void
+    {
+        $acc1 = $this->createEntity('Account', 'acc1');
+        $acc2 = $this->createEntity('Account', 'acc2');
+        $meeting = $this->createEntity('Meeting', 'm1');
+
+        // Simulates real GlobalRestriction where entityDefs.Meeting.fields.account.readOnly=true causes
+        // acl->checkField('Meeting', 'account', ACTION_EDIT) to return false even for Admin.
+        $aclDerivedReadOnly = $this->createMock(Acl::class);
+        $aclDerivedReadOnly->method('check')->willReturn(true);
+        $aclDerivedReadOnly->method('tryCheck')->willReturn(true);
+        $aclDerivedReadOnly->method('checkLink')->willReturn(true);
+        $aclDerivedReadOnly->method('checkEntityRead')->willReturn(true);
+        $aclDerivedReadOnly->method('checkAdmin')->willReturn(false);
+        $aclDerivedReadOnly->method('checkField')->willReturnCallback(
+            static fn (string $scope, string $field, string $action = Table::ACTION_READ): bool =>
+                !($scope === 'Meeting' && $field === 'account' && $action === Table::ACTION_EDIT)
+        );
+        $aclDerivedReadOnly->method('getMapData')->willReturn((object) ['fieldTable' => (object) []]);
+
+        // 1. entityDefs-only readOnly (no entityAcl, no Role fieldTable denial) -> MUST succeed!
+        $relatedAllowed = [];
+        $mergerAllowed = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationsByEntityId: ['acc2' => ['meetingsPrimary' => [$meeting]]],
+            relationDefsSpec: [
+                'meetingsPrimary' => [
+                    'type' => RelationType::HAS_MANY,
+                    'foreignEntityType' => 'Meeting',
+                    'foreignRelationName' => 'account',
+                    'foreignFieldType' => FieldType::LINK,
+                ],
+            ],
+            metadataMap: [
+                'entityDefs.Meeting.fields.account.readOnly' => true,
+            ],
+            acl: $aclDerivedReadOnly,
+            relatedLog: $relatedAllowed,
+        );
+        $mergerAllowed->process(new Params('Account', 'acc1'), ['acc2'], (object) []);
+        $this->assertSame(['acc1:meetingsPrimary:m1'], $relatedAllowed);
+
+        // 2. Same field with entityAcl.Meeting.fields.account.readOnly=true -> MUST throw Forbidden!
+        $relatedAclBlocked = [];
+        $mergerAclBlocked = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationsByEntityId: ['acc2' => ['meetingsPrimary' => [$meeting]]],
+            relationDefsSpec: [
+                'meetingsPrimary' => [
+                    'type' => RelationType::HAS_MANY,
+                    'foreignEntityType' => 'Meeting',
+                    'foreignRelationName' => 'account',
+                    'foreignFieldType' => FieldType::LINK,
+                ],
+            ],
+            metadataMap: [
+                'entityDefs.Meeting.fields.account.readOnly' => true,
+                'entityAcl.Meeting.fields.account' => ['readOnly' => true],
+            ],
+            acl: $aclDerivedReadOnly,
+            relatedLog: $relatedAclBlocked,
+        );
+        $threwEntityAcl = false;
+        try {
+            $mergerAclBlocked->process(new Params('Account', 'acc1'), ['acc2'], (object) []);
+        } catch (Forbidden) {
+            $threwEntityAcl = true;
+        }
+        $this->assertTrue($threwEntityAcl, 'entityAcl readOnly on foreign HAS_MANY field must still block.');
+        $this->assertSame([], $relatedAclBlocked);
+
+        // 3. Same field with Role fieldTable.Meeting.account.edit='no' -> MUST throw Forbidden!
+        $aclRoleDenied = $this->createMock(Acl::class);
+        $aclRoleDenied->method('check')->willReturn(true);
+        $aclRoleDenied->method('tryCheck')->willReturn(true);
+        $aclRoleDenied->method('checkLink')->willReturn(true);
+        $aclRoleDenied->method('checkEntityRead')->willReturn(true);
+        $aclRoleDenied->method('checkAdmin')->willReturn(false);
+        $aclRoleDenied->method('checkField')->willReturnCallback(
+            static fn (string $scope, string $field, string $action = Table::ACTION_READ): bool =>
+                !($scope === 'Meeting' && $field === 'account' && $action === Table::ACTION_EDIT)
+        );
+        $aclRoleDenied->method('getMapData')->willReturn((object) [
+            'fieldTable' => (object) [
+                'Meeting' => (object) [
+                    'account' => (object) ['read' => Table::LEVEL_YES, 'edit' => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+
+        $relatedRoleBlocked = [];
+        $mergerRoleBlocked = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationsByEntityId: ['acc2' => ['meetingsPrimary' => [$meeting]]],
+            relationDefsSpec: [
+                'meetingsPrimary' => [
+                    'type' => RelationType::HAS_MANY,
+                    'foreignEntityType' => 'Meeting',
+                    'foreignRelationName' => 'account',
+                    'foreignFieldType' => FieldType::LINK,
+                ],
+            ],
+            metadataMap: [
+                'entityDefs.Meeting.fields.account.readOnly' => true,
+            ],
+            acl: $aclRoleDenied,
+            relatedLog: $relatedRoleBlocked,
+        );
+        $threwRole = false;
+        try {
+            $mergerRoleBlocked->process(new Params('Account', 'acc1'), ['acc2'], (object) []);
+        } catch (Forbidden) {
+            $threwRole = true;
+        }
+        $this->assertTrue($threwRole, 'Role fieldTable edit=no on foreign derived field must block merge.');
+        $this->assertSame([], $relatedRoleBlocked);
+    }
+
+    public function testMeetingUsersAssignmentCheckStagedCloneAndExistingEmailPhoneFlags(): void
+    {
+        // 1. Meeting.users merged attendee MUST trigger checkAssignment() before any relate/delete.
+        $m1 = $this->createEntity('Meeting', 'm1', ['usersIds' => ['u-self']], [
+            'usersIds' => ['type' => AttributeType::JSON_ARRAY, 'notStorable' => true],
+        ]);
+        $m2 = $this->createEntity('Meeting', 'm2', ['usersIds' => ['u-forbidden']], [
+            'usersIds' => ['type' => AttributeType::JSON_ARRAY, 'notStorable' => true],
+        ]);
+        $uSelf = $this->createEntity('User', 'u-self');
+        $uForbidden = $this->createEntity('User', 'u-forbidden');
+        $relatedM = [];
+        $deletedM = [];
+
+        $mergerMeeting = $this->createMergerContext(
+            entityType: 'Meeting',
+            entitiesByLookup: ['m1' => $m1, 'm2' => $m2],
+            relationsByEntityId: [
+                'm1' => ['users' => [$uSelf]],
+                'm2' => ['users' => [$uForbidden]],
+            ],
+            relationDefsSpec: [
+                'users' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'User', 'fieldType' => FieldType::LINK_MULTIPLE],
+            ],
+            checkAssignmentCallback: static fn (Entity $e): bool => !in_array('u-forbidden', $e->get('usersIds') ?? [], true),
+            relatedLog: $relatedM,
+            deletedLog: $deletedM,
+        );
+        $threwUsers = false;
+        try {
+            $mergerMeeting->process(new Params('Meeting', 'm1'), ['m2'], (object) []);
+        } catch (Forbidden) {
+            $threwUsers = true;
+        }
+        $this->assertTrue($threwUsers, 'Meeting.users merge must enforce assignmentPermission via checkAssignment().');
+        $this->assertSame([], $relatedM);
+        $this->assertSame([], $deletedM);
+
+        // 2. Reassigning assignedUserId in $data under edit=own/stream=own MUST check ACL on locked DB entity,
+        //    and relate() must receive clean target entity without uncommitted $clonedData attributes.
+        $c1 = $this->createEntity('Contact', 'c1', ['assignedUserId' => 'u-own', 'name' => 'Original'], [
+            'assignedUserId' => ['type' => AttributeType::FOREIGN_ID],
+        ]);
+        $c2 = $this->createEntity('Contact', 'c2', ['assignedUserId' => 'u-own'], [
+            'assignedUserId' => ['type' => AttributeType::FOREIGN_ID],
+        ]);
+        $acc = $this->createEntity('Account', 'acc1');
+        $note = $this->createEntity(Note::ENTITY_TYPE, 'n1');
+        $relateSnapshots = [];
+
+        $aclOwnOnly = $this->createMock(Acl::class);
+        $aclOwnOnly->method('check')->willReturn(true);
+        $aclOwnOnly->method('checkLink')->willReturn(true);
+        $aclOwnOnly->method('checkField')->willReturn(true);
+        $aclOwnOnly->method('checkEntityRead')->willReturn(true);
+        $aclOwnOnly->method('tryCheck')->willReturnCallback(
+            static function (Entity|string $subj, ?string $action): bool {
+                if ($subj instanceof Entity && $subj->getEntityType() === 'Contact') {
+                    return $subj->get('assignedUserId') === 'u-own';
+                }
+
+                return true;
+            }
+        );
+
+        $mergerReassign = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: ['c2' => ['accounts' => [$acc]]],
+            notesBySourceId: ['c2' => [$note]],
+            relationDefsSpec: [
+                'accounts' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'Account', 'fieldType' => FieldType::LINK_MULTIPLE],
+            ],
+            acl: $aclOwnOnly,
+            relateEntitySnapshots: $relateSnapshots,
+        );
+
+        $mergerReassign->process(
+            new Params('Contact', 'c1'),
+            ['c2'],
+            (object) ['assignedUserId' => 'u-other', 'name' => 'UpdatedName']
+        );
+
+        $this->assertCount(1, $relateSnapshots);
+        $this->assertSame('u-own', $relateSnapshots[0]->get('assignedUserId'));
+        $this->assertSame('Original', $relateSnapshots[0]->get('name'));
+
+        // 3. Explicit brand-new primary email/phone already existing in DB must preserve optOut/invalid/type flags.
+        $existingTargetEmail = $this->createMock(EmailAddress::class);
+        $existingTargetEmail->method('getAddress')->willReturn('old@example.com');
+        $existingTargetEmail->method('isOptedOut')->willReturn(false);
+        $existingTargetEmail->method('isInvalid')->willReturn(false);
+
+        $existingSharedEmail = $this->createMock(EmailAddress::class);
+        $existingSharedEmail->method('getAddress')->willReturn('shared-flagged@example.com');
+        $existingSharedEmail->method('isOptedOut')->willReturn(true);
+        $existingSharedEmail->method('isInvalid')->willReturn(true);
+
+        $existingTargetPhone = $this->createMock(PhoneNumber::class);
+        $existingTargetPhone->method('getNumber')->willReturn('+15550001000');
+        $existingTargetPhone->method('isOptedOut')->willReturn(false);
+        $existingTargetPhone->method('isInvalid')->willReturn(false);
+        $existingTargetPhone->method('getType')->willReturn('Mobile');
+
+        $existingSharedPhone = $this->createMock(PhoneNumber::class);
+        $existingSharedPhone->method('getNumber')->willReturn('+15559990000');
+        $existingSharedPhone->method('isOptedOut')->willReturn(true);
+        $existingSharedPhone->method('isInvalid')->willReturn(true);
+        $existingSharedPhone->method('getType')->willReturn('Office');
+
+        $updatedLog = [];
+        $mergerFlags = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: [
+                'c1' => [
+                    'emailAddresses' => [$existingTargetEmail],
+                    'phoneNumbers' => [$existingTargetPhone],
+                ],
+            ],
+            hasEmailField: true,
+            hasPhoneField: true,
+            updatedDataLog: $updatedLog,
+            existingEmailsByLower: ['shared-flagged@example.com' => $existingSharedEmail],
+            existingPhonesByNumber: ['+15559990000' => $existingSharedPhone],
+        );
+
+        $mergerFlags->process(
+            new Params('Contact', 'c1'),
+            ['c2'],
+            (object) [
+                'emailAddress' => 'shared-flagged@example.com',
+                'phoneNumber' => '+15559990000',
+            ]
+        );
+
+        $this->assertCount(1, $updatedLog);
+        $this->assertTrue($updatedLog[0]->emailAddressData[0]->optOut);
+        $this->assertTrue($updatedLog[0]->emailAddressData[0]->invalid);
+        $this->assertTrue($updatedLog[0]->phoneNumberData[0]->optOut);
+        $this->assertTrue($updatedLog[0]->phoneNumberData[0]->invalid);
+        $this->assertSame('Office', $updatedLog[0]->phoneNumberData[0]->type);
+    }
+}
