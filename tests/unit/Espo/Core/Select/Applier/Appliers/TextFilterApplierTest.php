@@ -282,4 +282,211 @@ class TextFilterApplierTest extends TestCase
             ->with($filter, $fullTextSearchDataComposerParams)
             ->willReturn($fullTextSearchData);
     }
+
+    public function testFullTextSearchBlockedWhenFieldForbiddenFallsBackToAllowedLike(): void
+    {
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->with('Case')->willReturn(['description']);
+        $acl->method('getScopeForbiddenAttributeList')->with('Case')->willReturn(['description']);
+
+        $metadataProvider = $this->createMock(MetadataProvider::class);
+        $metadataProvider->method('getTextFilterAttributeList')->with('Case')->willReturn(['name', 'description']);
+        $metadataProvider->method('getAttributeType')->willReturnMap([
+            ['Case', 'name', Entity::VARCHAR],
+            ['Case', 'description', Entity::TEXT],
+        ]);
+        $metadataProvider->method('getUseContainsAttributeList')->with('Case')->willReturn([]);
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnMap([
+            ['textFilterUseContainsForVarchar', false],
+            ['textFilterContainsMinLength', 4],
+        ]);
+        $configProvider = new ConfigProvider($config);
+
+        $defaultFilter = new DefaultFilter('Case', $metadataProvider, $configProvider);
+        $filterFactory = $this->createMock(FilterFactory::class);
+        $filterFactory->expects($this->once())->method('create')->willReturn($defaultFilter);
+
+        $ftsData = $this->createMock(FullTextSearchData::class);
+        $ftsData->method('getFieldList')->willReturn(['name', 'description']);
+        $ftsData->method('getColumnList')->willReturn(['name', 'description']);
+        $ftsData->method('getExpression')->willReturn(Expr::create('MATCH_NATURAL_LANGUAGE:(name, description, \'secretword\')'));
+
+        $ftsComposer = $this->createMock(FullTextSearchDataComposer::class);
+        $ftsComposer->method('compose')->willReturn($ftsData);
+        $ftsFactory = $this->createMock(FullTextSearchDataComposerFactory::class);
+        $ftsFactory->method('create')->with('Case')->willReturn($ftsComposer);
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->expects($this->never())->method('order');
+        $queryBuilder
+            ->expects($this->once())
+            ->method('where')
+            ->with(OrGroup::fromRaw([
+                'name*' => 'secretword%',
+            ]));
+
+        $applier = new TextFilterApplier(
+            'Case',
+            $this->createMock(User::class),
+            $metadataProvider,
+            $ftsFactory,
+            $filterFactory,
+            $configProvider,
+            $acl,
+        );
+
+        $applier->apply($queryBuilder, 'secretword', $this->createMock(FilterParams::class));
+    }
+
+    public function testForceFullTextSearchEmitsImpossiblePredicateWhenColumnForbidden(): void
+    {
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->with('Contact')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->with('Contact')->willReturn(['lastName']);
+
+        $metadataProvider = $this->createMock(MetadataProvider::class);
+        $configProvider = new ConfigProvider($this->createMock(Config::class));
+        $defaultFilter = new DefaultFilter('Contact', $metadataProvider, $configProvider);
+
+        $filterFactory = $this->createMock(FilterFactory::class);
+        $filterFactory->expects($this->once())->method('create')->willReturn($defaultFilter);
+
+        $ftsData = $this->createMock(FullTextSearchData::class);
+        $ftsData->method('getFieldList')->willReturn(['name']);
+        $ftsData->method('getColumnList')->willReturn(['firstName', 'lastName']);
+        $ftsData->method('getExpression')->willReturn(Expr::create('MATCH_NATURAL_LANGUAGE:(firstName, lastName, \'secretword\')'));
+
+        $ftsComposer = $this->createMock(FullTextSearchDataComposer::class);
+        $ftsComposer->method('compose')->willReturn($ftsData);
+        $ftsFactory = $this->createMock(FullTextSearchDataComposerFactory::class);
+        $ftsFactory->method('create')->with('Contact')->willReturn($ftsComposer);
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->expects($this->never())->method('order');
+        $queryBuilder
+            ->expects($this->once())
+            ->method('where')
+            ->with(['id' => null]);
+
+        $applier = new TextFilterApplier(
+            'Contact',
+            $this->createMock(User::class),
+            $metadataProvider,
+            $ftsFactory,
+            $filterFactory,
+            $configProvider,
+            $acl,
+        );
+
+        $applier->apply($queryBuilder, 'ft:secretword', $this->createMock(FilterParams::class));
+    }
+
+    public function testAccessFilterChecksForbiddenFieldListAndEmitsImpossiblePredicateWhenAllForbidden(): void
+    {
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->willReturnMap([
+            ['Note', ['post', 'account']],
+            ['Account', []],
+        ]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $metadataProvider = $this->createMock(MetadataProvider::class);
+        $metadataProvider->method('getTextFilterAttributeList')->with('Note')->willReturn(['post', 'account.name']);
+        $metadataProvider->method('getRelationEntityType')->with('Note', 'account')->willReturn('Account');
+
+        $configProvider = new ConfigProvider($this->createMock(Config::class));
+        $defaultFilter = new DefaultFilter('Note', $metadataProvider, $configProvider);
+        $filterFactory = $this->createMock(FilterFactory::class);
+        $filterFactory->expects($this->once())->method('create')->willReturn($defaultFilter);
+
+        $ftsComposer = $this->createMock(FullTextSearchDataComposer::class);
+        $ftsComposer->method('compose')->willReturn(null);
+        $ftsFactory = $this->createMock(FullTextSearchDataComposerFactory::class);
+        $ftsFactory->method('create')->with('Note')->willReturn($ftsComposer);
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->expects($this->never())->method('order');
+        $queryBuilder
+            ->expects($this->once())
+            ->method('where')
+            ->with(['id' => null]);
+
+        $applier = new TextFilterApplier(
+            'Note',
+            $this->createMock(User::class),
+            $metadataProvider,
+            $ftsFactory,
+            $filterFactory,
+            $configProvider,
+            $acl,
+        );
+
+        $applier->apply($queryBuilder, 'secretpost', $this->createMock(FilterParams::class));
+    }
+
+    public function testPersonNameLikeFallbackChecksFirstLastAndMiddleNameByFormat(): void
+    {
+        $run = function (array $forbiddenFields, array $forbiddenAttrs, ?string $personNameFormat, mixed $expectedWhere): void {
+            $acl = $this->createMock(Acl::class);
+            $acl->method('checkLink')->willReturn(true);
+            $acl->method('tryCheck')->willReturn(true);
+            $acl->method('getScopeForbiddenFieldList')->with('Contact')->willReturn($forbiddenFields);
+            $acl->method('getScopeForbiddenAttributeList')->with('Contact')->willReturn($forbiddenAttrs);
+
+            $metadataProvider = $this->createMock(MetadataProvider::class);
+            $metadataProvider->method('getTextFilterAttributeList')->with('Contact')->willReturn(['name']);
+            $metadataProvider->method('getFieldType')->with('Contact', 'name')->willReturn('personName');
+            $metadataProvider->method('getAttributeType')->with('Contact', 'name')->willReturn(Entity::VARCHAR);
+            $metadataProvider->method('getUseContainsAttributeList')->with('Contact')->willReturn([]);
+
+            $config = $this->createMock(Config::class);
+            $config->method('get')->willReturnMap([
+                ['textFilterUseContainsForVarchar', false],
+                ['textFilterContainsMinLength', 4],
+                ['personNameFormat', $personNameFormat],
+            ]);
+            $configProvider = new ConfigProvider($config);
+
+            $defaultFilter = new DefaultFilter('Contact', $metadataProvider, $configProvider);
+            $filterFactory = $this->createMock(FilterFactory::class);
+            $filterFactory->expects($this->once())->method('create')->willReturn($defaultFilter);
+
+            $ftsComposer = $this->createMock(FullTextSearchDataComposer::class);
+            $ftsComposer->method('compose')->willReturn(null);
+            $ftsFactory = $this->createMock(FullTextSearchDataComposerFactory::class);
+            $ftsFactory->method('create')->with('Contact')->willReturn($ftsComposer);
+
+            $queryBuilder = $this->createMock(QueryBuilder::class);
+            $queryBuilder->expects($this->once())->method('where')->with($expectedWhere);
+
+            $applier = new TextFilterApplier(
+                'Contact',
+                $this->createMock(User::class),
+                $metadataProvider,
+                $ftsFactory,
+                $filterFactory,
+                $configProvider,
+                $acl,
+            );
+
+            $applier->apply($queryBuilder, 'alice', $this->createMock(FilterParams::class));
+        };
+
+        // 1. Forbidden lastName blocks Contact.name LIKE search.
+        $run([], ['lastName'], 'firstLast', ['id' => null]);
+        // 2. Forbidden middleName under firstMiddleLast blocks Contact.name LIKE search.
+        $run(['middleName'], ['middleName'], 'firstMiddleLast', ['id' => null]);
+        // 3. Forbidden middleName under lastFirstMiddle blocks Contact.name LIKE search.
+        $run(['middleName'], ['middleName'], 'lastFirstMiddle', ['id' => null]);
+        // 4. Forbidden middleName under default firstLast still allows Contact.name LIKE search.
+        $run(['middleName'], ['middleName'], 'firstLast', OrGroup::fromRaw(['name*' => 'alice%']));
+    }
 }

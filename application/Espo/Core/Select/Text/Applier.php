@@ -31,6 +31,7 @@ namespace Espo\Core\Select\Text;
 
 use Espo\Core\Acl;
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Select\Text\FullTextSearch\Data as FullTextSearchData;
 use Espo\Core\Select\Text\FullTextSearch\DataComposerFactory as FullTextSearchDataComposerFactory;
 use Espo\Core\Select\Text\FullTextSearch\DataComposer\Params as FullTextSearchDataComposerParams;
@@ -79,6 +80,10 @@ class Applier
         }
 
         $fullTextData = $this->composeFullTextSearchData($filter);
+
+        if ($fullTextData && !$this->isFullTextSearchAllowed($fullTextData)) {
+            $fullTextData = null;
+        }
 
         if ($fullTextData && !$forceFullText && $this->toSkipFullText($filter)) {
             $skipFullText = true;
@@ -218,6 +223,36 @@ class Applier
         $filterObj->apply($queryBuilder, $filterData);
     }
 
+    private function isFullTextSearchAllowed(FullTextSearchData $data): bool
+    {
+        $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($this->entityType);
+        $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($this->entityType);
+
+        if ($forbiddenAttributeList === [] && $forbiddenFieldList === []) {
+            return true;
+        }
+
+        foreach ($data->getFieldList() as $field) {
+            if (
+                in_array($field, $forbiddenFieldList, true) ||
+                in_array($field, $forbiddenAttributeList, true)
+            ) {
+                return false;
+            }
+        }
+
+        foreach ($data->getColumnList() as $column) {
+            if (
+                in_array($column, $forbiddenAttributeList, true) ||
+                in_array($column, $forbiddenFieldList, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     /**
      * @param string[] $list
      * @return string[]
@@ -231,7 +266,10 @@ class Applier
             if (str_contains($it, '.')) {
                 [$link, $attribute] = explode('.', $it, 2);
 
-                if (!$this->acl->checkLink($this->entityType, $link)) {
+                if (
+                    !$this->acl->checkLink($this->entityType, $link) ||
+                    in_array($link, $this->acl->getScopeForbiddenFieldList($this->entityType), true)
+                ) {
                     return false;
                 }
 
@@ -247,8 +285,36 @@ class Applier
                 }
             }
 
-            if (in_array($attribute, $this->acl->getScopeForbiddenAttributeList($entityType))) {
+            $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType);
+            $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType);
+
+            if (
+                in_array($attribute, $forbiddenAttributeList, true) ||
+                in_array($attribute, $forbiddenFieldList, true)
+            ) {
                 return false;
+            }
+
+            if ($this->metadataProvider->getFieldType($entityType, $attribute) === FieldType::PERSON_NAME) {
+                $ucName = ucfirst($attribute);
+                $partList = ['first' . $ucName, 'last' . $ucName];
+                $format = $this->config->getPersonNameFormat();
+
+                if (
+                    $format === 'firstMiddleLast' ||
+                    $format === 'lastFirstMiddle'
+                ) {
+                    $partList[] = 'middle' . $ucName;
+                }
+
+                foreach ($partList as $part) {
+                    if (
+                        in_array($part, $forbiddenAttributeList, true) ||
+                        in_array($part, $forbiddenFieldList, true)
+                    ) {
+                        return false;
+                    }
+                }
             }
 
             return true;
