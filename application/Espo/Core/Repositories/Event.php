@@ -125,16 +125,14 @@ class Event extends Database implements
 
                 $entity->set(Meeting::FIELD_DATE_END_DATE, $end->toString());
 
-                if (!$entity->get(Meeting::FIELD_DATE_END)) {
-                    try {
-                        $nextDay = $end->addDays(1)->toString();
-                        $dateEnd = $this->convertDateTimeToDefaultTimezone($nextDay . ' 00:00:00');
-                    } catch (Exception) {
-                        throw new RuntimeException("Bad date-time.");
-                    }
-
-                    $entity->set(Meeting::FIELD_DATE_END, $dateEnd);
+                try {
+                    $nextDay = $end->addDays(1)->toString();
+                    $dateEnd = $this->convertDateTimeToDefaultTimezone($nextDay . ' 00:00:00');
+                } catch (Exception) {
+                    throw new RuntimeException("Bad date-time.");
                 }
+
+                $entity->set(Meeting::FIELD_DATE_END, $dateEnd);
             }
 
             if ($entity->get(Meeting::FIELD_DATE_START) && !$entity->get(Meeting::FIELD_DATE_END)) {

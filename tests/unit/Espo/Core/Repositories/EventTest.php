@@ -197,4 +197,58 @@ class EventTest extends TestCase
             date_default_timezone_set($prevTz);
         }
     }
+
+    public function testR19F6UpdatingExistingEventToAllDayWithoutDateEndDateRecalculatesDateEnd(): void
+    {
+        $nyRepo = $this->createRepository('America/New_York');
+
+        // Existing timed event converted to all-day on a later date (dateEndDate omitted/null):
+        // dateEnd must be recalculated from derived dateEndDate instead of staying stuck at stale 2024-03-10 10:00:00.
+        $meeting = $this->createEventEntity([
+            'id' => 'm1',
+            'isAllDay' => false,
+            'dateStart' => '2024-03-10 09:00:00',
+            'dateEnd' => '2024-03-10 10:00:00',
+            'duration' => 3600,
+        ]);
+        $meeting->setAsFetched();
+
+        $meeting->set([
+            'isAllDay' => true,
+            'dateStartDate' => '2024-03-15',
+            'dateEndDate' => null,
+        ]);
+
+        $nyRepo->callBeforeSave($meeting);
+
+        $this->assertSame('2024-03-15', $meeting->get('dateEndDate'));
+        $this->assertSame('2024-03-15 04:00:00', $meeting->get('dateStart'));
+        $this->assertSame(
+            '2024-03-16 04:00:00',
+            $meeting->get('dateEnd'),
+            'R19-F6: Derived all-day dateEndDate must unconditionally recalculate dateEnd so it cannot stay stale/inverted.'
+        );
+
+        // Moving an existing all-day event's dateStartDate while clearing dateEndDate also recalculates dateEnd.
+        $moved = $this->createEventEntity([
+            'id' => 'm2',
+            'isAllDay' => true,
+            'dateStartDate' => '2026-03-08',
+            'dateEndDate' => '2026-03-08',
+            'dateStart' => '2026-03-08 05:00:00',
+            'dateEnd' => '2026-03-09 04:00:00',
+            'duration' => 172800,
+        ]);
+        $moved->setAsFetched();
+        $moved->set([
+            'dateStartDate' => '2026-11-01',
+            'dateEndDate' => null,
+        ]);
+
+        $nyRepo->callBeforeSave($moved);
+
+        $this->assertSame('2026-11-02', $moved->get('dateEndDate'));
+        $this->assertSame('2026-11-01 04:00:00', $moved->get('dateStart'));
+        $this->assertSame('2026-11-03 05:00:00', $moved->get('dateEnd'));
+    }
 }
