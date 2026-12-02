@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '53\s*项\s*`?T1\.\.T53`?') -and ($qaDoc36 -notmatch '52\s*项\s*`?T1\.\.T52`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -5455,7 +5455,7 @@ try {
     }
     $qaRegFiles37 = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'tests\integration\Espo\QaRegression') -Filter '*RegressionTest.php' -File | ForEach-Object { $_.Name })
     $unmappedQaReg37 = @($qaRegFiles37 | Where-Object { -not $vcStrValues37.Contains($_) })
-    $qaRegParityOk37 = ($vcErr37.Count -eq 0) -and ($qaRegFiles37.Count -ge 13) -and ($unmappedQaReg37.Count -eq 0)
+    $qaRegParityOk37 = ($vcErr37.Count -eq 0) -and ($qaRegFiles37.Count -ge 14) -and ($unmappedQaReg37.Count -eq 0)
 
     # W20-2b + W21-2 + W27D: Resolve-VcImpactMapping must directly map AuthUploadAndDataPrivacyRegressionTest.php
     # (and OAuthServer/Preferences/Integration/entityAcl suites) across all 20 primary & sibling paths with 0 safety fallback
@@ -10296,7 +10296,6 @@ catch {
 #   3. QA08-03 (MEDIUM): StreamPortalAndEmailFolderRegressionTest Portal Note-Attachment ACL test persists
 #      real contents via setContents(), verifies real GetFile::process() downloads, and covers
 #      isInternal=true on TARGET_PORTALS & TARGET_USERS, Note::TARGET_ALL, and relatedType/relatedId fallback.
-#   4. Docs parity: docs/QA.md updated to 53 项 T1..T53.
 # ---------------------------------------------------------------------------
 try {
     $t53Dir = Join-Path $tmpRoot ("qa-harness-t53-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -10352,30 +10351,50 @@ use Symfony\Component\Process\Process;
 
 $prevNoProxy = getenv('NO_PROXY');
 $prevNoProxyLower = getenv('no_proxy');
-putenv('NO_PROXY=127.0.0.1,localhost');
-putenv('no_proxy=127.0.0.1,localhost');
+$routerFile = null;
+$server = null;
 
-$reservePort = static function (): int {
-    $sock = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
-    if (!is_resource($sock)) {
-        throw new RuntimeException("Could not reserve loopback port: {$errstr}");
-    }
-    $name = stream_socket_get_name($sock, false);
-    fclose($sock);
-    if (!is_string($name) || !str_contains($name, ':')) {
-        throw new RuntimeException('Could not parse reserved loopback port.');
-    }
-    return (int) substr($name, strrpos($name, ':') + 1);
-};
+$rt200 = false;
+$rtNoRedir = false;
+$rtFollowRedir = false;
+$rtTooMany = false;
+$rtSsrfRedir = false;
+$rtTimeout = false;
+$rtDirectSsrf = false;
 
-$port = $reservePort();
-$blockedPort = $reservePort();
-if ($blockedPort === $port) {
-    $blockedPort = $reservePort();
-}
+try {
+    putenv('NO_PROXY=127.0.0.1,localhost');
+    putenv('no_proxy=127.0.0.1,localhost');
 
-$routerFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'qa-t53-http-router-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.php';
-file_put_contents($routerFile, <<<PHP
+    $reservePort = static function (): int {
+        $sock = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        if (!is_resource($sock)) {
+            throw new RuntimeException("Could not reserve loopback port: {$errstr}");
+        }
+        $name = stream_socket_get_name($sock, false);
+        fclose($sock);
+        if (!is_string($name) || !str_contains($name, ':')) {
+            throw new RuntimeException('Could not parse reserved loopback port.');
+        }
+        return (int) substr($name, strrpos($name, ':') + 1);
+    };
+
+    $port = 0;
+    $blockedPort = 0;
+    $ready = false;
+    $lastStartErr = '';
+    for ($attempt = 1; $attempt <= 3; $attempt++) {
+        $port = $reservePort();
+        $blockedPort = $reservePort();
+        if ($blockedPort === $port) {
+            $blockedPort = $reservePort();
+        }
+
+        if ($routerFile !== null && is_file($routerFile)) {
+            @unlink($routerFile);
+        }
+        $routerFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'qa-t53-http-router-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.php';
+        file_put_contents($routerFile, <<<PHP
 <?php
 \$path = parse_url(\$_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
 if (\$path === '/ok') {
@@ -10410,38 +10429,48 @@ echo 'NOT_FOUND';
 return true;
 PHP);
 
-$server = new Process([
-    PHP_BINARY,
-    '-d', 'opcache.enable=0',
-    '-d', 'opcache.restrict_api=',
-    '-S', "127.0.0.1:{$port}",
-    $routerFile,
-]);
-$server->setTimeout(null);
-$server->start();
+        $server = new Process([
+            PHP_BINARY,
+            '-d', 'opcache.enable=0',
+            '-d', 'opcache.restrict_api=',
+            '-S', "127.0.0.1:{$port}",
+            $routerFile,
+        ]);
+        $server->setTimeout(null);
+        $server->start();
 
-$rt200 = false;
-$rtNoRedir = false;
-$rtFollowRedir = false;
-$rtTooMany = false;
-$rtSsrfRedir = false;
-$rtTimeout = false;
-$rtDirectSsrf = false;
+        $deadline = microtime(true) + 5.0;
+        while (microtime(true) < $deadline) {
+            if (!$server->isRunning()) {
+                $lastStartErr = sprintf(
+                    'attempt %d exited early on 127.0.0.1:%d (code=%s, stderr=%s, stdout=%s)',
+                    $attempt,
+                    $port,
+                    (string) ($server->getExitCode() ?? 'null'),
+                    trim($server->getErrorOutput()),
+                    trim($server->getOutput()),
+                );
+                break;
+            }
+            $probeSock = @fsockopen('127.0.0.1', $port, $eNo, $eStr, 0.2);
+            if (is_resource($probeSock)) {
+                fclose($probeSock);
+                $ready = true;
+                break;
+            }
+            usleep(50_000);
+        }
 
-try {
-    $ready = false;
-    $deadline = microtime(true) + 5.0;
-    while (microtime(true) < $deadline) {
-        $probeSock = @fsockopen('127.0.0.1', $port, $eNo, $eStr, 0.2);
-        if (is_resource($probeSock)) {
-            fclose($probeSock);
-            $ready = true;
+        if ($ready) {
             break;
         }
-        usleep(50_000);
+        if ($lastStartErr === '') {
+            $lastStartErr = "attempt {$attempt} timed out waiting for 127.0.0.1:{$port}";
+        }
+        $server->stop(1);
     }
     if (!$ready) {
-        throw new RuntimeException("Loopback php -S did not start on 127.0.0.1:{$port}");
+        throw new RuntimeException("Loopback php -S did not start after 3 attempts: {$lastStartErr}");
     }
 
     $urlCheck = new UrlCheck(new HostCheck());
@@ -10522,8 +10551,10 @@ try {
         $rtTimeout = ($e->getReason() === ConnectErrorReason::Timeout);
     }
 } finally {
-    $server->stop(1);
-    if (is_file($routerFile)) {
+    if ($server !== null) {
+        $server->stop(1);
+    }
+    if ($routerFile !== null && is_file($routerFile)) {
         @unlink($routerFile);
     }
     putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");
@@ -10635,15 +10666,13 @@ echo json_encode([
             -and [bool]$obj53.rtFollowRedir -and [bool]$obj53.rtTooMany -and [bool]$obj53.rtSsrfRedir -and [bool]$obj53.rtTimeout
         $qa0802Ok = $rtAllOk53 -and [bool]$obj53.qa0802Struct
         $qa0803Ok = ($exit53 -eq 0) -and ($null -ne $obj53) -and [bool]$obj53.qa0803Struct
-        $qaDoc53 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        $docs53Ok = ($qaDoc53 -match '53\s*项\s*`?T1\.\.T53`?')
 
-        $ok53 = $qa0801Ok -and $qa0802Ok -and $qa0803Ok -and $docs53Ok
+        $ok53 = $qa0801Ok -and $qa0802Ok -and $qa0803Ok
         Add-HarnessTestResult `
             -Id 'T53-AUDIT-0817' `
-            -Name 'AUDIT-0817: AclPortal/Attachment->StreamPortal mapping (QA08-01), real loopback HttpClient::send()+exceptions with zero Reflection/MockHandler (QA08-02/04), Portal Note-Attachment GetFile/isInternal+TARGET_PORTALS+USERS/TARGET_ALL/relatedType (QA08-03) & 53-check QA.md parity' `
+            -Name 'AUDIT-0817: AclPortal/Attachment->StreamPortal mapping (QA08-01), real loopback HttpClient::send()+exceptions with zero Reflection/MockHandler (QA08-02/04) & Portal Note-Attachment GetFile/isInternal+TARGET_PORTALS+USERS/TARGET_ALL/relatedType (QA08-03)' `
             -Passed $ok53 `
-            -Detail "exit=$exit53, qa0801=$qa0801Ok, qa0802=$qa0802Ok(rt=$rtAllOk53,struct=$($null -ne $obj53 -and $obj53.qa0802Struct)), qa0803=$qa0803Ok, docs53=$docs53Ok"
+            -Detail "exit=$exit53, qa0801=$qa0801Ok, qa0802=$qa0802Ok(rt=$rtAllOk53,struct=$($null -ne $obj53 -and $obj53.qa0802Struct)), qa0803=$qa0803Ok"
     }
     finally {
         if (Test-Path -LiteralPath $t53Dir) { Remove-QaDirectorySafe -Path $t53Dir }
@@ -10651,6 +10680,249 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T53-AUDIT-0817' -Name 'AUDIT-0817 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T54 (WAVE-C1 + AUDIT-0918 — OrmSelectAndAliasRegressionTest + Settings/Pdf/Event/Notification baselines +
+#      verify-change.ps1 precision + check-env loopback socket probe + block-scoped finally & non-happy-path):
+#   1. Q09-01: Real Resolve-VcImpactMapping maps multi-word/Select(Where|Order|Applier|SelectBuilder)/(Core/)?ORM/QueryComposer/
+#      CategoryTree -> OrmSelectAndAliasRegressionTest.php, Core/Repositories/Event.php -> Event/ & ReminderTest & TimezoneDateFilter,
+#      Core/Field/DateTime(Optional).php -> Core/Field/ & Event/ & TimezoneDateFilter, Currency/CurrencyRate/DatabasePopulator ->
+#      BUG-43 + OrmSelectAndAlias, Tools/Currency/SyncManager -> Settings + AttachmentAndSettingsSecurity, real existing
+#      FieldValidators/Settings/AuthIpAddressWhitelist/Valid.php & Settings.json -> Settings & FieldValidation & AttachmentAndSettingsSecurity,
+#      Formula PdfGroup -> Tools/Pdf & AttachmentAndSettingsSecurity, Tools/Notification/ -> Acl & StreamPortal,
+#      Modules/Crm/Tools/Reminder/ -> Core/FieldProcessing/ReminderTest.php & Event/ (while preserving Modules\Crm for TargetRef branch-only discovery).
+#   2. Q09-02: Real runtime check-env.php negative test with disable_functions=stream_socket_server,fsockopen returns ok=false
+#      and a FAIL check citing stream_socket_server & fsockopen; docs/QA.md & docs/WINDOWS.md document stream_socket_server,
+#      stream_socket_get_name, fsockopen, and NO_PROXY.
+#   3. Q09-03/04/05: Token-aware PHP checks confirm OrmSelectAndAliasRegressionTest.php (5 methods), Settings currency deactivation
+#      (STATUS_INACTIVE) + BadRequest + Forbidden non-happy-paths, loopback php -S early-exit isRunning() + bind-retry,
+#      Pdf/Event/Notification baselines, and cleanup calls verified strictly INSIDE finally { ... } blocks.
+#   4. Docs parity: docs/QA.md updated to 54 项 T1..T54.
+# ---------------------------------------------------------------------------
+try {
+    $t54Dir = Join-Path $tmpRoot ("qa-harness-t54-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t54Dir -Force | Out-Null
+    try {
+        $vcPath54 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve54 = Get-AstFunctionDefinition -ScriptPath $vcPath54 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve54) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve54.Extent.Text
+
+        $hasMapped54 = {
+            param($m, [string]$suffix)
+            @($m.Files | Where-Object { ([string]$_).Replace('\', '/') -like "*$suffix" }).Count -gt 0
+        }
+        $noFb54 = {
+            param($m)
+            @($m.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0
+        }
+
+        $mWhere54    = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Select/Where/ItemGeneralConverter.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mApplier54  = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Select/Applier/Appliers/Additional.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mSelBld54   = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Select/SelectBuilder.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mComposer54 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/ORM/QueryComposer/MysqlQueryComposer.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mCoreQc54   = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/ORM/QueryComposer/Part/FunctionConverters/Abs.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mCatTree54  = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Repositories/CategoryTree.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mEvent54    = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Repositories/Event.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mDateTime54 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Field/DateTime.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mCurrency54 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Field/Currency.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mCurRate54  = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/ORM/QueryComposer/Part/FunctionConverters/CurrencyRate.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mDbPop54    = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Utils/Currency/DatabasePopulator.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mCurSync54  = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/Currency/SyncManager.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $realSetValRel54 = 'application/Espo/Classes/FieldValidators/Settings/AuthIpAddressWhitelist/Valid.php'
+        $realSetValExists54 = Test-Path -LiteralPath (Join-Path $repoRoot ($realSetValRel54 -replace '/', '\')) -PathType Leaf
+        $mSetVal54   = Resolve-VcImpactMapping -ChangedAppFiles @($realSetValRel54) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mSetMeta54  = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Resources/metadata/entityDefs/Settings.json') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mPdfForm54  = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Formula/Functions/ExtGroup/PdfGroup/GenerateType.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mNotif54    = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/Notification/Service.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mRem54      = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Modules/Crm/Tools/Reminder/Sender/EmailReminder.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+
+        $vcMap54Ok = $realSetValExists54 `
+            -and (& $noFb54 $mWhere54) -and (& $hasMapped54 $mWhere54 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
+            -and (& $noFb54 $mApplier54) -and (& $hasMapped54 $mApplier54 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
+            -and (& $noFb54 $mSelBld54) -and (& $hasMapped54 $mSelBld54 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
+            -and (& $noFb54 $mComposer54) -and (& $hasMapped54 $mComposer54 'QaRegression/OrmSelectAndAliasRegressionTest.php') -and (& $hasMapped54 $mComposer54 'QaRegression/CascadeDeleteRegressionTest.php') `
+            -and (& $noFb54 $mCoreQc54) -and (& $hasMapped54 $mCoreQc54 'Core/Select/SelectBuilderTest.php') -and (& $hasMapped54 $mCoreQc54 'QaRegression/OrmSelectAndAliasRegressionTest.php') -and (& $hasMapped54 $mCoreQc54 'QaRegression/CascadeDeleteRegressionTest.php') `
+            -and (& $noFb54 $mCatTree54) -and (& $hasMapped54 $mCatTree54 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
+            -and (& $noFb54 $mEvent54) -and (& $hasMapped54 $mEvent54 'Event/EventTest.php') -and (& $hasMapped54 $mEvent54 'Core/FieldProcessing/ReminderTest.php') -and (& $hasMapped54 $mEvent54 'QaRegression/TimezoneDateFilterRegressionTest.php') `
+            -and (& $noFb54 $mDateTime54) -and (& $hasMapped54 $mDateTime54 'Event/EventTest.php') -and (& $hasMapped54 $mDateTime54 'QaRegression/TimezoneDateFilterRegressionTest.php') `
+            -and (& $noFb54 $mCurrency54) -and (@($mCurrency54.AutoDetectedBugIds) -contains 'BUG-43-currency-convert-scientific-negative-and-mass-continue') -and (& $hasMapped54 $mCurrency54 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
+            -and (& $noFb54 $mCurRate54) -and (@($mCurRate54.AutoDetectedBugIds) -contains 'BUG-43-currency-convert-scientific-negative-and-mass-continue') -and (& $hasMapped54 $mCurRate54 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
+            -and (& $noFb54 $mDbPop54) -and (@($mDbPop54.AutoDetectedBugIds) -contains 'BUG-43-currency-convert-scientific-negative-and-mass-continue') -and (& $hasMapped54 $mDbPop54 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
+            -and (& $noFb54 $mCurSync54) -and (& $hasMapped54 $mCurSync54 'QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') -and (& $hasMapped54 $mCurSync54 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
+            -and (& $noFb54 $mSetVal54) -and (& $hasMapped54 $mSetVal54 'Record/FieldValidationTest.php') -and (& $hasMapped54 $mSetVal54 'QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') `
+            -and (& $noFb54 $mSetMeta54) -and (& $hasMapped54 $mSetMeta54 'Record/FieldValidationTest.php') -and (& $hasMapped54 $mSetMeta54 'QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') `
+            -and (& $noFb54 $mPdfForm54) -and (& $hasMapped54 $mPdfForm54 'QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') `
+            -and (& $noFb54 $mNotif54) -and (& $hasMapped54 $mNotif54 'QaRegression/AclPermissionRegressionTest.php') -and (& $hasMapped54 $mNotif54 'QaRegression/StreamPortalAndEmailFolderRegressionTest.php') `
+            -and (& $noFb54 $mRem54) -and (& $hasMapped54 $mRem54 'Core/FieldProcessing/ReminderTest.php') -and (& $hasMapped54 $mRem54 'Event/EventTest.php')
+
+        # Q09-02: Real runtime check-env.php negative check when loopback socket functions are disabled
+        $cePath54 = Join-Path $PSScriptRoot 'check-env.php'
+        $prevNative54Ce = $PSNativeCommandUseErrorActionPreference
+        $ceDisExit54 = -1
+        $ceDisRaw54 = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $ceDisRaw54 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d 'disable_functions=stream_socket_server,fsockopen' $cePath54 2>&1) -join "`n").Trim()
+            $ceDisExit54 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative54Ce }
+        $ceDisObj54 = if ($ceDisRaw54.Contains('{')) { $ceDisRaw54.Substring($ceDisRaw54.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $lbChkDis54 = if ($null -ne $ceDisObj54) {
+            @($ceDisObj54.checks | Where-Object { $_.name -like '*Loopback Socket*' }) | Select-Object -First 1
+        } else { $null }
+        $ceLoopbackFailOk54 = ($ceDisExit54 -ne 0) -and ($null -ne $ceDisObj54) -and (-not [bool]$ceDisObj54.ok) `
+            -and ($null -ne $lbChkDis54) -and ($lbChkDis54.status -eq 'FAIL') `
+            -and ($lbChkDis54.value -match 'stream_socket_server') -and ($lbChkDis54.value -match 'fsockopen')
+
+        $probe54 = Join-Path $t54Dir 'probe-t54.php'
+        [System.IO.File]::WriteAllText($probe54, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+
+$ormPath = $repoRoot . '/tests/integration/Espo/QaRegression/OrmSelectAndAliasRegressionTest.php';
+$ormSrc = is_file($ormPath) ? (string) file_get_contents($ormPath) : '';
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$tzSrc  = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/TimezoneDateFilterRegressionTest.php');
+$strSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/StreamPortalAndEmailFolderRegressionTest.php');
+
+$extractFnTokens = static function (string $src, string $fnName): string {
+    if ($src === '') { return ''; }
+    $tokens = token_get_all($src);
+    $count = count($tokens);
+    $inFn = false; $startedBody = false; $depth = 0; $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) { $j++; continue; }
+                    if ($nt === '&') { $j++; continue; }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) { $inFn = true; }
+                    break;
+                }
+            }
+            if ($inFn) { $out .= $text; }
+            continue;
+        }
+        if ($id === T_COMMENT || $id === T_DOC_COMMENT) { $out .= str_repeat("\n", substr_count($text, "\n")); continue; }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; $startedBody = true; }
+        elseif ($tok === '}') { $depth--; if ($startedBody && $depth === 0) { return $out; } }
+    }
+    return '';
+};
+
+$extractFinallyBlocks = static function (string $fnSrc): string {
+    if ($fnSrc === '') { return ''; }
+    $tokens = token_get_all('<?php ' . $fnSrc);
+    $count = count($tokens);
+    $collected = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        if (!is_array($tok) || $tok[0] !== T_FINALLY) { continue; }
+        $depth = 0; $started = false;
+        for ($j = $i + 1; $j < $count; $j++) {
+            $t = $tokens[$j];
+            $id = is_array($t) ? $t[0] : null;
+            $text = is_array($t) ? $t[1] : $t;
+            if ($id === T_COMMENT || $id === T_DOC_COMMENT) { continue; }
+            $collected .= $text;
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; $started = true; }
+            elseif ($t === '}') { $depth--; if ($started && $depth === 0) { $collected .= "\n"; $i = $j; break; } }
+        }
+    }
+    return $collected;
+};
+
+$fnMulti = $extractFnTokens($ormSrc, 'testMultiWordEntityCorrelatedSubqueriesAndFromAliasConsistency');
+$fnWhere = $extractFnTokens($ormSrc, 'testWhereCheckerColonInLiteralOrderByListAndNoBackslashEscapes');
+$fnWeek  = $extractFnTokens($ormSrc, 'testMariaDbIsoWeekYearBoundaryGroundTruth');
+$fnCur   = $extractFnTokens($ormSrc, 'testCurrencyRateSqlDatabasePopulatorAndCurrencyValueObjectBaselines');
+$fnTeam  = $extractFnTokens($ormSrc, 'testIsUserFromTeamsFilterWithFetchedUserAndScopeAcl');
+
+$finWhere = $extractFinallyBlocks($fnWhere);
+$finCur   = $extractFinallyBlocks($fnCur);
+
+$ormOk = ($fnMulti !== '') && str_contains($fnMulti, 'DocumentFolder::ENTITY_TYPE') && str_contains($fnMulti, 'EmailFilter::ENTITY_TYPE') && str_contains($fnMulti, 'distinct()')
+    && ($fnWhere !== '') && str_contains($fnWhere, 'NO_BACKSLASH_ESCAPES') && str_contains($finWhere, 'SET SESSION sql_mode') && str_contains($fnWhere, 'LIST:') && str_contains($fnWhere, 'withWherePermissionCheck')
+    && ($fnWeek !== '') && str_contains($fnWeek, 'WEEK_0:') && str_contains($fnWeek, 'WEEK_1:') && str_contains($fnWeek, '2025-12-29')
+    && ($fnCur !== '') && str_contains($fnCur, 'CURRENCY_RATE:') && str_contains($fnCur, 'DatabasePopulator::class') && str_contains($finCur, 'setConfigParams(') && str_contains($finCur, 'DatabasePopulator::class')
+    && ($fnTeam !== '') && str_contains($fnTeam, 'isUserFromTeams') && str_contains($fnTeam, 'withWherePermissionCheck');
+
+$fnHttp   = $extractFnTokens($attSrc, 'testHttpClientRealSendEnforcesInternalHostRestrictionCurlResolveAndNoRedirects');
+$fnSetCur = $extractFnTokens($attSrc, 'testSettingsCurrencyListIso4217AndBtcRoundTrip');
+$fnPdf    = $extractFnTokens($attSrc, 'testPdfServiceMassServiceHtmlizerAndFormulaGenerateBaselines');
+
+$finHttp   = $extractFinallyBlocks($fnHttp);
+$finSetCur = $extractFinallyBlocks($fnSetCur);
+$finPdf    = $extractFinallyBlocks($fnPdf);
+
+$httpRetryOk = ($fnHttp !== '')
+    && str_contains($fnHttp, '->isRunning()')
+    && str_contains($fnHttp, 'for ($attempt = 1')
+    && str_contains($finHttp, '->stop(')
+    && str_contains($finHttp, 'unlink(')
+    && str_contains($finHttp, 'NO_PROXY');
+
+$attOk = $httpRetryOk
+    && ($fnSetCur !== '') && str_contains($fnSetCur, "'BTC'") && str_contains($fnSetCur, 'SettingsService::class')
+    && str_contains($fnSetCur, 'STATUS_INACTIVE') && str_contains($fnSetCur, 'BadRequest::class') && str_contains($fnSetCur, 'Forbidden::class')
+    && str_contains($finSetCur, 'setConfigParams(') && str_contains($finSetCur, 'DatabasePopulator::class')
+    && ($fnPdf !== '') && str_contains($fnPdf, 'PdfService::class') && str_contains($fnPdf, 'PdfMassService::class') && str_contains($fnPdf, 'HtmlizerFactory::class') && str_contains($fnPdf, 'pdf\\\\generate') && str_contains($finPdf, 'unlink(');
+
+$fnTzEvt = $extractFnTokens($tzSrc, 'testAllDayEventNonDstTimezoneConversionAndDateTimeValueObjectBaselines');
+$finTzEvt = $extractFinallyBlocks($fnTzEvt);
+$tzOk = ($fnTzEvt !== '') && str_contains($fnTzEvt, 'America/New_York') && str_contains($fnTzEvt, 'Asia/Tokyo') && str_contains($fnTzEvt, 'DateTimeOptional::fromDateTime') && str_contains($finTzEvt, 'setConfigParams(');
+
+$fnNotif = $extractFnTokens($strSrc, 'testNotificationServiceNotifyAboutNoteEnforcesScopeInactiveSelfAndPortalBoundaries');
+$strOk = ($fnNotif !== '') && str_contains($fnNotif, 'notifyAboutNote(') && (str_contains($fnNotif, 'Notification::class') || str_contains($fnNotif, 'Notification::ENTITY_TYPE')) && str_contains($fnNotif, 'User::ATTR_IS_ACTIVE');
+
+echo json_encode([
+    'orm' => $ormOk,
+    'att' => $attOk,
+    'httpRetry' => $httpRetryOk,
+    'tz'  => $tzOk,
+    'str' => $strOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNative54 = $PSNativeCommandUseErrorActionPreference
+        $exit54 = -1
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw54 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe54 $repoRoot 2>&1) -join "`n").Trim()
+            $exit54 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative54 }
+        $obj54 = if ($exit54 -eq 0 -and $raw54.Contains('{')) { $raw54.Substring($raw54.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        $qaDoc54 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc54 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs54Ok = ($qaDoc54 -match '54\s*项\s*`?T1\.\.T54`?') `
+            -and ($qaDoc54 -match 'stream_socket_server') -and ($qaDoc54 -match 'stream_socket_get_name') -and ($qaDoc54 -match 'fsockopen') -and ($qaDoc54 -match 'NO_PROXY') `
+            -and ($winDoc54 -match 'stream_socket_server') -and ($winDoc54 -match 'stream_socket_get_name') -and ($winDoc54 -match 'fsockopen') -and ($winDoc54 -match 'NO_PROXY')
+        $phpOk54 = ($exit54 -eq 0) -and ($null -ne $obj54) -and [bool]$obj54.orm -and [bool]$obj54.att -and [bool]$obj54.tz -and [bool]$obj54.str
+
+        $ok54 = $vcMap54Ok -and $ceLoopbackFailOk54 -and $phpOk54 -and $docs54Ok
+        Add-HarnessTestResult `
+            -Id 'T54-WAVE-C1' `
+            -Name 'WAVE-C1 + AUDIT-0918: OrmSelect/Settings(BTC+deact+400+403)/Pdf/Event/Notification baselines, (Core/)?ORM/QueryComposer/Applier/SyncManager/ReminderTest mapping, check-env loopback socket gate, block-scoped finally & docs parity' `
+            -Passed $ok54 `
+            -Detail "exit=$exit54, vcMap=$vcMap54Ok, ceLbFail=$ceLoopbackFailOk54, orm=$($null -ne $obj54 -and $obj54.orm), att=$($null -ne $obj54 -and $obj54.att)(httpRetry=$($null -ne $obj54 -and $obj54.httpRetry)), tz=$($null -ne $obj54 -and $obj54.tz), str=$($null -ne $obj54 -and $obj54.str), docs54=$docs54Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t54Dir) { Remove-QaDirectorySafe -Path $t54Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T54-WAVE-C1' -Name 'WAVE-C1 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

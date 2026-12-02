@@ -1044,7 +1044,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Classes/Jobs/SendScheduledEmails\.php$|Classes/RecordHooks/Email/CheckFromAddress\.php$|Tools/Email/SendService\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-42-scheduled-email-impersonation-bypass')
         }
-        if ($norm -match 'Core/Currency/(Converter|Rates|CalculatorUtil)\.php$|Core/Field/Currency/|Core/Action/Actions/ConvertCurrency\.php$|Core/MassAction/Actions/MassConvertCurrency\.php$|Tools/Currency/Conversion/') {
+        if ($norm -match 'Core/Currency/(Converter|Rates|CalculatorUtil)\.php$|Core/Field/Currency(\.php$|/)|Core/Action/Actions/ConvertCurrency\.php$|Core/MassAction/Actions/MassConvertCurrency\.php$|Tools/Currency/Conversion/|Core/ORM/QueryComposer/Part/FunctionConverters/CurrencyRate\.php$|Core/Utils/Currency/DatabasePopulator\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-43-currency-convert-scientific-negative-and-mass-continue')
         }
         if ($norm -match 'Controllers/Preferences\.php$|Tools/App/PreferencesService\.php$|Repositories/Preferences\.php$') {
@@ -1104,6 +1104,14 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Utils\Database\Fields\CurrencyFieldTest.php') $norm 'CurrencyField DB integration tests')
             $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\Formula\FormulaTest.php') $norm 'Formula currency tests')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Currency concurrency regression')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA CurrencyRate/DatabasePopulator/Currency VO regression')
+            if ($norm -match 'FieldValidators/Settings/|Tools/Currency/(SyncManager|RateService)\.php$') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (Currency Settings/SyncManager)')
+                if ($norm -match 'FieldValidators/Settings/') {
+                    $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\FieldValidationTest.php') $norm 'FieldValidation integration tests (CurrencyList validator)')
+                }
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings currency security regression')
+            }
         }
         elseif ($norm -match '^application/Espo/(Tools/Attachment/|Hooks/Attachment/|(Classes/)?RecordHooks/Attachment/|(Classes/)?Record/Attachment/|Classes/Acl(Portal)?/Attachment/|Classes/MassAction/Attachment/|(.+/)?Duplicate/Attachment|Classes/FieldDuplicators/Attachment|Resources/metadata/(recordDefs|entityDefs|aclDefs)/Attachment\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Attachment') $norm 'Attachment integration tests')
@@ -1126,8 +1134,11 @@ function Resolve-VcImpactMapping {
         elseif ($norm -match '^application/Espo/Tools/Notification/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Notification') $norm 'Core/Notification integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (Notification)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Note') $norm 'Note integration tests (Notification)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (Notification)')
-            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Stream/Portal regression (Notification)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Notification)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Stream/Portal/Notification regression')
         }
         elseif ($norm -match '^application/Espo/Tools/App/Settings|Core/Utils/Config') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests')
@@ -1220,9 +1231,17 @@ function Resolve-VcImpactMapping {
         }
         elseif ($norm -match '^application/Espo/(Core/FieldValidation/|Classes/FieldValidators/)') {
             $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\FieldValidationTest.php') $norm 'FieldValidation integration tests')
+            if ($norm -match 'FieldValidators/Settings/') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (FieldValidators/Settings)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings validation regression')
+            }
         }
         elseif ($norm -match '^application/Espo/Core/Formula/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Formula') $norm 'Formula integration tests')
+            if ($norm -match 'Core/Formula/Functions/ExtGroup/PdfGroup/') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pdf') $norm 'Tools/Pdf integration tests (Formula PdfGroup)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA PDF formula regression')
+            }
         }
         elseif ($norm -match '^application/Espo/(Classes/Select/Email/|Tools/Email/|Classes/RecordHooks/Email/|Classes/Jobs/SendScheduledEmails\.php$|(Modules/Crm/)?Resources/metadata/(recordDefs|entityDefs|aclDefs)/Email\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests')
@@ -1237,20 +1256,24 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (TargetList)')
         }
         elseif ($norm -match '^application/Espo/Modules/Crm/.*MassEmail') {
-            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM MassEmail integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM MassEmail integration tests (incl. TargetRef branch-only)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (MassEmail)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (MassEmail)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (MassEmail)')
         }
         elseif ($norm -match '^application/Espo/Modules/Crm/(Jobs/(SubmitPopupReminders|SendEmailReminders)\.php$|Tools/Reminder/)') {
-            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM Reminder integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM Reminder integration tests (incl. TargetRef branch-only)')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\FieldProcessing\ReminderTest.php') $norm 'Core/FieldProcessing Reminder integration test')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Event') $norm 'Event integration tests (Reminder)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Activities') $norm 'Tools/Activities integration tests (Reminder)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (Reminder)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs regression (Reminder)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Reminder)')
         }
         elseif ($norm -match '^application/Espo/Modules/Crm/Business/Event/') {
-            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM Event/Invitations integration tests')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM Event/Invitations integration tests (incl. TargetRef branch-only)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Event') $norm 'Event integration tests (CRM Business/Event)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Activities') $norm 'Tools/Activities integration tests (CRM Business/Event)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (CRM Business/Event)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Email') $norm 'Tools/Email integration tests (CRM Business/Event)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (CRM Business/Event)')
@@ -1511,6 +1534,34 @@ function Resolve-VcImpactMapping {
         }
         if ($norm -match '(^|/)Core/ORM/|(^|/)ORM/Repository/|(^|/)Core/Record/Deleted/|(^|/)Hooks/Contact/Accounts(\.php)?$|(^|/)Hooks/Account/') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteRegressionTest.php') $norm 'QA Cascade Delete regression')
+        }
+        if ($norm -match '^application/Espo/(Core/Select/(Where|Order|Applier)/|Core/Select/SelectBuilder(Factory)?\.php$|(Core/)?ORM/QueryComposer/|ORM/Query/Part/Expression/|ORM/Mapper/|Core/Repositories/CategoryTree\.php$|Tools/CategoryTree/)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (Select/QueryComposer/CategoryTree)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Alias/QueryComposer regression')
+            if ($norm -match 'CategoryTree') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (CategoryTree)')
+            }
+            if ($norm -match '(Core/)?ORM/QueryComposer/') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests (ORM/QueryComposer)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteRegressionTest.php') $norm 'QA Cascade Delete regression (ORM/QueryComposer)')
+            }
+        }
+        if ($norm -match '^application/Espo/Core/Repositories/Event\.php$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Event') $norm 'Event integration tests (Core/Repositories/Event)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Modules\Crm') $norm 'CRM integration tests (Core/Repositories/Event, incl. TargetRef branch-only)')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Core\FieldProcessing\ReminderTest.php') $norm 'Core/FieldProcessing Reminder integration test (Core/Repositories/Event)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Activities') $norm 'Tools/Activities integration tests (Core/Repositories/Event)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'TimezoneDateFilterRegressionTest.php') $norm 'QA Timezone/Date regression (Core/Repositories/Event)')
+        }
+        if ($norm -match '^application/Espo/Core/Field/(Date|DateTime|DateTimeOptional)\.php$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Field') $norm 'Core/Field integration tests (Date/DateTime)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Event') $norm 'Event integration tests (Date/DateTime)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'TimezoneDateFilterRegressionTest.php') $norm 'QA Timezone/Date regression (Date/DateTime)')
+        }
+        if ($norm -match '^application/Espo/Resources/metadata/(entityDefs|recordDefs|aclDefs|scopes)/Settings\.json$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (Settings metadata)')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\FieldValidationTest.php') $norm 'FieldValidation integration tests (Settings metadata)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings security regression (Settings metadata)')
         }
 
         if ($matchedAny -eq 0) {

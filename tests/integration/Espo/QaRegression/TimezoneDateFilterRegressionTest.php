@@ -29,10 +29,13 @@
 
 namespace tests\integration\Espo\QaRegression;
 
+use DateInterval;
 use DateTimeImmutable;
 use DateTimeZone;
 use Espo\Core\Acl\Table;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Field\DateTime as DateTimeField;
+use Espo\Core\Field\DateTimeOptional;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\SearchParams;
@@ -1004,6 +1007,82 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             ])
         );
         $this->assertSame([$fallAfter], $fallAfterMatched);
+    }
+
+    /**
+     * Verifies `Core\Repositories\Event::beforeSave()` non-DST all-day Meeting UTC conversion
+     * under `America/New_York` and `Asia/Tokyo` (restoring system `timeZone` in `finally`), plus
+     * `Core\Field\DateTime` and `Core\Field\DateTimeOptional` `fromDateTime()`, `withTimezone()`,
+     * and `add()` baselines across non-ambiguous instants and the 1st DST fall-back hour.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testAllDayEventNonDstTimezoneConversionAndDateTimeValueObjectBaselines(): void
+    {
+        $originalTz = $this->getConfig()->get('timeZone');
+
+        try {
+            // 1. All-day Meeting under America/New_York winter (EST, UTC-5): 2026-01-15 -> 05:00:00Z..+1d 05:00:00Z
+            $this->setConfigParams(['timeZone' => 'America/New_York']);
+            $this->getConfig()->update();
+            $this->authenticate(null);
+
+            $nyMeeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
+                Field::NAME => 'QA All-Day Winter NY',
+                Meeting::FIELD_IS_ALL_DAY => true,
+                Meeting::FIELD_DATE_START_DATE => '2026-01-15',
+                Meeting::FIELD_DATE_END_DATE => '2026-01-15',
+            ]);
+            $reloadedNy = $this->getEntityManager()->getRDBRepositoryByClass(Meeting::class)->getById($nyMeeting->getId());
+            $this->assertNotNull($reloadedNy);
+            $this->assertSame('2026-01-15 05:00:00', $reloadedNy->get(Meeting::FIELD_DATE_START));
+            $this->assertSame('2026-01-16 05:00:00', $reloadedNy->get(Meeting::FIELD_DATE_END));
+
+            // 2. All-day Meeting under Asia/Tokyo (UTC+9): 2026-01-15 -> 2026-01-14 15:00:00Z..2026-01-15 15:00:00Z
+            $this->setConfigParams(['timeZone' => 'Asia/Tokyo']);
+            $this->getConfig()->update();
+            $this->authenticate(null);
+
+            $tokyoMeeting = $this->getEntityManager()->createEntity(Meeting::ENTITY_TYPE, [
+                Field::NAME => 'QA All-Day Winter Tokyo',
+                Meeting::FIELD_IS_ALL_DAY => true,
+                Meeting::FIELD_DATE_START_DATE => '2026-01-15',
+                Meeting::FIELD_DATE_END_DATE => '2026-01-15',
+            ]);
+            $reloadedTokyo = $this->getEntityManager()->getRDBRepositoryByClass(Meeting::class)->getById($tokyoMeeting->getId());
+            $this->assertNotNull($reloadedTokyo);
+            $this->assertSame('2026-01-14 15:00:00', $reloadedTokyo->get(Meeting::FIELD_DATE_START));
+            $this->assertSame('2026-01-15 15:00:00', $reloadedTokyo->get(Meeting::FIELD_DATE_END));
+        } finally {
+            $this->setConfigParams(['timeZone' => $originalTz]);
+            $this->getConfig()->update();
+            $this->authenticate(null);
+        }
+
+        // 3. Core\Field\DateTime & DateTimeOptional non-ambiguous + 1st DST fall-back hour baselines
+        $nyTz = new DateTimeZone('America/New_York');
+        $tokyoTz = new DateTimeZone('Asia/Tokyo');
+
+        $nyWinter = new DateTimeImmutable('2026-01-15 10:30:00', $nyTz);
+        $this->assertSame('2026-01-15 15:30:00', DateTimeField::fromDateTime($nyWinter)->toString());
+        $this->assertSame('2026-01-15 15:30:00', DateTimeOptional::fromDateTime($nyWinter)->toString());
+
+        $nySummer = new DateTimeImmutable('2026-06-15 10:30:00', $nyTz);
+        $this->assertSame('2026-06-15 14:30:00', DateTimeField::fromDateTime($nySummer)->toString());
+        $this->assertSame('2026-06-15 14:30:00', DateTimeOptional::fromDateTime($nySummer)->toString());
+
+        $tokyoWinter = new DateTimeImmutable('2026-01-15 10:30:00', $tokyoTz);
+        $this->assertSame('2026-01-15 01:30:00', DateTimeField::fromDateTime($tokyoWinter)->toString());
+        $this->assertSame('2026-01-15 01:30:00', DateTimeOptional::fromDateTime($tokyoWinter)->toString());
+
+        // 1st fall-back hour (2026-11-01 05:45:00 UTC = 01:45:00 EDT -04:00)
+        $firstFallDt = DateTimeField::fromString('2026-11-01 05:45:00')->withTimezone($nyTz);
+        $this->assertSame('2026-11-01 05:45:00', $firstFallDt->toString());
+        $this->assertSame('2026-11-01 05:55:00', $firstFallDt->add(new DateInterval('PT10M'))->toString());
+
+        $firstFallDto = DateTimeOptional::fromString('2026-11-01 05:45:00')->withTimezone($nyTz);
+        $this->assertSame('2026-11-01 05:45:00', $firstFallDto->toString());
+        $this->assertSame('2026-11-01 05:55:00', $firstFallDto->add(new DateInterval('PT10M'))->toString());
     }
 
     /**

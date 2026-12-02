@@ -48,6 +48,7 @@ use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\Note;
+use Espo\Entities\Notification;
 use Espo\Entities\Portal;
 use Espo\Entities\Team;
 use Espo\Entities\User;
@@ -59,6 +60,7 @@ use Espo\Modules\Crm\Entities\TargetList;
 use Espo\Modules\Crm\Tools\TargetList\OptOutService;
 use Espo\Tools\Attachment\Api\GetFile;
 use Espo\Tools\Email\Folder;
+use Espo\Tools\Notification\Service as NotificationService;
 use Espo\Tools\Stream\Api\PostNotePin;
 use Espo\Tools\Stream\RecordService as StreamRecordService;
 use stdClass;
@@ -1457,6 +1459,150 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
         $this->assertFalse(
             $this->isContactOptedOut($targetListId, $contactId),
             'Authorized user must be able to cancel opt-out on the Contact.'
+        );
+    }
+
+    /**
+     * Verifies `Tools\Notification\Service::notifyAboutNote()` enforces scope-level `no` denials,
+     * inactive user suppression (`isActive = false`), author-self suppression, and Portal
+     * non-Email denials on real MariaDB, with positive controls for both active regular users and
+     * active portal users on Case-linked Email notes.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testNotificationServiceNotifyAboutNoteEnforcesScopeInactiveSelfAndPortalBoundaries(): void
+    {
+        $em = $this->getEntityManager();
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Notif Baseline Account']);
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Notif',
+            'lastName' => 'PortalContact',
+            'accountId' => $account->getId(),
+        ]);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, ['name' => 'Notif Baseline Portal']);
+        $caseObj = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Notif Baseline Case',
+            'accountId' => $account->getId(),
+            'contactId' => $contact->getId(),
+        ]);
+
+        $author = $this->createUser([
+            'userName' => 'notif-note-author',
+            'lastName' => 'Author',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+        ]);
+        $activeReader = $this->createUser([
+            'userName' => 'notif-active-reader',
+            'lastName' => 'ActiveReader',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+        ]);
+        $scopeNoUser = $this->createUser([
+            'userName' => 'notif-scope-no-user',
+            'lastName' => 'ScopeNoUser',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => false,
+            ],
+        ]);
+        $inactiveUser = $this->createUser([
+            'userName' => 'notif-inactive-user',
+            'lastName' => 'InactiveUser',
+            User::ATTR_IS_ACTIVE => false,
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+        ]);
+        $portalUser = $this->createUser([
+            'userName' => 'notif-portal-user',
+            'lastName' => 'PortalUser',
+            'portalsIds' => [$portal->getId()],
+            'contactId' => $contact->getId(),
+            'accountsIds' => [$account->getId()],
+        ], [
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+        ], true);
+
+        $accountNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $accountNote->set([
+            'type' => Note::TYPE_POST,
+            'parentType' => Account::ENTITY_TYPE,
+            'parentId' => $account->getId(),
+            'post' => 'Account update note for notification ACL check',
+        ]);
+        $em->saveEntity($accountNote, [SaveOption::CREATED_BY_ID => $author->getId()]);
+
+        /** @var NotificationService $notificationService */
+        $notificationService = $this->getInjectableFactory()->create(NotificationService::class);
+        $notificationService->notifyAboutNote(
+            [$author->getId(), $activeReader->getId(), $scopeNoUser->getId(), $inactiveUser->getId()],
+            $accountNote,
+        );
+
+        $countNotifs = static function (string $userId, string $noteId) use ($em): int {
+            return $em->getRDBRepositoryByClass(Notification::class)
+                ->where([
+                    'userId' => $userId,
+                    'relatedType' => Note::ENTITY_TYPE,
+                    'relatedId' => $noteId,
+                ])
+                ->count();
+        };
+
+        $this->assertSame(1, $countNotifs($activeReader->getId(), $accountNote->getId()), 'Active authorized user must receive Notification.');
+        $this->assertSame(0, $countNotifs($author->getId(), $accountNote->getId()), 'Note author must not receive self-notification.');
+        $this->assertSame(0, $countNotifs($scopeNoUser->getId(), $accountNote->getId()), 'Scope=no user must receive 0 Notifications.');
+        $this->assertSame(0, $countNotifs($inactiveUser->getId(), $accountNote->getId()), 'Inactive user must receive 0 Notifications.');
+
+        // Portal user: non-Email relatedType on Case MUST be denied; Email relatedType on Case MUST succeed.
+        $nonEmailCaseNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $nonEmailCaseNote->set([
+            'type' => Note::TYPE_CREATE_RELATED,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $caseObj->getId(),
+            'relatedType' => Account::ENTITY_TYPE,
+            'relatedId' => $account->getId(),
+        ]);
+        $em->saveEntity($nonEmailCaseNote, [SaveOption::CREATED_BY_ID => $author->getId()]);
+        $notificationService->notifyAboutNote([$portalUser->getId()], $nonEmailCaseNote);
+        $this->assertSame(
+            0,
+            $countNotifs($portalUser->getId(), $nonEmailCaseNote->getId()),
+            'Portal user must not receive Notification for non-Email relatedType Note.'
+        );
+
+        $staffEmail = $em->createEntity(Email::ENTITY_TYPE, [
+            'name' => 'Staff Reply on Case',
+            'status' => Email::STATUS_SENT,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $caseObj->getId(),
+        ], [SaveOption::CREATED_BY_ID => $author->getId()]);
+        $emailCaseNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+        $emailCaseNote->set([
+            'type' => Note::TYPE_EMAIL_SENT,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $caseObj->getId(),
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $staffEmail->getId(),
+        ]);
+        $em->saveEntity($emailCaseNote, [SaveOption::CREATED_BY_ID => $author->getId()]);
+        $notificationService->notifyAboutNote([$portalUser->getId()], $emailCaseNote);
+        $this->assertSame(
+            1,
+            $countNotifs($portalUser->getId(), $emailCaseNote->getId()),
+            'Positive control: Portal user must receive Notification for Email-related Case Note.'
         );
     }
 

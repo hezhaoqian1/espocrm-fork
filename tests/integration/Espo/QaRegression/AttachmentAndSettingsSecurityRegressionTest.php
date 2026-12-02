@@ -34,11 +34,15 @@ use Espo\Core\Acl\Table;
 use Espo\Core\Api\ControllerActionProcessor;
 use Espo\Core\Api\Method;
 use Espo\Core\Binding\BindingContainerBuilder;
+use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Error as EspoError;
 use Espo\Core\Exceptions\ErrorSilent;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\ForbiddenSilent;
 use Espo\Core\FileStorage\Manager as FileStorageManager;
+use Espo\Core\Formula\Manager as FormulaManager;
+use Espo\Core\Htmlizer\HtmlizerFactory;
+use Espo\Core\Htmlizer\TemplateRendererFactory;
 use Espo\Core\HttpClient\Client as HttpClientInstance;
 use Espo\Core\HttpClient\ClientFactory as HttpClientFactory;
 use Espo\Core\HttpClient\ConnectErrorReason;
@@ -58,14 +62,18 @@ use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Currency\DatabasePopulator;
 use Espo\Core\Utils\Json;
 use Espo\Core\Utils\Security\HostCheck;
 use Espo\Core\Utils\Security\UrlCheck;
 use Espo\Entities\Attachment;
+use Espo\Entities\Currency;
+use Espo\Entities\CurrencyRecord;
 use Espo\Entities\Email;
 use Espo\Entities\Portal;
 use Espo\Entities\Role;
 use Espo\Entities\Settings;
+use Espo\Entities\Template;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
@@ -79,6 +87,9 @@ use Espo\Tools\Attachment\FieldData;
 use Espo\Tools\Attachment\Service as AttachmentToolService;
 use Espo\Tools\Attachment\UploadUrlService;
 use Espo\Tools\Pdf\Dompdf\ImageSourceProvider;
+use Espo\Tools\Pdf\MassService as PdfMassService;
+use Espo\Tools\Pdf\Params as PdfParams;
+use Espo\Tools\Pdf\Service as PdfService;
 use GuzzleHttp\Psr7\Request as GuzzlePsr7Request;
 use GuzzleHttp\Psr7\Response as GuzzlePsr7Response;
 use integration\Core\NoTransaction;
@@ -1781,33 +1792,46 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         //    (zero ReflectionMethod, zero MockHandler, zero external network).
         $prevNoProxy = getenv('NO_PROXY');
         $prevNoProxyLower = getenv('no_proxy');
-        putenv('NO_PROXY=127.0.0.1,localhost');
-        putenv('no_proxy=127.0.0.1,localhost');
+        $routerFile = null;
+        $loopbackServer = null;
 
-        $reserveLoopbackPort = static function (): int {
-            $sock = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
-            if (!is_resource($sock)) {
-                throw new RuntimeException("Could not reserve loopback port: {$errstr}");
-            }
-            $name = stream_socket_get_name($sock, false);
-            fclose($sock);
-            if (!is_string($name) || !str_contains($name, ':')) {
-                throw new RuntimeException('Could not determine reserved loopback port.');
-            }
+        try {
+            putenv('NO_PROXY=127.0.0.1,localhost');
+            putenv('no_proxy=127.0.0.1,localhost');
 
-            return (int) substr($name, strrpos($name, ':') + 1);
-        };
+            $reserveLoopbackPort = static function (): int {
+                $sock = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+                if (!is_resource($sock)) {
+                    throw new RuntimeException("Could not reserve loopback port: {$errstr}");
+                }
+                $name = stream_socket_get_name($sock, false);
+                fclose($sock);
+                if (!is_string($name) || !str_contains($name, ':')) {
+                    throw new RuntimeException('Could not determine reserved loopback port.');
+                }
 
-        $port = $reserveLoopbackPort();
-        $blockedPort = $reserveLoopbackPort();
-        if ($blockedPort === $port) {
-            $blockedPort = $reserveLoopbackPort();
-        }
-        $this->assertNotSame($port, $blockedPort, 'Loopback server port and blocked SSRF port must differ.');
+                return (int) substr($name, strrpos($name, ':') + 1);
+            };
 
-        $routerFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR
-            . 'qa-httpclient-router-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.php';
-        $routerScript = <<<PHP
+            $port = 0;
+            $blockedPort = 0;
+            $ready = false;
+            $lastStartError = '';
+
+            for ($attempt = 1; $attempt <= 3; $attempt++) {
+                $port = $reserveLoopbackPort();
+                $blockedPort = $reserveLoopbackPort();
+                if ($blockedPort === $port) {
+                    $blockedPort = $reserveLoopbackPort();
+                }
+                $this->assertNotSame($port, $blockedPort, 'Loopback server port and blocked SSRF port must differ.');
+
+                if ($routerFile !== null && is_file($routerFile)) {
+                    @unlink($routerFile);
+                }
+                $routerFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR
+                    . 'qa-httpclient-router-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.php';
+                $routerScript = <<<PHP
 <?php
 \$path = parse_url(\$_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
 if (\$path === '/ok') {
@@ -1841,31 +1865,53 @@ http_response_code(404);
 echo 'NOT_FOUND';
 return true;
 PHP;
-        $this->assertNotFalse(file_put_contents($routerFile, $routerScript));
+                $this->assertNotFalse(file_put_contents($routerFile, $routerScript));
 
-        $loopbackServer = new Process([
-            PHP_BINARY,
-            '-d', 'opcache.enable=0',
-            '-d', 'opcache.restrict_api=',
-            '-S', "127.0.0.1:{$port}",
-            $routerFile,
-        ]);
-        $loopbackServer->setTimeout(null);
-        $loopbackServer->start();
+                $loopbackServer = new Process([
+                    PHP_BINARY,
+                    '-d', 'opcache.enable=0',
+                    '-d', 'opcache.restrict_api=',
+                    '-S', "127.0.0.1:{$port}",
+                    $routerFile,
+                ]);
+                $loopbackServer->setTimeout(null);
+                $loopbackServer->start();
 
-        try {
-            $ready = false;
-            $deadline = microtime(true) + 5.0;
-            while (microtime(true) < $deadline) {
-                $probeSock = @fsockopen('127.0.0.1', $port, $eNo, $eStr, 0.2);
-                if (is_resource($probeSock)) {
-                    fclose($probeSock);
-                    $ready = true;
+                $deadline = microtime(true) + 5.0;
+                while (microtime(true) < $deadline) {
+                    if (!$loopbackServer->isRunning()) {
+                        $lastStartError = sprintf(
+                            'attempt %d on 127.0.0.1:%d exited early (code=%s, stderr=%s, stdout=%s)',
+                            $attempt,
+                            $port,
+                            (string) ($loopbackServer->getExitCode() ?? 'null'),
+                            trim($loopbackServer->getErrorOutput()),
+                            trim($loopbackServer->getOutput()),
+                        );
+                        break;
+                    }
+                    $probeSock = @fsockopen('127.0.0.1', $port, $eNo, $eStr, 0.2);
+                    if (is_resource($probeSock)) {
+                        fclose($probeSock);
+                        $ready = true;
+                        break;
+                    }
+                    usleep(50_000);
+                }
+
+                if ($ready) {
                     break;
                 }
-                usleep(50_000);
+                if ($lastStartError === '') {
+                    $lastStartError = "attempt {$attempt} timed out waiting for 127.0.0.1:{$port}";
+                }
+                $loopbackServer->stop(1);
             }
-            $this->assertTrue($ready, "Ephemeral loopback php -S must become ready on 127.0.0.1:{$port}.");
+
+            $this->assertTrue(
+                $ready,
+                "Ephemeral loopback php -S must become ready within 3 attempts (last error: {$lastStartError})."
+            );
 
             $allowedList = ["127.0.0.1:{$port}"];
 
@@ -1974,12 +2020,348 @@ PHP;
                 'Real Util::handleConnectException() must classify CURLE_OPERATION_TIMEDOUT as ConnectErrorReason::Timeout.'
             );
         } finally {
-            $loopbackServer->stop(1);
-            if (is_file($routerFile)) {
+            if ($loopbackServer !== null) {
+                $loopbackServer->stop(1);
+            }
+            if ($routerFile !== null && is_file($routerFile)) {
                 @unlink($routerFile);
             }
             putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");
             putenv($prevNoProxyLower === false ? 'no_proxy' : "no_proxy={$prevNoProxyLower}");
+        }
+    }
+
+    /**
+     * Verifies `SettingsService::setConfigData()` persists built-in ISO-4217 + `BTC` currency
+     * codes into `data/config.php`, synchronizes & deactivates MariaDB `CurrencyRecord` and `Currency`
+     * tables, rejects invalid empty `currencyList`/`defaultCurrency` with `BadRequest` (400) without
+     * mutating persisted state, and blocks non-admin users with `Forbidden` (403), restoring all 4
+     * currency config keys and DB rows unconditionally in `finally`.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testSettingsCurrencyListIso4217AndBtcRoundTrip(): void
+    {
+        $config = $this->getConfig();
+        $origCurrencyList = $config->get('currencyList');
+        $origDefaultCurrency = $config->get('defaultCurrency');
+        $origBaseCurrency = $config->get('baseCurrency');
+        $origCurrencyRates = $config->get('currencyRates');
+
+        $this->createUser([
+            'userName' => 'settings-currency-nonadmin',
+            'lastName' => 'CurrencyNonAdmin',
+        ], []);
+
+        try {
+            $this->authenticate();
+            /** @var SettingsService $settingsService */
+            $settingsService = $this->getInjectableFactory()->create(SettingsService::class);
+
+            // 1. Positive round-trip: add ISO-4217 + BTC -> config + CurrencyRecord(Active) + Currency row
+            $settingsService->setConfigData((object) [
+                'currencyList' => ['USD', 'EUR', 'GBP', 'BTC'],
+                'defaultCurrency' => 'EUR',
+                'baseCurrency' => 'USD',
+            ]);
+
+            $this->getConfig()->update();
+            $this->assertSame(['USD', 'EUR', 'GBP', 'BTC'], $this->getConfig()->get('currencyList'));
+            $this->assertSame('EUR', $this->getConfig()->get('defaultCurrency'));
+            $this->assertSame('USD', $this->getConfig()->get('baseCurrency'));
+
+            $em = $this->getEntityManager();
+            $btcRecord = $em->getRDBRepositoryByClass(CurrencyRecord::class)
+                ->where([CurrencyRecord::FIELD_CODE => 'BTC'])
+                ->findOne();
+            $this->assertNotNull($btcRecord, 'SettingsService::setConfigData() must sync BTC into CurrencyRecord.');
+            $this->assertSame(CurrencyRecord::STATUS_ACTIVE, $btcRecord->getStatus());
+
+            $btcCurrencyRow = $em->getRDBRepositoryByClass(Currency::class)->getById('BTC');
+            $this->assertNotNull($btcCurrencyRow, 'SettingsService::setConfigData() must populate BTC into currency table.');
+
+            // 2. Deactivation round-trip: removing BTC marks CurrencyRecord Inactive and removes Currency row
+            $settingsService->setConfigData((object) [
+                'currencyList' => ['USD', 'EUR', 'GBP'],
+                'defaultCurrency' => 'EUR',
+                'baseCurrency' => 'USD',
+            ]);
+
+            $this->getConfig()->update();
+            $this->assertSame(['USD', 'EUR', 'GBP'], $this->getConfig()->get('currencyList'));
+
+            $btcRecordAfter = $em->getRDBRepositoryByClass(CurrencyRecord::class)
+                ->where([CurrencyRecord::FIELD_CODE => 'BTC'])
+                ->findOne();
+            $this->assertNotNull($btcRecordAfter, 'Removed BTC CurrencyRecord should remain in DB as Inactive.');
+            $this->assertSame(
+                CurrencyRecord::STATUS_INACTIVE,
+                $btcRecordAfter->getStatus(),
+                'Removing BTC from currencyList must mark CurrencyRecord Inactive.'
+            );
+            $this->assertNull(
+                $em->getRDBRepositoryByClass(Currency::class)->getById('BTC'),
+                'Removing BTC from currencyList must remove BTC from currency table.'
+            );
+            $this->assertNotNull($em->getRDBRepositoryByClass(Currency::class)->getById('GBP'));
+
+            // 3. Invalid inputs: empty currencyList, blank currency item, and null defaultCurrency throw BadRequest (400) without mutating state
+            $emptyListEx = null;
+            try {
+                $settingsService->setConfigData((object) [
+                    'currencyList' => [],
+                ]);
+            } catch (BadRequest $e) {
+                $emptyListEx = $e;
+            }
+            $this->assertInstanceOf(
+                BadRequest::class,
+                $emptyListEx,
+                'Empty currencyList must be rejected with BadRequest (400).'
+            );
+
+            $blankItemEx = null;
+            try {
+                $settingsService->setConfigData((object) [
+                    'currencyList' => [''],
+                ]);
+            } catch (BadRequest $e) {
+                $blankItemEx = $e;
+            }
+            $this->assertInstanceOf(
+                BadRequest::class,
+                $blankItemEx,
+                'Blank currency item in currencyList must be rejected with BadRequest (400).'
+            );
+
+            $nullDefaultEx = null;
+            try {
+                $settingsService->setConfigData((object) [
+                    'defaultCurrency' => null,
+                ]);
+            } catch (BadRequest $e) {
+                $nullDefaultEx = $e;
+            }
+            $this->assertInstanceOf(
+                BadRequest::class,
+                $nullDefaultEx,
+                'Null defaultCurrency must be rejected with BadRequest (400).'
+            );
+
+            $this->getConfig()->update();
+            $this->assertSame(['USD', 'EUR', 'GBP'], $this->getConfig()->get('currencyList'));
+            $this->assertSame('EUR', $this->getConfig()->get('defaultCurrency'));
+            $this->assertNotNull($em->getRDBRepositoryByClass(Currency::class)->getById('EUR'));
+
+            // 4. Non-admin authorization boundary: regular user receives Forbidden (403) without mutating config
+            $this->authenticate('settings-currency-nonadmin');
+            /** @var SettingsService $nonAdminSettingsService */
+            $nonAdminSettingsService = $this->getInjectableFactory()->create(SettingsService::class);
+            $forbiddenEx = null;
+            try {
+                $nonAdminSettingsService->setConfigData((object) [
+                    'currencyList' => ['USD'],
+                ]);
+            } catch (Forbidden $e) {
+                $forbiddenEx = $e;
+            }
+            $this->assertInstanceOf(
+                Forbidden::class,
+                $forbiddenEx,
+                'Non-admin user must receive Forbidden (403) from SettingsService::setConfigData().'
+            );
+
+            $this->authenticate();
+            $this->getConfig()->update();
+            $this->assertSame(
+                ['USD', 'EUR', 'GBP'],
+                $this->getConfig()->get('currencyList'),
+                'Rejected non-admin SettingsService call must not mutate persisted currencyList.'
+            );
+        } finally {
+            $this->authenticate();
+            $this->setConfigParams([
+                'currencyList' => $origCurrencyList,
+                'defaultCurrency' => $origDefaultCurrency,
+                'baseCurrency' => $origBaseCurrency,
+                'currencyRates' => $origCurrencyRates,
+            ]);
+            $this->getConfig()->update();
+            $this->getDataManager()->clearCache();
+            $this->getInjectableFactory()->create(DatabasePopulator::class)->process();
+        }
+    }
+
+    /**
+     * Verifies `Pdf\Service::generate()`, `Pdf\MassService::generate()`, `HtmlizerFactory`,
+     * `TemplateRendererFactory`, and Formula `ext\pdf\generate` ACL/rendering baselines on real
+     * MariaDB with deterministic disk cleanup (`FileStorageManager::unlink()`) in `finally`.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testPdfServiceMassServiceHtmlizerAndFormulaGenerateBaselines(): void
+    {
+        $em = $this->getEntityManager();
+        /** @var FileStorageManager $fileStorageManager */
+        $fileStorageManager = $this->getContainer()->get('fileStorageManager');
+
+        $this->createUser([
+            'userName' => 'pdf-baseline-reader',
+            'lastName' => 'PdfReader',
+        ], [
+            'data' => [
+                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_OWN],
+                Template::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+        ]);
+        $readerUser = $em->getRDBRepositoryByClass(User::class)->where(['userName' => 'pdf-baseline-reader'])->findOne();
+        $this->assertNotNull($readerUser);
+
+        $ownAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Acme',
+            'assignedUserId' => $readerUser->getId(),
+        ]);
+        $foreignAccount = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Foreign Secret Corp',
+        ]);
+        $activeTemplate = $em->createEntity(Template::ENTITY_TYPE, [
+            'name' => 'QA Active Account PDF Template',
+            Template::FIELD_ENTITY_TYPE => Account::ENTITY_TYPE,
+            'status' => 'Active',
+            Template::FIELD_BODY => '<h1>{{name}}</h1>',
+            'filename' => '{{name}}.pdf',
+            'pageOrientation' => 'Portrait',
+            'pageFormat' => 'A4',
+        ]);
+        $inactiveTemplate = $em->createEntity(Template::ENTITY_TYPE, [
+            'name' => 'QA Inactive Account PDF Template',
+            Template::FIELD_ENTITY_TYPE => Account::ENTITY_TYPE,
+            'status' => 'Inactive',
+            Template::FIELD_BODY => '<h1>{{name}}</h1>',
+        ]);
+
+        /** @var list<string> $createdAttachmentIds */
+        $createdAttachmentIds = [];
+
+        try {
+            $this->authenticate('pdf-baseline-reader');
+
+            /** @var PdfService $pdfService */
+            $pdfService = $this->getInjectableFactory()->create(PdfService::class);
+            $result = $pdfService->generate(
+                Account::ENTITY_TYPE,
+                $ownAccount->getId(),
+                $activeTemplate->getId(),
+                PdfParams::create()->withAcl(true),
+            );
+            $this->assertStringStartsWith('%PDF-', $result->getString());
+            $this->assertGreaterThan(0, $result->getLength());
+            $this->assertSame('Acme.pdf', $result->getFilename());
+
+            // Negative controls: unreadable foreign Account -> Forbidden; inactive Template -> Forbidden.
+            $this->assertForbiddenThrown(
+                static function () use ($pdfService, $foreignAccount, $activeTemplate): void {
+                    $pdfService->generate(
+                        Account::ENTITY_TYPE,
+                        $foreignAccount->getId(),
+                        $activeTemplate->getId(),
+                        PdfParams::create()->withAcl(true),
+                    );
+                },
+                'No access to record.'
+            );
+            $this->assertForbiddenThrown(
+                static function () use ($pdfService, $ownAccount, $inactiveTemplate): void {
+                    $pdfService->generate(
+                        Account::ENTITY_TYPE,
+                        $ownAccount->getId(),
+                        $inactiveTemplate->getId(),
+                        PdfParams::create()->withAcl(true),
+                    );
+                },
+                'Template is not active.'
+            );
+
+            // Pdf\MassService::generate() with ACL enabled
+            /** @var PdfMassService $pdfMassService */
+            $pdfMassService = $this->getInjectableFactory()->create(PdfMassService::class);
+            $massAttId = $pdfMassService->generate(
+                Account::ENTITY_TYPE,
+                [$ownAccount->getId()],
+                $activeTemplate->getId(),
+                true,
+            );
+            $createdAttachmentIds[] = $massAttId;
+            $massAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($massAttId);
+            $this->assertNotNull($massAtt);
+            $this->assertTrue($fileStorageManager->exists($massAtt));
+            $massBytes = $fileStorageManager->getContents($massAtt);
+            if ($massAtt->getType() === 'application/zip') {
+                $tmpZip = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'qa-masspdf-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
+                file_put_contents($tmpZip, $massBytes);
+                try {
+                    $zip = new \ZipArchive();
+                    $this->assertTrue($zip->open($tmpZip) === true, 'Pdf\\MassService ZIP attachment must be a valid ZipArchive.');
+                    $this->assertGreaterThanOrEqual(1, $zip->numFiles);
+                    $firstEntry = $zip->getFromIndex(0);
+                    $zip->close();
+                    $this->assertIsString($firstEntry);
+                    $this->assertStringStartsWith('%PDF-', $firstEntry);
+                } finally {
+                    if (is_file($tmpZip)) {
+                        @unlink($tmpZip);
+                    }
+                }
+            } else {
+                $this->assertSame('application/pdf', $massAtt->getType());
+                $this->assertStringStartsWith('%PDF-', $massBytes);
+            }
+
+            // HtmlizerFactory & TemplateRendererFactory
+            /** @var HtmlizerFactory $htmlizerFactory */
+            $htmlizerFactory = $this->getInjectableFactory()->create(HtmlizerFactory::class);
+            $renderedHtmlizer = $htmlizerFactory->create(skipAcl: false)->render($ownAccount, '<p>{{name}}</p>');
+            $this->assertSame('<p>Acme</p>', $renderedHtmlizer);
+
+            /** @var TemplateRendererFactory $rendererFactory */
+            $rendererFactory = $this->getInjectableFactory()->create(TemplateRendererFactory::class);
+            $renderedTpl = $rendererFactory->create()
+                ->setEntity($ownAccount)
+                ->setApplyAcl(true)
+                ->renderTemplate('<p>{{name}}</p>');
+            $this->assertSame('<p>Acme</p>', $renderedTpl);
+
+            // Formula ext\pdf\generate
+            $this->authenticate();
+            /** @var FormulaManager $formulaManager */
+            $formulaManager = $this->getInjectableFactory()->create(FormulaManager::class);
+            $formulaAttId = $formulaManager->run(
+                "ext\\pdf\\generate('Account', '{$ownAccount->getId()}', '{$activeTemplate->getId()}', 'formula-doc.pdf')"
+            );
+            $this->assertIsString($formulaAttId);
+            $this->assertNotSame('', $formulaAttId);
+            $createdAttachmentIds[] = $formulaAttId;
+
+            $formulaAtt = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->getById($formulaAttId);
+            $this->assertNotNull($formulaAtt);
+            $this->assertSame('application/pdf', $formulaAtt->getType());
+            $this->assertSame('formula-doc.pdf', $formulaAtt->getName());
+            $this->assertSame(Account::ENTITY_TYPE, $formulaAtt->getRelatedType());
+            $this->assertSame($ownAccount->getId(), $formulaAtt->getRelatedId());
+            $this->assertTrue($fileStorageManager->exists($formulaAtt));
+            $this->assertStringStartsWith('%PDF-', $fileStorageManager->getContents($formulaAtt));
+        } finally {
+            $this->authenticate();
+            $cleanupEm = $this->getEntityManager();
+            foreach ($createdAttachmentIds as $attId) {
+                $att = $cleanupEm->getRDBRepositoryByClass(Attachment::class)->getById($attId);
+                if ($att !== null) {
+                    if ($fileStorageManager->exists($att)) {
+                        $fileStorageManager->unlink($att);
+                    }
+                    $cleanupEm->removeEntity($att);
+                }
+            }
         }
     }
 
