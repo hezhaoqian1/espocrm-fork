@@ -1480,7 +1480,10 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             'lastName' => 'PortalContact',
             'accountId' => $account->getId(),
         ]);
-        $portal = $em->createEntity(Portal::ENTITY_TYPE, ['name' => 'Notif Baseline Portal']);
+        $portal = $em->createEntity(Portal::ENTITY_TYPE, [
+            'name' => 'Notif Baseline Portal',
+            'isActive' => true,
+        ]);
         $caseObj = $em->createEntity(CaseObj::ENTITY_TYPE, [
             'name' => 'Notif Baseline Case',
             'accountId' => $account->getId(),
@@ -1492,7 +1495,10 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             'lastName' => 'Author',
         ], [
             'data' => [
-                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
             ],
         ]);
         $activeReader = $this->createUser([
@@ -1500,7 +1506,10 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             'lastName' => 'ActiveReader',
         ], [
             'data' => [
-                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
             ],
         ]);
         $scopeNoUser = $this->createUser([
@@ -1517,7 +1526,10 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             User::ATTR_IS_ACTIVE => false,
         ], [
             'data' => [
-                Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
+                ],
             ],
         ]);
         $portalUser = $this->createUser([
@@ -1531,6 +1543,9 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
                 CaseObj::ENTITY_TYPE => [
                     Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
                     Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+                Email::ENTITY_TYPE => [
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
                 ],
             ],
         ], true);
@@ -1586,6 +1601,8 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
         $staffEmail = $em->createEntity(Email::ENTITY_TYPE, [
             'name' => 'Staff Reply on Case',
             'status' => Email::STATUS_SENT,
+            'accountId' => $account->getId(),
+            'usersIds' => [$portalUser->getId()],
             'parentType' => CaseObj::ENTITY_TYPE,
             'parentId' => $caseObj->getId(),
         ], [SaveOption::CREATED_BY_ID => $author->getId()]);

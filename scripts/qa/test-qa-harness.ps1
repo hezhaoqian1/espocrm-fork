@@ -10737,6 +10737,7 @@ try {
         $mPdfForm54  = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Formula/Functions/ExtGroup/PdfGroup/GenerateType.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
         $mNotif54    = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/Notification/Service.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
         $mRem54      = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Modules/Crm/Tools/Reminder/Sender/EmailReminder.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mArrVal54   = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Repositories/ArrayValue.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
 
         $vcMap54Ok = $realSetValExists54 `
             -and (& $noFb54 $mWhere54) -and (& $hasMapped54 $mWhere54 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
@@ -10755,7 +10756,8 @@ try {
             -and (& $noFb54 $mSetMeta54) -and (& $hasMapped54 $mSetMeta54 'Record/FieldValidationTest.php') -and (& $hasMapped54 $mSetMeta54 'QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') `
             -and (& $noFb54 $mPdfForm54) -and (& $hasMapped54 $mPdfForm54 'QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') `
             -and (& $noFb54 $mNotif54) -and (& $hasMapped54 $mNotif54 'QaRegression/AclPermissionRegressionTest.php') -and (& $hasMapped54 $mNotif54 'QaRegression/StreamPortalAndEmailFolderRegressionTest.php') `
-            -and (& $noFb54 $mRem54) -and (& $hasMapped54 $mRem54 'Core/FieldProcessing/ReminderTest.php') -and (& $hasMapped54 $mRem54 'Event/EventTest.php')
+            -and (& $noFb54 $mRem54) -and (& $hasMapped54 $mRem54 'Core/FieldProcessing/ReminderTest.php') -and (& $hasMapped54 $mRem54 'Event/EventTest.php') `
+            -and (& $noFb54 $mArrVal54) -and (& $hasMapped54 $mArrVal54 'ORM/EntityManagerTest.php') -and (& $hasMapped54 $mArrVal54 'Core/ORM/CoreEntityTest.php') -and (& $hasMapped54 $mArrVal54 'Core/Select/SelectBuilderTest.php') -and (& $hasMapped54 $mArrVal54 'QaRegression/OrmSelectAndAliasRegressionTest.php')
 
         # Q09-02: Real runtime check-env.php negative check when loopback socket functions are disabled
         $cePath54 = Join-Path $PSScriptRoot 'check-env.php'
@@ -10882,7 +10884,13 @@ $finTzEvt = $extractFinallyBlocks($fnTzEvt);
 $tzOk = ($fnTzEvt !== '') && str_contains($fnTzEvt, 'America/New_York') && str_contains($fnTzEvt, 'Asia/Tokyo') && str_contains($fnTzEvt, 'DateTimeOptional::fromDateTime') && str_contains($finTzEvt, 'setConfigParams(');
 
 $fnNotif = $extractFnTokens($strSrc, 'testNotificationServiceNotifyAboutNoteEnforcesScopeInactiveSelfAndPortalBoundaries');
-$strOk = ($fnNotif !== '') && str_contains($fnNotif, 'notifyAboutNote(') && (str_contains($fnNotif, 'Notification::class') || str_contains($fnNotif, 'Notification::ENTITY_TYPE')) && str_contains($fnNotif, 'User::ATTR_IS_ACTIVE');
+$strOk = ($fnNotif !== '')
+    && str_contains($fnNotif, 'notifyAboutNote(')
+    && (str_contains($fnNotif, 'Notification::class') || str_contains($fnNotif, 'Notification::ENTITY_TYPE'))
+    && str_contains($fnNotif, 'User::ATTR_IS_ACTIVE')
+    && str_contains($fnNotif, 'Table::ACTION_STREAM => Table::LEVEL_ALL')
+    && str_contains($fnNotif, 'Email::ENTITY_TYPE =>')
+    && str_contains($fnNotif, "'usersIds'");
 
 echo json_encode([
     'orm' => $ormOk,

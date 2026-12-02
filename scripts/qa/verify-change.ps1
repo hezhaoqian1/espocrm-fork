@@ -1428,6 +1428,14 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ConcurrentWriteRegressionTest.php') $norm 'QA Concurrency/OCC regression (Core/Repositories/Database)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'MultiProcessConcurrentWriteRegressionTest.php') $norm 'QA Multi-process concurrency regression (Core/Repositories/Database)')
         }
+        if ($norm -match '^application/Espo/(Repositories/ArrayValue\.php$|Entities/ArrayValue\.php$|Resources/metadata/entityDefs/ArrayValue\.json$)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (ArrayValue)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests (ArrayValue)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (ArrayValue)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\FieldProcessing') $norm 'Core/FieldProcessing integration tests (ArrayValue)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (ArrayValue)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Alias regression (ArrayValue)')
+        }
         if ($norm -match '^application/Espo/(Core/)?ORM/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests')
             if ($norm -match '^application/Espo/Core/ORM/') {
