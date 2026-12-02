@@ -142,6 +142,7 @@ $null = Assert-QaEnvironmentPreflight `
     -CheckLiveDb:$UseExistingDb `
     -RequiredDbNames @($DbName) `
     -RequireComposer $false `
+    -RequireVendor $true `
     -DbHost $DbHost `
     -DbPort $DbPort `
     -DbUser $DbUser `

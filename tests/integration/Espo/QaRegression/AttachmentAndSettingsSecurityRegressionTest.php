@@ -42,8 +42,11 @@ use Espo\Core\FileStorage\Manager as FileStorageManager;
 use Espo\Core\HttpClient\Client as HttpClientInstance;
 use Espo\Core\HttpClient\ClientFactory as HttpClientFactory;
 use Espo\Core\HttpClient\Exceptions\ConnectException as HttpClientConnectException;
+use Espo\Core\HttpClient\Exceptions\NotAllowedInternalHost;
 use Espo\Core\HttpClient\Exceptions\SendException as HttpClientSendException;
 use Espo\Core\HttpClient\Options as HttpClientOptions;
+use Espo\Core\HttpClient\Options\InternalHostRestriction;
+use Espo\Core\HttpClient\Options\Redirect as HttpClientRedirect;
 use Espo\Core\HttpClient\Protocol as HttpClientProtocol;
 use Espo\Core\InjectableFactory;
 use Espo\Core\ORM\Repository\Option\SaveOption;
@@ -74,11 +77,16 @@ use Espo\Tools\Attachment\FieldData;
 use Espo\Tools\Attachment\Service as AttachmentToolService;
 use Espo\Tools\Attachment\UploadUrlService;
 use Espo\Tools\Pdf\Dompdf\ImageSourceProvider;
+use GuzzleHttp\Client as GuzzleClient;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Psr7\Request as GuzzlePsr7Request;
 use GuzzleHttp\Psr7\Response as GuzzlePsr7Response;
 use integration\Core\NoTransaction;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
+use ReflectionMethod;
 use RuntimeException;
 use tests\integration\Core\BaseTestCase;
 
@@ -1637,6 +1645,200 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $this->setApplication($restoreApp);
             $this->setConfigParams(['attachmentUploadMaxSize' => $originalUploadMaxSize]);
         }
+    }
+
+    /**
+     * Exercises REAL Espo\Core\HttpClient\Client::send(), Client::prepareOptions(), and
+     * UrlCheck::validateCurlResolveNotInternal() WITHOUT overriding Client::send():
+     * 1. Real Client::send() rejects loopback/link-local/IPv6/localhost URLs with NotAllowedInternalHost.
+     * 2. Real Client::send() catches 2-step DNS rebinding (middleware #1 sees public IP, middleware #2
+     *    getCurlResolve() sees 127.0.0.1 or empty []) via validateCurlResolveNotInternal().
+     * 3. Real UrlCheck::validateCurlResolveNotInternal() enforces private/loopback/IPv6/mixed/malformed/allowlist rules.
+     * 4. Real Client::prepareOptions() HandlerStack + Guzzle RedirectMiddleware proves Redirect(allow: false)
+     *    returns 302 without following, while Redirect(allow: true) + InternalHostRestriction(restrict: true)
+     *    throws NotAllowedInternalHost on redirect to http://127.0.0.1/admin.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testHttpClientRealSendEnforcesInternalHostRestrictionCurlResolveAndNoRedirects(): void
+    {
+        /** @var HostCheck $realHostCheck */
+        $realHostCheck = $this->getInjectableFactory()->create(HostCheck::class);
+        $realUrlCheck = new UrlCheck($realHostCheck);
+
+        $uploadUrlOptions = new HttpClientOptions(
+            protocols: [HttpClientProtocol::https, HttpClientProtocol::http],
+            redirect: new HttpClientRedirect(allow: false),
+            internalHostRestriction: new InternalHostRestriction(restrict: true),
+            stream: true,
+        );
+        $realClient = new HttpClientInstance($uploadUrlOptions, $realUrlCheck);
+
+        // 1. Direct SSRF targets MUST be blocked by real Client::send() -> checkUrl() middleware BEFORE cURL.
+        foreach ([
+            'http://127.0.0.1/secret.png',
+            'http://[::1]/secret.png',
+            'http://169.254.169.254/latest/meta-data/',
+            'http://localhost/secret.png',
+        ] as $ssrfUrl) {
+            $caught = null;
+            try {
+                $realClient->send(new GuzzlePsr7Request('GET', $ssrfUrl));
+            } catch (NotAllowedInternalHost $e) {
+                $caught = $e;
+            }
+            $this->assertInstanceOf(
+                NotAllowedInternalHost::class,
+                $caught,
+                "Real HttpClient\\Client::send() must reject internal target '$ssrfUrl' with NotAllowedInternalHost."
+            );
+        }
+
+        // 2. Real 2-step DNS-rebinding proof through real Client::send():
+        //    Call #1 (middleware #1 checkUrl -> isUrlAndNotInternal) returns a public IP (93.184.216.34);
+        //    Call #2 (middleware #2 getCurlResolve -> validateCurlResolveNotInternal) rebinds to 127.0.0.1!
+        $rebindHostCheck = new class () extends HostCheck {
+            public int $lookupCount = 0;
+
+            /**
+             * @return string[]
+             */
+            public function getHostIpAddresses(string $host): array
+            {
+                $this->lookupCount++;
+                if ($this->lookupCount === 1) {
+                    return ['93.184.216.34'];
+                }
+
+                return ['127.0.0.1'];
+            }
+        };
+        $rebindClient = new HttpClientInstance($uploadUrlOptions, new UrlCheck($rebindHostCheck));
+        $rebindCaught = null;
+        try {
+            $rebindClient->send(new GuzzlePsr7Request('GET', 'https://rebind.example.test/image.png'));
+        } catch (NotAllowedInternalHost $e) {
+            $rebindCaught = $e;
+        }
+        $this->assertInstanceOf(
+            NotAllowedInternalHost::class,
+            $rebindCaught,
+            'Real Client::send() must block DNS-rebinding to 127.0.0.1 in getCurlResolve() middleware.'
+        );
+        $this->assertSame(
+            2,
+            $rebindHostCheck->lookupCount,
+            'Both checkUrl() (lookup #1) and getCurlResolve() (lookup #2) must execute on real Client::send().'
+        );
+
+        // 2b. Empty DNS resolution on step #2 (NXDOMAIN) must also fail closed with NotAllowedInternalHost.
+        $nxHostCheck = new class () extends HostCheck {
+            public int $lookupCount = 0;
+
+            /**
+             * @return string[]
+             */
+            public function getHostIpAddresses(string $host): array
+            {
+                $this->lookupCount++;
+                if ($this->lookupCount === 1) {
+                    return ['93.184.216.34'];
+                }
+
+                return [];
+            }
+        };
+        $nxClient = new HttpClientInstance($uploadUrlOptions, new UrlCheck($nxHostCheck));
+        $nxCaught = null;
+        try {
+            $nxClient->send(new GuzzlePsr7Request('GET', 'https://nxrebind.example.test/image.png'));
+        } catch (NotAllowedInternalHost $e) {
+            $nxCaught = $e;
+        }
+        $this->assertInstanceOf(NotAllowedInternalHost::class, $nxCaught);
+        $this->assertStringContainsString('Could not resolve host', $nxCaught->getMessage());
+        $this->assertSame(2, $nxHostCheck->lookupCount);
+
+        // 3. Direct UrlCheck::validateCurlResolveNotInternal() matrix (empty, malformed, loopback, RFC1918, link-local, IPv6, mixed, public, allowlist).
+        $this->assertFalse($realUrlCheck->validateCurlResolveNotInternal([]));
+        $this->assertFalse($realUrlCheck->validateCurlResolveNotInternal(['malformed-without-colons']));
+        $this->assertFalse($realUrlCheck->validateCurlResolveNotInternal(['evil.test:443:127.0.0.1']));
+        $this->assertFalse($realUrlCheck->validateCurlResolveNotInternal(['evil.test:80:10.0.0.1']));
+        $this->assertFalse($realUrlCheck->validateCurlResolveNotInternal(['evil.test:80:169.254.169.254']));
+        $this->assertFalse($realUrlCheck->validateCurlResolveNotInternal(['evil.test:443:[::1]']));
+        $this->assertFalse($realUrlCheck->validateCurlResolveNotInternal([
+            'mixed.test:443:93.184.216.34',
+            'mixed.test:443:127.0.0.1',
+        ]));
+        $this->assertTrue($realUrlCheck->validateCurlResolveNotInternal(['public.test:443:93.184.216.34']));
+        $this->assertTrue($realUrlCheck->validateCurlResolveNotInternal(['local.test:8081:127.0.0.1'], ['127.0.0.1:8081']));
+
+        // 4. Real Client::prepareOptions() + Guzzle RedirectMiddleware end-to-end verification (offline MockHandler ONLY at terminal transport):
+        $stablePublicHostCheck = new class () extends HostCheck {
+            /**
+             * @return string[]
+             */
+            public function getHostIpAddresses(string $host): array
+            {
+                if ($host === 'cdn.example.test') {
+                    return ['93.184.216.34'];
+                }
+
+                return parent::getHostIpAddresses($host);
+            }
+        };
+        $stableUrlCheck = new UrlCheck($stablePublicHostCheck);
+        $prepareOptionsMethod = new ReflectionMethod(HttpClientInstance::class, 'prepareOptions');
+
+        // 4a. UploadUrlService options (allow_redirects = false): 302 to http://127.0.0.1/admin MUST NOT be followed.
+        $noRedirectClient = new HttpClientInstance($uploadUrlOptions, $stableUrlCheck);
+        /** @var array<string, mixed> $noRedirectGuzzleOpts */
+        $noRedirectGuzzleOpts = $prepareOptionsMethod->invoke($noRedirectClient);
+        $this->assertFalse($noRedirectGuzzleOpts['allow_redirects']);
+        $this->assertTrue($noRedirectGuzzleOpts['stream']);
+        $this->assertSame(['https', 'http'], $noRedirectGuzzleOpts['protocols']);
+        $this->assertInstanceOf(HandlerStack::class, $noRedirectGuzzleOpts['handler']);
+
+        $noRedirMock = new MockHandler([
+            new GuzzlePsr7Response(302, ['Location' => 'http://127.0.0.1/admin'], 'redirect'),
+            new GuzzlePsr7Response(200, [], 'SHOULD-NEVER-BE-REACHED'),
+        ]);
+        $noRedirectGuzzleOpts['handler']->setHandler($noRedirMock);
+        $resp302 = (new GuzzleClient($noRedirectGuzzleOpts))->send(new GuzzlePsr7Request('GET', 'https://cdn.example.test/pic.png'));
+        $this->assertSame(302, $resp302->getStatusCode(), 'Redirect(allow: false) must return 302 without following.');
+        $this->assertSame(1, $noRedirMock->count(), 'Second mocked response must remain unconsumed when redirects are disabled.');
+
+        // 4b. When Redirect(allow: true) IS enabled with InternalHostRestriction(restrict: true), following
+        //     302 -> http://127.0.0.1/admin MUST still be blocked by real Client's internalHostRestriction middleware!
+        $allowRedirectOpts = new HttpClientOptions(
+            protocols: [HttpClientProtocol::https, HttpClientProtocol::http],
+            redirect: new HttpClientRedirect(allow: true, protocols: [HttpClientProtocol::https, HttpClientProtocol::http], maxNumber: 3),
+            internalHostRestriction: new InternalHostRestriction(restrict: true),
+            stream: true,
+        );
+        $allowRedirectClient = new HttpClientInstance($allowRedirectOpts, $stableUrlCheck);
+        /** @var array<string, mixed> $allowRedirGuzzleOpts */
+        $allowRedirGuzzleOpts = $prepareOptionsMethod->invoke($allowRedirectClient);
+        $this->assertIsArray($allowRedirGuzzleOpts['allow_redirects']);
+        $this->assertInstanceOf(HandlerStack::class, $allowRedirGuzzleOpts['handler']);
+
+        $redirSsrfMock = new MockHandler([
+            new GuzzlePsr7Response(302, ['Location' => 'http://127.0.0.1/admin'], 'redirect'),
+            new GuzzlePsr7Response(200, [], 'SSRF-LEAK'),
+        ]);
+        $allowRedirGuzzleOpts['handler']->setHandler($redirSsrfMock);
+        $redirSsrfCaught = null;
+        try {
+            (new GuzzleClient($allowRedirGuzzleOpts))->send(new GuzzlePsr7Request('GET', 'https://cdn.example.test/pic.png'));
+        } catch (NotAllowedInternalHost $e) {
+            $redirSsrfCaught = $e;
+        }
+        $this->assertInstanceOf(
+            NotAllowedInternalHost::class,
+            $redirSsrfCaught,
+            'Real Client HandlerStack must block 302 redirects pointing to http://127.0.0.1/admin.'
+        );
+        $this->assertSame(1, $redirSsrfMock->count(), 'Redirect to internal host must abort before reaching second transport call.');
     }
 
     /**

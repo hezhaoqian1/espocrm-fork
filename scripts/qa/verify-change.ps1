@@ -1344,9 +1344,13 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (AuthToken)')
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (AuthToken)')
             }
-            elseif ($entName -eq 'Role') {
-                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Role)')
-                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Role)')
+            elseif ($entName -in @('Role', 'PortalRole')) {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm "Core/Acl integration tests ($entName)")
+                if ($entName -eq 'PortalRole') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (PortalRole)')
+                }
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm "QA ACL regression ($entName)")
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteRegressionTest.php') $norm "QA Cascade/Reference Delete regression ($entName)")
             }
             elseif ($entName -eq 'Team') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Team)')
@@ -1480,6 +1484,14 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Mail') $norm 'Core/Mail integration tests (ImportEml/Importer)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (ImportEml/Importer)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (ImportEml/Importer)')
+        }
+        if ($norm -match '^application/Espo/Resources/metadata/(recordDefs|entityDefs|scopes)/(Role|PortalRole)\.json$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Role/PortalRole metadata)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Role/PortalRole metadata)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteRegressionTest.php') $norm 'QA Cascade/Reference Delete regression (Role/PortalRole metadata)')
+        }
+        if ($norm -match '^application/Espo/(Core/HttpClient/|Core/Utils/Security/(UrlCheck|HostCheck)\.php$)') {
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA HttpClient/UrlCheck SSRF & Attachment security regression')
         }
         if ($norm -match '(^|/)Core/Job/|(^|/)Classes/Jobs/|(^|/)Core/Record/Deleted/|(^|/)Record/User/DeletedRestorer(\.php)?$|(^|/)Core/MassAction/|(^|/)Tools/Stream/Jobs/ControlFollowers(\.php)?$') {
             if ($norm -match '(^|/)Core/Job/|(^|/)Classes/Jobs/') {
@@ -2566,6 +2578,7 @@ try {
         -CheckLiveDb:($UseExistingDb -and $needsDb) `
         -RequiredDbNames @($vcRequiredSchemas) `
         -RequireComposer $false `
+        -RequireVendor $true `
         -DbHost $DbHost `
         -DbPort $DbPort `
         -DbUser $DbUser `

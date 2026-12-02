@@ -793,6 +793,7 @@ try {
             -CheckLiveDb:$UseExistingDb `
             -RequiredDbNames @($InstallDbName) `
             -RequireComposer $false `
+            -RequireVendor $true `
             -DbHost $effectiveDbHost `
             -DbPort $DbPort `
             -DbUser $DbUser `

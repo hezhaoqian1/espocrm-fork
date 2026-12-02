@@ -43,11 +43,13 @@ use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\Where\Item as WhereItem;
+use Espo\Entities\Attachment;
 use Espo\Entities\Email;
 use Espo\Entities\GroupEmailFolder;
 use Espo\Entities\Note;
 use Espo\Entities\Portal;
 use Espo\Entities\Team;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
@@ -266,6 +268,240 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
         $persistedPublicNote = $portalEm->getRDBRepositoryByClass(Note::class)->getById($publicNoteId);
         $this->assertNotNull($persistedPublicNote);
         $this->assertSame('Public status update visible to customer', $persistedPublicNote->getPost());
+    }
+
+    /**
+     * Real-MariaDB regression coverage for AclPortal\Attachment\AccessChecker::checkEntityReadNoteParent():
+     * 1. Attachment on an internal Note (`isInternal = true`) on own Case MUST be denied (403 Forbidden).
+     * 2. Attachment on a public Note (`isInternal = false`) on own Case MUST be allowed (positive control).
+     * 3. Attachment on a public Note on a foreign tenant's Case MUST be denied (403 Forbidden).
+     * 4. Attachment on a Note with `targetType = TARGET_PORTALS`: allowed for user's own Portal, denied for another Portal.
+     * 5. Attachment on a Note with `targetType = TARGET_USERS`: allowed when targeted to portal user, denied when targeted only to internal staff.
+     * 6. Portal user with `Case read=account, stream=no` MUST be denied public Case Note attachment (403 Forbidden).
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testPortalNoteAttachmentAccessEnforcesInternalFlagPortalsUsersAndCrossTenantAcl(): void
+    {
+        $em = $this->getEntityManager();
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Portal Att Account']);
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'PortalAtt',
+            'lastName' => 'Customer',
+            'accountId' => $account->getId(),
+        ]);
+        $portalOwn = $em->createEntity(Portal::ENTITY_TYPE, ['name' => 'Portal Att Own']);
+        $portalOther = $em->createEntity(Portal::ENTITY_TYPE, ['name' => 'Portal Att Other']);
+
+        $staffUser = $this->createUser([
+            'userName' => 'portal-att-staff',
+            'lastName' => 'StaffUser',
+        ]);
+
+        $portalUser = $this->createUser([
+            'userName' => 'portal-att-reader',
+            'lastName' => 'PortalAttReader',
+            'portalsIds' => [$portalOwn->getId()],
+            'contactId' => $contact->getId(),
+            'accountsIds' => [$account->getId()],
+        ], [
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                    Table::ACTION_STREAM => PortalTable::LEVEL_ACCOUNT,
+                ],
+            ],
+        ], true);
+
+        $this->createUser([
+            'userName' => 'portal-att-nostream',
+            'lastName' => 'PortalAttNoStream',
+            'portalsIds' => [$portalOwn->getId()],
+            'contactId' => $contact->getId(),
+            'accountsIds' => [$account->getId()],
+        ], [
+            'data' => [
+                CaseObj::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_NO,
+                    Table::ACTION_READ => PortalTable::LEVEL_ACCOUNT,
+                    Table::ACTION_EDIT => Table::LEVEL_NO,
+                    Table::ACTION_DELETE => Table::LEVEL_NO,
+                    Table::ACTION_STREAM => Table::LEVEL_NO,
+                ],
+            ],
+        ], true);
+
+        $ownCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Portal Att Own Case',
+            'accountId' => $account->getId(),
+            'contactId' => $contact->getId(),
+            'isInternal' => false,
+        ], [SaveOption::CREATED_BY_ID => '1']);
+
+        $foreignAccount = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Portal Att Foreign Account']);
+        $foreignCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Portal Att Foreign Case',
+            'accountId' => $foreignAccount->getId(),
+            'isInternal' => false,
+        ], [SaveOption::CREATED_BY_ID => '1']);
+
+        $createNoteWithAttachment = static function (array $noteAttrs, string $fileName) use ($em): string {
+            $note = $em->getRDBRepositoryByClass(Note::class)->getNew();
+            $note->set($noteAttrs);
+            $em->saveEntity($note, [SaveOption::CREATED_BY_ID => '1']);
+
+            $att = $em->createEntity(Attachment::ENTITY_TYPE, [
+                'name' => $fileName,
+                'type' => 'text/plain',
+                'size' => 12,
+                'role' => Attachment::ROLE_ATTACHMENT,
+                'parentType' => Note::ENTITY_TYPE,
+                'parentId' => $note->getId(),
+                'field' => 'attachments',
+            ], [SaveOption::CREATED_BY_ID => '1']);
+
+            return $att->getId();
+        };
+
+        $internalNoteAttId = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $ownCase->getId(),
+            'post' => 'Internal staff note with secret attachment',
+            'isInternal' => true,
+        ], 'internal-secret.txt');
+
+        $publicNoteAttId = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $ownCase->getId(),
+            'post' => 'Public customer note with attachment',
+            'isInternal' => false,
+        ], 'public-visible.txt');
+
+        $foreignCaseAttId = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'parentType' => CaseObj::ENTITY_TYPE,
+            'parentId' => $foreignCase->getId(),
+            'post' => 'Foreign tenant public note with attachment',
+            'isInternal' => false,
+        ], 'foreign-case.txt');
+
+        $ownPortalTargetAttId = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_PORTALS,
+            'portalsIds' => [$portalOwn->getId()],
+            'post' => 'Announcement for own portal',
+            'isInternal' => false,
+        ], 'own-portal-target.txt');
+
+        $otherPortalTargetAttId = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_PORTALS,
+            'portalsIds' => [$portalOther->getId()],
+            'post' => 'Announcement for other portal',
+            'isInternal' => false,
+        ], 'other-portal-target.txt');
+
+        $ownUserTargetAttId = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_USERS,
+            'usersIds' => [$portalUser->getId()],
+            'post' => 'Direct message to portal user',
+            'isInternal' => false,
+        ], 'own-user-target.txt');
+
+        $staffUserTargetAttId = $createNoteWithAttachment([
+            'type' => Note::TYPE_POST,
+            'targetType' => Note::TARGET_USERS,
+            'usersIds' => [$staffUser->getId()],
+            'post' => 'Direct message to internal staff only',
+            'isInternal' => false,
+        ], 'staff-user-target.txt');
+
+        $portalOwnId = $portalOwn->getId();
+
+        try {
+            // 1-5. Portal user with Case read=account, stream=account
+            $this->auth(userName: 'portal-att-reader', portalId: $portalOwnId);
+            $portalApp = $this->createApplication(portalId: $portalOwnId, reuse: true);
+            $this->setApplication($portalApp);
+
+            $portalEm = $this->getEntityManager();
+            $acl = $this->getContainer()->getByClass(Acl::class);
+            $attService = $this->getContainer()
+                ->getByClass(ServiceContainer::class)
+                ->getByClass(Attachment::class);
+
+            $assertDenied = function (string $attId, string $label) use ($portalEm, $acl, $attService): void {
+                $att = $portalEm->getRDBRepositoryByClass(Attachment::class)->getById($attId);
+                $this->assertNotNull($att, "Fixture attachment {$label} must exist.");
+                $this->assertFalse(
+                    $acl->checkEntityRead($att),
+                    "AclPortal\\Attachment\\AccessChecker must deny read for {$label}."
+                );
+                $this->assertForbiddenThrown(
+                    static function () use ($attService, $attId): void {
+                        $attService->getEntity($attId);
+                    }
+                );
+            };
+
+            $assertAllowed = function (string $attId, string $label) use ($portalEm, $acl, $attService): void {
+                $att = $portalEm->getRDBRepositoryByClass(Attachment::class)->getById($attId);
+                $this->assertNotNull($att, "Fixture attachment {$label} must exist.");
+                $this->assertTrue(
+                    $acl->checkEntityRead($att),
+                    "Positive control: AclPortal\\Attachment\\AccessChecker must allow read for {$label}."
+                );
+                $fetched = $attService->getEntity($attId);
+                $this->assertNotNull($fetched);
+                $this->assertSame($attId, $fetched->getId());
+            };
+
+            $assertDenied($internalNoteAttId, 'isInternal=true Note on own Case');
+            $assertAllowed($publicNoteAttId, 'public Note on own Case');
+            $assertDenied($foreignCaseAttId, 'public Note on foreign tenant Case');
+            $assertAllowed($ownPortalTargetAttId, 'TARGET_PORTALS Note for own Portal');
+            $assertDenied($otherPortalTargetAttId, 'TARGET_PORTALS Note for other Portal');
+            $assertAllowed($ownUserTargetAttId, 'TARGET_USERS Note targeting portal user');
+            $assertDenied($staffUserTargetAttId, 'TARGET_USERS Note targeting internal staff user');
+
+            // 6. Portal user with Case read=account, stream=no MUST be denied public Case Note attachment
+            $this->auth(userName: 'portal-att-nostream', portalId: $portalOwnId);
+            $noStreamApp = $this->createApplication(portalId: $portalOwnId, reuse: true);
+            $this->setApplication($noStreamApp);
+
+            $noStreamEm = $this->getEntityManager();
+            $noStreamAcl = $this->getContainer()->getByClass(Acl::class);
+            $noStreamAttSvc = $this->getContainer()
+                ->getByClass(ServiceContainer::class)
+                ->getByClass(Attachment::class);
+
+            $freshOwnCase = $noStreamEm->getRDBRepositoryByClass(CaseObj::class)->getById($ownCase->getId());
+            $this->assertNotNull($freshOwnCase);
+            $this->assertTrue($noStreamAcl->checkEntityRead($freshOwnCase));
+            $this->assertFalse($noStreamAcl->checkEntityStream($freshOwnCase));
+
+            $freshPublicAtt = $noStreamEm->getRDBRepositoryByClass(Attachment::class)->getById($publicNoteAttId);
+            $this->assertNotNull($freshPublicAtt);
+            $this->assertFalse(
+                $noStreamAcl->checkEntityRead($freshPublicAtt),
+                'Portal user with Case stream=no must be denied attachment on own Case public Note.'
+            );
+            $this->assertForbiddenThrown(
+                static function () use ($noStreamAttSvc, $publicNoteAttId): void {
+                    $noStreamAttSvc->getEntity($publicNoteAttId);
+                }
+            );
+        } finally {
+            $this->auth(null);
+            $this->setApplication($this->createApplication(reuse: true));
+        }
     }
 
     /**

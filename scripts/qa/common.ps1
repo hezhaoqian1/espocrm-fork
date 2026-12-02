@@ -3228,6 +3228,7 @@ function Assert-QaEnvironmentPreflight {
         [switch]$CheckLiveDb,
         [AllowEmptyCollection()][string[]]$RequiredDbNames = @(),
         [bool]$RequireComposer = $true,
+        [bool]$RequireVendor = $false,
         [string]$DbHost = '127.0.0.1',
         [int]$DbPort = 3307,
         [string]$DbUser = 'root',
@@ -3294,14 +3295,21 @@ function Assert-QaEnvironmentPreflight {
     }
 
     $blockingFails = @($allChecks | Where-Object {
-        $_.status -eq 'FAIL' -and
-        ($NeedsDb -or $_.category -ne 'database') -and
-        ($RequireComposer -or $_.name -ne 'Composer Binary')
+        (
+            $_.status -eq 'FAIL' -and
+            ($NeedsDb -or $_.category -ne 'database') -and
+            ($RequireComposer -or $_.name -ne 'Composer Binary')
+        ) -or (
+            $RequireVendor -and
+            $_.name -eq 'Composer Dependencies (vendor)' -and
+            $_.status -ne 'PASS'
+        )
     })
 
     if ($blockingFails.Count -gt 0) {
         $detailLines = @($blockingFails | ForEach-Object {
-            "  [FAIL] $($_.name): $($_.value) -> $($_.remediation)"
+            $tag = if ($_.status -eq 'FAIL') { 'FAIL' } else { 'FAIL/VENDOR' }
+            "  [$tag] $($_.name): $($_.value) -> $($_.remediation)"
         })
         throw ("Environment self-check failed ($($blockingFails.Count) blocking issue(s)):`n" + ($detailLines -join "`n"))
     }

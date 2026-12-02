@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '51\s*项\s*`?T1\.\.T51`?') -and ($qaDoc36 -notmatch '50\s*项\s*`?T1\.\.T50`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '52\s*项\s*`?T1\.\.T52`?') -and ($qaDoc36 -notmatch '51\s*项\s*`?T1\.\.T51`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -10054,11 +10054,10 @@ echo json_encode([
             -and (@($mapDpCtrl51.AutoDetectedBugIds) -contains 'BUG-52-dataprivacy-erasor-composite-field-edit-acl-bypass') `
             -and (& $hasMappedFile51 $mapDpCtrl51 'QaRegression/AuthUploadAndDataPrivacyRegressionTest.php')
 
-        # QA-05: T50 comment fixed + T50 invokes Resolve-VcImpactMapping directly + QA.md 51 项 T1..T51
+        # QA-05: T50 comment fixed + T50 invokes Resolve-VcImpactMapping directly (52-check parity checked in T52)
         $qa05Ok = (-not ($secT50_51 -match 'DuplicateWhereBuilders\\Name via InjectableFactory')) `
             -and ($secT50_51 -match 'Resolve-VcImpactMapping') `
-            -and (-not ($secT50_51 -match '\$vcSrc50\s*-match')) `
-            -and ($qaDoc51 -match '51\s*项\s*`?T1\.\.T51`?')
+            -and (-not ($secT50_51 -match '\$vcSrc50\s*-match'))
 
         $fQa01 = ($exit51 -eq 0) -and ($null -ne $obj51) -and [bool]$obj51.qa01Php -and $qa01T49StaticSafe -and $qa01Docs
         $fQa02 = ($exit51 -eq 0) -and ($null -ne $obj51) -and [bool]$obj51.qa02OppCfg -and [bool]$obj51.qa02OppProbes -and [bool]$obj51.qa02SafeRestore
@@ -10077,6 +10076,213 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T51-AUDIT-0617' -Name 'AUDIT-0617 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T52 (AUDIT-0717 — StrictQualityAuditor0717 NQA-02..NQA-05 + 519c706744 QA.md pitfalls):
+#   1. NQA-02 (HIGH): Real Resolve-VcImpactMapping maps Role/PortalRole BeforeDelete, entities, and
+#      recordDefs to CascadeDeleteRegressionTest.php (fallback=0), and Core/HttpClient + UrlCheck/HostCheck
+#      to AttachmentAndSettingsSecurityRegressionTest.php (fallback=0).
+#   2. NQA-03 (HIGH): AttachmentAndSettingsSecurityRegressionTest exercises REAL Espo\Core\HttpClient\Client::send(),
+#      internalHostRestriction, 2-step DNS-rebinding getCurlResolve()/validateCurlResolveNotInternal(), and real
+#      Guzzle RedirectMiddleware without overriding Client::send().
+#   3. NQA-04 (MEDIUM): Assert-QaEnvironmentPreflight supports -RequireVendor $true (real runtime proof against
+#      stubbed check-env.ps1 returning vendor=WARN throws before DB start; -RequireVendor $false allows
+#      run-regression.ps1), all 4 non-installing entrypoints pass -RequireVendor $true, and QA.md/WINDOWS.md
+#      document clean-checkout vendor/ prerequisite.
+#   4. NQA-05 (MEDIUM): StreamPortalAndEmailFolderRegressionTest covers AclPortal\Attachment\AccessChecker
+#      checkEntityReadNoteParent() across Note.isInternal, TARGET_PORTALS, TARGET_USERS, cross-tenant Case & stream=no.
+#   5. Docs: docs/QA.md updated to 52 项 T1..T52 and synced with 519c706744 createUser() & BaseMapper multi-word pitfalls.
+# ---------------------------------------------------------------------------
+try {
+    $t52Dir = Join-Path $tmpRoot ("qa-harness-t52-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t52Dir -Force | Out-Null
+    try {
+        # NQA-02: Real Resolve-VcImpactMapping verification
+        $vcPath52 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve52 = Get-AstFunctionDefinition -ScriptPath $vcPath52 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve52) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve52.Extent.Text
+
+        $hasMapped52 = {
+            param($m, [string]$suffix)
+            @($m.Files | Where-Object { ([string]$_).Replace('\', '/') -like "*$suffix" }).Count -gt 0
+        }
+        $noFb52 = {
+            param($m)
+            @($m.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0
+        }
+
+        $mRoleHook52   = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Classes/RecordHooks/Role/BeforeDelete.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mRoleEnt52    = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Entities/Role.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mPRoleHook52  = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Classes/RecordHooks/PortalRole/BeforeDelete.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mRoleMeta52   = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Resources/metadata/recordDefs/Role.json') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mHttpCli52    = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/HttpClient/Client.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mUrlChk52     = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Utils/Security/UrlCheck.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+
+        $nqa02Ok = (& $noFb52 $mRoleHook52) -and (& $hasMapped52 $mRoleHook52 'QaRegression/CascadeDeleteRegressionTest.php') `
+            -and (& $noFb52 $mRoleEnt52) -and (& $hasMapped52 $mRoleEnt52 'QaRegression/CascadeDeleteRegressionTest.php') `
+            -and (& $noFb52 $mPRoleHook52) -and (& $hasMapped52 $mPRoleHook52 'QaRegression/CascadeDeleteRegressionTest.php') `
+            -and (& $noFb52 $mRoleMeta52) -and (& $hasMapped52 $mRoleMeta52 'QaRegression/CascadeDeleteRegressionTest.php') `
+            -and (& $noFb52 $mHttpCli52) -and (& $hasMapped52 $mHttpCli52 'QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') `
+            -and (& $noFb52 $mUrlChk52) -and (& $hasMapped52 $mUrlChk52 'QaRegression/AttachmentAndSettingsSecurityRegressionTest.php')
+
+        # NQA-03 & NQA-05: Token-aware PHP method extraction
+        $probe52 = Join-Path $t52Dir 'probe-t52.php'
+        [System.IO.File]::WriteAllText($probe52, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$strSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/StreamPortalAndEmailFolderRegressionTest.php');
+
+$extractFnTokens = static function (string $src, string $fnName): string {
+    $tokens = token_get_all($src);
+    $count = count($tokens);
+    $inFn = false;
+    $startedBody = false;
+    $depth = 0;
+    $out = '';
+    for ($i = 0; $i < $count; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $text = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $count) {
+                    $nt = $tokens[$j];
+                    if (is_array($nt) && ($nt[0] === T_WHITESPACE || $nt[0] === T_COMMENT || $nt[0] === T_DOC_COMMENT)) {
+                        $j++;
+                        continue;
+                    }
+                    if ($nt === '&') {
+                        $j++;
+                        continue;
+                    }
+                    if (is_array($nt) && $nt[0] === T_STRING && $nt[1] === $fnName) {
+                        $inFn = true;
+                    }
+                    break;
+                }
+            }
+            if ($inFn) {
+                $out .= $text;
+            }
+            continue;
+        }
+        if ($id === T_COMMENT || $id === T_DOC_COMMENT) {
+            $out .= str_repeat("\n", substr_count($text, "\n"));
+            continue;
+        }
+        $out .= $text;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+            $depth++;
+            $startedBody = true;
+        } elseif ($tok === '}') {
+            $depth--;
+            if ($startedBody && $depth === 0) {
+                return $out;
+            }
+        }
+    }
+    return '';
+};
+
+$httpFn = $extractFnTokens($attSrc, 'testHttpClientRealSendEnforcesInternalHostRestrictionCurlResolveAndNoRedirects');
+$nqa03Ok = ($httpFn !== '')
+    && !str_contains($httpFn, 'extends HttpClientInstance')
+    && str_contains($httpFn, 'NotAllowedInternalHost')
+    && str_contains($httpFn, 'validateCurlResolveNotInternal')
+    && str_contains($httpFn, 'getHostIpAddresses')
+    && str_contains($httpFn, 'MockHandler')
+    && str_contains($httpFn, 'prepareOptions')
+    && str_contains($httpFn, '127.0.0.1')
+    && str_contains($httpFn, '169.254.169.254');
+
+$portalAttFn = $extractFnTokens($strSrc, 'testPortalNoteAttachmentAccessEnforcesInternalFlagPortalsUsersAndCrossTenantAcl');
+$nqa05Ok = ($portalAttFn !== '')
+    && str_contains($portalAttFn, 'Attachment::ENTITY_TYPE')
+    && str_contains($portalAttFn, "'isInternal'")
+    && str_contains($portalAttFn, 'Note::TARGET_PORTALS')
+    && str_contains($portalAttFn, 'Note::TARGET_USERS')
+    && str_contains($portalAttFn, 'checkEntityRead')
+    && str_contains($portalAttFn, 'assertForbiddenThrown');
+
+echo json_encode([
+    'nqa03' => $nqa03Ok,
+    'nqa05' => $nqa05Ok,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNative52 = $PSNativeCommandUseErrorActionPreference
+        $exit52 = -1
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw52 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe52 $repoRoot 2>&1) -join "`n").Trim()
+            $exit52 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNative52 }
+        $obj52 = if ($exit52 -eq 0 -and $raw52.Contains('{')) { $raw52.Substring($raw52.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        # NQA-04: Real runtime execution of Assert-QaEnvironmentPreflight against stubbed check-env.ps1 returning vendor=WARN
+        $stubCheckEnv52 = Join-Path $t52Dir 'check-env.ps1'
+        [System.IO.File]::WriteAllText($stubCheckEnv52, @'
+param([switch]$Json, [switch]$CheckLiveDb, [string[]]$RequiredDbNames = @(), [string]$DbHost = '', [int]$DbPort = 3307, [string]$DbUser = '', [string]$DbPassword = '', [int]$HttpPort = 8081, [string]$PhpBin = '', [string]$ComposerBin = '', [string]$MariaDbBinDir = '')
+Write-Output '{"ok":true,"php":{"version":"8.4.28"},"checks":[{"category":"php","name":"PHP Version","status":"PASS","value":"8.4.28","remediation":""},{"category":"composer","name":"Composer Dependencies (vendor)","status":"WARN","value":"vendor/autoload.php missing","remediation":"Run composer install"}]}'
+exit 0
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $nqa04AllowsWhenFalse = $false
+        $nqa04BlocksWhenTrue = $false
+        $hasRequireVendorParam52 = (Get-Command Assert-QaEnvironmentPreflight).Parameters.ContainsKey('RequireVendor')
+        if ($hasRequireVendorParam52) {
+            try {
+                $resFalse52 = Assert-QaEnvironmentPreflight -ScriptDir $t52Dir -NeedsDb $false -RequireComposer $false -RequireVendor $false
+                $nqa04AllowsWhenFalse = ($null -ne $resFalse52)
+            }
+            catch { $nqa04AllowsWhenFalse = $false }
+            try {
+                $null = Assert-QaEnvironmentPreflight -ScriptDir $t52Dir -NeedsDb $false -RequireComposer $false -RequireVendor $true
+                $nqa04BlocksWhenTrue = $false
+            }
+            catch {
+                $nqa04BlocksWhenTrue = ($_.Exception.Message -match 'Composer Dependencies \(vendor\)') -and ($_.Exception.Message -match 'composer install')
+            }
+        }
+
+        $nqa04Wired4 = $true
+        foreach ($ep52 in @('http-smoke.ps1', 'verify-change.ps1', 'verify-repro.ps1', 'run-live-repros.ps1')) {
+            $epSrc52 = Get-Content -LiteralPath (Join-Path $PSScriptRoot $ep52) -Raw -Encoding UTF8
+            if (-not ($epSrc52 -match 'Assert-QaEnvironmentPreflight[\s\S]{0,600}-RequireVendor\s+\$true')) {
+                $nqa04Wired4 = $false
+            }
+        }
+        $qaDoc52 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc52 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $nqa04Docs = ($qaDoc52 -match '-RequireVendor') -and ($winDoc52 -match 'composer install') -and ($winDoc52 -match 'http-smoke\.ps1[\s\S]{0,160}vendor/')
+        $nqa04Ok = $hasRequireVendorParam52 -and $nqa04AllowsWhenFalse -and $nqa04BlocksWhenTrue -and $nqa04Wired4 -and $nqa04Docs
+
+        # Docs: 52 项 T1..T52 + 519c706744 pitfalls synced to docs/QA.md
+        $docs519cOk = ($qaDoc52 -match '52\s*项\s*`?T1\.\.T52`?') `
+            -and ($qaDoc52 -match 'createUser\(') -and ($qaDoc52 -match 'isFetched\(\)') `
+            -and ($qaDoc52 -match 'addFromAliasToSelectQuery')
+
+        $fNqa03 = ($exit52 -eq 0) -and ($null -ne $obj52) -and [bool]$obj52.nqa03
+        $fNqa05 = ($exit52 -eq 0) -and ($null -ne $obj52) -and [bool]$obj52.nqa05
+        $ok52 = $nqa02Ok -and $fNqa03 -and $nqa04Ok -and $fNqa05 -and $docs519cOk
+        Add-HarnessTestResult `
+            -Id 'T52-AUDIT-0717' `
+            -Name 'AUDIT-0717: Role/HttpClient/UrlCheck impact (NQA-02), real HttpClient::send+UrlCheck SSRF/redirect/rebind (NQA-03), -RequireVendor preflight gate+docs (NQA-04), Portal Note-Attachment ACL (NQA-05) & 519c706744 QA.md sync' `
+            -Passed $ok52 `
+            -Detail "exit=$exit52, nqa02=$nqa02Ok, nqa03=$fNqa03, nqa04=$nqa04Ok(param=$hasRequireVendorParam52,f=$nqa04AllowsWhenFalse,t=$nqa04BlocksWhenTrue,w4=$nqa04Wired4,docs=$nqa04Docs), nqa05=$fNqa05, docs519c=$docs519cOk"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t52Dir) { Remove-QaDirectorySafe -Path $t52Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T52-AUDIT-0717' -Name 'AUDIT-0717 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
