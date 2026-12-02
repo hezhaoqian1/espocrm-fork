@@ -1584,12 +1584,13 @@ class ItemGeneralConverter implements ItemConverter
         if ($relationType == Entity::MANY_MANY) {
             $key = $defs->getForeignMidKey();
             $outerEntityIdColumn = $this->getOuterEntityIdColumn($queryBuilder);
+            $subQueryAlias = 'sq' . $this->randomStringGenerator->generate();
 
             // MariaDB and MySQL perform slow, PostgreSQL – fast.
             return Cond::not(
                 Cond::exists(
                     SelectBuilder::create()
-                        ->from($this->entityType, 'sq')
+                        ->from($this->entityType, $subQueryAlias)
                         ->join(
                             Join::create($link, $alias)
                                 ->withOnlyMiddle()
@@ -1597,7 +1598,7 @@ class ItemGeneralConverter implements ItemConverter
                         ->where(["$alias.$key" => $value])
                         ->where(
                             Cond::equal(
-                                Cond::column('sq.id'),
+                                Cond::column("$subQueryAlias.id"),
                                 Expression::create($outerEntityIdColumn)
                             )
                         )
@@ -1611,15 +1612,16 @@ class ItemGeneralConverter implements ItemConverter
             $relationType == Entity::HAS_ONE
         ) {
             $outerEntityIdColumn = $this->getOuterEntityIdColumn($queryBuilder);
+            $subQueryAlias = 'sq' . $this->randomStringGenerator->generate();
 
             return Cond::not(
                 Cond::exists(
                     SelectBuilder::create()
                         ->select(Attribute::ID)
-                        ->from($this->entityType, 'sq')
+                        ->from($this->entityType, $subQueryAlias)
                         ->join($link, $alias)
                         ->where(["$alias.id" => $value])
-                        ->where(['sq.id:' => $outerEntityIdColumn])
+                        ->where(["$subQueryAlias.id:" => $outerEntityIdColumn])
                         ->build()
                 )
             )->getRaw();

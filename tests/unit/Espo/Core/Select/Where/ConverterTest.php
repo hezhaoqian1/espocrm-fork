@@ -1414,5 +1414,54 @@ class ConverterTest extends TestCase
             $innerSub->getFromAlias(),
             'R16-F1: groupProcessSubQuery() must preserve pinned fromAlias on inner subquery.'
         );
+
+        // 6. R19-F3: Outer fromAlias === 'sq' must NOT collide with hardcoded inner 'sq' alias
+        //    in processNotLinkedWith() (would otherwise turn correlation into tautological sq.id = sq.id).
+        $qbSqMany = QueryBuilder::create()->from('DocumentFolder', 'sq');
+        $whereSqMany = $itemConverter->convert(
+            $qbSqMany,
+            Item::fromRaw([
+                'type' => Type::IS_NOT_LINKED_WITH,
+                'attribute' => 'teams',
+                'value' => ['team-1'],
+            ])
+        );
+        $subSqMany = $whereSqMany->getRaw()['NOT']['EXISTS'];
+        $this->assertInstanceOf(Select::class, $subSqMany);
+        $this->assertNotSame(
+            'sq',
+            $subSqMany->getFromAlias(),
+            'R19-F3: notLinkedWith MANY_MANY inner subquery alias must not collide with outer alias "sq".'
+        );
+        $this->assertStringContainsString(
+            $subSqMany->getFromAlias() . '.id',
+            json_encode($subSqMany->getRaw()['whereClause'] ?? [], JSON_THROW_ON_ERROR)
+        );
+        $this->assertStringContainsString(
+            'sq.id',
+            json_encode($subSqMany->getRaw()['whereClause'] ?? [], JSON_THROW_ON_ERROR)
+        );
+
+        $qbSqHasMany = QueryBuilder::create()->from('DocumentFolder', 'sq');
+        $whereSqHasMany = $itemConverter->convert(
+            $qbSqHasMany,
+            Item::fromRaw([
+                'type' => Type::IS_NOT_LINKED_WITH,
+                'attribute' => 'children',
+                'value' => ['child-1'],
+            ])
+        );
+        $subSqHasMany = $whereSqHasMany->getRaw()['NOT']['EXISTS'];
+        $this->assertInstanceOf(Select::class, $subSqHasMany);
+        $this->assertNotSame(
+            'sq',
+            $subSqHasMany->getFromAlias(),
+            'R19-F3: notLinkedWith HAS_MANY inner subquery alias must not collide with outer alias "sq".'
+        );
+        $this->assertSame(
+            'sq.id',
+            $subSqHasMany->getRaw()['whereClause'][$subSqHasMany->getFromAlias() . '.id:'] ?? null,
+            'R19-F3: notLinkedWith HAS_MANY must correlate innerAlias.id against outer sq.id.'
+        );
     }
 }

@@ -1822,5 +1822,151 @@ class SelectBuilderTest extends BaseTestCase
             iterator_to_array($em->getRDBRepository(Account::ENTITY_TYPE)->clone($allowedQuery)->find())
         );
         $this->assertSame([$accountInTeam->getId()], $allowedFoundIds);
+
+        // 4. R19-F1 HIGH: isUserFromTeams must enforce User record-level ACL (read=own & Mandatory filter).
+        $otherActiveUserCreated = $this->createUser('r19_other_active', [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+            ],
+        ]);
+        /** @var User $otherActiveUser */
+        $otherActiveUser = $em->getEntityById(User::ENTITY_TYPE, $otherActiveUserCreated->getId());
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($otherActiveUser, 'teams')->relate($team1);
+
+        $inactiveUserCreated = $this->createUser([
+            'userName' => 'r19_inactive_user',
+            'isActive' => false,
+        ]);
+        /** @var User $inactiveUser */
+        $inactiveUser = $em->getEntityById(User::ENTITY_TYPE, $inactiveUserCreated->getId());
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($inactiveUser, 'teams')->relate($team1);
+
+        $ownUserReaderCreated = $this->createUser('r19_own_user_reader', [
+            'data' => [
+                Account::ENTITY_TYPE => ['read' => Table::LEVEL_ALL],
+                User::ENTITY_TYPE => ['read' => Table::LEVEL_OWN],
+                'Team' => ['read' => Table::LEVEL_ALL],
+            ],
+        ]);
+        /** @var User $ownUserReader */
+        $ownUserReader = $em->getEntityById(User::ENTITY_TYPE, $ownUserReaderCreated->getId());
+        $em->getRDBRepository(User::ENTITY_TYPE)->getRelation($ownUserReader, 'teams')->relate($team1);
+
+        $accOwn = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'R19AccOwn',
+            'assignedUserId' => $ownUserReader->getId(),
+        ]);
+        $accOther = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'R19AccOther',
+            'assignedUserId' => $otherActiveUser->getId(),
+        ]);
+        $accInactive = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'R19AccInactive',
+            'assignedUserId' => $inactiveUser->getId(),
+        ]);
+        $candidateIds = [$accOwn->getId(), $accOther->getId(), $accInactive->getId()];
+
+        // User with User {read=own} must ONLY see accounts assigned to self, never other/inactive users in team1.
+        $ownUserQuery = $factory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->forUser($ownUserReader)
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => 'isUserFromTeams',
+                        'attribute' => 'assignedUser',
+                        'value' => [$team1->getId()],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => $candidateIds,
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $ownFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository(Account::ENTITY_TYPE)->clone($ownUserQuery)->find())
+        );
+        $this->assertSame(
+            [$accOwn->getId()],
+            $ownFoundIds,
+            'R19-F1 HIGH: User with User.read=own must not probe other users or inactive users via isUserFromTeams.'
+        );
+
+        // Non-admin user with User {read=all} must see active users in team1, but NOT inactive users (Mandatory filter).
+        $allActiveQuery = $factory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->forUser($allowedReader)
+            ->withWherePermissionCheck()
+            ->withWhere(WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => 'isUserFromTeams',
+                        'attribute' => 'assignedUser',
+                        'value' => [$team1->getId()],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => $candidateIds,
+                    ],
+                ],
+            ]))
+            ->build();
+
+        $allActiveFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository(Account::ENTITY_TYPE)->clone($allActiveQuery)->find())
+        );
+        sort($allActiveFoundIds);
+        $expectedActiveIds = [$accOwn->getId(), $accOther->getId()];
+        sort($expectedActiveIds);
+        $this->assertSame(
+            $expectedActiveIds,
+            $allActiveFoundIds,
+            'R19-F1 HIGH: Non-admin isUserFromTeams must enforce User Mandatory filter (excluding inactive users).'
+        );
+
+        // 5. R19-F3 HIGH: Outer query with fromAlias='sq' + notLinkedWith MUST still return unlinked rows (not 0 rows from sq.id=sq.id).
+        $em->getRDBRepository(Account::ENTITY_TYPE)->getRelation($accOwn, 'teams')->relate($team1);
+        $whereApplier = $this->getContainer()
+            ->getByClass(InjectableFactory::class)
+            ->create(\Espo\Core\Select\Applier\Factory::class)
+            ->createWhere(Account::ENTITY_TYPE, $this->getContainer()->getByClass(User::class));
+        $sqQb = \Espo\ORM\Query\SelectBuilder::create()->from(Account::ENTITY_TYPE, 'sq');
+        $whereApplier->apply(
+            $sqQb,
+            WhereItem::fromRaw([
+                'type' => Type::AND,
+                'value' => [
+                    [
+                        'type' => Type::IS_NOT_LINKED_WITH,
+                        'attribute' => 'teams',
+                        'value' => [$team1->getId()],
+                    ],
+                    [
+                        'type' => Type::IN,
+                        'attribute' => 'id',
+                        'value' => [$accOwn->getId(), $accOther->getId()],
+                    ],
+                ],
+            ]),
+            \Espo\Core\Select\Where\Params::fromAssoc([])
+        );
+        $sqFoundIds = array_map(
+            static fn ($e): string => $e->getId(),
+            iterator_to_array($em->getRDBRepository(Account::ENTITY_TYPE)->clone($sqQb->build())->find())
+        );
+        $this->assertSame(
+            [$accOther->getId()],
+            $sqFoundIds,
+            'R19-F3 HIGH: notLinkedWith on outer fromAlias="sq" must return unlinked rows instead of 0 rows.'
+        );
     }
 }
