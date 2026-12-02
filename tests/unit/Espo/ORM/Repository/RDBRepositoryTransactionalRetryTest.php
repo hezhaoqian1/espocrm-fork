@@ -3134,7 +3134,7 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
         $relationsMap->set($accSave, $accRel);
 
         $repoSave = new RDBRepository('Account', $emSave, $entityFactory, null, $relationsMap);
-        $repoSave->save($accSave);
+        $repoSave->save($accSave, [\Espo\ORM\Repository\Option\SaveOption::KEEP_RELATIONS => true]);
 
         $this->assertSame(
             'prof-prev',
@@ -3149,6 +3149,10 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
         $this->assertFalse(
             $accSave->has('profileName'),
             'R19-F2: Failed saveSetRelationHasOne() must clear ghost profileName.'
+        );
+        $this->assertFalse(
+            $accRel->isSet('profile'),
+            'R21-F4: Failed saveSetRelationHasOne() must reset staged relation in RDBRelations.'
         );
 
         // Part D (R1 blocker #1): Nested HAS_ONE relate() where inner savepoint rollback throws PDOException

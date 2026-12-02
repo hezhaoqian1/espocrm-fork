@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Select\Where\ItemConverters;
 
+use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\Di\InjectableFactorySetter;
 use Espo\Core\Exceptions\BadRequest;
@@ -107,17 +108,32 @@ class IsUserFromTeams implements ItemConverter, InjectableFactoryAware
                 ->where(['teamId' => $value])
                 ->build();
 
-            $selectBuilderFactory = $this->selectBuilderFactory;
+            if ($this->user !== null && !$this->user->isSystem()) {
+                if (!$this->user->isFetched() || !$this->user->hasId()) {
+                    return Condition::in(
+                        Expression::column($defs->getKey()),
+                        []
+                    );
+                }
 
-            if ($selectBuilderFactory === null && $this->injectableFactory instanceof InjectableFactory) {
-                $selectBuilderFactory = $this->injectableFactory->create(SelectBuilderFactory::class);
-            }
+                $selectBuilderFactory = $this->selectBuilderFactory;
 
-            if (
-                $this->user !== null &&
-                !$this->user->isSystem() &&
-                $selectBuilderFactory !== null
-            ) {
+                if ($selectBuilderFactory === null && $this->injectableFactory instanceof InjectableFactory) {
+                    $selectBuilderFactory = $this->injectableFactory->createWithBinding(
+                        SelectBuilderFactory::class,
+                        BindingContainerBuilder::create()
+                            ->bindInstance(User::class, $this->user)
+                            ->build()
+                    );
+                }
+
+                if ($selectBuilderFactory === null) {
+                    return Condition::in(
+                        Expression::column($defs->getKey()),
+                        []
+                    );
+                }
+
                 $allowedUserQuery = $selectBuilderFactory
                     ->create()
                     ->from(User::ENTITY_TYPE)
@@ -127,7 +143,7 @@ class IsUserFromTeams implements ItemConverter, InjectableFactoryAware
 
                 $userIdSubQuery = SelectBuilder::create()
                     ->clone($allowedUserQuery)
-                    ->select(Attribute::ID)
+                    ->select([Attribute::ID])
                     ->order([])
                     ->limit(null, null)
                     ->where([Attribute::ID . '=s' => $teamUserSubQuery])

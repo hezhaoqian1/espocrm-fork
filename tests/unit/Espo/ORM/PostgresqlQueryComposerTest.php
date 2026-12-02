@@ -701,4 +701,153 @@ class PostgresqlQueryComposerTest extends TestCase
         );
         $this->assertStringContainsString("TO_CHAR(DATE '2025-12-29', 'IYYY')", $literalWeekSql);
     }
+
+    public function testR21F1DeleteAndUpdateWithExplicitDeletedWhereDoNotInjectDeletedFalse(): void
+    {
+        // 1. DeleteBuilder with Cond::equal(column('deleted'), true) + LIMIT must not inject contradictory deleted = false.
+        $delCond = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(Condition::equal(Expression::column('deleted'), true))
+            ->limit(100)
+            ->build();
+        $delCondSql = $this->queryComposer->composeDelete($delCond);
+        $this->assertStringNotContainsString('"a"."deleted" = false', $delCondSql);
+        $this->assertStringContainsString('"a"."deleted" = true', $delCondSql);
+
+        // 2. DeleteBuilder with aliased ['a.deleted' => true] + LIMIT must not inject contradictory deleted = false.
+        $delAliased = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(['a.deleted' => true])
+            ->limit(100)
+            ->build();
+        $delAliasedSql = $this->queryComposer->composeDelete($delAliased);
+        $this->assertStringNotContainsString('"a"."deleted" = false', $delAliasedSql);
+        $this->assertStringContainsString('"a"."deleted" = true', $delAliasedSql);
+
+        // 3. Nested OR referencing deleted must not inject contradictory deleted = false.
+        $delOr = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(Condition::or(
+                Condition::equal(Expression::column('a.deleted'), true),
+                Condition::equal(Expression::column('a.name'), 'old'),
+            ))
+            ->limit(50)
+            ->build();
+        $delOrSql = $this->queryComposer->composeDelete($delOr);
+        $this->assertStringNotContainsString('"a"."deleted" = false', $delOrSql);
+
+        // 4. UpdateBuilder with Cond::equal(column('deleted'), true) + LIMIT must not inject contradictory deleted = false.
+        $updCond = UpdateBuilder::create()
+            ->in('Comment')
+            ->set(['name' => 'purged'])
+            ->where(Condition::equal(Expression::column('deleted'), true))
+            ->limit(100)
+            ->build();
+        $updCondSql = $this->queryComposer->composeUpdate($updCond);
+        $this->assertStringNotContainsString('"comment"."deleted" = false', $updCondSql);
+        $this->assertStringContainsString('"comment"."deleted" = true', $updCondSql);
+
+        // 5. Joined table's post.deleted does NOT suppress comment.deleted = false (preserves upstream testDelete2 semantics).
+        $delJoinForeign = DeleteBuilder::create()
+            ->from('Comment')
+            ->join('post')
+            ->where(['post.deleted' => true])
+            ->limit(10)
+            ->build();
+        $delJoinForeignSql = $this->queryComposer->composeDelete($delJoinForeign);
+        $this->assertStringContainsString('"comment"."deleted" = false', $delJoinForeignSql);
+
+        // 6. R1 Blocker #1: String literals containing 'deleted' must NOT suppress outer deleted = false.
+        $delLiteral = DeleteBuilder::create()
+            ->from('Comment')
+            ->where(Condition::equal(Expression::column('name'), 'deleted'))
+            ->limit(10)
+            ->build();
+        $this->assertStringContainsString('"comment"."deleted" = false', $this->queryComposer->composeDelete($delLiteral));
+
+        $delExprLiteral = DeleteBuilder::create()
+            ->from('Comment')
+            ->where(["EQUAL:(name, 'deleted'):" => null])
+            ->limit(10)
+            ->build();
+        $this->assertStringContainsString('"comment"."deleted" = false', $this->queryComposer->composeDelete($delExprLiteral));
+
+        // 7. R1 Blocker #2: Raw array subqueries (EXISTS, =s) referencing foreign deleted must NOT suppress outer deleted = false.
+        $delExistsForeign = DeleteBuilder::create()
+            ->from('Comment')
+            ->where([
+                'EXISTS' => [
+                    'from' => 'Post',
+                    'whereClause' => ['deleted' => true],
+                ],
+            ])
+            ->limit(10)
+            ->build();
+        $this->assertStringContainsString('"comment"."deleted" = false', $this->queryComposer->composeDelete($delExistsForeign));
+
+        $delInSubForeign = DeleteBuilder::create()
+            ->from('Comment')
+            ->where([
+                'postId=s' => [
+                    'from' => 'Post',
+                    'select' => ['id'],
+                    'whereClause' => ['deleted' => true],
+                ],
+            ])
+            ->limit(10)
+            ->build();
+        $this->assertStringContainsString('"comment"."deleted" = false', $this->queryComposer->composeDelete($delInSubForeign));
+
+        // 8. R1 Blocker #3: Expression column, Cond::not, RHS deleted, positional string, and paren-less NOT:deleted.
+        $delExprCol = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(['deleted:' => null])
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delExprCol));
+
+        $delNotExpr = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(Condition::not(Expression::column('deleted')))
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delNotExpr));
+
+        $delExprVal = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(Condition::equal(Expression::column('deleted'), Expression::value(true)))
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delExprVal));
+
+        $delRhs = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(Condition::equal(Expression::value(true), Expression::column('deleted')))
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delRhs));
+
+        $delParenLess = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(['NOT:deleted:' => null])
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delParenLess));
+
+        // 9. R1 Blocker #4: Multi-word entity snake_case table alias (toDb) & aliased self-join isolation.
+        $delMultiWord = DeleteBuilder::create()
+            ->from('PostTag')
+            ->where(['post_tag.deleted' => true])
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"post_tag"."deleted" = false', $this->queryComposer->composeDelete($delMultiWord));
+
+        $delSelfJoin = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->join('Comment', 'comment')
+            ->where(['comment.deleted' => true])
+            ->limit(10)
+            ->build();
+        $this->assertStringContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delSelfJoin));
+    }
 }

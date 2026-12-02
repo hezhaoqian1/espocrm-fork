@@ -954,6 +954,7 @@ class RDBRepository implements Repository
             $entity->set($idAttribute, $previous?->getId());
             $entity->setFetched($idAttribute, $previous?->getId());
             $entity->clear($name . 'Name');
+            $this->relationsMap?->get($entity)?->reset($name);
 
             return;
         }

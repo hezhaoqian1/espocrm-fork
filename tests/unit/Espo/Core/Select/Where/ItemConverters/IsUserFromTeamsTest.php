@@ -29,6 +29,7 @@
 
 namespace tests\unit\Espo\Core\Select\Where\ItemConverters;
 
+use Espo\Core\Binding\BindingContainer;
 use Espo\Core\Di\InjectableFactoryAware;
 use Espo\Core\InjectableFactory;
 use Espo\Core\Select\SelectBuilder as CoreSelectBuilder;
@@ -70,9 +71,12 @@ class IsUserFromTeamsTest extends TestCase
 
         $user = $this->createMock(User::class);
         $user->method('isSystem')->willReturn(false);
+        $user->method('isFetched')->willReturn(true);
+        $user->method('hasId')->willReturn(true);
 
         $aclFilteredUserQuery = SelectBuilder::create()
             ->from(User::ENTITY_TYPE)
+            ->select(['id', 'type'])
             ->where(['id' => 'self-user-id', 'isActive' => true, 'type!=' => User::TYPE_SYSTEM])
             ->build();
 
@@ -87,8 +91,14 @@ class IsUserFromTeamsTest extends TestCase
 
         $injectableFactory = $this->createMock(InjectableFactory::class);
         $injectableFactory->expects($this->once())
-            ->method('create')
-            ->with(SelectBuilderFactory::class)
+            ->method('createWithBinding')
+            ->with(
+                SelectBuilderFactory::class,
+                $this->callback(function (BindingContainer $container) use ($user): bool {
+                    return $container->hasByInterface(User::class) &&
+                        $container->getByInterface(User::class)->getValue() === $user;
+                })
+            )
             ->willReturn($selectBuilderFactory);
 
         $converter = new IsUserFromTeams('Account', $ormDefs, $user);
@@ -176,5 +186,47 @@ class IsUserFromTeamsTest extends TestCase
         $systemSub = $systemClause->getRaw()['assignedUserId=s'] ?? null;
         $this->assertInstanceOf(Select::class, $systemSub);
         $this->assertSame(Team::RELATIONSHIP_TEAM_USER, $systemSub->getFrom());
+    }
+
+    public function testR21F3UnfetchedUserFailsClosedWithEmptyInCondition(): void
+    {
+        $ormDefs = $this->createOrmDefs();
+
+        $unfetchedUser = $this->createMock(User::class);
+        $unfetchedUser->method('isSystem')->willReturn(false);
+        $unfetchedUser->method('isFetched')->willReturn(false);
+        $unfetchedUser->method('hasId')->willReturn(false);
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->expects($this->never())->method('create');
+
+        $converter = new IsUserFromTeams('Account', $ormDefs, $unfetchedUser, $selectBuilderFactory);
+        $clause = $converter->convert(
+            SelectBuilder::create()->from('Account'),
+            Item::fromRaw([
+                'type' => 'isUserFromTeams',
+                'attribute' => 'assignedUser',
+                'value' => ['team-1'],
+            ])
+        );
+
+        $this->assertSame(['assignedUserId=' => []], $clause->getRaw());
+
+        // Non-system fetched user with neither SelectBuilderFactory nor InjectableFactory must fail closed (never raw team_user).
+        $fetchedUser = $this->createMock(User::class);
+        $fetchedUser->method('isSystem')->willReturn(false);
+        $fetchedUser->method('isFetched')->willReturn(true);
+        $fetchedUser->method('hasId')->willReturn(true);
+
+        $noFactoryConverter = new IsUserFromTeams('Account', $ormDefs, $fetchedUser);
+        $noFactoryClause = $noFactoryConverter->convert(
+            SelectBuilder::create()->from('Account'),
+            Item::fromRaw([
+                'type' => 'isUserFromTeams',
+                'attribute' => 'assignedUser',
+                'value' => ['team-1'],
+            ])
+        );
+        $this->assertSame(['assignedUserId=' => []], $noFactoryClause->getRaw());
     }
 }

@@ -36,7 +36,9 @@ use Espo\ORM\Query\DeleteBuilder;
 use Espo\ORM\Query\Insert as InsertQuery;
 use Espo\ORM\Query\LockTable as LockTableQuery;
 use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Lock\LockWait;
+use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\Update as UpdateQuery;
 use Espo\ORM\Query\UpdateBuilder;
@@ -401,6 +403,10 @@ class PostgresqlQueryComposer extends BaseQueryComposer
 
             if ($query->getWhere()) {
                 $subQueryBuilder->where($query->getWhere());
+
+                if ($this->whereReferencesDeleted($query->getWhere(), $query->getFromAlias(), $query->getFrom())) {
+                    $subQueryBuilder->withDeleted();
+                }
             }
 
             if ($query->getLimit() !== null) {
@@ -446,6 +452,10 @@ class PostgresqlQueryComposer extends BaseQueryComposer
 
             if ($query->getWhere()) {
                 $subQueryBuilder->where($query->getWhere());
+
+                if ($this->whereReferencesDeleted($query->getWhere(), null, $query->getIn())) {
+                    $subQueryBuilder->withDeleted();
+                }
             }
 
             if ($query->getLimit() !== null) {
@@ -466,6 +476,79 @@ class PostgresqlQueryComposer extends BaseQueryComposer
         }
 
         return parent::composeUpdate($query);
+    }
+
+    private function whereReferencesDeleted(WhereClause $where, ?string $fromAlias, string $entityType): bool
+    {
+        $targetAlias = ($fromAlias !== null && $fromAlias !== '')
+            ? $this->sanitize($fromAlias)
+            : $this->toDb($entityType);
+
+        return $this->rawWhereReferencesDeleted($where->getRaw(), $targetAlias);
+    }
+
+    /**
+     * @param array<int|string, mixed> $clause
+     */
+    private function rawWhereReferencesDeleted(array $clause, string $targetAlias): bool
+    {
+        foreach ($clause as $key => $value) {
+            if (is_int($key)) {
+                if (is_string($value) && $this->expressionReferencesDeleted($value, $targetAlias)) {
+                    return true;
+                }
+
+                if (is_array($value) && $this->rawWhereReferencesDeleted($value, $targetAlias)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'AND' || $key === 'OR' || $key === 'NOT') {
+                if (is_array($value) && $this->rawWhereReferencesDeleted($value, $targetAlias)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'EXISTS') {
+                continue;
+            }
+
+            $isNotValue = str_ends_with($key, ':');
+            $rawKey = $isNotValue ? substr($key, 0, -1) : $key;
+
+            [$lhs] = Util::splitWhereKey($rawKey);
+
+            if ($this->expressionReferencesDeleted($lhs, $targetAlias)) {
+                return true;
+            }
+
+            if ($isNotValue && is_string($value) && $this->expressionReferencesDeleted($value, $targetAlias)) {
+                return true;
+            }
+
+            if ($value instanceof Expression && $this->expressionReferencesDeleted($value->getValue(), $targetAlias)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function expressionReferencesDeleted(string $expression, string $targetAlias): bool
+    {
+        $qualifiedTarget = $targetAlias . '.' . Attribute::DELETED;
+
+        foreach (Util::getAllAttributesFromComplexExpression($expression) as $attribute) {
+            if ($attribute === Attribute::DELETED || $attribute === $qualifiedTarget) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function composeInsert(InsertQuery $query): string
