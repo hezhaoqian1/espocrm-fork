@@ -210,11 +210,11 @@ class RDBRepository implements Repository
 
             $dbWriteCompleted = true;
 
-            $this->saveSetRelations($entity);
-
             if ($entity instanceof BaseEntity) {
                 $entity->setAsSaved();
             }
+
+            $this->saveSetRelations($entity);
 
             if (
                 empty($options['skipAfterSave']) &&
@@ -951,6 +951,10 @@ class RDBRepository implements Repository
         $this->registerEntityRollbackSnapshot($related);
 
         if (!$this->getRelation($entity, $name)->relateWithResult($related)) {
+            $entity->set($idAttribute, $previous?->getId());
+            $entity->setFetched($idAttribute, $previous?->getId());
+            $entity->clear($name . 'Name');
+
             return;
         }
 

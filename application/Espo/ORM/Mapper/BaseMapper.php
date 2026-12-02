@@ -53,6 +53,7 @@ use Espo\ORM\Type\AttributeType;
 use PDO;
 use LogicException;
 use RuntimeException;
+use Throwable;
 use WeakReference;
 
 /**
@@ -922,6 +923,87 @@ class BaseMapper implements RDBMapper
 
             case Entity::HAS_ONE:
                 $foreignKey = $keySet['foreignKey'];
+
+                if ($this->transactionManager !== null) {
+                    $where1 = [
+                        $foreignKey => $entity->getId(),
+                        self::ATTR_ID . '!=' => $id,
+                    ];
+                    $where2 = [self::ATTR_ID => $id];
+
+                    if (self::hasDeletedAttribute($relEntity)) {
+                        $where1[self::ATTR_DELETED] = false;
+                        $where2[self::ATTR_DELETED] = false;
+                    }
+
+                    $query1 = UpdateBuilder::create()
+                        ->in($relEntity->getEntityType())
+                        ->where($where1)
+                        ->set([$foreignKey => null])
+                        ->build();
+
+                    $query2 = UpdateBuilder::create()
+                        ->in($relEntity->getEntityType())
+                        ->where($where2)
+                        ->set([$foreignKey => $entity->getId()])
+                        ->build();
+
+                    $selectTarget = SelectBuilder::create()
+                        ->from($relEntity->getEntityType())
+                        ->select([self::ATTR_ID, $foreignKey])
+                        ->where([self::ATTR_ID => $id])
+                        ->forUpdate()
+                        ->build();
+
+                    $startLevel = $this->transactionManager->getLevel();
+                    $this->transactionManager->start();
+
+                    try {
+                        $targetSth = $this->queryExecutor->execute($selectTarget);
+                        $targetRow = $targetSth->fetch(PDO::FETCH_ASSOC);
+
+                        if (!is_array($targetRow)) {
+                            $this->transactionManager->rollback();
+
+                            return false;
+                        }
+
+                        $currentForeignKey = $targetRow[$foreignKey] ?? null;
+
+                        if (
+                            (is_string($currentForeignKey) || is_int($currentForeignKey)) &&
+                            (string) $currentForeignKey === $entity->getId()
+                        ) {
+                            $this->queryExecutor->execute($query1);
+                            $this->transactionManager->commit();
+
+                            return true;
+                        }
+
+                        $this->queryExecutor->execute($query1);
+                        $sth = $this->queryExecutor->execute($query2);
+
+                        if ($sth->rowCount() === 0) {
+                            $this->transactionManager->rollback();
+
+                            return false;
+                        }
+
+                        $this->transactionManager->commit();
+
+                        return true;
+                    } catch (Throwable $e) {
+                        while ($this->transactionManager->getLevel() > $startLevel) {
+                            try {
+                                $this->transactionManager->rollback();
+                            } catch (Throwable) {
+                                break;
+                            }
+                        }
+
+                        throw $e;
+                    }
+                }
 
                 $selectForCount = SelectBuilder::create()
                     ->from($relEntity->getEntityType())
