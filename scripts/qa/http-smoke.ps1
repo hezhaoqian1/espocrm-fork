@@ -879,6 +879,8 @@ try {
         $smokeDirCreated = $true
         Invoke-QaRobocopy -SourceDir $packageDir -DestinationDir $smokeDir -Mirror
 
+        $installTmpDir = Join-Path $runLogDir 'install-tmp'
+        New-Item -ItemType Directory -Path $installTmpDir -Force | Out-Null
         $installCall = Invoke-QaInstallerWithEnvCleanup `
             -PhpBin $toolchain.PhpBin `
             -InstallScript $installScript `
@@ -893,7 +895,8 @@ try {
                 '--timezone=UTC'
             ) `
             -DbPassword $DbPassword `
-            -AdminPassword $AdminPassword
+            -AdminPassword $AdminPassword `
+            -TempDir $installTmpDir
         $installRaw = @($installCall.Output)
         $installExit = [int]$installCall.ExitCode
 
@@ -945,14 +948,27 @@ try {
         $phpSrvTmpDir = Join-Path $runLogDir 'php-srv-tmp'
         New-Item -ItemType Directory -Path $phpSrvTmpDir -Force | Out-Null
         $phpServerArgs = @(Get-QaPhpServerArgs -HttpPort $HttpPort -PublicDir $publicDir -RouterPhp $routerPhp -TempDir $phpSrvTmpDir)
-        $phpServerProc = Start-Process `
-            -FilePath $toolchain.PhpBin `
-            -ArgumentList (Format-QaProcessArgumentList -Arguments $phpServerArgs) `
-            -WorkingDirectory $smokeDir `
-            -PassThru `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput $srvStdout `
-            -RedirectStandardError $srvStderr
+        $savedSrvTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+        $savedSrvTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+        $savedSrvTmpDir = [Environment]::GetEnvironmentVariable('TMPDIR', 'Process')
+        try {
+            $env:TEMP = $phpSrvTmpDir
+            $env:TMP = $phpSrvTmpDir
+            $env:TMPDIR = $phpSrvTmpDir
+            $phpServerProc = Start-Process `
+                -FilePath $toolchain.PhpBin `
+                -ArgumentList (Format-QaProcessArgumentList -Arguments $phpServerArgs) `
+                -WorkingDirectory $smokeDir `
+                -PassThru `
+                -WindowStyle Hidden `
+                -RedirectStandardOutput $srvStdout `
+                -RedirectStandardError $srvStderr
+        }
+        finally {
+            if ($null -eq $savedSrvTemp) { Remove-Item Env:TEMP -ErrorAction SilentlyContinue } else { $env:TEMP = $savedSrvTemp }
+            if ($null -eq $savedSrvTmp) { Remove-Item Env:TMP -ErrorAction SilentlyContinue } else { $env:TMP = $savedSrvTmp }
+            if ($null -eq $savedSrvTmpDir) { Remove-Item Env:TMPDIR -ErrorAction SilentlyContinue } else { $env:TMPDIR = $savedSrvTmpDir }
+        }
 
         $readyDeadline = [DateTime]::UtcNow.AddSeconds(15)
         $serverReady = $false

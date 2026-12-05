@@ -38,7 +38,9 @@ use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\Currency as CurrencyValueObject;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Record\UpdateParams;
 use Espo\Core\Select\Applier\Factory as SelectApplierFactory;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
@@ -1373,7 +1375,62 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
 
         /** @var MoveService $teamAMoveService */
         $teamAMoveService = $this->getInjectableFactory()->create(MoveService::class);
-        $this->assertForbiddenThrown(static fn () => $teamAMoveService->move($rootA, new MoveParams(MoveParams::TYPE_INTO, $rootB->getId())));
+        $teamAMoveEx = null;
+        try {
+            $teamAMoveService->move($rootA, new MoveParams(MoveParams::TYPE_INTO, $rootB->getId()));
+        } catch (Forbidden $e) {
+            $teamAMoveEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $teamAMoveEx, 'Cross-team TYPE_INTO move into Team B folder must throw Forbidden.');
+        $this->assertSame(403, $teamAMoveEx->getCode());
+        $this->assertContains(
+            $teamAMoveEx->getMessage(),
+            ['No edit access to target category.', 'No read access to reference category.'],
+            'Cross-team MoveService Forbidden message must match 10.1.4 or hardened reference ACL guard.'
+        );
+
+        // Verify DB invariance after denied move: rootA remains root with zero closure link under rootB.
+        $this->authenticate();
+        $reloadedRootA = $em->getRDBRepositoryByClass(DocumentFolder::class)->getById($rootA->getId());
+        $this->assertNotNull($reloadedRootA);
+        $this->assertNull($reloadedRootA->get('parentId'), 'Denied MoveService call must leave rootA.parentId unchanged.');
+        $stmtPath->execute([':asc' => $rootB->getId(), ':desc' => $rootA->getId()]);
+        $this->assertSame(0, (int) $stmtPath->fetchColumn(), 'Denied MoveService call must not insert rootB -> rootA closure row.');
+
+        // 8. RecordTree delete guards (has-child / non-empty) and update self-parent Forbidden.
+        $adminFolderService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(DocumentFolder::class);
+        $this->assertInstanceOf(RecordTree::class, $adminFolderService);
+        $adminKbService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(KnowledgeBaseCategory::class);
+        $this->assertInstanceOf(RecordTree::class, $adminKbService);
+
+        $delChildEx = null;
+        try {
+            $adminFolderService->delete($rootA->getId(), DeleteParams::create());
+        } catch (Forbidden $e) {
+            $delChildEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $delChildEx, 'Deleting folder with child category must throw Forbidden.');
+        $this->assertSame(403, $delChildEx->getCode());
+        $this->assertSame('cannotRemoveCategoryWithChildCategory', $delChildEx->getMessage());
+
+        $delNonEmptyEx = null;
+        try {
+            $adminKbService->delete($kb1->getId(), DeleteParams::create());
+        } catch (Forbidden $e) {
+            $delNonEmptyEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $delNonEmptyEx, 'Deleting non-empty category must throw Forbidden.');
+        $this->assertSame(403, $delNonEmptyEx->getCode());
+        $this->assertSame('cannotRemoveNotEmptyCategory', $delNonEmptyEx->getMessage());
+
+        $selfParentEx = null;
+        try {
+            $adminFolderService->update($rootA->getId(), (object) ['parentId' => $rootA->getId()], UpdateParams::create());
+        } catch (Forbidden $e) {
+            $selfParentEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $selfParentEx, 'Self-parenting via RecordTree::update() must throw Forbidden.');
+        $this->assertSame(403, $selfParentEx->getCode());
     }
 
     /**
@@ -1491,6 +1548,89 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $expectedAny,
             $runFilter(['type' => WhereType::ARRAY_IS_NOT_EMPTY, 'attribute' => 'bodyContains'])
         );
+
+        // Multi-byte UTF-8 truncation boundary (105 CJK chars -> 100 valid UTF-8 chars, never mid-codepoint).
+        $utf8Long = str_repeat('中', 105);
+        $fUtf8 = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            Field::NAME => 'QA ArrayValue UTF8 Trunc',
+            'bodyContains' => [$utf8Long],
+        ]);
+        $utf8Rows = $fetchArrayValues($pdo, $fUtf8->getId());
+        $this->assertCount(1, $utf8Rows);
+        $this->assertSame(100, mb_strlen($utf8Rows[0], 'UTF-8'), 'Multi-byte UTF-8 item must truncate to 100 characters.');
+        $this->assertTrue(mb_check_encoding($utf8Rows[0], 'UTF-8'), 'Truncated UTF-8 array_value must remain valid UTF-8.');
+
+        // Clearing populated array field to [] must remove all active array_value rows.
+        $f1->set('bodyContains', []);
+        $em->saveEntity($f1);
+        $this->assertSame([], $fetchArrayValues($pdo, $f1Id), 'Clearing bodyContains to [] must leave 0 active array_value rows.');
+
+        // Non-admin field-level read=no ACL via withWherePermissionCheck() on an acl:true array field (Team.positionList):
+        // positive control succeeds when readable; read=no throws Forbidden (403).
+        $aclTeam = $em->createEntity(Team::ENTITY_TYPE, [
+            Field::NAME => 'QA ArrayValue ACL Team',
+            'positionList' => ['QaArrPosLead'],
+        ]);
+        $avReadUserCreated = $this->createUser('qa-av-read-pos', [
+            Role::FIELD_DATA => [
+                Team::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+        ]);
+        $avReadUser = $em->getRDBRepositoryByClass(User::class)->getById($avReadUserCreated->getId());
+        $this->assertNotNull($avReadUser);
+        $allowedTeamQuery = $selectBuilderFactory->create()
+            ->from(Team::ENTITY_TYPE)
+            ->forUser($avReadUser)
+            ->withWherePermissionCheck()
+            ->withSearchParams(
+                SearchParams::create()->withWhere(
+                    WhereItem::fromRaw([
+                        'type' => WhereType::ARRAY_ANY_OF,
+                        'attribute' => 'positionList',
+                        'value' => ['QaArrPosLead'],
+                    ])
+                )
+            )
+            ->build();
+        $allowedTeamIds = [];
+        foreach ($em->getRDBRepositoryByClass(Team::class)->clone($allowedTeamQuery)->find() as $tRow) {
+            $allowedTeamIds[] = $tRow->getId();
+        }
+        $this->assertContains($aclTeam->getId(), $allowedTeamIds, 'Positive control: readable Team.positionList ARRAY_ANY_OF must match.');
+
+        $avNoReadUserCreated = $this->createUser('qa-av-no-read-pos', [
+            Role::FIELD_DATA => [
+                Team::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                Team::ENTITY_TYPE => [
+                    'positionList' => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+            ],
+        ]);
+        $avNoReadUser = $em->getRDBRepositoryByClass(User::class)->getById($avNoReadUserCreated->getId());
+        $this->assertNotNull($avNoReadUser);
+        $aclWhereEx = null;
+        try {
+            $selectBuilderFactory->create()
+                ->from(Team::ENTITY_TYPE)
+                ->forUser($avNoReadUser)
+                ->withWherePermissionCheck()
+                ->withSearchParams(
+                    SearchParams::create()->withWhere(
+                        WhereItem::fromRaw([
+                            'type' => WhereType::ARRAY_ANY_OF,
+                            'attribute' => 'positionList',
+                            'value' => ['QaArrPosLead'],
+                        ])
+                    )
+                )
+                ->build();
+        } catch (Forbidden $e) {
+            $aclWhereEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $aclWhereEx, 'Array filter on read=no Team.positionList withWherePermissionCheck() must throw Forbidden.');
+        $this->assertSame(403, $aclWhereEx->getCode());
     }
 
     /**
@@ -1561,6 +1701,15 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 ],
             ]);
             $createdIds['user'][] = $statusHiddenUser->getId();
+
+            $noAccessUser = $this->createUser('qa-gs-no-access', [
+                Role::FIELD_DATA => [
+                    Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_NO],
+                    CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_NO],
+                    Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+            ]);
+            $createdIds['user'][] = $noAccessUser->getId();
 
             $ownAcc = $em->createEntity(Account::ENTITY_TYPE, [
                 Field::NAME => $token . ' OwnAcc',
@@ -1679,6 +1828,38 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 $hiddenIds,
                 'status-hidden user must receive both matching Case IDs with Case.status redacted.'
             );
+
+            // 5. Boundary cases: all-scopes-denied user, non-matching query, and offset/maxSize pagination.
+            $this->authenticate('qa-gs-no-access');
+            /** @var GlobalSearchService $noAccessGs */
+            $noAccessGs = $this->getInjectableFactory()->create(GlobalSearchService::class);
+            $this->assertCount(
+                0,
+                $noAccessGs->find($token, 0, 20)->getCollection(),
+                'User with read=no across all GlobalSearch scopes must receive 0 rows without error.'
+            );
+
+            $this->authenticate();
+            /** @var GlobalSearchService $adminPageGs */
+            $adminPageGs = $this->getInjectableFactory()->create(GlobalSearchService::class);
+            $this->assertCount(
+                0,
+                $adminPageGs->find('QaGsNoSuchToken999999', 0, 20)->getCollection(),
+                'Non-matching GlobalSearch query must return 0 rows.'
+            );
+            $page1 = $adminPageGs->find($token, 0, 2)->getCollection();
+            $page2 = $adminPageGs->find($token, 2, 2)->getCollection();
+            $this->assertCount(2, $page1);
+            $this->assertCount(2, $page2);
+            $p1Ids = [];
+            foreach ($page1 as $e) {
+                $p1Ids[] = $e->getId();
+            }
+            $p2Ids = [];
+            foreach ($page2 as $e) {
+                $p2Ids[] = $e->getId();
+            }
+            $this->assertSame([], array_values(array_intersect($p1Ids, $p2Ids)), 'Paginated GlobalSearch slices must be disjoint.');
         } finally {
             $this->authenticate();
             $this->setConfigParams(['globalSearchEntityList' => $origEntityList]);

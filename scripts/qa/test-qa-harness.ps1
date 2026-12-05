@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -12870,10 +12870,12 @@ $rt = $ormMethods['testRecordTreeHierarchyDepthCurrentIdOnlyNotEmptyMoveServiceA
 $q2304StaleClose = false;
 $q2304ExMsgs = false;
 if ($rt !== null) {
-    $q2304StaleClose = (bool) preg_match('/assertSame\(\s*0\b[\s\S]{0,220}rootA/', $rt['raw'])
-        && (bool) preg_match('/assertSame\(\s*0\b[\s\S]{0,220}midA/', $rt['raw'])
-        && (bool) preg_match('/getTreeItemPath\(\s*\$leafA->getId\(\)\s*\)/', $rt['raw'])
-        && str_contains($rt['code'], '->getTreeItemPath(');
+    $movePos = strpos($rt['code'], '$moveService->move($leafA,');
+    $postMoveCode = $movePos !== false ? substr($rt['code'], $movePos) : '';
+    $q2304StaleClose = ($postMoveCode !== '')
+        && (bool) preg_match('/\$rootA->getId\(\)[^;]{0,160};\s*\$this->assertSame\(\s*0\b/', $postMoveCode)
+        && (bool) preg_match('/\$midA->getId\(\)[^;]{0,160};\s*\$this->assertSame\(\s*0\b/', $postMoveCode)
+        && (bool) preg_match('/\[\s*\$rootB->getId\(\)\s*,\s*\$leafA->getId\(\)\s*\][\s\S]{0,120}->getTreeItemPath\(\s*\$leafA->getId\(\)\s*\)/', $postMoveCode);
     $q2304ExMsgs = str_contains($rt['raw'], "'Order not supported.'")
         && str_contains($rt['raw'], "'Cannot move. Circle reference.'")
         && str_contains($rt['raw'], "'No reference record found.'")
@@ -13009,7 +13011,10 @@ $sweepFn = $extractFnCode($vlbSrc, 'reproSweepNewEntities');
 $posEqi = strpos($domFn, 'EmailQueueItem::ENTITY_TYPE');
 $posMe = strpos($domFn, 'MassEmail::ENTITY_TYPE');
 $domOk = ($posEqi !== false) && ($posMe !== false) && ($posEqi < $posMe);
-$physOk = ($sweepFn !== '') && str_contains($sweepFn, '$entityType === EmailQueueItem::ENTITY_TYPE');
+$physOk = ($sweepFn !== '') && (bool) preg_match(
+    '/if\s*\([^)]*\$entityType\s*===\s*EmailQueueItem::ENTITY_TYPE[^)]*\)\s*\{\s*\$deleteByAttr\(\$entityType\s*,\s*\'\'\s*,\s*\$newIds\);/',
+    $sweepFn
+);
 
 echo json_encode(['dom' => $domOk, 'phys' => $physOk]);
 '@, [System.Text.UTF8Encoding]::new($false))
@@ -13049,6 +13054,243 @@ echo json_encode(['dom' => $domOk, 'phys' => $physOk]);
 }
 catch {
     Add-HarnessTestResult -Id 'T62-AUDIT-2401' -Name 'AUDIT-2401 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T63: AUDIT-2501 Q25-01..Q25-05 (zero Safety Fallback on all AutoDetectedBugIds app files, strict T61/T62 code checks, Wave-D RecordTree/ArrayValue/GlobalSearch negative+boundary checks, Invoke-QaInstallerWithEnvCleanup & php -S temp/session isolation, Merge overlapping M:M + deleted-target NotFound)
+# ---------------------------------------------------------------------------
+try {
+    $t63Dir = Join-Path $tmpRoot ("t63-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t63Dir -Force | Out-Null
+    try {
+        $stripPsComments63 = {
+            param([string]$Code)
+            $toks63 = $null; $errs63 = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput($Code, [ref]$toks63, [ref]$errs63)
+            $sb63 = [System.Text.StringBuilder]::new()
+            foreach ($tk in $toks63) {
+                if ($tk.Kind -ne [System.Management.Automation.Language.TokenKind]::Comment) {
+                    [void]$sb63.Append($tk.Text)
+                    [void]$sb63.Append(' ')
+                }
+            }
+            return $sb63.ToString()
+        }
+
+        # Q25-01: EVERY real file under application/Espo/ matched by AutoDetectedBugIds MUST have ZERO Safety Fallback
+        $vcPath63 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve63 = Get-AstFunctionDefinition -ScriptPath $vcPath63 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve63) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve63.Extent.Text
+        $hasMapped63 = { param($m, [string]$suffix) @($m.Files | Where-Object { ([string]$_).Replace('\', '/') -like "*$suffix" }).Count -gt 0 }
+        $noFb63 = { param($m) @($m.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0 }
+
+        $appEspoRoot63 = Join-Path $repoRoot 'application\Espo'
+        $allAppFiles63 = @(Get-ChildItem -LiteralPath $appEspoRoot63 -Recurse -File | Where-Object { $_.Extension -in @('.php', '.json') })
+        $autoBugFbFiles63 = [System.Collections.Generic.List[string]]::new()
+        $autoBugChecked63 = 0
+        $repoPrefixLen63 = $repoRoot.TrimEnd('\', '/').Length + 1
+        foreach ($af in $allAppFiles63) {
+            $rel = $af.FullName.Substring($repoPrefixLen63).Replace('\', '/')
+            $m = Resolve-VcImpactMapping -ChangedAppFiles @($rel) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+            if (@($m.AutoDetectedBugIds).Count -gt 0) {
+                $autoBugChecked63++
+                if (-not (& $noFb63 $m)) {
+                    $autoBugFbFiles63.Add($rel)
+                }
+            }
+        }
+        $mNoteJson63 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Resources/metadata/recordDefs/Note.json') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mUserJson63 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Resources/metadata/entityDefs/User.json') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mUserData63 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Repositories/UserData.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mPcrEnt63 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Entities/PasswordChangeRequest.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mPipeHk63 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Classes/Record/Hooks/Pipeline/AfterDelete.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $q2501DomainOk = (& $hasMapped63 $mNoteJson63 'Stream/NoteListAccessTest.php') -and (& $hasMapped63 $mNoteJson63 'Note/AclTest.php') `
+            -and (& $hasMapped63 $mUserJson63 'User/AclTest.php') -and (& $hasMapped63 $mUserJson63 'UserSecurity/RevokeAuthenticationTokensTest.php') `
+            -and (& $hasMapped63 $mUserData63 'User/AclTest.php') -and (& $hasMapped63 $mUserData63 'UserSecurity/RevokeAuthenticationTokensTest.php') `
+            -and (& $hasMapped63 $mPcrEnt63 'Password/RecoveryTest.php') -and (& $hasMapped63 $mPcrEnt63 'UserSecurity/RevokeAuthenticationTokensTest.php') `
+            -and (& $hasMapped63 $mPipeHk63 'QaRegression/CascadeDeleteOrphanRegressionTest.php') -and (& $hasMapped63 $mPipeHk63 'QaRegression/BackgroundJobsAndRestoreRegressionTest.php')
+        $q2501Ok = ($autoBugChecked63 -ge 80) -and ($autoBugFbFiles63.Count -eq 0) -and $q2501DomainOk
+
+        # Q25-02: T61 uses $rt['code'] sliced after moveService->move($leafA + T62 verifies EmailQueueItem inside physical-delete if branch
+        $hRaw63 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
+        $idx61s63 = $hRaw63.IndexOf('# T61:')
+        $idx62s63 = $hRaw63.IndexOf('# T62:')
+        $idx63s63 = $hRaw63.IndexOf('# T63:')
+        $sec61Code63 = & $stripPsComments63 ($hRaw63.Substring($idx61s63, $idx62s63 - $idx61s63))
+        $sec62Code63 = & $stripPsComments63 ($hRaw63.Substring($idx62s63, $idx63s63 - $idx62s63))
+        $q2502T61 = ($sec61Code63 -match 'postMoveCode') -and ($sec61Code63 -notmatch "assertSame\\\(\\s\*0\\b\[\\s\\S\]\{0,220\}rootA") `
+            -and ($sec61Code63 -match 'rootA->getId') -and ($sec61Code63 -match 'midA->getId')
+        $q2502T62 = ($sec62Code63 -match 'deleteByAttr') -and ($sec62Code63 -match 'EmailQueueItem::ENTITY_TYPE')
+        $q2502Ok = $q2502T61 -and $q2502T62
+
+        # Q25-03 & Q25-05: Tokenized PHP verification of Wave-D OrmSelect & DuplicateMerge enhancements
+        $probe63 = Join-Path $t63Dir 'probe-t63.php'
+        [System.IO.File]::WriteAllText($probe63, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+
+$extractFn = static function (string $src, string $fnName): array {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j < $n && $tokens[$j] === '&') { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING || $tokens[$j][1] !== $fnName) { continue; }
+        $raw = ''; $code = ''; $started = false; $depth = 0;
+        for ($p = $j; $p < $n; $p++) {
+            $t = $tokens[$p]; $id = is_array($t) ? $t[0] : null; $tx = is_array($t) ? $t[1] : $t;
+            if (!$started) { if ($t === '{') { $started = true; $depth = 1; } elseif ($t === ';') { break; } continue; }
+            if ($id !== T_COMMENT && $id !== T_DOC_COMMENT) {
+                $raw .= $tx;
+                $code .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+            }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
+            elseif ($t === '}') { $depth--; if ($depth === 0) { break; } }
+        }
+        return ['found' => true, 'raw' => $raw, 'code' => $code];
+    }
+    return ['found' => false, 'raw' => '', 'code' => ''];
+};
+
+$ormSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/OrmSelectAndAliasRegressionTest.php');
+$dupSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/DuplicateMergeRegressionTest.php');
+
+$rt = $extractFn($ormSrc, 'testRecordTreeHierarchyDepthCurrentIdOnlyNotEmptyMoveServiceAndAclBaselines');
+$av = $extractFn($ormSrc, 'testArrayValuePersistenceDiffTruncationAndArrayFilterOperators');
+$gs = $extractFn($ormSrc, 'testGlobalSearchRealFulltextMultiEntityScopeOwnAndFieldAclOutputBaselines');
+$mg = $extractFn($dupSrc, 'testMergePreservesManyManyAndHasChildrenLinksAndRejectsDeletedOrMissingSources');
+
+// Q25-03a RecordTree: denied move checks 403/message/DB invariance + delete has-child/non-empty + update self-parent
+$rtMovePos = strpos($rt['code'], '$teamAMoveService->move(');
+$rtPostDeny = $rtMovePos !== false ? substr($rt['code'], $rtMovePos) : '';
+$rtPostDenyRaw = $rtMovePos !== false ? substr($rt['raw'], strpos($rt['raw'], '$teamAMoveService->move(')) : '';
+$q2503Rt = $rt['found']
+    && str_contains($rtPostDeny, '->getCode()')
+    && str_contains($rtPostDeny, '->getMessage()')
+    && str_contains($rtPostDenyRaw, 'No edit access to target category.')
+    && str_contains($rtPostDeny, '$rootB->getId()')
+    && str_contains($rtPostDeny, 'assertSame(0,')
+    && str_contains($rt['raw'], 'cannotRemoveCategoryWithChildCategory')
+    && str_contains($rt['raw'], 'cannotRemoveNotEmptyCategory')
+    && str_contains($rt['code'], '->delete(')
+    && str_contains($rt['code'], '->update(');
+
+// Q25-03b ArrayValue: clear to [] + multi-byte UTF-8 truncation + non-admin withWherePermissionCheck Forbidden
+$q2503Av = $av['found']
+    && str_contains($av['code'], 'mb_strlen(')
+    && str_contains($av['code'], 'mb_check_encoding(')
+    && str_contains($av['code'], 'withWherePermissionCheck()')
+    && str_contains($av['code'], 'Forbidden::class')
+    && str_contains($av['code'], '->set(\'\', [])');
+
+// Q25-03c GlobalSearch: all-scopes-denied + non-matching query + pagination offset/maxSize
+$q2503Gs = $gs['found']
+    && str_contains($gs['raw'], 'qa-gs-no-access')
+    && str_contains($gs['code'], '->find($token, 0, 2)')
+    && str_contains($gs['code'], '->find($token, 2, 2)')
+    && (bool) preg_match('/assertCount\(\s*0\s*,/', $gs['code']);
+
+// Q25-05 Merge: overlapping shared M:M TargetList dedup + soft-deleted target throws NotFound 404
+$q2505Mg = $mg['found']
+    && str_contains($mg['code'], '$tlShared')
+    && (bool) preg_match('/assertSame\(\s*3\s*,/', $mg['code'])
+    && (bool) preg_match('/new\s+ActionParams\s*\(\s*Contact::ENTITY_TYPE\s*,\s*\$deletedSource->getId\(\)\s*\)/', $mg['code']);
+
+echo json_encode([
+    'q2503Rt' => $q2503Rt,
+    'q2503Av' => $q2503Av,
+    'q2503Gs' => $q2503Gs,
+    'q2505Mg' => $q2505Mg,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNat63 = $PSNativeCommandUseErrorActionPreference
+        $exit63p = -1; $raw63p = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw63p = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe63 $repoRoot 2>&1) -join "`n").Trim()
+            $exit63p = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNat63 }
+        $obj63 = if ($exit63p -eq 0 -and $raw63p.Contains('{')) { $raw63p.Substring($raw63p.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $q2503Ok = ($exit63p -eq 0) -and ($null -ne $obj63) -and [bool]$obj63.q2503Rt -and [bool]$obj63.q2503Av -and [bool]$obj63.q2503Gs
+        $q2505Ok = ($exit63p -eq 0) -and ($null -ne $obj63) -and [bool]$obj63.q2505Mg
+
+        # Q25-04: Invoke-QaInstallerWithEnvCleanup runtime (-TempDir + date.timezone=UTC + TEMP/TMP/TMPDIR save/restore)
+        #         + Get-QaPhpServerArgs -d session.save_path=$TempDir + http-smoke/run-regression AST wiring
+        $instTmp63 = Join-Path $t63Dir 'inst-tmp'
+        New-Item -ItemType Directory -Path $instTmp63 -Force | Out-Null
+        $stubInst63 = Join-Path $t63Dir 'stub-inst63.php'
+        [System.IO.File]::WriteAllText($stubInst63, @'
+<?php
+echo json_encode([
+    'tz' => ini_get('date.timezone'),
+    'sysTmp' => ini_get('sys_temp_dir'),
+    'TEMP' => getenv('TEMP'),
+    'TMP' => getenv('TMP'),
+    'TMPDIR' => getenv('TMPDIR'),
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $origTemp63 = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+        $origTmp63 = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+        $origTmpDir63 = [Environment]::GetEnvironmentVariable('TMPDIR', 'Process')
+        $instCall63 = $null
+        try {
+            $instCall63 = Invoke-QaInstallerWithEnvCleanup -PhpBin $toolchain.PhpBin -InstallScript $stubInst63 -InstallerArgs @() -DbPassword '' -AdminPassword 'pass' -TempDir $instTmp63
+        }
+        catch {
+            $instCall63 = $null
+        }
+        $instJson63 = if ($null -ne $instCall63 -and $instCall63.ExitCode -eq 0) {
+            $rawI = (@($instCall63.Output) -join "`n").Trim()
+            if ($rawI.Contains('{')) { $rawI.Substring($rawI.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        } else { $null }
+        $q2504InstRt = ($null -ne $instJson63) -and ($instJson63.tz -eq 'UTC') `
+            -and ($instJson63.sysTmp -eq $instTmp63) `
+            -and ($instJson63.TEMP -eq $instTmp63) -and ($instJson63.TMP -eq $instTmp63) -and ($instJson63.TMPDIR -eq $instTmp63) `
+            -and ([Environment]::GetEnvironmentVariable('TEMP', 'Process') -eq $origTemp63) `
+            -and ([Environment]::GetEnvironmentVariable('TMP', 'Process') -eq $origTmp63) `
+            -and ([Environment]::GetEnvironmentVariable('TMPDIR', 'Process') -eq $origTmpDir63)
+
+        $srvArgs63 = @(Get-QaPhpServerArgs -HttpPort 8081 -PublicDir 'C:\pub' -RouterPhp 'C:\r.php' -TempDir $instTmp63)
+        $q2504SrvSess = ($srvArgs63 -contains "session.save_path=$instTmp63") -and ($srvArgs63 -contains "sys_temp_dir=$instTmp63") -and ($srvArgs63 -contains "upload_tmp_dir=$instTmp63")
+
+        $checkScriptWired63 = {
+            param([string]$ScriptName)
+            $p = Join-Path $PSScriptRoot $ScriptName
+            $toks = $null; $errs = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($p, [ref]$toks, [ref]$errs)
+            $instCmds = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-QaInstallerWithEnvCleanup' }, $true))
+            $hasInstTemp = ($instCmds.Count -gt 0) -and (@($instCmds | Where-Object { $_.Extent.Text -match '-TempDir\b' }).Count -eq $instCmds.Count)
+            $codeNoComments = & $stripPsComments63 (Get-Content -LiteralPath $p -Raw -Encoding UTF8)
+            $hasSrvTempEnv = ($codeNoComments -match '\$env:TEMP\s*=\s*\$phpSrvTmpDir') -and ($codeNoComments -match '\$env:TMP\s*=\s*\$phpSrvTmpDir') -and ($codeNoComments -match '\$env:TMPDIR\s*=\s*\$phpSrvTmpDir')
+            return ($hasInstTemp -and $hasSrvTempEnv)
+        }
+        $q2504Hs = & $checkScriptWired63 'http-smoke.ps1'
+        $q2504Rr = & $checkScriptWired63 'run-regression.ps1'
+        $q2504Ok = $q2504InstRt -and $q2504SrvSess -and $q2504Hs -and $q2504Rr
+
+        $qaDoc63 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $docs63Ok = ($qaDoc63 -match '(?:63|6[4-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:63|6[4-9]|[7-9][0-9])`?')
+
+        $ok63 = $q2501Ok -and $q2502Ok -and $q2503Ok -and $q2504Ok -and $q2505Ok -and $docs63Ok
+        $fbList63 = ($autoBugFbFiles63 -join ';')
+        Add-HarnessTestResult `
+            -Id 'T63-AUDIT-2501' `
+            -Name 'AUDIT-2501 Q25-01..Q25-05 (zero Safety Fallback on all AutoDetectedBugIds app files, strict T61/T62 code checks, Wave-D negative/boundary checks, installer & php -S temp/session isolation, Merge shared M:M + deleted target)' `
+            -Passed $ok63 `
+            -Detail "exit=$exit63p, q2501=$q2501Ok(chk=$autoBugChecked63,fb=$($autoBugFbFiles63.Count)[$fbList63],dom=$q2501DomainOk), q2502=$q2502Ok(t61=$q2502T61,t62=$q2502T62), q2503=$q2503Ok(rt=$($null -ne $obj63 -and $obj63.q2503Rt),av=$($null -ne $obj63 -and $obj63.q2503Av),gs=$($null -ne $obj63 -and $obj63.q2503Gs)), q2504=$q2504Ok(inst=$q2504InstRt,srv=$q2504SrvSess,hs=$q2504Hs,rr=$q2504Rr), q2505=$q2505Ok, docs63=$docs63Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t63Dir) { Remove-QaDirectorySafe -Path $t63Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T63-AUDIT-2501' -Name 'AUDIT-2501 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

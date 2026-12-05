@@ -580,6 +580,9 @@ try {
         $siteUrl = "http://127.0.0.1:$HttpPort"
 
         $installScript = Join-Path $PSScriptRoot 'install-app.php'
+        $installTmpDir = Join-Path $runDir 'install-tmp'
+        New-Item -ItemType Directory -Path $installTmpDir -Force | Out-Null
+        $null = $usedWorkerTempDirs.Add($installTmpDir)
         $installResult = Invoke-QaInstallerWithEnvCleanup `
             -PhpBin $toolchain.PhpBin `
             -InstallScript $installScript `
@@ -594,7 +597,8 @@ try {
                 '--timezone=UTC'
             ) `
             -DbPassword $DbPassword `
-            -AdminPassword $smokeAdminPass
+            -AdminPassword $smokeAdminPass `
+            -TempDir $installTmpDir
         $installRaw = @($installResult.Output)
         $installExit = [int]$installResult.ExitCode
 
@@ -642,14 +646,27 @@ try {
             New-Item -ItemType Directory -Path $phpSrvTmpDir -Force | Out-Null
             $null = $usedWorkerTempDirs.Add($phpSrvTmpDir)
             $phpServerArgs = @(Get-QaPhpServerArgs -HttpPort $HttpPort -PublicDir $publicDir -RouterPhp $routerPhp -TempDir $phpSrvTmpDir)
-            $phpServerProc = Start-Process `
-                -FilePath $toolchain.PhpBin `
-                -ArgumentList (Format-QaProcessArgumentList -Arguments $phpServerArgs) `
-                -WorkingDirectory $smokeDir `
-                -PassThru `
-                -WindowStyle Hidden `
-                -RedirectStandardOutput $srvStdout `
-                -RedirectStandardError $srvStderr
+            $savedSrvTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+            $savedSrvTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+            $savedSrvTmpDir = [Environment]::GetEnvironmentVariable('TMPDIR', 'Process')
+            try {
+                $env:TEMP = $phpSrvTmpDir
+                $env:TMP = $phpSrvTmpDir
+                $env:TMPDIR = $phpSrvTmpDir
+                $phpServerProc = Start-Process `
+                    -FilePath $toolchain.PhpBin `
+                    -ArgumentList (Format-QaProcessArgumentList -Arguments $phpServerArgs) `
+                    -WorkingDirectory $smokeDir `
+                    -PassThru `
+                    -WindowStyle Hidden `
+                    -RedirectStandardOutput $srvStdout `
+                    -RedirectStandardError $srvStderr
+            }
+            finally {
+                if ($null -eq $savedSrvTemp) { Remove-Item Env:TEMP -ErrorAction SilentlyContinue } else { $env:TEMP = $savedSrvTemp }
+                if ($null -eq $savedSrvTmp) { Remove-Item Env:TMP -ErrorAction SilentlyContinue } else { $env:TMP = $savedSrvTmp }
+                if ($null -eq $savedSrvTmpDir) { Remove-Item Env:TMPDIR -ErrorAction SilentlyContinue } else { $env:TMPDIR = $savedSrvTmpDir }
+            }
 
             $httpDeadline = [DateTime]::UtcNow.AddSeconds(10)
             while ([DateTime]::UtcNow -lt $httpDeadline) {

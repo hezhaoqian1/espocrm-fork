@@ -474,17 +474,35 @@ function Invoke-QaInstallerWithEnvCleanup {
         [Parameter(Mandatory = $true)][string]$InstallScript,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$InstallerArgs,
         [AllowEmptyString()][string]$DbPassword = '',
-        [Parameter(Mandatory = $true)][string]$AdminPassword
+        [Parameter(Mandatory = $true)][string]$AdminPassword,
+        [AllowEmptyString()][string]$TempDir = ''
     )
 
     $savedDbPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_DB_PASSWORD', 'Process')
     $savedAdmPwd = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
+    $savedTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+    $savedTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+    $savedTmpDir = [Environment]::GetEnvironmentVariable('TMPDIR', 'Process')
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
     try {
         $env:ESPO_QA_DB_PASSWORD = $DbPassword
         $env:ESPO_QA_ADMIN_PASSWORD = $AdminPassword
+        $phpFlags = [System.Collections.Generic.List[string]]::new()
+        foreach ($fl in @('-d', 'memory_limit=1024M', '-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', 'date.timezone=UTC')) {
+            $phpFlags.Add($fl)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($TempDir)) {
+            if (-not (Test-Path -LiteralPath $TempDir -PathType Container)) {
+                New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
+            }
+            $phpFlags.Add('-d')
+            $phpFlags.Add("sys_temp_dir=$TempDir")
+            $env:TEMP = $TempDir
+            $env:TMP = $TempDir
+            $env:TMPDIR = $TempDir
+        }
         $PSNativeCommandUseErrorActionPreference = $false
-        $rawOut = @(& $PhpBin '-d' 'memory_limit=1024M' '-d' 'opcache.enable_cli=0' '-d' 'opcache.restrict_api=' $InstallScript @InstallerArgs 2>&1)
+        $rawOut = @(& $PhpBin @phpFlags $InstallScript @InstallerArgs 2>&1)
         $exitCode = $LASTEXITCODE
         return [PSCustomObject]@{
             Output   = $rawOut
@@ -504,6 +522,9 @@ function Invoke-QaInstallerWithEnvCleanup {
         else {
             $env:ESPO_QA_ADMIN_PASSWORD = $savedAdmPwd
         }
+        if ($null -eq $savedTemp) { Remove-Item Env:TEMP -ErrorAction SilentlyContinue } else { $env:TEMP = $savedTemp }
+        if ($null -eq $savedTmp) { Remove-Item Env:TMP -ErrorAction SilentlyContinue } else { $env:TMP = $savedTmp }
+        if ($null -eq $savedTmpDir) { Remove-Item Env:TMPDIR -ErrorAction SilentlyContinue } else { $env:TMPDIR = $savedTmpDir }
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
     }
 }
@@ -3225,6 +3246,8 @@ function Get-QaPhpServerArgs {
         $argsList.Add("sys_temp_dir=$TempDir")
         $argsList.Add('-d')
         $argsList.Add("upload_tmp_dir=$TempDir")
+        $argsList.Add('-d')
+        $argsList.Add("session.save_path=$TempDir")
     }
     foreach ($tail in @('-S', "127.0.0.1:$HttpPort", '-t', $PublicDir, $RouterPhp)) {
         $argsList.Add($tail)

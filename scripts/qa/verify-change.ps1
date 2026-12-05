@@ -1181,7 +1181,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuthServer PKCE/scope/revoke regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (OAuth entity)')
         }
-        elseif ($norm -match '^application/Espo/(Tools/Stream/|Classes/Acl(Portal)?/Note/|Classes/Select/Note/|Classes/RecordHooks/Note/|Hooks/Note/|(Controllers|Services|Repositories|Entities)/(Stream|Note)\.php$)') {
+        elseif ($norm -match '^application/Espo/(Tools/Stream/|Classes/Acl(Portal)?/Note/|Classes/Select/Note/|Classes/Record/Note/|Classes/RecordHooks/Note/|Hooks/Note/|(Controllers|Services|Repositories|Entities)/(Stream|Note)\.php$|Resources/metadata/(recordDefs|selectDefs|aclDefs|entityAcl|entityDefs|scopes)/Note\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Note') $norm 'Note integration tests')
             if ($norm -match 'AclPortal') {
@@ -1301,7 +1301,7 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteOrphanRegressionTest.php') $norm 'QA Cascade/Orphan regression')
             }
         }
-        elseif ($norm -match '^application/Espo/(Tools/UserSecurity/|Controllers/(UserSecurity|TwoFactorEmail|TwoFactorSms)\.php$|Resources/metadata/(entityDefs|recordDefs)/PasswordChangeRequest\.json$)') {
+        elseif ($norm -match '^application/Espo/(Tools/UserSecurity/|Controllers/(UserSecurity|TwoFactorEmail|TwoFactorSms)\.php$|Entities/PasswordChangeRequest\.php$|Resources/metadata/(entityDefs|recordDefs)/PasswordChangeRequest\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\UserSecurity') $norm 'Tools/UserSecurity integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Password') $norm 'Password integration tests')
@@ -1325,7 +1325,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (Team metadata)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Team metadata)')
         }
-        elseif ($norm -match '^application/Espo/Hooks/PipelineStage/') {
+        elseif ($norm -match '^application/Espo/(Hooks/Pipeline(Stage)?/|Classes/Record/Hooks/Pipeline(Stage)?/|Resources/metadata/(recordDefs|entityDefs|aclDefs|scopes|selectDefs)/Pipeline(Stage)?\.json$)') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteOrphanRegressionTest.php') $norm 'QA PipelineStage/Orphan regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA PipelineStage/Restore regression')
         }
@@ -1596,6 +1596,13 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (field metadata)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Alias regression (field metadata)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (field metadata)')
+        }
+        if ($norm -match '^application/Espo/(Repositories/UserData\.php$|(Modules/Crm/)?Resources/metadata/(entityDefs|recordDefs|aclDefs|entityAcl|scopes|selectDefs)/User\.json$)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (User metadata/UserData)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (User metadata/UserData)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (User metadata/UserData)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs & Restore regression (User metadata/UserData)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA Preferences/OAuth/DataPrivacy regression (User metadata/UserData)')
         }
         if ($norm -match '^application/Espo/Core/Utils/FieldUtil\.php$') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Core/Utils/FieldUtil)')

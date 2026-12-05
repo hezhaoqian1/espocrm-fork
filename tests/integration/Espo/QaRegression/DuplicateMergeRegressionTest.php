@@ -1462,17 +1462,18 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         /** @var Merger $merger */
         $merger = $this->getInjectableFactory()->create(Merger::class);
 
-        // 1. Contact.targetLists M:M + Contact.meetings M:M + Contact.meetingsChildren HAS_CHILDREN.
+        // 1. Contact.targetLists M:M (disjoint + overlapping shared TargetList) + Contact.meetings M:M + Contact.meetingsChildren HAS_CHILDREN.
         $tlTarget = $em->createEntity(TargetList::ENTITY_TYPE, [Field::NAME => 'QA Merge TL Target']);
         $tlSource = $em->createEntity(TargetList::ENTITY_TYPE, [Field::NAME => 'QA Merge TL Source']);
+        $tlShared = $em->createEntity(TargetList::ENTITY_TYPE, [Field::NAME => 'QA Merge TL Shared']);
 
         $targetContact = $em->createEntity(Contact::ENTITY_TYPE, [
             'lastName' => 'MergeRelTargetContact',
-            'targetListsIds' => [$tlTarget->getId()],
+            'targetListsIds' => [$tlTarget->getId(), $tlShared->getId()],
         ]);
         $sourceContact = $em->createEntity(Contact::ENTITY_TYPE, [
             'lastName' => 'MergeRelSourceContact',
-            'targetListsIds' => [$tlSource->getId()],
+            'targetListsIds' => [$tlSource->getId(), $tlShared->getId()],
         ]);
 
         $meetingM2M = $em->createEntity(Meeting::ENTITY_TYPE, [
@@ -1501,11 +1502,13 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         $tcId = $targetContact->getId();
         $tlTgtId = $tlTarget->getId();
         $tlSrcId = $tlSource->getId();
+        $tlSharedId = $tlShared->getId();
         $m2mId = $meetingM2M->getId();
         $mChildId = $meetingChild->getId();
         $this->assertSafeId($tcId);
         $this->assertSafeId($tlTgtId);
         $this->assertSafeId($tlSrcId);
+        $this->assertSafeId($tlSharedId);
         $this->assertSafeId($m2mId);
         $this->assertSafeId($mChildId);
 
@@ -1516,6 +1519,16 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         $this->assertSame(
             1,
             $this->queryCount("SELECT COUNT(*) FROM `contact_target_list` WHERE contact_id = '$tcId' AND target_list_id = '$tlSrcId' AND deleted = 0")
+        );
+        $this->assertSame(
+            1,
+            $this->queryCount("SELECT COUNT(*) FROM `contact_target_list` WHERE contact_id = '$tcId' AND target_list_id = '$tlSharedId' AND deleted = 0"),
+            'Overlapping shared M:M TargetList must deduplicate cleanly with exactly 1 active row.'
+        );
+        $this->assertSame(
+            3,
+            $this->queryCount("SELECT COUNT(*) FROM `contact_target_list` WHERE contact_id = '$tcId' AND deleted = 0"),
+            'Merged target Contact must have exactly 3 active targetLists rows (target + source + shared).'
         );
         $this->assertSame(
             1,
@@ -1617,6 +1630,21 @@ class DuplicateMergeRegressionTest extends BaseTestCase
                 'Failed merge with deleted/missing source must leave target Contact untouched.'
             );
         }
+
+        // Merging INTO a soft-deleted target ID must also throw NotFound (404) and leave active source intact.
+        $deletedTargetEx = null;
+        try {
+            $merger->process(
+                new ActionParams(Contact::ENTITY_TYPE, $deletedSource->getId()),
+                [$tcId],
+                (object) ['lastName' => 'ShouldNotMergeIntoDeletedTarget'],
+            );
+        } catch (NotFound $e) {
+            $deletedTargetEx = $e;
+        }
+        $this->assertInstanceOf(NotFound::class, $deletedTargetEx, 'Merging into a soft-deleted target must throw NotFound.');
+        $this->assertSame(404, $deletedTargetEx->getCode());
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $tcId), 'Active source Contact must remain non-deleted when target is soft-deleted.');
     }
 
     private function fetchDeletedFlag(string $table, string $id): int
