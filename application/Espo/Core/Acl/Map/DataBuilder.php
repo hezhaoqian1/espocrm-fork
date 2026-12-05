@@ -40,8 +40,8 @@ class DataBuilder
     /** @var array<string, array<string, string[]>> */
     private const array SCOPE_DEPENDENT_FIELD_MAP = [
         Email::ENTITY_TYPE => [
-            'from' => ['fromString', 'fromName', 'fromAddress', 'fromEmailAddress', 'addressNameMap', 'sentBy'],
-            'to' => ['toEmailAddresses', 'addressNameMap'],
+            'from' => ['fromString', 'fromName', 'fromAddress', 'fromEmailAddress', 'addressNameMap', 'sentBy', 'personStringData'],
+            'to' => ['toEmailAddresses', 'addressNameMap', 'personStringData'],
             'cc' => ['ccEmailAddresses', 'addressNameMap'],
             'bcc' => ['bccEmailAddresses', 'addressNameMap'],
             'replyTo' => ['replyToString', 'replyToName', 'replyToAddress', 'replyToEmailAddresses', 'addressNameMap'],
@@ -178,6 +178,41 @@ class DataBuilder
                         $rawData->$dependentField->$action = Table::LEVEL_NO;
                     }
                 }
+            }
+        }
+
+        // Dynamically propagate currency -> <field>Converted LEVEL_NO for all entities
+        // (e.g. Lead.opportunityAmount -> opportunityAmountConverted, custom currency fields).
+        $fieldSet = array_flip($fieldList);
+
+        foreach ($fieldList as $field) {
+            if (!isset($rawData->$field)) {
+                continue;
+            }
+
+            $convertedField = $field . 'Converted';
+
+            if (
+                !isset($fieldSet[$convertedField]) ||
+                !in_array($convertedField, $this->fieldUtil->getAttributeList($scope, $field), true)
+            ) {
+                continue;
+            }
+
+            foreach ($this->fieldActionList as $action) {
+                if (($rawData->$field->$action ?? null) !== Table::LEVEL_NO) {
+                    continue;
+                }
+
+                if (!isset($rawData->$convertedField)) {
+                    $depData = $table->getFieldData($scope, $convertedField);
+                    $rawData->$convertedField = (object) [
+                        Table::ACTION_READ => $depData->getRead(),
+                        Table::ACTION_EDIT => $depData->getEdit(),
+                    ];
+                }
+
+                $rawData->$convertedField->$action = Table::LEVEL_NO;
             }
         }
 

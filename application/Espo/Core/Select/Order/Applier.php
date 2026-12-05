@@ -396,6 +396,8 @@ class Applier
         ?string $fromAlias,
         array $helperAllowedAttrs = [],
         array $junctionAllowedKeys = [],
+        ?string $baseEntityType = null,
+        int $depth = 0,
     ): void {
         foreach ($rawCondition as $key => $value) {
             if (is_int($key)) {
@@ -409,6 +411,8 @@ class Applier
                         $fromAlias,
                         $helperAllowedAttrs,
                         $junctionAllowedKeys,
+                        $baseEntityType,
+                        $depth,
                     );
 
                     continue;
@@ -424,6 +428,8 @@ class Applier
                             $fromAlias,
                             $aliasToTarget,
                             $helperAllowedAttrs,
+                            $baseEntityType,
+                            $depth,
                         );
                     }
 
@@ -440,6 +446,8 @@ class Applier
                         $fromAlias,
                         $helperAllowedAttrs,
                         $junctionAllowedKeys,
+                        $baseEntityType,
+                        $depth,
                     );
 
                     continue;
@@ -455,6 +463,8 @@ class Applier
                             $fromAlias,
                             $aliasToTarget,
                             $helperAllowedAttrs,
+                            $baseEntityType,
+                            $depth,
                         );
                     }
 
@@ -477,7 +487,27 @@ class Applier
                         $fromAlias,
                         $helperAllowedAttrs,
                         $junctionAllowedKeys,
+                        $baseEntityType,
+                        $depth,
                     );
+
+                    continue;
+                }
+
+                if ($value instanceof Expression) {
+                    foreach (QueryUtil::getAllAttributesFromComplexExpression($value->getValue()) as $attr) {
+                        $this->assertExpressionAttributeAllowed(
+                            $attr,
+                            $applyPermissionCheck,
+                            $label,
+                            $aliasToEntity,
+                            $fromAlias,
+                            $aliasToTarget,
+                            $helperAllowedAttrs,
+                            $baseEntityType,
+                            $depth,
+                        );
+                    }
 
                     continue;
                 }
@@ -492,6 +522,8 @@ class Applier
                         $fromAlias,
                         $helperAllowedAttrs,
                         $junctionAllowedKeys,
+                        $baseEntityType,
+                        $depth,
                     );
 
                     continue;
@@ -527,6 +559,8 @@ class Applier
                         $fromAlias,
                         $aliasToTarget,
                         $helperAllowedAttrs,
+                        $baseEntityType,
+                        $depth,
                     );
                 }
             }
@@ -545,6 +579,8 @@ class Applier
                         $fromAlias,
                         $aliasToTarget,
                         $helperAllowedAttrs,
+                        $baseEntityType,
+                        $depth,
                     );
                 }
 
@@ -579,6 +615,8 @@ class Applier
                                 $fromAlias,
                                 $aliasToTarget,
                                 $helperAllowedAttrs,
+                                $baseEntityType,
+                                $depth,
                             );
                         }
                     }
@@ -606,6 +644,8 @@ class Applier
                             $fromAlias,
                             $aliasToTarget,
                             $helperAllowedAttrs,
+                            $baseEntityType,
+                            $depth,
                         );
                     }
                 } elseif ($value !== null) {
@@ -629,10 +669,14 @@ class Applier
         ?string $fromAlias = null,
         array $aliasToTarget = [],
         array $helperAllowedAttrs = [],
+        ?string $baseEntityType = null,
+        int $depth = 0,
     ): void {
         if ($exprAttr === '') {
             return;
         }
+
+        $currentEntity = $baseEntityType ?? $this->entityType;
 
         if (str_contains($exprAttr, '.')) {
             [$prefix, $foreignAttr] = explode('.', $exprAttr, 2);
@@ -642,8 +686,14 @@ class Applier
             }
 
             if (
-                $prefix === $this->entityType ||
-                ($fromAlias !== null && $fromAlias !== '' && $prefix === $fromAlias)
+                $prefix === $currentEntity ||
+                ($fromAlias !== null && $fromAlias !== '' && $prefix === $fromAlias) ||
+                (
+                    ($fromAlias === null || $fromAlias === '') &&
+                    $prefix === lcfirst($currentEntity) &&
+                    !isset($aliasToEntity[$prefix]) &&
+                    $this->metadataProvider->getRelationEntityType($currentEntity, $prefix) === null
+                )
             ) {
                 $this->assertExpressionAttributeAllowed(
                     $foreignAttr,
@@ -653,6 +703,8 @@ class Applier
                     $fromAlias,
                     $aliasToTarget,
                     $helperAllowedAttrs,
+                    $currentEntity,
+                    $depth,
                 );
 
                 return;
@@ -662,7 +714,7 @@ class Applier
             $targetName = $aliasToTarget[$prefix] ?? $prefix;
 
             if ($foreignEntityType === null) {
-                $relEntity = $this->metadataProvider->getRelationEntityType($this->entityType, $prefix);
+                $relEntity = $this->metadataProvider->getRelationEntityType($currentEntity, $prefix);
 
                 if ($relEntity === null) {
                     throw new Forbidden("Not access to order by field '$label'.");
@@ -674,8 +726,8 @@ class Applier
 
             // Always verify link ACL (when target is a relation on this entity) and foreign scope READ,
             // even if the join alias already existed on $queryBuilder prior to Orderer execution.
-            if ($this->metadataProvider->getRelationEntityType($this->entityType, $targetName) !== null) {
-                $this->assertLinkAllowed($this->entityType, $targetName, $applyPermissionCheck, $label);
+            if ($this->metadataProvider->getRelationEntityType($currentEntity, $targetName) !== null) {
+                $this->assertLinkAllowed($currentEntity, $targetName, $applyPermissionCheck, $label);
             }
 
             if (
@@ -698,21 +750,23 @@ class Applier
 
             $this->assertLocalFieldsAndAttributesAllowed($foreignEntityType, $fields, [$foreignAttr], $applyPermissionCheck, $label);
             $this->assertPersonNameComponentsAllowed($foreignEntityType, $foreignAttr, $applyPermissionCheck, $label, true);
-            $this->assertForeignAttributeAllowed($foreignEntityType, $foreignAttr, $applyPermissionCheck, $label, 0);
+            $this->assertForeignAttributeAllowed($foreignEntityType, $foreignAttr, $applyPermissionCheck, $label, $depth);
+            $this->assertMetadataOrderParamAllowed($foreignEntityType, $foreignAttr, $applyPermissionCheck, $label, $depth + 1);
 
             return;
         }
 
-        $owningField = $this->fieldUtil?->getFieldOfAttribute($this->entityType, $exprAttr);
+        $owningField = $this->fieldUtil?->getFieldOfAttribute($currentEntity, $exprAttr);
         $fields = [$exprAttr];
 
         if ($owningField !== null && $owningField !== $exprAttr) {
             $fields[] = $owningField;
         }
 
-        $this->assertLocalFieldsAndAttributesAllowed($this->entityType, $fields, [$exprAttr], $applyPermissionCheck, $label);
-        $this->assertPersonNameComponentsAllowed($this->entityType, $exprAttr, $applyPermissionCheck, $label, false);
-        $this->assertForeignAttributeAllowed($this->entityType, $exprAttr, $applyPermissionCheck, $label, 0);
+        $this->assertLocalFieldsAndAttributesAllowed($currentEntity, $fields, [$exprAttr], $applyPermissionCheck, $label);
+        $this->assertPersonNameComponentsAllowed($currentEntity, $exprAttr, $applyPermissionCheck, $label, false);
+        $this->assertForeignAttributeAllowed($currentEntity, $exprAttr, $applyPermissionCheck, $label, $depth);
+        $this->assertMetadataOrderParamAllowed($currentEntity, $exprAttr, $applyPermissionCheck, $label, $depth + 1);
     }
 
     /**
@@ -783,6 +837,7 @@ class Applier
         string $attribute,
         bool $applyPermissionCheck,
         string $label,
+        int $depth = 0,
     ): void {
         if ($this->metadataProvider->getAttributeType($entityType, $attribute) === AttributeType::FOREIGN) {
             return;
@@ -794,12 +849,30 @@ class Applier
             return;
         }
 
-        $orderDef = is_array($orderOrSelect[0] ?? null)
-            ? $orderOrSelect[0]
-            : (is_array($orderOrSelect[1] ?? null) ? $orderOrSelect[1] : null);
+        $rawOrderParam = $orderOrSelect[0] ?? null;
+        $rawSelectParam = $orderOrSelect[1] ?? null;
+
+        if (
+            ($rawOrderParam !== null && !is_array($rawOrderParam)) ||
+            ($rawOrderParam === null && $rawSelectParam !== null && !is_array($rawSelectParam))
+        ) {
+            throw new Forbidden("Not access to order by field '$label'.");
+        }
+
+        $orderDef = is_array($rawOrderParam)
+            ? $rawOrderParam
+            : (is_array($rawSelectParam) ? $rawSelectParam : null);
 
         if ($orderDef === null) {
             return;
+        }
+
+        if ($depth >= self::MAX_FOREIGN_DEPTH) {
+            throw new Forbidden("Not access to order by field '$label'.");
+        }
+
+        if (array_key_exists('sql', $orderDef)) {
+            throw new Forbidden("Not access to order by field '$label'.");
         }
 
         /** @var array<string, string> $aliasToEntity */
@@ -854,8 +927,9 @@ class Applier
                 $isHelper = false;
                 $junctionKeys = [];
 
-                // Narrow core helper-table carve-out for Currency rate lookups and Email/Phone
-                // primary lookups after the owning field on $entityType has passed ACL checks.
+                // Narrow core helper-table carve-out for Currency rate lookups, Email/Phone primary
+                // lookups, and Contact->AccountContact primary role/isInactive lookups after the owning
+                // field and underlying relation/scope ACL checks pass.
                 if ($target === 'Currency' && $relEntity === null) {
                     $helperAllowedAttrs[$alias] = ['id', 'rate'];
                     $isHelper = true;
@@ -866,6 +940,24 @@ class Applier
                 } elseif ($target === 'phoneNumbers' && $relEntity === 'PhoneNumber') {
                     $helperAllowedAttrs[$alias] = ['name', 'numeric', 'optOut', 'invalid'];
                     $junctionKeys = ['primary', 'deleted', 'entityType'];
+                    $isHelper = true;
+                } elseif ($entityType === 'Contact' && $target === 'AccountContact' && $relEntity === null) {
+                    $this->assertLinkAllowed('Contact', 'accounts', $applyPermissionCheck, $label);
+                    $this->assertLinkAllowed('Contact', 'account', $applyPermissionCheck, $label);
+
+                    if ($applyPermissionCheck && !$this->checkScopeRead('Account')) {
+                        throw new Forbidden("Not access to order by field '$label'.");
+                    }
+
+                    $this->assertLocalFieldsAndAttributesAllowed(
+                        'Contact',
+                        ['account'],
+                        ['accountId'],
+                        $applyPermissionCheck,
+                        $label,
+                    );
+
+                    $helperAllowedAttrs[$alias] = ['contactId', 'accountId', 'deleted', 'role', 'isInactive'];
                     $isHelper = true;
                 }
 
@@ -908,6 +1000,8 @@ class Applier
                     null,
                     $helperAllowedAttrs,
                     $joinInfo['junctionKeys'],
+                    $entityType,
+                    $depth,
                 );
             }
         }
@@ -938,7 +1032,11 @@ class Applier
             }
 
             foreach (QueryUtil::getAllAttributesFromComplexExpression($expr) as $refAttr) {
-                if ($refAttr === $attribute) {
+                if (
+                    $refAttr === $attribute ||
+                    $refAttr === $entityType . '.' . $attribute ||
+                    $refAttr === lcfirst($entityType) . '.' . $attribute
+                ) {
                     continue;
                 }
 
@@ -950,6 +1048,8 @@ class Applier
                     null,
                     $aliasToTarget,
                     $helperAllowedAttrs,
+                    $entityType,
+                    $depth,
                 );
             }
         }
@@ -1191,6 +1291,13 @@ class Applier
                     true,
                 );
                 $this->assertForeignAttributeAllowed(
+                    $foreignEntityType,
+                    $foreignAttr,
+                    $applyPermissionCheck,
+                    $label,
+                    $depth + 1,
+                );
+                $this->assertMetadataOrderParamAllowed(
                     $foreignEntityType,
                     $foreignAttr,
                     $applyPermissionCheck,

@@ -763,4 +763,600 @@ class SelectAndEmailAclHardeningTest extends TestCase
             'Round-28 H5: CcEquals must fail closed when ccEmailAddresses is forbidden.'
         );
     }
+
+    public function testContactTitleAccountIsInactiveOrderingAndRecursiveOrRawMetadataOrder(): void
+    {
+        $ormMeta = new OrmMetadata(new class implements MetadataDataProvider {
+            /** @return array<string, mixed> */
+            public function get(): array
+            {
+                return [
+                    'Contact' => [
+                        'fields' => [
+                            'account' => ['type' => 'link'],
+                            'accounts' => ['type' => 'linkMultiple'],
+                            'title' => ['type' => 'varchar'],
+                            'accountIsInactive' => ['type' => 'bool'],
+                            'legacyRaw' => ['type' => 'varchar'],
+                            'legacySql' => ['type' => 'varchar'],
+                            'legacyRawSelect' => ['type' => 'varchar'],
+                        ],
+                        'attributes' => [
+                            'id' => ['type' => 'id'],
+                            'accountId' => ['type' => 'foreignId'],
+                            'title' => [
+                                'type' => 'varchar',
+                                'notStorable' => true,
+                                'order' => [
+                                    'order' => [['accountContactPrimary.role', '{direction}']],
+                                    'leftJoins' => [[
+                                        'AccountContact',
+                                        'accountContactPrimary',
+                                        [
+                                            'contact.id:' => 'accountContactPrimary.contactId',
+                                            'contact.accountId:' => 'accountContactPrimary.accountId',
+                                            'accountContactPrimary.deleted' => false,
+                                        ],
+                                    ]],
+                                ],
+                            ],
+                            'accountIsInactive' => [
+                                'type' => 'bool',
+                                'notStorable' => true,
+                                'order' => [
+                                    'order' => [['accountContactPrimary.isInactive', '{direction}']],
+                                    'leftJoins' => [[
+                                        'AccountContact',
+                                        'accountContactPrimary',
+                                        [
+                                            'contact.id:' => 'accountContactPrimary.contactId',
+                                            'contact.accountId:' => 'accountContactPrimary.accountId',
+                                            'accountContactPrimary.deleted' => false,
+                                        ],
+                                    ]],
+                                ],
+                            ],
+                            'legacyRaw' => [
+                                'type' => 'varchar',
+                                'notStorable' => true,
+                                'order' => 'secret_col {direction}',
+                            ],
+                            'legacySql' => [
+                                'type' => 'varchar',
+                                'notStorable' => true,
+                                'order' => ['sql' => 'secret_col {direction}'],
+                            ],
+                            'legacyRawSelect' => [
+                                'type' => 'varchar',
+                                'notStorable' => true,
+                                'select' => 'secret_col',
+                            ],
+                        ],
+                        'relations' => [
+                            'account' => ['type' => 'belongsTo', 'entity' => 'Account', 'key' => 'accountId'],
+                            'accounts' => ['type' => 'manyMany', 'entity' => 'Account'],
+                        ],
+                    ],
+                    'Account' => [
+                        'fields' => ['name' => ['type' => 'varchar']],
+                        'attributes' => ['id' => ['type' => 'id'], 'name' => ['type' => 'varchar']],
+                        'relations' => [],
+                    ],
+                    'Opportunity' => [
+                        'fields' => [
+                            'amount' => ['type' => 'currency'],
+                            'probability' => ['type' => 'int'],
+                            'amountWeightedConverted' => ['type' => 'float'],
+                        ],
+                        'attributes' => [
+                            'id' => ['type' => 'id'],
+                            'amount' => ['type' => 'float'],
+                            'amountCurrency' => ['type' => 'varchar'],
+                            'probability' => ['type' => 'int'],
+                            'amountWeightedConverted' => [
+                                'type' => 'float',
+                                'notStorable' => true,
+                                'order' => [
+                                    'order' => [['DIV:(MUL:(amount, probability, amountCurrencyRate.rate), 100)', '{direction}']],
+                                    'leftJoins' => [['Currency', 'amountCurrencyRate', ['amountCurrencyRate.id:' => 'amountCurrency']]],
+                                ],
+                            ],
+                        ],
+                        'relations' => [],
+                    ],
+                    'Case' => [
+                        'fields' => ['opportunity' => ['type' => 'link']],
+                        'attributes' => [
+                            'id' => ['type' => 'id'],
+                            'opportunityId' => ['type' => 'foreignId'],
+                            'opportunityWeighted' => [
+                                'type' => 'foreign',
+                                'relation' => 'opportunity',
+                                'foreign' => 'amountWeightedConverted',
+                            ],
+                        ],
+                        'relations' => [
+                            'opportunity' => ['type' => 'belongsTo', 'entity' => 'Opportunity', 'key' => 'opportunityId'],
+                        ],
+                    ],
+                ];
+            }
+        });
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getMetadata')->willReturn($ormMeta);
+        $meta = $this->createMock(Metadata::class);
+        $metaProvider = new OrderMetadataProvider($meta, $em);
+
+        $sys = $this->createMock(SystemRestriction::class);
+        $sys->method('checkFieldRead')->willReturn(true);
+        $sys->method('checkAttributeRead')->willReturn(true);
+        $sys->method('checkLinkRead')->willReturn(true);
+        $user = $this->createMock(User::class);
+
+        // 1. QA 04:55 HIGH Regression: Contact?orderBy=title & accountIsInactive must SUCCEED for Super-Admin /
+        //    regular user WITH Account READ + Contact.account/accounts even though AccountContact has no scope ACL,
+        //    AND must also succeed when applyPermissionCheck=false.
+        $aclAdmin = $this->createMock(AclManager::class);
+        $aclAdmin->method('checkField')->willReturn(true);
+        $aclAdmin->method('checkLink')->willReturn(true);
+        $aclAdmin->method('checkScope')->willReturnCallback(
+            static fn (User $u, string $s): bool => $s !== 'AccountContact'
+        );
+        $aclAdmin->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclAdmin->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclAdmin->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $contactApplier = new OrderApplier(
+            entityType: 'Contact',
+            metadataProvider: $metaProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclAdmin,
+            user: $user,
+            systemRestriction: $sys,
+        );
+
+        foreach (['title', 'accountIsInactive'] as $field) {
+            foreach ([true, false] as $permCheck) {
+                $params = $this->createMock(OrderParams::class);
+                $params->method('forceDefault')->willReturn(false);
+                $params->method('getOrderBy')->willReturn($field);
+                $params->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+                $params->method('applyPermissionCheck')->willReturn($permCheck);
+
+                $qb = QueryBuilder::create()->from('Contact');
+                $contactApplier->apply($qb, $params);
+                $this->assertNotEmpty(
+                    $qb->build()->getOrder(),
+                    "QA 04:55 HIGH regression: Contact?orderBy=$field (permCheck=" . ($permCheck ? 'true' : 'false') . ') must succeed.'
+                );
+            }
+        }
+
+        // Still fails closed if Account scope READ is denied!
+        $aclNoAccount = $this->createMock(AclManager::class);
+        $aclNoAccount->method('checkField')->willReturn(true);
+        $aclNoAccount->method('checkLink')->willReturn(true);
+        $aclNoAccount->method('checkScope')->willReturnCallback(
+            static fn (User $u, string $s): bool => !in_array($s, ['Account', 'AccountContact'], true)
+        );
+        $aclNoAccount->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclNoAccount->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclNoAccount->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $contactApplierDenied = new OrderApplier(
+            entityType: 'Contact',
+            metadataProvider: $metaProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclNoAccount,
+            user: $user,
+            systemRestriction: $sys,
+        );
+        $paramsTitle = $this->createMock(OrderParams::class);
+        $paramsTitle->method('forceDefault')->willReturn(false);
+        $paramsTitle->method('getOrderBy')->willReturn('title');
+        $paramsTitle->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+        $paramsTitle->method('applyPermissionCheck')->willReturn(true);
+
+        $threwNoAccount = false;
+        try {
+            $contactApplierDenied->apply(QueryBuilder::create()->from('Contact'), $paramsTitle);
+        } catch (Forbidden) {
+            $threwNoAccount = true;
+        }
+        $this->assertTrue($threwNoAccount, 'Contact?orderBy=title must still fail closed when Account scope READ is denied.');
+
+        // Also fails closed when Account scope IS allowed, but Contact.account field or Contact.accounts link is forbidden!
+        $aclDenyContactAccount = $this->createMock(AclManager::class);
+        $aclDenyContactAccount->method('checkField')->willReturnCallback(
+            static fn (User $u, string $s, string $f): bool => !($s === 'Contact' && $f === 'account')
+        );
+        $aclDenyContactAccount->method('checkLink')->willReturn(true);
+        $aclDenyContactAccount->method('checkScope')->willReturnCallback(
+            static fn (User $u, string $s): bool => $s !== 'AccountContact'
+        );
+        $aclDenyContactAccount->method('getScopeForbiddenFieldList')->willReturnCallback(
+            static fn (User $u, string $s): array => $s === 'Contact' ? ['account'] : []
+        );
+        $aclDenyContactAccount->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclDenyContactAccount->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $contactApplierNoAccField = new OrderApplier(
+            entityType: 'Contact',
+            metadataProvider: $metaProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclDenyContactAccount,
+            user: $user,
+            systemRestriction: $sys,
+        );
+        $threwNoAccField = false;
+        try {
+            $contactApplierNoAccField->apply(QueryBuilder::create()->from('Contact'), $paramsTitle);
+        } catch (Forbidden) {
+            $threwNoAccField = true;
+        }
+        $this->assertTrue($threwNoAccField, 'Contact?orderBy=title must fail closed when Contact.account is forbidden.');
+
+        // 2. QA 04:55 M2 + R1-4: Deprecated string order, raw sql order, and raw string select must all fail closed.
+        foreach (['legacyRaw', 'legacySql', 'legacyRawSelect'] as $legacyField) {
+            $paramsLegacy = $this->createMock(OrderParams::class);
+            $paramsLegacy->method('forceDefault')->willReturn(false);
+            $paramsLegacy->method('getOrderBy')->willReturn($legacyField);
+            $paramsLegacy->method('getOrder')->willReturn(SearchParams::ORDER_ASC);
+            $paramsLegacy->method('applyPermissionCheck')->willReturn(true);
+
+            $threwLegacy = false;
+            try {
+                $contactApplier->apply(QueryBuilder::create()->from('Contact'), $paramsLegacy);
+            } catch (Forbidden) {
+                $threwLegacy = true;
+            }
+            $this->assertTrue($threwLegacy, "QA 04:55 M2: Deprecated $legacyField order metadata must fail closed.");
+        }
+
+        // 3. QA 04:55 M2: FOREIGN attribute targeting computed Opportunity.amountWeightedConverted must recursively
+        //    validate Opportunity's metadata order expression and block when Opportunity.amount is read=no.
+        $aclDenyOppAmount = $this->createMock(AclManager::class);
+        $aclDenyOppAmount->method('checkField')->willReturnCallback(
+            static fn (User $u, string $s, string $f): bool => !($s === 'Opportunity' && $f === 'amount')
+        );
+        $aclDenyOppAmount->method('checkLink')->willReturn(true);
+        $aclDenyOppAmount->method('checkScope')->willReturn(true);
+        $aclDenyOppAmount->method('getScopeForbiddenFieldList')->willReturnCallback(
+            static fn (User $u, string $s): array => $s === 'Opportunity' ? ['amount'] : []
+        );
+        $aclDenyOppAmount->method('getScopeForbiddenAttributeList')->willReturnCallback(
+            static fn (User $u, string $s): array => $s === 'Opportunity' ? ['amount', 'amountCurrency'] : []
+        );
+        $aclDenyOppAmount->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $caseApplier = new OrderApplier(
+            entityType: 'Case',
+            metadataProvider: $metaProvider,
+            itemConverterFactory: $this->createMock(ItemConverterFactory::class),
+            ordererFactory: $this->createMock(OrdererFactory::class),
+            aclManager: $aclDenyOppAmount,
+            user: $user,
+            systemRestriction: $sys,
+        );
+        $paramsCase = $this->createMock(OrderParams::class);
+        $paramsCase->method('forceDefault')->willReturn(false);
+        $paramsCase->method('getOrderBy')->willReturn('opportunityWeighted');
+        $paramsCase->method('getOrder')->willReturn(SearchParams::ORDER_DESC);
+        $paramsCase->method('applyPermissionCheck')->willReturn(true);
+
+        $threwForeignComputed = false;
+        try {
+            $caseApplier->apply(QueryBuilder::create()->from('Case'), $paramsCase);
+        } catch (Forbidden) {
+            $threwForeignComputed = true;
+        }
+        $this->assertTrue($threwForeignComputed, 'QA 04:55 M2: FOREIGN attribute pointing to computed order attribute must recursively enforce underlying ACL.');
+    }
+
+    public function testDynamicCurrencyConvertedEmailPersonStringDataAndActivitiesEmailAcl(): void
+    {
+        // 1. QA 04:55 HIGH: DataBuilder dynamically propagates currency -> <field>Converted on Lead & custom entities,
+        //    and propagates Email.from / Email.to -> Email.personStringData.
+        $meta = $this->createMock(Metadata::class);
+        $meta->method('get')->willReturnCallback(static function (string|array $path): mixed {
+            $key = is_array($path) ? implode('.', $path) : $path;
+
+            return match ($key) {
+                'entityDefs.Lead.fields.opportunityAmount.type',
+                'entityDefs.CustomInvoice.fields.total.type' => 'currency',
+                'entityDefs.Lead.fields.opportunityAmountConverted.type',
+                'entityDefs.CustomInvoice.fields.totalConverted.type' => 'currencyConverted',
+                'entityDefs.Email.fields.from.type',
+                'entityDefs.Email.fields.to.type',
+                'entityDefs.Email.fields.personStringData.type' => 'varchar',
+                'fields.currency' => ['actualFields' => ['', 'currency'], 'notActualFields' => ['converted']],
+                'fields.currencyConverted', 'fields.varchar' => ['actualFields' => ['']],
+                default => null,
+            };
+        });
+
+        $aclMetaProvider = $this->createMock(AclMapMetadataProvider::class);
+        $aclMetaProvider->method('getScopeList')->willReturn(['Lead', 'CustomInvoice', Email::ENTITY_TYPE]);
+        $aclMetaProvider->method('isScopeEntity')->willReturn(true);
+        $aclMetaProvider->method('getScopeFieldList')->willReturnMap([
+            ['Lead', ['opportunityAmount', 'opportunityAmountConverted']],
+            ['CustomInvoice', ['total', 'totalConverted']],
+            [Email::ENTITY_TYPE, ['from', 'to', 'personStringData']],
+        ]);
+        $aclMetaProvider->method('getPermissionList')->willReturn([]);
+
+        $table = $this->createMock(Table::class);
+        $table->method('getScopeData')->willReturn(ScopeData::fromRaw(true));
+        $table->method('getFieldData')->willReturnCallback(
+            static fn (string $scope, string $field): FieldData => in_array("$scope.$field", ['Lead.opportunityAmount', 'CustomInvoice.total', 'Email.to'], true)
+                ? FieldData::fromRaw((object) ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_NO])
+                : FieldData::fromRaw((object) ['read' => Table::LEVEL_YES, 'edit' => Table::LEVEL_YES])
+        );
+
+        $built = (new DataBuilder($aclMetaProvider, new FieldUtil($meta)))->build($table);
+        $this->assertContains(
+            'opportunityAmountConverted',
+            $built->fieldTableQuickAccess->Lead->fields->read->no ?? [],
+            'QA 04:55 HIGH: Lead.opportunityAmountConverted must dynamically inherit read=no from Lead.opportunityAmount.'
+        );
+        $this->assertContains(
+            'totalConverted',
+            $built->fieldTableQuickAccess->CustomInvoice->fields->read->no ?? [],
+            'QA 04:55 HIGH: Custom entity <currency>Converted field must dynamically inherit read=no.'
+        );
+        $this->assertContains(
+            'personStringData',
+            $built->fieldTableQuickAccess->Email->fields->read->no ?? [],
+            'QA 04:55 HIGH: Email.personStringData must inherit read=no from Email.to (and Email.from).'
+        );
+
+        // 2. QA 04:55 HIGH: StringDataLoader must skip personStringData when Email.from / Email.to is forbidden,
+        //    and must NOT leak an unreadable Contact/Lead/User name when Email.from IS readable.
+        $currentUser = $this->createMock(User::class);
+        $currentUser->method('getId')->willReturn('u-1');
+
+        $secretContact = new \Espo\ORM\BaseEntity('Contact', [
+            'attributes' => ['id' => ['type' => Entity::ID], 'name' => ['type' => Entity::VARCHAR]],
+        ]);
+        $secretContact->set(['id' => 'c-secret', 'name' => 'Secret VIP Contact']);
+
+        $emailAddrRepo = $this->createMock(EmailAddressRepository::class);
+        $emailAddrRepo->method('getEntityByAddressId')->with('ea-from', null, false)->willReturn($secretContact);
+
+        $userRelSelect = $this->createMock(\Espo\ORM\Repository\RDBRelationSelectBuilder::class);
+        $userRelSelect->method('find')->willReturn(new \Espo\ORM\EntityCollection([], 'EmailAddress'));
+
+        $userRel = $this->createMock(\Espo\ORM\Repository\RDBRelation::class);
+        $userRel->method('select')->willReturn($userRelSelect);
+
+        $emStringLoader = $this->createMock(EntityManager::class);
+        $emStringLoader->method('getRelation')->willReturn($userRel);
+        $emStringLoader->method('getRepository')->with('EmailAddress')->willReturn($emailAddrRepo);
+
+        $emailDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'status' => ['type' => Entity::VARCHAR],
+                'createdById' => ['type' => Entity::FOREIGN_ID],
+                'fromEmailAddressId' => ['type' => Entity::FOREIGN_ID],
+                'fromName' => ['type' => Entity::VARCHAR],
+                'fromEmailAddressName' => ['type' => Entity::VARCHAR],
+                'personStringData' => ['type' => Entity::VARCHAR],
+            ],
+        ];
+
+        // 2a: Email.from read=no -> personStringData must NOT be populated.
+        $emailNoFrom = new Email(Email::ENTITY_TYPE, $emailDefs);
+        $emailNoFrom->set([
+            'id' => 'e-1',
+            'fromEmailAddressId' => 'ea-from',
+            'fromName' => 'Hidden Sender',
+            'fromEmailAddressName' => 'hidden@corp.com',
+        ]);
+
+        $aclDenyFrom = $this->createMock(Acl::class);
+        $aclDenyFrom->method('checkField')->willReturnCallback(
+            static fn (string $s, string $f): bool => !($s === Email::ENTITY_TYPE && $f === 'from')
+        );
+        $aclDenyFrom->method('getScopeForbiddenFieldList')->willReturn(['from']);
+        $aclDenyFrom->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclDenyFrom->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $loaderDenyFrom = new \Espo\Classes\FieldProcessing\Email\StringDataLoader($emStringLoader, $currentUser, $aclDenyFrom);
+        $loaderDenyFrom->process($emailNoFrom, LoaderParams::create());
+        $this->assertNull(
+            $emailNoFrom->get('personStringData'),
+            'QA 04:55 HIGH: StringDataLoader must NOT populate personStringData when Email.from is forbidden.'
+        );
+
+        // 2b: Email.from readable, Contact entity unreadable -> must NOT leak 'Secret VIP Contact'.
+        $emailReadFrom = new Email(Email::ENTITY_TYPE, $emailDefs);
+        $emailReadFrom->set([
+            'id' => 'e-2',
+            'fromEmailAddressId' => 'ea-from',
+            'fromName' => 'Header Name',
+            'fromEmailAddressName' => 'vip@corp.com',
+        ]);
+
+        $aclDenyContact = $this->createMock(Acl::class);
+        $aclDenyContact->method('checkField')->willReturn(true);
+        $aclDenyContact->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclDenyContact->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclDenyContact->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclDenyContact->method('checkEntityRead')->with($secretContact)->willReturn(false);
+
+        $loaderDenyContact = new \Espo\Classes\FieldProcessing\Email\StringDataLoader($emStringLoader, $currentUser, $aclDenyContact);
+        $loaderDenyContact->process($emailReadFrom, LoaderParams::create());
+        $this->assertSame(
+            'vip@corp.com',
+            $emailReadFrom->get('personStringData'),
+            'QA 04:55 HIGH: StringDataLoader must NOT leak unreadable Contact/Lead/User name into personStringData.'
+        );
+        $this->assertNotSame('Secret VIP Contact', $emailReadFrom->get('personStringData'));
+
+        // 2c: Email.to read=no on a Sent email created by current user -> personStringData must NOT be populated.
+        $emailSentNoTo = new Email(Email::ENTITY_TYPE, array_merge_recursive($emailDefs, [
+            'attributes' => [
+                'toEmailAddressesIds' => ['type' => Entity::JSON_ARRAY],
+                'toEmailAddressesNames' => ['type' => Entity::JSON_OBJECT],
+            ],
+        ]));
+        $emailSentNoTo->set([
+            'id' => 'e-3',
+            'status' => Email::STATUS_SENT,
+            'createdById' => 'u-1',
+            'toEmailAddressesIds' => ['ea-to'],
+            'toEmailAddressesNames' => (object) ['ea-to' => 'secret-to@corp.com'],
+        ]);
+
+        $aclDenyTo = $this->createMock(Acl::class);
+        $aclDenyTo->method('checkField')->willReturnCallback(
+            static fn (string $s, string $f): bool => !($s === Email::ENTITY_TYPE && $f === 'to')
+        );
+        $aclDenyTo->method('getScopeForbiddenFieldList')->willReturn(['to']);
+        $aclDenyTo->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclDenyTo->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $loaderDenyTo = new \Espo\Classes\FieldProcessing\Email\StringDataLoader($emStringLoader, $currentUser, $aclDenyTo);
+        $loaderDenyTo->process($emailSentNoTo, LoaderParams::create());
+        $this->assertNull(
+            $emailSentNoTo->get('personStringData'),
+            'QA 04:55 HIGH: StringDataLoader must NOT populate personStringData when Email.to is forbidden.'
+        );
+
+        // 2d: R1-2: Email.from=read:no + Email.to=read:yes + personStringData=read:no (propagated by DataBuilder)
+        //     must NOT leak via fromEmailAddressId ownership check or populate personStringData.
+        $emailFromNoToYes = new Email(Email::ENTITY_TYPE, array_merge_recursive($emailDefs, [
+            'attributes' => [
+                'toEmailAddressesIds' => ['type' => Entity::JSON_ARRAY],
+                'toEmailAddressesNames' => ['type' => Entity::JSON_OBJECT],
+            ],
+        ]));
+        $emailFromNoToYes->set([
+            'id' => 'e-4',
+            'status' => Email::STATUS_SENT,
+            'createdById' => 'u-1',
+            'fromEmailAddressId' => 'ea-from',
+            'toEmailAddressesIds' => ['ea-to'],
+            'toEmailAddressesNames' => (object) ['ea-to' => 'recipient@corp.com'],
+        ]);
+
+        $aclFromNoPersonNo = $this->createMock(Acl::class);
+        $aclFromNoPersonNo->method('checkField')->willReturnCallback(
+            static fn (string $s, string $f): bool => !($s === Email::ENTITY_TYPE && in_array($f, ['from', 'personStringData'], true))
+        );
+        $aclFromNoPersonNo->method('getScopeForbiddenFieldList')->willReturn(['from', 'personStringData']);
+        $aclFromNoPersonNo->method('getScopeForbiddenAttributeList')->willReturn(['from', 'personStringData']);
+        $aclFromNoPersonNo->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $loaderFromNo = new \Espo\Classes\FieldProcessing\Email\StringDataLoader($emStringLoader, $currentUser, $aclFromNoPersonNo);
+        $loaderFromNo->process($emailFromNoToYes, LoaderParams::create());
+        $this->assertNull(
+            $emailFromNoToYes->get('personStringData'),
+            'R1-2: StringDataLoader must fail closed when personStringData is forbidden.'
+        );
+
+        // 3. QA 04:55 MEDIUM M1: Activities\Service::prepareEntity() must NOT load Email.from / loadNameHash
+        //    when Email.from is read=no, and must clear forbidden Email attributes.
+        $mockEmailRepo = $this->createMock(EmailRepository::class);
+        $mockEmailRepo->expects($this->never())->method('loadFromField');
+        $mockEmailRepo->expects($this->never())->method('loadNameHash');
+
+        $emAct = $this->createMock(EntityManager::class);
+        $emAct->method('getRepository')->with(Email::ENTITY_TYPE)->willReturn($mockEmailRepo);
+
+        $aclActDenyFrom = $this->createMock(Acl::class);
+        $aclActDenyFrom->method('checkField')->willReturnCallback(
+            static fn (string $s, string $f): bool => !($s === Email::ENTITY_TYPE && $f === 'from')
+        );
+        $aclActDenyFrom->method('getScopeForbiddenFieldList')->willReturn(['from', 'fromString', 'addressNameMap']);
+        $aclActDenyFrom->method('getScopeForbiddenAttributeList')->willReturn(['from', 'fromString', 'fromName', 'fromAddress', 'fromEmailAddressId', 'addressNameMap']);
+        $aclActDenyFrom->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $actRef = new ReflectionClass(\Espo\Modules\Crm\Tools\Activities\Service::class);
+        /** @var \Espo\Modules\Crm\Tools\Activities\Service $actService */
+        $actService = $actRef->newInstanceWithoutConstructor();
+        $actRef->getProperty('entityManager')->setValue($actService, $emAct);
+        $actRef->getProperty('acl')->setValue($actService, $aclActDenyFrom);
+
+        $emailAct = new Email(Email::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'from' => ['type' => Entity::VARCHAR],
+                'fromName' => ['type' => Entity::VARCHAR],
+                'fromString' => ['type' => Entity::VARCHAR],
+                'fromEmailAddressId' => ['type' => Entity::FOREIGN_ID],
+                'nameHash' => ['type' => Entity::JSON_OBJECT],
+            ],
+        ]);
+        $emailAct->set([
+            'id' => 'e-act-1',
+            'from' => 'ceo@corp.com',
+            'fromName' => 'CEO',
+            'fromString' => 'CEO <ceo@corp.com>',
+            'fromEmailAddressId' => 'ea-1',
+        ]);
+
+        $prepareMethod = new ReflectionMethod(\Espo\Modules\Crm\Tools\Activities\Service::class, 'prepareEntity');
+        $prepareMethod->invoke($actService, $emailAct);
+
+        $this->assertFalse($emailAct->has('from'), 'QA 04:55 M1: Activities\\Service must clear forbidden Email.from.');
+        $this->assertFalse($emailAct->has('fromName'), 'QA 04:55 M1: Activities\\Service must clear forbidden Email.fromName.');
+        $this->assertFalse($emailAct->has('fromEmailAddressId'));
+
+        // 3b: R1-3: When Email.from IS readable, Activities\Service::prepareEntity() must strip unreadable Contact
+        //     from typeHash/idHash/nameHash (falling back to header addressNameMap if allowed, never leaking VIP name).
+        $mockEmailRepoAllow = $this->createMock(EmailRepository::class);
+        $mockEmailRepoAllow->expects($this->once())->method('loadFromField');
+        $mockEmailRepoAllow->expects($this->once())->method('loadNameHash')->willReturnCallback(
+            static function (Email $e): void {
+                $e->set('nameHash', (object) ['vip@corp.com' => 'Secret VIP Contact']);
+                $e->set('typeHash', (object) ['vip@corp.com' => 'Contact']);
+                $e->set('idHash', (object) ['vip@corp.com' => 'c-secret']);
+            }
+        );
+
+        $emActAllow = $this->createMock(EntityManager::class);
+        $emActAllow->method('getRepository')->with(Email::ENTITY_TYPE)->willReturn($mockEmailRepoAllow);
+        $emActAllow->method('getEntityById')->with('Contact', 'c-secret')->willReturn($secretContact);
+
+        $aclActDenyContact = $this->createMock(Acl::class);
+        $aclActDenyContact->method('checkField')->willReturn(true);
+        $aclActDenyContact->method('checkScope')->willReturn(true);
+        $aclActDenyContact->method('checkEntityRead')->with($secretContact)->willReturn(false);
+        $aclActDenyContact->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclActDenyContact->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclActDenyContact->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        /** @var \Espo\Modules\Crm\Tools\Activities\Service $actServiceAllow */
+        $actServiceAllow = $actRef->newInstanceWithoutConstructor();
+        $actRef->getProperty('entityManager')->setValue($actServiceAllow, $emActAllow);
+        $actRef->getProperty('acl')->setValue($actServiceAllow, $aclActDenyContact);
+
+        $emailActAllow = new Email(Email::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'from' => ['type' => Entity::VARCHAR],
+                'addressNameMap' => ['type' => Entity::JSON_OBJECT],
+                'nameHash' => ['type' => Entity::JSON_OBJECT],
+                'typeHash' => ['type' => Entity::JSON_OBJECT],
+                'idHash' => ['type' => Entity::JSON_OBJECT],
+            ],
+        ]);
+        $emailActAllow->set([
+            'id' => 'e-act-2',
+            'from' => 'vip@corp.com',
+            'addressNameMap' => (object) ['vip@corp.com' => 'Header Display'],
+        ]);
+
+        $prepareMethod->invoke($actServiceAllow, $emailActAllow);
+
+        $this->assertObjectNotHasProperty('vip@corp.com', $emailActAllow->get('typeHash'), 'R1-3: Unreadable Contact must be stripped from Activities Email typeHash.');
+        $this->assertObjectNotHasProperty('vip@corp.com', $emailActAllow->get('idHash'), 'R1-3: Unreadable Contact must be stripped from Activities Email idHash.');
+        $this->assertSame('Header Display', $emailActAllow->get('nameHash')->{'vip@corp.com'} ?? null, 'R1-3: Activities Email nameHash must fall back to header name, not leak unreadable Contact name.');
+    }
 }
