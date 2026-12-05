@@ -70,6 +70,7 @@ class Checker implements MetadataAware, ConfigAware
 
     private const TYPE_IN_CATEGORY = 'inCategory';
     private const TYPE_IS_USER_FROM_TEAMS = 'isUserFromTeams';
+    private const int MAX_FOREIGN_DEPTH = 4;
 
     /** @var string[] */
     private $nestingTypeList = [
@@ -271,6 +272,15 @@ class Checker implements MetadataAware, ConfigAware
     {
         $entityType = $this->entityType;
 
+        $includeMiddleAlways =
+            $type === Type::IS_NULL ||
+            $type === Type::IS_NOT_NULL ||
+            $type === Type::EVER ||
+            (
+                $value === null &&
+                in_array($type, [Type::EQUALS, Type::NOT_EQUALS, Type::ON, Type::NOT_ON], true)
+            );
+
         if (str_contains($attribute, '.')) {
             [$link, $attribute] = explode('.', $attribute);
 
@@ -279,6 +289,7 @@ class Checker implements MetadataAware, ConfigAware
                 aclCheck: $aclCheck,
                 link: $link,
                 attribute: $attribute,
+                includeMiddleAlways: $includeMiddleAlways,
             );
 
             return;
@@ -331,15 +342,6 @@ class Checker implements MetadataAware, ConfigAware
             throw new Forbidden("Forbidden attribute '$attribute' in where.");
         }
 
-        $includeMiddleAlways =
-            $type === Type::IS_NULL ||
-            $type === Type::IS_NOT_NULL ||
-            $type === Type::EVER ||
-            (
-                $value === null &&
-                in_array($type, [Type::EQUALS, Type::NOT_EQUALS, Type::ON, Type::NOT_ON], true)
-            );
-
         $this->checkPersonNameComponentPermission(
             entityType: $entityType,
             attribute: $attribute,
@@ -347,44 +349,50 @@ class Checker implements MetadataAware, ConfigAware
             includeMiddleAlways: $includeMiddleAlways,
         );
 
-        $this->checkForeignAttributePermission($entityType, $attribute, $aclCheck);
+        $this->checkForeignAttributePermission($entityType, $attribute, $aclCheck, $includeMiddleAlways, 0);
     }
 
     /**
      * @throws Forbidden
      * @throws BadRequest
      */
-    private function checkForeignAttributePermission(string $entityType, string $attribute, bool $aclCheck): void
-    {
-        $seed = $this->getSeed();
+    private function checkForeignAttributePermission(
+        string $entityType,
+        string $attribute,
+        bool $aclCheck,
+        bool $includeMiddleAlways = false,
+        int $depth = 0,
+    ): void {
+        $attrDefs = $this->entityManager
+            ->getDefs()
+            ->tryGetEntity($entityType)
+            ?->tryGetAttribute($attribute);
 
-        if ($seed->getAttributeType($attribute) !== AttributeType::FOREIGN) {
-            return;
-        }
+        $attrType = $attrDefs?->getType();
+        $relation = $attrDefs?->getParam(AttributeParam::RELATION);
+        $foreign = $attrDefs?->getParam(AttributeParam::FOREIGN);
 
-        $relation = null;
-        $foreign = null;
+        if ($attrType === null && $entityType === $this->entityType) {
+            $seed = $this->getSeed();
+            $attrType = $seed->getAttributeType($attribute);
 
-        if ($seed instanceof BaseEntity) {
-            $relation = $seed->getAttributeParam($attribute, AttributeParam::RELATION);
-            $foreign = $seed->getAttributeParam($attribute, AttributeParam::FOREIGN);
-        }
-
-        if (!is_string($relation) || $relation === '' || $foreign === null) {
-            $attrDefs = $this->entityManager
-                ->getDefs()
-                ->tryGetEntity($entityType)
-                ?->tryGetAttribute($attribute);
-
-            if ($attrDefs !== null) {
+            if ($seed instanceof BaseEntity) {
                 if (!is_string($relation) || $relation === '') {
-                    $relation = $attrDefs->getParam(AttributeParam::RELATION);
+                    $relation = $seed->getAttributeParam($attribute, AttributeParam::RELATION);
                 }
 
                 if ($foreign === null) {
-                    $foreign = $attrDefs->getParam(AttributeParam::FOREIGN);
+                    $foreign = $seed->getAttributeParam($attribute, AttributeParam::FOREIGN);
                 }
             }
+        }
+
+        if ($attrType !== AttributeType::FOREIGN) {
+            return;
+        }
+
+        if ($depth >= self::MAX_FOREIGN_DEPTH) {
+            throw new Forbidden("Forbidden foreign attribute '$attribute' in where.");
         }
 
         if (!is_string($relation) || $relation === '') {
@@ -399,6 +407,7 @@ class Checker implements MetadataAware, ConfigAware
             $relation === 'userData' &&
             $foreign === 'auth2FA'
         ) {
+            $seed = $entityType === $this->entityType ? $this->getSeed() : $this->getForeignSeed($entityType);
             $foreignEntityType = $this->getRelationEntityType($seed, $relation);
 
             if (!$foreignEntityType) {
@@ -450,6 +459,8 @@ class Checker implements MetadataAware, ConfigAware
                 aclCheck: $aclCheck,
                 link: $relation,
                 attribute: $foreignAttr,
+                includeMiddleAlways: $includeMiddleAlways,
+                depth: $depth,
             );
         }
     }
@@ -584,6 +595,8 @@ class Checker implements MetadataAware, ConfigAware
         bool $aclCheck,
         string $link,
         string $attribute,
+        bool $includeMiddleAlways = false,
+        int $depth = 0,
     ): void {
 
         if (!$link) {
@@ -594,27 +607,36 @@ class Checker implements MetadataAware, ConfigAware
             throw new BadRequest("Empty attribute in path in where.");
         }
 
-        if (!$this->getSeed()->hasRelation($link)) {
+        $seed = $entityType === $this->entityType
+            ? $this->getSeed()
+            : $this->getForeignSeed($entityType);
+
+        if (!$seed->hasRelation($link)) {
             // TODO allow alias
             throw new Forbidden("Bad relation '$link' in where.");
         }
 
-        $foreignEntityType = $this->getRelationEntityType($this->getSeed(), $link);
+        $foreignEntityType = $this->getRelationEntityType($seed, $link);
 
         if (!$aclCheck) {
             $this->assertLinkSystemRead($entityType, $link);
             $this->assertFieldSystemRead($entityType, $link);
 
-            if ($this->getSeed()->getRelationType($link) === RelationType::BELONGS_TO_PARENT) {
+            if ($seed->getRelationType($link) === RelationType::BELONGS_TO_PARENT) {
                 $entityTypeList = $this->entityManager
                     ->getDefs()
                     ->tryGetEntity($entityType)
                     ?->tryGetField($link)
                     ?->getParam('entityList') ?? [];
 
+                if ($entityTypeList === []) {
+                    throw new Forbidden("Bad relation '$link' in where.");
+                }
+
                 foreach ($entityTypeList as $foreignEntityType) {
                     $this->assertAttributeRead($foreignEntityType, $attribute, $link);
-                    $this->checkPersonNameComponentPermission($foreignEntityType, $attribute, false, false, $link);
+                    $this->checkPersonNameComponentPermission($foreignEntityType, $attribute, false, $includeMiddleAlways, $link);
+                    $this->checkForeignAttributePermission($foreignEntityType, $attribute, false, $includeMiddleAlways, $depth + 1);
                 }
 
                 return;
@@ -625,7 +647,8 @@ class Checker implements MetadataAware, ConfigAware
             }
 
             $this->assertAttributeRead($foreignEntityType, $attribute, $link);
-            $this->checkPersonNameComponentPermission($foreignEntityType, $attribute, false, false, $link);
+            $this->checkPersonNameComponentPermission($foreignEntityType, $attribute, false, $includeMiddleAlways, $link);
+            $this->checkForeignAttributePermission($foreignEntityType, $attribute, false, $includeMiddleAlways, $depth + 1);
 
             return;
         }
@@ -646,7 +669,8 @@ class Checker implements MetadataAware, ConfigAware
             throw new Forbidden("Forbidden attribute '$link.$attribute' in where.");
         }
 
-        $this->checkPersonNameComponentPermission($foreignEntityType, $attribute, true, false, $link);
+        $this->checkPersonNameComponentPermission($foreignEntityType, $attribute, true, $includeMiddleAlways, $link);
+        $this->checkForeignAttributePermission($foreignEntityType, $attribute, true, $includeMiddleAlways, $depth + 1);
     }
 
     private function getSeed(): Entity

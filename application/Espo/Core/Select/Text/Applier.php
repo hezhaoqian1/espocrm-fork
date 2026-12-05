@@ -292,11 +292,8 @@ class Applier
                 return false;
             }
 
-            if (
-                !$isDotted &&
-                $this->metadataProvider->getAttributeType($this->entityType, $attribute) === AttributeType::FOREIGN
-            ) {
-                return $this->isForeignAttributeAllowed($this->entityType, $attribute);
+            if ($this->getSafeAttributeType($entityType, $attribute) === AttributeType::FOREIGN) {
+                return $this->isForeignAttributeAllowed($entityType, $attribute, 0);
             }
 
             return true;
@@ -342,8 +339,27 @@ class Applier
         return true;
     }
 
-    private function isForeignAttributeAllowed(string $entityType, string $attribute): bool
+    private function getSafeAttributeType(string $entityType, string $attribute): ?string
     {
+        $type = $this->metadataProvider->tryGetAttributeType($entityType, $attribute);
+
+        if ($type !== null) {
+            return $type;
+        }
+
+        try {
+            return $this->metadataProvider->getAttributeType($entityType, $attribute);
+        } catch (\RuntimeException) {
+            return null;
+        }
+    }
+
+    private function isForeignAttributeAllowed(string $entityType, string $attribute, int $depth = 0): bool
+    {
+        if ($depth >= 4) {
+            return false;
+        }
+
         $link = $this->metadataProvider->getAttributeRelationParam($entityType, $attribute);
 
         if ($link === null || $link === '') {
@@ -393,6 +409,13 @@ class Applier
 
         foreach ($foreignAttrList as $foreignAttr) {
             if (!$this->isAttributeAllowedForEntity($foreignEntityType, $foreignAttr)) {
+                return false;
+            }
+
+            if (
+                $this->getSafeAttributeType($foreignEntityType, $foreignAttr) === AttributeType::FOREIGN &&
+                !$this->isForeignAttributeAllowed($foreignEntityType, $foreignAttr, $depth + 1)
+            ) {
                 return false;
             }
         }

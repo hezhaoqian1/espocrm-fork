@@ -1399,4 +1399,90 @@ class CheckerTest extends TestCase
         }
         $this->assertTrue($threwNonAdmin, 'Non-admin must be blocked from filtering User.auth2FA.');
     }
+
+    public function testR26DottedForeignAttributeAndDottedPersonNameNullEnforceAcl(): void
+    {
+        $ormMetadata = new \Espo\ORM\Metadata(
+            new class implements \Espo\ORM\MetadataDataProvider {
+                /** @return array<string, mixed> */
+                public function get(): array
+                {
+                    return [
+                        'Meeting' => [
+                            'fields' => ['contact' => ['type' => 'link']],
+                            'attributes' => ['id' => ['type' => 'id'], 'contactId' => ['type' => 'foreignId']],
+                            'relations' => ['contact' => ['type' => 'belongsTo', 'entity' => 'Contact', 'key' => 'contactId']],
+                        ],
+                        'Contact' => [
+                            'fields' => ['name' => ['type' => 'personName'], 'account' => ['type' => 'link']],
+                            'attributes' => [
+                                'id' => ['type' => 'id'],
+                                'name' => ['type' => 'varchar'],
+                                'firstName' => ['type' => 'varchar'],
+                                'middleName' => ['type' => 'varchar'],
+                                'lastName' => ['type' => 'varchar'],
+                                'accountId' => ['type' => 'foreignId'],
+                                'accountName' => ['type' => 'foreign', 'relation' => 'account', 'foreign' => 'name'],
+                            ],
+                            'relations' => ['account' => ['type' => 'belongsTo', 'entity' => 'Account', 'key' => 'accountId']],
+                        ],
+                        'Account' => [
+                            'fields' => ['name' => ['type' => 'varchar']],
+                            'attributes' => ['id' => ['type' => 'id'], 'name' => ['type' => 'varchar']],
+                            'relations' => [],
+                        ],
+                    ];
+                }
+            }
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($ormMetadata->getDefs());
+        $em->method('getNewEntity')->willReturnCallback(
+            static fn (string $et): Entity => new Entity($et, $ormMetadata->get($et) ?? [])
+        );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturnCallback(static fn (string $s): bool => $s !== 'Account');
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturnCallback(
+            static fn (string $s): array => $s === 'Contact' ? ['middleName'] : []
+        );
+
+        $sys = $this->createMock(Acl\SystemRestriction::class);
+        $sys->method('checkAttributeRead')->willReturn(true);
+        $sys->method('checkFieldRead')->willReturn(true);
+        $sys->method('checkLinkRead')->willReturn(true);
+
+        $config = $this->createMock(\Espo\Core\Utils\Config::class);
+        $config->method('get')->willReturnCallback(
+            static fn (string $k): mixed => $k === 'personNameFormat' ? 'firstLast' : null
+        );
+
+        $checker = new Checker('Meeting', $em, $acl, $sys, new EntityHelper($ormMetadata->getDefs()));
+        $checker->setConfig($config);
+
+        $params = $this->createMock(Params::class);
+        $params->method('forbidComplexExpressions')->willReturn(false);
+        $params->method('applyPermissionCheck')->willReturn(true);
+
+        // 1. Dotted FOREIGN attribute contact.accountName must enforce Account scope / Contact.account / Account.name ACL.
+        $threwDottedForeign = false;
+        try {
+            $checker->check(Item::fromRaw(['type' => 'contains', 'attribute' => 'contact.accountName', 'value' => 'Acme']), $params);
+        } catch (Forbidden) {
+            $threwDottedForeign = true;
+        }
+        $this->assertTrue($threwDottedForeign, 'Dotted FOREIGN attribute contact.accountName must enforce Account READ ACL.');
+
+        // 2. Dotted PersonName contact.name IS_NULL must enforce Contact.middleName READ ACL even under firstLast format.
+        $threwDottedNullMiddle = false;
+        try {
+            $checker->check(Item::fromRaw(['type' => 'isNull', 'attribute' => 'contact.name']), $params);
+        } catch (Forbidden) {
+            $threwDottedNullMiddle = true;
+        }
+        $this->assertTrue($threwDottedNullMiddle, 'Dotted PersonName contact.name IS_NULL must check Contact.middleName.');
+    }
 }

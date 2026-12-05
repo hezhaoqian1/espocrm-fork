@@ -559,4 +559,65 @@ class TextFilterApplierTest extends TestCase
 
         $applier->apply($queryBuilder, 'partner', $this->createMock(FilterParams::class));
     }
+
+    public function testDottedForeignAttributeInTextFilterEnforcesForeignAcl(): void
+    {
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->method('tryCheck')->willReturnCallback(
+            static fn (string $scope): bool => $scope !== 'Account'
+        );
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $metadataProvider = $this->createMock(MetadataProvider::class);
+        $metadataProvider->method('getTextFilterAttributeList')->with('Meeting')->willReturn(['contact.accountName', 'name']);
+        $metadataProvider->method('getRelationEntityType')->willReturnMap([
+            ['Meeting', 'contact', 'Contact'],
+            ['Contact', 'account', 'Account'],
+        ]);
+        $metadataProvider->method('getAttributeType')->willReturnMap([
+            ['Contact', 'accountName', Entity::FOREIGN],
+            ['Meeting', 'name', Entity::VARCHAR],
+        ]);
+        $metadataProvider->method('getAttributeRelationParam')->with('Contact', 'accountName')->willReturn('account');
+        $metadataProvider->method('getAttributeForeignParam')->with('Contact', 'accountName')->willReturn('name');
+        $metadataProvider->method('getUseContainsAttributeList')->with('Meeting')->willReturn([]);
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnMap([
+            ['textFilterUseContainsForVarchar', false],
+            ['textFilterContainsMinLength', 4],
+        ]);
+        $configProvider = new ConfigProvider($config);
+
+        $defaultFilter = new DefaultFilter('Meeting', $metadataProvider, $configProvider);
+        $filterFactory = $this->createMock(FilterFactory::class);
+        $filterFactory->expects($this->once())->method('create')->willReturn($defaultFilter);
+
+        $ftsComposer = $this->createMock(FullTextSearchDataComposer::class);
+        $ftsComposer->method('compose')->willReturn(null);
+        $ftsFactory = $this->createMock(FullTextSearchDataComposerFactory::class);
+        $ftsFactory->method('create')->with('Meeting')->willReturn($ftsComposer);
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->expects($this->never())->method('leftJoin');
+        $queryBuilder
+            ->expects($this->once())
+            ->method('where')
+            ->with(OrGroup::fromRaw(['name*' => 'acme%']));
+
+        $applier = new TextFilterApplier(
+            'Meeting',
+            $this->createMock(User::class),
+            $metadataProvider,
+            $ftsFactory,
+            $filterFactory,
+            $configProvider,
+            $acl,
+        );
+
+        $applier->apply($queryBuilder, 'acme', $this->createMock(FilterParams::class));
+    }
 }

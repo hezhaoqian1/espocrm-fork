@@ -264,4 +264,98 @@ class EmailAclFilterTest extends TestCase
             'actualFields must remain unchanged to preserve Erasor/MassUpdate/FieldValidation BC.'
         );
     }
+
+    public function testEmailFromAndReplyToAclPropagateToFromStringReplyToStringAndReverse(): void
+    {
+        // 1. DataBuilder propagates Email.from read=no -> fromString/fromName/fromAddress/fromEmailAddress
+        //    and Email.replyTo read=no -> replyToString/replyToName/replyToAddress/replyToEmailAddresses.
+        $meta = $this->createMock(\Espo\Core\Utils\Metadata::class);
+        $meta->method('get')->willReturnCallback(static function (string|array $path): mixed {
+            $key = is_array($path) ? implode('.', $path) : $path;
+
+            return match ($key) {
+                'entityDefs.Email.fields.from.type',
+                'entityDefs.Email.fields.fromString.type',
+                'entityDefs.Email.fields.fromName.type',
+                'entityDefs.Email.fields.fromAddress.type',
+                'entityDefs.Email.fields.replyTo.type',
+                'entityDefs.Email.fields.replyToString.type',
+                'entityDefs.Email.fields.replyToName.type',
+                'entityDefs.Email.fields.replyToAddress.type' => 'varchar',
+                'entityDefs.Email.fields.fromEmailAddress.type' => 'link',
+                'entityDefs.Email.fields.replyToEmailAddresses.type' => 'linkMultiple',
+                'fields.link' => ['actualFields' => ['id'], 'notActualFields' => ['name']],
+                'fields.linkMultiple' => ['actualFields' => ['ids'], 'notActualFields' => ['names']],
+                'fields.varchar' => ['actualFields' => ['']],
+                default => null,
+            };
+        });
+
+        $aclMetaProvider = $this->createMock(\Espo\Core\Acl\Map\MetadataProvider::class);
+        $aclMetaProvider->method('getScopeList')->willReturn([Email::ENTITY_TYPE]);
+        $aclMetaProvider->method('isScopeEntity')->with(Email::ENTITY_TYPE)->willReturn(true);
+        $aclMetaProvider->method('getScopeFieldList')->with(Email::ENTITY_TYPE)->willReturn([
+            'from', 'fromString', 'fromName', 'fromAddress', 'fromEmailAddress',
+            'replyTo', 'replyToString', 'replyToName', 'replyToAddress', 'replyToEmailAddresses',
+        ]);
+        $aclMetaProvider->method('getPermissionList')->willReturn([]);
+
+        $table = $this->createMock(\Espo\Core\Acl\Table::class);
+        $table->method('getScopeData')->willReturn(\Espo\Core\Acl\ScopeData::fromRaw(true));
+        $table->method('getFieldData')->willReturnCallback(
+            static fn (string $scope, string $field): \Espo\Core\Acl\FieldData => in_array($field, ['from', 'replyTo'], true)
+                ? \Espo\Core\Acl\FieldData::fromRaw((object) ['read' => \Espo\Core\Acl\Table::LEVEL_NO, 'edit' => \Espo\Core\Acl\Table::LEVEL_NO])
+                : \Espo\Core\Acl\FieldData::fromRaw((object) ['read' => \Espo\Core\Acl\Table::LEVEL_YES, 'edit' => \Espo\Core\Acl\Table::LEVEL_YES])
+        );
+
+        $builder = new \Espo\Core\Acl\Map\DataBuilder($aclMetaProvider, new \Espo\Core\Utils\FieldUtil($meta));
+        $built = $builder->build($table);
+
+        $forbiddenReadFields = $built->fieldTableQuickAccess->Email->fields->read->no ?? [];
+        $forbiddenReadAttrs = $built->fieldTableQuickAccess->Email->attributes->read->no ?? [];
+
+        foreach (['from', 'fromString', 'fromName', 'fromAddress', 'fromEmailAddress', 'replyTo', 'replyToString', 'replyToName', 'replyToAddress', 'replyToEmailAddresses'] as $f) {
+            $this->assertContains($f, $forbiddenReadFields, "Email.$f must inherit read=no from from/replyTo.");
+        }
+        $this->assertContains('fromString', $forbiddenReadAttrs);
+        $this->assertContains('fromEmailAddressId', $forbiddenReadAttrs);
+        $this->assertContains('replyToString', $forbiddenReadAttrs);
+
+        // 2. Reverse direction: when only fromString / replyToString are denied, TextFilter and EmailAddressEquals
+        //    must exclude 'from' and 'rto' respectively.
+        $user = $this->createMock(User::class);
+        $helper = $this->createMock(EmailAddressHelper::class);
+        $helper->method('getEmailAddressIdByValue')->willReturn('ea-9');
+
+        $conv = new EmailAddressEquals(
+            $helper,
+            $user,
+            $this->createAclProvider($user, forbiddenFields: ['fromString', 'replyToString']),
+        );
+        $clause = $conv->convert(
+            SelectBuilder::create()->from(Email::ENTITY_TYPE),
+            Item::fromRaw(['type' => 'equals', 'attribute' => 'emailAddress', 'value' => 'a@b.com'])
+        );
+        $or = $clause->getRaw()['OR'] ?? [];
+        $this->assertCount(1, $or, 'Denying fromString must suppress fromEmailAddressId branch.');
+        $exists = $or['EXISTS'] ?? null;
+        $this->assertInstanceOf(Select::class, $exists, 'Remaining branch must be EXISTS on EmailEmailAddress.');
+        $this->assertSame(['to', 'cc', 'bcc'], $exists->getRaw()['whereClause']['addressType'] ?? null);
+
+        // 3. Denying fromAddress / replyToAddress directly must also exclude 'from' and 'rto'.
+        $convAddr = new EmailAddressEquals(
+            $helper,
+            $user,
+            $this->createAclProvider($user, forbiddenFields: ['fromAddress', 'replyToAddress']),
+        );
+        $clauseAddr = $convAddr->convert(
+            SelectBuilder::create()->from(Email::ENTITY_TYPE),
+            Item::fromRaw(['type' => 'equals', 'attribute' => 'emailAddress', 'value' => 'a@b.com'])
+        );
+        $orAddr = $clauseAddr->getRaw()['OR'] ?? [];
+        $this->assertCount(1, $orAddr, 'Denying fromAddress must suppress fromEmailAddressId branch.');
+        $existsAddr = $orAddr['EXISTS'] ?? null;
+        $this->assertInstanceOf(Select::class, $existsAddr);
+        $this->assertSame(['to', 'cc', 'bcc'], $existsAddr->getRaw()['whereClause']['addressType'] ?? null);
+    }
 }

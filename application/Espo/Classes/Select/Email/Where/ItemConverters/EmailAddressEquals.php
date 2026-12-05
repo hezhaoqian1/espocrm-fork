@@ -89,6 +89,10 @@ class EmailAddressEquals implements ItemConverter
         $canReadFrom =
             !in_array('from', $forbiddenFields, true) &&
             !in_array('from', $forbiddenAttrs, true) &&
+            !in_array('fromString', $forbiddenFields, true) &&
+            !in_array('fromString', $forbiddenAttrs, true) &&
+            !in_array('fromAddress', $forbiddenFields, true) &&
+            !in_array('fromAddress', $forbiddenAttrs, true) &&
             !in_array('fromEmailAddress', $forbiddenFields, true) &&
             !in_array('fromEmailAddress', $forbiddenLinks, true) &&
             !in_array('fromEmailAddressId', $forbiddenAttrs, true);
@@ -96,6 +100,18 @@ class EmailAddressEquals implements ItemConverter
         $allowedAddressTypes = [];
 
         foreach (self::RECIPIENT_FIELD_MAP as $dbType => [$field, $link]) {
+            if (
+                $dbType === 'rto' &&
+                (
+                    in_array('replyToString', $forbiddenFields, true) ||
+                    in_array('replyToString', $forbiddenAttrs, true) ||
+                    in_array('replyToAddress', $forbiddenFields, true) ||
+                    in_array('replyToAddress', $forbiddenAttrs, true)
+                )
+            ) {
+                continue;
+            }
+
             if (
                 !in_array($field, $forbiddenFields, true) &&
                 !in_array($field, $forbiddenAttrs, true) &&

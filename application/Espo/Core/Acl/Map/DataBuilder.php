@@ -32,10 +32,19 @@ namespace Espo\Core\Acl\Map;
 use Espo\Core\Acl\Table;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Json;
+use Espo\Entities\Email;
 use stdClass;
 
 class DataBuilder
 {
+    /** @var array<string, string[]> */
+    private const array EMAIL_DEPENDENT_FIELD_MAP = [
+        'from' => ['fromString', 'fromName', 'fromAddress', 'fromEmailAddress'],
+        'to' => ['toEmailAddresses'],
+        'cc' => ['ccEmailAddresses'],
+        'bcc' => ['bccEmailAddresses'],
+        'replyTo' => ['replyToString', 'replyToName', 'replyToAddress', 'replyToEmailAddresses'],
+    ];
     /** @var string[] */
     private $actionList = [
         Table::ACTION_READ,
@@ -138,6 +147,32 @@ class DataBuilder
                 Table::ACTION_READ => $data->getRead(),
                 Table::ACTION_EDIT => $data->getEdit(),
             ];
+        }
+
+        if ($scope === Email::ENTITY_TYPE) {
+            foreach (self::EMAIL_DEPENDENT_FIELD_MAP as $parentField => $dependentFieldList) {
+                if (!isset($rawData->$parentField)) {
+                    continue;
+                }
+
+                foreach ($this->fieldActionList as $action) {
+                    if (($rawData->$parentField->$action ?? null) !== Table::LEVEL_NO) {
+                        continue;
+                    }
+
+                    foreach ($dependentFieldList as $dependentField) {
+                        if (!isset($rawData->$dependentField)) {
+                            $depData = $table->getFieldData($scope, $dependentField);
+                            $rawData->$dependentField = (object) [
+                                Table::ACTION_READ => $depData->getRead(),
+                                Table::ACTION_EDIT => $depData->getEdit(),
+                            ];
+                        }
+
+                        $rawData->$dependentField->$action = Table::LEVEL_NO;
+                    }
+                }
+            }
         }
 
         return $rawData;
