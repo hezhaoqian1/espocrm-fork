@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -12239,7 +12239,7 @@ try {
             -and ($sec58Code59 -match 'ParseInput') -and ($sec58Code59 -match 'TokenKind\s*\]\s*::\s*Comment')
 
         $sec58Path59 = Join-Path $t59Dir 'sec58.txt'
-        [System.IO.File]::WriteAllText($sec58Path59, $sec58_59, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($sec58Path59, $sec58Code59, [System.Text.UTF8Encoding]::new($false))
 
         $probe59 = Join-Path $t59Dir 'probe-t59.php'
         [System.IO.File]::WriteAllText($probe59, @'
@@ -12296,21 +12296,33 @@ $q2104Ok = ($fnAtt !== '') && ($fnOrm !== '')
     && str_contains($fnOrm, "Not supported link 'teams' in where item.")
     && str_contains($fnOrm, "Bad relation 'teams' in where.");
 
-// Q21-05: $metadataSaved = true MUST be set BEFORE $metadata->save() on multi-entity saves, and CascadeDeleteOrphan unconditionally cleans up in finally
-$q2105Targets = [
-    ['CascadeDeleteRegressionTest.php', 'testMultiLevelCascadeRemovalSiblingIsolationSoftDeletedJoinsAndRestore', '$metadataSaved = true;', '$metadata->save();'],
-    ['CascadeDeleteRegressionTest.php', 'testNonAdminDeleteAndUnlinkEnforceRolePortalRoleAndAccountAcl', '$metadataSaved = true;', '$metadata->save();'],
-    ['DuplicateMergeRegressionTest.php', 'testDuplicateWhereBuilderHandlesChangedAndUnchangedEmailAndPhoneOnUpdate', '$metadataSaved = true;', '$metadata->save();'],
-];
+// Q21-05 + Q23-01: Dynamically scan ALL QaRegression/*.php methods using $metadataSaved so $metadataSaved = true MUST precede $metadata->save(), and CascadeDeleteOrphan unconditionally cleans up in finally
 $q2105Bad = [];
-foreach ($q2105Targets as [$fileName, $methodName, $flagNeedle, $saveNeedle]) {
-    $src = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/' . $fileName);
-    $fn = $extractFnCode($src, $methodName);
-    $posFlag = strpos($fn, $flagNeedle);
-    $posSave = strpos($fn, $saveNeedle);
-    if ($posFlag === false || $posSave === false || $posFlag >= $posSave) {
-        $q2105Bad[] = $fileName . '::' . $methodName;
+$q2105Scanned = 0;
+foreach (glob($repoRoot . '/tests/integration/Espo/QaRegression/*.php') ?: [] as $qrPath) {
+    $bn = basename($qrPath);
+    $src = (string) file_get_contents($qrPath);
+    $toks = token_get_all($src);
+    $cnt = count($toks);
+    for ($ti = 0; $ti < $cnt; $ti++) {
+        if (!is_array($toks[$ti]) || $toks[$ti][0] !== T_FUNCTION) { continue; }
+        $tj = $ti + 1;
+        while ($tj < $cnt && is_array($toks[$tj]) && in_array($toks[$tj][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $tj++; }
+        if ($tj < $cnt && $toks[$tj] === '&') { $tj++; }
+        if ($tj >= $cnt || !is_array($toks[$tj]) || $toks[$tj][0] !== T_STRING) { continue; }
+        $mName = $toks[$tj][1];
+        $fn = $extractFnCode($src, $mName);
+        if (!str_contains($fn, '$metadataSaved')) { continue; }
+        $q2105Scanned++;
+        $posFlag = strpos($fn, '$metadataSaved = true;');
+        $posSave = strpos($fn, '$metadata->save(');
+        if ($posFlag === false || $posSave === false || $posFlag >= $posSave) {
+            $q2105Bad[] = $bn . '::' . $mName;
+        }
     }
+}
+if ($q2105Scanned < 7) {
+    $q2105Bad[] = 'scanned_too_few:' . $q2105Scanned;
 }
 $orphanSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/CascadeDeleteOrphanRegressionTest.php');
 foreach ([
@@ -12420,7 +12432,7 @@ $extractFnInfo = static function (string $src, string $fnName): array {
             if ($bt === ']' || $bt === '[' || $bt === '(' || $bt === ')') { $k--; continue; }
             break;
         }
-        $out = ''; $codeOnly = ''; $finBlocks = []; $started = false; $depth = 0;
+        $out = ''; $codeOnly = ''; $finBlocks = []; $outerFinBlocks = []; $started = false; $depth = 0;
         for ($p = $j; $p < $n; $p++) {
             $t = $tokens[$p];
             $id = is_array($t) ? $t[0] : null;
@@ -12433,6 +12445,54 @@ $extractFnInfo = static function (string $src, string $fnName): array {
             if ($id !== T_COMMENT && $id !== T_DOC_COMMENT) {
                 $out .= $tx;
                 $codeOnly .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+            }
+            if ($id === T_TRY) {
+                $q = $p + 1;
+                while ($q < $n && $tokens[$q] !== '{') { $q++; }
+                if ($q < $n) {
+                    $td = 0; $tryCode = '';
+                    for (; $q < $n; $q++) {
+                        $tt = $tokens[$q]; $tid = is_array($tt) ? $tt[0] : null; $ttx = is_array($tt) ? $tt[1] : $tt;
+                        if ($tt === '{' || $tid === T_CURLY_OPEN || $tid === T_DOLLAR_OPEN_CURLY_BRACES) { $td++; }
+                        elseif ($tt === '}') { $td--; }
+                        if ($tid !== T_COMMENT && $tid !== T_DOC_COMMENT) {
+                            $tryCode .= ($tid === T_CONSTANT_ENCAPSED_STRING || $tid === T_ENCAPSED_AND_WHITESPACE) ? "''" : $ttx;
+                        }
+                        if ($td === 0) { break; }
+                    }
+                    $r = $q + 1;
+                    while ($r < $n) {
+                        while ($r < $n && is_array($tokens[$r]) && in_array($tokens[$r][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $r++; }
+                        if ($r < $n && is_array($tokens[$r]) && $tokens[$r][0] === T_CATCH) {
+                            while ($r < $n && $tokens[$r] !== '{') { $r++; }
+                            $cd = 0;
+                            for (; $r < $n; $r++) {
+                                $ct = $tokens[$r]; $cid = is_array($ct) ? $ct[0] : null;
+                                if ($ct === '{' || $cid === T_CURLY_OPEN || $cid === T_DOLLAR_OPEN_CURLY_BRACES) { $cd++; }
+                                elseif ($ct === '}') { $cd--; if ($cd === 0) { $r++; break; } }
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                    if ($r < $n && is_array($tokens[$r]) && $tokens[$r][0] === T_FINALLY) {
+                        while ($r < $n && $tokens[$r] !== '{') { $r++; }
+                        if ($r < $n) {
+                            $fd = 0; $fc = ''; $fr = '';
+                            for (; $r < $n; $r++) {
+                                $ft = $tokens[$r]; $fid = is_array($ft) ? $ft[0] : null; $ftx = is_array($ft) ? $ft[1] : $ft;
+                                if ($ft === '{' || $fid === T_CURLY_OPEN || $fid === T_DOLLAR_OPEN_CURLY_BRACES) { $fd++; }
+                                elseif ($ft === '}') { $fd--; }
+                                if ($fid !== T_COMMENT && $fid !== T_DOC_COMMENT) {
+                                    $fr .= $ftx;
+                                    $fc .= ($fid === T_CONSTANT_ENCAPSED_STRING || $fid === T_ENCAPSED_AND_WHITESPACE) ? "''" : $ftx;
+                                }
+                                if ($fd === 0) { break; }
+                            }
+                            $outerFinBlocks[] = ['tryCode' => $tryCode, 'finCode' => $fc, 'finRaw' => $fr];
+                        }
+                    }
+                }
             }
             if ($id === T_FINALLY) {
                 $q = $p + 1;
@@ -12457,9 +12517,9 @@ $extractFnInfo = static function (string $src, string $fnName): array {
             if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
             elseif ($t === '}') { $depth--; if ($depth === 0) { break; } }
         }
-        return ['found' => true, 'hasNoTx' => $hasNoTx, 'body' => $out, 'codeOnly' => $codeOnly, 'finBlocks' => $finBlocks];
+        return ['found' => true, 'hasNoTx' => $hasNoTx, 'body' => $out, 'codeOnly' => $codeOnly, 'finBlocks' => $finBlocks, 'outerFinBlocks' => $outerFinBlocks];
     }
-    return ['found' => false, 'hasNoTx' => false, 'body' => '', 'codeOnly' => '', 'finBlocks' => []];
+    return ['found' => false, 'hasNoTx' => false, 'body' => '', 'codeOnly' => '', 'finBlocks' => [], 'outerFinBlocks' => []];
 };
 
 // 1. AUDIT-2252: BUG-53 finally MUST call $rootMetadata->init() after $rootMetadata->clearChanges()
@@ -12478,7 +12538,7 @@ if ($b53Info['found']) {
     }
 }
 
-// 2. Wave-D real MariaDB baselines: RecordTree, ArrayValue, GlobalSearch (#[NoTransaction] + finally), Merge M:M/HAS_CHILDREN
+// 2. Wave-D real MariaDB baselines: RecordTree, ArrayValue, GlobalSearch (#[NoTransaction] + outer try/finally), Merge M:M/HAS_CHILDREN
 $ormSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/OrmSelectAndAliasRegressionTest.php');
 $dupSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/DuplicateMergeRegressionTest.php');
 
@@ -12488,29 +12548,30 @@ $gsInfo = $extractFnInfo($ormSrc, 'testGlobalSearchRealFulltextMultiEntityScopeO
 $mgInfo = $extractFnInfo($dupSrc, 'testMergePreservesManyManyAndHasChildrenLinksAndRejectsDeletedOrMissingSources');
 
 $rtOk = $rtInfo['found']
-    && str_contains($rtInfo['body'], 'ReadTreeParams')
-    && str_contains($rtInfo['body'], 'MoveService::class')
-    && str_contains($rtInfo['body'], 'MoveParams::TYPE_INTO')
-    && str_contains($rtInfo['body'], 'MoveParams::TYPE_AFTER')
-    && str_contains($rtInfo['body'], 'getTreeItemPath(')
-    && str_contains($rtInfo['body'], 'getCategoryData(')
-    && str_contains($rtInfo['body'], 'NotFound::class')
-    && str_contains($rtInfo['body'], 'Forbidden::class');
+    && str_contains($rtInfo['codeOnly'], 'ReadTreeParams')
+    && str_contains($rtInfo['codeOnly'], 'MoveService::class')
+    && str_contains($rtInfo['codeOnly'], 'MoveParams::TYPE_INTO')
+    && str_contains($rtInfo['codeOnly'], 'MoveParams::TYPE_AFTER')
+    && str_contains($rtInfo['codeOnly'], 'getTreeItemPath(')
+    && str_contains($rtInfo['codeOnly'], 'getCategoryData(')
+    && str_contains($rtInfo['codeOnly'], 'NotFound::class')
+    && str_contains($rtInfo['codeOnly'], 'Forbidden::class');
 
 $avOk = $avInfo['found']
     && str_contains($avInfo['body'], 'array_value')
-    && str_contains($avInfo['body'], 'WhereType::ARRAY_ANY_OF')
-    && str_contains($avInfo['body'], 'WhereType::ARRAY_ALL_OF')
-    && str_contains($avInfo['body'], 'WhereType::ARRAY_NONE_OF')
-    && str_contains($avInfo['body'], 'WhereType::ARRAY_IS_EMPTY')
-    && str_contains($avInfo['body'], 'WhereType::ARRAY_IS_NOT_EMPTY');
+    && str_contains($avInfo['codeOnly'], 'WhereType::ARRAY_ANY_OF')
+    && str_contains($avInfo['codeOnly'], 'WhereType::ARRAY_ALL_OF')
+    && str_contains($avInfo['codeOnly'], 'WhereType::ARRAY_NONE_OF')
+    && str_contains($avInfo['codeOnly'], 'WhereType::ARRAY_IS_EMPTY')
+    && str_contains($avInfo['codeOnly'], 'WhereType::ARRAY_IS_NOT_EMPTY');
 
 $gsFinOk = false;
-foreach ($gsInfo['finBlocks'] as $fb) {
-    $fc = $fb['code'];
-    $fr = $fb['raw'];
+foreach ($gsInfo['outerFinBlocks'] as $blk) {
+    $fc = $blk['finCode'];
+    $fr = $blk['finRaw'];
     if (
-        str_contains($fc, 'setConfigParams(')
+        str_contains($blk['tryCode'], 'setConfigParams(')
+        && str_contains($fc, 'setConfigParams(')
         && str_contains($fc, '->prepare(')
         && str_contains($fc, '->execute(')
         && str_contains($fr, 'DELETE FROM')
@@ -12520,16 +12581,16 @@ foreach ($gsInfo['finBlocks'] as $fb) {
     }
 }
 $gsOk = $gsInfo['found'] && $gsInfo['hasNoTx'] && $gsFinOk
-    && str_contains($gsInfo['body'], 'GlobalSearchService::class')
+    && str_contains($gsInfo['codeOnly'], 'GlobalSearchService::class')
     && str_contains($gsInfo['body'], 'globalSearchEntityList')
-    && str_contains($gsInfo['body'], 'Role::FIELD_FIELD_DATA');
+    && str_contains($gsInfo['codeOnly'], 'Role::FIELD_FIELD_DATA');
 
 $mgOk = $mgInfo['found']
     && str_contains($mgInfo['body'], 'contact_target_list')
     && str_contains($mgInfo['body'], 'entity_collaborator')
     && str_contains($mgInfo['body'], 'account_contact')
     && str_contains($mgInfo['body'], 'contact_meeting')
-    && str_contains($mgInfo['body'], 'NotFound::class');
+    && str_contains($mgInfo['codeOnly'], 'NotFound::class');
 
 echo json_encode([
     'b53FinInit' => $b53FinInitOk,
@@ -12552,7 +12613,7 @@ echo json_encode([
 
         $qaDoc60 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc60 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs60Ok = ($qaDoc60 -match '60\s*项\s*`?T1\.\.T60`?') `
+        $docs60Ok = ($qaDoc60 -match '(?:60|6[1-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:60|6[1-9]|[7-9][0-9])`?') `
             -and ($qaDoc60 -match '941b1c58a5') -and ($qaDoc60 -match 'GlobalRestriction') `
             -and ($winDoc60 -match '941b1c58a5') -and ($winDoc60 -match 'setPsr4') -and ($winDoc60 -match 'ConfigSetter') -and ($winDoc60 -match 'GlobalRestriction')
 
@@ -12570,6 +12631,299 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T60-AUDIT-2252-WAVE-D' -Name 'AUDIT-2252 + Wave-D regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T61: AUDIT-2353 Q23-01..Q23-05 (all QaRegression $metadataSaved pre-save ordering, CRM Case/Lead & CategoryTree zero-fallback mappings, GlobalSearch Case.status positive control & role cleanup, RecordTree stale closure cleanup & exact exception checks, T59 comment-stripped sec58 & T60 codeOnly + outer try/finally)
+# ---------------------------------------------------------------------------
+try {
+    $t61Dir = Join-Path $tmpRoot ("t61-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t61Dir -Force | Out-Null
+    try {
+        $stripPsComments61 = {
+            param([string]$Code)
+            $toks61 = $null; $errs61 = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput($Code, [ref]$toks61, [ref]$errs61)
+            $sb61 = [System.Text.StringBuilder]::new()
+            foreach ($tk in $toks61) {
+                if ($tk.Kind -ne [System.Management.Automation.Language.TokenKind]::Comment) {
+                    [void]$sb61.Append($tk.Text)
+                    [void]$sb61.Append(' ')
+                }
+            }
+            return $sb61.ToString()
+        }
+
+        $hRaw61 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
+        $idx59s61 = $hRaw61.IndexOf('# T59:')
+        $idx60s61 = $hRaw61.IndexOf('# T60:')
+        $idx61s61 = $hRaw61.IndexOf('# T61:')
+        $sec59_61 = if ($idx59s61 -ge 0 -and $idx60s61 -gt $idx59s61) { $hRaw61.Substring($idx59s61, $idx60s61 - $idx59s61) } else { '' }
+        $sec60_61 = if ($idx60s61 -ge 0 -and $idx61s61 -gt $idx60s61) { $hRaw61.Substring($idx60s61, $idx61s61 - $idx60s61) } else { '' }
+        $sec59Code61 = & $stripPsComments61 $sec59_61
+        $sec60Code61 = & $stripPsComments61 $sec60_61
+
+        # Q23-01 harness side: T59 dynamically scans QaRegression/*.php via glob( instead of hardcoded 3-entry $q2105Targets
+        $q2301T59Dyn = ($sec59Code61 -match 'glob\s*\(') -and ($sec59Code61 -notmatch '\$q2105Targets\s*=')
+        # Q23-05: T59 writes comment-stripped $sec58Code59 to sec58.txt; T60 uses codeOnly + outerFinBlocks
+        $q2305T59Strip = ($sec59Code61 -match 'WriteAllText\s*\(\s*\$sec58Path59\s*,\s*\$sec58Code59\b') `
+            -and ($sec59Code61 -notmatch 'WriteAllText\s*\(\s*\$sec58Path59\s*,\s*\$sec58_59\b')
+        $q2305T60CodeOnly = ($sec60Code61 -match "rtInfo\['codeOnly'\]") `
+            -and ($sec60Code61 -match "avInfo\['codeOnly'\]") `
+            -and ($sec60Code61 -match "gsInfo\['codeOnly'\]") `
+            -and ($sec60Code61 -match "mgInfo\['codeOnly'\]") `
+            -and ($sec60Code61 -match 'outerFinBlocks')
+
+        # Q23-02: Real Resolve-VcImpactMapping zero-fallback & domain coverage for CRM Case/CaseObj/Lead & CategoryTree entities/metadata
+        $vcPath61 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve61 = Get-AstFunctionDefinition -ScriptPath $vcPath61 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve61) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve61.Extent.Text
+        $hasMapped61 = { param($m, [string]$suffix) @($m.Files | Where-Object { ([string]$_).Replace('\', '/') -like "*$suffix" }).Count -gt 0 }
+        $noFb61 = { param($m) @($m.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0 }
+
+        $mCaseAcl61 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Modules/Crm/Classes/Select/Case/AccessControlFilters/Mandatory.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mCaseSvc61 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Modules/Crm/Services/CaseObj.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mLeadSvc61 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Modules/Crm/Services/Lead.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mLeadHookTl61 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Modules/Crm/Hooks/Lead/TargetList.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $caseOk61 = (& $noFb61 $mCaseAcl61) -and (& $noFb61 $mCaseSvc61) `
+            -and (& $hasMapped61 $mCaseAcl61 'GlobalSearch/GlobalSearchTest.php') `
+            -and (& $hasMapped61 $mCaseAcl61 'QaRegression/AclPermissionRegressionTest.php') `
+            -and (& $hasMapped61 $mCaseAcl61 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
+            -and (& $hasMapped61 $mCaseAcl61 'QaRegression/DuplicateMergeRegressionTest.php') `
+            -and (& $hasMapped61 $mCaseSvc61 'GlobalSearch/GlobalSearchTest.php') `
+            -and (& $hasMapped61 $mCaseSvc61 'QaRegression/AclPermissionRegressionTest.php')
+        $leadOk61 = (& $noFb61 $mLeadSvc61) -and (& $noFb61 $mLeadHookTl61) `
+            -and (& $hasMapped61 $mLeadSvc61 'Record/DuplicateFindTest.php') `
+            -and (& $hasMapped61 $mLeadSvc61 'QaRegression/AclPermissionRegressionTest.php') `
+            -and (& $hasMapped61 $mLeadSvc61 'QaRegression/DuplicateMergeRegressionTest.php') `
+            -and (& $hasMapped61 $mLeadSvc61 'QaRegression/UserWorkflowSequenceRegressionTest.php') `
+            -and (& $hasMapped61 $mLeadHookTl61 'Record/DuplicateFindTest.php') `
+            -and (& $hasMapped61 $mLeadHookTl61 'QaRegression/DuplicateMergeRegressionTest.php')
+
+        $catTreePaths61 = @(
+            'application/Espo/Modules/Crm/Resources/metadata/entityDefs/KnowledgeBaseCategory.json',
+            'application/Espo/Modules/Crm/Resources/metadata/entityDefs/DocumentFolder.json',
+            'application/Espo/Modules/Crm/Controllers/DocumentFolder.php',
+            'application/Espo/Resources/metadata/entityDefs/EmailTemplateCategory.json',
+            'application/Espo/Resources/metadata/clientDefs/EmailTemplateCategory.json',
+            'application/Espo/Controllers/EmailTemplateCategory.php',
+            'application/Espo/Entities/EmailTemplateCategory.php',
+            'application/Espo/Modules/Crm/Resources/metadata/entityDefs/TargetListCategory.json',
+            'application/Espo/Core/Templates/Entities/CategoryTree.php',
+            'application/Espo/Core/Entities/CategoryTreeItem.php',
+            'application/Espo/Core/Templates/Metadata/CategoryTree/entityDefs.json'
+        )
+        $catTreeBad61 = @()
+        foreach ($ctp in $catTreePaths61) {
+            $mCt = Resolve-VcImpactMapping -ChangedAppFiles @($ctp) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+            $ctOk = (& $noFb61 $mCt) `
+                -and (& $hasMapped61 $mCt 'Core/Select/SelectBuilderTest.php') `
+                -and (& $hasMapped61 $mCt 'ORM/EntityManagerTest.php') `
+                -and (& $hasMapped61 $mCt 'Record/DuplicateFindTest.php') `
+                -and (& $hasMapped61 $mCt 'QaRegression/OrmSelectAndAliasRegressionTest.php') `
+                -and (& $hasMapped61 $mCt 'QaRegression/AclPermissionRegressionTest.php')
+            if (-not $ctOk) { $catTreeBad61 += $ctp }
+        }
+        $q2302Ok = $caseOk61 -and $leadOk61 -and ($catTreeBad61.Count -eq 0)
+
+        $probe61 = Join-Path $t61Dir 'probe-t61.php'
+        [System.IO.File]::WriteAllText($probe61, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+
+$extractAllMethods = static function (string $src): array {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    $methods = [];
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j < $n && $tokens[$j] === '&') { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING) { continue; }
+        $fnName = $tokens[$j][1];
+        $raw = ''; $code = ''; $outerFinBlocks = []; $started = false; $depth = 0;
+        for ($p = $j; $p < $n; $p++) {
+            $t = $tokens[$p];
+            $id = is_array($t) ? $t[0] : null;
+            $tx = is_array($t) ? $t[1] : $t;
+            if (!$started) {
+                if ($t === '{') { $started = true; $depth = 1; }
+                elseif ($t === ';') { break; }
+                continue;
+            }
+            if ($id !== T_COMMENT && $id !== T_DOC_COMMENT) {
+                $raw .= $tx;
+                $code .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+            }
+            if ($id === T_TRY) {
+                $q = $p + 1;
+                while ($q < $n && $tokens[$q] !== '{') { $q++; }
+                if ($q < $n) {
+                    $td = 0; $tryCode = '';
+                    for (; $q < $n; $q++) {
+                        $tt = $tokens[$q]; $tid = is_array($tt) ? $tt[0] : null; $ttx = is_array($tt) ? $tt[1] : $tt;
+                        if ($tt === '{' || $tid === T_CURLY_OPEN || $tid === T_DOLLAR_OPEN_CURLY_BRACES) { $td++; }
+                        elseif ($tt === '}') { $td--; }
+                        if ($tid !== T_COMMENT && $tid !== T_DOC_COMMENT) {
+                            $tryCode .= ($tid === T_CONSTANT_ENCAPSED_STRING || $tid === T_ENCAPSED_AND_WHITESPACE) ? "''" : $ttx;
+                        }
+                        if ($td === 0) { break; }
+                    }
+                    $r = $q + 1;
+                    while ($r < $n) {
+                        while ($r < $n && is_array($tokens[$r]) && in_array($tokens[$r][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $r++; }
+                        if ($r < $n && is_array($tokens[$r]) && $tokens[$r][0] === T_CATCH) {
+                            while ($r < $n && $tokens[$r] !== '{') { $r++; }
+                            $cd = 0;
+                            for (; $r < $n; $r++) {
+                                $ct = $tokens[$r]; $cid = is_array($ct) ? $ct[0] : null;
+                                if ($ct === '{' || $cid === T_CURLY_OPEN || $cid === T_DOLLAR_OPEN_CURLY_BRACES) { $cd++; }
+                                elseif ($ct === '}') { $cd--; if ($cd === 0) { $r++; break; } }
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                    if ($r < $n && is_array($tokens[$r]) && $tokens[$r][0] === T_FINALLY) {
+                        while ($r < $n && $tokens[$r] !== '{') { $r++; }
+                        if ($r < $n) {
+                            $fd = 0; $fc = ''; $fr = '';
+                            for (; $r < $n; $r++) {
+                                $ft = $tokens[$r]; $fid = is_array($ft) ? $ft[0] : null; $ftx = is_array($ft) ? $ft[1] : $ft;
+                                if ($ft === '{' || $fid === T_CURLY_OPEN || $fid === T_DOLLAR_OPEN_CURLY_BRACES) { $fd++; }
+                                elseif ($ft === '}') { $fd--; }
+                                if ($fid !== T_COMMENT && $fid !== T_DOC_COMMENT) {
+                                    $fr .= $ftx;
+                                    $fc .= ($fid === T_CONSTANT_ENCAPSED_STRING || $fid === T_ENCAPSED_AND_WHITESPACE) ? "''" : $ftx;
+                                }
+                                if ($fd === 0) { break; }
+                            }
+                            $outerFinBlocks[] = ['tryCode' => $tryCode, 'finCode' => $fc, 'finRaw' => $fr];
+                        }
+                    }
+                }
+            }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
+            elseif ($t === '}') { $depth--; if ($depth === 0) { break; } }
+        }
+        $methods[$fnName] = ['raw' => $raw, 'code' => $code, 'outerFinBlocks' => $outerFinBlocks];
+    }
+    return $methods;
+};
+
+// Q23-01: Dynamic scan across ALL QaRegression/*.php methods using $metadataSaved
+$q2301Bad = [];
+$q2301Scanned = 0;
+foreach (glob($repoRoot . '/tests/integration/Espo/QaRegression/*.php') ?: [] as $fPath) {
+    $bn = basename($fPath);
+    $methods = $extractAllMethods((string) file_get_contents($fPath));
+    foreach ($methods as $mName => $info) {
+        if (!str_contains($info['code'], '$metadataSaved')) { continue; }
+        $q2301Scanned++;
+        $posFlag = strpos($info['code'], '$metadataSaved = true;');
+        $posSave = strpos($info['code'], '$metadata->save(');
+        if ($posFlag === false || $posSave === false || $posFlag >= $posSave) {
+            $q2301Bad[] = $bn . '::' . $mName;
+        }
+    }
+}
+$q2301PhpOk = ($q2301Scanned >= 7) && (count($q2301Bad) === 0);
+
+$ormMethods = $extractAllMethods((string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/OrmSelectAndAliasRegressionTest.php'));
+
+// Q23-03: GlobalSearch Case.status positive control in Step 1 + exact IDs in Step 4 + role/role_user cleanup in outer try/finally
+$gs = $ormMethods['testGlobalSearchRealFulltextMultiEntityScopeOwnAndFieldAclOutputBaselines'] ?? null;
+$q2303PosCtrl = false;
+$q2303Step4Ids = false;
+$q2303RoleClean = false;
+if ($gs !== null) {
+    $posStep4 = strpos($gs['raw'], 'qa-gs-status-hidden');
+    $posStep4Auth = $posStep4 !== false ? strpos($gs['raw'], "authenticate('qa-gs-status-hidden')") : false;
+    $preStep4 = $posStep4Auth !== false ? substr($gs['raw'], 0, $posStep4Auth) : '';
+    $postStep4 = $posStep4Auth !== false ? substr($gs['raw'], $posStep4Auth) : '';
+    $q2303PosCtrl = str_contains($preStep4, "get('status')")
+        && str_contains($preStep4, "'Assigned'")
+        && str_contains($preStep4, "'New'")
+        && (substr_count($preStep4, 'assertSame(') >= 2);
+    $q2303Step4Ids = str_contains($postStep4, 'assertEqualsCanonicalizing(')
+        && str_contains($postStep4, '$ownCase->getId()')
+        && str_contains($postStep4, '$foreignCase->getId()');
+    foreach ($gs['outerFinBlocks'] as $blk) {
+        if (
+            str_contains($blk['tryCode'], 'setConfigParams(')
+            && str_contains($blk['finCode'], 'setConfigParams(')
+            && str_contains($blk['finRaw'], 'role_user')
+            && str_contains($blk['finRaw'], 'DELETE FROM `role`')
+        ) {
+            $q2303RoleClean = true;
+            break;
+        }
+    }
+}
+$q2303Ok = $q2303PosCtrl && $q2303Step4Ids && $q2303RoleClean;
+
+// Q23-04: RecordTree stale closure-table ancestor cleanup + getTreeItemPath post-move + exact exception messages/codes
+$rt = $ormMethods['testRecordTreeHierarchyDepthCurrentIdOnlyNotEmptyMoveServiceAndAclBaselines'] ?? null;
+$q2304StaleClose = false;
+$q2304ExMsgs = false;
+if ($rt !== null) {
+    $q2304StaleClose = (bool) preg_match('/assertSame\(\s*0\b[\s\S]{0,220}rootA/', $rt['raw'])
+        && (bool) preg_match('/assertSame\(\s*0\b[\s\S]{0,220}midA/', $rt['raw'])
+        && (bool) preg_match('/getTreeItemPath\(\s*\$leafA->getId\(\)\s*\)/', $rt['raw'])
+        && str_contains($rt['code'], '->getTreeItemPath(');
+    $q2304ExMsgs = str_contains($rt['raw'], "'Order not supported.'")
+        && str_contains($rt['raw'], "'Cannot move. Circle reference.'")
+        && str_contains($rt['raw'], "'No reference record found.'")
+        && str_contains($rt['code'], '->getMessage()')
+        && str_contains($rt['code'], '->getCode()');
+}
+$q2304Ok = $q2304StaleClose && $q2304ExMsgs;
+
+echo json_encode([
+    'q2301Php' => $q2301PhpOk,
+    'q2301Scanned' => $q2301Scanned,
+    'q2301Bad' => $q2301Bad,
+    'q2303' => $q2303Ok,
+    'q2303Detail' => ['pos' => $q2303PosCtrl, 'ids' => $q2303Step4Ids, 'role' => $q2303RoleClean],
+    'q2304' => $q2304Ok,
+    'q2304Detail' => ['stale' => $q2304StaleClose, 'ex' => $q2304ExMsgs],
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNat61 = $PSNativeCommandUseErrorActionPreference
+        $exit61p = -1; $raw61p = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw61p = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe61 $repoRoot 2>&1) -join "`n").Trim()
+            $exit61p = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNat61 }
+        $obj61 = if ($exit61p -eq 0 -and $raw61p.Contains('{')) { $raw61p.Substring($raw61p.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        $qaDoc61 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $docs61Ok = ($qaDoc61 -match '(?:61|6[2-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:61|6[2-9]|[7-9][0-9])`?')
+
+        $q2301Ok = ($exit61p -eq 0) -and ($null -ne $obj61) -and [bool]$obj61.q2301Php -and $q2301T59Dyn
+        $q2303Ok = ($exit61p -eq 0) -and ($null -ne $obj61) -and [bool]$obj61.q2303
+        $q2304Ok = ($exit61p -eq 0) -and ($null -ne $obj61) -and [bool]$obj61.q2304
+        $q2305Ok = $q2305T59Strip -and $q2305T60CodeOnly
+        $ok61 = $q2301Ok -and $q2302Ok -and $q2303Ok -and $q2304Ok -and $q2305Ok -and $docs61Ok
+        $bad2301Str = if ($null -ne $obj61 -and $null -ne $obj61.q2301Bad) { (@($obj61.q2301Bad) -join ';') } else { 'n/a' }
+        Add-HarnessTestResult `
+            -Id 'T61-AUDIT-2353' `
+            -Name 'AUDIT-2353 Q23-01..Q23-05 (all-QaRegression $metadataSaved pre-save ordering, CRM Case/Lead & CategoryTree zero-fallback mapping, GlobalSearch status positive control & role cleanup, RecordTree stale closure & exception checks, T59 stripped sec58 & T60 codeOnly+outer try/finally)' `
+            -Passed $ok61 `
+            -Detail "exit=$exit61p, q2301=$q2301Ok(php=$($null -ne $obj61 -and $obj61.q2301Php)[$bad2301Str],t59Dyn=$q2301T59Dyn), q2302=$q2302Ok(case=$caseOk61,lead=$leadOk61,catBad=$($catTreeBad61.Count)), q2303=$q2303Ok, q2304=$q2304Ok, q2305=$q2305Ok(t59=$q2305T59Strip,t60=$q2305T60CodeOnly), docs61=$docs61Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t61Dir) { Remove-QaDirectorySafe -Path $t61Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T61-AUDIT-2353' -Name 'AUDIT-2353 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

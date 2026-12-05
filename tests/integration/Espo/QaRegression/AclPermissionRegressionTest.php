@@ -315,8 +315,8 @@ class AclPermissionRegressionTest extends BaseTestCase
                 ],
             ],
         ]);
-        $metadata->save();
         $metadataSaved = true;
+        $metadata->save();
 
         $this->getDataManager()->clearCache();
         $this->getDataManager()->rebuildMetadata();

@@ -1241,6 +1241,15 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         );
         $stmtPath->execute([':asc' => $rootB->getId(), ':desc' => $leafA->getId()]);
         $this->assertSame(1, (int) $stmtPath->fetchColumn(), 'Closure table must link rootB -> leafA after TYPE_INTO.');
+        $stmtPath->execute([':asc' => $rootA->getId(), ':desc' => $leafA->getId()]);
+        $this->assertSame(0, (int) $stmtPath->fetchColumn(), 'Stale rootA -> leafA closure row must be removed after TYPE_INTO.');
+        $stmtPath->execute([':asc' => $midA->getId(), ':desc' => $leafA->getId()]);
+        $this->assertSame(0, (int) $stmtPath->fetchColumn(), 'Stale midA -> leafA closure row must be removed after TYPE_INTO.');
+        $this->assertSame(
+            [$rootB->getId(), $leafA->getId()],
+            $folderService->getTreeItemPath($leafA->getId()),
+            'getTreeItemPath(leafA) must reflect new [rootB, leafA] hierarchy after TYPE_INTO.'
+        );
 
         $unsupportedOrderEx = null;
         try {
@@ -1249,6 +1258,8 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $unsupportedOrderEx = $e;
         }
         $this->assertInstanceOf(Error::class, $unsupportedOrderEx, 'DocumentFolder without order field must reject TYPE_AFTER with Error.');
+        $this->assertSame(500, $unsupportedOrderEx->getCode());
+        $this->assertSame('Order not supported.', $unsupportedOrderEx->getMessage());
 
         $cycleEx = null;
         try {
@@ -1257,6 +1268,8 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $cycleEx = $e;
         }
         $this->assertInstanceOf(Forbidden::class, $cycleEx, 'Moving parent into its own descendant must throw Forbidden.');
+        $this->assertSame(403, $cycleEx->getCode());
+        $this->assertSame('Cannot move. Circle reference.', $cycleEx->getMessage());
 
         // 5. KnowledgeBaseCategory ordering via MoveService TYPE_BEFORE / TYPE_AFTER + onlyNotEmpty.
         /** @var KnowledgeBaseCategory $kb1 */
@@ -1300,6 +1313,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $notFoundCatEx = $e;
         }
         $this->assertInstanceOf(NotFound::class, $notFoundCatEx);
+        $this->assertSame(404, $notFoundCatEx->getCode());
 
         $notFoundMoveEx = null;
         try {
@@ -1308,6 +1322,8 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $notFoundMoveEx = $e;
         }
         $this->assertInstanceOf(NotFound::class, $notFoundMoveEx);
+        $this->assertSame(404, $notFoundMoveEx->getCode());
+        $this->assertSame('No reference record found.', $notFoundMoveEx->getMessage());
 
         // 7. ACL boundaries: read=no user denied all tree endpoints; read=team/edit=team isolated to Team A.
         $this->createUser('qa-tree-no-read', [
@@ -1585,8 +1601,12 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $adminGs = $this->getInjectableFactory()->create(GlobalSearchService::class);
             $adminRes = $adminGs->find($token, 0, 20);
             $adminFoundIds = [];
+            $adminCaseStatuses = [];
             foreach ($adminRes->getCollection() as $e) {
                 $adminFoundIds[] = $e->getId();
+                if ($e->getEntityType() === CaseObj::ENTITY_TYPE) {
+                    $adminCaseStatuses[$e->getId()] = $e->get('status');
+                }
             }
             $this->assertEqualsCanonicalizing(
                 [
@@ -1599,6 +1619,16 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 ],
                 $adminFoundIds,
                 'Admin GlobalSearch must match committed Account, Case (InnoDB FULLTEXT), and Contact rows.'
+            );
+            $this->assertSame(
+                'Assigned',
+                $adminCaseStatuses[$ownCase->getId()] ?? null,
+                'Admin positive control: GlobalSearch must return Case.status=Assigned when readable.'
+            );
+            $this->assertSame(
+                'New',
+                $adminCaseStatuses[$foreignCase->getId()] ?? null,
+                'Admin positive control: GlobalSearch must return Case.status=New when readable.'
             );
 
             // 2. Scope read=no exclusion (Case excluded; Account & Contact returned).
@@ -1635,18 +1665,41 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $hiddenStatusGs = $this->getInjectableFactory()->create(GlobalSearchService::class);
             $hiddenRes = $hiddenStatusGs->find($token, 0, 20)->getCollection();
             $this->assertCount(2, $hiddenRes);
+            $hiddenIds = [];
             foreach ($hiddenRes as $caseEntity) {
                 $this->assertSame(CaseObj::ENTITY_TYPE, $caseEntity->getEntityType());
+                $hiddenIds[] = $caseEntity->getId();
                 $this->assertFalse(
                     $caseEntity->has('status'),
                     'GlobalSearch prepareEntityForOutput() must redact Case.status when status read=no.'
                 );
             }
+            $this->assertEqualsCanonicalizing(
+                [$ownCase->getId(), $foreignCase->getId()],
+                $hiddenIds,
+                'status-hidden user must receive both matching Case IDs with Case.status redacted.'
+            );
         } finally {
             $this->authenticate();
             $this->setConfigParams(['globalSearchEntityList' => $origEntityList]);
             $this->getConfig()->update();
             $pdo = $this->getEntityManager()->getPDO();
+            $roleIdsToDelete = [];
+            foreach ($createdIds['user'] as $uid) {
+                $selRole = $pdo->prepare('SELECT DISTINCT role_id FROM `role_user` WHERE user_id = :uid');
+                $selRole->execute([':uid' => $uid]);
+                foreach ($selRole->fetchAll(\PDO::FETCH_COLUMN) as $rid) {
+                    if (is_string($rid) && $rid !== '') {
+                        $roleIdsToDelete[$rid] = true;
+                    }
+                }
+                $delRu = $pdo->prepare('DELETE FROM `role_user` WHERE user_id = :uid');
+                $delRu->execute([':uid' => $uid]);
+            }
+            foreach (array_keys($roleIdsToDelete) as $rid) {
+                $delRole = $pdo->prepare('DELETE FROM `role` WHERE id = :id');
+                $delRole->execute([':id' => $rid]);
+            }
             foreach (['account', 'case', 'contact', 'user'] as $tbl) {
                 foreach ($createdIds[$tbl] as $id) {
                     $stmt = $pdo->prepare("DELETE FROM `$tbl` WHERE id = :id");

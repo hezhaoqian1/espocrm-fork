@@ -1545,16 +1545,27 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (Lead ConvertService)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Lead ConvertService)')
         }
+        if ($norm -match '^application/Espo/Modules/Crm/.*/(Case|CaseObj)(/|\.php$|\.json$)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'GlobalSearch') $norm 'GlobalSearch integration tests (CRM Case)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (CRM Case)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Search regression (CRM Case)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (CRM Case)')
+        }
+        if ($norm -match '^application/Espo/Modules/Crm/.*/Lead(/|\.php$|\.json$)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (CRM Lead)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (CRM Lead)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (CRM Lead)')
+        }
         if ($norm -match '^application/Espo/Modules/Crm/.*/(Account|Contact|Opportunity|Lead|Case|CaseObj)(/|\.php$)|(^|/)Core/Record/Service(\.php)?$') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'UserWorkflowSequenceRegressionTest.php') $norm 'QA CRM Workflow Sequence regression')
         }
         if ($norm -match '(^|/)Core/ORM/|(^|/)ORM/Repository/|(^|/)Core/Record/Deleted/|(^|/)Hooks/Contact/Accounts(\.php)?$|(^|/)Hooks/Account/') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteRegressionTest.php') $norm 'QA Cascade Delete regression')
         }
-        if ($norm -match '^application/Espo/(Core/Select/(Where|Order|Applier)/|Core/Select/SelectBuilder(Factory)?\.php$|(Core/)?ORM/QueryComposer/|ORM/Query/(Select(Builder)?\.php$|Part/)|ORM/Mapper/|Core/Repositories/CategoryTree\.php$|Tools/CategoryTree/|(Services|Core/Controllers)/RecordTree\.php$|Core/Templates/(Controllers|Services|Repositories)/CategoryTree\.php$)') {
+        if ($norm -match '^application/Espo/(Core/Select/(Where|Order|Applier)/|Core/Select/SelectBuilder(Factory)?\.php$|(Core/)?ORM/QueryComposer/|ORM/Query/(Select(Builder)?\.php$|Part/)|ORM/Mapper/|Core/Repositories/CategoryTree\.php$|Core/Entities/CategoryTreeItem\.php$|Tools/CategoryTree/|(Services|Core/Controllers)/RecordTree\.php$|Core/Templates/(Controllers|Services|Repositories|Entities)/CategoryTree\.php$|Core/Templates/Metadata/CategoryTree/.*\.json$|(Controllers|Entities|Services|Repositories)/EmailTemplateCategory\.php$|Resources/metadata/(entityDefs|recordDefs|aclDefs|scopes|clientDefs)/(DocumentFolder|KnowledgeBaseCategory|TargetListCategory|EmailTemplateCategory)\.json$|Modules/Crm/.*(DocumentFolder|KnowledgeBaseCategory|TargetListCategory)(/|\.php$|\.json$))') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (Select/QueryComposer/RecordTree/CategoryTree)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Alias/QueryComposer/RecordTree regression')
-            if ($norm -match 'CategoryTree|RecordTree') {
+            if ($norm -match 'CategoryTree|RecordTree|DocumentFolder|KnowledgeBaseCategory|TargetListCategory|EmailTemplateCategory') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (RecordTree/CategoryTree)')
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (RecordTree/CategoryTree)')
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (RecordTree/CategoryTree)')

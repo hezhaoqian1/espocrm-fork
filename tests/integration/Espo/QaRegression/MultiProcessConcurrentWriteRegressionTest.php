@@ -87,8 +87,8 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
         $metadata->set('entityDefs', Opportunity::ENTITY_TYPE, [
             'optimisticConcurrencyControl' => false,
         ]);
-        $metadata->save();
         $metadataSaved = true;
+        $metadata->save();
 
         $this->getDataManager()->rebuild();
         $this->reCreateApplication();
@@ -240,8 +240,8 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             $metadata->set('entityDefs', Opportunity::ENTITY_TYPE, [
                 'optimisticConcurrencyControl' => true,
             ]);
-            $metadata->save();
             $metadataSaved = true;
+            $metadata->save();
 
             $this->getDataManager()->rebuild();
             $this->reCreateApplication();
