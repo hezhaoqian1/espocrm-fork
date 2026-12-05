@@ -75,6 +75,19 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         'users',
     ];
 
+    /**
+     * Built-in entityDefs-only readOnly belongsTo fields auto-maintained by ParentLink hooks
+     * (paired with mergeable *Primary HAS_MANY links on Account/Contact).
+     *
+     * @var array<string, list<string>>
+     */
+    private const array DERIVED_PARENT_FOREIGN_FIELD_MAP = [
+        'Meeting' => ['account'],
+        'Call' => ['account'],
+        'Task' => ['account', 'contact'],
+        'Email' => ['account'],
+    ];
+
     public function __construct(
         private Acl $acl,
         private Metadata $metadata,
@@ -219,7 +232,11 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         }
 
         if ($authorizedNoteIdList !== []) {
-            $this->updateNotes($authorizedNoteIdList, $entity);
+            $canonicalSourceIds = array_map(
+                static fn (Entity $source): string => $source->getId(),
+                $sourceEntityList
+            );
+            $this->updateNotes($authorizedNoteIdList, $entity, $canonicalSourceIds);
         }
 
         foreach ($plannedRelations as [$link, $relatedEntity, $map]) {
@@ -509,8 +526,9 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
 
     /**
      * @param string[] $noteIdList
+     * @param string[] $sourceIdList
      */
-    private function updateNotes(array $noteIdList, Entity $targetEntity): void
+    private function updateNotes(array $noteIdList, Entity $targetEntity, array $sourceIdList): void
     {
         $updateQuery = $this->entityManager
             ->getQueryBuilder()
@@ -522,6 +540,8 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             ])
             ->where([
                 'id' => $noteIdList,
+                'parentId' => $sourceIdList,
+                'parentType' => $targetEntity->getEntityType(),
                 'deleted' => false,
             ])
             ->build();
@@ -577,6 +597,20 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
                         continue;
                     }
 
+                    if ($type === RelationType::MANY_MANY) {
+                        $mmKey = $link . "\0" . $relatedEntity->getId();
+
+                        if (isset($plannedManyManyKeys[$mmKey])) {
+                            continue;
+                        }
+
+                        if ($this->entityManager->getRelation($targetEntity, $link)->isRelated($relatedEntity)) {
+                            $plannedManyManyKeys[$mmKey] = true;
+
+                            continue;
+                        }
+                    }
+
                     $relatedEntities[] = $relatedEntity;
                 }
 
@@ -591,12 +625,6 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
                         $mmKey = $link . "\0" . $relatedEntity->getId();
 
                         if (isset($plannedManyManyKeys[$mmKey])) {
-                            continue;
-                        }
-
-                        if ($this->entityManager->getRelation($targetEntity, $link)->isRelated($relatedEntity)) {
-                            $plannedManyManyKeys[$mmKey] = true;
-
                             continue;
                         }
 
@@ -709,20 +737,31 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             return;
         }
 
-        // HAS_MANY / HAS_CHILDREN: reject entityAcl-level link restrictions while allowing entityDefs-only
-        // readOnly links (e.g. Lead.meetingsChildren) whose foreign belongs-to/parent link is editable.
-        $entityAclLink = $this->metadata->get(['entityAcl', $entityType, 'links', $link]);
+        // HAS_MANY / HAS_CHILDREN: allow entityDefs-only readOnly parent-mirror HAS_CHILDREN links
+        // (e.g. Contact/Lead.meetingsChildren, callsChildren) whose foreign 'parent' link/field is editable,
+        // while enforcing standard ACTION_EDIT link ACL for all other HAS_MANY / HAS_CHILDREN links.
+        $isParentMirrorHasChildren =
+            $type === RelationType::HAS_CHILDREN &&
+            $foreignRel === Field::PARENT;
 
-        if (is_array($entityAclLink)) {
-            if (!empty($entityAclLink['forbidden']) || !empty($entityAclLink['readOnly'])) {
-                throw new Forbidden("Link '$link' is read-only or forbidden.");
-            }
-
-            if (
-                !$this->acl->checkAdmin() &&
-                (!empty($entityAclLink['onlyAdmin']) || !empty($entityAclLink['nonAdminReadOnly']))
-            ) {
+        if (!$isParentMirrorHasChildren) {
+            if (!$this->acl->checkLink($entityType, $link, Table::ACTION_EDIT)) {
                 throw new Forbidden("No edit access to link '$link'.");
+            }
+        } else {
+            $entityAclLink = $this->metadata->get(['entityAcl', $entityType, 'links', $link]);
+
+            if (is_array($entityAclLink)) {
+                if (!empty($entityAclLink['forbidden']) || !empty($entityAclLink['readOnly'])) {
+                    throw new Forbidden("Link '$link' is read-only or forbidden.");
+                }
+
+                if (
+                    !$this->acl->checkAdmin() &&
+                    (!empty($entityAclLink['onlyAdmin']) || !empty($entityAclLink['nonAdminReadOnly']))
+                ) {
+                    throw new Forbidden("No edit access to link '$link'.");
+                }
             }
         }
 
@@ -749,15 +788,22 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
     /**
      * Enforce edit ACL on the foreign belongs-to/parent field of a HAS_MANY / HAS_CHILDREN relation.
      *
-     * Allows entityDefs-only readOnly derived belongs-to links (e.g. Meeting.account, Call.account,
-     * Task.account, Email.account, Task.contact) while still blocking disabled fields, entityAcl
-     * restrictions (forbidden/readOnly/onlyAdmin/nonAdminReadOnly), and Role fieldTable edit='no'.
+     * Permits only the built-in ParentLink-derived entityDefs readOnly fields (Meeting.account,
+     * Call.account, Task.account, Email.account, Task.contact) while still blocking disabled fields,
+     * entityAcl restrictions, Role fieldTable edit='no', and all other entityDefs readOnly fields
+     * (including admin-configured Entity Manager read-only fields and immutable system links).
      *
      * @throws Forbidden
      */
     private function assertForeignHasManyFieldEditAllowed(string $foreignEntityType, string $foreignRel): void
     {
-        $isEntityDefsReadOnly = (bool) $this->metadata->get(
+        $isDerivedParentField = in_array(
+            $foreignRel,
+            self::DERIVED_PARENT_FOREIGN_FIELD_MAP[$foreignEntityType] ?? [],
+            true
+        );
+
+        $isEntityDefsReadOnly = $isDerivedParentField && (bool) $this->metadata->get(
             ['entityDefs', $foreignEntityType, 'fields', $foreignRel, 'readOnly']
         );
 

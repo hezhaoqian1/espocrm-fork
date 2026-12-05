@@ -698,10 +698,19 @@ class MergerTest extends TestCase
         $mergerTeam->process(new Params('Contact', 'c1'), ['c2'], (object) []);
         $this->assertSame(['c1:teams:team1'], $related2);
 
-        // 3. HAS_CHILDREN with entityAcl.links.<link>.readOnly=true (e.g. Email.tasks) is blocked.
+        // 3. HAS_MANY with entityAcl.links.<link>.readOnly=true (e.g. Email.tasks) is blocked via checkLink ACTION_EDIT.
         $e1 = $this->createEntity('Email', 'e1');
         $e2 = $this->createEntity('Email', 'e2');
         $task = $this->createEntity('Task', 't1');
+        $aclEmailTasksRo = $this->createMock(Acl::class);
+        $aclEmailTasksRo->method('check')->willReturn(true);
+        $aclEmailTasksRo->method('tryCheck')->willReturn(true);
+        $aclEmailTasksRo->method('checkField')->willReturn(true);
+        $aclEmailTasksRo->method('checkEntityRead')->willReturn(true);
+        $aclEmailTasksRo->method('checkLink')->willReturnCallback(
+            static fn (string $scope, string $link, string $action = Table::ACTION_READ): bool =>
+                !($scope === 'Email' && $link === 'tasks' && $action === Table::ACTION_EDIT)
+        );
         $mergerReadOnlyAclLink = $this->createMergerContext(
             entityType: 'Email',
             entitiesByLookup: ['e1' => $e1, 'e2' => $e2],
@@ -712,6 +721,7 @@ class MergerTest extends TestCase
             metadataMap: [
                 'entityAcl.Email.links.tasks' => ['readOnly' => true],
             ],
+            acl: $aclEmailTasksRo,
         );
         $threwReadOnlyLink = false;
         try {
@@ -720,6 +730,26 @@ class MergerTest extends TestCase
             $threwReadOnlyLink = true;
         }
         $this->assertTrue($threwReadOnlyLink, 'entityAcl readOnly HAS_MANY link must be rejected.');
+
+        // 3b. HAS_CHILDREN parent-mirror link with entityAcl.links.<link>.readOnly=true is also blocked.
+        $mergerReadOnlyChildren = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $c1, 'c2' => $c2],
+            relationsByEntityId: ['c2' => ['meetingsChildren' => [$meeting]]],
+            relationDefsSpec: [
+                'meetingsChildren' => ['type' => RelationType::HAS_CHILDREN, 'foreignEntityType' => 'Meeting', 'foreignRelationName' => 'parent'],
+            ],
+            metadataMap: [
+                'entityAcl.Contact.links.meetingsChildren' => ['readOnly' => true],
+            ],
+        );
+        $threwReadOnlyChildren = false;
+        try {
+            $mergerReadOnlyChildren->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Forbidden) {
+            $threwReadOnlyChildren = true;
+        }
+        $this->assertTrue($threwReadOnlyChildren, 'entityAcl readOnly HAS_CHILDREN link must be rejected.');
 
         // 4. Locked HAS_CHILDREN related record throws Conflict before mutating.
         $mergerLockedChild = $this->createMergerContext(
@@ -1438,5 +1468,158 @@ class MergerTest extends TestCase
         $this->assertTrue($updatedLog[0]->phoneNumberData[0]->optOut);
         $this->assertTrue($updatedLog[0]->phoneNumberData[0]->invalid);
         $this->assertSame('Office', $updatedLog[0]->phoneNumberData[0]->type);
+    }
+
+    public function testR24BlocksNonDerivedReadOnlyForeignFieldsAllowsSharedReadOnlyManyManyAndScopesNoteUpdate(): void
+    {
+        $acc1 = $this->createEntity('Account', 'acc1');
+        $acc2 = $this->createEntity('Account', 'acc2');
+        $opp = $this->createEntity('Opportunity', 'opp1');
+        $err = $this->createEntity('ImportError', 'err1');
+        $imp1 = $this->createEntity('Import', 'imp1');
+        $imp2 = $this->createEntity('Import', 'imp2');
+
+        // 1. Admin-configured entityDefs.Opportunity.fields.account.readOnly=true (non-derived!) MUST throw Forbidden.
+        $aclRoOpp = $this->createMock(Acl::class);
+        $aclRoOpp->method('check')->willReturn(true);
+        $aclRoOpp->method('tryCheck')->willReturn(true);
+        $aclRoOpp->method('checkLink')->willReturn(true);
+        $aclRoOpp->method('checkEntityRead')->willReturn(true);
+        $aclRoOpp->method('checkAdmin')->willReturn(true);
+        $aclRoOpp->method('checkField')->willReturnCallback(
+            static fn (string $s, string $f, string $a = Table::ACTION_READ): bool =>
+                !($s === 'Opportunity' && $f === 'account' && $a === Table::ACTION_EDIT)
+        );
+        $aclRoOpp->method('getMapData')->willReturn((object) ['fieldTable' => (object) []]);
+
+        $relatedOpp = [];
+        $mergerRoOpp = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationsByEntityId: ['acc2' => ['opportunities' => [$opp]]],
+            relationDefsSpec: [
+                'opportunities' => [
+                    'type' => RelationType::HAS_MANY,
+                    'foreignEntityType' => 'Opportunity',
+                    'foreignRelationName' => 'account',
+                    'foreignFieldType' => FieldType::LINK,
+                ],
+            ],
+            metadataMap: [
+                'entityDefs.Opportunity.fields.account.readOnly' => true,
+            ],
+            acl: $aclRoOpp,
+            relatedLog: $relatedOpp,
+        );
+        $threwRoOpp = false;
+        try {
+            $mergerRoOpp->process(new Params('Account', 'acc1'), ['acc2'], (object) []);
+        } catch (Forbidden) {
+            $threwRoOpp = true;
+        }
+        $this->assertTrue($threwRoOpp, 'Non-derived entityDefs.Opportunity.fields.account.readOnly must be blocked.');
+        $this->assertSame([], $relatedOpp);
+
+        // 2. Read-only HAS_MANY link (Import.errors, NOT HAS_CHILDREN parent mirror) MUST throw Forbidden.
+        $aclRoImportLink = $this->createMock(Acl::class);
+        $aclRoImportLink->method('check')->willReturn(true);
+        $aclRoImportLink->method('tryCheck')->willReturn(true);
+        $aclRoImportLink->method('checkField')->willReturn(true);
+        $aclRoImportLink->method('checkEntityRead')->willReturn(true);
+        $aclRoImportLink->method('checkLink')->willReturnCallback(
+            static fn (string $s, string $l, string $a = Table::ACTION_READ): bool =>
+                !($s === 'Import' && $l === 'errors' && $a === Table::ACTION_EDIT)
+        );
+
+        $relatedImp = [];
+        $mergerImp = $this->createMergerContext(
+            entityType: 'Import',
+            entitiesByLookup: ['imp1' => $imp1, 'imp2' => $imp2],
+            relationsByEntityId: ['imp2' => ['errors' => [$err]]],
+            relationDefsSpec: [
+                'errors' => [
+                    'type' => RelationType::HAS_MANY,
+                    'foreignEntityType' => 'ImportError',
+                    'foreignRelationName' => 'import',
+                ],
+            ],
+            acl: $aclRoImportLink,
+            relatedLog: $relatedImp,
+        );
+        $threwRoImport = false;
+        try {
+            $mergerImp->process(new Params('Import', 'imp1'), ['imp2'], (object) []);
+        } catch (Forbidden) {
+            $threwRoImport = true;
+        }
+        $this->assertTrue($threwRoImport, 'Non-parent-mirror readOnly HAS_MANY link (Import.errors) must be blocked.');
+        $this->assertSame([], $relatedImp);
+
+        // 3. Shared MANY_MANY team when Account.teams edit=no MUST succeed (0 net-new rows), while a distinct team throws Forbidden.
+        $teamShared = $this->createEntity('Team', 't-shared');
+        $teamDistinct = $this->createEntity('Team', 't-distinct');
+        $aclTeamsRo = $this->createMock(Acl::class);
+        $aclTeamsRo->method('check')->willReturn(true);
+        $aclTeamsRo->method('tryCheck')->willReturn(true);
+        $aclTeamsRo->method('checkLink')->willReturn(true);
+        $aclTeamsRo->method('checkEntityRead')->willReturn(true);
+        $aclTeamsRo->method('checkField')->willReturnCallback(
+            static fn (string $s, string $f, string $a = Table::ACTION_READ): bool =>
+                !($s === 'Account' && $f === 'teams' && $a === Table::ACTION_EDIT)
+        );
+
+        $deletedShared = [];
+        $relatedShared = [];
+        $mergerSharedTeam = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationsByEntityId: ['acc2' => ['teams' => [$teamShared]]],
+            alreadyRelatedIds: ['acc1' => ['teams' => ['t-shared']]],
+            relationDefsSpec: [
+                'teams' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'Team', 'fieldType' => FieldType::LINK_MULTIPLE],
+            ],
+            acl: $aclTeamsRo,
+            relatedLog: $relatedShared,
+            deletedLog: $deletedShared,
+        );
+        $mergerSharedTeam->process(new Params('Account', 'acc1'), ['acc2'], (object) []);
+        $this->assertSame([], $relatedShared);
+        $this->assertSame(['acc2'], $deletedShared);
+
+        $deletedDistinct = [];
+        $mergerDistinctTeam = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationsByEntityId: ['acc2' => ['teams' => [$teamShared, $teamDistinct]]],
+            alreadyRelatedIds: ['acc1' => ['teams' => ['t-shared']]],
+            relationDefsSpec: [
+                'teams' => ['type' => RelationType::MANY_MANY, 'foreignEntityType' => 'Team', 'fieldType' => FieldType::LINK_MULTIPLE],
+            ],
+            acl: $aclTeamsRo,
+            deletedLog: $deletedDistinct,
+        );
+        $threwDistinctTeam = false;
+        try {
+            $mergerDistinctTeam->process(new Params('Account', 'acc1'), ['acc2'], (object) []);
+        } catch (Forbidden) {
+            $threwDistinctTeam = true;
+        }
+        $this->assertTrue($threwDistinctTeam, 'Distinct MANY_MANY team with read-only teams field must still throw Forbidden.');
+        $this->assertSame([], $deletedDistinct);
+
+        // 4. updateNotes() must scope UPDATE note WHERE clause to locked sourceIdList and parentType.
+        $note = $this->createEntity(Note::ENTITY_TYPE, 'n-scoped');
+        $queries = [];
+        $mergerNotes = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            notesBySourceId: ['acc2' => [$note]],
+            executedQueries: $queries,
+        );
+        $mergerNotes->process(new Params('Account', 'acc1'), ['acc2'], (object) []);
+        $this->assertCount(1, $queries);
+        $where = $queries[0]->getRaw()['whereClause'] ?? [];
+        $this->assertSame(['acc2'], $where['parentId'] ?? null);
+        $this->assertSame('Account', $where['parentType'] ?? null);
     }
 }
