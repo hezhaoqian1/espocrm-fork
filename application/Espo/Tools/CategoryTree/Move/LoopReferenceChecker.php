@@ -33,6 +33,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Templates\Entities\CategoryTree;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 
 class LoopReferenceChecker
 {
@@ -45,24 +46,51 @@ class LoopReferenceChecker
     /**
      * @throws Forbidden
      */
-    public function check(CategoryTree $entity, Entity $reference): void
+    public function check(CategoryTree $entity, Entity $reference, bool $forUpdate = false): void
     {
-        $parentId = $reference->get(self::ATTR_PARENT_ID);
+        $entityId = $entity->hasId() ? $entity->getId() : null;
 
-        if (!$parentId) {
-            return;
-        }
-
-        if ($parentId === $entity->getId()) {
+        if ($entityId !== null && $reference->hasId() && $reference->getId() === $entityId) {
             throw new Forbidden("Cannot move. Circle reference.");
         }
 
-        $parent = $this->entityManager->getEntityById($entity->getEntityType(), $parentId);
+        $visited = [];
 
-        if (!$parent) {
-            return;
+        if ($reference->hasId()) {
+            $visited["\0" . $reference->getId()] = true;
         }
 
-        $this->check($entity, $parent);
+        $current = $reference;
+
+        while (true) {
+            $parentId = $current->get(self::ATTR_PARENT_ID);
+
+            if (!is_string($parentId) || $parentId === '') {
+                return;
+            }
+
+            if (
+                ($entityId !== null && $parentId === $entityId) ||
+                isset($visited["\0" . $parentId])
+            ) {
+                throw new Forbidden("Cannot move. Circle reference.");
+            }
+
+            $visited["\0" . $parentId] = true;
+
+            $parent = $forUpdate
+                ? $this->entityManager
+                    ->getRDBRepository($entity->getEntityType())
+                    ->where([Attribute::ID => $parentId])
+                    ->forUpdate()
+                    ->findOne()
+                : $this->entityManager->getEntityById($entity->getEntityType(), $parentId);
+
+            if (!$parent) {
+                return;
+            }
+
+            $current = $parent;
+        }
     }
 }

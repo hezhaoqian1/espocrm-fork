@@ -78,7 +78,8 @@
         "children": {
             "type": "hasMany",
             "foreign": "parent",
-            "entity": "KnowledgeBaseCategory"
+            "entity": "KnowledgeBaseCategory",
+            "readOnly": true
         },
         "articles": {
             "type": "hasMany",

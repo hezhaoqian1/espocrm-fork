@@ -35,6 +35,8 @@ use Espo\Core\Binding\BindingContainerBuilder;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Name\Field;
 use Espo\Core\Record\LinkResult;
+use Espo\Core\Record\MassLinkResult;
+use Espo\Core\Record\UnlinkResult;
 use Espo\Core\Record\UpdateResult;
 use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
@@ -524,11 +526,33 @@ class RecordTree extends Record
 
     public function link(string $id, string $link, string $foreignId): LinkResult
     {
-        if ($id == $foreignId) {
+        if ($link === 'children') {
+            throw new Forbidden("Cannot link 'children' directly.");
+        }
+
+        if ($id === $foreignId) {
             throw new Forbidden();
         }
 
         return parent::link($id, $link, $foreignId);
+    }
+
+    public function unlink(string $id, string $link, string $foreignId): UnlinkResult
+    {
+        if ($link === 'children') {
+            throw new Forbidden("Cannot unlink 'children' directly.");
+        }
+
+        return parent::unlink($id, $link, $foreignId);
+    }
+
+    public function massLink(string $id, string $link, SearchParams $searchParams): MassLinkResult
+    {
+        if ($link === 'children') {
+            throw new Forbidden("Cannot link 'children' directly.");
+        }
+
+        return parent::massLink($id, $link, $searchParams);
     }
 
     /**
