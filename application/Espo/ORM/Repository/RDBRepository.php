@@ -48,6 +48,7 @@ use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\Mapper\RDBMapper;
 use Espo\ORM\Query\Select;
+use Espo\ORM\Query\UpdateBuilder;
 use Espo\ORM\Query\Part\WhereItem;
 use Espo\ORM\Query\Part\Selection;
 use Espo\ORM\Query\Part\Join;
@@ -972,17 +973,18 @@ class RDBRepository implements Repository
      */
     private function saveSetRelationBelongsTo(Entity $entity, string $name, ?Entity $related): void
     {
-        $setId = $entity->get($name . 'Id');
+        $defs = $this->getRelationDefs($name);
+        $idAttribute = $defs->hasKey() ? $defs->getKey() : ($name . 'Id');
+        $setId = $entity->get($idAttribute);
 
         if (!$related) {
             if ($setId) {
+                $this->registerEntityRollbackSnapshot($entity);
                 $this->getRelation($entity, $name)->unrelateById($setId);
             }
 
             return;
         }
-
-        $defs = $this->getRelationDefs($name);
 
         $foreignType = $defs->tryGetForeignRelationName() ?
             $this->entityManager
@@ -996,7 +998,41 @@ class RDBRepository implements Repository
             return;
         }
 
-        $this->getRelation($entity, $name)->relate($related);
+        $previousId = $entity->getFetched($idAttribute);
+        $hadFetchedName = $entity->hasFetched($name . 'Name');
+        $previousName = $hadFetchedName ? $entity->getFetched($name . 'Name') : null;
+
+        $this->registerEntityRollbackSnapshot($entity);
+
+        if (!$this->getRelation($entity, $name)->relateWithResult($related)) {
+            if ($setId !== $previousId && $entity->hasId()) {
+                $revertWhere = [Attribute::ID => $entity->getId()];
+
+                if ($entity->hasAttribute(Attribute::DELETED)) {
+                    $revertWhere[Attribute::DELETED] = false;
+                }
+
+                $revertQuery = UpdateBuilder::create()
+                    ->in($this->entityType)
+                    ->set([$idAttribute => $previousId])
+                    ->where($revertWhere)
+                    ->build();
+
+                $this->entityManager->getQueryExecutor()->execute($revertQuery);
+            }
+
+            $entity->set($idAttribute, $previousId);
+            $entity->setFetched($idAttribute, $previousId);
+
+            if ($hadFetchedName) {
+                $entity->set($name . 'Name', $previousName);
+                $entity->setFetched($name . 'Name', $previousName);
+            } else {
+                $entity->clear($name . 'Name');
+            }
+
+            $this->relationsMap?->get($entity)?->reset($name);
+        }
     }
 
     private function getRelationDefs(string $relation): RelationDefs

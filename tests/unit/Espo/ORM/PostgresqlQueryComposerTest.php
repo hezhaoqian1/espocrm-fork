@@ -911,4 +911,62 @@ class PostgresqlQueryComposerTest extends TestCase
             ->build();
         $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delMultiDot));
     }
+
+    public function testComposeUpdateAndSelectWithLeftJoinAndForUpdateUsesOfBaseTable(): void
+    {
+        $updLeftJoin = UpdateBuilder::create()
+            ->in('Comment')
+            ->leftJoin('post')
+            ->set(['name' => 'updated'])
+            ->where(['post.id' => null])
+            ->build();
+
+        $sql = $this->queryComposer->composeUpdate($updLeftJoin);
+
+        $this->assertStringContainsString(
+            'FOR UPDATE OF "comment"',
+            $sql,
+            'PostgreSQL composeUpdate() with LEFT JOIN must emit FOR UPDATE OF "<base>" to avoid SQLSTATE 0A000.'
+        );
+
+        $selLeftJoinForShare = SelectBuilder::create()
+            ->from('Comment', 'c')
+            ->leftJoin('post')
+            ->forShare()
+            ->build();
+
+        $selSql = $this->queryComposer->composeSelect($selLeftJoinForShare);
+
+        $this->assertStringContainsString(
+            'FOR SHARE OF "c"',
+            $selSql,
+            'PostgreSQL SELECT with LEFT JOIN and FOR SHARE must emit FOR SHARE OF "<fromAlias>".'
+        );
+
+        // Sanitize-to-empty fromAlias falls back to base table name ("comment").
+        $selBadAlias = SelectBuilder::create()
+            ->from('Comment', '---')
+            ->leftJoin('post')
+            ->forUpdate()
+            ->build();
+        $this->assertStringContainsString('FOR UPDATE OF "comment"', $this->queryComposer->composeSelect($selBadAlias));
+
+        // fromQuery with alias + LEFT JOIN emits FOR UPDATE OF "<alias>".
+        $sub = SelectBuilder::create()->from('Comment')->select(['id', 'postId'])->build();
+        $selFromQuery = SelectBuilder::create()
+            ->fromQuery($sub, 'sq')
+            ->select(['sq.id'])
+            ->leftJoin('Post', 'p', ['p.id:' => 'sq.postId'])
+            ->forUpdate()
+            ->build();
+        $this->assertStringContainsString('FOR UPDATE OF "sq"', $this->queryComposer->composeSelect($selFromQuery));
+
+        // Legacy customJoin with LEFT JOIN emits FOR UPDATE OF base table.
+        $selCustomLeftJoin = \Espo\ORM\Query\Select::fromRaw([
+            'from' => 'Comment',
+            'customJoin' => 'LEFT JOIN "post" ON "post"."id" = "comment"."post_id"',
+            'forUpdate' => true,
+        ]);
+        $this->assertStringContainsString('FOR UPDATE OF "comment"', $this->queryComposer->composeSelect($selCustomLeftJoin));
+    }
 }

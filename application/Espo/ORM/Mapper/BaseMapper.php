@@ -849,7 +849,7 @@ class BaseMapper implements RDBMapper
 
         switch ($relType) {
             case Entity::BELONGS_TO:
-                $key = $relationName . 'Id';
+                $key = $keySet['key'] ?? ($relationName . 'Id');
                 $foreignRelationName = $this->getRelationParam($entity, $relationName, RelationParam::FOREIGN);
                 $isForeignHasOne =
                     $foreignRelationName &&
@@ -884,24 +884,105 @@ class BaseMapper implements RDBMapper
                         ->build();
 
                     if ($this->transactionManager !== null) {
-                        $selectTarget = SelectBuilder::create()
-                            ->from($entityType)
-                            ->select([self::ATTR_ID, $key])
-                            ->where([self::ATTR_ID => $entity->getId()])
-                            ->forUpdate()
-                            ->build();
+                        $foreignEntityType = $relEntity->getEntityType();
+                        $isSelfReferencing = $entityType === $foreignEntityType;
 
                         $startLevel = $this->transactionManager->getLevel();
                         $this->transactionManager->start();
 
                         try {
-                            $targetSth = $this->queryExecutor->execute($selectTarget);
-                            $targetRow = $targetSth->fetch(PDO::FETCH_ASSOC);
+                            $targetRow = null;
 
-                            if (!is_array($targetRow)) {
-                                $this->transactionManager->rollback();
+                            if ($isSelfReferencing) {
+                                $lockIds = [$entity->getId(), $id];
+                                $lockIds = array_values(array_unique($lockIds));
+                                sort($lockIds, SORT_STRING);
 
-                                return false;
+                                $selectAll = SelectBuilder::create()
+                                    ->from($entityType)
+                                    ->select([self::ATTR_ID, $key])
+                                    ->where([
+                                        'OR' => [
+                                            [self::ATTR_ID => $lockIds],
+                                            [$key => $id],
+                                        ],
+                                    ])
+                                    ->order(self::ATTR_ID)
+                                    ->forUpdate()
+                                    ->build();
+
+                                $allRows = $this->queryExecutor->execute($selectAll)->fetchAll(PDO::FETCH_ASSOC);
+                                $parentFound = false;
+
+                                foreach ($allRows as $row) {
+                                    if (!is_array($row) || !array_key_exists(self::ATTR_ID, $row)) {
+                                        continue;
+                                    }
+
+                                    $rowId = (string) $row[self::ATTR_ID];
+
+                                    if ($rowId === $id) {
+                                        $parentFound = true;
+                                    }
+
+                                    if ($rowId === $entity->getId()) {
+                                        $targetRow = $row;
+                                    }
+                                }
+
+                                if (!$parentFound || !is_array($targetRow)) {
+                                    $this->transactionManager->rollback();
+
+                                    return false;
+                                }
+                            } else {
+                                $selectParent = SelectBuilder::create()
+                                    ->from($foreignEntityType)
+                                    ->select([self::ATTR_ID])
+                                    ->where([self::ATTR_ID => $id])
+                                    ->forUpdate()
+                                    ->build();
+
+                                $parentRow = $this->queryExecutor->execute($selectParent)->fetch(PDO::FETCH_ASSOC);
+
+                                if (!is_array($parentRow)) {
+                                    $this->transactionManager->rollback();
+
+                                    return false;
+                                }
+
+                                $selectChildren = SelectBuilder::create()
+                                    ->from($entityType)
+                                    ->select([self::ATTR_ID, $key])
+                                    ->where([
+                                        'OR' => [
+                                            [self::ATTR_ID => $entity->getId()],
+                                            [$key => $id],
+                                        ],
+                                    ])
+                                    ->order(self::ATTR_ID)
+                                    ->forUpdate()
+                                    ->build();
+
+                                $childrenRows = $this->queryExecutor->execute($selectChildren)->fetchAll(PDO::FETCH_ASSOC);
+
+                                foreach ($childrenRows as $row) {
+                                    if (
+                                        is_array($row) &&
+                                        array_key_exists(self::ATTR_ID, $row) &&
+                                        (string) $row[self::ATTR_ID] === $entity->getId()
+                                    ) {
+                                        $targetRow = $row;
+
+                                        break;
+                                    }
+                                }
+
+                                if (!is_array($targetRow)) {
+                                    $this->transactionManager->rollback();
+
+                                    return false;
+                                }
                             }
 
                             $currentKey = $targetRow[$key] ?? null;
@@ -1012,24 +1093,105 @@ class BaseMapper implements RDBMapper
                         ->set([$foreignKey => $entity->getId()])
                         ->build();
 
-                    $selectTarget = SelectBuilder::create()
-                        ->from($relEntity->getEntityType())
-                        ->select([self::ATTR_ID, $foreignKey])
-                        ->where([self::ATTR_ID => $id])
-                        ->forUpdate()
-                        ->build();
+                    $foreignEntityType = $relEntity->getEntityType();
+                    $isSelfReferencing = $entityType === $foreignEntityType;
 
                     $startLevel = $this->transactionManager->getLevel();
                     $this->transactionManager->start();
 
                     try {
-                        $targetSth = $this->queryExecutor->execute($selectTarget);
-                        $targetRow = $targetSth->fetch(PDO::FETCH_ASSOC);
+                        $targetRow = null;
 
-                        if (!is_array($targetRow)) {
-                            $this->transactionManager->rollback();
+                        if ($isSelfReferencing) {
+                            $lockIds = [$entity->getId(), $id];
+                            $lockIds = array_values(array_unique($lockIds));
+                            sort($lockIds, SORT_STRING);
 
-                            return false;
+                            $selectAll = SelectBuilder::create()
+                                ->from($entityType)
+                                ->select([self::ATTR_ID, $foreignKey])
+                                ->where([
+                                    'OR' => [
+                                        [self::ATTR_ID => $lockIds],
+                                        [$foreignKey => $entity->getId()],
+                                    ],
+                                ])
+                                ->order(self::ATTR_ID)
+                                ->forUpdate()
+                                ->build();
+
+                            $allRows = $this->queryExecutor->execute($selectAll)->fetchAll(PDO::FETCH_ASSOC);
+                            $parentFound = false;
+
+                            foreach ($allRows as $row) {
+                                if (!is_array($row) || !array_key_exists(self::ATTR_ID, $row)) {
+                                    continue;
+                                }
+
+                                $rowId = (string) $row[self::ATTR_ID];
+
+                                if ($rowId === $entity->getId()) {
+                                    $parentFound = true;
+                                }
+
+                                if ($rowId === $id) {
+                                    $targetRow = $row;
+                                }
+                            }
+
+                            if (!$parentFound || !is_array($targetRow)) {
+                                $this->transactionManager->rollback();
+
+                                return false;
+                            }
+                        } else {
+                            $selectParent = SelectBuilder::create()
+                                ->from($entityType)
+                                ->select([self::ATTR_ID])
+                                ->where([self::ATTR_ID => $entity->getId()])
+                                ->forUpdate()
+                                ->build();
+
+                            $parentRow = $this->queryExecutor->execute($selectParent)->fetch(PDO::FETCH_ASSOC);
+
+                            if (!is_array($parentRow)) {
+                                $this->transactionManager->rollback();
+
+                                return false;
+                            }
+
+                            $selectChildren = SelectBuilder::create()
+                                ->from($foreignEntityType)
+                                ->select([self::ATTR_ID, $foreignKey])
+                                ->where([
+                                    'OR' => [
+                                        [self::ATTR_ID => $id],
+                                        [$foreignKey => $entity->getId()],
+                                    ],
+                                ])
+                                ->order(self::ATTR_ID)
+                                ->forUpdate()
+                                ->build();
+
+                            $childrenRows = $this->queryExecutor->execute($selectChildren)->fetchAll(PDO::FETCH_ASSOC);
+
+                            foreach ($childrenRows as $row) {
+                                if (
+                                    is_array($row) &&
+                                    array_key_exists(self::ATTR_ID, $row) &&
+                                    (string) $row[self::ATTR_ID] === $id
+                                ) {
+                                    $targetRow = $row;
+
+                                    break;
+                                }
+                            }
+
+                            if (!is_array($targetRow)) {
+                                $this->transactionManager->rollback();
+
+                                return false;
+                            }
                         }
 
                         $currentForeignKey = $targetRow[$foreignKey] ?? null;

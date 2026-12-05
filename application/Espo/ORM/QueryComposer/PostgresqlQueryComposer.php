@@ -37,6 +37,7 @@ use Espo\ORM\Query\Insert as InsertQuery;
 use Espo\ORM\Query\LockTable as LockTableQuery;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression;
+use Espo\ORM\Query\Part\Join\JoinType;
 use Espo\ORM\Query\Part\Lock\LockWait;
 use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\SelectBuilder;
@@ -498,6 +499,10 @@ class PostgresqlQueryComposer extends BaseQueryComposer
                     return true;
                 }
 
+                if ($value instanceof Expression && $this->expressionReferencesDeleted($value->getValue(), $targetAlias)) {
+                    return true;
+                }
+
                 if (is_array($value) && $this->rawWhereReferencesDeleted($value, $targetAlias)) {
                     return true;
                 }
@@ -736,15 +741,61 @@ class PostgresqlQueryComposer extends BaseQueryComposer
             default => '',
         };
 
+        $ofPart = '';
+
+        if (($forShare || $forUpdate) && $this->hasLeftJoin($params)) {
+            $ofTarget = '';
+
+            if (!empty($params['fromAlias']) && is_string($params['fromAlias'])) {
+                $ofTarget = $this->sanitize($params['fromAlias']);
+            }
+
+            if ($ofTarget === '' && empty($params['fromQuery']) && !empty($params['from']) && is_string($params['from'])) {
+                $ofTarget = $this->toDb($params['from']);
+            }
+
+            if ($ofTarget !== '') {
+                $ofPart = ' OF ' . $this->quoteIdentifier($ofTarget);
+            }
+        }
+
         if ($forShare) {
-            return "FOR SHARE" . $waitPart;
+            return "FOR SHARE" . $ofPart . $waitPart;
         }
 
         if ($forUpdate) {
-            return "FOR UPDATE" . $waitPart;
+            return "FOR UPDATE" . $ofPart . $waitPart;
         }
 
         return null;
+    }
+
+    /**
+     * @param array<string, mixed> $params
+     */
+    private function hasLeftJoin(array $params): bool
+    {
+        if (!empty($params['leftJoins'])) {
+            return true;
+        }
+
+        if (!empty($params['joins']) && is_array($params['joins'])) {
+            foreach ($params['joins'] as $join) {
+                if (is_array($join) && (($join[3]['type'] ?? null) === JoinType::left)) {
+                    return true;
+                }
+            }
+        }
+
+        if (
+            !empty($params['customJoin']) &&
+            is_string($params['customJoin']) &&
+            preg_match('/\b(?:LEFT|RIGHT|FULL)\s+(?:OUTER\s+)?JOIN\b/i', $params['customJoin']) === 1
+        ) {
+            return true;
+        }
+
+        return false;
     }
 
     protected function composeDeleteQuery(

@@ -2994,7 +2994,13 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
             function (\Espo\ORM\Query\Query $query) use (&$capturedUpdates): \PDOStatement {
                 $stmt = $this->createMock(\PDOStatement::class);
                 if ($query instanceof \Espo\ORM\Query\Select) {
-                    $stmt->method('fetch')->willReturn(['id' => 'prof-race', 'accountId' => 'acc-other', 'value' => 1]);
+                    $raw = $query->getRaw();
+                    if (($raw['from'] ?? null) === 'Account') {
+                        $stmt->method('fetch')->willReturn(['id' => 'acc-1']);
+                    } else {
+                        $stmt->method('fetch')->willReturn(['id' => 'prof-race', 'accountId' => 'acc-other', 'value' => 1]);
+                        $stmt->method('fetchAll')->willReturn([['id' => 'prof-race', 'accountId' => 'acc-other']]);
+                    }
                     return $stmt;
                 }
                 if ($query instanceof \Espo\ORM\Query\Update) {
@@ -3071,7 +3077,13 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
             function (\Espo\ORM\Query\Query $query) use (&$updateCount2): \PDOStatement {
                 $stmt = $this->createMock(\PDOStatement::class);
                 if ($query instanceof \Espo\ORM\Query\Select) {
-                    $stmt->method('fetch')->willReturn(['id' => 'prof-same', 'accountId' => 'acc-1', 'value' => 1]);
+                    $raw = $query->getRaw();
+                    if (($raw['from'] ?? null) === 'Account') {
+                        $stmt->method('fetch')->willReturn(['id' => 'acc-1']);
+                    } else {
+                        $stmt->method('fetch')->willReturn(['id' => 'prof-same', 'accountId' => 'acc-1', 'value' => 1]);
+                        $stmt->method('fetchAll')->willReturn([['id' => 'prof-same', 'accountId' => 'acc-1']]);
+                    }
                     return $stmt;
                 }
                 if ($query instanceof \Espo\ORM\Query\Update) {
@@ -3242,7 +3254,13 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
             function (\Espo\ORM\Query\Query $query) use (&$intUpdates): \PDOStatement {
                 $stmt = $this->createMock(\PDOStatement::class);
                 if ($query instanceof \Espo\ORM\Query\Select) {
-                    $stmt->method('fetch')->willReturn(['id' => 10, 'accountId' => 42]);
+                    $raw = $query->getRaw();
+                    if (($raw['from'] ?? null) === 'Account') {
+                        $stmt->method('fetch')->willReturn(['id' => 42]);
+                    } else {
+                        $stmt->method('fetch')->willReturn(['id' => 10, 'accountId' => 42]);
+                        $stmt->method('fetchAll')->willReturn([['id' => 10, 'accountId' => 42]]);
+                    }
                     return $stmt;
                 }
                 if ($query instanceof \Espo\ORM\Query\Update) {
@@ -3633,14 +3651,37 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
 
                 if ($query instanceof \Espo\ORM\Query\Select) {
                     $raw = $query->getRaw();
-                    $targetId = $raw['whereClause']['id'] ?? null;
-                    $store = $inTx ? $workingOwner : $committedOwner;
+                    $from = $raw['from'] ?? null;
 
-                    if (is_string($targetId) && array_key_exists($targetId, $store)) {
-                        $stmt->method('fetch')->willReturn(['id' => $targetId, 'accountId' => $store[$targetId]]);
-                    } else {
-                        $stmt->method('fetch')->willReturn(false);
+                    if ($from === 'Account') {
+                        $accId = $raw['whereClause']['id'] ?? null;
+                        $stmt->method('fetch')->willReturn($accId === 'acc-1' ? ['id' => 'acc-1'] : false);
+
+                        return $stmt;
                     }
+
+                    $store = $inTx ? $workingOwner : $committedOwner;
+                    $orClauses = $raw['whereClause']['OR'] ?? null;
+                    $matchedRows = [];
+
+                    if (is_array($orClauses)) {
+                        $wantId = $orClauses[0]['id'] ?? null;
+                        $wantAccId = $orClauses[1]['accountId'] ?? null;
+
+                        foreach ($store as $pid => $aid) {
+                            if ($pid === $wantId || ($wantAccId !== null && $aid === $wantAccId)) {
+                                $matchedRows[] = ['id' => $pid, 'accountId' => $aid];
+                            }
+                        }
+                    } else {
+                        $targetId = $raw['whereClause']['id'] ?? null;
+                        if (is_string($targetId) && array_key_exists($targetId, $store)) {
+                            $matchedRows[] = ['id' => $targetId, 'accountId' => $store[$targetId]];
+                        }
+                    }
+
+                    $stmt->method('fetch')->willReturn($matchedRows[0] ?? false);
+                    $stmt->method('fetchAll')->willReturn($matchedRows);
 
                     return $stmt;
                 }
@@ -3733,5 +3774,280 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
         $this->assertSame('acc-1', $liveProfile->get('accountId'));
         $this->assertSame('acc-1', $liveProfile->getFetched('accountId'));
         $this->assertGreaterThanOrEqual(1, $commits);
+    }
+
+    public function testR26HasOneAndBelongsToParentFirstLockingOrderedChildLocksAndBelongsToSaveSetRevert(): void
+    {
+        $ormMetadata = new Metadata(new class () implements MetadataDataProvider {
+            public function get(): array
+            {
+                return [
+                    'Account' => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        ],
+                        'relations' => [
+                            'profile' => [
+                                'type' => Entity::HAS_ONE,
+                                'entity' => 'Profile',
+                                'foreignKey' => 'accountId',
+                                'foreign' => 'account',
+                            ],
+                        ],
+                    ],
+                    'Profile' => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'accountId' => ['type' => Entity::FOREIGN_ID],
+                            'accountName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                            'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        ],
+                        'relations' => [
+                            'account' => [
+                                'type' => Entity::BELONGS_TO,
+                                'entity' => 'Account',
+                                'key' => 'accountId',
+                                'foreign' => 'profile',
+                            ],
+                        ],
+                    ],
+                ];
+            }
+        });
+        $defs = new Defs(new DefsData($ormMetadata));
+
+        $inTx = false;
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('beginTransaction')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = true;
+
+            return true;
+        });
+        $pdo->method('inTransaction')->willReturnCallback(static fn (): bool => $inTx);
+        $pdo->method('commit')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+
+            return true;
+        });
+        $pdo->method('rollBack')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+
+            return true;
+        });
+
+        $queryComposer = $this->createMock(QueryComposer::class);
+        $queryComposer->method('composeCreateSavepoint')->willReturn('SAVEPOINT sp');
+        $queryComposer->method('composeReleaseSavepoint')->willReturn('RELEASE SAVEPOINT sp');
+        $queryComposer->method('composeRollbackToSavepoint')->willReturn('ROLLBACK TO SAVEPOINT sp');
+        $tm = new TransactionManager($pdo, $queryComposer);
+
+        // 1. BELONGS_TO -> HAS_ONE must lock parent (Account) FOR UPDATE FIRST; if Account is missing/deleted,
+        //    must return false without running any UPDATE (never clearing prior owner).
+        $selectLog = [];
+        $updateCount = 0;
+        $execMissingParent = $this->createMock(QueryExecutor::class);
+        $execMissingParent->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$selectLog, &$updateCount): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $raw = $q->getRaw();
+                    $selectLog[] = $raw;
+                    if (($raw['from'] ?? null) === 'Account') {
+                        $stmt->method('fetch')->willReturn(false);
+                    } else {
+                        $stmt->method('fetch')->willReturn(['id' => 'p-1', 'accountId' => null]);
+                        $stmt->method('fetchAll')->willReturn([['id' => 'p-1', 'accountId' => null]]);
+                    }
+
+                    return $stmt;
+                }
+                if ($q instanceof \Espo\ORM\Query\Update) {
+                    $updateCount++;
+                    $stmt->method('rowCount')->willReturn(1);
+                }
+
+                return $stmt;
+            }
+        );
+
+        $mapperMissingParent = new BaseMapper(
+            $pdo,
+            $this->createMock(EntityFactory::class),
+            $this->createMock(CollectionFactory::class),
+            $ormMetadata,
+            $execMissingParent,
+            $tm,
+            new RelationsMap(),
+        );
+
+        $p1 = new BaseEntity('Profile', $ormMetadata->get('Profile'));
+        $p1->set(['id' => 'p-1', 'accountId' => 'acc-old', 'accountName' => 'Old', 'deleted' => false]);
+        $p1->setAsFetched();
+
+        $deletedAcc = new BaseEntity('Account', $ormMetadata->get('Account'));
+        $deletedAcc->set(['id' => 'acc-deleted', 'deleted' => false]);
+        $deletedAcc->setAsFetched();
+
+        $resMissing = $mapperMissingParent->relate($p1, 'account', $deletedAcc);
+        $this->assertFalse($resMissing, 'BELONGS_TO->HAS_ONE relate() must return false when parent Account is missing/deleted.');
+        $this->assertSame(0, $updateCount, 'No UPDATE may run when parent Account lock returns no row.');
+        $this->assertNotEmpty($selectLog);
+        $this->assertSame('Account', $selectLog[0]['from'] ?? null, 'BELONGS_TO->HAS_ONE must lock parent Account FIRST.');
+        $this->assertTrue((bool) ($selectLog[0]['forUpdate'] ?? false));
+
+        // 2. Live BELONGS_TO -> HAS_ONE locks parent Account FIRST, then locks child Profile rows with ORDER BY id FOR UPDATE
+        //    covering both target id and current owner (accountId = $id) to prevent AB-BA swap deadlocks.
+        $liveSelectLog = [];
+        $execLive = $this->createMock(QueryExecutor::class);
+        $execLive->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$liveSelectLog): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $raw = $q->getRaw();
+                    $liveSelectLog[] = $raw;
+                    if (($raw['from'] ?? null) === 'Account') {
+                        $stmt->method('fetch')->willReturn(['id' => 'acc-live']);
+                    } else {
+                        $stmt->method('fetch')->willReturn(['id' => 'p-1', 'accountId' => 'acc-old']);
+                        $stmt->method('fetchAll')->willReturn([
+                            ['id' => 'p-0', 'accountId' => 'acc-live'],
+                            ['id' => 'p-1', 'accountId' => 'acc-old'],
+                        ]);
+                    }
+
+                    return $stmt;
+                }
+                if ($q instanceof \Espo\ORM\Query\Update) {
+                    $stmt->method('rowCount')->willReturn(1);
+                }
+
+                return $stmt;
+            }
+        );
+
+        $mapperLive = new BaseMapper(
+            $pdo,
+            $this->createMock(EntityFactory::class),
+            $this->createMock(CollectionFactory::class),
+            $ormMetadata,
+            $execLive,
+            $tm,
+            new RelationsMap(),
+        );
+
+        $liveAcc = new BaseEntity('Account', $ormMetadata->get('Account'));
+        $liveAcc->set(['id' => 'acc-live', 'deleted' => false]);
+        $liveAcc->setAsFetched();
+
+        $this->assertTrue($mapperLive->relate($p1, 'account', $liveAcc));
+        $this->assertGreaterThanOrEqual(2, count($liveSelectLog));
+        $this->assertSame('Account', $liveSelectLog[0]['from'] ?? null, 'First FOR UPDATE lock must be parent Account.');
+        $this->assertSame('Profile', $liveSelectLog[1]['from'] ?? null, 'Second FOR UPDATE lock must be child Profile rows.');
+        $this->assertNotEmpty($liveSelectLog[1]['orderBy'] ?? [], 'Child Profile lock must use deterministic ORDER BY id.');
+
+        // 3. RDBRepository::saveSetRelationBelongsTo() must revert DB FK, staged FK/fetched FK, fetched Name, & relationsMap on false.
+        $revertQueries = [];
+        $revertExecutor = $this->createMock(QueryExecutor::class);
+        $revertExecutor->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$revertQueries): \PDOStatement {
+                if ($q instanceof \Espo\ORM\Query\Update) {
+                    $revertQueries[] = $q->getRaw();
+                }
+
+                return $this->createMock(\PDOStatement::class);
+            }
+        );
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getTransactionManager')->willReturn($tm);
+        $entityManager->method('getMapper')->willReturn($mapperMissingParent);
+        $entityManager->method('getDefs')->willReturn($defs);
+        $entityManager->method('getQueryExecutor')->willReturn($revertExecutor);
+
+        $hookMediator = $this->createMock(HookMediator::class);
+        $relationsMap = new RelationsMap();
+        $repo = new RDBRepository('Profile', $entityManager, $this->createMock(EntityFactory::class), $hookMediator, $relationsMap);
+
+        $pFail = new BaseEntity('Profile', $ormMetadata->get('Profile'), $entityManager);
+        $pFail->set(['id' => 'p-1', 'accountId' => 'acc-orig', 'accountName' => 'OrigAcc', 'deleted' => false]);
+        $pFail->setAsFetched();
+        $pFail->set(['accountId' => 'acc-deleted', 'accountName' => 'DeletedAcc']);
+
+        $rel = new RDBRelations($entityManager);
+        $rel->setEntity($pFail);
+        $rel->set('account', $deletedAcc);
+        $relationsMap->set($pFail, $rel);
+
+        $refMethod = new \ReflectionMethod($repo, 'saveSetRelationBelongsTo');
+        $refMethod->invoke($repo, $pFail, 'account', $deletedAcc);
+
+        $this->assertSame('acc-orig', $pFail->get('accountId'), 'Failed BELONGS_TO relate must revert staged accountId.');
+        $this->assertSame('acc-orig', $pFail->getFetched('accountId'));
+        $this->assertSame('OrigAcc', $pFail->get('accountName'), 'Failed BELONGS_TO relate must restore fetched accountName, not staged name.');
+        $this->assertFalse($rel->isSet('account'), 'Failed BELONGS_TO relate must reset relationsMap entry.');
+        $this->assertCount(1, $revertQueries, 'Failed BELONGS_TO relate after staged FK change must revert DB FK column.');
+        $this->assertSame('acc-orig', $revertQueries[0]['set']['accountId'] ?? null);
+
+        // 4. Self-referencing BELONGS_TO -> HAS_ONE locks parent, child, and current owner in ONE single ORDER BY id FOR UPDATE query.
+        $selfMeta = new Metadata(new class () implements MetadataDataProvider {
+            public function get(): array
+            {
+                return [
+                    'Node' => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'partnerId' => ['type' => Entity::FOREIGN_ID],
+                            'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        ],
+                        'relations' => [
+                            'partner' => ['type' => Entity::BELONGS_TO, 'entity' => 'Node', 'key' => 'partnerId', 'foreign' => 'owner'],
+                            'owner' => ['type' => Entity::HAS_ONE, 'entity' => 'Node', 'foreignKey' => 'partnerId', 'foreign' => 'partner'],
+                        ],
+                    ],
+                ];
+            }
+        });
+        $selfSelectLog = [];
+        $execSelf = $this->createMock(QueryExecutor::class);
+        $execSelf->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$selfSelectLog): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $selfSelectLog[] = $q->getRaw();
+                    $stmt->method('fetchAll')->willReturn([
+                        ['id' => 'n-1', 'partnerId' => null],
+                        ['id' => 'n-2', 'partnerId' => null],
+                    ]);
+
+                    return $stmt;
+                }
+                if ($q instanceof \Espo\ORM\Query\Update) {
+                    $stmt->method('rowCount')->willReturn(1);
+                }
+
+                return $stmt;
+            }
+        );
+        $mapperSelf = new BaseMapper(
+            $pdo,
+            $this->createMock(EntityFactory::class),
+            $this->createMock(CollectionFactory::class),
+            $selfMeta,
+            $execSelf,
+            $tm,
+            new RelationsMap(),
+        );
+        $n1 = new BaseEntity('Node', $selfMeta->get('Node'));
+        $n1->set(['id' => 'n-1', 'partnerId' => null, 'deleted' => false]);
+        $n1->setAsFetched();
+        $n2 = new BaseEntity('Node', $selfMeta->get('Node'));
+        $n2->set(['id' => 'n-2', 'partnerId' => null, 'deleted' => false]);
+        $n2->setAsFetched();
+
+        $this->assertTrue($mapperSelf->relate($n1, 'partner', $n2));
+        $this->assertCount(1, $selfSelectLog, 'Self-referencing BELONGS_TO->HAS_ONE must lock all rows in a SINGLE ORDER BY id FOR UPDATE query.');
+        $this->assertTrue((bool) ($selfSelectLog[0]['forUpdate'] ?? false));
+        $this->assertNotEmpty($selfSelectLog[0]['orderBy'] ?? []);
     }
 }
