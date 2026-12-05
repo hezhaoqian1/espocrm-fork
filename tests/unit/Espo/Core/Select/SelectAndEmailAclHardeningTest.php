@@ -1061,8 +1061,14 @@ class SelectAndEmailAclHardeningTest extends TestCase
     {
         // 1. QA 04:55 HIGH: DataBuilder dynamically propagates currency -> <field>Converted on Lead & custom entities,
         //    and propagates Email.from / Email.to -> Email.personStringData.
+        $realCurrencyFieldDefs = json_decode(
+            (string) file_get_contents('application/Espo/Resources/metadata/fields/currency.json'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
         $meta = $this->createMock(Metadata::class);
-        $meta->method('get')->willReturnCallback(static function (string|array $path): mixed {
+        $meta->method('get')->willReturnCallback(static function (string|array $path) use ($realCurrencyFieldDefs): mixed {
             $key = is_array($path) ? implode('.', $path) : $path;
 
             return match ($key) {
@@ -1073,7 +1079,7 @@ class SelectAndEmailAclHardeningTest extends TestCase
                 'entityDefs.Email.fields.from.type',
                 'entityDefs.Email.fields.to.type',
                 'entityDefs.Email.fields.personStringData.type' => 'varchar',
-                'fields.currency' => ['actualFields' => ['', 'currency'], 'notActualFields' => ['converted']],
+                'fields.currency' => $realCurrencyFieldDefs,
                 'fields.currencyConverted', 'fields.varchar' => ['actualFields' => ['']],
                 default => null,
             };
@@ -1358,5 +1364,320 @@ class SelectAndEmailAclHardeningTest extends TestCase
         $this->assertObjectNotHasProperty('vip@corp.com', $emailActAllow->get('typeHash'), 'R1-3: Unreadable Contact must be stripped from Activities Email typeHash.');
         $this->assertObjectNotHasProperty('vip@corp.com', $emailActAllow->get('idHash'), 'R1-3: Unreadable Contact must be stripped from Activities Email idHash.');
         $this->assertSame('Header Display', $emailActAllow->get('nameHash')->{'vip@corp.com'} ?? null, 'R1-3: Activities Email nameHash must fall back to header name, not leak unreadable Contact name.');
+    }
+
+    public function testRound31AddressDataLoaderReadOnlyLinkEditAndActivitiesEmailQueryAcl(): void
+    {
+        // 1. Round-31 H2: AddressDataLoader must filter nameHash/typeHash/idHash by target scope/record/name ACL
+        //    (blocking unreadable Contact, admin-only InboundEmail, and forbidden Contact.middleName/lastName),
+        //    and must not retain addressNameMap entries when addressNameMap itself is forbidden.
+        $secretContact = new \Espo\ORM\BaseEntity('Contact', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'firstName' => ['type' => Entity::VARCHAR],
+                'lastName' => ['type' => Entity::VARCHAR],
+            ],
+        ]);
+        $secretContact->set(['id' => 'c-secret', 'name' => 'Secret VIP Contact', 'firstName' => 'Secret', 'lastName' => 'VIP']);
+
+        $maskedMiddleContact = new \Espo\ORM\BaseEntity('Contact', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'firstName' => ['type' => Entity::VARCHAR],
+                'middleName' => ['type' => Entity::VARCHAR],
+                'lastName' => ['type' => Entity::VARCHAR],
+            ],
+        ]);
+        $maskedMiddleContact->set(['id' => 'c-mid', 'name' => 'Jane SecretMiddle Doe', 'firstName' => 'Jane', 'middleName' => 'SecretMiddle', 'lastName' => 'Doe']);
+
+        $publicContact = new \Espo\ORM\BaseEntity('Contact', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'firstName' => ['type' => Entity::VARCHAR],
+                'lastName' => ['type' => Entity::VARCHAR],
+            ],
+        ]);
+        $publicContact->set(['id' => 'c-pub', 'name' => 'Public Alice', 'firstName' => 'Public', 'lastName' => 'Alice']);
+
+        $adminInbox = new \Espo\ORM\BaseEntity('InboundEmail', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+            ],
+        ]);
+        $adminInbox->set(['id' => 'ib-1', 'name' => 'Secret Admin Inbox']);
+
+        $mockEmailRepo = $this->createMock(EmailRepository::class);
+        $mockEmailRepo->method('loadNameHash')->willReturnCallback(static function (Email $e): void {
+            $e->set('nameHash', (object) [
+                'vip@corp.com' => 'Secret VIP Contact',
+                'mid@corp.com' => 'Jane SecretMiddle Doe',
+                'inbox@corp.com' => 'Secret Admin Inbox',
+                'public@corp.com' => 'Public Alice',
+                'ext@outside.test' => 'External Header Name',
+            ]);
+            $e->set('typeHash', (object) [
+                'vip@corp.com' => 'Contact',
+                'mid@corp.com' => 'Contact',
+                'inbox@corp.com' => 'InboundEmail',
+                'public@corp.com' => 'Contact',
+            ]);
+            $e->set('idHash', (object) [
+                'vip@corp.com' => 'c-secret',
+                'mid@corp.com' => 'c-mid',
+                'inbox@corp.com' => 'ib-1',
+                'public@corp.com' => 'c-pub',
+            ]);
+        });
+
+        $emAddr = $this->createMock(EntityManager::class);
+        $emAddr->method('getRepository')->with(Email::ENTITY_TYPE)->willReturn($mockEmailRepo);
+        $emAddr->method('getEntityById')->willReturnCallback(
+            static fn (string $type, string $id): ?Entity => match ("$type:$id") {
+                'Contact:c-secret' => $secretContact,
+                'Contact:c-mid' => $maskedMiddleContact,
+                'Contact:c-pub' => $publicContact,
+                'InboundEmail:ib-1' => $adminInbox,
+                default => null,
+            }
+        );
+
+        $aclAddr = $this->createMock(Acl::class);
+        $aclAddr->method('checkScope')->willReturnCallback(
+            static fn (string $scope): bool => $scope !== 'InboundEmail'
+        );
+        $aclAddr->method('checkEntityRead')->willReturnCallback(
+            static fn (Entity $e): bool => $e->getId() !== 'c-secret'
+        );
+        $aclAddr->method('checkField')->willReturnCallback(
+            static fn (string $scope, string $field): bool => !($scope === 'Contact' && $field === 'middleName')
+        );
+        $aclAddr->method('getScopeForbiddenFieldList')->willReturnCallback(
+            static fn (string $scope): array => $scope === 'Contact' ? ['middleName'] : []
+        );
+        $aclAddr->method('getScopeForbiddenAttributeList')->willReturnCallback(
+            static fn (string $scope): array => $scope === 'Contact' ? ['middleName'] : []
+        );
+        $aclAddr->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $emailDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'addressNameMap' => ['type' => Entity::JSON_OBJECT],
+                'nameHash' => ['type' => Entity::JSON_OBJECT],
+                'typeHash' => ['type' => Entity::JSON_OBJECT],
+                'idHash' => ['type' => Entity::JSON_OBJECT],
+            ],
+        ];
+        $emailDetail = new Email(Email::ENTITY_TYPE, $emailDefs);
+        $emailDetail->set([
+            'id' => 'e-detail-1',
+            'addressNameMap' => (object) [
+                'vip@corp.com' => 'VIP Header Display',
+                'ext@outside.test' => 'External Header Name',
+            ],
+        ]);
+
+        (new AddressDataLoader($emAddr, $aclAddr))->process($emailDetail, LoaderParams::create());
+
+        $this->assertObjectNotHasProperty('vip@corp.com', $emailDetail->get('typeHash'), 'R31-H2: Unreadable Contact must be stripped from AddressDataLoader typeHash.');
+        $this->assertObjectNotHasProperty('vip@corp.com', $emailDetail->get('idHash'), 'R31-H2: Unreadable Contact must be stripped from AddressDataLoader idHash.');
+        $this->assertSame('VIP Header Display', $emailDetail->get('nameHash')->{'vip@corp.com'} ?? null, 'R31-H2: Readable addressNameMap fallback is allowed instead of Contact record name.');
+        $this->assertObjectNotHasProperty('mid@corp.com', $emailDetail->get('typeHash'), 'R31-H2: Contact with forbidden middleName must be stripped.');
+        $this->assertObjectNotHasProperty('mid@corp.com', $emailDetail->get('nameHash'), 'R31-H2: Contact with forbidden middleName must not leak nameHash.');
+        $this->assertObjectNotHasProperty('inbox@corp.com', $emailDetail->get('typeHash'), 'R31-H2: Admin-only InboundEmail must be stripped for non-admin.');
+        $this->assertObjectNotHasProperty('inbox@corp.com', $emailDetail->get('nameHash'), 'R31-H2: Admin-only InboundEmail name must not leak.');
+        $this->assertSame('Public Alice', $emailDetail->get('nameHash')->{'public@corp.com'} ?? null, 'R31-H2: Authorized Contact must remain intact.');
+        $this->assertSame('Contact', $emailDetail->get('typeHash')->{'public@corp.com'} ?? null);
+        $this->assertSame('External Header Name', $emailDetail->get('nameHash')->{'ext@outside.test'} ?? null);
+
+        // 1b. When Email.addressNameMap itself is forbidden, header fallback & addressNameMap-only entries must also be stripped.
+        $aclAddrNoMap = $this->createMock(Acl::class);
+        $aclAddrNoMap->method('checkScope')->willReturnCallback(static fn (string $scope): bool => $scope !== 'InboundEmail');
+        $aclAddrNoMap->method('checkEntityRead')->willReturnCallback(static fn (Entity $e): bool => $e->getId() !== 'c-secret');
+        $aclAddrNoMap->method('checkField')->willReturnCallback(
+            static fn (string $scope, string $field): bool => !($scope === Email::ENTITY_TYPE && $field === 'addressNameMap')
+                && !($scope === 'Contact' && $field === 'middleName')
+        );
+        $aclAddrNoMap->method('getScopeForbiddenFieldList')->willReturnCallback(
+            static fn (string $scope): array => match ($scope) {
+                Email::ENTITY_TYPE => ['addressNameMap'],
+                'Contact' => ['middleName'],
+                default => [],
+            }
+        );
+        $aclAddrNoMap->method('getScopeForbiddenAttributeList')->willReturnCallback(
+            static fn (string $scope): array => match ($scope) {
+                Email::ENTITY_TYPE => ['addressNameMap'],
+                'Contact' => ['middleName'],
+                default => [],
+            }
+        );
+        $aclAddrNoMap->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $emailDetailNoMap = new Email(Email::ENTITY_TYPE, $emailDefs);
+        $emailDetailNoMap->set([
+            'id' => 'e-detail-2',
+            'addressNameMap' => (object) [
+                'vip@corp.com' => 'VIP Header Display',
+                'ext@outside.test' => 'External Header Name',
+            ],
+        ]);
+        (new AddressDataLoader($emAddr, $aclAddrNoMap))->process($emailDetailNoMap, LoaderParams::create());
+        $this->assertObjectNotHasProperty('vip@corp.com', $emailDetailNoMap->get('nameHash'), 'R31-H2: Forbidden addressNameMap must not leak fallback into nameHash.');
+        $this->assertObjectNotHasProperty('ext@outside.test', $emailDetailNoMap->get('nameHash'), 'R31-H2: Forbidden addressNameMap-only entry must not leak into nameHash.');
+        $this->assertSame('Public Alice', $emailDetailNoMap->get('nameHash')->{'public@corp.com'} ?? null);
+
+        // 2. Round-31 H3: Record\Service::processForbiddenLinkEditCheck() must enforce GlobalRestriction::TYPE_READ_ONLY
+        //    for non-admins AND admins (preserving only Admin links explicitly marked nonAdminReadOnly without link readOnly, e.g. Email.users).
+        $recRef = new ReflectionClass(RecordService::class);
+        /** @var RecordService<Entity> $recSvc */
+        $recSvc = $recRef->newInstanceWithoutConstructor();
+        $ormMetaRo = new OrmMetadata(new class implements MetadataDataProvider {
+            /** @return array<string, mixed> */
+            public function get(): array
+            {
+                return [
+                    'Account' => [
+                        'attributes' => ['id' => ['type' => Entity::ID]],
+                        'relations' => ['contacts' => ['type' => Entity::MANY_MANY, 'entity' => 'Contact']],
+                    ],
+                    Email::ENTITY_TYPE => [
+                        'attributes' => ['id' => ['type' => Entity::ID]],
+                        'relations' => ['users' => ['type' => Entity::MANY_MANY, 'entity' => 'User']],
+                    ],
+                ];
+            }
+        });
+        $emRo = $this->createMock(EntityManager::class);
+        $emRo->method('getDefs')->willReturn(new Defs(new DefsData($ormMetaRo)));
+        $recRef->getProperty('entityManager')->setValue($recSvc, $emRo);
+        $editCheck = new ReflectionMethod($recSvc, 'processForbiddenLinkEditCheck');
+
+        // 2a: Non-admin on readOnly Account.contacts -> Forbidden.
+        $recRef->getProperty('entityType')->setValue($recSvc, 'Account');
+        $aclRoNonAdmin = $this->createMock(Acl::class);
+        $aclRoNonAdmin->method('checkAdmin')->willReturn(false);
+        $aclRoNonAdmin->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclRoNonAdmin->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclRoNonAdmin->method('getScopeRestrictedLinkList')->willReturn([]);
+        $aclRoNonAdmin->method('getScopeRestrictedFieldList')->willReturnCallback(
+            static fn (string $s, array $types): array => in_array(\Espo\Core\Acl\GlobalRestriction::TYPE_READ_ONLY, $types, true) ? ['contacts'] : []
+        );
+        $aclRoNonAdmin->method('getMapData')->willReturn((object) ['fieldTable' => (object) []]);
+        $recRef->getProperty('acl')->setValue($recSvc, $aclRoNonAdmin);
+
+        $threwNonAdminRo = false;
+        try {
+            $editCheck->invoke($recSvc, 'contacts');
+        } catch (Forbidden) {
+            $threwNonAdminRo = true;
+        }
+        $this->assertTrue($threwNonAdminRo, 'R31-H3: Non-admin must be blocked from mutating TYPE_READ_ONLY linkMultiple Account.contacts.');
+
+        // 2b: Admin on readOnly Account.contacts (no nonAdminReadOnly on link) -> Forbidden.
+        $aclRoAdmin = $this->createMock(Acl::class);
+        $aclRoAdmin->method('checkAdmin')->willReturn(true);
+        $aclRoAdmin->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclRoAdmin->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclRoAdmin->method('getScopeRestrictedLinkList')->willReturn([]);
+        $aclRoAdmin->method('getScopeRestrictedFieldList')->willReturnCallback(
+            static fn (string $s, array $types): array => in_array(\Espo\Core\Acl\GlobalRestriction::TYPE_READ_ONLY, $types, true) ? ['contacts'] : []
+        );
+        $aclRoAdmin->method('getMapData')->willReturn((object) ['fieldTable' => (object) []]);
+        $recRef->getProperty('acl')->setValue($recSvc, $aclRoAdmin);
+
+        $threwAdminRo = false;
+        try {
+            $editCheck->invoke($recSvc, 'contacts');
+        } catch (Forbidden) {
+            $threwAdminRo = true;
+        }
+        $this->assertTrue($threwAdminRo, 'R31-H3: Admin must be blocked from mutating TYPE_READ_ONLY linkMultiple Account.contacts.');
+
+        // 2c: Admin on Email.users (fields.users.readOnly=true + links.users.nonAdminReadOnly=true) -> ALLOWED (BC).
+        $recRef->getProperty('entityType')->setValue($recSvc, Email::ENTITY_TYPE);
+        $aclAdminEmailUsers = $this->createMock(Acl::class);
+        $aclAdminEmailUsers->method('checkAdmin')->willReturn(true);
+        $aclAdminEmailUsers->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclAdminEmailUsers->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclAdminEmailUsers->method('getScopeRestrictedFieldList')->willReturnCallback(
+            static fn (string $s, array $types): array => in_array(\Espo\Core\Acl\GlobalRestriction::TYPE_READ_ONLY, $types, true) ? ['users'] : []
+        );
+        $aclAdminEmailUsers->method('getScopeRestrictedLinkList')->willReturnCallback(
+            static fn (string $s, array $types): array => in_array(\Espo\Core\Acl\GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY, $types, true) ? ['users'] : []
+        );
+        $aclAdminEmailUsers->method('getMapData')->willReturn((object) ['fieldTable' => (object) []]);
+        $recRef->getProperty('acl')->setValue($recSvc, $aclAdminEmailUsers);
+        $editCheck->invoke($recSvc, 'users');
+
+        // 3. Round-31 H4: Activities\Service::getActivitiesEmailQuery() must gate fromEmailAddressId & EmailEmailAddress
+        //    UNION queries behind Email.from / to / cc / bcc / replyTo READ ACLs.
+        $actRef = new ReflectionClass(\Espo\Modules\Crm\Tools\Activities\Service::class);
+        $getEmailQueryMethod = new ReflectionMethod(\Espo\Modules\Crm\Tools\Activities\Service::class, 'getActivitiesEmailQuery');
+
+        $buildActService = function (Acl $acl): \Espo\Modules\Crm\Tools\Activities\Service {
+            $ref = new ReflectionClass(\Espo\Modules\Crm\Tools\Activities\Service::class);
+            /** @var \Espo\Modules\Crm\Tools\Activities\Service $svc */
+            $svc = $ref->newInstanceWithoutConstructor();
+            $sbf = $this->createMock(\Espo\Core\Select\SelectBuilderFactory::class);
+            $sbf->method('create')->willReturnCallback(function (): SelectBuilder {
+                $sb = $this->createMock(SelectBuilder::class);
+                $sb->method('from')->willReturn($sb);
+                $sb->method('withStrictAccessControl')->willReturn($sb);
+                $sb->method('withSearchParams')->willReturn($sb);
+                $sb->method('buildQueryBuilder')->willReturnCallback(static fn (): QueryBuilder => QueryBuilder::create()->from(Email::ENTITY_TYPE));
+
+                return $sb;
+            });
+            $meta = $this->createMock(Metadata::class);
+            $meta->method('get')->willReturnCallback(
+                static fn (array $path): mixed => $path === ['scopes', 'Contact', 'type'] ? 'Person' : null
+            );
+            $ref->getProperty('selectBuilderFactory')->setValue($svc, $sbf);
+            $ref->getProperty('metadata')->setValue($svc, $meta);
+            $ref->getProperty('acl')->setValue($svc, $acl);
+
+            return $svc;
+        };
+
+        $contact = new \Espo\ORM\BaseEntity('Contact', ['attributes' => ['id' => ['type' => Entity::ID]]]);
+        $contact->set('id', 'c-1');
+
+        // 3a: All Email header fields (from, to, cc, bcc, replyTo) forbidden -> only 1 query (parent), no person/address UNION.
+        $aclNoHeaders = $this->createMock(Acl::class);
+        $aclNoHeaders->method('checkField')->willReturn(false);
+        $aclNoHeaders->method('getScopeForbiddenFieldList')->willReturn(['from', 'to', 'cc', 'bcc', 'replyTo']);
+        $aclNoHeaders->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclNoHeaders->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $queriesNone = $getEmailQueryMethod->invoke($buildActService($aclNoHeaders), $contact, ['Archived']);
+        $this->assertIsArray($queriesNone);
+        $this->assertCount(1, $queriesNone, 'R31-H4: Activities email query must omit both from and recipient UNION branches when all header fields are forbidden.');
+
+        // 3b: Email.from=no, Email.to=yes, Email.cc/bcc/replyTo=no -> 2 queries (parent + address filtered strictly to addressType=['to']).
+        $aclToOnly = $this->createMock(Acl::class);
+        $aclToOnly->method('checkField')->willReturnCallback(
+            static fn (string $s, string $f): bool => !in_array($f, ['from', 'cc', 'bcc', 'replyTo'], true)
+        );
+        $aclToOnly->method('getScopeForbiddenFieldList')->willReturn(['from', 'cc', 'bcc', 'replyTo']);
+        $aclToOnly->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclToOnly->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        $queriesToOnly = $getEmailQueryMethod->invoke($buildActService($aclToOnly), $contact, ['Archived']);
+        $this->assertIsArray($queriesToOnly);
+        $this->assertCount(2, $queriesToOnly, 'R31-H4: Activities email query must omit fromEmailAddressId branch and keep only allowed recipient branch.');
+        $rawAddressQuery = $queriesToOnly[1]->getRaw();
+        $emJoin = null;
+        foreach (($rawAddressQuery['joins'] ?? []) as $join) {
+            if (($join[1] ?? null) === 'em') {
+                $emJoin = $join;
+            }
+        }
+        $this->assertNotNull($emJoin, 'R31-H4: Expected EmailEmailAddress (em) join in recipient query.');
+        $this->assertSame(['to'], $emJoin[2]['em.addressType'] ?? null, 'R31-H4: Recipient UNION branch must restrict em.addressType strictly to readable recipient types.');
     }
 }

@@ -231,7 +231,7 @@ class StringDataLoader implements Loader
             return false;
         }
 
-        foreach (['firstName', 'lastName'] as $namePart) {
+        foreach (['firstName', 'middleName', 'lastName'] as $namePart) {
             if (!$person->hasAttribute($namePart)) {
                 continue;
             }

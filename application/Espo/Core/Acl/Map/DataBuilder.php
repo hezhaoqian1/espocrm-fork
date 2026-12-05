@@ -30,6 +30,7 @@
 namespace Espo\Core\Acl\Map;
 
 use Espo\Core\Acl\Table;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\FieldUtil;
 use Espo\Core\Utils\Json;
 use Espo\Entities\Email;
@@ -194,7 +195,8 @@ class DataBuilder
 
             if (
                 !isset($fieldSet[$convertedField]) ||
-                !in_array($convertedField, $this->fieldUtil->getAttributeList($scope, $field), true)
+                $this->fieldUtil->getFieldType($scope, $field) !== FieldType::CURRENCY ||
+                $this->fieldUtil->getFieldType($scope, $convertedField) !== FieldType::CURRENCY_CONVERTED
             ) {
                 continue;
             }

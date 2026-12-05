@@ -1359,11 +1359,36 @@ class Service implements Crud,
             throw new Forbidden();
         }
 
+        $isAdmin = $this->acl->checkAdmin();
+
         $restrictionTypes = [
             GlobalRestriction::TYPE_FORBIDDEN,
         ];
 
-        if (!$this->acl->checkAdmin()) {
+        $allowAdminNonAdminReadOnlyLink =
+            $isAdmin &&
+            in_array(
+                $link,
+                $this->acl->getScopeRestrictedLinkList(
+                    $this->entityType,
+                    [GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY]
+                ),
+                true
+            ) &&
+            !in_array(
+                $link,
+                $this->acl->getScopeRestrictedLinkList(
+                    $this->entityType,
+                    [GlobalRestriction::TYPE_READ_ONLY]
+                ),
+                true
+            );
+
+        if (!$allowAdminNonAdminReadOnlyLink) {
+            $restrictionTypes[] = GlobalRestriction::TYPE_READ_ONLY;
+        }
+
+        if (!$isAdmin) {
             $restrictionTypes[] = GlobalRestriction::TYPE_ONLY_ADMIN;
             $restrictionTypes[] = GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY;
         }

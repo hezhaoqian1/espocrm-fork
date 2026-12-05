@@ -31,12 +31,14 @@ namespace Espo\Classes\FieldProcessing\Email;
 
 use Espo\Core\Acl;
 use Espo\Core\Acl\Table;
+use Espo\Core\Name\Field;
 use Espo\ORM\Entity;
 use Espo\Core\FieldProcessing\Loader;
 use Espo\Core\FieldProcessing\Loader\Params;
 use Espo\Core\ORM\EntityManager;
 use Espo\Repositories\Email as EmailRepository;
 use Espo\Entities\Email;
+use stdClass;
 
 /**
  * @implements Loader<Email>
@@ -116,5 +118,138 @@ class AddressDataLoader implements Loader
         }
 
         $repository->loadNameHash($entity, $fieldList);
+
+        if ($this->acl !== null) {
+            $this->filterNameHashesByAcl($entity, $this->acl);
+        }
+    }
+
+    private function filterNameHashesByAcl(Email $entity, Acl $acl): void
+    {
+        $rawTypeHash = $entity->get('typeHash');
+        $rawIdHash = $entity->get('idHash');
+        $rawNameHash = $entity->get('nameHash');
+
+        $typeHash = $rawTypeHash instanceof stdClass ? clone $rawTypeHash : (object) [];
+        $idHash = $rawIdHash instanceof stdClass ? clone $rawIdHash : null;
+        $nameHash = $rawNameHash instanceof stdClass ? clone $rawNameHash : null;
+
+        $emailForbiddenFields = $acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $emailForbiddenAttrs = $acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $canReadAddressNameMap =
+            $acl->checkField(Email::ENTITY_TYPE, 'addressNameMap', Table::ACTION_READ) &&
+            !in_array('addressNameMap', $emailForbiddenFields, true) &&
+            !in_array('addressNameMap', $emailForbiddenAttrs, true);
+        $addressNameMap = $canReadAddressNameMap ? $entity->get('addressNameMap') : null;
+
+        $modified = false;
+        /** @var array<string, true> $allowedEntityAddresses */
+        $allowedEntityAddresses = [];
+
+        foreach (get_object_vars($typeHash) as $address => $targetType) {
+            $targetId = ($idHash instanceof stdClass && isset($idHash->$address) && is_string($idHash->$address))
+                ? $idHash->$address
+                : null;
+
+            $allowed = false;
+
+            if (is_string($targetType) && $targetType !== '' && $targetId !== null && $targetId !== '') {
+                if ($acl->checkScope($targetType, Table::ACTION_READ)) {
+                    $targetEntity = $this->entityManager->getEntityById($targetType, $targetId);
+
+                    if (
+                        $targetEntity !== null &&
+                        $acl->checkEntityRead($targetEntity) &&
+                        $this->canReadEntityName($targetEntity, $acl)
+                    ) {
+                        $allowed = true;
+                    }
+                }
+            }
+
+            if ($allowed) {
+                $allowedEntityAddresses["\0" . $address] = true;
+
+                continue;
+            }
+
+            $modified = true;
+            unset($typeHash->$address);
+
+            if ($idHash instanceof stdClass) {
+                unset($idHash->$address);
+            }
+
+            if ($nameHash instanceof stdClass) {
+                if (
+                    $addressNameMap instanceof stdClass &&
+                    isset($addressNameMap->$address) &&
+                    is_string($addressNameMap->$address)
+                ) {
+                    $nameHash->$address = $addressNameMap->$address;
+                } else {
+                    unset($nameHash->$address);
+                }
+            }
+        }
+
+        if (!$canReadAddressNameMap && $nameHash instanceof stdClass) {
+            foreach (array_keys(get_object_vars($nameHash)) as $address) {
+                if (!isset($allowedEntityAddresses["\0" . $address])) {
+                    unset($nameHash->$address);
+                    $modified = true;
+                }
+            }
+        }
+
+        if (!$modified) {
+            return;
+        }
+
+        if ($rawTypeHash instanceof stdClass) {
+            $entity->set('typeHash', $typeHash);
+            $entity->setFetched('typeHash', $typeHash);
+        }
+
+        if ($idHash instanceof stdClass) {
+            $entity->set('idHash', $idHash);
+            $entity->setFetched('idHash', $idHash);
+        }
+
+        if ($nameHash instanceof stdClass) {
+            $entity->set('nameHash', $nameHash);
+            $entity->setFetched('nameHash', $nameHash);
+        }
+    }
+
+    private function canReadEntityName(Entity $targetEntity, Acl $acl): bool
+    {
+        $entityType = $targetEntity->getEntityType();
+        $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+        if (
+            !$acl->checkField($entityType, Field::NAME, Table::ACTION_READ) ||
+            in_array(Field::NAME, $forbiddenFields, true) ||
+            in_array(Field::NAME, $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        foreach (['firstName', 'middleName', 'lastName'] as $namePart) {
+            if (!$targetEntity->hasAttribute($namePart)) {
+                continue;
+            }
+
+            if (
+                !$acl->checkField($entityType, $namePart, Table::ACTION_READ) ||
+                in_array($namePart, $forbiddenFields, true) ||
+                in_array($namePart, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

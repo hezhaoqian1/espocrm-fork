@@ -2100,18 +2100,32 @@ class JobTest extends BaseTestCase
         ], [
             SaveOption::CREATED_BY_ID => $adminUser->getId(),
         ]);
-        $ea1 = $em->createEntity(EmailAddress::ENTITY_TYPE, ['name' => 'noop-ea1@example.test']);
-        $ea2 = $em->createEntity(EmailAddress::ENTITY_TYPE, ['name' => 'noop-ea2@example.test']);
-        $em->getRelation($noopDraft, 'toEmailAddresses')->relate($ea1);
+        $attNoop1 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'noop-att1.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $noopDraft->getId(),
+            'field' => 'attachments',
+        ]);
+        $attNoop2 = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'noop-att2.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'relatedType' => Email::ENTITY_TYPE,
+            'relatedId' => $noopDraft->getId(),
+            'field' => 'attachments',
+        ]);
+        $em->getRelation($noopDraft, 'attachments')->relate($attNoop1);
 
         $this->authenticate('b1b_admin', password: '1');
         $adminEmailService = $this->getContainer()
             ->getByClass(ServiceContainer::class)
             ->getByClass(Email::class);
-        // Second link of already-linked $ea1 is a no-op inside RDBRelation::relate() (afterRelate not fired).
-        $adminEmailService->link($noopDraft->getId(), 'toEmailAddresses', $ea1->getId());
+        // Second link of already-linked $attNoop1 is a no-op inside RDBRelation::relate() (afterRelate not fired).
+        $adminEmailService->link($noopDraft->getId(), 'attachments', $attNoop1->getId());
 
-        // Reset modifiedById to teamEditor in DB, then directly relate $ea2 as admin -> must stamp admin!
+        // Reset modifiedById to teamEditor in DB, then directly relate $attNoop2 as admin -> must stamp admin!
         $this->getEntityManager()->getQueryExecutor()->execute(
             $this->getEntityManager()->getQueryBuilder()
                 ->update()
@@ -2126,11 +2140,11 @@ class JobTest extends BaseTestCase
         // Verify scoped cleanup also clears unconsumed system-user marks on the exact same Entity object instance.
         \Espo\Hooks\Email\AttachmentsModifiedBy::beginBeforeLinkScope();
         try {
-            \Espo\Hooks\Email\AttachmentsModifiedBy::markLinkHandledByBeforeLink($noopLoaded, 'toEmailAddresses', null);
+            \Espo\Hooks\Email\AttachmentsModifiedBy::markLinkHandledByBeforeLink($noopLoaded, 'attachments', null);
         } finally {
             \Espo\Hooks\Email\AttachmentsModifiedBy::endBeforeLinkScope();
         }
-        $this->getEntityManager()->getRelation($noopLoaded, 'toEmailAddresses')->relate($ea2);
+        $this->getEntityManager()->getRelation($noopLoaded, 'attachments')->relate($attNoop2);
 
         $reloadedNoop = $this->getEntityManager()->getEntityById(Email::ENTITY_TYPE, $noopDraft->getId());
         $this->assertNotNull($reloadedNoop);

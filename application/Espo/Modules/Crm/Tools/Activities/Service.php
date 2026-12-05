@@ -546,61 +546,73 @@ class Service
 
         $queryList = [$builder->build()];
 
-        $personBuilder = clone $baseBuilder;
+        if ($this->canReadEmailFromField()) {
+            $personBuilder = clone $baseBuilder;
 
-        $personBuilder
-            ->leftJoin(
-                'EntityEmailAddress',
-                'eea',
-                [
-                    'eea.emailAddressId:' => 'fromEmailAddressId',
-                    'eea.entityType' => $entityType,
-                    'eea.deleted' => false,
-                ]
-            )
-            ->where([
-                'OR' => [
-                    'parentType!=' => $entityType,
-                    'parentId!=' => $id,
-                    'parentType' => null,
-                    'parentId' => null,
-                ],
-                'eea.entityId' => $id,
-            ]);
+            $personBuilder
+                ->leftJoin(
+                    'EntityEmailAddress',
+                    'eea',
+                    [
+                        'eea.emailAddressId:' => 'fromEmailAddressId',
+                        'eea.entityType' => $entityType,
+                        'eea.deleted' => false,
+                    ]
+                )
+                ->where([
+                    'OR' => [
+                        'parentType!=' => $entityType,
+                        'parentId!=' => $id,
+                        'parentType' => null,
+                        'parentId' => null,
+                    ],
+                    'eea.entityId' => $id,
+                ]);
 
-        $queryList[] = $personBuilder->build();
+            $queryList[] = $personBuilder->build();
+        }
 
-        $addressBuilder = clone $baseBuilder;
+        $allowedAddressTypes = $this->getAllowedEmailRecipientAddressTypes();
 
-        $addressBuilder
-            ->leftJoin(
-                'EmailEmailAddress',
-                'em',
-                [
-                    'em.emailId:' => 'id',
-                    'em.deleted' => false,
-                ]
-            )
-            ->leftJoin(
-                'EntityEmailAddress',
-                'eea',
-                [
-                    'eea.emailAddressId:' => 'em.emailAddressId',
-                    'eea.entityType' => $entityType,
-                    'eea.deleted' => false,
-                ]
-            )
-            ->where([
-                'OR' => [
-                    'parentType!=' => $entityType,
-                    'parentId!=' => $id,
-                    'parentType' => null,
-                    'parentId' => null,
-                ],
-                'eea.entityId' => $id,
-            ]);
+        if ($allowedAddressTypes !== []) {
+            $addressBuilder = clone $baseBuilder;
 
-        $queryList[] = $addressBuilder->build();
+            $emJoinConditions = [
+                'em.emailId:' => 'id',
+                'em.deleted' => false,
+            ];
+
+            if (count($allowedAddressTypes) < 4) {
+                $emJoinConditions['em.addressType'] = $allowedAddressTypes;
+            }
+
+            $addressBuilder
+                ->leftJoin(
+                    'EmailEmailAddress',
+                    'em',
+                    $emJoinConditions
+                )
+                ->leftJoin(
+                    'EntityEmailAddress',
+                    'eea',
+                    [
+                        'eea.emailAddressId:' => 'em.emailAddressId',
+                        'eea.entityType' => $entityType,
+                        'eea.deleted' => false,
+                    ]
+                )
+                ->where([
+                    'OR' => [
+                        'parentType!=' => $entityType,
+                        'parentId!=' => $id,
+                        'parentType' => null,
+                        'parentId' => null,
+                    ],
+                    'eea.entityId' => $id,
+                ]);
+
+            $queryList[] = $addressBuilder->build();
+        }
 
         return $queryList;
     }
@@ -816,18 +828,62 @@ class Service
             !in_array('fromEmailAddressName', $forbiddenAttrs, true);
     }
 
+    /**
+     * @return list<string>
+     */
+    private function getAllowedEmailRecipientAddressTypes(): array
+    {
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenLinks = $this->acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE, Table::ACTION_READ);
+
+        $recipientMap = [
+            'to' => [Email::ADDRESS_TO, 'toEmailAddresses'],
+            'cc' => [Email::ADDRESS_CC, 'ccEmailAddresses'],
+            'bcc' => [Email::ADDRESS_BCC, 'bccEmailAddresses'],
+            'rto' => [Email::ADDRESS_REPLY_TO, 'replyToEmailAddresses'],
+        ];
+
+        $allowed = [];
+
+        foreach ($recipientMap as $dbType => [$field, $link]) {
+            if (
+                $dbType === 'rto' &&
+                (
+                    in_array('replyToString', $forbiddenFields, true) ||
+                    in_array('replyToString', $forbiddenAttrs, true) ||
+                    in_array('replyToName', $forbiddenFields, true) ||
+                    in_array('replyToName', $forbiddenAttrs, true) ||
+                    in_array('replyToAddress', $forbiddenFields, true) ||
+                    in_array('replyToAddress', $forbiddenAttrs, true)
+                )
+            ) {
+                continue;
+            }
+
+            if (
+                $this->acl->checkField(Email::ENTITY_TYPE, $field, Table::ACTION_READ) &&
+                !in_array($field, $forbiddenFields, true) &&
+                !in_array($field, $forbiddenAttrs, true) &&
+                !in_array($link, $forbiddenFields, true) &&
+                !in_array($link, $forbiddenLinks, true) &&
+                !in_array($link . 'Ids', $forbiddenAttrs, true)
+            ) {
+                $allowed[] = $dbType;
+            }
+        }
+
+        return $allowed;
+    }
+
     private function filterEmailNameHashesByAcl(Email $entity): void
     {
         $rawTypeHash = $entity->get('typeHash');
-
-        if (!$rawTypeHash instanceof \stdClass) {
-            return;
-        }
-
-        $typeHash = clone $rawTypeHash;
         $rawIdHash = $entity->get('idHash');
-        $idHash = $rawIdHash instanceof \stdClass ? clone $rawIdHash : null;
         $rawNameHash = $entity->get('nameHash');
+
+        $typeHash = $rawTypeHash instanceof \stdClass ? clone $rawTypeHash : (object) [];
+        $idHash = $rawIdHash instanceof \stdClass ? clone $rawIdHash : null;
         $nameHash = $rawNameHash instanceof \stdClass ? clone $rawNameHash : null;
 
         $emailForbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
@@ -839,6 +895,8 @@ class Service
         $addressNameMap = $canReadAddressNameMap ? $entity->get('addressNameMap') : null;
 
         $modified = false;
+        /** @var array<string, true> $allowedEntityAddresses */
+        $allowedEntityAddresses = [];
 
         foreach (get_object_vars($typeHash) as $address => $targetType) {
             $targetId = ($idHash instanceof \stdClass && isset($idHash->$address) && is_string($idHash->$address))
@@ -862,6 +920,8 @@ class Service
             }
 
             if ($allowed) {
+                $allowedEntityAddresses["\0" . $address] = true;
+
                 continue;
             }
 
@@ -885,11 +945,22 @@ class Service
             }
         }
 
+        if (!$canReadAddressNameMap && $nameHash instanceof \stdClass) {
+            foreach (array_keys(get_object_vars($nameHash)) as $address) {
+                if (!isset($allowedEntityAddresses["\0" . $address])) {
+                    unset($nameHash->$address);
+                    $modified = true;
+                }
+            }
+        }
+
         if (!$modified) {
             return;
         }
 
-        $entity->set('typeHash', $typeHash);
+        if ($rawTypeHash instanceof \stdClass) {
+            $entity->set('typeHash', $typeHash);
+        }
 
         if ($idHash instanceof \stdClass) {
             $entity->set('idHash', $idHash);
@@ -914,7 +985,7 @@ class Service
             return false;
         }
 
-        foreach (['firstName', 'lastName'] as $namePart) {
+        foreach (['firstName', 'middleName', 'lastName'] as $namePart) {
             if (!$targetEntity->hasAttribute($namePart)) {
                 continue;
             }
