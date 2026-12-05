@@ -267,7 +267,11 @@ class Email extends Database implements
         $typeHash = (object) [];
         $idHash = (object) [];
 
+        $allowedAddressLookup = [];
+
         foreach ($addressList as $address) {
+            $allowedAddressLookup["\0" . strtolower($address)] = true;
+
             $related = $this->getEmailAddressRepository()->getEntityByAddress($address);
 
             if (!$related) {
@@ -288,7 +292,7 @@ class Email extends Database implements
 
         if (is_object($addressNameMap)) {
             foreach (get_object_vars($addressNameMap) as $key => $value) {
-                if (!isset($nameHash->$key)) {
+                if (isset($allowedAddressLookup["\0" . strtolower($key)]) && !isset($nameHash->$key)) {
                     $nameHash->$key = $value;
                 }
             }

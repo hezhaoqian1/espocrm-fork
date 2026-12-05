@@ -37,7 +37,9 @@ use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Entities\User;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\OrderList;
+use Espo\ORM\Query\Part\WhereItem;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Select\Order\Item as OrderItem;
 use Espo\Core\Select\Order\Params as OrderParams;
@@ -290,6 +292,8 @@ class Applier
 
         /** @var array<string, string> $aliasToEntity */
         $aliasToEntity = [];
+        /** @var array<string, string> $aliasToTarget */
+        $aliasToTarget = [];
 
         foreach (array_merge($joins, $leftJoins) as $join) {
             $target = $join->getTarget();
@@ -301,12 +305,15 @@ class Applier
             $alias = $join->getAlias() ?? $target;
             $relEntity = $this->metadataProvider->getRelationEntityType($this->entityType, $target);
             $aliasToEntity[$alias] = $relEntity ?? $target;
+            $aliasToTarget[$alias] = $target;
         }
 
         $newJoins = array_merge(
             array_slice($joins, $beforeJoins),
             array_slice($leftJoins, $beforeLeftJoins),
         );
+
+        $fromAlias = $afterQuery->getFromAlias();
 
         foreach ($newJoins as $join) {
             $target = $join->getTarget();
@@ -326,15 +333,33 @@ class Applier
             } elseif ($applyPermissionCheck && !$this->checkScopeRead($target)) {
                 throw new Forbidden("Not access to order by field '$label'.");
             }
-        }
 
-        $fromAlias = $afterQuery->getFromAlias();
+            $conditions = $join->getConditions();
+
+            if ($conditions !== null) {
+                $this->assertRawConditionAttributesAllowed(
+                    $conditions->getRaw(),
+                    $applyPermissionCheck,
+                    $label,
+                    $aliasToEntity,
+                    $aliasToTarget,
+                    $fromAlias,
+                );
+            }
+        }
 
         foreach (array_slice($afterQuery->getSelect(), $beforeSelect) as $selection) {
             $expr = $selection->getExpression()->getValue();
 
             foreach (QueryUtil::getAllAttributesFromComplexExpression($expr) as $attr) {
-                $this->assertExpressionAttributeAllowed($attr, $applyPermissionCheck, $label, $aliasToEntity, $fromAlias);
+                $this->assertExpressionAttributeAllowed(
+                    $attr,
+                    $applyPermissionCheck,
+                    $label,
+                    $aliasToEntity,
+                    $fromAlias,
+                    $aliasToTarget,
+                );
             }
         }
 
@@ -342,13 +367,258 @@ class Applier
             $expr = $orderPart->getExpression()->getValue();
 
             foreach (QueryUtil::getAllAttributesFromComplexExpression($expr) as $attr) {
-                $this->assertExpressionAttributeAllowed($attr, $applyPermissionCheck, $label, $aliasToEntity, $fromAlias);
+                $this->assertExpressionAttributeAllowed(
+                    $attr,
+                    $applyPermissionCheck,
+                    $label,
+                    $aliasToEntity,
+                    $fromAlias,
+                    $aliasToTarget,
+                );
+            }
+        }
+    }
+
+    /**
+     * @param array<int|string, mixed> $rawCondition
+     * @param array<string, string> $aliasToEntity
+     * @param array<string, string> $aliasToTarget
+     * @param array<string, string[]> $helperAllowedAttrs
+     * @param string[] $junctionAllowedKeys
+     * @throws Forbidden
+     */
+    private function assertRawConditionAttributesAllowed(
+        array $rawCondition,
+        bool $applyPermissionCheck,
+        string $label,
+        array $aliasToEntity,
+        array $aliasToTarget,
+        ?string $fromAlias,
+        array $helperAllowedAttrs = [],
+        array $junctionAllowedKeys = [],
+    ): void {
+        foreach ($rawCondition as $key => $value) {
+            if (is_int($key)) {
+                if (is_array($value)) {
+                    $this->assertRawConditionAttributesAllowed(
+                        $value,
+                        $applyPermissionCheck,
+                        $label,
+                        $aliasToEntity,
+                        $aliasToTarget,
+                        $fromAlias,
+                        $helperAllowedAttrs,
+                        $junctionAllowedKeys,
+                    );
+
+                    continue;
+                }
+
+                if ($value instanceof Expression) {
+                    foreach (QueryUtil::getAllAttributesFromComplexExpression($value->getValue()) as $attr) {
+                        $this->assertExpressionAttributeAllowed(
+                            $attr,
+                            $applyPermissionCheck,
+                            $label,
+                            $aliasToEntity,
+                            $fromAlias,
+                            $aliasToTarget,
+                            $helperAllowedAttrs,
+                        );
+                    }
+
+                    continue;
+                }
+
+                if ($value instanceof WhereItem) {
+                    $this->assertRawConditionAttributesAllowed(
+                        $value->getRaw(),
+                        $applyPermissionCheck,
+                        $label,
+                        $aliasToEntity,
+                        $aliasToTarget,
+                        $fromAlias,
+                        $helperAllowedAttrs,
+                        $junctionAllowedKeys,
+                    );
+
+                    continue;
+                }
+
+                if (is_string($value)) {
+                    foreach (QueryUtil::getAllAttributesFromComplexExpression($value) as $attr) {
+                        $this->assertExpressionAttributeAllowed(
+                            $attr,
+                            $applyPermissionCheck,
+                            $label,
+                            $aliasToEntity,
+                            $fromAlias,
+                            $aliasToTarget,
+                            $helperAllowedAttrs,
+                        );
+                    }
+
+                    continue;
+                }
+
+                throw new Forbidden("Not access to order by field '$label'.");
+            }
+
+            $upperKey = strtoupper(trim($key));
+
+            if (in_array($upperKey, ['AND', 'OR', 'NOT'], true)) {
+                if (is_array($value)) {
+                    $this->assertRawConditionAttributesAllowed(
+                        $value,
+                        $applyPermissionCheck,
+                        $label,
+                        $aliasToEntity,
+                        $aliasToTarget,
+                        $fromAlias,
+                        $helperAllowedAttrs,
+                        $junctionAllowedKeys,
+                    );
+
+                    continue;
+                }
+
+                if ($value instanceof WhereItem) {
+                    $this->assertRawConditionAttributesAllowed(
+                        $value->getRaw(),
+                        $applyPermissionCheck,
+                        $label,
+                        $aliasToEntity,
+                        $aliasToTarget,
+                        $fromAlias,
+                        $helperAllowedAttrs,
+                        $junctionAllowedKeys,
+                    );
+
+                    continue;
+                }
+
+                throw new Forbidden("Not access to order by field '$label'.");
+            }
+
+            if (in_array($upperKey, ['EXISTS', 'NOT EXISTS'], true)) {
+                throw new Forbidden("Not access to order by field '$label'.");
+            }
+
+            $isSubqueryOp = preg_match('/(?:=|!=)s\s*$/i', $key) === 1;
+            $lhsBase = $isSubqueryOp
+                ? (string) preg_replace('/(?:=|!=)s\s*$/i', '', $key)
+                : $key;
+            $isColumnRhs = !$isSubqueryOp && str_ends_with($lhsBase, ':');
+            $lhs = rtrim($lhsBase, ':=!<>~* ');
+
+            $isJunctionKey =
+                !$isSubqueryOp &&
+                !$isColumnRhs &&
+                !str_contains($lhs, '.') &&
+                in_array($lhs, $junctionAllowedKeys, true);
+
+            if (!$isJunctionKey) {
+                foreach (QueryUtil::getAllAttributesFromComplexExpression($lhs) as $attr) {
+                    $this->assertExpressionAttributeAllowed(
+                        $attr,
+                        $applyPermissionCheck,
+                        $label,
+                        $aliasToEntity,
+                        $fromAlias,
+                        $aliasToTarget,
+                        $helperAllowedAttrs,
+                    );
+                }
+            }
+
+            if ($isSubqueryOp) {
+                throw new Forbidden("Not access to order by field '$label'.");
+            }
+
+            if ($value instanceof Expression) {
+                foreach (QueryUtil::getAllAttributesFromComplexExpression($value->getValue()) as $attr) {
+                    $this->assertExpressionAttributeAllowed(
+                        $attr,
+                        $applyPermissionCheck,
+                        $label,
+                        $aliasToEntity,
+                        $fromAlias,
+                        $aliasToTarget,
+                        $helperAllowedAttrs,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($value instanceof Select || $value instanceof WhereItem) {
+                throw new Forbidden("Not access to order by field '$label'.");
+            }
+
+            if (is_array($value)) {
+                if (
+                    array_key_exists('from', $value) ||
+                    array_key_exists('select', $value) ||
+                    array_key_exists('whereClause', $value)
+                ) {
+                    throw new Forbidden("Not access to order by field '$label'.");
+                }
+
+                if ($isColumnRhs) {
+                    foreach ($value as $itemValue) {
+                        if (!is_string($itemValue)) {
+                            throw new Forbidden("Not access to order by field '$label'.");
+                        }
+
+                        foreach (QueryUtil::getAllAttributesFromComplexExpression($itemValue) as $attr) {
+                            $this->assertExpressionAttributeAllowed(
+                                $attr,
+                                $applyPermissionCheck,
+                                $label,
+                                $aliasToEntity,
+                                $fromAlias,
+                                $aliasToTarget,
+                                $helperAllowedAttrs,
+                            );
+                        }
+                    }
+
+                    continue;
+                }
+
+                foreach ($value as $itemValue) {
+                    if ($itemValue !== null && !is_scalar($itemValue)) {
+                        throw new Forbidden("Not access to order by field '$label'.");
+                    }
+                }
+
+                continue;
+            }
+
+            if ($isColumnRhs) {
+                if (is_string($value)) {
+                    foreach (QueryUtil::getAllAttributesFromComplexExpression($value) as $attr) {
+                        $this->assertExpressionAttributeAllowed(
+                            $attr,
+                            $applyPermissionCheck,
+                            $label,
+                            $aliasToEntity,
+                            $fromAlias,
+                            $aliasToTarget,
+                            $helperAllowedAttrs,
+                        );
+                    }
+                } elseif ($value !== null) {
+                    throw new Forbidden("Not access to order by field '$label'.");
+                }
             }
         }
     }
 
     /**
      * @param array<string, string> $aliasToEntity
+     * @param array<string, string> $aliasToTarget
+     * @param array<string, string[]> $helperAllowedAttrs
      * @throws Forbidden
      */
     private function assertExpressionAttributeAllowed(
@@ -357,6 +627,8 @@ class Applier
         string $label,
         array $aliasToEntity,
         ?string $fromAlias = null,
+        array $aliasToTarget = [],
+        array $helperAllowedAttrs = [],
     ): void {
         if ($exprAttr === '') {
             return;
@@ -373,12 +645,21 @@ class Applier
                 $prefix === $this->entityType ||
                 ($fromAlias !== null && $fromAlias !== '' && $prefix === $fromAlias)
             ) {
-                $this->assertExpressionAttributeAllowed($foreignAttr, $applyPermissionCheck, $label, $aliasToEntity, $fromAlias);
+                $this->assertExpressionAttributeAllowed(
+                    $foreignAttr,
+                    $applyPermissionCheck,
+                    $label,
+                    $aliasToEntity,
+                    $fromAlias,
+                    $aliasToTarget,
+                    $helperAllowedAttrs,
+                );
 
                 return;
             }
 
             $foreignEntityType = $aliasToEntity[$prefix] ?? null;
+            $targetName = $aliasToTarget[$prefix] ?? $prefix;
 
             if ($foreignEntityType === null) {
                 $relEntity = $this->metadataProvider->getRelationEntityType($this->entityType, $prefix);
@@ -387,13 +668,25 @@ class Applier
                     throw new Forbidden("Not access to order by field '$label'.");
                 }
 
-                $this->assertLinkAllowed($this->entityType, $prefix, $applyPermissionCheck, $label);
-
-                if ($applyPermissionCheck && !$this->checkScopeRead($relEntity)) {
-                    throw new Forbidden("Not access to order by field '$label'.");
-                }
-
                 $foreignEntityType = $relEntity;
+                $targetName = $prefix;
+            }
+
+            // Always verify link ACL (when target is a relation on this entity) and foreign scope READ,
+            // even if the join alias already existed on $queryBuilder prior to Orderer execution.
+            if ($this->metadataProvider->getRelationEntityType($this->entityType, $targetName) !== null) {
+                $this->assertLinkAllowed($this->entityType, $targetName, $applyPermissionCheck, $label);
+            }
+
+            if (
+                isset($helperAllowedAttrs[$prefix]) &&
+                in_array($foreignAttr, $helperAllowedAttrs[$prefix], true)
+            ) {
+                return;
+            }
+
+            if ($applyPermissionCheck && !$this->checkScopeRead($foreignEntityType)) {
+                throw new Forbidden("Not access to order by field '$label'.");
             }
 
             $owningField = $this->fieldUtil?->getFieldOfAttribute($foreignEntityType, $foreignAttr);
@@ -475,6 +768,190 @@ class Applier
 
         foreach (array_unique($attributesToCheck) as $attr) {
             $this->assertForeignAttributeAllowed($this->entityType, $attr, $applyPermissionCheck, $orderBy, 0);
+            $this->assertMetadataOrderParamAllowed($this->entityType, $attr, $applyPermissionCheck, $orderBy);
+        }
+    }
+
+    /**
+     * Enforce READ ACL on underlying attributes referenced by ORM metadata 'order' / 'select' expressions
+     * (e.g. Opportunity.amountWeightedConverted / amountConverted referencing amount & probability).
+     *
+     * @throws Forbidden
+     */
+    private function assertMetadataOrderParamAllowed(
+        string $entityType,
+        string $attribute,
+        bool $applyPermissionCheck,
+        string $label,
+    ): void {
+        if ($this->metadataProvider->getAttributeType($entityType, $attribute) === AttributeType::FOREIGN) {
+            return;
+        }
+
+        $orderOrSelect = $this->metadataProvider->getAttributeOrderOrSelectParam($entityType, $attribute);
+
+        if (!is_array($orderOrSelect)) {
+            return;
+        }
+
+        $orderDef = is_array($orderOrSelect[0] ?? null)
+            ? $orderOrSelect[0]
+            : (is_array($orderOrSelect[1] ?? null) ? $orderOrSelect[1] : null);
+
+        if ($orderDef === null) {
+            return;
+        }
+
+        /** @var array<string, string> $aliasToEntity */
+        $aliasToEntity = [];
+        /** @var array<string, string> $aliasToTarget */
+        $aliasToTarget = [];
+        /** @var array<string, string[]> $helperAllowedAttrs */
+        $helperAllowedAttrs = [];
+        /**
+         * @var list<array{
+         *     target: string,
+         *     relEntity: ?string,
+         *     conditions: ?array<int|string, mixed>,
+         *     isHelper: bool,
+         *     junctionKeys: string[],
+         * }> $normalizedJoins
+         */
+        $normalizedJoins = [];
+
+        foreach (['joins', 'leftJoins'] as $joinKey) {
+            if (!isset($orderDef[$joinKey]) || !is_array($orderDef[$joinKey])) {
+                continue;
+            }
+
+            foreach ($orderDef[$joinKey] as $joinSpec) {
+                $target = null;
+                $alias = null;
+                $conditions = null;
+
+                if (is_string($joinSpec) && $joinSpec !== '') {
+                    $target = $joinSpec;
+                    $alias = $joinSpec;
+                } elseif (is_array($joinSpec) && isset($joinSpec[0]) && is_string($joinSpec[0]) && $joinSpec[0] !== '') {
+                    $target = $joinSpec[0];
+                    $alias = isset($joinSpec[1]) && is_string($joinSpec[1]) && $joinSpec[1] !== ''
+                        ? $joinSpec[1]
+                        : $target;
+
+                    if (isset($joinSpec[2]) && is_array($joinSpec[2])) {
+                        $conditions = $joinSpec[2];
+                    }
+                }
+
+                if ($target === null || $alias === null) {
+                    continue;
+                }
+
+                $relEntity = $this->metadataProvider->getRelationEntityType($entityType, $target);
+                $aliasToEntity[$alias] = $relEntity ?? $target;
+                $aliasToTarget[$alias] = $target;
+
+                $isHelper = false;
+                $junctionKeys = [];
+
+                // Narrow core helper-table carve-out for Currency rate lookups and Email/Phone
+                // primary lookups after the owning field on $entityType has passed ACL checks.
+                if ($target === 'Currency' && $relEntity === null) {
+                    $helperAllowedAttrs[$alias] = ['id', 'rate'];
+                    $isHelper = true;
+                } elseif ($target === 'emailAddresses' && $relEntity === 'EmailAddress') {
+                    $helperAllowedAttrs[$alias] = ['lower', 'name', 'optOut', 'invalid'];
+                    $junctionKeys = ['primary', 'deleted', 'entityType'];
+                    $isHelper = true;
+                } elseif ($target === 'phoneNumbers' && $relEntity === 'PhoneNumber') {
+                    $helperAllowedAttrs[$alias] = ['name', 'numeric', 'optOut', 'invalid'];
+                    $junctionKeys = ['primary', 'deleted', 'entityType'];
+                    $isHelper = true;
+                }
+
+                $normalizedJoins[] = [
+                    'target' => $target,
+                    'relEntity' => $relEntity,
+                    'conditions' => $conditions,
+                    'isHelper' => $isHelper,
+                    'junctionKeys' => $junctionKeys,
+                ];
+            }
+        }
+
+        foreach ($normalizedJoins as $joinInfo) {
+            if ($joinInfo['relEntity'] !== null) {
+                $this->assertLinkAllowed($entityType, $joinInfo['target'], $applyPermissionCheck, $label);
+
+                if (
+                    !$joinInfo['isHelper'] &&
+                    $applyPermissionCheck &&
+                    !$this->checkScopeRead($joinInfo['relEntity'])
+                ) {
+                    throw new Forbidden("Not access to order by field '$label'.");
+                }
+            } elseif (
+                !$joinInfo['isHelper'] &&
+                $applyPermissionCheck &&
+                !$this->checkScopeRead($joinInfo['target'])
+            ) {
+                throw new Forbidden("Not access to order by field '$label'.");
+            }
+
+            if ($joinInfo['conditions'] !== null) {
+                $this->assertRawConditionAttributesAllowed(
+                    $joinInfo['conditions'],
+                    $applyPermissionCheck,
+                    $label,
+                    $aliasToEntity,
+                    $aliasToTarget,
+                    null,
+                    $helperAllowedAttrs,
+                    $joinInfo['junctionKeys'],
+                );
+            }
+        }
+
+        $expressions = [];
+
+        foreach (['order', 'select', 'additionalSelect'] as $exprKey) {
+            $spec = $orderDef[$exprKey] ?? null;
+
+            if (is_string($spec)) {
+                $expressions[] = $spec;
+            } elseif (is_array($spec)) {
+                foreach ($spec as $item) {
+                    if (is_string($item)) {
+                        $expressions[] = $item;
+                    } elseif (is_array($item) && isset($item[0]) && is_string($item[0])) {
+                        $expressions[] = $item[0];
+                    }
+                }
+            }
+        }
+
+        foreach ($expressions as $rawExpr) {
+            $expr = trim(str_replace('{direction}', '', $rawExpr));
+
+            if ($expr === '') {
+                continue;
+            }
+
+            foreach (QueryUtil::getAllAttributesFromComplexExpression($expr) as $refAttr) {
+                if ($refAttr === $attribute) {
+                    continue;
+                }
+
+                $this->assertExpressionAttributeAllowed(
+                    $refAttr,
+                    $applyPermissionCheck,
+                    $label,
+                    $aliasToEntity,
+                    null,
+                    $aliasToTarget,
+                    $helperAllowedAttrs,
+                );
+            }
         }
     }
 

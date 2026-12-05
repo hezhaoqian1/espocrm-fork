@@ -63,6 +63,7 @@ use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Utils\Json;
 use Espo\Core\Acl;
+use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Table as AclTable;
 use Espo\Core\Duplicate\Finder as DuplicateFinder;
 use Espo\Core\FieldProcessing\ListLoadProcessor;
@@ -1321,10 +1322,10 @@ class Service implements Crud,
      */
     protected function processForbiddenLinkReadCheck(string $link): void
     {
-        $forbiddenLinkList = $this->acl
-            ->getScopeForbiddenLinkList($this->entityType);
-
-        if (in_array($link, $forbiddenLinkList)) {
+        if (
+            in_array($link, $this->acl->getScopeForbiddenLinkList($this->entityType), true) ||
+            in_array($link, $this->acl->getScopeForbiddenFieldList($this->entityType, AclTable::ACTION_READ), true)
+        ) {
             throw new Forbidden();
         }
     }
@@ -1351,9 +1352,32 @@ class Service implements Crud,
             throw new Forbidden("Only manyMany, hasMany & hasChildren relations are allowed.");
         }
 
-        $forbiddenLinkList = $this->acl->getScopeForbiddenLinkList($this->entityType, AclTable::ACTION_EDIT);
+        if (
+            in_array($link, $this->acl->getScopeForbiddenLinkList($this->entityType, AclTable::ACTION_EDIT), true) ||
+            in_array($link, $this->acl->getScopeForbiddenFieldList($this->entityType, AclTable::ACTION_READ), true)
+        ) {
+            throw new Forbidden();
+        }
 
-        if (in_array($link, $forbiddenLinkList)) {
+        $restrictionTypes = [
+            GlobalRestriction::TYPE_FORBIDDEN,
+        ];
+
+        if (!$this->acl->checkAdmin()) {
+            $restrictionTypes[] = GlobalRestriction::TYPE_ONLY_ADMIN;
+            $restrictionTypes[] = GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY;
+        }
+
+        if (in_array($link, $this->acl->getScopeRestrictedFieldList($this->entityType, $restrictionTypes), true)) {
+            throw new Forbidden();
+        }
+
+        $mapData = $this->acl->getMapData();
+        $fieldTable = $mapData->fieldTable ?? null;
+        $scopeTable = is_object($fieldTable) ? ($fieldTable->{$this->entityType} ?? null) : null;
+        $fieldRule = is_object($scopeTable) ? ($scopeTable->$link ?? null) : null;
+
+        if (is_object($fieldRule) && ($fieldRule->edit ?? null) === AclTable::LEVEL_NO) {
             throw new Forbidden();
         }
     }

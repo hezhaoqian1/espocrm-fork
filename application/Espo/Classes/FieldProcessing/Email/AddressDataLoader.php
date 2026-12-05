@@ -29,6 +29,8 @@
 
 namespace Espo\Classes\FieldProcessing\Email;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
 use Espo\ORM\Entity;
 use Espo\Core\FieldProcessing\Loader;
 use Espo\Core\FieldProcessing\Loader\Params;
@@ -41,8 +43,10 @@ use Espo\Entities\Email;
  */
 class AddressDataLoader implements Loader
 {
-    public function __construct(private EntityManager $entityManager)
-    {}
+    public function __construct(
+        private EntityManager $entityManager,
+        private ?Acl $acl = null,
+    ) {}
 
     /**
      * @param Email $entity
@@ -52,6 +56,65 @@ class AddressDataLoader implements Loader
         /** @var EmailRepository $repository */
         $repository = $this->entityManager->getRepository(Email::ENTITY_TYPE);
 
-        $repository->loadNameHash($entity);
+        $fieldList = [
+            Email::ADDRESS_FROM,
+            Email::ADDRESS_TO,
+            Email::ADDRESS_CC,
+            Email::ADDRESS_BCC,
+            Email::ADDRESS_REPLY_TO,
+        ];
+
+        if ($this->acl !== null) {
+            $acl = $this->acl;
+            $forbiddenFields = $acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE);
+            $forbiddenAttrs = $acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE);
+            $forbiddenLinks = $acl->getScopeForbiddenLinkList(Email::ENTITY_TYPE);
+
+            $fieldList = array_values(array_filter(
+                $fieldList,
+                static function (string $field) use ($acl, $forbiddenFields, $forbiddenAttrs, $forbiddenLinks): bool {
+                    if (
+                        !$acl->checkField(Email::ENTITY_TYPE, $field, Table::ACTION_READ) ||
+                        in_array($field, $forbiddenFields, true) ||
+                        in_array($field, $forbiddenAttrs, true)
+                    ) {
+                        return false;
+                    }
+
+                    if ($field === Email::ADDRESS_FROM) {
+                        return
+                            !in_array('fromString', $forbiddenFields, true) &&
+                            !in_array('fromString', $forbiddenAttrs, true) &&
+                            !in_array('fromAddress', $forbiddenFields, true) &&
+                            !in_array('fromAddress', $forbiddenAttrs, true) &&
+                            !in_array('fromEmailAddress', $forbiddenFields, true) &&
+                            !in_array('fromEmailAddress', $forbiddenLinks, true) &&
+                            !in_array('fromEmailAddressId', $forbiddenAttrs, true);
+                    }
+
+                    $link = $field . 'EmailAddresses';
+
+                    if (
+                        in_array($link, $forbiddenFields, true) ||
+                        in_array($link, $forbiddenLinks, true) ||
+                        in_array($link . 'Ids', $forbiddenAttrs, true)
+                    ) {
+                        return false;
+                    }
+
+                    if ($field === Email::ADDRESS_REPLY_TO) {
+                        return
+                            !in_array('replyToString', $forbiddenFields, true) &&
+                            !in_array('replyToString', $forbiddenAttrs, true) &&
+                            !in_array('replyToAddress', $forbiddenFields, true) &&
+                            !in_array('replyToAddress', $forbiddenAttrs, true);
+                    }
+
+                    return true;
+                }
+            ));
+        }
+
+        $repository->loadNameHash($entity, $fieldList);
     }
 }

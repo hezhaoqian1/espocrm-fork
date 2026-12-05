@@ -37,13 +37,19 @@ use stdClass;
 
 class DataBuilder
 {
-    /** @var array<string, string[]> */
-    private const array EMAIL_DEPENDENT_FIELD_MAP = [
-        'from' => ['fromString', 'fromName', 'fromAddress', 'fromEmailAddress'],
-        'to' => ['toEmailAddresses'],
-        'cc' => ['ccEmailAddresses'],
-        'bcc' => ['bccEmailAddresses'],
-        'replyTo' => ['replyToString', 'replyToName', 'replyToAddress', 'replyToEmailAddresses'],
+    /** @var array<string, array<string, string[]>> */
+    private const array SCOPE_DEPENDENT_FIELD_MAP = [
+        Email::ENTITY_TYPE => [
+            'from' => ['fromString', 'fromName', 'fromAddress', 'fromEmailAddress', 'addressNameMap', 'sentBy'],
+            'to' => ['toEmailAddresses', 'addressNameMap'],
+            'cc' => ['ccEmailAddresses', 'addressNameMap'],
+            'bcc' => ['bccEmailAddresses', 'addressNameMap'],
+            'replyTo' => ['replyToString', 'replyToName', 'replyToAddress', 'replyToEmailAddresses', 'addressNameMap'],
+        ],
+        'Opportunity' => [
+            'amount' => ['amountConverted', 'amountWeightedConverted'],
+            'probability' => ['amountWeightedConverted'],
+        ],
     ];
     /** @var string[] */
     private $actionList = [
@@ -149,8 +155,8 @@ class DataBuilder
             ];
         }
 
-        if ($scope === Email::ENTITY_TYPE) {
-            foreach (self::EMAIL_DEPENDENT_FIELD_MAP as $parentField => $dependentFieldList) {
+        if (isset(self::SCOPE_DEPENDENT_FIELD_MAP[$scope])) {
+            foreach (self::SCOPE_DEPENDENT_FIELD_MAP[$scope] as $parentField => $dependentFieldList) {
                 if (!isset($rawData->$parentField)) {
                     continue;
                 }
