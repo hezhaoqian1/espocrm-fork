@@ -54,9 +54,11 @@ use Espo\Entities\EmailAddress;
 use Espo\Entities\Note;
 use Espo\Entities\PhoneNumber;
 use Espo\Entities\User;
+use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Type\RelationType;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 use Espo\Repositories\PhoneNumber as PhoneNumberRepository;
@@ -171,19 +173,33 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             $entityDefs->hasField(Field::PHONE_NUMBER) &&
             $entityDefs->getField(Field::PHONE_NUMBER)->getType() === FieldType::PHONE;
 
-        $hasPhoneNumber =
+        $canReadPhoneNumber =
             $entityHasPhoneNumber &&
-            $this->acl->checkField($entityType, Field::PHONE_NUMBER, Table::ACTION_READ) &&
+            $this->acl->checkField($entityType, Field::PHONE_NUMBER, Table::ACTION_READ);
+        $hasPhoneNumber =
+            $canReadPhoneNumber &&
             $this->acl->checkField($entityType, Field::PHONE_NUMBER, Table::ACTION_EDIT);
 
         $entityHasEmailAddress =
             $entityDefs->hasField(Field::EMAIL_ADDRESS) &&
             $entityDefs->getField(Field::EMAIL_ADDRESS)->getType() === FieldType::EMAIL;
 
-        $hasEmailAddress =
+        $canReadEmailAddress =
             $entityHasEmailAddress &&
-            $this->acl->checkField($entityType, Field::EMAIL_ADDRESS, Table::ACTION_READ) &&
+            $this->acl->checkField($entityType, Field::EMAIL_ADDRESS, Table::ACTION_READ);
+        $hasEmailAddress =
+            $canReadEmailAddress &&
             $this->acl->checkField($entityType, Field::EMAIL_ADDRESS, Table::ACTION_EDIT);
+
+        // Fail closed unconditionally when READ is denied on emailAddress/phoneNumber to avoid a hidden-field
+        // equality/existence oracle across target and source records.
+        if ($entityHasPhoneNumber && !$canReadPhoneNumber) {
+            throw new Forbidden("No field access to merge 'phoneNumber'.");
+        }
+
+        if ($entityHasEmailAddress && !$canReadEmailAddress) {
+            throw new Forbidden("No field access to merge 'emailAddress'.");
+        }
 
         // Pre-flight all note, link, foreign-entity, lock, merged-assignment, and email/phone ACL checks before any DB mutation.
         $authorizedNoteIdList = $this->collectAuthorizedNoteIds($sourceEntityList, $entity);
@@ -249,6 +265,8 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             $service->delete($sourceEntity->getId(), DeleteParams::create());
         }
 
+        $this->mergePlannedLinkMultipleIntoUpdateData($entityType, $plannedRelations, $clonedData);
+
         if ($hasPhoneNumber) {
             $this->preparePhoneNumberData($phoneNumberToRelateList, $clonedData);
         }
@@ -258,6 +276,75 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         }
 
         $service->update($entity->getId(), $clonedData, UpdateParams::create()->withSkipDuplicateCheck());
+    }
+
+    /**
+     * Union merged linkMultiple / attachmentMultiple IDs (and missing column maps) into the
+     * cloned update payload when the caller supplied *Ids, preventing Service::update() from
+     * unrelating source links that were just merged prior to deleting the source record.
+     *
+     * @param list<array{0: string, 1: Entity, 2: ?array<string, mixed>}> $plannedRelations
+     */
+    private function mergePlannedLinkMultipleIntoUpdateData(
+        string $entityType,
+        array $plannedRelations,
+        stdClass $clonedData,
+    ): void {
+        if ($plannedRelations === []) {
+            return;
+        }
+
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        /** @var array<string, array<string, true>> $seenByLink */
+        $seenByLink = [];
+
+        foreach ($plannedRelations as [$link, $relatedEntity, $map]) {
+            $fieldDefs = $entityDefs->tryGetField($link);
+
+            if ($fieldDefs === null) {
+                continue;
+            }
+
+            $fieldType = $fieldDefs->getType();
+
+            if (!in_array($fieldType, [FieldType::LINK_MULTIPLE, FieldType::ATTACHMENT_MULTIPLE], true)) {
+                continue;
+            }
+
+            $idsAttr = $link . 'Ids';
+            $relId = $relatedEntity->getId();
+
+            if (property_exists($clonedData, $idsAttr) && is_array($clonedData->$idsAttr)) {
+                if (!isset($seenByLink[$link])) {
+                    $seen = [];
+
+                    foreach ($clonedData->$idsAttr as $existingId) {
+                        if (is_string($existingId)) {
+                            $seen["\0" . $existingId] = true;
+                        }
+                    }
+
+                    $seenByLink[$link] = $seen;
+                }
+
+                if (!isset($seenByLink[$link]["\0" . $relId])) {
+                    $seenByLink[$link]["\0" . $relId] = true;
+                    $clonedData->$idsAttr[] = $relId;
+                }
+            }
+
+            if ($map !== null && $fieldType === FieldType::LINK_MULTIPLE) {
+                $colsAttr = $link . 'Columns';
+
+                if (
+                    property_exists($clonedData, $colsAttr) &&
+                    is_object($clonedData->$colsAttr) &&
+                    !property_exists($clonedData->$colsAttr, $relId)
+                ) {
+                    $clonedData->$colsAttr->$relId = (object) $map;
+                }
+            }
+        }
     }
 
     /**
@@ -583,9 +670,7 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
                 $type = $relationDefs->getType();
                 $columnAttributeMap = $this->getLinkColumnAttributeMap($entityType, $link);
 
-                $collection = $this->entityManager
-                    ->getRelation($sourceEntity, $link)
-                    ->find();
+                $collection = $this->fetchSourceRelatedForMerge($sourceEntity, $entityType, $link, $relationDefs);
 
                 $relatedEntities = [];
 
@@ -652,6 +737,87 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         }
 
         return [$planned, $mergedAssignmentLinkIds];
+    }
+
+    /**
+     * Lock HAS_MANY / HAS_CHILDREN candidate foreign rows in deterministic ORDER BY id FOR UPDATE order
+     * inside the merge transaction before checking isLocked / foreign edit ACL, preventing TOCTOU reparent
+     * hijacks or lock/ACL bypasses. Matches ORM\Mapper\Helper::getRelationKeys() and BaseMapper::selectRelated().
+     *
+     * @return iterable<Entity>
+     */
+    private function fetchSourceRelatedForMerge(
+        Entity $sourceEntity,
+        string $entityType,
+        string $link,
+        RelationDefs $relationDefs,
+    ): iterable {
+        $type = $relationDefs->getType();
+
+        if (
+            ($type === RelationType::HAS_MANY || $type === RelationType::HAS_CHILDREN) &&
+            $relationDefs->hasForeignEntityType()
+        ) {
+            $foreignEntityType = $relationDefs->getForeignEntityType();
+
+            if (
+                $this->entityManager->hasRepository($foreignEntityType) &&
+                $this->entityManager->getRepository($foreignEntityType) instanceof RDBRepository
+            ) {
+                $localKey = $relationDefs->hasKey() ? $relationDefs->getKey() : Attribute::ID;
+                $localValue = $sourceEntity->get($localKey);
+
+                if ($localValue === null) {
+                    return [];
+                }
+
+                if ($type === RelationType::HAS_MANY) {
+                    $foreignKey = $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : null;
+
+                    if (!$foreignKey && $relationDefs->hasForeignRelationName()) {
+                        $foreignKey = $relationDefs->getForeignRelationName() . 'Id';
+                    }
+
+                    if (!$foreignKey) {
+                        $foreignKey = lcfirst($entityType) . 'Id';
+                    }
+
+                    $where = [$foreignKey => $localValue];
+                } else {
+                    $foreignKey = $relationDefs->hasForeignKey()
+                        ? $relationDefs->getForeignKey()
+                        : 'parentId';
+                    $rawForeignType = $relationDefs->getParam('foreignType');
+                    $foreignType = is_string($rawForeignType) && $rawForeignType !== ''
+                        ? $rawForeignType
+                        : 'parentType';
+
+                    $where = [
+                        $foreignKey => $localValue,
+                        $foreignType => $entityType,
+                    ];
+                }
+
+                $builder = $this->entityManager
+                    ->getRDBRepository($foreignEntityType)
+                    ->where($where);
+
+                $conditions = $relationDefs->getParam('conditions');
+
+                if (is_array($conditions) && $conditions !== []) {
+                    $builder->where($conditions);
+                }
+
+                return $builder
+                    ->order(Attribute::ID)
+                    ->forUpdate()
+                    ->find();
+            }
+        }
+
+        return $this->entityManager
+            ->getRelation($sourceEntity, $link)
+            ->find();
     }
 
     /**
@@ -1064,8 +1230,48 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
      */
     private function preparePhoneNumberData(array $phoneNumberList, stdClass $data): void
     {
-        $deduped = [];
+        $explicitPrimary = isset($data->phoneNumber) && is_string($data->phoneNumber)
+            ? trim($data->phoneNumber)
+            : '';
+
+        $phoneNumberData = [];
         $seen = [];
+        $hasPrimary = false;
+
+        if (isset($data->phoneNumberData) && is_array($data->phoneNumberData)) {
+            foreach ($data->phoneNumberData as $rawItem) {
+                if (!$rawItem instanceof stdClass || !isset($rawItem->phoneNumber) || !is_string($rawItem->phoneNumber)) {
+                    continue;
+                }
+
+                $number = trim($rawItem->phoneNumber);
+                $key = "\0" . $number;
+
+                if ($number === '' || isset($seen[$key])) {
+                    continue;
+                }
+
+                $seen[$key] = true;
+                $item = clone $rawItem;
+                $item->phoneNumber = $number;
+
+                if ($explicitPrimary !== '') {
+                    $isPrimary = $number === $explicitPrimary;
+                } else {
+                    $isPrimary = !empty($item->primary) && !$hasPrimary;
+                }
+
+                $item->primary = $isPrimary;
+
+                if ($isPrimary) {
+                    $hasPrimary = true;
+                }
+
+                $phoneNumberData[] = $item;
+            }
+        }
+
+        $deduped = [];
 
         foreach ($phoneNumberList as $phoneNumber) {
             $number = trim($phoneNumber->getNumber());
@@ -1079,43 +1285,33 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             $deduped[] = $phoneNumber;
         }
 
-        if ($deduped === []) {
+        if ($phoneNumberData === [] && $deduped === []) {
             return;
         }
 
-        $explicitPrimary = isset($data->phoneNumber) && is_string($data->phoneNumber)
-            ? trim($data->phoneNumber)
-            : '';
-
-        $phoneNumberData = [];
-        $explicitPrimaryPrepend = false;
-
-        if ($explicitPrimary !== '' && !isset($seen["\0" . $explicitPrimary])) {
+        if ($explicitPrimary !== '' && !$hasPrimary && !isset($seen["\0" . $explicitPrimary])) {
             $existing = $this->findExistingPhoneNumber($explicitPrimary);
 
-            $phoneNumberData[] = (object) [
+            array_unshift($phoneNumberData, (object) [
                 'phoneNumber' => $explicitPrimary,
                 'primary' => true,
                 'optOut' => $existing ? $existing->isOptedOut() : false,
                 'invalid' => $existing ? $existing->isInvalid() : false,
                 'type' => $existing?->getType(),
-            ];
-            $explicitPrimaryPrepend = true;
+            ]);
+            $hasPrimary = true;
         }
 
-        foreach ($deduped as $i => $phoneNumber) {
+        foreach ($deduped as $phoneNumber) {
             $o = (object) [];
             $number = trim($phoneNumber->getNumber());
 
             $o->phoneNumber = $number;
-            $o->primary = false;
+            $isPrimary = !$hasPrimary && ($explicitPrimary === '' || $number === $explicitPrimary);
+            $o->primary = $isPrimary;
 
-            if (!$explicitPrimaryPrepend) {
-                if ($explicitPrimary === '' && $i === 0) {
-                    $o->primary = true;
-                } elseif ($explicitPrimary !== '' && $number === $explicitPrimary) {
-                    $o->primary = true;
-                }
+            if ($isPrimary) {
+                $hasPrimary = true;
             }
 
             $o->optOut = $phoneNumber->isOptedOut();
@@ -1123,6 +1319,10 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             $o->type = $phoneNumber->getType();
 
             $phoneNumberData[] = $o;
+        }
+
+        if (!$hasPrimary && $phoneNumberData !== []) {
+            $phoneNumberData[0]->primary = true;
         }
 
         $data->phoneNumberData = $phoneNumberData;
@@ -1133,8 +1333,49 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
      */
     private function prepareEmailAddressData(array $emailAddressList, stdClass $data): void
     {
-        $deduped = [];
+        $explicitPrimary = isset($data->emailAddress) && is_string($data->emailAddress)
+            ? trim($data->emailAddress)
+            : '';
+        $explicitPrimaryLower = strtolower($explicitPrimary);
+
+        $emailAddressData = [];
         $seen = [];
+        $hasPrimary = false;
+
+        if (isset($data->emailAddressData) && is_array($data->emailAddressData)) {
+            foreach ($data->emailAddressData as $rawItem) {
+                if (!$rawItem instanceof stdClass || !isset($rawItem->emailAddress) || !is_string($rawItem->emailAddress)) {
+                    continue;
+                }
+
+                $address = trim($rawItem->emailAddress);
+                $key = "\0" . strtolower($address);
+
+                if ($address === '' || isset($seen[$key])) {
+                    continue;
+                }
+
+                $seen[$key] = true;
+                $item = clone $rawItem;
+                $item->emailAddress = $address;
+
+                if ($explicitPrimary !== '') {
+                    $isPrimary = strtolower($address) === $explicitPrimaryLower;
+                } else {
+                    $isPrimary = !empty($item->primary) && !$hasPrimary;
+                }
+
+                $item->primary = $isPrimary;
+
+                if ($isPrimary) {
+                    $hasPrimary = true;
+                }
+
+                $emailAddressData[] = $item;
+            }
+        }
+
+        $deduped = [];
 
         foreach ($emailAddressList as $emailAddress) {
             $address = trim($emailAddress->getAddress());
@@ -1148,49 +1389,42 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             $deduped[] = $emailAddress;
         }
 
-        if ($deduped === []) {
+        if ($emailAddressData === [] && $deduped === []) {
             return;
         }
 
-        $explicitPrimary = isset($data->emailAddress) && is_string($data->emailAddress)
-            ? trim($data->emailAddress)
-            : '';
-        $explicitPrimaryLower = strtolower($explicitPrimary);
-
-        $emailAddressData = [];
-        $explicitPrimaryPrepend = false;
-
-        if ($explicitPrimary !== '' && !isset($seen["\0" . $explicitPrimaryLower])) {
+        if ($explicitPrimary !== '' && !$hasPrimary && !isset($seen["\0" . $explicitPrimaryLower])) {
             $existing = $this->findExistingEmailAddress($explicitPrimary);
 
-            $emailAddressData[] = (object) [
+            array_unshift($emailAddressData, (object) [
                 'emailAddress' => $explicitPrimary,
                 'primary' => true,
                 'optOut' => $existing ? $existing->isOptedOut() : false,
                 'invalid' => $existing ? $existing->isInvalid() : false,
-            ];
-            $explicitPrimaryPrepend = true;
+            ]);
+            $hasPrimary = true;
         }
 
-        foreach ($deduped as $i => $emailAddress) {
+        foreach ($deduped as $emailAddress) {
             $o = (object) [];
             $address = trim($emailAddress->getAddress());
 
             $o->emailAddress = $address;
-            $o->primary = false;
+            $isPrimary = !$hasPrimary && ($explicitPrimary === '' || strtolower($address) === $explicitPrimaryLower);
+            $o->primary = $isPrimary;
 
-            if (!$explicitPrimaryPrepend) {
-                if ($explicitPrimary === '' && $i === 0) {
-                    $o->primary = true;
-                } elseif ($explicitPrimary !== '' && strtolower($address) === $explicitPrimaryLower) {
-                    $o->primary = true;
-                }
+            if ($isPrimary) {
+                $hasPrimary = true;
             }
 
             $o->optOut = $emailAddress->isOptedOut();
             $o->invalid = $emailAddress->isInvalid();
 
             $emailAddressData[] = $o;
+        }
+
+        if (!$hasPrimary && $emailAddressData !== []) {
+            $emailAddressData[0]->primary = true;
         }
 
         $data->emailAddressData = $emailAddressData;

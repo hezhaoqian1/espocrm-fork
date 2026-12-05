@@ -125,6 +125,7 @@ class MergerTest extends TestCase
         array $existingEmailsByLower = [],
         array $existingPhonesByNumber = [],
         array &$relateEntitySnapshots = [],
+        array $foreignRdbRepos = [],
     ): Merger {
         $tm = $this->createMock(TransactionManager::class);
         $tm->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
@@ -148,6 +149,8 @@ class MergerTest extends TestCase
             $relDefs->method('getType')->willReturn($spec['type']);
             $foreignType = $spec['foreignEntityType'] ?? null;
             $foreignRel = $spec['foreignRelationName'] ?? null;
+            $foreignKey = $spec['foreignKey'] ?? null;
+            $localKey = $spec['key'] ?? null;
             $relDefs->method('hasForeignEntityType')->willReturn($foreignType !== null);
             $relDefs->method('tryGetForeignEntityType')->willReturn($foreignType);
             if ($foreignType !== null) {
@@ -158,7 +161,18 @@ class MergerTest extends TestCase
             if ($foreignRel !== null) {
                 $relDefs->method('getForeignRelationName')->willReturn($foreignRel);
             }
-            $relDefs->method('getParam')->willReturn(null);
+            $relDefs->method('hasForeignKey')->willReturn($foreignKey !== null);
+            if ($foreignKey !== null) {
+                $relDefs->method('getForeignKey')->willReturn($foreignKey);
+            }
+            $relDefs->method('hasKey')->willReturn($localKey !== null);
+            if ($localKey !== null) {
+                $relDefs->method('getKey')->willReturn($localKey);
+            }
+            $relParams = $spec['params'] ?? [];
+            $relDefs->method('getParam')->willReturnCallback(
+                static fn (string $param): mixed => $relParams[$param] ?? null
+            );
 
             $relationDefsList[] = $relDefs;
             $relationDefsMap[$linkName] = $relDefs;
@@ -224,9 +238,22 @@ class MergerTest extends TestCase
                 $fDefs->method('tryGetField')->willReturnCallback(
                     static fn (string $f): ?FieldDefs => $foreignFields[$f] ?? null
                 );
-                $fDefs->method('getRelation')->willReturnCallback(function (): RelationDefs {
+                $fDefs->method('getRelation')->willReturnCallback(function (string $relName) use ($type, $relationDefsSpec): RelationDefs {
+                    $colMap = null;
+                    foreach ($relationDefsSpec as $spec) {
+                        if (
+                            ($spec['foreignEntityType'] ?? null) === $type &&
+                            ($spec['foreignRelationName'] ?? null) === $relName &&
+                            isset($spec['foreignColumnAttributeMap'])
+                        ) {
+                            $colMap = $spec['foreignColumnAttributeMap'];
+                        }
+                    }
+
                     $r = $this->createMock(RelationDefs::class);
-                    $r->method('getParam')->willReturn(null);
+                    $r->method('getParam')->willReturnCallback(
+                        static fn (string $param): mixed => $param === 'columnAttributeMap' ? $colMap : null
+                    );
 
                     return $r;
                 });
@@ -325,15 +352,18 @@ class MergerTest extends TestCase
         $em->method('getQueryExecutor')->willReturn($queryExecutor);
         $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
         $em->method('getDefs')->willReturn($defs);
+        $em->method('hasRepository')->willReturnCallback(
+            static fn (string $type): bool => isset($foreignRdbRepos[$type])
+        );
         $em->method('getRepository')->willReturnCallback(
-            static fn (string $type) => match ($type) {
+            static fn (string $type) => $foreignRdbRepos[$type] ?? match ($type) {
                 EmailAddress::ENTITY_TYPE => $emailRepo,
                 PhoneNumber::ENTITY_TYPE => $phoneRepo,
                 default => null,
             }
         );
         $em->method('getRDBRepository')->willReturnCallback(
-            static fn (string $type): RDBRepository => match ($type) {
+            static fn (string $type): RDBRepository => $foreignRdbRepos[$type] ?? match ($type) {
                 Note::ENTITY_TYPE => $noteRepo,
                 $entityType => $entityRepo,
                 default => throw new \LogicException("Unexpected repo $type"),
@@ -1621,5 +1651,294 @@ class MergerTest extends TestCase
         $where = $queries[0]->getRaw()['whereClause'] ?? [];
         $this->assertSame(['acc2'], $where['parentId'] ?? null);
         $this->assertSame('Account', $where['parentType'] ?? null);
+    }
+
+    public function testR26MergerPreservesLinkMultipleIdsCallerEmailPhoneDataLocksHasManyAndClosesReadOracle(): void
+    {
+        $acc1 = $this->createEntity('Account', 'acc1');
+        $acc2 = $this->createEntity('Account', 'acc2');
+        $teamA = $this->createEntity('Team', 'team-a');
+        $teamB = $this->createEntity('Team', 'team-b');
+        $ct1 = $this->createEntity('Contact', 'ct-1', ['accountRole' => 'Primary'], ['accountRole' => ['type' => Entity::VARCHAR]]);
+        $ct2 = $this->createEntity('Contact', 'ct-2', ['accountRole' => 'Billing'], ['accountRole' => ['type' => Entity::VARCHAR]]);
+
+        // 1. Audit #1: When $data carries linkMultiple *Ids (e.g. teamsIds=['team-a'], contactsIds=['ct-1']),
+        //    Merger must union merged source IDs (and missing *Columns) into $clonedData before Service::update()
+        //    so Service::update() does NOT silently unrelate source's merged links after source is deleted.
+        $updatedDataLog = [];
+        $mergerUnion = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationsByEntityId: [
+                'acc1' => ['teams' => [$teamA], 'contacts' => [$ct1]],
+                'acc2' => ['teams' => [$teamB], 'contacts' => [$ct2]],
+            ],
+            alreadyRelatedIds: [
+                'acc1' => ['teams' => ['team-a'], 'contacts' => ['ct-1']],
+            ],
+            relationDefsSpec: [
+                'teams' => [
+                    'type' => RelationType::MANY_MANY,
+                    'foreignEntityType' => 'Team',
+                    'fieldType' => FieldType::LINK_MULTIPLE,
+                ],
+                'contacts' => [
+                    'type' => RelationType::MANY_MANY,
+                    'foreignEntityType' => 'Contact',
+                    'foreignRelationName' => 'accounts',
+                    'foreignColumnAttributeMap' => ['role' => 'accountRole'],
+                    'fieldType' => FieldType::LINK_MULTIPLE,
+                ],
+            ],
+            metadataMap: [
+                'entityDefs.Account.fields.contacts.columns' => ['role' => 'accountRole'],
+            ],
+            updatedDataLog: $updatedDataLog,
+        );
+
+        $inputData = (object) [
+            'teamsIds' => ['team-a'],
+            'contactsIds' => ['ct-1'],
+            'contactsColumns' => (object) [
+                'ct-1' => (object) ['role' => 'CallerPrimary'],
+            ],
+        ];
+        $mergerUnion->process(new Params('Account', 'acc1'), ['acc2'], $inputData);
+
+        $this->assertCount(1, $updatedDataLog);
+        $this->assertSame(
+            ['team-a', 'team-b'],
+            $updatedDataLog[0]->teamsIds ?? null,
+            'Audit #1: Merger must union source teamsIds into cloned update payload so Service::update() does not unrelate them.'
+        );
+        $this->assertSame(
+            ['ct-1', 'ct-2'],
+            $updatedDataLog[0]->contactsIds ?? null,
+            'Audit #1: Merger must union source contactsIds into cloned update payload.'
+        );
+        $this->assertSame('CallerPrimary', $updatedDataLog[0]->contactsColumns->{'ct-1'}->role ?? null);
+        $this->assertSame('Billing', $updatedDataLog[0]->contactsColumns->{'ct-2'}->role ?? null);
+
+        // 2. Audit #6: Caller-supplied emailAddressData and phoneNumberData must be preserved (flags + new entries)
+        //    while still merging distinct target/source addresses and numbers as primary=false.
+        $emailTarget = $this->createMock(EmailAddress::class);
+        $emailTarget->method('getAddress')->willReturn('target@example.com');
+        $emailTarget->method('isOptedOut')->willReturn(false);
+        $emailTarget->method('isInvalid')->willReturn(false);
+
+        $emailSource = $this->createMock(EmailAddress::class);
+        $emailSource->method('getAddress')->willReturn('source@example.com');
+        $emailSource->method('isOptedOut')->willReturn(false);
+        $emailSource->method('isInvalid')->willReturn(false);
+
+        $phoneTarget = $this->createMock(PhoneNumber::class);
+        $phoneTarget->method('getNumber')->willReturn('+15551110000');
+        $phoneTarget->method('isOptedOut')->willReturn(false);
+        $phoneTarget->method('isInvalid')->willReturn(false);
+        $phoneTarget->method('getType')->willReturn('Mobile');
+
+        $phoneSource = $this->createMock(PhoneNumber::class);
+        $phoneSource->method('getNumber')->willReturn('+15552220000');
+        $phoneSource->method('isOptedOut')->willReturn(false);
+        $phoneSource->method('isInvalid')->willReturn(false);
+        $phoneSource->method('getType')->willReturn('Office');
+
+        $updatedContactLog = [];
+        $mergerContact = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $this->createEntity('Contact', 'c1'), 'c2' => $this->createEntity('Contact', 'c2')],
+            relationsByEntityId: [
+                'c1' => ['emailAddresses' => [$emailTarget], 'phoneNumbers' => [$phoneTarget]],
+                'c2' => ['emailAddresses' => [$emailSource], 'phoneNumbers' => [$phoneSource]],
+            ],
+            hasEmailField: true,
+            hasPhoneField: true,
+            updatedDataLog: $updatedContactLog,
+        );
+
+        $mergerContact->process(
+            new Params('Contact', 'c1'),
+            ['c2'],
+            (object) [
+                'emailAddressData' => [
+                    (object) ['emailAddress' => 'target@example.com', 'primary' => true, 'optOut' => true, 'invalid' => false],
+                    (object) ['emailAddress' => 'caller-new@example.com', 'primary' => false, 'optOut' => false, 'invalid' => true],
+                ],
+                'phoneNumberData' => [
+                    (object) ['phoneNumber' => '+15551110000', 'primary' => true, 'optOut' => true, 'invalid' => false, 'type' => 'Home'],
+                    (object) ['phoneNumber' => '+15557770000', 'primary' => false, 'optOut' => false, 'invalid' => false, 'type' => 'Fax'],
+                ],
+            ]
+        );
+
+        $emailsOut = $updatedContactLog[0]->emailAddressData ?? [];
+        $this->assertCount(3, $emailsOut, 'Audit #6: Must preserve caller emailAddressData entries and append source email.');
+        $this->assertSame('target@example.com', $emailsOut[0]->emailAddress);
+        $this->assertTrue($emailsOut[0]->optOut, 'Caller optOut=true on target email must be preserved.');
+        $this->assertSame('caller-new@example.com', $emailsOut[1]->emailAddress);
+        $this->assertTrue($emailsOut[1]->invalid);
+        $this->assertSame('source@example.com', $emailsOut[2]->emailAddress);
+        $this->assertFalse($emailsOut[2]->primary);
+
+        $phonesOut = $updatedContactLog[0]->phoneNumberData ?? [];
+        $this->assertCount(3, $phonesOut, 'Audit #6: Must preserve caller phoneNumberData entries and append source phone.');
+        $this->assertSame('+15551110000', $phonesOut[0]->phoneNumber);
+        $this->assertTrue($phonesOut[0]->optOut);
+        $this->assertSame('Home', $phonesOut[0]->type);
+        $this->assertSame('+15557770000', $phonesOut[1]->phoneNumber);
+        $this->assertSame('+15552220000', $phonesOut[2]->phoneNumber);
+        $this->assertFalse($phonesOut[2]->primary);
+
+        // 3. Round-27 B6: Denied emailAddress READ (even when target and source have IDENTICAL email) must fail closed
+        //    unconditionally so Merge cannot be used as a hidden-field equality/existence oracle.
+        $aclNoEmailRead = $this->createMock(Acl::class);
+        $aclNoEmailRead->method('check')->willReturn(true);
+        $aclNoEmailRead->method('tryCheck')->willReturn(true);
+        $aclNoEmailRead->method('checkLink')->willReturn(true);
+        $aclNoEmailRead->method('checkEntityRead')->willReturn(true);
+        $aclNoEmailRead->method('checkField')->willReturnCallback(
+            static fn (string $scope, string $field, string $action = Table::ACTION_READ): bool =>
+                $field !== 'emailAddress'
+        );
+
+        $deletedOracle = [];
+        $mergerOracle = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['c1' => $this->createEntity('Contact', 'c1'), 'c2' => $this->createEntity('Contact', 'c2')],
+            relationsByEntityId: [
+                'c1' => ['emailAddresses' => [$emailTarget]],
+                'c2' => ['emailAddresses' => [$emailTarget]],
+            ],
+            acl: $aclNoEmailRead,
+            hasEmailField: true,
+            deletedLog: $deletedOracle,
+        );
+
+        $threwReadOracle = false;
+        try {
+            $mergerOracle->process(new Params('Contact', 'c1'), ['c2'], (object) []);
+        } catch (Forbidden) {
+            $threwReadOracle = true;
+        }
+        $this->assertTrue($threwReadOracle, 'Round-27 B6: Denied emailAddress READ must fail closed unconditionally (no equality oracle).');
+        $this->assertSame([], $deletedOracle);
+
+        // 4. Round-27 B5: HAS_MANY (foreign-derived key without explicit foreignKey + conditions) and HAS_CHILDREN
+        //    (default parentId/parentType and custom foreignKey/foreignType + conditions) must query foreign RDBRepository
+        //    with chained where($where)->where($conditions)->order('id')->forUpdate()->find().
+        $foreignLockLog = [];
+        $opp1 = $this->createEntity('Opportunity', 'opp-1');
+        $meet1 = $this->createEntity('Meeting', 'meet-1');
+        $task1 = $this->createEntity('Task', 'task-1');
+
+        $makeForeignRepo = function (string $fType, array $items) use (&$foreignLockLog): RDBRepository {
+            $repo = $this->createMock(RDBRepository::class);
+            $repo->method('where')->willReturnCallback(
+                function (array $firstWhere) use ($fType, $items, &$foreignLockLog): RDBSelectBuilder {
+                    $wheres = [$firstWhere];
+                    $orderCol = null;
+                    $isForUpdate = false;
+
+                    $sb = $this->createMock(RDBSelectBuilder::class);
+                    $sb->method('where')->willReturnCallback(
+                        static function (array $extraWhere) use ($sb, &$wheres): RDBSelectBuilder {
+                            $wheres[] = $extraWhere;
+
+                            return $sb;
+                        }
+                    );
+                    $sb->method('order')->willReturnCallback(
+                        static function (string $col) use ($sb, &$orderCol): RDBSelectBuilder {
+                            $orderCol = $col;
+
+                            return $sb;
+                        }
+                    );
+                    $sb->method('forUpdate')->willReturnCallback(
+                        static function () use ($sb, &$isForUpdate): RDBSelectBuilder {
+                            $isForUpdate = true;
+
+                            return $sb;
+                        }
+                    );
+                    $sb->method('find')->willReturnCallback(
+                        static function () use ($fType, $items, &$wheres, &$orderCol, &$isForUpdate, &$foreignLockLog): EntityCollection {
+                            $foreignLockLog[$fType] = [
+                                'wheres' => $wheres,
+                                'order' => $orderCol,
+                                'forUpdate' => $isForUpdate,
+                            ];
+
+                            return new EntityCollection($items, $fType);
+                        }
+                    );
+
+                    return $sb;
+                }
+            );
+
+            return $repo;
+        };
+
+        $relatedLockedLog = [];
+        $mergerHasManyLock = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationDefsSpec: [
+                'opportunities' => [
+                    'type' => RelationType::HAS_MANY,
+                    'foreignEntityType' => 'Opportunity',
+                    'foreignRelationName' => 'account',
+                    // No explicit foreignKey -> must derive 'accountId' per Helper::getRelationKeys().
+                    'params' => ['conditions' => ['accountId!=' => 'blocked', 'stage!=' => 'Closed']],
+                ],
+                'meetings' => [
+                    'type' => RelationType::HAS_CHILDREN,
+                    'foreignEntityType' => 'Meeting',
+                    // No explicit foreignRelationName / foreignKey / foreignType -> defaults to parentId / parentType.
+                    'params' => ['conditions' => ['status!=' => 'Held']],
+                ],
+                'customTasks' => [
+                    'type' => RelationType::HAS_CHILDREN,
+                    'foreignEntityType' => 'Task',
+                    'foreignKey' => 'ownerId',
+                    'params' => ['foreignType' => 'ownerType', 'conditions' => ['priority' => 'High']],
+                ],
+            ],
+            relatedLog: $relatedLockedLog,
+            foreignRdbRepos: [
+                'Opportunity' => $makeForeignRepo('Opportunity', [$opp1]),
+                'Meeting' => $makeForeignRepo('Meeting', [$meet1]),
+                'Task' => $makeForeignRepo('Task', [$task1]),
+            ],
+        );
+
+        $mergerHasManyLock->process(new Params('Account', 'acc1'), ['acc2'], (object) []);
+
+        $this->assertArrayHasKey('Opportunity', $foreignLockLog);
+        $this->assertTrue($foreignLockLog['Opportunity']['forUpdate']);
+        $this->assertSame('id', $foreignLockLog['Opportunity']['order']);
+        $this->assertSame(
+            [['accountId' => 'acc2'], ['accountId!=' => 'blocked', 'stage!=' => 'Closed']],
+            $foreignLockLog['Opportunity']['wheres'],
+            'HAS_MANY must derive foreignKey=accountId and chain relation conditions without overwriting colliding keys.'
+        );
+
+        $this->assertArrayHasKey('Meeting', $foreignLockLog);
+        $this->assertTrue($foreignLockLog['Meeting']['forUpdate']);
+        $this->assertSame('id', $foreignLockLog['Meeting']['order']);
+        $this->assertSame(
+            [['parentId' => 'acc2', 'parentType' => 'Account'], ['status!=' => 'Held']],
+            $foreignLockLog['Meeting']['wheres'],
+            'HAS_CHILDREN without foreignRelationName must default to parentId/parentType and lock FOR UPDATE.'
+        );
+
+        $this->assertArrayHasKey('Task', $foreignLockLog);
+        $this->assertTrue($foreignLockLog['Task']['forUpdate']);
+        $this->assertSame(
+            [['ownerId' => 'acc2', 'ownerType' => 'Account'], ['priority' => 'High']],
+            $foreignLockLog['Task']['wheres'],
+            'HAS_CHILDREN with custom foreignKey/foreignType must query those exact columns under FOR UPDATE.'
+        );
     }
 }
