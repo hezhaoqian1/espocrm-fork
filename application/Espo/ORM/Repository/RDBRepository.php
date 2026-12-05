@@ -48,6 +48,7 @@ use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\Mapper\RDBMapper;
 use Espo\ORM\Query\Select;
+use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\UpdateBuilder;
 use Espo\ORM\Query\Part\WhereItem;
 use Espo\ORM\Query\Part\Selection;
@@ -55,6 +56,7 @@ use Espo\ORM\Query\Part\Join;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Mapper\BaseMapper;
+use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Type\RelationType;
 use RuntimeException;
 use Throwable;
@@ -147,11 +149,13 @@ class RDBRepository implements Repository
      */
     public function save(Entity $entity, array $options = []): void
     {
+        $this->processCheckEntity($entity);
+
         if (!isset($options[SaveContext::NAME])) {
             $options[SaveContext::NAME] = new SaveContext();
         }
 
-        if ($this->transactionalSave) {
+        if ($this->transactionalSave || $this->collectStagedBelongsToHasOneTargets($entity) !== []) {
             $this->entityManager->getTransactionManager()->run(function () use ($entity, $options) {
                 $this->saveInternal($entity, $options);
             });
@@ -203,19 +207,134 @@ class RDBRepository implements Repository
                 $isSaved = $entity->isSaved();
             }
 
-            if ($entity->isNew() && !$isSaved) {
-                $this->getMapper()->insert($entity);
+            $belongsToHasOneTargets = $this->collectStagedBelongsToHasOneTargets($entity);
+
+            $writeAndRelate = function (bool $setDbWriteFlagInside) use (
+                $entity,
+                $isSaved,
+                $belongsToHasOneTargets,
+                $transactionManager,
+                &$dbWriteCompleted
+            ): void {
+                if ($belongsToHasOneTargets !== [] && $transactionManager->isStarted()) {
+                    $this->preLockBelongsToHasOneTargets($entity, $belongsToHasOneTargets);
+                }
+
+                /** @var array<string, mixed> $deferredFkValues */
+                $deferredFkValues = [];
+                $entityDefs = $belongsToHasOneTargets !== []
+                    ? $this->entityManager->getDefs()->tryGetEntity($this->entityType)
+                    : null;
+                $stagedRelations = $belongsToHasOneTargets !== []
+                    ? $this->relationsMap?->get($entity)
+                    : null;
+                $savedRelationsSetData = $stagedRelations instanceof RDBRelations
+                    ? $stagedRelations->captureSetData()
+                    : null;
+
+                if ($entity->isNew() && !$isSaved) {
+                    foreach ($belongsToHasOneTargets as $target) {
+                        $idAttr = $target['idAttribute'];
+
+                        if (!$entity->has($idAttr) || $entity->get($idAttr) === null) {
+                            continue;
+                        }
+
+                        $attrDefs = $entityDefs?->tryGetAttribute($idAttr);
+
+                        if ($attrDefs !== null && $attrDefs->getParam('notNull') === true) {
+                            continue;
+                        }
+
+                        $deferredFkValues[$idAttr] = $entity->get($idAttr);
+                        $entity->clear($idAttr);
+                    }
+
+                    try {
+                        $this->getMapper()->insert($entity);
+                    } finally {
+                        foreach ($deferredFkValues as $idAttr => $stagedVal) {
+                            $entity->set($idAttr, $stagedVal);
+                        }
+
+                        if ($stagedRelations instanceof RDBRelations && $savedRelationsSetData !== null) {
+                            $stagedRelations->restoreSetData($savedRelationsSetData);
+                        }
+                    }
+                } else {
+                    foreach ($belongsToHasOneTargets as $target) {
+                        $idAttr = $target['idAttribute'];
+
+                        if (!$entity->has($idAttr) || !$entity->isAttributeChanged($idAttr)) {
+                            continue;
+                        }
+
+                        $deferredFkValues[$idAttr] = $entity->get($idAttr);
+
+                        if ($entity->hasFetched($idAttr)) {
+                            $entity->set($idAttr, $entity->getFetched($idAttr));
+                        } else {
+                            $entity->clear($idAttr);
+                        }
+                    }
+
+                    try {
+                        $this->getMapper()->update($entity);
+                    } finally {
+                        foreach ($deferredFkValues as $idAttr => $stagedVal) {
+                            $entity->set($idAttr, $stagedVal);
+                        }
+
+                        if ($stagedRelations instanceof RDBRelations && $savedRelationsSetData !== null) {
+                            $stagedRelations->restoreSetData($savedRelationsSetData);
+                        }
+                    }
+                }
+
+                if ($setDbWriteFlagInside) {
+                    $dbWriteCompleted = true;
+                }
+
+                if ($entity instanceof BaseEntity) {
+                    $entity->setAsSaved();
+                }
+
+                $this->saveSetRelations($entity, array_keys($deferredFkValues));
+            };
+
+            if ($belongsToHasOneTargets !== [] && !$transactionManager->isStarted()) {
+                $transactionManager->run(function () use ($entity, $transactionManager, $writeAndRelate): void {
+                    if ($entity instanceof BaseEntity) {
+                        $preWriteSnapshot = $entity->captureSaveState();
+                        $entityRef = WeakReference::create($entity);
+                        $preWriteRel = $this->relationsMap?->get($entity);
+                        $preWriteRelRef = $preWriteRel instanceof RDBRelations ? WeakReference::create($preWriteRel) : null;
+                        $preWriteSetData = $preWriteRel instanceof RDBRelations ? $preWriteRel->captureSetData() : null;
+
+                        $transactionManager->addAfterRollbackCallback(
+                            static function () use ($entityRef, $preWriteSnapshot, $preWriteRelRef, $preWriteSetData): void {
+                                $ent = $entityRef->get();
+
+                                if ($ent instanceof BaseEntity) {
+                                    $ent->restoreSaveState($preWriteSnapshot);
+                                }
+
+                                $rel = $preWriteRelRef?->get();
+
+                                if ($rel instanceof RDBRelations && $preWriteSetData !== null) {
+                                    $rel->restoreSetData($preWriteSetData);
+                                }
+                            }
+                        );
+                    }
+
+                    $writeAndRelate(false);
+                });
+
+                $dbWriteCompleted = true;
             } else {
-                $this->getMapper()->update($entity);
+                $writeAndRelate(true);
             }
-
-            $dbWriteCompleted = true;
-
-            if ($entity instanceof BaseEntity) {
-                $entity->setAsSaved();
-            }
-
-            $this->saveSetRelations($entity);
 
             if (
                 empty($options['skipAfterSave']) &&
@@ -871,8 +990,9 @@ class RDBRepository implements Repository
 
     /**
      * @param TEntity $entity
+     * @param string[] $deferredFkAttributes
      */
-    private function saveSetRelations(Entity $entity): void
+    private function saveSetRelations(Entity $entity, array $deferredFkAttributes = []): void
     {
         if (!$this->relationsMap) {
             return;
@@ -889,15 +1009,20 @@ class RDBRepository implements Repository
                 continue;
             }
 
-            $this->saveSetRelation($entity, $relations, $relation);
+            $this->saveSetRelation($entity, $relations, $relation, $deferredFkAttributes);
         }
     }
 
     /**
      * @param TEntity $entity
+     * @param string[] $deferredFkAttributes
      */
-    private function saveSetRelation(Entity $entity, Relations $relations, string $name): void
-    {
+    private function saveSetRelation(
+        Entity $entity,
+        Relations $relations,
+        string $name,
+        array $deferredFkAttributes = []
+    ): void {
         $related = $relations->getSet($name);
 
         $type = $entity->getRelationType($name);
@@ -905,7 +1030,7 @@ class RDBRepository implements Repository
         if ($type === RelationType::HAS_ONE) {
             $this->saveSetRelationHasOne($entity, $name, $related);
         } else if ($type === RelationType::BELONGS_TO) {
-            $this->saveSetRelationBelongsTo($entity, $name, $related);
+            $this->saveSetRelationBelongsTo($entity, $name, $related, $deferredFkAttributes);
         } else if ($type === RelationType::BELONGS_TO_PARENT) {
             $this->saveSetRelationBelongsToParent($entity, $name, $related);
         }
@@ -970,9 +1095,368 @@ class RDBRepository implements Repository
 
     /**
      * @param TEntity $entity
+     * @return list<array{relation: string, idAttribute: string, foreignEntityType: string, targetId: string}>
      */
-    private function saveSetRelationBelongsTo(Entity $entity, string $name, ?Entity $related): void
+    private function collectStagedBelongsToHasOneTargets(Entity $entity): array
     {
+        if (!$this->relationsMap) {
+            return [];
+        }
+
+        $relations = $this->relationsMap->get($entity);
+
+        if (!$relations) {
+            return [];
+        }
+
+        $targets = [];
+
+        foreach ($entity->getRelationList() as $relation) {
+            if (!$relations->isSet($relation)) {
+                continue;
+            }
+
+            if ($entity->getRelationType($relation) !== RelationType::BELONGS_TO) {
+                continue;
+            }
+
+            $related = $relations->getSet($relation);
+
+            if ($related === null || !$related->hasId()) {
+                continue;
+            }
+
+            $defs = $this->getRelationDefs($relation);
+            $foreignName = $defs->tryGetForeignRelationName();
+            $foreignEntityType = $defs->tryGetForeignEntityType();
+
+            if ($foreignName === null || $foreignEntityType === null) {
+                continue;
+            }
+
+            $foreignType = $this->entityManager
+                ->getDefs()
+                ->tryGetEntity($foreignEntityType)
+                ?->tryGetRelation($foreignName)
+                ?->getType();
+
+            if ($foreignType !== RelationType::HAS_ONE) {
+                continue;
+            }
+
+            $idAttribute = $defs->hasKey() ? $defs->getKey() : ($relation . 'Id');
+
+            $targets[] = [
+                'relation' => $relation,
+                'idAttribute' => $idAttribute,
+                'foreignEntityType' => $foreignEntityType,
+                'targetId' => $related->getId(),
+            ];
+        }
+
+        return $targets;
+    }
+
+    private function hasBoolDeletedAttribute(string $targetEntityType): bool
+    {
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($targetEntityType);
+
+        if ($entityDefs === null || !$entityDefs->hasAttribute(Attribute::DELETED)) {
+            return false;
+        }
+
+        return $entityDefs->getAttribute(Attribute::DELETED)->getType() === AttributeType::BOOL;
+    }
+
+    /**
+     * Lock staged BELONGS_TO -> HAS_ONE parent row(s) FOR UPDATE FIRST, then lock ALL involved
+     * child/self rows (this entity, self-ref targets, and current owners of all target parents)
+     * in ONE single ORDER BY id FOR UPDATE query BEFORE mapper->insert()/update() so save() obeys
+     * BaseMapper::addRelation()'s exact global lock order (no parent-child or child-swap AB-BA deadlocks).
+     *
+     * @param TEntity $entity
+     * @param list<array{relation: string, idAttribute: string, foreignEntityType: string, targetId: string}> $targets
+     */
+    private function preLockBelongsToHasOneTargets(Entity $entity, array $targets): void
+    {
+        /** @var array<string, string[]> $nonSelfIdsByEntity */
+        $nonSelfIdsByEntity = [];
+        /** @var string[] $childDirectIds */
+        $childDirectIds = [];
+        /** @var array<string, string[]> $fkTargetsByAttr */
+        $fkTargetsByAttr = [];
+
+        if (!$entity->isNew() && $entity->hasId()) {
+            $childDirectIds[] = $entity->getId();
+        }
+
+        foreach ($targets as $target) {
+            $foreignEntityType = $target['foreignEntityType'];
+
+            if ($foreignEntityType === $this->entityType) {
+                $childDirectIds[] = $target['targetId'];
+            } else {
+                $nonSelfIdsByEntity[$foreignEntityType][] = $target['targetId'];
+            }
+
+            $fkTargetsByAttr[$target['idAttribute']][] = $target['targetId'];
+        }
+
+        // 1. Lock all non-self parent rows FIRST (sorted by entity type name, then ORDER BY id).
+        ksort($nonSelfIdsByEntity);
+
+        foreach ($nonSelfIdsByEntity as $targetEntityType => $idList) {
+            $this->lockEntityIdsForUpdate($targetEntityType, $idList);
+        }
+
+        // 2. Lock all involved child/self rows (entity + self targets + current owners) in ONE
+        //    ascending ORDER BY id FOR UPDATE query before any UPDATE/INSERT touches a child row.
+        $childOrClauses = [];
+
+        $childDirectIds = array_values(array_unique($childDirectIds));
+        sort($childDirectIds, SORT_STRING);
+
+        if ($childDirectIds !== []) {
+            $childOrClauses[] = [Attribute::ID => $childDirectIds];
+        }
+
+        ksort($fkTargetsByAttr);
+
+        foreach ($fkTargetsByAttr as $idAttr => $fkIds) {
+            $fkIds = array_values(array_unique($fkIds));
+            sort($fkIds, SORT_STRING);
+
+            if ($fkIds !== []) {
+                $childOrClauses[] = [$idAttr => $fkIds];
+            }
+        }
+
+        if ($childOrClauses === []) {
+            return;
+        }
+
+        $where = count($childOrClauses) === 1
+            ? $childOrClauses[0]
+            : ['OR' => $childOrClauses];
+
+        if ($this->hasBoolDeletedAttribute($this->entityType)) {
+            $where[Attribute::DELETED] = false;
+        }
+
+        $lockQuery = SelectBuilder::create()
+            ->select([Attribute::ID])
+            ->from($this->entityType)
+            ->where($where)
+            ->order(Attribute::ID)
+            ->forUpdate()
+            ->build();
+
+        $sth = $this->entityManager->getQueryExecutor()->execute($lockQuery);
+        $sth->fetchAll(\PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * @param string[] $idList
+     */
+    private function lockEntityIdsForUpdate(string $targetEntityType, array $idList): void
+    {
+        $idList = array_values(array_unique($idList));
+        sort($idList, SORT_STRING);
+
+        if ($idList === []) {
+            return;
+        }
+
+        $where = [Attribute::ID => $idList];
+
+        if ($this->hasBoolDeletedAttribute($targetEntityType)) {
+            $where[Attribute::DELETED] = false;
+        }
+
+        $lockQuery = SelectBuilder::create()
+            ->select([Attribute::ID])
+            ->from($targetEntityType)
+            ->where($where)
+            ->order(Attribute::ID)
+            ->forUpdate()
+            ->build();
+
+        $sth = $this->entityManager->getQueryExecutor()->execute($lockQuery);
+        $sth->fetchAll(\PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Safely revert a non-deferred BELONGS_TO -> HAS_ONE FK without violating 1:1 uniqueness:
+     * locks previous parent FOR UPDATE first, then locks all relevant child rows in ascending
+     * ORDER BY id FOR UPDATE order, verifying parent is alive and unowned before restoring,
+     * otherwise clearing the FK to NULL.
+     *
+     * @param TEntity $entity
+     */
+    private function revertBelongsToHasOneFkSafely(
+        Entity $entity,
+        RelationDefs $defs,
+        string $idAttribute,
+        string $previousId
+    ): ?string {
+        $entityId = $entity->getId();
+        $foreignEntityType = $defs->getForeignEntityType();
+        $hasChildDeleted = $this->hasBoolDeletedAttribute($this->entityType);
+        $hasParentDeleted = $this->hasBoolDeletedAttribute($foreignEntityType);
+
+        $executeRevert = function () use (
+            $entityId,
+            $foreignEntityType,
+            $idAttribute,
+            $previousId,
+            $hasChildDeleted,
+            $hasParentDeleted
+        ): ?string {
+            $canRestorePrevious = false;
+
+            if ($foreignEntityType === $this->entityType) {
+                $selfIds = array_values(array_unique([$previousId, $entityId]));
+                sort($selfIds, SORT_STRING);
+
+                $where = [
+                    'OR' => [
+                        [Attribute::ID => $selfIds],
+                        [$idAttribute => $previousId],
+                    ],
+                ];
+
+                if ($hasChildDeleted) {
+                    $where[Attribute::DELETED] = false;
+                }
+
+                $lockQuery = SelectBuilder::create()
+                    ->select([Attribute::ID, $idAttribute])
+                    ->from($this->entityType)
+                    ->where($where)
+                    ->order(Attribute::ID)
+                    ->forUpdate()
+                    ->build();
+
+                $rows = $this->entityManager->getQueryExecutor()->execute($lockQuery)->fetchAll(\PDO::FETCH_ASSOC);
+                $parentAlive = false;
+                $claimedByOther = false;
+
+                foreach ($rows as $row) {
+                    $rowId = isset($row[Attribute::ID]) ? (string) $row[Attribute::ID] : null;
+                    $rowFk = isset($row[$idAttribute]) ? (string) $row[$idAttribute] : null;
+
+                    if ($rowId === $previousId) {
+                        $parentAlive = true;
+                    }
+
+                    if ($rowId !== null && $rowId !== $entityId && $rowFk === $previousId) {
+                        $claimedByOther = true;
+                    }
+                }
+
+                $canRestorePrevious = $parentAlive && !$claimedByOther;
+            } else {
+                $parentWhere = [Attribute::ID => $previousId];
+
+                if ($hasParentDeleted) {
+                    $parentWhere[Attribute::DELETED] = false;
+                }
+
+                $parentLockQuery = SelectBuilder::create()
+                    ->select([Attribute::ID])
+                    ->from($foreignEntityType)
+                    ->where($parentWhere)
+                    ->forUpdate()
+                    ->build();
+
+                $parentRows = $this->entityManager
+                    ->getQueryExecutor()
+                    ->execute($parentLockQuery)
+                    ->fetchAll(\PDO::FETCH_ASSOC);
+
+                if ($parentRows !== []) {
+                    $childWhere = [
+                        'OR' => [
+                            [Attribute::ID => $entityId],
+                            [$idAttribute => $previousId],
+                        ],
+                    ];
+
+                    if ($hasChildDeleted) {
+                        $childWhere[Attribute::DELETED] = false;
+                    }
+
+                    $childLockQuery = SelectBuilder::create()
+                        ->select([Attribute::ID, $idAttribute])
+                        ->from($this->entityType)
+                        ->where($childWhere)
+                        ->order(Attribute::ID)
+                        ->forUpdate()
+                        ->build();
+
+                    $childRows = $this->entityManager
+                        ->getQueryExecutor()
+                        ->execute($childLockQuery)
+                        ->fetchAll(\PDO::FETCH_ASSOC);
+
+                    $claimedByOther = false;
+
+                    foreach ($childRows as $row) {
+                        $rowId = isset($row[Attribute::ID]) ? (string) $row[Attribute::ID] : null;
+
+                        if ($rowId !== null && $rowId !== $entityId) {
+                            $claimedByOther = true;
+                            break;
+                        }
+                    }
+
+                    $canRestorePrevious = !$claimedByOther;
+                }
+            }
+
+            $targetRevertId = $canRestorePrevious ? $previousId : null;
+
+            $revertWhere = [Attribute::ID => $entityId];
+
+            if ($hasChildDeleted) {
+                $revertWhere[Attribute::DELETED] = false;
+            }
+
+            $revertQuery = UpdateBuilder::create()
+                ->in($this->entityType)
+                ->set([$idAttribute => $targetRevertId])
+                ->where($revertWhere)
+                ->build();
+
+            $this->entityManager->getQueryExecutor()->execute($revertQuery);
+
+            return $targetRevertId;
+        };
+
+        $tm = $this->entityManager->getTransactionManager();
+
+        if (!$tm->isStarted()) {
+            $restored = null;
+            $tm->run(static function () use ($executeRevert, &$restored): void {
+                $restored = $executeRevert();
+            });
+
+            return $restored;
+        }
+
+        return $executeRevert();
+    }
+
+    /**
+     * @param TEntity $entity
+     * @param string[] $deferredFkAttributes
+     */
+    private function saveSetRelationBelongsTo(
+        Entity $entity,
+        string $name,
+        ?Entity $related,
+        array $deferredFkAttributes = []
+    ): void {
         $defs = $this->getRelationDefs($name);
         $idAttribute = $defs->hasKey() ? $defs->getKey() : ($name . 'Id');
         $setId = $entity->get($idAttribute);
@@ -998,37 +1482,54 @@ class RDBRepository implements Repository
             return;
         }
 
-        $previousId = $entity->getFetched($idAttribute);
+        $hadFetchedFk = $entity->hasFetched($idAttribute);
+        $previousId = $hadFetchedFk ? $entity->getFetched($idAttribute) : null;
         $hadFetchedName = $entity->hasFetched($name . 'Name');
         $previousName = $hadFetchedName ? $entity->getFetched($name . 'Name') : null;
+        $wasFkDeferred = in_array($idAttribute, $deferredFkAttributes, true);
 
         $this->registerEntityRollbackSnapshot($entity);
 
         if (!$this->getRelation($entity, $name)->relateWithResult($related)) {
-            if ($setId !== $previousId && $entity->hasId()) {
-                $revertWhere = [Attribute::ID => $entity->getId()];
+            $restoredId = $previousId;
 
-                if ($entity->hasAttribute(Attribute::DELETED)) {
-                    $revertWhere[Attribute::DELETED] = false;
+            if (!$wasFkDeferred && $setId !== $previousId && $entity->hasId()) {
+                if (
+                    $foreignType === RelationType::HAS_ONE &&
+                    is_string($previousId) &&
+                    $previousId !== ''
+                ) {
+                    $restoredId = $this->revertBelongsToHasOneFkSafely($entity, $defs, $idAttribute, $previousId);
+                } else {
+                    $revertWhere = [Attribute::ID => $entity->getId()];
+
+                    if ($entity->hasAttribute(Attribute::DELETED)) {
+                        $revertWhere[Attribute::DELETED] = false;
+                    }
+
+                    $revertQuery = UpdateBuilder::create()
+                        ->in($this->entityType)
+                        ->set([$idAttribute => $previousId])
+                        ->where($revertWhere)
+                        ->build();
+
+                    $this->entityManager->getQueryExecutor()->execute($revertQuery);
                 }
-
-                $revertQuery = UpdateBuilder::create()
-                    ->in($this->entityType)
-                    ->set([$idAttribute => $previousId])
-                    ->where($revertWhere)
-                    ->build();
-
-                $this->entityManager->getQueryExecutor()->execute($revertQuery);
             }
 
-            $entity->set($idAttribute, $previousId);
-            $entity->setFetched($idAttribute, $previousId);
-
-            if ($hadFetchedName) {
-                $entity->set($name . 'Name', $previousName);
-                $entity->setFetched($name . 'Name', $previousName);
-            } else {
+            if ($wasFkDeferred && !$hadFetchedFk && !$entity->isNew()) {
+                $entity->clear($idAttribute);
                 $entity->clear($name . 'Name');
+            } else {
+                $entity->set($idAttribute, $restoredId);
+                $entity->setFetched($idAttribute, $restoredId);
+
+                if ($restoredId === $previousId && $hadFetchedName) {
+                    $entity->set($name . 'Name', $previousName);
+                    $entity->setFetched($name . 'Name', $previousName);
+                } else {
+                    $entity->clear($name . 'Name');
+                }
             }
 
             $this->relationsMap?->get($entity)?->reset($name);
