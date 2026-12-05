@@ -3547,4 +3547,191 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
             'R19-F5: Rolled-back refreshEntity() must restore pre-refresh staged RDBRelations.'
         );
     }
+
+    public function testR23BelongsToForeignHasOneRelateIsAtomicAndDoesNotClearPreviousOwnerWhenMissing(): void
+    {
+        $ormMetadata = new Metadata(new class () implements MetadataDataProvider {
+            public function get(): array
+            {
+                return [
+                    'Account' => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        ],
+                        'relations' => [
+                            'profile' => [
+                                'type' => Entity::HAS_ONE,
+                                'entity' => 'Profile',
+                                'foreign' => 'account',
+                            ],
+                        ],
+                    ],
+                    'Profile' => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'accountId' => ['type' => Entity::FOREIGN_ID],
+                            'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        ],
+                        'relations' => [
+                            'account' => [
+                                'type' => Entity::BELONGS_TO,
+                                'entity' => 'Account',
+                                'key' => 'accountId',
+                                'foreign' => 'profile',
+                            ],
+                        ],
+                    ],
+                ];
+            }
+        });
+
+        // Simulated DB state: Profile 'p-old' owns Account 'acc-1'; Profile 'p-deleted' is already soft-deleted!
+        $committedOwner = ['p-old' => 'acc-1'];
+        $workingOwner = $committedOwner;
+        $inTx = false;
+        $begins = 0;
+        $commits = 0;
+        $rollbacks = 0;
+
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('beginTransaction')->willReturnCallback(
+            static function () use (&$inTx, &$begins, &$committedOwner, &$workingOwner): bool {
+                $inTx = true;
+                $begins++;
+                $workingOwner = $committedOwner;
+
+                return true;
+            }
+        );
+        $pdo->method('inTransaction')->willReturnCallback(static fn (): bool => $inTx);
+        $pdo->method('commit')->willReturnCallback(
+            static function () use (&$inTx, &$commits, &$committedOwner, &$workingOwner): bool {
+                $inTx = false;
+                $commits++;
+                $committedOwner = $workingOwner;
+
+                return true;
+            }
+        );
+        $pdo->method('rollBack')->willReturnCallback(
+            static function () use (&$inTx, &$rollbacks, &$committedOwner, &$workingOwner): bool {
+                $inTx = false;
+                $rollbacks++;
+                $workingOwner = $committedOwner;
+
+                return true;
+            }
+        );
+
+        $tm = new TransactionManager($pdo, $this->createMock(QueryComposer::class));
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $query) use (&$inTx, &$committedOwner, &$workingOwner): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+
+                if ($query instanceof \Espo\ORM\Query\Select) {
+                    $raw = $query->getRaw();
+                    $targetId = $raw['whereClause']['id'] ?? null;
+                    $store = $inTx ? $workingOwner : $committedOwner;
+
+                    if (is_string($targetId) && array_key_exists($targetId, $store)) {
+                        $stmt->method('fetch')->willReturn(['id' => $targetId, 'accountId' => $store[$targetId]]);
+                    } else {
+                        $stmt->method('fetch')->willReturn(false);
+                    }
+
+                    return $stmt;
+                }
+
+                if ($query instanceof \Espo\ORM\Query\Update) {
+                    $raw = $query->getRaw();
+                    $set = $raw['set'] ?? [];
+                    $where = $raw['whereClause'] ?? [];
+                    $store = &$committedOwner;
+                    if ($inTx) {
+                        $store = &$workingOwner;
+                    }
+
+                    if (array_key_exists('accountId', $set) && $set['accountId'] === null) {
+                        $excludeId = $where['id!='] ?? null;
+                        $matchAccount = $where['accountId'] ?? null;
+                        $affected = 0;
+
+                        foreach ($store as $pid => $aid) {
+                            if ($pid !== $excludeId && $aid === $matchAccount) {
+                                $store[$pid] = null;
+                                $affected++;
+                            }
+                        }
+
+                        $stmt->method('rowCount')->willReturn($affected);
+
+                        return $stmt;
+                    }
+
+                    $targetId = $where['id'] ?? null;
+                    if (is_string($targetId) && array_key_exists($targetId, $store)) {
+                        $store[$targetId] = $set['accountId'] ?? null;
+                        $stmt->method('rowCount')->willReturn(1);
+                    } else {
+                        $stmt->method('rowCount')->willReturn(0);
+                    }
+
+                    return $stmt;
+                }
+
+                return $stmt;
+            }
+        );
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $mapper = new BaseMapper(
+            $pdo,
+            $entityFactory,
+            $this->createMock(CollectionFactory::class),
+            $ormMetadata,
+            $queryExecutor,
+            $tm,
+            new RelationsMap(),
+        );
+
+        $deletedProfile = new BaseEntity('Profile', $ormMetadata->get('Profile'));
+        $deletedProfile->set(['id' => 'p-deleted', 'accountId' => null, 'deleted' => false]);
+        $deletedProfile->setAsFetched();
+
+        $account = new BaseEntity('Account', $ormMetadata->get('Account'));
+        $account->set(['id' => 'acc-1', 'deleted' => false]);
+        $account->setAsFetched();
+
+        // 1. Relating a missing/soft-deleted Profile (BELONGS_TO side of HAS_ONE) MUST return false,
+        //    keep previous owner 'p-old' intact, and NOT mutate $deletedProfile's accountId.
+        $result = $mapper->relate($deletedProfile, 'account', $account);
+
+        $this->assertFalse($result, 'BELONGS_TO->HAS_ONE relate() on missing/deleted entity must return false.');
+        $this->assertSame(
+            'acc-1',
+            $committedOwner['p-old'],
+            'BELONGS_TO->HAS_ONE relate() failure must NOT clear previous owner accountId (silent data loss).'
+        );
+        $this->assertNull($deletedProfile->get('accountId'));
+        $this->assertGreaterThanOrEqual(1, $begins);
+        $this->assertGreaterThanOrEqual(1, $rollbacks);
+
+        // 2. Relating a live Profile atomically transfers ownership from 'p-old' to 'p-new' and updates entity state.
+        $committedOwner['p-new'] = null;
+        $liveProfile = new BaseEntity('Profile', $ormMetadata->get('Profile'));
+        $liveProfile->set(['id' => 'p-new', 'accountId' => null, 'deleted' => false]);
+        $liveProfile->setAsFetched();
+
+        $ok = $mapper->relate($liveProfile, 'account', $account);
+
+        $this->assertTrue($ok);
+        $this->assertNull($committedOwner['p-old']);
+        $this->assertSame('acc-1', $committedOwner['p-new']);
+        $this->assertSame('acc-1', $liveProfile->get('accountId'));
+        $this->assertSame('acc-1', $liveProfile->getFetched('accountId'));
+        $this->assertGreaterThanOrEqual(1, $commits);
+    }
 }

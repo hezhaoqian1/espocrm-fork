@@ -849,5 +849,66 @@ class PostgresqlQueryComposerTest extends TestCase
             ->limit(10)
             ->build();
         $this->assertStringContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delSelfJoin));
+
+        // 10. QA 13:46 M4: Aliases/attributes needing sanitize() or toDb() normalization (e.g. my-alias.deleted, @a.deleted, a.Deleted).
+        $delDashAlias = DeleteBuilder::create()
+            ->from('Comment', 'my-alias')
+            ->where(['my-alias.deleted' => true])
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"myalias"."deleted" = false', $this->queryComposer->composeDelete($delDashAlias));
+
+        $delAtAlias = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(['@a.deleted' => true])
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delAtAlias));
+
+        $delUpperAttr = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(['a.Deleted' => true])
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delUpperAttr));
+
+        // 11. R1 Blockers: empty-sanitized identifiers must never crash toDb(''); non-complex 'Deleted'
+        //     must retain deleted=false; complex EQUAL:(Deleted, true), @.deleted, and a.deleted.extra suppress it.
+        foreach ([['' => 'x'], ['---' => 'x'], ['a.' => 'x'], ['a.---' => 'x'], ['EQUAL:(a.name, *):' => null]] as $edgeWhere) {
+            $delEdge = DeleteBuilder::create()
+                ->from('Comment', 'a')
+                ->where($edgeWhere)
+                ->limit(10)
+                ->build();
+            $this->assertStringContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delEdge));
+        }
+
+        $delNonComplexUpper = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(['OR' => ['Deleted' => true, 'name' => 'foo']])
+            ->limit(10)
+            ->build();
+        $this->assertStringContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delNonComplexUpper));
+
+        $delComplexUpper = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(['EQUAL:(Deleted, true):' => null])
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delComplexUpper));
+
+        $delEmptySanitizedAlias = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(['@.deleted' => true])
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delEmptySanitizedAlias));
+
+        $delMultiDot = DeleteBuilder::create()
+            ->from('Comment', 'a')
+            ->where(['a.deleted.extra' => true])
+            ->limit(10)
+            ->build();
+        $this->assertStringNotContainsString('"a"."deleted" = false', $this->queryComposer->composeDelete($delMultiDot));
     }
 }

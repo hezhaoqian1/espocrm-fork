@@ -522,7 +522,11 @@ class PostgresqlQueryComposer extends BaseQueryComposer
 
             [$lhs] = Util::splitWhereKey($rawKey);
 
-            if ($this->expressionReferencesDeleted($lhs, $targetAlias)) {
+            if (Util::isComplexExpression($lhs)) {
+                if ($this->expressionReferencesDeleted($lhs, $targetAlias)) {
+                    return true;
+                }
+            } elseif ($lhs === Attribute::DELETED) {
                 return true;
             }
 
@@ -540,10 +544,35 @@ class PostgresqlQueryComposer extends BaseQueryComposer
 
     private function expressionReferencesDeleted(string $expression, string $targetAlias): bool
     {
-        $qualifiedTarget = $targetAlias . '.' . Attribute::DELETED;
-
         foreach (Util::getAllAttributesFromComplexExpression($expression) as $attribute) {
-            if ($attribute === Attribute::DELETED || $attribute === $qualifiedTarget) {
+            if (str_starts_with($attribute, '#')) {
+                continue;
+            }
+
+            if (strpos($attribute, '.') > 0) {
+                [$aliasPart, $colPart] = explode('.', $attribute);
+
+                if (str_starts_with($colPart, '#')) {
+                    continue;
+                }
+
+                $sanitizedAlias = $this->sanitize($aliasPart);
+                $sanitizedCol = $this->sanitize($colPart);
+
+                if (
+                    $sanitizedCol !== '' &&
+                    ($sanitizedAlias === '' || $sanitizedAlias === $targetAlias) &&
+                    $this->toDb($sanitizedCol) === Attribute::DELETED
+                ) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            $sanitizedAttr = $this->sanitize($attribute);
+
+            if ($sanitizedAttr !== '' && $this->toDb($sanitizedAttr) === Attribute::DELETED) {
                 return true;
             }
         }

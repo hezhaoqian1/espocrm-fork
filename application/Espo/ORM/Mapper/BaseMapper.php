@@ -851,28 +851,9 @@ class BaseMapper implements RDBMapper
             case Entity::BELONGS_TO:
                 $key = $relationName . 'Id';
                 $foreignRelationName = $this->getRelationParam($entity, $relationName, RelationParam::FOREIGN);
-
-                if (
+                $isForeignHasOne =
                     $foreignRelationName &&
-                    $this->getRelationParam($relEntity, $foreignRelationName, RelationParam::TYPE) === Entity::HAS_ONE
-                ) {
-                    $where = [
-                        self::ATTR_ID . '!=' => $entity->getId(),
-                        $key => $id,
-                    ];
-
-                    if (self::hasDeletedAttribute($entity)) {
-                        $where[self::ATTR_DELETED] = false;
-                    }
-
-                    $query0 = UpdateBuilder::create()
-                        ->in($entityType)
-                        ->where($where)
-                        ->set([$key => null])
-                        ->build();
-
-                    $this->queryExecutor->execute($query0);
-                }
+                    $this->getRelationParam($relEntity, $foreignRelationName, RelationParam::TYPE) === Entity::HAS_ONE;
 
                 $where = [self::ATTR_ID => $entity->getId()];
 
@@ -885,6 +866,89 @@ class BaseMapper implements RDBMapper
                     ->where($where)
                     ->set([$key => $relEntity->getId()])
                     ->build();
+
+                if ($isForeignHasOne) {
+                    $where0 = [
+                        self::ATTR_ID . '!=' => $entity->getId(),
+                        $key => $id,
+                    ];
+
+                    if (self::hasDeletedAttribute($entity)) {
+                        $where0[self::ATTR_DELETED] = false;
+                    }
+
+                    $query0 = UpdateBuilder::create()
+                        ->in($entityType)
+                        ->where($where0)
+                        ->set([$key => null])
+                        ->build();
+
+                    if ($this->transactionManager !== null) {
+                        $selectTarget = SelectBuilder::create()
+                            ->from($entityType)
+                            ->select([self::ATTR_ID, $key])
+                            ->where([self::ATTR_ID => $entity->getId()])
+                            ->forUpdate()
+                            ->build();
+
+                        $startLevel = $this->transactionManager->getLevel();
+                        $this->transactionManager->start();
+
+                        try {
+                            $targetSth = $this->queryExecutor->execute($selectTarget);
+                            $targetRow = $targetSth->fetch(PDO::FETCH_ASSOC);
+
+                            if (!is_array($targetRow)) {
+                                $this->transactionManager->rollback();
+
+                                return false;
+                            }
+
+                            $currentKey = $targetRow[$key] ?? null;
+
+                            if (
+                                (is_string($currentKey) || is_int($currentKey)) &&
+                                (string) $currentKey === $relEntity->getId()
+                            ) {
+                                $this->queryExecutor->execute($query0);
+                                $this->transactionManager->commit();
+
+                                $entity->set($key, $relEntity->getId());
+                                $entity->setFetched($key, $relEntity->getId());
+
+                                return true;
+                            }
+
+                            $this->queryExecutor->execute($query0);
+                            $sth = $this->queryExecutor->execute($query);
+
+                            if ($sth->rowCount() === 0) {
+                                $this->transactionManager->rollback();
+
+                                return false;
+                            }
+
+                            $this->transactionManager->commit();
+
+                            $entity->set($key, $relEntity->getId());
+                            $entity->setFetched($key, $relEntity->getId());
+
+                            return true;
+                        } catch (Throwable $e) {
+                            while ($this->transactionManager->getLevel() > $startLevel) {
+                                try {
+                                    $this->transactionManager->rollback();
+                                } catch (Throwable) {
+                                    break;
+                                }
+                            }
+
+                            throw $e;
+                        }
+                    }
+
+                    $this->queryExecutor->execute($query0);
+                }
 
                 $this->queryExecutor->execute($query);
 
