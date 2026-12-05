@@ -390,7 +390,7 @@ else {
                 $env:PATH = "$(Split-Path -Parent $toolchain.PhpBin);$env:PATH"
             }
             $cVer = if ($toolchain.ComposerBin -match '(?i)\.phar$') {
-                @(& $toolchain.PhpBin $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)
+                @(& $toolchain.PhpBin '-d' 'opcache.enable_cli=0' '-d' 'opcache.restrict_api=' '-d' 'session.auto_start=0' '-d' 'session.save_handler=files' $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)
             }
             else {
                 @(& $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)

@@ -551,9 +551,17 @@ function Invoke-QaComposer {
     $prevCache = $env:COMPOSER_CACHE_DIR
     $prevHome = $env:COMPOSER_HOME
     $prevPath = $env:PATH
+    $prevTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+    $prevTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+    $prevTmpDir = [Environment]::GetEnvironmentVariable('TMPDIR', 'Process')
     $prevNativePref = $PSNativeCommandUseErrorActionPreference
+    $compTmpDir = Join-Path $defaults.RunsRoot ("composer-tmp-p$PID-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 
     try {
+        New-Item -ItemType Directory -Path $compTmpDir -Force | Out-Null
+        $env:TEMP = $compTmpDir
+        $env:TMP = $compTmpDir
+        $env:TMPDIR = $compTmpDir
         $env:COMPOSER_CACHE_DIR = $defaults.ComposerCacheDir
         $env:COMPOSER_HOME = $defaults.ComposerHomeDir
         if ($Toolchain.PhpBin) {
@@ -568,7 +576,16 @@ function Invoke-QaComposer {
                 if (-not $Toolchain.PhpBin) {
                     throw 'PHP executable is required to run composer.phar.'
                 }
-                & $Toolchain.PhpBin '-d' 'memory_limit=1024M' '-d' 'opcache.enable_cli=0' '-d' 'opcache.restrict_api=' $Toolchain.ComposerBin @Arguments
+                & $Toolchain.PhpBin `
+                    '-d' 'memory_limit=1024M' `
+                    '-d' 'opcache.enable_cli=0' `
+                    '-d' 'opcache.restrict_api=' `
+                    '-d' 'date.timezone=UTC' `
+                    '-d' 'session.auto_start=0' `
+                    '-d' "sys_temp_dir=$compTmpDir" `
+                    '-d' 'session.save_handler=files' `
+                    '-d' "session.save_path=$compTmpDir" `
+                    $Toolchain.ComposerBin @Arguments
             }
             else {
                 & $Toolchain.ComposerBin @Arguments
@@ -587,7 +604,13 @@ function Invoke-QaComposer {
         $env:COMPOSER_CACHE_DIR = $prevCache
         $env:COMPOSER_HOME = $prevHome
         $env:PATH = $prevPath
+        if ($null -eq $prevTemp) { Remove-Item Env:TEMP -ErrorAction SilentlyContinue } else { $env:TEMP = $prevTemp }
+        if ($null -eq $prevTmp) { Remove-Item Env:TMP -ErrorAction SilentlyContinue } else { $env:TMP = $prevTmp }
+        if ($null -eq $prevTmpDir) { Remove-Item Env:TMPDIR -ErrorAction SilentlyContinue } else { $env:TMPDIR = $prevTmpDir }
         $PSNativeCommandUseErrorActionPreference = $prevNativePref
+        if (Test-Path -LiteralPath $compTmpDir) {
+            try { Remove-QaDirectorySafe -Path $compTmpDir } catch { }
+        }
     }
 }
 

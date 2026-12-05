@@ -1883,19 +1883,7 @@ return true;
 PHP;
                 $this->assertNotFalse(file_put_contents($routerFile, $routerScript));
 
-                $loopbackTmpDir = dirname($routerFile);
-                $loopbackServer = new Process([
-                    PHP_BINARY,
-                    '-d', 'opcache.enable=0',
-                    '-d', 'opcache.restrict_api=',
-                    '-d', 'date.timezone=UTC',
-                    '-d', 'session.auto_start=0',
-                    '-d', 'sys_temp_dir=' . $loopbackTmpDir,
-                    '-d', 'session.save_handler=files',
-                    '-d', 'session.save_path=' . $loopbackTmpDir,
-                    '-S', "127.0.0.1:{$port}",
-                    $routerFile,
-                ]);
+                $loopbackServer = new Process(self::buildLoopbackServerCommand($port, $routerFile));
                 $loopbackServer->setTimeout(null);
                 $loopbackServer->start();
 
@@ -3073,6 +3061,29 @@ PHP;
         $this->assertIsString($decoded);
 
         return $decoded;
+    }
+
+    /**
+     * Build the hardened loopback `php -S` command for real `HttpClient::send()` integration tests.
+     *
+     * @return list<string>
+     */
+    public static function buildLoopbackServerCommand(int $port, string $routerFile): array
+    {
+        $loopbackTmpDir = dirname($routerFile);
+
+        return [
+            PHP_BINARY,
+            '-d', 'opcache.enable=0',
+            '-d', 'opcache.restrict_api=',
+            '-d', 'date.timezone=UTC',
+            '-d', 'session.auto_start=0',
+            '-d', 'sys_temp_dir=' . $loopbackTmpDir,
+            '-d', 'session.save_handler=files',
+            '-d', 'session.save_path=' . $loopbackTmpDir,
+            '-S', "127.0.0.1:{$port}",
+            $routerFile,
+        ];
     }
 
     /**

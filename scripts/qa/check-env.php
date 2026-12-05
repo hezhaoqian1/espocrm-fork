@@ -625,7 +625,7 @@ if (isset($options['tools-root']) && is_string($options['tools-root']) && trim($
     $toolsRoot = rtrim(trim($options['tools-root']), "\\/");
 } elseif (getenv('ESPO_QA_TOOLS_ROOT') !== false && trim((string) getenv('ESPO_QA_TOOLS_ROOT')) !== '') {
     $toolsRoot = rtrim(trim((string) getenv('ESPO_QA_TOOLS_ROOT')), "\\/");
-} elseif (is_dir('D:\\learn-data')) {
+} elseif (@is_dir('D:\\learn-data')) {
     $toolsRoot = 'D:\\learn-data\\tools';
 } else {
     $toolsRoot = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . 'tools';
@@ -831,6 +831,27 @@ if (!extension_loaded('gd') || !function_exists('imagetypes')) {
         $missingCapabilities[] = "gd({$missingGdFmtStr})";
         $capabilityRemediations[] = "Ensure PHP GD extension is built with {$missingGdFmtStr} image format support in {$iniLabel} (required by EntryPoints\\Image)";
     }
+    $requiredGdCodecFuncs = [
+        'imagecreatefrompng',
+        'imagecreatefromjpeg',
+        'imagecreatefromgif',
+        'imagecreatefromwebp',
+        'imagejpeg',
+        'imagegif',
+        'imagewebp',
+    ];
+    $missingGdCodecFuncs = [];
+    foreach ($requiredGdCodecFuncs as $gdCodecFunc) {
+        /** @phpstan-ignore function.alreadyNarrowedType */
+        if (!function_exists($gdCodecFunc)) {
+            $missingGdCodecFuncs[] = $gdCodecFunc;
+        }
+    }
+    if (count($missingGdCodecFuncs) > 0) {
+        $missingGdCodecStr = implode('/', $missingGdCodecFuncs);
+        $missingCapabilities[] = "gd({$missingGdCodecStr})";
+        $capabilityRemediations[] = "Ensure {$missingGdCodecStr} are not in disable_functions in {$iniLabel} (required by EntryPoints\\Image & image regression tests)";
+    }
 }
 $disabledClassesRaw = ini_get('disable_classes');
 $disabledClasses = [];
@@ -855,15 +876,29 @@ if (!class_exists('Dom\\HTMLDocument', false) || in_array('dom\\htmldocument', $
     $missingCapabilities[] = 'dom(Dom\\HTMLDocument::createFromString)';
     $capabilityRemediations[] = "Ensure PHP 8.4+ ext-dom with Lexbor HTML5 \\Dom\\HTMLDocument::createFromString() (not in disable_classes) is available in {$iniLabel} (required by InlineAttachmentUtil HTML5 parser)";
 }
+if (!extension_loaded('pdo') || !class_exists('PDO', false) || in_array('pdo', $disabledClasses, true)) {
+    $missingCapabilities[] = 'pdo(PDO)';
+    $capabilityRemediations[] = "Ensure ext-pdo provides \\PDO and PDO is not in disable_classes in {$iniLabel} (required by install-app.php, ORM, and all database tests)";
+}
+if (!extension_loaded('dom') || !class_exists('DOMDocument', false) || in_array('domdocument', $disabledClasses, true)) {
+    $missingCapabilities[] = 'dom(DOMDocument)';
+    $capabilityRemediations[] = "Ensure ext-dom provides \\DOMDocument and DOMDocument is not in disable_classes in {$iniLabel} (required by PHPUnit JUnit, Dompdf, and HTML/XML processing)";
+}
+if (!extension_loaded('simplexml') || !class_exists('SimpleXMLElement', false) || in_array('simplexmlelement', $disabledClasses, true)) {
+    $missingCapabilities[] = 'simplexml(SimpleXMLElement)';
+    $capabilityRemediations[] = "Ensure ext-simplexml provides \\SimpleXMLElement and SimpleXMLElement is not in disable_classes in {$iniLabel} (required by PhpSpreadsheet & XML parsing)";
+}
 $requiredCurlFuncs = [
     'curl_init',
     'curl_setopt',
+    'curl_setopt_array',
     'curl_exec',
     'curl_errno',
     'curl_error',
     'curl_getinfo',
     'curl_reset',
     'curl_close',
+    'curl_version',
 ];
 $missingCurlFuncs = [];
 if (!extension_loaded('curl')) {
@@ -880,6 +915,28 @@ if (count($missingCurlFuncs) > 0) {
     $missingCurlList = implode('/', $missingCurlFuncs);
     $missingCapabilities[] = "curl({$missingCurlList})";
     $capabilityRemediations[] = "Ensure ext-curl is enabled and {$missingCurlList} are not in disable_functions in {$iniLabel} (required by ApiClient.php and HTTP integration tests)";
+}
+/** @phpstan-ignore function.alreadyNarrowedType */
+if (!function_exists('dns_get_record')) {
+    $missingCapabilities[] = 'dns(dns_get_record)';
+    $capabilityRemediations[] = "Ensure dns_get_record is not in disable_functions in {$iniLabel} (required by Core\\Utils\\Security\\HostCheck SSRF guard & UploadUrlService tests)";
+}
+$requiredOpenSslFuncs = ['openssl_encrypt', 'openssl_decrypt', 'openssl_random_pseudo_bytes'];
+$missingOpenSslFuncs = [];
+if (!extension_loaded('openssl')) {
+    $missingOpenSslFuncs = $requiredOpenSslFuncs;
+} else {
+    foreach ($requiredOpenSslFuncs as $osslFunc) {
+        /** @phpstan-ignore function.alreadyNarrowedType */
+        if (!function_exists($osslFunc)) {
+            $missingOpenSslFuncs[] = $osslFunc;
+        }
+    }
+}
+if (count($missingOpenSslFuncs) > 0) {
+    $missingOsslList = implode('/', $missingOpenSslFuncs);
+    $missingCapabilities[] = "openssl({$missingOsslList})";
+    $capabilityRemediations[] = "Ensure ext-openssl is enabled and {$missingOsslList} are not in disable_functions in {$iniLabel} (required by Core\\Utils\\Crypt for EmailAccount/InboundEmail/ExternalAccount encryption)";
 }
 $requiredSessionFuncs = ['session_start', 'session_status', 'session_unset', 'session_cache_limiter', 'session_cache_expire'];
 $missingSessionFuncs = [];
@@ -1230,7 +1287,7 @@ $checks[] = [
 
 // 7b. php.ini / TLS CA Bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE / default cert locations)
 $validatePemCaBundleFile = static function (string $path): ?string {
-    if (!is_file($path) || !is_readable($path)) {
+    if (!@is_file($path) || !@is_readable($path)) {
         return 'not found or unreadable';
     }
 
@@ -1261,7 +1318,7 @@ $validatePemCaBundleFile = static function (string $path): ?string {
 };
 
 $validatePemCaBundleDir = static function (string $dir) use ($validatePemCaBundleFile): ?string {
-    if (!is_dir($dir) || !is_readable($dir)) {
+    if (!@is_dir($dir) || !@is_readable($dir)) {
         return 'directory not found or unreadable';
     }
 
@@ -1284,7 +1341,7 @@ $validatePemCaBundleDir = static function (string $dir) use ($validatePemCaBundl
             continue;
         }
         $fullPath = $dir . DIRECTORY_SEPARATOR . $entry;
-        if (!is_file($fullPath) || $validatePemCaBundleFile($fullPath) !== null) {
+        if (!@is_file($fullPath) || $validatePemCaBundleFile($fullPath) !== null) {
             continue;
         }
         if ($hasOpenSslParse) {
@@ -1444,10 +1501,10 @@ $probePhpTempDir = static function (string $dir, string $label): ?string {
     if ($trimmed === '') {
         return "{$label} resolved to empty path";
     }
-    if (!is_dir($trimmed)) {
+    if (!@is_dir($trimmed)) {
         return "{$label}='{$trimmed}' directory does not exist (PHP does not auto-create it)";
     }
-    if (!is_writable($trimmed)) {
+    if (!@is_writable($trimmed)) {
         return "{$label}='{$trimmed}' directory is not writable";
     }
     $resolvedDir = realpath($trimmed);
@@ -1474,7 +1531,7 @@ $probePhpTempDir = static function (string $dir, string $label): ?string {
             return "{$label}='{$trimmed}' failed to write temp probe file";
         }
     } finally {
-        if (is_file($probeFile)) {
+        if (@is_file($probeFile)) {
             @unlink($probeFile);
         }
     }
@@ -1633,6 +1690,46 @@ $checks[] = [
     'remediation' => $sessionRuntimeOk
         ? ''
         : "Set session.save_handler to an installed handler (default: files) and ensure session.save_path in {$iniLabel} points to an existing writable directory (if using N;path depth > 0, pre-create hashed subdirectories or drop the N; prefix).",
+];
+
+// 7e. PHP open_basedir & auto_prepend_file / auto_append_file checks
+$openBasedirRaw = ini_get('open_basedir');
+$openBasedirVal = is_string($openBasedirRaw) ? trim($openBasedirRaw) : '';
+$openBasedirStatus = 'PASS';
+$openBasedirDisplay = 'none (unrestricted)';
+$openBasedirRem = '';
+if ($openBasedirVal !== '') {
+    $repoAccessible = @is_dir(dirname(__DIR__, 2));
+    $sysTmpAccessible = @is_dir(sys_get_temp_dir());
+    $openBasedirStatus = ($repoAccessible && $sysTmpAccessible) ? 'WARN' : 'FAIL';
+    $openBasedirDisplay = $openBasedirVal . ($openBasedirStatus === 'FAIL' ? ' (blocks repo or temp dir)' : ' (active)');
+    $openBasedirRem = "Clear open_basedir in {$iniLabel} (or include the repo root, D:/learn-data/.tmp, tools root, and TLS CA bundle paths) so PHPUnit, Composer, and CA bundle probes are not blocked.";
+}
+$checks[] = [
+    'name' => 'PHP open_basedir',
+    'category' => 'php-ini',
+    'status' => $openBasedirStatus,
+    'value' => $openBasedirDisplay,
+    'required' => 'Empty / unrestricted (non-empty warns if repo+tmp accessible, fails if repo or temp dir blocked)',
+    'remediation' => $openBasedirRem,
+];
+
+$autoPrependRaw = ini_get('auto_prepend_file');
+$autoAppendRaw = ini_get('auto_append_file');
+$autoPrependVal = is_string($autoPrependRaw) ? trim($autoPrependRaw) : '';
+$autoAppendVal = is_string($autoAppendRaw) ? trim($autoAppendRaw) : '';
+$autoPrependOk = ($autoPrependVal === '' && $autoAppendVal === '');
+$checks[] = [
+    'name' => 'PHP Auto Prepend/Append',
+    'category' => 'php-ini',
+    'status' => $autoPrependOk ? 'PASS' : 'FAIL',
+    'value' => $autoPrependOk
+        ? 'none'
+        : sprintf('auto_prepend_file=%s; auto_append_file=%s', $autoPrependVal !== '' ? $autoPrependVal : '(empty)', $autoAppendVal !== '' ? $autoAppendVal : '(empty)'),
+    'required' => 'auto_prepend_file and auto_append_file must both be empty in host php.ini',
+    'remediation' => $autoPrependOk
+        ? ''
+        : "Clear auto_prepend_file and auto_append_file in {$iniLabel} so host hooks do not inject code or collide with QA repro-bootstrap.php.",
 ];
 
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check

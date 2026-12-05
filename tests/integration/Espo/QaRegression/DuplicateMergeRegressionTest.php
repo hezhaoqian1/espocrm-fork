@@ -1631,20 +1631,64 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             );
         }
 
-        // Merging INTO a soft-deleted target ID must also throw NotFound (404) and leave active source intact.
-        $deletedTargetEx = null;
+        // Merging INTO a soft-deleted or nonexistent target ID must throw NotFound (404) and leave active source intact.
+        foreach ([$deletedSource->getId(), 'nonexistent-merge-target-999'] as $badTargetId) {
+            $badTargetEx = null;
+            try {
+                $merger->process(
+                    new ActionParams(Contact::ENTITY_TYPE, $badTargetId),
+                    [$tcId],
+                    (object) ['lastName' => 'ShouldNotMergeIntoBadTarget'],
+                );
+            } catch (NotFound $e) {
+                $badTargetEx = $e;
+            }
+            $this->assertInstanceOf(NotFound::class, $badTargetEx, "Merging into bad target '$badTargetId' must throw NotFound.");
+            $this->assertSame(404, $badTargetEx->getCode());
+            $this->assertSame(0, $this->fetchDeletedFlag('contact', $tcId), 'Active source Contact must remain non-deleted when target is soft-deleted or nonexistent.');
+        }
+
+        // Empty sourceIdList boundary: hardened rejects with BadRequest(400); 10.1.4 updates without deleting target.
+        $emptyTarget = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'MergeEmptySrcTarget']);
+        $emptyTargetId = $emptyTarget->getId();
+        $emptySrcEx = null;
         try {
             $merger->process(
-                new ActionParams(Contact::ENTITY_TYPE, $deletedSource->getId()),
-                [$tcId],
-                (object) ['lastName' => 'ShouldNotMergeIntoDeletedTarget'],
+                new ActionParams(Contact::ENTITY_TYPE, $emptyTargetId),
+                [],
+                (object) ['lastName' => 'MergeEmptySrcTarget'],
             );
-        } catch (NotFound $e) {
-            $deletedTargetEx = $e;
+        } catch (BadRequest $e) {
+            $emptySrcEx = $e;
         }
-        $this->assertInstanceOf(NotFound::class, $deletedTargetEx, 'Merging into a soft-deleted target must throw NotFound.');
-        $this->assertSame(404, $deletedTargetEx->getCode());
-        $this->assertSame(0, $this->fetchDeletedFlag('contact', $tcId), 'Active source Contact must remain non-deleted when target is soft-deleted.');
+        if ($emptySrcEx !== null) {
+            $this->assertSame(400, $emptySrcEx->getCode());
+            $this->assertSame("Empty 'sourceIdList'.", $emptySrcEx->getMessage());
+        }
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $emptyTargetId), 'Empty sourceIdList merge must never delete target Contact.');
+
+        // Self-merge boundary (targetId in sourceIdList): must reject (BadRequest 400 on hardened, NotFound 404 on 10.1.4) and never touch unrelated $tcId.
+        $selfTarget = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'MergeSelfTarget']);
+        $selfTargetId = $selfTarget->getId();
+        $selfMergeEx = null;
+        try {
+            $merger->process(
+                new ActionParams(Contact::ENTITY_TYPE, $selfTargetId),
+                [$selfTargetId],
+                (object) ['lastName' => 'ShouldNotSelfMerge'],
+            );
+        } catch (BadRequest|NotFound $e) {
+            $selfMergeEx = $e;
+        }
+        $this->assertNotNull($selfMergeEx, 'Self-merge (sourceId === targetId) must never succeed silently.');
+        if ($selfMergeEx instanceof BadRequest) {
+            $this->assertSame(400, $selfMergeEx->getCode());
+            $this->assertSame('Cannot merge a record into itself.', $selfMergeEx->getMessage());
+            $this->assertSame(0, $this->fetchDeletedFlag('contact', $selfTargetId), 'Rejected self-merge must leave target Contact active.');
+        } else {
+            $this->assertSame(404, $selfMergeEx->getCode());
+        }
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $tcId), 'Self-merge test must leave unrelated Contact active.');
     }
 
     private function fetchDeletedFlag(string $table, string $id): int

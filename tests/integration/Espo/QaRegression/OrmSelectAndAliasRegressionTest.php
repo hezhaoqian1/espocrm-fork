@@ -38,6 +38,7 @@ use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\Currency as CurrencyValueObject;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Record\DeleteParams;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
@@ -48,6 +49,7 @@ use Espo\Core\Select\Where\Item as WhereItem;
 use Espo\Core\Select\Where\Item\Type as WhereType;
 use Espo\Core\Select\Where\Params as WhereParams;
 use Espo\Core\Utils\Currency\DatabasePopulator;
+use Espo\Entities\ArrayValue;
 use Espo\Entities\Currency;
 use Espo\Entities\EmailFilter;
 use Espo\Entities\Role;
@@ -63,6 +65,7 @@ use Espo\Modules\Crm\Entities\KnowledgeBaseCategory;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\ORM\Entity;
 use Espo\ORM\Query\Part\Expression;
+use Espo\Repositories\ArrayValue as ArrayValueRepository;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
 use Espo\Services\RecordTree;
@@ -1492,6 +1495,66 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         $this->authenticate();
         $stmtFolderDel->execute([':id' => $rootB->getId()]);
         $this->assertSame(0, (int) $stmtFolderDel->fetchColumn(), 'Denied cross-team delete(rootB) must leave rootB deleted=0 in MariaDB.');
+
+        // 9. MoveService edge cases: TYPE_INTO(null) move-to-root, TYPE_BEFORE(null) Error('No reference.'),
+        //    and KnowledgeBaseCategory cross-parent TYPE_BEFORE cycle + non-admin Forbidden.
+        $leafForRootMove = $em->getRDBRepositoryByClass(DocumentFolder::class)->getById($leafA->getId());
+        $this->assertNotNull($leafForRootMove);
+        $moveService->move($leafForRootMove, new MoveParams(MoveParams::TYPE_INTO, null));
+        $leafAfterRoot = $em->getRDBRepositoryByClass(DocumentFolder::class)->getById($leafA->getId());
+        $this->assertNotNull($leafAfterRoot);
+        $this->assertNull($leafAfterRoot->get('parentId'), 'TYPE_INTO(null) must promote leafA to root (parentId=null).');
+        $stmtProperAnc->execute([':desc' => $leafA->getId()]);
+        $this->assertSame(0, (int) $stmtProperAnc->fetchColumn(), 'TYPE_INTO(null) must remove all proper ancestor closure rows for leafA.');
+
+        $noRefBeforeEx = null;
+        try {
+            $moveService->move($kb3, new MoveParams(MoveParams::TYPE_BEFORE, null));
+        } catch (Error $e) {
+            $noRefBeforeEx = $e;
+        }
+        $this->assertInstanceOf(Error::class, $noRefBeforeEx, 'TYPE_BEFORE with null referenceId must throw Error.');
+        $this->assertSame(500, $noRefBeforeEx->getCode());
+        $this->assertSame('No reference.', $noRefBeforeEx->getMessage());
+
+        /** @var KnowledgeBaseCategory $kbChild */
+        $kbChild = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            Field::NAME => 'QA KB Child 1',
+            'parentId' => $kb1->getId(),
+            'order' => 1,
+        ]);
+        /** @var KnowledgeBaseCategory $kbGrandChild */
+        $kbGrandChild = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [
+            Field::NAME => 'QA KB GrandChild 1',
+            'parentId' => $kbChild->getId(),
+            'order' => 1,
+        ]);
+        $kbBeforeCycleEx = null;
+        try {
+            $kb1Reloaded = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb1->getId());
+            $this->assertNotNull($kb1Reloaded);
+            $moveService->move($kb1Reloaded, new MoveParams(MoveParams::TYPE_BEFORE, $kbGrandChild->getId()));
+        } catch (Forbidden $e) {
+            $kbBeforeCycleEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $kbBeforeCycleEx, 'Cross-parent TYPE_BEFORE moving kb1 beside its descendant kbGrandChild must throw Forbidden cycle.');
+        $this->assertSame(403, $kbBeforeCycleEx->getCode());
+        $this->assertSame('Cannot move. Circle reference.', $kbBeforeCycleEx->getMessage());
+
+        $this->authenticate('qa-tree-team-a');
+        /** @var MoveService $nonAdminKbMoveService */
+        $nonAdminKbMoveService = $this->getInjectableFactory()->create(MoveService::class);
+        $kbNonAdminBeforeEx = null;
+        try {
+            $kb2Reloaded = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb2->getId());
+            $this->assertNotNull($kb2Reloaded);
+            $nonAdminKbMoveService->move($kb2Reloaded, new MoveParams(MoveParams::TYPE_BEFORE, $kbChild->getId()));
+        } catch (Forbidden $e) {
+            $kbNonAdminBeforeEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $kbNonAdminBeforeEx, 'Non-admin without KnowledgeBaseCategory edit access must be denied cross-parent TYPE_BEFORE.');
+        $this->assertSame(403, $kbNonAdminBeforeEx->getCode());
+        $this->authenticate();
     }
 
     /**
@@ -1622,6 +1685,21 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         $this->assertTrue(mb_check_encoding($utf8Rows[0], 'UTF-8'), 'Truncated UTF-8 array_value must remain valid UTF-8.');
         $this->assertSame(str_repeat('中', 100), $utf8Rows[0], 'Truncated UTF-8 array_value must preserve exact leading 100 CJK characters.');
 
+        // Soft-deleting owning entity excludes it from ARRAY_ANY_OF while preserving array_value for restore;
+        // explicit ArrayValueRepository::deleteEntityAttribute() physically removes all array_value rows.
+        $fUtf8Id = $fUtf8->getId();
+        $em->removeEntity($fUtf8);
+        $this->assertNotContains(
+            $fUtf8Id,
+            $runFilter(['type' => WhereType::ARRAY_ANY_OF, 'attribute' => 'bodyContains', 'value' => [str_repeat('中', 100)]]),
+            'Soft-deleted EmailFilter must be excluded from ARRAY_ANY_OF results.'
+        );
+        $this->assertCount(1, $fetchArrayValues($pdo, $fUtf8Id), 'Soft-delete preserves array_value row until explicit purge/cleanup.');
+        /** @var ArrayValueRepository $arrayValueRepo */
+        $arrayValueRepo = $em->getRDBRepository(ArrayValue::ENTITY_TYPE);
+        $arrayValueRepo->deleteEntityAttribute($fUtf8, 'bodyContains');
+        $this->assertSame([], $fetchArrayValues($pdo, $fUtf8Id), 'deleteEntityAttribute() must physically purge all array_value rows for deleted entity.');
+
         // Clearing populated array field to [] must remove all active array_value rows.
         $f1->set('bodyContains', []);
         $em->saveEntity($f1);
@@ -1674,8 +1752,10 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         $this->assertNotNull($avNoReadUser);
         $deniedArrayFilters = [
             ['type' => WhereType::ARRAY_ANY_OF, 'attribute' => 'positionList', 'value' => ['QaArrPosLead']],
+            ['type' => WhereType::ARRAY_ALL_OF, 'attribute' => 'positionList', 'value' => ['QaArrPosLead']],
             ['type' => WhereType::ARRAY_NONE_OF, 'attribute' => 'positionList', 'value' => ['QaArrPosLead']],
             ['type' => WhereType::ARRAY_IS_EMPTY, 'attribute' => 'positionList'],
+            ['type' => WhereType::ARRAY_IS_NOT_EMPTY, 'attribute' => 'positionList'],
         ];
         foreach ($deniedArrayFilters as $deniedFilter) {
             $aclWhereEx = null;
@@ -1896,15 +1976,17 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 'status-hidden user must receive both matching Case IDs with Case.status redacted.'
             );
 
-            // 5. Boundary cases: all-scopes-denied user, non-matching query, and offset/maxSize pagination.
+            // 5. Boundary cases: all-scopes-denied user, non-matching query, and offset/maxSize pagination + Collection::getTotal() lookahead contract.
             $this->authenticate('qa-gs-no-access');
             /** @var GlobalSearchService $noAccessGs */
             $noAccessGs = $this->getInjectableFactory()->create(GlobalSearchService::class);
+            $noAccessRes = $noAccessGs->find($token, 0, 20);
             $this->assertCount(
                 0,
-                $noAccessGs->find($token, 0, 20)->getCollection(),
+                $noAccessRes->getCollection(),
                 'User with read=no across all GlobalSearch scopes must receive 0 rows without error.'
             );
+            $this->assertSame(0, $noAccessRes->getTotal(), 'All-scopes-denied GlobalSearch must report total=0.');
 
             $this->authenticate();
             /** @var GlobalSearchService $adminPageGs */
@@ -1914,14 +1996,22 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 $adminPageGs->find('QaGsNoSuchToken999999', 0, 20)->getCollection(),
                 'Non-matching GlobalSearch query must return 0 rows.'
             );
-            $page1 = $adminPageGs->find($token, 0, 2)->getCollection();
-            $page2 = $adminPageGs->find($token, 2, 2)->getCollection();
-            $page3 = $adminPageGs->find($token, 4, 2)->getCollection();
-            $page4 = $adminPageGs->find($token, 6, 2)->getCollection();
+            $res1 = $adminPageGs->find($token, 0, 2);
+            $res2 = $adminPageGs->find($token, 2, 2);
+            $res3 = $adminPageGs->find($token, 4, 2);
+            $res4 = $adminPageGs->find($token, 6, 2);
+            $page1 = $res1->getCollection();
+            $page2 = $res2->getCollection();
+            $page3 = $res3->getCollection();
+            $page4 = $res4->getCollection();
             $this->assertCount(2, $page1);
             $this->assertCount(2, $page2);
             $this->assertCount(2, $page3);
             $this->assertCount(0, $page4, 'Out-of-range GlobalSearch offset=6 must return 0 rows.');
+            $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $res1->getTotal(), 'Page 1 of 6 rows must report TOTAL_HAS_MORE (-1).');
+            $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $res2->getTotal(), 'Page 2 of 6 rows must report TOTAL_HAS_MORE (-1).');
+            $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $res3->getTotal(), 'Final page 3 of 6 rows must report TOTAL_HAS_NO_MORE (-2).');
+            $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $res4->getTotal(), 'Empty out-of-range page 4 must report TOTAL_HAS_NO_MORE (-2).');
             $p1Ids = [];
             foreach ($page1 as $e) {
                 $p1Ids[] = $e->getId();
