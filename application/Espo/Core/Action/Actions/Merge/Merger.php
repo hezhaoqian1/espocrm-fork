@@ -59,6 +59,7 @@ use Espo\ORM\Entity;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Type\RelationType;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 use Espo\Repositories\PhoneNumber as PhoneNumberRepository;
@@ -204,7 +205,7 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         // Pre-flight all note, link, foreign-entity, lock, merged-assignment, and email/phone ACL checks before any DB mutation.
         $authorizedNoteIdList = $this->collectAuthorizedNoteIds($sourceEntityList, $entity);
 
-        [$plannedRelations, $mergedAssignmentLinkIds] = $this->prepareLinkMergePlan($entity, $sourceEntityList);
+        [$plannedRelations, $mergedAssignmentLinkIds, $preservedSharedLinks] = $this->prepareLinkMergePlan($entity, $sourceEntityList);
 
         $this->assertMergedAssignmentAllowed($service, $entity, $stagedEntity, $mergedAssignmentLinkIds);
 
@@ -265,7 +266,11 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             $service->delete($sourceEntity->getId(), DeleteParams::create());
         }
 
-        $this->mergePlannedLinkMultipleIntoUpdateData($entityType, $plannedRelations, $clonedData);
+        $this->mergePlannedLinkMultipleIntoUpdateData(
+            $entityType,
+            array_merge($plannedRelations, $preservedSharedLinks),
+            $clonedData
+        );
 
         if ($hasPhoneNumber) {
             $this->preparePhoneNumberData($phoneNumberToRelateList, $clonedData);
@@ -297,6 +302,8 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
         /** @var array<string, array<string, true>> $seenByLink */
         $seenByLink = [];
+        /** @var array<string, true> $clonedColsAttrs */
+        $clonedColsAttrs = [];
 
         foreach ($plannedRelations as [$link, $relatedEntity, $map]) {
             $fieldDefs = $entityDefs->tryGetField($link);
@@ -341,6 +348,11 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
                     is_object($clonedData->$colsAttr) &&
                     !property_exists($clonedData->$colsAttr, $relId)
                 ) {
+                    if (!isset($clonedColsAttrs[$colsAttr])) {
+                        $clonedData->$colsAttr = clone $clonedData->$colsAttr;
+                        $clonedColsAttrs[$colsAttr] = true;
+                    }
+
                     $clonedData->$colsAttr->$relId = (object) $map;
                 }
             }
@@ -397,9 +409,29 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         $lockIds = array_values(array_unique(array_merge([$targetId], $sourceIdList)));
         sort($lockIds, SORT_STRING);
 
-        $lockedCollection = $this->entityManager
+        $ownAttrs = $this->getOwnStorableAttributeList($entityType);
+        $selfChildClauses = $this->collectSelfRefHasManyLockClauses($entityType, $sourceIdList);
+
+        if ($selfChildClauses !== []) {
+            $orClauses = array_merge([[Attribute::ID => $lockIds]], $selfChildClauses);
+            $this->entityManager
+                ->getRDBRepository($entityType)
+                ->where(['OR' => $orClauses])
+                ->select([Attribute::ID])
+                ->order(Attribute::ID)
+                ->forUpdate()
+                ->find();
+        }
+
+        $hydrateBuilder = $this->entityManager
             ->getRDBRepository($entityType)
-            ->where([Attribute::ID => $lockIds])
+            ->where([Attribute::ID => $lockIds]);
+
+        if ($ownAttrs !== []) {
+            $hydrateBuilder->select($ownAttrs);
+        }
+
+        $lockedCollection = $hydrateBuilder
             ->order(Attribute::ID)
             ->forUpdate()
             ->find();
@@ -429,11 +461,57 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         }
 
         // Case-insensitive DB collation fallback (row is already locked by lockRecords()).
-        return $this->entityManager
+        $builder = $this->entityManager
             ->getRDBRepository($entityType)
-            ->where([Attribute::ID => $lookupId])
+            ->where([Attribute::ID => $lookupId]);
+
+        $ownAttrs = $this->getOwnStorableAttributeList($entityType);
+
+        if ($ownAttrs !== []) {
+            $builder->select($ownAttrs);
+        }
+
+        return $builder
             ->forUpdate()
             ->findOne();
+    }
+
+    /**
+     * Return own-table storable non-FOREIGN attributes so FOR UPDATE queries perform InnoDB current reads
+     * without emitting foreign-table LEFT JOINs (preventing MariaDB FOR UPDATE lock amplification).
+     *
+     * @return string[]
+     */
+    private function getOwnStorableAttributeList(string $entityType): array
+    {
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($entityType);
+
+        if ($entityDefs === null) {
+            return [];
+        }
+
+        $attrs = [];
+
+        foreach ($entityDefs->getAttributeNameList() as $attrName) {
+            $attrDefs = $entityDefs->tryGetAttribute($attrName);
+
+            if (
+                $attrDefs === null ||
+                $attrDefs->isNotStorable() ||
+                $attrDefs->getType() === AttributeType::FOREIGN ||
+                $attrDefs->getParam('select') !== null
+            ) {
+                continue;
+            }
+
+            $attrs[] = $attrName;
+        }
+
+        if ($attrs !== [] && !in_array(Attribute::ID, $attrs, true)) {
+            array_unshift($attrs, Attribute::ID);
+        }
+
+        return $attrs;
     }
 
     /**
@@ -639,8 +717,66 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
     }
 
     /**
+     * Collect self-referencing HAS_MANY / HAS_CHILDREN lock predicates (key === id) so lockRecords()
+     * locks target, sources, and self-referencing children together in ONE ORDER BY id FOR UPDATE query.
+     *
+     * @param string[] $sourceIdList
+     * @return list<array<string|int, mixed>>
+     */
+    private function collectSelfRefHasManyLockClauses(string $entityType, array $sourceIdList): array
+    {
+        $sortedSources = array_values(array_unique($sourceIdList));
+        sort($sortedSources, SORT_STRING);
+
+        if ($sortedSources === []) {
+            return [];
+        }
+
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $clauses = [];
+
+        foreach ($this->getMergeLinkList($entityType) as $link) {
+            $relationDefs = $entityDefs->tryGetRelation($link);
+
+            if (!$relationDefs || !$relationDefs->hasForeignEntityType()) {
+                continue;
+            }
+
+            $type = $relationDefs->getType();
+
+            if (
+                ($type !== RelationType::HAS_MANY && $type !== RelationType::HAS_CHILDREN) ||
+                $relationDefs->getForeignEntityType() !== $entityType
+            ) {
+                continue;
+            }
+
+            $localKey = $relationDefs->hasKey() ? $relationDefs->getKey() : Attribute::ID;
+
+            if ($localKey !== Attribute::ID) {
+                continue;
+            }
+
+            $where = $this->buildHasManyBaseWhere($entityType, $relationDefs, $sortedSources);
+            $conditions = $relationDefs->getParam('conditions');
+
+            if (is_array($conditions) && $conditions !== []) {
+                $clauses[] = ['AND' => [$where, $conditions]];
+            } else {
+                $clauses[] = $where;
+            }
+        }
+
+        return $clauses;
+    }
+
+    /**
      * @param Entity[] $sourceEntityList
-     * @return array{0: list<array{0: string, 1: Entity, 2: ?array<string, mixed>}>, 1: array<string, list<string>>}
+     * @return array{
+     *     0: list<array{0: string, 1: Entity, 2: ?array<string, mixed>}>,
+     *     1: array<string, list<string>>,
+     *     2: list<array{0: string, 1: Entity, 2: ?array<string, mixed>}>,
+     * }
      * @throws Conflict
      * @throws Forbidden
      */
@@ -650,7 +786,12 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
         $mergeLinkList = $this->getMergeLinkList($entityType);
 
+        // Batch-lock all candidate HAS_MANY / HAS_CHILDREN rows once per foreign table in deterministic
+        // alphabetical table + ORDER BY id order (selecting only [id] to avoid MariaDB LEFT JOIN lock amplification).
+        $this->preLockHasManyForeignRows($entityType, $sourceEntityList, $mergeLinkList);
+
         $planned = [];
+        $preservedSharedLinks = [];
         $plannedManyManyKeys = [];
         $mergedAssignmentLinkIds = [];
         $mergedEntityIdSet = ["\0" . $targetEntity->getId() => true];
@@ -691,6 +832,7 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
 
                         if ($this->entityManager->getRelation($targetEntity, $link)->isRelated($relatedEntity)) {
                             $plannedManyManyKeys[$mmKey] = true;
+                            $preservedSharedLinks[] = [$link, $relatedEntity, null];
 
                             continue;
                         }
@@ -736,13 +878,162 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             }
         }
 
-        return [$planned, $mergedAssignmentLinkIds];
+        return [$planned, $mergedAssignmentLinkIds, $preservedSharedLinks];
     }
 
     /**
-     * Lock HAS_MANY / HAS_CHILDREN candidate foreign rows in deterministic ORDER BY id FOR UPDATE order
-     * inside the merge transaction before checking isLocked / foreign edit ACL, preventing TOCTOU reparent
-     * hijacks or lock/ACL bypasses. Matches ORM\Mapper\Helper::getRelationKeys() and BaseMapper::selectRelated().
+     * @param mixed $localValue
+     * @return array<string, mixed>
+     */
+    private function buildHasManyBaseWhere(
+        string $entityType,
+        RelationDefs $relationDefs,
+        mixed $localValue,
+    ): array {
+        if ($relationDefs->getType() === RelationType::HAS_MANY) {
+            $foreignKey = $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : null;
+
+            if (!$foreignKey && $relationDefs->hasForeignRelationName()) {
+                $foreignKey = $relationDefs->getForeignRelationName() . 'Id';
+            }
+
+            if (!$foreignKey) {
+                $foreignKey = lcfirst($entityType) . 'Id';
+            }
+
+            return [$foreignKey => $localValue];
+        }
+
+        $foreignKey = $relationDefs->hasForeignKey()
+            ? $relationDefs->getForeignKey()
+            : 'parentId';
+        $rawForeignType = $relationDefs->getParam('foreignType');
+        $foreignType = is_string($rawForeignType) && $rawForeignType !== ''
+            ? $rawForeignType
+            : 'parentType';
+
+        return [
+            $foreignKey => $localValue,
+            $foreignType => $entityType,
+        ];
+    }
+
+    /**
+     * @return ?array{where: array<string, mixed>, conditions: ?array<string|int, mixed>}
+     */
+    private function buildHasManyWhereParts(
+        Entity $sourceEntity,
+        string $entityType,
+        RelationDefs $relationDefs,
+    ): ?array {
+        $localKey = $relationDefs->hasKey() ? $relationDefs->getKey() : Attribute::ID;
+        $localValue = $sourceEntity->get($localKey);
+
+        if ($localValue === null) {
+            return null;
+        }
+
+        $where = $this->buildHasManyBaseWhere($entityType, $relationDefs, $localValue);
+        $rawConditions = $relationDefs->getParam('conditions');
+        $conditions = is_array($rawConditions) && $rawConditions !== [] ? $rawConditions : null;
+
+        return [
+            'where' => $where,
+            'conditions' => $conditions,
+        ];
+    }
+
+    /**
+     * Acquire ONE SELECT id ... ORDER BY id FOR UPDATE lock per foreign entity type (sorted alphabetically)
+     * across all sources and HAS_MANY / HAS_CHILDREN links, preventing multi-source/multi-link AB-BA deadlocks
+     * and eliminating MariaDB foreign LEFT JOIN lock amplification.
+     *
+     * @param Entity[] $sourceEntityList
+     * @param string[] $mergeLinkList
+     */
+    private function preLockHasManyForeignRows(
+        string $entityType,
+        array $sourceEntityList,
+        array $mergeLinkList,
+    ): void {
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        /** @var array<string, list<array{where: array<string, mixed>, conditions: ?array<string|int, mixed>}>> $clausesByForeignEntity */
+        $clausesByForeignEntity = [];
+
+        foreach ($sourceEntityList as $sourceEntity) {
+            foreach ($mergeLinkList as $link) {
+                $relationDefs = $entityDefs->tryGetRelation($link);
+
+                if (!$relationDefs || !$relationDefs->hasForeignEntityType()) {
+                    continue;
+                }
+
+                $type = $relationDefs->getType();
+
+                if ($type !== RelationType::HAS_MANY && $type !== RelationType::HAS_CHILDREN) {
+                    continue;
+                }
+
+                $foreignEntityType = $relationDefs->getForeignEntityType();
+                $localKey = $relationDefs->hasKey() ? $relationDefs->getKey() : Attribute::ID;
+
+                // Self-referencing key===id children are already locked together with target/sources in lockRecords().
+                if ($foreignEntityType === $entityType && $localKey === Attribute::ID) {
+                    continue;
+                }
+
+                if (
+                    !$this->entityManager->hasRepository($foreignEntityType) ||
+                    !$this->entityManager->getRepository($foreignEntityType) instanceof RDBRepository
+                ) {
+                    continue;
+                }
+
+                $parts = $this->buildHasManyWhereParts($sourceEntity, $entityType, $relationDefs);
+
+                if ($parts !== null) {
+                    $clausesByForeignEntity[$foreignEntityType][] = $parts;
+                }
+            }
+        }
+
+        ksort($clausesByForeignEntity, SORT_STRING);
+
+        foreach ($clausesByForeignEntity as $foreignEntityType => $clauseList) {
+            $repo = $this->entityManager->getRDBRepository($foreignEntityType);
+
+            if (count($clauseList) === 1) {
+                $builder = $repo->where($clauseList[0]['where']);
+
+                if ($clauseList[0]['conditions'] !== null) {
+                    $builder->where($clauseList[0]['conditions']);
+                }
+            } else {
+                $orItems = [];
+
+                foreach ($clauseList as $parts) {
+                    if ($parts['conditions'] !== null) {
+                        $orItems[] = ['AND' => [$parts['where'], $parts['conditions']]];
+                    } else {
+                        $orItems[] = $parts['where'];
+                    }
+                }
+
+                $builder = $repo->where(['OR' => $orItems]);
+            }
+
+            $builder
+                ->select([Attribute::ID])
+                ->order(Attribute::ID)
+                ->forUpdate()
+                ->find();
+        }
+    }
+
+    /**
+     * Fetch HAS_MANY / HAS_CHILDREN candidate foreign rows (already locked in deterministic ORDER BY id
+     * order by preLockHasManyForeignRows() / lockRecords()) matching ORM\Mapper\Helper::getRelationKeys()
+     * and BaseMapper::selectRelated().
      *
      * @return iterable<Entity>
      */
@@ -764,48 +1055,24 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
                 $this->entityManager->hasRepository($foreignEntityType) &&
                 $this->entityManager->getRepository($foreignEntityType) instanceof RDBRepository
             ) {
-                $localKey = $relationDefs->hasKey() ? $relationDefs->getKey() : Attribute::ID;
-                $localValue = $sourceEntity->get($localKey);
+                $parts = $this->buildHasManyWhereParts($sourceEntity, $entityType, $relationDefs);
 
-                if ($localValue === null) {
+                if ($parts === null) {
                     return [];
-                }
-
-                if ($type === RelationType::HAS_MANY) {
-                    $foreignKey = $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : null;
-
-                    if (!$foreignKey && $relationDefs->hasForeignRelationName()) {
-                        $foreignKey = $relationDefs->getForeignRelationName() . 'Id';
-                    }
-
-                    if (!$foreignKey) {
-                        $foreignKey = lcfirst($entityType) . 'Id';
-                    }
-
-                    $where = [$foreignKey => $localValue];
-                } else {
-                    $foreignKey = $relationDefs->hasForeignKey()
-                        ? $relationDefs->getForeignKey()
-                        : 'parentId';
-                    $rawForeignType = $relationDefs->getParam('foreignType');
-                    $foreignType = is_string($rawForeignType) && $rawForeignType !== ''
-                        ? $rawForeignType
-                        : 'parentType';
-
-                    $where = [
-                        $foreignKey => $localValue,
-                        $foreignType => $entityType,
-                    ];
                 }
 
                 $builder = $this->entityManager
                     ->getRDBRepository($foreignEntityType)
-                    ->where($where);
+                    ->where($parts['where']);
 
-                $conditions = $relationDefs->getParam('conditions');
+                if ($parts['conditions'] !== null) {
+                    $builder->where($parts['conditions']);
+                }
 
-                if (is_array($conditions) && $conditions !== []) {
-                    $builder->where($conditions);
+                $ownAttrs = $this->getOwnStorableAttributeList($foreignEntityType);
+
+                if ($ownAttrs !== []) {
+                    $builder->select($ownAttrs);
                 }
 
                 return $builder
@@ -1285,7 +1552,11 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             $deduped[] = $phoneNumber;
         }
 
-        if ($phoneNumberData === [] && $deduped === []) {
+        if (
+            $phoneNumberData === [] &&
+            $deduped === [] &&
+            ($explicitPrimary === '' || !property_exists($data, 'phoneNumberData'))
+        ) {
             return;
         }
 
@@ -1326,6 +1597,23 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         }
 
         $data->phoneNumberData = $phoneNumberData;
+
+        if (
+            $phoneNumberData !== [] &&
+            property_exists($data, 'phoneNumber') &&
+            (!is_string($data->phoneNumber) || trim($data->phoneNumber) === '')
+        ) {
+            $primaryNumber = $phoneNumberData[0]->phoneNumber;
+
+            foreach ($phoneNumberData as $item) {
+                if (!empty($item->primary)) {
+                    $primaryNumber = $item->phoneNumber;
+                    break;
+                }
+            }
+
+            $data->phoneNumber = $primaryNumber;
+        }
     }
 
     /**
@@ -1389,7 +1677,11 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             $deduped[] = $emailAddress;
         }
 
-        if ($emailAddressData === [] && $deduped === []) {
+        if (
+            $emailAddressData === [] &&
+            $deduped === [] &&
+            ($explicitPrimary === '' || !property_exists($data, 'emailAddressData'))
+        ) {
             return;
         }
 
@@ -1428,6 +1720,23 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         }
 
         $data->emailAddressData = $emailAddressData;
+
+        if (
+            $emailAddressData !== [] &&
+            property_exists($data, 'emailAddress') &&
+            (!is_string($data->emailAddress) || trim($data->emailAddress) === '')
+        ) {
+            $primaryAddress = $emailAddressData[0]->emailAddress;
+
+            foreach ($emailAddressData as $item) {
+                if (!empty($item->primary)) {
+                    $primaryAddress = $item->emailAddress;
+                    break;
+                }
+            }
+
+            $data->emailAddress = $primaryAddress;
+        }
     }
 
     private function findExistingPhoneNumber(string $number): ?PhoneNumber

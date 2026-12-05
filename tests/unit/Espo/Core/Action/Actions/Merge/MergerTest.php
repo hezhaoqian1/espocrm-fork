@@ -1840,6 +1840,7 @@ class MergerTest extends TestCase
                     $isForUpdate = false;
 
                     $sb = $this->createMock(RDBSelectBuilder::class);
+                    $sb->method('select')->willReturn($sb);
                     $sb->method('where')->willReturnCallback(
                         static function (array $extraWhere) use ($sb, &$wheres): RDBSelectBuilder {
                             $wheres[] = $extraWhere;
@@ -1863,11 +1864,13 @@ class MergerTest extends TestCase
                     );
                     $sb->method('find')->willReturnCallback(
                         static function () use ($fType, $items, &$wheres, &$orderCol, &$isForUpdate, &$foreignLockLog): EntityCollection {
-                            $foreignLockLog[$fType] = [
-                                'wheres' => $wheres,
-                                'order' => $orderCol,
-                                'forUpdate' => $isForUpdate,
-                            ];
+                            if ($isForUpdate) {
+                                $foreignLockLog[$fType] = [
+                                    'wheres' => $wheres,
+                                    'order' => $orderCol,
+                                    'forUpdate' => $isForUpdate,
+                                ];
+                            }
 
                             return new EntityCollection($items, $fType);
                         }
@@ -1939,6 +1942,314 @@ class MergerTest extends TestCase
             [['ownerId' => 'acc2', 'ownerType' => 'Account'], ['priority' => 'High']],
             $foreignLockLog['Task']['wheres'],
             'HAS_CHILDREN with custom foreignKey/foreignType must query those exact columns under FOR UPDATE.'
+        );
+    }
+
+    public function testPreservesSharedLinkMultipleDeepClonesColumnsKeepsScalarPrimaryOnEmptyDataAndBatchLocksForeignTables(): void
+    {
+        // 1. Round-29 MEDIUM-2: Shared MANY_MANY linkMultiple (c2 already linked to BOTH acc1 and acc2) must NOT be
+        //    silently dropped when caller passes contactsIds: ['c1'], must NOT call relate() again for c2, and
+        //    must NOT mutate caller's $data->contactsColumns stdClass in place.
+        $acc1 = $this->createEntity('Account', 'acc1');
+        $acc2 = $this->createEntity('Account', 'acc2');
+        $c2Shared = $this->createEntity('Contact', 'c2', ['contactRole' => 'Shared'], ['contactRole' => ['type' => AttributeType::VARCHAR]]);
+        $c3New = $this->createEntity('Contact', 'c3', ['contactRole' => 'CEO'], ['contactRole' => ['type' => AttributeType::VARCHAR]]);
+        $relatedLog = [];
+        $updatedDataLog = [];
+
+        $mergerShared = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationsByEntityId: [
+                'acc1' => ['contacts' => [$c2Shared]],
+                'acc2' => ['contacts' => [$c2Shared, $c3New]],
+            ],
+            alreadyRelatedIds: [
+                'acc1' => ['contacts' => ['c2']],
+            ],
+            relationDefsSpec: [
+                'contacts' => [
+                    'type' => RelationType::MANY_MANY,
+                    'foreignEntityType' => 'Contact',
+                    'foreignRelationName' => 'accounts',
+                    'foreignColumnAttributeMap' => ['role' => 'contactRole'],
+                    'fieldType' => FieldType::LINK_MULTIPLE,
+                ],
+            ],
+            metadataMap: [
+                'entityDefs.Account.fields.contacts.columns' => ['role' => 'contactRole'],
+            ],
+            relatedLog: $relatedLog,
+            updatedDataLog: $updatedDataLog,
+        );
+
+        $callerColumns = (object) ['c1' => (object) ['role' => 'Owner']];
+        $callerPayload = (object) [
+            'contactsIds' => ['c1'],
+            'contactsColumns' => $callerColumns,
+        ];
+
+        $mergerShared->process(new Params('Account', 'acc1'), ['acc2'], $callerPayload);
+
+        $this->assertSame(['acc1:contacts:c3'], $relatedLog, 'Shared c2 must NOT be re-related; only c3 is related.');
+        $this->assertCount(1, $updatedDataLog);
+        $this->assertSame(
+            ['c1', 'c3', 'c2'],
+            $updatedDataLog[0]->contactsIds ?? [],
+            'Round-29 MEDIUM-2: Shared c2 must be preserved in contactsIds so Service::update() does not silently unlink it.'
+        );
+        $this->assertSame('CEO', $updatedDataLog[0]->contactsColumns->c3->role ?? null);
+        $this->assertFalse(
+            property_exists($callerColumns, 'c3'),
+            'Round-29 MEDIUM-2: Merger must deep-clone contactsColumns and NEVER mutate caller $data in place.'
+        );
+
+        // 2. Round-29 MEDIUM-3 & QA 03:27 M3a: Target & source have NO emails/phones, caller supplies scalar primary
+        //    plus empty/blank *Data array -> must NOT early-return and drop scalar primary.
+        $contactEmpty1 = $this->createEntity('Contact', 'ce1');
+        $contactEmpty2 = $this->createEntity('Contact', 'ce2');
+        $updatedEmptyLog = [];
+
+        $mergerEmpty = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['ce1' => $contactEmpty1, 'ce2' => $contactEmpty2],
+            relationsByEntityId: [
+                'ce1' => ['emailAddresses' => [], 'phoneNumbers' => []],
+                'ce2' => ['emailAddresses' => [], 'phoneNumbers' => []],
+            ],
+            hasEmailField: true,
+            hasPhoneField: true,
+            updatedDataLog: $updatedEmptyLog,
+        );
+
+        $mergerEmpty->process(new Params('Contact', 'ce1'), ['ce2'], (object) [
+            'emailAddress' => 'new@example.com',
+            'emailAddressData' => [],
+            'phoneNumber' => '+15559990000',
+            'phoneNumberData' => [(object) ['phoneNumber' => '   ']],
+        ]);
+
+        $this->assertCount(1, $updatedEmptyLog);
+        $this->assertCount(
+            1,
+            $updatedEmptyLog[0]->emailAddressData ?? [],
+            'Round-29 MEDIUM-3: Scalar emailAddress must NOT be silently dropped when caller passes empty emailAddressData: [].'
+        );
+        $this->assertSame('new@example.com', $updatedEmptyLog[0]->emailAddressData[0]->emailAddress ?? null);
+        $this->assertTrue($updatedEmptyLog[0]->emailAddressData[0]->primary ?? false);
+
+        $this->assertCount(
+            1,
+            $updatedEmptyLog[0]->phoneNumberData ?? [],
+            'Round-29 MEDIUM-3: Scalar phoneNumber must NOT be silently dropped when caller passes blank phoneNumberData.'
+        );
+        $this->assertSame('+15559990000', $updatedEmptyLog[0]->phoneNumberData[0]->phoneNumber ?? null);
+        $this->assertTrue($updatedEmptyLog[0]->phoneNumberData[0]->primary ?? false);
+
+        // 3. QA 03:27 M3b: Caller passes null/empty scalar emailAddress/phoneNumber while target has primary ->
+        //    must sync scalar fields back to primary so afterSave audit does not log bogus change to null.
+        $emailExisting = $this->createMock(EmailAddress::class);
+        $emailExisting->method('getAddress')->willReturn('target@example.com');
+        $emailExisting->method('isOptedOut')->willReturn(false);
+        $emailExisting->method('isInvalid')->willReturn(false);
+
+        $phoneExisting = $this->createMock(PhoneNumber::class);
+        $phoneExisting->method('getNumber')->willReturn('+15551110000');
+        $phoneExisting->method('isOptedOut')->willReturn(false);
+        $phoneExisting->method('isInvalid')->willReturn(false);
+        $phoneExisting->method('getType')->willReturn('Mobile');
+
+        $updatedSyncLog = [];
+        $mergerSync = $this->createMergerContext(
+            entityType: 'Contact',
+            entitiesByLookup: ['cs1' => $this->createEntity('Contact', 'cs1'), 'cs2' => $this->createEntity('Contact', 'cs2')],
+            relationsByEntityId: [
+                'cs1' => ['emailAddresses' => [$emailExisting], 'phoneNumbers' => [$phoneExisting]],
+                'cs2' => ['emailAddresses' => [], 'phoneNumbers' => []],
+            ],
+            hasEmailField: true,
+            hasPhoneField: true,
+            updatedDataLog: $updatedSyncLog,
+        );
+
+        $mergerSync->process(new Params('Contact', 'cs1'), ['cs2'], (object) [
+            'emailAddress' => null,
+            'phoneNumber' => '',
+        ]);
+
+        $this->assertCount(1, $updatedSyncLog);
+        $this->assertSame('target@example.com', $updatedSyncLog[0]->emailAddress ?? null, 'QA 03:27 M3b: Null scalar emailAddress must be synced to merged primary.');
+        $this->assertSame('+15551110000', $updatedSyncLog[0]->phoneNumber ?? null, 'QA 03:27 M3b: Empty scalar phoneNumber must be synced to merged primary.');
+
+        // 4. Round-29 MEDIUM-5 + QA 03:27 M1/M2: Multi-source & multi-link targeting the same foreign table (Meeting)
+        //    plus another foreign table (Opportunity) must acquire ONE select(['id']) ORDER BY id FOR UPDATE lock
+        //    per foreign table in alphabetical table order BEFORE fetching full entities (zero foreign LEFT JOIN lock amplification).
+        $accT = $this->createEntity('Account', 'acc1');
+        $accS2 = $this->createEntity('Account', 'acc2');
+        $accS3 = $this->createEntity('Account', 'acc3');
+        $m1 = $this->createEntity('Meeting', 'm-1');
+        $m2 = $this->createEntity('Meeting', 'm-2');
+        $o1 = $this->createEntity('Opportunity', 'o-1');
+
+        $lockOps = [];
+        $makeBatchRepo = function (string $fType, array $items) use (&$lockOps): RDBRepository {
+            $repo = $this->createMock(RDBRepository::class);
+            $makeSb = function (array $initialWheres = [], ?array $initialSelect = null) use ($fType, $items, &$lockOps): RDBSelectBuilder {
+                $wheres = $initialWheres;
+                $selectCols = $initialSelect;
+                $orderCol = null;
+                $isForUpdate = false;
+
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('where')->willReturnCallback(
+                    static function (array $w) use ($sb, &$wheres): RDBSelectBuilder {
+                        $wheres[] = $w;
+
+                        return $sb;
+                    }
+                );
+                $sb->method('select')->willReturnCallback(
+                    static function (array|string $cols) use ($sb, &$selectCols): RDBSelectBuilder {
+                        $selectCols = is_array($cols) ? $cols : [$cols];
+
+                        return $sb;
+                    }
+                );
+                $sb->method('order')->willReturnCallback(
+                    static function (string $col) use ($sb, &$orderCol): RDBSelectBuilder {
+                        $orderCol = $col;
+
+                        return $sb;
+                    }
+                );
+                $sb->method('forUpdate')->willReturnCallback(
+                    static function () use ($sb, &$isForUpdate): RDBSelectBuilder {
+                        $isForUpdate = true;
+
+                        return $sb;
+                    }
+                );
+                $sb->method('find')->willReturnCallback(
+                    static function () use ($fType, $items, &$wheres, &$selectCols, &$orderCol, &$isForUpdate, &$lockOps): EntityCollection {
+                        if ($isForUpdate) {
+                            $lockOps[] = [
+                                'entity' => $fType,
+                                'select' => $selectCols,
+                                'wheres' => $wheres,
+                                'order' => $orderCol,
+                            ];
+                        }
+
+                        return new EntityCollection($items, $fType);
+                    }
+                );
+
+                return $sb;
+            };
+
+            $repo->method('where')->willReturnCallback(
+                static fn (array $w): RDBSelectBuilder => $makeSb([$w], null)
+            );
+            $repo->method('select')->willReturnCallback(
+                static fn (array|string $cols): RDBSelectBuilder => $makeSb([], is_array($cols) ? $cols : [$cols])
+            );
+
+            return $repo;
+        };
+
+        $batchRelatedLog = [];
+        $mergerBatch = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $accT, 'acc2' => $accS2, 'acc3' => $accS3],
+            relationDefsSpec: [
+                'opportunities' => [
+                    'type' => RelationType::HAS_MANY,
+                    'foreignEntityType' => 'Opportunity',
+                    'foreignRelationName' => 'account',
+                ],
+                'meetings' => [
+                    'type' => RelationType::HAS_MANY,
+                    'foreignEntityType' => 'Meeting',
+                    'foreignRelationName' => 'account',
+                ],
+                'meetingsParent' => [
+                    'type' => RelationType::HAS_CHILDREN,
+                    'foreignEntityType' => 'Meeting',
+                ],
+            ],
+            relatedLog: $batchRelatedLog,
+            foreignRdbRepos: [
+                'Opportunity' => $makeBatchRepo('Opportunity', [$o1]),
+                'Meeting' => $makeBatchRepo('Meeting', [$m1, $m2]),
+            ],
+        );
+
+        $mergerBatch->process(new Params('Account', 'acc1'), ['acc3', 'acc2'], (object) []);
+
+        $batchPreLocks = array_values(array_filter(
+            $lockOps,
+            static fn (array $op): bool => $op['select'] === ['id']
+        ));
+        $hydrateLocks = array_values(array_filter(
+            $lockOps,
+            static fn (array $op): bool => $op['select'] !== ['id']
+        ));
+
+        $this->assertCount(
+            2,
+            $batchPreLocks,
+            'Round-29 MEDIUM-5 / QA 03:27 M1: Must issue ONE batch select([id]) FOR UPDATE pre-lock per foreign table across all sources and links.'
+        );
+        $this->assertSame('Meeting', $batchPreLocks[0]['entity'], 'Foreign tables must be pre-locked in alphabetical order (Meeting before Opportunity).');
+        $this->assertSame(['id'], $batchPreLocks[0]['select'], 'QA 03:27 M2: Pre-lock query must select ONLY [id] to avoid MariaDB foreign LEFT JOIN lock amplification.');
+        $this->assertSame('id', $batchPreLocks[0]['order']);
+        $this->assertSame('Opportunity', $batchPreLocks[1]['entity']);
+        $this->assertSame(['id'], $batchPreLocks[1]['select']);
+        $this->assertSame('id', $batchPreLocks[1]['order']);
+
+        // R1-1: Per-(source,link) hydrates must ALSO use FOR UPDATE (re-entrant current reads on InnoDB REPEATABLE READ).
+        $this->assertSame('Meeting', $lockOps[0]['entity'], 'Batch pre-locks must run BEFORE any per-link hydrate.');
+        $this->assertSame('Opportunity', $lockOps[1]['entity'], 'All batch pre-locks must run BEFORE any per-link hydrate.');
+        $this->assertCount(6, $hydrateLocks, 'Each (source x link) fetch must perform a re-entrant FOR UPDATE current read.');
+        foreach ($hydrateLocks as $hOp) {
+            $this->assertSame('id', $hOp['order']);
+        }
+
+        // 5. R1-2: getOwnStorableAttributeList() includes own storable columns (id, name, isLocked, accountId)
+        //    and excludes FOREIGN, notStorable, and custom-select attributes (preventing MariaDB LEFT JOIN lock amplification).
+        $defsMeta = new \Espo\ORM\Metadata(new class () implements \Espo\ORM\MetadataDataProvider {
+            public function get(): array
+            {
+                return [
+                    'Contact' => [
+                        'attributes' => [
+                            'id' => ['type' => AttributeType::ID],
+                            'name' => ['type' => AttributeType::VARCHAR],
+                            'isLocked' => ['type' => AttributeType::BOOL],
+                            'accountId' => ['type' => AttributeType::FOREIGN_ID],
+                            'accountName' => ['type' => AttributeType::FOREIGN, 'relation' => 'account', 'foreign' => 'name'],
+                            'teamsIds' => ['type' => AttributeType::JSON_ARRAY, 'notStorable' => true],
+                            'title' => ['type' => AttributeType::VARCHAR, 'select' => ['select' => 'accountContactPrimary.role']],
+                        ],
+                    ],
+                ];
+            }
+        });
+        $realDefs = new \Espo\ORM\Defs\Defs(new \Espo\ORM\Defs\DefsData($defsMeta));
+        $emDefsOnly = $this->createMock(EntityManager::class);
+        $emDefsOnly->method('getDefs')->willReturn($realDefs);
+
+        $mergerRef = new \ReflectionClass(Merger::class);
+        /** @var Merger $mergerForAttrs */
+        $mergerForAttrs = $mergerRef->newInstanceWithoutConstructor();
+        $mergerRef->getProperty('entityManager')->setValue($mergerForAttrs, $emDefsOnly);
+        $ownAttrsMethod = new \ReflectionMethod(Merger::class, 'getOwnStorableAttributeList');
+        $ownAttrs = $ownAttrsMethod->invoke($mergerForAttrs, 'Contact');
+
+        $this->assertSame(
+            ['id', 'name', 'isLocked', 'accountId'],
+            $ownAttrs,
+            'R1-2: Own storable attribute list must exclude FOREIGN, notStorable, and custom-select attributes.'
         );
     }
 }
