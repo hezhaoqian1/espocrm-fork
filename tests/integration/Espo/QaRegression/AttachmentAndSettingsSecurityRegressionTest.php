@@ -2517,6 +2517,19 @@ PHP;
                     $foreignOnlyZipErr instanceof RuntimeException || $foreignOnlyZipErr instanceof NotFound,
                     'Foreign-only Pdf\\MassService must either return a 0-entry ZIP or fail with RuntimeException/NotFound before persisting any attachment.'
                 );
+                if ($foreignOnlyZipErr instanceof RuntimeException) {
+                    $this->assertStringContainsString(
+                        'Could not open',
+                        $foreignOnlyZipErr->getMessage(),
+                        '10.1.4 ZipContents RuntimeException on 0-entry archive must report "Could not open", got: ' . $foreignOnlyZipErr->getMessage()
+                    );
+                } else {
+                    $this->assertStringContainsString(
+                        'No records found',
+                        $foreignOnlyZipErr->getMessage(),
+                        'Hardened Pdf\\MassService NotFound on all-denied records must report "No records found", got: ' . $foreignOnlyZipErr->getMessage()
+                    );
+                }
                 $this->assertSame(
                     $attCountBeforeForeignOnly,
                     $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count(),

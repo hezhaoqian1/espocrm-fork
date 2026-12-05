@@ -815,8 +815,8 @@ class DuplicateMergeRegressionTest extends BaseTestCase
                 Field::PHONE_NUMBER,
             ],
         ]);
-        $metadata->save();
         $metadataSaved = true;
+        $metadata->save();
 
         $this->getDataManager()->clearCache();
         $this->getDataManager()->rebuildMetadata();

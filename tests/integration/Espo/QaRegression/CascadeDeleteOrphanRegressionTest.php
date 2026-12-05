@@ -73,10 +73,8 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             Account::ENTITY_TYPE => ['opportunities'],
             Opportunity::ENTITY_TYPE => ['tasks'],
         ];
-        $cascadeSaved = false;
         try {
         $this->enableCascadeRemoval($cascadeMap);
-        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
 
@@ -280,9 +278,7 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $this->assertInstanceOf(EmailAddressRepository::class, $emailAddressRepository);
         $this->assertNull($emailAddressRepository->getEntityByAddress($emailAddressValue));
         } finally {
-            if ($cascadeSaved) {
-                $this->disableCascadeRemoval($cascadeMap);
-            }
+            $this->disableCascadeRemoval($cascadeMap);
         }
     }
 
@@ -302,10 +298,8 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             Account::ENTITY_TYPE => ['opportunities'],
             Opportunity::ENTITY_TYPE => ['tasks'],
         ];
-        $cascadeSaved = false;
         try {
         $this->enableCascadeRemoval($cascadeMap);
-        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
         $serviceContainer = $this->getContainer()->getByClass(ServiceContainer::class);
@@ -494,9 +488,7 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $this->assertSame(0, (int) $userRowRestored['deleted']);
         $this->assertSame('0', (string) $userRowRestored['delete_id']);
         } finally {
-            if ($cascadeSaved) {
-                $this->disableCascadeRemoval($cascadeMap);
-            }
+            $this->disableCascadeRemoval($cascadeMap);
         }
     }
 
@@ -515,10 +507,8 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             Account::ENTITY_TYPE => ['opportunities'],
             Opportunity::ENTITY_TYPE => ['tasks'],
         ];
-        $cascadeSaved = false;
         try {
         $this->enableCascadeRemoval($cascadeMap);
-        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
         $accountService = $this->getContainer()
@@ -701,9 +691,7 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $this->assertInstanceOf(EmailAddressRepository::class, $emailAddressRepository);
         $this->assertNull($emailAddressRepository->getEntityByAddress($purgeEmail));
         } finally {
-            if ($cascadeSaved) {
-                $this->disableCascadeRemoval($cascadeMap);
-            }
+            $this->disableCascadeRemoval($cascadeMap);
         }
     }
 
@@ -725,10 +713,8 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             Account::ENTITY_TYPE => ['opportunities'],
             Opportunity::ENTITY_TYPE => ['tasks'],
         ];
-        $cascadeSaved = false;
         try {
         $this->enableCascadeRemoval($cascadeMap);
-        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
 
@@ -870,9 +856,7 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             "SELECT COUNT(*) FROM entity_team WHERE entity_type = 'Account' AND entity_id = '$accountId' AND team_id = '$teamId' AND deleted = 0"
         ));
         } finally {
-            if ($cascadeSaved) {
-                $this->disableCascadeRemoval($cascadeMap);
-            }
+            $this->disableCascadeRemoval($cascadeMap);
         }
     }
 
@@ -890,10 +874,8 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $cascadeMap = [
             Account::ENTITY_TYPE => ['opportunities'],
         ];
-        $cascadeSaved = false;
         try {
         $this->enableCascadeRemoval($cascadeMap);
-        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
         $accountService = $this->getContainer()
@@ -946,9 +928,7 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         ));
         $this->assertSame(0, (int) $this->fetchDeletedStateRow('contact', $contactId)['deleted']);
         } finally {
-            if ($cascadeSaved) {
-                $this->disableCascadeRemoval($cascadeMap);
-            }
+            $this->disableCascadeRemoval($cascadeMap);
         }
     }
 
@@ -969,10 +949,8 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             Opportunity::ENTITY_TYPE => ['tasks'],
             Lead::ENTITY_TYPE => ['createdAccount'],
         ];
-        $cascadeSaved = false;
         try {
         $this->enableCascadeRemoval($cascadeMap);
-        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
 
@@ -1116,9 +1094,7 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $this->assertNotNull($em->getRDBRepositoryByClass(Task::class)->getById($directTaskId));
         $this->assertNotNull($em->getRDBRepositoryByClass(Lead::class)->getById($leadId));
         } finally {
-            if ($cascadeSaved) {
-                $this->disableCascadeRemoval($cascadeMap);
-            }
+            $this->disableCascadeRemoval($cascadeMap);
         }
     }
 

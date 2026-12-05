@@ -1246,6 +1246,9 @@ function Resolve-VcImpactMapping {
         elseif ($norm -match '^application/Espo/(Classes/Select/Email/|Tools/Email/|Classes/RecordHooks/Email/|Classes/Jobs/SendScheduledEmails\.php$|(Modules/Crm/)?Resources/metadata/(recordDefs|entityDefs|aclDefs)/Email\.json$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Email') $norm 'Tools/Email integration tests')
+            if ($norm -match '^application/Espo/Classes/Select/Email/') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'GlobalSearch') $norm 'GlobalSearch integration tests (Classes/Select/Email)')
+            }
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Email folder regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Email/Attachment security regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Email)')
@@ -1572,6 +1575,16 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Field') $norm 'Core/Field integration tests (Date/DateTime)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Event') $norm 'Event integration tests (Date/DateTime)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'TimezoneDateFilterRegressionTest.php') $norm 'QA Timezone/Date regression (Date/DateTime)')
+        }
+        if ($norm -match '^application/Espo/Resources/metadata/fields/.*\.json$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (field metadata)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (field metadata)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\FieldProcessing') $norm 'Core/FieldProcessing integration tests (field metadata)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (field metadata)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'GlobalSearch') $norm 'GlobalSearch integration tests (field metadata)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (field metadata)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Alias regression (field metadata)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (field metadata)')
         }
         if ($norm -match '^application/Espo/Resources/metadata/(entityDefs|recordDefs|aclDefs|scopes)/Settings\.json$') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (Settings metadata)')

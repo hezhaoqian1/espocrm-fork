@@ -1098,6 +1098,19 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $nonUserLinkEx instanceof BadRequest || $nonUserLinkEx instanceof Forbidden,
             'Non-User link attribute in isUserFromTeams must throw BadRequest (10.1.4) or Forbidden (hardened Where\\Checker).'
         );
+        if ($nonUserLinkEx instanceof BadRequest) {
+            $this->assertSame(
+                "Not supported link 'teams' in where item.",
+                $nonUserLinkEx->getMessage(),
+                '10.1.4 IsUserFromTeams BadRequest must cite unsupported link teams.'
+            );
+        } else {
+            $this->assertSame(
+                "Bad relation 'teams' in where.",
+                $nonUserLinkEx->getMessage(),
+                'Hardened Where\\Checker Forbidden must cite bad relation teams.'
+            );
+        }
     }
 
     private function assertForbiddenThrown(callable $callback): void
