@@ -2321,8 +2321,10 @@ class MergerTest extends TestCase
             'Round-30 #1: Shared MANY_MANY linkMultiple must preserve target existing middle-table columns instead of wiping to NULL.'
         );
 
-        // 2. Round-30 #3 (HIGH AB-BA deadlock): Self-referencing HAS_MANY with non-id localKey ('code' -> 'parentCode')
-        //    must be included in lockRecords()'s SINGLE unified FOR UPDATE query and NOT locked a second time in preLockHasManyForeignRows().
+        // 2. Round-30 #3 + Round-31 M5 (AB-BA deadlock & PG MVCC TOCTOU): Self-referencing HAS_MANY with non-id
+        //    localKey ('code' -> 'parentCode') must resolve provisional localKey values via non-locking pre-read and
+        //    include PLAIN SCALAR ['parentCode' => ['CODE_M']] (NO '=s' subquery!) in lockRecords()'s SINGLE unified
+        //    ORDER BY id FOR UPDATE query, with zero second lock in preLockHasManyForeignRows().
         $nodeZ = $this->createEntity('Node', 'z', ['code' => 'CODE_Z'], ['code' => ['type' => AttributeType::VARCHAR]]);
         $nodeM = $this->createEntity('Node', 'm', ['code' => 'CODE_M'], ['code' => ['type' => AttributeType::VARCHAR]]);
         $lockQueryLog = [];
@@ -2343,18 +2345,265 @@ class MergerTest extends TestCase
 
         $mergerSelfNonId->process(new Params('Node', 'z'), ['m'], (object) []);
 
-        $this->assertNotEmpty($lockQueryLog);
-        $orClauses = $lockQueryLog[0]['where']['OR'] ?? null;
-        $this->assertIsArray($orClauses, 'Round-30 #3: Self-referencing HAS_MANY with non-id localKey must be included in lockRecords() unified OR FOR UPDATE query.');
-        $this->assertArrayHasKey(
-            'parentCode=s',
-            $orClauses[1] ?? [],
-            'Round-30 #3: Unified self-ref lock must use =s subquery on parentCode referencing source localKey code.'
-        );
-        $preLockNodeCount = count(array_filter(
+        $unifiedForUpdate = array_values(array_filter(
             $lockQueryLog,
             static fn (array $entry): bool => isset($entry['where']['OR']) && ($entry['forUpdate'] ?? false)
         ));
-        $this->assertSame(1, $preLockNodeCount, 'Round-30 #3: Must emit only ONE unified self-ref FOR UPDATE query (no second preLockHasManyForeignRows lock).');
+        $this->assertCount(1, $unifiedForUpdate, 'Round-31 M5: Must emit ONE unified self-ref FOR UPDATE query (no second preLockHasManyForeignRows lock).');
+        $orClauses = $unifiedForUpdate[0]['where']['OR'] ?? [];
+        $this->assertArrayNotHasKey(
+            'parentCode=s',
+            $orClauses[1] ?? [],
+            'Round-31 M5: Unified self-ref FOR UPDATE query must NOT use =s subquery (causes InnoDB AB-BA deadlock & PG MVCC TOCTOU).'
+        );
+        $this->assertSame(
+            ['CODE_M'],
+            $orClauses[1]['parentCode'] ?? null,
+            'Round-31 M5: Unified self-ref FOR UPDATE query must use plain scalar parentCode IN (CODE_M).'
+        );
+
+        // 3. Round-31 M5 (concurrent localKey mutation / nested-tx stale ReadView retry):
+        //    Non-locking pre-read returns stale code='CODE_STALE', while FOR UPDATE returns live code='CODE_LIVE'.
+        //    Merger must carry forward observed 'CODE_LIVE' into attempt 2's unified FOR UPDATE query and succeed in 2 attempts.
+        $nodeTarget = $this->createEntity('Node', 't1', ['code' => 'CODE_T'], ['code' => ['type' => AttributeType::VARCHAR]]);
+        $nodeStale = $this->createEntity('Node', 's1', ['code' => 'CODE_STALE'], ['code' => ['type' => AttributeType::VARCHAR]]);
+        $nodeLive = $this->createEntity('Node', 's1', ['code' => 'CODE_LIVE'], ['code' => ['type' => AttributeType::VARCHAR]]);
+
+        $retryAttemptCount = 0;
+        $tmRetry = $this->createMock(TransactionManager::class);
+        $tmRetry->method('run')->willReturnCallback(static function (Closure $fn) use (&$retryAttemptCount): mixed {
+            $retryAttemptCount++;
+
+            return $fn();
+        });
+
+        $retryLockLog = [];
+        $retryRepo = $this->createMock(RDBRepository::class);
+        $retryRepo->method('where')->willReturnCallback(
+            function (array $where) use ($nodeTarget, $nodeStale, $nodeLive, &$retryLockLog): RDBSelectBuilder {
+                $isForUpdate = false;
+                $orderedBy = null;
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('select')->willReturn($sb);
+                $sb->method('order')->willReturnCallback(static function (string $c) use ($sb, &$orderedBy): RDBSelectBuilder {
+                    $orderedBy = $c;
+
+                    return $sb;
+                });
+                $sb->method('forUpdate')->willReturnCallback(static function () use ($sb, &$isForUpdate): RDBSelectBuilder {
+                    $isForUpdate = true;
+
+                    return $sb;
+                });
+                $sb->method('find')->willReturnCallback(
+                    static function () use ($where, $nodeTarget, $nodeStale, $nodeLive, &$isForUpdate, &$orderedBy, &$retryLockLog): EntityCollection {
+                        $retryLockLog[] = ['where' => $where, 'forUpdate' => $isForUpdate, 'order' => $orderedBy];
+                        if (!$isForUpdate) {
+                            return new EntityCollection([$nodeStale], 'Node');
+                        }
+                        if (isset($where['parentCode'])) {
+                            return new EntityCollection([], 'Node');
+                        }
+
+                        return new EntityCollection([$nodeLive, $nodeTarget], 'Node');
+                    }
+                );
+
+                return $sb;
+            }
+        );
+
+        $relChildMock = $this->createMock(RelationDefs::class);
+        $relChildMock->method('getName')->willReturn('children');
+        $relChildMock->method('getType')->willReturn(RelationType::HAS_MANY);
+        $relChildMock->method('hasForeignEntityType')->willReturn(true);
+        $relChildMock->method('tryGetForeignEntityType')->willReturn('Node');
+        $relChildMock->method('getForeignEntityType')->willReturn('Node');
+        $relChildMock->method('hasForeignRelationName')->willReturn(false);
+        $relChildMock->method('tryGetForeignRelationName')->willReturn(null);
+        $relChildMock->method('hasForeignKey')->willReturn(true);
+        $relChildMock->method('getForeignKey')->willReturn('parentCode');
+        $relChildMock->method('hasKey')->willReturn(true);
+        $relChildMock->method('getKey')->willReturn('code');
+        $relChildMock->method('getParam')->willReturn(null);
+
+        $nodeDefsRetry = $this->createMock(EntityDefs::class);
+        $nodeDefsRetry->method('getRelationList')->willReturn([$relChildMock]);
+        $nodeDefsRetry->method('tryGetRelation')->willReturnCallback(static fn (string $n): ?RelationDefs => $n === 'children' ? $relChildMock : null);
+        $nodeDefsRetry->method('getFieldList')->willReturn([]);
+        $nodeDefsRetry->method('hasField')->willReturn(false);
+        $nodeDefsRetry->method('tryGetField')->willReturn(null);
+        $nodeDefsRetry->method('getAttributeNameList')->willReturn(['id', 'code']);
+        $nodeDefsRetry->method('tryGetAttribute')->willReturn(null);
+
+        $defsRetry = $this->createMock(Defs::class);
+        $defsRetry->method('getEntity')->willReturn($nodeDefsRetry);
+        $defsRetry->method('tryGetEntity')->willReturn($nodeDefsRetry);
+
+        $noteRepoRetry = $this->createMock(RDBRepository::class);
+        $noteSbRetry = $this->createMock(RDBSelectBuilder::class);
+        $noteSbRetry->method('where')->willReturn($noteSbRetry);
+        $noteSbRetry->method('find')->willReturn(new EntityCollection([], Note::ENTITY_TYPE));
+        $noteRepoRetry->method('where')->willReturn($noteSbRetry);
+
+        $emRetry = $this->createMock(EntityManager::class);
+        $emRetry->method('getTransactionManager')->willReturn($tmRetry);
+        $emRetry->method('getDefs')->willReturn($defsRetry);
+        $emRetry->method('hasRepository')->willReturn(true);
+        $emRetry->method('getRepository')->willReturnCallback(
+            static fn (string $t): RDBRepository => $t === Note::ENTITY_TYPE ? $noteRepoRetry : $retryRepo
+        );
+        $emRetry->method('getRDBRepository')->willReturnCallback(
+            static fn (string $t): RDBRepository => $t === Note::ENTITY_TYPE ? $noteRepoRetry : $retryRepo
+        );
+        $emRetry->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $emRetry->method('getQueryExecutor')->willReturn($this->createMock(QueryExecutor::class));
+
+        $aclRetry = $this->createMock(Acl::class);
+        $aclRetry->method('check')->willReturn(true);
+        $aclRetry->method('tryCheck')->willReturn(true);
+        $aclRetry->method('checkLink')->willReturn(true);
+        $aclRetry->method('checkField')->willReturn(true);
+        $aclRetry->method('checkEntityRead')->willReturn(true);
+
+        $svcRetry = $this->createMock(RecordService::class);
+        $svcRetry->method('checkAssignment')->willReturn(true);
+        $scRetry = $this->createMock(ServiceContainer::class);
+        $scRetry->method('get')->willReturn($svcRetry);
+
+        $metaRetry = $this->createMock(Metadata::class);
+        $metaRetry->method('get')->willReturn(null);
+
+        $mergerRetry = new Merger($aclRetry, $metaRetry, $emRetry, $scRetry);
+        $mergerRetry->process(new Params('Node', 't1'), ['s1'], (object) []);
+
+        $this->assertSame(2, $retryAttemptCount, 'Round-31 M5: Concurrent localKey change must retry once with carried-forward CODE_LIVE.');
+        $orLocksRetry = array_values(array_filter(
+            $retryLockLog,
+            static fn (array $e): bool => isset($e['where']['OR']) && $e['forUpdate']
+        ));
+        $this->assertCount(2, $orLocksRetry);
+        $this->assertSame(['CODE_STALE'], $orLocksRetry[0]['where']['OR'][1]['parentCode'] ?? null);
+        $this->assertSame(['CODE_LIVE'], $orLocksRetry[1]['where']['OR'][1]['parentCode'] ?? null);
+
+        // 3b. Round-31 M5 (retry exhaustion): continuously mutating localKey throws 409 Conflict after MAX_SELF_REF_KEY_RETRIES
+        //     with zero delete()/update() mutations.
+        $spinSeq = 0;
+        $spinTxCount = 0;
+        $tmSpin = $this->createMock(TransactionManager::class);
+        $tmSpin->method('run')->willReturnCallback(static function (Closure $fn) use (&$spinTxCount): mixed {
+            $spinTxCount++;
+
+            return $fn();
+        });
+        $spinRepo = $this->createMock(RDBRepository::class);
+        $spinRepo->method('where')->willReturnCallback(
+            function (array $where) use ($nodeTarget, $nodeStale, &$spinSeq): RDBSelectBuilder {
+                $isForUpdate = false;
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('select')->willReturn($sb);
+                $sb->method('order')->willReturn($sb);
+                $sb->method('forUpdate')->willReturnCallback(static function () use ($sb, &$isForUpdate): RDBSelectBuilder {
+                    $isForUpdate = true;
+
+                    return $sb;
+                });
+                $sb->method('find')->willReturnCallback(
+                    function () use ($where, $nodeTarget, $nodeStale, &$isForUpdate, &$spinSeq): EntityCollection {
+                        if (!$isForUpdate) {
+                            return new EntityCollection([$nodeStale], 'Node');
+                        }
+                        if (!isset($where['OR'])) {
+                            $spinSeq++;
+                            $changing = $this->createEntity('Node', 's1', ['code' => 'CODE_SPIN_' . $spinSeq], ['code' => ['type' => AttributeType::VARCHAR]]);
+
+                            return new EntityCollection([$changing, $nodeTarget], 'Node');
+                        }
+
+                        return new EntityCollection([$nodeTarget], 'Node');
+                    }
+                );
+
+                return $sb;
+            }
+        );
+        $emSpin = $this->createMock(EntityManager::class);
+        $emSpin->method('getTransactionManager')->willReturn($tmSpin);
+        $emSpin->method('getDefs')->willReturn($defsRetry);
+        $emSpin->method('getRDBRepository')->willReturnCallback(
+            static fn (string $t): RDBRepository => $t === Note::ENTITY_TYPE ? $noteRepoRetry : $spinRepo
+        );
+        $emSpin->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $emSpin->method('getQueryExecutor')->willReturn($this->createMock(QueryExecutor::class));
+        $svcSpin = $this->createMock(RecordService::class);
+        $svcSpin->method('checkAssignment')->willReturn(true);
+        $svcSpin->expects($this->never())->method('delete');
+        $svcSpin->expects($this->never())->method('update');
+        $scSpin = $this->createMock(ServiceContainer::class);
+        $scSpin->method('get')->willReturn($svcSpin);
+        $mergerSpin = new Merger($aclRetry, $metaRetry, $emSpin, $scSpin);
+        $threwSpinConflict = false;
+        try {
+            $mergerSpin->process(new Params('Node', 't1'), ['s1'], (object) []);
+        } catch (Conflict) {
+            $threwSpinConflict = true;
+        }
+        $this->assertTrue($threwSpinConflict, 'Round-31 M5: Continuously mutating non-id localKey must exhaust retries and throw 409 Conflict.');
+        $this->assertSame(5, $spinSeq, 'Round-31 M5: Must attempt exactly MAX_SELF_REF_KEY_RETRIES (5) iterations.');
+        $this->assertSame(5, $spinTxCount);
+
+        // 3c. R1 Blocker #1: Parity between extractSourceLocalKeys() and buildHasManyWhereParts() for '', 0, and null.
+        $nodeEmpty = $this->createEntity('Node', 's-empty', ['code' => ''], ['code' => ['type' => AttributeType::VARCHAR]]);
+        $nodeZero = $this->createEntity('Node', 's-zero', ['code' => 0], ['code' => ['type' => AttributeType::INT]]);
+        $nodeNull = $this->createEntity('Node', 's-null', ['code' => null], ['code' => ['type' => AttributeType::VARCHAR]]);
+        $parityLog = [];
+        $mergerParity = $this->createMergerContext(
+            entityType: 'Node',
+            entitiesByLookup: ['z' => $nodeZ, 's-empty' => $nodeEmpty, 's-zero' => $nodeZero, 's-null' => $nodeNull],
+            relationDefsSpec: [
+                'children' => [
+                    'type' => RelationType::HAS_MANY,
+                    'foreignEntityType' => 'Node',
+                    'key' => 'code',
+                    'foreignKey' => 'parentCode',
+                ],
+            ],
+            lockQueryLog: $parityLog,
+        );
+        $mergerParity->process(new Params('Node', 'z'), ['s-empty', 's-zero', 's-null'], (object) []);
+        $parityOrLocks = array_values(array_filter(
+            $parityLog,
+            static fn (array $e): bool => isset($e['where']['OR']) && ($e['forUpdate'] ?? false)
+        ));
+        $this->assertCount(1, $parityOrLocks);
+        $this->assertSame(
+            ['', 0],
+            $parityOrLocks[0]['where']['OR'][1]['parentCode'] ?? null,
+            'R1 Blocker #1: Empty string "" and int 0 must be pre-locked in unified FOR UPDATE query matching buildHasManyWhereParts(), while null is omitted.'
+        );
+
+        // 4. QA 06:06 adjacent hint: getOwnStorableAttributeList() must exclude legacy non-'db' source attributes.
+        $nonDbMeta = new \Espo\ORM\Metadata(new class () implements \Espo\ORM\MetadataDataProvider {
+            public function get(): array
+            {
+                return [
+                    'CustomDoc' => [
+                        'attributes' => [
+                            'id' => ['type' => AttributeType::ID],
+                            'name' => ['type' => AttributeType::VARCHAR, 'source' => 'db'],
+                            'virtualAttr' => ['type' => AttributeType::VARCHAR, 'source' => 'custom'],
+                        ],
+                    ],
+                ];
+            }
+        });
+        $emNonDb = $this->createMock(EntityManager::class);
+        $emNonDb->method('getDefs')->willReturn(new \Espo\ORM\Defs\Defs(new \Espo\ORM\Defs\DefsData($nonDbMeta)));
+        $mRef = new \ReflectionClass(Merger::class);
+        /** @var Merger $mInst */
+        $mInst = $mRef->newInstanceWithoutConstructor();
+        $mRef->getProperty('entityManager')->setValue($mInst, $emNonDb);
+        $ownAttrsNonDb = (new \ReflectionMethod(Merger::class, 'getOwnStorableAttributeList'))->invoke($mInst, 'CustomDoc');
+        $this->assertSame(['id', 'name'], $ownAttrsNonDb, 'QA 06:06: Non-db source attribute must be excluded from own-table FOR UPDATE select.');
     }
 }

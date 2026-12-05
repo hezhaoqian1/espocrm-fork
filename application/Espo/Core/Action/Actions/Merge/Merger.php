@@ -78,6 +78,8 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         'users',
     ];
 
+    private const int MAX_SELF_REF_KEY_RETRIES = 5;
+
     /**
      * Built-in entityDefs-only readOnly belongsTo fields auto-maintained by ParentLink hooks
      * (paired with mergeable *Primary HAS_MANY links on Account/Contact).
@@ -108,20 +110,91 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
      */
     public function process(Params $params, array $sourceIdList, stdClass $data): void
     {
-        $this->entityManager->getTransactionManager()->run(function () use ($params, $sourceIdList, $data) {
-            $this->processInternal($params, $sourceIdList, $data);
-        });
+        $entityType = $params->getEntityType();
+        $id = $params->getId();
+
+        $this->validateRawSourceIdList($sourceIdList, $id);
+
+        $nonIdSelfRefKeys = $this->getSelfRefNonIdLocalKeys($entityType);
+
+        if ($nonIdSelfRefKeys === []) {
+            $this->entityManager->getTransactionManager()->run(
+                function () use ($params, $sourceIdList, $data): void {
+                    $this->processInternal($params, $sourceIdList, $data, [], []);
+                }
+            );
+
+            return;
+        }
+
+        $hasCarryForwardKeys = false;
+        /** @var array<string, list<string|int>> $carryForwardKeys */
+        $carryForwardKeys = [];
+
+        for ($attempt = 0; $attempt < self::MAX_SELF_REF_KEY_RETRIES; $attempt++) {
+            $provisionalNonIdKeys = $hasCarryForwardKeys
+                ? $carryForwardKeys
+                : $this->collectProvisionalSourceLocalKeys($entityType, $sourceIdList, $nonIdSelfRefKeys);
+
+            $needsRetry = false;
+
+            $this->entityManager->getTransactionManager()->run(
+                function () use (
+                    $params,
+                    $sourceIdList,
+                    $data,
+                    $nonIdSelfRefKeys,
+                    $provisionalNonIdKeys,
+                    &$hasCarryForwardKeys,
+                    &$carryForwardKeys,
+                    &$needsRetry,
+                ): void {
+                    $needsRetry = false;
+
+                    $observedReplacement = $this->processInternal(
+                        $params,
+                        $sourceIdList,
+                        $data,
+                        $nonIdSelfRefKeys,
+                        $provisionalNonIdKeys,
+                    );
+
+                    if ($observedReplacement !== null) {
+                        $hasCarryForwardKeys = true;
+                        $carryForwardKeys = $observedReplacement;
+                        $needsRetry = true;
+                    }
+                }
+            );
+
+            if (!$needsRetry) {
+                return;
+            }
+        }
+
+        throw new Conflict("Concurrent merge key modification conflict.");
     }
 
     /**
+     * Returns updated live source localKey map if a source's non-id self-ref key changed concurrently
+     * before lock acquisition (signaling caller to retry), or null on completion.
+     *
      * @param string[] $sourceIdList
+     * @param list<string> $nonIdSelfRefKeys
+     * @param array<string, list<string|int>> $provisionalNonIdKeys
+     * @return ?array<string, list<string|int>>
      * @throws NotFound
      * @throws Forbidden
      * @throws Conflict
      * @throws BadRequest
      */
-    private function processInternal(Params $params, array $sourceIdList, stdClass $data): void
-    {
+    private function processInternal(
+        Params $params,
+        array $sourceIdList,
+        stdClass $data,
+        array $nonIdSelfRefKeys,
+        array $provisionalNonIdKeys,
+    ): ?array {
         $clonedData = ObjectUtil::clone($data);
 
         $entityType = $params->getEntityType();
@@ -129,7 +202,7 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
 
         $this->validateRawSourceIdList($sourceIdList, $id);
 
-        $lockedById = $this->lockRecords($entityType, $id, $sourceIdList);
+        $lockedById = $this->lockRecords($entityType, $id, $sourceIdList, $provisionalNonIdKeys);
 
         $entity = $this->resolveLockedEntity($entityType, $id, $lockedById);
 
@@ -167,6 +240,14 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             $entity->getId(),
             $lockedById,
         );
+
+        if ($nonIdSelfRefKeys !== []) {
+            $observedLiveKeys = $this->extractSourceLocalKeys($sourceEntityList, $nonIdSelfRefKeys);
+
+            if (!$this->areLocalKeysCoveredByProvisional($observedLiveKeys, $provisionalNonIdKeys)) {
+                return $observedLiveKeys;
+            }
+        }
 
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
 
@@ -281,6 +362,8 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         }
 
         $service->update($entity->getId(), $clonedData, UpdateParams::create()->withSkipDuplicateCheck());
+
+        return null;
     }
 
     /**
@@ -399,18 +482,20 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
      * to prevent opposing-merge double deletion and stale isLocked/deleted reads.
      *
      * @param string[] $sourceIdList
+     * @param array<string, list<string|int>> $provisionalNonIdKeys
      * @return array<string, Entity> Keyed by "\0" . canonicalId
      */
     private function lockRecords(
         string $entityType,
         string $targetId,
         array $sourceIdList,
+        array $provisionalNonIdKeys = [],
     ): array {
         $lockIds = array_values(array_unique(array_merge([$targetId], $sourceIdList)));
         sort($lockIds, SORT_STRING);
 
         $ownAttrs = $this->getOwnStorableAttributeList($entityType);
-        $selfChildClauses = $this->collectSelfRefHasManyLockClauses($entityType, $sourceIdList);
+        $selfChildClauses = $this->collectSelfRefHasManyLockClauses($entityType, $sourceIdList, $provisionalNonIdKeys);
 
         if ($selfChildClauses !== []) {
             $orClauses = array_merge([[Attribute::ID => $lockIds]], $selfChildClauses);
@@ -501,6 +586,12 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
                 $attrDefs->getType() === AttributeType::FOREIGN ||
                 $attrDefs->getParam('select') !== null
             ) {
+                continue;
+            }
+
+            $source = $attrDefs->getParam('source');
+
+            if (is_string($source) && $source !== '' && $source !== 'db') {
                 continue;
             }
 
@@ -717,14 +808,159 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
     }
 
     /**
-     * Collect self-referencing HAS_MANY / HAS_CHILDREN lock predicates (both id and non-id localKey) so
-     * lockRecords() locks target, sources, and self-referencing children in ONE ORDER BY id FOR UPDATE query.
+     * Return sorted distinct non-id localKey attribute names used by self-referencing HAS_MANY/HAS_CHILDREN relations.
+     *
+     * @return list<string>
+     */
+    private function getSelfRefNonIdLocalKeys(string $entityType): array
+    {
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $keys = [];
+
+        foreach ($this->getMergeLinkList($entityType) as $link) {
+            $relationDefs = $entityDefs->tryGetRelation($link);
+
+            if (!$relationDefs || !$relationDefs->hasForeignEntityType()) {
+                continue;
+            }
+
+            $type = $relationDefs->getType();
+
+            if (
+                ($type !== RelationType::HAS_MANY && $type !== RelationType::HAS_CHILDREN) ||
+                $relationDefs->getForeignEntityType() !== $entityType
+            ) {
+                continue;
+            }
+
+            $localKey = $relationDefs->hasKey() ? $relationDefs->getKey() : Attribute::ID;
+
+            if ($localKey !== Attribute::ID) {
+                $keys[] = $localKey;
+            }
+        }
+
+        $keys = array_values(array_unique($keys));
+        sort($keys, SORT_STRING);
+
+        return $keys;
+    }
+
+    /**
+     * Read provisional non-id localKey values of source records without acquiring any DB locks,
+     * so lockRecords() can lock target, sources, and self-referencing children using plain scalar
+     * predicates in one deterministic ORDER BY id FOR UPDATE query (zero subqueries in FOR UPDATE).
      *
      * @param string[] $sourceIdList
-     * @return list<array<string|int, mixed>>
+     * @param list<string> $localKeys
+     * @return array<string, list<string|int>>
      */
-    private function collectSelfRefHasManyLockClauses(string $entityType, array $sourceIdList): array
+    private function collectProvisionalSourceLocalKeys(
+        string $entityType,
+        array $sourceIdList,
+        array $localKeys,
+    ): array {
+        $sortedSources = array_values(array_unique($sourceIdList));
+        sort($sortedSources, SORT_STRING);
+
+        if ($sortedSources === [] || $localKeys === []) {
+            return [];
+        }
+
+        $selectAttrs = array_values(array_unique(array_merge([Attribute::ID], $localKeys)));
+
+        $sources = $this->entityManager
+            ->getRDBRepository($entityType)
+            ->where([Attribute::ID => $sortedSources])
+            ->select($selectAttrs)
+            ->find();
+
+        $sourceList = [];
+
+        foreach ($sources as $sourceEntity) {
+            $sourceList[] = $sourceEntity;
+        }
+
+        return $this->extractSourceLocalKeys($sourceList, $localKeys);
+    }
+
+    /**
+     * @param list<Entity> $sourceEntityList
+     * @param list<string> $localKeys
+     * @return array<string, list<string|int>>
+     */
+    private function extractSourceLocalKeys(array $sourceEntityList, array $localKeys): array
     {
+        $result = [];
+
+        foreach ($localKeys as $localKey) {
+            $seen = [];
+            $values = [];
+
+            foreach ($sourceEntityList as $sourceEntity) {
+                $val = $sourceEntity->get($localKey);
+
+                if (!is_string($val) && !is_int($val)) {
+                    continue;
+                }
+
+                $mapKey = "\0" . (string) $val;
+
+                if (!isset($seen[$mapKey])) {
+                    $seen[$mapKey] = true;
+                    $values[] = $val;
+                }
+            }
+
+            usort($values, static fn (string|int $a, string|int $b): int => strcmp((string) $a, (string) $b));
+            $result[$localKey] = $values;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param array<string, list<string|int>> $observedLiveKeys
+     * @param array<string, list<string|int>> $provisionalKeys
+     */
+    private function areLocalKeysCoveredByProvisional(array $observedLiveKeys, array $provisionalKeys): bool
+    {
+        foreach ($observedLiveKeys as $localKey => $liveValues) {
+            if ($liveValues === []) {
+                continue;
+            }
+
+            $provSet = [];
+
+            foreach ($provisionalKeys[$localKey] ?? [] as $provVal) {
+                $provSet["\0" . (string) $provVal] = true;
+            }
+
+            foreach ($liveValues as $liveVal) {
+                if (!isset($provSet["\0" . (string) $liveVal])) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Collect WHERE clauses for self-referencing HAS_MANY/HAS_CHILDREN relations so lockRecords()
+     * acquires locks on target, sources, and self-referencing children in ONE ascending ORDER BY id
+     * FOR UPDATE query using plain scalar predicates (avoiding MariaDB subquery AB-BA deadlocks
+     * and PostgreSQL unlocked-subquery MVCC TOCTOU).
+     *
+     * @param string[] $sourceIdList
+     * @param array<string, list<string|int>> $provisionalNonIdKeys
+     * @return list<array<string, mixed>>
+     */
+    private function collectSelfRefHasManyLockClauses(
+        string $entityType,
+        array $sourceIdList,
+        array $provisionalNonIdKeys = [],
+    ): array {
         $sortedSources = array_values(array_unique($sourceIdList));
         sort($sortedSources, SORT_STRING);
 
@@ -756,41 +992,13 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             if ($localKey === Attribute::ID) {
                 $where = $this->buildHasManyBaseWhere($entityType, $relationDefs, $sortedSources);
             } else {
-                $subSelect = [
-                    'from' => $entityType,
-                    'select' => [$localKey],
-                    'whereClause' => [
-                        Attribute::ID => $sortedSources,
-                        $localKey . '!=' => null,
-                    ],
-                ];
+                $provisionalValues = $provisionalNonIdKeys[$localKey] ?? [];
 
-                if ($type === RelationType::HAS_MANY) {
-                    $foreignKey = $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : null;
-
-                    if (!$foreignKey && $relationDefs->hasForeignRelationName()) {
-                        $foreignKey = $relationDefs->getForeignRelationName() . 'Id';
-                    }
-
-                    if (!$foreignKey) {
-                        $foreignKey = lcfirst($entityType) . 'Id';
-                    }
-
-                    $where = [$foreignKey . '=s' => $subSelect];
-                } else {
-                    $foreignKey = $relationDefs->hasForeignKey()
-                        ? $relationDefs->getForeignKey()
-                        : 'parentId';
-                    $rawForeignType = $relationDefs->getParam('foreignType');
-                    $foreignType = is_string($rawForeignType) && $rawForeignType !== ''
-                        ? $rawForeignType
-                        : 'parentType';
-
-                    $where = [
-                        $foreignKey . '=s' => $subSelect,
-                        $foreignType => $entityType,
-                    ];
+                if ($provisionalValues === []) {
+                    continue;
                 }
+
+                $where = $this->buildHasManyBaseWhere($entityType, $relationDefs, $provisionalValues);
             }
 
             $conditions = $relationDefs->getParam('conditions');
@@ -983,7 +1191,7 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
         $localKey = $relationDefs->hasKey() ? $relationDefs->getKey() : Attribute::ID;
         $localValue = $sourceEntity->get($localKey);
 
-        if ($localValue === null) {
+        if (!is_string($localValue) && !is_int($localValue)) {
             return null;
         }
 
