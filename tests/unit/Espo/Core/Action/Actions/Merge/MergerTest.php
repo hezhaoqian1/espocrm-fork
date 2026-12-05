@@ -270,6 +270,7 @@ class MergerTest extends TestCase
                 $isForUpdate = false;
 
                 $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('select')->willReturn($sb);
                 $sb->method('order')->willReturnCallback(
                     static function (string $col) use ($sb, &$orderedBy): RDBSelectBuilder {
                         $orderedBy = $col;
@@ -285,9 +286,10 @@ class MergerTest extends TestCase
                     }
                 );
                 $sb->method('find')->willReturnCallback(
-                    static function () use ($entityType, $entitiesByLookup, $idClause, &$orderedBy, &$isForUpdate, &$lockQueryLog): EntityCollection {
+                    static function () use ($entityType, $entitiesByLookup, $where, $idClause, &$orderedBy, &$isForUpdate, &$lockQueryLog): EntityCollection {
                         $lockQueryLog[] = [
                             'method' => 'find',
+                            'where' => $where,
                             'ids' => $idClause,
                             'order' => $orderedBy,
                             'forUpdate' => $isForUpdate,
@@ -380,6 +382,22 @@ class MergerTest extends TestCase
 
                 $rel = $this->createMock(RDBRelation::class);
                 $rel->method('find')->willReturn(new EntityCollection($items));
+                $rel->method('where')->willReturnCallback(function (array $where) use ($items): RDBRelationSelectBuilder {
+                    $targetId = is_string($where['id'] ?? null) ? $where['id'] : null;
+                    $matched = null;
+                    foreach ($items as $item) {
+                        if ($targetId === null || $item->getId() === $targetId) {
+                            $matched = $item;
+                            break;
+                        }
+                    }
+
+                    $sb = $this->createMock(RDBRelationSelectBuilder::class);
+                    $sb->method('findOne')->willReturn($matched);
+                    $sb->method('find')->willReturn(new EntityCollection($matched !== null ? [$matched] : []));
+
+                    return $sb;
+                });
                 $rel->method('order')->willReturnCallback(function () use ($items): RDBRelationSelectBuilder {
                     $sb = $this->createMock(RDBRelationSelectBuilder::class);
                     $sb->method('find')->willReturn(new EntityCollection($items));
@@ -2251,5 +2269,92 @@ class MergerTest extends TestCase
             $ownAttrs,
             'R1-2: Own storable attribute list must exclude FOREIGN, notStorable, and custom-select attributes.'
         );
+    }
+
+    public function testPreservesSharedLinkMultipleTargetColumnsAndLocksSelfRefNonIdKeyInOneQuery(): void
+    {
+        // 1. Round-30 #1 (HIGH silent data loss): Shared MANY_MANY linkMultiple (c2 linked to target acc1 with role='CEO'
+        //    and to source acc2 with role='SourceRole'). Caller submits contactsIds=['c1'] + contactsColumns={c1:{role:'CTO'}}
+        //    omitting c2 -> Merger MUST preserve target's existing c2 column map ('CEO') in contactsColumns so Service::update()
+        //    does NOT overwrite (acc1, c2).role to NULL!
+        $acc1 = $this->createEntity('Account', 'acc1');
+        $acc2 = $this->createEntity('Account', 'acc2');
+        $c2OnTarget = $this->createEntity('Contact', 'c2', ['contactRole' => 'CEO'], ['contactRole' => ['type' => AttributeType::VARCHAR]]);
+        $c2OnSource = $this->createEntity('Contact', 'c2', ['contactRole' => 'SourceRole'], ['contactRole' => ['type' => AttributeType::VARCHAR]]);
+        $updatedDataLog = [];
+
+        $mergerCols = $this->createMergerContext(
+            entityType: 'Account',
+            entitiesByLookup: ['acc1' => $acc1, 'acc2' => $acc2],
+            relationsByEntityId: [
+                'acc1' => ['contacts' => [$c2OnTarget]],
+                'acc2' => ['contacts' => [$c2OnSource]],
+            ],
+            alreadyRelatedIds: [
+                'acc1' => ['contacts' => ['c2']],
+            ],
+            relationDefsSpec: [
+                'contacts' => [
+                    'type' => RelationType::MANY_MANY,
+                    'foreignEntityType' => 'Contact',
+                    'foreignRelationName' => 'accounts',
+                    'foreignColumnAttributeMap' => ['role' => 'contactRole'],
+                    'fieldType' => FieldType::LINK_MULTIPLE,
+                ],
+            ],
+            metadataMap: [
+                'entityDefs.Account.fields.contacts.columns' => ['role' => 'contactRole'],
+            ],
+            updatedDataLog: $updatedDataLog,
+        );
+
+        $mergerCols->process(new Params('Account', 'acc1'), ['acc2'], (object) [
+            'contactsIds' => ['c1'],
+            'contactsColumns' => (object) ['c1' => (object) ['role' => 'CTO']],
+        ]);
+
+        $this->assertCount(1, $updatedDataLog);
+        $this->assertSame(['c1', 'c2'], $updatedDataLog[0]->contactsIds ?? []);
+        $this->assertSame(
+            'CEO',
+            $updatedDataLog[0]->contactsColumns->c2->role ?? null,
+            'Round-30 #1: Shared MANY_MANY linkMultiple must preserve target existing middle-table columns instead of wiping to NULL.'
+        );
+
+        // 2. Round-30 #3 (HIGH AB-BA deadlock): Self-referencing HAS_MANY with non-id localKey ('code' -> 'parentCode')
+        //    must be included in lockRecords()'s SINGLE unified FOR UPDATE query and NOT locked a second time in preLockHasManyForeignRows().
+        $nodeZ = $this->createEntity('Node', 'z', ['code' => 'CODE_Z'], ['code' => ['type' => AttributeType::VARCHAR]]);
+        $nodeM = $this->createEntity('Node', 'm', ['code' => 'CODE_M'], ['code' => ['type' => AttributeType::VARCHAR]]);
+        $lockQueryLog = [];
+
+        $mergerSelfNonId = $this->createMergerContext(
+            entityType: 'Node',
+            entitiesByLookup: ['z' => $nodeZ, 'm' => $nodeM],
+            relationDefsSpec: [
+                'children' => [
+                    'type' => RelationType::HAS_MANY,
+                    'foreignEntityType' => 'Node',
+                    'key' => 'code',
+                    'foreignKey' => 'parentCode',
+                ],
+            ],
+            lockQueryLog: $lockQueryLog,
+        );
+
+        $mergerSelfNonId->process(new Params('Node', 'z'), ['m'], (object) []);
+
+        $this->assertNotEmpty($lockQueryLog);
+        $orClauses = $lockQueryLog[0]['where']['OR'] ?? null;
+        $this->assertIsArray($orClauses, 'Round-30 #3: Self-referencing HAS_MANY with non-id localKey must be included in lockRecords() unified OR FOR UPDATE query.');
+        $this->assertArrayHasKey(
+            'parentCode=s',
+            $orClauses[1] ?? [],
+            'Round-30 #3: Unified self-ref lock must use =s subquery on parentCode referencing source localKey code.'
+        );
+        $preLockNodeCount = count(array_filter(
+            $lockQueryLog,
+            static fn (array $entry): bool => isset($entry['where']['OR']) && ($entry['forUpdate'] ?? false)
+        ));
+        $this->assertSame(1, $preLockNodeCount, 'Round-30 #3: Must emit only ONE unified self-ref FOR UPDATE query (no second preLockHasManyForeignRows lock).');
     }
 }

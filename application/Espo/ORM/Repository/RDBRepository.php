@@ -207,21 +207,24 @@ class RDBRepository implements Repository
                 $isSaved = $entity->isSaved();
             }
 
+            $isExistingRow = !$entity->isNew() || $isSaved;
             $belongsToHasOneTargets = $this->collectStagedBelongsToHasOneTargets($entity);
 
             $writeAndRelate = function (bool $setDbWriteFlagInside) use (
                 $entity,
-                $isSaved,
+                $isExistingRow,
                 $belongsToHasOneTargets,
                 $transactionManager,
                 &$dbWriteCompleted
             ): void {
                 if ($belongsToHasOneTargets !== [] && $transactionManager->isStarted()) {
-                    $this->preLockBelongsToHasOneTargets($entity, $belongsToHasOneTargets);
+                    $this->preLockBelongsToHasOneTargets($entity, $belongsToHasOneTargets, $isExistingRow);
                 }
 
                 /** @var array<string, mixed> $deferredFkValues */
                 $deferredFkValues = [];
+                /** @var string[] $writtenFkAttributes */
+                $writtenFkAttributes = [];
                 $entityDefs = $belongsToHasOneTargets !== []
                     ? $this->entityManager->getDefs()->tryGetEntity($this->entityType)
                     : null;
@@ -232,7 +235,7 @@ class RDBRepository implements Repository
                     ? $stagedRelations->captureSetData()
                     : null;
 
-                if ($entity->isNew() && !$isSaved) {
+                if (!$isExistingRow) {
                     foreach ($belongsToHasOneTargets as $target) {
                         $idAttr = $target['idAttribute'];
 
@@ -249,6 +252,8 @@ class RDBRepository implements Repository
                         $deferredFkValues[$idAttr] = $entity->get($idAttr);
                         $entity->clear($idAttr);
                     }
+
+                    $writtenFkAttributes = $this->collectWrittenStagedBelongsToFkAttributes($entity, false);
 
                     try {
                         $this->getMapper()->insert($entity);
@@ -278,6 +283,8 @@ class RDBRepository implements Repository
                         }
                     }
 
+                    $writtenFkAttributes = $this->collectWrittenStagedBelongsToFkAttributes($entity, true);
+
                     try {
                         $this->getMapper()->update($entity);
                     } finally {
@@ -299,7 +306,7 @@ class RDBRepository implements Repository
                     $entity->setAsSaved();
                 }
 
-                $this->saveSetRelations($entity, array_keys($deferredFkValues));
+                $this->saveSetRelations($entity, $writtenFkAttributes, $isExistingRow, true);
             };
 
             if ($belongsToHasOneTargets !== [] && !$transactionManager->isStarted()) {
@@ -990,10 +997,14 @@ class RDBRepository implements Repository
 
     /**
      * @param TEntity $entity
-     * @param string[] $deferredFkAttributes
+     * @param string[] $writtenFkAttributes
      */
-    private function saveSetRelations(Entity $entity, array $deferredFkAttributes = []): void
-    {
+    private function saveSetRelations(
+        Entity $entity,
+        array $writtenFkAttributes = [],
+        bool $isExistingRow = true,
+        bool $fromSaveInternal = false,
+    ): void {
         if (!$this->relationsMap) {
             return;
         }
@@ -1009,19 +1020,21 @@ class RDBRepository implements Repository
                 continue;
             }
 
-            $this->saveSetRelation($entity, $relations, $relation, $deferredFkAttributes);
+            $this->saveSetRelation($entity, $relations, $relation, $writtenFkAttributes, $isExistingRow, $fromSaveInternal);
         }
     }
 
     /**
      * @param TEntity $entity
-     * @param string[] $deferredFkAttributes
+     * @param string[] $writtenFkAttributes
      */
     private function saveSetRelation(
         Entity $entity,
         Relations $relations,
         string $name,
-        array $deferredFkAttributes = []
+        array $writtenFkAttributes = [],
+        bool $isExistingRow = true,
+        bool $fromSaveInternal = false,
     ): void {
         $related = $relations->getSet($name);
 
@@ -1030,7 +1043,7 @@ class RDBRepository implements Repository
         if ($type === RelationType::HAS_ONE) {
             $this->saveSetRelationHasOne($entity, $name, $related);
         } else if ($type === RelationType::BELONGS_TO) {
-            $this->saveSetRelationBelongsTo($entity, $name, $related, $deferredFkAttributes);
+            $this->saveSetRelationBelongsTo($entity, $name, $related, $writtenFkAttributes, $isExistingRow, $fromSaveInternal);
         } else if ($type === RelationType::BELONGS_TO_PARENT) {
             $this->saveSetRelationBelongsToParent($entity, $name, $related);
         }
@@ -1091,6 +1104,65 @@ class RDBRepository implements Repository
         if ($foreign !== null) {
             $related->clear($foreign . 'Name');
         }
+    }
+
+    /**
+     * Collect FK attributes for ALL staged non-null BELONGS_TO relations (including non-HAS_ONE)
+     * that mapper->insert()/update() will actually write to DB after any 1:1 deferral has been applied.
+     *
+     * @param TEntity $entity
+     * @return string[]
+     */
+    private function collectWrittenStagedBelongsToFkAttributes(Entity $entity, bool $isExistingRow): array
+    {
+        if (!$this->relationsMap) {
+            return [];
+        }
+
+        $relations = $this->relationsMap->get($entity);
+
+        if (!$relations) {
+            return [];
+        }
+
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($this->entityType);
+        $written = [];
+
+        foreach ($entity->getRelationList() as $relation) {
+            if (!$relations->isSet($relation)) {
+                continue;
+            }
+
+            if ($entity->getRelationType($relation) !== RelationType::BELONGS_TO) {
+                continue;
+            }
+
+            if ($relations->getSet($relation) === null) {
+                continue;
+            }
+
+            $defs = $this->getRelationDefs($relation);
+            $idAttr = $defs->hasKey() ? $defs->getKey() : ($relation . 'Id');
+            $attrDefs = $entityDefs?->tryGetAttribute($idAttr);
+
+            if (
+                $attrDefs === null ||
+                $attrDefs->isNotStorable() ||
+                $attrDefs->getType() === AttributeType::FOREIGN
+            ) {
+                continue;
+            }
+
+            if (!$isExistingRow) {
+                if ($entity->has($idAttr) && $entity->get($idAttr) !== null) {
+                    $written[] = $idAttr;
+                }
+            } elseif ($entity->has($idAttr) && $entity->isAttributeChanged($idAttr)) {
+                $written[] = $idAttr;
+            }
+        }
+
+        return $written;
     }
 
     /**
@@ -1177,7 +1249,7 @@ class RDBRepository implements Repository
      * @param TEntity $entity
      * @param list<array{relation: string, idAttribute: string, foreignEntityType: string, targetId: string}> $targets
      */
-    private function preLockBelongsToHasOneTargets(Entity $entity, array $targets): void
+    private function preLockBelongsToHasOneTargets(Entity $entity, array $targets, bool $isExistingRow): void
     {
         /** @var array<string, string[]> $nonSelfIdsByEntity */
         $nonSelfIdsByEntity = [];
@@ -1186,7 +1258,7 @@ class RDBRepository implements Repository
         /** @var array<string, string[]> $fkTargetsByAttr */
         $fkTargetsByAttr = [];
 
-        if (!$entity->isNew() && $entity->hasId()) {
+        if ($isExistingRow && $entity->hasId()) {
             $childDirectIds[] = $entity->getId();
         }
 
@@ -1297,7 +1369,8 @@ class RDBRepository implements Repository
         Entity $entity,
         RelationDefs $defs,
         string $idAttribute,
-        string $previousId
+        string $previousId,
+        bool $isNotNull = false,
     ): ?string {
         $entityId = $entity->getId();
         $foreignEntityType = $defs->getForeignEntityType();
@@ -1310,7 +1383,8 @@ class RDBRepository implements Repository
             $idAttribute,
             $previousId,
             $hasChildDeleted,
-            $hasParentDeleted
+            $hasParentDeleted,
+            $isNotNull,
         ): ?string {
             $canRestorePrevious = false;
 
@@ -1416,6 +1490,12 @@ class RDBRepository implements Repository
 
             $targetRevertId = $canRestorePrevious ? $previousId : null;
 
+            if ($targetRevertId === null && $isNotNull) {
+                throw new RuntimeException(
+                    "Cannot revert non-nullable foreign key '$idAttribute' to NULL on '{$this->entityType}'."
+                );
+            }
+
             $revertWhere = [Attribute::ID => $entityId];
 
             if ($hasChildDeleted) {
@@ -1449,13 +1529,15 @@ class RDBRepository implements Repository
 
     /**
      * @param TEntity $entity
-     * @param string[] $deferredFkAttributes
+     * @param string[] $writtenFkAttributes
      */
     private function saveSetRelationBelongsTo(
         Entity $entity,
         string $name,
         ?Entity $related,
-        array $deferredFkAttributes = []
+        array $writtenFkAttributes = [],
+        bool $isExistingRow = true,
+        bool $fromSaveInternal = false,
     ): void {
         $defs = $this->getRelationDefs($name);
         $idAttribute = $defs->hasKey() ? $defs->getKey() : ($name . 'Id');
@@ -1486,21 +1568,34 @@ class RDBRepository implements Repository
         $previousId = $hadFetchedFk ? $entity->getFetched($idAttribute) : null;
         $hadFetchedName = $entity->hasFetched($name . 'Name');
         $previousName = $hadFetchedName ? $entity->getFetched($name . 'Name') : null;
-        $wasFkDeferred = in_array($idAttribute, $deferredFkAttributes, true);
+        $didWriteFk = $fromSaveInternal
+            ? in_array($idAttribute, $writtenFkAttributes, true)
+            : ($setId !== $previousId);
+        $isNotNull = $this->entityManager
+            ->getDefs()
+            ->tryGetEntity($this->entityType)
+            ?->tryGetAttribute($idAttribute)
+            ?->getParam('notNull') === true;
 
         $this->registerEntityRollbackSnapshot($entity);
 
         if (!$this->getRelation($entity, $name)->relateWithResult($related)) {
             $restoredId = $previousId;
 
-            if (!$wasFkDeferred && $setId !== $previousId && $entity->hasId()) {
+            if ($didWriteFk && $entity->hasId()) {
                 if (
                     $foreignType === RelationType::HAS_ONE &&
                     is_string($previousId) &&
                     $previousId !== ''
                 ) {
-                    $restoredId = $this->revertBelongsToHasOneFkSafely($entity, $defs, $idAttribute, $previousId);
+                    $restoredId = $this->revertBelongsToHasOneFkSafely($entity, $defs, $idAttribute, $previousId, $isNotNull);
                 } else {
+                    if ($previousId === null && $isNotNull) {
+                        throw new RuntimeException(
+                            "Cannot revert non-nullable foreign key '$idAttribute' to NULL on '{$this->entityType}'."
+                        );
+                    }
+
                     $revertWhere = [Attribute::ID => $entity->getId()];
 
                     if ($entity->hasAttribute(Attribute::DELETED)) {
@@ -1517,7 +1612,7 @@ class RDBRepository implements Repository
                 }
             }
 
-            if ($wasFkDeferred && !$hadFetchedFk && !$entity->isNew()) {
+            if ($fromSaveInternal && !$didWriteFk && !$hadFetchedFk && $isExistingRow) {
                 $entity->clear($idAttribute);
                 $entity->clear($name . 'Name');
             } else {

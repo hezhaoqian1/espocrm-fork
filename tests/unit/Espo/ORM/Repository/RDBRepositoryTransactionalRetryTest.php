@@ -4616,4 +4616,329 @@ class RDBRepositoryTransactionalRetryTest extends TestCase
         $this->assertSame([], $partialUpdates, 'Partial entity with unfetched FK must not overwrite DB FK on failed 1:1 save.');
         $this->assertFalse($pPartial->has('accountId'), 'Partial entity with unfetched FK must clear accountId instead of setting bogus null.');
     }
+
+    public function testRound30ClearedFkKeepNewAndNotNullInsertOnBelongsToHasOne(): void
+    {
+        $ormMetadata = new Metadata(new class () implements MetadataDataProvider {
+            public function get(): array
+            {
+                return [
+                    'Account' => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'name' => ['type' => Entity::VARCHAR],
+                            'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        ],
+                        'relations' => [
+                            'profile' => ['type' => Entity::HAS_ONE, 'entity' => 'Profile', 'foreignKey' => 'accountId', 'foreign' => 'account'],
+                            'strictProfile' => ['type' => Entity::HAS_ONE, 'entity' => 'StrictProfile', 'foreignKey' => 'accountId', 'foreign' => 'account'],
+                        ],
+                    ],
+                    'Profile' => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'name' => ['type' => Entity::VARCHAR],
+                            'accountId' => ['type' => Entity::FOREIGN_ID],
+                            'accountName' => ['type' => Entity::FOREIGN, 'relation' => 'account', 'foreign' => 'name'],
+                            'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        ],
+                        'relations' => [
+                            'account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account', 'key' => 'accountId', 'foreign' => 'profile'],
+                        ],
+                    ],
+                    'StrictProfile' => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'name' => ['type' => Entity::VARCHAR],
+                            'accountId' => ['type' => Entity::FOREIGN_ID, 'notNull' => true],
+                            'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        ],
+                        'relations' => [
+                            'account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account', 'key' => 'accountId', 'foreign' => 'strictProfile'],
+                        ],
+                    ],
+                ];
+            }
+        });
+        $defs = new Defs(new DefsData($ormMetadata));
+
+        $inTx = false;
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('beginTransaction')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = true;
+
+            return true;
+        });
+        $pdo->method('commit')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+
+            return true;
+        });
+        $pdo->method('rollBack')->willReturnCallback(static function () use (&$inTx): bool {
+            $inTx = false;
+
+            return true;
+        });
+        $pdo->method('inTransaction')->willReturnCallback(static function () use (&$inTx): bool {
+            return $inTx;
+        });
+
+        $queryComposer = $this->createMock(QueryComposer::class);
+        $queryComposer->method('composeCreateSavepoint')->willReturn('SAVEPOINT sp');
+        $queryComposer->method('composeReleaseSavepoint')->willReturn('RELEASE SAVEPOINT sp');
+        $queryComposer->method('composeRollbackToSavepoint')->willReturn('ROLLBACK TO SAVEPOINT sp');
+        $tm = new TransactionManager($pdo, $queryComposer);
+
+        // 1. Round-30 #2 (HIGH AB-BA deadlock + silent FK wipe): Existing entity with cleared FK + staged deleted parent
+        //    did NOT have accountId written by mapper->update(), so saveSetRelationBelongsTo() MUST NOT call
+        //    revertBelongsToHasOneFkSafely() (must NOT lock acc1 after Child c1, and must NOT run UPDATE accountId=NULL).
+        $clearedSelects = [];
+        $clearedUpdates = [];
+        $execCleared = $this->createMock(QueryExecutor::class);
+        $execCleared->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$clearedSelects, &$clearedUpdates): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $clearedSelects[] = $q->getRaw();
+                    $stmt->method('fetch')->willReturn(false);
+                    $stmt->method('fetchAll')->willReturn([]);
+
+                    return $stmt;
+                }
+                if ($q instanceof \Espo\ORM\Query\Update) {
+                    $clearedUpdates[] = $q->getRaw();
+                    $stmt->method('rowCount')->willReturn(1);
+                }
+
+                return $stmt;
+            }
+        );
+
+        $relMap1 = new RelationsMap();
+        $mapper1 = new BaseMapper($pdo, $this->createMock(EntityFactory::class), $this->createMock(CollectionFactory::class), $ormMetadata, $execCleared, $tm, $relMap1);
+        $em1 = $this->createMock(EntityManager::class);
+        $em1->method('getTransactionManager')->willReturn($tm);
+        $em1->method('getMapper')->willReturn($mapper1);
+        $em1->method('getDefs')->willReturn($defs);
+        $em1->method('getQueryExecutor')->willReturn($execCleared);
+        $repo1 = new RDBRepository('Profile', $em1, $this->createMock(EntityFactory::class), $this->createMock(HookMediator::class), $relMap1);
+
+        $rel1 = new RDBRelations($em1);
+        $p1 = new BaseEntity('Profile', $ormMetadata->get('Profile'), $em1, relations: $rel1);
+        $rel1->setEntity($p1);
+        $relMap1->set($p1, $rel1);
+        $p1->set(['id' => 'c1', 'name' => 'Orig', 'accountId' => 'acc1', 'deleted' => false]);
+        $p1->setAsFetched();
+
+        $accDeleted = new BaseEntity('Account', $ormMetadata->get('Account'), $em1);
+        $accDeleted->set(['id' => 'acc2', 'deleted' => false]);
+        $accDeleted->setAsFetched();
+
+        $rel1->set('account', $accDeleted);
+        $p1->clear('accountId');
+        $p1->set('name', 'Changed');
+
+        $repo1->save($p1);
+
+        $lockedAccountAcc1 = false;
+        foreach ($clearedSelects as $sel) {
+            if (($sel['from'] ?? null) === 'Account' && (($sel['whereClause']['id'] ?? null) === 'acc1')) {
+                $lockedAccountAcc1 = true;
+            }
+        }
+        $this->assertFalse($lockedAccountAcc1, 'Round-30 #2: Cleared-FK update must NOT lock previous parent acc1 inside active tx after locking child.');
+        $this->assertCount(1, $clearedUpdates, 'Only non-FK name update may run; no revert UPDATE accountId=NULL.');
+        $this->assertSame(['name' => 'Changed'], $clearedUpdates[0]['set'] ?? []);
+
+        // 2. Round-30 #4 (MEDIUM KEEP_NEW re-save): Entity saved with KEEP_NEW (isNew=true, isSaved=true)
+        //    must include its own ID in preLockBelongsToHasOneTargets() childDirectIds.
+        $keepNewSelects = [];
+        $execKeepNew = $this->createMock(QueryExecutor::class);
+        $execKeepNew->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$keepNewSelects): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $keepNewSelects[] = $q->getRaw();
+                    $stmt->method('fetch')->willReturn(false);
+                    $stmt->method('fetchAll')->willReturn([]);
+
+                    return $stmt;
+                }
+                if ($q instanceof \Espo\ORM\Query\Update || $q instanceof \Espo\ORM\Query\Insert) {
+                    $stmt->method('rowCount')->willReturn(1);
+                }
+
+                return $stmt;
+            }
+        );
+
+        $relMap2 = new RelationsMap();
+        $mapper2 = new BaseMapper($pdo, $this->createMock(EntityFactory::class), $this->createMock(CollectionFactory::class), $ormMetadata, $execKeepNew, $tm, $relMap2);
+        $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getTransactionManager')->willReturn($tm);
+        $em2->method('getMapper')->willReturn($mapper2);
+        $em2->method('getDefs')->willReturn($defs);
+        $em2->method('getQueryExecutor')->willReturn($execKeepNew);
+        $repo2 = new RDBRepository('Profile', $em2, $this->createMock(EntityFactory::class), $this->createMock(HookMediator::class), $relMap2);
+
+        $rel2 = new RDBRelations($em2);
+        $pKeepNew = new BaseEntity('Profile', $ormMetadata->get('Profile'), $em2, relations: $rel2);
+        $rel2->setEntity($pKeepNew);
+        $relMap2->set($pKeepNew, $rel2);
+        $pKeepNew->set(['id' => 'c1', 'name' => 'First', 'deleted' => false]);
+        $repo2->save($pKeepNew, [\Espo\ORM\Repository\Option\SaveOption::KEEP_NEW => true]);
+        $this->assertTrue($pKeepNew->isNew());
+        $this->assertTrue($pKeepNew->isSaved());
+
+        $keepNewSelects = [];
+        $pKeepNew->set('name', 'Second');
+        $rel2->set('account', $accDeleted);
+        $repo2->save($pKeepNew);
+
+        $profilePreLock = null;
+        foreach ($keepNewSelects as $sel) {
+            if (($sel['from'] ?? null) === 'Profile') {
+                $profilePreLock = $sel;
+                break;
+            }
+        }
+        $this->assertNotNull($profilePreLock);
+        $this->assertArrayHasKey(
+            'OR',
+            $profilePreLock['whereClause'] ?? [],
+            'Round-30 #4: KEEP_NEW re-save (isNew=true, isSaved=true) must include entity ID c1 alongside current owners in child preLock.'
+        );
+
+        // 3. Round-30 #5 (MEDIUM notNull=>true INSERT failed relate): Must throw RuntimeException to abort & roll back tx
+        //    instead of issuing UPDATE SET accountId = NULL on a NOT NULL column.
+        $strictUpdates = [];
+        $execStrict = $this->createMock(QueryExecutor::class);
+        $execStrict->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$strictUpdates): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $stmt->method('fetch')->willReturn(false);
+                    $stmt->method('fetchAll')->willReturn([]);
+
+                    return $stmt;
+                }
+                if ($q instanceof \Espo\ORM\Query\Update) {
+                    $strictUpdates[] = $q->getRaw();
+                    $stmt->method('rowCount')->willReturn(1);
+                } elseif ($q instanceof \Espo\ORM\Query\Insert) {
+                    $stmt->method('rowCount')->willReturn(1);
+                }
+
+                return $stmt;
+            }
+        );
+
+        $relMap3 = new RelationsMap();
+        $mapper3 = new BaseMapper($pdo, $this->createMock(EntityFactory::class), $this->createMock(CollectionFactory::class), $ormMetadata, $execStrict, $tm, $relMap3);
+        $em3 = $this->createMock(EntityManager::class);
+        $em3->method('getTransactionManager')->willReturn($tm);
+        $em3->method('getMapper')->willReturn($mapper3);
+        $em3->method('getDefs')->willReturn($defs);
+        $em3->method('getQueryExecutor')->willReturn($execStrict);
+        $repo3 = new RDBRepository('StrictProfile', $em3, $this->createMock(EntityFactory::class), $this->createMock(HookMediator::class), $relMap3);
+
+        $rel3 = new RDBRelations($em3);
+        $pStrict = new BaseEntity('StrictProfile', $ormMetadata->get('StrictProfile'), $em3, relations: $rel3);
+        $rel3->setEntity($pStrict);
+        $relMap3->set($pStrict, $rel3);
+        $pStrict->set(['id' => 'sp-1', 'name' => 'Strict', 'deleted' => false]);
+        $rel3->set('account', $accDeleted);
+
+        $threwStrict = false;
+        try {
+            $repo3->save($pStrict);
+        } catch (RuntimeException) {
+            $threwStrict = true;
+        }
+        $this->assertTrue($threwStrict, 'Round-30 #5: Failed relate on notNull=true 1:1 FK must throw RuntimeException to roll back tx.');
+        $this->assertSame([], $strictUpdates, 'Round-30 #5: Must NOT execute UPDATE SET accountId=NULL on notNull=true column.');
+
+        // 4. R1-1 (Non-HAS_ONE BELONGS_TO written by mapper->update() must still revert DB on failed relate):
+        //    Contact.account -> Account.contacts (HAS_MANY). When caller stages account=$accDeleted ('acc3')
+        //    AND sets accountId='acc2' (so $setId !== $related->getId()), mapper->update() writes 'acc2' to DB;
+        //    if relateWithResult() fails, DB MUST still revert back to previous 'acc1' (no DB/entity divergence!).
+        $nonHasOneMeta = new Metadata(new class () implements MetadataDataProvider {
+            public function get(): array
+            {
+                return [
+                    'Account' => [
+                        'attributes' => ['id' => ['type' => Entity::ID], 'deleted' => ['type' => Entity::BOOL, 'default' => false]],
+                        'relations' => ['contacts' => ['type' => Entity::HAS_MANY, 'entity' => 'Contact', 'foreignKey' => 'accountId', 'foreign' => 'account']],
+                    ],
+                    'Contact' => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'accountId' => ['type' => Entity::FOREIGN_ID],
+                            'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        ],
+                        'relations' => ['account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account', 'key' => 'accountId', 'foreign' => 'contacts']],
+                    ],
+                ];
+            }
+        });
+        $nonHasOneDefs = new Defs(new DefsData($nonHasOneMeta));
+        $nonHasOneUpdates = [];
+        $execNonHasOne = $this->createMock(QueryExecutor::class);
+        $execNonHasOne->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$nonHasOneUpdates): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+                if ($q instanceof \Espo\ORM\Query\Update) {
+                    $nonHasOneUpdates[] = $q->getRaw();
+                    $stmt->method('rowCount')->willReturn(1);
+                }
+
+                return $stmt;
+            }
+        );
+
+        $relMap4 = new RelationsMap();
+        $mapper4 = $this->createMock(\Espo\ORM\Mapper\RDBMapper::class);
+        $mapper4->method('update')->willReturnCallback(static function (Entity $e) use (&$nonHasOneUpdates): void {
+            if ($e->isAttributeChanged('accountId')) {
+                $nonHasOneUpdates[] = ['in' => 'Contact', 'set' => ['accountId' => $e->get('accountId')]];
+            }
+        });
+        $mapper4->method('relate')->willReturn(false);
+
+        $em4 = $this->createMock(EntityManager::class);
+        $em4->method('getTransactionManager')->willReturn($tm);
+        $em4->method('getMapper')->willReturn($mapper4);
+        $em4->method('getDefs')->willReturn($nonHasOneDefs);
+        $em4->method('getQueryExecutor')->willReturn($execNonHasOne);
+        $repo4 = new RDBRepository('Contact', $em4, $this->createMock(EntityFactory::class), $this->createMock(HookMediator::class), $relMap4);
+
+        $rel4 = new RDBRelations($em4);
+        $c1 = new BaseEntity('Contact', $nonHasOneMeta->get('Contact'), $em4, relations: $rel4);
+        $rel4->setEntity($c1);
+        $relMap4->set($c1, $rel4);
+        $c1->set(['id' => 'ct-1', 'accountId' => 'acc1', 'deleted' => false]);
+        $c1->setAsFetched();
+
+        $acc3 = new BaseEntity('Account', $nonHasOneMeta->get('Account'), $em4);
+        $acc3->set(['id' => 'acc3', 'deleted' => false]);
+        $acc3->setAsFetched();
+
+        // Simulate beforeSave or caller mutating accountId to 'acc2' while relation 'account' is staged to 'acc3'.
+        $hook4 = $this->createMock(HookMediator::class);
+        $hook4->method('beforeSave')->willReturnCallback(static function (Entity $e) use ($rel4, $acc3): void {
+            $rel4->set('account', $acc3);
+            $saved = $rel4->captureSetData();
+            $e->set('accountId', 'acc2');
+            $rel4->restoreSetData($saved);
+        });
+        $repo4 = new RDBRepository('Contact', $em4, $this->createMock(EntityFactory::class), $hook4, $relMap4);
+
+        $repo4->save($c1);
+
+        $this->assertCount(2, $nonHasOneUpdates, 'R1-1: Non-HAS_ONE BELONGS_TO written by mapper->update() must issue DB revert UPDATE on failed relate.');
+        $this->assertSame('acc2', $nonHasOneUpdates[0]['set']['accountId'] ?? null);
+        $this->assertSame('acc1', $nonHasOneUpdates[1]['set']['accountId'] ?? null, 'R1-1: DB revert UPDATE must restore previous accountId=acc1.');
+        $this->assertSame('acc1', $c1->get('accountId'));
+        $this->assertSame('acc1', $c1->getFetched('accountId'));
+    }
 }

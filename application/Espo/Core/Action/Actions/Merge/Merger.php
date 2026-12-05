@@ -717,8 +717,8 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
     }
 
     /**
-     * Collect self-referencing HAS_MANY / HAS_CHILDREN lock predicates (key === id) so lockRecords()
-     * locks target, sources, and self-referencing children together in ONE ORDER BY id FOR UPDATE query.
+     * Collect self-referencing HAS_MANY / HAS_CHILDREN lock predicates (both id and non-id localKey) so
+     * lockRecords() locks target, sources, and self-referencing children in ONE ORDER BY id FOR UPDATE query.
      *
      * @param string[] $sourceIdList
      * @return list<array<string|int, mixed>>
@@ -753,11 +753,46 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
 
             $localKey = $relationDefs->hasKey() ? $relationDefs->getKey() : Attribute::ID;
 
-            if ($localKey !== Attribute::ID) {
-                continue;
+            if ($localKey === Attribute::ID) {
+                $where = $this->buildHasManyBaseWhere($entityType, $relationDefs, $sortedSources);
+            } else {
+                $subSelect = [
+                    'from' => $entityType,
+                    'select' => [$localKey],
+                    'whereClause' => [
+                        Attribute::ID => $sortedSources,
+                        $localKey . '!=' => null,
+                    ],
+                ];
+
+                if ($type === RelationType::HAS_MANY) {
+                    $foreignKey = $relationDefs->hasForeignKey() ? $relationDefs->getForeignKey() : null;
+
+                    if (!$foreignKey && $relationDefs->hasForeignRelationName()) {
+                        $foreignKey = $relationDefs->getForeignRelationName() . 'Id';
+                    }
+
+                    if (!$foreignKey) {
+                        $foreignKey = lcfirst($entityType) . 'Id';
+                    }
+
+                    $where = [$foreignKey . '=s' => $subSelect];
+                } else {
+                    $foreignKey = $relationDefs->hasForeignKey()
+                        ? $relationDefs->getForeignKey()
+                        : 'parentId';
+                    $rawForeignType = $relationDefs->getParam('foreignType');
+                    $foreignType = is_string($rawForeignType) && $rawForeignType !== ''
+                        ? $rawForeignType
+                        : 'parentType';
+
+                    $where = [
+                        $foreignKey . '=s' => $subSelect,
+                        $foreignType => $entityType,
+                    ];
+                }
             }
 
-            $where = $this->buildHasManyBaseWhere($entityType, $relationDefs, $sortedSources);
             $conditions = $relationDefs->getParam('conditions');
 
             if (is_array($conditions) && $conditions !== []) {
@@ -832,7 +867,26 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
 
                         if ($this->entityManager->getRelation($targetEntity, $link)->isRelated($relatedEntity)) {
                             $plannedManyManyKeys[$mmKey] = true;
-                            $preservedSharedLinks[] = [$link, $relatedEntity, null];
+                            $targetMap = null;
+
+                            if (
+                                $columnAttributeMap &&
+                                $entityDefs->tryGetField($link)?->getType() === FieldType::LINK_MULTIPLE
+                            ) {
+                                $existingTargetRel = $this->entityManager
+                                    ->getRelation($targetEntity, $link)
+                                    ->where([Attribute::ID => $relatedEntity->getId()])
+                                    ->findOne();
+
+                                if ($existingTargetRel !== null) {
+                                    $targetMap = array_map(
+                                        static fn ($attribute) => $existingTargetRel->get($attribute),
+                                        $columnAttributeMap
+                                    );
+                                }
+                            }
+
+                            $preservedSharedLinks[] = [$link, $relatedEntity, $targetMap];
 
                             continue;
                         }
@@ -975,10 +1029,10 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
                 }
 
                 $foreignEntityType = $relationDefs->getForeignEntityType();
-                $localKey = $relationDefs->hasKey() ? $relationDefs->getKey() : Attribute::ID;
 
-                // Self-referencing key===id children are already locked together with target/sources in lockRecords().
-                if ($foreignEntityType === $entityType && $localKey === Attribute::ID) {
+                // All self-referencing HAS_MANY / HAS_CHILDREN rows (both id and non-id localKey) are
+                // already locked together with target/sources in lockRecords()'s unified ORDER BY id query.
+                if ($foreignEntityType === $entityType) {
                     continue;
                 }
 
