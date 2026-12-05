@@ -1181,7 +1181,7 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuthServer PKCE/scope/revoke regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (OAuth entity)')
         }
-        elseif ($norm -match '^application/Espo/(Tools/Stream/|Classes/Acl(Portal)?/Note/|Classes/RecordHooks/Note/|Hooks/Note/|(Controllers|Services|Repositories|Entities)/(Stream|Note)\.php$)') {
+        elseif ($norm -match '^application/Espo/(Tools/Stream/|Classes/Acl(Portal)?/Note/|Classes/Select/Note/|Classes/RecordHooks/Note/|Hooks/Note/|(Controllers|Services|Repositories|Entities)/(Stream|Note)\.php$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Note') $norm 'Note integration tests')
             if ($norm -match 'AclPortal') {
@@ -1294,7 +1294,7 @@ function Resolve-VcImpactMapping {
             if ($ent -eq 'Calendar') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (CRM Calendar)')
             }
-            if ($ent -in @('Meeting', 'Task', 'Call')) {
+            if ($ent -in @('Meeting', 'Task', 'Call', 'Calendar')) {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'TimezoneDateFilterRegressionTest.php') $norm 'QA Date/TZ regression')
             }
             if ($ent -in @('Account', 'Contact', 'Opportunity')) {
@@ -1518,7 +1518,7 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (duplicate check)')
             }
         }
-        if ($norm -match '(^|/)Core/Select/(AccessControl|Text|Where)/') {
+        if ($norm -match '(^|/)Core/Select/(AccessControl|Order|Text|Where)/') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL & Select access-control regression')
         }
         if ($norm -match '(^|/)Core/Mail/Importer/|(^|/)Classes/Acl/ImportEml/|(^|/)Tools/Email/(Api/PostImportEml|ImportEmlService)\.php$') {
@@ -1596,6 +1596,19 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (field metadata)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Alias regression (field metadata)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (field metadata)')
+        }
+        if ($norm -match '^application/Espo/Core/Utils/FieldUtil\.php$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Core/Utils/FieldUtil)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Record') $norm 'Core/Record integration tests (Core/Utils/FieldUtil)')
+            $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\FieldValidationTest.php') $norm 'Record FieldValidation integration test (Core/Utils/FieldUtil)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Core/Utils/FieldUtil)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA DataPrivacy/FieldUtil regression')
+        }
+        if ($norm -match '^application/Espo/Core/Console/Commands/AclCheck\.php$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (AclCheck command)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (AclCheck command)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Role') $norm 'Role integration tests (AclCheck command)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (AclCheck command)')
         }
         if ($norm -match '^application/Espo/Resources/metadata/(entityDefs|recordDefs|aclDefs|scopes)/Settings\.json$') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (Settings metadata)')

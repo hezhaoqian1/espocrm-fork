@@ -185,6 +185,7 @@ use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Document;
 use Espo\Modules\Crm\Entities\Lead;
+use Espo\Modules\Crm\Entities\EmailQueueItem;
 use Espo\Modules\Crm\Entities\MassEmail;
 use Espo\Modules\Crm\Entities\Meeting;
 use Espo\Modules\Crm\Entities\Opportunity;
@@ -1302,6 +1303,7 @@ function reproSweepableDomainEntityTypes(): array
         Contact::ENTITY_TYPE,
         Account::ENTITY_TYPE,
         Document::ENTITY_TYPE,
+        EmailQueueItem::ENTITY_TYPE,
         MassEmail::ENTITY_TYPE,
         CampaignLogRecord::ENTITY_TYPE,
         Campaign::ENTITY_TYPE,
@@ -1544,6 +1546,7 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                 || $entityType === ActionHistoryRecord::ENTITY_TYPE
                 || $entityType === WebhookEventQueueItem::ENTITY_TYPE
                 || $entityType === CampaignLogRecord::ENTITY_TYPE
+                || $entityType === EmailQueueItem::ENTITY_TYPE
             ) {
                 // Physically delete newly recorded leaf log/queue rows so repeated `--skip-install` runs
                 // never accumulate >10 denied attempts for 127.0.0.1 (FailedAttemptsLimit) or bloat log/history/queue tables.

@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -12924,6 +12924,131 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T61-AUDIT-2353' -Name 'AUDIT-2353 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T62: AUDIT-2401 Q24-01..Q24-04 (FieldUtil/AclCheck, Classes/Select/Note, CRM Calendar, Core/Select/Order->AclPermission impact mappings; EmailQueueItem physical sweep; disable_classes docs parity)
+# ---------------------------------------------------------------------------
+try {
+    $t62Dir = Join-Path $tmpRoot ("t62-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t62Dir -Force | Out-Null
+    try {
+        $vcPath62 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve62 = Get-AstFunctionDefinition -ScriptPath $vcPath62 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve62) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve62.Extent.Text
+        $hasMapped62 = { param($m, [string]$suffix) @($m.Files | Where-Object { ([string]$_).Replace('\', '/') -like "*$suffix" }).Count -gt 0 }
+        $noFb62 = { param($m) @($m.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0 }
+
+        # Q24-01: FieldUtil & AclCheck impact mappings (zero fallback + Core/Acl + QaRegression)
+        $mFu62 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Utils/FieldUtil.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mAc62 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Console/Commands/AclCheck.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $q2401Fu = (& $noFb62 $mFu62) `
+            -and (& $hasMapped62 $mFu62 'Core/Acl/AclTest.php') `
+            -and (& $hasMapped62 $mFu62 'Record/FieldValidationTest.php') `
+            -and (& $hasMapped62 $mFu62 'QaRegression/AclPermissionRegressionTest.php') `
+            -and (& $hasMapped62 $mFu62 'QaRegression/AuthUploadAndDataPrivacyRegressionTest.php')
+        $q2401Ac = (& $noFb62 $mAc62) `
+            -and (& $hasMapped62 $mAc62 'Core/Acl/AclTest.php') `
+            -and (& $hasMapped62 $mAc62 'Role/ServiceTest.php') `
+            -and (& $hasMapped62 $mAc62 'QaRegression/AclPermissionRegressionTest.php')
+        $q2401Ok = $q2401Fu -and $q2401Ac
+
+        # Q24-02 (+ #118 Core/Select/Order -> AclPermission): Classes/Select/Note, CRM Calendar->TimezoneDateFilter, Core/Select/Order->AclPermission
+        $mNoteSel62 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Classes/Select/Note/PrimaryFilters/All.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mCal62 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Modules/Crm/Tools/Calendar/Service.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $mOrd62 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Select/Order/Applier.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        $q2402Note = (& $noFb62 $mNoteSel62) `
+            -and (& $hasMapped62 $mNoteSel62 'Stream/NoteListAccessTest.php') `
+            -and (& $hasMapped62 $mNoteSel62 'QaRegression/StreamPortalAndEmailFolderRegressionTest.php') `
+            -and (& $hasMapped62 $mNoteSel62 'QaRegression/AclPermissionRegressionTest.php')
+        $q2402Cal = (& $noFb62 $mCal62) `
+            -and (& $hasMapped62 $mCal62 'QaRegression/TimezoneDateFilterRegressionTest.php') `
+            -and (& $hasMapped62 $mCal62 'QaRegression/AclPermissionRegressionTest.php')
+        $q2402Ord = (& $noFb62 $mOrd62) `
+            -and (& $hasMapped62 $mOrd62 'QaRegression/AclPermissionRegressionTest.php') `
+            -and (& $hasMapped62 $mOrd62 'QaRegression/OrmSelectAndAliasRegressionTest.php')
+        $q2402Ok = $q2402Note -and $q2402Cal -and $q2402Ord
+
+        # Q24-03: verify-live-bugs.php sweeps EmailQueueItem before MassEmail and physically deletes EmailQueueItem rows
+        $probe62 = Join-Path $t62Dir 'probe-t62.php'
+        [System.IO.File]::WriteAllText($probe62, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$vlbSrc = (string) file_get_contents($repoRoot . '/scripts/qa/repros/verify-live-bugs.php');
+
+$extractFnCode = static function (string $src, string $fnName): string {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    $inFn = false; $started = false; $depth = 0; $out = '';
+    for ($i = 0; $i < $n; $i++) {
+        $tok = $tokens[$i];
+        $id = is_array($tok) ? $tok[0] : null;
+        $tx = is_array($tok) ? $tok[1] : $tok;
+        if (!$inFn) {
+            if ($id === T_FUNCTION) {
+                $j = $i + 1;
+                while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+                if ($j < $n && $tokens[$j] === '&') { $j++; }
+                if ($j < $n && is_array($tokens[$j]) && $tokens[$j][0] === T_STRING && $tokens[$j][1] === $fnName) { $inFn = true; }
+            }
+            if ($inFn) { $out .= $tx; }
+            continue;
+        }
+        if ($id === T_COMMENT || $id === T_DOC_COMMENT) { continue; }
+        $out .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+        if ($tok === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; $started = true; }
+        elseif ($tok === '}') { $depth--; if ($started && $depth === 0) { return $out; } }
+    }
+    return '';
+};
+
+$domFn = $extractFnCode($vlbSrc, 'reproSweepableDomainEntityTypes');
+$sweepFn = $extractFnCode($vlbSrc, 'reproSweepNewEntities');
+$posEqi = strpos($domFn, 'EmailQueueItem::ENTITY_TYPE');
+$posMe = strpos($domFn, 'MassEmail::ENTITY_TYPE');
+$domOk = ($posEqi !== false) && ($posMe !== false) && ($posEqi < $posMe);
+$physOk = ($sweepFn !== '') && str_contains($sweepFn, '$entityType === EmailQueueItem::ENTITY_TYPE');
+
+echo json_encode(['dom' => $domOk, 'phys' => $physOk]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNat62 = $PSNativeCommandUseErrorActionPreference
+        $exit62p = -1; $raw62p = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw62p = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe62 $repoRoot 2>&1) -join "`n").Trim()
+            $exit62p = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNat62 }
+        $obj62 = if ($exit62p -eq 0 -and $raw62p.Contains('{')) { $raw62p.Substring($raw62p.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $q2403Ok = ($exit62p -eq 0) -and ($null -ne $obj62) -and [bool]$obj62.dom -and [bool]$obj62.phys
+
+        # Q24-04: docs/QA.md line 47 & docs/WINDOWS.md document disable_classes (ZipArchive, finfo, Dom\HTMLDocument) + 62 项 T1..T62
+        $qaDoc62 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc62 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $qaCheckEnvLine62 = (@($qaDoc62 -split "`r?`n") | Where-Object { $_ -match 'check-env\.ps1.*check-env\.php' } | Select-Object -First 1)
+        $q2404Qa = ($null -ne $qaCheckEnvLine62) -and ($qaCheckEnvLine62 -match 'disable_classes') `
+            -and ($qaCheckEnvLine62 -match 'ZipArchive') -and ($qaCheckEnvLine62 -match 'finfo') -and ($qaCheckEnvLine62 -match 'HTMLDocument')
+        $q2404Win = ($winDoc62 -match 'disable_classes') -and ($winDoc62 -match 'disable_classes[^\r\n]*ZipArchive') `
+            -and ($winDoc62 -match 'disable_classes[^\r\n]*finfo') -and ($winDoc62 -match 'disable_classes[^\r\n]*HTMLDocument')
+        $docs62CountOk = ($qaDoc62 -match '(?:62|6[3-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:62|6[3-9]|[7-9][0-9])`?')
+        $q2404Ok = $q2404Qa -and $q2404Win -and $docs62CountOk
+
+        $ok62 = $q2401Ok -and $q2402Ok -and $q2403Ok -and $q2404Ok
+        Add-HarnessTestResult `
+            -Id 'T62-AUDIT-2401' `
+            -Name 'AUDIT-2401 Q24-01..Q24-04 (FieldUtil/AclCheck, Classes/Select/Note, CRM Calendar, Core/Select/Order->AclPermission mappings; EmailQueueItem physical sweep; disable_classes docs parity)' `
+            -Passed $ok62 `
+            -Detail "exit=$exit62p, q2401=$q2401Ok(fu=$q2401Fu,ac=$q2401Ac), q2402=$q2402Ok(note=$q2402Note,cal=$q2402Cal,ord=$q2402Ord), q2403=$q2403Ok(dom=$($null -ne $obj62 -and $obj62.dom),phys=$($null -ne $obj62 -and $obj62.phys)), q2404=$q2404Ok(qa=$q2404Qa,win=$q2404Win,cnt=$docs62CountOk)"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t62Dir) { Remove-QaDirectorySafe -Path $t62Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T62-AUDIT-2401' -Name 'AUDIT-2401 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })
