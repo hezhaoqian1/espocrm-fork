@@ -898,7 +898,14 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
         }
 
         $sysTempArgs = $resolvedSysTempDir !== ''
-            ? ['-d', 'sys_temp_dir=' . $resolvedSysTempDir]
+            ? [
+                '-d',
+                'sys_temp_dir=' . $resolvedSysTempDir,
+                '-d',
+                'session.save_handler=files',
+                '-d',
+                'session.save_path=' . $resolvedSysTempDir,
+            ]
             : [];
 
         return [
@@ -911,6 +918,10 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             'opcache.enable_cli=0',
             '-d',
             'opcache.restrict_api=',
+            '-d',
+            'date.timezone=UTC',
+            '-d',
+            'session.auto_start=0',
             '-d',
             'display_errors=stderr',
             $workerScript,

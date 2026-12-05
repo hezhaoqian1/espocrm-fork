@@ -524,7 +524,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
     curl.cainfo = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
     openssl.cafile = "D:/learn-data/tools/php/extras/ssl/cacert.pem"
     ```
-    （也可通过环境变量 `SSL_CERT_FILE` 提供可读 CA 证书文件路径；同样建议将 PHP 运行时临时与会话目录重定向至 D 盘，避免落盘 C 盘：`sys_temp_dir = "D:/learn-data/.tmp"`、`upload_tmp_dir = "D:/learn-data/.tmp"`、`session.save_path = "D:/learn-data/.tmp"`。**注意：PHP 不会自动创建已配置的 `sys_temp_dir`、`upload_tmp_dir` 或 `session.save_path`**，且 `session.save_handler` 须为已安装处理器（默认 `files`），若在 `session.save_path` 使用 `N;path`（`N > 0`）多级哈希目录须预先创建对应子目录，否则 `session_start()` 会在运行期失败；`scripts/qa/check-env.php` 的 `PHP Temp Directory` 与 `PHP Session Runtime` 项已对此执行真写与隔离会话启动强检。）
+    （也可通过环境变量 `SSL_CERT_FILE` 提供可读 CA 证书文件路径；同样建议将 PHP 运行时临时与会话目录重定向至 D 盘，避免落盘 C 盘：`sys_temp_dir = "D:/learn-data/.tmp"`、`upload_tmp_dir = "D:/learn-data/.tmp"`、`session.save_path = "D:/learn-data/.tmp"`，且建议保持 `session.auto_start = 0` 与 `session.save_handler = files`。QA 全套 `php -S`、安装器与 PHPUnit/子进程执行器均会在运行期显式注入 `-d date.timezone=UTC -d session.auto_start=0 -d session.save_handler=files -d session.save_path=<每轮独立临时目录>`，避免受宿主机非 `files` 会话处理器或 `session.auto_start = 1` 干扰。**注意：PHP 不会自动创建已配置的 `sys_temp_dir`、`upload_tmp_dir` 或 `session.save_path`**，且 `session.save_handler` 须为已安装处理器（默认 `files`），若在 `session.save_path` 使用 `N;path`（`N > 0`）多级哈希目录须预先创建对应子目录，否则 `session_start()` 会在运行期失败；`scripts/qa/check-env.php` 的 `PHP Temp Directory` 与 `PHP Session Runtime` 项已对此执行真写与隔离会话启动强检。）
 
 #### Windows PHP 8.4 实测踩坑：`ext-sodium` / `ext-sockets` / `ext-fileinfo` / `ext-xmlwriter` 与 64 位 PHP 依赖
 

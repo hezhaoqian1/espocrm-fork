@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -13121,7 +13121,7 @@ try {
         $sec62Code63 = & $stripPsComments63 ($hRaw63.Substring($idx62s63, $idx63s63 - $idx62s63))
         $q2502T61 = ($sec61Code63 -match 'postMoveCode') -and ($sec61Code63 -notmatch "assertSame\\\(\\s\*0\\b\[\\s\\S\]\{0,220\}rootA") `
             -and ($sec61Code63 -match 'rootA->getId') -and ($sec61Code63 -match 'midA->getId')
-        $q2502T62 = ($sec62Code63 -match 'deleteByAttr') -and ($sec62Code63 -match 'EmailQueueItem::ENTITY_TYPE')
+        $q2502T62 = ($sec62Code63 -match 'EmailQueueItem::ENTITY_TYPE[\s\S]{0,100}deleteByAttr')
         $q2502Ok = $q2502T61 -and $q2502T62
 
         # Q25-03 & Q25-05: Tokenized PHP verification of Wave-D OrmSelect & DuplicateMerge enhancements
@@ -13164,20 +13164,31 @@ $av = $extractFn($ormSrc, 'testArrayValuePersistenceDiffTruncationAndArrayFilter
 $gs = $extractFn($ormSrc, 'testGlobalSearchRealFulltextMultiEntityScopeOwnAndFieldAclOutputBaselines');
 $mg = $extractFn($dupSrc, 'testMergePreservesManyManyAndHasChildrenLinksAndRejectsDeletedOrMissingSources');
 
-// Q25-03a RecordTree: denied move checks 403/message/DB invariance + delete has-child/non-empty + update self-parent
+// Q25-03a RecordTree: denied move checks 403/message/DB invariance + Section 8 delete/update Forbidden, code, message, and DB invariance
 $rtMovePos = strpos($rt['code'], '$teamAMoveService->move(');
-$rtPostDeny = $rtMovePos !== false ? substr($rt['code'], $rtMovePos) : '';
-$rtPostDenyRaw = $rtMovePos !== false ? substr($rt['raw'], strpos($rt['raw'], '$teamAMoveService->move(')) : '';
+$rtSec8Pos = strpos($rt['code'], '$adminFolderService->delete(');
+$rtPostDeny = ($rtMovePos !== false && $rtSec8Pos !== false && $rtSec8Pos > $rtMovePos)
+    ? substr($rt['code'], $rtMovePos, $rtSec8Pos - $rtMovePos)
+    : '';
+$rtPostDenyRaw = ($rtMovePos !== false && $rtSec8Pos !== false)
+    ? substr($rt['raw'], strpos($rt['raw'], '$teamAMoveService->move('), strpos($rt['raw'], '$adminFolderService->delete(') - strpos($rt['raw'], '$teamAMoveService->move('))
+    : '';
+$rtSec8 = $rtSec8Pos !== false ? substr($rt['code'], $rtSec8Pos) : '';
+$rtSec8Raw = $rtSec8Pos !== false ? substr($rt['raw'], strpos($rt['raw'], '$adminFolderService->delete(')) : '';
 $q2503Rt = $rt['found']
     && str_contains($rtPostDeny, '->getCode()')
     && str_contains($rtPostDeny, '->getMessage()')
     && str_contains($rtPostDenyRaw, 'No edit access to target category.')
     && str_contains($rtPostDeny, '$rootB->getId()')
     && str_contains($rtPostDeny, 'assertSame(0,')
-    && str_contains($rt['raw'], 'cannotRemoveCategoryWithChildCategory')
-    && str_contains($rt['raw'], 'cannotRemoveNotEmptyCategory')
-    && str_contains($rt['code'], '->delete(')
-    && str_contains($rt['code'], '->update(');
+    && str_contains($rtSec8Raw, 'cannotRemoveCategoryWithChildCategory')
+    && str_contains($rtSec8Raw, 'cannotRemoveNotEmptyCategory')
+    && str_contains($rtSec8, 'Forbidden::class')
+    && str_contains($rtSec8, '->getCode()')
+    && str_contains($rtSec8, '->getMessage()')
+    && str_contains($rtSec8, '->delete(')
+    && str_contains($rtSec8, '->update(')
+    && str_contains($rtSec8Raw, 'SELECT deleted');
 
 // Q25-03b ArrayValue: clear to [] + multi-byte UTF-8 truncation + non-admin withWherePermissionCheck Forbidden
 $q2503Av = $av['found']
@@ -13187,11 +13198,15 @@ $q2503Av = $av['found']
     && str_contains($av['code'], 'Forbidden::class')
     && str_contains($av['code'], '->set(\'\', [])');
 
-// Q25-03c GlobalSearch: all-scopes-denied + non-matching query + pagination offset/maxSize
+// Q25-03c GlobalSearch: all-scopes-denied + non-matching query + pagination offset/maxSize & disjoint/union assertions
+$gsPagePos = strpos($gs['code'], '->find($token, 2, 2)');
+$gsPostPage = $gsPagePos !== false ? substr($gs['code'], $gsPagePos) : '';
 $q2503Gs = $gs['found']
     && str_contains($gs['raw'], 'qa-gs-no-access')
     && str_contains($gs['code'], '->find($token, 0, 2)')
-    && str_contains($gs['code'], '->find($token, 2, 2)')
+    && ($gsPagePos !== false)
+    && str_contains($gsPostPage, '->find($token, 4, 2)')
+    && str_contains($gsPostPage, 'array_intersect(')
     && (bool) preg_match('/assertCount\(\s*0\s*,/', $gs['code']);
 
 // Q25-05 Merge: overlapping shared M:M TargetList dedup + soft-deleted target throws NotFound 404
@@ -13291,6 +13306,264 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T63-AUDIT-2501' -Name 'AUDIT-2501 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T64: AUDIT-2601 Q26-01..Q26-05 (session.save_handler=files + session.auto_start=0 + date.timezone=UTC across Get-QaPhpServerArgs, Invoke-QaInstallerWithEnvCleanup & all 6 PHP CLI/loopback runners; http-smoke $installTmpDir cleanup; Resolve-VcImpactMapping Core/Action, Classes/Record+MassAction+FieldProcessing, Tools/EmailFolder, Core/Api, EmailFilter/EmailAccount, app/acl+entityAcl+aclDefs & WorkingTime BUG-02 auto-detect; Wave-D RecordTree multi-hop LoopReferenceChecker + cross-team delete + DB invariance, ArrayValue exact UTF-8 + complement ACL, GlobalSearch 4-page union + empty boundary; strict coupled T63 probes)
+# ---------------------------------------------------------------------------
+try {
+    $t64Dir = Join-Path $tmpRoot ("harness-t64-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t64Dir -Force | Out-Null
+    try {
+        $stripPsComments64 = {
+            param([string]$Src)
+            $toks = $null; $errs = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput($Src, [ref]$toks, [ref]$errs)
+            $sb = [System.Text.StringBuilder]::new($Src.Length)
+            $pos = 0
+            foreach ($tk in @($toks | Where-Object { $_.Kind -eq [System.Management.Automation.Language.TokenKind]::Comment } | Sort-Object { $_.Extent.StartOffset })) {
+                $s = $tk.Extent.StartOffset; $e = $tk.Extent.EndOffset
+                if ($s -ge $pos) { [void]$sb.Append($Src.Substring($pos, $s - $pos)); $pos = $e }
+            }
+            if ($pos -lt $Src.Length) { [void]$sb.Append($Src.Substring($pos)) }
+            return $sb.ToString()
+        }
+
+        # Q26-01: Get-QaPhpServerArgs, Invoke-QaInstallerWithEnvCleanup, 4 PS CLI runners, MultiProcess buildWorkerCommand, and Attachment loopback php -S
+        $tmp64 = Join-Path $t64Dir 'php-iso-tmp'
+        New-Item -ItemType Directory -Path $tmp64 -Force | Out-Null
+        $srvWithTmp64 = @(Get-QaPhpServerArgs -HttpPort 8081 -PublicDir 'C:\pub' -RouterPhp 'C:\r.php' -TempDir $tmp64)
+        $srvNoTmp64 = @(Get-QaPhpServerArgs -HttpPort 8081 -PublicDir 'C:\pub' -RouterPhp 'C:\r.php')
+        $q2601Srv = ($srvWithTmp64 -contains 'date.timezone=UTC') `
+            -and ($srvWithTmp64 -contains 'session.auto_start=0') `
+            -and ($srvWithTmp64 -contains 'session.save_handler=files') `
+            -and ($srvWithTmp64 -contains "session.save_path=$tmp64") `
+            -and ($srvWithTmp64 -contains "sys_temp_dir=$tmp64") `
+            -and ($srvNoTmp64 -contains 'date.timezone=UTC') `
+            -and ($srvNoTmp64 -contains 'session.auto_start=0') `
+            -and (@($srvNoTmp64 | Where-Object { $_ -like 'session.save_path=*' }).Count -eq 0)
+
+        $stubInst64 = Join-Path $t64Dir 'stub-inst64.php'
+        [System.IO.File]::WriteAllText($stubInst64, @'
+<?php
+echo json_encode([
+    'tz' => ini_get('date.timezone'),
+    'autoStart' => ini_get('session.auto_start'),
+    'handler' => ini_get('session.save_handler'),
+    'savePath' => ini_get('session.save_path'),
+    'sysTmp' => ini_get('sys_temp_dir'),
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $instCall64 = Invoke-QaInstallerWithEnvCleanup -PhpBin $toolchain.PhpBin -InstallScript $stubInst64 -InstallerArgs @() -DbPassword '' -AdminPassword 'pass' -TempDir $tmp64
+        $instJson64 = if ($null -ne $instCall64 -and $instCall64.ExitCode -eq 0) {
+            $rawI64 = (@($instCall64.Output) -join "`n").Trim()
+            if ($rawI64.Contains('{')) { $rawI64.Substring($rawI64.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        } else { $null }
+        $q2601Inst = ($null -ne $instJson64) -and ($instJson64.tz -eq 'UTC') `
+            -and ($instJson64.autoStart -eq '0') -and ($instJson64.handler -eq 'files') `
+            -and ($instJson64.savePath -eq $tmp64) -and ($instJson64.sysTmp -eq $tmp64)
+
+        $runnerExpect64 = [ordered]@{
+            'run-regression.ps1'  = 2
+            'verify-change.ps1'   = 3
+            'verify-repro.ps1'    = 1
+            'run-live-repros.ps1' = 1
+        }
+        $q2601Runners = $true
+        $runnerFail64 = [System.Collections.Generic.List[string]]::new()
+        foreach ($rName in $runnerExpect64.Keys) {
+            $needCnt = $runnerExpect64[$rName]
+            $rCode = & $stripPsComments64 (Get-Content -LiteralPath (Join-Path $PSScriptRoot $rName) -Raw -Encoding UTF8)
+            $cSys = [regex]::Matches($rCode, 'sys_temp_dir=').Count
+            $cTz = [regex]::Matches($rCode, 'date\.timezone=UTC').Count
+            $cAuto = [regex]::Matches($rCode, 'session\.auto_start=0').Count
+            $cHdl = [regex]::Matches($rCode, 'session\.save_handler=files').Count
+            $cPath = [regex]::Matches($rCode, 'session\.save_path=').Count
+            if ($cSys -lt $needCnt -or $cTz -lt $needCnt -or $cAuto -lt $needCnt -or $cHdl -lt $needCnt -or $cPath -lt $needCnt) {
+                $q2601Runners = $false
+                $runnerFail64.Add("$rName(sys=$cSys,tz=$cTz,auto=$cAuto,hdl=$cHdl,path=$cPath,need=$needCnt)")
+            }
+        }
+
+        # Q26-02: http-smoke.ps1 cleans up $installTmpDir in finally block
+        $hsCode64 = & $stripPsComments64 (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'http-smoke.ps1') -Raw -Encoding UTF8)
+        $hsFinIdx64 = $hsCode64.LastIndexOf('finally')
+        $hsFin64 = if ($hsFinIdx64 -ge 0) { $hsCode64.Substring($hsFinIdx64) } else { '' }
+        $q2602Ok = ($hsFin64 -match 'Remove-QaDirectorySafe\s+-Path\s+\$phpSrvTmpDir') `
+            -and ($hsFin64 -match 'Remove-QaDirectorySafe\s+-Path\s+\$installTmpDir')
+
+        # Q26-03: Resolve-VcImpactMapping upstream blind spots + Classes/FieldProcessing/Email + WorkingTime BUG-02
+        $vcPath64 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve64 = Get-AstFunctionDefinition -ScriptPath $vcPath64 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve64) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve64.Extent.Text
+        $hasMapped64 = { param($m, [string]$suffix) @($m.Files | Where-Object { ([string]$_).Replace('\', '/') -like "*$suffix" }).Count -gt 0 }
+        $noFb64 = { param($m) @($m.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0 }
+
+        $mapChecks64 = @(
+            @{ Path = 'application/Espo/Core/Action/Service.php'; Must = @('Actions/ActionTest.php') },
+            @{ Path = 'application/Espo/Classes/Record/User/InputFilter.php'; Must = @('User/AclTest.php', 'Record/DuplicateFindTest.php') },
+            @{ Path = 'application/Espo/Classes/MassAction/User/MassDelete.php'; Must = @('User/AclTest.php', 'Actions/MassActionTest.php') },
+            @{ Path = 'application/Espo/Tools/EmailFolder/GroupFolderService.php'; Must = @('Email/EmailEntityTest.php', 'QaRegression/StreamPortalAndEmailFolderRegressionTest.php') },
+            @{ Path = 'application/Espo/Classes/FieldProcessing/Email/AddressDataLoader.php'; Must = @('Email/EmailEntityTest.php', 'QaRegression/AclPermissionRegressionTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/app/acl.json'; Must = @('Core/Acl/AclTest.php', 'Role/ServiceTest.php', 'Portal/AclTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/entityAcl/Attachment.json'; Must = @('Core/Acl/AclTest.php', 'Attachment/RemoveDuplicateTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/aclDefs/AuthToken.json'; Must = @('Core/Acl/AclTest.php', 'Role/ServiceTest.php') },
+            @{ Path = 'application/Espo/Core/Api/Auth.php'; Must = @('Core/Authentication/AuthenticationTest.php', 'UserSecurity/RevokeAuthenticationTokensTest.php') },
+            @{ Path = 'application/Espo/Classes/Select/EmailFilter/AccessControlFilters/OnlyOwn.php'; Must = @('Core/Select/SelectBuilderTest.php', 'Email/EmailEntityTest.php') }
+        )
+        $q2603Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($mc in $mapChecks64) {
+            $resM = Resolve-VcImpactMapping -ChangedAppFiles @($mc.Path) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+            if (-not (& $noFb64 $resM)) { $q2603Fail.Add("fb:$($mc.Path)") }
+            foreach ($ms in $mc.Must) {
+                if (-not (& $hasMapped64 $resM $ms)) { $q2603Fail.Add("miss:$($mc.Path)->$ms") }
+            }
+        }
+        $mWtCal64 = Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Tools/WorkingTime/Calendar.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+        if (-not (& $noFb64 $mWtCal64)) { $q2603Fail.Add('fb:WorkingTime/Calendar.php') }
+        if (@($mWtCal64.AutoDetectedBugIds) -notcontains 'BUG-02-workingtime-coupled-double-bug') { $q2603Fail.Add('bug02:WorkingTime/Calendar.php') }
+        $q2603Ok = ($q2603Fail.Count -eq 0)
+
+        # Q26-01 (PHP runners) + Q26-04 (Wave-D OrmSelectAndAliasRegressionTest) tokenized & runtime PHP probe
+        $probe64 = Join-Path $t64Dir 'probe-t64.php'
+        [System.IO.File]::WriteAllText($probe64, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+require $repoRoot . '/vendor/autoload.php';
+
+$cmdMp = tests\integration\Espo\QaRegression\MultiProcessConcurrentWriteRegressionTest::buildWorkerCommand('/w.php', '/j.json', false, false, 'C:/qa/t64');
+$q2601Mp = in_array('date.timezone=UTC', $cmdMp, true)
+    && in_array('session.auto_start=0', $cmdMp, true)
+    && in_array('session.save_handler=files', $cmdMp, true)
+    && in_array('session.save_path=C:/qa/t64', $cmdMp, true)
+    && in_array('sys_temp_dir=C:/qa/t64', $cmdMp, true);
+
+$extractFn = static function (string $src, string $fnName): array {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j < $n && $tokens[$j] === '&') { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING || $tokens[$j][1] !== $fnName) { continue; }
+        $raw = ''; $code = ''; $started = false; $depth = 0;
+        for ($p = $j; $p < $n; $p++) {
+            $t = $tokens[$p]; $id = is_array($t) ? $t[0] : null; $tx = is_array($t) ? $t[1] : $t;
+            if (!$started) { if ($t === '{') { $started = true; $depth = 1; } elseif ($t === ';') { break; } continue; }
+            if ($id !== T_COMMENT && $id !== T_DOC_COMMENT) {
+                $raw .= $tx;
+                $code .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+            }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
+            elseif ($t === '}') { $depth--; if ($depth === 0) { break; } }
+        }
+        return ['found' => true, 'raw' => $raw, 'code' => $code];
+    }
+    return ['found' => false, 'raw' => '', 'code' => ''];
+};
+
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$lbPos = strpos($attSrc, '$loopbackServer = new Process([');
+$lbSlice = $lbPos !== false ? substr($attSrc, $lbPos, 600) : '';
+$q2601Att = ($lbPos !== false)
+    && str_contains($lbSlice, 'date.timezone=UTC')
+    && str_contains($lbSlice, 'session.auto_start=0')
+    && str_contains($lbSlice, 'sys_temp_dir=')
+    && str_contains($lbSlice, 'session.save_handler=files')
+    && str_contains($lbSlice, 'session.save_path=');
+
+$ormSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/OrmSelectAndAliasRegressionTest.php');
+$rt = $extractFn($ormSrc, 'testRecordTreeHierarchyDepthCurrentIdOnlyNotEmptyMoveServiceAndAclBaselines');
+$av = $extractFn($ormSrc, 'testArrayValuePersistenceDiffTruncationAndArrayFilterOperators');
+$gs = $extractFn($ormSrc, 'testGlobalSearchRealFulltextMultiEntityScopeOwnAndFieldAclOutputBaselines');
+
+// Q26-04a RecordTree Section 8: multi-hop LoopReferenceChecker cycle, cross-team delete denial, and MariaDB DB invariance
+$sec8Pos = strpos($rt['code'], '$adminFolderService->delete(');
+$sec8Code = $sec8Pos !== false ? substr($rt['code'], $sec8Pos) : '';
+$sec8Raw = $sec8Pos !== false ? substr($rt['raw'], strpos($rt['raw'], '$adminFolderService->delete(')) : '';
+$q2604Rt = $rt['found'] && ($sec8Pos !== false)
+    && str_contains($sec8Code, '$grandChildA')
+    && str_contains($sec8Raw, 'Cannot move. Circle reference.')
+    && (bool) preg_match('/\$teamAFolderService->delete\(\s*\$rootB->getId\(\)/', $sec8Code)
+    && (bool) preg_match('/SELECT\s+deleted\s+FROM\s+`document_folder`/i', $sec8Raw)
+    && (bool) preg_match('/SELECT\s+deleted\s+FROM\s+`knowledge_base_category`/i', $sec8Raw)
+    && str_contains($sec8Code, '$stmtPath->execute(');
+
+// Q26-04b ArrayValue: exact UTF-8 string match + complement operators (ARRAY_ANY_OF, ARRAY_NONE_OF, ARRAY_IS_EMPTY) under read=no
+$avPosAcl = strpos($av['code'], '$avNoReadUser');
+$avAclCode = $avPosAcl !== false ? substr($av['code'], $avPosAcl) : '';
+$q2604Av = $av['found'] && ($avPosAcl !== false)
+    && (bool) preg_match('/assertSame\(\s*str_repeat\(\s*\'\'\s*,\s*100\s*\)\s*,\s*\$utf8Rows\[0\]/', $av['code'])
+    && str_contains($avAclCode, 'WhereType::ARRAY_ANY_OF')
+    && str_contains($avAclCode, 'WhereType::ARRAY_NONE_OF')
+    && str_contains($avAclCode, 'WhereType::ARRAY_IS_EMPTY');
+
+// Q26-04c GlobalSearch: 4 pages (0,2 / 2,2 / 4,2 / 6,2), empty page4, exact 6-ID union, empty/whitespace query boundary
+$gsPagePos = strpos($gs['code'], '->find($token, 0, 2)');
+$gsPageCode = $gsPagePos !== false ? substr($gs['code'], $gsPagePos) : '';
+$gsPageRaw = $gsPagePos !== false ? substr($gs['raw'], strpos($gs['raw'], '->find($token, 0, 2)')) : '';
+$q2604Gs = $gs['found'] && ($gsPagePos !== false)
+    && str_contains($gsPageCode, '->find($token, 2, 2)')
+    && str_contains($gsPageCode, '->find($token, 4, 2)')
+    && str_contains($gsPageCode, '->find($token, 6, 2)')
+    && str_contains($gsPageCode, 'assertEqualsCanonicalizing(')
+    && (bool) preg_match('/->find\(\s*\'\'\s*,\s*0\s*,\s*20\s*\)/', $gsPageRaw)
+    && (bool) preg_match('/->find\(\s*\'   \'\s*,\s*0\s*,\s*20\s*\)/', $gsPageRaw);
+
+echo json_encode([
+    'q2601Mp' => $q2601Mp,
+    'q2601Att' => $q2601Att,
+    'q2604Rt' => $q2604Rt,
+    'q2604Av' => $q2604Av,
+    'q2604Gs' => $q2604Gs,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNat64 = $PSNativeCommandUseErrorActionPreference
+        $exit64p = -1; $raw64p = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw64p = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe64 $repoRoot 2>&1) -join "`n").Trim()
+            $exit64p = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNat64 }
+        $obj64 = if ($exit64p -eq 0 -and $raw64p.Contains('{')) { $raw64p.Substring($raw64p.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $q2601Ok = $q2601Srv -and $q2601Inst -and $q2601Runners -and ($exit64p -eq 0) -and ($null -ne $obj64) -and [bool]$obj64.q2601Mp -and [bool]$obj64.q2601Att
+        $q2604Ok = ($exit64p -eq 0) -and ($null -ne $obj64) -and [bool]$obj64.q2604Rt -and [bool]$obj64.q2604Av -and [bool]$obj64.q2604Gs
+
+        # Q26-05: T63 probes strictly coupled (T62 EmailQueueItem+deleteByAttr coupled, RecordTree Sec 8 scoped, GlobalSearch pagination asserted)
+        $hRaw64 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
+        $idx63s64 = $hRaw64.IndexOf('# T63:')
+        $idx64s64 = $hRaw64.IndexOf('# T64:')
+        $sec63Code64 = & $stripPsComments64 ($hRaw64.Substring($idx63s64, $idx64s64 - $idx63s64))
+        $q2605T62 = ($sec63Code64 -match 'EmailQueueItem::ENTITY_TYPE[\s\S]{0,120}deleteByAttr') -and ($sec63Code64 -notmatch '\(\$sec62Code63\s*-match\s*''deleteByAttr''\)\s*-and\s*\(\$sec62Code63\s*-match\s*''EmailQueueItem::ENTITY_TYPE''\)')
+        $q2605Rt = ($sec63Code64 -match '\$rtSec8') -and ($sec63Code64 -match 'Forbidden::class')
+        $q2605Gs = ($sec63Code64 -match 'array_intersect')
+        $q2605Ok = $q2605T62 -and $q2605Rt -and $q2605Gs
+
+        # Docs parity: session.auto_start=0 & session.save_handler=files & 64 项 T1..T64
+        $qaDoc64 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc64 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs64Ok = ($qaDoc64 -match 'session\.auto_start=0') -and ($qaDoc64 -match 'session\.save_handler=files') `
+            -and ($winDoc64 -match 'session\.auto_start') -and ($winDoc64 -match 'session\.save_handler=files') `
+            -and ($qaDoc64 -match '(?:64|6[5-9]|[7-9][0-9])\s*项\s*`?T1\.\.T(?:64|6[5-9]|[7-9][0-9])`?')
+
+        $ok64 = $q2601Ok -and $q2602Ok -and $q2603Ok -and $q2604Ok -and $q2605Ok -and $docs64Ok
+        Add-HarnessTestResult `
+            -Id 'T64-AUDIT-2601' `
+            -Name 'AUDIT-2601 Q26-01..Q26-05 (session.save_handler=files + session.auto_start=0 + date.timezone=UTC across all runners, http-smoke installTmpDir cleanup, Resolve-VcImpactMapping blind spots & WorkingTime BUG-02, Wave-D LoopReferenceChecker/invariance/exact-UTF8/complement-ACL/4-page-union, coupled T63 probes)' `
+            -Passed $ok64 `
+            -Detail "exit=$exit64p, q2601=$q2601Ok(srv=$q2601Srv,inst=$q2601Inst,run=$q2601Runners[$($runnerFail64 -join ';')],mp=$($null -ne $obj64 -and $obj64.q2601Mp),att=$($null -ne $obj64 -and $obj64.q2601Att)), q2602=$q2602Ok, q2603=$q2603Ok([$($q2603Fail -join ';')]), q2604=$q2604Ok(rt=$($null -ne $obj64 -and $obj64.q2604Rt),av=$($null -ne $obj64 -and $obj64.q2604Av),gs=$($null -ne $obj64 -and $obj64.q2604Gs)), q2605=$q2605Ok(t62=$q2605T62,rt=$q2605Rt,gs=$q2605Gs), docs64=$docs64Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t64Dir) { Remove-QaDirectorySafe -Path $t64Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T64-AUDIT-2601' -Name 'AUDIT-2601 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

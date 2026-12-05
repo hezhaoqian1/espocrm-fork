@@ -488,7 +488,7 @@ function Invoke-QaInstallerWithEnvCleanup {
         $env:ESPO_QA_DB_PASSWORD = $DbPassword
         $env:ESPO_QA_ADMIN_PASSWORD = $AdminPassword
         $phpFlags = [System.Collections.Generic.List[string]]::new()
-        foreach ($fl in @('-d', 'memory_limit=1024M', '-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', 'date.timezone=UTC')) {
+        foreach ($fl in @('-d', 'memory_limit=1024M', '-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=', '-d', 'date.timezone=UTC', '-d', 'session.auto_start=0')) {
             $phpFlags.Add($fl)
         }
         if (-not [string]::IsNullOrWhiteSpace($TempDir)) {
@@ -497,6 +497,10 @@ function Invoke-QaInstallerWithEnvCleanup {
             }
             $phpFlags.Add('-d')
             $phpFlags.Add("sys_temp_dir=$TempDir")
+            $phpFlags.Add('-d')
+            $phpFlags.Add('session.save_handler=files')
+            $phpFlags.Add('-d')
+            $phpFlags.Add("session.save_path=$TempDir")
             $env:TEMP = $TempDir
             $env:TMP = $TempDir
             $env:TMPDIR = $TempDir
@@ -3233,6 +3237,7 @@ function Get-QaPhpServerArgs {
         '-d', 'opcache.enable=0',
         '-d', 'opcache.restrict_api=',
         '-d', 'date.timezone=UTC',
+        '-d', 'session.auto_start=0',
         '-d', 'file_uploads=1',
         '-d', 'post_max_size=50M',
         '-d', 'upload_max_filesize=50M',
@@ -3246,6 +3251,8 @@ function Get-QaPhpServerArgs {
         $argsList.Add("sys_temp_dir=$TempDir")
         $argsList.Add('-d')
         $argsList.Add("upload_tmp_dir=$TempDir")
+        $argsList.Add('-d')
+        $argsList.Add('session.save_handler=files')
         $argsList.Add('-d')
         $argsList.Add("session.save_path=$TempDir")
     }

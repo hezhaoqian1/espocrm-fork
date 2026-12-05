@@ -1280,7 +1280,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         $kb2 = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [Field::NAME => 'QA KB Cat 2', 'order' => 2]);
         /** @var KnowledgeBaseCategory $kb3 */
         $kb3 = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [Field::NAME => 'QA KB Cat 3', 'order' => 3]);
-        $em->createEntity(KnowledgeBaseArticle::ENTITY_TYPE, [
+        $kbArticle = $em->createEntity(KnowledgeBaseArticle::ENTITY_TYPE, [
             Field::NAME => 'QA KB Article 1',
             'categoriesIds' => [$kb1->getId()],
         ]);
@@ -1345,6 +1345,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 DocumentFolder::ENTITY_TYPE => [
                     Table::ACTION_READ => Table::LEVEL_TEAM,
                     Table::ACTION_EDIT => Table::LEVEL_TEAM,
+                    Table::ACTION_DELETE => Table::LEVEL_TEAM,
                 ],
                 Document::ENTITY_TYPE => [
                     Table::ACTION_CREATE => Table::LEVEL_YES,
@@ -1412,6 +1413,13 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         $this->assertInstanceOf(Forbidden::class, $delChildEx, 'Deleting folder with child category must throw Forbidden.');
         $this->assertSame(403, $delChildEx->getCode());
         $this->assertSame('cannotRemoveCategoryWithChildCategory', $delChildEx->getMessage());
+        $stmtFolderDel = $pdo->prepare('SELECT deleted FROM `document_folder` WHERE id = :id');
+        $stmtKbCatDel = $pdo->prepare('SELECT deleted FROM `knowledge_base_category` WHERE id = :id');
+        $stmtKbArtDel = $pdo->prepare('SELECT deleted FROM `knowledge_base_article` WHERE id = :id');
+        $stmtFolderDel->execute([':id' => $rootA->getId()]);
+        $this->assertSame(0, (int) $stmtFolderDel->fetchColumn(), 'Rejected delete(rootA) must leave rootA deleted=0 in MariaDB.');
+        $stmtFolderDel->execute([':id' => $midA->getId()]);
+        $this->assertSame(0, (int) $stmtFolderDel->fetchColumn(), 'Rejected delete(rootA) must leave midA deleted=0 in MariaDB.');
 
         $delNonEmptyEx = null;
         try {
@@ -1422,6 +1430,10 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         $this->assertInstanceOf(Forbidden::class, $delNonEmptyEx, 'Deleting non-empty category must throw Forbidden.');
         $this->assertSame(403, $delNonEmptyEx->getCode());
         $this->assertSame('cannotRemoveNotEmptyCategory', $delNonEmptyEx->getMessage());
+        $stmtKbCatDel->execute([':id' => $kb1->getId()]);
+        $this->assertSame(0, (int) $stmtKbCatDel->fetchColumn(), 'Rejected delete(kb1) must leave kb1 deleted=0 in MariaDB.');
+        $stmtKbArtDel->execute([':id' => $kbArticle->getId()]);
+        $this->assertSame(0, (int) $stmtKbArtDel->fetchColumn(), 'Rejected delete(kb1) must leave kbArticle deleted=0 in MariaDB.');
 
         $selfParentEx = null;
         try {
@@ -1431,6 +1443,55 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         }
         $this->assertInstanceOf(Forbidden::class, $selfParentEx, 'Self-parenting via RecordTree::update() must throw Forbidden.');
         $this->assertSame(403, $selfParentEx->getCode());
+        $reloadedAfterSelf = $em->getRDBRepositoryByClass(DocumentFolder::class)->getById($rootA->getId());
+        $this->assertNotNull($reloadedAfterSelf);
+        $this->assertNull($reloadedAfterSelf->get('parentId'), 'Rejected self-parent update must keep rootA.parentId NULL.');
+        $stmtProperAnc = $pdo->prepare(
+            'SELECT COUNT(*) FROM `document_folder_path` WHERE descendor_id = :desc AND ascendor_id != :desc'
+        );
+        $stmtProperAnc->execute([':desc' => $rootA->getId()]);
+        $this->assertSame(0, (int) $stmtProperAnc->fetchColumn(), 'Rejected self-parent update must leave rootA with 0 proper ancestors in closure table.');
+        $stmtPath->execute([':asc' => $rootA->getId(), ':desc' => $rootA->getId()]);
+        $this->assertSame(1, (int) $stmtPath->fetchColumn(), 'Root node reflexive closure row (rootA -> rootA) must remain intact.');
+
+        // Multi-hop ancestor cycle via RecordTree::update() -> beforeUpdateEntity() -> LoopReferenceChecker::check().
+        $grandChildA = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            Field::NAME => 'QA GrandChild A',
+            'parentId' => $midA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ]);
+        $multiHopCycleEx = null;
+        try {
+            $adminFolderService->update($rootA->getId(), (object) ['parentId' => $grandChildA->getId()], UpdateParams::create());
+        } catch (Forbidden $e) {
+            $multiHopCycleEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $multiHopCycleEx, 'Multi-hop ancestor cycle via RecordTree::update() must trigger LoopReferenceChecker Forbidden.');
+        $this->assertSame(403, $multiHopCycleEx->getCode());
+        $this->assertSame('Cannot move. Circle reference.', $multiHopCycleEx->getMessage());
+        $reloadedAfterHop = $em->getRDBRepositoryByClass(DocumentFolder::class)->getById($rootA->getId());
+        $this->assertNotNull($reloadedAfterHop);
+        $this->assertNull($reloadedAfterHop->get('parentId'), 'Rejected multi-hop cycle update must keep rootA.parentId NULL.');
+        $stmtPath->execute([':asc' => $grandChildA->getId(), ':desc' => $rootA->getId()]);
+        $this->assertSame(0, (int) $stmtPath->fetchColumn(), 'Rejected multi-hop cycle update must not insert grandChildA -> rootA closure row.');
+        $stmtPath->execute([':asc' => $rootA->getId(), ':desc' => $grandChildA->getId()]);
+        $this->assertSame(1, (int) $stmtPath->fetchColumn(), 'Existing rootA -> grandChildA closure row must remain intact.');
+
+        // Non-admin cross-team delete denial + MariaDB invariance.
+        $this->authenticate('qa-tree-team-a');
+        $teamAFolderService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(DocumentFolder::class);
+        $this->assertInstanceOf(RecordTree::class, $teamAFolderService);
+        $crossTeamDelEx = null;
+        try {
+            $teamAFolderService->delete($rootB->getId(), DeleteParams::create());
+        } catch (Forbidden $e) {
+            $crossTeamDelEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $crossTeamDelEx, 'Cross-team delete(rootB) by Team A user must throw Forbidden.');
+        $this->assertSame(403, $crossTeamDelEx->getCode());
+        $this->authenticate();
+        $stmtFolderDel->execute([':id' => $rootB->getId()]);
+        $this->assertSame(0, (int) $stmtFolderDel->fetchColumn(), 'Denied cross-team delete(rootB) must leave rootB deleted=0 in MariaDB.');
     }
 
     /**
@@ -1559,6 +1620,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         $this->assertCount(1, $utf8Rows);
         $this->assertSame(100, mb_strlen($utf8Rows[0], 'UTF-8'), 'Multi-byte UTF-8 item must truncate to 100 characters.');
         $this->assertTrue(mb_check_encoding($utf8Rows[0], 'UTF-8'), 'Truncated UTF-8 array_value must remain valid UTF-8.');
+        $this->assertSame(str_repeat('中', 100), $utf8Rows[0], 'Truncated UTF-8 array_value must preserve exact leading 100 CJK characters.');
 
         // Clearing populated array field to [] must remove all active array_value rows.
         $f1->set('bodyContains', []);
@@ -1610,27 +1672,32 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         ]);
         $avNoReadUser = $em->getRDBRepositoryByClass(User::class)->getById($avNoReadUserCreated->getId());
         $this->assertNotNull($avNoReadUser);
-        $aclWhereEx = null;
-        try {
-            $selectBuilderFactory->create()
-                ->from(Team::ENTITY_TYPE)
-                ->forUser($avNoReadUser)
-                ->withWherePermissionCheck()
-                ->withSearchParams(
-                    SearchParams::create()->withWhere(
-                        WhereItem::fromRaw([
-                            'type' => WhereType::ARRAY_ANY_OF,
-                            'attribute' => 'positionList',
-                            'value' => ['QaArrPosLead'],
-                        ])
+        $deniedArrayFilters = [
+            ['type' => WhereType::ARRAY_ANY_OF, 'attribute' => 'positionList', 'value' => ['QaArrPosLead']],
+            ['type' => WhereType::ARRAY_NONE_OF, 'attribute' => 'positionList', 'value' => ['QaArrPosLead']],
+            ['type' => WhereType::ARRAY_IS_EMPTY, 'attribute' => 'positionList'],
+        ];
+        foreach ($deniedArrayFilters as $deniedFilter) {
+            $aclWhereEx = null;
+            try {
+                $selectBuilderFactory->create()
+                    ->from(Team::ENTITY_TYPE)
+                    ->forUser($avNoReadUser)
+                    ->withWherePermissionCheck()
+                    ->withSearchParams(
+                        SearchParams::create()->withWhere(WhereItem::fromRaw($deniedFilter))
                     )
-                )
-                ->build();
-        } catch (Forbidden $e) {
-            $aclWhereEx = $e;
+                    ->build();
+            } catch (Forbidden $e) {
+                $aclWhereEx = $e;
+            }
+            $this->assertInstanceOf(
+                Forbidden::class,
+                $aclWhereEx,
+                sprintf('Array filter %s on read=no Team.positionList withWherePermissionCheck() must throw Forbidden.', $deniedFilter['type'])
+            );
+            $this->assertSame(403, $aclWhereEx->getCode());
         }
-        $this->assertInstanceOf(Forbidden::class, $aclWhereEx, 'Array filter on read=no Team.positionList withWherePermissionCheck() must throw Forbidden.');
-        $this->assertSame(403, $aclWhereEx->getCode());
     }
 
     /**
@@ -1849,8 +1916,12 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             );
             $page1 = $adminPageGs->find($token, 0, 2)->getCollection();
             $page2 = $adminPageGs->find($token, 2, 2)->getCollection();
+            $page3 = $adminPageGs->find($token, 4, 2)->getCollection();
+            $page4 = $adminPageGs->find($token, 6, 2)->getCollection();
             $this->assertCount(2, $page1);
             $this->assertCount(2, $page2);
+            $this->assertCount(2, $page3);
+            $this->assertCount(0, $page4, 'Out-of-range GlobalSearch offset=6 must return 0 rows.');
             $p1Ids = [];
             foreach ($page1 as $e) {
                 $p1Ids[] = $e->getId();
@@ -1859,7 +1930,58 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             foreach ($page2 as $e) {
                 $p2Ids[] = $e->getId();
             }
-            $this->assertSame([], array_values(array_intersect($p1Ids, $p2Ids)), 'Paginated GlobalSearch slices must be disjoint.');
+            $p3Ids = [];
+            foreach ($page3 as $e) {
+                $p3Ids[] = $e->getId();
+            }
+            $this->assertSame([], array_values(array_intersect($p1Ids, $p2Ids)), 'Paginated GlobalSearch slices p1/p2 must be disjoint.');
+            $this->assertSame([], array_values(array_intersect($p1Ids, $p3Ids)), 'Paginated GlobalSearch slices p1/p3 must be disjoint.');
+            $this->assertSame([], array_values(array_intersect($p2Ids, $p3Ids)), 'Paginated GlobalSearch slices p2/p3 must be disjoint.');
+            $this->assertEqualsCanonicalizing(
+                [
+                    $ownAcc->getId(),
+                    $foreignAcc->getId(),
+                    $ownCase->getId(),
+                    $foreignCase->getId(),
+                    $ownContact->getId(),
+                    $foreignContact->getId(),
+                ],
+                array_merge($p1Ids, $p2Ids, $p3Ids),
+                'Union of GlobalSearch pages 1..3 must equal the exact 6 seeded record IDs.'
+            );
+            $emptyAdminIds = [];
+            foreach ($adminPageGs->find('', 0, 20)->getCollection() as $e) {
+                $emptyAdminIds[] = $e->getId();
+            }
+            $this->assertEqualsCanonicalizing(
+                [
+                    $ownAcc->getId(),
+                    $foreignAcc->getId(),
+                    $ownCase->getId(),
+                    $foreignCase->getId(),
+                    $ownContact->getId(),
+                    $foreignContact->getId(),
+                ],
+                $emptyAdminIds,
+                'Empty GlobalSearch query for admin must return all 6 accessible records without SQL/FULLTEXT error.'
+            );
+            $this->assertCount(
+                0,
+                $adminPageGs->find('   ', 0, 20)->getCollection(),
+                'Whitespace-only GlobalSearch query must return 0 rows without error.'
+            );
+            $this->authenticate('qa-gs-own-reader');
+            /** @var GlobalSearchService $emptyOwnGs */
+            $emptyOwnGs = $this->getInjectableFactory()->create(GlobalSearchService::class);
+            $emptyOwnIds = [];
+            foreach ($emptyOwnGs->find('', 0, 20)->getCollection() as $e) {
+                $emptyOwnIds[] = $e->getId();
+            }
+            $this->assertEqualsCanonicalizing(
+                [$ownAcc->getId(), $ownCase->getId(), $ownContact->getId()],
+                $emptyOwnIds,
+                'Empty GlobalSearch query must still enforce read=own ACL isolation.'
+            );
         } finally {
             $this->authenticate();
             $this->setConfigParams(['globalSearchEntityList' => $origEntityList]);

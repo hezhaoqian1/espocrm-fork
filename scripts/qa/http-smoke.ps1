@@ -2290,6 +2290,9 @@ finally {
     if ($isSelfHosted -and (Get-Variable -Name 'phpSrvTmpDir' -ErrorAction SilentlyContinue) -and -not [string]::IsNullOrWhiteSpace($phpSrvTmpDir) -and (Test-Path -LiteralPath $phpSrvTmpDir)) {
         try { Remove-QaDirectorySafe -Path $phpSrvTmpDir } catch { }
     }
+    if ($isSelfHosted -and (Get-Variable -Name 'installTmpDir' -ErrorAction SilentlyContinue) -and -not [string]::IsNullOrWhiteSpace($installTmpDir) -and (Test-Path -LiteralPath $installTmpDir)) {
+        try { Remove-QaDirectorySafe -Path $installTmpDir } catch { }
+    }
 
     # 5. Always restore process environment variables.
     foreach ($envKey in $envKeysToSave) {

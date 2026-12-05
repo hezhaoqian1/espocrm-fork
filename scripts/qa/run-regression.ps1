@@ -940,7 +940,15 @@ try {
                         $workerPhpArgs.Add('-d')
                         $workerPhpArgs.Add('opcache.restrict_api=')
                         $workerPhpArgs.Add('-d')
+                        $workerPhpArgs.Add('date.timezone=UTC')
+                        $workerPhpArgs.Add('-d')
+                        $workerPhpArgs.Add('session.auto_start=0')
+                        $workerPhpArgs.Add('-d')
                         $workerPhpArgs.Add("sys_temp_dir=$($spec.TmpDir)")
+                        $workerPhpArgs.Add('-d')
+                        $workerPhpArgs.Add('session.save_handler=files')
+                        $workerPhpArgs.Add('-d')
+                        $workerPhpArgs.Add("session.save_path=$($spec.TmpDir)")
                         foreach ($ea in $extraPhpArgs) {
                             $workerPhpArgs.Add($ea)
                         }
@@ -1201,7 +1209,15 @@ try {
                 $phpunitArgs.Add('-d')
                 $phpunitArgs.Add('opcache.restrict_api=')
                 $phpunitArgs.Add('-d')
+                $phpunitArgs.Add('date.timezone=UTC')
+                $phpunitArgs.Add('-d')
+                $phpunitArgs.Add('session.auto_start=0')
+                $phpunitArgs.Add('-d')
                 $phpunitArgs.Add("sys_temp_dir=$singleTmpDir")
+                $phpunitArgs.Add('-d')
+                $phpunitArgs.Add('session.save_handler=files')
+                $phpunitArgs.Add('-d')
+                $phpunitArgs.Add("session.save_path=$singleTmpDir")
                 foreach ($ea in $extraPhpArgs) {
                     $phpunitArgs.Add($ea)
                 }
