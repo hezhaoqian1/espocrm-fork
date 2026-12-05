@@ -32,17 +32,19 @@ namespace Espo\Tools\CategoryTree;
 use Espo\Core\Acl;
 use Espo\Core\Acl\GlobalRestriction;
 use Espo\Core\Acl\Table;
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Templates\Entities\CategoryTree;
+use Espo\Core\Utils\Metadata;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\Option\SaveOption;
 use Espo\Tools\CategoryTree\Move\LoopReferenceChecker;
 use Espo\Tools\CategoryTree\Move\MoveParams;
-use RuntimeException;
 
 class MoveService
 {
@@ -50,21 +52,51 @@ class MoveService
     private const ATTR_ORDER = 'order';
     private const ATTR_NAME = 'name';
     private const FIELD_PARENT = 'parent';
-    private const int MAX_REPARENT_RETRIES = 3;
+    private const int MAX_REPARENT_RETRIES = 5;
+    private const int MAX_ANCESTOR_DEPTH = 1000;
+
+    /**
+     * Built-in CategoryTree entities whose entityDefs.fields.order sets readOnly: true
+     * purely to disable direct PATCH editing while still permitting reordering via MoveService.
+     *
+     * @var list<string>
+     */
+    private const array BUILTIN_READ_ONLY_ORDER_ENTITIES = [
+        'KnowledgeBaseCategory',
+        'TargetListCategory',
+        'EmailTemplateCategory',
+    ];
 
     public function __construct(
         private EntityManager $entityManager,
         private Acl $acl,
-        private LoopReferenceChecker $loopReferenceChecker,
-    ) {}
+        LoopReferenceChecker $loopReferenceChecker,
+        private ?Metadata $metadata = null,
+    ) {
+        // $loopReferenceChecker is kept in the constructor signature for BC;
+        // ancestor loop verification runs in-memory on the unified FOR UPDATE lock set.
+        unset($loopReferenceChecker);
+    }
 
     /**
+     * @throws BadRequest
+     * @throws Conflict
      * @throws NotFound
      * @throws Forbidden
      * @throws Error
      */
     public function move(CategoryTree $entity, MoveParams $params): void
     {
+        if (
+            !in_array(
+                $params->type,
+                [MoveParams::TYPE_INTO, MoveParams::TYPE_BEFORE, MoveParams::TYPE_AFTER],
+                true
+            )
+        ) {
+            throw new BadRequest("Invalid move type.");
+        }
+
         $hasOrder = $entity->hasAttribute(self::ATTR_ORDER);
 
         if (!$hasOrder && $params->type !== MoveParams::TYPE_INTO) {
@@ -91,12 +123,36 @@ class MoveService
             throw new Error("No reference.");
         }
 
+        $hasOverrideParentId = false;
+        $overrideParentId = null;
+        /** @var string[] $extraAncestorIds */
+        $extraAncestorIds = [];
+
         for ($attempt = 0; $attempt < self::MAX_REPARENT_RETRIES; $attempt++) {
             $needsRetry = false;
 
             $this->entityManager->getTransactionManager()->run(
-                function () use ($entity, $entityType, $params, $referenceId, $hasOrder, &$needsRetry): void {
-                    $needsRetry = $this->moveInTransaction($entity, $entityType, $params, $referenceId, $hasOrder);
+                function () use (
+                    $entity,
+                    $entityType,
+                    $params,
+                    $referenceId,
+                    $hasOrder,
+                    &$hasOverrideParentId,
+                    &$overrideParentId,
+                    &$extraAncestorIds,
+                    &$needsRetry,
+                ): void {
+                    $needsRetry = $this->moveInTransaction(
+                        $entity,
+                        $entityType,
+                        $params,
+                        $referenceId,
+                        $hasOrder,
+                        $hasOverrideParentId,
+                        $overrideParentId,
+                        $extraAncestorIds,
+                    );
                 }
             );
 
@@ -105,12 +161,14 @@ class MoveService
             }
         }
 
-        throw new RuntimeException("Concurrent category reparent conflict.");
+        throw new Conflict("Concurrent category reparent conflict.");
     }
 
     /**
-     * Returns true if reference parent changed concurrently before lock acquisition and caller should retry.
+     * Returns true if reference parent or an ancestor changed concurrently before lock acquisition
+     * and caller should retry with updated provisional parent/ancestor IDs.
      *
+     * @param string[] $extraAncestorIds
      * @throws NotFound
      * @throws Forbidden
      * @throws Error
@@ -121,18 +179,68 @@ class MoveService
         MoveParams $params,
         ?string $referenceId,
         bool $hasOrder,
+        bool &$hasOverrideParentId,
+        ?string &$overrideParentId,
+        array &$extraAncestorIds,
     ): bool {
         $entityId = $entity->getId();
         $repository = $this->entityManager->getRDBRepository($entityType);
 
         if ($params->type === MoveParams::TYPE_INTO) {
-            $lockIds = ($referenceId !== null && $referenceId !== $entityId)
-                ? [$entityId, $referenceId]
-                : [$entityId];
+            if ($referenceId === $entityId) {
+                $lockedEntity = $repository
+                    ->where([Attribute::ID => $entityId])
+                    ->order(Attribute::ID)
+                    ->forUpdate()
+                    ->findOne();
+
+                if (!$lockedEntity instanceof CategoryTree) {
+                    throw new NotFound("Category record not found.");
+                }
+
+                if (!$this->acl->checkEntityEdit($lockedEntity)) {
+                    throw new Forbidden("No edit access to category.");
+                }
+
+                throw new Forbidden("Cannot move. Circle reference.");
+            }
+
+            $provisionalAncestors = $this->collectProvisionalAncestorIds($entityType, $referenceId);
+
+            $lockIds = [$entityId];
+
+            if ($referenceId !== null) {
+                $lockIds[] = $referenceId;
+            }
+
+            foreach ($provisionalAncestors as $ancestorId) {
+                $lockIds[] = $ancestorId;
+            }
+
+            foreach ($extraAncestorIds as $ancestorId) {
+                $lockIds[] = $ancestorId;
+            }
+
+            $lockIds = array_values(array_unique($lockIds));
             sort($lockIds, SORT_STRING);
 
+            $requestedLockIdSet = [];
+
+            foreach ($lockIds as $lockId) {
+                $requestedLockIdSet["\0" . $lockId] = true;
+            }
+
+            $where = $hasOrder
+                ? [
+                    'OR' => [
+                        [Attribute::ID => $lockIds],
+                        $this->buildParentWhere($referenceId),
+                    ],
+                ]
+                : [Attribute::ID => $lockIds];
+
             $lockedCollection = $repository
-                ->where([Attribute::ID => $lockIds])
+                ->where($where)
                 ->order(Attribute::ID)
                 ->forUpdate()
                 ->find();
@@ -165,6 +273,27 @@ class MoveService
                 if (!$this->acl->checkEntityRead($reference)) {
                     throw new Forbidden("No read access to reference category.");
                 }
+
+                if (!$this->acl->checkEntityEdit($reference)) {
+                    throw new Forbidden("No edit access to target category.");
+                }
+
+                $missingAncestorId = $this->verifyLockedAncestorChain(
+                    $entityId,
+                    $referenceId,
+                    $lockedById,
+                    $requestedLockIdSet,
+                );
+
+                if ($missingAncestorId !== null) {
+                    $extraAncestorIds = array_values(array_unique(array_merge(
+                        $extraAncestorIds,
+                        [$missingAncestorId],
+                        $this->collectProvisionalAncestorIds($entityType, $missingAncestorId),
+                    )));
+
+                    return true;
+                }
             }
 
             $this->processInto($reference, $lockedEntity, $entity, $entityType, $hasOrder);
@@ -194,19 +323,25 @@ class MoveService
         }
 
         // Read provisional parentId before acquiring locks so the entire lock set
-        // (entity, reference, provisional target parent, and all target siblings) is
-        // locked in one deterministic ORDER BY id FOR UPDATE query (preventing AB-BA deadlocks).
-        $referencePreview = $this->entityManager->getEntityById($entityType, $referenceId);
+        // (entity, reference, provisional target parent, its ancestor chain, and all target siblings)
+        // is locked in ONE deterministic ORDER BY id FOR UPDATE query (preventing AB-BA deadlocks).
+        if ($hasOverrideParentId) {
+            $provisionalParentId = $overrideParentId;
+        } else {
+            $referencePreview = $this->entityManager->getEntityById($entityType, $referenceId);
 
-        if (!$referencePreview) {
-            throw new NotFound("No reference record found.");
+            if (!$referencePreview) {
+                throw new NotFound("No reference record found.");
+            }
+
+            if (!$this->acl->checkEntityRead($referencePreview)) {
+                throw new Forbidden("No read access to reference category.");
+            }
+
+            $provisionalParentId = $this->normalizeParentId($referencePreview->get(self::ATTR_PARENT_ID));
         }
 
-        if (!$this->acl->checkEntityRead($referencePreview)) {
-            throw new Forbidden("No read access to reference category.");
-        }
-
-        $provisionalParentId = $this->normalizeParentId($referencePreview->get(self::ATTR_PARENT_ID));
+        $provisionalAncestors = $this->collectProvisionalAncestorIds($entityType, $provisionalParentId);
 
         $lockIds = [$entityId, $referenceId];
 
@@ -214,17 +349,24 @@ class MoveService
             $lockIds[] = $provisionalParentId;
         }
 
+        foreach ($provisionalAncestors as $ancestorId) {
+            $lockIds[] = $ancestorId;
+        }
+
+        foreach ($extraAncestorIds as $ancestorId) {
+            $lockIds[] = $ancestorId;
+        }
+
         $lockIds = array_values(array_unique($lockIds));
         sort($lockIds, SORT_STRING);
 
-        $parentWhere = $provisionalParentId === null
-            ? [
-                'OR' => [
-                    [self::ATTR_PARENT_ID => null],
-                    [self::ATTR_PARENT_ID => ''],
-                ],
-            ]
-            : [self::ATTR_PARENT_ID => $provisionalParentId];
+        $requestedLockIdSet = [];
+
+        foreach ($lockIds as $lockId) {
+            $requestedLockIdSet["\0" . $lockId] = true;
+        }
+
+        $parentWhere = $this->buildParentWhere($provisionalParentId);
 
         $lockedCollection = $repository
             ->where([
@@ -275,8 +417,12 @@ class MoveService
         $targetParentId = $this->normalizeParentId($reference->get(self::ATTR_PARENT_ID));
 
         if ($targetParentId !== $provisionalParentId) {
-            // Reference was moved to a different parent before we acquired locks;
-            // exit cleanly (releasing locks on tx end) and retry with the new parent scope.
+            // Reference was moved to a different parent before we acquired locks; carry forward
+            // the live FOR UPDATE parentId so nested REPEATABLE READ transactions never spin on stale reads.
+            $hasOverrideParentId = true;
+            $overrideParentId = $targetParentId;
+            $extraAncestorIds = [];
+
             return true;
         }
 
@@ -296,7 +442,24 @@ class MoveService
                     throw new Forbidden("No edit access to target category.");
                 }
 
-                $this->checkReferenceNoLoop($parent, $lockedEntity);
+                $missingAncestorId = $this->verifyLockedAncestorChain(
+                    $entityId,
+                    $targetParentId,
+                    $lockedById,
+                    $requestedLockIdSet,
+                );
+
+                if ($missingAncestorId !== null) {
+                    $hasOverrideParentId = true;
+                    $overrideParentId = $targetParentId;
+                    $extraAncestorIds = array_values(array_unique(array_merge(
+                        $extraAncestorIds,
+                        [$missingAncestorId],
+                        $this->collectProvisionalAncestorIds($entityType, $missingAncestorId),
+                    )));
+
+                    return true;
+                }
             }
         }
 
@@ -327,14 +490,6 @@ class MoveService
 
         if ($targetParentId !== $currentParentId) {
             $this->assertParentFieldEditAllowed($entityType);
-        }
-
-        if ($reference) {
-            if (!$this->acl->checkEntityEdit($reference)) {
-                throw new Forbidden("No edit access to target category.");
-            }
-
-            $this->checkReferenceNoLoop($reference, $lockedEntity);
         }
 
         $attributes = [
@@ -470,6 +625,102 @@ class MoveService
     }
 
     /**
+     * @return array<string, mixed>
+     */
+    private function buildParentWhere(?string $parentId): array
+    {
+        return $parentId === null
+            ? [
+                'OR' => [
+                    [self::ATTR_PARENT_ID => null],
+                    [self::ATTR_PARENT_ID => ''],
+                ],
+            ]
+            : [self::ATTR_PARENT_ID => $parentId];
+    }
+
+    /**
+     * Walk provisional parent chain via non-locking reads so all candidate ancestor IDs
+     * are locked in the single deterministic ORDER BY id FOR UPDATE query.
+     *
+     * @return string[]
+     */
+    private function collectProvisionalAncestorIds(string $entityType, ?string $startId): array
+    {
+        if ($startId === null || $startId === '') {
+            return [];
+        }
+
+        $ids = [];
+        $visited = [];
+        $currentId = $startId;
+        $depth = 0;
+
+        while ($currentId !== null && $depth < self::MAX_ANCESTOR_DEPTH) {
+            if (isset($visited["\0" . $currentId])) {
+                break;
+            }
+
+            $visited["\0" . $currentId] = true;
+            $ids[] = $currentId;
+
+            $node = $this->entityManager->getEntityById($entityType, $currentId);
+
+            if (!$node) {
+                break;
+            }
+
+            $currentId = $this->normalizeParentId($node->get(self::ATTR_PARENT_ID));
+            $depth++;
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Verify the ancestor chain strictly in-memory against rows locked by the unified FOR UPDATE query.
+     * Returns the first unlocked ancestor ID if a concurrent reparent moved an ancestor outside
+     * $requestedLockIdSet, or null when the entire chain is verified cycle-free.
+     *
+     * @param array<string, Entity> $lockedById
+     * @param array<string, true> $requestedLockIdSet
+     * @throws Forbidden
+     */
+    private function verifyLockedAncestorChain(
+        string $entityId,
+        string $targetParentId,
+        array $lockedById,
+        array $requestedLockIdSet,
+    ): ?string {
+        $visited = ["\0" . $entityId => true];
+        $currentId = $targetParentId;
+        $depth = 0;
+
+        while ($currentId !== null) {
+            if ($depth >= self::MAX_ANCESTOR_DEPTH || isset($visited["\0" . $currentId])) {
+                throw new Forbidden("Cannot move. Circle reference.");
+            }
+
+            $visited["\0" . $currentId] = true;
+
+            $node = $lockedById["\0" . $currentId] ?? null;
+
+            if ($node === null) {
+                if (!isset($requestedLockIdSet["\0" . $currentId])) {
+                    return $currentId;
+                }
+
+                return null;
+            }
+
+            $currentId = $this->normalizeParentId($node->get(self::ATTR_PARENT_ID));
+            $depth++;
+        }
+
+        return null;
+    }
+
+    /**
      * @throws Forbidden
      */
     private function assertParentFieldReadAllowed(string $entityType): void
@@ -498,6 +749,7 @@ class MoveService
     /**
      * Enforce READ and EDIT ACL on 'order' while respecting built-in entityDefs-only readOnly: true
      * on KnowledgeBaseCategory/TargetListCategory/EmailTemplateCategory (which are reordered via MoveService).
+     * Explicit entityAcl.<Scope>.{fields,attributes}.order restrictions are always enforced even on built-ins.
      *
      * @throws Forbidden
      */
@@ -510,11 +762,17 @@ class MoveService
             throw new Forbidden("No read access to 'order' field.");
         }
 
+        $isAdmin = $this->acl->checkAdmin();
+
         $restrictionTypes = [
             GlobalRestriction::TYPE_FORBIDDEN,
         ];
 
-        if (!$this->acl->checkAdmin()) {
+        if (!in_array($entityType, self::BUILTIN_READ_ONLY_ORDER_ENTITIES, true)) {
+            $restrictionTypes[] = GlobalRestriction::TYPE_READ_ONLY;
+        }
+
+        if (!$isAdmin) {
             $restrictionTypes[] = GlobalRestriction::TYPE_ONLY_ADMIN;
             $restrictionTypes[] = GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY;
         }
@@ -526,6 +784,25 @@ class MoveService
             throw new Forbidden("No edit access to 'order' field.");
         }
 
+        if ($this->metadata !== null) {
+            foreach (['fields', 'attributes'] as $section) {
+                $aclRule = $this->metadata->get(['entityAcl', $entityType, $section, self::ATTR_ORDER]);
+
+                if (!is_array($aclRule)) {
+                    continue;
+                }
+
+                if (
+                    !empty($aclRule[GlobalRestriction::TYPE_READ_ONLY]) ||
+                    !empty($aclRule[GlobalRestriction::TYPE_FORBIDDEN]) ||
+                    (!$isAdmin && !empty($aclRule[GlobalRestriction::TYPE_ONLY_ADMIN])) ||
+                    (!$isAdmin && !empty($aclRule[GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY]))
+                ) {
+                    throw new Forbidden("No edit access to 'order' field.");
+                }
+            }
+        }
+
         $mapData = $this->acl->getMapData();
         $fieldTable = $mapData->fieldTable ?? null;
         $scopeTable = is_object($fieldTable) ? ($fieldTable->$entityType ?? null) : null;
@@ -534,13 +811,5 @@ class MoveService
         if (is_object($fieldRule) && ($fieldRule->edit ?? null) === Table::LEVEL_NO) {
             throw new Forbidden("No edit access to 'order' field.");
         }
-    }
-
-    /**
-     * @throws Forbidden
-     */
-    private function checkReferenceNoLoop(Entity $reference, CategoryTree $entity): void
-    {
-        $this->loopReferenceChecker->check($entity, $reference, forUpdate: true);
     }
 }

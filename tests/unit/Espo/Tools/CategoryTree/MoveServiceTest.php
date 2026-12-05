@@ -298,7 +298,7 @@ class MoveServiceTest extends TestCase
         }
         $this->assertTrue($threwDescendant);
 
-        // 4. forUpdate mode locks ancestor rows via RDBRepository->forUpdate().
+        // 4. Unified FOR UPDATE query in MoveService locks ancestor rows ('gp') alongside entity & reference.
         $grandparent = $this->createCategory('DocumentFolder', 'gp', ['parentId' => null]);
         $parent = $this->createCategory('DocumentFolder', 'p', ['parentId' => 'gp']);
         $leaf = $this->createCategory('DocumentFolder', 'leaf', ['parentId' => null]);
@@ -308,11 +308,12 @@ class MoveServiceTest extends TestCase
         $svcLock->move($leaf, new MoveParams(type: MoveParams::TYPE_INTO, referenceId: 'p'));
         $gpLocked = false;
         foreach ($ancestorLocks as $entry) {
-            if (($entry['where']['id'] ?? null) === 'gp' && ($entry['forUpdate'] ?? false) === true) {
+            $ids = $entry['where']['id'] ?? ($entry['where']['OR'][0]['id'] ?? []);
+            if (is_array($ids) && in_array('gp', $ids, true) && ($entry['forUpdate'] ?? false) === true) {
                 $gpLocked = true;
             }
         }
-        $this->assertTrue($gpLocked, 'LoopReferenceChecker in MoveService must acquire FOR UPDATE on ancestor rows.');
+        $this->assertTrue($gpLocked, 'MoveService unified FOR UPDATE query must lock ancestor rows.');
     }
 
     public function testMoveServiceEnforcesSelfCycleRefReadSiblingEditFieldAclAndNormalization(): void
@@ -633,5 +634,311 @@ class MoveServiceTest extends TestCase
             $threwHugeDepth = true;
         }
         $this->assertTrue($threwHugeDepth, 'getActionListTree must cap excessive maxDepth.');
+    }
+
+    public function testMoveServiceSingleQueryAncestorLockNestedTxRetry409OrderAclAndRepoLockOrder(): void
+    {
+        // 1. Round-29 HIGH-3: Moving C ("300") TYPE_INTO B ("200", child of A "100") must acquire ONE single
+        //    ORDER BY id FOR UPDATE query containing ['100', '200', '300'] (plus target siblings when $hasOrder=true)
+        //    with ZERO subsequent upward FOR UPDATE queries (preventing AB-BA deadlock).
+        $catA = $this->createCategory('DocumentFolder', '100', ['parentId' => null, 'order' => 1]);
+        $catB = $this->createCategory('DocumentFolder', '200', ['parentId' => '100', 'order' => 1]);
+        $catC = $this->createCategory('DocumentFolder', '300', ['parentId' => null, 'order' => 2]);
+        $store1 = ['100' => $catA, '200' => $catB, '300' => $catC];
+        $lockLog1 = [];
+
+        $svc1 = $this->createMoveContext('DocumentFolder', $store1, lockLog: $lockLog1);
+        $svc1->move($catC, new MoveParams(type: MoveParams::TYPE_INTO, referenceId: '200'));
+
+        $forUpdateQueries1 = array_values(array_filter(
+            $lockLog1,
+            static fn (array $e): bool => ($e['forUpdate'] ?? false) === true
+        ));
+        $this->assertCount(
+            1,
+            $forUpdateQueries1,
+            'Round-29 HIGH-3: TYPE_INTO must acquire ALL entity/reference/ancestor/sibling locks in ONE single ORDER BY id FOR UPDATE query.'
+        );
+        $this->assertSame('id', $forUpdateQueries1[0]['order'] ?? null);
+        $lockedWhere = $forUpdateQueries1[0]['where'];
+        $lockedIds = $lockedWhere['id'] ?? ($lockedWhere['OR'][0]['id'] ?? []);
+        $this->assertSame(['100', '200', '300'], $lockedIds, 'All ancestor IDs must be included in sorted ascending order.');
+
+        // 2. Round-29 MEDIUM-1 (nested-tx stale snapshot): getEntityById() permanently returns stale parentId='p1'
+        //    while FOR UPDATE current read sees 'p2'. Retry must carry forward observed 'p2' and succeed in 2 attempts!
+        $p1 = $this->createCategory('DocumentFolder', 'p1', ['parentId' => null, 'order' => 1]);
+        $p2 = $this->createCategory('DocumentFolder', 'p2', ['parentId' => null, 'order' => 2]);
+        $refLive = $this->createCategory('DocumentFolder', 'ref', ['parentId' => 'p2', 'order' => 1]);
+        $refStale = $this->createCategory('DocumentFolder', 'ref', ['parentId' => 'p1', 'order' => 1]);
+        $mover = $this->createCategory('DocumentFolder', 'mover', ['parentId' => 'p2', 'order' => 2]);
+        $liveStore = ['p1' => $p1, 'p2' => $p2, 'ref' => $refLive, 'mover' => $mover];
+        $attemptCount = 0;
+
+        $tm2 = $this->createMock(TransactionManager::class);
+        $tm2->method('run')->willReturnCallback(static function (Closure $fn) use (&$attemptCount): mixed {
+            $attemptCount++;
+
+            return $fn();
+        });
+        $repo2 = $this->createMock(RDBRepository::class);
+        $repo2->method('where')->willReturnCallback(function (array $where) use (&$liveStore): RDBSelectBuilder {
+            $sb = $this->createMock(RDBSelectBuilder::class);
+            $sb->method('order')->willReturn($sb);
+            $sb->method('forUpdate')->willReturn($sb);
+            $sb->method('find')->willReturnCallback(static function () use (&$liveStore, $where): EntityCollection {
+                $res = [];
+                foreach ($liveStore as $item) {
+                    if (self::matchesWhere($item, $where)) {
+                        $res[] = $item;
+                    }
+                }
+                usort($res, static fn (Entity $a, Entity $b): int => strcmp($a->getId(), $b->getId()));
+
+                return new EntityCollection($res, 'DocumentFolder');
+            });
+
+            return $sb;
+        });
+        $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getTransactionManager')->willReturn($tm2);
+        $em2->method('getRDBRepository')->with('DocumentFolder')->willReturn($repo2);
+        // Simulate REPEATABLE READ stale ReadView: getEntityById ALWAYS returns stale parentId='p1'!
+        $em2->method('getEntityById')->willReturnCallback(
+            static fn (string $t, string $id): ?CategoryTree => $id === 'ref' ? $refStale : ($liveStore[$id] ?? null)
+        );
+        $em2->method('saveEntity');
+
+        $aclAll = $this->createMock(Acl::class);
+        $aclAll->method('checkEntityEdit')->willReturn(true);
+        $aclAll->method('checkEntityRead')->willReturn(true);
+        $aclAll->method('checkAdmin')->willReturn(false);
+        $aclAll->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclAll->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclAll->method('getScopeRestrictedFieldList')->willReturn([]);
+        $aclAll->method('getScopeRestrictedAttributeList')->willReturn([]);
+        $aclAll->method('getMapData')->willReturn((object) ['fieldTable' => (object) []]);
+
+        $svcStale = new MoveService($em2, $aclAll, new LoopReferenceChecker($em2));
+        $svcStale->move($mover, new MoveParams(type: MoveParams::TYPE_BEFORE, referenceId: 'ref'));
+        $this->assertSame(2, $attemptCount, 'Round-29 MEDIUM-1: Nested-tx retry must carry forward observed targetParentId and succeed on attempt 2.');
+
+        // 3. Round-29 MEDIUM-1 (retry exhaustion throws 409 Conflict, NOT 500 RuntimeException):
+        $spinIdx = 0;
+        $repoSpin = $this->createMock(RDBRepository::class);
+        $repoSpin->method('where')->willReturnCallback(function (array $where) use (&$spinIdx, $mover): RDBSelectBuilder {
+            $sb = $this->createMock(RDBSelectBuilder::class);
+            $sb->method('order')->willReturn($sb);
+            $sb->method('forUpdate')->willReturn($sb);
+            $sb->method('find')->willReturnCallback(function () use (&$spinIdx, $mover): EntityCollection {
+                $spinIdx++;
+                $movingRef = $this->createCategory('DocumentFolder', 'ref', ['parentId' => 'p-moving-' . $spinIdx, 'order' => 1]);
+
+                return new EntityCollection([$mover, $movingRef], 'DocumentFolder');
+            });
+
+            return $sb;
+        });
+        $emSpin = $this->createMock(EntityManager::class);
+        $emSpin->method('getTransactionManager')->willReturn($tm2);
+        $emSpin->method('getRDBRepository')->with('DocumentFolder')->willReturn($repoSpin);
+        $emSpin->method('getEntityById')->willReturnCallback(
+            static fn (string $t, string $id): ?CategoryTree => $id === 'ref' ? $refStale : ($id === 'mover' ? $mover : null)
+        );
+        $svcSpin = new MoveService($emSpin, $aclAll, new LoopReferenceChecker($emSpin));
+        $threwConflict = false;
+        try {
+            $svcSpin->move($mover, new MoveParams(type: MoveParams::TYPE_BEFORE, referenceId: 'ref'));
+        } catch (\Espo\Core\Exceptions\Conflict) {
+            $threwConflict = true;
+        }
+        $this->assertTrue($threwConflict, 'Round-29 MEDIUM-1: Retry exhaustion must throw 409 Conflict instead of 500 RuntimeException.');
+
+        // 4. Round-29 MEDIUM-4: Non-built-in CustomCategory with GlobalRestriction::TYPE_READ_ONLY on order must throw Forbidden,
+        //    AND built-in KnowledgeBaseCategory with explicit entityAcl.KnowledgeBaseCategory.fields.order.readOnly=true must throw Forbidden.
+        $aclReadOnlyOrder = $this->createMock(Acl::class);
+        $aclReadOnlyOrder->method('checkEntityEdit')->willReturn(true);
+        $aclReadOnlyOrder->method('checkEntityRead')->willReturn(true);
+        $aclReadOnlyOrder->method('checkAdmin')->willReturn(false);
+        $aclReadOnlyOrder->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclReadOnlyOrder->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclReadOnlyOrder->method('getScopeRestrictedFieldList')->willReturnCallback(
+            static fn (string $s, array $types): array => in_array(GlobalRestriction::TYPE_READ_ONLY, $types, true) ? ['order'] : []
+        );
+        $aclReadOnlyOrder->method('getScopeRestrictedAttributeList')->willReturn([]);
+        $aclReadOnlyOrder->method('getMapData')->willReturn((object) ['fieldTable' => (object) []]);
+
+        $custom1 = $this->createCategory('CustomCategory', 'c1', ['parentId' => null, 'order' => 1]);
+        $custom2 = $this->createCategory('CustomCategory', 'c2', ['parentId' => null, 'order' => 2]);
+        $storeCustom = ['c1' => $custom1, 'c2' => $custom2];
+        $svcCustom = $this->createMoveContext('CustomCategory', $storeCustom, acl: $aclReadOnlyOrder);
+        $threwCustomReadOnly = false;
+        try {
+            $svcCustom->move($custom2, new MoveParams(type: MoveParams::TYPE_BEFORE, referenceId: 'c1'));
+        } catch (Forbidden) {
+            $threwCustomReadOnly = true;
+        }
+        $this->assertTrue($threwCustomReadOnly, 'Round-29 MEDIUM-4: Non-built-in CategoryTree with TYPE_READ_ONLY on order must throw Forbidden.');
+
+        $metaKbReadOnly = $this->createMock(\Espo\Core\Utils\Metadata::class);
+        $metaKbReadOnly->method('get')->willReturnCallback(
+            static fn (array $path): mixed => $path === ['entityAcl', 'KnowledgeBaseCategory', 'fields', 'order']
+                ? ['readOnly' => true]
+                : null
+        );
+        $kb1 = $this->createCategory('KnowledgeBaseCategory', 'kb1', ['parentId' => null, 'order' => 1]);
+        $kb2 = $this->createCategory('KnowledgeBaseCategory', 'kb2', ['parentId' => null, 'order' => 2]);
+        $svcKbAcl = new MoveService($em2, $aclAll, new LoopReferenceChecker($em2), $metaKbReadOnly);
+        $threwKbEntityAcl = false;
+        try {
+            $svcKbAcl->move($kb2, new MoveParams(type: MoveParams::TYPE_BEFORE, referenceId: 'kb1'));
+        } catch (Forbidden) {
+            $threwKbEntityAcl = true;
+        }
+        $this->assertTrue($threwKbEntityAcl, 'Round-29 MEDIUM-4: Explicit entityAcl.KnowledgeBaseCategory.fields.order.readOnly=true must throw Forbidden.');
+
+        // 5. Invalid MoveParams::type throws BadRequest.
+        $threwBadType = false;
+        try {
+            $svc1->move($catC, new MoveParams(type: 99, referenceId: '200'));
+        } catch (BadRequest) {
+            $threwBadType = true;
+        }
+        $this->assertTrue($threwBadType, 'Invalid MoveParams::type must fail fast with BadRequest.');
+
+        // 6. QA 00:09 CategoryTree repository: save() locks category rows FIRST (before *_path), detects concurrent
+        //    PATCH cycle and throws Forbidden before touching *_path; setOrderToEnd() excludes NULL order & handles '' root.
+        $catRepoRef = new ReflectionClass(\Espo\Core\Repositories\CategoryTree::class);
+        /** @var \Espo\Core\Repositories\CategoryTree<CategoryTree> $catRepo */
+        $catRepo = $catRepoRef->newInstanceWithoutConstructor();
+        $catRepoRef->getProperty('entityType')->setValue($catRepo, 'DocumentFolder');
+
+        $nodeA = $this->createCategory('DocumentFolder', 'a', ['parentId' => null, 'order' => 1]);
+        $nodeB = $this->createCategory('DocumentFolder', 'b', ['parentId' => 'a', 'order' => 1]);
+        $nodeA->set('parentId', 'b'); // Direct PATCH cycle: A -> B while B -> A!
+
+        $repoLockOrder = [];
+        $execCat = $this->createMock(\Espo\ORM\Executor\QueryExecutor::class);
+        $execCat->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$repoLockOrder): \PDOStatement {
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $raw = $q->getRaw();
+                    $repoLockOrder[] = $raw['from'] ?? null;
+                    $stmt = $this->createMock(\PDOStatement::class);
+                    if (($raw['from'] ?? null) === 'DocumentFolder') {
+                        $stmt->method('fetchAll')->willReturn([
+                            ['id' => 'a', 'parentId' => null],
+                            ['id' => 'b', 'parentId' => 'a'],
+                        ]);
+                    } else {
+                        $stmt->method('fetchAll')->willReturn([]);
+                    }
+
+                    return $stmt;
+                }
+
+                return $this->createMock(\PDOStatement::class);
+            }
+        );
+
+        $emCat = $this->createMock(EntityManager::class);
+        $emCat->method('getTransactionManager')->willReturn($tm2);
+        $emCat->method('getQueryBuilder')->willReturn(new \Espo\ORM\QueryBuilder());
+        $emCat->method('getQueryExecutor')->willReturn($execCat);
+        $emCat->method('getEntityById')->willReturnCallback(
+            static fn (string $t, string $id): ?CategoryTree => $id === 'b' ? $nodeB : ($id === 'a' ? $nodeA : null)
+        );
+        $catRepoRef->getProperty('entityManager')->setValue($catRepo, $emCat);
+
+        $threwRepoCycle = false;
+        try {
+            $catRepo->save($nodeA);
+        } catch (Forbidden) {
+            $threwRepoCycle = true;
+        }
+        $this->assertTrue($threwRepoCycle, 'QA 00:09: CategoryTree::save() must lock category + ancestors FOR UPDATE and throw Forbidden on cycle.');
+        $this->assertSame(['DocumentFolder'], $repoLockOrder, 'QA 00:09: CategoryTree::save() must lock category table FIRST and abort before touching *_path on cycle.');
+
+        // 7. CategoryTree::remove() enforces global lock order: category table FIRST, *_path SECOND.
+        $removeLockOrder = [];
+        $execRem = $this->createMock(\Espo\ORM\Executor\QueryExecutor::class);
+        $execRem->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$removeLockOrder): \PDOStatement {
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $raw = $q->getRaw();
+                    $removeLockOrder[] = $raw['from'] ?? null;
+                }
+                $stmt = $this->createMock(\PDOStatement::class);
+                $stmt->method('fetchAll')->willReturn([]);
+
+                return $stmt;
+            }
+        );
+        $emRem = $this->createMock(EntityManager::class);
+        $emRem->method('getTransactionManager')->willReturn($tm2);
+        $emRem->method('getQueryBuilder')->willReturn(new \Espo\ORM\QueryBuilder());
+        $emRem->method('getQueryExecutor')->willReturn($execRem);
+        $emRem->method('getMapper')->willReturn($this->createMock(\Espo\ORM\Mapper\RDBMapper::class));
+        $emRem->method('getRDBRepository')->willReturnCallback(function (): RDBRepository {
+            $r = $this->createMock(RDBRepository::class);
+            $sb = $this->createMock(RDBSelectBuilder::class);
+            $sb->method('sth')->willReturn($sb);
+            $sb->method('select')->willReturn($sb);
+            $sb->method('where')->willReturn($sb);
+            $sb->method('find')->willReturn(new EntityCollection([], 'DocumentFolderPath'));
+            $r->method('sth')->willReturn($sb);
+
+            return $r;
+        });
+        $metaRem = $this->createMock(\Espo\Core\Utils\Metadata::class);
+        $metaRem->method('get')->willReturn(null);
+        $catRepoRem = new \Espo\Core\Repositories\CategoryTree(
+            'DocumentFolder',
+            $emRem,
+            $this->createMock(\Espo\Core\ORM\EntityFactory::class),
+            $metaRem,
+            $this->createMock(\Espo\Core\HookManager::class),
+            $this->createMock(\Espo\Core\ApplicationState::class),
+            $this->createMock(\Espo\Core\Utils\Id\RecordIdGenerator::class),
+            $this->createMock(\Espo\Core\Utils\SystemUser::class),
+            null,
+        );
+        $remNode = $this->createCategory('DocumentFolder', 'rem-1', ['parentId' => null, 'order' => 1]);
+        $catRepoRem->remove($remNode, [SaveOption::SKIP_ALL => true]);
+        $this->assertSame(
+            ['DocumentFolder', 'DocumentFolderPath'],
+            array_slice($removeLockOrder, 0, 2),
+            'CategoryTree::remove() must lock category table FIRST and *_path SECOND.'
+        );
+
+        // 8. CategoryTree::setOrderToEnd() filters out NULL order (PG DESC NULLS FIRST safety) and normalizes "" root.
+        $capturedOrderWhere = null;
+        $orderRepo = $this->getMockBuilder(\Espo\Core\Repositories\CategoryTree::class)
+            ->disableOriginalConstructor()
+            ->onlyMethods(['where'])
+            ->getMock();
+        $orderRepo->method('where')->willReturnCallback(
+            function (array $where) use (&$capturedOrderWhere): RDBSelectBuilder {
+                $capturedOrderWhere = $where;
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('order')->willReturn($sb);
+                $sb->method('findOne')->willReturn(
+                    $this->createCategory('KnowledgeBaseCategory', 'existing', ['parentId' => null, 'order' => 7])
+                );
+
+                return $sb;
+            }
+        );
+        $newRootLegacy = $this->createCategory('KnowledgeBaseCategory', 'new-root', ['parentId' => '', 'order' => null]);
+        $setOrderMethod = $catRepoRef->getMethod('setOrderToEnd');
+        $setOrderMethod->invoke($orderRepo, $newRootLegacy);
+        $this->assertSame(8, $newRootLegacy->get('order'));
+        $this->assertIsArray($capturedOrderWhere);
+        $this->assertArrayHasKey('order!=', $capturedOrderWhere, 'setOrderToEnd() must exclude NULL order rows.');
+        $this->assertNull($capturedOrderWhere['order!=']);
+        $this->assertSame(
+            [['parentId' => null], ['parentId' => '']],
+            $capturedOrderWhere['OR'] ?? null,
+            'setOrderToEnd() must match both NULL and empty-string root siblings.'
+        );
     }
 }
