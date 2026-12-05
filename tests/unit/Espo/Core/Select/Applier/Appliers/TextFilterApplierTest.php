@@ -181,6 +181,12 @@ class TextFilterApplierTest extends TestCase
 
         $this->metadataProvider
             ->expects($this->any())
+            ->method('getAttributeForeignParam')
+            ->with($this->entityType, 'fieldForeign')
+            ->willReturn('field');
+
+        $this->metadataProvider
+            ->expects($this->any())
             ->method('getRelationType')
             ->with($this->entityType, 'link2')
             ->willReturn(Entity::HAS_MANY);
@@ -188,8 +194,10 @@ class TextFilterApplierTest extends TestCase
         $this->metadataProvider
             ->expects($this->any())
             ->method('getRelationEntityType')
-            ->with($this->entityType, 'link2')
-            ->willReturn('ForeignEntityType');
+            ->willReturnMap([
+                [$this->entityType, 'link1', 'ForeignEntityType'],
+                [$this->entityType, 'link2', 'ForeignEntityType'],
+            ]);
 
         $this->metadataProvider
             ->expects($this->any())
@@ -488,5 +496,67 @@ class TextFilterApplierTest extends TestCase
         $run(['middleName'], ['middleName'], 'lastFirstMiddle', ['id' => null]);
         // 4. Forbidden middleName under default firstLast still allows Contact.name LIKE search.
         $run(['middleName'], ['middleName'], 'firstLast', OrGroup::fromRaw(['name*' => 'alice%']));
+    }
+
+    public function testForeignAttributeInTextFilterEnforcesLinkForeignScopeAndForeignAttributeAcl(): void
+    {
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $acl->method('getScopeForbiddenFieldList')->willReturnMap([
+            ['Contact', []],
+            ['Account', ['type']],
+        ]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturnMap([
+            ['Contact', []],
+            ['Account', ['type']],
+        ]);
+
+        $metadataProvider = $this->createMock(MetadataProvider::class);
+        $metadataProvider->method('getTextFilterAttributeList')->with('Contact')->willReturn(['accountType', 'lastName']);
+        $metadataProvider->method('getAttributeType')->willReturnMap([
+            ['Contact', 'accountType', Entity::FOREIGN],
+            ['Contact', 'lastName', Entity::VARCHAR],
+        ]);
+        $metadataProvider->method('getAttributeRelationParam')->with('Contact', 'accountType')->willReturn('account');
+        $metadataProvider->method('getRelationEntityType')->with('Contact', 'account')->willReturn('Account');
+        $metadataProvider->method('getAttributeForeignParam')->with('Contact', 'accountType')->willReturn('type');
+        $metadataProvider->method('getUseContainsAttributeList')->with('Contact')->willReturn([]);
+
+        $config = $this->createMock(Config::class);
+        $config->method('get')->willReturnMap([
+            ['textFilterUseContainsForVarchar', false],
+            ['textFilterContainsMinLength', 4],
+        ]);
+        $configProvider = new ConfigProvider($config);
+
+        $defaultFilter = new DefaultFilter('Contact', $metadataProvider, $configProvider);
+        $filterFactory = $this->createMock(FilterFactory::class);
+        $filterFactory->expects($this->once())->method('create')->willReturn($defaultFilter);
+
+        $ftsComposer = $this->createMock(FullTextSearchDataComposer::class);
+        $ftsComposer->method('compose')->willReturn(null);
+        $ftsFactory = $this->createMock(FullTextSearchDataComposerFactory::class);
+        $ftsFactory->method('create')->with('Contact')->willReturn($ftsComposer);
+
+        $queryBuilder = $this->createMock(QueryBuilder::class);
+        $queryBuilder->expects($this->never())->method('leftJoin');
+        $queryBuilder
+            ->expects($this->once())
+            ->method('where')
+            ->with(OrGroup::fromRaw(['lastName*' => 'partner%']));
+
+        $applier = new TextFilterApplier(
+            'Contact',
+            $this->createMock(User::class),
+            $metadataProvider,
+            $ftsFactory,
+            $filterFactory,
+            $configProvider,
+            $acl,
+        );
+
+        $applier->apply($queryBuilder, 'partner', $this->createMock(FilterParams::class));
     }
 }

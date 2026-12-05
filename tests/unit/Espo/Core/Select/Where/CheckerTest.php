@@ -1120,4 +1120,283 @@ class CheckerTest extends TestCase
             );
         }
     }
+
+    public function testR23ForeignAttributeEnforcesLinkScopeAndForeignAttributeAcl(): void
+    {
+        // Simulates DocumentFolder.parentName (AttributeType::FOREIGN, relation='parent', foreign='name')
+        // when DocumentFolder.name has read=no, AND Contact.assignedUserName (foreign=['firstName', ' ', 'lastName'])
+        // when User.lastName has read=no.
+        $params = $this->createMock(Params::class);
+        $params->method('forbidComplexExpressions')->willReturn(false);
+        $params->method('applyPermissionCheck')->willReturn(true);
+
+        $this->entity->method('hasAttribute')->willReturnCallback(
+            static fn (string $a): bool => in_array($a, ['parentName', 'assignedUserName'], true)
+        );
+        $this->entity->method('getAttributeType')->willReturnCallback(
+            static fn (string $a): ?string => in_array($a, ['parentName', 'assignedUserName'], true)
+                ? \Espo\ORM\Type\AttributeType::FOREIGN
+                : null
+        );
+        $this->entity->method('getAttributeParam')->willReturnMap([
+            ['parentName', 'relation', 'parent'],
+            ['parentName', 'foreign', 'name'],
+            ['assignedUserName', 'relation', 'assignedUser'],
+            ['assignedUserName', 'foreign', ['firstName', ' ', 'lastName']],
+        ]);
+        $this->entity->method('hasRelation')->willReturnCallback(
+            static fn (string $r): bool => in_array($r, ['parent', 'assignedUser'], true)
+        );
+
+        $this->entityHelper->method('getRelationEntityType')->willReturnMap([
+            [$this->entity, 'parent', 'Test'],
+            [$this->entity, 'assignedUser', 'User'],
+        ]);
+
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenAttributeList')->willReturnMap([
+            ['Test', \Espo\Core\Acl\Table::ACTION_READ, \Espo\Core\Acl\Table::LEVEL_NO, ['name']],
+            ['User', \Espo\Core\Acl\Table::ACTION_READ, \Espo\Core\Acl\Table::LEVEL_NO, ['lastName']],
+        ]);
+
+        // 1. parentName -> parent.name forbidden -> Forbidden
+        $threwParentName = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw(['type' => 'startsWith', 'attribute' => 'parentName', 'value' => 'Secret']),
+                $params
+            );
+        } catch (Forbidden) {
+            $threwParentName = true;
+        }
+        $this->assertTrue($threwParentName, 'AttributeType::FOREIGN parentName must enforce foreign attribute READ ACL.');
+
+        // 2. assignedUserName -> foreign array ['firstName', ' ', 'lastName'] with lastName forbidden -> Forbidden
+        $threwUserName = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw(['type' => 'startsWith', 'attribute' => 'assignedUserName', 'value' => 'Admin']),
+                $params
+            );
+        } catch (Forbidden) {
+            $threwUserName = true;
+        }
+        $this->assertTrue($threwUserName, 'AttributeType::FOREIGN array foreign param must enforce READ ACL on every non-space column.');
+    }
+
+    public function testR23PersonNameComponentAclOnForeignNameDottedAndDirectAttributes(): void
+    {
+        $params = $this->createMock(Params::class);
+        $params->method('forbidComplexExpressions')->willReturn(false);
+        $params->method('applyPermissionCheck')->willReturn(true);
+
+        $metadata = $this->createMock(\Espo\Core\Utils\Metadata::class);
+        $metadata->method('get')->willReturnMap([
+            [['entityDefs', 'TestForeign', 'fields', 'name', 'type'], null, \Espo\Core\ORM\Type\FieldType::PERSON_NAME],
+            [['entityDefs', 'Test', 'fields', 'name', 'type'], null, \Espo\Core\ORM\Type\FieldType::PERSON_NAME],
+        ]);
+        $this->checker->setMetadata($metadata);
+
+        $config = $this->createMock(\Espo\Core\Utils\Config::class);
+        $config->method('get')->with('personNameFormat')->willReturn('firstLast');
+        $this->checker->setConfig($config);
+
+        $this->entity->method('hasAttribute')->willReturnCallback(
+            static fn (string $a): bool => in_array($a, ['assignedUserName', 'name'], true)
+        );
+        $this->foreignEntity->method('hasAttribute')->willReturnCallback(
+            static fn (string $a): bool => $a === 'name'
+        );
+        $this->entity->method('getAttributeType')->willReturnCallback(
+            static fn (string $a): ?string => $a === 'assignedUserName'
+                ? \Espo\ORM\Type\AttributeType::FOREIGN
+                : \Espo\ORM\Type\AttributeType::VARCHAR
+        );
+        // Real EspoCRM ORM metadata uses string foreign='name' (not array) for belongsTo PersonName links.
+        $this->entity->method('getAttributeParam')->willReturnMap([
+            ['assignedUserName', 'relation', 'assignedUser'],
+            ['assignedUserName', 'foreign', 'name'],
+        ]);
+        $this->entity->method('hasRelation')->willReturnCallback(
+            static fn (string $r): bool => $r === 'assignedUser'
+        );
+
+        $this->entityHelper->method('getRelationEntityType')->willReturnMap([
+            [$this->entity, 'assignedUser', 'TestForeign'],
+        ]);
+
+        $this->acl->method('checkScope')->willReturn(true);
+        $this->acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenLinkList')->willReturn([]);
+        $this->acl->method('getScopeForbiddenAttributeList')->willReturnMap([
+            ['Test', \Espo\Core\Acl\Table::ACTION_READ, \Espo\Core\Acl\Table::LEVEL_NO, ['middleName']],
+            ['TestForeign', \Espo\Core\Acl\Table::ACTION_READ, \Espo\Core\Acl\Table::LEVEL_NO, ['lastName']],
+        ]);
+
+        // 1. Real foreign='name' (assignedUserName) -> User.lastName forbidden -> Forbidden.
+        $threwForeignName = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw(['type' => 'contains', 'attribute' => 'assignedUserName', 'value' => 'Secret']),
+                $params
+            );
+        } catch (Forbidden) {
+            $threwForeignName = true;
+        }
+        $this->assertTrue($threwForeignName, 'Real foreign="name" PersonName attribute must enforce foreign lastName READ ACL.');
+
+        // 2. Dotted assignedUser.name -> User.lastName forbidden -> Forbidden.
+        $threwDotted = false;
+        try {
+            $this->checker->check(
+                Item::fromRaw(['type' => 'contains', 'attribute' => 'assignedUser.name', 'value' => 'Secret']),
+                $params
+            );
+        } catch (Forbidden) {
+            $threwDotted = true;
+        }
+        $this->assertTrue($threwDotted, 'Dotted PersonName path must enforce foreign lastName READ ACL.');
+
+        // 3. Local PersonName IS_NULL, IS_NOT_NULL, EVER, and null/omitted equals/notEquals/on/notOn all query
+        //    middleName too -> Forbidden when middleName read=no even under firstLast format.
+        foreach ([
+            ['type' => 'isNull', 'attribute' => 'name'],
+            ['type' => 'isNotNull', 'attribute' => 'name'],
+            ['type' => 'ever', 'attribute' => 'name'],
+            ['type' => 'equals', 'attribute' => 'name', 'value' => null],
+            ['type' => 'equals', 'attribute' => 'name'],
+            ['type' => 'notEquals', 'attribute' => 'name', 'value' => null],
+            ['type' => 'on', 'attribute' => 'name', 'value' => null],
+            ['type' => 'notOn', 'attribute' => 'name', 'value' => null],
+        ] as $nullRaw) {
+            $threwNullMiddle = false;
+            try {
+                $this->checker->check(Item::fromRaw($nullRaw), $params);
+            } catch (Forbidden) {
+                $threwNullMiddle = true;
+            }
+            $this->assertTrue(
+                $threwNullMiddle,
+                'Null/ever PersonName where item (' . json_encode($nullRaw) . ') must check middleName even under firstLast format.'
+            );
+        }
+
+        // 4. Local PersonName 'contains' under firstLast with only middleName forbidden -> Allowed.
+        $this->checker->check(
+            Item::fromRaw(['type' => 'contains', 'attribute' => 'name', 'value' => 'Alice']),
+            $params
+        );
+    }
+
+    public function testR23UserAuth2FACuratedProjectionAllowsAdminAndSystemWhileBlockingNonAdminAndUserData(): void
+    {
+        $userSeed = $this->createMock(Entity::class);
+        $userSeed->method('hasAttribute')->willReturnCallback(
+            static fn (string $a): bool => in_array($a, ['auth2FA', 'userDataId'], true)
+        );
+        $userSeed->method('getAttributeType')->willReturnCallback(
+            static fn (string $a): ?string => $a === 'auth2FA'
+                ? \Espo\ORM\Type\AttributeType::FOREIGN
+                : \Espo\ORM\Type\AttributeType::FOREIGN_ID
+        );
+        $userSeed->method('getAttributeParam')->willReturnMap([
+            ['auth2FA', 'relation', 'userData'],
+            ['auth2FA', 'foreign', 'auth2FA'],
+        ]);
+        $userSeed->method('hasRelation')->willReturnCallback(
+            static fn (string $r): bool => $r === 'userData'
+        );
+
+        $userDataSeed = $this->createMock(Entity::class);
+        $userDataSeed->method('hasAttribute')->willReturnCallback(
+            static fn (string $a): bool => in_array($a, ['auth2FA', 'auth2FATotpSecret'], true)
+        );
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getNewEntity')->willReturnMap([
+            ['User', $userSeed],
+            ['UserData', $userDataSeed],
+        ]);
+
+        $entityHelper = $this->createMock(EntityHelper::class);
+        $entityHelper->method('getRelationEntityType')->with($userSeed, 'userData')->willReturn('UserData');
+
+        // SystemRestriction marks userData link/field as forbidden (matching entityAcl/User.json).
+        $sysRestriction = $this->createMock(Acl\SystemRestriction::class);
+        $sysRestriction->method('checkLinkRead')->willReturnCallback(
+            static fn (string $e, string $l): bool => !($e === 'User' && $l === 'userData')
+        );
+        $sysRestriction->method('checkFieldRead')->willReturnCallback(
+            static fn (string $e, string $f): bool => !($e === 'User' && $f === 'userData')
+        );
+        $sysRestriction->method('checkAttributeRead')->willReturnCallback(
+            static fn (string $e, string $a): bool => !($e === 'User' && $a === 'userDataId')
+        );
+
+        // 1. Admin ($aclCheck=true): userData is in forbidden links/fields even for Admin, auth2FA is allowed.
+        $adminAcl = $this->createMock(Acl::class);
+        $adminAcl->method('checkScope')->willReturn(true);
+        $adminAcl->method('getScopeForbiddenLinkList')->willReturnMap([
+            ['User', Table::ACTION_READ, Table::LEVEL_NO, ['userData']],
+            ['UserData', Table::ACTION_READ, Table::LEVEL_NO, []],
+        ]);
+        $adminAcl->method('getScopeForbiddenFieldList')->willReturnMap([
+            ['User', Table::ACTION_READ, Table::LEVEL_NO, ['userData']],
+            ['UserData', Table::ACTION_READ, Table::LEVEL_NO, []],
+        ]);
+        $adminAcl->method('getScopeForbiddenAttributeList')->willReturnMap([
+            ['User', Table::ACTION_READ, Table::LEVEL_NO, ['userDataId', 'userDataName']],
+            ['UserData', Table::ACTION_READ, Table::LEVEL_NO, []],
+        ]);
+
+        $adminChecker = new Checker('User', $em, $adminAcl, $sysRestriction, $entityHelper);
+
+        $aclParams = $this->createMock(Params::class);
+        $aclParams->method('forbidComplexExpressions')->willReturn(false);
+        $aclParams->method('applyPermissionCheck')->willReturn(true);
+
+        $sysParams = $this->createMock(Params::class);
+        $sysParams->method('forbidComplexExpressions')->willReturn(false);
+        $sysParams->method('applyPermissionCheck')->willReturn(false);
+
+        // Admin and system queries can filter User.auth2FA.
+        $adminChecker->check(Item::fromRaw(['type' => 'isTrue', 'attribute' => 'auth2FA']), $aclParams);
+        $adminChecker->check(Item::fromRaw(['type' => 'isTrue', 'attribute' => 'auth2FA']), $sysParams);
+
+        // Direct userData.auth2FATotpSecret and userDataId remain blocked even for Admin.
+        $threwSecret = false;
+        try {
+            $adminChecker->check(Item::fromRaw(['type' => 'contains', 'attribute' => 'userData.auth2FATotpSecret', 'value' => 'A']), $aclParams);
+        } catch (Forbidden) {
+            $threwSecret = true;
+        }
+        $this->assertTrue($threwSecret, 'userData.auth2FATotpSecret must stay blocked even for Admin.');
+
+        $threwUserDataId = false;
+        try {
+            $adminChecker->check(Item::fromRaw(['type' => 'equals', 'attribute' => 'userDataId', 'value' => '1']), $aclParams);
+        } catch (Forbidden) {
+            $threwUserDataId = true;
+        }
+        $this->assertTrue($threwUserDataId, 'userDataId must stay blocked even for Admin.');
+
+        // 2. Non-admin ($aclCheck=true): auth2FA is in forbiddenAttributeList (onlyAdmin) -> Forbidden.
+        $nonAdminAcl = $this->createMock(Acl::class);
+        $nonAdminAcl->method('checkScope')->willReturn(true);
+        $nonAdminAcl->method('getScopeForbiddenAttributeList')->willReturnMap([
+            ['User', Table::ACTION_READ, Table::LEVEL_NO, ['auth2FA', 'userDataId']],
+            ['UserData', Table::ACTION_READ, Table::LEVEL_NO, []],
+        ]);
+        $nonAdminChecker = new Checker('User', $em, $nonAdminAcl, $sysRestriction, $entityHelper);
+
+        $threwNonAdmin = false;
+        try {
+            $nonAdminChecker->check(Item::fromRaw(['type' => 'isTrue', 'attribute' => 'auth2FA']), $aclParams);
+        } catch (Forbidden) {
+            $threwNonAdmin = true;
+        }
+        $this->assertTrue($threwNonAdmin, 'Non-admin must be blocked from filtering User.auth2FA.');
+    }
 }
