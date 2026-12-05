@@ -50,8 +50,12 @@ use Espo\Entities\PhoneNumber;
 use Espo\Entities\PortalRole;
 use Espo\Entities\Role;
 use Espo\Entities\Team;
+use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Meeting;
+use Espo\Modules\Crm\Entities\TargetList;
 use Espo\ORM\Query\Part\Order;
 use integration\Core\NoTransaction;
 use PDO;
@@ -1439,6 +1443,180 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $allMultiEmails,
             'Multi-source merge must preserve all 3 emails across target and both sources.'
         );
+    }
+
+    /**
+     * Real MariaDB Merge relation preservation & deleted/missing source negative controls:
+     * - `Contact.targetLists` M:M (`contact_target_list`) preserves both source & target lists;
+     * - `Case.collaborators` M:M (`entity_collaborator`) preserves collaborators from both cases;
+     * - `Account.contacts` M:M (`account_contact`) preserves contacts from both accounts;
+     * - `Contact.meetings` M:M (`contact_meeting`) and `Contact.meetingsChildren` (`HAS_CHILDREN`
+     *   `meeting.parent_id`) both re-parent onto target Contact;
+     * - Soft-deleted and nonexistent source IDs throw `NotFound` (404) leaving target untouched.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testMergePreservesManyManyAndHasChildrenLinksAndRejectsDeletedOrMissingSources(): void
+    {
+        $em = $this->getEntityManager();
+        /** @var Merger $merger */
+        $merger = $this->getInjectableFactory()->create(Merger::class);
+
+        // 1. Contact.targetLists M:M + Contact.meetings M:M + Contact.meetingsChildren HAS_CHILDREN.
+        $tlTarget = $em->createEntity(TargetList::ENTITY_TYPE, [Field::NAME => 'QA Merge TL Target']);
+        $tlSource = $em->createEntity(TargetList::ENTITY_TYPE, [Field::NAME => 'QA Merge TL Source']);
+
+        $targetContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'MergeRelTargetContact',
+            'targetListsIds' => [$tlTarget->getId()],
+        ]);
+        $sourceContact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'lastName' => 'MergeRelSourceContact',
+            'targetListsIds' => [$tlSource->getId()],
+        ]);
+
+        $meetingM2M = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'QA Merge M2M Meeting',
+            'dateStart' => '2026-12-10 10:00:00',
+            'dateEnd' => '2026-12-10 11:00:00',
+            'contactsIds' => [$sourceContact->getId()],
+        ]);
+        $meetingChild = $em->createEntity(Meeting::ENTITY_TYPE, [
+            Field::NAME => 'QA Merge Child Meeting',
+            'dateStart' => '2026-12-11 10:00:00',
+            'dateEnd' => '2026-12-11 11:00:00',
+            'parentType' => Contact::ENTITY_TYPE,
+            'parentId' => $sourceContact->getId(),
+        ]);
+
+        $merger->process(
+            new ActionParams(Contact::ENTITY_TYPE, $targetContact->getId()),
+            [$sourceContact->getId()],
+            (object) ['lastName' => 'MergeRelTargetContact'],
+        );
+
+        $this->assertSame(1, $this->fetchDeletedFlag('contact', $sourceContact->getId()));
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $targetContact->getId()));
+
+        $tcId = $targetContact->getId();
+        $tlTgtId = $tlTarget->getId();
+        $tlSrcId = $tlSource->getId();
+        $m2mId = $meetingM2M->getId();
+        $mChildId = $meetingChild->getId();
+        $this->assertSafeId($tcId);
+        $this->assertSafeId($tlTgtId);
+        $this->assertSafeId($tlSrcId);
+        $this->assertSafeId($m2mId);
+        $this->assertSafeId($mChildId);
+
+        $this->assertSame(
+            1,
+            $this->queryCount("SELECT COUNT(*) FROM `contact_target_list` WHERE contact_id = '$tcId' AND target_list_id = '$tlTgtId' AND deleted = 0")
+        );
+        $this->assertSame(
+            1,
+            $this->queryCount("SELECT COUNT(*) FROM `contact_target_list` WHERE contact_id = '$tcId' AND target_list_id = '$tlSrcId' AND deleted = 0")
+        );
+        $this->assertSame(
+            1,
+            $this->queryCount("SELECT COUNT(*) FROM `contact_meeting` WHERE contact_id = '$tcId' AND meeting_id = '$m2mId' AND deleted = 0")
+        );
+        $reloadedChildMeeting = $this->fetchRow("SELECT parent_type, parent_id, deleted FROM `meeting` WHERE id = '$mChildId'");
+        $this->assertSame(Contact::ENTITY_TYPE, $reloadedChildMeeting['parent_type']);
+        $this->assertSame($tcId, $reloadedChildMeeting['parent_id']);
+        $this->assertSame(0, (int) $reloadedChildMeeting['deleted']);
+
+        // 2. Case.collaborators M:M (`entity_collaborator`).
+        $collab1 = $this->createUser('qa-merge-collab-1');
+        $collab2 = $this->createUser('qa-merge-collab-2');
+        $targetCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'QA Merge Target Case',
+            'collaboratorsIds' => [$collab1->getId()],
+        ]);
+        $sourceCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+            Field::NAME => 'QA Merge Source Case',
+            'collaboratorsIds' => [$collab2->getId()],
+        ]);
+
+        $merger->process(
+            new ActionParams(CaseObj::ENTITY_TYPE, $targetCase->getId()),
+            [$sourceCase->getId()],
+            (object) [Field::NAME => 'QA Merge Target Case'],
+        );
+
+        $tCaseId = $targetCase->getId();
+        $c1Id = $collab1->getId();
+        $c2Id = $collab2->getId();
+        $this->assertSafeId($tCaseId);
+        $this->assertSafeId($c1Id);
+        $this->assertSafeId($c2Id);
+        $this->assertSame(1, $this->fetchDeletedFlag('case', $sourceCase->getId()));
+        $this->assertSame(
+            1,
+            $this->queryCount("SELECT COUNT(*) FROM `entity_collaborator` WHERE entity_type = 'Case' AND entity_id = '$tCaseId' AND user_id = '$c1Id' AND deleted = 0")
+        );
+        $this->assertSame(
+            1,
+            $this->queryCount("SELECT COUNT(*) FROM `entity_collaborator` WHERE entity_type = 'Case' AND entity_id = '$tCaseId' AND user_id = '$c2Id' AND deleted = 0")
+        );
+
+        // 3. Account.contacts M:M (`account_contact`).
+        $cForAccTgt = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'MergeAccContactTgt']);
+        $cForAccSrc = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'MergeAccContactSrc']);
+        $targetAcc = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA Merge Target Account',
+            'contactsIds' => [$cForAccTgt->getId()],
+        ]);
+        $sourceAcc = $em->createEntity(Account::ENTITY_TYPE, [
+            Field::NAME => 'QA Merge Source Account',
+            'contactsIds' => [$cForAccSrc->getId()],
+        ]);
+
+        $merger->process(
+            new ActionParams(Account::ENTITY_TYPE, $targetAcc->getId()),
+            [$sourceAcc->getId()],
+            (object) [Field::NAME => 'QA Merge Target Account'],
+        );
+
+        $tAccId = $targetAcc->getId();
+        $cTgtId = $cForAccTgt->getId();
+        $cSrcId = $cForAccSrc->getId();
+        $this->assertSafeId($tAccId);
+        $this->assertSafeId($cTgtId);
+        $this->assertSafeId($cSrcId);
+        $this->assertSame(1, $this->fetchDeletedFlag('account', $sourceAcc->getId()));
+        $this->assertSame(
+            1,
+            $this->queryCount("SELECT COUNT(*) FROM `account_contact` WHERE account_id = '$tAccId' AND contact_id = '$cTgtId' AND deleted = 0")
+        );
+        $this->assertSame(
+            1,
+            $this->queryCount("SELECT COUNT(*) FROM `account_contact` WHERE account_id = '$tAccId' AND contact_id = '$cSrcId' AND deleted = 0")
+        );
+
+        // 4. Negative controls: soft-deleted and nonexistent source IDs must throw NotFound (404) & leave target intact.
+        $deletedSource = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'MergeDeletedSource']);
+        $em->removeEntity($deletedSource);
+
+        foreach ([$deletedSource->getId(), 'nonexistent-merge-source-999'] as $badSourceId) {
+            $notFoundEx = null;
+            try {
+                $merger->process(
+                    new ActionParams(Contact::ENTITY_TYPE, $tcId),
+                    [$badSourceId],
+                    (object) ['lastName' => 'ShouldNotPersistOnNotFound'],
+                );
+            } catch (NotFound $e) {
+                $notFoundEx = $e;
+            }
+            $this->assertInstanceOf(NotFound::class, $notFoundEx, "Merging bad source '$badSourceId' must throw NotFound.");
+            $this->assertSame(404, $notFoundEx->getCode());
+            $this->assertSame(
+                'MergeRelTargetContact',
+                $this->fetchRow("SELECT last_name FROM `contact` WHERE id = '$tcId'")['last_name'],
+                'Failed merge with deleted/missing source must leave target Contact untouched.'
+            );
+        }
     }
 
     private function fetchDeletedFlag(string $table, string $id): int

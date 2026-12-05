@@ -32,11 +32,13 @@ namespace tests\integration\Espo\QaRegression;
 use Espo\Core\Acl\Table;
 use Espo\Core\Currency\Rates;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\Exceptions\NotFound;
 use Espo\Core\Field\Currency as CurrencyValueObject;
-use InvalidArgumentException;
-use RuntimeException;
+use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Select\Applier\Factory as SelectApplierFactory;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
@@ -50,15 +52,28 @@ use Espo\Entities\Role;
 use Espo\Entities\Team;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Document;
 use Espo\Modules\Crm\Entities\DocumentFolder;
+use Espo\Modules\Crm\Entities\KnowledgeBaseArticle;
+use Espo\Modules\Crm\Entities\KnowledgeBaseCategory;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\ORM\Entity;
 use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
+use Espo\Services\RecordTree;
+use Espo\Tools\CategoryTree\Move\MoveParams;
+use Espo\Tools\CategoryTree\MoveService;
+use Espo\Tools\CategoryTree\Record\ReadTreeParams;
 use Espo\Tools\Currency\RateService;
 use Espo\Tools\Currency\SyncManager;
+use Espo\Tools\GlobalSearch\Service as GlobalSearchService;
+use integration\Core\NoTransaction;
+use InvalidArgumentException;
+use PDO;
+use RuntimeException;
 use tests\integration\Core\BaseTestCase;
 
 class OrmSelectAndAliasRegressionTest extends BaseTestCase
@@ -1110,6 +1125,534 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 $nonUserLinkEx->getMessage(),
                 'Hardened Where\\Checker Forbidden must cite bad relation teams.'
             );
+        }
+    }
+
+    /**
+     * Real MariaDB RecordTree (`DocumentFolder` + `KnowledgeBaseCategory`) regression baselines:
+     * - `getTree()` hierarchy with `maxDepth`, `currentId` path expansion, and `onlyNotEmpty`;
+     * - `getTreeItemPath()` and `getCategoryData()` parent metadata;
+     * - `MoveService::move()` (`TYPE_INTO` + closure-table update, `TYPE_BEFORE`/`TYPE_AFTER` ordering,
+     *   unsupported-order `Error` on `DocumentFolder`, and cycle-prevention `Forbidden`);
+     * - Role ACL boundaries (`read=no` -> `Forbidden`; `read=team`/`edit=team` cross-team isolation
+     *   and move denial) and `NotFound` negative controls.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testRecordTreeHierarchyDepthCurrentIdOnlyNotEmptyMoveServiceAndAclBaselines(): void
+    {
+        $em = $this->getEntityManager();
+        $sc = $this->getContainer()->getByClass(ServiceContainer::class);
+
+        $folderService = $sc->getByClass(DocumentFolder::class);
+        $this->assertInstanceOf(RecordTree::class, $folderService);
+        $kbService = $sc->getByClass(KnowledgeBaseCategory::class);
+        $this->assertInstanceOf(RecordTree::class, $kbService);
+
+        $teamA = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'QA Tree Team A']);
+        $teamB = $em->createEntity(Team::ENTITY_TYPE, [Field::NAME => 'QA Tree Team B']);
+
+        /** @var DocumentFolder $rootA */
+        $rootA = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            Field::NAME => 'QA Tree Root A',
+            'teamsIds' => [$teamA->getId()],
+        ]);
+        /** @var DocumentFolder $midA */
+        $midA = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            Field::NAME => 'QA Tree Mid A',
+            'parentId' => $rootA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ]);
+        /** @var DocumentFolder $leafA */
+        $leafA = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            Field::NAME => 'QA Tree Leaf A',
+            'parentId' => $midA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ]);
+        /** @var DocumentFolder $rootB */
+        $rootB = $em->createEntity(DocumentFolder::ENTITY_TYPE, [
+            Field::NAME => 'QA Tree Root B',
+            'teamsIds' => [$teamB->getId()],
+        ]);
+
+        $em->createEntity(Document::ENTITY_TYPE, [
+            Field::NAME => 'QA Tree Linked Doc',
+            'folderId' => $rootA->getId(),
+        ]);
+
+        // 1. maxDepth=1 prunes children; currentId expands ONLY the active branch.
+        $depthOne = $folderService->getTree(new ReadTreeParams(maxDepth: 1));
+        $this->assertNotNull($depthOne);
+        $byIdDepthOne = [];
+        foreach ($depthOne as $item) {
+            $byIdDepthOne[$item->getId()] = $item;
+        }
+        $this->assertArrayHasKey($rootA->getId(), $byIdDepthOne);
+        $this->assertArrayHasKey($rootB->getId(), $byIdDepthOne);
+        $this->assertNull($byIdDepthOne[$rootA->getId()]->get('childList'), 'maxDepth=1 must prune rootA childList.');
+        $this->assertNull($byIdDepthOne[$rootB->getId()]->get('childList'), 'maxDepth=1 must prune rootB childList.');
+
+        $expanded = $folderService->getTree(new ReadTreeParams(maxDepth: 1, currentId: $leafA->getId()));
+        $this->assertNotNull($expanded);
+        $byIdExpanded = [];
+        foreach ($expanded as $item) {
+            $byIdExpanded[$item->getId()] = $item;
+        }
+        $rootAChildren = $byIdExpanded[$rootA->getId()]->get('childList');
+        $this->assertIsArray($rootAChildren);
+        $this->assertCount(1, $rootAChildren);
+        $this->assertSame($midA->getId(), $rootAChildren[0]->id ?? null);
+        $this->assertNull($byIdExpanded[$rootB->getId()]->get('childList'), 'Off-path rootB must remain pruned.');
+
+        // 2. onlyNotEmpty excludes empty rootB while keeping rootA.
+        $nonEmptyFolders = $folderService->getTree(new ReadTreeParams(onlyNotEmpty: true));
+        $this->assertNotNull($nonEmptyFolders);
+        $nonEmptyIds = [];
+        foreach ($nonEmptyFolders as $item) {
+            $nonEmptyIds[] = $item->getId();
+        }
+        $this->assertContains($rootA->getId(), $nonEmptyIds);
+        $this->assertNotContains($rootB->getId(), $nonEmptyIds);
+
+        // 3. getTreeItemPath & getCategoryData.
+        $this->assertSame(
+            [$rootA->getId(), $midA->getId(), $leafA->getId()],
+            $folderService->getTreeItemPath($leafA->getId())
+        );
+        $catData = $folderService->getCategoryData($midA->getId());
+        $this->assertNotNull($catData);
+        $this->assertSame($rootA->getId(), $catData->upperId);
+        $this->assertSame('QA Tree Root A', $catData->upperName);
+        $this->assertSame($midA->getId(), $catData->id);
+        $this->assertSame('QA Tree Mid A', $catData->name);
+
+        // 4. MoveService on DocumentFolder: TYPE_INTO + closure-table update, TYPE_AFTER Error, cycle Forbidden.
+        /** @var MoveService $moveService */
+        $moveService = $this->getInjectableFactory()->create(MoveService::class);
+        $moveService->move($leafA, new MoveParams(MoveParams::TYPE_INTO, $rootB->getId()));
+
+        $reloadedLeaf = $em->getRDBRepositoryByClass(DocumentFolder::class)->getById($leafA->getId());
+        $this->assertNotNull($reloadedLeaf);
+        $this->assertSame($rootB->getId(), $reloadedLeaf->get('parentId'));
+
+        $pdo = $em->getPDO();
+        $stmtPath = $pdo->prepare(
+            'SELECT COUNT(*) FROM `document_folder_path` WHERE ascendor_id = :asc AND descendor_id = :desc'
+        );
+        $stmtPath->execute([':asc' => $rootB->getId(), ':desc' => $leafA->getId()]);
+        $this->assertSame(1, (int) $stmtPath->fetchColumn(), 'Closure table must link rootB -> leafA after TYPE_INTO.');
+
+        $unsupportedOrderEx = null;
+        try {
+            $moveService->move($reloadedLeaf, new MoveParams(MoveParams::TYPE_AFTER, $rootA->getId()));
+        } catch (Error $e) {
+            $unsupportedOrderEx = $e;
+        }
+        $this->assertInstanceOf(Error::class, $unsupportedOrderEx, 'DocumentFolder without order field must reject TYPE_AFTER with Error.');
+
+        $cycleEx = null;
+        try {
+            $moveService->move($rootB, new MoveParams(MoveParams::TYPE_INTO, $leafA->getId()));
+        } catch (Forbidden $e) {
+            $cycleEx = $e;
+        }
+        $this->assertInstanceOf(Forbidden::class, $cycleEx, 'Moving parent into its own descendant must throw Forbidden.');
+
+        // 5. KnowledgeBaseCategory ordering via MoveService TYPE_BEFORE / TYPE_AFTER + onlyNotEmpty.
+        /** @var KnowledgeBaseCategory $kb1 */
+        $kb1 = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [Field::NAME => 'QA KB Cat 1', 'order' => 1]);
+        /** @var KnowledgeBaseCategory $kb2 */
+        $kb2 = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [Field::NAME => 'QA KB Cat 2', 'order' => 2]);
+        /** @var KnowledgeBaseCategory $kb3 */
+        $kb3 = $em->createEntity(KnowledgeBaseCategory::ENTITY_TYPE, [Field::NAME => 'QA KB Cat 3', 'order' => 3]);
+        $em->createEntity(KnowledgeBaseArticle::ENTITY_TYPE, [
+            Field::NAME => 'QA KB Article 1',
+            'categoriesIds' => [$kb1->getId()],
+        ]);
+
+        $moveService->move($kb3, new MoveParams(MoveParams::TYPE_BEFORE, $kb1->getId()));
+        $this->assertSame(1, (int) $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb3->getId())?->get('order'));
+        $this->assertSame(2, (int) $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb1->getId())?->get('order'));
+        $this->assertSame(3, (int) $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb2->getId())?->get('order'));
+
+        $kb3Reloaded = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb3->getId());
+        $this->assertNotNull($kb3Reloaded);
+        $moveService->move($kb3Reloaded, new MoveParams(MoveParams::TYPE_AFTER, $kb2->getId()));
+        $this->assertSame(1, (int) $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb1->getId())?->get('order'));
+        $this->assertSame(2, (int) $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb2->getId())?->get('order'));
+        $this->assertSame(3, (int) $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb3->getId())?->get('order'));
+
+        $nonEmptyKb = $kbService->getTree(new ReadTreeParams(onlyNotEmpty: true));
+        $this->assertNotNull($nonEmptyKb);
+        $nonEmptyKbIds = [];
+        foreach ($nonEmptyKb as $kbItem) {
+            $nonEmptyKbIds[] = $kbItem->getId();
+        }
+        $this->assertContains($kb1->getId(), $nonEmptyKbIds);
+        $this->assertNotContains($kb2->getId(), $nonEmptyKbIds);
+        $this->assertNotContains($kb3->getId(), $nonEmptyKbIds);
+
+        // 6. NotFound negative controls.
+        $notFoundCatEx = null;
+        try {
+            $folderService->getCategoryData('nonexistent-cat-id-999');
+        } catch (NotFound $e) {
+            $notFoundCatEx = $e;
+        }
+        $this->assertInstanceOf(NotFound::class, $notFoundCatEx);
+
+        $notFoundMoveEx = null;
+        try {
+            $moveService->move($rootA, new MoveParams(MoveParams::TYPE_INTO, 'nonexistent-ref-id-999'));
+        } catch (NotFound $e) {
+            $notFoundMoveEx = $e;
+        }
+        $this->assertInstanceOf(NotFound::class, $notFoundMoveEx);
+
+        // 7. ACL boundaries: read=no user denied all tree endpoints; read=team/edit=team isolated to Team A.
+        $this->createUser('qa-tree-no-read', [
+            Role::FIELD_DATA => [
+                DocumentFolder::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_NO,
+                ],
+            ],
+        ]);
+        $this->createUser([
+            User::FIELD_USER_NAME => 'qa-tree-team-a',
+            'lastName' => 'TreeTeamA',
+            'defaultTeamId' => $teamA->getId(),
+            'teamsIds' => [$teamA->getId()],
+        ], [
+            Role::FIELD_DATA => [
+                DocumentFolder::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_TEAM,
+                    Table::ACTION_EDIT => Table::LEVEL_TEAM,
+                ],
+                Document::ENTITY_TYPE => [
+                    Table::ACTION_CREATE => Table::LEVEL_YES,
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+        ]);
+
+        $this->authenticate('qa-tree-no-read');
+        $noReadFolderService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(DocumentFolder::class);
+        $this->assertInstanceOf(RecordTree::class, $noReadFolderService);
+        $this->assertForbiddenThrown(static fn () => $noReadFolderService->getTree(new ReadTreeParams()));
+        $this->assertForbiddenThrown(static fn () => $noReadFolderService->getCategoryData($rootA->getId()));
+        $this->assertForbiddenThrown(static fn () => $noReadFolderService->getTreeItemPath($rootA->getId()));
+
+        $this->authenticate('qa-tree-team-a');
+        $teamAFolderService = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(DocumentFolder::class);
+        $this->assertInstanceOf(RecordTree::class, $teamAFolderService);
+        $teamATree = $teamAFolderService->getTree(new ReadTreeParams());
+        $this->assertNotNull($teamATree);
+        $teamAVisibleIds = [];
+        foreach ($teamATree as $item) {
+            $teamAVisibleIds[] = $item->getId();
+        }
+        $this->assertContains($rootA->getId(), $teamAVisibleIds);
+        $this->assertNotContains($rootB->getId(), $teamAVisibleIds, 'Team A user must not see Team B folder.');
+        $this->assertForbiddenThrown(static fn () => $teamAFolderService->getCategoryData($rootB->getId()));
+
+        /** @var MoveService $teamAMoveService */
+        $teamAMoveService = $this->getInjectableFactory()->create(MoveService::class);
+        $this->assertForbiddenThrown(static fn () => $teamAMoveService->move($rootA, new MoveParams(MoveParams::TYPE_INTO, $rootB->getId())));
+    }
+
+    /**
+     * Real MariaDB `ArrayValue` persistence (`EmailFilter.bodyContains`):
+     * - Deduplication and `itemMaxLength = 100` truncation persisted in `array_value`;
+     * - Update diff deleting removed elements and inserting newly added elements cleanly;
+     * - Real SQL `ARRAY_ANY_OF`, `ARRAY_ALL_OF`, `ARRAY_NONE_OF`, `ARRAY_IS_EMPTY`, and
+     *   `ARRAY_IS_NOT_EMPTY` operators via `SelectBuilderFactory`.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testArrayValuePersistenceDiffTruncationAndArrayFilterOperators(): void
+    {
+        $em = $this->getEntityManager();
+        $pdo = $em->getPDO();
+        $longVal = str_repeat('z', 110);
+        $expectedTruncated = str_repeat('z', 100);
+
+        $f1 = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            Field::NAME => 'QA ArrayValue Filter 1',
+            'bodyContains' => ['alpha-tok', 'beta-tok', 'alpha-tok', $longVal],
+        ]);
+        $f1Id = $f1->getId();
+
+        $fetchArrayValues = static function (PDO $pdo, string $entityId): array {
+            $stmt = $pdo->prepare(
+                'SELECT `value` FROM `array_value` WHERE entity_type = :et AND entity_id = :id AND attribute = :attr AND deleted = 0 ORDER BY `value` ASC'
+            );
+            $stmt->execute([
+                ':et' => EmailFilter::ENTITY_TYPE,
+                ':id' => $entityId,
+                ':attr' => 'bodyContains',
+            ]);
+
+            /** @var list<string> */
+            return $stmt->fetchAll(PDO::FETCH_COLUMN);
+        };
+
+        $initialRows = $fetchArrayValues($pdo, $f1Id);
+        $this->assertSame(
+            ['alpha-tok', 'beta-tok', $expectedTruncated],
+            $initialRows,
+            'Initial ArrayValue persistence must deduplicate alpha-tok and truncate 110-char item to 100 chars.'
+        );
+        $this->assertSame(100, strlen($initialRows[2]));
+
+        // Update diff: remove alpha-tok & truncated long value, keep beta-tok, add gamma-tok.
+        $f1->set('bodyContains', ['beta-tok', 'gamma-tok']);
+        $em->saveEntity($f1);
+
+        $this->assertSame(
+            ['beta-tok', 'gamma-tok'],
+            $fetchArrayValues($pdo, $f1Id),
+            'ArrayValue update diff must delete removed items and persist newly added items.'
+        );
+
+        $f2 = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            Field::NAME => 'QA ArrayValue Filter 2',
+            'bodyContains' => ['beta-tok', 'delta-tok'],
+        ]);
+        $f3 = $em->createEntity(EmailFilter::ENTITY_TYPE, [
+            Field::NAME => 'QA ArrayValue Filter 3 Empty',
+            'bodyContains' => [],
+        ]);
+        $poolIds = [$f1Id, $f2->getId(), $f3->getId()];
+
+        /** @var SelectBuilderFactory $selectBuilderFactory */
+        $selectBuilderFactory = $this->getInjectableFactory()->create(SelectBuilderFactory::class);
+        $repo = $em->getRDBRepository(EmailFilter::ENTITY_TYPE);
+
+        $runFilter = static function (array $whereRaw) use ($selectBuilderFactory, $repo, $poolIds): array {
+            $where = WhereItem::fromRaw([
+                'type' => WhereType::AND,
+                'value' => [
+                    [
+                        'type' => WhereType::IN,
+                        'attribute' => 'id',
+                        'value' => $poolIds,
+                    ],
+                    $whereRaw,
+                ],
+            ]);
+            $query = $selectBuilderFactory->create()
+                ->from(EmailFilter::ENTITY_TYPE)
+                ->withSearchParams(SearchParams::create()->withWhere($where))
+                ->build();
+            $ids = [];
+            foreach ($repo->clone($query)->find() as $row) {
+                $ids[] = $row->getId();
+            }
+            sort($ids);
+
+            return $ids;
+        };
+
+        $expectedAny = [$f1Id, $f2->getId()];
+        sort($expectedAny);
+        $this->assertSame(
+            $expectedAny,
+            $runFilter(['type' => WhereType::ARRAY_ANY_OF, 'attribute' => 'bodyContains', 'value' => ['gamma-tok', 'delta-tok']])
+        );
+        $this->assertSame(
+            [$f1Id],
+            $runFilter(['type' => WhereType::ARRAY_ALL_OF, 'attribute' => 'bodyContains', 'value' => ['beta-tok', 'gamma-tok']])
+        );
+        $this->assertSame(
+            [$f3->getId()],
+            $runFilter(['type' => WhereType::ARRAY_NONE_OF, 'attribute' => 'bodyContains', 'value' => ['beta-tok']])
+        );
+        $this->assertSame(
+            [$f3->getId()],
+            $runFilter(['type' => WhereType::ARRAY_IS_EMPTY, 'attribute' => 'bodyContains'])
+        );
+        $this->assertSame(
+            $expectedAny,
+            $runFilter(['type' => WhereType::ARRAY_IS_NOT_EMPTY, 'attribute' => 'bodyContains'])
+        );
+    }
+
+    /**
+     * Real InnoDB `FULLTEXT` + `Tools\GlobalSearch\Service::find()` regression baselines (`#[NoTransaction]`):
+     * - Multi-entity positive hit across `Account`, `Case`, and `Contact` (named entity at index 0 for 10.1.4 compat);
+     * - Scope `read=no` (`Case`) exclusion;
+     * - Record-level `read=own` isolation across all 3 scopes;
+     * - Field-level `read=no` output redaction (`Case.status`) via `prepareEntityForOutput()`.
+     *
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
+    public function testGlobalSearchRealFulltextMultiEntityScopeOwnAndFieldAclOutputBaselines(): void
+    {
+        $origEntityList = $this->getConfig()->get('globalSearchEntityList');
+        $createdIds = [
+            'account' => [],
+            'case' => [],
+            'contact' => [],
+            'user' => [],
+        ];
+
+        try {
+            $this->setConfigParams([
+                'globalSearchEntityList' => [
+                    Account::ENTITY_TYPE,
+                    CaseObj::ENTITY_TYPE,
+                    Contact::ENTITY_TYPE,
+                ],
+            ]);
+            $this->getConfig()->update();
+
+            $em = $this->getEntityManager();
+            $token = 'QaGsUniqueTok9917';
+
+            $ownUser = $this->createUser('qa-gs-own-reader', [
+                Role::FIELD_DATA => [
+                    Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_OWN],
+                    CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_OWN],
+                    Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_OWN],
+                ],
+            ]);
+            $createdIds['user'][] = $ownUser->getId();
+
+            $noCaseUser = $this->createUser('qa-gs-no-case', [
+                Role::FIELD_DATA => [
+                    Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                    CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_NO],
+                    Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                ],
+            ]);
+            $createdIds['user'][] = $noCaseUser->getId();
+
+            $statusHiddenUser = $this->createUser('qa-gs-status-hidden', [
+                Role::FIELD_DATA => [
+                    Account::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_NO],
+                    CaseObj::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_ALL],
+                    Contact::ENTITY_TYPE => [Table::ACTION_READ => Table::LEVEL_NO],
+                ],
+                Role::FIELD_FIELD_DATA => [
+                    CaseObj::ENTITY_TYPE => [
+                        'status' => [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ]);
+            $createdIds['user'][] = $statusHiddenUser->getId();
+
+            $ownAcc = $em->createEntity(Account::ENTITY_TYPE, [
+                Field::NAME => $token . ' OwnAcc',
+                'assignedUserId' => $ownUser->getId(),
+            ]);
+            $foreignAcc = $em->createEntity(Account::ENTITY_TYPE, [
+                Field::NAME => $token . ' ForeignAcc',
+            ]);
+            $createdIds['account'][] = $ownAcc->getId();
+            $createdIds['account'][] = $foreignAcc->getId();
+
+            $ownCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+                Field::NAME => $token . ' OwnCase',
+                'status' => 'Assigned',
+                'assignedUserId' => $ownUser->getId(),
+            ]);
+            $foreignCase = $em->createEntity(CaseObj::ENTITY_TYPE, [
+                Field::NAME => $token . ' ForeignCase',
+                'status' => 'New',
+            ]);
+            $createdIds['case'][] = $ownCase->getId();
+            $createdIds['case'][] = $foreignCase->getId();
+
+            $ownContact = $em->createEntity(Contact::ENTITY_TYPE, [
+                'firstName' => $token,
+                'lastName' => 'OwnContact',
+                'assignedUserId' => $ownUser->getId(),
+            ]);
+            $foreignContact = $em->createEntity(Contact::ENTITY_TYPE, [
+                'firstName' => $token,
+                'lastName' => 'ForeignContact',
+            ]);
+            $createdIds['contact'][] = $ownContact->getId();
+            $createdIds['contact'][] = $foreignContact->getId();
+
+            // 1. Admin positive control: finds all 6 records across Account, Case, Contact.
+            /** @var GlobalSearchService $adminGs */
+            $adminGs = $this->getInjectableFactory()->create(GlobalSearchService::class);
+            $adminRes = $adminGs->find($token, 0, 20);
+            $adminFoundIds = [];
+            foreach ($adminRes->getCollection() as $e) {
+                $adminFoundIds[] = $e->getId();
+            }
+            $this->assertEqualsCanonicalizing(
+                [
+                    $ownAcc->getId(),
+                    $foreignAcc->getId(),
+                    $ownCase->getId(),
+                    $foreignCase->getId(),
+                    $ownContact->getId(),
+                    $foreignContact->getId(),
+                ],
+                $adminFoundIds,
+                'Admin GlobalSearch must match committed Account, Case (InnoDB FULLTEXT), and Contact rows.'
+            );
+
+            // 2. Scope read=no exclusion (Case excluded; Account & Contact returned).
+            $this->authenticate('qa-gs-no-case');
+            /** @var GlobalSearchService $noCaseGs */
+            $noCaseGs = $this->getInjectableFactory()->create(GlobalSearchService::class);
+            $noCaseFoundIds = [];
+            foreach ($noCaseGs->find($token, 0, 20)->getCollection() as $e) {
+                $noCaseFoundIds[] = $e->getId();
+            }
+            $this->assertEqualsCanonicalizing(
+                [$ownAcc->getId(), $foreignAcc->getId(), $ownContact->getId(), $foreignContact->getId()],
+                $noCaseFoundIds,
+                'Case read=no scope must exclude all Cases from GlobalSearch.'
+            );
+
+            // 3. Record-level read=own isolation.
+            $this->authenticate('qa-gs-own-reader');
+            /** @var GlobalSearchService $ownGs */
+            $ownGs = $this->getInjectableFactory()->create(GlobalSearchService::class);
+            $ownFoundIds = [];
+            foreach ($ownGs->find($token, 0, 20)->getCollection() as $e) {
+                $ownFoundIds[] = $e->getId();
+            }
+            $this->assertEqualsCanonicalizing(
+                [$ownAcc->getId(), $ownCase->getId(), $ownContact->getId()],
+                $ownFoundIds,
+                'read=own user must see only own Account, Case, and Contact in GlobalSearch.'
+            );
+
+            // 4. Field-level read=no output redaction (`Case.status` stripped by prepareEntityForOutput).
+            $this->authenticate('qa-gs-status-hidden');
+            /** @var GlobalSearchService $hiddenStatusGs */
+            $hiddenStatusGs = $this->getInjectableFactory()->create(GlobalSearchService::class);
+            $hiddenRes = $hiddenStatusGs->find($token, 0, 20)->getCollection();
+            $this->assertCount(2, $hiddenRes);
+            foreach ($hiddenRes as $caseEntity) {
+                $this->assertSame(CaseObj::ENTITY_TYPE, $caseEntity->getEntityType());
+                $this->assertFalse(
+                    $caseEntity->has('status'),
+                    'GlobalSearch prepareEntityForOutput() must redact Case.status when status read=no.'
+                );
+            }
+        } finally {
+            $this->authenticate();
+            $this->setConfigParams(['globalSearchEntityList' => $origEntityList]);
+            $this->getConfig()->update();
+            $pdo = $this->getEntityManager()->getPDO();
+            foreach (['account', 'case', 'contact', 'user'] as $tbl) {
+                foreach ($createdIds[$tbl] as $id) {
+                    $stmt = $pdo->prepare("DELETE FROM `$tbl` WHERE id = :id");
+                    $stmt->execute([':id' => $id]);
+                }
+            }
         }
     }
 

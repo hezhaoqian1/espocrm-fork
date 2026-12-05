@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -11284,7 +11284,7 @@ echo json_encode([
         $winDoc55Raw = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $winDoc55Sec54Match = [regex]::Match($winDoc55Raw, '(?s)### 5\.4\b.*$')
         $winDoc55SummaryTail = if ($winDoc55Sec54Match.Success) { $winDoc55Sec54Match.Value } else { '' }
-        $docs55Ok = ($qaDoc55 -match '5[5-9]\s*项\s*`?T1\.\.T5[5-9]`?') -and ($qaDoc55 -match 'putenv') `
+        $docs55Ok = ($qaDoc55 -match '(?:5[5-9]|[6-9][0-9])\s*项\s*`?T1\.\.T(?:5[5-9]|[6-9][0-9])`?') -and ($qaDoc55 -match 'putenv') `
             -and ($winDoc55SummaryTail -match 'putenv') -and ($winDoc55SummaryTail -match 'stream_socket_server') -and ($winDoc55SummaryTail -match 'fsockopen')
 
         $phpOk55 = ($exit55 -eq 0) -and ($null -ne $obj55) -and [bool]$obj55.toctou -and [bool]$obj55.q1001 -and [bool]$obj55.q1002Struct `
@@ -11535,7 +11535,7 @@ echo json_encode([
         $winDoc56 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $winSec54Match = [regex]::Match($winDoc56, '(?s)### 5\.4\b.*$')
         $winSec54Text = if ($winSec54Match.Success) { $winSec54Match.Value } else { '' }
-        $docs56Ok = ($qaDoc56 -match '5[6-9]\s*项\s*`?T1\.\.T5[6-9]`?') `
+        $docs56Ok = ($qaDoc56 -match '(?:5[6-9]|[6-9][0-9])\s*项\s*`?T1\.\.T(?:5[6-9]|[6-9][0-9])`?') `
             -and ($qaDoc56 -match 'stream_set_timeout') -and ($qaDoc56 -match 'stream_get_contents') `
             -and ($winSec54Text -match 'stream_set_timeout') -and ($winSec54Text -match 'stream_get_contents')
 
@@ -11792,7 +11792,7 @@ echo json_encode([
         $winDoc57 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $winSec54m57 = [regex]::Match($winDoc57, '(?s)### 5\.4\b.*$')
         $winSec54t57 = if ($winSec54m57.Success) { $winSec54m57.Value } else { '' }
-        $docs57Ok = ($qaDoc57 -match '5[7-9]\s*项\s*`?T1\.\.T5[7-9]`?') `
+        $docs57Ok = ($qaDoc57 -match '(?:5[7-9]|[6-9][0-9])\s*项\s*`?T1\.\.T(?:5[7-9]|[6-9][0-9])`?') `
             -and ($qaDoc57 -match 'curl_setopt') -and ($qaDoc57 -match 'curl_getinfo') `
             -and ($winSec54t57 -match 'curl_setopt') -and ($winSec54t57 -match 'curl_getinfo')
 
@@ -12179,7 +12179,7 @@ echo json_encode([
         $winDoc58 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
         $winSec54m58 = [regex]::Match($winDoc58, '(?s)### 5\.4\b.*$')
         $winSec54t58 = if ($winSec54m58.Success) { $winSec54m58.Value } else { '' }
-        $docs58Ok = ($qaDoc58 -match '5[8-9]\s*项\s*`?T1\.\.T5[8-9]`?') `
+        $docs58Ok = ($qaDoc58 -match '(?:5[8-9]|[6-9][0-9])\s*项\s*`?T1\.\.T(?:5[8-9]|[6-9][0-9])`?') `
             -and ($qaDoc58 -match 'ZipArchive') -and ($qaDoc58 -match 'imagecreatetruecolor') `
             -and ($qaDoc58 -match 'FULLTEXT') -and ($qaDoc58 -match 'NoTransaction') `
             -and ($winSec54t58 -match 'ZipArchive') -and ($winSec54t58 -match 'imagecreatetruecolor') `
@@ -12366,7 +12366,7 @@ echo json_encode([
             -and (& $hasMapped59 $mEmailTf59 'GlobalSearch/GlobalSearchTest.php')
 
         $qaDoc59 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
-        $docs59Ok = ($qaDoc59 -match '59\s*项\s*`?T1\.\.T59`?')
+        $docs59Ok = ($qaDoc59 -match '(?:59|[6-9][0-9])\s*项\s*`?T1\.\.T(?:59|[6-9][0-9])`?')
 
         $phpOk59 = ($exit59p -eq 0) -and ($null -ne $obj59) -and [bool]$obj59.q2101 -and [bool]$obj59.q2102 -and [bool]$obj59.q2104 -and [bool]$obj59.q2105
         $ok59 = $q2103Ok -and $phpOk59 -and $vcMapOk59 -and $docs59Ok
@@ -12383,6 +12383,193 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T59-AUDIT-2152' -Name 'AUDIT-2152 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T60: AUDIT-2252 (BUG-53 $rootMetadata->init() reload) + Wave-D real MariaDB baselines (RecordTree, ArrayValue, GlobalSearch, Merge) + #116 DEV_ENV docs parity
+# ---------------------------------------------------------------------------
+try {
+    $t60Dir = Join-Path $tmpRoot ("t60-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t60Dir -Force | Out-Null
+    try {
+        $probe60 = Join-Path $t60Dir 'probe-t60.php'
+        [System.IO.File]::WriteAllText($probe60, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+
+$extractFnInfo = static function (string $src, string $fnName): array {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    for ($i = 0; $i < $n; $i++) {
+        $tok = $tokens[$i];
+        if (!is_array($tok) || $tok[0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j < $n && $tokens[$j] === '&') { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING || $tokens[$j][1] !== $fnName) { continue; }
+        $hasNoTx = false;
+        $k = $i - 1;
+        while ($k >= 0) {
+            $bt = $tokens[$k];
+            if (is_array($bt)) {
+                if (in_array($bt[0], [T_PUBLIC, T_PROTECTED, T_PRIVATE, T_STATIC, T_FINAL, T_ABSTRACT, T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_ATTRIBUTE], true)) { $k--; continue; }
+                if (($bt[0] === T_STRING && $bt[1] === 'NoTransaction') || (in_array($bt[0], [T_NAME_QUALIFIED, T_NAME_FULLY_QUALIFIED], true) && str_ends_with($bt[1], 'NoTransaction'))) { $hasNoTx = true; $k--; continue; }
+                break;
+            }
+            if ($bt === ']' || $bt === '[' || $bt === '(' || $bt === ')') { $k--; continue; }
+            break;
+        }
+        $out = ''; $codeOnly = ''; $finBlocks = []; $started = false; $depth = 0;
+        for ($p = $j; $p < $n; $p++) {
+            $t = $tokens[$p];
+            $id = is_array($t) ? $t[0] : null;
+            $tx = is_array($t) ? $t[1] : $t;
+            if (!$started) {
+                if ($t === '{') { $started = true; $depth = 1; }
+                elseif ($t === ';') { break; }
+                continue;
+            }
+            if ($id !== T_COMMENT && $id !== T_DOC_COMMENT) {
+                $out .= $tx;
+                $codeOnly .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+            }
+            if ($id === T_FINALLY) {
+                $q = $p + 1;
+                while ($q < $n && $tokens[$q] !== '{') { $q++; }
+                if ($q < $n) {
+                    $fd = 0; $fc = ''; $fr = '';
+                    for (; $q < $n; $q++) {
+                        $ft = $tokens[$q];
+                        $fid = is_array($ft) ? $ft[0] : null;
+                        $ftx = is_array($ft) ? $ft[1] : $ft;
+                        if ($ft === '{' || $fid === T_CURLY_OPEN || $fid === T_DOLLAR_OPEN_CURLY_BRACES) { $fd++; }
+                        elseif ($ft === '}') { $fd--; }
+                        if ($fid !== T_COMMENT && $fid !== T_DOC_COMMENT) {
+                            $fr .= $ftx;
+                            $fc .= ($fid === T_CONSTANT_ENCAPSED_STRING || $fid === T_ENCAPSED_AND_WHITESPACE) ? "''" : $ftx;
+                        }
+                        if ($fd === 0) { break; }
+                    }
+                    $finBlocks[] = ['code' => $fc, 'raw' => $fr];
+                }
+            }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
+            elseif ($t === '}') { $depth--; if ($depth === 0) { break; } }
+        }
+        return ['found' => true, 'hasNoTx' => $hasNoTx, 'body' => $out, 'codeOnly' => $codeOnly, 'finBlocks' => $finBlocks];
+    }
+    return ['found' => false, 'hasNoTx' => false, 'body' => '', 'codeOnly' => '', 'finBlocks' => []];
+};
+
+// 1. AUDIT-2252: BUG-53 finally MUST call $rootMetadata->init() after $rootMetadata->clearChanges()
+$vlbSrc = (string) file_get_contents($repoRoot . '/scripts/qa/repros/verify-live-bugs.php');
+$b53Info = $extractFnInfo($vlbSrc, 'runBug53DuplicateCheckAclBypassAndReadNoExfil');
+$b53FinInitOk = false;
+if ($b53Info['found']) {
+    foreach ($b53Info['finBlocks'] as $fb) {
+        $fc = $fb['code'];
+        $posClear = strpos($fc, '$rootMetadata->clearChanges();');
+        $posInit = $posClear !== false ? strpos($fc, '$rootMetadata->init();', $posClear) : false;
+        if ($posClear !== false && $posInit !== false && $posInit > $posClear) {
+            $b53FinInitOk = true;
+            break;
+        }
+    }
+}
+
+// 2. Wave-D real MariaDB baselines: RecordTree, ArrayValue, GlobalSearch (#[NoTransaction] + finally), Merge M:M/HAS_CHILDREN
+$ormSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/OrmSelectAndAliasRegressionTest.php');
+$dupSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/DuplicateMergeRegressionTest.php');
+
+$rtInfo = $extractFnInfo($ormSrc, 'testRecordTreeHierarchyDepthCurrentIdOnlyNotEmptyMoveServiceAndAclBaselines');
+$avInfo = $extractFnInfo($ormSrc, 'testArrayValuePersistenceDiffTruncationAndArrayFilterOperators');
+$gsInfo = $extractFnInfo($ormSrc, 'testGlobalSearchRealFulltextMultiEntityScopeOwnAndFieldAclOutputBaselines');
+$mgInfo = $extractFnInfo($dupSrc, 'testMergePreservesManyManyAndHasChildrenLinksAndRejectsDeletedOrMissingSources');
+
+$rtOk = $rtInfo['found']
+    && str_contains($rtInfo['body'], 'ReadTreeParams')
+    && str_contains($rtInfo['body'], 'MoveService::class')
+    && str_contains($rtInfo['body'], 'MoveParams::TYPE_INTO')
+    && str_contains($rtInfo['body'], 'MoveParams::TYPE_AFTER')
+    && str_contains($rtInfo['body'], 'getTreeItemPath(')
+    && str_contains($rtInfo['body'], 'getCategoryData(')
+    && str_contains($rtInfo['body'], 'NotFound::class')
+    && str_contains($rtInfo['body'], 'Forbidden::class');
+
+$avOk = $avInfo['found']
+    && str_contains($avInfo['body'], 'array_value')
+    && str_contains($avInfo['body'], 'WhereType::ARRAY_ANY_OF')
+    && str_contains($avInfo['body'], 'WhereType::ARRAY_ALL_OF')
+    && str_contains($avInfo['body'], 'WhereType::ARRAY_NONE_OF')
+    && str_contains($avInfo['body'], 'WhereType::ARRAY_IS_EMPTY')
+    && str_contains($avInfo['body'], 'WhereType::ARRAY_IS_NOT_EMPTY');
+
+$gsFinOk = false;
+foreach ($gsInfo['finBlocks'] as $fb) {
+    $fc = $fb['code'];
+    $fr = $fb['raw'];
+    if (
+        str_contains($fc, 'setConfigParams(')
+        && str_contains($fc, '->prepare(')
+        && str_contains($fc, '->execute(')
+        && str_contains($fr, 'DELETE FROM')
+    ) {
+        $gsFinOk = true;
+        break;
+    }
+}
+$gsOk = $gsInfo['found'] && $gsInfo['hasNoTx'] && $gsFinOk
+    && str_contains($gsInfo['body'], 'GlobalSearchService::class')
+    && str_contains($gsInfo['body'], 'globalSearchEntityList')
+    && str_contains($gsInfo['body'], 'Role::FIELD_FIELD_DATA');
+
+$mgOk = $mgInfo['found']
+    && str_contains($mgInfo['body'], 'contact_target_list')
+    && str_contains($mgInfo['body'], 'entity_collaborator')
+    && str_contains($mgInfo['body'], 'account_contact')
+    && str_contains($mgInfo['body'], 'contact_meeting')
+    && str_contains($mgInfo['body'], 'NotFound::class');
+
+echo json_encode([
+    'b53FinInit' => $b53FinInitOk,
+    'rt' => $rtOk,
+    'av' => $avOk,
+    'gs' => $gsOk,
+    'mg' => $mgOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNat60 = $PSNativeCommandUseErrorActionPreference
+        $exit60p = -1; $raw60p = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw60p = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe60 $repoRoot 2>&1) -join "`n").Trim()
+            $exit60p = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNat60 }
+        $obj60 = if ($exit60p -eq 0 -and $raw60p.Contains('{')) { $raw60p.Substring($raw60p.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        $qaDoc60 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc60 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs60Ok = ($qaDoc60 -match '60\s*项\s*`?T1\.\.T60`?') `
+            -and ($qaDoc60 -match '941b1c58a5') -and ($qaDoc60 -match 'GlobalRestriction') `
+            -and ($winDoc60 -match '941b1c58a5') -and ($winDoc60 -match 'setPsr4') -and ($winDoc60 -match 'ConfigSetter') -and ($winDoc60 -match 'GlobalRestriction')
+
+        $phpOk60 = ($exit60p -eq 0) -and ($null -ne $obj60) -and [bool]$obj60.b53FinInit -and [bool]$obj60.rt -and [bool]$obj60.av -and [bool]$obj60.gs -and [bool]$obj60.mg
+        $ok60 = $phpOk60 -and $docs60Ok
+        Add-HarnessTestResult `
+            -Id 'T60-AUDIT-2252-WAVE-D' `
+            -Name 'AUDIT-2252 (BUG-53 $rootMetadata->init()) + Wave-D real MariaDB baselines (RecordTree, ArrayValue, GlobalSearch, Merge M:M/HAS_CHILDREN) + #116 DEV_ENV docs parity' `
+            -Passed $ok60 `
+            -Detail "exit=$exit60p, b53FinInit=$($null -ne $obj60 -and $obj60.b53FinInit), rt=$($null -ne $obj60 -and $obj60.rt), av=$($null -ne $obj60 -and $obj60.av), gs=$($null -ne $obj60 -and $obj60.gs), mg=$($null -ne $obj60 -and $obj60.mg), docs60=$docs60Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t60Dir) { Remove-QaDirectorySafe -Path $t60Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T60-AUDIT-2252-WAVE-D' -Name 'AUDIT-2252 + Wave-D regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -22179,6 +22179,7 @@ function runBug53DuplicateCheckAclBypassAndReadNoExfil(
                 }
                 $rootDataManager->clearCache();
                 $rootMetadata->clearChanges();
+                $rootMetadata->init();
             },
             static function () use ($em, $createdJobIds): void {
                 foreach ($createdJobIds as $jid) {
