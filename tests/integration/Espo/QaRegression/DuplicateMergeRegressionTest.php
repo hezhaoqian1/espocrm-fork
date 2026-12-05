@@ -53,6 +53,7 @@ use Espo\Entities\Team;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
 use Espo\ORM\Query\Part\Order;
+use integration\Core\NoTransaction;
 use PDO;
 use tests\integration\Core\BaseTestCase;
 
@@ -796,8 +797,12 @@ class DuplicateMergeRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testDuplicateWhereBuilderHandlesChangedAndUnchangedEmailAndPhoneOnUpdate(): void
     {
+        $metadataSaved = false;
+        try {
         $metadata = $this->getMetadata();
 
         $metadata->set('recordDefs', Contact::ENTITY_TYPE, [
@@ -811,6 +816,7 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             ],
         ]);
         $metadata->save();
+        $metadataSaved = true;
 
         $this->getDataManager()->clearCache();
         $this->getDataManager()->rebuildMetadata();
@@ -947,6 +953,17 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         $this->assertNotNull($reloadedAfterPhoneClear);
         $this->assertNull($reloadedAfterPhoneClear->get(Field::PHONE_NUMBER));
         $this->assertSame([], $reloadedAfterPhoneClear->get('phoneNumberData'));
+        } finally {
+            if ($metadataSaved) {
+                $this->authenticate();
+                $cleanupMeta = $this->getMetadata();
+                $cleanupMeta->clearChanges();
+                $cleanupMeta->delete('recordDefs', Contact::ENTITY_TYPE, ['updateDuplicateCheck']);
+                $cleanupMeta->delete('scopes', Contact::ENTITY_TYPE, ['duplicateCheckFieldList']);
+                $cleanupMeta->save();
+                $this->getDataManager()->clearCache();
+            }
+        }
     }
 
     /**
@@ -994,6 +1011,7 @@ class DuplicateMergeRegressionTest extends BaseTestCase
                     Table::ACTION_READ => Table::LEVEL_ALL,
                     Table::ACTION_EDIT => Table::LEVEL_ALL,
                     Table::ACTION_DELETE => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
                 ],
             ],
             'fieldData' => [
@@ -1018,6 +1036,7 @@ class DuplicateMergeRegressionTest extends BaseTestCase
                     Table::ACTION_READ => Table::LEVEL_ALL,
                     Table::ACTION_EDIT => Table::LEVEL_ALL,
                     Table::ACTION_DELETE => Table::LEVEL_ALL,
+                    Table::ACTION_STREAM => Table::LEVEL_ALL,
                 ],
             ],
         ]);

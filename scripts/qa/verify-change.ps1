@@ -1011,7 +1011,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Modules/Crm/Tools/Activities/UpcomingService\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-31-activities-upcoming-cross-user-acl-bypass')
         }
-        if ($norm -match 'Core/Action/Actions/Merge/Merger\.php$') {
+        if ($norm -match 'Core/Action/Actions/Merge(/Merger)?\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-32-merge-links-bypass-acl-and-portal-cross-tenant')
         }
         if ($norm -match 'Modules/Crm/Tools/Meeting/Service\.php$') {
@@ -1346,6 +1346,11 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Attachment security regression (Tools/Pdf)')
                 $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Tools/Pdf)')
             }
+            elseif ($toolSub -eq 'GlobalSearch') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (Tools/GlobalSearch)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Search regression (Tools/GlobalSearch)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Tools/GlobalSearch)')
+            }
             elseif ($toolSub -eq 'EmailNotification') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (EmailNotification)')
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Notification') $norm 'Core/Notification integration tests (EmailNotification)')
@@ -1499,7 +1504,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match '(^|/)Core/Console/Commands/') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Commands') $norm 'Commands integration tests')
         }
-        if ($norm -match 'Duplicate|Merger') {
+        if ($norm -match 'Duplicate|Merger|Core/Action/Actions/Merge\.php$') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Merge') $norm 'Tools/Merge integration tests (cross-cutting)')
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Actions') $norm 'Actions integration tests (cross-cutting)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'DuplicateMergeRegressionTest.php') $norm 'QA Duplicate/Merge regression (cross-cutting)')
@@ -1543,11 +1548,13 @@ function Resolve-VcImpactMapping {
         if ($norm -match '(^|/)Core/ORM/|(^|/)ORM/Repository/|(^|/)Core/Record/Deleted/|(^|/)Hooks/Contact/Accounts(\.php)?$|(^|/)Hooks/Account/') {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'CascadeDeleteRegressionTest.php') $norm 'QA Cascade Delete regression')
         }
-        if ($norm -match '^application/Espo/(Core/Select/(Where|Order|Applier)/|Core/Select/SelectBuilder(Factory)?\.php$|(Core/)?ORM/QueryComposer/|ORM/Query/(Select(Builder)?\.php$|Part/)|ORM/Mapper/|Core/Repositories/CategoryTree\.php$|Tools/CategoryTree/)') {
-            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (Select/QueryComposer/CategoryTree)')
-            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Alias/QueryComposer regression')
-            if ($norm -match 'CategoryTree') {
-                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (CategoryTree)')
+        if ($norm -match '^application/Espo/(Core/Select/(Where|Order|Applier)/|Core/Select/SelectBuilder(Factory)?\.php$|(Core/)?ORM/QueryComposer/|ORM/Query/(Select(Builder)?\.php$|Part/)|ORM/Mapper/|Core/Repositories/CategoryTree\.php$|Tools/CategoryTree/|(Services|Core/Controllers)/RecordTree\.php$|Core/Templates/(Controllers|Services|Repositories)/CategoryTree\.php$)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (Select/QueryComposer/RecordTree/CategoryTree)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'OrmSelectAndAliasRegressionTest.php') $norm 'QA ORM Select/Alias/QueryComposer/RecordTree regression')
+            if ($norm -match 'CategoryTree|RecordTree') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (RecordTree/CategoryTree)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (RecordTree/CategoryTree)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (RecordTree/CategoryTree)')
             }
             if ($norm -match '(Core/)?ORM/QueryComposer/') {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests (ORM/QueryComposer)')

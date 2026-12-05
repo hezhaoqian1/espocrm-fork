@@ -2480,7 +2480,8 @@ PHP;
 
             // Boundary control: foreign-only all-denied Pdf\MassService::generate() MUST leak zero PDFs
             // (on 10.1.4 Dompdf Zipper closes 0-entry archive without writing disk file -> ZipContents RuntimeException
-            // with 0 persisted Attachment; on hardened builds with valid empty PK\x05\x06 ZIP, assert numFiles === 0).
+            // with 0 persisted Attachment; on hardened builds MassService throws NotFound('No records found for printing.')
+            // or returns a 0-entry PK\x05\x06 ZIP).
             $attCountBeforeForeignOnly = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count();
             $foreignOnlyAttId = null;
             $foreignOnlyZipErr = null;
@@ -2492,7 +2493,7 @@ PHP;
                     true,
                 );
                 $createdAttachmentIds[] = $foreignOnlyAttId;
-            } catch (RuntimeException $e) {
+            } catch (RuntimeException|NotFound $e) {
                 $foreignOnlyZipErr = $e;
             }
             if ($foreignOnlyAttId !== null) {
@@ -2512,10 +2513,9 @@ PHP;
                     }
                 }
             } else {
-                $this->assertInstanceOf(
-                    RuntimeException::class,
-                    $foreignOnlyZipErr,
-                    'Foreign-only Pdf\\MassService must either return a 0-entry ZIP or fail before persisting any attachment.'
+                $this->assertTrue(
+                    $foreignOnlyZipErr instanceof RuntimeException || $foreignOnlyZipErr instanceof NotFound,
+                    'Foreign-only Pdf\\MassService must either return a 0-entry ZIP or fail with RuntimeException/NotFound before persisting any attachment.'
                 );
                 $this->assertSame(
                     $attCountBeforeForeignOnly,

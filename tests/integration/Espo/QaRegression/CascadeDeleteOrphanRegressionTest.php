@@ -48,11 +48,11 @@ use Espo\Modules\Crm\Entities\Contact;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\Modules\Crm\Entities\Opportunity;
 use Espo\Modules\Crm\Entities\Task;
-use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Name\Attribute;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
 use Espo\Tools\Stars\StarService;
 use Espo\Tools\Stream\Service as StreamService;
+use integration\Core\NoTransaction;
 use PDO;
 use tests\integration\Core\BaseTestCase;
 
@@ -65,12 +65,18 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testMultiLevelCascadeDeleteAndRawSqlAuditOfChildAndJunctionTables(): void
     {
-        $this->enableCascadeRemoval([
+        $cascadeMap = [
             Account::ENTITY_TYPE => ['opportunities'],
             Opportunity::ENTITY_TYPE => ['tasks'],
-        ]);
+        ];
+        $cascadeSaved = false;
+        try {
+        $this->enableCascadeRemoval($cascadeMap);
+        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
 
@@ -273,6 +279,11 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $emailAddressRepository = $em->getRDBRepositoryByClass(EmailAddress::class);
         $this->assertInstanceOf(EmailAddressRepository::class, $emailAddressRepository);
         $this->assertNull($emailAddressRepository->getEntityByAddress($emailAddressValue));
+        } finally {
+            if ($cascadeSaved) {
+                $this->disableCascadeRemoval($cascadeMap);
+            }
+        }
     }
 
     /**
@@ -283,12 +294,18 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testRestoreDeletedIsolatesPreviouslyDeletedChildrenAndResetsDeleteId(): void
     {
-        $this->enableCascadeRemoval([
+        $cascadeMap = [
             Account::ENTITY_TYPE => ['opportunities'],
             Opportunity::ENTITY_TYPE => ['tasks'],
-        ]);
+        ];
+        $cascadeSaved = false;
+        try {
+        $this->enableCascadeRemoval($cascadeMap);
+        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
         $serviceContainer = $this->getContainer()->getByClass(ServiceContainer::class);
@@ -476,6 +493,11 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $userRowRestored = $this->fetchUserDeleteIdRow($userId);
         $this->assertSame(0, (int) $userRowRestored['deleted']);
         $this->assertSame('0', (string) $userRowRestored['delete_id']);
+        } finally {
+            if ($cascadeSaved) {
+                $this->disableCascadeRemoval($cascadeMap);
+            }
+        }
     }
 
     /**
@@ -485,12 +507,18 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testHardDeleteFromDbAndCleanupJobPurgeOrphansCleanly(): void
     {
-        $this->enableCascadeRemoval([
+        $cascadeMap = [
             Account::ENTITY_TYPE => ['opportunities'],
             Opportunity::ENTITY_TYPE => ['tasks'],
-        ]);
+        ];
+        $cascadeSaved = false;
+        try {
+        $this->enableCascadeRemoval($cascadeMap);
+        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
         $accountService = $this->getContainer()
@@ -672,6 +700,11 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $emailAddressRepository = $em->getRDBRepositoryByClass(EmailAddress::class);
         $this->assertInstanceOf(EmailAddressRepository::class, $emailAddressRepository);
         $this->assertNull($emailAddressRepository->getEntityByAddress($purgeEmail));
+        } finally {
+            if ($cascadeSaved) {
+                $this->disableCascadeRemoval($cascadeMap);
+            }
+        }
     }
 
     /**
@@ -684,12 +717,18 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testUnauthorizedNonAdminDeleteIsBlockedWithoutPartialCascadeOrOrphans(): void
     {
-        $this->enableCascadeRemoval([
+        $cascadeMap = [
             Account::ENTITY_TYPE => ['opportunities'],
             Opportunity::ENTITY_TYPE => ['tasks'],
-        ]);
+        ];
+        $cascadeSaved = false;
+        try {
+        $this->enableCascadeRemoval($cascadeMap);
+        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
 
@@ -830,6 +869,11 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $this->assertSame(1, $this->queryCount(
             "SELECT COUNT(*) FROM entity_team WHERE entity_type = 'Account' AND entity_id = '$accountId' AND team_id = '$teamId' AND deleted = 0"
         ));
+        } finally {
+            if ($cascadeSaved) {
+                $this->disableCascadeRemoval($cascadeMap);
+            }
+        }
     }
 
     /**
@@ -839,11 +883,17 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testCleanupJobDoesNotPurgeAgedSoftDeletedRecordsWhenCleanupDeletedRecordsDisabled(): void
     {
-        $this->enableCascadeRemoval([
+        $cascadeMap = [
             Account::ENTITY_TYPE => ['opportunities'],
-        ]);
+        ];
+        $cascadeSaved = false;
+        try {
+        $this->enableCascadeRemoval($cascadeMap);
+        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
         $accountService = $this->getContainer()
@@ -895,6 +945,11 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             "SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId' AND contact_id = '$contactId' AND deleted IN (0, 1)"
         ));
         $this->assertSame(0, (int) $this->fetchDeletedStateRow('contact', $contactId)['deleted']);
+        } finally {
+            if ($cascadeSaved) {
+                $this->disableCascadeRemoval($cascadeMap);
+            }
+        }
     }
 
     /**
@@ -905,13 +960,19 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testCascadeDiamondAndMutualCycleGraphsTerminateCleanlyWithoutPartialDelete(): void
     {
-        $this->enableCascadeRemoval([
+        $cascadeMap = [
             Account::ENTITY_TYPE => ['opportunities', 'tasks', 'tasksPrimary', 'originalLead'],
             Opportunity::ENTITY_TYPE => ['tasks'],
             Lead::ENTITY_TYPE => ['createdAccount'],
-        ]);
+        ];
+        $cascadeSaved = false;
+        try {
+        $this->enableCascadeRemoval($cascadeMap);
+        $cascadeSaved = true;
 
         $em = $this->getEntityManager();
 
@@ -1054,6 +1115,11 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $this->assertNotNull($em->getRDBRepositoryByClass(Task::class)->getById($diamondTaskId));
         $this->assertNotNull($em->getRDBRepositoryByClass(Task::class)->getById($directTaskId));
         $this->assertNotNull($em->getRDBRepositoryByClass(Lead::class)->getById($leadId));
+        } finally {
+            if ($cascadeSaved) {
+                $this->disableCascadeRemoval($cascadeMap);
+            }
+        }
     }
 
     /**
@@ -1069,7 +1135,7 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
 
             foreach ($linkList as $link) {
                 $linksData[$link] = [
-                    RelationParam::CASCADE_REMOVAL => true,
+                    'cascadeRemoval' => true,
                 ];
             }
 
@@ -1083,6 +1149,32 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $this->getDataManager()->clearCache();
         $this->getDataManager()->rebuildMetadata();
         $this->reCreateApplication();
+    }
+
+    /**
+     * @param array<string, string[]> $entityLinksMap
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    private function disableCascadeRemoval(array $entityLinksMap): void
+    {
+        $this->authenticate();
+        $cleanupMeta = $this->getMetadata();
+        $cleanupMeta->clearChanges();
+
+        foreach ($entityLinksMap as $entityType => $linkList) {
+            $unsets = [];
+
+            foreach ($linkList as $link) {
+                $unsets[] = 'links.' . $link . '.cascadeRemoval';
+            }
+
+            if ($unsets !== []) {
+                $cleanupMeta->delete('entityDefs', $entityType, $unsets);
+            }
+        }
+
+        $cleanupMeta->save();
+        $this->getDataManager()->clearCache();
     }
 
     /**

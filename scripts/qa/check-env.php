@@ -805,9 +805,9 @@ if (!extension_loaded('gd') || !function_exists('imagettftext')) {
     $capabilityRemediations[] = "Ensure PHP GD extension is built with FreeType support and imagettftext is not in disable_functions in {$iniLabel} (required by EntryPoints\\Avatar & BUG-40 live radar)";
 }
 /** @phpstan-ignore function.alreadyNarrowedType */
-if (!extension_loaded('gd') || !function_exists('imagepng') || !function_exists('imagetypes') || (imagetypes() & IMG_PNG) === 0) {
-    $missingCapabilities[] = 'gd(PNG/imagepng)';
-    $capabilityRemediations[] = "Ensure PHP GD extension is built with PNG (libpng / IMG_PNG) support and imagepng is not in disable_functions in {$iniLabel} (required by EntryPoints\\Avatar & BUG-40 live radar)";
+if (!extension_loaded('gd') || !function_exists('imagepng') || !function_exists('imagecreatetruecolor') || !function_exists('imagetypes') || (imagetypes() & IMG_PNG) === 0) {
+    $missingCapabilities[] = 'gd(PNG/imagepng/imagecreatetruecolor)';
+    $capabilityRemediations[] = "Ensure PHP GD extension is built with PNG (libpng / IMG_PNG) support and imagepng/imagecreatetruecolor are not in disable_functions in {$iniLabel} (required by EntryPoints\\Avatar & BUG-40 live radar)";
 }
 /** @phpstan-ignore function.alreadyNarrowedType */
 if (!extension_loaded('gd') || !function_exists('imagetypes')) {
@@ -832,14 +832,28 @@ if (!extension_loaded('gd') || !function_exists('imagetypes')) {
         $capabilityRemediations[] = "Ensure PHP GD extension is built with {$missingGdFmtStr} image format support in {$iniLabel} (required by EntryPoints\\Image)";
     }
 }
-if (!extension_loaded('fileinfo') || !class_exists('finfo', false) || !defined('FILEINFO_MIME_TYPE')) {
+$disabledClassesRaw = ini_get('disable_classes');
+$disabledClasses = [];
+if (is_string($disabledClassesRaw) && trim($disabledClassesRaw) !== '') {
+    foreach (explode(',', $disabledClassesRaw) as $dc) {
+        $dcNorm = strtolower(ltrim(trim($dc), '\\'));
+        if ($dcNorm !== '') {
+            $disabledClasses[] = $dcNorm;
+        }
+    }
+}
+if (!extension_loaded('zip') || !class_exists('ZipArchive', false) || in_array('ziparchive', $disabledClasses, true)) {
+    $missingCapabilities[] = 'zip(ZipArchive)';
+    $capabilityRemediations[] = "Ensure ext-zip provides \\ZipArchive and ZipArchive is not in disable_classes in {$iniLabel} (required by Pdf\\MassService ZIP verification & AttachmentAndSettingsSecurityRegressionTest)";
+}
+if (!extension_loaded('fileinfo') || !class_exists('finfo', false) || in_array('finfo', $disabledClasses, true) || !defined('FILEINFO_MIME_TYPE')) {
     $missingCapabilities[] = 'fileinfo(finfo/FILEINFO_MIME_TYPE)';
-    $capabilityRemediations[] = "Ensure ext-fileinfo provides \\finfo and FILEINFO_MIME_TYPE in {$iniLabel} (required by Attachment MIME sniffing & AttachmentAndSettingsSecurityRegressionTest)";
+    $capabilityRemediations[] = "Ensure ext-fileinfo provides \\finfo (not in disable_classes) and FILEINFO_MIME_TYPE in {$iniLabel} (required by Attachment MIME sniffing & AttachmentAndSettingsSecurityRegressionTest)";
 }
 /** @phpstan-ignore function.alreadyNarrowedType */
-if (!class_exists('Dom\\HTMLDocument', false) || !method_exists('Dom\\HTMLDocument', 'createFromString')) {
+if (!class_exists('Dom\\HTMLDocument', false) || in_array('dom\\htmldocument', $disabledClasses, true) || !method_exists('Dom\\HTMLDocument', 'createFromString')) {
     $missingCapabilities[] = 'dom(Dom\\HTMLDocument::createFromString)';
-    $capabilityRemediations[] = "Ensure PHP 8.4+ ext-dom with Lexbor HTML5 \\Dom\\HTMLDocument::createFromString() is available in {$iniLabel} (required by InlineAttachmentUtil HTML5 parser)";
+    $capabilityRemediations[] = "Ensure PHP 8.4+ ext-dom with Lexbor HTML5 \\Dom\\HTMLDocument::createFromString() (not in disable_classes) is available in {$iniLabel} (required by InlineAttachmentUtil HTML5 parser)";
 }
 $requiredCurlFuncs = [
     'curl_init',
@@ -886,13 +900,13 @@ if (count($missingSessionFuncs) > 0) {
 }
 
 $checks[] = [
-    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG/JPG/GIF/WEBP + finfo + Dom\\HTMLDocument + cURL + Session)',
+    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG/JPG/GIF/WEBP + ZipArchive + finfo + Dom\\HTMLDocument + cURL + Session)',
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG/JPG/GIF/WEBP + fileinfo(finfo/FILEINFO_MIME_TYPE) + dom(Dom\\HTMLDocument) + curl(curl_init/curl_setopt/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG/JPG/GIF/WEBP (imagepng/imagecreatetruecolor) + zip(ZipArchive) + fileinfo(finfo/FILEINFO_MIME_TYPE) + dom(Dom\\HTMLDocument) + curl(curl_init/curl_setopt/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG/JPG/GIF/WEBP, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, curl_init, curl_setopt, curl_exec, curl_errno, curl_error, curl_getinfo, curl_reset, curl_close, session_start, session_status, session_unset, session_cache_limiter, session_cache_expire',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG/JPG/GIF/WEBP (imagepng, imagecreatetruecolor), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, curl_init, curl_setopt, curl_exec, curl_errno, curl_error, curl_getinfo, curl_reset, curl_close, session_start, session_status, session_unset, session_cache_limiter, session_cache_expire',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 

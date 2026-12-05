@@ -79,6 +79,8 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
     #[NoTransaction]
     public function testTwoProcessesUpdatingDifferentFieldsConcurrentlyPreserveBothUpdates(): void
     {
+        $metadataSaved = false;
+        try {
         // Opportunity enables optimisticConcurrencyControl by default in entityDefs/Opportunity.json.
         // Disable it explicitly for this scenario so both disjoint concurrent updates execute without OCC.
         $metadata = $this->getMetadata();
@@ -86,6 +88,7 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             'optimisticConcurrencyControl' => false,
         ]);
         $metadata->save();
+        $metadataSaved = true;
 
         $this->getDataManager()->rebuild();
         $this->reCreateApplication();
@@ -194,6 +197,16 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             $this->assertEqualsWithDelta(3000.0, (float) $reloaded->get('amountConverted'), 0.01);
             $this->assertSame('updated-by-process-b', $reloaded->getDescription());
         }
+        } finally {
+            if ($metadataSaved) {
+                $this->authenticate();
+                $cleanupMeta = $this->getMetadata();
+                $cleanupMeta->clearChanges();
+                $cleanupMeta->delete('entityDefs', Opportunity::ENTITY_TYPE, ['optimisticConcurrencyControl']);
+                $cleanupMeta->save();
+                $this->getDataManager()->clearCache();
+            }
+        }
     }
 
     /**
@@ -220,12 +233,15 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
     #[NoTransaction]
     public function testTwoProcessesUpdatingSameAmountFieldWithOptimisticLockRejectsStaleOverwrite(): void
     {
+        $metadataSaved = false;
+        try {
         if (!$this->getMetadata()->get(['entityDefs', Opportunity::ENTITY_TYPE, 'optimisticConcurrencyControl'])) {
             $metadata = $this->getMetadata();
             $metadata->set('entityDefs', Opportunity::ENTITY_TYPE, [
                 'optimisticConcurrencyControl' => true,
             ]);
             $metadata->save();
+            $metadataSaved = true;
 
             $this->getDataManager()->rebuild();
             $this->reCreateApplication();
@@ -363,6 +379,16 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
 
         $this->assertNotNull($reloadedAfterRetry);
         $this->assertEqualsWithDelta(600.0, (float) $reloadedAfterRetry->get('amountConverted'), 0.01);
+        } finally {
+            if ($metadataSaved) {
+                $this->authenticate();
+                $cleanupMeta = $this->getMetadata();
+                $cleanupMeta->clearChanges();
+                $cleanupMeta->delete('entityDefs', Opportunity::ENTITY_TYPE, ['optimisticConcurrencyControl']);
+                $cleanupMeta->save();
+                $this->getDataManager()->clearCache();
+            }
+        }
     }
 
     /**
@@ -855,9 +881,11 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
         string $jobFile,
         string|false|null $iniFile = null,
         string|false|null $scannedFiles = null,
+        ?string $sysTempDir = null,
     ): array {
         $resolvedIni = $iniFile === null ? php_ini_loaded_file() : $iniFile;
         $resolvedScanned = $scannedFiles === null ? php_ini_scanned_files() : $scannedFiles;
+        $resolvedSysTempDir = $sysTempDir === null ? trim(sys_get_temp_dir()) : trim($sysTempDir);
         $hasLoadedIni = is_string($resolvedIni) && $resolvedIni !== '';
         $hasScannedIni = is_string($resolvedScanned) && trim($resolvedScanned) !== '';
 
@@ -869,9 +897,14 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             $iniArgs = ['-n'];
         }
 
+        $sysTempArgs = $resolvedSysTempDir !== ''
+            ? ['-d', 'sys_temp_dir=' . $resolvedSysTempDir]
+            : [];
+
         return [
             PHP_BINARY,
             ...$iniArgs,
+            ...$sysTempArgs,
             '-d',
             'memory_limit=512M',
             '-d',

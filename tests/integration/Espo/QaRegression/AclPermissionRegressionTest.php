@@ -53,6 +53,7 @@ use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\Modules\Crm\Entities\Task;
 use Espo\Tools\Attachment\Api\GetFile;
+use integration\Core\NoTransaction;
 use tests\integration\Core\BaseTestCase;
 
 class AclPermissionRegressionTest extends BaseTestCase
@@ -290,8 +291,12 @@ class AclPermissionRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testAssignmentCheckerUsesFieldSpecificFetchedIdsForAssignedUsers(): void
     {
+        $metadataSaved = false;
+        try {
         $metadata = $this->getMetadata();
 
         $metadata->set('entityDefs', Task::ENTITY_TYPE, [
@@ -311,6 +316,7 @@ class AclPermissionRegressionTest extends BaseTestCase
             ],
         ]);
         $metadata->save();
+        $metadataSaved = true;
 
         $this->getDataManager()->clearCache();
         $this->getDataManager()->rebuildMetadata();
@@ -425,6 +431,16 @@ class AclPermissionRegressionTest extends BaseTestCase
             $reloadedTask->getLinkMultipleIdList(Field::ASSIGNED_USERS),
             'Rejected out-of-team user must not be persisted to entity_user after Forbidden.'
         );
+        } finally {
+            if ($metadataSaved) {
+                $this->authenticate();
+                $cleanupMeta = $this->getMetadata();
+                $cleanupMeta->clearChanges();
+                $cleanupMeta->delete('entityDefs', Task::ENTITY_TYPE, ['fields.' . Field::ASSIGNED_USERS, 'links.' . Field::ASSIGNED_USERS]);
+                $cleanupMeta->save();
+                $this->getDataManager()->clearCache();
+            }
+        }
     }
 
     /**

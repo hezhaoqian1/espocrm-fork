@@ -73,6 +73,7 @@ use Espo\Modules\Crm\Entities\Task;
 use Espo\ORM\Collection as OrmCollection;
 use Espo\ORM\Entity;
 use Espo\Tools\Export\Export as ExportTool;
+use integration\Core\NoTransaction;
 use Espo\Tools\Export\Factory as ExportFactory;
 use Espo\Tools\Export\Jobs\Process as ExportProcessJob;
 use Espo\Tools\Export\Params as ExportParams;
@@ -312,128 +313,143 @@ class ImportExportRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testImportSkipsRelateOnImportForeignFieldWithoutReadAcl(): void
     {
-        $metadata = $this->getMetadata();
+        $metadataSaved = false;
+        try {
+            $metadata = $this->getMetadata();
 
-        $metadata->set('entityDefs', Contact::ENTITY_TYPE, [
-            'fields' => [
-                'accountType' => [
-                    'relateOnImport' => true,
-                ],
-            ],
-        ]);
-        $metadata->save();
-
-        $this->getDataManager()->clearCache();
-        $this->getDataManager()->rebuildMetadata();
-        $this->reCreateApplication();
-
-        $em = $this->getEntityManager();
-
-        $partnerAccount = $em->getRDBRepositoryByClass(Account::class)->getNew();
-        $partnerAccount->setName('Partner Account');
-        $partnerAccount->setType(Account::TYPE_PARTNER);
-        $em->saveEntity($partnerAccount);
-
-        $this->createUser('import-no-read', [
-            Role::FIELD_DATA => [
-                'Import' => true,
-                Account::ENTITY_TYPE => [
-                    Table::ACTION_READ => Table::LEVEL_ALL,
-                ],
-                Contact::ENTITY_TYPE => [
-                    Table::ACTION_CREATE => Table::LEVEL_YES,
-                    Table::ACTION_READ => Table::LEVEL_ALL,
-                    Table::ACTION_EDIT => Table::LEVEL_ALL,
-                ],
-            ],
-            Role::FIELD_FIELD_DATA => [
-                Contact::ENTITY_TYPE => [
+            $metadata->set('entityDefs', Contact::ENTITY_TYPE, [
+                'fields' => [
                     'accountType' => [
-                        Table::ACTION_READ => Table::LEVEL_NO,
-                        Table::ACTION_EDIT => Table::LEVEL_NO,
+                        'relateOnImport' => true,
                     ],
                 ],
-            ],
-        ]);
+            ]);
+            $metadata->save();
+            $metadataSaved = true;
 
-        $this->createUser('import-with-read', [
-            Role::FIELD_DATA => [
-                'Import' => true,
-                Account::ENTITY_TYPE => [
-                    Table::ACTION_READ => Table::LEVEL_ALL,
-                ],
-                Contact::ENTITY_TYPE => [
-                    Table::ACTION_CREATE => Table::LEVEL_YES,
-                    Table::ACTION_READ => Table::LEVEL_ALL,
-                    Table::ACTION_EDIT => Table::LEVEL_ALL,
-                ],
-            ],
-            Role::FIELD_FIELD_DATA => [
-                Contact::ENTITY_TYPE => [
-                    'accountType' => [
-                        Table::ACTION_READ => Table::LEVEL_YES,
-                        Table::ACTION_EDIT => Table::LEVEL_NO,
+            $this->getDataManager()->clearCache();
+            $this->getDataManager()->rebuildMetadata();
+            $this->reCreateApplication();
+
+            $em = $this->getEntityManager();
+
+            $partnerAccount = $em->getRDBRepositoryByClass(Account::class)->getNew();
+            $partnerAccount->setName('Partner Account');
+            $partnerAccount->setType(Account::TYPE_PARTNER);
+            $em->saveEntity($partnerAccount);
+
+            $this->createUser('import-no-read', [
+                Role::FIELD_DATA => [
+                    'Import' => true,
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                    ],
+                    Contact::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_YES,
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_EDIT => Table::LEVEL_ALL,
                     ],
                 ],
-            ],
-        ]);
+                Role::FIELD_FIELD_DATA => [
+                    Contact::ENTITY_TYPE => [
+                        'accountType' => [
+                            Table::ACTION_READ => Table::LEVEL_NO,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ]);
 
-        // Denied user: foreign field must be stripped and Contact must NOT be linked.
-        $this->authenticate('import-no-read');
+            $this->createUser('import-with-read', [
+                Role::FIELD_DATA => [
+                    'Import' => true,
+                    Account::ENTITY_TYPE => [
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                    ],
+                    Contact::ENTITY_TYPE => [
+                        Table::ACTION_CREATE => Table::LEVEL_YES,
+                        Table::ACTION_READ => Table::LEVEL_ALL,
+                        Table::ACTION_EDIT => Table::LEVEL_ALL,
+                    ],
+                ],
+                Role::FIELD_FIELD_DATA => [
+                    Contact::ENTITY_TYPE => [
+                        'accountType' => [
+                            Table::ACTION_READ => Table::LEVEL_YES,
+                            Table::ACTION_EDIT => Table::LEVEL_NO,
+                        ],
+                    ],
+                ],
+            ]);
 
-        $deniedAttachment = $this->createImportAttachment(
-            "lastName,accountType\nDeniedForeign,Partner\n"
-        );
+            // Denied user: foreign field must be stripped and Contact must NOT be linked.
+            $this->authenticate('import-no-read');
 
-        $deniedImport = $this->getInjectableFactory()->create(Import::class);
-        $deniedResult = $deniedImport
-            ->setUser($this->getContainer()->getByClass(User::class))
-            ->setEntityType(Contact::ENTITY_TYPE)
-            ->setParams(ImportParams::create()->withHeaderRow(true))
-            ->setAttachmentId($deniedAttachment->getId())
-            ->setAttributeList(['lastName', 'accountType'])
-            ->run();
+            $deniedAttachment = $this->createImportAttachment(
+                "lastName,accountType\nDeniedForeign,Partner\n"
+            );
 
-        $this->assertSame(1, $deniedResult->getCountCreated());
-        $this->assertSame(0, $deniedResult->getCountError());
+            $deniedImport = $this->getInjectableFactory()->create(Import::class);
+            $deniedResult = $deniedImport
+                ->setUser($this->getContainer()->getByClass(User::class))
+                ->setEntityType(Contact::ENTITY_TYPE)
+                ->setParams(ImportParams::create()->withHeaderRow(true))
+                ->setAttachmentId($deniedAttachment->getId())
+                ->setAttributeList(['lastName', 'accountType'])
+                ->run();
 
-        $deniedContact = $this->getEntityManager()
-            ->getRDBRepositoryByClass(Contact::class)
-            ->where(['lastName' => 'DeniedForeign'])
-            ->findOne();
+            $this->assertSame(1, $deniedResult->getCountCreated());
+            $this->assertSame(0, $deniedResult->getCountError());
 
-        $this->assertNotNull($deniedContact);
-        $this->assertNull($deniedContact->get(Contact::ATTR_ACCOUNT_ID));
-        $this->assertNull($deniedContact->getAccount());
+            $deniedContact = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Contact::class)
+                ->where(['lastName' => 'DeniedForeign'])
+                ->findOne();
 
-        // Permitted user: foreign field with read ACL still relates the Contact to Partner Account.
-        $this->authenticate('import-with-read');
+            $this->assertNotNull($deniedContact);
+            $this->assertNull($deniedContact->get(Contact::ATTR_ACCOUNT_ID));
+            $this->assertNull($deniedContact->getAccount());
 
-        $allowedAttachment = $this->createImportAttachment(
-            "lastName,accountType\nAllowedForeign,Partner\n"
-        );
+            // Permitted user: foreign field with read ACL still relates the Contact to Partner Account.
+            $this->authenticate('import-with-read');
 
-        $allowedImport = $this->getInjectableFactory()->create(Import::class);
-        $allowedResult = $allowedImport
-            ->setUser($this->getContainer()->getByClass(User::class))
-            ->setEntityType(Contact::ENTITY_TYPE)
-            ->setParams(ImportParams::create()->withHeaderRow(true))
-            ->setAttachmentId($allowedAttachment->getId())
-            ->setAttributeList(['lastName', 'accountType'])
-            ->run();
+            $allowedAttachment = $this->createImportAttachment(
+                "lastName,accountType\nAllowedForeign,Partner\n"
+            );
 
-        $this->assertSame(1, $allowedResult->getCountCreated());
-        $this->assertSame(0, $allowedResult->getCountError());
+            $allowedImport = $this->getInjectableFactory()->create(Import::class);
+            $allowedResult = $allowedImport
+                ->setUser($this->getContainer()->getByClass(User::class))
+                ->setEntityType(Contact::ENTITY_TYPE)
+                ->setParams(ImportParams::create()->withHeaderRow(true))
+                ->setAttachmentId($allowedAttachment->getId())
+                ->setAttributeList(['lastName', 'accountType'])
+                ->run();
 
-        $allowedContact = $this->getEntityManager()
-            ->getRDBRepositoryByClass(Contact::class)
-            ->where(['lastName' => 'AllowedForeign'])
-            ->findOne();
+            $this->assertSame(1, $allowedResult->getCountCreated());
+            $this->assertSame(0, $allowedResult->getCountError());
 
-        $this->assertNotNull($allowedContact);
-        $this->assertSame($partnerAccount->getId(), $allowedContact->getAccount()?->getId());
+            $allowedContact = $this->getEntityManager()
+                ->getRDBRepositoryByClass(Contact::class)
+                ->where(['lastName' => 'AllowedForeign'])
+                ->findOne();
+
+            $this->assertNotNull($allowedContact);
+            $this->assertSame($partnerAccount->getId(), $allowedContact->getAccount()?->getId());
+        } finally {
+            if ($metadataSaved) {
+                $this->authenticate();
+                $cleanupMeta = $this->getMetadata();
+                $cleanupMeta->clearChanges();
+                $cleanupMeta->delete('entityDefs', Contact::ENTITY_TYPE, ['fields.accountType.relateOnImport']);
+                $cleanupMeta->save();
+                $this->getDataManager()->clearCache();
+            }
+        }
     }
 
     /**

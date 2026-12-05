@@ -49,6 +49,7 @@ use Espo\Modules\Crm\Entities\Task;
 use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\SelectBuilder;
+use integration\Core\NoTransaction;
 use PDO;
 use tests\integration\Core\BaseTestCase;
 
@@ -151,8 +152,12 @@ class CascadeDeleteRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testUnlinkingRequiredForeignRelationshipIsBlocked(): void
     {
+        $metadataSaved = false;
+        try {
         $metadata = $this->getMetadata();
 
         $metadata->set('entityDefs', Opportunity::ENTITY_TYPE, [
@@ -163,6 +168,7 @@ class CascadeDeleteRegressionTest extends BaseTestCase
             ],
         ]);
         $metadata->save();
+        $metadataSaved = true;
 
         $this->getDataManager()->clearCache();
         $this->getDataManager()->rebuildMetadata();
@@ -200,6 +206,16 @@ class CascadeDeleteRegressionTest extends BaseTestCase
 
         $this->assertNotNull($reloadedOpp);
         $this->assertSame($account->getId(), $reloadedOpp->get('accountId'));
+        } finally {
+            if ($metadataSaved) {
+                $this->authenticate();
+                $cleanupMeta = $this->getMetadata();
+                $cleanupMeta->clearChanges();
+                $cleanupMeta->delete('entityDefs', Opportunity::ENTITY_TYPE, ['fields.' . Field::ACCOUNT . '.required']);
+                $cleanupMeta->save();
+                $this->getDataManager()->clearCache();
+            }
+        }
     }
 
     /**
@@ -209,8 +225,12 @@ class CascadeDeleteRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testMultiLevelCascadeRemovalSiblingIsolationSoftDeletedJoinsAndRestore(): void
     {
+        $metadataSaved = false;
+        try {
         $metadata = $this->getMetadata();
 
         $metadata->set('entityDefs', Account::ENTITY_TYPE, [
@@ -230,6 +250,7 @@ class CascadeDeleteRegressionTest extends BaseTestCase
         ]);
 
         $metadata->save();
+        $metadataSaved = true;
 
         $this->getDataManager()->clearCache();
         $this->getDataManager()->rebuildMetadata();
@@ -355,6 +376,17 @@ class CascadeDeleteRegressionTest extends BaseTestCase
             $this->assertNull($restoredContactJoined);
             $this->assertNull($restoredContact->get('accountName'));
             $this->assertNull($restoredContact->getAccount());
+        }
+        } finally {
+            if ($metadataSaved) {
+                $this->authenticate();
+                $cleanupMeta = $this->getMetadata();
+                $cleanupMeta->clearChanges();
+                $cleanupMeta->delete('entityDefs', Account::ENTITY_TYPE, ['links.opportunities.cascadeRemoval']);
+                $cleanupMeta->delete('entityDefs', Opportunity::ENTITY_TYPE, ['links.tasks.cascadeRemoval']);
+                $cleanupMeta->save();
+                $this->getDataManager()->clearCache();
+            }
         }
     }
 
@@ -514,8 +546,12 @@ class CascadeDeleteRegressionTest extends BaseTestCase
      *
      * @noinspection PhpUnhandledExceptionInspection
      */
+    /** @phpstan-ignore attribute.notFound */
+    #[NoTransaction]
     public function testNonAdminDeleteAndUnlinkEnforceRolePortalRoleAndAccountAcl(): void
     {
+        $metadataSaved = false;
+        try {
         $metadata = $this->getMetadata();
         $metadata->set('entityDefs', Account::ENTITY_TYPE, [
             'links' => [
@@ -532,6 +568,7 @@ class CascadeDeleteRegressionTest extends BaseTestCase
             ],
         ]);
         $metadata->save();
+        $metadataSaved = true;
 
         $this->getDataManager()->clearCache();
         $this->getDataManager()->rebuildMetadata();
@@ -688,6 +725,17 @@ class CascadeDeleteRegressionTest extends BaseTestCase
             "SELECT COUNT(*) FROM account_contact WHERE account_id = '$accountId' AND contact_id = '$contactId' AND deleted = 0"
         )->fetchColumn();
         $this->assertSame(1, $joinCount, 'account_contact junction row must remain active after denied unlink/delete.');
+        } finally {
+            if ($metadataSaved) {
+                $this->authenticate();
+                $cleanupMeta = $this->getMetadata();
+                $cleanupMeta->clearChanges();
+                $cleanupMeta->delete('entityDefs', Account::ENTITY_TYPE, ['links.opportunities.cascadeRemoval']);
+                $cleanupMeta->delete('entityDefs', Opportunity::ENTITY_TYPE, ['links.tasks.cascadeRemoval']);
+                $cleanupMeta->save();
+                $this->getDataManager()->clearCache();
+            }
+        }
     }
 
     private function assertSoftDeleted(string $entityType, string $id): void

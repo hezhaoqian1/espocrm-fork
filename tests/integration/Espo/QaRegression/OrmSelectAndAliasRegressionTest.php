@@ -1091,10 +1091,13 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 ->withWherePermissionCheck()
                 ->withSearchParams(SearchParams::create()->withWhere($nonUserLinkWhere))
                 ->build();
-        } catch (BadRequest $e) {
+        } catch (BadRequest|Forbidden $e) {
             $nonUserLinkEx = $e;
         }
-        $this->assertInstanceOf(BadRequest::class, $nonUserLinkEx, 'Non-User link attribute in isUserFromTeams must throw BadRequest.');
+        $this->assertTrue(
+            $nonUserLinkEx instanceof BadRequest || $nonUserLinkEx instanceof Forbidden,
+            'Non-User link attribute in isUserFromTeams must throw BadRequest (10.1.4) or Forbidden (hardened Where\\Checker).'
+        );
     }
 
     private function assertForbiddenThrown(callable $callback): void
