@@ -265,8 +265,8 @@ class RecordService
             return;
         }
 
-        $this->noteAccessControl->apply($note, $user);
         $this->loadNoteFields($note, $entity);
+        $this->noteAccessControl->apply($note, $user);
 
         $entity->set('noteData', $note->getValueMap());
 
