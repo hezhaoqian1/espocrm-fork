@@ -794,8 +794,9 @@ finally {
 
     if ($null -ne $mariaDbHandle) {
         try {
-            Write-Host "[CLEANUP] Stopping isolated MariaDB (PID=$($mariaDbHandle.Pid))..." -ForegroundColor DarkGray
             Stop-QaMariaDb -Handle $mariaDbHandle
+            $stoppedMariaPid = if ($null -ne $mariaDbHandle.PSObject.Properties['Pid']) { $mariaDbHandle.Pid } else { $null }
+            Write-Host "[CLEANUP] Stopped isolated MariaDB (PID=$stoppedMariaPid)." -ForegroundColor DarkGray
         }
         catch {
             Write-Host "[WARN] Failed while stopping MariaDB: $($_.Exception.Message)" -ForegroundColor Yellow

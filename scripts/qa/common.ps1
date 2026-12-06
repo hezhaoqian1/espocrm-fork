@@ -1574,7 +1574,8 @@ function Stop-QaMariaDb {
                                 try {
                                     $cand = Get-Process -Id $Handle.Pid -ErrorAction SilentlyContinue
                                     if ($null -ne $cand -and $cand.ProcessName -match '^(?:mariadbd|mysqld)$') {
-                                        Stop-Process -Id $Handle.Pid -Force -ErrorAction SilentlyContinue
+                                        $cand.Kill($true)
+                                        try { $cand.WaitForExit(5000) | Out-Null } catch {}
                                     }
                                 }
                                 finally {
@@ -1595,7 +1596,7 @@ function Stop-QaMariaDb {
                 try {
                     $stillAlive = Get-Process -Id $Handle.Pid -ErrorAction SilentlyContinue
                     if ($null -ne $stillAlive -and $stillAlive.ProcessName -match '^(?:mariadbd|mysqld)$') {
-                        Stop-Process -Id $Handle.Pid -Force -ErrorAction SilentlyContinue
+                        $stillAlive.Kill($true)
                         try { $stillAlive.WaitForExit(5000) | Out-Null } catch {}
                     }
                 }
@@ -1612,6 +1613,22 @@ function Stop-QaMariaDb {
             if ($Handle.PSObject.Properties['Process'] -and $Handle.PSObject.Properties['Process'].IsSettable) {
                 try { $Handle.Process = $null } catch {}
             }
+        }
+    }
+    elseif ($Handle.PSObject.Properties['Pid'] -and $null -ne $Handle.Pid) {
+        $stillAlive = $null
+        try {
+            $stillAlive = Get-Process -Id $Handle.Pid -ErrorAction SilentlyContinue
+            if ($null -ne $stillAlive -and $stillAlive.ProcessName -match '^(?:mariadbd|mysqld)$') {
+                $stillAlive.Kill($true)
+                try { $stillAlive.WaitForExit(5000) | Out-Null } catch {}
+            }
+        }
+        catch {
+            # Best effort cleanup.
+        }
+        finally {
+            if ($null -ne $stillAlive) { try { $stillAlive.Dispose() } catch {} }
         }
     }
 }
@@ -1662,7 +1679,7 @@ function Stop-QaPhpServer {
                     try {
                         $fallbackProc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
                         if ($null -ne $fallbackProc -and $fallbackProc.ProcessName -match '^php(?:\.exe)?$') {
-                            Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+                            $fallbackProc.Kill($true)
                             $stopped = $true
                             try { $fallbackProc.WaitForExit($WaitTimeoutMs) | Out-Null } catch {}
                         }
@@ -1679,7 +1696,7 @@ function Stop-QaPhpServer {
                 try {
                     $stillAlive = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
                     if ($null -ne $stillAlive -and $stillAlive.ProcessName -match '^php(?:\.exe)?$') {
-                        Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+                        $stillAlive.Kill($true)
                         $stopped = $true
                         try { $stillAlive.WaitForExit($WaitTimeoutMs) | Out-Null } catch {}
                     }
@@ -1699,7 +1716,7 @@ function Stop-QaPhpServer {
         try {
             $stillAlive = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
             if ($null -ne $stillAlive -and $stillAlive.ProcessName -match '^php(?:\.exe)?$') {
-                Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+                $stillAlive.Kill($true)
                 $stopped = $true
                 try { $stillAlive.WaitForExit($WaitTimeoutMs) | Out-Null } catch {}
             }

@@ -1386,52 +1386,65 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
      */
     private function restoreCurrencyConfig(array $saved): void
     {
-        $pdo = $this->getEntityManager()->getPdo();
-        // Restore currency_record_rate (child) and currency_record (parent) atomically BEFORE
-        // SyncManager::sync() and DatabasePopulator::process() so test-inserted EUR rows/rates cannot leak.
-        $startedTx = false;
-        if (!$pdo->inTransaction()) {
-            $startedTx = $pdo->beginTransaction();
-        }
+        $dbErr = null;
         try {
-            $pdo->exec('DELETE FROM `currency_record_rate`');
-            $pdo->exec('DELETE FROM `currency_record`');
-            $this->restoreCurrencyTableRows($pdo, 'currency_record', $saved['currencyRecordRows']);
-            $this->restoreCurrencyTableRows($pdo, 'currency_record_rate', $saved['currencyRecordRateRows']);
-            if ($startedTx) {
-                $pdo->commit();
+            $pdo = $this->getEntityManager()->getPdo();
+            // Restore currency_record_rate (child) and currency_record (parent) atomically BEFORE
+            // SyncManager::sync() and DatabasePopulator::process() so test-inserted EUR rows/rates cannot leak.
+            $startedTx = false;
+            if (!$pdo->inTransaction()) {
+                $startedTx = $pdo->beginTransaction();
+            }
+            try {
+                $pdo->exec('DELETE FROM `currency_record_rate`');
+                $pdo->exec('DELETE FROM `currency_record`');
+                $this->restoreCurrencyTableRows($pdo, 'currency_record', $saved['currencyRecordRows']);
+                $this->restoreCurrencyTableRows($pdo, 'currency_record_rate', $saved['currencyRecordRateRows']);
+                if ($startedTx) {
+                    $pdo->commit();
+                }
+            } catch (\Throwable $e) {
+                if ($startedTx && $pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $e;
             }
         } catch (\Throwable $e) {
-            if ($startedTx && $pdo->inTransaction()) {
-                $pdo->rollBack();
+            $dbErr = $e;
+        } finally {
+            $factory = $this->getInjectableFactory();
+
+            $configWriter = $factory->create(ConfigWriter::class);
+            $configWriter->set('currencyList', $saved['currencyList']);
+            $configWriter->set('defaultCurrency', $saved['defaultCurrency']);
+            $configWriter->set('baseCurrency', $saved['baseCurrency']);
+            $configWriter->set('currencyRates', $saved['currencyRates']);
+            $configWriter->save();
+
+            $this->getConfig()->update();
+            // Clear disk cache BEFORE SyncManager::sync() so stale data/cache/application/currencyRates.php
+            // never overwrites restored currencyRates in data/config.php.
+            $this->getDataManager()->clearCache();
+            if ($dbErr === null) {
+                $factory->create(SyncManager::class)->sync();
+
+                // Re-assert exact saved currencyRates in case SyncManager::refreshCache() synthesized base rate entries.
+                $ratesWriter = $factory->create(ConfigWriter::class);
+                $ratesWriter->set('currencyRates', $saved['currencyRates']);
+                $ratesWriter->save();
+
+                $this->getConfig()->update();
+                $this->getDataManager()->clearCache();
             }
-            throw $e;
+            $this->getDataManager()->rebuildMetadata();
+            if ($dbErr === null) {
+                $factory->create(DatabasePopulator::class)->process();
+            }
         }
 
-        $factory = $this->getInjectableFactory();
-
-        $configWriter = $factory->create(ConfigWriter::class);
-        $configWriter->set('currencyList', $saved['currencyList']);
-        $configWriter->set('defaultCurrency', $saved['defaultCurrency']);
-        $configWriter->set('baseCurrency', $saved['baseCurrency']);
-        $configWriter->set('currencyRates', $saved['currencyRates']);
-        $configWriter->save();
-
-        $this->getConfig()->update();
-        // Clear disk cache BEFORE SyncManager::sync() so stale data/cache/application/currencyRates.php
-        // never overwrites restored currencyRates in data/config.php.
-        $this->getDataManager()->clearCache();
-        $factory->create(SyncManager::class)->sync();
-
-        // Re-assert exact saved currencyRates in case SyncManager::refreshCache() synthesized base rate entries.
-        $ratesWriter = $factory->create(ConfigWriter::class);
-        $ratesWriter->set('currencyRates', $saved['currencyRates']);
-        $ratesWriter->save();
-
-        $this->getConfig()->update();
-        $this->getDataManager()->clearCache();
-        $this->getDataManager()->rebuildMetadata();
-        $factory->create(DatabasePopulator::class)->process();
+        if ($dbErr !== null) {
+            throw $dbErr;
+        }
     }
 
     private function configureUsdAndEurCurrencies(): void

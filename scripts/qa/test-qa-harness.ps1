@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -15542,8 +15542,24 @@ $scanWithHelpers = static function (string $src, string $label): array {
         return false;
     };
 
+    $shortIdentLow = static function (array $tok): string {
+        $id = $tok['id'];
+        $isName = $id === T_STRING
+            || $id === T_STATIC
+            || (defined('T_NAME_FULLY_QUALIFIED') && $id === T_NAME_FULLY_QUALIFIED)
+            || (defined('T_NAME_QUALIFIED') && $id === T_NAME_QUALIFIED);
+        if (!$isName) {
+            return '';
+        }
+        $tx = (string) $tok['tx'];
+        $slash = strrpos($tx, '\\');
+        return strtolower($slash !== false ? substr($tx, $slash + 1) : $tx);
+    };
+
+    $factoryMethods = ['create', 'createwith', 'get', 'getbyclass', 'make', 'mk'];
+
     // Walk backwards across balanced (...) and -> / ?-> / :: call chain preceding index $opIdx (the -> before save())
-    $classifySaveChain = static function (array $sig, int $opIdx, array $cfgVars, array $metaVars) use ($isObjOp): array {
+    $classifySaveChain = static function (array $sig, int $opIdx, array $cfgVars, array $metaVars) use ($isObjOp, $shortIdentLow, $factoryMethods): array {
         $pos = $opIdx - 1;
         $isMeta = false;
         $isCfg = false;
@@ -15552,23 +15568,51 @@ $scanWithHelpers = static function (string $src, string $label): array {
             if ($t['tx'] === ')') {
                 $depth = 1;
                 $scan = $pos - 1;
+                $argHasCfg = false;
+                $argHasMeta = false;
+                $newHasCfg = false;
+                $newHasMeta = false;
                 while ($scan >= 0 && $depth > 0) {
                     if ($sig[$scan]['tx'] === ')') { $depth++; }
                     elseif ($sig[$scan]['tx'] === '(') { $depth--; }
-                    elseif ($sig[$scan]['id'] === T_STRING) {
-                        if ($sig[$scan]['tx'] === 'ConfigWriter') { $isCfg = true; }
-                        elseif ($sig[$scan]['tx'] === 'Metadata') { $isMeta = true; }
+                    else {
+                        $sn = $shortIdentLow($sig[$scan]);
+                        $isAfterNew = $depth === 1 && $scan >= 1 && $sig[$scan - 1]['id'] === T_NEW;
+                        if ($sn === 'configwriter') {
+                            $argHasCfg = true;
+                            if ($isAfterNew) { $newHasCfg = true; }
+                        } elseif ($sn === 'metadata') {
+                            $argHasMeta = true;
+                            if ($isAfterNew) { $newHasMeta = true; }
+                        }
                     }
                     $scan--;
                 }
-                // Check method name right before '('
-                if ($scan >= 0 && $sig[$scan]['id'] === T_STRING) {
-                    if ($sig[$scan]['tx'] === 'getMetadata') { $isMeta = true; }
+                // Check method/constructor name right before '('
+                $prevTok = $scan >= 0 ? $sig[$scan] : null;
+                $prevSn = $prevTok !== null ? $shortIdentLow($prevTok) : '';
+                if ($prevTok !== null && $prevSn !== '' && $scan >= 1 && $sig[$scan - 1]['id'] === T_NEW) {
+                    // Direct PHP 8.4 `new ConfigWriter(...)->save()` / `new \Espo\...\Metadata(...)->save()`
+                    if ($prevSn === 'configwriter') { $isCfg = true; }
+                    elseif ($prevSn === 'metadata') { $isMeta = true; }
+                    break;
+                }
+                if ($prevTok !== null && $prevTok['id'] === T_STRING) {
+                    $mLow = strtolower((string) $prevTok['tx']);
+                    if ($mLow === 'getmetadata') { $isMeta = true; }
+                    if (in_array($mLow, $factoryMethods, true)) {
+                        if ($argHasCfg) { $isCfg = true; }
+                        if ($argHasMeta) { $isMeta = true; }
+                    }
                     $pos = $scan - 1;
                     if ($pos >= 0 && ($isObjOp($sig[$pos]) || $sig[$pos]['id'] === T_DOUBLE_COLON)) {
                         $pos--;
                         continue;
                     }
+                } elseif ($prevTok === null || ($prevTok['id'] !== T_VARIABLE && $prevSn === '')) {
+                    // Grouping parentheses e.g. `(new ConfigWriter($a))->save()`
+                    if ($newHasCfg) { $isCfg = true; }
+                    if ($newHasMeta) { $isMeta = true; }
                 }
                 break;
             }
@@ -15581,9 +15625,10 @@ $scanWithHelpers = static function (string $src, string $label): array {
                 }
                 break;
             }
-            if ($t['id'] === T_STRING || $t['id'] === T_STATIC) {
-                if ($t['tx'] === 'ConfigWriter') { $isCfg = true; }
-                elseif ($t['tx'] === 'Metadata') { $isMeta = true; }
+            $sn = $shortIdentLow($t);
+            if ($sn !== '') {
+                if ($sn === 'configwriter') { $isCfg = true; }
+                elseif ($sn === 'metadata') { $isMeta = true; }
                 if ($pos >= 1 && ($isObjOp($sig[$pos - 1]) || $sig[$pos - 1]['id'] === T_DOUBLE_COLON)) {
                     $pos -= 2;
                     continue;
@@ -15595,9 +15640,27 @@ $scanWithHelpers = static function (string $src, string $label): array {
         return ['meta' => $isMeta, 'cfg' => $isCfg];
     };
 
-    // Pass 1: parse all methods (both test*/#[Test] and helper methods)
+    // Pass 1: parse all methods (both test*/#[Test] and helper methods), tracking enclosing class name
+    $enclosingClassLow = '';
+    $prevOuterId = null;
     for ($i = 0; $i < $n; $i++) {
-        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $ot = $tokens[$i];
+        $oid = is_array($ot) ? $ot[0] : null;
+        if ($oid === T_WHITESPACE || $oid === T_COMMENT || $oid === T_DOC_COMMENT) { continue; }
+        if ($oid === T_CLASS && $prevOuterId !== T_NEW && $prevOuterId !== T_DOUBLE_COLON) {
+            $cj = $i + 1;
+            while ($cj < $n && is_array($tokens[$cj]) && in_array($tokens[$cj][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $cj++; }
+            if ($cj < $n && is_array($tokens[$cj]) && $tokens[$cj][0] === T_STRING) {
+                $enclosingClassLow = strtolower($tokens[$cj][1]);
+            }
+            $prevOuterId = $oid;
+            continue;
+        }
+        if ($oid !== T_FUNCTION) {
+            $prevOuterId = $oid;
+            continue;
+        }
+        $prevOuterId = $oid;
         $isTestAttr = $hasTestAttributeBefore($tokens, $i);
         $j = $i + 1;
         while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
@@ -15620,8 +15683,7 @@ $scanWithHelpers = static function (string $src, string $label): array {
         $bodyEnd = $bodyStart;
         $methodCode = '';
         $prevSigId = null;
-        $arrowParenDepth = 0;
-        $inArrowFn = false;
+        $arrowStack = [];
         for ($p = $bodyStart; $p < $n; $p++) {
             $t = $tokens[$p];
             $id = is_array($t) ? $t[0] : null;
@@ -15636,15 +15698,54 @@ $scanWithHelpers = static function (string $src, string $label): array {
                 $pendingKind = 'deferred';
             }
             if ($id === T_FN) {
-                $inArrowFn = true;
-                $arrowParenDepth = 0;
-            } elseif ($inArrowFn) {
-                if ($tx === '(' || $tx === '[') { $arrowParenDepth++; }
-                elseif ($tx === ')' || $tx === ']') {
-                    if ($arrowParenDepth === 0) { $inArrowFn = false; }
-                    else { $arrowParenDepth--; }
-                } elseif (($tx === ';' || $tx === ',') && $arrowParenDepth === 0) {
-                    $inArrowFn = false;
+                $arrowStack[] = ['p' => 0, 'b' => 0, 'c' => 0];
+            } elseif ($arrowStack !== []) {
+                $aTop = count($arrowStack) - 1;
+                if ($tx === '(') {
+                    $arrowStack[$aTop]['p']++;
+                } elseif ($tx === ')') {
+                    while ($arrowStack !== []) {
+                        $aTop = count($arrowStack) - 1;
+                        if ($arrowStack[$aTop]['p'] === 0 && $arrowStack[$aTop]['b'] === 0 && $arrowStack[$aTop]['c'] === 0) {
+                            array_pop($arrowStack);
+                        } else {
+                            if ($arrowStack[$aTop]['p'] > 0) { $arrowStack[$aTop]['p']--; }
+                            break;
+                        }
+                    }
+                } elseif ($tx === '[' || $id === T_ATTRIBUTE) {
+                    $arrowStack[$aTop]['b']++;
+                } elseif ($tx === ']') {
+                    while ($arrowStack !== []) {
+                        $aTop = count($arrowStack) - 1;
+                        if ($arrowStack[$aTop]['p'] === 0 && $arrowStack[$aTop]['b'] === 0 && $arrowStack[$aTop]['c'] === 0) {
+                            array_pop($arrowStack);
+                        } else {
+                            if ($arrowStack[$aTop]['b'] > 0) { $arrowStack[$aTop]['b']--; }
+                            break;
+                        }
+                    }
+                } elseif ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+                    $arrowStack[$aTop]['c']++;
+                } elseif ($t === '}') {
+                    while ($arrowStack !== []) {
+                        $aTop = count($arrowStack) - 1;
+                        if ($arrowStack[$aTop]['p'] === 0 && $arrowStack[$aTop]['b'] === 0 && $arrowStack[$aTop]['c'] === 0) {
+                            array_pop($arrowStack);
+                        } else {
+                            if ($arrowStack[$aTop]['c'] > 0) { $arrowStack[$aTop]['c']--; }
+                            break;
+                        }
+                    }
+                } elseif ($tx === ';' || $tx === ',') {
+                    while ($arrowStack !== []) {
+                        $aTop = count($arrowStack) - 1;
+                        if ($arrowStack[$aTop]['p'] === 0 && $arrowStack[$aTop]['b'] === 0 && $arrowStack[$aTop]['c'] === 0) {
+                            array_pop($arrowStack);
+                        } else {
+                            break;
+                        }
+                    }
                 }
             }
             if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
@@ -15653,7 +15754,9 @@ $scanWithHelpers = static function (string $src, string $label): array {
                 $kind = ($t === '{') ? $pendingKind : 'other';
                 $pendingKind = 'other';
                 $tryRef = null;
-                if ($kind === 'finally' && isset($lastClosedTryAtDepth[$depth])) {
+                if ($kind === 'catch' && isset($lastClosedTryAtDepth[$depth])) {
+                    $tryRef = $lastClosedTryAtDepth[$depth];
+                } elseif ($kind === 'finally' && isset($lastClosedTryAtDepth[$depth])) {
                     $tryRef = $lastClosedTryAtDepth[$depth];
                     $blocks[$tryRef]['finallyId'] = $bid;
                 }
@@ -15675,7 +15778,7 @@ $scanWithHelpers = static function (string $src, string $label): array {
             }
             // Compute inFinally (stopping at deferred closure / anonymous class / arrow fn boundaries)
             // and inDeferredInsideFinally (deferred scopes inside a finally neither satisfy cleanup nor count as non-finally leaks).
-            $seenDeferred = $inArrowFn;
+            $seenDeferred = ($arrowStack !== []);
             $inFin = false;
             $inDeferredInsideFinally = false;
             for ($si = count($stack) - 1; $si >= 0; $si--) {
@@ -15693,11 +15796,11 @@ $scanWithHelpers = static function (string $src, string $label): array {
                     break;
                 }
             }
-            $sig[] = ['id' => $id, 'tx' => $tx, 'stack' => $stack, 'inFinally' => $inFin, 'inDeferredInsideFinally' => $inDeferredInsideFinally];
+            $sig[] = ['id' => $id, 'tx' => $tx, 'stack' => $stack, 'inFinally' => $inFin, 'seenDeferred' => $seenDeferred, 'inDeferredInsideFinally' => $inDeferredInsideFinally];
             $prevSigId = $id;
         }
 
-        // Identify variables assigned from ConfigWriter::class or getMetadata()/Metadata::class
+        // Identify variables assigned from ConfigWriter::class or getMetadata()/Metadata::class (incl. FQN)
         $cfgVars = [];
         $metaVars = [];
         $sc = count($sig);
@@ -15706,64 +15809,92 @@ $scanWithHelpers = static function (string $src, string $label): array {
                 $varName = $sig[$k]['tx'];
                 $stmtEnd = min($sc, $k + 25);
                 for ($q = $k + 2; $q < $stmtEnd && $sig[$q]['tx'] !== ';'; $q++) {
-                    if ($sig[$q]['id'] === T_STRING && $sig[$q]['tx'] === 'ConfigWriter') {
+                    $sn = $shortIdentLow($sig[$q]);
+                    if ($sn === 'configwriter') {
                         $cfgVars[$varName] = true;
                     }
-                    if ($sig[$q]['id'] === T_STRING && ($sig[$q]['tx'] === 'getMetadata' || $sig[$q]['tx'] === 'Metadata')) {
+                    if ($sn === 'getmetadata' || $sn === 'metadata') {
                         $metaVars[$varName] = true;
                     }
                 }
             }
         }
 
+        $staticTargets = ['self', 'static', 'parent'];
+        if ($enclosingClassLow !== '') {
+            $staticTargets[] = $enclosingClassLow;
+        }
+
         $directMetaWrite = false;
         $directCfgWrite = false;
+        $directMetaRestore = false;
+        $directCfgRestore = false;
         $callsSelf = [];
+        $callsSelfSync = [];
         for ($k = 0; $k < $sc; $k++) {
             $cur = $sig[$k];
-            if ($cur['id'] === T_STRING && $cur['tx'] === 'save' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2 && $isObjOp($sig[$k - 1])) {
+            if ($cur['id'] !== T_STRING || ($k + 1) >= $sc || $sig[$k + 1]['tx'] !== '(') { continue; }
+            $txLow = strtolower((string) $cur['tx']);
+            if ($txLow === 'save' && $k >= 2 && $isObjOp($sig[$k - 1])) {
                 $cls = $classifySaveChain($sig, $k - 1, $cfgVars, $metaVars);
-                if ($cls['meta']) { $directMetaWrite = true; }
-                if ($cls['cfg']) { $directCfgWrite = true; }
+                if ($cls['meta']) {
+                    $directMetaWrite = true;
+                    if (!$cur['seenDeferred']) { $directMetaRestore = true; }
+                }
+                if ($cls['cfg']) {
+                    $directCfgWrite = true;
+                    if (!$cur['seenDeferred']) { $directCfgRestore = true; }
+                }
             }
-            if ($cur['id'] === T_STRING && $cur['tx'] === 'setConfigParams' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(') {
+            if ($txLow === 'setconfigparams') {
                 $directCfgWrite = true;
+                if (!$cur['seenDeferred']) { $directCfgRestore = true; }
             }
-            if ($cur['id'] === T_STRING && $cur['tx'] === 'setConfigData' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2 && $isObjOp($sig[$k - 1])) {
+            if ($txLow === 'setconfigdata' && $k >= 2 && $isObjOp($sig[$k - 1])) {
                 $directCfgWrite = true;
+                if (!$cur['seenDeferred']) { $directCfgRestore = true; }
             }
-            if ($cur['id'] === T_STRING && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2) {
+            if ($k >= 2) {
                 $isThisCall = $isObjOp($sig[$k - 1]) && $sig[$k - 2]['id'] === T_VARIABLE && $sig[$k - 2]['tx'] === '$this';
-                $isStaticCall = $sig[$k - 1]['id'] === T_DOUBLE_COLON && in_array(strtolower($sig[$k - 2]['tx']), ['self', 'static', 'parent'], true);
+                $isStaticCall = $sig[$k - 1]['id'] === T_DOUBLE_COLON && in_array($shortIdentLow($sig[$k - 2]), $staticTargets, true);
                 if ($isThisCall || $isStaticCall) {
-                    $callsSelf[] = strtolower($cur['tx']);
+                    $callsSelf[] = $txLow;
+                    if (!$cur['seenDeferred']) { $callsSelfSync[] = $txLow; }
                 }
             }
         }
 
         $methods[$mName] = [
             'name' => $mName,
-            'isTest' => str_starts_with($mName, 'test') || $isTestAttr,
+            'isTest' => str_starts_with(strtolower($mName), 'test') || $isTestAttr,
+            'classLow' => $enclosingClassLow,
             'blocks' => $blocks,
             'sig' => $sig,
             'cfgVars' => $cfgVars,
             'metaVars' => $metaVars,
             'directMetaWrite' => $directMetaWrite,
             'directCfgWrite' => $directCfgWrite,
+            'directMetaRestore' => $directMetaRestore,
+            'directCfgRestore' => $directCfgRestore,
             'callsThis' => array_values(array_unique($callsSelf)),
+            'callsThisSync' => array_values(array_unique($callsSelfSync)),
             'code' => $methodCode,
         ];
         $i = $bodyEnd;
     }
 
-    // Pass 2: transitive closure over non-test helpers for metadata/config writes
+    // Pass 2: transitive closure over non-test helpers (mutating = any scope; restoring = non-deferred scope only)
     $helperMetaMut = [];
     $helperCfgMut = [];
+    $helperMetaRestore = [];
+    $helperCfgRestore = [];
     foreach ($methods as $mn => $mi) {
         if ($mi['isTest']) { continue; }
         $mnLow = strtolower($mn);
         if ($mi['directMetaWrite']) { $helperMetaMut[$mnLow] = true; }
         if ($mi['directCfgWrite']) { $helperCfgMut[$mnLow] = true; }
+        if ($mi['directMetaRestore']) { $helperMetaRestore[$mnLow] = true; }
+        if ($mi['directCfgRestore']) { $helperCfgRestore[$mnLow] = true; }
     }
     $changed = true;
     while ($changed) {
@@ -15774,6 +15905,10 @@ $scanWithHelpers = static function (string $src, string $label): array {
             foreach ($mi['callsThis'] as $callee) {
                 if (isset($helperMetaMut[$callee]) && !isset($helperMetaMut[$mnLow])) { $helperMetaMut[$mnLow] = true; $changed = true; }
                 if (isset($helperCfgMut[$callee]) && !isset($helperCfgMut[$mnLow])) { $helperCfgMut[$mnLow] = true; $changed = true; }
+            }
+            foreach ($mi['callsThisSync'] as $callee) {
+                if (isset($helperMetaRestore[$callee]) && !isset($helperMetaRestore[$mnLow])) { $helperMetaRestore[$mnLow] = true; $changed = true; }
+                if (isset($helperCfgRestore[$callee]) && !isset($helperCfgRestore[$mnLow])) { $helperCfgRestore[$mnLow] = true; $changed = true; }
             }
         }
     }
@@ -15789,51 +15924,61 @@ $scanWithHelpers = static function (string $src, string $label): array {
         $sig = $mi['sig'];
         $cfgVars = $mi['cfgVars'];
         $metaVars = $mi['metaVars'];
+        $staticTargets = ['self', 'static', 'parent'];
+        if ($mi['classLow'] !== '') {
+            $staticTargets[] = $mi['classLow'];
+        }
         $nonFinallyMeta = [];
         $nonFinallyCfg = [];
         $sc = count($sig);
         for ($k = 0; $k < $sc; $k++) {
             $cur = $sig[$k];
-            $isMetaOp = false;
-            $isCfgOp = false;
-            if ($cur['id'] === T_STRING && $cur['tx'] === 'save' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2 && $isObjOp($sig[$k - 1])) {
+            if ($cur['id'] !== T_STRING || ($k + 1) >= $sc || $sig[$k + 1]['tx'] !== '(') { continue; }
+            $txLow = strtolower((string) $cur['tx']);
+            $isMetaMut = false;
+            $isCfgMut = false;
+            $isMetaRes = false;
+            $isCfgRes = false;
+            if ($txLow === 'save' && $k >= 2 && $isObjOp($sig[$k - 1])) {
                 $cls = $classifySaveChain($sig, $k - 1, $cfgVars, $metaVars);
-                $isMetaOp = $cls['meta'];
-                $isCfgOp = $cls['cfg'];
-            } elseif ($cur['id'] === T_STRING && $cur['tx'] === 'setConfigParams' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(') {
-                $isCfgOp = true;
-            } elseif ($cur['id'] === T_STRING && $cur['tx'] === 'setConfigData' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2 && $isObjOp($sig[$k - 1])) {
-                $isCfgOp = true;
-            } elseif ($cur['id'] === T_STRING && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2) {
+                $isMetaMut = $cls['meta'];
+                $isCfgMut = $cls['cfg'];
+                $isMetaRes = $cls['meta'];
+                $isCfgRes = $cls['cfg'];
+            } elseif ($txLow === 'setconfigparams') {
+                $isCfgMut = true;
+                $isCfgRes = true;
+            } elseif ($txLow === 'setconfigdata' && $k >= 2 && $isObjOp($sig[$k - 1])) {
+                $isCfgMut = true;
+                $isCfgRes = true;
+            } elseif ($k >= 2) {
                 $isThisCall = $isObjOp($sig[$k - 1]) && $sig[$k - 2]['id'] === T_VARIABLE && $sig[$k - 2]['tx'] === '$this';
-                $isStaticCall = $sig[$k - 1]['id'] === T_DOUBLE_COLON && in_array(strtolower($sig[$k - 2]['tx']), ['self', 'static', 'parent'], true);
+                $isStaticCall = $sig[$k - 1]['id'] === T_DOUBLE_COLON && in_array($shortIdentLow($sig[$k - 2]), $staticTargets, true);
                 if ($isThisCall || $isStaticCall) {
-                    $calleeLow = strtolower($cur['tx']);
-                    if (isset($helperMetaMut[$calleeLow])) { $isMetaOp = true; }
-                    if (isset($helperCfgMut[$calleeLow])) { $isCfgOp = true; }
+                    if (isset($helperMetaMut[$txLow])) { $isMetaMut = true; }
+                    if (isset($helperCfgMut[$txLow])) { $isCfgMut = true; }
+                    if (isset($helperMetaRestore[$txLow])) { $isMetaRes = true; }
+                    if (isset($helperCfgRestore[$txLow])) { $isCfgRes = true; }
                 }
             }
-            if ($isMetaOp) {
-                if ($cur['inFinally']) {
+            if ($cur['inFinally']) {
+                if ($isMetaRes) {
                     for ($si = count($cur['stack']) - 1; $si >= 0; $si--) {
                         $sb = $cur['stack'][$si];
                         if ($blocks[$sb]['kind'] === 'deferred') { break; }
                         if ($blocks[$sb]['kind'] === 'finally') { $blocks[$sb]['hasMetaClean'] = true; }
                     }
-                } elseif (!$cur['inDeferredInsideFinally']) {
-                    $nonFinallyMeta[] = ['stack' => $cur['stack']];
                 }
-            }
-            if ($isCfgOp) {
-                if ($cur['inFinally']) {
+                if ($isCfgRes) {
                     for ($si = count($cur['stack']) - 1; $si >= 0; $si--) {
                         $sb = $cur['stack'][$si];
                         if ($blocks[$sb]['kind'] === 'deferred') { break; }
                         if ($blocks[$sb]['kind'] === 'finally') { $blocks[$sb]['hasCfgRestore'] = true; }
                     }
-                } elseif (!$cur['inDeferredInsideFinally']) {
-                    $nonFinallyCfg[] = ['stack' => $cur['stack']];
                 }
+            } elseif (!$cur['inDeferredInsideFinally']) {
+                if ($isMetaMut) { $nonFinallyMeta[] = ['stack' => $cur['stack']]; }
+                if ($isCfgMut) { $nonFinallyCfg[] = ['stack' => $cur['stack']]; }
             }
         }
         if ($nonFinallyMeta !== []) {
@@ -15841,7 +15986,11 @@ $scanWithHelpers = static function (string $src, string $label): array {
             foreach ($nonFinallyMeta as $op) {
                 $prot = false;
                 foreach ($op['stack'] as $sb) {
-                    if ($blocks[$sb]['kind'] === 'try' && $blocks[$sb]['finallyId'] !== null && $blocks[$blocks[$sb]['finallyId']]['hasMetaClean']) { $prot = true; break; }
+                    $bInfo = $blocks[$sb];
+                    $finId = null;
+                    if ($bInfo['kind'] === 'try') { $finId = $bInfo['finallyId']; }
+                    elseif ($bInfo['kind'] === 'catch' && $bInfo['tryId'] !== null) { $finId = $blocks[$bInfo['tryId']]['finallyId']; }
+                    if ($finId !== null && $blocks[$finId]['hasMetaClean']) { $prot = true; break; }
                 }
                 if (!$prot) { $metaViolations[] = $label . '::' . $mn . ':unprotected_meta_write'; break; }
             }
@@ -15851,7 +16000,11 @@ $scanWithHelpers = static function (string $src, string $label): array {
             foreach ($nonFinallyCfg as $op) {
                 $prot = false;
                 foreach ($op['stack'] as $sb) {
-                    if ($blocks[$sb]['kind'] === 'try' && $blocks[$sb]['finallyId'] !== null && $blocks[$blocks[$sb]['finallyId']]['hasCfgRestore']) { $prot = true; break; }
+                    $bInfo = $blocks[$sb];
+                    $finId = null;
+                    if ($bInfo['kind'] === 'try') { $finId = $bInfo['finallyId']; }
+                    elseif ($bInfo['kind'] === 'catch' && $bInfo['tryId'] !== null) { $finId = $blocks[$bInfo['tryId']]['finallyId']; }
+                    if ($finId !== null && $blocks[$finId]['hasCfgRestore']) { $prot = true; break; }
                 }
                 if (!$prot) { $cfgViolations[] = $label . '::' . $mn . ':unprotected_cfg_write'; break; }
             }
@@ -16054,7 +16207,7 @@ echo json_encode([
         # Docs parity: Q32-01 (24 classes incl. Closure, filter.default) + de8b3ff620 (#134-#136 pitfalls sync) + 70 项 T1..T70
         $qaDoc70 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc70 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs70Ok = ($winDoc70 -notmatch '23\s*项核心类') -and ($winDoc70 -match '24\s*项核心类') `
+        $docs70Ok = ($winDoc70 -notmatch '23\s*项核心类') -and ($winDoc70 -match '(?:2[4-9]|[3-9][0-9])\s*项核心类') `
             -and ($winDoc70 -match '\bClosure\b') -and ($winDoc70 -match 'filter\.default') `
             -and ($winDoc70 -match 'de8b3ff620') -and ($winDoc70 -match '806b5b7551') `
             -and ($winDoc70 -match 'REPEATABLE READ') -and ($winDoc70 -match 'loadNoteFields') -and ($winDoc70 -match '-DbPort') `
@@ -16491,6 +16644,437 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T71-AUDIT-3301' -Name 'AUDIT-3301 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T72: AUDIT-3401 Q34-01..Q34-06 (PHP 8.4 disable_classes crashes/opaque handles, parseIniBytes overflow & 0x/0o/0b & non-UTF-8 JSON fallback, 10-case scanner hardening, MariaDB .Pid order/guard + worker ETS .HasExited + Kill($true), pcre.backtrack_limit + strpos PEM + coupled disable_functions fallbacks, BUG-40 GdImage / BUG-43 bccomp / MultiProcess finally DB+config restore, 33 core classes & 72 harness docs parity)
+try {
+    $t72Dir = Join-Path $tmpRoot ('harness-t72-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t72Dir -Force | Out-Null
+    try {
+        $cePath72 = Join-Path $PSScriptRoot 'check-env.php'
+        $runCe72 = {
+            param([string[]]$IniArgs, [string[]]$ScriptArgs = @('--json'), [string]$ScriptPath = $cePath72)
+            $argsList = [System.Collections.Generic.List[string]]::new()
+            $argsList.Add('-d'); $argsList.Add('opcache.enable_cli=0')
+            $argsList.Add('-d'); $argsList.Add('opcache.restrict_api=')
+            $argsList.Add('-d'); $argsList.Add('display_errors=0')
+            $argsList.Add('-d'); $argsList.Add('display_startup_errors=0')
+            $argsList.Add('-d'); $argsList.Add('log_errors=0')
+            foreach ($ia in $IniArgs) {
+                $argsList.Add('-d'); $argsList.Add($ia)
+            }
+            $argsList.Add($ScriptPath)
+            foreach ($sa in $ScriptArgs) { $argsList.Add($sa) }
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            $ec = -1; $allRecs = @()
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $allRecs = @(& $toolchain.PhpBin @argsList 2>&1)
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $stdoutLines = [System.Collections.Generic.List[string]]::new()
+            $stderrLines = [System.Collections.Generic.List[string]]::new()
+            foreach ($rec in $allRecs) {
+                if ($rec -is [System.Management.Automation.ErrorRecord]) {
+                    $stderrLines.Add($rec.ToString())
+                }
+                else {
+                    $stdoutLines.Add([string]$rec)
+                }
+            }
+            $stdoutRaw = (($stdoutLines -join "`n").Trim())
+            $stderrRaw = (($stderrLines -join "`n").Trim())
+            $cleanJson = $stdoutRaw.StartsWith('{') -and $stdoutRaw.EndsWith('}')
+            $obj = $null
+            if ($cleanJson) {
+                try { $obj = $stdoutRaw | ConvertFrom-Json } catch { $obj = $null; $cleanJson = $false }
+            }
+            return [PSCustomObject]@{ ExitCode = $ec; Stdout = $stdoutRaw; Stderr = $stderrRaw; JsonClean = $cleanJson; Obj = $obj }
+        }
+
+        # Q34-01: 9 PHP 8.4 disable_classes (OpenSSLCertificate, OpenSSLAsymmetricKey, PDOException, RuntimeException, GdImage, CurlHandle, Socket, InflateContext, DeflateContext) + --check-live-db PDOException/RuntimeException
+        $q3401Fail = [System.Collections.Generic.List[string]]::new()
+        $dcClasses72 = @('OpenSSLCertificate', 'OpenSSLAsymmetricKey', 'PDOException', 'RuntimeException', 'GdImage', 'CurlHandle', 'Socket', 'InflateContext', 'DeflateContext')
+        foreach ($cls72 in $dcClasses72) {
+            $r = & $runCe72 @("disable_classes=$cls72")
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match ('\b' + [regex]::Escape($cls72) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q3401Fail.Add("dc:$cls72(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length),hit=$hit)")
+            }
+        }
+        foreach ($dbCls72 in @('PDOException', 'RuntimeException')) {
+            $r = & $runCe72 @("disable_classes=$dbCls72") @('--json', '--check-live-db', '--db-port=1', '--db-host=127.0.0.1')
+            $hitDb = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -eq 'Live Database Connection' -and $_.value -match ('\b' + [regex]::Escape($dbCls72) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hitDb) {
+                $q3401Fail.Add("liveDb:$dbCls72(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length),hit=$hitDb)")
+            }
+        }
+        $rPass72 = & $runCe72 @()
+        $cap72 = if ($null -ne $rPass72.Obj) { @($rPass72.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+        if ($rPass72.ExitCode -ne 0 -or -not $rPass72.JsonClean -or $null -eq $cap72 -or $cap72.status -ne 'PASS') {
+            $q3401Fail.Add("default-pass(ec=$($rPass72.ExitCode),clean=$($rPass72.JsonClean))")
+        }
+        else {
+            foreach ($cls72 in $dcClasses72) {
+                if ([string]$cap72.value -notmatch ('\b' + [regex]::Escape($cls72) + '\b')) { $q3401Fail.Add("val:$cls72") }
+                if ([string]$cap72.required -notmatch ('\b' + [regex]::Escape($cls72) + '\b')) { $q3401Fail.Add("req:$cls72") }
+            }
+        }
+        $q3401Ok = ($q3401Fail.Count -eq 0)
+
+        # Q34-02: parseIniBytes overflow (9000000000G -> no TypeError), PHP 8.2+ 0x/0o/0b INI quantities, negative/invalid zlib.output_compression, and non-UTF-8 json_encode substitute/fallback
+        $q3402Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($ovIni in @('zlib.output_compression=9000000000G', 'memory_limit=9000000000G', 'zlib.output_compression=0x1000', 'zlib.output_compression=0o10000', 'zlib.output_compression=0b1000000000000', 'zlib.output_compression=-1', 'zlib.output_compression=0b', 'unserialize_max_depth=0x5')) {
+            $r = & $runCe72 @($ovIni)
+            $key = ($ovIni -split '=', 2)[0]
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and ($_.name -match [regex]::Escape($key) -or $_.value -match [regex]::Escape($key)) }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q3402Fail.Add("fail:$ovIni(ec=$($r.ExitCode),clean=$($r.JsonClean),hit=$hit)")
+            }
+        }
+        $rHexMem = & $runCe72 @('memory_limit=0x40000000')
+        $memChk = if ($null -ne $rHexMem.Obj) { @($rHexMem.Obj.checks | Where-Object { $_.name -eq 'PHP memory_limit' }) | Select-Object -First 1 } else { $null }
+        if ($rHexMem.ExitCode -ne 0 -or -not $rHexMem.JsonClean -or $null -eq $memChk -or $memChk.status -ne 'PASS') {
+            $q3402Fail.Add("pass:memory_limit=0x40000000(ec=$($rHexMem.ExitCode),st=$(if($null -ne $memChk){$memChk.status}else{'null'}))")
+        }
+        $rHexIni = & $runCe72 @('unserialize_max_depth=0x400', 'max_input_vars=0x3e8', 'pcre.recursion_limit=0x2710', 'precision=0xe')
+        $s7jChk = if ($null -ne $rHexIni.Obj) { @($rHexIni.Obj.checks | Where-Object { $_.name -like 'PHP Runtime Safety INI*' }) | Select-Object -First 1 } else { $null }
+        $fpChk = if ($null -ne $rHexIni.Obj) { @($rHexIni.Obj.checks | Where-Object { $_.name -like 'PHP Float Precision*' }) | Select-Object -First 1 } else { $null }
+        if ($rHexIni.ExitCode -ne 0 -or -not $rHexIni.JsonClean -or $null -eq $s7jChk -or $s7jChk.status -ne 'PASS' -or $null -eq $fpChk -or $fpChk.status -ne 'PASS') {
+            $q3402Fail.Add("pass:hex7j(ec=$($rHexIni.ExitCode),st=$(if($null -ne $s7jChk){$s7jChk.status}else{'null'}),fp=$(if($null -ne $fpChk){$fpChk.status}else{'null'}))")
+        }
+        $rHexPrecFail = & $runCe72 @('precision=0x5')
+        $fpFailChk = if ($null -ne $rHexPrecFail.Obj) { @($rHexPrecFail.Obj.checks | Where-Object { $_.name -like 'PHP Float Precision*' -and $_.status -eq 'FAIL' }) | Select-Object -First 1 } else { $null }
+        if ($rHexPrecFail.ExitCode -ne 1 -or -not $rHexPrecFail.JsonClean -or $null -eq $fpFailChk) {
+            $q3402Fail.Add("fail:precision=0x5(ec=$($rHexPrecFail.ExitCode),clean=$($rHexPrecFail.JsonClean))")
+        }
+        $utf8Probe = Join-Path $t72Dir 'probe-utf8.php'
+        [System.IO.File]::WriteAllText($utf8Probe, @'
+<?php
+declare(strict_types=1);
+$php = $argv[1];
+$ce = $argv[2];
+$modes = [
+    'default' => [],
+    'df_json' => ['-d', 'disable_functions=json_encode'],
+    'df_defined' => ['-d', 'disable_functions=defined'],
+    'df_coupled_utf8' => ['-d', 'disable_functions=json_encode,is_bool,is_int,is_float,preg_match,mb_convert_encoding'],
+];
+$allOk = true;
+$details = [];
+foreach ($modes as $mName => $extra) {
+    $cmd = array_merge([$php, '-d', 'opcache.enable_cli=0', '-d', 'display_errors=0', '-d', 'log_errors=0'], $extra, ['-d', "openssl.cafile=D:\\bad\\x\xFF.pem", $ce, '--json']);
+    $proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    if (!is_resource($proc)) { $allOk = false; $details[$mName] = 'proc_open_failed'; continue; }
+    fclose($pipes[0]);
+    $out = (string) stream_get_contents($pipes[1]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $ec = proc_close($proc);
+    $dec = json_decode(trim($out), true);
+    $okMode = ($ec === 1) && is_array($dec) && array_key_exists('ok', $dec) && $dec['ok'] === false;
+    if (!$okMode) { $allOk = false; }
+    $details[$mName] = ['ec' => $ec, 'validJson' => $okMode, 'outLen' => strlen(trim($out))];
+}
+// Also verify evaluatePhpWebTimeoutIni does not parse 0x10 / -0x5 as 0 (unlimited)
+$ceSrc = (string) file_get_contents($ce);
+$toks = token_get_all($ceSrc);
+$extractCe = static function (string $fn) use ($toks): string {
+    $n = count($toks);
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($toks[$i]) || $toks[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_WHITESPACE) { $j++; }
+        if ($j >= $n || !is_array($toks[$j]) || $toks[$j][0] !== T_STRING || $toks[$j][1] !== $fn) { continue; }
+        $buf = ''; $in = false; $d = 0;
+        for ($p = $i; $p < $n; $p++) {
+            $t = $toks[$p]; $tx = is_array($t) ? $t[1] : $t;
+            $buf .= $tx;
+            if (!$in) { if ($t === '{') { $in = true; $d = 1; } continue; }
+            if ($t === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) { $d++; }
+            elseif ($t === '}') { $d--; if ($d === 0) { return $buf; } }
+        }
+    }
+    return '';
+};
+eval("namespace QaT72To;\n" . $extractCe('qaParseIniUnsignedInt') . "\n" . $extractCe('qaParseIniSignedInt') . "\n" . $extractCe('qaBuildInheritedInputTimeoutResult') . "\n" . $extractCe('evaluatePhpWebTimeoutIni') . "\n");
+$tHexLow = \QaT72To\evaluatePhpWebTimeoutIni('0x10', 'PHP max_execution_time', 180, 'php.ini', true, null);
+$tHexNeg = \QaT72To\evaluatePhpWebTimeoutIni('-0x5', 'PHP max_execution_time', 180, 'php.ini', true, null);
+$tHexPass = \QaT72To\evaluatePhpWebTimeoutIni('0xb4', 'PHP max_execution_time', 180, 'php.ini', true, null);
+$tHexInh = \QaT72To\evaluatePhpWebTimeoutIni('-0x1', 'PHP max_input_time', 180, 'php.ini', true, $tHexPass);
+$tHexInhWarn = \QaT72To\evaluatePhpWebTimeoutIni('-0x1', 'PHP max_input_time', 180, 'php.ini', true, $tHexLow);
+$timeoutHexOk = ($tHexLow['status'] === 'WARN')
+    && ($tHexNeg['status'] === 'WARN')
+    && ($tHexPass['status'] === 'PASS')
+    && ($tHexInh['status'] === 'PASS')
+    && ($tHexInhWarn['status'] === 'WARN');
+echo json_encode([
+    'ec' => $allOk ? 1 : 0,
+    'validJson' => $allOk && $timeoutHexOk,
+    'timeoutHexOk' => $timeoutHexOk,
+    'details' => $details,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevN72u = $PSNativeCommandUseErrorActionPreference
+        $uRaw = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $uRaw = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 $utf8Probe $toolchain.PhpBin $cePath72 2>&1) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN72u }
+        $uObj = if ($uRaw.StartsWith('{')) { try { $uRaw | ConvertFrom-Json } catch { $null } } else { $null }
+        if ($null -eq $uObj -or [int]$uObj.ec -ne 1 -or -not [bool]$uObj.validJson) {
+            $q3402Fail.Add("non-utf8-json($uRaw)")
+        }
+        $q3402Ok = ($q3402Fail.Count -eq 0)
+
+        # Q34-03 (10-case scanner matrix) + Q34-06 (BUG-40 GdImage, BUG-43 bccomp, MultiProcess finally DB+config restore)
+        $probe72 = Join-Path $t72Dir 'probe-t72.php'
+        [System.IO.File]::WriteAllText($probe72, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$extractFull = static function (string $src, string $fnName): ?string {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING || $tokens[$j][1] !== $fnName) { continue; }
+        $out = ''; $started = false; $depth = 0;
+        for ($p = $i; $p < $n; $p++) {
+            $t = $tokens[$p]; $id = is_array($t) ? $t[0] : null; $tx = is_array($t) ? $t[1] : $t;
+            $out .= $tx;
+            if (!$started) { if ($t === '{') { $started = true; $depth = 1; } elseif ($t === ';') { return null; } continue; }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
+            elseif ($t === '}') { $depth--; if ($depth === 0) { return $out; } }
+        }
+    }
+    return null;
+};
+
+$hSrc = (string) file_get_contents($repoRoot . '/scripts/qa/test-qa-harness.ps1');
+$scanStart = strpos($hSrc, '$scanWithHelpers = static function');
+$scanEnd = $scanStart !== false ? strpos($hSrc, '// Synthetic negative controls', $scanStart) : false;
+$scanMiss = [];
+$scanOk = false;
+if ($scanStart !== false && $scanEnd !== false) {
+    $scannerFn = eval(substr($hSrc, $scanStart, $scanEnd - $scanStart) . "\nreturn \$scanWithHelpers;");
+    if (is_callable($scannerFn)) {
+        $matrix = [
+            'nested_arrow_in_finally' => ['<?php class S { public function testA(): void { try { $this->setConfigParams(["a"=>1]); } finally { $f = fn() => array_map(fn($x) => $x, [1]) ?: $this->setConfigParams(["a"=>0]); } } }', 'cfg', 1],
+            'arrow_match_in_finally' => ['<?php class S { public function testA(): void { try { $this->setConfigParams(["a"=>1]); } finally { $f = fn() => match(1) { 1 => 2, default => $this->setConfigParams(["a"=>0]) }; } } }', 'cfg', 1],
+            'helper_uninvoked_closure_restore' => ['<?php class S { private function fakeRestore(): void { $unused = static function () { $this->setConfigParams(["a"=>0]); }; } public function testA(): void { try { $this->setConfigParams(["a"=>1]); } finally { $this->fakeRestore(); } } }', 'cfg', 1],
+            'fqn_configwriter' => ['<?php class S { public function testA(): void { $cw = $this->getInjectableFactory()->create(\Espo\Core\Utils\Config\ConfigWriter::class); $cw->save(); } }', 'cfg', 1],
+            'fqn_metadata_chain' => ['<?php class S { public function testA(): void { $this->getInjectableFactory()->create(\Espo\Core\Utils\Metadata::class)->set("a","b",[])->save(); } }', 'meta', 1],
+            'case_save' => ['<?php class S { public function testA(): void { $cw = $this->getInjectableFactory()->create(ConfigWriter::class); $cw->Save(); } }', 'cfg', 1],
+            'case_setConfigParams' => ['<?php class S { public function testA(): void { $this->SetConfigParams(["a"=>1]); } }', 'cfg', 1],
+            'own_class_static_helper' => ['<?php class S { private static function mutCfg(): void { $this->setConfigParams(["a"=>1]); } public function testA(): void { S::mutCfg(); } }', 'cfg', 1],
+            'catch_mutation_with_finally_restore' => ['<?php class S { public function testA(): void { try { $this->noop(); } catch (\Exception $e) { $this->setConfigParams(["a"=>1]); } finally { $this->setConfigParams(["a"=>0]); } } }', 'cfg', 0],
+            'false_pos_save_arg_cw' => ['<?php class S { public function testA(): void { $entity->log(ConfigWriter::class)->save(); } }', 'cfg', 0],
+            'ctor_group_cw_save' => ['<?php class S { public function testA(): void { (new ConfigWriter($a))->save(); } }', 'cfg', 1],
+            'ctor_group_fqn_cw_save' => ['<?php class S { public function testA(): void { (new \Espo\Core\Utils\Config\ConfigWriter($a))->set("a",1)->save(); } }', 'cfg', 1],
+            'ctor_php84_cw_save' => ['<?php class S { public function testA(): void { new ConfigWriter($a)->save(); } }', 'cfg', 1],
+            'ctor_php84_fqn_meta_save' => ['<?php class S { public function testA(): void { new \Espo\Core\Utils\Metadata($a)->save(); } }', 'meta', 1],
+            'false_pos_log_new_cw' => ['<?php class S { public function testA(): void { $entity->log(new ConfigWriter($a))->save(); } }', 'cfg', 0],
+        ];
+        foreach ($matrix as $name => [$code, $kind, $exp]) {
+            $res = $scannerFn($code, $name);
+            $got = $kind === 'cfg' ? count($res['cfgViolations']) : count($res['metaViolations']);
+            if ($got !== $exp) {
+                $scanMiss[] = "{$name}(got={$got},exp={$exp})";
+            }
+        }
+        $scanOk = ($scanMiss === []);
+    }
+}
+
+$vlbSrc = (string) file_get_contents($repoRoot . '/scripts/qa/repros/verify-live-bugs.php');
+$b40Fn = $extractFull($vlbSrc, 'runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest') ?? '';
+$b40GdImg = str_contains($b40Fn, "reproIsClassDisabled('GdImage')");
+$b43Fn = $extractFull($vlbSrc, 'runBug43CurrencyConvertScientificNegativeAndMassContinue') ?? '';
+$b43Bc5 = str_contains($b43Fn, "function_exists('bcadd')")
+    && str_contains($b43Fn, "function_exists('bcsub')")
+    && str_contains($b43Fn, "function_exists('bcmul')")
+    && str_contains($b43Fn, "function_exists('bcdiv')")
+    && str_contains($b43Fn, "function_exists('bccomp')");
+
+$mpSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/MultiProcessConcurrentWriteRegressionTest.php');
+$resFn = $extractFull($mpSrc, 'restoreCurrencyConfig') ?? '';
+$mpFinOk = false;
+if ($resFn !== '') {
+    $posDb = strpos($resFn, 'currency_record_rate');
+    $posFin = $posDb !== false ? strpos($resFn, 'finally', $posDb) : false;
+    $posCw = $posFin !== false ? strpos($resFn, 'ConfigWriter::class', $posFin) : false;
+    $posClr = $posFin !== false ? strpos($resFn, 'clearCache()', $posFin) : false;
+    $posReb = $posFin !== false ? strpos($resFn, 'rebuildMetadata()', $posFin) : false;
+    $mpFinOk = ($posDb !== false && $posFin !== false && $posCw !== false && $posClr !== false && $posReb !== false);
+}
+
+echo json_encode([
+    'scanOk' => $scanOk,
+    'scanMiss' => $scanMiss,
+    'b40GdImg' => $b40GdImg,
+    'b43Bc5' => $b43Bc5,
+    'mpFinOk' => $mpFinOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevN72p = $PSNativeCommandUseErrorActionPreference
+        $pRaw72 = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $pRaw72 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 $probe72 $repoRoot 2>&1) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN72p }
+        $pObj72 = if ($pRaw72.StartsWith('{')) { try { $pRaw72 | ConvertFrom-Json } catch { $null } } else { $null }
+        $q3403Ok = ($null -ne $pObj72) -and [bool]$pObj72.scanOk
+        $q3406Ok = ($null -ne $pObj72) -and [bool]$pObj72.b40GdImg -and [bool]$pObj72.b43Bc5 -and [bool]$pObj72.mpFinOk
+
+        # Q34-04: Unguarded $mariaDbHandle.Pid, run-live-repros Stop-QaMariaDb ordering, worker ETS .HasExited in catch/finally, Stop-QaMariaDb null-proc fallback & Kill($true)
+        $q3404Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($rName72 in @('http-smoke.ps1', 'run-regression.ps1', 'verify-repro.ps1', 'run-live-repros.ps1', 'verify-change.ps1')) {
+            $rPath72 = Join-Path $PSScriptRoot $rName72
+            $tk = $null; $er = $null
+            $rAst = [System.Management.Automation.Language.Parser]::ParseFile($rPath72, [ref]$tk, [ref]$er)
+            $rText = Get-Content -LiteralPath $rPath72 -Raw -Encoding UTF8
+            $pidReads = @($rAst.FindAll({
+                param($n)
+                $n -is [System.Management.Automation.Language.MemberExpressionAst] -and
+                $n.Expression -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                $n.Expression.VariablePath.UserPath -eq 'mariaDbHandle' -and
+                $n.Member.Extent.Text -eq 'Pid'
+            }, $true))
+            foreach ($pr in $pidReads) {
+                $inFin = $false
+                $pNode = $pr.Parent
+                while ($null -ne $pNode) {
+                    if ($pNode -is [System.Management.Automation.Language.TryStatementAst] -and $null -ne $pNode.Finally -and
+                        $pr.Extent.StartOffset -ge $pNode.Finally.Extent.StartOffset -and $pr.Extent.EndOffset -le $pNode.Finally.Extent.EndOffset) {
+                        $inFin = $true; break
+                    }
+                    $pNode = $pNode.Parent
+                }
+                if ($inFin) {
+                    $winStart = [Math]::Max(0, $pr.Extent.StartOffset - 180)
+                    $ctx = $rText.Substring($winStart, $pr.Extent.StartOffset - $winStart)
+                    if ($ctx -notmatch "PSObject\.Properties\['Pid'\]") {
+                        $q3404Fail.Add("unguarded-pid:${rName72}:L$($pr.Extent.StartLineNumber)")
+                    }
+                }
+            }
+            if ($rName72 -eq 'run-live-repros.ps1') {
+                $stopDbNode = @($rAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Stop-QaMariaDb' }, $true)) | Select-Object -Last 1
+                $finPidNodes = @($pidReads | Where-Object { $null -ne $stopDbNode -and $_.Extent.StartOffset -lt $stopDbNode.Extent.StartOffset -and $_.Extent.StartLineNumber -ge ($stopDbNode.Extent.StartLineNumber - 10) })
+                if ($finPidNodes.Count -gt 0) {
+                    $q3404Fail.Add("rlr-pid-before-stop:L$($finPidNodes[0].Extent.StartLineNumber)")
+                }
+            }
+            if ($rName72 -in @('http-smoke.ps1', 'run-regression.ps1', 'verify-change.ps1')) {
+                $rawHasEx = @($rAst.FindAll({
+                    param($n)
+                    $n -is [System.Management.Automation.Language.MemberExpressionAst] -and
+                    $n.Member.Extent.Text -eq 'HasExited'
+                }, $true))
+                if ($rawHasEx.Count -gt 0) {
+                    $q3404Fail.Add("raw-HasExited:${rName72}:L$($rawHasEx[0].Extent.StartLineNumber)")
+                }
+            }
+        }
+        $commonPath72 = Join-Path $PSScriptRoot 'common.ps1'
+        $stopMariaFn72 = Get-AstFunctionDefinition -ScriptPath $commonPath72 -FunctionName 'Stop-QaMariaDb'
+        $stopPhpFn72 = Get-AstFunctionDefinition -ScriptPath $commonPath72 -FunctionName 'Stop-QaPhpServer'
+        if ($stopMariaFn72.Extent.Text -match '\bStop-Process\b') { $q3404Fail.Add('stop-mariadb-uses-Stop-Process') }
+        if ($stopPhpFn72.Extent.Text -match '\bStop-Process\b') { $q3404Fail.Add('stop-phpsrv-uses-Stop-Process') }
+        if ($stopMariaFn72.Extent.Text -notmatch 'elseif\s*\([^)]*Pid') { $q3404Fail.Add('stop-mariadb-missing-null-proc-fallback') }
+        $vcTxt72 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-change.ps1') -Raw -Encoding UTF8
+        if ($vcTxt72 -notmatch 'StdoutTask\.Wait\(' -or $vcTxt72 -notmatch 'Stop-QaPhpServer') {
+            $q3404Fail.Add('vc-worker-cleanup-incomplete')
+        }
+        # Live null-proc Stop-QaMariaDb probe (must NOT kill non-MariaDB decoy php.exe, 0 stdout)
+        $decoy72 = $null; $decoyPid72 = $null
+        try {
+            $decoy72 = Start-Process -FilePath $toolchain.PhpBin -ArgumentList @('-r', 'usleep(10000000);') -PassThru -WindowStyle Hidden
+            $decoyPid72 = $decoy72.Id
+            Start-Sleep -Milliseconds 100
+            $nullProcHandle = [PSCustomObject]@{ Managed = $true; Process = $null; Pid = $decoyPid72; Host = '127.0.0.1'; Port = 3307; DbUser = 'root'; DbPassword = ''; Toolchain = $null }
+            $smOut = @(Stop-QaMariaDb -Handle $nullProcHandle)
+            $chkP = Get-Process -Id $decoyPid72 -ErrorAction SilentlyContinue
+            $alive72 = $null -ne $chkP
+            if ($null -ne $chkP) { try { $chkP.Dispose() } catch {} }
+            if (-not $alive72 -or $smOut.Count -ne 0) {
+                $q3404Fail.Add("null-proc-mariadb-probe(alive=$alive72,out=$($smOut.Count))")
+            }
+        }
+        finally {
+            if ($null -ne $decoyPid72) {
+                $null = Stop-QaPhpServer -Process $decoy72 -CachedPid $decoyPid72
+            }
+            elseif ($null -ne $decoy72) {
+                try { $decoy72.Dispose() } catch {}
+            }
+        }
+        $q3404Ok = ($q3404Fail.Count -eq 0)
+
+        # Q34-05: pcre.backtrack_limit gate (without misdiagnosing TLS CA Bundle) + coupled fallback-path disable_functions
+        $q3405Fail = [System.Collections.Generic.List[string]]::new()
+        $rBt500 = & $runCe72 @('pcre.backtrack_limit=500')
+        $caChk500 = if ($null -ne $rBt500.Obj) { @($rBt500.Obj.checks | Where-Object { $_.name -like 'PHP TLS CA Bundle*' }) | Select-Object -First 1 } else { $null }
+        $s7j500 = if ($null -ne $rBt500.Obj) { @($rBt500.Obj.checks | Where-Object { $_.name -like 'PHP Runtime Safety INI*' -and $_.status -eq 'FAIL' -and $_.value -match 'pcre\.backtrack_limit' }) | Select-Object -First 1 } else { $null }
+        if ($rBt500.ExitCode -ne 1 -or -not $rBt500.JsonClean -or $null -eq $caChk500 -or $caChk500.status -ne 'PASS' -or $null -eq $s7j500) {
+            $q3405Fail.Add("bt500(ec=$($rBt500.ExitCode),ca=$(if($null -ne $caChk500){$caChk500.status}else{'null'}),s7j=$($null -ne $s7j500))")
+        }
+        $rBt1000 = & $runCe72 @('pcre.backtrack_limit=1000')
+        if ($rBt1000.ExitCode -ne 1 -or -not $rBt1000.JsonClean -or $null -eq $rBt1000.Obj -or [bool]$rBt1000.Obj.ok) {
+            $q3405Fail.Add("bt1000(ec=$($rBt1000.ExitCode),clean=$($rBt1000.JsonClean))")
+        }
+        foreach ($pair72 in @(
+            @{ Df = 'json_encode,is_bool'; Args = @('--json'); Path = $cePath72 },
+            @{ Df = 'json_encode,is_int'; Args = @('--json'); Path = $cePath72 },
+            @{ Df = 'json_encode,is_float'; Args = @('--json'); Path = $cePath72 },
+            @{ Df = 'preg_match,strspn'; Args = @('--json'); Path = $cePath72 },
+            @{ Df = 'preg_match,str_ends_with'; Args = @('--json'); Path = $cePath72 },
+            @{ Df = 'getopt,strpos'; Args = @('--json', '--db-host=127.0.0.1'); Path = $cePath72 },
+            @{ Df = 'realpath,array_pop'; Args = @('--json'); Path = (Join-Path $repoRoot 'scripts\qa\..\qa\check-env.php') }
+        )) {
+            $r = & $runCe72 @("disable_functions=$($pair72.Df)") $pair72.Args $pair72.Path
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok) {
+                $q3405Fail.Add("coupled:$($pair72.Df)(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length))")
+            }
+        }
+        $q3405Ok = ($q3405Fail.Count -eq 0)
+
+        # Docs parity: 33 core classes, pcre.backtrack_limit, 72 项 T1..T72
+        $qaDoc72 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc72 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs72Ok = ($qaDoc72 -match '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc72 -notmatch '71\s*项\s*`?T1\.\.T71`?') `
+            -and ($qaDoc72 -match '33\s*项') -and ($qaDoc72 -notmatch '24\s*项') `
+            -and ($qaDoc72 -match 'OpenSSLCertificate') -and ($qaDoc72 -match 'GdImage') -and ($qaDoc72 -match 'CurlHandle') `
+            -and ($qaDoc72 -match 'PDOException') -and ($qaDoc72 -match 'pcre\.backtrack_limit') `
+            -and ($winDoc72 -match '33\s*项核心类') -and ($winDoc72 -notmatch '24\s*项核心类') `
+            -and ($winDoc72 -match 'OpenSSLCertificate') -and ($winDoc72 -match 'GdImage') -and ($winDoc72 -match 'pcre\.backtrack_limit') `
+            -and ($winDoc72 -match '437fde4779') -and ($winDoc72 -match '19fefdabb9') -and ($winDoc72 -match 'mklink /J')
+
+        $ok72 = $q3401Ok -and $q3402Ok -and $q3403Ok -and $q3404Ok -and $q3405Ok -and $q3406Ok -and $docs72Ok
+        Add-HarnessTestResult `
+            -Id 'T72-AUDIT-3401' `
+            -Name 'AUDIT-3401 Q34-01..Q34-06 (9 PHP 8.4 disable_classes & live-db guards, parseIniBytes overflow/0x-0o-0b & non-UTF-8 JSON, 10-case scanner hardening, MariaDB .Pid/worker .HasExited/Kill($true), pcre.backtrack_limit & coupled fallbacks, BUG-40/43 & MultiProcess finally restore, docs72 parity)' `
+            -Passed $ok72 `
+            -Detail "q3401=$q3401Ok([$($q3401Fail -join ';')]), q3402=$q3402Ok([$($q3402Fail -join ';')]), q3403=$q3403Ok([$(if($null -ne $pObj72){$pObj72.scanMiss -join ';'})]), q3404=$q3404Ok([$($q3404Fail -join ';')]), q3405=$q3405Ok([$($q3405Fail -join ';')]), q3406=$q3406Ok(b40=$($null -ne $pObj72 -and $pObj72.b40GdImg),b43=$($null -ne $pObj72 -and $pObj72.b43Bc5),mpFin=$($null -ne $pObj72 -and $pObj72.mpFinOk)), docs72=$docs72Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t72Dir) { Remove-QaDirectorySafe -Path $t72Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T72-AUDIT-3401' -Name 'AUDIT-3401 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

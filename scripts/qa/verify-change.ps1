@@ -2812,6 +2812,7 @@ function Invoke-VcIntegrationParallel {
                 JunitPath  = $wJunit
                 StdoutLog  = $wStdout
                 StderrLog  = $wStderr
+                Pid        = $proc.Id
                 Process    = $proc
                 Stopwatch  = $wSw
                 StdoutTask = $stdoutTask
@@ -2822,7 +2823,7 @@ function Invoke-VcIntegrationParallel {
 
         while (@($workers | Where-Object { -not $_.Done }).Count -gt 0) {
             foreach ($w in $workers) {
-                if (-not $w.Done -and $w.Process.HasExited) {
+                if (-not $w.Done -and $w.Process.get_HasExited()) {
                     $w.Stopwatch.Stop()
                     $w.Done = $true
                     Write-VcLog "Worker [$($w.Name)] finished (exit=$($w.Process.ExitCode), elapsed=$([Math]::Round($w.Stopwatch.Elapsed.TotalSeconds, 2))s)." 'DarkGray'
@@ -2903,13 +2904,13 @@ function Invoke-VcIntegrationParallel {
     finally {
         foreach ($w in $workers) {
             try {
-                if (-not $w.Process.HasExited) {
-                    $w.Process.Kill($true)
-                    $w.Process.WaitForExit(3000) | Out-Null
-                }
+                $wProc = if ($null -ne $w.PSObject.Properties['Process']) { $w.Process } else { $null }
+                $wPid = if ($null -ne $w.PSObject.Properties['Pid']) { $w.Pid } else { $null }
+                $null = Stop-QaPhpServer -Process $wProc -CachedPid $wPid -WaitTimeoutMs 3000
             }
             catch { }
-            try { $w.Process.Dispose() } catch { }
+            try { if ($null -ne $w.PSObject.Properties['StdoutTask'] -and $null -ne $w.StdoutTask) { $null = $w.StdoutTask.Wait(2000) } } catch { }
+            try { if ($null -ne $w.PSObject.Properties['StderrTask'] -and $null -ne $w.StderrTask) { $null = $w.StderrTask.Wait(2000) } } catch { }
             if (Test-Path -LiteralPath $w.InstallAbs) {
                 try { Remove-QaDirectorySafe -Path $w.InstallAbs } catch { }
             }
@@ -4538,7 +4539,8 @@ finally {
     if ($null -ne $mariaDbHandle) {
         try {
             Stop-QaMariaDb -Handle $mariaDbHandle
-            Write-VcLog "Stopped isolated QA MariaDB (PID=$($mariaDbHandle.Pid))." 'DarkGray'
+            $stoppedMariaPid = if ($null -ne $mariaDbHandle.PSObject.Properties['Pid']) { $mariaDbHandle.Pid } else { $null }
+            Write-VcLog "Stopped isolated QA MariaDB (PID=$stoppedMariaPid)." 'DarkGray'
         }
         catch {
             Write-VcLog "[WARN] Failed stopping isolated QA MariaDB: $($_.Exception.Message)" 'Yellow'

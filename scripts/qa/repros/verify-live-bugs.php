@@ -13641,15 +13641,17 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
     $sourceFile = BUG_SOURCE_FILES[BUG_40_ID];
     $password = 'Bug40Pass123!';
 
+    $gdImageDisabled = reproIsClassDisabled('GdImage') || (extension_loaded('gd') && !class_exists('GdImage', false));
     /** @phpstan-ignore function.alreadyNarrowedType */
-    if (!extension_loaded('gd') || !function_exists('imagettftext') || !function_exists('imagepng') || !function_exists('imagecreatetruecolor') || !function_exists('imagetypes') || (imagetypes() & IMG_PNG) === 0) {
+    if (!extension_loaded('gd') || $gdImageDisabled || !function_exists('imagettftext') || !function_exists('imagepng') || !function_exists('imagecreatetruecolor') || !function_exists('imagetypes') || (imagetypes() & IMG_PNG) === 0) {
         return [
             'bugId' => BUG_40_ID,
             'status' => 'ERROR',
-            'expected' => 'PHP GD extension with FreeType (imagettftext) and PNG (imagepng/imagecreatetruecolor/IMG_PNG) must be loaded to execute EntryPoints\\Avatar repro.',
+            'expected' => 'PHP GD extension with GdImage (not in disable_classes), FreeType (imagettftext), and PNG (imagepng/imagecreatetruecolor/IMG_PNG) must be loaded to execute EntryPoints\\Avatar repro.',
             'actual' => sprintf(
-                'Missing GD FreeType/PNG capability: ext-gd=%s, imagettftext=%s, imagepng=%s, imagecreatetruecolor=%s, imgPngBit=%s.',
+                'Missing GD FreeType/PNG capability: ext-gd=%s, gdImageDisabled=%s, imagettftext=%s, imagepng=%s, imagecreatetruecolor=%s, imgPngBit=%s.',
                 extension_loaded('gd') ? 'YES' : 'NO',
+                $gdImageDisabled ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 function_exists('imagettftext') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
@@ -13661,6 +13663,7 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
             ),
             'evidence' => [
                 'extGdLoaded' => extension_loaded('gd'),
+                'gdImageDisabled' => $gdImageDisabled,
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 'imageTtfTextExists' => function_exists('imagettftext'),
                 /** @phpstan-ignore function.alreadyNarrowedType */
@@ -15309,14 +15312,14 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
     $sourceFile = BUG_SOURCE_FILES[BUG_43_ID];
 
     /** @phpstan-ignore function.alreadyNarrowedType */
-    if (!extension_loaded('bcmath') || !function_exists('bcadd') || !function_exists('bcsub') || !function_exists('bcdiv') || !function_exists('bcmul')) {
+    if (!extension_loaded('bcmath') || !function_exists('bcadd') || !function_exists('bcsub') || !function_exists('bcdiv') || !function_exists('bcmul') || !function_exists('bccomp')) {
         return [
             'bugId' => BUG_43_ID,
             'status' => 'ERROR',
-            'expected' => 'PHP ext-bcmath (bcadd/bcsub/bcdiv/bcmul) must be enabled to run BUG-43 currency radar; '
+            'expected' => 'PHP ext-bcmath (bcadd/bcsub/bcdiv/bcmul/bccomp) must be enabled to run BUG-43 currency radar; '
                 . 'without bcmath, CalculatorUtil silently falls back to float arithmetic and masks precision bugs.',
             'actual' => sprintf(
-                'Missing BCMath capability: ext-bcmath=%s, bcadd=%s, bcsub=%s, bcdiv=%s, bcmul=%s.',
+                'Missing BCMath capability: ext-bcmath=%s, bcadd=%s, bcsub=%s, bcdiv=%s, bcmul=%s, bccomp=%s.',
                 extension_loaded('bcmath') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 function_exists('bcadd') ? 'YES' : 'NO',
@@ -15326,6 +15329,8 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
                 function_exists('bcdiv') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 function_exists('bcmul') ? 'YES' : 'NO',
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                function_exists('bccomp') ? 'YES' : 'NO',
             ),
             'evidence' => [
                 'extBcmathLoaded' => extension_loaded('bcmath'),
@@ -15337,6 +15342,8 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
                 'bcdivExists' => function_exists('bcdiv'),
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 'bcmulExists' => function_exists('bcmul'),
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                'bccompExists' => function_exists('bccomp'),
             ],
             'sourceFile' => $sourceFile,
         ];

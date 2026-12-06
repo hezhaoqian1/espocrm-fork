@@ -977,7 +977,7 @@ try {
         $lastReadyError = 'server socket not yet listening'
 
         while ([DateTime]::UtcNow -lt $readyDeadline) {
-            if ($phpServerProc.HasExited) {
+            if ($phpServerProc.get_HasExited()) {
                 $phpServerProc.WaitForExit()
                 $errTail = Get-QaLogTailSafe -Path $srvStderr -TailLines 30
                 throw "PHP built-in server exited prematurely (exit $($phpServerProc.ExitCode)): $errTail"

@@ -672,7 +672,7 @@ try {
 
             $httpDeadline = [DateTime]::UtcNow.AddSeconds(10)
             while ([DateTime]::UtcNow -lt $httpDeadline) {
-                if ($phpServerProc.HasExited) {
+                if ($phpServerProc.get_HasExited()) {
                     $errDetail = if (Test-Path -LiteralPath $srvStderr) { Get-Content -LiteralPath $srvStderr -Raw } else { '' }
                     throw "PHP smoke server exited early (code $($phpServerProc.ExitCode)): $errDetail"
                 }
@@ -995,16 +995,17 @@ try {
                         $proc = [System.Diagnostics.Process]::new()
                         $proc.StartInfo = $psi
 
+                        $startedWorkerPid = $null
                         try {
                             $null = $proc.Start()
+                            try { $startedWorkerPid = [int]$proc.Id } catch { $startedWorkerPid = $null }
                             $stdoutTask = $proc.StandardOutput.BaseStream.CopyToAsync($stdoutFs)
                             $stderrTask = $proc.StandardError.BaseStream.CopyToAsync($stderrFs)
                         }
                         catch {
-                            try { if (-not $proc.HasExited) { $proc.Kill($true); $proc.WaitForExit(3000) | Out-Null } } catch {}
+                            try { $null = Stop-QaPhpServer -Process $proc -CachedPid $startedWorkerPid -WaitTimeoutMs 3000 } catch {}
                             try { $stdoutFs.Dispose() } catch {}
                             try { $stderrFs.Dispose() } catch {}
-                            try { $proc.Dispose() } catch {}
                             throw
                         }
 
@@ -1029,7 +1030,7 @@ try {
                     $lastHeartbeat = [DateTime]::UtcNow
                     while (@($workerStates | Where-Object { -not $_.Finished }).Count -gt 0) {
                         foreach ($ws in $workerStates) {
-                            if (-not $ws.Finished -and $ws.Process.HasExited) {
+                            if (-not $ws.Finished -and $ws.Process.get_HasExited()) {
                                 $ws.Stopwatch.Stop()
                                 $ws.Process.WaitForExit()
                                 $ws.ExitCode = $ws.Process.ExitCode
@@ -1373,10 +1374,10 @@ finally {
     # Always terminate any lingering parallel PHPUnit worker process trees first so file handles are released
     foreach ($wp in @($activeWorkerProcs)) {
         try {
-            if ($null -ne $wp.Process -and -not $wp.Process.HasExited) {
-                $wp.Process.Kill($true)
-                $wp.Process.WaitForExit(3000) | Out-Null
-                Write-QaLog "Terminated lingering worker process [$($wp.Label)] (PID=$($wp.Pid))." 'Yellow'
+            $wpProc = if ($null -ne $wp.PSObject.Properties['Process']) { $wp.Process } else { $null }
+            $wpPid = if ($null -ne $wp.PSObject.Properties['Pid']) { $wp.Pid } else { $null }
+            if (Stop-QaPhpServer -Process $wpProc -CachedPid $wpPid -WaitTimeoutMs 3000) {
+                Write-QaLog "Terminated lingering worker process [$($wp.Label)] (PID=$wpPid)." 'Yellow'
             }
         }
         catch {
