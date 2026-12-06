@@ -2606,4 +2606,139 @@ class MergerTest extends TestCase
         $ownAttrsNonDb = (new \ReflectionMethod(Merger::class, 'getOwnStorableAttributeList'))->invoke($mInst, 'CustomDoc');
         $this->assertSame(['id', 'name'], $ownAttrsNonDb, 'QA 06:06: Non-db source attribute must be excluded from own-table FOR UPDATE select.');
     }
+
+    public function testRound33NestedTxSelfRefNonIdLocalKeyDivergenceFailsFastWithConflict(): void
+    {
+        $nodeTarget = $this->createEntity('Node', 't1', ['code' => 'CODE_T'], ['code' => ['type' => AttributeType::VARCHAR]]);
+        $nodeStale = $this->createEntity('Node', 's1', ['code' => 'CODE_STALE'], ['code' => ['type' => AttributeType::VARCHAR]]);
+        $nodeLive = $this->createEntity('Node', 's1', ['code' => 'CODE_LIVE'], ['code' => ['type' => AttributeType::VARCHAR]]);
+
+        $nestedTxAttempts = 0;
+        $tmNested = $this->createMock(TransactionManager::class);
+        $tmNested->method('isStarted')->willReturn(true);
+        $tmNested->method('run')->willReturnCallback(static function (Closure $fn) use (&$nestedTxAttempts): mixed {
+            $nestedTxAttempts++;
+
+            return $fn();
+        });
+
+        $repoNested = $this->createMock(RDBRepository::class);
+        $repoNested->method('where')->willReturnCallback(
+            function (array $where) use ($nodeTarget, $nodeStale, $nodeLive): RDBSelectBuilder {
+                $isForUpdate = false;
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('select')->willReturn($sb);
+                $sb->method('order')->willReturn($sb);
+                $sb->method('forUpdate')->willReturnCallback(static function () use ($sb, &$isForUpdate): RDBSelectBuilder {
+                    $isForUpdate = true;
+
+                    return $sb;
+                });
+                $sb->method('find')->willReturnCallback(
+                    static function () use ($where, $nodeTarget, $nodeStale, $nodeLive, &$isForUpdate): EntityCollection {
+                        if (!$isForUpdate) {
+                            return new EntityCollection([$nodeStale], 'Node');
+                        }
+                        if (isset($where['parentCode'])) {
+                            return new EntityCollection([], 'Node');
+                        }
+
+                        return new EntityCollection([$nodeLive, $nodeTarget], 'Node');
+                    }
+                );
+
+                return $sb;
+            }
+        );
+
+        $relChild = $this->createMock(RelationDefs::class);
+        $relChild->method('getName')->willReturn('children');
+        $relChild->method('getType')->willReturn(RelationType::HAS_MANY);
+        $relChild->method('hasForeignEntityType')->willReturn(true);
+        $relChild->method('tryGetForeignEntityType')->willReturn('Node');
+        $relChild->method('getForeignEntityType')->willReturn('Node');
+        $relChild->method('hasForeignRelationName')->willReturn(false);
+        $relChild->method('tryGetForeignRelationName')->willReturn(null);
+        $relChild->method('hasForeignKey')->willReturn(true);
+        $relChild->method('getForeignKey')->willReturn('parentCode');
+        $relChild->method('hasKey')->willReturn(true);
+        $relChild->method('getKey')->willReturn('code');
+        $relChild->method('getParam')->willReturn(null);
+
+        $nodeDefs = $this->createMock(EntityDefs::class);
+        $nodeDefs->method('getRelationList')->willReturn([$relChild]);
+        $nodeDefs->method('tryGetRelation')->willReturnCallback(static fn (string $n): ?RelationDefs => $n === 'children' ? $relChild : null);
+        $nodeDefs->method('getFieldList')->willReturn([]);
+        $nodeDefs->method('hasField')->willReturn(false);
+        $nodeDefs->method('tryGetField')->willReturn(null);
+        $nodeDefs->method('getAttributeNameList')->willReturn(['id', 'code']);
+        $nodeDefs->method('tryGetAttribute')->willReturn(null);
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->willReturn($nodeDefs);
+        $defs->method('tryGetEntity')->willReturn($nodeDefs);
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteSb = $this->createMock(RDBSelectBuilder::class);
+        $noteSb->method('where')->willReturn($noteSb);
+        $noteSb->method('find')->willReturn(new EntityCollection([], Note::ENTITY_TYPE));
+        $noteRepo->method('where')->willReturn($noteSb);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tmNested);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturnCallback(
+            static fn (string $t): RDBRepository => $t === Note::ENTITY_TYPE ? $noteRepo : $repoNested
+        );
+        $em->method('getRDBRepository')->willReturnCallback(
+            static fn (string $t): RDBRepository => $t === Note::ENTITY_TYPE ? $noteRepo : $repoNested
+        );
+        $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($this->createMock(QueryExecutor::class));
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('check')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
+
+        $updateCalls = 0;
+        $deleteCalls = 0;
+        $svc = $this->createMock(RecordService::class);
+        $svc->method('checkAssignment')->willReturn(true);
+        $svc->method('update')->willReturnCallback(function () use (&$updateCalls): \Espo\Core\Record\UpdateResult {
+            $updateCalls++;
+
+            return $this->createMock(\Espo\Core\Record\UpdateResult::class);
+        });
+        $svc->method('delete')->willReturnCallback(function () use (&$deleteCalls): \Espo\Core\Record\DeleteResult {
+            $deleteCalls++;
+
+            return $this->createMock(\Espo\Core\Record\DeleteResult::class);
+        });
+        $sc = $this->createMock(ServiceContainer::class);
+        $sc->method('get')->willReturn($svc);
+
+        $meta = $this->createMock(Metadata::class);
+        $meta->method('get')->willReturn(null);
+
+        $merger = new Merger($acl, $meta, $em, $sc);
+        $threwConflict = false;
+
+        try {
+            $merger->process(new Params('Node', 't1'), ['s1'], (object) []);
+        } catch (Conflict) {
+            $threwConflict = true;
+        }
+
+        $this->assertTrue(
+            $threwConflict,
+            'Round-33 M2: Nested-tx self-ref non-id localKey divergence must fail fast with 409 Conflict instead of retrying while holding Attempt-0 locks.'
+        );
+        $this->assertSame(1, $nestedTxAttempts, 'Round-33 M2: Must NOT start a second savepoint retry inside an already-active outer transaction.');
+        $this->assertSame(0, $updateCalls);
+        $this->assertSame(0, $deleteCalls);
+    }
 }

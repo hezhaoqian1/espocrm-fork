@@ -155,7 +155,11 @@ class RDBRepository implements Repository
             $options[SaveContext::NAME] = new SaveContext();
         }
 
-        if ($this->transactionalSave || $this->collectStagedBelongsToHasOneTargets($entity) !== []) {
+        if (
+            $this->transactionalSave ||
+            $this->collectStagedBelongsToHasOneTargets($entity) !== [] ||
+            $this->collectStagedHasOneTargets($entity) !== []
+        ) {
             $this->entityManager->getTransactionManager()->run(function () use ($entity, $options) {
                 $this->saveInternal($entity, $options);
             });
@@ -209,16 +213,23 @@ class RDBRepository implements Repository
 
             $isExistingRow = !$entity->isNew() || $isSaved;
             $belongsToHasOneTargets = $this->collectStagedBelongsToHasOneTargets($entity);
+            $hasOneTargets = $this->collectStagedHasOneTargets($entity);
 
             $writeAndRelate = function (bool $setDbWriteFlagInside) use (
                 $entity,
                 $isExistingRow,
                 $belongsToHasOneTargets,
+                $hasOneTargets,
                 $transactionManager,
                 &$dbWriteCompleted
             ): void {
-                if ($belongsToHasOneTargets !== [] && $transactionManager->isStarted()) {
-                    $this->preLockBelongsToHasOneTargets($entity, $belongsToHasOneTargets, $isExistingRow);
+                if (($belongsToHasOneTargets !== [] || $hasOneTargets !== []) && $transactionManager->isStarted()) {
+                    $this->preLockOneToOneParentAndSelfTargets(
+                        $entity,
+                        $belongsToHasOneTargets,
+                        $hasOneTargets,
+                        $isExistingRow,
+                    );
                 }
 
                 /** @var array<string, mixed> $deferredFkValues */
@@ -253,6 +264,10 @@ class RDBRepository implements Repository
                         $entity->clear($idAttr);
                     }
 
+                    if ($stagedRelations instanceof RDBRelations && $savedRelationsSetData !== null) {
+                        $stagedRelations->restoreSetData($savedRelationsSetData);
+                    }
+
                     $writtenFkAttributes = $this->collectWrittenStagedBelongsToFkAttributes($entity, false);
 
                     try {
@@ -283,6 +298,10 @@ class RDBRepository implements Repository
                         }
                     }
 
+                    if ($stagedRelations instanceof RDBRelations && $savedRelationsSetData !== null) {
+                        $stagedRelations->restoreSetData($savedRelationsSetData);
+                    }
+
                     $writtenFkAttributes = $this->collectWrittenStagedBelongsToFkAttributes($entity, true);
 
                     try {
@@ -306,10 +325,14 @@ class RDBRepository implements Repository
                     $entity->setAsSaved();
                 }
 
+                if ($hasOneTargets !== [] && $transactionManager->isStarted()) {
+                    $this->preLockNonSelfHasOneChildTargets($entity, $hasOneTargets);
+                }
+
                 $this->saveSetRelations($entity, $writtenFkAttributes, $isExistingRow, true);
             };
 
-            if ($belongsToHasOneTargets !== [] && !$transactionManager->isStarted()) {
+            if (($belongsToHasOneTargets !== [] || $hasOneTargets !== []) && !$transactionManager->isStarted()) {
                 $transactionManager->run(function () use ($entity, $transactionManager, $writeAndRelate): void {
                     if ($entity instanceof BaseEntity) {
                         $preWriteSnapshot = $entity->captureSaveState();
@@ -1062,10 +1085,22 @@ class RDBRepository implements Repository
         $foreignEntityType = $defs->getForeignEntityType();
         $foreign = $defs->tryGetForeignRelationName();
 
-        $previous = $this->entityManager
+        $previousQuery = $this->entityManager
             ->getRDBRepository($foreignEntityType)
-            ->where([$foreignKey => $entity->getId()])
-            ->findOne();
+            ->where([$foreignKey => $entity->getId()]);
+
+        if ($this->entityManager->getTransactionManager()->isStarted()) {
+            $ownAttrs = $this->getOwnStorableAttributeList($foreignEntityType);
+
+            if ($ownAttrs !== []) {
+                $previousQuery->select($ownAttrs);
+            }
+
+            $previousQuery->order(Attribute::ID);
+            $previousQuery->forUpdate();
+        }
+
+        $previous = $previousQuery->findOne();
 
         if (!$entity->isNew()) {
             $entity->setFetched($idAttribute, $previous?->getId());
@@ -1241,37 +1276,151 @@ class RDBRepository implements Repository
     }
 
     /**
-     * Lock staged BELONGS_TO -> HAS_ONE parent row(s) FOR UPDATE FIRST, then lock ALL involved
-     * child/self rows (this entity, self-ref targets, and current owners of all target parents)
-     * in ONE single ORDER BY id FOR UPDATE query BEFORE mapper->insert()/update() so save() obeys
-     * BaseMapper::addRelation()'s exact global lock order (no parent-child or child-swap AB-BA deadlocks).
+     * Collect own storable DB column names (excluding FOREIGN, notStorable, custom-select, and non-'db' source)
+     * so FOR UPDATE queries never emit LEFT JOINs (PostgreSQL error 0A000 / MariaDB join lock amplification).
      *
-     * @param TEntity $entity
-     * @param list<array{relation: string, idAttribute: string, foreignEntityType: string, targetId: string}> $targets
+     * @return list<string>
      */
-    private function preLockBelongsToHasOneTargets(Entity $entity, array $targets, bool $isExistingRow): void
+    private function getOwnStorableAttributeList(string $entityType): array
     {
-        /** @var array<string, string[]> $nonSelfIdsByEntity */
-        $nonSelfIdsByEntity = [];
-        /** @var string[] $childDirectIds */
-        $childDirectIds = [];
-        /** @var array<string, string[]> $fkTargetsByAttr */
-        $fkTargetsByAttr = [];
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($entityType);
 
-        if ($isExistingRow && $entity->hasId()) {
-            $childDirectIds[] = $entity->getId();
+        if ($entityDefs === null) {
+            return [];
         }
 
-        foreach ($targets as $target) {
+        $attrs = [];
+
+        foreach ($entityDefs->getAttributeNameList() as $attrName) {
+            $attrDefs = $entityDefs->tryGetAttribute($attrName);
+
+            if ($attrDefs === null) {
+                continue;
+            }
+
+            if (
+                $attrDefs->isNotStorable() ||
+                $attrDefs->getType() === AttributeType::FOREIGN ||
+                $attrDefs->getParam('select') !== null
+            ) {
+                continue;
+            }
+
+            $source = $attrDefs->getParam('source');
+
+            if ($source !== null && $source !== 'db') {
+                continue;
+            }
+
+            $attrs[] = $attrName;
+        }
+
+        return $attrs;
+    }
+
+    /**
+     * @param TEntity $entity
+     * @return list<array{relation: string, foreignEntityType: string, foreignKey: string, targetId: ?string}>
+     */
+    private function collectStagedHasOneTargets(Entity $entity): array
+    {
+        if (!$this->relationsMap) {
+            return [];
+        }
+
+        $relations = $this->relationsMap->get($entity);
+
+        if (!$relations) {
+            return [];
+        }
+
+        $targets = [];
+
+        foreach ($entity->getRelationList() as $relation) {
+            if (!$relations->isSet($relation)) {
+                continue;
+            }
+
+            if ($entity->getRelationType($relation) !== RelationType::HAS_ONE) {
+                continue;
+            }
+
+            $related = $relations->getSet($relation);
+
+            if ($related !== null && !$related->hasId()) {
+                continue;
+            }
+
+            $defs = $this->getRelationDefs($relation);
+            $foreignEntityType = $defs->tryGetForeignEntityType();
+            $foreignKey = $defs->hasForeignKey() ? $defs->getForeignKey() : null;
+
+            if ($foreignEntityType === null || $foreignKey === null) {
+                continue;
+            }
+
+            $targets[] = [
+                'relation' => $relation,
+                'foreignEntityType' => $foreignEntityType,
+                'foreignKey' => $foreignKey,
+                'targetId' => $related?->getId(),
+            ];
+        }
+
+        return $targets;
+    }
+
+    /**
+     * Lock Tier 1 (non-self BELONGS_TO -> HAS_ONE parents) FIRST, then Tier 2 (all involved own-table rows:
+     * existing entity, self-ref BELONGS_TO targets, self-ref HAS_ONE targets, and current self-ref owners/children)
+     * in ONE ascending ORDER BY id FOR UPDATE query BEFORE mapper->insert()/update() so save() obeys the exact
+     * global Parent -> Child ascending-ID lock order with zero AB-BA deadlocks.
+     *
+     * @param TEntity $entity
+     * @param list<array{relation: string, idAttribute: string, foreignEntityType: string, targetId: string}> $belongsToHasOneTargets
+     * @param list<array{relation: string, foreignEntityType: string, foreignKey: string, targetId: ?string}> $hasOneTargets
+     */
+    private function preLockOneToOneParentAndSelfTargets(
+        Entity $entity,
+        array $belongsToHasOneTargets,
+        array $hasOneTargets,
+        bool $isExistingRow,
+    ): void {
+        /** @var array<string, string[]> $nonSelfIdsByEntity */
+        $nonSelfIdsByEntity = [];
+        /** @var string[] $ownDirectIds */
+        $ownDirectIds = [];
+        /** @var array<string, string[]> $ownFkTargetsByAttr */
+        $ownFkTargetsByAttr = [];
+
+        if ($isExistingRow && $entity->hasId()) {
+            $ownDirectIds[] = $entity->getId();
+        }
+
+        foreach ($belongsToHasOneTargets as $target) {
             $foreignEntityType = $target['foreignEntityType'];
 
             if ($foreignEntityType === $this->entityType) {
-                $childDirectIds[] = $target['targetId'];
+                $ownDirectIds[] = $target['targetId'];
             } else {
                 $nonSelfIdsByEntity[$foreignEntityType][] = $target['targetId'];
             }
 
-            $fkTargetsByAttr[$target['idAttribute']][] = $target['targetId'];
+            $ownFkTargetsByAttr[$target['idAttribute']][] = $target['targetId'];
+        }
+
+        foreach ($hasOneTargets as $target) {
+            if ($target['foreignEntityType'] !== $this->entityType) {
+                continue;
+            }
+
+            if ($target['targetId'] !== null) {
+                $ownDirectIds[] = $target['targetId'];
+            }
+
+            if ($isExistingRow && $entity->hasId()) {
+                $ownFkTargetsByAttr[$target['foreignKey']][] = $entity->getId();
+            }
         }
 
         // 1. Lock all non-self parent rows FIRST (sorted by entity type name, then ORDER BY id).
@@ -1281,35 +1430,35 @@ class RDBRepository implements Repository
             $this->lockEntityIdsForUpdate($targetEntityType, $idList);
         }
 
-        // 2. Lock all involved child/self rows (entity + self targets + current owners) in ONE
-        //    ascending ORDER BY id FOR UPDATE query before any UPDATE/INSERT touches a child row.
-        $childOrClauses = [];
+        // 2. Lock all involved own-table rows in ONE ascending ORDER BY id FOR UPDATE query
+        //    before any UPDATE/INSERT touches an own-table row.
+        $ownOrClauses = [];
 
-        $childDirectIds = array_values(array_unique($childDirectIds));
-        sort($childDirectIds, SORT_STRING);
+        $ownDirectIds = array_values(array_unique($ownDirectIds));
+        sort($ownDirectIds, SORT_STRING);
 
-        if ($childDirectIds !== []) {
-            $childOrClauses[] = [Attribute::ID => $childDirectIds];
+        if ($ownDirectIds !== []) {
+            $ownOrClauses[] = [Attribute::ID => $ownDirectIds];
         }
 
-        ksort($fkTargetsByAttr);
+        ksort($ownFkTargetsByAttr);
 
-        foreach ($fkTargetsByAttr as $idAttr => $fkIds) {
+        foreach ($ownFkTargetsByAttr as $fkAttr => $fkIds) {
             $fkIds = array_values(array_unique($fkIds));
             sort($fkIds, SORT_STRING);
 
             if ($fkIds !== []) {
-                $childOrClauses[] = [$idAttr => $fkIds];
+                $ownOrClauses[] = [$fkAttr => $fkIds];
             }
         }
 
-        if ($childOrClauses === []) {
+        if ($ownOrClauses === []) {
             return;
         }
 
-        $where = count($childOrClauses) === 1
-            ? $childOrClauses[0]
-            : ['OR' => $childOrClauses];
+        $where = count($ownOrClauses) === 1
+            ? $ownOrClauses[0]
+            : ['OR' => $ownOrClauses];
 
         if ($this->hasBoolDeletedAttribute($this->entityType)) {
             $where[Attribute::DELETED] = false;
@@ -1325,6 +1474,86 @@ class RDBRepository implements Repository
 
         $sth = $this->entityManager->getQueryExecutor()->execute($lockQuery);
         $sth->fetchAll(\PDO::FETCH_ASSOC);
+    }
+
+    /**
+     * Lock Tier 3 (non-self HAS_ONE child tables) AFTER own-table insert/update, ONE ascending
+     * ORDER BY id FOR UPDATE query per child table covering BOTH staged target IDs and current
+     * children pointing to $entity, preventing child-swap AB-BA deadlocks across concurrent HAS_ONE updates.
+     *
+     * @param TEntity $entity
+     * @param list<array{relation: string, foreignEntityType: string, foreignKey: string, targetId: ?string}> $hasOneTargets
+     */
+    private function preLockNonSelfHasOneChildTargets(Entity $entity, array $hasOneTargets): void
+    {
+        if (!$entity->hasId()) {
+            return;
+        }
+
+        $entityId = $entity->getId();
+        /** @var array<string, array{directIds: string[], fkAttrs: string[]}> $byEntity */
+        $byEntity = [];
+
+        foreach ($hasOneTargets as $target) {
+            $foreignEntityType = $target['foreignEntityType'];
+
+            if ($foreignEntityType === $this->entityType) {
+                continue;
+            }
+
+            if (!isset($byEntity[$foreignEntityType])) {
+                $byEntity[$foreignEntityType] = ['directIds' => [], 'fkAttrs' => []];
+            }
+
+            if ($target['targetId'] !== null) {
+                $byEntity[$foreignEntityType]['directIds'][] = $target['targetId'];
+            }
+
+            $byEntity[$foreignEntityType]['fkAttrs'][] = $target['foreignKey'];
+        }
+
+        ksort($byEntity);
+
+        foreach ($byEntity as $childEntityType => $spec) {
+            $orClauses = [];
+
+            $directIds = array_values(array_unique($spec['directIds']));
+            sort($directIds, SORT_STRING);
+
+            if ($directIds !== []) {
+                $orClauses[] = [Attribute::ID => $directIds];
+            }
+
+            $fkAttrs = array_values(array_unique($spec['fkAttrs']));
+            sort($fkAttrs, SORT_STRING);
+
+            foreach ($fkAttrs as $fkAttr) {
+                $orClauses[] = [$fkAttr => [$entityId]];
+            }
+
+            if ($orClauses === []) {
+                continue;
+            }
+
+            $where = count($orClauses) === 1
+                ? $orClauses[0]
+                : ['OR' => $orClauses];
+
+            if ($this->hasBoolDeletedAttribute($childEntityType)) {
+                $where[Attribute::DELETED] = false;
+            }
+
+            $lockQuery = SelectBuilder::create()
+                ->select([Attribute::ID])
+                ->from($childEntityType)
+                ->where($where)
+                ->order(Attribute::ID)
+                ->forUpdate()
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($lockQuery);
+            $sth->fetchAll(\PDO::FETCH_ASSOC);
+        }
     }
 
     /**

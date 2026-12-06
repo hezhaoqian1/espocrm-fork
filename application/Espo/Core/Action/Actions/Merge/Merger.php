@@ -127,6 +127,9 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
             return;
         }
 
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $isNestedTx = $transactionManager->isStarted();
+
         $hasCarryForwardKeys = false;
         /** @var array<string, list<string|int>> $carryForwardKeys */
         $carryForwardKeys = [];
@@ -138,13 +141,14 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
 
             $needsRetry = false;
 
-            $this->entityManager->getTransactionManager()->run(
+            $transactionManager->run(
                 function () use (
                     $params,
                     $sourceIdList,
                     $data,
                     $nonIdSelfRefKeys,
                     $provisionalNonIdKeys,
+                    $isNestedTx,
                     &$hasCarryForwardKeys,
                     &$carryForwardKeys,
                     &$needsRetry,
@@ -160,6 +164,10 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
                     );
 
                     if ($observedReplacement !== null) {
+                        if ($isNestedTx) {
+                            throw new Conflict("Concurrent merge key modification conflict.");
+                        }
+
                         $hasCarryForwardKeys = true;
                         $carryForwardKeys = $observedReplacement;
                         $needsRetry = true;

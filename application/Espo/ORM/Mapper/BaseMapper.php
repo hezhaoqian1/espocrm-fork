@@ -943,7 +943,9 @@ class BaseMapper implements RDBMapper
                                     ->forUpdate()
                                     ->build();
 
-                                $parentRow = $this->queryExecutor->execute($selectParent)->fetch(PDO::FETCH_ASSOC);
+                                $parentSth = $this->queryExecutor->execute($selectParent);
+                                $parentRow = $parentSth->fetch(PDO::FETCH_ASSOC);
+                                $parentSth->closeCursor();
 
                                 if (!is_array($parentRow)) {
                                     $this->transactionManager->rollback();
@@ -1152,7 +1154,9 @@ class BaseMapper implements RDBMapper
                                 ->forUpdate()
                                 ->build();
 
-                            $parentRow = $this->queryExecutor->execute($selectParent)->fetch(PDO::FETCH_ASSOC);
+                            $parentSth = $this->queryExecutor->execute($selectParent);
+                            $parentRow = $parentSth->fetch(PDO::FETCH_ASSOC);
+                            $parentSth->closeCursor();
 
                             if (!is_array($parentRow)) {
                                 $this->transactionManager->rollback();
