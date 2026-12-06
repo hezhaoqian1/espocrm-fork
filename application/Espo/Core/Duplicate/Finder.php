@@ -38,6 +38,8 @@ use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Where\AndGroup;
+use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Part\WhereItem;
 use RuntimeException;
 
@@ -90,24 +92,23 @@ class Finder
     public function checkByWhere(Entity $entity, WhereItem $where): bool
     {
         $entityType = $entity->getEntityType();
+        $excludedIds = $entity->hasId() ? [$entity->getId()] : [];
+        $repository = $this->entityManager->getRDBRepository($entityType);
 
-        if ($entity->hasId()) {
-            $where = Cond::and(
-                $where,
-                Cond::notEqual(
-                    Cond::column(Attribute::ID),
-                    $entity->getId()
-                )
-            );
+        foreach ($this->splitOrBranches($where) as $branch) {
+            $branchWhere = $this->withExcludedIds($branch, $excludedIds);
+
+            $duplicate = $repository
+                ->where($branchWhere)
+                ->select(Attribute::ID)
+                ->findOne();
+
+            if ($duplicate) {
+                return true;
+            }
         }
 
-        $duplicate = $this->entityManager
-            ->getRDBRepository($entityType)
-            ->where($where)
-            ->select(Attribute::ID)
-            ->findOne();
-
-        return (bool) $duplicate;
+        return false;
     }
 
     /**
@@ -119,50 +120,183 @@ class Finder
     {
         $entityType = $entity->getEntityType();
 
-        if ($entity->hasId()) {
-            $where = Cond::and(
-                $where,
-                Cond::notEqual(
-                    Cond::column(Attribute::ID),
-                    $entity->getId()
-                )
-            );
-        }
-
         try {
-            $baseQueryBuilder = $this->selectBuilderFactory
+            $baseQuery = $this->selectBuilderFactory
                 ->create()
                 ->from($entityType)
                 ->withStrictAccessControl()
                 ->buildQueryBuilder()
-                ->select([Attribute::ID])
-                ->limit(0, self::LIMIT);
+                ->limit(0, self::LIMIT)
+                ->build();
         } catch (Forbidden|BadRequest $e) {
             throw new RuntimeException($e->getMessage(), 0, $e);
         }
 
         $repository = $this->entityManager->getRDBRepository($entityType);
 
-        $query = $baseQueryBuilder
-            ->where($where)
-            ->build();
+        $ids = [];
+        $excludedIds = $entity->hasId() ? [$entity->getId()] : [];
 
-        $rdbBuilder = $repository->clone($query);
+        foreach ($this->splitOrBranches($where) as $branch) {
+            $remaining = self::LIMIT - count($ids);
 
-        if (!$rdbBuilder->findOne()) {
+            if ($remaining <= 0) {
+                break;
+            }
+
+            $branchWhere = $this->withExcludedIds($branch, $excludedIds);
+
+            $branchCollection = $repository
+                ->clone($baseQuery)
+                ->select([Attribute::ID])
+                ->where($branchWhere)
+                ->distinct()
+                ->limit(0, $remaining)
+                ->find();
+
+            foreach ($branchCollection as $item) {
+                $id = $item->getId();
+
+                if (in_array($id, $ids, true)) {
+                    continue;
+                }
+
+                $ids[] = $id;
+                $excludedIds[] = $id;
+
+                if (count($ids) >= self::LIMIT) {
+                    break;
+                }
+            }
+        }
+
+        if ($ids === []) {
             return null;
         }
 
-        $ids = array_map(
-            fn(Entity $e) => $e->getId(),
-            iterator_to_array($rdbBuilder->find())
-        );
-
-        return $repository
-            ->clone($baseQueryBuilder->build())
-            ->select(['*'])
+        $collection = $repository
+            ->clone($baseQuery)
             ->where([Attribute::ID => $ids])
             ->find();
+
+        return count($collection) > 0 ? $collection : null;
+    }
+
+    /**
+     * Split a top-level OR disjunction into individual branch WhereItems so each
+     * branch can use its own index instead of forcing a full-table scan across
+     * LEFT JOINs.
+     *
+     * @return WhereItem[]
+     */
+    private function splitOrBranches(WhereItem $where): array
+    {
+        $rawOr = $this->extractTopLevelOr($where);
+
+        if ($rawOr === null || count($rawOr) <= 1) {
+            return [$where];
+        }
+
+        $branches = [];
+
+        foreach ($rawOr as $key => $value) {
+            if (is_int($key)) {
+                if (!is_array($value)) {
+                    return [$where];
+                }
+
+                while (count($value) === 1 && array_key_exists(0, $value) && is_array($value[0])) {
+                    $value = $value[0];
+                }
+
+                if (
+                    !$this->isNonEmptyWhereArray($value) ||
+                    (count($value) === 1 && array_key_exists(0, $value) && !is_array($value[0]))
+                ) {
+                    return [$where];
+                }
+
+                $branches[] = AndGroup::fromRaw($value);
+
+                continue;
+            }
+
+            if ($key === 'AND' || $key === 'OR' || $key === 'NOT') {
+                if (!is_array($value) || !$this->isNonEmptyWhereArray($value)) {
+                    return [$where];
+                }
+            }
+
+            $branches[] = AndGroup::fromRaw([$key => $value]);
+        }
+
+        return $branches;
+    }
+
+    /**
+     * @return ?array<string|int, mixed>
+     */
+    private function extractTopLevelOr(WhereItem $where): ?array
+    {
+        if ($where instanceof OrGroup) {
+            return $where->getRawValue();
+        }
+
+        $raw = $where->getRaw();
+
+        if (count($raw) === 1 && array_key_exists('OR', $raw) && is_array($raw['OR'])) {
+            return $raw['OR'];
+        }
+
+        return null;
+    }
+
+    /**
+     * @param array<string|int, mixed> $clause
+     */
+    private function isNonEmptyWhereArray(array $clause): bool
+    {
+        if ($clause === []) {
+            return false;
+        }
+
+        foreach ($clause as $key => $value) {
+            if (is_int($key)) {
+                if (is_array($value) && $this->isNonEmptyWhereArray($value)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'AND' || $key === 'OR' || $key === 'NOT') {
+                if (is_array($value) && $this->isNonEmptyWhereArray($value)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param string[] $excludedIds
+     */
+    private function withExcludedIds(WhereItem $where, array $excludedIds): WhereItem
+    {
+        if ($excludedIds === []) {
+            return $where;
+        }
+
+        $exclusion = count($excludedIds) === 1 ?
+            Cond::notEqual(Cond::column(Attribute::ID), $excludedIds[0]) :
+            Cond::notIn(Cond::column(Attribute::ID), $excludedIds);
+
+        return Cond::and($where, $exclusion);
     }
 
     private function getWhere(Entity $entity): ?WhereItem
