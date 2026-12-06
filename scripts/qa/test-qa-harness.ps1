@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -17054,11 +17054,11 @@ echo json_encode([
         # Docs parity: 33 core classes, pcre.backtrack_limit, 72 项 T1..T72
         $qaDoc72 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc72 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs72Ok = ($qaDoc72 -match '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc72 -notmatch '71\s*项\s*`?T1\.\.T71`?') `
-            -and ($qaDoc72 -match '33\s*项') -and ($qaDoc72 -notmatch '24\s*项') `
+        $docs72Ok = ($qaDoc72 -match '(?:7[2-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[2-9]|[8-9][0-9])`?') -and ($qaDoc72 -notmatch '71\s*项\s*`?T1\.\.T71`?') `
+            -and ($qaDoc72 -match '(?:3[3-9]|[4-9][0-9])\s*项') -and ($qaDoc72 -notmatch '24\s*项') `
             -and ($qaDoc72 -match 'OpenSSLCertificate') -and ($qaDoc72 -match 'GdImage') -and ($qaDoc72 -match 'CurlHandle') `
             -and ($qaDoc72 -match 'PDOException') -and ($qaDoc72 -match 'pcre\.backtrack_limit') `
-            -and ($winDoc72 -match '33\s*项核心类') -and ($winDoc72 -notmatch '24\s*项核心类') `
+            -and ($winDoc72 -match '(?:3[3-9]|[4-9][0-9])\s*项核心类') -and ($winDoc72 -notmatch '24\s*项核心类') `
             -and ($winDoc72 -match 'OpenSSLCertificate') -and ($winDoc72 -match 'GdImage') -and ($winDoc72 -match 'pcre\.backtrack_limit') `
             -and ($winDoc72 -match '437fde4779') -and ($winDoc72 -match '19fefdabb9') -and ($winDoc72 -match 'mklink /J')
 
@@ -17075,6 +17075,314 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T72-AUDIT-3401' -Name 'AUDIT-3401 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T73: AUDIT-3501 Q35-01..Q35-05 (CLI duplicate/explicit-empty option validation in verify-live-bugs & install-app, 12 PHP 8.4 SPL/exception disable_classes + BUG-43 ValueError/DivisionByZeroError guard, 12 GD/Mbstring/SPL disable_functions + BUG-40 Avatar GD guard, zero pre-try config mutations & runBug10 reproSetTempConfig + symmetric putenv guard, HttpClient SSRF/redirect exact messages & hit count + verify-repro -cne signature parity, 45 core classes & 42 runtime funcs & 73 harness docs parity)
+try {
+    $t73Dir = Join-Path $tmpRoot ('harness-t73-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t73Dir -Force | Out-Null
+    try {
+        $cePath73 = Join-Path $PSScriptRoot 'check-env.php'
+        $vlbPath73 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $instPath73 = Join-Path $PSScriptRoot 'install-app.php'
+
+        $runPhp73 = {
+            param([string[]]$IniArgs, [string]$ScriptPath, [string[]]$ScriptArgs)
+            $argsList = [System.Collections.Generic.List[string]]::new()
+            $argsList.Add('-d'); $argsList.Add('opcache.enable_cli=0')
+            $argsList.Add('-d'); $argsList.Add('opcache.restrict_api=')
+            $argsList.Add('-d'); $argsList.Add('display_errors=0')
+            $argsList.Add('-d'); $argsList.Add('display_startup_errors=0')
+            $argsList.Add('-d'); $argsList.Add('log_errors=0')
+            foreach ($ia in $IniArgs) { $argsList.Add('-d'); $argsList.Add($ia) }
+            $argsList.Add($ScriptPath)
+            foreach ($sa in $ScriptArgs) { $argsList.Add($sa) }
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            $ec = -1; $allRecs = @()
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $allRecs = @(& $toolchain.PhpBin @argsList 2>&1)
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $stdoutLines = [System.Collections.Generic.List[string]]::new()
+            $stderrLines = [System.Collections.Generic.List[string]]::new()
+            foreach ($rec in $allRecs) {
+                if ($rec -is [System.Management.Automation.ErrorRecord]) { $stderrLines.Add($rec.ToString()) }
+                else { $stdoutLines.Add([string]$rec) }
+            }
+            $stdoutRaw = (($stdoutLines -join "`n").Trim())
+            $stderrRaw = (($stderrLines -join "`n").Trim())
+            $cleanJson = $stdoutRaw.StartsWith('{') -and $stdoutRaw.EndsWith('}')
+            $obj = $null
+            if ($cleanJson) {
+                try { $obj = $stdoutRaw | ConvertFrom-Json } catch { $obj = $null; $cleanJson = $false }
+            }
+            return [PSCustomObject]@{ ExitCode = $ec; Stdout = $stdoutRaw; Stderr = $stderrRaw; JsonClean = $cleanJson; Obj = $obj }
+        }
+
+        # Q35-01: Duplicate & explicit-empty CLI option rejection in verify-live-bugs.php & install-app.php
+        $q3501Fail = [System.Collections.Generic.List[string]]::new()
+        $rDupOnly = & $runPhp73 @() $vlbPath73 @('--only=BUG-99', '--only=BUG-98')
+        if ($rDupOnly.ExitCode -eq 0 -or -not $rDupOnly.JsonClean -or ([string]$rDupOnly.Obj.error) -notmatch 'Duplicate --only') {
+            $q3501Fail.Add("vlb:dup-only(ec=$($rDupOnly.ExitCode),err=$(if($null -ne $rDupOnly.Obj){$rDupOnly.Obj.error}else{'nojson'}))")
+        }
+        $rEmptyOnlyEq = & $runPhp73 @() $vlbPath73 @('--only=')
+        if ($rEmptyOnlyEq.ExitCode -eq 0 -or -not $rEmptyOnlyEq.JsonClean -or ([string]$rEmptyOnlyEq.Obj.error) -notmatch 'Empty --only filter') {
+            $q3501Fail.Add("vlb:empty-only-eq(ec=$($rEmptyOnlyEq.ExitCode),err=$(if($null -ne $rEmptyOnlyEq.Obj){$rEmptyOnlyEq.Obj.error}else{'nojson'}))")
+        }
+        $rEmptyOnlySp = & $runPhp73 @() $vlbPath73 @('--only', '')
+        if ($rEmptyOnlySp.ExitCode -eq 0 -or -not $rEmptyOnlySp.JsonClean -or ([string]$rEmptyOnlySp.Obj.error) -notmatch 'Empty --only filter') {
+            $q3501Fail.Add("vlb:empty-only-sp(ec=$($rEmptyOnlySp.ExitCode),err=$(if($null -ne $rEmptyOnlySp.Obj){$rEmptyOnlySp.Obj.error}else{'nojson'}))")
+        }
+        $rDupPortVlb = & $runPhp73 @() $vlbPath73 @('--db-port=3307', '--db-port=3308')
+        if ($rDupPortVlb.ExitCode -eq 0 -or -not $rDupPortVlb.JsonClean -or ([string]$rDupPortVlb.Obj.error) -notmatch 'Duplicate --db-port') {
+            $q3501Fail.Add("vlb:dup-port(ec=$($rDupPortVlb.ExitCode),err=$(if($null -ne $rDupPortVlb.Obj){$rDupPortVlb.Obj.error}else{'nojson'}))")
+        }
+        $rInstDupPort = & $runPhp73 @() $instPath73 @('--target-dir=nonexistent', '--db-port=invalid', '--db-port=alsoinvalid')
+        if ($rInstDupPort.ExitCode -eq 0 -or -not $rInstDupPort.JsonClean -or ([string]$rInstDupPort.Obj.exception) -ne 'InvalidArgumentException' -or ([string]$rInstDupPort.Obj.error) -notmatch 'Duplicate --db-port') {
+            $q3501Fail.Add("inst:dup-port(ec=$($rInstDupPort.ExitCode),ex=$(if($null -ne $rInstDupPort.Obj){$rInstDupPort.Obj.exception}else{'nojson'}),err=$(if($null -ne $rInstDupPort.Obj){$rInstDupPort.Obj.error}else{''}))")
+        }
+        $rInstDupPwd = & $runPhp73 @() $instPath73 @('--target-dir=nonexistent', '--admin-password=foo', '--admin-password=bar')
+        if ($rInstDupPwd.ExitCode -eq 0 -or -not $rInstDupPwd.JsonClean -or ([string]$rInstDupPwd.Obj.exception) -ne 'InvalidArgumentException' -or ([string]$rInstDupPwd.Obj.error) -notmatch 'Duplicate --admin-password') {
+            $q3501Fail.Add("inst:dup-pwd(ec=$($rInstDupPwd.ExitCode),ex=$(if($null -ne $rInstDupPwd.Obj){$rInstDupPwd.Obj.exception}else{'nojson'}),err=$(if($null -ne $rInstDupPwd.Obj){$rInstDupPwd.Obj.error}else{''}))")
+        }
+        $rInstDupTz = & $runPhp73 @() $instPath73 @('--target-dir=nonexistent', '--timezone=Invalid/Zone', '--timezone=Also/Invalid')
+        if ($rInstDupTz.ExitCode -eq 0 -or -not $rInstDupTz.JsonClean -or ([string]$rInstDupTz.Obj.exception) -ne 'InvalidArgumentException' -or ([string]$rInstDupTz.Obj.error) -notmatch 'Duplicate --timezone') {
+            $q3501Fail.Add("inst:dup-tz(ec=$($rInstDupTz.ExitCode),ex=$(if($null -ne $rInstDupTz.Obj){$rInstDupTz.Obj.exception}else{'nojson'}))")
+        }
+        $rVlbValLooksOpt = & $runPhp73 @() $vlbPath73 @('--db-password', '--only=', '--target-dir=nonexistent_dir_t73')
+        if ($rVlbValLooksOpt.ExitCode -eq 0 -or -not $rVlbValLooksOpt.JsonClean -or ([string]$rVlbValLooksOpt.Obj.error) -match 'Empty --only filter' -or ([string]$rVlbValLooksOpt.Obj.error) -notmatch 'Target directory does not exist') {
+            $q3501Fail.Add("vlb:val-looks-opt(ec=$($rVlbValLooksOpt.ExitCode),err=$(if($null -ne $rVlbValLooksOpt.Obj){$rVlbValLooksOpt.Obj.error}else{'nojson'}))")
+        }
+        $rVlbValDashDash = & $runPhp73 @() $vlbPath73 @('--db-password', '--', '--only=', '--target-dir=nonexistent_dir_t73')
+        if ($rVlbValDashDash.ExitCode -eq 0 -or -not $rVlbValDashDash.JsonClean -or ([string]$rVlbValDashDash.Obj.error) -notmatch 'Empty --only filter') {
+            $q3501Fail.Add("vlb:val-dashdash(ec=$($rVlbValDashDash.ExitCode),err=$(if($null -ne $rVlbValDashDash.Obj){$rVlbValDashDash.Obj.error}else{'nojson'}))")
+        }
+        $rInstValLooksOpt = & $runPhp73 @() $instPath73 @('--target-dir=nonexistent_dir_t73', '--admin-password', '--db-port=')
+        if ($rInstValLooksOpt.ExitCode -eq 0 -or -not $rInstValLooksOpt.JsonClean -or ([string]$rInstValLooksOpt.Obj.error) -match 'Invalid --db-port' -or ([string]$rInstValLooksOpt.Obj.error) -notmatch 'Target directory does not exist') {
+            $q3501Fail.Add("inst:val-looks-opt(ec=$($rInstValLooksOpt.ExitCode),err=$(if($null -ne $rInstValLooksOpt.Obj){$rInstValLooksOpt.Obj.error}else{'nojson'}))")
+        }
+        $rInstValDashDash = & $runPhp73 @() $instPath73 @('--target-dir=nonexistent_dir_t73', '--db-password', '--', '--db-port=')
+        if ($rInstValDashDash.ExitCode -eq 0 -or -not $rInstValDashDash.JsonClean -or ([string]$rInstValDashDash.Obj.exception) -ne 'InvalidArgumentException' -or ([string]$rInstValDashDash.Obj.error) -notmatch 'Invalid --db-port') {
+            $q3501Fail.Add("inst:val-dashdash(ec=$($rInstValDashDash.ExitCode),ex=$(if($null -ne $rInstValDashDash.Obj){$rInstValDashDash.Obj.exception}else{'nojson'}),err=$(if($null -ne $rInstValDashDash.Obj){$rInstValDashDash.Obj.error}else{''}))")
+        }
+        $q3501Ok = ($q3501Fail.Count -eq 0)
+
+        # Q35-02: 12 PHP 8.4 SPL/exception disable_classes + PASS value/required parity
+        $q3502Fail = [System.Collections.Generic.List[string]]::new()
+        $dcClasses73 = @('InvalidArgumentException', 'LogicException', 'ValueError', 'DivisionByZeroError', 'TypeError', 'ErrorException', 'UnexpectedValueException', 'DomainException', 'RangeException', 'OutOfBoundsException', 'SplFileObject', 'DirectoryIterator')
+        foreach ($cls73 in $dcClasses73) {
+            $r = & $runPhp73 @("disable_classes=$cls73") $cePath73 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match ('\b' + [regex]::Escape($cls73) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q3502Fail.Add("dc:$cls73(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length),hit=$hit)")
+            }
+        }
+
+        # Q35-03: 12 GD Avatar + Mbstring + SPL disable_functions + PASS value/required parity
+        $q3503Fail = [System.Collections.Generic.List[string]]::new()
+        $dfFuncs73 = @('imagesavealpha', 'imagecolorallocatealpha', 'imagefill', 'imagecolordeallocate', 'imagedestroy', 'imagealphablending', 'imagettfbbox', 'mb_strlen', 'mb_check_encoding', 'mb_strtolower', 'mb_substr', 'spl_autoload_unregister')
+        foreach ($fn73 in $dfFuncs73) {
+            $r = & $runPhp73 @("disable_functions=$fn73") $cePath73 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match ('\b' + [regex]::Escape($fn73) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q3503Fail.Add("df:$fn73(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length),hit=$hit)")
+            }
+        }
+        $rPass73 = & $runPhp73 @() $cePath73 @('--json')
+        $cap73 = if ($null -ne $rPass73.Obj) { @($rPass73.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+        if ($rPass73.ExitCode -ne 0 -or -not $rPass73.JsonClean -or $null -eq $cap73 -or $cap73.status -ne 'PASS') {
+            $q3502Fail.Add("default-pass(ec=$($rPass73.ExitCode))")
+            $q3503Fail.Add("default-pass(ec=$($rPass73.ExitCode))")
+        }
+        else {
+            foreach ($cls73 in $dcClasses73) {
+                if ([string]$cap73.value -notmatch ('\b' + [regex]::Escape($cls73) + '\b')) { $q3502Fail.Add("val:$cls73") }
+                if ([string]$cap73.required -notmatch ('\b' + [regex]::Escape($cls73) + '\b')) { $q3502Fail.Add("req:$cls73") }
+            }
+            foreach ($fn73 in $dfFuncs73) {
+                if ([string]$cap73.value -notmatch ('\b' + [regex]::Escape($fn73) + '\b')) { $q3503Fail.Add("val:$fn73") }
+                if ([string]$cap73.required -notmatch ('\b' + [regex]::Escape($fn73) + '\b')) { $q3503Fail.Add("req:$fn73") }
+            }
+        }
+
+        # Q35-02b (BUG-43 ValueError/DivisionByZeroError) + Q35-03b (BUG-40 7 GD funcs) + Q35-04 (verify-live-bugs pre-try scan & runBug10 + symmetric putenv) + Q35-05b (HttpClient exact messages & hit counter)
+        $probe73 = Join-Path $t73Dir 'probe-t73.php'
+        [System.IO.File]::WriteAllText($probe73, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$extractFull = static function (string $src, string $fnName): ?string {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING || $tokens[$j][1] !== $fnName) { continue; }
+        $out = ''; $started = false; $depth = 0;
+        for ($p = $i; $p < $n; $p++) {
+            $t = $tokens[$p]; $id = is_array($t) ? $t[0] : null; $tx = is_array($t) ? $t[1] : $t;
+            $out .= $tx;
+            if (!$started) { if ($t === '{') { $started = true; $depth = 1; } elseif ($t === ';') { return null; } continue; }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
+            elseif ($t === '}') { $depth--; if ($depth === 0) { return $out; } }
+        }
+    }
+    return null;
+};
+
+$vlbSrc = (string) file_get_contents($repoRoot . '/scripts/qa/repros/verify-live-bugs.php');
+$b43Fn = $extractFull($vlbSrc, 'runBug43CurrencyConvertScientificNegativeAndMassContinue') ?? '';
+$b43ErrClsOk = str_contains($b43Fn, "reproIsClassDisabled('ValueError')")
+    && str_contains($b43Fn, "reproIsClassDisabled('DivisionByZeroError')");
+
+$b40Fn = $extractFull($vlbSrc, 'runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest') ?? '';
+$b40Gd7Miss = [];
+$b40LoopArr = '';
+if (preg_match('/foreach\s*\(\s*(\[[^\]]+\])\s*as\s*\$(\w+)\s*\)\s*\{[^}]*!\s*function_exists\s*\(\s*\$\2\s*\)/s', $b40Fn, $gdM) === 1
+    && preg_match('/if\s*\([^;]*\$missingGdAvatarFuncs\s*!==\s*\[\]/s', $b40Fn) === 1) {
+    $b40LoopArr = $gdM[1];
+}
+foreach (['imagesavealpha', 'imagecolorallocatealpha', 'imagefill', 'imagecolordeallocate', 'imagedestroy', 'imagealphablending', 'imagettfbbox'] as $gdFn) {
+    $inLiteral = str_contains($b40Fn, "function_exists('{$gdFn}')");
+    $inLoop = $b40LoopArr !== '' && str_contains($b40LoopArr, "'{$gdFn}'");
+    if (!$inLiteral && !$inLoop) {
+        $b40Gd7Miss[] = $gdFn;
+    }
+}
+
+$b10Fn = $extractFull($vlbSrc, 'runBug10AuthTokenControlAndVsOr') ?? '';
+$b10UsesTempCfg = str_contains($b10Fn, 'reproSetTempConfig(') && !str_contains($b10Fn, 'ConfigWriter::class');
+
+// Scan ALL runBug* functions for pre-try reproSetTempConfig / reproEnableTempSystemSmtp
+$toks = token_get_all($vlbSrc);
+$n = count($toks);
+$preTryCfgLeaks = [];
+for ($i = 0; $i < $n; $i++) {
+    if (!is_array($toks[$i]) || $toks[$i][0] !== T_FUNCTION) { continue; }
+    $j = $i + 1;
+    while ($j < $n && is_array($toks[$j]) && $toks[$j][0] === T_WHITESPACE) { $j++; }
+    if ($j >= $n || !is_array($toks[$j]) || $toks[$j][0] !== T_STRING) { continue; }
+    $fn = $toks[$j][1];
+    if (!str_starts_with($fn, 'runBug')) { continue; }
+    $start = -1;
+    for ($p = $j; $p < $n; $p++) { if ($toks[$p] === '{') { $start = $p; break; } }
+    if ($start < 0) { continue; }
+    $depth = 0; $tryDepths = []; $pendingTry = false;
+    for ($p = $start; $p < $n; $p++) {
+        $t = $toks[$p];
+        $id = is_array($t) ? $t[0] : null;
+        $tx = is_array($t) ? $t[1] : $t;
+        $ln = is_array($t) ? $t[2] : 0;
+        if ($id === T_TRY) { $pendingTry = true; continue; }
+        if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+            $depth++;
+            if ($t === '{' && $pendingTry) { $tryDepths[$depth] = true; }
+            $pendingTry = false;
+            continue;
+        }
+        if ($t === '}') {
+            unset($tryDepths[$depth]);
+            $depth--;
+            if ($depth === 0) { $i = $p; break; }
+            continue;
+        }
+        if ($id === T_STRING && ($tx === 'reproSetTempConfig' || $tx === 'reproEnableTempSystemSmtp') && count($tryDepths) === 0) {
+            $preTryCfgLeaks[] = "{$fn}:L{$ln}:{$tx}";
+        }
+    }
+}
+
+// Check space-separated --db-password "" support in verify-live-bugs.php
+$vlbSpaceEmptyPwdOk = (bool) preg_match('/hasExplicitEmptyOpt|reproHasExplicitEmptyOpt/', $vlbSrc);
+
+// AttachmentAndSettingsSecurityRegressionTest: symmetric putenv guard + exact SSRF/redirect exception messages & /redirect-ssrf hit counter
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$httpFn = $extractFull($attSrc, 'testHttpClientRealSendEnforcesInternalHostRestrictionCurlResolveAndNoRedirects') ?? '';
+$putenvSymOk = (bool) preg_match('/function_exists\s*\(\s*[\'"]putenv[\'"]\s*\)[\s\S]{0,120}putenv\s*\(\s*[\'"]NO_PROXY=/', $httpFn);
+$httpMsgOk = str_contains($httpFn, 'Not allowed internal host in')
+    && str_contains($httpFn, 'rebind.example.test/image.png')
+    && str_contains($httpFn, 'Will not follow more than 1 redirects')
+    && (bool) preg_match('/\$redirSsrfCaught->getMessage\(\)/', $httpFn)
+    && (bool) preg_match('/\$blockedDirect->getMessage\(\)/', $httpFn)
+    && (bool) preg_match('/\$rebindCaught->getMessage\(\)/', $httpFn)
+    && (bool) preg_match('/\$caught->getMessage\(\)/', $httpFn)
+    && (bool) preg_match('/\$tooManyCaught->getPrevious\(\)/', $httpFn)
+    && (bool) preg_match('/redirSsrfHitFile|ssrfHitFile/', $httpFn);
+
+echo json_encode([
+    'b43ErrClsOk' => $b43ErrClsOk,
+    'b40Gd7Miss' => $b40Gd7Miss,
+    'b10UsesTempCfg' => $b10UsesTempCfg,
+    'preTryCfgLeaks' => $preTryCfgLeaks,
+    'vlbSpaceEmptyPwdOk' => $vlbSpaceEmptyPwdOk,
+    'putenvSymOk' => $putenvSymOk,
+    'httpMsgOk' => $httpMsgOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $prevN73p = $PSNativeCommandUseErrorActionPreference
+        $pRaw73 = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $pRaw73 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 $probe73 $repoRoot 2>&1) -join "`n").Trim()
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN73p }
+        $pObj73 = if ($pRaw73.StartsWith('{')) { try { $pRaw73 | ConvertFrom-Json } catch { $null } } else { $null }
+        if ($null -eq $pObj73 -or -not [bool]$pObj73.vlbSpaceEmptyPwdOk) { $q3501Fail.Add('vlb:missing-space-empty-helper') }
+        $q3501Ok = ($q3501Fail.Count -eq 0)
+        if ($null -eq $pObj73 -or -not [bool]$pObj73.b43ErrClsOk) { $q3502Fail.Add('bug43:missing-ValueError-DivByZero') }
+        $q3502Ok = ($q3502Fail.Count -eq 0)
+        if ($null -eq $pObj73 -or @($pObj73.b40Gd7Miss).Count -gt 0) { $q3503Fail.Add("bug40:gd7-miss($(if($null -ne $pObj73){@($pObj73.b40Gd7Miss) -join ','}else{'noobj'}))") }
+        $q3503Ok = ($q3503Fail.Count -eq 0)
+        $q3504Fail = [System.Collections.Generic.List[string]]::new()
+        if ($null -eq $pObj73 -or -not [bool]$pObj73.b10UsesTempCfg) { $q3504Fail.Add('bug10:raw-ConfigWriter') }
+        if ($null -eq $pObj73 -or @($pObj73.preTryCfgLeaks).Count -gt 0) { $q3504Fail.Add("pre-try($(if($null -ne $pObj73){@($pObj73.preTryCfgLeaks) -join ','}else{'noobj'}))") }
+        if ($null -eq $pObj73 -or -not [bool]$pObj73.putenvSymOk) { $q3504Fail.Add('att:asymmetric-putenv') }
+        $q3504Ok = ($q3504Fail.Count -eq 0)
+
+        # Q35-05: verify-repro.ps1 case-sensitive -cne signature parity with generate-report.ps1 + HttpClient exact checks
+        $q3505Fail = [System.Collections.Generic.List[string]]::new()
+        $vrSrc73 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'verify-repro.ps1') -Raw -Encoding UTF8
+        if ($vrSrc73 -match '\$_\.signature\s+-ne\s+\$baselineSig' -or $vrSrc73 -notmatch '\$_\.signature\s+-cne\s+\$baselineSig') {
+            $q3505Fail.Add('vr:case-insensitive-sig-ne')
+        }
+        if ($null -eq $pObj73 -or -not [bool]$pObj73.httpMsgOk) {
+            $q3505Fail.Add('att:weak-httpclient-assertions')
+        }
+        $q3505Ok = ($q3505Fail.Count -eq 0)
+
+        # Docs parity: 45 core classes, 42 runtime funcs, 73 harness checks (T1..T73)
+        $qaDoc73 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc73 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs73Ok = ($qaDoc73 -match '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc73 -notmatch '72\s*项\s*`?T1\.\.T72`?') `
+            -and ($qaDoc73 -match '45\s*项') -and ($qaDoc73 -notmatch '33\s*项') `
+            -and ($qaDoc73 -match '42\s*项') -and ($qaDoc73 -notmatch '37\s*项') `
+            -and ($qaDoc73 -match '\bValueError\b') -and ($qaDoc73 -match '\bDivisionByZeroError\b') `
+            -and ($qaDoc73 -match '\bimagesavealpha\b') -and ($qaDoc73 -match '\bmb_strlen\b') -and ($qaDoc73 -match '\bspl_autoload_unregister\b') `
+            -and ($winDoc73 -match '45\s*项核心类') -and ($winDoc73 -notmatch '33\s*项核心类') `
+            -and ($winDoc73 -match '42\s*项') -and ($winDoc73 -notmatch '37\s*项') `
+            -and ($winDoc73 -match '\bValueError\b') -and ($winDoc73 -match '\bimagesavealpha\b') `
+            -and ($winDoc73 -match '\bmb_strlen\b') -and ($winDoc73 -match '\bspl_autoload_unregister\b')
+
+        $ok73 = $q3501Ok -and $q3502Ok -and $q3503Ok -and $q3504Ok -and $q3505Ok -and $docs73Ok
+        Add-HarnessTestResult `
+            -Id 'T73-AUDIT-3501' `
+            -Name 'AUDIT-3501 Q35-01..Q35-05 (CLI duplicate/empty option guards, 12 SPL/exception disable_classes + BUG-43 guard, 12 GD/Mbstring/SPL disable_functions + BUG-40 guard, zero pre-try config leaks + runBug10 + symmetric putenv, HttpClient SSRF/redirect exact messages & hit count + verify-repro -cne parity, docs73)' `
+            -Passed $ok73 `
+            -Detail "q3501=$q3501Ok([$($q3501Fail -join ';')]), q3502=$q3502Ok([$($q3502Fail -join ';')]), q3503=$q3503Ok([$($q3503Fail -join ';')]), q3504=$q3504Ok([$($q3504Fail -join ';')]), q3505=$q3505Ok([$($q3505Fail -join ';')]), docs73=$docs73Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t73Dir) { Remove-QaDirectorySafe -Path $t73Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T73-AUDIT-3501' -Name 'AUDIT-3501 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

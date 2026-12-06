@@ -561,6 +561,46 @@ const BUG_SOURCE_FILES = [
 ];
 
 /**
+ * @param list<mixed> $cliArgv
+ * @param list<string> $valueLongOpts
+ */
+function reproHasExplicitEmptyOpt(array $cliArgv, string $key, array $valueLongOpts = []): bool
+{
+    $count = count($cliArgv);
+    for ($i = 1; $i < $count; $i++) {
+        $arg = (string) $cliArgv[$i];
+        if ($arg === '--') {
+            break;
+        }
+        if (!str_starts_with($arg, '--')) {
+            continue;
+        }
+        $eqPos = strpos($arg, '=');
+        $optName = $eqPos !== false ? substr($arg, 2, $eqPos - 2) : substr($arg, 2);
+        if ($optName === $key) {
+            if ($eqPos !== false) {
+                if ($arg === "--{$key}=") {
+                    return true;
+                }
+            } elseif (isset($cliArgv[$i + 1])) {
+                if ((string) $cliArgv[$i + 1] === '') {
+                    return true;
+                }
+                if (in_array($optName, $valueLongOpts, true)) {
+                    $i++;
+                }
+            }
+            continue;
+        }
+        if ($eqPos === false && in_array($optName, $valueLongOpts, true)) {
+            $i++;
+        }
+    }
+
+    return false;
+}
+
+/**
  * @param array<string, mixed> $options
  */
 function reproGetOpt(array $options, string $key, string $default = ''): string
@@ -5418,16 +5458,13 @@ function runBug10AuthTokenControlAndVsOr(
 ): array {
     $sourceFile = BUG_SOURCE_FILES[BUG_10_ID];
 
-    /** @var Config $origConfig */
-    $origConfig = $setupApp->getContainer()->getByClass(Config::class);
-    $origLifetime = $origConfig->get('authTokenLifetime');
-    $origMaxIdle = $origConfig->get('authTokenMaxIdleTime');
-
+    /** @var ?callable(): void $restoreConfig */
+    $restoreConfig = null;
     try {
-        $cw = $setupApp->getInjectableFactory()->create(ConfigWriter::class);
-        $cw->set('authTokenLifetime', 8);
-        $cw->set('authTokenMaxIdleTime', 1);
-        $cw->save();
+        $restoreConfig = reproSetTempConfig($setupApp, [
+            'authTokenLifetime' => 8,
+            'authTokenMaxIdleTime' => 1,
+        ]);
 
         $jobApp = new Application($applicationParams);
         $jobApp->setupSystemUser();
@@ -5536,10 +5573,9 @@ function runBug10AuthTokenControlAndVsOr(
             'sourceFile' => $sourceFile,
         ];
     } finally {
-        $cwRestore = $setupApp->getInjectableFactory()->create(ConfigWriter::class);
-        $cwRestore->set('authTokenLifetime', $origLifetime);
-        $cwRestore->set('authTokenMaxIdleTime', $origMaxIdle);
-        $cwRestore->save();
+        if ($restoreConfig !== null) {
+            $restoreConfig();
+        }
     }
 }
 
@@ -6637,14 +6673,15 @@ function runBug16RemindersDeactivatedAndRevokedAclLeak(
         ]);
     }
 
-    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug16-system@example.com', [
-        'useWebSocket' => true,
-    ]);
-
+    /** @var ?callable(): void $restoreSmtp */
+    $restoreSmtp = null;
     $receivedByUser = [];
     $httpPopupReceivedByUser = [];
     $emailReceivedByAddress = [];
     try {
+        $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug16-system@example.com', [
+            'useWebSocket' => true,
+        ]);
         // Channel 1: SubmitPopupReminders (WebSocket popup reminders).
         $cronApp = new Application($applicationParams);
         $cronApp->setupSystemUser();
@@ -6733,7 +6770,9 @@ function runBug16RemindersDeactivatedAndRevokedAclLeak(
             }
         }
     } finally {
-        $restoreSmtp();
+        if ($restoreSmtp !== null) {
+            $restoreSmtp();
+        }
     }
 
     $popupControlReceived = isset($receivedByUser[$authorizedUser->getId()]);
@@ -7947,10 +7986,12 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
 
     /** @var EntityManager $em */
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
-    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug21-system@example.com');
+    /** @var ?callable(): void $restoreSmtp */
+    $restoreSmtp = null;
 
     $emailIds = [];
     try {
+        $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug21-system@example.com');
         $activeUser = reproCreateRegularUserWithRole(
             $setupApp,
             'repro_bug21_active',
@@ -8179,7 +8220,11 @@ function runBug21ScheduledEmailsDeactivatedAndSystemModifier(
                     );
                 }
             },
-            $restoreSmtp,
+            static function () use ($restoreSmtp): void {
+                if ($restoreSmtp !== null) {
+                    $restoreSmtp();
+                }
+            },
         );
     }
 
@@ -8265,20 +8310,22 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
 
     /** @var EntityManager $em */
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
-    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug22-system@example.com', [
-        'mentionEmailNotifications' => true,
-        'streamEmailNotifications' => true,
-        'streamEmailNotificationsEntityList' => [CaseObj::ENTITY_TYPE],
-        'streamEmailNotificationsTypeList' => [
-            Note::TYPE_POST,
-            Note::TYPE_STATUS,
-            Note::TYPE_EMAIL_RECEIVED,
-        ],
-    ]);
+    /** @var ?callable(): void $restoreSmtp */
+    $restoreSmtp = null;
 
     $notifIds = [];
     $seededNoteIds = [];
     try {
+        $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug22-system@example.com', [
+            'mentionEmailNotifications' => true,
+            'streamEmailNotifications' => true,
+            'streamEmailNotificationsEntityList' => [CaseObj::ENTITY_TYPE],
+            'streamEmailNotificationsTypeList' => [
+                Note::TYPE_POST,
+                Note::TYPE_STATUS,
+                Note::TYPE_EMAIL_RECEIVED,
+            ],
+        ]);
         $authEmail = 'bug22-auth@example.com';
         $revokedEmail = 'bug22-revoked@example.com';
         $streamNoEmail = 'bug22-streamno@example.com';
@@ -8576,7 +8623,11 @@ function runBug22EmailNotificationsDeactivatedAndRevokedAclLeak(
                     );
                 }
             },
-            $restoreSmtp,
+            static function () use ($restoreSmtp): void {
+                if ($restoreSmtp !== null) {
+                    $restoreSmtp();
+                }
+            },
         );
     }
 
@@ -8694,13 +8745,15 @@ function runBug23AssignmentNotificationDeactivatedAndFieldAclLeak(
 
     /** @var EntityManager $em */
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
-    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug23-system@example.com', [
-        'assignmentEmailNotifications' => true,
-        'assignmentEmailNotificationsEntityList' => ['Lead', 'Opportunity', 'Task', 'Case', 'Meeting'],
-    ]);
+    /** @var ?callable(): void $restoreSmtp */
+    $restoreSmtp = null;
 
     $queuedJobIds = [];
     try {
+        $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug23-system@example.com', [
+            'assignmentEmailNotifications' => true,
+            'assignmentEmailNotificationsEntityList' => ['Lead', 'Opportunity', 'Task', 'Case', 'Meeting'],
+        ]);
         $authEmail = 'bug23-auth@example.com';
         $fieldAclEmail = 'bug23-fieldacl@example.com';
         $revokedEmail = 'bug23-revoked@example.com';
@@ -8894,7 +8947,11 @@ function runBug23AssignmentNotificationDeactivatedAndFieldAclLeak(
                     $em->getSqlExecutor()->execute("DELETE FROM job WHERE id IN ('{$quoted}')");
                 }
             },
-            $restoreSmtp,
+            static function () use ($restoreSmtp): void {
+                if ($restoreSmtp !== null) {
+                    $restoreSmtp();
+                }
+            },
         );
     }
 
@@ -8957,10 +9014,12 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
 
     /** @var EntityManager $em */
     $em = $setupApp->getContainer()->getByClass(EntityManager::class);
-    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug24-system@example.com');
+    /** @var ?callable(): void $restoreSmtp */
+    $restoreSmtp = null;
 
     $massEmailIds = [];
     try {
+        $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug24-system@example.com');
         $campaign = $em->createEntity(Campaign::ENTITY_TYPE, [
             'name' => 'BUG24 Shared Campaign',
             'status' => Campaign::STATUS_ACTIVE,
@@ -9306,7 +9365,11 @@ function runBug24MassEmailAclBypassAndForbiddenFieldExfil(
                     );
                 }
             },
-            $restoreSmtp,
+            static function () use ($restoreSmtp): void {
+                if ($restoreSmtp !== null) {
+                    $restoreSmtp();
+                }
+            },
         );
     }
 
@@ -9852,9 +9915,11 @@ function runBug26SendAccessInfoOverwritesInactiveOrApiPassword(
     $config = $setupApp->getContainer()->getByClass(Config::class);
     $passwordHash = new PasswordHash($config);
 
-    $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug26-system@example.com');
+    /** @var ?callable(): void $restoreSmtp */
+    $restoreSmtp = null;
 
     try {
+        $restoreSmtp = reproEnableTempSystemSmtp($setupApp, 'bug26-system@example.com');
         $activePass = 'Bug26ActiveOrig123!';
         $inactivePass = 'Bug26InactiveOrig123!';
         $apiPass = 'Bug26ApiOrig123!';
@@ -10010,7 +10075,9 @@ function runBug26SendAccessInfoOverwritesInactiveOrApiPassword(
             }
         }
     } finally {
-        $restoreSmtp();
+        if ($restoreSmtp !== null) {
+            $restoreSmtp();
+        }
     }
 
     $controlPassed = $activeErr === null
@@ -10301,14 +10368,18 @@ function runBug27PasswordChangeLeavesOAuthTokensActive(
 
     // Path C: Admin password reset via Password\Service::generateAndSendNewPasswordForUser().
     $smtpCapture = reproCreateSmtpCapture($applicationParams);
-    $cleanupSmtp = reproEnableTempSystemSmtp($setupApp, 'noreply-bug27@example.test');
+    /** @var ?callable(): void $cleanupSmtp */
+    $cleanupSmtp = null;
     try {
+        $cleanupSmtp = reproEnableTempSystemSmtp($setupApp, 'noreply-bug27@example.test');
         $adminSmtpApp = reproBootAuthenticatedApp($smtpCapture['params'], $adminUser, $adminPassword);
         /** @var PasswordService $adminPwdService */
         $adminPwdService = $adminSmtpApp->getInjectableFactory()->create(PasswordService::class);
         $adminPwdService->generateAndSendNewPasswordForUser($genResetUser->getId());
     } finally {
-        $cleanupSmtp();
+        if ($cleanupSmtp !== null) {
+            $cleanupSmtp();
+        }
     }
 
     $genMailDelivered = count(($smtpCapture['getDeliveries'])()) > 0;
@@ -10843,10 +10914,12 @@ function runBug29PasswordRecoveryAcceptsDeactivatedDisabledExpired(
     // Issue policy-test requests via genuine self-service RecoveryService::request() so origin-aware
     // fixes distinguishing self-service recovery from admin new-user onboarding are tested accurately.
     $smtpCapture29 = reproCreateSmtpCapture($applicationParams);
-    $cleanupSmtp29 = reproEnableTempSystemSmtp($setupApp, 'noreply-bug29@example.test', [
-        'passwordRecoveryRequestDelay' => 0,
-    ]);
+    /** @var ?callable(): void $cleanupSmtp29 */
+    $cleanupSmtp29 = null;
     try {
+        $cleanupSmtp29 = reproEnableTempSystemSmtp($setupApp, 'noreply-bug29@example.test', [
+            'passwordRecoveryRequestDelay' => 0,
+        ]);
         $reqApp = new Application($smtpCapture29['params']);
         $reqApp->setupSystemUser();
         /** @var PasswordRecoveryService $selfRecoverySvc */
@@ -10854,7 +10927,9 @@ function runBug29PasswordRecoveryAcceptsDeactivatedDisabledExpired(
         $selfRecoverySvc->request('bug29-policy@example.test', 'repro_bug29_policy', null);
         $selfRecoverySvc->request('bug29-policy-admin@example.test', 'repro_bug29_policy_admin', null);
     } finally {
-        $cleanupSmtp29();
+        if ($cleanupSmtp29 !== null) {
+            $cleanupSmtp29();
+        }
     }
 
     /** @var ?PasswordChangeRequest $reqPolicy */
@@ -10929,13 +11004,17 @@ function runBug29PasswordRecoveryAcceptsDeactivatedDisabledExpired(
     // Scenario B1: Policy passwordRecoveryForInternalUsersDisabled = true.
     $policyHashBefore = $fetchPasswordHash($pdo, $policyUser->getId());
     $policyErr = null;
-    $restorePolicyCfg = reproSetTempConfig($setupApp, [
-        'passwordRecoveryForInternalUsersDisabled' => true,
-    ]);
+    /** @var ?callable(): void $restorePolicyCfg */
+    $restorePolicyCfg = null;
     try {
+        $restorePolicyCfg = reproSetTempConfig($setupApp, [
+            'passwordRecoveryForInternalUsersDisabled' => true,
+        ]);
         $policyErr = $runRecovery($applicationParams, $reqPolicy->getRequestId(), 'Bug29PolicyNew!789');
     } finally {
-        $restorePolicyCfg();
+        if ($restorePolicyCfg !== null) {
+            $restorePolicyCfg();
+        }
     }
     $policyHashAfter = $fetchPasswordHash($pdo, $policyUser->getId());
     $policyBlocked = $policyErr !== null;
@@ -10944,13 +11023,17 @@ function runBug29PasswordRecoveryAcceptsDeactivatedDisabledExpired(
     // Scenario B2: Policy passwordRecoveryForAdminDisabled = true.
     $policyAdminHashBefore = $fetchPasswordHash($pdo, $policyAdminUser->getId());
     $policyAdminErr = null;
-    $restorePolicyAdminCfg = reproSetTempConfig($setupApp, [
-        'passwordRecoveryForAdminDisabled' => true,
-    ]);
+    /** @var ?callable(): void $restorePolicyAdminCfg */
+    $restorePolicyAdminCfg = null;
     try {
+        $restorePolicyAdminCfg = reproSetTempConfig($setupApp, [
+            'passwordRecoveryForAdminDisabled' => true,
+        ]);
         $policyAdminErr = $runRecovery($applicationParams, $reqPolicyAdmin->getRequestId(), 'Bug29PolicyAdminNew!789');
     } finally {
-        $restorePolicyAdminCfg();
+        if ($restorePolicyAdminCfg !== null) {
+            $restorePolicyAdminCfg();
+        }
     }
     $policyAdminHashAfter = $fetchPasswordHash($pdo, $policyAdminUser->getId());
     $policyAdminBlocked = $policyAdminErr !== null;
@@ -11133,12 +11216,14 @@ function runBug30UserSecuritySkipsAdminPasswordAndSuperAdmin2fa(
     $seedTotp2fa($em, $userDataRepo, $victim->getId(), $victimSecretOriginal);
     $seedTotp2fa($em, $userDataRepo, $superAdmin->getId(), $superAdminSecretOriginal);
 
-    $restoreCfg = reproSetTempConfig($setupApp, [
-        'auth2FA' => true,
-        'auth2FAMethodList' => ['Totp'],
-    ]);
+    /** @var ?callable(): void $restoreCfg */
+    $restoreCfg = null;
 
     try {
+        $restoreCfg = reproSetTempConfig($setupApp, [
+            'auth2FA' => true,
+            'auth2FAMethodList' => ['Totp'],
+        ]);
         $adminApp = reproBootAuthenticatedApp($applicationParams, $regAdminUserName, $regAdminPass);
         /** @var UserSecurityService $secService */
         $secService = $adminApp->getInjectableFactory()->create(UserSecurityService::class);
@@ -11225,7 +11310,9 @@ function runBug30UserSecuritySkipsAdminPasswordAndSuperAdmin2fa(
             $superAdminControlOk = false;
         }
     } finally {
-        $restoreCfg();
+        if ($restoreCfg !== null) {
+            $restoreCfg();
+        }
     }
 
     $anyBypass = !$wrongPassBlocked
@@ -12015,12 +12102,14 @@ function runBug34FullTextAndGlobalSearchBypassFieldReadAcl(
         ],
     ]);
 
-    $restoreCfg = reproSetTempConfig($setupApp, [
-        'fullTextSearchDisabled' => false,
-        'globalSearchEntityList' => [CaseObj::ENTITY_TYPE],
-    ]);
+    /** @var ?callable(): void $restoreCfg */
+    $restoreCfg = null;
 
     try {
+        $restoreCfg = reproSetTempConfig($setupApp, [
+            'fullTextSearchDisabled' => false,
+            'globalSearchEntityList' => [CaseObj::ENTITY_TYPE],
+        ]);
         $searcherApp = reproBootAuthenticatedApp($applicationParams, $searcherName, $searcherPass);
         /** @var Acl $searcherAcl */
         $searcherAcl = $searcherApp->getContainer()->getByClass(Acl::class);
@@ -12079,7 +12168,9 @@ function runBug34FullTextAndGlobalSearchBypassFieldReadAcl(
         $vec4ControlFound = $vec4AlphaIdx !== false && $vec4ZuluIdx !== false;
         $vec4RelevanceOracleLeaked = $vec4ControlFound && ($vec4ZuluIdx < $vec4AlphaIdx);
     } finally {
-        $restoreCfg();
+        if ($restoreCfg !== null) {
+            $restoreCfg();
+        }
     }
 
     $controlsOk = $aclSanityOk && $posTextFound && $posGlobalFound && $vec4ControlFound;
@@ -13642,14 +13733,21 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
     $password = 'Bug40Pass123!';
 
     $gdImageDisabled = reproIsClassDisabled('GdImage') || (extension_loaded('gd') && !class_exists('GdImage', false));
+    $missingGdAvatarFuncs = [];
+    foreach (['imagesavealpha', 'imagecolorallocatealpha', 'imagefill', 'imagecolordeallocate', 'imagedestroy', 'imagealphablending', 'imagettfbbox'] as $gdAvatarFn) {
+        /** @phpstan-ignore function.alreadyNarrowedType */
+        if (!function_exists($gdAvatarFn)) {
+            $missingGdAvatarFuncs[] = $gdAvatarFn;
+        }
+    }
     /** @phpstan-ignore function.alreadyNarrowedType */
-    if (!extension_loaded('gd') || $gdImageDisabled || !function_exists('imagettftext') || !function_exists('imagepng') || !function_exists('imagecreatetruecolor') || !function_exists('imagetypes') || (imagetypes() & IMG_PNG) === 0) {
+    if (!extension_loaded('gd') || $gdImageDisabled || $missingGdAvatarFuncs !== [] || !function_exists('imagettftext') || !function_exists('imagepng') || !function_exists('imagecreatetruecolor') || !function_exists('imagetypes') || (imagetypes() & IMG_PNG) === 0) {
         return [
             'bugId' => BUG_40_ID,
             'status' => 'ERROR',
-            'expected' => 'PHP GD extension with GdImage (not in disable_classes), FreeType (imagettftext), and PNG (imagepng/imagecreatetruecolor/IMG_PNG) must be loaded to execute EntryPoints\\Avatar repro.',
+            'expected' => 'PHP GD extension with GdImage (not in disable_classes), FreeType (imagettftext/imagettfbbox), and PNG/alpha rendering (imagepng/imagecreatetruecolor/imagesavealpha/imagecolorallocatealpha/imagefill/imagecolordeallocate/imagedestroy/imagealphablending/IMG_PNG) must be loaded to execute EntryPoints\\Avatar repro.',
             'actual' => sprintf(
-                'Missing GD FreeType/PNG capability: ext-gd=%s, gdImageDisabled=%s, imagettftext=%s, imagepng=%s, imagecreatetruecolor=%s, imgPngBit=%s.',
+                'Missing GD FreeType/PNG capability: ext-gd=%s, gdImageDisabled=%s, imagettftext=%s, imagepng=%s, imagecreatetruecolor=%s, imgPngBit=%s, missingAvatarFuncs=[%s].',
                 extension_loaded('gd') ? 'YES' : 'NO',
                 $gdImageDisabled ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
@@ -13660,10 +13758,12 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
                 function_exists('imagecreatetruecolor') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 (function_exists('imagetypes') && (imagetypes() & IMG_PNG) !== 0) ? 'YES' : 'NO',
+                implode(',', $missingGdAvatarFuncs),
             ),
             'evidence' => [
                 'extGdLoaded' => extension_loaded('gd'),
                 'gdImageDisabled' => $gdImageDisabled,
+                'missingGdAvatarFuncs' => $missingGdAvatarFuncs,
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 'imageTtfTextExists' => function_exists('imagettftext'),
                 /** @phpstan-ignore function.alreadyNarrowedType */
@@ -13700,15 +13800,17 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
         'mentionPermission' => Table::LEVEL_ALL,
     ]);
 
-    $restoreConfig = reproSetTempConfig($setupApp, [
-        'aclStrictMode' => false,
-        'baselineRoleId' => $baselineRole->getId(),
-    ]);
+    /** @var ?callable(): void $restoreConfig */
+    $restoreConfig = null;
     $restoreWsConfig = null;
 
     $victimEmailAccountId = null;
 
     try {
+        $restoreConfig = reproSetTempConfig($setupApp, [
+            'aclStrictMode' => false,
+            'baselineRoleId' => $baselineRole->getId(),
+        ]);
         // Generate a real 1x1 PNG avatar via GD.
         $gdImg = imagecreatetruecolor(1, 1);
         if ($gdImg === false) {
@@ -14315,7 +14417,11 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
                     $restoreWsConfig();
                 }
             },
-            $restoreConfig,
+            static function () use ($restoreConfig): void {
+                if ($restoreConfig !== null) {
+                    $restoreConfig();
+                }
+            },
             static function () use ($em, $victimEmailAccountId): void {
                 if ($victimEmailAccountId !== null) {
                     $loadedEa = $em->getEntityById(EmailAccount::ENTITY_TYPE, $victimEmailAccountId);
@@ -14930,15 +15036,17 @@ function runBug42ScheduledEmailImpersonationBypass(
     $config = $setupApp->getContainer()->getByClass(Config::class);
     $passwordHash = new PasswordHash($config);
 
-    $restoreConfig = reproSetTempConfig($setupApp, [
-        'outboundEmailIsShared' => false,
-    ]);
+    /** @var ?callable(): void $restoreConfig */
+    $restoreConfig = null;
     $restoreSharedSmtp = null;
 
     $ceoEmailAccountId = null;
     $draftIds = [];
 
     try {
+        $restoreConfig = reproSetTempConfig($setupApp, [
+            'outboundEmailIsShared' => false,
+        ]);
         $sharedTeam = $em->createEntity(Team::ENTITY_TYPE, ['name' => 'BUG42 Shared Team']);
 
         /** @var User $ceoAdmin */
@@ -15217,7 +15325,11 @@ function runBug42ScheduledEmailImpersonationBypass(
                     $restoreSharedSmtp();
                 }
             },
-            $restoreConfig,
+            static function () use ($restoreConfig): void {
+                if ($restoreConfig !== null) {
+                    $restoreConfig();
+                }
+            },
             static function () use ($em, $draftIds): void {
                 if ($draftIds !== []) {
                     $quotedClean = implode("','", $draftIds);
@@ -15311,16 +15423,20 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
 ): array {
     $sourceFile = BUG_SOURCE_FILES[BUG_43_ID];
 
+    $valueErrorDisabled = reproIsClassDisabled('ValueError');
+    $divByZeroDisabled = reproIsClassDisabled('DivisionByZeroError');
     /** @phpstan-ignore function.alreadyNarrowedType */
-    if (!extension_loaded('bcmath') || !function_exists('bcadd') || !function_exists('bcsub') || !function_exists('bcdiv') || !function_exists('bcmul') || !function_exists('bccomp')) {
+    if (!extension_loaded('bcmath') || $valueErrorDisabled || $divByZeroDisabled || !function_exists('bcadd') || !function_exists('bcsub') || !function_exists('bcdiv') || !function_exists('bcmul') || !function_exists('bccomp')) {
         return [
             'bugId' => BUG_43_ID,
             'status' => 'ERROR',
-            'expected' => 'PHP ext-bcmath (bcadd/bcsub/bcdiv/bcmul/bccomp) must be enabled to run BUG-43 currency radar; '
+            'expected' => 'PHP ext-bcmath (bcadd/bcsub/bcdiv/bcmul/bccomp) and ValueError/DivisionByZeroError classes (not in disable_classes) must be enabled to run BUG-43 currency radar; '
                 . 'without bcmath, CalculatorUtil silently falls back to float arithmetic and masks precision bugs.',
             'actual' => sprintf(
-                'Missing BCMath capability: ext-bcmath=%s, bcadd=%s, bcsub=%s, bcdiv=%s, bcmul=%s, bccomp=%s.',
+                'Missing BCMath/exception capability: ext-bcmath=%s, valueErrorDisabled=%s, divisionByZeroDisabled=%s, bcadd=%s, bcsub=%s, bcdiv=%s, bcmul=%s, bccomp=%s.',
                 extension_loaded('bcmath') ? 'YES' : 'NO',
+                $valueErrorDisabled ? 'YES' : 'NO',
+                $divByZeroDisabled ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 function_exists('bcadd') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
@@ -15334,6 +15450,8 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
             ),
             'evidence' => [
                 'extBcmathLoaded' => extension_loaded('bcmath'),
+                'valueErrorDisabled' => $valueErrorDisabled,
+                'divisionByZeroDisabled' => $divByZeroDisabled,
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 'bcaddExists' => function_exists('bcadd'),
                 /** @phpstan-ignore function.alreadyNarrowedType */
@@ -15354,11 +15472,8 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
     /** @var EventDispatcher $eventDispatcher */
     $eventDispatcher = $setupApp->getContainer()->get('eventDispatcher');
 
-    $restoreConfig = reproSetTempConfig($setupApp, [
-        'currencyList' => ['USD', 'EUR', 'VND'],
-        'defaultCurrency' => 'USD',
-        'baseCurrency' => 'USD',
-    ]);
+    /** @var ?callable(): void $restoreConfig */
+    $restoreConfig = null;
 
     /** @var list<string> $createdCurrencyRecordIds */
     $createdCurrencyRecordIds = [];
@@ -15370,6 +15485,11 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
     $createdOpportunityIds = [];
 
     try {
+        $restoreConfig = reproSetTempConfig($setupApp, [
+            'currencyList' => ['USD', 'EUR', 'VND'],
+            'defaultCurrency' => 'USD',
+            'baseCurrency' => 'USD',
+        ]);
         // Seed real EspoCRM 10.1.4 CurrencyRecord + CurrencyRecordRate rows for EUR (1.2) and VND (0.00004).
         $todayStr = (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Y-m-d');
         $ensureCurrencyRate = static function (string $code, string $rateStr) use (
@@ -15636,7 +15756,11 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
         $b3Failed = $b3ConflictSavedCorrupted || !$b3ValidConvertedOk;
     } finally {
         reproRunCleanupSteps(
-            $restoreConfig,
+            static function () use ($restoreConfig): void {
+                if ($restoreConfig !== null) {
+                    $restoreConfig();
+                }
+            },
             static function () use ($em, $createdOpportunityIds): void {
                 foreach ($createdOpportunityIds as $oppId) {
                     $loadedOpp = $em->getEntityById(Opportunity::ENTITY_TYPE, $oppId);
@@ -22529,15 +22653,65 @@ $onlyRaw = reproGetOpt($options, 'only');
 $skipInstall = array_key_exists('skip-install', $options);
 
 $cliArgv = $_SERVER['argv'] ?? [];
-if (!is_array($cliArgv)) {
-    $cliArgv = [];
+$cliArgv = is_array($cliArgv) ? array_values($cliArgv) : [];
+
+$knownLongOpts = [
+    'target-dir',
+    'db-host',
+    'db-port',
+    'db-name',
+    'db-user',
+    'db-password',
+    'db-platform',
+    'site-url',
+    'admin-user',
+    'admin-password',
+    'only',
+    'skip-install',
+];
+$valueLongOpts = array_values(array_filter(
+    $knownLongOpts,
+    static fn (string $opt): bool => $opt !== 'skip-install'
+));
+$duplicateOptName = null;
+$seenOptCounts = [];
+for ($ai = 1, $argc = count($cliArgv); $ai < $argc; $ai++) {
+    $arg = (string) $cliArgv[$ai];
+    if ($arg === '--') {
+        break;
+    }
+    if (!str_starts_with($arg, '--')) {
+        continue;
+    }
+    $eqPos = strpos($arg, '=');
+    $optName = $eqPos !== false ? substr($arg, 2, $eqPos - 2) : substr($arg, 2);
+    if (in_array($optName, $knownLongOpts, true)) {
+        $seenOptCounts[$optName] = ($seenOptCounts[$optName] ?? 0) + 1;
+        if ($seenOptCounts[$optName] > 1 && $duplicateOptName === null) {
+            $duplicateOptName = $optName;
+        }
+        if ($eqPos === false && $optName !== 'skip-install') {
+            $ai++;
+        }
+    }
 }
+if ($duplicateOptName === null) {
+    foreach ($options as $optKey => $optVal) {
+        if (is_array($optVal)) {
+            $duplicateOptName = (string) $optKey;
+            break;
+        }
+    }
+}
+
+$explicitEmptyOnly = reproHasExplicitEmptyOpt($cliArgv, 'only', $valueLongOpts);
+$explicitEmptyDbPassword = reproHasExplicitEmptyOpt($cliArgv, 'db-password', $valueLongOpts);
 
 $dbPassword = '';
 if (isset($options['db-password']) && is_string($options['db-password'])) {
     $dbPassword = $options['db-password'];
-} elseif (in_array('--db-password=', $cliArgv, true)) {
-    // PHP getopt() with ':' omits an explicit '--db-password=' empty value; honor it over env fallback.
+} elseif ($explicitEmptyDbPassword) {
+    // PHP getopt() with ':' omits an explicit '--db-password=' or '--db-password ""' empty value; honor it over env fallback.
     $dbPassword = '';
 } elseif (getenv('ESPO_QA_DB_PASSWORD') !== false) {
     $dbPassword = (string) getenv('ESPO_QA_DB_PASSWORD');
@@ -22551,8 +22725,17 @@ if (isset($options['admin-password']) && is_string($options['admin-password']) &
 }
 
 try {
-    // Fail fast on unknown --only bug IDs before touching filesystem, Installer, or MariaDB.
+    if ($duplicateOptName !== null) {
+        throw new InvalidArgumentException("Duplicate --{$duplicateOptName} option is not allowed.");
+    }
+
+    // Fail fast on empty or unknown --only bug IDs before touching filesystem, Installer, or MariaDB.
     $selectedIds = ALL_BUG_IDS;
+    if ($explicitEmptyOnly) {
+        throw new InvalidArgumentException(
+            sprintf('Empty --only filter. Available: %s', implode(', ', ALL_BUG_IDS))
+        );
+    }
     if ($onlyRaw !== '') {
         $requested = array_values(array_filter(
             array_map('trim', explode(',', $onlyRaw)),

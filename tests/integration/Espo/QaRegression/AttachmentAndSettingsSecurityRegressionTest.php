@@ -1722,6 +1722,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                 $caught,
                 "Real HttpClient\\Client::send() must reject internal target '$ssrfUrl' with NotAllowedInternalHost."
             );
+            $this->assertSame("Not allowed internal host in '{$ssrfUrl}'.", $caught->getMessage());
         }
 
         // 2. Real 2-step DNS-rebinding proof through real Client::send():
@@ -1754,6 +1755,10 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             NotAllowedInternalHost::class,
             $rebindCaught,
             'Real Client::send() must block DNS-rebinding to 127.0.0.1 in getCurlResolve() middleware.'
+        );
+        $this->assertSame(
+            "Not allowed internal host in 'https://rebind.example.test/image.png'.",
+            $rebindCaught->getMessage()
         );
         $this->assertSame(
             2,
@@ -1808,11 +1813,14 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
         $prevNoProxy = getenv('NO_PROXY');
         $prevNoProxyLower = getenv('no_proxy');
         $routerFile = null;
+        $redirSsrfHitFile = null;
         $loopbackServer = null;
 
         try {
-            putenv('NO_PROXY=127.0.0.1,localhost');
-            putenv('no_proxy=127.0.0.1,localhost');
+            if (function_exists('putenv')) {
+                putenv('NO_PROXY=127.0.0.1,localhost');
+                putenv('no_proxy=127.0.0.1,localhost');
+            }
 
             $reserveLoopbackPort = static function (): int {
                 $sock = @stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
@@ -1848,8 +1856,14 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                 if ($routerFile !== null && is_file($routerFile)) {
                     @unlink($routerFile);
                 }
+                if ($redirSsrfHitFile !== null && is_file($redirSsrfHitFile)) {
+                    @unlink($redirSsrfHitFile);
+                }
                 $routerFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR
                     . 'qa-httpclient-router-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.php';
+                $redirSsrfHitFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR
+                    . 'qa-httpclient-ssrf-hits-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.txt';
+                $redirSsrfHitFileExport = var_export($redirSsrfHitFile, true);
                 $routerScript = <<<PHP
 <?php
 \$path = parse_url(\$_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH);
@@ -1876,6 +1890,7 @@ if (\$path === '/redirect-loop') {
     return true;
 }
 if (\$path === '/redirect-ssrf') {
+    file_put_contents({$redirSsrfHitFileExport}, "1\n", FILE_APPEND);
     http_response_code(302);
     header('Location: http://127.0.0.1:{$blockedPort}/secret');
     return true;
@@ -1952,6 +1967,10 @@ PHP;
                 $blockedDirect,
                 'Client::send() without allowlist must block live 127.0.0.1 server.'
             );
+            $this->assertSame(
+                "Not allowed internal host in 'http://127.0.0.1:{$port}/ok'.",
+                $blockedDirect->getMessage()
+            );
 
             // 4b. Allowlisted Client::send() with Redirect(allow: false): 200 OK succeeds, 302 is NOT followed.
             $allowNoRedirClient = new HttpClientInstance(
@@ -2003,6 +2022,14 @@ PHP;
                 $tooManyCaught,
                 'Real Client::send() must translate Guzzle redirect overflow into Espo TooManyRedirectsException.'
             );
+            $this->assertInstanceOf(
+                \GuzzleHttp\Exception\TooManyRedirectsException::class,
+                $tooManyCaught->getPrevious()
+            );
+            $this->assertStringContainsString(
+                'Will not follow more than 1 redirects',
+                $tooManyCaught->getPrevious()->getMessage()
+            );
 
             $redirSsrfCaught = null;
             try {
@@ -2015,6 +2042,15 @@ PHP;
                 $redirSsrfCaught,
                 'Real Client::send() must block 302 redirect targeting unallowlisted internal port.'
             );
+            $this->assertSame(
+                "Not allowed internal host in 'http://127.0.0.1:{$blockedPort}/secret'.",
+                $redirSsrfCaught->getMessage(),
+                'NotAllowedInternalHost must identify the redirected unallowlisted internal port, not hop #1.'
+            );
+            $this->assertFileExists($redirSsrfHitFile, 'Initial request must reach allowlisted /redirect-ssrf before hop #2 is blocked.');
+            $redirSsrfHits = file($redirSsrfHitFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            $this->assertIsArray($redirSsrfHits);
+            $this->assertCount(1, $redirSsrfHits, 'Allowlisted /redirect-ssrf must be hit exactly once before SSRF redirect is blocked.');
 
             // 4d. Real Client::send() timeout -> Util::handleConnectException() -> ConnectException(Timeout)
             //     (executed last immediately before stopping php -S).
@@ -2050,6 +2086,9 @@ PHP;
             }
             if ($routerFile !== null && is_file($routerFile)) {
                 @unlink($routerFile);
+            }
+            if ($redirSsrfHitFile !== null && is_file($redirSsrfHitFile)) {
+                @unlink($redirSsrfHitFile);
             }
             if (function_exists('putenv')) {
                 putenv($prevNoProxy === false ? 'NO_PROXY' : "NO_PROXY={$prevNoProxy}");

@@ -892,7 +892,7 @@ try {
 
     $allFixedPassed = ($fixedRuns.Count -gt 0) -and (@($fixedRuns | Where-Object { $_.exitCode -ne 0 -or $_.failed -gt 0 -or $_.errors -gt 0 -or $_.skipped -gt 0 -or $_.passed -le 0 -or $_.parseError }).Count -eq 0)
     $baselineSig = $fixedRuns[0].signature
-    $fixedDeterministic = (@($fixedRuns | Where-Object { $_.signature -ne $baselineSig -or $_.passed -ne $fixedRuns[0].passed -or $_.total -ne $fixedRuns[0].total }).Count -eq 0)
+    $fixedDeterministic = (@($fixedRuns | Where-Object { $_.signature -cne $baselineSig -or $_.passed -ne $fixedRuns[0].passed -or $_.total -ne $fixedRuns[0].total }).Count -eq 0)
     $testCountParity = ($unfixedRun.Parsed.Total -gt 0) -and ($fixedRuns.Count -gt 0) -and ($unfixedRun.Parsed.Total -eq $fixedRuns[0].total)
     if (-not $testCountParity) {
         Write-Host "WARNING: Test count mismatch between unfixed ($($unfixedRun.Parsed.Total)) and fixed ($($fixedRuns[0].total)) runs." -ForegroundColor Red

@@ -57,15 +57,82 @@ $options = getopt('', [
     'language:',
 ]);
 
+$knownLongOpts = [
+    'target-dir',
+    'db-host',
+    'db-port',
+    'db-name',
+    'db-user',
+    'db-password',
+    'db-platform',
+    'site-url',
+    'admin-user',
+    'admin-password',
+    'timezone',
+    'language',
+];
+
 $rawArgv = is_array($argv ?? null) ? $argv : [];
-$hasExplicitEmptyOpt = static function (string $key) use ($rawArgv): bool {
-    if (in_array("--{$key}=", $rawArgv, true)) {
-        return true;
+$duplicateOptName = null;
+$seenOptCounts = [];
+for ($ai = 1, $argc = count($rawArgv); $ai < $argc; $ai++) {
+    $arg = (string) $rawArgv[$ai];
+    if ($arg === '--') {
+        break;
     }
+    if (!str_starts_with($arg, '--')) {
+        continue;
+    }
+    $eqPos = strpos($arg, '=');
+    $optName = $eqPos !== false ? substr($arg, 2, $eqPos - 2) : substr($arg, 2);
+    if (in_array($optName, $knownLongOpts, true)) {
+        $seenOptCounts[$optName] = ($seenOptCounts[$optName] ?? 0) + 1;
+        if ($seenOptCounts[$optName] > 1 && $duplicateOptName === null) {
+            $duplicateOptName = $optName;
+        }
+        if ($eqPos === false) {
+            $ai++;
+        }
+    }
+}
+if ($duplicateOptName === null && is_array($options)) {
+    foreach ($options as $optKey => $optVal) {
+        if (is_array($optVal)) {
+            $duplicateOptName = (string) $optKey;
+            break;
+        }
+    }
+}
+
+$hasExplicitEmptyOpt = static function (string $key) use ($rawArgv, $knownLongOpts): bool {
     $count = count($rawArgv);
     for ($i = 1; $i < $count; $i++) {
-        if ($rawArgv[$i] === "--{$key}" && isset($rawArgv[$i + 1]) && $rawArgv[$i + 1] === '') {
-            return true;
+        $arg = (string) $rawArgv[$i];
+        if ($arg === '--') {
+            break;
+        }
+        if (!str_starts_with($arg, '--')) {
+            continue;
+        }
+        $eqPos = strpos($arg, '=');
+        $optName = $eqPos !== false ? substr($arg, 2, $eqPos - 2) : substr($arg, 2);
+        if ($optName === $key) {
+            if ($eqPos !== false) {
+                if ($arg === "--{$key}=") {
+                    return true;
+                }
+            } elseif (isset($rawArgv[$i + 1])) {
+                if ((string) $rawArgv[$i + 1] === '') {
+                    return true;
+                }
+                if (in_array($optName, $knownLongOpts, true)) {
+                    $i++;
+                }
+            }
+            continue;
+        }
+        if ($eqPos === false && in_array($optName, $knownLongOpts, true)) {
+            $i++;
         }
     }
 
@@ -131,6 +198,10 @@ $emitJsonAndExit = static function (array $payload, int $exitCode) use ($started
 };
 
 try {
+    if ($duplicateOptName !== null) {
+        throw new InvalidArgumentException("Duplicate --{$duplicateOptName} option is not allowed.");
+    }
+
     if ($targetDir === '') {
         throw new InvalidArgumentException('Missing required --target-dir=<path> argument.');
     }
