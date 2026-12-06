@@ -226,6 +226,12 @@ class ConcurrentWriteRegressionTest extends BaseTestCase
             $unauthCaught,
             'Unauthorized user submitting stale versionNumber must receive Forbidden (403), not 409 value leak.'
         );
+        $this->assertSame(403, $unauthCaught->getCode());
+        $this->assertStringNotContainsString(
+            'User B merged after refresh',
+            (string) ($unauthCaught->getBody() ?? ''),
+            'Forbidden (403) response body must not leak current description written by authorized User B.'
+        );
         $this->assertSame('User B merged after refresh', $this->fetchAccountRow($accountId)['description']);
 
         // Boundary: stale-version update targeting a deleted record MUST throw NotFound (404).
@@ -251,6 +257,7 @@ class ConcurrentWriteRegressionTest extends BaseTestCase
             $deletedCaught,
             'Stale-version update targeting a soft-deleted record must throw NotFound (404).'
         );
+        $this->assertSame(404, $deletedCaught->getCode());
     }
 
     /**

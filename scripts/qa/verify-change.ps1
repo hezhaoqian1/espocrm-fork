@@ -1170,11 +1170,14 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA DataPrivacy Erasor regression')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (DataPrivacy)')
         }
-        elseif ($norm -match '^application/Espo/Resources/metadata/authenticationMethods/OAuth\.json$') {
-            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests (OAuth authenticationMethod)')
-            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (OAuth authenticationMethod)')
-            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuth2/Auth security regression (OAuth authenticationMethod)')
-            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (OAuth authenticationMethod)')
+        elseif ($norm -match '^application/Espo/Resources/metadata/authenticationMethods/[^/]+\.json$') {
+            if ($norm -match '/OAuth\.json$') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests (OAuth authenticationMethod)')
+            }
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (authenticationMethods)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (authenticationMethods)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuth2/Auth security regression (authenticationMethods)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (authenticationMethods)')
         }
         elseif ($norm -match '^application/Espo/(Controllers|Services|Repositories|Entities|Hooks|Classes/(Acl|Select)|Resources/metadata/(recordDefs|selectDefs|entityAcl|aclDefs|scopes|entityDefs))/OAuth(AccessToken|RefreshToken|AuthorizationCode|Client|ClientSecret)(\.php|\.json|/|$)') {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm 'OAuthServer integration tests (OAuth entity)')
@@ -2007,6 +2010,117 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (Settings metadata)')
             $matchedAny += (& $addSingleFile (Join-Path $integrationRoot 'Record\FieldValidationTest.php') $norm 'FieldValidation integration tests (Settings metadata)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings security regression (Settings metadata)')
+        }
+        if ($norm -match '^application/Espo/(Binding\.php$|Core/(InjectableFactory|ServiceFactory)\.php$|Core/Di/)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Binding') $norm 'Core/Binding integration tests (DI/Binding)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm 'Core/Rebuild integration tests (DI/Binding)')
+        }
+        if ($norm -match '^application/Espo/Core/Exceptions/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Core/Exceptions)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (Core/Exceptions)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (Core/Exceptions)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Core/Exceptions)')
+        }
+        if ($norm -match '^application/Espo/Classes/JobPreparators/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Job') $norm 'Core/Job integration tests (Classes/JobPreparators)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (Classes/JobPreparators)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs regression (Classes/JobPreparators)')
+        }
+        if ($norm -match '^application/Espo/Classes/TemplateHelpers/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pdf') $norm 'Tools/Pdf integration tests (Classes/TemplateHelpers)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\EmailTemplate') $norm 'Tools/EmailTemplate integration tests (Classes/TemplateHelpers)')
+        }
+        if ($norm -match '^application/Espo/Entities/(TwoFactorCode|StreamSubscription|MassAction|ImportEntity|ImportError)\.php$') {
+            $ent30 = $Matches[1]
+            if ($ent30 -eq 'TwoFactorCode') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (TwoFactorCode)')
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (TwoFactorCode)')
+            }
+            elseif ($ent30 -eq 'StreamSubscription') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (StreamSubscription)')
+            }
+            elseif ($ent30 -eq 'MassAction') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Actions') $norm 'Actions integration tests (MassAction)')
+            }
+            else {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Import') $norm "Tools/Import integration tests ($ent30)")
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ImportExportRegressionTest.php') $norm "QA Import regression ($ent30)")
+            }
+        }
+        if ($norm -match '^application/Espo/Controllers/(ApiIndex|PopupNotification)\.php$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (ApiIndex/PopupNotification)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (ApiIndex/PopupNotification)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (ApiIndex/PopupNotification)')
+        }
+        if ($norm -match '^application/Espo/(Modules/Crm/)?Resources/metadata/app/([A-Za-z0-9_]+)\.json$' -and $Matches[2] -notin @('acl', 'aclPortal')) {
+            $appMeta = $Matches[2]
+            if ($appMeta -match '^(authentication|api|entryPoints|clientRoutes|portal|containerServices|portalContainerServices|adminPanel)') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm "Core/Authentication integration tests (app/$appMeta.json)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Binding') $norm "Core/Binding integration tests (app/$appMeta.json)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\EntryPoint') $norm "Core/EntryPoint integration tests (app/$appMeta.json)")
+                if ($appMeta -match 'portal|Portal') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm "Portal integration tests (app/$appMeta.json)")
+                }
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm "QA ACL regression (app/$appMeta.json)")
+            }
+            elseif ($appMeta -match '^(orm|relationships|record|select|actions|massActions|fieldProcessing|hook|rebuild|entityManager|linkManager|formula|metadata|client)') {
+                if ($appMeta -match '^(orm|relationships)') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm "ORM integration tests (app/$appMeta.json)")
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm "Core/ORM integration tests (app/$appMeta.json)")
+                }
+                if ($appMeta -match '^(record|actions|massActions|fieldProcessing|hook|client|metadata)') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm "Record integration tests (app/$appMeta.json)")
+                }
+                if ($appMeta -match '^(select|record)') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm "Core/Select integration tests (app/$appMeta.json)")
+                }
+                if ($appMeta -match '^(rebuild|entityManager|linkManager|metadata|hook)') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm "Core/Rebuild integration tests (app/$appMeta.json)")
+                }
+                if ($appMeta -match '^formula') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Formula') $norm "Core/Formula integration tests (app/$appMeta.json)")
+                }
+            }
+            elseif ($appMeta -match '^(file|fileStorage|export|pdfEngines|templates|cleanup|scheduledJobs|config|email|currency|workingTime|stream|notification)') {
+                if ($appMeta -match '^file') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Attachment') $norm "Attachment integration tests (app/$appMeta.json)")
+                    $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm "QA Attachment security regression (app/$appMeta.json)")
+                }
+                elseif ($appMeta -match '^export') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Export') $norm "Export integration tests (app/$appMeta.json)")
+                    $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ImportExportRegressionTest.php') $norm "QA Import/Export regression (app/$appMeta.json)")
+                }
+                elseif ($appMeta -match '^(pdfEngines|templates)') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pdf') $norm "Tools/Pdf integration tests (app/$appMeta.json)")
+                }
+                elseif ($appMeta -match '^(cleanup|scheduledJobs)') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Job') $norm "Core/Job integration tests (app/$appMeta.json)")
+                    $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm "QA Background Jobs regression (app/$appMeta.json)")
+                }
+                elseif ($appMeta -match '^config') {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm "Settings integration tests (app/$appMeta.json)")
+                    $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm "QA Settings security regression (app/$appMeta.json)")
+                }
+                else {
+                    $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm "Record integration tests (app/$appMeta.json)")
+                    $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm "QA ACL regression (app/$appMeta.json)")
+                }
+            }
+            else {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm "Core/Rebuild integration tests (app/$appMeta.json)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm "Record integration tests (app/$appMeta.json)")
+            }
+        }
+        if ($norm -match '^application/Espo/(Modules/Crm/)?Resources/metadata/recordDefs/([A-Za-z0-9_]+)\.json$') {
+            $recEnt = $Matches[2]
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm "Record integration tests (recordDefs/$recEnt.json)")
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $recEnt) $norm "$recEnt integration tests (recordDefs/$recEnt.json)")
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot "Tools\$recEnt") $norm "Tools/$recEnt integration tests (recordDefs/$recEnt.json)")
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm "QA ACL regression (recordDefs/$recEnt.json)")
+        }
+        if ($norm -match '^application/Espo/(Modules/Crm/)?Resources/metadata/integrations/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (integrations metadata)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings/Integration security regression')
         }
 
         if ($matchedAny -eq 0) {

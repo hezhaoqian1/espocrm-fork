@@ -384,13 +384,21 @@ else {
     else {
         $prevNativePref = $PSNativeCommandUseErrorActionPreference
         $prevPath = $env:PATH
+        $prevCompTemp = [Environment]::GetEnvironmentVariable('TEMP', 'Process')
+        $prevCompTmp = [Environment]::GetEnvironmentVariable('TMP', 'Process')
+        $prevCompTmpDir = [Environment]::GetEnvironmentVariable('TMPDIR', 'Process')
+        $composerProbeTmp = Join-Path $defaults.TmpRoot ("check-env-composer-p$PID-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
         try {
+            New-Item -ItemType Directory -Path $composerProbeTmp -Force | Out-Null
             $PSNativeCommandUseErrorActionPreference = $false
             if ($toolchain.PhpBin) {
                 $env:PATH = "$(Split-Path -Parent $toolchain.PhpBin);$env:PATH"
             }
+            [Environment]::SetEnvironmentVariable('TEMP', $composerProbeTmp, 'Process')
+            [Environment]::SetEnvironmentVariable('TMP', $composerProbeTmp, 'Process')
+            [Environment]::SetEnvironmentVariable('TMPDIR', $composerProbeTmp, 'Process')
             $cVer = if ($toolchain.ComposerBin -match '(?i)\.phar$') {
-                @(& $toolchain.PhpBin '-d' 'opcache.enable_cli=0' '-d' 'opcache.restrict_api=' '-d' 'session.auto_start=0' '-d' 'session.save_handler=files' $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)
+                @(& $toolchain.PhpBin '-d' 'opcache.enable_cli=0' '-d' 'opcache.restrict_api=' '-d' 'date.timezone=UTC' '-d' 'session.auto_start=0' '-d' 'session.save_handler=files' '-d' "sys_temp_dir=$composerProbeTmp" '-d' "session.save_path=$composerProbeTmp" $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)
             }
             else {
                 @(& $toolchain.ComposerBin '--version' '--no-ansi' 2>&1)
@@ -421,8 +429,14 @@ else {
             $composerDetail = "Execution error ($composerErr) ($($toolchain.ComposerBin))"
         }
         finally {
+            [Environment]::SetEnvironmentVariable('TEMP', $prevCompTemp, 'Process')
+            [Environment]::SetEnvironmentVariable('TMP', $prevCompTmp, 'Process')
+            [Environment]::SetEnvironmentVariable('TMPDIR', $prevCompTmpDir, 'Process')
             $env:PATH = $prevPath
             $PSNativeCommandUseErrorActionPreference = $prevNativePref
+            if (Test-Path -LiteralPath $composerProbeTmp -PathType Container) {
+                Remove-QaDirectorySafe -Path $composerProbeTmp
+            }
         }
     }
     Add-EnvCheck `

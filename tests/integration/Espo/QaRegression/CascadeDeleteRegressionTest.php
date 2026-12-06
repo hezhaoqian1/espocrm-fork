@@ -775,7 +775,8 @@ class CascadeDeleteRegressionTest extends BaseTestCase
             $exception = $e;
         }
 
-        $this->assertNotNull($exception, "Expected Conflict ($label) when deleting referenced $scope.");
+        $this->assertInstanceOf(Conflict::class, $exception, "Expected Conflict (409, $label) when deleting referenced $scope.");
+        $this->assertSame(409, $exception->getCode());
 
         $body = json_decode($exception->getBody() ?? '');
 

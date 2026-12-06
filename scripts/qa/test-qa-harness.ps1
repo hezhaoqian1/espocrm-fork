@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -13769,8 +13769,47 @@ file_put_contents($argv[1], json_encode([
             -and ([Environment]::GetEnvironmentVariable('TMP', 'Process') -eq $origTmp65) `
             -and ([Environment]::GetEnvironmentVariable('TMPDIR', 'Process') -eq $origTmpDir65)
 
-        $cePsCode65 = & $stripPsComments65 (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'check-env.ps1') -Raw -Encoding UTF8)
-        $q2704CePs = ($cePsCode65 -match 'opcache\.enable_cli=0[^\r\n]*opcache\.restrict_api=[^\r\n]*session\.auto_start=0[^\r\n]*session\.save_handler=files[^\r\n]*\$toolchain\.ComposerBin')
+        $stubCeComp65 = Join-Path $t65Dir 'stub-ce-composer65.phar'
+        $stubCeOut65 = Join-Path $t65Dir 'stub-ce-out65.json'
+        $stubCeCode65 = @"
+<?php
+file_put_contents('$($stubCeOut65.Replace('\', '/'))', json_encode([
+    'tz' => ini_get('date.timezone'),
+    'opCli' => ini_get('opcache.enable_cli'),
+    'opRes' => ini_get('opcache.restrict_api'),
+    'autoStart' => ini_get('session.auto_start'),
+    'handler' => ini_get('session.save_handler'),
+    'sysTmp' => ini_get('sys_temp_dir'),
+    'savePath' => ini_get('session.save_path'),
+    'TEMP' => getenv('TEMP'),
+    'TMP' => getenv('TMP'),
+    'TMPDIR' => getenv('TMPDIR'),
+]));
+echo "Composer version 2.9.9 2026-01-01 00:00:00\n";
+"@
+        [System.IO.File]::WriteAllText($stubCeComp65, $stubCeCode65, [System.Text.UTF8Encoding]::new($false))
+        $prevNatCe65 = $PSNativeCommandUseErrorActionPreference
+        $pwshExe65 = (Get-Process -Id $PID).Path
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $null = & $pwshExe65 -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check-env.ps1') -PhpBin $toolchain.PhpBin -ComposerBin $stubCeComp65 -Json 2>&1
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNatCe65 }
+        $ceCompJson65 = if (Test-Path -LiteralPath $stubCeOut65 -PathType Leaf) { (Get-Content -LiteralPath $stubCeOut65 -Raw -Encoding UTF8) | ConvertFrom-Json } else { $null }
+        $cePsSrc65 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'check-env.ps1') -Raw -Encoding UTF8
+        $q2704CePs = ($null -ne $ceCompJson65) `
+            -and ($ceCompJson65.tz -eq 'UTC') `
+            -and (($ceCompJson65.opCli -eq '0') -or ($ceCompJson65.opCli -eq $false)) `
+            -and (($ceCompJson65.opRes -eq '') -or ($ceCompJson65.opRes -eq $false)) `
+            -and ($cePsSrc65 -match 'opcache\.enable_cli=0') -and ($cePsSrc65 -match 'opcache\.restrict_api=') `
+            -and ($ceCompJson65.autoStart -eq '0') `
+            -and ($ceCompJson65.handler -eq 'files') `
+            -and (-not [string]::IsNullOrWhiteSpace([string]$ceCompJson65.sysTmp)) `
+            -and ($ceCompJson65.savePath -eq $ceCompJson65.sysTmp) `
+            -and ($ceCompJson65.TEMP -eq $ceCompJson65.sysTmp) `
+            -and ($ceCompJson65.TMP -eq $ceCompJson65.sysTmp) `
+            -and ($ceCompJson65.TMPDIR -eq $ceCompJson65.sysTmp) `
+            -and (-not (Test-Path -LiteralPath ([string]$ceCompJson65.sysTmp)))
         $q2704Ok = $q2704CompRt -and $q2704CePs
 
         # Q27-05: Wave-D OrmSelectAndAliasRegressionTest & DuplicateMergeRegressionTest boundary checks
@@ -14361,6 +14400,355 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T67-AUDIT-2901' -Name 'AUDIT-2901 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T68: AUDIT-3001 Q30-01..Q30-05 + ac3ee9612f DEV_ENV 4-pitfall sync (check-env crash guards for getopt/php_ini_loaded_file/get_cfg_var/json_encode & --check-live-db disable_classes=PDO + arg_separator.input/max_file_uploads/DateTime/DateInterval/ReflectionClass/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac + precision=-1 positive control + live ESPO_QA_TMP_ROOT remediation + live check-env.ps1 Composer isolation probe; Attachment ZIP ZipArchive::close() in finally before unlink + live Win32 handle-release proof; Resolve-VcImpactMapping authenticationMethods/app/*.json/Di+Binding/Exceptions/runtime metadata zero-fallback; QaRegression 403/404/409 + OCC body non-leak assertions; T65 live Composer probe upgrade & docs parity)
+# ---------------------------------------------------------------------------
+try {
+    $t68Dir = Join-Path $tmpRoot ("harness-t68-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t68Dir -Force | Out-Null
+    try {
+        $stripPsComments68 = {
+            param([string]$Src)
+            $toks = $null; $errs = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput($Src, [ref]$toks, [ref]$errs)
+            $sb = [System.Text.StringBuilder]::new($Src.Length)
+            $pos = 0
+            foreach ($tk in @($toks | Where-Object { $_.Kind -eq [System.Management.Automation.Language.TokenKind]::Comment } | Sort-Object { $_.Extent.StartOffset })) {
+                $s = $tk.Extent.StartOffset; $e = $tk.Extent.EndOffset
+                if ($s -ge $pos) { [void]$sb.Append($Src.Substring($pos, $s - $pos)); $pos = $e }
+            }
+            if ($pos -lt $Src.Length) { [void]$sb.Append($Src.Substring($pos)) }
+            return $sb.ToString()
+        }
+
+        # Q30-01 & Q30-05a: check-env.php crash guards, missing INI/class/func gates, precision=-1 positive control, live ESPO_QA_TMP_ROOT remediation & live check-env.ps1 Composer probe
+        $cePhp68 = Join-Path $PSScriptRoot 'check-env.php'
+        $runCe68 = {
+            param([string[]]$IniFlags, [string[]]$ScriptArgs = @('--json'))
+            $prevNat = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $cliArgs = @('-d', 'opcache.enable_cli=0', '-d', 'opcache.restrict_api=')
+                foreach ($f in $IniFlags) { $cliArgs += @('-d', $f) }
+                $cliArgs += @($cePhp68) + $ScriptArgs
+                $raw = (@(& $toolchain.PhpBin @cliArgs 2>&1) -join "`n").Trim()
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevNat }
+            $jsonOk = $raw.StartsWith('{')
+            $obj = if ($jsonOk) { try { $raw | ConvertFrom-Json } catch { $null } } else { $null }
+            return [PSCustomObject]@{ ExitCode = $ec; Raw = $raw; JsonClean = $jsonOk; Obj = $obj }
+        }
+
+        $q3001Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($fn68 in @('getopt', 'php_ini_loaded_file', 'get_cfg_var', 'json_encode', 'json_decode', 'preg_replace_callback', 'flock', 'ini_set', 'mb_convert_encoding', 'hash_hmac')) {
+            $r68 = & $runCe68 @("disable_functions=$fn68")
+            $hit68 = if ($null -ne $r68.Obj) { @($r68.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.value -match [regex]::Escape($fn68) }).Count -ge 1 } else { $false }
+            if ($r68.ExitCode -ne 1 -or -not $r68.JsonClean -or $null -eq $r68.Obj -or [bool]$r68.Obj.ok -or -not $hit68) {
+                $q3001Fail.Add("df:$fn68(ec=$($r68.ExitCode),clean=$($r68.JsonClean),hit=$hit68)")
+            }
+        }
+        foreach ($cls68 in @('DateTime', 'DateInterval', 'ReflectionClass')) {
+            $r68 = & $runCe68 @("disable_classes=$cls68")
+            $hit68 = if ($null -ne $r68.Obj) { @($r68.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match [regex]::Escape($cls68) }).Count -ge 1 } else { $false }
+            if ($r68.ExitCode -ne 1 -or -not $r68.JsonClean -or $null -eq $r68.Obj -or [bool]$r68.Obj.ok -or -not $hit68) {
+                $q3001Fail.Add("dc:$cls68(ec=$($r68.ExitCode),clean=$($r68.JsonClean),hit=$hit68)")
+            }
+        }
+        # Verify fallback JSON encoder escapes control chars (\x08 backspace, \x1b ESC) per RFC 8259 when json_encode is disabled
+        $ctrlVal68 = "qa-ctrl" + [char]8 + [char]27 + "probe"
+        $rJsonCtrl68 = & $runCe68 @('disable_functions=json_encode', "arg_separator.output=`"$ctrlVal68`"")
+        $jsonCtrlWire68 = $rJsonCtrl68.Raw.Contains('qa-ctrl\b\u001bprobe')
+        $jsonCtrlRoundTrip68 = if ($null -ne $rJsonCtrl68.Obj) { @($rJsonCtrl68.Obj.checks | Where-Object { $_.name -like 'PHP Charset*' -and ([string]$_.value).Contains($ctrlVal68) }).Count -ge 1 } else { $false }
+        if ($rJsonCtrl68.ExitCode -ne 1 -or -not $rJsonCtrl68.JsonClean -or $null -eq $rJsonCtrl68.Obj -or [bool]$rJsonCtrl68.Obj.ok -or -not $jsonCtrlWire68 -or -not $jsonCtrlRoundTrip68) {
+            $q3001Fail.Add("json-ctrl-escape(ec=$($rJsonCtrl68.ExitCode),clean=$($rJsonCtrl68.JsonClean),wire=$jsonCtrlWire68,rt=$jsonCtrlRoundTrip68)")
+        }
+        # --check-live-db + disable_classes=PDO must return clean JSON with zero PHP Warning
+        $rPdoDb68 = & $runCe68 @('disable_classes=PDO') @('--check-live-db', '--json')
+        $pdoDbHit68 = if ($null -ne $rPdoDb68.Obj) { @($rPdoDb68.Obj.checks | Where-Object { $_.name -eq 'Live Database Connection' -and $_.status -eq 'FAIL' -and $_.value -match 'PDO' }).Count -ge 1 } else { $false }
+        if ($rPdoDb68.ExitCode -ne 1 -or -not $rPdoDb68.JsonClean -or $null -eq $rPdoDb68.Obj -or [bool]$rPdoDb68.Obj.ok -or -not $pdoDbHit68) {
+            $q3001Fail.Add("pdo-livedb(ec=$($rPdoDb68.ExitCode),clean=$($rPdoDb68.JsonClean),hit=$pdoDbHit68)")
+        }
+        # arg_separator.input=; & max_file_uploads=0 FAIL; precision=-1 PASS positive control
+        $rArgIn68 = & $runCe68 @('arg_separator.input=";"')
+        $argInHit68 = if ($null -ne $rArgIn68.Obj) { @($rArgIn68.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Charset*' -and $_.value -match 'arg_separator\.input' }).Count -ge 1 } else { $false }
+        if ($rArgIn68.ExitCode -ne 1 -or -not $rArgIn68.JsonClean -or -not $argInHit68) {
+            $q3001Fail.Add("arg_sep_in(ec=$($rArgIn68.ExitCode),hit=$argInHit68)")
+        }
+        $rMaxUp68 = & $runCe68 @('max_file_uploads=0')
+        $maxUpHit68 = if ($null -ne $rMaxUp68.Obj) { @($rMaxUp68.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP file_uploads*' -and $_.value -match 'max_file_uploads' }).Count -ge 1 } else { $false }
+        if ($rMaxUp68.ExitCode -ne 1 -or -not $rMaxUp68.JsonClean -or -not $maxUpHit68) {
+            $q3001Fail.Add("max_file_uploads(ec=$($rMaxUp68.ExitCode),hit=$maxUpHit68)")
+        }
+        $rPrecNeg1 = & $runCe68 @('precision=-1')
+        if ($rPrecNeg1.ExitCode -ne 0 -or -not $rPrecNeg1.JsonClean -or $null -eq $rPrecNeg1.Obj -or -not [bool]$rPrecNeg1.Obj.ok) {
+            $q3001Fail.Add("precision-1(ec=$($rPrecNeg1.ExitCode),ok=$($null -ne $rPrecNeg1.Obj -and $rPrecNeg1.Obj.ok))")
+        }
+        # Get-QaPhpServerArgs must inject max_file_uploads=20
+        $srvArgs68 = Get-QaPhpServerArgs -HttpPort 18081 -PublicDir $t68Dir -RouterPhp (Join-Path $PSScriptRoot 'router.php') -TempDir $t68Dir
+        if (($srvArgs68 -join ' ') -notmatch 'max_file_uploads=20') {
+            $q3001Fail.Add('srvArgs:max_file_uploads=20')
+        }
+        # Live ESPO_QA_TMP_ROOT remediation check
+        $customTmpHint68 = Join-Path $t68Dir 'custom-qa-tmp-hint'
+        $prevQaTmp68 = [Environment]::GetEnvironmentVariable('ESPO_QA_TMP_ROOT', 'Process')
+        try {
+            [Environment]::SetEnvironmentVariable('ESPO_QA_TMP_ROOT', $customTmpHint68, 'Process')
+            $rHint68 = & $runCe68 @("open_basedir=`"$PSScriptRoot`"")
+            $obHintChk68 = if ($null -ne $rHint68.Obj) { @($rHint68.Obj.checks | Where-Object { $_.name -eq 'PHP open_basedir' }) | Select-Object -First 1 } else { $null }
+            $normHint68 = $customTmpHint68.Replace('\', '/')
+            if ($null -eq $obHintChk68 -or ($obHintChk68.remediation -notmatch [regex]::Escape($normHint68))) {
+                $q3001Fail.Add('live-tmpRootHint')
+            }
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('ESPO_QA_TMP_ROOT', $prevQaTmp68, 'Process')
+        }
+        # Live check-env.ps1 Composer .phar probe isolation test
+        $stubComp68 = Join-Path $t68Dir 'stub-ce-composer.phar'
+        $stubCompOut68 = Join-Path $t68Dir 'stub-ce-composer-out.json'
+        $stubCompPhp68 = @"
+<?php
+file_put_contents('$($stubCompOut68.Replace('\', '/'))', json_encode([
+    'tz' => ini_get('date.timezone'),
+    'opCli' => ini_get('opcache.enable_cli'),
+    'opRes' => ini_get('opcache.restrict_api'),
+    'autoStart' => ini_get('session.auto_start'),
+    'handler' => ini_get('session.save_handler'),
+    'sysTmp' => ini_get('sys_temp_dir'),
+    'savePath' => ini_get('session.save_path'),
+    'TEMP' => getenv('TEMP'),
+    'TMP' => getenv('TMP'),
+    'TMPDIR' => getenv('TMPDIR'),
+]));
+echo "Composer version 2.9.9 2026-01-01 00:00:00\n";
+"@
+        [System.IO.File]::WriteAllText($stubComp68, $stubCompPhp68, [System.Text.UTF8Encoding]::new($false))
+        $prevNatCe68 = $PSNativeCommandUseErrorActionPreference
+        $pwshExe68 = (Get-Process -Id $PID).Path
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $null = & $pwshExe68 -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check-env.ps1') -PhpBin $toolchain.PhpBin -ComposerBin $stubComp68 -Json 2>&1
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNatCe68 }
+        $ceCompObj68 = if (Test-Path -LiteralPath $stubCompOut68 -PathType Leaf) { (Get-Content -LiteralPath $stubCompOut68 -Raw -Encoding UTF8) | ConvertFrom-Json } else { $null }
+        $cePsSrc68 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'check-env.ps1') -Raw -Encoding UTF8
+        $ceCompProbeOk68 = ($null -ne $ceCompObj68) `
+            -and ($ceCompObj68.tz -eq 'UTC') `
+            -and (($ceCompObj68.opCli -eq '0') -or ($ceCompObj68.opCli -eq $false)) `
+            -and (($ceCompObj68.opRes -eq '') -or ($ceCompObj68.opRes -eq $false)) `
+            -and ($cePsSrc68 -match 'opcache\.enable_cli=0') -and ($cePsSrc68 -match 'opcache\.restrict_api=') `
+            -and ($ceCompObj68.autoStart -eq '0') `
+            -and ($ceCompObj68.handler -eq 'files') `
+            -and (-not [string]::IsNullOrWhiteSpace([string]$ceCompObj68.sysTmp)) `
+            -and ($ceCompObj68.savePath -eq $ceCompObj68.sysTmp) `
+            -and ($ceCompObj68.TEMP -eq $ceCompObj68.sysTmp) `
+            -and ($ceCompObj68.TMP -eq $ceCompObj68.sysTmp) `
+            -and ($ceCompObj68.TMPDIR -eq $ceCompObj68.sysTmp) `
+            -and (-not (Test-Path -LiteralPath ([string]$ceCompObj68.sysTmp)))
+        if (-not $ceCompProbeOk68) {
+            $q3001Fail.Add("ce-ps1-composer-probe(hasOut=$($null -ne $ceCompObj68),tz=$($ceCompObj68.tz),sysTmp=$($ceCompObj68.sysTmp))")
+        }
+        $q3001Ok = ($q3001Fail.Count -eq 0)
+
+        # Q30-02 & Q30-04: Live Windows ZipArchive handle-release proof + PHP token checks on Attachment, Stream, AclPermission, CascadeDelete, CascadeDeleteOrphan, ConcurrentWrite
+        $probe68 = Join-Path $t68Dir 'probe-t68.php'
+        [System.IO.File]::WriteAllText($probe68, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+$tmpDir = $argv[2];
+
+// Live ZipArchive handle-release proof: closing in finally before unlink deletes cleanly even when try throws
+$zipFile = $tmpDir . DIRECTORY_SEPARATOR . 'qa-handle-test.zip';
+$zInit = new \ZipArchive();
+$zInit->open($zipFile, \ZipArchive::CREATE | \ZipArchive::OVERWRITE);
+$zInit->addFromString('a.txt', 'hello');
+$zInit->close();
+$zipH = null;
+$zipHOpen = false;
+try {
+    $zipH = new \ZipArchive();
+    $zipHOpen = ($zipH->open($zipFile) === true);
+    throw new \RuntimeException('simulated assertion failure');
+} catch (\RuntimeException) {
+    // expected
+} finally {
+    if ($zipHOpen && $zipH instanceof \ZipArchive) {
+        $zipH->close();
+    }
+    $zipH = null;
+    if (is_file($zipFile)) {
+        @unlink($zipFile);
+    }
+}
+$zipHandleClean = !is_file($zipFile);
+
+$extractFn = static function (string $src, string $fnName): array {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j < $n && $tokens[$j] === '&') { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING || $tokens[$j][1] !== $fnName) { continue; }
+        $raw = ''; $code = ''; $started = false; $depth = 0;
+        for ($p = $j; $p < $n; $p++) {
+            $t = $tokens[$p]; $id = is_array($t) ? $t[0] : null; $tx = is_array($t) ? $t[1] : $t;
+            if (!$started) { if ($t === '{') { $started = true; $depth = 1; } elseif ($t === ';') { break; } continue; }
+            if ($id !== T_COMMENT && $id !== T_DOC_COMMENT) {
+                $raw .= $tx;
+                $code .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+            }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
+            elseif ($t === '}') { $depth--; if ($depth === 0) { break; } }
+        }
+        return ['found' => true, 'raw' => $raw, 'code' => $code];
+    }
+    return ['found' => false, 'raw' => '', 'code' => ''];
+};
+
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$attPdf = $extractFn($attSrc, 'testPdfServiceMassServiceHtmlizerAndFormulaGenerateBaselines');
+$q3002ZipClose = $attPdf['found']
+    && (bool) preg_match('/finally\s*\{[\s\S]{0,220}\$zip->close\(\)[\s\S]{0,220}@unlink\(\s*\$tmpZip\s*\)/', $attPdf['code'])
+    && (bool) preg_match('/finally\s*\{[\s\S]{0,220}\$zipNoAcl->close\(\)[\s\S]{0,220}@unlink\(\s*\$tmpZipNoAcl\s*\)/', $attPdf['code'])
+    && (bool) preg_match('/finally\s*\{[\s\S]{0,220}\$zipEmpty->close\(\)[\s\S]{0,220}@unlink\(\s*\$tmpZipEmpty\s*\)/', $attPdf['code']);
+
+$strSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/StreamPortalAndEmailFolderRegressionTest.php');
+$strForb = $extractFn($strSrc, 'assertForbiddenThrown');
+$strPin = $extractFn($strSrc, 'testPostNotePinEnforcesMaxPinnedCountBeforePersistingIsPinned');
+$q3004Stream = $strForb['found']
+    && (bool) preg_match('/assertSame\(\s*403\s*,\s*\$caught->getCode\(\)/', $strForb['code'])
+    && $strPin['found']
+    && (bool) preg_match('/catch\s*\(\s*NotFound\s+\$\w+\s*\)[\s\S]{0,400}assertSame\(\s*404\s*,/', $strPin['code']);
+
+$aclSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AclPermissionRegressionTest.php');
+$aclGetEnt = $extractFn($aclSrc, 'assertAttachmentGetEntityForbidden');
+$aclAssign = $extractFn($aclSrc, 'testAssignmentCheckerUsesFieldSpecificFetchedIdsForAssignedUsers');
+$q3004Acl = $aclGetEnt['found']
+    && (bool) preg_match('/assertSame\(\s*403\s*,\s*\$\w+->getCode\(\)/', $aclGetEnt['code'])
+    && $aclAssign['found']
+    && (bool) preg_match('/catch\s*\(\s*Forbidden\s+\$\w+\s*\)[\s\S]{0,400}assertSame\(\s*403\s*,/', $aclAssign['code']);
+
+$cdSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/CascadeDeleteRegressionTest.php');
+$cdConf = $extractFn($cdSrc, 'assertRoleDeleteConflict');
+$q3004Cd = $cdConf['found']
+    && (bool) preg_match('/assertSame\(\s*409\s*,\s*\$exception->getCode\(\)/', $cdConf['code']);
+
+$cdoSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/CascadeDeleteOrphanRegressionTest.php');
+$cdoRest = $extractFn($cdoSrc, 'testRestoreDeletedIsolatesPreviouslyDeletedChildrenAndResetsDeleteId');
+$q3004Cdo = $cdoRest['found']
+    && (bool) preg_match('/catch\s*\(\s*Forbidden\s+\$\w+\s*\)[\s\S]{0,400}assertSame\(\s*403\s*,/', $cdoRest['code'])
+    && (bool) preg_match('/catch\s*\(\s*Conflict\s+\$\w+\s*\)[\s\S]{0,400}assertSame\(\s*409\s*,/', $cdoRest['code']);
+
+$cwSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/ConcurrentWriteRegressionTest.php');
+$cwOcc = $extractFn($cwSrc, 'testOptimisticConcurrencyControlBlocksStaleSameFieldOverwrite');
+$q3004Cw = $cwOcc['found']
+    && (bool) preg_match('/assertSame\(\s*403\s*,\s*\$unauthCaught->getCode\(\)/', $cwOcc['code'])
+    && (bool) preg_match('/assertStringNotContainsString\(\s*\'User B merged after refresh\'\s*,\s*[^;]*\$unauthCaught->getBody\(\)/', $cwOcc['raw'])
+    && (bool) preg_match('/assertSame\(\s*404\s*,\s*\$deletedCaught->getCode\(\)/', $cwOcc['code']);
+
+echo json_encode([
+    'zipHandleClean' => $zipHandleClean,
+    'q3002ZipClose' => $q3002ZipClose,
+    'q3004Stream' => $q3004Stream,
+    'q3004Acl' => $q3004Acl,
+    'q3004Cd' => $q3004Cd,
+    'q3004Cdo' => $q3004Cdo,
+    'q3004Cw' => $q3004Cw,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNat68p = $PSNativeCommandUseErrorActionPreference
+        $exit68p = -1; $raw68p = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw68p = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe68 $repoRoot $t68Dir 2>&1) -join "`n").Trim()
+            $exit68p = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNat68p }
+        $obj68 = if ($exit68p -eq 0 -and $raw68p.Contains('{')) { $raw68p.Substring($raw68p.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $q3002Ok = ($exit68p -eq 0) -and ($null -ne $obj68) -and [bool]$obj68.zipHandleClean -and [bool]$obj68.q3002ZipClose
+        $q3004Ok = ($exit68p -eq 0) -and ($null -ne $obj68) -and [bool]$obj68.q3004Stream -and [bool]$obj68.q3004Acl -and [bool]$obj68.q3004Cd -and [bool]$obj68.q3004Cdo -and [bool]$obj68.q3004Cw
+
+        # Q30-03: Resolve-VcImpactMapping authenticationMethods, app/*.json, Core/Di+Binding, Core/Exceptions & runtime metadata/entities zero-fallback coverage
+        $vcPath68 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve68 = Get-AstFunctionDefinition -ScriptPath $vcPath68 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve68) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve68.Extent.Text
+        $noFb68 = { param($m) @($m.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0 }
+
+        $mapChecks68 = @(
+            @{ Path = 'application/Espo/Resources/metadata/authenticationMethods/Espo.json'; Must = @('Core/Authentication/AuthenticationTest.php', 'QaRegression/AclPermissionRegressionTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/authenticationMethods/ApiKey.json'; Must = @('Core/Authentication/AuthenticationTest.php', 'QaRegression/AuthUploadAndDataPrivacyRegressionTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/authenticationMethods/Hmac.json'; Must = @('Core/Authentication/AuthenticationTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/authenticationMethods/Oidc.json'; Must = @('Core/Authentication/AuthenticationTest.php', 'UserSecurity/') },
+            @{ Path = 'application/Espo/Resources/metadata/app/authentication.json'; Must = @('Core/Authentication/AuthenticationTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/app/orm.json'; Must = @('Core/ORM/', 'ORM/') },
+            @{ Path = 'application/Espo/Resources/metadata/app/record.json'; Must = @('Record/DuplicateFindTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/app/select.json'; Must = @('Core/Select/SelectBuilderTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/app/rebuild.json'; Must = @('Core/Rebuild/CorrectSettingsLinksTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/app/formula.json'; Must = @('Core/Formula/FormulaTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/app/export.json'; Must = @('Export/ExportTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/app/pdfEngines.json'; Must = @('Tools/Pdf/') },
+            @{ Path = 'application/Espo/Resources/metadata/app/cleanup.json'; Must = @('Core/Job/JobTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/app/portalContainerServices.json'; Must = @('Core/Binding/', 'Portal/AclTest.php') },
+            @{ Path = 'application/Espo/Binding.php'; Must = @('Core/Binding/', 'Core/Rebuild/CorrectSettingsLinksTest.php') },
+            @{ Path = 'application/Espo/Core/InjectableFactory.php'; Must = @('Core/Binding/') },
+            @{ Path = 'application/Espo/Core/Di/AclAware.php'; Must = @('Core/Binding/') },
+            @{ Path = 'application/Espo/Core/Exceptions/Forbidden.php'; Must = @('Core/Acl/AclTest.php', 'Core/Authentication/AuthenticationTest.php', 'Record/DuplicateFindTest.php') },
+            @{ Path = 'application/Espo/Entities/TwoFactorCode.php'; Must = @('UserSecurity/', 'Core/Authentication/AuthenticationTest.php') },
+            @{ Path = 'application/Espo/Classes/JobPreparators/CheckEmailAccounts.php'; Must = @('Core/Job/JobTest.php', 'Email/EmailEntityTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/recordDefs/Portal.json'; Must = @('Portal/AclTest.php', 'Record/DuplicateFindTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/integrations/GoogleMaps.json'; Must = @('Settings/AccessTest.php', 'QaRegression/AttachmentAndSettingsSecurityRegressionTest.php') }
+        )
+        $q3003Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($mc68 in $mapChecks68) {
+            $resM68 = Resolve-VcImpactMapping -ChangedAppFiles @($mc68.Path) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+            if (-not (& $noFb68 $resM68)) { $q3003Fail.Add("fb:$($mc68.Path)") }
+            foreach ($ms68 in $mc68.Must) {
+                $msPat68 = if ($ms68.EndsWith('/')) { "*$ms68*" } else { "*$ms68" }
+                $hit68 = @($resM68.Files | Where-Object { ([string]$_).Replace('\', '/') -like $msPat68 }).Count -gt 0
+                if (-not $hit68) { $q3003Fail.Add("miss:$($mc68.Path)->$ms68") }
+            }
+        }
+        $q3003Ok = ($q3003Fail.Count -eq 0)
+
+        # Q30-05b: T65 Q27-04 upgraded to live check-env.ps1 -ComposerBin probe
+        $hRaw68 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test-qa-harness.ps1') -Raw -Encoding UTF8
+        $idx65s68 = $hRaw68.IndexOf('# T65:')
+        $idx66s68 = $hRaw68.IndexOf('# T66:')
+        $sec65Code68 = & $stripPsComments68 ($hRaw68.Substring($idx65s68, $idx66s68 - $idx65s68))
+        $q3005Ok = ($sec65Code68 -match 'check-env\.ps1[^\r\n]*-ComposerBin') -and ($sec65Code68 -match 'date\.timezone')
+
+        # Docs parity: Q30-01 INI/class/func gates + ac3ee9612f #128-#132 4 pitfalls + 68 项 T1..T68
+        $qaDoc68 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc68 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs68Ok = ($qaDoc68 -match 'arg_separator\.input') -and ($qaDoc68 -match 'max_file_uploads') `
+            -and ($qaDoc68 -match 'ReflectionClass') -and ($qaDoc68 -match 'json_decode') -and ($qaDoc68 -match 'hash_hmac') `
+            -and ($winDoc68 -match 'arg_separator\.input') -and ($winDoc68 -match 'max_file_uploads') `
+            -and ($winDoc68 -match 'ac3ee9612f') -and ($winDoc68 -match 'RELEASE SAVEPOINT') `
+            -and ($winDoc68 -match 'hasFetched') -and ($winDoc68 -match 'collectWrittenStagedBelongsToFkAttributes') `
+            -and ($winDoc68 -match 'ReadResult') -and ($winDoc68 -match 'closeCursor') `
+            -and ($qaDoc68 -match '(?:68|69|[7-9][0-9])\s*项\s*`?T1\.\.T(?:68|69|[7-9][0-9])`?')
+
+        $ok68 = $q3001Ok -and $q3002Ok -and $q3003Ok -and $q3004Ok -and $q3005Ok -and $docs68Ok
+        Add-HarnessTestResult `
+            -Id 'T68-AUDIT-3001' `
+            -Name 'AUDIT-3001 Q30-01..Q30-05 + ac3ee9612f DEV_ENV sync (check-env crash guards/PDO liveDb/arg_separator.input/max_file_uploads/precision=-1/live Composer probe, Attachment ZIP close-in-finally, Resolve-VcImpactMapping auth/app/Di/Exceptions zero-fallback, QaRegression 403/404/409+OCC non-leak, T65 live Composer probe & docs parity)' `
+            -Passed $ok68 `
+            -Detail "exit=$exit68p, q3001=$q3001Ok([$($q3001Fail -join ';')]), q3002=$q3002Ok(handle=$($null -ne $obj68 -and $obj68.zipHandleClean),ast=$($null -ne $obj68 -and $obj68.q3002ZipClose)), q3003=$q3003Ok([$($q3003Fail -join ';')]), q3004=$q3004Ok(str=$($null -ne $obj68 -and $obj68.q3004Stream),acl=$($null -ne $obj68 -and $obj68.q3004Acl),cd=$($null -ne $obj68 -and $obj68.q3004Cd),cdo=$($null -ne $obj68 -and $obj68.q3004Cdo),cw=$($null -ne $obj68 -and $obj68.q3004Cw)), q3005=$q3005Ok, docs68=$docs68Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t68Dir) { Remove-QaDirectorySafe -Path $t68Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T68-AUDIT-3001' -Name 'AUDIT-3001 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

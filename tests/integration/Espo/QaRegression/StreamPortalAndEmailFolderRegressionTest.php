@@ -873,17 +873,18 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
                 'Non-editable system Note::TYPE_UPDATE must remain isPinned === false in MariaDB.'
             );
 
-            $notFoundThrown = false;
+            $notFoundEx = null;
 
             try {
                 $pinActionEditor2->process(
                     $this->createRequest('POST', routeParams: ['id' => 'nonexistent-note-pin-id'])
                 );
-            } catch (NotFound) {
-                $notFoundThrown = true;
+            } catch (NotFound $e) {
+                $notFoundEx = $e;
             }
 
-            $this->assertTrue($notFoundThrown, 'Pinning a nonexistent Note ID must throw NotFound (404).');
+            $this->assertInstanceOf(NotFound::class, $notFoundEx, 'Pinning a nonexistent Note ID must throw NotFound (404).');
+            $this->assertSame(404, $notFoundEx->getCode());
         } finally {
             $this->setConfigParams(['notePinnedMaxCount' => $originalMaxCount]);
         }
@@ -1777,7 +1778,7 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
     private function assertForbiddenThrown(
         callable $callback,
         ?string $expectedMessageSubstring = null,
-    ): void {
+    ): Forbidden {
         $caught = null;
 
         try {
@@ -1786,10 +1787,13 @@ class StreamPortalAndEmailFolderRegressionTest extends BaseTestCase
             $caught = $e;
         }
 
-        $this->assertInstanceOf(Forbidden::class, $caught, 'Expected Forbidden to be thrown.');
+        $this->assertInstanceOf(Forbidden::class, $caught, 'Expected Forbidden (403) to be thrown.');
+        $this->assertSame(403, $caught->getCode());
 
         if ($expectedMessageSubstring !== null) {
             $this->assertStringContainsString($expectedMessageSubstring, $caught->getMessage());
         }
+
+        return $caught;
     }
 }

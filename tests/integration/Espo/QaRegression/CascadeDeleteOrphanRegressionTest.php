@@ -416,15 +416,16 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
             ->getByClass(ServiceContainer::class)
             ->getByClass(Account::class);
 
-        $restoreForbidden = false;
+        $restoreForbiddenEx = null;
 
         try {
             $nonAdminAccountService->restoreDeleted($accountId);
-        } catch (Forbidden) {
-            $restoreForbidden = true;
+        } catch (Forbidden $e) {
+            $restoreForbiddenEx = $e;
         }
 
-        $this->assertTrue($restoreForbidden, 'Non-admin user calling restoreDeleted() must receive Forbidden.');
+        $this->assertInstanceOf(Forbidden::class, $restoreForbiddenEx, 'Non-admin user calling restoreDeleted() must receive Forbidden (403).');
+        $this->assertSame(403, $restoreForbiddenEx->getCode());
         $this->assertSame(1, (int) $this->fetchDeletedStateRow('account', $accountId)['deleted']);
         $this->assertSame(1, (int) $this->fetchDeletedStateRow('opportunity', $opp2Id)['deleted']);
 
@@ -438,15 +439,16 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $accountService->restoreDeleted($accountId);
 
         // Negative guard 2: calling restoreDeleted() on an ACTIVE (already-restored) record MUST throw Conflict (409).
-        $restoreConflict = false;
+        $restoreConflictEx = null;
 
         try {
             $accountService->restoreDeleted($accountId);
-        } catch (Conflict) {
-            $restoreConflict = true;
+        } catch (Conflict $e) {
+            $restoreConflictEx = $e;
         }
 
-        $this->assertTrue($restoreConflict, 'Calling restoreDeleted() on an active record must throw Conflict (409).');
+        $this->assertInstanceOf(Conflict::class, $restoreConflictEx, 'Calling restoreDeleted() on an active record must throw Conflict (409).');
+        $this->assertSame(409, $restoreConflictEx->getCode());
 
         // Restored batch is active via both ORM and raw SQL.
         $this->assertNotNull($em->getRDBRepositoryByClass(Account::class)->getById($accountId));

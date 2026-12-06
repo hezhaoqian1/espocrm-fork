@@ -605,17 +605,34 @@ if (!$isDirectCliExecution) {
     return;
 }
 
-$rawOptions = getopt('', [
-    'check-live-db',
-    'db-host:',
-    'db-port:',
-    'db-user:',
-    'db-password:',
-    'no-db-password',
-    'db-names:',
-    'tools-root:',
-]);
-$options = is_array($rawOptions) ? $rawOptions : [];
+if (function_exists('getopt')) {
+    $rawOptions = getopt('', [
+        'check-live-db',
+        'db-host:',
+        'db-port:',
+        'db-user:',
+        'db-password:',
+        'no-db-password',
+        'db-names:',
+        'tools-root:',
+    ]);
+    $options = is_array($rawOptions) ? $rawOptions : [];
+} else {
+    $options = [];
+    $cliArgs = isset($argv) && is_array($argv) ? $argv : [];
+    for ($ai = 1, $ac = count($cliArgs); $ai < $ac; $ai++) {
+        $arg = (string) $cliArgs[$ai];
+        if ($arg === '--check-live-db') {
+            $options['check-live-db'] = false;
+        } elseif ($arg === '--no-db-password') {
+            $options['no-db-password'] = false;
+        } elseif (preg_match('/^--(db-host|db-port|db-user|db-password|db-names|tools-root)=(.*)$/', $arg, $am)) {
+            $options[$am[1]] = $am[2];
+        } elseif (in_array($arg, ['--db-host', '--db-port', '--db-user', '--db-password', '--db-names', '--tools-root'], true) && ($ai + 1) < $ac) {
+            $options[substr($arg, 2)] = (string) $cliArgs[++$ai];
+        }
+    }
+}
 
 $checkLiveDb = array_key_exists('check-live-db', $options);
 $dbHost = isset($options['db-host']) && is_string($options['db-host']) ? $options['db-host'] : '127.0.0.1';
@@ -686,7 +703,7 @@ function parseIniBytes(string $raw): ?int
     };
 }
 
-$phpIniPath = php_ini_loaded_file();
+$phpIniPath = function_exists('php_ini_loaded_file') ? php_ini_loaded_file() : false;
 $iniLabel = is_string($phpIniPath) ? $phpIniPath : 'php.ini';
 
 $checks = [];
@@ -919,6 +936,18 @@ if (!class_exists('DateTimeImmutable', false) || in_array('datetimeimmutable', $
     $missingCapabilities[] = 'date(DateTimeImmutable)';
     $capabilityRemediations[] = "Ensure DateTimeImmutable is not in disable_classes in {$iniLabel} (required by EspoCRM Core\\Field\\DateTime, WorkingTime & OAuth2 JWT)";
 }
+if (!class_exists('DateTime', false) || in_array('datetime', $disabledClasses, true)) {
+    $missingCapabilities[] = 'date(DateTime)';
+    $capabilityRemediations[] = "Ensure DateTime is not in disable_classes in {$iniLabel} (required by Carbon/EspoCRM date handling and PHPUnit)";
+}
+if (!class_exists('DateInterval', false) || in_array('dateinterval', $disabledClasses, true)) {
+    $missingCapabilities[] = 'date(DateInterval)';
+    $capabilityRemediations[] = "Ensure DateInterval is not in disable_classes in {$iniLabel} (required by EspoCRM DateTime/WorkingTime/OAuth2 TTL)";
+}
+if (!class_exists('ReflectionClass', false) || in_array('reflectionclass', $disabledClasses, true)) {
+    $missingCapabilities[] = 'reflection(ReflectionClass)';
+    $capabilityRemediations[] = "Ensure ReflectionClass is not in disable_classes in {$iniLabel} (required by EspoCRM DI Container & PHPUnit)";
+}
 $requiredCurlFuncs = [
     'curl_init',
     'curl_setopt',
@@ -1017,6 +1046,30 @@ if (count($missingRandomFuncs) > 0) {
     $missingCapabilities[] = "random({$missingRndList})";
     $capabilityRemediations[] = "Ensure {$missingRndList} are not in disable_functions in {$iniLabel} (required by OAuth2, CSRF/2FA tokens, and session probes)";
 }
+$requiredCoreRuntimeFuncs = [
+    'getopt',
+    'php_ini_loaded_file',
+    'get_cfg_var',
+    'json_encode',
+    'json_decode',
+    'preg_replace_callback',
+    'flock',
+    'ini_set',
+    'mb_convert_encoding',
+    'hash_hmac',
+];
+$missingCoreRuntimeFuncs = [];
+foreach ($requiredCoreRuntimeFuncs as $coreFn) {
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (!function_exists($coreFn)) {
+        $missingCoreRuntimeFuncs[] = $coreFn;
+    }
+}
+if (count($missingCoreRuntimeFuncs) > 0) {
+    $missingCoreFnList = implode('/', $missingCoreRuntimeFuncs);
+    $missingCapabilities[] = "runtime({$missingCoreFnList})";
+    $capabilityRemediations[] = "Ensure {$missingCoreFnList} are not in disable_functions in {$iniLabel} (required by EspoCRM, Composer, PHPUnit, and check-env.php)";
+}
 $requiredSessionFuncs = ['session_start', 'session_status', 'session_unset', 'session_cache_limiter', 'session_cache_expire'];
 $missingSessionFuncs = [];
 if (!extension_loaded('session')) {
@@ -1040,9 +1093,9 @@ $checks[] = [
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/ReflectionClass) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, session_start/status/unset/cache_limiter/cache_expire',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, ReflectionClass, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, session_start/status/unset/cache_limiter/cache_expire',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 
@@ -1225,7 +1278,7 @@ $checks[] = [
 ];
 
 // 6b. php.ini: max_execution_time & max_input_time (read via get_cfg_var() because CLI overrides ini_get)
-$cfgExecTime = get_cfg_var('max_execution_time');
+$cfgExecTime = function_exists('get_cfg_var') ? get_cfg_var('max_execution_time') : false;
 $execTimeCheck = evaluatePhpWebTimeoutIni(
     is_string($cfgExecTime) ? $cfgExecTime : false,
     'PHP max_execution_time (php.ini)',
@@ -1234,7 +1287,7 @@ $execTimeCheck = evaluatePhpWebTimeoutIni(
     true,
 );
 $checks[] = $execTimeCheck;
-$cfgInputTime = get_cfg_var('max_input_time');
+$cfgInputTime = function_exists('get_cfg_var') ? get_cfg_var('max_input_time') : false;
 $checks[] = evaluatePhpWebTimeoutIni(
     is_string($cfgInputTime) ? $cfgInputTime : false,
     'PHP max_input_time (php.ini)',
@@ -1294,16 +1347,26 @@ $checks[] = [
     'remediation' => $allowUrlFopenOn ? '' : "Set allow_url_fopen = On in {$iniLabel} (required by Composer).",
 ];
 
-// 7a2. php.ini: file_uploads (required for HTTP multipart file uploads)
+// 7a2. php.ini: file_uploads & max_file_uploads (required for HTTP multipart file uploads)
 $rawFileUploads = ini_get('file_uploads');
 $fileUploadsOn = filter_var($rawFileUploads, FILTER_VALIDATE_BOOL);
+$rawMaxFileUploads = trim((string) ini_get('max_file_uploads'));
+$maxFileUploadsOk = is_numeric($rawMaxFileUploads) && (int) $rawMaxFileUploads >= 20;
+$uploadIniIssues = [];
+if (!$fileUploadsOn) {
+    $uploadIniIssues[] = sprintf('file_uploads=Off (%s)', is_string($rawFileUploads) && $rawFileUploads !== '' ? $rawFileUploads : '0');
+}
+if (!$maxFileUploadsOk) {
+    $uploadIniIssues[] = sprintf('max_file_uploads=%s (expected >= 20)', $rawMaxFileUploads !== '' ? $rawMaxFileUploads : '0');
+}
+$fileUploadsAllOk = count($uploadIniIssues) === 0;
 $checks[] = [
     'name' => 'PHP file_uploads',
     'category' => 'php-ini',
-    'status' => $fileUploadsOn ? 'PASS' : 'FAIL',
-    'value' => $fileUploadsOn ? 'On' : sprintf('Off (%s)', is_string($rawFileUploads) && $rawFileUploads !== '' ? $rawFileUploads : '0'),
-    'required' => 'On (required for HTTP file uploads)',
-    'remediation' => $fileUploadsOn ? '' : "Set file_uploads = On in {$iniLabel} (required for HTTP file uploads).",
+    'status' => $fileUploadsAllOk ? 'PASS' : 'FAIL',
+    'value' => $fileUploadsAllOk ? sprintf('On (max_file_uploads=%s)', $rawMaxFileUploads) : implode('; ', $uploadIniIssues),
+    'required' => 'file_uploads = On and max_file_uploads >= 20 (required for HTTP file uploads)',
+    'remediation' => $fileUploadsAllOk ? '' : "Set file_uploads = On and max_file_uploads = 20 (or higher) in {$iniLabel} (required for HTTP file uploads).",
 ];
 
 // 7a3. php.ini: CLI & cli-server OPcache (restrict_api emits un-silenced E_WARNING on opcache_invalidate()
@@ -1849,9 +1912,10 @@ $checks[] = [
         : "Set variables_order = \"GPCS\" (or \"EGPCS\") and register_argc_argv = On in {$iniLabel} so PHPUnit, Composer, getopt(), and \$_SERVER work cleanly.",
 ];
 
-// 7g. PHP Charset & Query Encoding (default_charset = UTF-8 & arg_separator.output = &)
+// 7g. PHP Charset & Query Encoding (default_charset = UTF-8, arg_separator.output = &, arg_separator.input includes &)
 $defaultCharsetRaw = trim((string) ini_get('default_charset'));
 $argSepOutRaw = (string) ini_get('arg_separator.output');
+$argSepInRaw = (string) ini_get('arg_separator.input');
 $charsetEncodingIssues = [];
 if (strcasecmp($defaultCharsetRaw, 'UTF-8') !== 0) {
     $charsetEncodingIssues[] = sprintf('default_charset=%s (expected UTF-8)', $defaultCharsetRaw !== '' ? $defaultCharsetRaw : '(empty)');
@@ -1859,28 +1923,31 @@ if (strcasecmp($defaultCharsetRaw, 'UTF-8') !== 0) {
 if ($argSepOutRaw !== '&') {
     $charsetEncodingIssues[] = sprintf('arg_separator.output=%s (expected &)', $argSepOutRaw !== '' ? $argSepOutRaw : '(empty)');
 }
+if (!str_contains($argSepInRaw, '&')) {
+    $charsetEncodingIssues[] = sprintf('arg_separator.input=%s (must contain &)', $argSepInRaw !== '' ? $argSepInRaw : '(empty)');
+}
 $charsetEncodingOk = count($charsetEncodingIssues) === 0;
 $checks[] = [
-    'name' => 'PHP Charset & Query Encoding (default_charset / arg_separator.output)',
+    'name' => 'PHP Charset & Query Encoding (default_charset / arg_separator)',
     'category' => 'php-ini',
     'status' => $charsetEncodingOk ? 'PASS' : 'FAIL',
     'value' => $charsetEncodingOk
-        ? sprintf('default_charset=%s; arg_separator.output=%s', $defaultCharsetRaw, $argSepOutRaw)
+        ? sprintf('default_charset=%s; arg_separator.output=%s; arg_separator.input=%s', $defaultCharsetRaw, $argSepOutRaw, $argSepInRaw)
         : implode('; ', $charsetEncodingIssues),
-    'required' => 'default_charset = UTF-8 and arg_separator.output = &',
+    'required' => 'default_charset = UTF-8, arg_separator.output = &, and arg_separator.input contains &',
     'remediation' => $charsetEncodingOk
         ? ''
-        : "Set default_charset = \"UTF-8\" and arg_separator.output = \"&\" in {$iniLabel} (non-UTF-8 or &amp; breaks EspoCRM Core unit tests and http_build_query).",
+        : "Set default_charset = \"UTF-8\", arg_separator.output = \"&\", and arg_separator.input = \"&\" in {$iniLabel} (otherwise EspoCRM Core unit tests, http_build_query, and \$_GET query parsing fail).",
 ];
 
-// 7h. PHP Float Precision (precision >= 14 & serialize_precision = -1 or >= 14)
+// 7h. PHP Float Precision (precision = -1 or >= 14 & serialize_precision = -1 or >= 14)
 $precisionRaw = trim((string) ini_get('precision'));
 $serPrecisionRaw = trim((string) ini_get('serialize_precision'));
-$precisionOk = is_numeric($precisionRaw) && (int) $precisionRaw >= 14;
+$precisionOk = is_numeric($precisionRaw) && ((int) $precisionRaw === -1 || (int) $precisionRaw >= 14);
 $serPrecisionOk = is_numeric($serPrecisionRaw) && ((int) $serPrecisionRaw === -1 || (int) $serPrecisionRaw >= 14);
 $floatPrecisionIssues = [];
 if (!$precisionOk) {
-    $floatPrecisionIssues[] = sprintf('precision=%s (expected >= 14)', $precisionRaw !== '' ? $precisionRaw : '(empty)');
+    $floatPrecisionIssues[] = sprintf('precision=%s (expected -1 or >= 14)', $precisionRaw !== '' ? $precisionRaw : '(empty)');
 }
 if (!$serPrecisionOk) {
     $floatPrecisionIssues[] = sprintf('serialize_precision=%s (expected -1 or >= 14)', $serPrecisionRaw !== '' ? $serPrecisionRaw : '(empty)');
@@ -1893,23 +1960,30 @@ $checks[] = [
     'value' => $floatPrecisionOk
         ? sprintf('precision=%s; serialize_precision=%s', $precisionRaw, $serPrecisionRaw)
         : implode('; ', $floatPrecisionIssues),
-    'required' => 'precision >= 14 and serialize_precision = -1 (or >= 14)',
+    'required' => 'precision = -1 (or >= 14) and serialize_precision = -1 (or >= 14)',
     'remediation' => $floatPrecisionOk
         ? ''
-        : "Set precision = 14 and serialize_precision = -1 in {$iniLabel} so float formatting and json_encode() do not truncate precision in EspoCRM tests.",
+        : "Set precision = 14 (or -1) and serialize_precision = -1 in {$iniLabel} so float formatting and json_encode() do not truncate precision in EspoCRM tests.",
 ];
 
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check
 $dbInfo = null;
 if ($checkLiveDb) {
-    if (!extension_loaded('pdo_mysql')) {
+    $pdoDisabled = in_array('pdo', $disabledClasses, true)
+        || (extension_loaded('pdo') && !class_exists('PDO', false));
+    if (!extension_loaded('pdo') || !extension_loaded('pdo_mysql') || $pdoDisabled) {
+        $missingDbExt = !extension_loaded('pdo') ? 'pdo' : 'pdo_mysql';
         $checks[] = [
             'name' => 'Live Database Connection',
             'category' => 'database',
             'status' => 'FAIL',
-            'value' => 'pdo_mysql not loaded',
-            'required' => 'MariaDB >=10.6.0 or MySQL >=8.0.0',
-            'remediation' => "Enable extension=pdo_mysql in {$iniLabel}.",
+            'value' => $pdoDisabled
+                ? 'PDO class disabled (disable_classes)'
+                : "{$missingDbExt} not loaded",
+            'required' => 'MariaDB >=10.6.0 or MySQL >=8.0.0 with PDO & pdo_mysql',
+            'remediation' => $pdoDisabled
+                ? "Remove PDO from disable_classes in {$iniLabel}."
+                : "Enable extension={$missingDbExt} in {$iniLabel}.",
         ];
     } else {
         $dsn = sprintf('mysql:host=%s;port=%d;charset=utf8mb4', $dbHost, $dbPort);
@@ -2011,5 +2085,46 @@ $payload = [
     'checks' => $checks,
 ];
 
-echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+if (function_exists('json_encode')) {
+    echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
+} else {
+    $jsonCtrlFrom = ["\\", "\"", "\x08", "\x0c", "\n", "\r", "\t"];
+    $jsonCtrlTo = ["\\\\", "\\\"", "\\b", "\\f", "\\n", "\\r", "\\t"];
+    for ($cc = 0; $cc < 32; $cc++) {
+        $ch = chr($cc);
+        if (!in_array($ch, $jsonCtrlFrom, true)) {
+            $jsonCtrlFrom[] = $ch;
+            $jsonCtrlTo[] = sprintf('\\u%04x', $cc);
+        }
+    }
+    $fallbackEncode = null;
+    $fallbackEncode = static function (mixed $v) use (&$fallbackEncode, $jsonCtrlFrom, $jsonCtrlTo): string {
+        if ($v === null) {
+            return 'null';
+        }
+        if (is_bool($v)) {
+            return $v ? 'true' : 'false';
+        }
+        if (is_int($v)) {
+            return (string) $v;
+        }
+        if (is_float($v)) {
+            return is_finite($v) ? (string) $v : 'null';
+        }
+        if (is_string($v)) {
+            return '"' . str_replace($jsonCtrlFrom, $jsonCtrlTo, $v) . '"';
+        }
+        if (is_array($v)) {
+            $isList = array_is_list($v);
+            $parts = [];
+            foreach ($v as $k => $item) {
+                $enc = $fallbackEncode($item);
+                $parts[] = $isList ? $enc : ($fallbackEncode((string) $k) . ':' . $enc);
+            }
+            return $isList ? ('[' . implode(',', $parts) . ']') : ('{' . implode(',', $parts) . '}');
+        }
+        return 'null';
+    };
+    echo $fallbackEncode($payload) . PHP_EOL;
+}
 exit($hasFail ? 1 : 0);

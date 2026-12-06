@@ -399,7 +399,7 @@ class AclPermissionRegressionTest extends BaseTestCase
         );
 
         // Actually adding a NEW out-of-team user must still be rejected with Forbidden.
-        $forbiddenThrown = false;
+        $forbiddenEx = null;
 
         try {
             $taskService->update(
@@ -413,11 +413,12 @@ class AclPermissionRegressionTest extends BaseTestCase
                 ],
                 UpdateParams::create()
             );
-        } catch (Forbidden) {
-            $forbiddenThrown = true;
+        } catch (Forbidden $e) {
+            $forbiddenEx = $e;
         }
 
-        $this->assertTrue($forbiddenThrown, 'Expected Forbidden when adding a new out-of-team user to assignedUsers.');
+        $this->assertInstanceOf(Forbidden::class, $forbiddenEx, 'Expected Forbidden (403) when adding a new out-of-team user to assignedUsers.');
+        $this->assertSame(403, $forbiddenEx->getCode());
 
         // Reload from MariaDB to prove the rejected out-of-team user was NOT persisted to entity_user.
         $reloadedTask = $this->getEntityManager()
@@ -831,18 +832,19 @@ class AclPermissionRegressionTest extends BaseTestCase
      */
     private function assertAttachmentGetEntityForbidden(string $attachmentId): void
     {
-        $forbiddenThrown = false;
+        $forbiddenEx = null;
 
         try {
             $this->getContainer()
                 ->getByClass(ServiceContainer::class)
                 ->getByClass(Attachment::class)
                 ->getEntity($attachmentId);
-        } catch (Forbidden) {
-            $forbiddenThrown = true;
+        } catch (Forbidden $e) {
+            $forbiddenEx = $e;
         }
 
-        $this->assertTrue($forbiddenThrown, 'Expected Forbidden from Attachment record service getEntity().');
+        $this->assertInstanceOf(Forbidden::class, $forbiddenEx, 'Expected Forbidden (403) from Attachment record service getEntity().');
+        $this->assertSame(403, $forbiddenEx->getCode());
     }
 
     /**
