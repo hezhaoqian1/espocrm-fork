@@ -13642,18 +13642,20 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
     $password = 'Bug40Pass123!';
 
     /** @phpstan-ignore function.alreadyNarrowedType */
-    if (!extension_loaded('gd') || !function_exists('imagettftext') || !function_exists('imagepng') || !function_exists('imagetypes') || (imagetypes() & IMG_PNG) === 0) {
+    if (!extension_loaded('gd') || !function_exists('imagettftext') || !function_exists('imagepng') || !function_exists('imagecreatetruecolor') || !function_exists('imagetypes') || (imagetypes() & IMG_PNG) === 0) {
         return [
             'bugId' => BUG_40_ID,
             'status' => 'ERROR',
-            'expected' => 'PHP GD extension with FreeType (imagettftext) and PNG (imagepng/IMG_PNG) must be loaded to execute EntryPoints\\Avatar repro.',
+            'expected' => 'PHP GD extension with FreeType (imagettftext) and PNG (imagepng/imagecreatetruecolor/IMG_PNG) must be loaded to execute EntryPoints\\Avatar repro.',
             'actual' => sprintf(
-                'Missing GD FreeType/PNG capability: ext-gd=%s, imagettftext=%s, imagepng=%s, imgPngBit=%s.',
+                'Missing GD FreeType/PNG capability: ext-gd=%s, imagettftext=%s, imagepng=%s, imagecreatetruecolor=%s, imgPngBit=%s.',
                 extension_loaded('gd') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 function_exists('imagettftext') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 function_exists('imagepng') ? 'YES' : 'NO',
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                function_exists('imagecreatetruecolor') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 (function_exists('imagetypes') && (imagetypes() & IMG_PNG) !== 0) ? 'YES' : 'NO',
             ),
@@ -13663,6 +13665,8 @@ function runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest(
                 'imageTtfTextExists' => function_exists('imagettftext'),
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 'imagePngExists' => function_exists('imagepng'),
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                'imageCreateTrueColorExists' => function_exists('imagecreatetruecolor'),
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 'imgPngSupported' => function_exists('imagetypes') && (imagetypes() & IMG_PNG) !== 0,
             ],
@@ -19768,12 +19772,39 @@ function runBug50DashboardTemplateScopedAdminAclBypass(
  * @return array<string, mixed>
  */
 /**
+ * Checks whether a class is listed in PHP's `disable_classes` INI directive.
+ * Required because PHP 8.4 `class_exists(\finfo::class)` still returns `true` when `finfo` is disabled.
+ */
+function reproIsClassDisabled(string $className): bool
+{
+    $raw = ini_get('disable_classes');
+    if (!is_string($raw) || trim($raw) === '') {
+        return false;
+    }
+    $target = strtolower(ltrim(trim($className), '\\'));
+    if ($target === '') {
+        return false;
+    }
+    foreach (explode(',', $raw) as $entry) {
+        if (strtolower(ltrim(trim($entry), '\\')) === $target) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
  * Pure predicate for PHP ext-fileinfo runtime availability (tested directly across all 8 truth-table
  * combinations by test-qa-harness.ps1 so static `--enable-fileinfo` builds never depend on `php -n`).
  */
-function reproHasFileinfoSupport(bool $extLoaded, bool $finfoExists, bool $constDefined): bool
-{
-    return $extLoaded && $finfoExists && $constDefined;
+function reproHasFileinfoSupport(
+    bool $extLoaded,
+    bool $finfoExists,
+    bool $constDefined,
+    bool $finfoDisabled = false,
+): bool {
+    return $extLoaded && $finfoExists && $constDefined && !$finfoDisabled;
 }
 
 /**
@@ -19786,16 +19817,18 @@ function runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow(
     string $adminPassword,
 ): array {
     $sourceFile = BUG_SOURCE_FILES[BUG_51_ID];
-    if (!reproHasFileinfoSupport(extension_loaded('fileinfo'), class_exists(\finfo::class), defined('FILEINFO_MIME_TYPE'))) {
+    $finfoDisabled = reproIsClassDisabled('finfo');
+    if (!reproHasFileinfoSupport(extension_loaded('fileinfo'), class_exists(\finfo::class), defined('FILEINFO_MIME_TYPE'), $finfoDisabled)) {
         return [
             'bugId' => BUG_51_ID,
             'status' => 'ERROR',
-            'expected' => 'PHP ext-fileinfo (\\finfo / FILEINFO_MIME_TYPE) is required for BUG-51 V5/V6 MIME sniffing verification.',
-            'actual' => 'ext-fileinfo is unavailable in the active PHP runtime; Attachment\\Checker silently skips MIME sniffing without it.',
+            'expected' => 'PHP ext-fileinfo (\\finfo not in disable_classes / FILEINFO_MIME_TYPE) is required for BUG-51 V5/V6 MIME sniffing verification.',
+            'actual' => 'ext-fileinfo is unavailable or \\finfo is disabled in disable_classes; Attachment\\Checker silently skips or fails MIME sniffing without it.',
             'evidence' => [
                 'extFileinfoLoaded' => extension_loaded('fileinfo'),
                 'finfoClassExists' => class_exists(\finfo::class),
                 'fileinfoConstDefined' => defined('FILEINFO_MIME_TYPE'),
+                'finfoClassDisabled' => $finfoDisabled,
             ],
             'sourceFile' => $sourceFile,
         ];

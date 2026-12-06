@@ -4750,7 +4750,7 @@ exit(1);
 
             # Verify check-env.php also uses the shared PEM-dir validator for default_cert_dir (not mere non-emptiness)
             $cePhpSrc32 = Get-Content -LiteralPath $checkEnvPhp -Raw -Encoding UTF8
-            $defaultDirValidatesPem = ($cePhpSrc32 -match '\$validatePemCaBundleDir\(\$defaultCaDir\)') -and ($cePhpSrc32 -notmatch 'count\(array_diff\(\$dirEntries')
+            $defaultDirValidatesPem = ($cePhpSrc32 -match 'qaValidatePemCaBundleDir\(\$defaultCaDir\)') -and ($cePhpSrc32 -notmatch 'count\(array_diff\(\$dirEntries')
 
             # W22-2: Verify T32's own $hostDefaultCaProbeCode matches check-env.php's OpenSSL <8-hex>.0 + subject-hash rules
             # by running it with an explicit default_cert_dir override against unhashed, wrong-hash, .1-only, and valid dirs.
@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -5545,8 +5545,8 @@ $f3UsesAuthorize = str_contains($oauthFn, 'Authorize::class') && str_contains($o
 $f3NoDirectAuthSrvShortcut = !str_contains($oauthFn, 'completeAuthorizationRequest(');
 $f3RefreshAndRevoke = str_contains($oauthFn, "'refresh_token'")
     && (bool) preg_match('/[\'"]token_type_hint[\'"]\s*=>\s*[\'"]refresh_token[\'"]/', $oauthFn);
-$f8NoSilentFinfoSkip = !(bool) preg_match('/if\s*\(\s*class_exists\s*\(\s*[\'"]\\\\?finfo[\'"]\s*\)/', $uploadFn)
-    && (bool) preg_match('/assertTrue\s*\(\s*class_exists\s*\(\s*[\'"]\\\\?finfo[\'"]\s*\)/', $uploadFn);
+$f8NoSilentFinfoSkip = !(bool) preg_match('/if\s*\(\s*(?:extension_loaded\s*\(\s*[\'"]fileinfo[\'"]\s*\)\s*&&\s*)?class_exists\s*\(\s*[\'"]\\\\?finfo[\'"]\s*\)/', $uploadFn)
+    && (bool) preg_match('/assertTrue\s*\([\s\S]{0,120}class_exists\s*\(\s*[\'"]\\\\?finfo[\'"]\s*\)/', $uploadFn);
 
 // W21-1: #[NoTransaction] on upload test + physical !is_file($spoofedPath) assertion before finally
 $w21UploadNoTx = (bool) preg_match('/#\[NoTransaction\]\s*public\s+function\s+testChunkedAttachmentUploadAssemblyIntegrityAndRejectionBoundaries/', $authCode);
@@ -9495,7 +9495,8 @@ if (
         && (\QaT49Prec\evalB12Idle(null, null, $exGeneric, $b12Regex) === false);
 }
 
-// Extract reproHasFileinfoSupport() truth-table proof + write standalone BUG-51 ext-fileinfo probe script for `php -n`
+// Extract reproIsClassDisabled() + reproHasFileinfoSupport() truth-table proof + write standalone BUG-51 ext-fileinfo probe script for `php -n`
+$fiClsDisFn = $extractFnTokens($vlbPath, 'reproIsClassDisabled');
 $fiHelperFn = $extractFnTokens($vlbPath, 'reproHasFileinfoSupport');
 $fiHelperRtOk = false;
 if ($fiHelperFn !== '') {
@@ -9512,7 +9513,7 @@ if ($fiHelperFn !== '') {
     }
 }
 $b51NoFileinfoScript = $tmpDir . '/probe-b51-no-fileinfo.php';
-if ($b51Fn !== '' && $fiHelperFn !== '') {
+if ($b51Fn !== '' && $fiClsDisFn !== '' && $fiHelperFn !== '') {
     $stubPrefix = <<<'B51_PREFIX'
 <?php
 declare(strict_types=1);
@@ -9544,7 +9545,7 @@ B51_PREFIX;
     ]);
 }
 B51_SUFFIX;
-    file_put_contents($b51NoFileinfoScript, $stubPrefix . "\n" . $fiHelperFn . "\n" . $b51Fn . "\n" . $stubSuffix);
+    file_put_contents($b51NoFileinfoScript, $stubPrefix . "\n" . $fiClsDisFn . "\n" . $fiHelperFn . "\n" . $b51Fn . "\n" . $stubSuffix);
 }
 
 echo json_encode([
@@ -15279,10 +15280,10 @@ echo json_encode([
         }
         $q3103Ok = ($q3103Fail.Count -eq 0)
 
-        # Docs parity: Q31-01 classes/funcs/INI + zero stale '11 项核心类' in WINDOWS.md + 69 项 T1..T69 in QA.md
+        # Docs parity: Q31-01 classes/funcs/INI + zero stale '11 项核心类' in WINDOWS.md + >= 69 harness tests in QA.md
         $qaDoc69 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc69 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs69Ok = ($winDoc69 -notmatch '11\s*项核心类') -and ($winDoc69 -match '23\s*项核心类') `
+        $docs69Ok = ($winDoc69 -notmatch '11\s*项核心类') -and ($winDoc69 -match '(?:2[3-9]|[3-9][0-9])\s*项核心类') `
             -and ($winDoc69 -match 'ReflectionMethod') -and ($winDoc69 -match 'RecursiveDirectoryIterator') `
             -and ($winDoc69 -match 'PDOStatement') -and ($winDoc69 -match 'openssl_x509_read') `
             -and ($winDoc69 -match 'enable_post_data_reading') `
@@ -15303,6 +15304,605 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T69-AUDIT-3101' -Name 'AUDIT-3101 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T70: AUDIT-3201 Q32-01..Q32-05 (check-env Closure/getenv/15 core runtime funcs/date_default_timezone_get/filter.default; helper-aware QaRegression tokenizer scanner + MultiProcess currency finally restore; Stop-QaMariaDb disposed-process & finally try/catch AST hardening; finfo disable_classes & runBug40 imagecreatetruecolor guards; TimezoneDateFilter/OrmSelect exception message & DB-invariance assertions; de8b3ff620 docs sync)
+# ---------------------------------------------------------------------------
+try {
+    $t70Dir = Join-Path $tmpRoot ("harness-t70-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t70Dir -Force | Out-Null
+    try {
+        $cePhp70 = Join-Path $PSScriptRoot 'check-env.php'
+        $runCe70 = {
+            param([string[]]$IniArgs, [string[]]$ExtraArgs = @('--json'), [string]$AllowedStderrPattern = '')
+            $phpArgs70 = [System.Collections.Generic.List[string]]::new()
+            $phpArgs70.Add('-d'); $phpArgs70.Add('opcache.enable_cli=0')
+            $phpArgs70.Add('-d'); $phpArgs70.Add('opcache.restrict_api=')
+            foreach ($ia in $IniArgs) { $phpArgs70.Add('-d'); $phpArgs70.Add($ia) }
+            $phpArgs70.Add($cePhp70)
+            foreach ($ea in $ExtraArgs) { $phpArgs70.Add($ea) }
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            $ec = -1; $stdoutLines = [System.Collections.Generic.List[string]]::new(); $stderrLines = [System.Collections.Generic.List[string]]::new()
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                foreach ($item70 in @(& $toolchain.PhpBin @phpArgs70 2>&1)) {
+                    if ($item70 -is [System.Management.Automation.ErrorRecord]) {
+                        $stderrLines.Add($item70.ToString())
+                    }
+                    else {
+                        $stdoutLines.Add([string]$item70)
+                    }
+                }
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $stdoutStr = ($stdoutLines -join "`n").Trim()
+            $stderrStr = ($stderrLines -join "`n").Trim()
+            $stderrOk = if ($stderrStr -eq '') { $true } elseif ($AllowedStderrPattern -ne '') { $stderrStr -match $AllowedStderrPattern } else { $false }
+            $obj = $null
+            $jsonClean = $stdoutStr.StartsWith('{') -and $stderrOk
+            if ($stdoutStr.StartsWith('{')) { try { $obj = $stdoutStr | ConvertFrom-Json } catch { $jsonClean = $false } }
+            return [PSCustomObject]@{ ExitCode = $ec; Raw = $stdoutStr; Stderr = $stderrStr; StderrOk = $stderrOk; Obj = $obj; JsonClean = $jsonClean }
+        }
+
+        # Q32-01: Closure disable_classes (+ coupled json_encode fallback & session warning handler), 15 newly guarded runtime funcs, filter.default=full_special_chars, all-15 PASS tokens
+        $q3201Fail = [System.Collections.Generic.List[string]]::new()
+        $rCls70 = & $runCe70 @('disable_classes=Closure')
+        $clsHit70 = if ($null -ne $rCls70.Obj) { @($rCls70.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match 'Closure' }).Count -ge 1 } else { $false }
+        if ($rCls70.ExitCode -ne 1 -or -not $rCls70.JsonClean -or $null -eq $rCls70.Obj -or [bool]$rCls70.Obj.ok -or -not $clsHit70) {
+            $q3201Fail.Add("dc:Closure(ec=$($rCls70.ExitCode),clean=$($rCls70.JsonClean),hit=$clsHit70)")
+        }
+        $rClsJson70 = & $runCe70 @('disable_classes=Closure', 'disable_functions=json_encode')
+        if ($rClsJson70.ExitCode -ne 1 -or -not $rClsJson70.JsonClean -or $null -eq $rClsJson70.Obj -or [bool]$rClsJson70.Obj.ok) {
+            $q3201Fail.Add("dc:Closure+json_encode(ec=$($rClsJson70.ExitCode),clean=$($rClsJson70.JsonClean))")
+        }
+        $rClsSess70 = & $runCe70 @('disable_classes=Closure', 'session.save_handler=nonexistent_qa_handler')
+        $clsSessHit70 = if ($null -ne $rClsSess70.Obj) { @($rClsSess70.Obj.checks | Where-Object { $_.name -eq 'PHP Session Runtime' -and $_.status -eq 'FAIL' }).Count -ge 1 } else { $false }
+        if ($rClsSess70.ExitCode -ne 1 -or -not $rClsSess70.JsonClean -or $null -eq $rClsSess70.Obj -or [bool]$rClsSess70.Obj.ok -or -not $clsSessHit70) {
+            $q3201Fail.Add("dc:Closure+badSess(ec=$($rClsSess70.ExitCode),clean=$($rClsSess70.JsonClean),hit=$clsSessHit70)")
+        }
+        $newFuncs70 = @('getenv', 'fopen', 'fread', 'fwrite', 'mkdir', 'rmdir', 'rename', 'copy', 'scandir', 'getcwd', 'preg_match_all', 'stream_context_create', 'spl_autoload_register', 'php_uname', 'date_default_timezone_get')
+        foreach ($fn70 in $newFuncs70) {
+            $r70 = & $runCe70 @("disable_functions=$fn70")
+            $hit70 = if ($null -ne $r70.Obj) { @($r70.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match [regex]::Escape($fn70) }).Count -ge 1 } else { $false }
+            if ($r70.ExitCode -ne 1 -or -not $r70.JsonClean -or $null -eq $r70.Obj -or [bool]$r70.Obj.ok -or -not $hit70) {
+                $q3201Fail.Add("df:$fn70(ec=$($r70.ExitCode),clean=$($r70.JsonClean),hit=$hit70)")
+            }
+        }
+        $rTzFn70 = & $runCe70 @('date.timezone=', 'disable_functions=date_default_timezone_get') @('--json') '^PHP Warning:\s+PHP Startup: Invalid date\.timezone value '''
+        if ($rTzFn70.ExitCode -ne 1 -or -not $rTzFn70.JsonClean -or $null -eq $rTzFn70.Obj -or [bool]$rTzFn70.Obj.ok) {
+            $q3201Fail.Add("tz-unset-dtzg(ec=$($rTzFn70.ExitCode),clean=$($rTzFn70.JsonClean),errOk=$($rTzFn70.StderrOk))")
+        }
+        $rFilt70 = & $runCe70 @('filter.default=full_special_chars', 'display_errors=0', 'log_errors=0') @('--json') '^PHP Deprecated:\s+The filter\.default ini setting is deprecated'
+        $filtHit70 = if ($null -ne $rFilt70.Obj) { @($rFilt70.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP filter.default*' -and $_.value -match 'full_special_chars' }).Count -ge 1 } else { $false }
+        if ($rFilt70.ExitCode -ne 1 -or -not $rFilt70.JsonClean -or $null -eq $rFilt70.Obj -or [bool]$rFilt70.Obj.ok -or -not $filtHit70) {
+            $q3201Fail.Add("filter.default(ec=$($rFilt70.ExitCode),clean=$($rFilt70.JsonClean),errOk=$($rFilt70.StderrOk),hit=$filtHit70)")
+        }
+        $rPass70 = & $runCe70 @()
+        $capChk70 = if ($null -ne $rPass70.Obj) { @($rPass70.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+        $filtPass70 = if ($null -ne $rPass70.Obj) { @($rPass70.Obj.checks | Where-Object { $_.name -like 'PHP filter.default*' -and $_.status -eq 'PASS' }).Count -ge 1 } else { $false }
+        $missingPassTok70 = [System.Collections.Generic.List[string]]::new()
+        if ($null -eq $capChk70 -or $capChk70.status -ne 'PASS') {
+            $missingPassTok70.Add('cap-not-pass')
+        }
+        else {
+            foreach ($tok70 in (@('Closure') + $newFuncs70)) {
+                if ([string]$capChk70.value -notmatch ('\b' + [regex]::Escape($tok70) + '\b')) { $missingPassTok70.Add("val:$tok70") }
+                if ([string]$capChk70.required -notmatch ('\b' + [regex]::Escape($tok70) + '\b')) { $missingPassTok70.Add("req:$tok70") }
+            }
+        }
+        if (-not $filtPass70 -or $missingPassTok70.Count -gt 0) {
+            $q3201Fail.Add("pass-tokens(filtPass=$filtPass70,miss=$($missingPassTok70 -join ','))")
+        }
+        $q3201Ok = ($q3201Fail.Count -eq 0)
+
+        # Q32-03: Stop-QaMariaDb disposed-process resilience + AST try/catch coverage in finally blocks & Start-QaMariaDb
+        $q3203Fail = [System.Collections.Generic.List[string]]::new()
+        try {
+            $dispProc70 = [System.Diagnostics.Process]::new()
+            $dispProc70.Dispose()
+            $dispHandle70 = [PSCustomObject]@{ Managed = $true; Process = $dispProc70; Pid = 999999; Host = '127.0.0.1'; Port = 3307; DbUser = 'root'; DbPassword = ''; Toolchain = $null }
+            Stop-QaMariaDb -Handle $dispHandle70
+        }
+        catch {
+            $q3203Fail.Add("disposed-threw:$($_.Exception.Message)")
+        }
+        $isInsideTryCatch70 = {
+            param([System.Management.Automation.Language.Ast]$Node)
+            $cur = $Node.Parent
+            while ($null -ne $cur) {
+                if ($cur -is [System.Management.Automation.Language.CatchClauseAst]) {
+                    return $false
+                }
+                if ($cur -is [System.Management.Automation.Language.TryStatementAst]) {
+                    $inFinally = ($null -ne $cur.Finally) -and ($Node.Extent.StartOffset -ge $cur.Finally.Extent.StartOffset) -and ($Node.Extent.EndOffset -le $cur.Finally.Extent.EndOffset)
+                    if ($inFinally) { return $false }
+                    $inTryBody = ($Node.Extent.StartOffset -ge $cur.Body.Extent.StartOffset) -and ($Node.Extent.EndOffset -le $cur.Body.Extent.EndOffset)
+                    if ($inTryBody -and $cur.CatchClauses.Count -gt 0) { return $true }
+                }
+                $cur = $cur.Parent
+            }
+            return $false
+        }
+        foreach ($runnerName70 in @('run-regression.ps1', 'verify-repro.ps1', 'http-smoke.ps1', 'run-live-repros.ps1', 'verify-change.ps1')) {
+            $rPath70 = Join-Path $PSScriptRoot $runnerName70
+            $t70r = $null; $e70r = $null
+            $ast70r = [System.Management.Automation.Language.Parser]::ParseFile($rPath70, [ref]$t70r, [ref]$e70r)
+            $stopCalls70 = @($ast70r.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Stop-QaMariaDb' }, $true))
+            if ($stopCalls70.Count -eq 0) { $q3203Fail.Add("no-stop:$runnerName70") }
+            foreach ($sc70 in $stopCalls70) {
+                if (-not (& $isInsideTryCatch70 $sc70)) {
+                    $q3203Fail.Add("unguarded-stop:${runnerName70}:L$($sc70.Extent.StartLineNumber)")
+                }
+            }
+        }
+        # Also verify Start-QaMariaDb Stop-QaMariaDb calls & Stop-QaMariaDb Dispose in common.ps1, and $phpServerProc in run-regression.ps1
+        $commonPath70 = Join-Path $PSScriptRoot 'common.ps1'
+        $startFn70 = Get-AstFunctionDefinition -ScriptPath $commonPath70 -FunctionName 'Start-QaMariaDb'
+        $startStops70 = @($startFn70.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Stop-QaMariaDb' }, $true))
+        foreach ($sc70 in $startStops70) {
+            if (-not (& $isInsideTryCatch70 $sc70)) {
+                $q3203Fail.Add("unguarded-start-stop:L$($sc70.Extent.StartLineNumber)")
+            }
+        }
+        $stopFn70 = Get-AstFunctionDefinition -ScriptPath $commonPath70 -FunctionName 'Stop-QaMariaDb'
+        if ($stopFn70.Extent.Text -notmatch '\$proc\.Dispose\(\)') {
+            $q3203Fail.Add('stop-no-dispose')
+        }
+        $rrPath70 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $t70rr = $null; $e70rr = $null
+        $ast70rr = [System.Management.Automation.Language.Parser]::ParseFile($rrPath70, [ref]$t70rr, [ref]$e70rr)
+        $phpSrvWaitNodes70 = @($ast70rr.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Member.Extent.Text -eq 'WaitForExit' -and $n.Expression.Extent.Text -eq '$phpServerProc' }, $true))
+        if ($phpSrvWaitNodes70.Count -eq 0) {
+            $q3203Fail.Add('rr-no-phpsrv-wait')
+        }
+        else {
+            foreach ($wn70 in $phpSrvWaitNodes70) {
+                if (-not (& $isInsideTryCatch70 $wn70)) {
+                    $q3203Fail.Add("unguarded-phpsrv:L$($wn70.Extent.StartLineNumber)")
+                }
+            }
+        }
+        $rrRaw70 = Get-Content -LiteralPath $rrPath70 -Raw -Encoding UTF8
+        if ($rrRaw70 -notmatch '\$phpServerProc\.Dispose\(\)') {
+            $q3203Fail.Add('rr-phpsrv-no-dispose')
+        }
+        $q3203Ok = ($q3203Fail.Count -eq 0)
+
+        # Q32-02, Q32-04 & Q32-05: Helper-aware tokenizer scanner + finfo/imagecreatetruecolor guards + generic catch message & DB-invariance checks
+        $probe70 = Join-Path $t70Dir 'probe-t70.php'
+        [System.IO.File]::WriteAllText($probe70, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+
+// Helper-aware PHP tokenizer scanner covering BOTH direct writes AND $this->helper() delegated ConfigWriter/Metadata writes
+$scanWithHelpers = static function (string $src, string $label): array {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    $methods = [];
+
+    // Pass 1: parse all methods (both test* and helper methods)
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j < $n && $tokens[$j] === '&') { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING) { continue; }
+        $mName = $tokens[$j][1];
+        $bodyStart = -1;
+        for ($p = $j; $p < $n; $p++) {
+            if ($tokens[$p] === '{') { $bodyStart = $p; break; }
+            if ($tokens[$p] === ';') { break; }
+        }
+        if ($bodyStart < 0) { continue; }
+
+        $blocks = [];
+        $stack = [];
+        $pendingKind = 'other';
+        $lastClosedTryAtDepth = [];
+        $nextBlockId = 0;
+        $sig = [];
+        $bodyEnd = $bodyStart;
+        $methodCode = '';
+        for ($p = $bodyStart; $p < $n; $p++) {
+            $t = $tokens[$p];
+            $id = is_array($t) ? $t[0] : null;
+            $tx = is_array($t) ? $t[1] : $t;
+            if ($id === T_COMMENT || $id === T_DOC_COMMENT) { continue; }
+            if ($id === T_WHITESPACE) { $methodCode .= ' '; continue; }
+            $methodCode .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+            if ($id === T_TRY) { $pendingKind = 'try'; continue; }
+            if ($id === T_CATCH) { $pendingKind = 'catch'; continue; }
+            if ($id === T_FINALLY) { $pendingKind = 'finally'; continue; }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+                $bid = $nextBlockId++;
+                $depth = count($stack);
+                $kind = ($t === '{') ? $pendingKind : 'other';
+                $pendingKind = 'other';
+                $tryRef = null;
+                if ($kind === 'finally' && isset($lastClosedTryAtDepth[$depth])) {
+                    $tryRef = $lastClosedTryAtDepth[$depth];
+                    $blocks[$tryRef]['finallyId'] = $bid;
+                }
+                $blocks[$bid] = ['kind' => $kind, 'tryId' => $tryRef, 'finallyId' => null, 'hasMetaClean' => false, 'hasCfgRestore' => false];
+                $stack[] = $bid;
+                continue;
+            }
+            if ($t === '}') {
+                $closedId = array_pop($stack);
+                $depthAfter = count($stack);
+                if ($closedId !== null) {
+                    if ($blocks[$closedId]['kind'] === 'try') { $lastClosedTryAtDepth[$depthAfter] = $closedId; }
+                    elseif ($blocks[$closedId]['kind'] === 'finally') { unset($lastClosedTryAtDepth[$depthAfter]); }
+                }
+                if (count($stack) === 0) { $bodyEnd = $p; break; }
+                continue;
+            }
+            $inFin = false;
+            foreach ($stack as $sb) {
+                if ($blocks[$sb]['kind'] === 'finally') { $inFin = true; break; }
+            }
+            $sig[] = ['id' => $id, 'tx' => $tx, 'stack' => $stack, 'inFinally' => $inFin];
+        }
+
+        // Identify variables assigned from ConfigWriter::class or getMetadata() regardless of local var name
+        $cfgVars = [];
+        $metaVars = [];
+        $sc = count($sig);
+        for ($k = 0; $k < $sc; $k++) {
+            if ($sig[$k]['id'] === T_VARIABLE && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '=') {
+                $varName = $sig[$k]['tx'];
+                $stmtEnd = min($sc, $k + 25);
+                for ($q = $k + 2; $q < $stmtEnd && $sig[$q]['tx'] !== ';'; $q++) {
+                    if ($sig[$q]['id'] === T_STRING && $sig[$q]['tx'] === 'ConfigWriter') {
+                        $cfgVars[$varName] = true;
+                    }
+                    if ($sig[$q]['id'] === T_STRING && $sig[$q]['tx'] === 'getMetadata') {
+                        $metaVars[$varName] = true;
+                    }
+                }
+            }
+        }
+
+        $directMetaWrite = false;
+        $directCfgWrite = false;
+        $callsThis = [];
+        for ($k = 0; $k < $sc; $k++) {
+            $cur = $sig[$k];
+            if ($cur['id'] === T_STRING && $cur['tx'] === 'save' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2 && $sig[$k - 1]['id'] === T_OBJECT_OPERATOR) {
+                $prev = $sig[$k - 2];
+                $isMeta = ($prev['id'] === T_VARIABLE && (isset($metaVars[$prev['tx']]) || preg_match('/meta/i', $prev['tx'])))
+                    || ($prev['tx'] === ')' && $k >= 4 && $sig[$k - 3]['tx'] === '(' && $sig[$k - 4]['id'] === T_STRING && $sig[$k - 4]['tx'] === 'getMetadata');
+                $isCfg = ($prev['id'] === T_VARIABLE && (isset($cfgVars[$prev['tx']]) || preg_match('/configWriter/i', $prev['tx'])));
+                if ($isMeta) { $directMetaWrite = true; }
+                if ($isCfg) { $directCfgWrite = true; }
+            }
+            if ($cur['id'] === T_STRING && $cur['tx'] === 'setConfigParams' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(') {
+                $directCfgWrite = true;
+            }
+            if ($cur['id'] === T_STRING && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2 && $sig[$k - 1]['id'] === T_OBJECT_OPERATOR && $sig[$k - 2]['id'] === T_VARIABLE && $sig[$k - 2]['tx'] === '$this') {
+                $callsThis[] = $cur['tx'];
+            }
+        }
+
+        $methods[$mName] = [
+            'name' => $mName,
+            'blocks' => $blocks,
+            'sig' => $sig,
+            'cfgVars' => $cfgVars,
+            'metaVars' => $metaVars,
+            'directMetaWrite' => $directMetaWrite,
+            'directCfgWrite' => $directCfgWrite,
+            'callsThis' => array_values(array_unique($callsThis)),
+            'code' => $methodCode,
+        ];
+        $i = $bodyEnd;
+    }
+
+    // Pass 2: transitive closure over non-test helpers for metadata/config writes
+    $helperMetaMut = [];
+    $helperCfgMut = [];
+    foreach ($methods as $mn => $mi) {
+        if (str_starts_with($mn, 'test')) { continue; }
+        if ($mi['directMetaWrite']) { $helperMetaMut[$mn] = true; }
+        if ($mi['directCfgWrite']) { $helperCfgMut[$mn] = true; }
+    }
+    $changed = true;
+    while ($changed) {
+        $changed = false;
+        foreach ($methods as $mn => $mi) {
+            if (str_starts_with($mn, 'test')) { continue; }
+            foreach ($mi['callsThis'] as $callee) {
+                if (isset($helperMetaMut[$callee]) && !isset($helperMetaMut[$mn])) { $helperMetaMut[$mn] = true; $changed = true; }
+                if (isset($helperCfgMut[$callee]) && !isset($helperCfgMut[$mn])) { $helperCfgMut[$mn] = true; $changed = true; }
+            }
+        }
+    }
+
+    // Pass 3: evaluate every test* method
+    $metaMethods = [];
+    $cfgMethods = [];
+    $metaViolations = [];
+    $cfgViolations = [];
+    foreach ($methods as $mn => $mi) {
+        if (!str_starts_with($mn, 'test')) { continue; }
+        $blocks = $mi['blocks'];
+        $sig = $mi['sig'];
+        $cfgVars = $mi['cfgVars'];
+        $metaVars = $mi['metaVars'];
+        $nonFinallyMeta = [];
+        $nonFinallyCfg = [];
+        $sc = count($sig);
+        for ($k = 0; $k < $sc; $k++) {
+            $cur = $sig[$k];
+            $isMetaOp = false;
+            $isCfgOp = false;
+            if ($cur['id'] === T_STRING && $cur['tx'] === 'save' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2 && $sig[$k - 1]['id'] === T_OBJECT_OPERATOR) {
+                $prev = $sig[$k - 2];
+                $isMetaOp = ($prev['id'] === T_VARIABLE && (isset($metaVars[$prev['tx']]) || preg_match('/meta/i', $prev['tx'])))
+                    || ($prev['tx'] === ')' && $k >= 4 && $sig[$k - 3]['tx'] === '(' && $sig[$k - 4]['id'] === T_STRING && $sig[$k - 4]['tx'] === 'getMetadata');
+                $isCfgOp = ($prev['id'] === T_VARIABLE && (isset($cfgVars[$prev['tx']]) || preg_match('/configWriter/i', $prev['tx'])));
+            } elseif ($cur['id'] === T_STRING && $cur['tx'] === 'setConfigParams' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(') {
+                $isCfgOp = true;
+            } elseif ($cur['id'] === T_STRING && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2 && $sig[$k - 1]['id'] === T_OBJECT_OPERATOR && $sig[$k - 2]['id'] === T_VARIABLE && $sig[$k - 2]['tx'] === '$this') {
+                if (isset($helperMetaMut[$cur['tx']])) { $isMetaOp = true; }
+                if (isset($helperCfgMut[$cur['tx']])) { $isCfgOp = true; }
+            }
+            if ($isMetaOp) {
+                if ($cur['inFinally']) {
+                    foreach ($cur['stack'] as $sb) { if ($blocks[$sb]['kind'] === 'finally') { $blocks[$sb]['hasMetaClean'] = true; } }
+                } else {
+                    $nonFinallyMeta[] = ['stack' => $cur['stack']];
+                }
+            }
+            if ($isCfgOp) {
+                if ($cur['inFinally']) {
+                    foreach ($cur['stack'] as $sb) { if ($blocks[$sb]['kind'] === 'finally') { $blocks[$sb]['hasCfgRestore'] = true; } }
+                } else {
+                    $nonFinallyCfg[] = ['stack' => $cur['stack']];
+                }
+            }
+        }
+        if ($nonFinallyMeta !== []) {
+            $metaMethods[] = $label . '::' . $mn;
+            foreach ($nonFinallyMeta as $op) {
+                $prot = false;
+                foreach ($op['stack'] as $sb) {
+                    if ($blocks[$sb]['kind'] === 'try' && $blocks[$sb]['finallyId'] !== null && $blocks[$blocks[$sb]['finallyId']]['hasMetaClean']) { $prot = true; break; }
+                }
+                if (!$prot) { $metaViolations[] = $label . '::' . $mn . ':unprotected_meta_write'; break; }
+            }
+        }
+        if ($nonFinallyCfg !== []) {
+            $cfgMethods[] = $label . '::' . $mn;
+            foreach ($nonFinallyCfg as $op) {
+                $prot = false;
+                foreach ($op['stack'] as $sb) {
+                    if ($blocks[$sb]['kind'] === 'try' && $blocks[$sb]['finallyId'] !== null && $blocks[$blocks[$sb]['finallyId']]['hasCfgRestore']) { $prot = true; break; }
+                }
+                if (!$prot) { $cfgViolations[] = $label . '::' . $mn . ':unprotected_cfg_write'; break; }
+            }
+        }
+    }
+
+    return [
+        'metaMethods' => $metaMethods,
+        'cfgMethods' => $cfgMethods,
+        'metaViolations' => $metaViolations,
+        'cfgViolations' => $cfgViolations,
+    ];
+};
+
+// Synthetic negative controls (1-hop, 2-hop transitive helper, non-standard $cw var) + positive try/finally control
+$synHelperCfg = $scanWithHelpers('<?php class S { private function mutCfg(): void { $cw = $this->getInjectableFactory()->create(ConfigWriter::class); $cw->set("a", 1); $cw->save(); } public function testLeaky(): void { $this->mutCfg(); } }', 'SynHelperCfg');
+$synHelper2Hop = $scanWithHelpers('<?php class S { private function leaf(): void { $w = $this->getInjectableFactory()->create(ConfigWriter::class); $w->save(); } private function mid(): void { $this->leaf(); } public function testLeaky2(): void { $this->mid(); } }', 'SynHelper2Hop');
+$synHelperMeta = $scanWithHelpers('<?php class S { private function mutMeta(): void { $m = $this->getMetadata(); $m->set("a","b",[]); $m->save(); } public function testLeaky(): void { $this->mutMeta(); } }', 'SynHelperMeta');
+$synHelperClean = $scanWithHelpers('<?php class S { private function mutCfg(): void { $cw = $this->getInjectableFactory()->create(ConfigWriter::class); $cw->save(); } private function restCfg(): void { $cw = $this->getInjectableFactory()->create(ConfigWriter::class); $cw->save(); } public function testClean(): void { try { $this->mutCfg(); } finally { $this->restCfg(); } } }', 'SynHelperClean');
+$q3202SynCaught = (count($synHelperCfg['cfgViolations']) === 1)
+    && (count($synHelper2Hop['cfgViolations']) === 1)
+    && (count($synHelperMeta['metaViolations']) === 1)
+    && (count($synHelperClean['cfgMethods']) === 1)
+    && (count($synHelperClean['cfgViolations']) === 0);
+
+$allMetaMethods = [];
+$allCfgMethods = [];
+$allMetaViolations = [];
+$allCfgViolations = [];
+foreach (glob($repoRoot . '/tests/integration/Espo/QaRegression/*.php') ?: [] as $fPath) {
+    $res = $scanWithHelpers((string) file_get_contents($fPath), basename($fPath));
+    $allMetaMethods = array_merge($allMetaMethods, $res['metaMethods']);
+    $allCfgMethods = array_merge($allCfgMethods, $res['cfgMethods']);
+    $allMetaViolations = array_merge($allMetaViolations, $res['metaViolations']);
+    $allCfgViolations = array_merge($allCfgViolations, $res['cfgViolations']);
+}
+$mpCfgCount = count(array_filter($allCfgMethods, static fn (string $m): bool => str_starts_with($m, 'MultiProcessConcurrentWriteRegressionTest.php::')));
+$cdOrphanMetaCount = count(array_filter($allMetaMethods, static fn (string $m): bool => str_starts_with($m, 'CascadeDeleteOrphanRegressionTest.php::')));
+
+$extractFn = static function (string $src, string $fnName): array {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j < $n && $tokens[$j] === '&') { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING || $tokens[$j][1] !== $fnName) { continue; }
+        $raw = ''; $code = ''; $started = false; $depth = 0;
+        for ($p = $j; $p < $n; $p++) {
+            $t = $tokens[$p]; $id = is_array($t) ? $t[0] : null; $tx = is_array($t) ? $t[1] : $t;
+            if (!$started) { if ($t === '{') { $started = true; $depth = 1; } elseif ($t === ';') { break; } continue; }
+            if ($id !== T_COMMENT && $id !== T_DOC_COMMENT) {
+                $raw .= $tx;
+                $code .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+            }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
+            elseif ($t === '}') { $depth--; if ($depth === 0) { break; } }
+        }
+        return ['found' => true, 'raw' => $raw, 'code' => $code];
+    }
+    return ['found' => false, 'raw' => '', 'code' => ''];
+};
+
+// Q32-04: AttachmentAndSettingsSecurity & AuthUploadAndDataPrivacy disable_classes=finfo checks + verify-live-bugs.php reproIsClassDisabled & runBug40 imagecreatetruecolor guard
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$attFn = $extractFn($attSrc, 'testAttachmentCheckerBlocksSpoofedMimeExtensionAndAccessCheckerRejectsInvalidRoles');
+$authSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AuthUploadAndDataPrivacyRegressionTest.php');
+$q3204AttFinfo = $attFn['found']
+    && str_contains($attFn['raw'], "extension_loaded('fileinfo')")
+    && str_contains($attFn['raw'], 'disable_classes')
+    && (bool) preg_match("/!in_array\(\s*'finfo'/", $attFn['raw'])
+    && str_contains($authSrc, "extension_loaded('fileinfo')")
+    && (bool) preg_match("/!in_array\(\s*'finfo'/", $authSrc);
+
+$vlbSrc = (string) file_get_contents($repoRoot . '/scripts/qa/repros/verify-live-bugs.php');
+$b40Fn = $extractFn($vlbSrc, 'runBug40BatchSpAPortalAclAvatarBusyRangesWsSendTest');
+$b51Fn = $extractFn($vlbSrc, 'runBug51UploadUrlRawFilenameCopyDompdfAndVarcharOverflow');
+$q3204Bug40Gd = $b40Fn['found']
+    && str_contains($b40Fn['raw'], "function_exists('imagecreatetruecolor')")
+    && str_contains($b40Fn['raw'], "'imageCreateTrueColorExists'");
+$q3204Bug51Call = $b51Fn['found']
+    && str_contains($b51Fn['raw'], "reproIsClassDisabled('finfo')");
+
+// Q32-05: TimezoneDateFilterRegressionTest & OrmSelectAndAliasRegressionTest exact message + DB invariance + finally auth order
+$tzSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/TimezoneDateFilterRegressionTest.php');
+$tzFn = $extractFn($tzSrc, 'testAllDayEventNonDstTimezoneConversionAndDateTimeValueObjectBaselines');
+$posTzFin = $tzFn['found'] ? strrpos($tzFn['code'], 'finally') : false;
+$tzFinBody = $posTzFin !== false ? substr($tzFn['code'], $posTzFin) : '';
+$posTzAuth = strpos($tzFinBody, '$this->authenticate(null)');
+$posTzCfg = strpos($tzFinBody, '$this->setConfigParams(');
+$q3205Tz = $tzFn['found']
+    && str_contains($tzFn['raw'], 'Bad date-time.')
+    && (bool) preg_match('/\$badEventEx->getMessage\(\)/', $tzFn['raw'])
+    && (bool) preg_match('/QA Invalid Date Meeting[\s\S]{0,600}count\(\)/', $tzFn['raw'])
+    && (bool) preg_match('/\$badDtEx->getMessage\(\)/', $tzFn['raw'])
+    && (bool) preg_match('/\$badDtoEx->getMessage\(\)/', $tzFn['raw'])
+    && str_contains($tzFn['raw'], 'Bad value.')
+    && ($posTzAuth !== false) && ($posTzCfg !== false) && ($posTzAuth < $posTzCfg);
+
+$ormSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/OrmSelectAndAliasRegressionTest.php');
+$ormFn = $extractFn($ormSrc, 'testCurrencyRateSqlDatabasePopulatorAndCurrencyValueObjectBaselines');
+$q3205Orm = $ormFn['found']
+    && (bool) preg_match('/\$mismatchEx->getMessage\(\)/', $ormFn['raw'])
+    && str_contains($ormFn['raw'], 'different code')
+    && (bool) preg_match('/\$badCodeEx->getMessage\(\)/', $ormFn['raw'])
+    && str_contains($ormFn['raw'], 'Bad currency code')
+    && (bool) preg_match('/\$nonLitEx->getMessage\(\)/', $ormFn['raw'])
+    && str_contains($ormFn['raw'], 'CURRENCY_RATE function accepts only literal string argument.');
+
+echo json_encode([
+    'q3202SynCaught' => $q3202SynCaught,
+    'mpCfgCount' => $mpCfgCount,
+    'cdOrphanMetaCount' => $cdOrphanMetaCount,
+    'metaViolations' => $allMetaViolations,
+    'cfgViolations' => $allCfgViolations,
+    'q3204AttFinfo' => $q3204AttFinfo,
+    'q3204Bug40Gd' => $q3204Bug40Gd,
+    'q3204Bug51Call' => $q3204Bug51Call,
+    'q3205Tz' => $q3205Tz,
+    'q3205Orm' => $q3205Orm,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNat70p = $PSNativeCommandUseErrorActionPreference
+        $exit70p = -1; $raw70p = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw70p = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe70 $repoRoot 2>&1) -join "`n").Trim()
+            $exit70p = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNat70p }
+        $obj70 = if ($exit70p -eq 0 -and $raw70p.Contains('{')) { $raw70p.Substring($raw70p.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        # Q32-04 live runtime probe: execute extracted reproIsClassDisabled & reproHasFileinfoSupport under -d disable_classes=finfo
+        $fiProbe70 = Join-Path $t70Dir 'probe-finfo-t70.php'
+        [System.IO.File]::WriteAllText($fiProbe70, @'
+<?php
+declare(strict_types=1);
+$vlb = (string) file_get_contents($argv[1]);
+$extractFull = static function (string $src, string $fnName): ?string {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING || $tokens[$j][1] !== $fnName) { continue; }
+        $out = ''; $started = false; $depth = 0;
+        for ($p = $i; $p < $n; $p++) {
+            $t = $tokens[$p]; $id = is_array($t) ? $t[0] : null; $tx = is_array($t) ? $t[1] : $t;
+            $out .= $tx;
+            if (!$started) { if ($t === '{') { $started = true; $depth = 1; } elseif ($t === ';') { return null; } continue; }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
+            elseif ($t === '}') { $depth--; if ($depth === 0) { return $out; } }
+        }
+    }
+    return null;
+};
+$fnDis = $extractFull($vlb, 'reproIsClassDisabled');
+$fnHas = $extractFull($vlb, 'reproHasFileinfoSupport');
+if ($fnDis === null || $fnHas === null) {
+    echo json_encode(['ok' => false, 'reason' => 'missing_helpers']);
+    exit(0);
+}
+eval("namespace QaT70Fi;\n" . $fnDis . "\n" . $fnHas . "\n");
+$finfoDisabled = \QaT70Fi\reproIsClassDisabled('finfo');
+$zipDisabled = \QaT70Fi\reproIsClassDisabled('ZipArchive');
+$emptyDisabled = \QaT70Fi\reproIsClassDisabled('');
+$guardBlocked = !\QaT70Fi\reproHasFileinfoSupport(true, true, true, $finfoDisabled);
+$compat3ArgOk = \QaT70Fi\reproHasFileinfoSupport(true, true, true) === true
+    && \QaT70Fi\reproHasFileinfoSupport(true, true, false) === false;
+echo json_encode([
+    'ok' => $finfoDisabled && !$zipDisabled && !$emptyDisabled && $guardBlocked && $compat3ArgOk,
+    'finfoDisabled' => $finfoDisabled,
+    'zipDisabled' => $zipDisabled,
+    'guardBlocked' => $guardBlocked,
+    'compat3ArgOk' => $compat3ArgOk,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $vlbPath70 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $prevNatFi70 = $PSNativeCommandUseErrorActionPreference
+        $exitFi70 = -1; $rawFi70 = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $rawFi70 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d disable_classes=finfo $fiProbe70 $vlbPath70 2>&1) -join "`n").Trim()
+            $exitFi70 = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNatFi70 }
+        $objFi70 = if ($exitFi70 -eq 0 -and $rawFi70.Contains('{')) { $rawFi70.Substring($rawFi70.IndexOf('{')) | ConvertFrom-Json } else { $null }
+
+        $q3202Ok = ($exit70p -eq 0) -and ($null -ne $obj70) -and [bool]$obj70.q3202SynCaught `
+            -and ([int]$obj70.mpCfgCount -ge 3) -and ([int]$obj70.cdOrphanMetaCount -ge 6) `
+            -and (@($obj70.metaViolations).Count -eq 0) -and (@($obj70.cfgViolations).Count -eq 0)
+        $q3204Ok = ($exit70p -eq 0) -and ($null -ne $obj70) -and [bool]$obj70.q3204AttFinfo `
+            -and [bool]$obj70.q3204Bug40Gd -and [bool]$obj70.q3204Bug51Call `
+            -and ($exitFi70 -eq 0) -and ($null -ne $objFi70) -and [bool]$objFi70.ok
+        $q3205Ok = ($exit70p -eq 0) -and ($null -ne $obj70) -and [bool]$obj70.q3205Tz -and [bool]$obj70.q3205Orm
+
+        # Docs parity: Q32-01 (24 classes incl. Closure, filter.default) + de8b3ff620 (#134-#136 pitfalls sync) + 70 项 T1..T70
+        $qaDoc70 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc70 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs70Ok = ($winDoc70 -notmatch '23\s*项核心类') -and ($winDoc70 -match '24\s*项核心类') `
+            -and ($winDoc70 -match '\bClosure\b') -and ($winDoc70 -match 'filter\.default') `
+            -and ($winDoc70 -match 'de8b3ff620') -and ($winDoc70 -match '806b5b7551') `
+            -and ($winDoc70 -match 'REPEATABLE READ') -and ($winDoc70 -match 'loadNoteFields') -and ($winDoc70 -match '-DbPort') `
+            -and ($qaDoc70 -match '\bClosure\b') -and ($qaDoc70 -match 'filter\.default') `
+            -and ($qaDoc70 -match '(?:7[0-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[0-9]|[8-9][0-9])`?')
+
+        $ok70 = $q3201Ok -and $q3202Ok -and $q3203Ok -and $q3204Ok -and $q3205Ok -and $docs70Ok
+        Add-HarnessTestResult `
+            -Id 'T70-AUDIT-3201' `
+            -Name 'AUDIT-3201 Q32-01..Q32-05 (check-env Closure/getenv/15 funcs/filter.default, helper-aware QaRegression tokenizer scanner + MultiProcess currency finally, Stop-QaMariaDb disposed-process & finally try/catch AST, finfo disable_classes & runBug40 GD guards, exception message/DB-invariance & de8b3ff620 docs sync)' `
+            -Passed $ok70 `
+            -Detail "q3201=$q3201Ok([$($q3201Fail -join ';')]), q3202=$q3202Ok(syn=$($null -ne $obj70 -and $obj70.q3202SynCaught),mpCfg=$($obj70.mpCfgCount),cdMeta=$($obj70.cdOrphanMetaCount),mV=[$(if($null -ne $obj70){$obj70.metaViolations -join ';'})],cV=[$(if($null -ne $obj70){$obj70.cfgViolations -join ';'})]), q3203=$q3203Ok([$($q3203Fail -join ';')]), q3204=$q3204Ok(att=$($null -ne $obj70 -and $obj70.q3204AttFinfo),b40=$($null -ne $obj70 -and $obj70.q3204Bug40Gd),b51=$($null -ne $obj70 -and $obj70.q3204Bug51Call),fiLive=$($null -ne $objFi70 -and $objFi70.ok)), q3205=$q3205Ok(tz=$($null -ne $obj70 -and $obj70.q3205Tz),orm=$($null -ne $obj70 -and $obj70.q3205Orm)), docs70=$docs70Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t70Dir) { Remove-QaDirectorySafe -Path $t70Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T70-AUDIT-3201' -Name 'AUDIT-3201 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

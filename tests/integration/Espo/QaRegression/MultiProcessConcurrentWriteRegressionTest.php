@@ -42,6 +42,7 @@ use Espo\Core\Record\Service;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Record\UpdateParams;
 use Espo\Core\Utils\Config\ConfigWriter;
+use Espo\Core\Utils\Currency\DatabasePopulator;
 use Espo\Core\Utils\Language;
 use Espo\Entities\Attachment;
 use Espo\Entities\Import as ImportEntity;
@@ -80,6 +81,7 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
     public function testTwoProcessesUpdatingDifferentFieldsConcurrentlyPreserveBothUpdates(): void
     {
         $metadataSaved = false;
+        $savedCurrencies = $this->captureCurrencyConfig();
         try {
         // Opportunity enables optimisticConcurrencyControl by default in entityDefs/Opportunity.json.
         // Disable it explicitly for this scenario so both disjoint concurrent updates execute without OCC.
@@ -198,13 +200,17 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             $this->assertSame('updated-by-process-b', $reloaded->getDescription());
         }
         } finally {
-            if ($metadataSaved) {
-                $this->authenticate();
-                $cleanupMeta = $this->getMetadata();
-                $cleanupMeta->clearChanges();
-                $cleanupMeta->delete('entityDefs', Opportunity::ENTITY_TYPE, ['optimisticConcurrencyControl']);
-                $cleanupMeta->save();
-                $this->getDataManager()->clearCache();
+            $this->authenticate(null);
+            try {
+                if ($metadataSaved) {
+                    $cleanupMeta = $this->getMetadata();
+                    $cleanupMeta->clearChanges();
+                    $cleanupMeta->delete('entityDefs', Opportunity::ENTITY_TYPE, ['optimisticConcurrencyControl']);
+                    $cleanupMeta->save();
+                    $this->getDataManager()->clearCache();
+                }
+            } finally {
+                $this->restoreCurrencyConfig($savedCurrencies);
             }
         }
     }
@@ -234,6 +240,7 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
     public function testTwoProcessesUpdatingSameAmountFieldWithOptimisticLockRejectsStaleOverwrite(): void
     {
         $metadataSaved = false;
+        $savedCurrencies = $this->captureCurrencyConfig();
         try {
         if (!$this->getMetadata()->get(['entityDefs', Opportunity::ENTITY_TYPE, 'optimisticConcurrencyControl'])) {
             $metadata = $this->getMetadata();
@@ -380,13 +387,17 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
         $this->assertNotNull($reloadedAfterRetry);
         $this->assertEqualsWithDelta(600.0, (float) $reloadedAfterRetry->get('amountConverted'), 0.01);
         } finally {
-            if ($metadataSaved) {
-                $this->authenticate();
-                $cleanupMeta = $this->getMetadata();
-                $cleanupMeta->clearChanges();
-                $cleanupMeta->delete('entityDefs', Opportunity::ENTITY_TYPE, ['optimisticConcurrencyControl']);
-                $cleanupMeta->save();
-                $this->getDataManager()->clearCache();
+            $this->authenticate(null);
+            try {
+                if ($metadataSaved) {
+                    $cleanupMeta = $this->getMetadata();
+                    $cleanupMeta->clearChanges();
+                    $cleanupMeta->delete('entityDefs', Opportunity::ENTITY_TYPE, ['optimisticConcurrencyControl']);
+                    $cleanupMeta->save();
+                    $this->getDataManager()->clearCache();
+                }
+            } finally {
+                $this->restoreCurrencyConfig($savedCurrencies);
             }
         }
     }
@@ -404,6 +415,8 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
     #[NoTransaction]
     public function testConcurrentRaceRejectsUnauthorizedProcessWithForbiddenWhileAuthorizedCommitPersists(): void
     {
+        $savedCurrencies = $this->captureCurrencyConfig();
+        try {
         $this->configureUsdAndEurCurrencies();
 
         $authorizedUser = $this->createOpportunityWriterUser('mp-acl-auth-writer');
@@ -523,6 +536,10 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
             $this->assertSame($scenario['desc'], $row['description']);
             $this->assertSame(2, (int) $row['version_number']);
             $this->assertSame($authorizedUser->getId(), $row['modified_by_id']);
+        }
+        } finally {
+            $this->authenticate(null);
+            $this->restoreCurrencyConfig($savedCurrencies);
         }
     }
 
@@ -1294,6 +1311,62 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
 
             usleep(20_000);
         }
+    }
+
+    /**
+     * @return array{
+     *     currencyList: mixed,
+     *     defaultCurrency: mixed,
+     *     baseCurrency: mixed,
+     *     currencyRates: mixed,
+     * }
+     */
+    private function captureCurrencyConfig(): array
+    {
+        $config = $this->getConfig();
+
+        return [
+            'currencyList' => $config->get('currencyList'),
+            'defaultCurrency' => $config->get('defaultCurrency'),
+            'baseCurrency' => $config->get('baseCurrency'),
+            'currencyRates' => $config->get('currencyRates'),
+        ];
+    }
+
+    /**
+     * @param array{
+     *     currencyList: mixed,
+     *     defaultCurrency: mixed,
+     *     baseCurrency: mixed,
+     *     currencyRates: mixed,
+     * } $saved
+     */
+    private function restoreCurrencyConfig(array $saved): void
+    {
+        $factory = $this->getInjectableFactory();
+
+        $configWriter = $factory->create(ConfigWriter::class);
+        $configWriter->set('currencyList', $saved['currencyList']);
+        $configWriter->set('defaultCurrency', $saved['defaultCurrency']);
+        $configWriter->set('baseCurrency', $saved['baseCurrency']);
+        $configWriter->set('currencyRates', $saved['currencyRates']);
+        $configWriter->save();
+
+        $this->getConfig()->update();
+        // Clear disk cache BEFORE SyncManager::sync() so stale data/cache/application/currencyRates.php
+        // never overwrites restored currencyRates in data/config.php.
+        $this->getDataManager()->clearCache();
+        $factory->create(SyncManager::class)->sync();
+
+        // Re-assert exact saved currencyRates in case SyncManager::refreshCache() synthesized base rate entries.
+        $ratesWriter = $factory->create(ConfigWriter::class);
+        $ratesWriter->set('currencyRates', $saved['currencyRates']);
+        $ratesWriter->save();
+
+        $this->getConfig()->update();
+        $this->getDataManager()->clearCache();
+        $this->getDataManager()->rebuildMetadata();
+        $factory->create(DatabasePopulator::class)->process();
     }
 
     private function configureUsdAndEurCurrencies(): void

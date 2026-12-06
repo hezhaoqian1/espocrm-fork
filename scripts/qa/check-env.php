@@ -347,10 +347,11 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
     $effectiveRequiredSchemas = normalizeRequiredDbSchemas($rawRequiredSchemas);
     $hasCreateDropGrants = evaluateDbCreateDropGrants($grantLines, $effectiveRequiredSchemas);
     $schemaListStr = implode(', ', $effectiveRequiredSchemas);
-    $grantTargetsHint = implode(
-        ', ',
-        array_map(static fn (string $s): string => "`{$s}`.*", $effectiveRequiredSchemas)
-    );
+    $grantTargetParts = [];
+    foreach ($effectiveRequiredSchemas as $reqSchemaName) {
+        $grantTargetParts[] = "`{$reqSchemaName}`.*";
+    }
+    $grantTargetsHint = implode(', ', $grantTargetParts);
 
     $isMariaDb = stripos($verRaw, 'mariadb') !== false;
     $verNum = preg_match('/^([0-9]+\.[0-9]+(?:\.[0-9]+)?)/', $verRaw, $vm) ? $vm[1] : '0.0.0';
@@ -500,6 +501,38 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
 }
 
 /**
+ * Helper for inherited max_input_time evaluation (named function so check-env.php runs cleanly
+ * even under disable_classes=Closure).
+ *
+ * @param ?array{name: string, category: string, status: string, value: string, required: string, remediation: string} $fallbackExecCheck
+ * @return array{name: string, category: string, status: string, value: string, required: string, remediation: string}
+ */
+function qaBuildInheritedInputTimeoutResult(
+    string $prefix,
+    string $name,
+    int $minSeconds,
+    string $iniLabel,
+    string $requiredLabel,
+    ?array $fallbackExecCheck,
+): array {
+    $execOk = is_array($fallbackExecCheck) && ($fallbackExecCheck['status'] ?? '') === 'PASS';
+    $execVal = is_array($fallbackExecCheck) && is_string($fallbackExecCheck['value'] ?? null) && $fallbackExecCheck['value'] !== ''
+        ? $fallbackExecCheck['value']
+        : '30s default';
+
+    return [
+        'name' => $name,
+        'category' => 'php-ini',
+        'status' => $execOk ? 'PASS' : 'WARN',
+        'value' => "{$prefix} (inherits max_execution_time={$execVal})",
+        'required' => $requiredLabel,
+        'remediation' => $execOk
+            ? ''
+            : "Set max_execution_time = {$minSeconds} (or 0 for unlimited) or explicitly set max_input_time = {$minSeconds} (or 0 for unlimited) in {$iniLabel}.",
+    ];
+}
+
+/**
  * Pure evaluator for php.ini web/built-in server timeout directives
  * (`max_execution_time`, `max_input_time`) read via `get_cfg_var()`, since PHP CLI
  * overrides `ini_get('max_execution_time')` to `'0'` and `ini_get('max_input_time')` to `'-1'`.
@@ -519,27 +552,9 @@ function evaluatePhpWebTimeoutIni(
     $directive = $isInputTime ? 'max_input_time' : 'max_execution_time';
     $requiredLabel = $isInputTime ? "0, -1 (with max_execution_time>={$minSeconds}/0), or >={$minSeconds}" : "0 or >={$minSeconds}";
 
-    $buildInheritedInputResult = static function (string $prefix) use ($name, $minSeconds, $iniLabel, $requiredLabel, $fallbackExecCheck): array {
-        $execOk = is_array($fallbackExecCheck) && ($fallbackExecCheck['status'] ?? '') === 'PASS';
-        $execVal = is_array($fallbackExecCheck) && is_string($fallbackExecCheck['value'] ?? null) && $fallbackExecCheck['value'] !== ''
-            ? $fallbackExecCheck['value']
-            : '30s default';
-
-        return [
-            'name' => $name,
-            'category' => 'php-ini',
-            'status' => $execOk ? 'PASS' : 'WARN',
-            'value' => "{$prefix} (inherits max_execution_time={$execVal})",
-            'required' => $requiredLabel,
-            'remediation' => $execOk
-                ? ''
-                : "Set max_execution_time = {$minSeconds} (or 0 for unlimited) or explicitly set max_input_time = {$minSeconds} (or 0 for unlimited) in {$iniLabel}.",
-        ];
-    };
-
     if ($rawValue === false) {
         if ($isInputTime) {
-            return $buildInheritedInputResult('(unset in php.ini; -1)');
+            return qaBuildInheritedInputTimeoutResult('(unset in php.ini; -1)', $name, $minSeconds, $iniLabel, $requiredLabel, $fallbackExecCheck);
         }
 
         $status = $unsetIsWarning ? 'WARN' : 'PASS';
@@ -571,7 +586,7 @@ function evaluatePhpWebTimeoutIni(
 
     $sec = (int) $trimmed;
     if ($isInputTime && $sec === -1) {
-        return $buildInheritedInputResult('-1');
+        return qaBuildInheritedInputTimeoutResult('-1', $name, $minSeconds, $iniLabel, $requiredLabel, $fallbackExecCheck);
     }
 
     if ($sec < 0) {
@@ -628,14 +643,15 @@ function qaIsSignedIntString(string $trimmed): bool
     return qaIsAsciiDigits($digits);
 }
 
-$normPathCmp = static function (string $p): string {
+function qaNormalizePathForCompare(string $p): string
+{
     $p = str_replace('\\', '/', $p);
     $isDrivePath = strlen($p) >= 2
         && (($p[0] >= 'A' && $p[0] <= 'Z') || ($p[0] >= 'a' && $p[0] <= 'z'))
         && $p[1] === ':';
     if (!str_starts_with($p, '/') && !$isDrivePath && function_exists('getcwd')) {
         $cwd = getcwd();
-        if (is_string($cwd) && $cwd !== '') {
+        if (is_string($cwd)) {
             $p = rtrim(str_replace('\\', '/', $cwd), '/') . '/' . $p;
             $isDrivePath = strlen($p) >= 2
                 && (($p[0] >= 'A' && $p[0] <= 'Z') || ($p[0] >= 'a' && $p[0] <= 'z'))
@@ -665,17 +681,31 @@ $normPathCmp = static function (string $p): string {
     $normalized = $prefix . implode('/', $segs);
 
     return PHP_OS_FAMILY === 'Windows' ? strtolower($normalized) : $normalized;
-};
-$resolvePathSafe = static function (string $p): string|false {
+}
+
+function qaResolvePathSafe(string $p): string|false
+{
     return function_exists('realpath') ? realpath($p) : $p;
-};
-$thisFileNorm = $normPathCmp(__FILE__);
+}
+
+function qaIsDirSafe(string $path): bool
+{
+    return function_exists('is_dir') && @is_dir($path);
+}
+
+function qaGetenvSafe(string $name): string|false
+{
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    return function_exists('getenv') ? getenv($name) : false;
+}
+
+$thisFileNorm = qaNormalizePathForCompare(__FILE__);
 $includedFiles = function_exists('get_included_files') ? get_included_files() : [];
 $scriptFilename = isset($_SERVER['SCRIPT_FILENAME']) && is_string($_SERVER['SCRIPT_FILENAME'])
     ? $_SERVER['SCRIPT_FILENAME']
     : null;
-$isDirectCliExecution = ($scriptFilename !== null && ($resolvePathSafe($scriptFilename) === __FILE__ || $normPathCmp($scriptFilename) === $thisFileNorm))
-    || ($scriptFilename === null && isset($includedFiles[0]) && ($resolvePathSafe($includedFiles[0]) === __FILE__ || $normPathCmp($includedFiles[0]) === $thisFileNorm))
+$isDirectCliExecution = ($scriptFilename !== null && (qaResolvePathSafe($scriptFilename) === __FILE__ || qaNormalizePathForCompare($scriptFilename) === $thisFileNorm))
+    || ($scriptFilename === null && isset($includedFiles[0]) && (qaResolvePathSafe($includedFiles[0]) === __FILE__ || qaNormalizePathForCompare($includedFiles[0]) === $thisFileNorm))
     || ($scriptFilename === null && !function_exists('get_included_files') && PHP_SAPI === 'cli');
 if (!$isDirectCliExecution) {
     return;
@@ -695,7 +725,7 @@ if (function_exists('getopt')) {
     $options = is_array($rawOptions) ? $rawOptions : [];
 } else {
     $options = [];
-    $cliArgs = isset($argv) && is_array($argv) ? $argv : [];
+    $cliArgs = isset($argv) ? $argv : [];
     $knownValueOpts = ['db-host', 'db-port', 'db-user', 'db-password', 'db-names', 'tools-root'];
     for ($ai = 1, $ac = count($cliArgs); $ai < $ac; $ai++) {
         $arg = (string) $cliArgs[$ai];
@@ -724,29 +754,31 @@ $dbUser = isset($options['db-user']) && is_string($options['db-user']) ? $option
 $cliDbNames = array_key_exists('db-names', $options) ? parseDbNamesCliOption($options['db-names']) : [];
 $effectiveCliSchemas = count($cliDbNames) > 0 ? $cliDbNames : null;
 
-$isDirSafe = static fn (string $path): bool => function_exists('is_dir') && @is_dir($path);
-
 $toolsRoot = '';
+$envToolsRoot = qaGetenvSafe('ESPO_QA_TOOLS_ROOT');
 if (isset($options['tools-root']) && is_string($options['tools-root']) && trim($options['tools-root']) !== '') {
     $toolsRoot = rtrim(trim($options['tools-root']), "\\/");
-} elseif (getenv('ESPO_QA_TOOLS_ROOT') !== false && trim((string) getenv('ESPO_QA_TOOLS_ROOT')) !== '') {
-    $toolsRoot = rtrim(trim((string) getenv('ESPO_QA_TOOLS_ROOT')), "\\/");
-} elseif ($isDirSafe('D:\\learn-data')) {
+} elseif ($envToolsRoot !== false && trim($envToolsRoot) !== '') {
+    $toolsRoot = rtrim(trim($envToolsRoot), "\\/");
+} elseif (qaIsDirSafe('D:\\learn-data')) {
     $toolsRoot = 'D:\\learn-data\\tools';
 } else {
     $toolsRoot = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . 'tools';
 }
 $phpToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'php';
 $mariaToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'mariadb';
-if (getenv('ESPO_QA_TMP_ROOT') !== false && trim((string) getenv('ESPO_QA_TMP_ROOT')) !== '') {
-    $tmpRootHint = str_replace('\\', '/', rtrim(trim((string) getenv('ESPO_QA_TMP_ROOT')), "\\/"));
-} elseif ($isDirSafe('D:\\learn-data')) {
+$envTmpRoot = qaGetenvSafe('ESPO_QA_TMP_ROOT');
+if ($envTmpRoot !== false && trim($envTmpRoot) !== '') {
+    $tmpRootHint = str_replace('\\', '/', rtrim(trim($envTmpRoot), "\\/"));
+} elseif (qaIsDirSafe('D:\\learn-data')) {
     $tmpRootHint = 'D:/learn-data/.tmp';
 } else {
     $tmpRootHint = str_replace('\\', '/', dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . '.tmp');
 }
 
 $dbPassword = '';
+$envQaDbPwd = qaGetenvSafe('ESPO_QA_DB_PASSWORD');
+$envMysqlPwd = qaGetenvSafe('MYSQL_PWD');
 if (isset($options['db-password']) && is_string($options['db-password'])) {
     $dbPassword = $options['db-password'];
 } elseif (
@@ -754,10 +786,10 @@ if (isset($options['db-password']) && is_string($options['db-password'])) {
     || (isset($argv) && in_array('--db-password=', $argv, true))
 ) {
     $dbPassword = '';
-} elseif (getenv('ESPO_QA_DB_PASSWORD') !== false) {
-    $dbPassword = (string) getenv('ESPO_QA_DB_PASSWORD');
-} elseif (getenv('MYSQL_PWD') !== false) {
-    $dbPassword = (string) getenv('MYSQL_PWD');
+} elseif ($envQaDbPwd !== false) {
+    $dbPassword = $envQaDbPwd;
+} elseif ($envMysqlPwd !== false) {
+    $dbPassword = $envMysqlPwd;
 }
 
 /**
@@ -1061,6 +1093,7 @@ foreach ([
     'RecursiveIteratorIterator' => ['spl', 'Tester.php, File\\Manager, and PHPUnit file discovery'],
     'FilesystemIterator' => ['spl', 'Tester.php and File\\Manager directory traversal'],
     'SplFileInfo' => ['spl', 'EspoCRM File\\Manager, Symfony Finder, and PHPUnit'],
+    'Closure' => ['core', 'EspoCRM, PHPUnit, Composer, and PHP anonymous functions'],
 ] as $reqCoreClass => [$reqCoreGroup, $reqCoreReason]) {
     if (!class_exists($reqCoreClass, false) || in_array(strtolower($reqCoreClass), $disabledClasses, true)) {
         $missingCapabilities[] = "{$reqCoreGroup}({$reqCoreClass})";
@@ -1195,6 +1228,21 @@ $requiredCoreRuntimeFuncs = [
     'sys_get_temp_dir',
     'preg_replace',
     'set_error_handler',
+    'getenv',
+    'fopen',
+    'fread',
+    'fwrite',
+    'mkdir',
+    'rmdir',
+    'rename',
+    'copy',
+    'scandir',
+    'getcwd',
+    'preg_match_all',
+    'stream_context_create',
+    'spl_autoload_register',
+    'php_uname',
+    'date_default_timezone_get',
 ];
 $missingCoreRuntimeFuncs = [];
 foreach ($requiredCoreRuntimeFuncs as $coreFn) {
@@ -1231,9 +1279,9 @@ $checks[] = [
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/PDOStatement/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/ReflectionClass/ReflectionMethod/ReflectionProperty/ReflectionObject/ReflectionFunction/RecursiveDirectoryIterator/RecursiveIteratorIterator/FilesystemIterator/SplFileInfo) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify/openssl_x509_read/openssl_x509_parse/openssl_get_cert_locations) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac/get_included_files/realpath/is_dir/preg_match/fclose/filter_var/is_file/is_readable/filesize/file_get_contents/is_writable/file_put_contents/unlink/sys_get_temp_dir/preg_replace/set_error_handler) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/PDOStatement/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/ReflectionClass/ReflectionMethod/ReflectionProperty/ReflectionObject/ReflectionFunction/RecursiveDirectoryIterator/RecursiveIteratorIterator/FilesystemIterator/SplFileInfo/Closure) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify/openssl_x509_read/openssl_x509_parse/openssl_get_cert_locations) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac/get_included_files/realpath/is_dir/preg_match/fclose/filter_var/is_file/is_readable/filesize/file_get_contents/is_writable/file_put_contents/unlink/sys_get_temp_dir/preg_replace/set_error_handler/getenv/fopen/fread/fwrite/mkdir/rmdir/rename/copy/scandir/getcwd/preg_match_all/stream_context_create/spl_autoload_register/php_uname/date_default_timezone_get) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, PDOStatement, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, ReflectionClass, ReflectionMethod, ReflectionProperty, ReflectionObject, ReflectionFunction, RecursiveDirectoryIterator, RecursiveIteratorIterator, FilesystemIterator, SplFileInfo, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, openssl_x509_read, openssl_x509_parse, openssl_get_cert_locations, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, get_included_files, realpath, is_dir, preg_match, fclose, filter_var, is_file, is_readable, filesize, file_get_contents, is_writable, file_put_contents, unlink, sys_get_temp_dir, preg_replace, set_error_handler, session_start/status/unset/cache_limiter/cache_expire',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, PDOStatement, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, ReflectionClass, ReflectionMethod, ReflectionProperty, ReflectionObject, ReflectionFunction, RecursiveDirectoryIterator, RecursiveIteratorIterator, FilesystemIterator, SplFileInfo, Closure, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, openssl_x509_read, openssl_x509_parse, openssl_get_cert_locations, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, get_included_files, realpath, is_dir, preg_match, fclose, filter_var, is_file, is_readable, filesize, file_get_contents, is_writable, file_put_contents, unlink, sys_get_temp_dir, preg_replace, set_error_handler, getenv, fopen, fread, fwrite, mkdir, rmdir, rename, copy, scandir, getcwd, preg_match_all, stream_context_create, spl_autoload_register, php_uname, date_default_timezone_get, session_start/status/unset/cache_limiter/cache_expire',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 
@@ -1246,6 +1294,10 @@ foreach ($recommendedExtensions as $ext) {
     }
 }
 
+$missingRecommendedDirectives = [];
+foreach ($missingRecommended as $recExt) {
+    $missingRecommendedDirectives[] = "extension={$recExt}";
+}
 $checks[] = [
     'name' => 'PHP Recommended Extensions',
     'category' => 'php',
@@ -1256,7 +1308,7 @@ $checks[] = [
     'required' => implode(', ', $recommendedExtensions),
     'remediation' => count($missingRecommended) === 0
         ? ''
-        : 'Enable ' . implode(', ', array_map(static fn (string $e): string => "extension={$e}", $missingRecommended)) . " in {$iniLabel}.",
+        : 'Enable ' . implode(', ', $missingRecommendedDirectives) . " in {$iniLabel}.",
 ];
 
 // 3b. Required PHP process & env functions (used by Symfony Process / multi-process QA suite, Windows Tester robocopy mirror & NO_PROXY loopback isolation)
@@ -1449,7 +1501,10 @@ if (!$dateTimeZoneAvailable) {
     $tzRemediation = "Remove DateTimeZone from disable_classes in {$iniLabel} so IANA timezone validation and EspoCRM date handling work.";
 } elseif ($rawTimezone === '') {
     $tzStatus = 'WARN';
-    $tzValue = sprintf('(unset; effective=%s)', date_default_timezone_get());
+    $effectiveTzLabel = function_exists('date_default_timezone_get')
+        ? date_default_timezone_get()
+        : 'unknown (date_default_timezone_get disabled)';
+    $tzValue = sprintf('(unset; effective=%s)', $effectiveTzLabel);
     $tzRemediation = "Explicitly set date.timezone = UTC in {$iniLabel} (see docs/WINDOWS.md).";
 } elseif (in_array($rawTimezone, $validIdentifiers, true)) {
     $isUtcTz = in_array(strtoupper($rawTimezone), ['UTC', 'ETC/UTC'], true);
@@ -1580,7 +1635,8 @@ $checks[] = [
 ];
 
 // 7b. php.ini / TLS CA Bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE / default cert locations)
-$validatePemCaBundleFile = static function (string $path): ?string {
+function qaValidatePemCaBundleFile(string $path): ?string
+{
     if (!function_exists('is_file') || !function_exists('is_readable') || !function_exists('filesize') || !function_exists('file_get_contents')) {
         return 'cannot inspect CA bundle file (is_file/is_readable/filesize/file_get_contents disabled)';
     }
@@ -1618,9 +1674,10 @@ $validatePemCaBundleFile = static function (string $path): ?string {
     }
 
     return null;
-};
+}
 
-$validatePemCaBundleDir = static function (string $dir) use ($validatePemCaBundleFile): ?string {
+function qaValidatePemCaBundleDir(string $dir): ?string
+{
     if (!function_exists('is_dir') || !function_exists('is_readable') || !function_exists('scandir') || !function_exists('is_file') || !function_exists('file_get_contents')) {
         return 'cannot inspect CA bundle directory (filesystem functions disabled)';
     }
@@ -1653,7 +1710,7 @@ $validatePemCaBundleDir = static function (string $dir) use ($validatePemCaBundl
             continue;
         }
         $fullPath = $dir . DIRECTORY_SEPARATOR . $entry;
-        if (!@is_file($fullPath) || $validatePemCaBundleFile($fullPath) !== null) {
+        if (!@is_file($fullPath) || qaValidatePemCaBundleFile($fullPath) !== null) {
             continue;
         }
         if ($hasOpenSslParse) {
@@ -1679,13 +1736,13 @@ $validatePemCaBundleDir = static function (string $dir) use ($validatePemCaBundl
     }
 
     return 'contains no OpenSSL subject-hashed X.509 PEM certificate (<8-hex>.0; run openssl rehash or set SSL_CERT_FILE / openssl.cafile / curl.cainfo)';
-};
+}
 
 $rawOpenSslCaFile = trim((string) ini_get('openssl.cafile'));
 $rawCurlCaInfo = trim((string) ini_get('curl.cainfo'));
-$envSslCertFile = getenv('SSL_CERT_FILE');
+$envSslCertFile = qaGetenvSafe('SSL_CERT_FILE');
 $rawSslCertFile = is_string($envSslCertFile) ? trim($envSslCertFile) : '';
-$envSslCertDir = getenv('SSL_CERT_DIR');
+$envSslCertDir = qaGetenvSafe('SSL_CERT_DIR');
 $rawSslCertDir = is_string($envSslCertDir) ? trim($envSslCertDir) : '';
 
 $caErrors = [];
@@ -1694,7 +1751,7 @@ $hasValidCurlCa = false;
 $resolvedCaSource = '';
 
 if ($rawOpenSslCaFile !== '') {
-    $openSslErr = $validatePemCaBundleFile($rawOpenSslCaFile);
+    $openSslErr = qaValidatePemCaBundleFile($rawOpenSslCaFile);
     if ($openSslErr === null) {
         $hasValidOpenSslCa = true;
         $hasValidCurlCa = true; // PHP 8.x cURL falls back to openssl.cafile when curl.cainfo is empty
@@ -1705,7 +1762,7 @@ if ($rawOpenSslCaFile !== '') {
 }
 
 if ($rawCurlCaInfo !== '') {
-    $curlErr = $validatePemCaBundleFile($rawCurlCaInfo);
+    $curlErr = qaValidatePemCaBundleFile($rawCurlCaInfo);
     if ($curlErr === null) {
         $hasValidCurlCa = true;
         if ($resolvedCaSource !== '') {
@@ -1719,7 +1776,7 @@ if ($rawCurlCaInfo !== '') {
 }
 
 if ($rawSslCertFile !== '') {
-    $envCaErr = $validatePemCaBundleFile($rawSslCertFile);
+    $envCaErr = qaValidatePemCaBundleFile($rawSslCertFile);
     if ($envCaErr === null) {
         $hasValidOpenSslCa = true;
         $hasValidCurlCa = true;
@@ -1732,16 +1789,19 @@ if ($rawSslCertFile !== '') {
 }
 
 if ($rawSslCertDir !== '') {
-    $dirParts = array_values(array_filter(
-        array_map('trim', explode(PATH_SEPARATOR, $rawSslCertDir)),
-        static fn (string $p): bool => $p !== '',
-    ));
+    $dirParts = [];
+    foreach (explode(PATH_SEPARATOR, $rawSslCertDir) as $rawDirPart) {
+        $trimmedDirPart = trim($rawDirPart);
+        if ($trimmedDirPart !== '') {
+            $dirParts[] = $trimmedDirPart;
+        }
+    }
     if ($dirParts === []) {
         $caErrors[] = "SSL_CERT_DIR='{$rawSslCertDir}' contains no directory paths";
     } else {
         $validDirs = [];
         foreach ($dirParts as $dirPart) {
-            $envCaDirErr = $validatePemCaBundleDir($dirPart);
+            $envCaDirErr = qaValidatePemCaBundleDir($dirPart);
             if ($envCaDirErr === null) {
                 $validDirs[] = $dirPart;
             } else {
@@ -1765,9 +1825,9 @@ $defaultCaFile = '';
 if (extension_loaded('openssl') && function_exists('openssl_get_cert_locations')) {
     $certLoc = openssl_get_cert_locations();
     $defaultCaFile = is_string($certLoc['default_cert_file'] ?? null) ? $certLoc['default_cert_file'] : '';
-    $defaultCaFileExists = $defaultCaFile !== '' && $validatePemCaBundleFile($defaultCaFile) === null;
+    $defaultCaFileExists = $defaultCaFile !== '' && qaValidatePemCaBundleFile($defaultCaFile) === null;
     $defaultCaDir = is_string($certLoc['default_cert_dir'] ?? null) ? $certLoc['default_cert_dir'] : '';
-    $defaultCaDirExists = $defaultCaDir !== '' && $validatePemCaBundleDir($defaultCaDir) === null;
+    $defaultCaDirExists = $defaultCaDir !== '' && qaValidatePemCaBundleDir($defaultCaDir) === null;
     if ($defaultCaFileExists || $defaultCaDirExists) {
         $hasValidOpenSslCa = true;
         $hasValidCurlCa = true;
@@ -1808,7 +1868,8 @@ $checks[] = [
 ];
 
 // 7c. PHP Temp Directory (sys_get_temp_dir / sys_temp_dir / upload_tmp_dir)
-$probePhpTempDir = static function (string $dir, string $label): ?string {
+function qaProbePhpTempDir(string $dir, string $label): ?string
+{
     $trimmed = trim($dir);
     if ($trimmed === '') {
         return "{$label} resolved to empty path";
@@ -1854,7 +1915,7 @@ $probePhpTempDir = static function (string $dir, string $label): ?string {
     }
 
     return null;
-};
+}
 
 $rawSysTempDirIni = trim((string) ini_get('sys_temp_dir'));
 $resolvedSysTempDir = function_exists('sys_get_temp_dir') ? trim(sys_get_temp_dir()) : '';
@@ -1867,7 +1928,7 @@ if (!function_exists('sys_get_temp_dir')) {
 }
 
 if ($rawSysTempDirIni !== '') {
-    $sysIniErr = $probePhpTempDir($rawSysTempDirIni, 'sys_temp_dir');
+    $sysIniErr = qaProbePhpTempDir($rawSysTempDirIni, 'sys_temp_dir');
     if ($sysIniErr !== null) {
         $tempErrors[] = $sysIniErr;
     } else {
@@ -1881,7 +1942,7 @@ $sysTmpSameAsIni = $rawSysTempDirIni !== '' && $resolvedSysTempDir !== '' && (
         : str_replace('\\', '/', rtrim($resolvedSysTempDir, '/\\')) === str_replace('\\', '/', rtrim($rawSysTempDirIni, '/\\'))
 );
 if ($resolvedSysTempDir !== '' && !$sysTmpSameAsIni) {
-    $sysTmpErr = $probePhpTempDir($resolvedSysTempDir, 'sys_get_temp_dir()');
+    $sysTmpErr = qaProbePhpTempDir($resolvedSysTempDir, 'sys_get_temp_dir()');
     if ($sysTmpErr !== null) {
         $tempErrors[] = $sysTmpErr;
     } else {
@@ -1890,7 +1951,7 @@ if ($resolvedSysTempDir !== '' && !$sysTmpSameAsIni) {
 }
 
 if ($rawUploadTempDirIni !== '') {
-    $uploadTmpErr = $probePhpTempDir($rawUploadTempDirIni, 'upload_tmp_dir');
+    $uploadTmpErr = qaProbePhpTempDir($rawUploadTempDirIni, 'upload_tmp_dir');
     if ($uploadTmpErr !== null) {
         $tempErrors[] = $uploadTmpErr;
     } else {
@@ -1910,7 +1971,7 @@ if (($rawSessionHandler === '' || $rawSessionHandler === 'files') && $rawSession
             ? ((count($parts) >= 3 && qaIsAsciiDigits($parts[1])) ? implode(';', array_slice($parts, 2)) : implode(';', array_slice($parts, 1)))
             : $rawSessionSavePath;
     }
-    $sessionPathErr = $probePhpTempDir($sessionDir, 'session.save_path');
+    $sessionPathErr = qaProbePhpTempDir($sessionDir, 'session.save_path');
     if ($sessionPathErr !== null) {
         $tempErrors[] = $sessionPathErr;
     } else {
@@ -1930,6 +1991,45 @@ $checks[] = [
 ];
 
 // 7e. Isolated PHP Session Runtime probe (catches invalid/unloaded session.save_handler AND uninitialized N>0 session.save_path subdirs)
+function qaCaptureSessionWarning(int $errno, string $errstr): bool
+{
+    if (!isset($GLOBALS['__qaCapturedSessWarnings']) || !is_array($GLOBALS['__qaCapturedSessWarnings'])) {
+        $GLOBALS['__qaCapturedSessWarnings'] = [];
+    }
+    $GLOBALS['__qaCapturedSessWarnings'][] = $errstr;
+
+    return true;
+}
+
+/**
+ * @return list<string>
+ */
+function qaGetCapturedSessionWarnings(): array
+{
+    $raw = $GLOBALS['__qaCapturedSessWarnings'] ?? null;
+    if (!is_array($raw)) {
+        return [];
+    }
+    $out = [];
+    foreach ($raw as $entry) {
+        if (is_string($entry)) {
+            $out[] = $entry;
+        }
+    }
+
+    return $out;
+}
+
+function qaSessionIsActive(): bool
+{
+    return session_status() === PHP_SESSION_ACTIVE;
+}
+
+function qaReadSessionProbeValue(string $key): mixed
+{
+    return $_SESSION[$key] ?? null;
+}
+
 $sessionRuntimeOk = false;
 $sessionRuntimeDetail = '';
 $effectiveSessionHandler = $rawSessionHandler !== '' ? $rawSessionHandler : 'files';
@@ -1943,13 +2043,10 @@ if (
 ) {
     $sessionRuntimeDetail = 'ext-session or required session_* functions unavailable';
 } else {
-    $capturedSessWarnings = [];
+    $GLOBALS['__qaCapturedSessWarnings'] = [];
     $sessErrHandlerInstalled = false;
     if (function_exists('set_error_handler')) {
-        set_error_handler(static function (int $errno, string $errstr) use (&$capturedSessWarnings): bool {
-            $capturedSessWarnings[] = $errstr;
-            return true;
-        });
+        set_error_handler('qaCaptureSessionWarning');
         $sessErrHandlerInstalled = true;
     }
     $probeOpts = [
@@ -1959,9 +2056,8 @@ if (
         'gc_probability' => 0,
     ];
     try {
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            @session_destroy();
-            if (session_status() === PHP_SESSION_ACTIVE) {
+        if (qaSessionIsActive()) {
+            if (@session_destroy() !== true) {
                 @session_write_close();
             }
         }
@@ -1971,29 +2067,33 @@ if (
         @session_id($probeSid);
         $probeStarted = @session_start($probeOpts);
         if (!$probeStarted) {
+            $capturedSessWarnings = qaGetCapturedSessionWarnings();
             $warnMsg = $capturedSessWarnings !== [] ? implode(' | ', $capturedSessWarnings) : 'session_start() returned false';
             $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: {$warnMsg}";
         } else {
             $activeSid = @session_id();
             if (!is_string($activeSid) || $activeSid === '') {
+                $capturedSessWarnings = qaGetCapturedSessionWarnings();
                 $warnMsg = $capturedSessWarnings !== [] ? implode(' | ', $capturedSessWarnings) : 'session_id() returned empty after session_start()';
                 $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: {$warnMsg}";
             } else {
                 $_SESSION['__qa_probe'] = $probeSid;
                 $written = @session_write_close() === true;
                 if (!$written) {
+                    $capturedSessWarnings = qaGetCapturedSessionWarnings();
                     $warnMsg = $capturedSessWarnings !== [] ? implode(' | ', $capturedSessWarnings) : 'session_write_close() returned false';
                     $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: {$warnMsg}";
                 } else {
                     $_SESSION = [];
                     @session_id($activeSid);
                     $reopened = @session_start($probeOpts);
-                    $readBack = $reopened ? ($_SESSION['__qa_probe'] ?? null) : null;
+                    $readBack = $reopened ? qaReadSessionProbeValue('__qa_probe') : null;
                     $destroyed = $reopened ? (@session_destroy() === true) : false;
                     if ($reopened && $readBack === $probeSid && $destroyed) {
                         $sessionRuntimeOk = true;
                         $sessionRuntimeDetail = "handler={$effectiveSessionHandler}" . ($rawSessionSavePath !== '' ? ", save_path={$rawSessionSavePath}" : '');
                     } else {
+                        $capturedSessWarnings = qaGetCapturedSessionWarnings();
                         $warnMsg = $capturedSessWarnings !== []
                             ? implode(' | ', $capturedSessWarnings)
                             : (!$reopened ? 'reopen session_start() returned false' : ($readBack !== $probeSid ? 'session readback mismatch' : 'session_destroy() returned false'));
@@ -2005,15 +2105,15 @@ if (
     } catch (Throwable $e) {
         $sessionRuntimeDetail = "handler={$effectiveSessionHandler}: " . $e->getMessage();
     } finally {
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            @session_destroy();
-            if (session_status() === PHP_SESSION_ACTIVE) {
+        if (qaSessionIsActive()) {
+            if (@session_destroy() !== true) {
                 @session_write_close();
             }
         }
         if ($sessErrHandlerInstalled && function_exists('restore_error_handler')) {
             restore_error_handler();
         }
+        unset($GLOBALS['__qaCapturedSessWarnings']);
     }
 }
 
@@ -2035,8 +2135,8 @@ $openBasedirStatus = 'PASS';
 $openBasedirDisplay = 'none (unrestricted)';
 $openBasedirRem = '';
 if ($openBasedirVal !== '') {
-    $repoAccessible = $isDirSafe(dirname(__DIR__, 2));
-    $sysTmpAccessible = function_exists('sys_get_temp_dir') && $isDirSafe(sys_get_temp_dir());
+    $repoAccessible = qaIsDirSafe(dirname(__DIR__, 2));
+    $sysTmpAccessible = function_exists('sys_get_temp_dir') && qaIsDirSafe(sys_get_temp_dir());
     $openBasedirStatus = ($repoAccessible && $sysTmpAccessible) ? 'WARN' : 'FAIL';
     $openBasedirDisplay = $openBasedirVal . ($openBasedirStatus === 'FAIL' ? ' (blocks repo or temp dir)' : ' (active)');
     $openBasedirRem = "Clear open_basedir in {$iniLabel} (or include the repo root, {$tmpRootHint}, tools root, and TLS CA bundle paths) so PHPUnit, Composer, and CA bundle probes are not blocked.";
@@ -2151,6 +2251,20 @@ $checks[] = [
     'remediation' => $floatPrecisionOk
         ? ''
         : "Set precision = 14 (or -1) and serialize_precision = -1 in {$iniLabel} so float formatting and json_encode() do not truncate precision in EspoCRM tests.",
+];
+
+// 7i. PHP filter.default (must be empty or unsafe_raw; non-raw filters silently HTML-encode $_GET/$_POST/$_COOKIE)
+$rawFilterDefault = trim((string) ini_get('filter.default'));
+$filterDefaultOk = ($rawFilterDefault === '' || strcasecmp($rawFilterDefault, 'unsafe_raw') === 0);
+$checks[] = [
+    'name' => 'PHP filter.default',
+    'category' => 'php-ini',
+    'status' => $filterDefaultOk ? 'PASS' : 'FAIL',
+    'value' => $rawFilterDefault !== '' ? $rawFilterDefault : 'unsafe_raw (default)',
+    'required' => 'empty or unsafe_raw',
+    'remediation' => $filterDefaultOk
+        ? ''
+        : "Set filter.default = unsafe_raw (or remove filter.default) in {$iniLabel} so PHP does not silently encode or corrupt HTTP request inputs.",
 ];
 
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check
@@ -2279,6 +2393,44 @@ $payload = [
     'checks' => $checks,
 ];
 
+/**
+ * Minimal RFC 8259 JSON encoder used only when json_encode() is disabled in disable_functions
+ * (named function so it works even under disable_classes=Closure).
+ *
+ * @param list<string> $jsonCtrlFrom
+ * @param list<string> $jsonCtrlTo
+ */
+function qaFallbackJsonEncode(mixed $v, array $jsonCtrlFrom, array $jsonCtrlTo): string
+{
+    if ($v === null) {
+        return 'null';
+    }
+    if (is_bool($v)) {
+        return $v ? 'true' : 'false';
+    }
+    if (is_int($v)) {
+        return (string) $v;
+    }
+    if (is_float($v)) {
+        return is_finite($v) ? (string) $v : 'null';
+    }
+    if (is_string($v)) {
+        return '"' . str_replace($jsonCtrlFrom, $jsonCtrlTo, $v) . '"';
+    }
+    if (is_array($v)) {
+        $isList = array_is_list($v);
+        $parts = [];
+        foreach ($v as $k => $item) {
+            $enc = qaFallbackJsonEncode($item, $jsonCtrlFrom, $jsonCtrlTo);
+            $parts[] = $isList ? $enc : (qaFallbackJsonEncode((string) $k, $jsonCtrlFrom, $jsonCtrlTo) . ':' . $enc);
+        }
+
+        return $isList ? ('[' . implode(',', $parts) . ']') : ('{' . implode(',', $parts) . '}');
+    }
+
+    return 'null';
+}
+
 if (function_exists('json_encode')) {
     echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
 } else {
@@ -2291,34 +2443,6 @@ if (function_exists('json_encode')) {
             $jsonCtrlTo[] = sprintf('\\u%04x', $cc);
         }
     }
-    $fallbackEncode = null;
-    $fallbackEncode = static function (mixed $v) use (&$fallbackEncode, $jsonCtrlFrom, $jsonCtrlTo): string {
-        if ($v === null) {
-            return 'null';
-        }
-        if (is_bool($v)) {
-            return $v ? 'true' : 'false';
-        }
-        if (is_int($v)) {
-            return (string) $v;
-        }
-        if (is_float($v)) {
-            return is_finite($v) ? (string) $v : 'null';
-        }
-        if (is_string($v)) {
-            return '"' . str_replace($jsonCtrlFrom, $jsonCtrlTo, $v) . '"';
-        }
-        if (is_array($v)) {
-            $isList = array_is_list($v);
-            $parts = [];
-            foreach ($v as $k => $item) {
-                $enc = $fallbackEncode($item);
-                $parts[] = $isList ? $enc : ($fallbackEncode((string) $k) . ':' . $enc);
-            }
-            return $isList ? ('[' . implode(',', $parts) . ']') : ('{' . implode(',', $parts) . '}');
-        }
-        return 'null';
-    };
-    echo $fallbackEncode($payload) . PHP_EOL;
+    echo qaFallbackJsonEncode($payload, $jsonCtrlFrom, $jsonCtrlTo) . PHP_EOL;
 }
 exit($hasFail ? 1 : 0);

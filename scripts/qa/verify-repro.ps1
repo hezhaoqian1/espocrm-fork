@@ -1040,7 +1040,12 @@ finally {
     }
 
     if ($null -ne $mariaDbHandle) {
-        Stop-QaMariaDb -Handle $mariaDbHandle
+        try {
+            Stop-QaMariaDb -Handle $mariaDbHandle
+        }
+        catch {
+            Write-Host "[WARN] Could not stop isolated QA MariaDB cleanly: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
     }
 
     if (Test-Path -LiteralPath $unfixedDir) {

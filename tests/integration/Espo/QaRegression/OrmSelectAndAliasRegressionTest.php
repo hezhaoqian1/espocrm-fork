@@ -766,6 +766,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 $mismatchEx = $e;
             }
             $this->assertInstanceOf(InvalidArgumentException::class, $mismatchEx, 'Currency::add() must reject mismatched codes.');
+            $this->assertStringContainsString('different code', $mismatchEx->getMessage());
 
             $badCodeEx = null;
             try {
@@ -774,6 +775,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 $badCodeEx = $e;
             }
             $this->assertInstanceOf(InvalidArgumentException::class, $badCodeEx, 'Currency::create() must reject 2-char currency code.');
+            $this->assertStringContainsString('Bad currency code', $badCodeEx->getMessage());
 
             // Non-literal CURRENCY_RATE:(column) argument must fail cleanly with RuntimeException
             $nonLitEx = null;
@@ -787,6 +789,10 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 $nonLitEx = $e;
             }
             $this->assertInstanceOf(RuntimeException::class, $nonLitEx, 'CURRENCY_RATE:(non-literal) must throw RuntimeException.');
+            $this->assertStringContainsString(
+                'CURRENCY_RATE function accepts only literal string argument.',
+                $nonLitEx->getMessage()
+            );
 
             // 4. Opportunity persistence round-trip with EUR/GBP + SQL amountConverted evaluation (100 GBP * 0.75 = 75.0 EUR)
             $opp = $em->createEntity(Opportunity::ENTITY_TYPE, [

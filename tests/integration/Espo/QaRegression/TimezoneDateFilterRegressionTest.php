@@ -1150,10 +1150,19 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
                 $badEventEx = $e;
             }
             $this->assertInstanceOf(RuntimeException::class, $badEventEx, 'Malformed dateEndDate must throw RuntimeException.');
+            $this->assertStringContainsString('Bad date-time.', $badEventEx->getMessage());
+            $this->assertSame(
+                0,
+                $this->getEntityManager()
+                    ->getRDBRepositoryByClass(Meeting::class)
+                    ->where([Field::NAME => 'QA Invalid Date Meeting'])
+                    ->count(),
+                'Rejected invalid-date Meeting must not persist to MariaDB.'
+            );
         } finally {
+            $this->authenticate(null);
             $this->setConfigParams(['timeZone' => $originalTz]);
             $this->getConfig()->update();
-            $this->authenticate(null);
         }
 
         // 3. Core\Field\DateTime & DateTimeOptional non-ambiguous + 1st DST fall-back hour + invalid string baselines
@@ -1189,6 +1198,7 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             $badDtEx = $e;
         }
         $this->assertInstanceOf(InvalidArgumentException::class, $badDtEx);
+        $this->assertStringContainsString('Bad value.', $badDtEx->getMessage());
 
         $badDtoEx = null;
         try {
@@ -1197,6 +1207,7 @@ class TimezoneDateFilterRegressionTest extends BaseTestCase
             $badDtoEx = $e;
         }
         $this->assertInstanceOf(InvalidArgumentException::class, $badDtoEx);
+        $this->assertStringContainsString('Bad value.', $badDtoEx->getMessage());
     }
 
     /**

@@ -480,9 +480,16 @@ class AuthUploadAndDataPrivacyRegressionTest extends BaseTestCase
             );
 
             // 9. Mandatory ext-fileinfo enforcement: spoofed PNG image rejected on final chunk with ForbiddenSilent (403) & soft-deleted.
+            $disabledClassesRaw = ini_get('disable_classes');
+            $disabledClasses = is_string($disabledClassesRaw)
+                ? array_map(static fn (string $c): string => strtolower(ltrim(trim($c), '\\')), explode(',', $disabledClassesRaw))
+                : [];
             $this->assertTrue(
-                class_exists('\finfo') && defined('FILEINFO_MIME_TYPE'),
-                'ext-fileinfo must be enabled to verify spoofed image MIME rejection on chunked uploads.'
+                extension_loaded('fileinfo')
+                && class_exists('\finfo')
+                && !in_array('finfo', $disabledClasses, true)
+                && defined('FILEINFO_MIME_TYPE'),
+                'ext-fileinfo must be enabled and \\finfo must not be listed in disable_classes to verify spoofed image MIME rejection on chunked uploads.'
             );
 
             $spoofedPayload = 'PLAIN TEXT NOT PNG';

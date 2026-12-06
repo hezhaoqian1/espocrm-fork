@@ -586,9 +586,16 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
      */
     public function testAttachmentCheckerBlocksSpoofedMimeExtensionAndAccessCheckerRejectsInvalidRoles(): void
     {
+        $disabledClassesRaw = ini_get('disable_classes');
+        $disabledClasses = is_string($disabledClassesRaw)
+            ? array_map(static fn (string $c): string => strtolower(ltrim(trim($c), '\\')), explode(',', $disabledClassesRaw))
+            : [];
         $this->assertTrue(
-            class_exists('\finfo') && defined('FILEINFO_MIME_TYPE'),
-            'ext-fileinfo must be enabled to verify detected MIME type enforcement.'
+            extension_loaded('fileinfo')
+            && class_exists('\finfo')
+            && !in_array('finfo', $disabledClasses, true)
+            && defined('FILEINFO_MIME_TYPE'),
+            'ext-fileinfo must be enabled and \\finfo must not be listed in disable_classes to verify detected MIME type enforcement.'
         );
 
         $this->createUser([

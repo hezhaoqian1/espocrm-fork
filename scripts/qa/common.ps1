@@ -1455,7 +1455,7 @@ function Start-QaMariaDb {
                     $null = Assert-QaDbRequirements -Toolchain $Toolchain -DbHost '127.0.0.1' -DbPort $Port -DbUser $DbUser -DbPassword $DbPassword
                 }
                 catch {
-                    Stop-QaMariaDb -Handle $readyHandle
+                    try { Stop-QaMariaDb -Handle $readyHandle } catch {}
                     throw "Managed MariaDB on 127.0.0.1:$Port failed mandatory database requirements check: $($_.Exception.Message)"
                 }
                 return $readyHandle
@@ -1477,7 +1477,7 @@ function Start-QaMariaDb {
         Toolchain  = $Toolchain
         Managed    = $true
     }
-    Stop-QaMariaDb -Handle $handle
+    try { Stop-QaMariaDb -Handle $handle } catch {}
 
     $logTail = if (Test-Path -LiteralPath $errorLog) { (Get-Content -LiteralPath $errorLog -Tail 40 -ErrorAction SilentlyContinue) -join "`n" } else { '(no error log)' }
     $pingDiag = if (-not [string]::IsNullOrWhiteSpace($lastPingError)) { "`nLast SQL ping error: $lastPingError" } else { '' }
@@ -1496,58 +1496,105 @@ function Stop-QaMariaDb {
         return
     }
 
-    $proc = $Handle.Process
-    if ($null -ne $proc -and -not $proc.HasExited) {
-        # Try graceful shutdown first so InnoDB flushes cleanly.
+    $proc = if ($Handle.PSObject.Properties['Process']) { $Handle.Process } else { $null }
+    if ($null -ne $proc) {
         try {
-            if ($Handle.Toolchain -and $Handle.Toolchain.MariaDbAdmin) {
-                $prevPwd = $env:MYSQL_PWD
-                $prevNativePref = $PSNativeCommandUseErrorActionPreference
-                try {
-                    if (-not [string]::IsNullOrEmpty($Handle.DbPassword)) {
-                        $env:MYSQL_PWD = $Handle.DbPassword
-                    }
-                    else {
-                        Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
-                    }
-                    $PSNativeCommandUseErrorActionPreference = $false
-                    $adminArgs = [System.Collections.Generic.List[string]]::new()
-                    $adminArgs.Add('--no-defaults')
-                    $adminArgs.Add('--protocol=TCP')
-                    $adminArgs.Add("--host=$($Handle.Host)")
-                    $adminArgs.Add("--port=$($Handle.Port)")
-                    $adminArgs.Add("--user=$($Handle.DbUser)")
-                    foreach ($sslArg in @(Get-QaMariaDbSslArgs -ExecutablePath $Handle.Toolchain.MariaDbAdmin)) {
-                        $adminArgs.Add($sslArg)
-                    }
-                    $adminArgs.Add('shutdown')
-                    & $Handle.Toolchain.MariaDbAdmin @adminArgs 2>$null | Out-Null
-                }
-                finally {
-                    if ($null -eq $prevPwd) {
-                        Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
-                    }
-                    else {
-                        $env:MYSQL_PWD = $prevPwd
-                    }
-                    $PSNativeCommandUseErrorActionPreference = $prevNativePref
-                }
-            }
-            elseif ($Handle.Toolchain -and $Handle.Toolchain.MariaDbClient) {
-                Invoke-QaSql -Toolchain $Handle.Toolchain -Sql 'SHUTDOWN;' -DbHost $Handle.Host -DbPort $Handle.Port -DbUser $Handle.DbUser -DbPassword $Handle.DbPassword -Raw 2>$null | Out-Null
-            }
-        }
-        catch {
-            # Fall back to process kill below.
-        }
-
-        if (-not $proc.WaitForExit(5000)) {
+            $procRunning = $false
+            $procCheckFailed = $false
             try {
-                Stop-Process -Id $Handle.Pid -Force -ErrorAction SilentlyContinue
-                $proc.WaitForExit(5000) | Out-Null
+                $procRunning = -not $proc.HasExited
             }
             catch {
-                # Best effort cleanup.
+                $procRunning = $false
+                $procCheckFailed = $true
+            }
+
+            if ($procRunning) {
+                # Try graceful shutdown first so InnoDB flushes cleanly.
+                try {
+                    if ($Handle.Toolchain -and $Handle.Toolchain.MariaDbAdmin) {
+                        $prevPwd = $env:MYSQL_PWD
+                        $prevNativePref = $PSNativeCommandUseErrorActionPreference
+                        try {
+                            if (-not [string]::IsNullOrEmpty($Handle.DbPassword)) {
+                                $env:MYSQL_PWD = $Handle.DbPassword
+                            }
+                            else {
+                                Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
+                            }
+                            $PSNativeCommandUseErrorActionPreference = $false
+                            $adminArgs = [System.Collections.Generic.List[string]]::new()
+                            $adminArgs.Add('--no-defaults')
+                            $adminArgs.Add('--protocol=TCP')
+                            $adminArgs.Add("--host=$($Handle.Host)")
+                            $adminArgs.Add("--port=$($Handle.Port)")
+                            $adminArgs.Add("--user=$($Handle.DbUser)")
+                            foreach ($sslArg in @(Get-QaMariaDbSslArgs -ExecutablePath $Handle.Toolchain.MariaDbAdmin)) {
+                                $adminArgs.Add($sslArg)
+                            }
+                            $adminArgs.Add('shutdown')
+                            & $Handle.Toolchain.MariaDbAdmin @adminArgs 2>$null | Out-Null
+                        }
+                        finally {
+                            if ($null -eq $prevPwd) {
+                                Remove-Item Env:MYSQL_PWD -ErrorAction SilentlyContinue
+                            }
+                            else {
+                                $env:MYSQL_PWD = $prevPwd
+                            }
+                            $PSNativeCommandUseErrorActionPreference = $prevNativePref
+                        }
+                    }
+                    elseif ($Handle.Toolchain -and $Handle.Toolchain.MariaDbClient) {
+                        Invoke-QaSql -Toolchain $Handle.Toolchain -Sql 'SHUTDOWN;' -DbHost $Handle.Host -DbPort $Handle.Port -DbUser $Handle.DbUser -DbPassword $Handle.DbPassword -Raw 2>$null | Out-Null
+                    }
+                }
+                catch {
+                    # Fall back to process kill below.
+                }
+
+                $exitedCleanly = $false
+                try {
+                    $exitedCleanly = $proc.WaitForExit(5000)
+                }
+                catch {
+                    $exitedCleanly = $false
+                }
+
+                if (-not $exitedCleanly) {
+                    try {
+                        if ($Handle.PSObject.Properties['Pid'] -and $null -ne $Handle.Pid) {
+                            Stop-Process -Id $Handle.Pid -Force -ErrorAction SilentlyContinue
+                        }
+                        $proc.WaitForExit(5000) | Out-Null
+                    }
+                    catch {
+                        # Best effort cleanup.
+                    }
+                }
+            }
+            elseif ($procCheckFailed -and $Handle.PSObject.Properties['Pid'] -and $null -ne $Handle.Pid) {
+                # Handle may have been disposed/detached while the underlying MariaDB process still exists.
+                $stillAlive = $null
+                try {
+                    $stillAlive = Get-Process -Id $Handle.Pid -ErrorAction SilentlyContinue
+                    if ($null -ne $stillAlive -and $stillAlive.ProcessName -match '^(?:mariadbd|mysqld)$') {
+                        Stop-Process -Id $Handle.Pid -Force -ErrorAction SilentlyContinue
+                        try { $stillAlive.WaitForExit(5000) | Out-Null } catch {}
+                    }
+                }
+                catch {
+                    # Best effort cleanup.
+                }
+                finally {
+                    if ($null -ne $stillAlive) { try { $stillAlive.Dispose() } catch {} }
+                }
+            }
+        }
+        finally {
+            try { $proc.Dispose() } catch {}
+            if ($Handle.PSObject.Properties['Process'] -and $Handle.PSObject.Properties['Process'].IsSettable) {
+                try { $Handle.Process = $null } catch {}
             }
         }
     }

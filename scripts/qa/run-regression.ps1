@@ -763,18 +763,25 @@ try {
         }
         finally {
             if ($null -ne $phpServerProc) {
-                $srvPid = $phpServerProc.Id
-                if (-not $phpServerProc.HasExited) {
-                    try {
-                        $phpServerProc.Kill($true)
+                try {
+                    $srvPid = $phpServerProc.Id
+                    if (-not $phpServerProc.HasExited) {
+                        try {
+                            $phpServerProc.Kill($true)
+                        }
+                        catch {
+                            Stop-Process -Id $srvPid -Force -ErrorAction SilentlyContinue
+                        }
+                        $phpServerProc.WaitForExit(3000) | Out-Null
+                        Write-QaLog "Stopped temporary PHP smoke server (PID=$srvPid)." 'DarkGray'
                     }
-                    catch {
-                        Stop-Process -Id $srvPid -Force -ErrorAction SilentlyContinue
-                    }
-                    $phpServerProc.WaitForExit(3000) | Out-Null
-                    Write-QaLog "Stopped temporary PHP smoke server (PID=$srvPid)." 'DarkGray'
                 }
-                $phpServerProc.Dispose()
+                catch {
+                    Write-Host "[WARN] Could not stop temporary PHP smoke server cleanly: $($_.Exception.Message)" -ForegroundColor Yellow
+                }
+                finally {
+                    try { $phpServerProc.Dispose() } catch {}
+                }
             }
             $phpServerProc = $null
         }
@@ -1397,9 +1404,19 @@ finally {
     $activeWorkerProcs.Clear()
 
     # Always stop temporary PHP server if still running
-    if ($null -ne $phpServerProc -and -not $phpServerProc.HasExited) {
-        Stop-Process -Id $phpServerProc.Id -Force -ErrorAction SilentlyContinue
-        $phpServerProc.WaitForExit(3000) | Out-Null
+    if ($null -ne $phpServerProc) {
+        try {
+            if (-not $phpServerProc.HasExited) {
+                Stop-Process -Id $phpServerProc.Id -Force -ErrorAction SilentlyContinue
+                $phpServerProc.WaitForExit(3000) | Out-Null
+            }
+        }
+        catch {
+            Write-Host "[WARN] Could not stop temporary PHP server cleanly: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+        finally {
+            try { $phpServerProc.Dispose() } catch {}
+        }
     }
 
     # Capture failure artifacts BEFORE stopping MariaDB (so schema dump succeeds) and BEFORE wiping worker dirs
@@ -1477,8 +1494,13 @@ finally {
 
     # Always stop managed isolated MariaDB
     if ($null -ne $mariaDbHandle) {
-        Stop-QaMariaDb -Handle $mariaDbHandle
-        Write-QaLog "Stopped isolated QA MariaDB (PID=$($mariaDbHandle.Pid))." 'DarkGray'
+        try {
+            Stop-QaMariaDb -Handle $mariaDbHandle
+            Write-QaLog "Stopped isolated QA MariaDB (PID=$($mariaDbHandle.Pid))." 'DarkGray'
+        }
+        catch {
+            Write-Host "[WARN] Could not stop isolated QA MariaDB cleanly: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
     }
 
     # Always clean up isolated install smoke directory (after failure artifacts already snapshotted its logs)
