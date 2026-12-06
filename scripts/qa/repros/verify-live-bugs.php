@@ -15309,15 +15309,19 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
     $sourceFile = BUG_SOURCE_FILES[BUG_43_ID];
 
     /** @phpstan-ignore function.alreadyNarrowedType */
-    if (!extension_loaded('bcmath') || !function_exists('bcdiv') || !function_exists('bcmul')) {
+    if (!extension_loaded('bcmath') || !function_exists('bcadd') || !function_exists('bcsub') || !function_exists('bcdiv') || !function_exists('bcmul')) {
         return [
             'bugId' => BUG_43_ID,
             'status' => 'ERROR',
-            'expected' => 'PHP ext-bcmath (bcdiv/bcmul) must be enabled to run BUG-43 currency radar; '
-                . 'without bcmath, CalculatorUtil silently falls back to float arithmetic and masks B1.',
+            'expected' => 'PHP ext-bcmath (bcadd/bcsub/bcdiv/bcmul) must be enabled to run BUG-43 currency radar; '
+                . 'without bcmath, CalculatorUtil silently falls back to float arithmetic and masks precision bugs.',
             'actual' => sprintf(
-                'Missing BCMath capability: ext-bcmath=%s, bcdiv=%s, bcmul=%s.',
+                'Missing BCMath capability: ext-bcmath=%s, bcadd=%s, bcsub=%s, bcdiv=%s, bcmul=%s.',
                 extension_loaded('bcmath') ? 'YES' : 'NO',
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                function_exists('bcadd') ? 'YES' : 'NO',
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                function_exists('bcsub') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 function_exists('bcdiv') ? 'YES' : 'NO',
                 /** @phpstan-ignore function.alreadyNarrowedType */
@@ -15325,6 +15329,10 @@ function runBug43CurrencyConvertScientificNegativeAndMassContinue(
             ),
             'evidence' => [
                 'extBcmathLoaded' => extension_loaded('bcmath'),
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                'bcaddExists' => function_exists('bcadd'),
+                /** @phpstan-ignore function.alreadyNarrowedType */
+                'bcsubExists' => function_exists('bcsub'),
                 /** @phpstan-ignore function.alreadyNarrowedType */
                 'bcdivExists' => function_exists('bcdiv'),
                 /** @phpstan-ignore function.alreadyNarrowedType */
@@ -19795,7 +19803,7 @@ function reproIsClassDisabled(string $className): bool
 }
 
 /**
- * Pure predicate for PHP ext-fileinfo runtime availability (tested directly across all 8 truth-table
+ * Pure predicate for PHP ext-fileinfo runtime availability (tested directly across all 16 truth-table
  * combinations by test-qa-harness.ps1 so static `--enable-fileinfo` builds never depend on `php -n`).
  */
 function reproHasFileinfoSupport(

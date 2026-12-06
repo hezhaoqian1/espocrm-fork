@@ -263,6 +263,7 @@ $pipelineStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
 $mariaDbHandle = $null
 $dbReady = $false
 $phpServerProc = $null
+$phpServerPid = $null
 $srvStdout = ''
 $srvStderr = ''
 $artifactDir = ''
@@ -661,6 +662,7 @@ try {
                     -WindowStyle Hidden `
                     -RedirectStandardOutput $srvStdout `
                     -RedirectStandardError $srvStderr
+                $phpServerPid = $phpServerProc.Id
             }
             finally {
                 if ($null -eq $savedSrvTemp) { Remove-Item Env:TEMP -ErrorAction SilentlyContinue } else { $env:TEMP = $savedSrvTemp }
@@ -762,28 +764,21 @@ try {
             }
         }
         finally {
-            if ($null -ne $phpServerProc) {
+            if ($null -ne $phpServerProc -or $null -ne $phpServerPid) {
                 try {
-                    $srvPid = $phpServerProc.Id
-                    if (-not $phpServerProc.HasExited) {
-                        try {
-                            $phpServerProc.Kill($true)
-                        }
-                        catch {
-                            Stop-Process -Id $srvPid -Force -ErrorAction SilentlyContinue
-                        }
-                        $phpServerProc.WaitForExit(3000) | Out-Null
-                        Write-QaLog "Stopped temporary PHP smoke server (PID=$srvPid)." 'DarkGray'
+                    $stoppedSrv = Stop-QaPhpServer -Process $phpServerProc -CachedPid $phpServerPid -WaitTimeoutMs 3000
+                    if ($stoppedSrv) {
+                        Write-QaLog "Stopped temporary PHP smoke server (PID=$phpServerPid)." 'DarkGray'
                     }
                 }
                 catch {
                     Write-Host "[WARN] Could not stop temporary PHP smoke server cleanly: $($_.Exception.Message)" -ForegroundColor Yellow
                 }
                 finally {
-                    try { $phpServerProc.Dispose() } catch {}
+                    $phpServerProc = $null
+                    $phpServerPid = $null
                 }
             }
-            $phpServerProc = $null
         }
     }
     else {
@@ -1404,18 +1399,16 @@ finally {
     $activeWorkerProcs.Clear()
 
     # Always stop temporary PHP server if still running
-    if ($null -ne $phpServerProc) {
+    if ($null -ne $phpServerProc -or $null -ne $phpServerPid) {
         try {
-            if (-not $phpServerProc.HasExited) {
-                Stop-Process -Id $phpServerProc.Id -Force -ErrorAction SilentlyContinue
-                $phpServerProc.WaitForExit(3000) | Out-Null
-            }
+            [void](Stop-QaPhpServer -Process $phpServerProc -CachedPid $phpServerPid -WaitTimeoutMs 3000)
         }
         catch {
             Write-Host "[WARN] Could not stop temporary PHP server cleanly: $($_.Exception.Message)" -ForegroundColor Yellow
         }
         finally {
-            try { $phpServerProc.Dispose() } catch {}
+            $phpServerProc = $null
+            $phpServerPid = $null
         }
     }
 
@@ -1496,7 +1489,8 @@ finally {
     if ($null -ne $mariaDbHandle) {
         try {
             Stop-QaMariaDb -Handle $mariaDbHandle
-            Write-QaLog "Stopped isolated QA MariaDB (PID=$($mariaDbHandle.Pid))." 'DarkGray'
+            $stoppedMariaPid = if ($null -ne $mariaDbHandle.PSObject.Properties['Pid']) { $mariaDbHandle.Pid } else { $null }
+            Write-QaLog "Stopped isolated QA MariaDB (PID=$stoppedMariaPid)." 'DarkGray'
         }
         catch {
             Write-Host "[WARN] Could not stop isolated QA MariaDB cleanly: $($_.Exception.Message)" -ForegroundColor Yellow

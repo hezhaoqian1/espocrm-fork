@@ -358,7 +358,7 @@ function evaluateLiveDbRequirements(array $probe, string $mariaToolsHint, ?array
     $verNumNormalized = substr_count($verNum, '.') === 1 ? $verNum . '.0' : $verNum;
     $minVer = $isMariaDb ? '10.6.0' : '8.0.0';
     $engine = $isMariaDb ? 'MariaDB' : 'MySQL';
-    $verOk = version_compare($verNumNormalized, $minVer, '>=');
+    $verOk = qaCompareVersionTuple($verNumNormalized, $minVer) >= 0;
 
     $fixedUtcZones = ['UTC', '+00:00', 'ETC/UTC', 'Z'];
     $tzUpper = strtoupper(trim($tz));
@@ -699,6 +699,56 @@ function qaGetenvSafe(string $name): string|false
     return function_exists('getenv') ? getenv($name) : false;
 }
 
+function qaDirnameSafe(string $path, int $levels = 1): string
+{
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (function_exists('dirname')) {
+        return dirname($path, max(1, $levels));
+    }
+    $cur = $path;
+    for ($i = 0; $i < max(1, $levels); $i++) {
+        $trimmed = rtrim($cur, '/\\');
+        if ($trimmed === '') {
+            return str_starts_with($cur, '\\') ? '\\' : '/';
+        }
+        $posFwd = strrpos($trimmed, '/');
+        $posBwd = strrpos($trimmed, '\\');
+        $pos = ($posFwd === false) ? $posBwd : (($posBwd === false) ? $posFwd : max($posFwd, $posBwd));
+        if ($pos === false) {
+            return '.';
+        }
+        if ($pos === 0) {
+            $cur = $trimmed[0];
+        } elseif ($pos === 2 && strlen($trimmed) >= 3 && $trimmed[1] === ':') {
+            $cur = substr($trimmed, 0, 3);
+        } else {
+            $cur = substr($trimmed, 0, $pos);
+        }
+    }
+
+    return $cur;
+}
+
+function qaCompareVersionTuple(string $a, string $b): int
+{
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (function_exists('version_compare')) {
+        return version_compare($a, $b);
+    }
+    $pa = explode('.', $a);
+    $pb = explode('.', $b);
+    $max = max(count($pa), count($pb), 3);
+    for ($i = 0; $i < $max; $i++) {
+        $va = isset($pa[$i]) ? (int) $pa[$i] : 0;
+        $vb = isset($pb[$i]) ? (int) $pb[$i] : 0;
+        if ($va !== $vb) {
+            return $va <=> $vb;
+        }
+    }
+
+    return 0;
+}
+
 $thisFileNorm = qaNormalizePathForCompare(__FILE__);
 $includedFiles = function_exists('get_included_files') ? get_included_files() : [];
 $scriptFilename = isset($_SERVER['SCRIPT_FILENAME']) && is_string($_SERVER['SCRIPT_FILENAME'])
@@ -763,7 +813,7 @@ if (isset($options['tools-root']) && is_string($options['tools-root']) && trim($
 } elseif (qaIsDirSafe('D:\\learn-data')) {
     $toolsRoot = 'D:\\learn-data\\tools';
 } else {
-    $toolsRoot = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . 'tools';
+    $toolsRoot = qaDirnameSafe(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . 'tools';
 }
 $phpToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'php';
 $mariaToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'mariadb';
@@ -773,7 +823,7 @@ if ($envTmpRoot !== false && trim($envTmpRoot) !== '') {
 } elseif (qaIsDirSafe('D:\\learn-data')) {
     $tmpRootHint = 'D:/learn-data/.tmp';
 } else {
-    $tmpRootHint = str_replace('\\', '/', dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . '.tmp');
+    $tmpRootHint = str_replace('\\', '/', qaDirnameSafe(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . '.tmp');
 }
 
 $dbPassword = '';
@@ -841,7 +891,7 @@ $iniLabel = is_string($phpIniPath) ? $phpIniPath : 'php.ini';
 $checks = [];
 
 // 1. PHP Version (>= 8.4.0 && < 8.6.0)
-$phpVersionOk = version_compare(PHP_VERSION, '8.4.0', '>=') && version_compare(PHP_VERSION, '8.6.0', '<');
+$phpVersionOk = qaCompareVersionTuple(PHP_VERSION, '8.4.0') >= 0 && qaCompareVersionTuple(PHP_VERSION, '8.6.0') < 0;
 $checks[] = [
     'name' => 'PHP Version',
     'category' => 'php',
@@ -1027,12 +1077,15 @@ if (!extension_loaded('zip') || !class_exists('ZipArchive', false) || in_array('
     $missingCapabilities[] = 'zip(ZipArchive)';
     $capabilityRemediations[] = "Ensure ext-zip provides \\ZipArchive and ZipArchive is not in disable_classes in {$iniLabel} (required by Pdf\\MassService ZIP verification & AttachmentAndSettingsSecurityRegressionTest)";
 }
-if (!extension_loaded('fileinfo') || !class_exists('finfo', false) || in_array('finfo', $disabledClasses, true) || !defined('FILEINFO_MIME_TYPE')) {
+/** @phpstan-ignore function.alreadyNarrowedType */
+$hasFileinfoConst = function_exists('defined') && defined('FILEINFO_MIME_TYPE');
+if (!extension_loaded('fileinfo') || !class_exists('finfo', false) || in_array('finfo', $disabledClasses, true) || !$hasFileinfoConst) {
     $missingCapabilities[] = 'fileinfo(finfo/FILEINFO_MIME_TYPE)';
     $capabilityRemediations[] = "Ensure ext-fileinfo provides \\finfo (not in disable_classes) and FILEINFO_MIME_TYPE in {$iniLabel} (required by Attachment MIME sniffing & AttachmentAndSettingsSecurityRegressionTest)";
 }
 /** @phpstan-ignore function.alreadyNarrowedType */
-if (!class_exists('Dom\\HTMLDocument', false) || in_array('dom\\htmldocument', $disabledClasses, true) || !method_exists('Dom\\HTMLDocument', 'createFromString')) {
+$hasDomHtmlCreate = function_exists('method_exists') && method_exists('Dom\\HTMLDocument', 'createFromString');
+if (!class_exists('Dom\\HTMLDocument', false) || in_array('dom\\htmldocument', $disabledClasses, true) || !$hasDomHtmlCreate) {
     $missingCapabilities[] = 'dom(Dom\\HTMLDocument::createFromString)';
     $capabilityRemediations[] = "Ensure PHP 8.4+ ext-dom with Lexbor HTML5 \\Dom\\HTMLDocument::createFromString() (not in disable_classes) is available in {$iniLabel} (required by InlineAttachmentUtil HTML5 parser)";
 }
@@ -1243,6 +1296,12 @@ $requiredCoreRuntimeFuncs = [
     'spl_autoload_register',
     'php_uname',
     'date_default_timezone_get',
+    'version_compare',
+    'defined',
+    'method_exists',
+    'dirname',
+    'array_is_list',
+    'chr',
 ];
 $missingCoreRuntimeFuncs = [];
 foreach ($requiredCoreRuntimeFuncs as $coreFn) {
@@ -1279,9 +1338,9 @@ $checks[] = [
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/PDOStatement/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/ReflectionClass/ReflectionMethod/ReflectionProperty/ReflectionObject/ReflectionFunction/RecursiveDirectoryIterator/RecursiveIteratorIterator/FilesystemIterator/SplFileInfo/Closure) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify/openssl_x509_read/openssl_x509_parse/openssl_get_cert_locations) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac/get_included_files/realpath/is_dir/preg_match/fclose/filter_var/is_file/is_readable/filesize/file_get_contents/is_writable/file_put_contents/unlink/sys_get_temp_dir/preg_replace/set_error_handler/getenv/fopen/fread/fwrite/mkdir/rmdir/rename/copy/scandir/getcwd/preg_match_all/stream_context_create/spl_autoload_register/php_uname/date_default_timezone_get) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/PDOStatement/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/ReflectionClass/ReflectionMethod/ReflectionProperty/ReflectionObject/ReflectionFunction/RecursiveDirectoryIterator/RecursiveIteratorIterator/FilesystemIterator/SplFileInfo/Closure) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify/openssl_x509_read/openssl_x509_parse/openssl_get_cert_locations) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac/get_included_files/realpath/is_dir/preg_match/fclose/filter_var/is_file/is_readable/filesize/file_get_contents/is_writable/file_put_contents/unlink/sys_get_temp_dir/preg_replace/set_error_handler/getenv/fopen/fread/fwrite/mkdir/rmdir/rename/copy/scandir/getcwd/preg_match_all/stream_context_create/spl_autoload_register/php_uname/date_default_timezone_get/version_compare/defined/method_exists/dirname/array_is_list/chr) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, PDOStatement, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, ReflectionClass, ReflectionMethod, ReflectionProperty, ReflectionObject, ReflectionFunction, RecursiveDirectoryIterator, RecursiveIteratorIterator, FilesystemIterator, SplFileInfo, Closure, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, openssl_x509_read, openssl_x509_parse, openssl_get_cert_locations, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, get_included_files, realpath, is_dir, preg_match, fclose, filter_var, is_file, is_readable, filesize, file_get_contents, is_writable, file_put_contents, unlink, sys_get_temp_dir, preg_replace, set_error_handler, getenv, fopen, fread, fwrite, mkdir, rmdir, rename, copy, scandir, getcwd, preg_match_all, stream_context_create, spl_autoload_register, php_uname, date_default_timezone_get, session_start/status/unset/cache_limiter/cache_expire',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, PDOStatement, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, ReflectionClass, ReflectionMethod, ReflectionProperty, ReflectionObject, ReflectionFunction, RecursiveDirectoryIterator, RecursiveIteratorIterator, FilesystemIterator, SplFileInfo, Closure, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, openssl_x509_read, openssl_x509_parse, openssl_get_cert_locations, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, get_included_files, realpath, is_dir, preg_match, fclose, filter_var, is_file, is_readable, filesize, file_get_contents, is_writable, file_put_contents, unlink, sys_get_temp_dir, preg_replace, set_error_handler, getenv, fopen, fread, fwrite, mkdir, rmdir, rename, copy, scandir, getcwd, preg_match_all, stream_context_create, spl_autoload_register, php_uname, date_default_timezone_get, version_compare, defined, method_exists, dirname, array_is_list, chr, session_start/status/unset/cache_limiter/cache_expire',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 
@@ -1895,7 +1954,7 @@ function qaProbePhpTempDir(string $dir, string $label): ?string
     }
     try {
         $resolvedProbe = function_exists('realpath') ? realpath($probeFile) : $probeFile;
-        $actualDir = rtrim(dirname($resolvedProbe !== false ? $resolvedProbe : $probeFile), '/\\');
+        $actualDir = rtrim(qaDirnameSafe($resolvedProbe !== false ? $resolvedProbe : $probeFile), '/\\');
         $normActualDir = str_replace('\\', '/', $actualDir);
         $normExpectedDir = str_replace('\\', '/', $expectedDir);
         $sameDir = PHP_OS_FAMILY === 'Windows'
@@ -2135,7 +2194,7 @@ $openBasedirStatus = 'PASS';
 $openBasedirDisplay = 'none (unrestricted)';
 $openBasedirRem = '';
 if ($openBasedirVal !== '') {
-    $repoAccessible = qaIsDirSafe(dirname(__DIR__, 2));
+    $repoAccessible = qaIsDirSafe(qaDirnameSafe(__DIR__, 2));
     $sysTmpAccessible = function_exists('sys_get_temp_dir') && qaIsDirSafe(sys_get_temp_dir());
     $openBasedirStatus = ($repoAccessible && $sysTmpAccessible) ? 'WARN' : 'FAIL';
     $openBasedirDisplay = $openBasedirVal . ($openBasedirStatus === 'FAIL' ? ' (blocks repo or temp dir)' : ' (active)');
@@ -2265,6 +2324,49 @@ $checks[] = [
     'remediation' => $filterDefaultOk
         ? ''
         : "Set filter.default = unsafe_raw (or remove filter.default) in {$iniLabel} so PHP does not silently encode or corrupt HTTP request inputs.",
+];
+
+// 7j. PHP Runtime Safety INI (zlib.output_compression, short_open_tag, unserialize_max_depth, max_input_vars, pcre.recursion_limit)
+$rawZlibComp = ini_get('zlib.output_compression');
+$zlibCompTrim = is_string($rawZlibComp) ? trim($rawZlibComp) : '';
+$zlibCompBytes = $zlibCompTrim !== '' ? parseIniBytes($zlibCompTrim) : null;
+$zlibCompOn = qaParseBoolIni($rawZlibComp) || ($zlibCompBytes !== null && $zlibCompBytes > 0);
+$rawShortOpen = ini_get('short_open_tag');
+$shortOpenOn = qaParseBoolIni($rawShortOpen);
+$rawUnserializeDepth = trim((string) ini_get('unserialize_max_depth'));
+$unserializeDepthOk = qaIsSignedIntString($rawUnserializeDepth) && ((int) $rawUnserializeDepth === 0 || (int) $rawUnserializeDepth >= 1024);
+$rawMaxInputVars = trim((string) ini_get('max_input_vars'));
+$maxInputVarsOk = qaIsSignedIntString($rawMaxInputVars) && (int) $rawMaxInputVars >= 1000;
+$rawPcreRec = trim((string) ini_get('pcre.recursion_limit'));
+$pcreRecOk = qaIsSignedIntString($rawPcreRec) && (int) $rawPcreRec >= 10000;
+$safetyIniIssues = [];
+if ($zlibCompOn) {
+    $safetyIniIssues[] = sprintf('zlib.output_compression=%s (must be Off)', $zlibCompTrim !== '' ? $zlibCompTrim : 'On');
+}
+if ($shortOpenOn) {
+    $safetyIniIssues[] = sprintf('short_open_tag=%s (must be Off)', is_string($rawShortOpen) && trim($rawShortOpen) !== '' ? trim($rawShortOpen) : 'On');
+}
+if (!$unserializeDepthOk) {
+    $safetyIniIssues[] = sprintf('unserialize_max_depth=%s (expected 0 or >= 1024)', $rawUnserializeDepth !== '' ? $rawUnserializeDepth : '(empty)');
+}
+if (!$maxInputVarsOk) {
+    $safetyIniIssues[] = sprintf('max_input_vars=%s (expected >= 1000)', $rawMaxInputVars !== '' ? $rawMaxInputVars : '(empty)');
+}
+if (!$pcreRecOk) {
+    $safetyIniIssues[] = sprintf('pcre.recursion_limit=%s (expected >= 10000)', $rawPcreRec !== '' ? $rawPcreRec : '(empty)');
+}
+$safetyIniOk = count($safetyIniIssues) === 0;
+$checks[] = [
+    'name' => 'PHP Runtime Safety INI (zlib.output_compression / short_open_tag / unserialize_max_depth / max_input_vars / pcre.recursion_limit)',
+    'category' => 'php-ini',
+    'status' => $safetyIniOk ? 'PASS' : 'FAIL',
+    'value' => $safetyIniOk
+        ? sprintf('zlib.output_compression=Off; short_open_tag=Off; unserialize_max_depth=%s; max_input_vars=%s; pcre.recursion_limit=%s', $rawUnserializeDepth, $rawMaxInputVars, $rawPcreRec)
+        : implode('; ', $safetyIniIssues),
+    'required' => 'zlib.output_compression=Off, short_open_tag=Off, unserialize_max_depth=0 or >=1024, max_input_vars>=1000, pcre.recursion_limit>=10000',
+    'remediation' => $safetyIniOk
+        ? ''
+        : "Set zlib.output_compression = Off, short_open_tag = Off, unserialize_max_depth = 4096 (or 0), max_input_vars = 1000+, and pcre.recursion_limit = 100000 in {$iniLabel}.",
 ];
 
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check
@@ -2418,7 +2520,19 @@ function qaFallbackJsonEncode(mixed $v, array $jsonCtrlFrom, array $jsonCtrlTo):
         return '"' . str_replace($jsonCtrlFrom, $jsonCtrlTo, $v) . '"';
     }
     if (is_array($v)) {
-        $isList = array_is_list($v);
+        /** @phpstan-ignore function.alreadyNarrowedType */
+        if (function_exists('array_is_list')) {
+            $isList = array_is_list($v);
+        } else {
+            $isList = true;
+            $expectedIdx = 0;
+            foreach ($v as $k => $_unused) {
+                if ($k !== $expectedIdx++) {
+                    $isList = false;
+                    break;
+                }
+            }
+        }
         $parts = [];
         foreach ($v as $k => $item) {
             $enc = qaFallbackJsonEncode($item, $jsonCtrlFrom, $jsonCtrlTo);
@@ -2434,15 +2548,20 @@ function qaFallbackJsonEncode(mixed $v, array $jsonCtrlFrom, array $jsonCtrlTo):
 if (function_exists('json_encode')) {
     echo json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL;
 } else {
-    $jsonCtrlFrom = ["\\", "\"", "\x08", "\x0c", "\n", "\r", "\t"];
-    $jsonCtrlTo = ["\\\\", "\\\"", "\\b", "\\f", "\\n", "\\r", "\\t"];
-    for ($cc = 0; $cc < 32; $cc++) {
-        $ch = chr($cc);
-        if (!in_array($ch, $jsonCtrlFrom, true)) {
-            $jsonCtrlFrom[] = $ch;
-            $jsonCtrlTo[] = sprintf('\\u%04x', $cc);
-        }
-    }
+    $jsonCtrlFrom = [
+        "\\", "\"",
+        "\x00", "\x01", "\x02", "\x03", "\x04", "\x05", "\x06", "\x07",
+        "\x08", "\x09", "\x0a", "\x0b", "\x0c", "\x0d", "\x0e", "\x0f",
+        "\x10", "\x11", "\x12", "\x13", "\x14", "\x15", "\x16", "\x17",
+        "\x18", "\x19", "\x1a", "\x1b", "\x1c", "\x1d", "\x1e", "\x1f",
+    ];
+    $jsonCtrlTo = [
+        "\\\\", "\\\"",
+        "\\u0000", "\\u0001", "\\u0002", "\\u0003", "\\u0004", "\\u0005", "\\u0006", "\\u0007",
+        "\\b", "\\t", "\\n", "\\u000b", "\\f", "\\r", "\\u000e", "\\u000f",
+        "\\u0010", "\\u0011", "\\u0012", "\\u0013", "\\u0014", "\\u0015", "\\u0016", "\\u0017",
+        "\\u0018", "\\u0019", "\\u001a", "\\u001b", "\\u001c", "\\u001d", "\\u001e", "\\u001f",
+    ];
     echo qaFallbackJsonEncode($payload, $jsonCtrlFrom, $jsonCtrlTo) . PHP_EOL;
 }
 exit($hasFail ? 1 : 0);

@@ -598,6 +598,7 @@ $toolchain = $null
 $mariaDbHandle = $null
 $mariaDbAttempted = $false
 $phpServerProc = $null
+$phpServerPid = $null
 $dbReady = $false
 $smokeDirCreated = $false
 $espoVersion = ''
@@ -963,6 +964,7 @@ try {
                 -WindowStyle Hidden `
                 -RedirectStandardOutput $srvStdout `
                 -RedirectStandardError $srvStderr
+            $phpServerPid = $phpServerProc.Id
         }
         finally {
             if ($null -eq $savedSrvTemp) { Remove-Item Env:TEMP -ErrorAction SilentlyContinue } else { $env:TEMP = $savedSrvTemp }
@@ -2165,26 +2167,19 @@ finally {
     }
 
     # 1. Always stop temporary PHP built-in server first so log files and smoke dir handles are released.
-    if ($null -ne $phpServerProc) {
-        $stoppedPid = $phpServerProc.Id
+    if ($null -ne $phpServerProc -or $null -ne $phpServerPid) {
         try {
-            if (-not $phpServerProc.HasExited) {
-                try {
-                    $phpServerProc.Kill($true)
-                }
-                catch {
-                    Stop-Process -Id $stoppedPid -Force -ErrorAction SilentlyContinue
-                }
-                $phpServerProc.WaitForExit(5000) | Out-Null
-                Write-QaSmokeLog "Stopped temporary PHP smoke server (PID=$stoppedPid)." 'DarkGray'
+            $stoppedSrv = Stop-QaPhpServer -Process $phpServerProc -CachedPid $phpServerPid -WaitTimeoutMs 5000
+            if ($stoppedSrv) {
+                Write-QaSmokeLog "Stopped temporary PHP smoke server (PID=$phpServerPid)." 'DarkGray'
             }
         }
         catch {
             # Best-effort termination.
         }
         finally {
-            try { $phpServerProc.Dispose() } catch {}
             $phpServerProc = $null
+            $phpServerPid = $null
         }
     }
 
@@ -2253,8 +2248,11 @@ finally {
 
     # 3. Always stop managed isolated QA MariaDB.
     if ($null -ne $mariaDbHandle) {
-        $stoppedDbPid = $mariaDbHandle.Pid
+        $stoppedDbPid = $null
         try {
+            if ($mariaDbHandle.PSObject.Properties['Pid']) {
+                $stoppedDbPid = $mariaDbHandle.Pid
+            }
             Stop-QaMariaDb -Handle $mariaDbHandle
             Write-QaSmokeLog "Stopped isolated QA MariaDB (PID=$stoppedDbPid)." 'DarkGray'
         }
@@ -2262,9 +2260,12 @@ finally {
             Write-Host "[WARN] Error stopping isolated QA MariaDB (PID=$stoppedDbPid): $(Protect-QaSecretText -Text $_.Exception.Message)" -ForegroundColor Yellow
         }
         finally {
-            if ($null -ne $mariaDbHandle.Process) {
-                try { $mariaDbHandle.Process.Dispose() } catch {}
+            try {
+                if ($mariaDbHandle.PSObject.Properties['Process'] -and $null -ne $mariaDbHandle.Process) {
+                    $mariaDbHandle.Process.Dispose()
+                }
             }
+            catch {}
             $mariaDbHandle = $null
         }
     }

@@ -2244,6 +2244,69 @@ function Resolve-VcImpactMapping {
                 $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm "Email integration tests (templates/$tplGroup)")
             }
         }
+        # Q33-06: Map remaining non-client/non-i18n/non-layout Test-QaOverlayPath runtime files (install/, public/, root entrypoints, bin/command, html/main.html, clientDefs/dashlets/themes, defaults/layouts, Resources/data & texts)
+        if ($norm -match '^(install/|public/install/)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm 'Core/Rebuild integration tests (installer)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (installer)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (installer)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings/installer security regression')
+        }
+        if ($norm -match '^public/(api/v1/portal-access/|portal/)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm 'Portal integration tests (public portal entrypoint)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (public portal entrypoint)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Portal regression (public portal entrypoint)')
+        }
+        if ($norm -match '^public/api/v1/(\.htaccess|index\.php)$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (public API v1 entrypoint)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (public API v1 entrypoint)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (public API v1 entrypoint)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (public API v1 entrypoint)')
+        }
+        if ($norm -match '^public/(oauth/|\.well-known/|oauth-callback\.php$)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm 'Core/Authentication integration tests (public OAuth/.well-known entrypoint)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (public OAuth/.well-known entrypoint)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm 'QA OAuth regression (public OAuth entrypoint)')
+        }
+        if ($norm -match '^public/(index\.php|robots\.txt|web\.config)$' -or $norm -eq 'html/main.html' -or $norm -match '^(\.htaccess|web\.config|LICENSE\.txt|index\.php)$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm 'Core/Rebuild integration tests (root/public web entrypoint)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\App') $norm 'Tools/App integration tests (root/public web entrypoint)')
+        }
+        if ($norm -match '^(bootstrap\.php|preload\.php|rebuild\.php|clear_cache\.php|command\.php|upgrade\.php|extension\.php|bin/command)$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm 'Core/Rebuild integration tests (root bootstrap/CLI entrypoint)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Binding') $norm 'Core/Binding integration tests (root bootstrap/CLI entrypoint)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (root bootstrap/CLI entrypoint)')
+        }
+        if ($norm -match '^(cron\.php|daemon\.php)$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Job') $norm 'Core/Job integration tests (cron/daemon entrypoint)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA BackgroundJobs regression (cron/daemon entrypoint)')
+        }
+        if ($norm -eq 'websocket.php') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (websocket entrypoint)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (websocket entrypoint)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Stream/Portal regression (websocket entrypoint)')
+        }
+        if ($norm -match '^application/Espo/(Modules/Crm/)?Resources/metadata/(clientDefs|dashlets|themes)/([A-Za-z0-9_]+)\.json$') {
+            $uiMetaKind = $Matches[2]
+            $uiMetaEnt = $Matches[3]
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm "Core/Rebuild integration tests ($uiMetaKind/$uiMetaEnt.json)")
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $uiMetaEnt) $norm "$uiMetaEnt integration tests ($uiMetaKind/$uiMetaEnt.json)")
+            if ($uiMetaKind -eq 'dashlets') {
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AuthUploadAndDataPrivacyRegressionTest.php') $norm "QA Dashboard/Preferences regression ($uiMetaKind/$uiMetaEnt.json)")
+            }
+        }
+        if ($norm -match '^application/Espo/(Modules/Crm/)?Resources/defaults/layouts/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm 'Core/Rebuild integration tests (defaults/layouts)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\App') $norm 'Tools/App integration tests (defaults/layouts)')
+        }
+        if ($norm -match '^application/Espo/(Modules/Crm/)?Resources/data/') {
+            if ($norm -match 'freeEmailProviderDomains') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (freeEmailProviderDomains.json)')
+            }
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm 'Core/Rebuild integration tests (Resources/data)')
+        }
+        if ($norm -match '^application/Espo/(Modules/Crm/)?Resources/texts/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm 'Core/Rebuild integration tests (Resources/texts)')
+        }
 
         if ($matchedAny -eq 0) {
             $unmappedAppCount++

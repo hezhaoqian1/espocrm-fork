@@ -1319,18 +1319,59 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
      *     defaultCurrency: mixed,
      *     baseCurrency: mixed,
      *     currencyRates: mixed,
+     *     currencyRecordRows: list<array<string, mixed>>,
+     *     currencyRecordRateRows: list<array<string, mixed>>,
      * }
      */
     private function captureCurrencyConfig(): array
     {
         $config = $this->getConfig();
+        $pdo = $this->getEntityManager()->getPdo();
+
+        $recStmt = $pdo->query('SELECT * FROM `currency_record`');
+        /** @var list<array<string, mixed>> $currencyRecordRows */
+        $currencyRecordRows = $recStmt !== false ? $recStmt->fetchAll(PDO::FETCH_ASSOC) : [];
+
+        $rateStmt = $pdo->query('SELECT * FROM `currency_record_rate`');
+        /** @var list<array<string, mixed>> $currencyRecordRateRows */
+        $currencyRecordRateRows = $rateStmt !== false ? $rateStmt->fetchAll(PDO::FETCH_ASSOC) : [];
 
         return [
             'currencyList' => $config->get('currencyList'),
             'defaultCurrency' => $config->get('defaultCurrency'),
             'baseCurrency' => $config->get('baseCurrency'),
             'currencyRates' => $config->get('currencyRates'),
+            'currencyRecordRows' => $currencyRecordRows,
+            'currencyRecordRateRows' => $currencyRecordRateRows,
         ];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     */
+    private function restoreCurrencyTableRows(PDO $pdo, string $table, array $rows): void
+    {
+        foreach ($rows as $row) {
+            if ($row === []) {
+                continue;
+            }
+            $cols = [];
+            $placeholders = [];
+            $values = [];
+            foreach ($row as $col => $val) {
+                $cols[] = '`' . str_replace('`', '``', (string) $col) . '`';
+                $placeholders[] = '?';
+                $values[] = $val;
+            }
+            $sql = sprintf(
+                'INSERT INTO `%s` (%s) VALUES (%s)',
+                $table,
+                implode(', ', $cols),
+                implode(', ', $placeholders),
+            );
+            $stmt = $pdo->prepare($sql);
+            $stmt->execute($values);
+        }
     }
 
     /**
@@ -1339,10 +1380,34 @@ class MultiProcessConcurrentWriteRegressionTest extends BaseTestCase
      *     defaultCurrency: mixed,
      *     baseCurrency: mixed,
      *     currencyRates: mixed,
+     *     currencyRecordRows: list<array<string, mixed>>,
+     *     currencyRecordRateRows: list<array<string, mixed>>,
      * } $saved
      */
     private function restoreCurrencyConfig(array $saved): void
     {
+        $pdo = $this->getEntityManager()->getPdo();
+        // Restore currency_record_rate (child) and currency_record (parent) atomically BEFORE
+        // SyncManager::sync() and DatabasePopulator::process() so test-inserted EUR rows/rates cannot leak.
+        $startedTx = false;
+        if (!$pdo->inTransaction()) {
+            $startedTx = $pdo->beginTransaction();
+        }
+        try {
+            $pdo->exec('DELETE FROM `currency_record_rate`');
+            $pdo->exec('DELETE FROM `currency_record`');
+            $this->restoreCurrencyTableRows($pdo, 'currency_record', $saved['currencyRecordRows']);
+            $this->restoreCurrencyTableRows($pdo, 'currency_record_rate', $saved['currencyRecordRateRows']);
+            if ($startedTx) {
+                $pdo->commit();
+            }
+        } catch (\Throwable $e) {
+            if ($startedTx && $pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+
         $factory = $this->getInjectableFactory();
 
         $configWriter = $factory->create(ConfigWriter::class);

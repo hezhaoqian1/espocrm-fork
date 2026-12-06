@@ -1502,7 +1502,9 @@ function Stop-QaMariaDb {
             $procRunning = $false
             $procCheckFailed = $false
             try {
-                $procRunning = -not $proc.HasExited
+                # Call get_HasExited() directly: PowerShell 7 ETS silently swallows InvalidOperationException
+                # on .HasExited for disposed/detached Process objects and returns $null (-not $null === $true).
+                $procRunning = -not $proc.get_HasExited()
             }
             catch {
                 $procRunning = $false
@@ -1563,8 +1565,22 @@ function Stop-QaMariaDb {
 
                 if (-not $exitedCleanly) {
                     try {
-                        if ($Handle.PSObject.Properties['Pid'] -and $null -ne $Handle.Pid) {
-                            Stop-Process -Id $Handle.Pid -Force -ErrorAction SilentlyContinue
+                        try {
+                            $proc.Kill($true)
+                        }
+                        catch {
+                            if ($Handle.PSObject.Properties['Pid'] -and $null -ne $Handle.Pid) {
+                                $cand = $null
+                                try {
+                                    $cand = Get-Process -Id $Handle.Pid -ErrorAction SilentlyContinue
+                                    if ($null -ne $cand -and $cand.ProcessName -match '^(?:mariadbd|mysqld)$') {
+                                        Stop-Process -Id $Handle.Pid -Force -ErrorAction SilentlyContinue
+                                    }
+                                }
+                                finally {
+                                    if ($null -ne $cand) { try { $cand.Dispose() } catch {} }
+                                }
+                            }
                         }
                         $proc.WaitForExit(5000) | Out-Null
                     }
@@ -1598,6 +1614,103 @@ function Stop-QaMariaDb {
             }
         }
     }
+}
+
+function Stop-QaPhpServer {
+    <#
+    .SYNOPSIS
+        Safely stops a temporary `php -S` Process handle (including child process tree on Windows)
+        and falls back to a cached PID verified as `php` when the [Process] wrapper was disposed.
+        Returns $true if a running PHP server process was stopped.
+    #>
+    param(
+        $Process,
+        [Nullable[int]]$CachedPid = $null,
+        [int]$WaitTimeoutMs = 5000
+    )
+
+    $stopped = $false
+    $targetPid = $CachedPid
+    if ($null -ne $Process) {
+        try {
+            if ($null -eq $targetPid) {
+                try { $targetPid = [int]$Process.get_Id() } catch { $targetPid = $null }
+            }
+            $isRunning = $false
+            $checkFailed = $false
+            try {
+                # Use get_HasExited() directly so PowerShell 7 ETS does not turn a disposed handle into $null.
+                $isRunning = -not $Process.get_HasExited()
+            }
+            catch {
+                $isRunning = $false
+                $checkFailed = $true
+            }
+
+            if ($isRunning) {
+                $killedViaHandle = $false
+                try {
+                    $Process.Kill($true)
+                    $killedViaHandle = $true
+                    $stopped = $true
+                }
+                catch {
+                    $killedViaHandle = $false
+                }
+                if (-not $killedViaHandle -and $null -ne $targetPid) {
+                    $fallbackProc = $null
+                    try {
+                        $fallbackProc = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+                        if ($null -ne $fallbackProc -and $fallbackProc.ProcessName -match '^php(?:\.exe)?$') {
+                            Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+                            $stopped = $true
+                            try { $fallbackProc.WaitForExit($WaitTimeoutMs) | Out-Null } catch {}
+                        }
+                    }
+                    catch {}
+                    finally {
+                        if ($null -ne $fallbackProc) { try { $fallbackProc.Dispose() } catch {} }
+                    }
+                }
+                try { $Process.WaitForExit($WaitTimeoutMs) | Out-Null } catch {}
+            }
+            elseif ($checkFailed -and $null -ne $targetPid) {
+                $stillAlive = $null
+                try {
+                    $stillAlive = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+                    if ($null -ne $stillAlive -and $stillAlive.ProcessName -match '^php(?:\.exe)?$') {
+                        Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+                        $stopped = $true
+                        try { $stillAlive.WaitForExit($WaitTimeoutMs) | Out-Null } catch {}
+                    }
+                }
+                catch {}
+                finally {
+                    if ($null -ne $stillAlive) { try { $stillAlive.Dispose() } catch {} }
+                }
+            }
+        }
+        finally {
+            try { $Process.Dispose() } catch {}
+        }
+    }
+    elseif ($null -ne $targetPid) {
+        $stillAlive = $null
+        try {
+            $stillAlive = Get-Process -Id $targetPid -ErrorAction SilentlyContinue
+            if ($null -ne $stillAlive -and $stillAlive.ProcessName -match '^php(?:\.exe)?$') {
+                Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+                $stopped = $true
+                try { $stillAlive.WaitForExit($WaitTimeoutMs) | Out-Null } catch {}
+            }
+        }
+        catch {}
+        finally {
+            if ($null -ne $stillAlive) { try { $stillAlive.Dispose() } catch {} }
+        }
+    }
+
+    return $stopped
 }
 
 function Invoke-QaRobocopy {

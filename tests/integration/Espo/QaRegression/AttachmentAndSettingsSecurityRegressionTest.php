@@ -2666,16 +2666,18 @@ PHP;
             $this->assertTrue($fileStorageManager->exists($formulaAtt));
             $this->assertStringStartsWith('%PDF-', $fileStorageManager->getContents($formulaAtt));
 
-            $hasFunctionRuntimeCause = static function (?\Throwable $ex): bool {
+            $findFunctionRuntimeCause = static function (?\Throwable $ex): ?FunctionRuntimeError {
                 while ($ex !== null) {
                     if ($ex instanceof FunctionRuntimeError) {
-                        return true;
+                        return $ex;
                     }
                     $ex = $ex->getPrevious();
                 }
 
-                return false;
+                return null;
             };
+
+            $attCountBeforeFormulaNeg = $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count();
 
             $formulaInactiveErr = null;
             try {
@@ -2686,10 +2688,15 @@ PHP;
                 $formulaInactiveErr = $e;
             }
             $this->assertInstanceOf(FormulaError::class, $formulaInactiveErr);
-            $this->assertTrue(
-                $hasFunctionRuntimeCause($formulaInactiveErr),
+            $inactiveRuntimeCause = $findFunctionRuntimeCause($formulaInactiveErr);
+            $this->assertInstanceOf(
+                FunctionRuntimeError::class,
+                $inactiveRuntimeCause,
                 'Formula ext\\pdf\\generate on inactive template must wrap FunctionRuntimeError.'
             );
+            $this->assertStringContainsString('Template is not active.', $inactiveRuntimeCause->getMessage());
+            $this->assertInstanceOf(Forbidden::class, $inactiveRuntimeCause->getPrevious());
+            $this->assertSame(403, $inactiveRuntimeCause->getPrevious()->getCode());
 
             $formulaMissingRecErr = null;
             try {
@@ -2700,9 +2707,58 @@ PHP;
                 $formulaMissingRecErr = $e;
             }
             $this->assertInstanceOf(FormulaError::class, $formulaMissingRecErr);
-            $this->assertTrue(
-                $hasFunctionRuntimeCause($formulaMissingRecErr),
+            $missingRecCause = $findFunctionRuntimeCause($formulaMissingRecErr);
+            $this->assertInstanceOf(
+                FunctionRuntimeError::class,
+                $missingRecCause,
                 'Formula ext\\pdf\\generate on nonexistent record must wrap FunctionRuntimeError.'
+            );
+            $this->assertStringContainsString(
+                'Record Account nonexistent-formula-acc-999 does not exist.',
+                $missingRecCause->getMessage()
+            );
+
+            $formulaMissingTplErr = null;
+            try {
+                $formulaManager->run(
+                    "ext\\pdf\\generate('Account', '{$ownAccount->getId()}', 'nonexistent-formula-tpl-999')"
+                );
+            } catch (FormulaError $e) {
+                $formulaMissingTplErr = $e;
+            }
+            $this->assertInstanceOf(FormulaError::class, $formulaMissingTplErr);
+            $missingTplCause = $findFunctionRuntimeCause($formulaMissingTplErr);
+            $this->assertInstanceOf(
+                FunctionRuntimeError::class,
+                $missingTplCause,
+                'Formula ext\\pdf\\generate on nonexistent template must wrap FunctionRuntimeError.'
+            );
+            $this->assertStringContainsString(
+                'Template nonexistent-formula-tpl-999 does not exist.',
+                $missingTplCause->getMessage()
+            );
+
+            $formulaMismatchTplErr = null;
+            try {
+                $formulaManager->run(
+                    "ext\\pdf\\generate('Account', '{$ownAccount->getId()}', '{$contactTemplate->getId()}')"
+                );
+            } catch (FormulaError $e) {
+                $formulaMismatchTplErr = $e;
+            }
+            $this->assertInstanceOf(FormulaError::class, $formulaMismatchTplErr);
+            $mismatchTplCause = $findFunctionRuntimeCause($formulaMismatchTplErr);
+            $this->assertInstanceOf(
+                FunctionRuntimeError::class,
+                $mismatchTplCause,
+                'Formula ext\\pdf\\generate on mismatched template entityType must wrap FunctionRuntimeError.'
+            );
+            $this->assertStringContainsString('Not matching entity types.', $mismatchTplCause->getMessage());
+
+            $this->assertSame(
+                $attCountBeforeFormulaNeg,
+                $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count(),
+                'Failed ext\\pdf\\generate calls must persist zero stray Attachment rows.'
             );
         } finally {
             $this->authenticate();
