@@ -42,6 +42,7 @@ class DataBuilder
     public const array SCOPE_DEPENDENT_FIELD_MAP = [
         Email::ENTITY_TYPE => [
             'name' => ['subject'],
+            'subject' => ['name'],
             'body' => ['bodyPlain'],
             'from' => ['fromString', 'fromName', 'fromAddress', 'fromEmailAddress', 'addressNameMap', 'sentBy', 'personStringData'],
             'to' => ['toEmailAddresses', 'addressNameMap', 'personStringData'],

@@ -936,6 +936,34 @@ class BaseEntity implements Entity
     }
 
     /**
+     * Whether an attribute is currently loaded in this entity's container without triggering partial loading.
+     *
+     * @internal
+     */
+    public function hasLoadedAttribute(string $attribute): bool
+    {
+        if ($attribute === Attribute::ID) {
+            return $this->id !== null;
+        }
+
+        return $this->hasInContainer($attribute);
+    }
+
+    /**
+     * Whether an attribute's fetched value is currently loaded without triggering partial loading.
+     *
+     * @internal
+     */
+    public function hasLoadedFetchedAttribute(string $attribute): bool
+    {
+        if ($attribute === Attribute::ID) {
+            return $this->id !== null;
+        }
+
+        return $this->hasInFetchedContainer($attribute);
+    }
+
+    /**
      * Is partially loaded.
      *
      * @internal
@@ -1272,6 +1300,14 @@ class BaseEntity implements Entity
 
     private function checkAttributeToFullyLoad(string $attribute): bool
     {
+        if (
+            $this->getAttributeType($attribute) !== self::FOREIGN &&
+            $this->getAttributeParam($attribute, AttributeParam::NOT_STORABLE) &&
+            $this->getAttributeParam($attribute, 'select') === null
+        ) {
+            return false;
+        }
+
         return
             !$this->isNew() &&
             $this->isPartiallyLoaded &&
@@ -1282,6 +1318,14 @@ class BaseEntity implements Entity
 
     private function checkAttributeFetchedToFullyLoad(string $attribute): bool
     {
+        if (
+            $this->getAttributeType($attribute) !== self::FOREIGN &&
+            $this->getAttributeParam($attribute, AttributeParam::NOT_STORABLE) &&
+            $this->getAttributeParam($attribute, 'select') === null
+        ) {
+            return false;
+        }
+
         return
             !$this->isNew() &&
             $this->isPartiallyLoaded &&

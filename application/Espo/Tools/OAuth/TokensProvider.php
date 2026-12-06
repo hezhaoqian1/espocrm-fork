@@ -93,24 +93,25 @@ class TokensProvider
     private function fetch(string $id): OAuthAccount
     {
         $account = null;
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $isNestedTx = $transactionManager->isStarted();
 
         // Ensuring the token is not being refreshed; run() guarantees rollback on failure.
-        $this->entityManager
-            ->getTransactionManager()
-            ->run(function () use ($id, &$account): void {
-                $builder = $this->entityManager
-                    ->getRDBRepositoryByClass(OAuthAccount::class)
-                    ->forShare()
-                    ->where([Attribute::ID => $id]);
+        // Inside an active outer transaction, acquire FOR UPDATE upfront so a subsequent refresh()
+        // cannot trigger an S -> X lock-upgrade AB-BA deadlock across concurrent nested callers.
+        $transactionManager->run(function () use ($id, $isNestedTx, &$account): void {
+            $repository = $this->entityManager->getRDBRepositoryByClass(OAuthAccount::class);
+            $builder = ($isNestedTx ? $repository->forUpdate() : $repository->forShare())
+                ->where([Attribute::ID => $id]);
 
-                $ownAttrs = $this->getOwnStorableAttributeList();
+            $ownAttrs = $this->getOwnStorableAttributeList();
 
-                if ($ownAttrs !== []) {
-                    $builder->select($ownAttrs);
-                }
+            if ($ownAttrs !== []) {
+                $builder->select($ownAttrs);
+            }
 
-                $account = $builder->findOne();
-            });
+            $account = $builder->findOne();
+        });
 
         if (!$account instanceof OAuthAccount) {
             throw new AccountNotFound();

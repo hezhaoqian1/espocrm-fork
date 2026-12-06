@@ -1756,8 +1756,9 @@ class BaseMapper implements RDBMapper
     private function getValueMapForUpdate(Entity $entity): array
     {
         $valueMap = [];
+        $isPartiallyLoaded = $entity instanceof BaseEntity && $entity->isPartiallyLoaded();
 
-        foreach ($this->toValueMap($entity) as $attribute => $value) {
+        foreach ($this->toValueMap($entity, true, true) as $attribute => $value) {
             if ($attribute === Attribute::ID) {
                 continue;
             }
@@ -1768,7 +1769,10 @@ class BaseMapper implements RDBMapper
                 continue;
             }
 
-            if (!$entity->isAttributeChanged($attribute)) {
+            if (
+                !($isPartiallyLoaded && !$entity->hasLoadedFetchedAttribute($attribute)) &&
+                !$entity->isAttributeChanged($attribute)
+            ) {
                 continue;
             }
 
@@ -1863,9 +1867,14 @@ class BaseMapper implements RDBMapper
 
         $valueMap = $this->getValueMapForUpdate($entity);
 
+        $isFetchedDeleted =
+            !($entity instanceof BaseEntity && $entity->isPartiallyLoaded() && !$entity->hasLoadedFetchedAttribute(self::ATTR_DELETED)) &&
+            $entity->hasFetched(self::ATTR_DELETED) &&
+            $entity->getFetched(self::ATTR_DELETED) === true;
+
         if (
             !$this->getAttributeParam($entity, self::ATTR_DELETED, AttributeParam::NOT_STORABLE) &&
-            (!$entity->hasFetched(self::ATTR_DELETED) || $entity->getFetched(self::ATTR_DELETED) !== true)
+            !$isFetchedDeleted
         ) {
             $valueMap[self::ATTR_DELETED] = $this->prepareValueForInsert(
                 $entity->getAttributeType(self::ATTR_DELETED),
@@ -1895,15 +1904,12 @@ class BaseMapper implements RDBMapper
      * @return array<string, mixed>
      * @noinspection PhpSameParameterValueInspection
      */
-    private function toValueMap(Entity $entity, bool $onlyStorable = true): array
+    private function toValueMap(Entity $entity, bool $onlyStorable = true, bool $skipUnloaded = false): array
     {
         $data = [];
+        $isPartiallyLoaded = $skipUnloaded && $entity instanceof BaseEntity && $entity->isPartiallyLoaded();
 
         foreach ($entity->getAttributeList() as $attribute) {
-            if (!$entity->has($attribute)) {
-                continue;
-            }
-
             if (
                 $onlyStorable &&
                 (
@@ -1919,6 +1925,14 @@ class BaseMapper implements RDBMapper
             }
 
             if ($onlyStorable && $entity->getAttributeType($attribute) === Entity::FOREIGN) {
+                continue;
+            }
+
+            if ($isPartiallyLoaded && !$entity->hasLoadedAttribute($attribute)) {
+                continue;
+            }
+
+            if (!$entity->has($attribute)) {
                 continue;
             }
 
