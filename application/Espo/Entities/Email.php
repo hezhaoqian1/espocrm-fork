@@ -91,26 +91,50 @@ class Email extends Entity
     public function get(string $attribute): mixed
     {
         if ($attribute === 'subject') {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return $this->get(Field::NAME);
         }
 
         if ($attribute === 'fromName') {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return EmailUtil::parseFromName($this->get('fromString') ?? '') ?: null;
         }
 
         if ($attribute === 'fromAddress') {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return EmailUtil::parseFromAddress($this->get('fromString') ?? '') ?: null;
         }
 
         if ($attribute === 'replyToName') {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return $this->getReplyToNameInternal();
         }
 
         if ($attribute === 'replyToAddress') {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return $this->getReplyToAddressInternal();
         }
 
         if ($attribute === self::ATTR_BODY_PLAIN) {
+            if ($this->isAttributeCleared($attribute)) {
+                return null;
+            }
+
             return $this->getBodyPlain();
         }
 
@@ -120,14 +144,26 @@ class Email extends Entity
     public function has(string $attribute): bool
     {
         if ($attribute === 'subject') {
+            if ($this->isAttributeCleared($attribute)) {
+                return false;
+            }
+
             return $this->has(Field::NAME);
         }
 
         if ($attribute === 'fromName' || $attribute === 'fromAddress') {
+            if ($this->isAttributeCleared($attribute)) {
+                return false;
+            }
+
             return $this->has('fromString');
         }
 
         if ($attribute === 'replyToName' || $attribute === 'replyToAddress') {
+            if ($this->isAttributeCleared($attribute)) {
+                return false;
+            }
+
             return $this->has('replyToString');
         }
 
@@ -155,6 +191,7 @@ class Email extends Entity
     /** @noinspection PhpUnused */
     protected function _setSubject(?string $value): void
     {
+        $this->unsetAttributeCleared('subject');
         $this->set(Field::NAME, $value);
     }
 
@@ -227,6 +264,10 @@ class Email extends Entity
 
     public function getBodyPlain(): ?string
     {
+        if ($this->isAttributeCleared(self::ATTR_BODY_PLAIN)) {
+            return null;
+        }
+
         if ($this->getFromContainer(self::ATTR_BODY_PLAIN)) {
             return $this->getFromContainer(self::ATTR_BODY_PLAIN);
         }

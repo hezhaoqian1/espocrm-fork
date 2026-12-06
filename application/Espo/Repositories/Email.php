@@ -267,10 +267,15 @@ class Email extends Database implements
         $typeHash = (object) [];
         $idHash = (object) [];
 
-        $allowedAddressLookup = [];
+        $allowedAddressMap = [];
+        $populatedLower = [];
 
         foreach ($addressList as $address) {
-            $allowedAddressLookup["\0" . strtolower($address)] = true;
+            $lowerAddress = "\0" . strtolower($address);
+
+            if (!isset($allowedAddressMap[$lowerAddress])) {
+                $allowedAddressMap[$lowerAddress] = $address;
+            }
 
             $related = $this->getEmailAddressRepository()->getEntityByAddress($address);
 
@@ -285,6 +290,7 @@ class Email extends Database implements
                 $nameHash->$address = $related->get(Field::NAME);
                 $typeHash->$address = $related->getEntityType();
                 $idHash->$address = $related->getId();
+                $populatedLower[$lowerAddress] = true;
             }
         }
 
@@ -292,8 +298,12 @@ class Email extends Database implements
 
         if (is_object($addressNameMap)) {
             foreach (get_object_vars($addressNameMap) as $key => $value) {
-                if (isset($allowedAddressLookup["\0" . strtolower($key)]) && !isset($nameHash->$key)) {
-                    $nameHash->$key = $value;
+                $lowerKey = "\0" . strtolower((string) $key);
+
+                if (isset($allowedAddressMap[$lowerKey]) && !isset($populatedLower[$lowerKey])) {
+                    $canonicalAddress = $allowedAddressMap[$lowerKey];
+                    $nameHash->$canonicalAddress = $value;
+                    $populatedLower[$lowerKey] = true;
                 }
             }
         }

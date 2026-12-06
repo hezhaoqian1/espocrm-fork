@@ -41,6 +41,8 @@ class DataBuilder
     /** @var array<string, array<string, string[]>> */
     public const array SCOPE_DEPENDENT_FIELD_MAP = [
         Email::ENTITY_TYPE => [
+            'name' => ['subject'],
+            'body' => ['bodyPlain'],
             'from' => ['fromString', 'fromName', 'fromAddress', 'fromEmailAddress', 'addressNameMap', 'sentBy', 'personStringData'],
             'to' => ['toEmailAddresses', 'addressNameMap', 'personStringData'],
             'cc' => ['ccEmailAddresses', 'addressNameMap'],
@@ -182,8 +184,8 @@ class DataBuilder
             }
         }
 
-        // Dynamically propagate currency -> <field>Converted LEVEL_NO for all entities
-        // (e.g. Lead.opportunityAmount -> opportunityAmountConverted, custom currency fields).
+        // Dynamically propagate currency -> <field>Converted & <field>Currency LEVEL_NO for all entities
+        // (e.g. Lead.opportunityAmount -> opportunityAmountConverted, opportunityAmountCurrency).
         $fieldSet = array_flip($fieldList);
 
         foreach ($fieldList as $field) {
@@ -191,13 +193,30 @@ class DataBuilder
                 continue;
             }
 
+            if ($this->fieldUtil->getFieldType($scope, $field) !== FieldType::CURRENCY) {
+                continue;
+            }
+
+            $dependentCurrencyFields = [];
             $convertedField = $field . 'Converted';
 
             if (
-                !isset($fieldSet[$convertedField]) ||
-                $this->fieldUtil->getFieldType($scope, $field) !== FieldType::CURRENCY ||
-                $this->fieldUtil->getFieldType($scope, $convertedField) !== FieldType::CURRENCY_CONVERTED
+                isset($fieldSet[$convertedField]) &&
+                $this->fieldUtil->getFieldType($scope, $convertedField) === FieldType::CURRENCY_CONVERTED
             ) {
+                $dependentCurrencyFields[] = $convertedField;
+            }
+
+            $currencySubField = $field . 'Currency';
+
+            if (
+                isset($fieldSet[$currencySubField]) &&
+                $this->fieldUtil->getFieldType($scope, $currencySubField) === FieldType::ENUM
+            ) {
+                $dependentCurrencyFields[] = $currencySubField;
+            }
+
+            if ($dependentCurrencyFields === []) {
                 continue;
             }
 
@@ -206,15 +225,17 @@ class DataBuilder
                     continue;
                 }
 
-                if (!isset($rawData->$convertedField)) {
-                    $depData = $table->getFieldData($scope, $convertedField);
-                    $rawData->$convertedField = (object) [
-                        Table::ACTION_READ => $depData->getRead(),
-                        Table::ACTION_EDIT => $depData->getEdit(),
-                    ];
-                }
+                foreach ($dependentCurrencyFields as $depCurrencyField) {
+                    if (!isset($rawData->$depCurrencyField)) {
+                        $depData = $table->getFieldData($scope, $depCurrencyField);
+                        $rawData->$depCurrencyField = (object) [
+                            Table::ACTION_READ => $depData->getRead(),
+                            Table::ACTION_EDIT => $depData->getEdit(),
+                        ];
+                    }
 
-                $rawData->$convertedField->$action = Table::LEVEL_NO;
+                    $rawData->$depCurrencyField->$action = Table::LEVEL_NO;
+                }
             }
         }
 

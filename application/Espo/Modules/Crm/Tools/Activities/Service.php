@@ -738,6 +738,10 @@ class Service
         $rowList = $sth->fetchAll(PDO::FETCH_ASSOC) ?: [];
 
         $collection = new EntityCollection();
+        /** @var list<Entity> $hydratedEntities */
+        $hydratedEntities = [];
+        /** @var list<Email> $hydratedEmails */
+        $hydratedEmails = [];
 
         foreach ($rowList as $row) {
             $itemEntityType = $row['_scope'] ?? null;
@@ -757,9 +761,28 @@ class Service
             $itemEntity->setMultiple($row);
             $itemEntity->setAsFetched();
 
+            $hydratedEntities[] = $itemEntity;
+
+            if ($itemEntity instanceof Email) {
+                $hydratedEmails[] = $itemEntity;
+            }
+        }
+
+        /** @var list<Email> $hydratedAddressNameMapEmails */
+        $hydratedAddressNameMapEmails = $hydratedEmails !== []
+            ? $this->hydrateEmailAddressNameMaps($hydratedEmails)
+            : [];
+
+        foreach ($hydratedEntities as $itemEntity) {
             $this->prepareEntity($itemEntity);
 
             $collection->append($itemEntity);
+        }
+
+        // Clear temporarily hydrated addressNameMap after prepareEntity() completes so Activities/History
+        // preserves 10.1.4 output shape and never exposes recipient (to/cc/bcc/replyTo) display names.
+        foreach ($hydratedAddressNameMapEmails as $hydratedEmail) {
+            $hydratedEmail->clear('addressNameMap');
         }
 
         if ($scope === User::ENTITY_TYPE) {
@@ -784,6 +807,10 @@ class Service
                 $repo->loadFromField($entity);
                 $repo->loadNameHash($entity, [Email::ADDRESS_FROM]);
                 $this->filterEmailNameHashesByAcl($entity);
+
+                if (!$this->canReadEmailAddressNameMap()) {
+                    $entity->clear('addressNameMap');
+                }
             } else {
                 foreach ([
                     'from',
@@ -880,6 +907,82 @@ class Service
         return $allowed;
     }
 
+    /**
+     * Batch-load addressNameMap for hydrated Email rows without altering the 16-column UNION schema
+     * (preserving BC with custom Activities<Entity> services and cross-dialect UNION compatibility).
+     *
+     * @param list<Email> $emailEntities
+     * @return list<Email> Entities whose addressNameMap was populated by this helper (to clear after prepareEntity).
+     */
+    private function hydrateEmailAddressNameMaps(array $emailEntities): array
+    {
+        if (!$this->canReadEmailFromField() || !$this->canReadEmailAddressNameMap()) {
+            return [];
+        }
+
+        /** @var array<string, list<Email>> $emailsByKey */
+        $emailsByKey = [];
+        /** @var list<string> $idList */
+        $idList = [];
+
+        foreach ($emailEntities as $emailEntity) {
+            if ($emailEntity->has('addressNameMap') || !$emailEntity->hasId()) {
+                continue;
+            }
+
+            $id = $emailEntity->getId();
+            $key = "\0" . $id;
+
+            if (!isset($emailsByKey[$key])) {
+                $idList[] = $id;
+            }
+
+            $emailsByKey[$key][] = $emailEntity;
+        }
+
+        if ($idList === []) {
+            return [];
+        }
+
+        $rows = $this->entityManager
+            ->getRDBRepository(Email::ENTITY_TYPE)
+            ->select(['id', 'addressNameMap'])
+            ->where(['id' => $idList])
+            ->find();
+
+        /** @var list<Email> $hydrated */
+        $hydrated = [];
+
+        foreach ($rows as $row) {
+            $key = "\0" . $row->getId();
+
+            if (!isset($emailsByKey[$key])) {
+                continue;
+            }
+
+            $map = $row->get('addressNameMap');
+
+            foreach ($emailsByKey[$key] as $target) {
+                $target->set('addressNameMap', $map);
+                $target->setFetched('addressNameMap', $map);
+                $hydrated[] = $target;
+            }
+        }
+
+        return $hydrated;
+    }
+
+    private function canReadEmailAddressNameMap(): bool
+    {
+        $emailForbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $emailForbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
+
+        return
+            $this->acl->checkField(Email::ENTITY_TYPE, 'addressNameMap', Table::ACTION_READ) &&
+            !in_array('addressNameMap', $emailForbiddenFields, true) &&
+            !in_array('addressNameMap', $emailForbiddenAttrs, true);
+    }
+
     private function filterEmailNameHashesByAcl(Email $entity): void
     {
         $rawTypeHash = $entity->get('typeHash');
@@ -890,21 +993,32 @@ class Service
         $idHash = $rawIdHash instanceof \stdClass ? clone $rawIdHash : null;
         $nameHash = $rawNameHash instanceof \stdClass ? clone $rawNameHash : null;
 
-        $emailForbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
-        $emailForbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
-        $canReadAddressNameMap =
-            $this->acl->checkField(Email::ENTITY_TYPE, 'addressNameMap', Table::ACTION_READ) &&
-            !in_array('addressNameMap', $emailForbiddenFields, true) &&
-            !in_array('addressNameMap', $emailForbiddenAttrs, true);
+        $canReadAddressNameMap = $this->canReadEmailAddressNameMap();
         $addressNameMap = $canReadAddressNameMap ? $entity->get('addressNameMap') : null;
+        /** @var array<string, string> $lowerAddressNameMap */
+        $lowerAddressNameMap = [];
+
+        if ($addressNameMap instanceof \stdClass) {
+            foreach (get_object_vars($addressNameMap) as $mapKey => $mapValue) {
+                if (is_string($mapValue)) {
+                    $lowerKey = "\0" . strtolower((string) $mapKey);
+
+                    if (!isset($lowerAddressNameMap[$lowerKey])) {
+                        $lowerAddressNameMap[$lowerKey] = $mapValue;
+                    }
+                }
+            }
+        }
 
         $modified = false;
         /** @var array<string, true> $allowedEntityAddresses */
         $allowedEntityAddresses = [];
 
         foreach (get_object_vars($typeHash) as $address => $targetType) {
-            $targetId = ($idHash instanceof \stdClass && isset($idHash->$address) && is_string($idHash->$address))
-                ? $idHash->$address
+            $addressStr = (string) $address;
+            $lowerAddress = "\0" . strtolower($addressStr);
+            $targetId = ($idHash instanceof \stdClass && isset($idHash->$addressStr) && is_string($idHash->$addressStr))
+                ? $idHash->$addressStr
                 : null;
 
             $allowed = false;
@@ -924,35 +1038,33 @@ class Service
             }
 
             if ($allowed) {
-                $allowedEntityAddresses["\0" . $address] = true;
+                $allowedEntityAddresses[$lowerAddress] = true;
 
                 continue;
             }
 
             $modified = true;
-            unset($typeHash->$address);
+            unset($typeHash->$addressStr);
 
             if ($idHash instanceof \stdClass) {
-                unset($idHash->$address);
+                unset($idHash->$addressStr);
             }
 
             if ($nameHash instanceof \stdClass) {
-                if (
-                    $addressNameMap instanceof \stdClass &&
-                    isset($addressNameMap->$address) &&
-                    is_string($addressNameMap->$address)
-                ) {
-                    $nameHash->$address = $addressNameMap->$address;
+                if (isset($lowerAddressNameMap[$lowerAddress])) {
+                    $nameHash->$addressStr = $lowerAddressNameMap[$lowerAddress];
                 } else {
-                    unset($nameHash->$address);
+                    unset($nameHash->$addressStr);
                 }
             }
         }
 
         if (!$canReadAddressNameMap && $nameHash instanceof \stdClass) {
             foreach (array_keys(get_object_vars($nameHash)) as $address) {
-                if (!isset($allowedEntityAddresses["\0" . $address])) {
-                    unset($nameHash->$address);
+                $addressStr = (string) $address;
+
+                if (!isset($allowedEntityAddresses["\0" . strtolower($addressStr)])) {
+                    unset($nameHash->$addressStr);
                     $modified = true;
                 }
             }

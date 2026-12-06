@@ -87,11 +87,14 @@ class AddressDataLoader implements Loader
                         return
                             !in_array('fromString', $forbiddenFields, true) &&
                             !in_array('fromString', $forbiddenAttrs, true) &&
+                            !in_array('fromName', $forbiddenFields, true) &&
+                            !in_array('fromName', $forbiddenAttrs, true) &&
                             !in_array('fromAddress', $forbiddenFields, true) &&
                             !in_array('fromAddress', $forbiddenAttrs, true) &&
                             !in_array('fromEmailAddress', $forbiddenFields, true) &&
                             !in_array('fromEmailAddress', $forbiddenLinks, true) &&
-                            !in_array('fromEmailAddressId', $forbiddenAttrs, true);
+                            !in_array('fromEmailAddressId', $forbiddenAttrs, true) &&
+                            !in_array('fromEmailAddressName', $forbiddenAttrs, true);
                     }
 
                     $link = $field . 'EmailAddresses';
@@ -108,6 +111,8 @@ class AddressDataLoader implements Loader
                         return
                             !in_array('replyToString', $forbiddenFields, true) &&
                             !in_array('replyToString', $forbiddenAttrs, true) &&
+                            !in_array('replyToName', $forbiddenFields, true) &&
+                            !in_array('replyToName', $forbiddenAttrs, true) &&
                             !in_array('replyToAddress', $forbiddenFields, true) &&
                             !in_array('replyToAddress', $forbiddenAttrs, true);
                     }
@@ -141,14 +146,30 @@ class AddressDataLoader implements Loader
             !in_array('addressNameMap', $emailForbiddenFields, true) &&
             !in_array('addressNameMap', $emailForbiddenAttrs, true);
         $addressNameMap = $canReadAddressNameMap ? $entity->get('addressNameMap') : null;
+        /** @var array<string, string> $lowerAddressNameMap */
+        $lowerAddressNameMap = [];
+
+        if ($addressNameMap instanceof stdClass) {
+            foreach (get_object_vars($addressNameMap) as $mapKey => $mapValue) {
+                if (is_string($mapValue)) {
+                    $lowerKey = "\0" . strtolower((string) $mapKey);
+
+                    if (!isset($lowerAddressNameMap[$lowerKey])) {
+                        $lowerAddressNameMap[$lowerKey] = $mapValue;
+                    }
+                }
+            }
+        }
 
         $modified = false;
         /** @var array<string, true> $allowedEntityAddresses */
         $allowedEntityAddresses = [];
 
         foreach (get_object_vars($typeHash) as $address => $targetType) {
-            $targetId = ($idHash instanceof stdClass && isset($idHash->$address) && is_string($idHash->$address))
-                ? $idHash->$address
+            $addressStr = (string) $address;
+            $lowerAddress = "\0" . strtolower($addressStr);
+            $targetId = ($idHash instanceof stdClass && isset($idHash->$addressStr) && is_string($idHash->$addressStr))
+                ? $idHash->$addressStr
                 : null;
 
             $allowed = false;
@@ -168,35 +189,33 @@ class AddressDataLoader implements Loader
             }
 
             if ($allowed) {
-                $allowedEntityAddresses["\0" . $address] = true;
+                $allowedEntityAddresses[$lowerAddress] = true;
 
                 continue;
             }
 
             $modified = true;
-            unset($typeHash->$address);
+            unset($typeHash->$addressStr);
 
             if ($idHash instanceof stdClass) {
-                unset($idHash->$address);
+                unset($idHash->$addressStr);
             }
 
             if ($nameHash instanceof stdClass) {
-                if (
-                    $addressNameMap instanceof stdClass &&
-                    isset($addressNameMap->$address) &&
-                    is_string($addressNameMap->$address)
-                ) {
-                    $nameHash->$address = $addressNameMap->$address;
+                if (isset($lowerAddressNameMap[$lowerAddress])) {
+                    $nameHash->$addressStr = $lowerAddressNameMap[$lowerAddress];
                 } else {
-                    unset($nameHash->$address);
+                    unset($nameHash->$addressStr);
                 }
             }
         }
 
         if (!$canReadAddressNameMap && $nameHash instanceof stdClass) {
             foreach (array_keys(get_object_vars($nameHash)) as $address) {
-                if (!isset($allowedEntityAddresses["\0" . $address])) {
-                    unset($nameHash->$address);
+                $addressStr = (string) $address;
+
+                if (!isset($allowedEntityAddresses["\0" . strtolower($addressStr)])) {
+                    unset($nameHash->$addressStr);
                     $modified = true;
                 }
             }

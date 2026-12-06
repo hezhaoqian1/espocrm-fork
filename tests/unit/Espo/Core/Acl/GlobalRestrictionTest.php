@@ -253,6 +253,7 @@ class GlobalRestrictionTest extends TestCase
                 'fields' => [
                     'opportunityAmount' => ['type' => 'currency', 'disabled' => true],
                     'opportunityAmountConverted' => ['type' => 'currencyConverted'],
+                    'opportunityAmountCurrency' => ['type' => 'enum'],
                 ],
                 'links' => [],
             ],
@@ -260,6 +261,7 @@ class GlobalRestrictionTest extends TestCase
                 'fields' => [
                     'budget' => ['type' => 'currency'],
                     'budgetConverted' => ['type' => 'currencyConverted'],
+                    'budgetCurrency' => ['type' => 'enum'],
                 ],
                 'links' => [],
             ],
@@ -276,6 +278,8 @@ class GlobalRestrictionTest extends TestCase
                     'bcc' => ['type' => 'varchar'],
                     'bccEmailAddresses' => ['type' => 'linkMultiple'],
                     'addressNameMap' => ['type' => 'jsonObject'],
+                    'body' => ['type' => 'text'],
+                    'bodyPlain' => ['type' => 'text'],
                 ],
                 'links' => [
                     'bccEmailAddresses' => ['type' => 'hasMany', 'entity' => 'EmailAddress'],
@@ -297,6 +301,7 @@ class GlobalRestrictionTest extends TestCase
             'Email' => [
                 'fields' => [
                     'bcc' => ['onlyAdmin' => true],
+                    'body' => ['onlyAdmin' => true],
                 ],
             ],
         ];
@@ -304,7 +309,9 @@ class GlobalRestrictionTest extends TestCase
         $fieldsMeta = [
             'currency' => $realCurrencyFieldDefs,
             'currencyConverted' => ['actualFields' => ['']],
+            'enum' => ['actualFields' => ['']],
             'varchar' => ['actualFields' => ['']],
+            'text' => ['actualFields' => ['']],
             'jsonObject' => ['actualFields' => ['']],
             'linkMultiple' => ['actualFields' => ['ids', 'names']],
         ];
@@ -345,7 +352,7 @@ class GlobalRestrictionTest extends TestCase
 
         $restriction = new GlobalRestriction($metadata, $fieldUtil, $dataCacheAccess);
 
-        // 1. Disabled Lead.opportunityAmount -> Lead.opportunityAmountConverted forbidden (field & attr).
+        // 1. Disabled Lead.opportunityAmount -> Lead.opportunityAmountConverted & opportunityAmountCurrency forbidden.
         $this->assertContains(
             'opportunityAmountConverted',
             $restriction->getScopeRestrictedFieldList('Lead', GlobalRestriction::TYPE_FORBIDDEN),
@@ -356,8 +363,13 @@ class GlobalRestrictionTest extends TestCase
             $restriction->getScopeRestrictedAttributeList('Lead', GlobalRestriction::TYPE_FORBIDDEN),
             'R32-MH5: Disabled Lead.opportunityAmount must propagate TYPE_FORBIDDEN to opportunityAmountConverted attribute.'
         );
+        $this->assertContains(
+            'opportunityAmountCurrency',
+            $restriction->getScopeRestrictedFieldList('Lead', GlobalRestriction::TYPE_FORBIDDEN),
+            'QA M1: Disabled Lead.opportunityAmount must propagate TYPE_FORBIDDEN to opportunityAmountCurrency field.'
+        );
 
-        // 2. onlyAdmin CustomInvoice.budget -> budgetConverted onlyAdmin (field & attr).
+        // 2. onlyAdmin CustomInvoice.budget -> budgetConverted & budgetCurrency onlyAdmin.
         $this->assertContains(
             'budgetConverted',
             $restriction->getScopeRestrictedFieldList('CustomInvoice', GlobalRestriction::TYPE_ONLY_ADMIN),
@@ -368,16 +380,23 @@ class GlobalRestrictionTest extends TestCase
             $restriction->getScopeRestrictedAttributeList('CustomInvoice', GlobalRestriction::TYPE_ONLY_ADMIN),
             'R32-MH5: onlyAdmin CustomInvoice.budget must propagate to budgetConverted attribute.'
         );
+        $this->assertContains(
+            'budgetCurrency',
+            $restriction->getScopeRestrictedFieldList('CustomInvoice', GlobalRestriction::TYPE_ONLY_ADMIN),
+            'QA M1: onlyAdmin CustomInvoice.budget must propagate to budgetCurrency field.'
+        );
 
         // 3. onlyAdmin Opportunity.amount -> BOTH amountConverted and amountWeightedConverted onlyAdmin.
         $this->assertContains('amountConverted', $restriction->getScopeRestrictedFieldList('Opportunity', GlobalRestriction::TYPE_ONLY_ADMIN));
         $this->assertContains('amountWeightedConverted', $restriction->getScopeRestrictedFieldList('Opportunity', GlobalRestriction::TYPE_ONLY_ADMIN));
         $this->assertContains('amountWeightedConverted', $restriction->getScopeRestrictedAttributeList('Opportunity', GlobalRestriction::TYPE_ONLY_ADMIN));
 
-        // 4. onlyAdmin Email.bcc -> bccEmailAddresses (field, attr, link) + addressNameMap (field, attr).
+        // 4. onlyAdmin Email.bcc -> bccEmailAddresses (field, attr, link) + addressNameMap; Email.body -> bodyPlain.
         $this->assertContains('bccEmailAddresses', $restriction->getScopeRestrictedFieldList('Email', GlobalRestriction::TYPE_ONLY_ADMIN));
         $this->assertContains('addressNameMap', $restriction->getScopeRestrictedFieldList('Email', GlobalRestriction::TYPE_ONLY_ADMIN));
         $this->assertContains('addressNameMap', $restriction->getScopeRestrictedAttributeList('Email', GlobalRestriction::TYPE_ONLY_ADMIN));
         $this->assertContains('bccEmailAddresses', $restriction->getScopeRestrictedLinkList('Email', GlobalRestriction::TYPE_ONLY_ADMIN));
+        $this->assertContains('bodyPlain', $restriction->getScopeRestrictedFieldList('Email', GlobalRestriction::TYPE_ONLY_ADMIN));
+        $this->assertContains('bodyPlain', $restriction->getScopeRestrictedAttributeList('Email', GlobalRestriction::TYPE_ONLY_ADMIN));
     }
 }

@@ -275,6 +275,7 @@ class BaseEntity implements Entity
         $this->valuesContainer[$attribute] = $value;
 
         $this->writtenMap[$attribute] = true;
+        unset($this->clearedMap[$attribute]);
     }
 
     /**
@@ -288,6 +289,17 @@ class BaseEntity implements Entity
         $this->valuesContainer[$attribute] = $value;
 
         unset($this->writtenMap[$attribute]);
+        unset($this->clearedMap[$attribute]);
+    }
+
+    protected function isAttributeCleared(string $attribute): bool
+    {
+        return isset($this->clearedMap[$attribute]);
+    }
+
+    protected function unsetAttributeCleared(string $attribute): void
+    {
+        unset($this->clearedMap[$attribute]);
     }
 
     /**

@@ -1945,4 +1945,334 @@ class SelectAndEmailAclHardeningTest extends TestCase
         $recRef->getProperty('acl')->setValue($recSvc, $aclInvEmailUserAdmin);
         $editCheck->invoke($recSvc, 'emails');
     }
+
+    public function testRound34EmailComputedClearSubjectBodyPlainCurrencySubfieldAndAddressNameMap(): void
+    {
+        // 1. Round-34 F2 / QA H3: Email::clear() on computed attributes (subject, fromName, fromAddress,
+        //    replyToName, replyToAddress, bodyPlain) MUST make has()=false, get()=null, getBodyPlain()=null,
+        //    and omit them from getValueMap(), while subsequent set() restores them.
+        $email = new Email(Email::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'subject' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'fromString' => ['type' => Entity::VARCHAR],
+                'fromName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'fromAddress' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'replyToString' => ['type' => Entity::VARCHAR],
+                'replyToName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'replyToAddress' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'body' => ['type' => Entity::TEXT],
+                'bodyPlain' => ['type' => Entity::TEXT],
+                'isHtml' => ['type' => Entity::BOOL],
+            ],
+        ]);
+        $email->set([
+            'id' => 'em-r34',
+            'name' => 'Secret Subject',
+            'fromString' => 'Boss <boss@corp.test>',
+            'replyToString' => 'ReplyBoss <reply@corp.test>',
+            'body' => '<p>Top Secret Body</p>',
+            'bodyPlain' => 'Top Secret Body',
+            'isHtml' => true,
+        ]);
+
+        foreach (['subject', 'fromName', 'fromAddress', 'replyToName', 'replyToAddress', 'bodyPlain'] as $attr) {
+            $email->clear($attr);
+            $this->assertFalse($email->has($attr), "R34-F2: Email::has('$attr') must be false after clear('$attr').");
+            $this->assertNull($email->get($attr), "R34-F2: Email::get('$attr') must be null after clear('$attr').");
+        }
+        $this->assertNull($email->getBodyPlain(), 'R34-F2: Email::getBodyPlain() must return null after clear("bodyPlain").');
+        $vmap = $email->getValueMap();
+        foreach (['subject', 'fromName', 'fromAddress', 'replyToName', 'replyToAddress', 'bodyPlain'] as $attr) {
+            $this->assertObjectNotHasProperty($attr, $vmap, "R34-F2: Email::getValueMap() must omit cleared '$attr'.");
+        }
+        // Re-setting subject un-clears it cleanly.
+        $email->set('subject', 'Updated Subject');
+        $this->assertTrue($email->has('subject'));
+        $this->assertSame('Updated Subject', $email->get('subject'));
+
+        // 2. Round-34 F2 + QA M1: DataBuilder propagates Email name->subject, body->bodyPlain,
+        //    and Lead opportunityAmount -> BOTH opportunityAmountConverted AND opportunityAmountCurrency.
+        $realCurrencyJson = json_decode(
+            (string) file_get_contents('application/Espo/Resources/metadata/fields/currency.json'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+        $metaBuilder = $this->createMock(Metadata::class);
+        $metaBuilder->method('get')->willReturnCallback(
+            static function (array|string $path) use ($realCurrencyJson): mixed {
+                $p = is_string($path) ? explode('.', $path) : $path;
+                if ($p === ['fields', 'currency']) {
+                    return $realCurrencyJson;
+                }
+                if ($p === ['fields', 'currencyConverted']) {
+                    return ['actualFields' => ['']];
+                }
+                if ($p === ['fields', 'enum']) {
+                    return ['actualFields' => ['']];
+                }
+                if ($p === ['entityDefs', 'Lead', 'fields', 'opportunityAmount', 'type']) {
+                    return 'currency';
+                }
+                if ($p === ['entityDefs', 'Lead', 'fields', 'opportunityAmountConverted', 'type']) {
+                    return 'currencyConverted';
+                }
+                if ($p === ['entityDefs', 'Lead', 'fields', 'opportunityAmountCurrency', 'type']) {
+                    return 'enum';
+                }
+                if ($p === ['entityDefs', 'Email', 'fields', 'name', 'type'] || $p === ['entityDefs', 'Email', 'fields', 'subject', 'type']) {
+                    return 'varchar';
+                }
+                if ($p === ['entityDefs', 'Email', 'fields', 'body', 'type'] || $p === ['entityDefs', 'Email', 'fields', 'bodyPlain', 'type']) {
+                    return 'text';
+                }
+
+                return null;
+            }
+        );
+        $fieldUtil = new \Espo\Core\Utils\FieldUtil($metaBuilder);
+        $metaProvider = $this->createMock(\Espo\Core\Acl\Map\MetadataProvider::class);
+        $metaProvider->method('getScopeList')->willReturn([Email::ENTITY_TYPE, 'Lead']);
+        $metaProvider->method('getPermissionList')->willReturn([]);
+        $metaProvider->method('isScopeEntity')->willReturn(true);
+        $metaProvider->method('getScopeFieldList')->willReturnCallback(
+            static fn (string $s): array => $s === Email::ENTITY_TYPE
+                ? ['name', 'subject', 'body', 'bodyPlain']
+                : ['opportunityAmount', 'opportunityAmountConverted', 'opportunityAmountCurrency']
+        );
+
+        $table = $this->createMock(Table::class);
+        $table->method('getScopeData')->willReturn(ScopeData::fromRaw(true));
+        $table->method('getFieldData')->willReturnCallback(
+            static function (string $scope, string $field): FieldData {
+                if ($scope === Email::ENTITY_TYPE && $field === 'name') {
+                    return FieldData::fromRaw((object) ['read' => Table::LEVEL_YES, 'edit' => Table::LEVEL_NO]);
+                }
+                if ($scope === Email::ENTITY_TYPE && $field === 'body') {
+                    return FieldData::fromRaw((object) ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_NO]);
+                }
+                if ($scope === 'Lead' && $field === 'opportunityAmount') {
+                    return FieldData::fromRaw((object) ['read' => Table::LEVEL_NO, 'edit' => Table::LEVEL_NO]);
+                }
+
+                return FieldData::fromRaw((object) ['read' => Table::LEVEL_YES, 'edit' => Table::LEVEL_YES]);
+            }
+        );
+
+        $builtMap = (new \Espo\Core\Acl\Map\DataBuilder($metaProvider, $fieldUtil))->build($table);
+        $this->assertSame(Table::LEVEL_NO, $builtMap->fieldTable->Email->subject->edit ?? null, 'R34-F2: Email.name edit=no must propagate to subject edit=no.');
+        $this->assertSame(Table::LEVEL_NO, $builtMap->fieldTable->Email->bodyPlain->read ?? null, 'R34-F2: Email.body read=no must propagate to bodyPlain read=no.');
+        $this->assertSame(Table::LEVEL_NO, $builtMap->fieldTable->Lead->opportunityAmountConverted->read ?? null);
+        $this->assertSame(Table::LEVEL_NO, $builtMap->fieldTable->Lead->opportunityAmountCurrency->read ?? null, 'QA M1: Lead.opportunityAmount read=no must propagate to opportunityAmountCurrency read=no.');
+        $this->assertSame(Table::LEVEL_NO, $builtMap->fieldTable->Lead->opportunityAmountCurrency->edit ?? null, 'QA M1: Lead.opportunityAmount edit=no must propagate to opportunityAmountCurrency edit=no.');
+
+        // 3. QA H3: AddressDataLoader must omit Email::ADDRESS_FROM when Email.fromName is READ-forbidden.
+        $capturedFieldList = null;
+        $mockRepoFromName = $this->createMock(EmailRepository::class);
+        $mockRepoFromName->method('loadNameHash')->willReturnCallback(
+            static function (Email $e, array $fieldList) use (&$capturedFieldList): void {
+                $capturedFieldList = $fieldList;
+            }
+        );
+        $emFromName = $this->createMock(EntityManager::class);
+        $emFromName->method('getRepository')->with(Email::ENTITY_TYPE)->willReturn($mockRepoFromName);
+
+        $aclNoFromName = $this->createMock(Acl::class);
+        $aclNoFromName->method('getScopeForbiddenFieldList')->willReturn(['fromName']);
+        $aclNoFromName->method('getScopeForbiddenAttributeList')->willReturn(['fromName']);
+        $aclNoFromName->method('getScopeForbiddenLinkList')->willReturn([]);
+        $aclNoFromName->method('checkField')->willReturn(true);
+
+        $emailForFromName = new Email(Email::ENTITY_TYPE, ['attributes' => ['id' => ['type' => Entity::ID]]]);
+        $emailForFromName->set('id', 'em-fn');
+        (new AddressDataLoader($emFromName, $aclNoFromName))->process($emailForFromName, LoaderParams::create());
+        $this->assertIsArray($capturedFieldList);
+        $this->assertNotContains(Email::ADDRESS_FROM, $capturedFieldList, 'QA H3: AddressDataLoader must omit from when fromName is READ-forbidden.');
+
+        // 4. Round-34 F6 / QA M2: Case-insensitive addressNameMap handling in EmailRepository::loadNameHash()
+        //    and AddressDataLoader::filterNameHashesByAcl().
+        $aliceContact = new \Espo\ORM\BaseEntity('Contact', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'emailAddress' => ['type' => Entity::VARCHAR],
+            ],
+        ]);
+        $aliceContact->set(['id' => 'c-alice', 'name' => 'Alice CRM', 'emailAddress' => 'alice@example.com']);
+
+        $eaRepoCase = $this->createMock(EmailAddressRepository::class);
+        $eaRepoCase->method('getEntityByAddress')->willReturnCallback(
+            static fn (string $addr): ?Entity => $addr === 'alice@example.com' ? $aliceContact : null
+        );
+        $inboundRepoCase = $this->createMock(\Espo\ORM\Repository\RDBRepository::class);
+        $inboundSbCase = $this->createMock(\Espo\ORM\Repository\RDBSelectBuilder::class);
+        $inboundSbCase->method('findOne')->willReturn(null);
+        $inboundRepoCase->method('where')->willReturn($inboundSbCase);
+
+        $emCase = $this->createMock(EntityManager::class);
+        $emCase->method('getRepository')->willReturnCallback(
+            static fn (string $t) => $t === 'EmailAddress' ? $eaRepoCase : $inboundRepoCase
+        );
+        $emCase->method('getRDBRepositoryByClass')->willReturn($inboundRepoCase);
+
+        $emailRepoRef = new ReflectionClass(EmailRepository::class);
+        /** @var EmailRepository $realEmailRepo */
+        $realEmailRepo = $emailRepoRef->newInstanceWithoutConstructor();
+        $emailRepoRef->getProperty('entityManager')->setValue($realEmailRepo, $emCase);
+
+        $emailCase = new Email(Email::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'from' => ['type' => Entity::VARCHAR],
+                'addressNameMap' => ['type' => Entity::JSON_OBJECT],
+                'nameHash' => ['type' => Entity::JSON_OBJECT],
+                'typeHash' => ['type' => Entity::JSON_OBJECT],
+                'idHash' => ['type' => Entity::JSON_OBJECT],
+            ],
+        ]);
+        $emailCase->set([
+            'id' => 'em-case-1',
+            'from' => 'alice@example.com',
+            'addressNameMap' => (object) ['Alice@Example.com' => 'Alice Header'],
+        ]);
+        $realEmailRepo->loadNameHash($emailCase, [Email::ADDRESS_FROM]);
+
+        $nh1 = $emailCase->get('nameHash');
+        $this->assertSame('Alice CRM', $nh1->{'alice@example.com'} ?? null);
+        $this->assertObjectNotHasProperty(
+            'Alice@Example.com',
+            $nh1,
+            'R34-F6: EmailRepository::loadNameHash() must match addressNameMap case-insensitively and NEVER write duplicate mixed-case keys.'
+        );
+
+        // 4b: AddressDataLoader falls back to mixed-case addressNameMap under canonical lowercase address when Contact is unreadable.
+        $emCaseLoader = $this->createMock(EntityManager::class);
+        $emCaseLoader->method('getRepository')->with(Email::ENTITY_TYPE)->willReturn($realEmailRepo);
+        $emCaseLoader->method('getEntityById')->with('Contact', 'c-alice')->willReturn($aliceContact);
+
+        $aclDenyContact = $this->createMock(Acl::class);
+        $aclDenyContact->method('checkScope')->willReturnCallback(static fn (string $s): bool => $s !== 'Contact');
+        $aclDenyContact->method('checkField')->willReturn(true);
+        $aclDenyContact->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclDenyContact->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclDenyContact->method('getScopeForbiddenLinkList')->willReturn([]);
+
+        (new AddressDataLoader($emCaseLoader, $aclDenyContact))->process($emailCase, LoaderParams::create());
+        $this->assertSame(
+            'Alice Header',
+            $emailCase->get('nameHash')->{'alice@example.com'} ?? null,
+            'R34-F6: AddressDataLoader must fall back case-insensitively to addressNameMap under canonical key.'
+        );
+
+        // 5. Round-34 F6 / QA M3 + #135 R1 Blockers #1 & #2: Activities\Service::getResultFromQueryParts()
+        //    batch-hydrates addressNameMap using strictly string IDs (even for all-digit ID '12345'),
+        //    preserves case-insensitive header fallback on ACL-denied sender, and clears temporary
+        //    addressNameMap afterward so full recipient map is NOT exposed in Activities output.
+        $actRef = new ReflectionClass(\Espo\Modules\Crm\Tools\Activities\Service::class);
+        /** @var \Espo\Modules\Crm\Tools\Activities\Service $actSvc */
+        $actSvc = $actRef->newInstanceWithoutConstructor();
+
+        $emailHydratedFromDb = new Email(Email::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'addressNameMap' => ['type' => Entity::JSON_OBJECT],
+            ],
+        ]);
+        $emailHydratedFromDb->set([
+            'id' => '12345',
+            'addressNameMap' => (object) [
+                'Alice@Example.com' => 'Alice Header',
+                'bcc-secret@example.com' => 'Secret BCC Recipient',
+            ],
+        ]);
+
+        $capturedBatchWhere = null;
+        $emailRepoAct = $this->createMock(EmailRepository::class);
+        $emailSelectAct = $this->createMock(\Espo\ORM\Repository\RDBSelectBuilder::class);
+        $emailSelectAct->method('where')->willReturnCallback(
+            static function (array $where) use ($emailSelectAct, &$capturedBatchWhere): \Espo\ORM\Repository\RDBSelectBuilder {
+                $capturedBatchWhere = $where;
+
+                return $emailSelectAct;
+            }
+        );
+        $emailSelectAct->method('find')->willReturn(new \Espo\ORM\EntityCollection([$emailHydratedFromDb], Email::ENTITY_TYPE));
+        $emailRepoAct->method('select')->willReturn($emailSelectAct);
+        $emailRepoAct->method('loadFromField')->willReturnCallback(static function (Email $e): void {
+            $e->set('from', 'alice@example.com');
+        });
+        $emailRepoAct->method('loadNameHash')->willReturnCallback(static function (Email $e): void {
+            $e->set('nameHash', (object) ['alice@example.com' => 'Alice CRM']);
+            $e->set('typeHash', (object) ['alice@example.com' => 'Contact']);
+            $e->set('idHash', (object) ['alice@example.com' => 'c-alice']);
+        });
+
+        $unionStmt = $this->createMock(\PDOStatement::class);
+        $unionStmt->method('fetch')->willReturn(['count' => 1]);
+        $unionStmt->method('fetchAll')->willReturn([
+            [
+                'id' => '12345',
+                'name' => 'Hello',
+                'dateStart' => '2026-12-06 00:00:00',
+                '_scope' => Email::ENTITY_TYPE,
+                'fromEmailAddressName' => 'alice@example.com',
+                'fromString' => 'Alice Header <alice@example.com>',
+            ],
+        ]);
+        $qExecAct = $this->createMock(\Espo\ORM\Executor\QueryExecutor::class);
+        $qExecAct->method('execute')->willReturn($unionStmt);
+
+        $emAct = $this->createMock(EntityManager::class);
+        $emAct->method('getQueryBuilder')->willReturn(new \Espo\ORM\QueryBuilder());
+        $emAct->method('getQueryExecutor')->willReturn($qExecAct);
+        $emAct->method('getRepository')->with(Email::ENTITY_TYPE)->willReturn($emailRepoAct);
+        $emAct->method('getRDBRepository')->with(Email::ENTITY_TYPE)->willReturn($emailRepoAct);
+        $emAct->method('getEntityById')->with('Contact', 'c-alice')->willReturn($aliceContact);
+        $emAct->method('getNewEntity')->with(Email::ENTITY_TYPE)->willReturnCallback(static fn (): Email => new Email(Email::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'dateSent' => ['type' => Entity::DATETIME],
+                'from' => ['type' => Entity::VARCHAR],
+                'fromString' => ['type' => Entity::VARCHAR],
+                'fromEmailAddressName' => ['type' => Entity::VARCHAR],
+                'addressNameMap' => ['type' => Entity::JSON_OBJECT],
+                'nameHash' => ['type' => Entity::JSON_OBJECT],
+                'typeHash' => ['type' => Entity::JSON_OBJECT],
+                'idHash' => ['type' => Entity::JSON_OBJECT],
+            ],
+        ]));
+
+        $actRef->getProperty('entityManager')->setValue($actSvc, $emAct);
+        $actRef->getProperty('acl')->setValue($actSvc, $aclDenyContact);
+
+        $partSelect = QueryBuilder::create()->from(Email::ENTITY_TYPE)->select(['id', 'name', ['dateSent', 'dateStart']])->build();
+        $getResMethod = new ReflectionMethod(\Espo\Modules\Crm\Tools\Activities\Service::class, 'getResultFromQueryParts');
+        /** @var \Espo\Core\Record\Collection<Entity> $actResult */
+        $actResult = $getResMethod->invoke(
+            $actSvc,
+            [Email::ENTITY_TYPE => $partSelect],
+            'Account',
+            new \Espo\Modules\Crm\Tools\Activities\FetchParams(10, 0, null)
+        );
+
+        $this->assertSame(
+            ['id' => ['12345']],
+            $capturedBatchWhere,
+            '#135 R1 Blocker #1: All-digit Email ID "12345" must remain strictly string in batch WHERE IN (preventing PG 42883 & MariaDB PK scan).'
+        );
+        $firstEmail = $actResult->getCollection()[0] ?? null;
+        $this->assertInstanceOf(Email::class, $firstEmail);
+        $this->assertSame(
+            'Alice Header',
+            $firstEmail->get('nameHash')->{'alice@example.com'} ?? null,
+            'R34-F6 / QA M3: Activities\Service::getResultFromQueryParts() must batch-hydrate addressNameMap so case-insensitive header fallback works on ACL-denied senders.'
+        );
+        $this->assertFalse(
+            $firstEmail->has('addressNameMap'),
+            '#135 R1 Blocker #2: Temporary addressNameMap must be cleared after prepareEntity() to preserve 10.1.4 output shape and avoid leaking recipient headers.'
+        );
+    }
 }

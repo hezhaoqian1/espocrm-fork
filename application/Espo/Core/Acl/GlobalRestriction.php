@@ -194,14 +194,24 @@ class GlobalRestriction
                     $restrictedField = $queue[$i];
                     $dependents = DataBuilder::SCOPE_DEPENDENT_FIELD_MAP[$scope][$restrictedField] ?? [];
 
-                    $convertedField = $restrictedField . 'Converted';
+                    if ($this->fieldUtil->getFieldType($scope, $restrictedField) === FieldType::CURRENCY) {
+                        $convertedField = $restrictedField . 'Converted';
 
-                    if (
-                        isset($fieldSet[$convertedField]) &&
-                        $this->fieldUtil->getFieldType($scope, $restrictedField) === FieldType::CURRENCY &&
-                        $this->fieldUtil->getFieldType($scope, $convertedField) === FieldType::CURRENCY_CONVERTED
-                    ) {
-                        $dependents[] = $convertedField;
+                        if (
+                            isset($fieldSet[$convertedField]) &&
+                            $this->fieldUtil->getFieldType($scope, $convertedField) === FieldType::CURRENCY_CONVERTED
+                        ) {
+                            $dependents[] = $convertedField;
+                        }
+
+                        $currencySubField = $restrictedField . 'Currency';
+
+                        if (
+                            isset($fieldSet[$currencySubField]) &&
+                            $this->fieldUtil->getFieldType($scope, $currencySubField) === FieldType::ENUM
+                        ) {
+                            $dependents[] = $currencySubField;
+                        }
                     }
 
                     foreach ($dependents as $depField) {
