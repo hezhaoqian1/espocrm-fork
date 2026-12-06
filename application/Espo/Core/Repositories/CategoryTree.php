@@ -45,6 +45,9 @@ use PDO;
  */
 class CategoryTree extends Database
 {
+    /** @internal */
+    public const string OPTION_PRE_LOCKED_REPARENT = '_categoryTreePreLockedReparent';
+
     private const string ATTR_ORDER = 'order';
     private const string ATTR_PARENT_ID = 'parentId';
 
@@ -72,6 +75,21 @@ class CategoryTree extends Database
 
         $transactionManager = $this->entityManager->getTransactionManager();
         $isNestedTx = $transactionManager->isStarted();
+
+        if ($isReparent && $isNestedTx && !empty($options[self::OPTION_PRE_LOCKED_REPARENT])) {
+            if ($parentId !== null && $parentId === $entity->getId()) {
+                throw new Forbidden("Cannot move. Circle reference.");
+            }
+
+            // Caller (MoveService) has already locked category rows, verified the ancestor chain,
+            // and locked transitive *_path rows in global ascending ORDER BY id FOR UPDATE order
+            // with all provisional discovery executed outside the transaction.
+            unset($options[self::OPTION_PRE_LOCKED_REPARENT]);
+
+            parent::save($entity, $options);
+
+            return;
+        }
 
         if ($isReparent && $parentId !== null) {
             $entityId = $entity->getId();

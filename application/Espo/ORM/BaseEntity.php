@@ -1262,6 +1262,14 @@ class BaseEntity implements Entity
         }
     }
 
+    /**
+     * @return array<string, true>
+     */
+    protected function getPartialLoadClearedMap(): array
+    {
+        return $this->clearedMap;
+    }
+
     private function checkAttributeToFullyLoad(string $attribute): bool
     {
         return
@@ -1269,7 +1277,7 @@ class BaseEntity implements Entity
             $this->isPartiallyLoaded &&
             $this->hasAttribute($attribute) &&
             !$this->hasInContainer($attribute) &&
-            !($this->clearedMap[$attribute] ?? false);
+            !($this->getPartialLoadClearedMap()[$attribute] ?? false);
     }
 
     private function checkAttributeFetchedToFullyLoad(string $attribute): bool
@@ -1288,15 +1296,21 @@ class BaseEntity implements Entity
     private function loadPartiallyLoaded(): void
     {
         $previous = $this->isPartiallyLoaded;
+        $clearedSnapshot = $this->clearedMap;
+        $partialLoadClearedMap = $this->getPartialLoadClearedMap();
 
         $this->isPartiallyLoaded = false;
 
         try {
-            $this->loader->load($this, $this->clearedMap);
+            $this->loader->load($this, $partialLoadClearedMap);
         } catch (Throwable $e) {
             $this->isPartiallyLoaded = $previous;
 
             throw $e;
+        } finally {
+            if ($clearedSnapshot !== []) {
+                $this->clearedMap = array_merge($this->clearedMap, $clearedSnapshot);
+            }
         }
     }
 

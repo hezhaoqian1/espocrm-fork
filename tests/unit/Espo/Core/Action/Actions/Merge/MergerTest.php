@@ -2741,4 +2741,202 @@ class MergerTest extends TestCase
         $this->assertSame(0, $updateCalls);
         $this->assertSame(0, $deleteCalls);
     }
+
+    public function testRound36F1PreLockForUpdateCollectionsAreIteratedToExecuteSql(): void
+    {
+        $makeTrackingCollection = static function (array $items, string $entityType, bool &$wasIterated): EntityCollection {
+            return new class ($items, $entityType, $wasIterated) extends EntityCollection {
+                private bool $flagRef;
+
+                /**
+                 * @param Entity[] $data
+                 */
+                public function __construct(array $data, string $entityType, bool &$wasIterated)
+                {
+                    parent::__construct($data, $entityType);
+                    $this->flagRef = &$wasIterated;
+                }
+
+                public function rewind(): void
+                {
+                    $this->flagRef = true;
+                    parent::rewind();
+                }
+            };
+        };
+
+        // Part A: lockRecords() self-ref pre-lock FOR UPDATE collection must be iterated (SthCollection is lazy).
+        $nodeT = $this->createEntity('Node', 't1', ['code' => 'C_T'], ['code' => ['type' => AttributeType::VARCHAR]]);
+        $nodeS = $this->createEntity('Node', 's1', ['code' => 'C_S'], ['code' => ['type' => AttributeType::VARCHAR]]);
+        $selfPreLockIterated = false;
+        $foreignPreLockIterated = false;
+
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->method('isStarted')->willReturn(false);
+        $tm->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+        $nodeRepo = $this->createMock(RDBRepository::class);
+        $nodeRepo->method('where')->willReturnCallback(
+            function (array $where) use ($nodeT, $nodeS, $makeTrackingCollection, &$selfPreLockIterated): RDBSelectBuilder {
+                $isForUpdate = false;
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('select')->willReturn($sb);
+                $sb->method('order')->willReturn($sb);
+                $sb->method('forUpdate')->willReturnCallback(static function () use ($sb, &$isForUpdate): RDBSelectBuilder {
+                    $isForUpdate = true;
+
+                    return $sb;
+                });
+                $sb->method('find')->willReturnCallback(
+                    static function () use ($where, $nodeT, $nodeS, $makeTrackingCollection, &$isForUpdate, &$selfPreLockIterated): EntityCollection {
+                        if ($isForUpdate && isset($where['OR'])) {
+                            return $makeTrackingCollection([], 'Node', $selfPreLockIterated);
+                        }
+                        if (!$isForUpdate) {
+                            return new EntityCollection([$nodeS], 'Node');
+                        }
+                        if (isset($where['parentCode'])) {
+                            return new EntityCollection([], 'Node');
+                        }
+
+                        return new EntityCollection([$nodeS, $nodeT], 'Node');
+                    }
+                );
+
+                return $sb;
+            }
+        );
+
+        $oppRepo = $this->createMock(RDBRepository::class);
+        $oppRepo->method('where')->willReturnCallback(
+            function () use ($makeTrackingCollection, &$foreignPreLockIterated): RDBSelectBuilder {
+                $isForUpdate = false;
+                $selected = null;
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('select')->willReturnCallback(static function (array $cols) use ($sb, &$selected): RDBSelectBuilder {
+                    $selected = $cols;
+
+                    return $sb;
+                });
+                $sb->method('order')->willReturn($sb);
+                $sb->method('forUpdate')->willReturnCallback(static function () use ($sb, &$isForUpdate): RDBSelectBuilder {
+                    $isForUpdate = true;
+
+                    return $sb;
+                });
+                $sb->method('find')->willReturnCallback(
+                    static function () use ($makeTrackingCollection, &$isForUpdate, &$selected, &$foreignPreLockIterated): EntityCollection {
+                        if ($isForUpdate && $selected === [\Espo\ORM\Name\Attribute::ID]) {
+                            return $makeTrackingCollection([], 'Opportunity', $foreignPreLockIterated);
+                        }
+
+                        return new EntityCollection([], 'Opportunity');
+                    }
+                );
+
+                return $sb;
+            }
+        );
+
+        $relSelf = $this->createMock(RelationDefs::class);
+        $relSelf->method('getName')->willReturn('children');
+        $relSelf->method('getType')->willReturn(RelationType::HAS_MANY);
+        $relSelf->method('hasForeignEntityType')->willReturn(true);
+        $relSelf->method('tryGetForeignEntityType')->willReturn('Node');
+        $relSelf->method('getForeignEntityType')->willReturn('Node');
+        $relSelf->method('hasForeignRelationName')->willReturn(false);
+        $relSelf->method('tryGetForeignRelationName')->willReturn(null);
+        $relSelf->method('hasForeignKey')->willReturn(true);
+        $relSelf->method('getForeignKey')->willReturn('parentCode');
+        $relSelf->method('hasKey')->willReturn(true);
+        $relSelf->method('getKey')->willReturn('code');
+        $relSelf->method('getParam')->willReturn(null);
+
+        $relForeign = $this->createMock(RelationDefs::class);
+        $relForeign->method('getName')->willReturn('opportunities');
+        $relForeign->method('getType')->willReturn(RelationType::HAS_MANY);
+        $relForeign->method('hasForeignEntityType')->willReturn(true);
+        $relForeign->method('tryGetForeignEntityType')->willReturn('Opportunity');
+        $relForeign->method('getForeignEntityType')->willReturn('Opportunity');
+        $relForeign->method('hasForeignRelationName')->willReturn(false);
+        $relForeign->method('tryGetForeignRelationName')->willReturn(null);
+        $relForeign->method('hasForeignKey')->willReturn(true);
+        $relForeign->method('getForeignKey')->willReturn('nodeId');
+        $relForeign->method('hasKey')->willReturn(true);
+        $relForeign->method('getKey')->willReturn(\Espo\ORM\Name\Attribute::ID);
+        $relForeign->method('getParam')->willReturn(null);
+
+        $nodeDefs = $this->createMock(EntityDefs::class);
+        $nodeDefs->method('getRelationList')->willReturn([$relSelf, $relForeign]);
+        $nodeDefs->method('tryGetRelation')->willReturnCallback(
+            static fn (string $n): ?RelationDefs => match ($n) {
+                'children' => $relSelf,
+                'opportunities' => $relForeign,
+                default => null,
+            }
+        );
+        $nodeDefs->method('getFieldList')->willReturn([]);
+        $nodeDefs->method('hasField')->willReturn(false);
+        $nodeDefs->method('tryGetField')->willReturn(null);
+        $nodeDefs->method('getAttributeNameList')->willReturn(['id', 'code']);
+        $nodeDefs->method('tryGetAttribute')->willReturn(null);
+
+        $oppDefs = $this->createMock(EntityDefs::class);
+        $oppDefs->method('getAttributeNameList')->willReturn(['id', 'nodeId']);
+        $oppDefs->method('tryGetAttribute')->willReturn(null);
+
+        $defs = $this->createMock(Defs::class);
+        $defs->method('getEntity')->willReturnCallback(static fn (string $t): EntityDefs => $t === 'Opportunity' ? $oppDefs : $nodeDefs);
+        $defs->method('tryGetEntity')->willReturnCallback(static fn (string $t): EntityDefs => $t === 'Opportunity' ? $oppDefs : $nodeDefs);
+
+        $noteRepo = $this->createMock(RDBRepository::class);
+        $noteSb = $this->createMock(RDBSelectBuilder::class);
+        $noteSb->method('where')->willReturn($noteSb);
+        $noteSb->method('find')->willReturn(new EntityCollection([], Note::ENTITY_TYPE));
+        $noteRepo->method('where')->willReturn($noteSb);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturnCallback(static fn (string $t): RDBRepository => match ($t) {
+            Note::ENTITY_TYPE => $noteRepo,
+            'Opportunity' => $oppRepo,
+            default => $nodeRepo,
+        });
+        $em->method('getRDBRepository')->willReturnCallback(static fn (string $t): RDBRepository => match ($t) {
+            Note::ENTITY_TYPE => $noteRepo,
+            'Opportunity' => $oppRepo,
+            default => $nodeRepo,
+        });
+        $em->method('getQueryBuilder')->willReturn(new QueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($this->createMock(QueryExecutor::class));
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('check')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkLink')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
+
+        $svc = $this->createMock(RecordService::class);
+        $svc->method('checkAssignment')->willReturn(true);
+        $sc = $this->createMock(ServiceContainer::class);
+        $sc->method('get')->willReturn($svc);
+
+        $meta = $this->createMock(Metadata::class);
+        $meta->method('get')->willReturn(null);
+
+        $merger = new Merger($acl, $meta, $em, $sc);
+        $merger->process(new Params('Node', 't1'), ['s1'], (object) []);
+
+        $this->assertTrue(
+            $selfPreLockIterated,
+            'R36-F1: Merger::lockRecords() must iterate the lazy SthCollection returned by forUpdate()->find() so SQL actually executes.'
+        );
+        $this->assertTrue(
+            $foreignPreLockIterated,
+            'R36-F1: Merger::preLockHasManyForeignRows() must iterate the lazy SthCollection returned by forUpdate()->find() so SQL actually executes.'
+        );
+    }
 }

@@ -37,6 +37,7 @@ use Espo\Core\Exceptions\Conflict;
 use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Exceptions\NotFound;
+use Espo\Core\Repositories\CategoryTree as CategoryTreeRepository;
 use Espo\Core\Templates\Entities\CategoryTree;
 use Espo\Core\Utils\Metadata;
 use Espo\ORM\Entity;
@@ -45,6 +46,7 @@ use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\Option\SaveOption;
 use Espo\Tools\CategoryTree\Move\LoopReferenceChecker;
 use Espo\Tools\CategoryTree\Move\MoveParams;
+use PDO;
 
 class MoveService
 {
@@ -52,6 +54,8 @@ class MoveService
     private const ATTR_ORDER = 'order';
     private const ATTR_NAME = 'name';
     private const FIELD_PARENT = 'parent';
+    private const string PATH_ATTR_ASCENDOR_ID = 'ascendorId';
+    private const string PATH_ATTR_DESCENDOR_ID = 'descendorId';
     private const int MAX_REPARENT_RETRIES = 5;
     private const int MAX_ANCESTOR_DEPTH = 1000;
 
@@ -130,8 +134,11 @@ class MoveService
         $overrideParentId = null;
         /** @var string[] $extraAncestorIds */
         $extraAncestorIds = [];
+        /** @var string[] $extraDescendantIds */
+        $extraDescendantIds = [];
 
         $entityId = $entity->getId();
+        $hasPathEntity = $this->hasPathEntity($entityType);
 
         for ($attempt = 0; $attempt < self::MAX_REPARENT_RETRIES; $attempt++) {
             $needsRetry = false;
@@ -140,8 +147,9 @@ class MoveService
             /** @var string[] $provisionalAncestors */
             $provisionalAncestors = [];
 
-            // Run provisional non-locking preview & ancestor traversal OUTSIDE TransactionManager::run()
-            // so InnoDB REPEATABLE READ never pins a stale snapshot T0 before FOR UPDATE locks are acquired.
+            // Run provisional non-locking preview, ancestor & descendant traversals OUTSIDE
+            // TransactionManager::run() so InnoDB REPEATABLE READ never pins a stale snapshot T0
+            // before FOR UPDATE locks are acquired.
             if ($params->type === MoveParams::TYPE_INTO) {
                 if ($referenceId !== null && $referenceId !== $entityId) {
                     $provisionalAncestors = $this->collectProvisionalAncestorIds($entityType, $referenceId);
@@ -166,6 +174,15 @@ class MoveService
                 $provisionalAncestors = $this->collectProvisionalAncestorIds($entityType, $provisionalParentId);
             }
 
+            /** @var string[] $provisionalDescendants */
+            $provisionalDescendants = (
+                $hasPathEntity &&
+                $referenceId !== $entityId &&
+                !in_array($entityId, $provisionalAncestors, true)
+            )
+                ? $this->collectProvisionalDescendantIds($entityType, $entityId)
+                : [];
+
             $transactionManager->run(
                 function () use (
                     $entity,
@@ -173,12 +190,15 @@ class MoveService
                     $params,
                     $referenceId,
                     $hasOrder,
+                    $hasPathEntity,
                     $isNestedTx,
                     $provisionalParentId,
                     $provisionalAncestors,
+                    $provisionalDescendants,
                     &$hasOverrideParentId,
                     &$overrideParentId,
                     &$extraAncestorIds,
+                    &$extraDescendantIds,
                     &$pendingMissingAncestorId,
                     &$needsRetry,
                 ): void {
@@ -191,12 +211,15 @@ class MoveService
                         $params,
                         $referenceId,
                         $hasOrder,
+                        $hasPathEntity,
                         $isNestedTx,
                         $provisionalParentId,
                         $provisionalAncestors,
+                        $provisionalDescendants,
                         $hasOverrideParentId,
                         $overrideParentId,
                         $extraAncestorIds,
+                        $extraDescendantIds,
                         $pendingMissingAncestorId,
                     );
                 }
@@ -219,11 +242,13 @@ class MoveService
     }
 
     /**
-     * Returns true if reference parent or an ancestor changed concurrently before lock acquisition
-     * and caller should retry with updated provisional parent/ancestor IDs.
+     * Returns true if reference parent, an ancestor, or a subtree descendant changed concurrently
+     * before lock acquisition and caller should retry with updated provisional IDs.
      *
      * @param string[] $provisionalAncestors
+     * @param string[] $provisionalDescendants
      * @param string[] $extraAncestorIds
+     * @param string[] $extraDescendantIds
      * @throws Conflict
      * @throws NotFound
      * @throws Forbidden
@@ -235,12 +260,15 @@ class MoveService
         MoveParams $params,
         ?string $referenceId,
         bool $hasOrder,
+        bool $hasPathEntity,
         bool $isNestedTx,
         ?string $provisionalParentId,
         array $provisionalAncestors,
+        array $provisionalDescendants,
         bool &$hasOverrideParentId,
         ?string &$overrideParentId,
         array &$extraAncestorIds,
+        array &$extraDescendantIds,
         ?string &$pendingMissingAncestorId,
     ): bool {
         $entityId = $entity->getId();
@@ -354,7 +382,41 @@ class MoveService
                 }
             }
 
-            $this->processInto($reference, $lockedEntity, $entity, $entityType, $hasOrder);
+            $currentParentId = $this->normalizeParentId($lockedEntity->get(self::ATTR_PARENT_ID));
+            $targetParentId = $reference?->getId();
+            $preLockedReparent = false;
+
+            if ($targetParentId !== $currentParentId) {
+                $this->assertParentFieldEditAllowed($entityType);
+
+                if ($hasPathEntity) {
+                    $pathLockIds = array_values(array_unique(array_merge(
+                        [$entityId],
+                        $targetParentId !== null ? [$targetParentId] : [],
+                        $provisionalDescendants,
+                        $extraDescendantIds,
+                    )));
+
+                    $missingDescendants = $this->lockPathEntries($entityType, $pathLockIds, $entityId);
+
+                    if ($missingDescendants !== []) {
+                        if ($isNestedTx) {
+                            throw new Conflict("Concurrent category reparent conflict.");
+                        }
+
+                        $extraDescendantIds = array_values(array_unique(array_merge(
+                            $extraDescendantIds,
+                            $missingDescendants,
+                        )));
+
+                        return true;
+                    }
+
+                    $preLockedReparent = true;
+                }
+            }
+
+            $this->processInto($reference, $lockedEntity, $entity, $entityType, $hasOrder, $preLockedReparent);
 
             return false;
         }
@@ -460,7 +522,7 @@ class MoveService
             }
 
             // Reference was moved to a different parent before we acquired locks; carry forward
-            // the live FOR UPDATE parentId so nested REPEATABLE READ transactions never spin on stale reads.
+            // the live FOR UPDATE parentId so top-level retries lock the updated target parent.
             $hasOverrideParentId = true;
             $overrideParentId = $targetParentId;
             $extraAncestorIds = [];
@@ -469,6 +531,7 @@ class MoveService
         }
 
         $currentParentId = $this->normalizeParentId($lockedEntity->get(self::ATTR_PARENT_ID));
+        $preLockedReparent = false;
 
         if ($targetParentId !== $currentParentId) {
             $this->assertParentFieldEditAllowed($entityType);
@@ -503,6 +566,34 @@ class MoveService
                     return true;
                 }
             }
+
+            if ($hasPathEntity) {
+                $pathLockIds = array_values(array_unique(array_merge(
+                    [$entityId],
+                    $targetParentId !== null ? [$targetParentId] : [],
+                    $provisionalDescendants,
+                    $extraDescendantIds,
+                )));
+
+                $missingDescendants = $this->lockPathEntries($entityType, $pathLockIds, $entityId);
+
+                if ($missingDescendants !== []) {
+                    if ($isNestedTx) {
+                        throw new Conflict("Concurrent category reparent conflict.");
+                    }
+
+                    $hasOverrideParentId = true;
+                    $overrideParentId = $targetParentId;
+                    $extraDescendantIds = array_values(array_unique(array_merge(
+                        $extraDescendantIds,
+                        $missingDescendants,
+                    )));
+
+                    return true;
+                }
+
+                $preLockedReparent = true;
+            }
         }
 
         $this->processReorder(
@@ -512,6 +603,7 @@ class MoveService
             $siblings,
             $targetParentId,
             $params->type === MoveParams::TYPE_BEFORE,
+            $preLockedReparent,
         );
 
         return false;
@@ -526,6 +618,7 @@ class MoveService
         CategoryTree $originalEntity,
         string $entityType,
         bool $hasOrder,
+        bool $preLockedReparent = false,
     ): void {
         $currentParentId = $this->normalizeParentId($lockedEntity->get(self::ATTR_PARENT_ID));
         $targetParentId = $reference?->getId();
@@ -543,7 +636,10 @@ class MoveService
         }
 
         $lockedEntity->setMultiple($attributes);
-        $this->entityManager->saveEntity($lockedEntity);
+        $saveOptions = $preLockedReparent
+            ? [CategoryTreeRepository::OPTION_PRE_LOCKED_REPARENT => true]
+            : [];
+        $this->entityManager->saveEntity($lockedEntity, $saveOptions);
 
         $originalEntity->set(self::ATTR_PARENT_ID, $lockedEntity->get(self::ATTR_PARENT_ID));
 
@@ -564,6 +660,7 @@ class MoveService
         array $siblings,
         ?string $targetParentId,
         bool $insertBefore,
+        bool $preLockedReparent = false,
     ): void {
         $lockedEntityId = $lockedEntity->getId();
         $referenceId = $reference->getId();
@@ -645,7 +742,10 @@ class MoveService
         $lockedEntity->set(self::ATTR_PARENT_ID, $targetParentId);
         $lockedEntity->set(self::ATTR_ORDER, $entityNewOrder);
 
-        $this->entityManager->saveEntity($lockedEntity);
+        $saveOptions = $preLockedReparent
+            ? [CategoryTreeRepository::OPTION_PRE_LOCKED_REPARENT => true]
+            : [];
+        $this->entityManager->saveEntity($lockedEntity, $saveOptions);
 
         usort($siblingUpdates, static fn (array $a, array $b): int => strcmp($a[0]->getId(), $b[0]->getId()));
 
@@ -719,6 +819,118 @@ class MoveService
         }
 
         return $ids;
+    }
+
+    private function hasPathEntity(string $entityType): bool
+    {
+        return $this->entityManager->getDefs()->hasEntity($entityType . 'Path');
+    }
+
+    /**
+     * Collect provisional descendant IDs from *_path OUTSIDE TransactionManager::run()
+     * so InnoDB REPEATABLE READ never pins a stale snapshot T0 before FOR UPDATE locks.
+     *
+     * @return string[]
+     */
+    private function collectProvisionalDescendantIds(string $entityType, string $entityId): array
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from($entityType . 'Path')
+            ->select([self::PATH_ATTR_DESCENDOR_ID])
+            ->where([self::PATH_ATTR_ASCENDOR_ID => $entityId])
+            ->build();
+
+        $rows = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($query)
+            ->fetchAll(PDO::FETCH_ASSOC);
+
+        $ids = [];
+        $seen = [];
+
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            $descId = $row[self::PATH_ATTR_DESCENDOR_ID] ?? null;
+
+            if (is_string($descId) && $descId !== '' && !isset($seen["\0" . $descId])) {
+                $seen["\0" . $descId] = true;
+                $ids[] = $descId;
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Acquire ascending ORDER BY id FOR UPDATE locks on all *_path rows touching $idList.
+     * Returns any newly discovered descendant IDs of $subtreeRootId not yet covered by $idList.
+     *
+     * @param string[] $idList
+     * @return string[]
+     */
+    private function lockPathEntries(string $entityType, array $idList, string $subtreeRootId): array
+    {
+        $idList = array_values(array_unique($idList));
+
+        if ($idList === []) {
+            return [];
+        }
+
+        sort($idList, SORT_STRING);
+
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from($entityType . 'Path')
+            ->select([Attribute::ID, self::PATH_ATTR_ASCENDOR_ID, self::PATH_ATTR_DESCENDOR_ID])
+            ->where([
+                'OR' => [
+                    self::PATH_ATTR_ASCENDOR_ID => $idList,
+                    self::PATH_ATTR_DESCENDOR_ID => $idList,
+                ],
+            ])
+            ->order(Attribute::ID)
+            ->forUpdate()
+            ->build();
+
+        $rows = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($query)
+            ->fetchAll(PDO::FETCH_ASSOC);
+
+        $coveredSet = [];
+
+        foreach ($idList as $id) {
+            $coveredSet["\0" . $id] = true;
+        }
+
+        $missingDescendants = [];
+
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            if (($row[self::PATH_ATTR_ASCENDOR_ID] ?? null) !== $subtreeRootId) {
+                continue;
+            }
+
+            $descId = $row[self::PATH_ATTR_DESCENDOR_ID] ?? null;
+
+            if (is_string($descId) && $descId !== '' && !isset($coveredSet["\0" . $descId])) {
+                $coveredSet["\0" . $descId] = true;
+                $missingDescendants[] = $descId;
+            }
+        }
+
+        sort($missingDescendants, SORT_STRING);
+
+        return $missingDescendants;
     }
 
     /**

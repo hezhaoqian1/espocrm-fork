@@ -195,6 +195,47 @@ class Email extends Entity
         $this->set(Field::NAME, $value);
     }
 
+    protected function setInContainer(string $attribute, mixed $value): void
+    {
+        parent::setInContainer($attribute, $value);
+        $this->unsetDependentClearedAttributes($attribute);
+    }
+
+    protected function setInContainerNotWritten(string $attribute, mixed $value): void
+    {
+        parent::setInContainerNotWritten($attribute, $value);
+        $this->unsetDependentClearedAttributes($attribute);
+    }
+
+    protected function getPartialLoadClearedMap(): array
+    {
+        $map = parent::getPartialLoadClearedMap();
+
+        if (
+            $this->isAttributeWritten('body') &&
+            !$this->hasInContainer(self::ATTR_BODY_PLAIN)
+        ) {
+            $map[self::ATTR_BODY_PLAIN] = true;
+        }
+
+        return $map;
+    }
+
+    private function unsetDependentClearedAttributes(string $attribute): void
+    {
+        if ($attribute === Field::NAME) {
+            $this->unsetAttributeCleared('subject');
+        } elseif ($attribute === 'fromString') {
+            $this->unsetAttributeCleared('fromName');
+            $this->unsetAttributeCleared('fromAddress');
+        } elseif ($attribute === 'replyToString') {
+            $this->unsetAttributeCleared('replyToName');
+            $this->unsetAttributeCleared('replyToAddress');
+        } elseif ($attribute === 'body') {
+            $this->unsetAttributeCleared(self::ATTR_BODY_PLAIN);
+        }
+    }
+
     private function getReplyToNameInternal(): ?string
     {
         if (!$this->has('replyToString')) {
@@ -266,6 +307,15 @@ class Email extends Entity
     {
         if ($this->isAttributeCleared(self::ATTR_BODY_PLAIN)) {
             return null;
+        }
+
+        if (
+            !$this->isNew() &&
+            $this->isPartiallyLoaded() &&
+            !$this->hasInContainer(self::ATTR_BODY_PLAIN) &&
+            !($this->getPartialLoadClearedMap()[self::ATTR_BODY_PLAIN] ?? false)
+        ) {
+            $this->ensureFullyLoaded();
         }
 
         if ($this->getFromContainer(self::ATTR_BODY_PLAIN)) {

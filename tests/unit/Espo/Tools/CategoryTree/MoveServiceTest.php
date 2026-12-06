@@ -1679,4 +1679,257 @@ class MoveServiceTest extends TestCase
             'Round-34 F1: MoveService::move() must execute reference preview & provisional ancestor reads outside TransactionManager::run().'
         );
     }
+
+    public function testRound36F2MoveServiceReparentEliminatesNestedTxSnapshotPinningAndRetriesDescendantGrowth(): void
+    {
+        // End-to-end MoveService::move(TYPE_INTO) -> CategoryTree::save() simulation where:
+        //  - E currently has descendant D1 (in *_path).
+        //  - Concurrently before TX1 locks *_path on attempt 0, TX2 inserts D_new under D1.
+        //  - Verifies:
+        //    1) ZERO non-locking SELECTs execute inside TransactionManager::run() across BOTH MoveService and CategoryTree::save().
+        //    2) Top-level MoveService::move() retries once (txCount === 2) with D_new added to *_path FOR UPDATE and SUCCEEDS (no spurious 409 Conflict).
+        //    3) Nested-tx MoveService::move() fails fast with 409 Conflict on missing descendant without retrying.
+        $inTx = false;
+        $txCount = 0;
+        $events = [];
+        $pathForUpdateCalls = 0;
+
+        $tmTop = $this->createMock(TransactionManager::class);
+        $tmTop->method('isStarted')->willReturnCallback(static function () use (&$inTx): bool {
+            return $inTx;
+        });
+        $tmTop->method('run')->willReturnCallback(static function (Closure $fn) use (&$inTx, &$txCount, &$events): mixed {
+            $wasStarted = $inTx;
+            if (!$wasStarted) {
+                $txCount++;
+                $events[] = 'tx:start#' . $txCount;
+            }
+            $inTx = true;
+            try {
+                return $fn();
+            } finally {
+                $inTx = $wasStarted;
+                if (!$wasStarted) {
+                    $events[] = 'tx:end#' . $txCount;
+                }
+            }
+        });
+
+        $nodeP1 = $this->createCategory('DocumentFolder', 'p1', ['parentId' => null, 'order' => 1]);
+        $nodeP2 = $this->createCategory('DocumentFolder', 'p2', ['parentId' => null, 'order' => 2]);
+        $nodeE = $this->createCategory('DocumentFolder', 'e', ['parentId' => 'p1', 'order' => 1]);
+        $nodeE->updateFetchedValues();
+
+        $metaNull = $this->createMock(\Espo\Core\Utils\Metadata::class);
+        $metaNull->method('get')->willReturn(null);
+
+        $defs = $this->createMock(\Espo\ORM\Defs\Defs::class);
+        $defs->method('hasEntity')->willReturnCallback(static fn (string $t): bool => $t === 'DocumentFolderPath');
+
+        $exec = $this->createMock(\Espo\ORM\Executor\QueryExecutor::class);
+        $exec->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$inTx, &$events, &$pathForUpdateCalls): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $raw = $q->getRaw();
+                    $forUpdate = !empty($raw['forUpdate']);
+                    $from = $raw['from'] ?? null;
+                    $events[] = ['op' => 'select', 'from' => $from, 'forUpdate' => $forUpdate, 'inTx' => $inTx];
+
+                    if ($from === 'DocumentFolder') {
+                        $stmt->method('fetchAll')->willReturn([
+                            ['id' => 'e', 'parentId' => 'p1'],
+                            ['id' => 'p2', 'parentId' => null],
+                        ]);
+
+                        return $stmt;
+                    }
+
+                    if ($from === 'DocumentFolderPath') {
+                        if (!$forUpdate) {
+                            // Provisional descendant read returns only D1 (D_new not yet committed before TX1)
+                            $stmt->method('fetchAll')->willReturn([
+                                ['descendorId' => 'e'],
+                                ['descendorId' => 'd1'],
+                            ]);
+
+                            return $stmt;
+                        }
+
+                        $pathForUpdateCalls++;
+                        // Live FOR UPDATE current read discovers newly committed descendant d-new!
+                        $stmt->method('fetchAll')->willReturn([
+                            ['id' => 1, 'ascendorId' => 'e', 'descendorId' => 'e'],
+                            ['id' => 2, 'ascendorId' => 'e', 'descendorId' => 'd1'],
+                            ['id' => 3, 'ascendorId' => 'e', 'descendorId' => 'd-new'],
+                        ]);
+
+                        return $stmt;
+                    }
+                }
+                $stmt->method('fetchAll')->willReturn([]);
+
+                return $stmt;
+            }
+        );
+
+        $catRepo = null;
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tmTop);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getQueryBuilder')->willReturn(new \Espo\ORM\QueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($exec);
+        $em->method('getMapper')->willReturn($this->createMock(\Espo\ORM\Mapper\RDBMapper::class));
+        $em->method('getEntityById')->willReturnCallback(
+            static function (string $t, string $id) use ($nodeP1, $nodeP2, $nodeE, &$inTx, &$events): ?CategoryTree {
+                $events[] = ['op' => 'getEntityById', 'id' => $id, 'inTx' => $inTx];
+
+                return match ($id) {
+                    'p1' => $nodeP1,
+                    'p2' => $nodeP2,
+                    'e' => $nodeE,
+                    default => null,
+                };
+            }
+        );
+
+        $lockedEBuilder = function () use ($nodeE): CategoryTree {
+            $clone = $this->createCategory('DocumentFolder', 'e', ['parentId' => 'p1', 'order' => 1]);
+            $clone->updateFetchedValues();
+
+            return $clone;
+        };
+
+        $catRepo = $this->getMockBuilder(\Espo\Core\Repositories\CategoryTree::class)
+            ->setConstructorArgs([
+                'DocumentFolder',
+                $em,
+                $this->createMock(\Espo\Core\ORM\EntityFactory::class),
+                $metaNull,
+                $this->createMock(\Espo\Core\HookManager::class),
+                $this->createMock(\Espo\Core\ApplicationState::class),
+                $this->createMock(\Espo\Core\Utils\Id\RecordIdGenerator::class),
+                $this->createMock(\Espo\Core\Utils\SystemUser::class),
+                null,
+            ])
+            ->onlyMethods(['where'])
+            ->getMock();
+
+        $catRepo->method('where')->willReturnCallback(
+            function () use ($nodeP2, $lockedEBuilder, &$inTx, &$events): RDBSelectBuilder {
+                $forUpdate = false;
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('order')->willReturn($sb);
+                $sb->method('forUpdate')->willReturnCallback(static function () use ($sb, &$forUpdate): RDBSelectBuilder {
+                    $forUpdate = true;
+
+                    return $sb;
+                });
+                $sb->method('find')->willReturnCallback(static function () use ($nodeP2, $lockedEBuilder, &$inTx, &$forUpdate, &$events): EntityCollection {
+                    $events[] = ['op' => 'repo-find', 'forUpdate' => $forUpdate, 'inTx' => $inTx];
+
+                    return new EntityCollection([$lockedEBuilder(), $nodeP2], 'DocumentFolder');
+                });
+                $sb->method('findOne')->willReturn(null);
+
+                return $sb;
+            }
+        );
+
+        $em->method('getRDBRepository')->willReturnCallback(function (string $t) use ($catRepo): RDBRepository {
+            if ($t === 'DocumentFolder') {
+                return $catRepo;
+            }
+            $r = $this->createMock(RDBRepository::class);
+            $sb = $this->createMock(RDBSelectBuilder::class);
+            $sb->method('sth')->willReturn($sb);
+            $sb->method('select')->willReturn($sb);
+            $sb->method('where')->willReturn($sb);
+            $sb->method('order')->willReturn($sb);
+            $sb->method('forUpdate')->willReturn($sb);
+            $sb->method('find')->willReturn(new EntityCollection([], $t));
+            $r->method('sth')->willReturn($sb);
+            $r->method('where')->willReturn($sb);
+
+            return $r;
+        });
+        $em->method('saveEntity')->willReturnCallback(
+            static function (Entity $e, array $options = []) use (&$catRepo): void {
+                $catRepo->save($e, $options);
+            }
+        );
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntityEdit')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
+        $acl->method('checkAdmin')->willReturn(false);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeRestrictedFieldList')->willReturn([]);
+        $acl->method('getScopeRestrictedAttributeList')->willReturn([]);
+        $acl->method('getMapData')->willReturn((object) ['fieldTable' => (object) []]);
+
+        $moveSvc = new MoveService($em, $acl, new LoopReferenceChecker($em));
+        $threwTopLevelConflict = false;
+        try {
+            $moveSvc->move($nodeE, new MoveParams(type: MoveParams::TYPE_INTO, referenceId: 'p2'));
+        } catch (\Espo\Core\Exceptions\Conflict) {
+            $threwTopLevelConflict = true;
+        }
+
+        $this->assertFalse($threwTopLevelConflict, 'R36-F2: Top-level MoveService reparent must retry instead of throwing spurious 409 Conflict from CategoryTree::save() nested-tx check.');
+        $this->assertSame('p2', $nodeE->get('parentId'), 'R36-F2: Top-level MoveService reparent must succeed after retrying on concurrent descendant growth.');
+        $this->assertSame(2, $txCount, 'R36-F2: Top-level MoveService reparent must retry once (2 top-level tx attempts) when D_new appears.');
+        $this->assertSame(2, $pathForUpdateCalls, 'R36-F2: *_path FOR UPDATE must run once per attempt (no duplicate lock inside CategoryTree::save()).');
+
+        $nonLockingInTx = array_values(array_filter(
+            $events,
+            static fn (mixed $e): bool => is_array($e) && $e['inTx'] === true && (
+                $e['op'] === 'getEntityById' ||
+                ($e['op'] === 'select' && $e['forUpdate'] === false) ||
+                ($e['op'] === 'repo-find' && $e['forUpdate'] === false)
+            )
+        ));
+        $this->assertSame(
+            [],
+            $nonLockingInTx,
+            'R36-F2: ZERO non-locking reads may execute inside MoveService::move() -> CategoryTree::save() transaction.'
+        );
+
+        // Nested-tx MoveService::move(): discovering missing descendant D_new must fail fast with 409 Conflict.
+        $nestedInTx = true;
+        $nestedTxRuns = 0;
+        $tmNested = $this->createMock(TransactionManager::class);
+        $tmNested->method('isStarted')->willReturnCallback(static function () use (&$nestedInTx): bool {
+            return $nestedInTx;
+        });
+        $tmNested->method('run')->willReturnCallback(static function (Closure $fn) use (&$nestedTxRuns): mixed {
+            $nestedTxRuns++;
+
+            return $fn();
+        });
+        $emNested = $this->createMock(EntityManager::class);
+        $emNested->method('getTransactionManager')->willReturn($tmNested);
+        $emNested->method('getDefs')->willReturn($defs);
+        $emNested->method('getQueryBuilder')->willReturn(new \Espo\ORM\QueryBuilder());
+        $emNested->method('getQueryExecutor')->willReturn($exec);
+        $emNested->method('getEntityById')->willReturnCallback(static fn (string $t, string $id): ?CategoryTree => match ($id) {
+            'p1' => $nodeP1,
+            'p2' => $nodeP2,
+            'e' => $nodeE,
+            default => null,
+        });
+        $emNested->method('getRDBRepository')->with('DocumentFolder')->willReturn($catRepo);
+
+        $moveSvcNested = new MoveService($emNested, $acl, new LoopReferenceChecker($emNested));
+        $nodeENested = $this->createCategory('DocumentFolder', 'e', ['parentId' => 'p1', 'order' => 1]);
+        $threwNestedConflict = false;
+        try {
+            $moveSvcNested->move($nodeENested, new MoveParams(type: MoveParams::TYPE_INTO, referenceId: 'p2'));
+        } catch (\Espo\Core\Exceptions\Conflict) {
+            $threwNestedConflict = true;
+        }
+        $this->assertTrue($threwNestedConflict, 'R36-F2: Nested-tx MoveService reparent must fail fast with 409 Conflict when missing descendant appears.');
+        $this->assertSame(1, $nestedTxRuns, 'R36-F2: Nested-tx MoveService must not retry after holding outer locks.');
+    }
 }

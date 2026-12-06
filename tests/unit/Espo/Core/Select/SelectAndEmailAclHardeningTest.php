@@ -2275,4 +2275,155 @@ class SelectAndEmailAclHardeningTest extends TestCase
             '#135 R1 Blocker #2: Temporary addressNameMap must be cleared after prepareEntity() to preserve 10.1.4 output shape and avoid leaking recipient headers.'
         );
     }
+
+    public function testRound36F3EmailBackingAttributeWriteUnsetsClearedComputedAttributes(): void
+    {
+        $email = new Email(Email::ENTITY_TYPE, [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'subject' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'fromString' => ['type' => Entity::VARCHAR],
+                'fromName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'fromAddress' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'replyToString' => ['type' => Entity::VARCHAR],
+                'replyToName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'replyToAddress' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'body' => ['type' => Entity::TEXT],
+                'bodyPlain' => ['type' => Entity::TEXT],
+                'isHtml' => ['type' => Entity::BOOL],
+            ],
+        ]);
+        $email->set([
+            'id' => 'em-r36',
+            'name' => 'Initial Subject',
+            'fromString' => 'Old Sender <old@example.com>',
+            'replyToString' => 'Old Reply <old-reply@example.com>',
+            'body' => '<p>Initial body</p>',
+            'isHtml' => true,
+        ]);
+
+        // Simulate Services\Email::$getEntityBeforeUpdate -> prepareEntityForOutput() clearing read:no fields.
+        $email->clear('name');
+        $email->clear('subject');
+        $email->clear('fromString');
+        $email->clear('fromName');
+        $email->clear('fromAddress');
+        $email->clear('replyToString');
+        $email->clear('replyToName');
+        $email->clear('replyToAddress');
+        $email->clear('body');
+        $email->clear('bodyPlain');
+
+        // Subsequent PUT /Email/{id} writes backing attributes via setMultiple().
+        $email->setMultiple((object) [
+            'name' => 'Updated Subject',
+            'fromString' => 'Alice <alice@example.com>',
+            'replyToString' => 'Bob <bob@example.com>',
+            'body' => '<p>Fresh body</p>',
+        ]);
+
+        $this->assertTrue($email->has('subject'), 'R36-F3: Writing Email.name must unset cleared state on subject.');
+        $this->assertSame('Updated Subject', $email->get('subject'));
+        $this->assertTrue($email->has('fromName'), 'R36-F3: Writing Email.fromString must unset cleared state on fromName.');
+        $this->assertSame('Alice', $email->get('fromName'));
+        $this->assertTrue($email->has('fromAddress'), 'R36-F3: Writing Email.fromString must unset cleared state on fromAddress.');
+        $this->assertSame('alice@example.com', $email->get('fromAddress'));
+        $this->assertTrue($email->has('replyToName'), 'R36-F3: Writing Email.replyToString must unset cleared state on replyToName.');
+        $this->assertSame('Bob', $email->get('replyToName'));
+        $this->assertTrue($email->has('replyToAddress'), 'R36-F3: Writing Email.replyToString must unset cleared state on replyToAddress.');
+        $this->assertSame('bob@example.com', $email->get('replyToAddress'));
+        $this->assertSame('Fresh body', $email->get('bodyPlain'), 'R36-F3: Writing Email.body must unset cleared state on bodyPlain.');
+        $this->assertSame('Fresh body', $email->getBodyPlain());
+
+        // Re-clearing before output (prepareEntityForOutput()) must still hide computed attributes.
+        $email->clear('subject');
+        $email->clear('fromName');
+        $email->clear('bodyPlain');
+        $this->assertFalse($email->has('subject'));
+        $this->assertNull($email->get('subject'));
+        $this->assertFalse($email->has('fromName'));
+        $this->assertNull($email->getBodyPlain());
+
+        // #138 R1 Blocker #1 — Partially loaded Email via real RDBLoader:
+        $emailDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'subject' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'fromString' => ['type' => Entity::VARCHAR],
+                'fromName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'fromAddress' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'replyToString' => ['type' => Entity::VARCHAR],
+                'replyToName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'replyToAddress' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'body' => ['type' => Entity::TEXT],
+                'bodyPlain' => ['type' => Entity::TEXT],
+                'isHtml' => ['type' => Entity::BOOL],
+            ],
+        ];
+        $dbEmail = new Email(Email::ENTITY_TYPE, $emailDefs);
+        $dbEmail->set([
+            'id' => 'em-partial',
+            'name' => 'DB Subject',
+            'fromString' => 'DB Sender <db@example.com>',
+            'replyToString' => 'DB Reply <reply@example.com>',
+            'body' => '<p>DB HTML Body</p>',
+            'bodyPlain' => 'OLD SECRET DB PLAIN',
+            'isHtml' => true,
+        ]);
+        $dbEmail->setAsFetched();
+
+        $emPartial = $this->createMock(EntityManager::class);
+        $emPartial->method('getEntityById')->with(Email::ENTITY_TYPE, 'em-partial')->willReturn($dbEmail);
+        $rdbLoader = new \Espo\ORM\DataLoader\RDBLoader($emPartial);
+
+        // Mode A: Dependent computed attributes cleared (e.g. bodyPlain/fromName/subject read=no while backing attr read=yes),
+        // then lazy partial load hydrates allowed backing attributes -> cleared dependent attributes MUST STAY CLEARED!
+        $partialA = new Email(Email::ENTITY_TYPE, $emailDefs, $emPartial, null, null, $rdbLoader);
+        $partialA->set(['id' => 'em-partial']);
+        $partialA->setAsFetched();
+        $partialA->setAsPartiallyLoaded();
+        $partialA->clear('subject');
+        $partialA->clear('fromName');
+        $partialA->clear('replyToName');
+        $partialA->clear('bodyPlain');
+
+        // Trigger lazy load via allowed backing attribute access.
+        $this->assertSame('<p>DB HTML Body</p>', $partialA->get('body'));
+        $this->assertSame('DB Subject', $partialA->get('name'));
+        $this->assertSame('DB Sender <db@example.com>', $partialA->get('fromString'));
+        $this->assertFalse($partialA->has('subject'), '#138 R1 Mode A: Lazy-loading Email.name must NOT un-clear cleared subject.');
+        $this->assertNull($partialA->get('subject'));
+        $this->assertFalse($partialA->has('fromName'), '#138 R1 Mode A: Lazy-loading Email.fromString must NOT un-clear cleared fromName.');
+        $this->assertNull($partialA->get('fromName'));
+        $this->assertFalse($partialA->has('replyToName'), '#138 R1 Mode A: Lazy-loading Email.replyToString must NOT un-clear cleared replyToName.');
+        $this->assertNull($partialA->get('replyToName'));
+        $this->assertNull($partialA->get('bodyPlain'), '#138 R1 Mode A: Lazy-loading Email.body must NOT un-clear cleared bodyPlain.');
+        $this->assertNull($partialA->getBodyPlain());
+        $this->assertObjectNotHasProperty('bodyPlain', $partialA->getValueMap());
+
+        // Mode B: Both body and bodyPlain cleared on partially loaded Email, then caller writes fresh body ->
+        // subsequent getBodyPlain() / has('bodyPlain') / ensureFullyLoaded() must derive 'Fresh' and NEVER resurrect OLD SECRET DB PLAIN.
+        $partialB = new Email(Email::ENTITY_TYPE, $emailDefs, $emPartial, null, null, $rdbLoader);
+        $partialB->set(['id' => 'em-partial', 'name' => 'DB Subject']);
+        $partialB->setAsFetched();
+        $partialB->setAsPartiallyLoaded();
+        $partialB->clear('body');
+        $partialB->clear('bodyPlain');
+        $partialB->set('body', '<p>Fresh</p>');
+
+        $this->assertFalse($partialB->has('bodyPlain'), '#138 R1 Mode B: has(bodyPlain) after writing body must not trigger stale DB bodyPlain load.');
+        $this->assertSame('Fresh', $partialB->getBodyPlain(), '#138 R1 Mode B: getBodyPlain() must derive Fresh from new body instead of resurrecting OLD SECRET DB PLAIN.');
+        $partialB->ensureFullyLoaded();
+        $this->assertSame('Fresh', $partialB->get('bodyPlain'));
+        $this->assertObjectNotHasProperty('bodyPlain', $partialB->getValueMap());
+
+        // Positive control: normal partially loaded Email where body was NOT written still lazy-loads DB bodyPlain normally.
+        $partialNormal = new Email(Email::ENTITY_TYPE, $emailDefs, $emPartial, null, null, $rdbLoader);
+        $partialNormal->set(['id' => 'em-partial']);
+        $partialNormal->setAsFetched();
+        $partialNormal->setAsPartiallyLoaded();
+        $this->assertSame('OLD SECRET DB PLAIN', $partialNormal->get('bodyPlain'));
+    }
 }

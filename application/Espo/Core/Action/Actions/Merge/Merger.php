@@ -507,13 +507,17 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
 
         if ($selfChildClauses !== []) {
             $orClauses = array_merge([[Attribute::ID => $lockIds]], $selfChildClauses);
-            $this->entityManager
+            $preLockCollection = $this->entityManager
                 ->getRDBRepository($entityType)
                 ->where(['OR' => $orClauses])
                 ->select([Attribute::ID])
                 ->order(Attribute::ID)
                 ->forUpdate()
                 ->find();
+
+            // RDBSelectBuilder::forUpdate() returns a lazy SthCollection; drain it so the SQL executes.
+            foreach ($preLockCollection as $_) {
+            }
         }
 
         $hydrateBuilder = $this->entityManager
@@ -1292,11 +1296,15 @@ class Merger implements Di\InjectableFactoryAware, Di\UserAware
                 $builder = $repo->where(['OR' => $orItems]);
             }
 
-            $builder
+            $preLockCollection = $builder
                 ->select([Attribute::ID])
                 ->order(Attribute::ID)
                 ->forUpdate()
                 ->find();
+
+            // RDBSelectBuilder::forUpdate() returns a lazy SthCollection; drain it so the SQL executes.
+            foreach ($preLockCollection as $_) {
+            }
         }
     }
 
