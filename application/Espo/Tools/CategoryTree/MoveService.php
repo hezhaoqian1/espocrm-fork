@@ -131,8 +131,40 @@ class MoveService
         /** @var string[] $extraAncestorIds */
         $extraAncestorIds = [];
 
+        $entityId = $entity->getId();
+
         for ($attempt = 0; $attempt < self::MAX_REPARENT_RETRIES; $attempt++) {
             $needsRetry = false;
+            $pendingMissingAncestorId = null;
+            $provisionalParentId = null;
+            /** @var string[] $provisionalAncestors */
+            $provisionalAncestors = [];
+
+            // Run provisional non-locking preview & ancestor traversal OUTSIDE TransactionManager::run()
+            // so InnoDB REPEATABLE READ never pins a stale snapshot T0 before FOR UPDATE locks are acquired.
+            if ($params->type === MoveParams::TYPE_INTO) {
+                if ($referenceId !== null && $referenceId !== $entityId) {
+                    $provisionalAncestors = $this->collectProvisionalAncestorIds($entityType, $referenceId);
+                }
+            } elseif ($referenceId !== null && $referenceId !== $entityId) {
+                if ($hasOverrideParentId) {
+                    $provisionalParentId = $overrideParentId;
+                } else {
+                    $referencePreview = $this->entityManager->getEntityById($entityType, $referenceId);
+
+                    if (!$referencePreview) {
+                        throw new NotFound("No reference record found.");
+                    }
+
+                    if (!$this->acl->checkEntityRead($referencePreview)) {
+                        throw new Forbidden("No read access to reference category.");
+                    }
+
+                    $provisionalParentId = $this->normalizeParentId($referencePreview->get(self::ATTR_PARENT_ID));
+                }
+
+                $provisionalAncestors = $this->collectProvisionalAncestorIds($entityType, $provisionalParentId);
+            }
 
             $transactionManager->run(
                 function () use (
@@ -142,12 +174,16 @@ class MoveService
                     $referenceId,
                     $hasOrder,
                     $isNestedTx,
+                    $provisionalParentId,
+                    $provisionalAncestors,
                     &$hasOverrideParentId,
                     &$overrideParentId,
                     &$extraAncestorIds,
+                    &$pendingMissingAncestorId,
                     &$needsRetry,
                 ): void {
                     $needsRetry = false;
+                    $pendingMissingAncestorId = null;
 
                     $needsRetry = $this->moveInTransaction(
                         $entity,
@@ -156,15 +192,26 @@ class MoveService
                         $referenceId,
                         $hasOrder,
                         $isNestedTx,
+                        $provisionalParentId,
+                        $provisionalAncestors,
                         $hasOverrideParentId,
                         $overrideParentId,
                         $extraAncestorIds,
+                        $pendingMissingAncestorId,
                     );
                 }
             );
 
             if (!$needsRetry) {
                 return;
+            }
+
+            if ($pendingMissingAncestorId !== null) {
+                $extraAncestorIds = array_values(array_unique(array_merge(
+                    $extraAncestorIds,
+                    [$pendingMissingAncestorId],
+                    $this->collectProvisionalAncestorIds($entityType, $pendingMissingAncestorId),
+                )));
             }
         }
 
@@ -175,6 +222,7 @@ class MoveService
      * Returns true if reference parent or an ancestor changed concurrently before lock acquisition
      * and caller should retry with updated provisional parent/ancestor IDs.
      *
+     * @param string[] $provisionalAncestors
      * @param string[] $extraAncestorIds
      * @throws Conflict
      * @throws NotFound
@@ -188,9 +236,12 @@ class MoveService
         ?string $referenceId,
         bool $hasOrder,
         bool $isNestedTx,
+        ?string $provisionalParentId,
+        array $provisionalAncestors,
         bool &$hasOverrideParentId,
         ?string &$overrideParentId,
         array &$extraAncestorIds,
+        ?string &$pendingMissingAncestorId,
     ): bool {
         $entityId = $entity->getId();
         $repository = $this->entityManager->getRDBRepository($entityType);
@@ -213,8 +264,6 @@ class MoveService
 
                 throw new Forbidden("Cannot move. Circle reference.");
             }
-
-            $provisionalAncestors = $this->collectProvisionalAncestorIds($entityType, $referenceId);
 
             $lockIds = [$entityId];
 
@@ -299,11 +348,7 @@ class MoveService
                         throw new Conflict("Concurrent category reparent conflict.");
                     }
 
-                    $extraAncestorIds = array_values(array_unique(array_merge(
-                        $extraAncestorIds,
-                        [$missingAncestorId],
-                        $this->collectProvisionalAncestorIds($entityType, $missingAncestorId),
-                    )));
+                    $pendingMissingAncestorId = $missingAncestorId;
 
                     return true;
                 }
@@ -335,27 +380,6 @@ class MoveService
 
             return false;
         }
-
-        // Read provisional parentId before acquiring locks so the entire lock set
-        // (entity, reference, provisional target parent, its ancestor chain, and all target siblings)
-        // is locked in ONE deterministic ORDER BY id FOR UPDATE query (preventing AB-BA deadlocks).
-        if ($hasOverrideParentId) {
-            $provisionalParentId = $overrideParentId;
-        } else {
-            $referencePreview = $this->entityManager->getEntityById($entityType, $referenceId);
-
-            if (!$referencePreview) {
-                throw new NotFound("No reference record found.");
-            }
-
-            if (!$this->acl->checkEntityRead($referencePreview)) {
-                throw new Forbidden("No read access to reference category.");
-            }
-
-            $provisionalParentId = $this->normalizeParentId($referencePreview->get(self::ATTR_PARENT_ID));
-        }
-
-        $provisionalAncestors = $this->collectProvisionalAncestorIds($entityType, $provisionalParentId);
 
         $lockIds = [$entityId, $referenceId];
 
@@ -474,11 +498,7 @@ class MoveService
 
                     $hasOverrideParentId = true;
                     $overrideParentId = $targetParentId;
-                    $extraAncestorIds = array_values(array_unique(array_merge(
-                        $extraAncestorIds,
-                        [$missingAncestorId],
-                        $this->collectProvisionalAncestorIds($entityType, $missingAncestorId),
-                    )));
+                    $pendingMissingAncestorId = $missingAncestorId;
 
                     return true;
                 }

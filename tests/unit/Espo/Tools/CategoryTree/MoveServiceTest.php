@@ -865,7 +865,9 @@ class MoveServiceTest extends TestCase
             function (\Espo\ORM\Query\Query $q) use (&$removeLockOrder): \PDOStatement {
                 if ($q instanceof \Espo\ORM\Query\Select) {
                     $raw = $q->getRaw();
-                    $removeLockOrder[] = $raw['from'] ?? null;
+                    if (!empty($raw['forUpdate'])) {
+                        $removeLockOrder[] = $raw['from'] ?? null;
+                    }
                 }
                 $stmt = $this->createMock(\PDOStatement::class);
                 $stmt->method('fetchAll')->willReturn([]);
@@ -1369,5 +1371,312 @@ class MoveServiceTest extends TestCase
         $catRepoRemDesc->remove($this->createCategory('DocumentFolder', 'P', ['parentId' => 'R']), [SaveOption::SKIP_ALL => true]);
         $this->assertCount(1, $remPathLocks);
         $this->assertContains('D1', $remPathLocks[0]['whereClause']['OR']['descendorId'] ?? [], 'CategoryTree::remove() must include descendants in *_path FOR UPDATE lock.');
+    }
+
+    public function testRound34CategoryTreeAfterRemoveCurrentReadAndPreTxProvisionalReads(): void
+    {
+        $metaNull = $this->createMock(\Espo\Core\Utils\Metadata::class);
+        $metaNull->method('get')->willReturn(null);
+
+        // 1. Round-34 F1 (HIGH): CategoryTree::remove() must run provisional descendant SELECT OUTSIDE
+        //    TransactionManager::run() (never pinning InnoDB REPEATABLE READ snapshot T0 before locking),
+        //    and afterRemove() must read ancestors & descendants via ORDER BY id FOR UPDATE current reads.
+        $inTx1 = false;
+        $eventLog1 = [];
+        $afterRemoveQueries = [];
+
+        $tm1 = $this->createMock(TransactionManager::class);
+        $tm1->method('isStarted')->willReturnCallback(static function () use (&$inTx1): bool {
+            return $inTx1;
+        });
+        $tm1->method('run')->willReturnCallback(static function (Closure $fn) use (&$inTx1, &$eventLog1): mixed {
+            $eventLog1[] = 'tx:start';
+            $inTx1 = true;
+            try {
+                return $fn();
+            } finally {
+                $inTx1 = false;
+                $eventLog1[] = 'tx:end';
+            }
+        });
+
+        $exec1 = $this->createMock(\Espo\ORM\Executor\QueryExecutor::class);
+        $exec1->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$inTx1, &$eventLog1): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $raw = $q->getRaw();
+                    $forUpdate = !empty($raw['forUpdate']);
+                    $eventLog1[] = [
+                        'op' => 'select',
+                        'from' => $raw['from'] ?? null,
+                        'forUpdate' => $forUpdate,
+                        'inTx' => $inTx1,
+                    ];
+                    if (($raw['from'] ?? null) === 'DocumentFolderPath') {
+                        if ($forUpdate) {
+                            $stmt->method('fetchAll')->willReturn([
+                                ['id' => 1, 'ascendorId' => 'P', 'descendorId' => 'P'],
+                                ['id' => 2, 'ascendorId' => 'P', 'descendorId' => 'D1'],
+                            ]);
+                        } else {
+                            $stmt->method('fetchAll')->willReturn([
+                                ['descendorId' => 'P'],
+                                ['descendorId' => 'D1'],
+                            ]);
+                        }
+
+                        return $stmt;
+                    }
+                }
+                $stmt->method('fetchAll')->willReturn([]);
+
+                return $stmt;
+            }
+        );
+
+        $pathRepo1 = $this->createMock(RDBRepository::class);
+        $pathRepo1->method('sth')->willReturnCallback(
+            function () use (&$afterRemoveQueries): RDBSelectBuilder {
+                $entry = ['where' => null, 'order' => null, 'forUpdate' => false];
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('select')->willReturnSelf();
+                $sb->method('where')->willReturnCallback(static function (array $w) use ($sb, &$entry): RDBSelectBuilder {
+                    $entry['where'] = $w;
+
+                    return $sb;
+                });
+                $sb->method('order')->willReturnCallback(static function (string $col) use ($sb, &$entry): RDBSelectBuilder {
+                    $entry['order'] = $col;
+
+                    return $sb;
+                });
+                $sb->method('forUpdate')->willReturnCallback(static function () use ($sb, &$entry): RDBSelectBuilder {
+                    $entry['forUpdate'] = true;
+
+                    return $sb;
+                });
+                $sb->method('find')->willReturnCallback(static function () use (&$entry, &$afterRemoveQueries): EntityCollection {
+                    $afterRemoveQueries[] = $entry;
+
+                    return new EntityCollection([], 'DocumentFolderPath');
+                });
+
+                return $sb;
+            }
+        );
+
+        $em1 = $this->createMock(EntityManager::class);
+        $em1->method('getTransactionManager')->willReturn($tm1);
+        $em1->method('getQueryBuilder')->willReturn(new \Espo\ORM\QueryBuilder());
+        $em1->method('getQueryExecutor')->willReturn($exec1);
+        $em1->method('getMapper')->willReturn($this->createMock(\Espo\ORM\Mapper\RDBMapper::class));
+        $em1->method('getRDBRepository')->with('DocumentFolderPath')->willReturn($pathRepo1);
+
+        $catRepo1 = new \Espo\Core\Repositories\CategoryTree(
+            'DocumentFolder',
+            $em1,
+            $this->createMock(\Espo\Core\ORM\EntityFactory::class),
+            $metaNull,
+            $this->createMock(\Espo\Core\HookManager::class),
+            $this->createMock(\Espo\Core\ApplicationState::class),
+            $this->createMock(\Espo\Core\Utils\Id\RecordIdGenerator::class),
+            $this->createMock(\Espo\Core\Utils\SystemUser::class),
+            null,
+        );
+        $catRepo1->remove($this->createCategory('DocumentFolder', 'P', ['parentId' => 'Root1']), ['skipHooks' => true]);
+
+        $nonLockingInTxRemove = array_values(array_filter(
+            $eventLog1,
+            static fn (mixed $e): bool => is_array($e) && $e['op'] === 'select' && $e['inTx'] === true && $e['forUpdate'] === false
+        ));
+        $this->assertSame(
+            [],
+            $nonLockingInTxRemove,
+            'Round-34 F1: CategoryTree::remove() must run provisional descendant SELECT outside TransactionManager::run() so InnoDB never pins T0 before locks.'
+        );
+        $this->assertCount(2, $afterRemoveQueries, 'afterRemove() must issue ancestor and descendant queries on *_path.');
+        $this->assertTrue($afterRemoveQueries[0]['forUpdate'], 'Round-34 F1: afterRemove() ancestor SELECT must use FOR UPDATE current read inside tx.');
+        $this->assertSame('id', $afterRemoveQueries[0]['order']);
+        $this->assertTrue($afterRemoveQueries[1]['forUpdate'], 'Round-34 F1: afterRemove() descendant SELECT must use FOR UPDATE current read inside tx.');
+        $this->assertSame('id', $afterRemoveQueries[1]['order']);
+
+        // 2. CategoryTree::save() reparent (to parent AND to root): zero non-locking SELECTs inside tx before locks.
+        $inTx2 = false;
+        $saveEvents = [];
+        $tm2 = $this->createMock(TransactionManager::class);
+        $tm2->method('isStarted')->willReturnCallback(static function () use (&$inTx2): bool {
+            return $inTx2;
+        });
+        $tm2->method('run')->willReturnCallback(static function (Closure $fn) use (&$inTx2, &$saveEvents): mixed {
+            $saveEvents[] = 'tx:start';
+            $inTx2 = true;
+            try {
+                return $fn();
+            } finally {
+                $inTx2 = false;
+                $saveEvents[] = 'tx:end';
+            }
+        });
+
+        $nodeD = $this->createCategory('DocumentFolder', 'D', ['parentId' => null]);
+        $nodeP = $this->createCategory('DocumentFolder', 'P', ['parentId' => 'R']);
+        $nodeP->set('parentId', 'D');
+
+        $exec2 = $this->createMock(\Espo\ORM\Executor\QueryExecutor::class);
+        $exec2->method('execute')->willReturnCallback(
+            function (\Espo\ORM\Query\Query $q) use (&$inTx2, &$saveEvents): \PDOStatement {
+                $stmt = $this->createMock(\PDOStatement::class);
+                if ($q instanceof \Espo\ORM\Query\Select) {
+                    $raw = $q->getRaw();
+                    $forUpdate = !empty($raw['forUpdate']);
+                    $saveEvents[] = ['op' => 'select', 'from' => $raw['from'] ?? null, 'forUpdate' => $forUpdate, 'inTx' => $inTx2];
+                    if (($raw['from'] ?? null) === 'DocumentFolder') {
+                        $stmt->method('fetchAll')->willReturn([
+                            ['id' => 'D', 'parentId' => null],
+                            ['id' => 'P', 'parentId' => 'R'],
+                        ]);
+
+                        return $stmt;
+                    }
+                    if (($raw['from'] ?? null) === 'DocumentFolderPath') {
+                        $stmt->method('fetchAll')->willReturn($forUpdate
+                            ? [['id' => 1, 'ascendorId' => 'P', 'descendorId' => 'P']]
+                            : [['descendorId' => 'P']]);
+
+                        return $stmt;
+                    }
+                }
+                $stmt->method('fetchAll')->willReturn([]);
+
+                return $stmt;
+            }
+        );
+
+        $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getTransactionManager')->willReturn($tm2);
+        $em2->method('getQueryBuilder')->willReturn(new \Espo\ORM\QueryBuilder());
+        $em2->method('getQueryExecutor')->willReturn($exec2);
+        $em2->method('getMapper')->willReturn($this->createMock(\Espo\ORM\Mapper\RDBMapper::class));
+        $em2->method('getEntityById')->willReturnCallback(
+            static function (string $t, string $id) use ($nodeD, $nodeP, &$inTx2, &$saveEvents): ?CategoryTree {
+                $saveEvents[] = ['op' => 'getEntityById', 'id' => $id, 'inTx' => $inTx2];
+
+                return match ($id) {
+                    'D' => $nodeD,
+                    'P' => $nodeP,
+                    default => null,
+                };
+            }
+        );
+
+        $catRepo2 = new \Espo\Core\Repositories\CategoryTree(
+            'DocumentFolder',
+            $em2,
+            $this->createMock(\Espo\Core\ORM\EntityFactory::class),
+            $metaNull,
+            $this->createMock(\Espo\Core\HookManager::class),
+            $this->createMock(\Espo\Core\ApplicationState::class),
+            $this->createMock(\Espo\Core\Utils\Id\RecordIdGenerator::class),
+            $this->createMock(\Espo\Core\Utils\SystemUser::class),
+            null,
+        );
+        $catRepo2->save($nodeP, [SaveOption::SKIP_ALL => true]);
+
+        $nonLockingInTxSave = array_values(array_filter(
+            $saveEvents,
+            static fn (mixed $e): bool => is_array($e) && $e['inTx'] === true && (
+                ($e['op'] === 'getEntityById') ||
+                ($e['op'] === 'select' && $e['forUpdate'] === false)
+            )
+        ));
+        $this->assertSame(
+            [],
+            $nonLockingInTxSave,
+            'Round-34 F1: CategoryTree::save() must execute provisional ancestor & descendant reads outside TransactionManager::run().'
+        );
+
+        // 3. MoveService::move() (top-level TYPE_AFTER): reference preview and provisional ancestor traversal
+        //    must execute OUTSIDE TransactionManager::run() so the very first query inside tx is FOR UPDATE.
+        $inTx3 = false;
+        $moveEvents = [];
+        $tm3 = $this->createMock(TransactionManager::class);
+        $tm3->method('isStarted')->willReturnCallback(static function () use (&$inTx3): bool {
+            return $inTx3;
+        });
+        $tm3->method('run')->willReturnCallback(static function (Closure $fn) use (&$inTx3, &$moveEvents): mixed {
+            $moveEvents[] = 'tx:start';
+            $inTx3 = true;
+            try {
+                return $fn();
+            } finally {
+                $inTx3 = false;
+                $moveEvents[] = 'tx:end';
+            }
+        });
+
+        $mRoot = $this->createCategory('DocumentFolder', 'm-root', ['parentId' => null, 'order' => 1]);
+        $mRef = $this->createCategory('DocumentFolder', 'm-ref', ['parentId' => 'm-root', 'order' => 1]);
+        $mEnt = $this->createCategory('DocumentFolder', 'm-ent', ['parentId' => null, 'order' => 2]);
+
+        $moveRepo = $this->createMock(RDBRepository::class);
+        $moveRepo->method('where')->willReturnCallback(function () use ($mRoot, $mRef, $mEnt, &$inTx3, &$moveEvents): RDBSelectBuilder {
+            $forUpdate = false;
+            $sb = $this->createMock(RDBSelectBuilder::class);
+            $sb->method('order')->willReturn($sb);
+            $sb->method('forUpdate')->willReturnCallback(static function () use ($sb, &$forUpdate): RDBSelectBuilder {
+                $forUpdate = true;
+
+                return $sb;
+            });
+            $sb->method('find')->willReturnCallback(static function () use ($mRoot, $mRef, $mEnt, &$inTx3, &$forUpdate, &$moveEvents): EntityCollection {
+                $moveEvents[] = ['op' => 'repo-find', 'forUpdate' => $forUpdate, 'inTx' => $inTx3];
+
+                return new EntityCollection([$mEnt, $mRef, $mRoot], 'DocumentFolder');
+            });
+
+            return $sb;
+        });
+
+        $em3 = $this->createMock(EntityManager::class);
+        $em3->method('getTransactionManager')->willReturn($tm3);
+        $em3->method('getRDBRepository')->with('DocumentFolder')->willReturn($moveRepo);
+        $em3->method('getEntityById')->willReturnCallback(
+            static function (string $t, string $id) use ($mRoot, $mRef, $mEnt, &$inTx3, &$moveEvents): ?CategoryTree {
+                $moveEvents[] = ['op' => 'getEntityById', 'id' => $id, 'inTx' => $inTx3];
+
+                return match ($id) {
+                    'm-root' => $mRoot,
+                    'm-ref' => $mRef,
+                    'm-ent' => $mEnt,
+                    default => null,
+                };
+            }
+        );
+        $aclAllow = $this->createMock(Acl::class);
+        $aclAllow->method('checkEntityEdit')->willReturn(true);
+        $aclAllow->method('checkEntityRead')->willReturn(true);
+        $aclAllow->method('checkAdmin')->willReturn(false);
+        $aclAllow->method('getScopeForbiddenFieldList')->willReturn([]);
+        $aclAllow->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $aclAllow->method('getScopeRestrictedFieldList')->willReturn([]);
+        $aclAllow->method('getScopeRestrictedAttributeList')->willReturn([]);
+        $aclAllow->method('getMapData')->willReturn((object) ['fieldTable' => (object) []]);
+
+        $moveSvc = new MoveService($em3, $aclAllow, new LoopReferenceChecker($em3));
+        $moveSvc->move($mEnt, new MoveParams(type: MoveParams::TYPE_AFTER, referenceId: 'm-ref'));
+
+        $nonLockingInTxMove = array_values(array_filter(
+            $moveEvents,
+            static fn (mixed $e): bool => is_array($e) && $e['inTx'] === true && (
+                ($e['op'] === 'getEntityById') ||
+                ($e['op'] === 'repo-find' && $e['forUpdate'] === false)
+            )
+        ));
+        $this->assertSame(
+            [],
+            $nonLockingInTxMove,
+            'Round-34 F1: MoveService::move() must execute reference preview & provisional ancestor reads outside TransactionManager::run().'
+        );
     }
 }

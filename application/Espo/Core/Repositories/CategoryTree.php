@@ -87,6 +87,14 @@ class CategoryTree extends Database
 
             for ($attempt = 0; $attempt < self::MAX_REPARENT_RETRIES; $attempt++) {
                 $needsRetry = false;
+                $pendingMissingAncestorId = null;
+
+                // Collect provisional ancestor & descendant IDs OUTSIDE TransactionManager::run()
+                // so InnoDB REPEATABLE READ never pins a stale snapshot T0 prior to acquiring locks.
+                $provisionalAncestors = $this->collectProvisionalAncestorIds($parentId);
+                $provisionalDescendants = in_array($entityId, $provisionalAncestors, true)
+                    ? []
+                    : $this->collectProvisionalDescendantIds($entityId);
 
                 $transactionManager->run(function () use (
                     $entity,
@@ -94,13 +102,15 @@ class CategoryTree extends Database
                     $entityId,
                     $parentId,
                     $isNestedTx,
+                    $provisionalAncestors,
+                    $provisionalDescendants,
                     &$extraAncestorIds,
                     &$extraDescendantIds,
+                    &$pendingMissingAncestorId,
                     &$needsRetry,
                 ): void {
                     $needsRetry = false;
-
-                    $provisionalAncestors = $this->collectProvisionalAncestorIds($parentId);
+                    $pendingMissingAncestorId = null;
 
                     $categoryLockIds = array_values(array_unique(array_merge(
                         [$entityId, $parentId],
@@ -131,17 +141,12 @@ class CategoryTree extends Database
                             throw new Conflict("Concurrent category reparent conflict.");
                         }
 
-                        $extraAncestorIds = array_values(array_unique(array_merge(
-                            $extraAncestorIds,
-                            [$missingAncestorId],
-                            $this->collectProvisionalAncestorIds($missingAncestorId),
-                        )));
+                        $pendingMissingAncestorId = $missingAncestorId;
                         $needsRetry = true;
 
                         return;
                     }
 
-                    $provisionalDescendants = $this->collectProvisionalDescendantIds($entityId);
                     $pathLockIds = array_values(array_unique(array_merge(
                         [$entityId, $parentId],
                         $provisionalDescendants,
@@ -170,6 +175,14 @@ class CategoryTree extends Database
                 if (!$needsRetry) {
                     return;
                 }
+
+                if ($pendingMissingAncestorId !== null) {
+                    $extraAncestorIds = array_values(array_unique(array_merge(
+                        $extraAncestorIds,
+                        [$pendingMissingAncestorId],
+                        $this->collectProvisionalAncestorIds($pendingMissingAncestorId),
+                    )));
+                }
             }
 
             throw new Conflict("Concurrent category reparent conflict.");
@@ -182,12 +195,14 @@ class CategoryTree extends Database
 
             for ($attempt = 0; $attempt < self::MAX_REPARENT_RETRIES; $attempt++) {
                 $needsRetry = false;
+                $provisionalDescendants = $this->collectProvisionalDescendantIds($entityId);
 
                 $transactionManager->run(function () use (
                     $entity,
                     $options,
                     $entityId,
                     $isNestedTx,
+                    $provisionalDescendants,
                     &$extraDescendantIds,
                     &$needsRetry,
                 ): void {
@@ -195,7 +210,6 @@ class CategoryTree extends Database
 
                     $this->lockCategoryRows([$entityId]);
 
-                    $provisionalDescendants = $this->collectProvisionalDescendantIds($entityId);
                     $pathLockIds = array_values(array_unique(array_merge(
                         [$entityId],
                         $provisionalDescendants,
@@ -253,12 +267,14 @@ class CategoryTree extends Database
 
         for ($attempt = 0; $attempt < self::MAX_REPARENT_RETRIES; $attempt++) {
             $needsRetry = false;
+            $provisionalDescendants = $this->collectProvisionalDescendantIds($entityId);
 
             $transactionManager->run(function () use (
                 $entity,
                 $options,
                 $entityId,
                 $isNestedTx,
+                $provisionalDescendants,
                 &$extraDescendantIds,
                 &$needsRetry,
             ): void {
@@ -267,7 +283,6 @@ class CategoryTree extends Database
                 // Global lock order: category table FIRST, *_path table SECOND.
                 $this->lockCategoryRows([$entityId], withDeleted: true);
 
-                $provisionalDescendants = $this->collectProvisionalDescendantIds($entityId);
                 $pathLockIds = array_values(array_unique(array_merge(
                     [$entityId],
                     $provisionalDescendants,
@@ -691,12 +706,22 @@ class CategoryTree extends Database
 
         $em = $this->entityManager;
         $pathRepository = $em->getRDBRepository($pathEntityType);
+        $isInTx = $em->getTransactionManager()->isStarted();
 
-        $ancestorCollection = $pathRepository
+        // Use ORDER BY id FOR UPDATE inside active transactions so InnoDB REPEATABLE READ
+        // performs a current read on rows already locked by lockPathEntries() (zero new locks)
+        // instead of reading a stale MVCC snapshot that could miss concurrently reparented ancestors.
+        $ancestorBuilder = $pathRepository
             ->sth()
             ->select([self::PATH_ATTR_ASCENDOR_ID])
-            ->where([self::PATH_ATTR_DESCENDOR_ID => $entity->getId()])
-            ->find();
+            ->where([self::PATH_ATTR_DESCENDOR_ID => $entity->getId()]);
+
+        if ($isInTx) {
+            $ancestorBuilder->order(Attribute::ID);
+            $ancestorBuilder->forUpdate();
+        }
+
+        $ancestorCollection = $ancestorBuilder->find();
 
         $ancestorIdList = [];
 
@@ -708,11 +733,17 @@ class CategoryTree extends Database
             }
         }
 
-        $descendantCollection = $pathRepository
+        $descendantBuilder = $pathRepository
             ->sth()
             ->select([self::PATH_ATTR_DESCENDOR_ID])
-            ->where([self::PATH_ATTR_ASCENDOR_ID => $entity->getId()])
-            ->find();
+            ->where([self::PATH_ATTR_ASCENDOR_ID => $entity->getId()]);
+
+        if ($isInTx) {
+            $descendantBuilder->order(Attribute::ID);
+            $descendantBuilder->forUpdate();
+        }
+
+        $descendantCollection = $descendantBuilder->find();
 
         $descendantIdList = [];
 
