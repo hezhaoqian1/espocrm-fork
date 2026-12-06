@@ -401,7 +401,7 @@ class RecordService
         $this->noteAccessControl->apply($note, $this->user);
 
         if ($note->getType() === Note::TYPE_UPDATE) {
-            $this->noteHelper->prepare($note);
+            $this->noteHelper->prepare($note, $this->acl);
         }
     }
 

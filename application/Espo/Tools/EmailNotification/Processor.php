@@ -886,6 +886,10 @@ class Processor
             }
         }
 
+        $noteForUser = clone $note;
+        $this->noteAccessControl->apply($noteForUser, $user);
+        $noteData = $noteForUser->getData();
+
         $data = [];
 
         $data['fromName'] = '';
@@ -913,8 +917,8 @@ class Processor
                     } elseif (isset($noteData->fromString)) {
                         $data['fromName'] = $noteData->fromString;
                     }
-                } else {
-                    $data['fromName'] = $noteData->personEntityName;
+                } elseif (isset($noteData->fromString)) {
+                    $data['fromName'] = $noteData->fromString;
                 }
             } elseif (isset($noteData->fromString)) {
                 $data['fromName'] = $noteData->fromString;
@@ -923,7 +927,11 @@ class Processor
 
         $data['subject'] = '';
 
-        if (isset($noteData->emailName) && $aclManager->checkField($user, Email::ENTITY_TYPE, Field::NAME)) {
+        if (
+            isset($noteData->emailName) &&
+            $aclManager->checkField($user, Email::ENTITY_TYPE, Field::NAME) &&
+            $aclManager->checkField($user, Email::ENTITY_TYPE, 'subject')
+        ) {
             $data['subject'] = $noteData->emailName;
         }
 
@@ -931,8 +939,8 @@ class Processor
             $aclManager->checkField($user, Email::ENTITY_TYPE, 'body') &&
             $aclManager->checkField($user, Email::ENTITY_TYPE, 'bodyPlain');
 
-        $data['post'] = $canReadEmailBody ?
-            Markdown::transform($note->getPost() ?? '') :
+        $data['post'] = ($canReadEmailBody && $noteForUser->has('post')) ?
+            Markdown::transform($noteForUser->getPost() ?? '') :
             '';
 
         if (!$parentId || !$parentType || !$this->entityManager->hasRepository($parentType)) {
@@ -966,7 +974,7 @@ class Processor
         $subjectTpl = str_replace(["\n", "\r"], '', $subjectTpl);
 
         $subject = $htmlizer->render(
-            $note,
+            $noteForUser,
             $subjectTpl,
             $data,
             true,
@@ -974,7 +982,7 @@ class Processor
         );
 
         $body = $htmlizer->render(
-            $note,
+            $noteForUser,
             $bodyTpl,
             $data,
             true,

@@ -29,29 +29,37 @@
 
 namespace Espo\Tools\Stream\RecordService;
 
+use Espo\Core\Acl;
+use Espo\Core\Acl\Table;
+use Espo\Core\Di;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Utils\Config;
 use Espo\Core\Utils\FieldUtil;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use stdClass;
 
-class NoteHelper
+class NoteHelper implements Di\AclAware, Di\ConfigAware
 {
+    use Di\AclSetter;
+    use Di\ConfigSetter;
+
     public function __construct(
         private EntityManager $entityManager,
         private FieldUtil $fieldUtil
     ) {}
 
-    public function prepare(Note $note): void
+    public function prepare(Note $note, ?Acl $acl = null): void
     {
         if ($note->getType() === Note::TYPE_UPDATE) {
-            $this->prepareNoteUpdate($note);
+            $this->prepareNoteUpdate($note, $acl);
         }
     }
 
-    private function prepareNoteUpdate(Note $note): void
+    private function prepareNoteUpdate(Note $note, ?Acl $acl = null): void
     {
         $data = $note->getData();
 
@@ -74,13 +82,13 @@ class NoteHelper
         }
 
         foreach ($fieldList as $field) {
-            if ($this->loadNoteUpdateWasForField($note, $field, $was)) {
+            if ($this->loadNoteUpdateWasForField($note, $field, $was, $acl)) {
                 $note->setData($data);
             }
         }
     }
 
-    private function loadNoteUpdateWasForField(Note $note, string $field, stdClass $was): bool
+    private function loadNoteUpdateWasForField(Note $note, string $field, stdClass $was, ?Acl $acl = null): bool
     {
         if (!$note->getParentType() || !$note->getParentId()) {
             return false;
@@ -89,7 +97,7 @@ class NoteHelper
         $type = $this->fieldUtil->getFieldType($note->getParentType(), $field);
 
         if ($type === FieldType::LINK_MULTIPLE) {
-            $this->loadNoteUpdateWasForFieldLinkMultiple($note, $field, $was);
+            $this->loadNoteUpdateWasForFieldLinkMultiple($note, $field, $was, $acl);
 
             return true;
         }
@@ -97,14 +105,18 @@ class NoteHelper
         return false;
     }
 
-    private function loadNoteUpdateWasForFieldLinkMultiple(Note $note, string $field, stdClass $was): void
-    {
-        /** @var ?string[] $ids */
-        $ids = $was->{$field . 'Ids'} ?? null;
+    private function loadNoteUpdateWasForFieldLinkMultiple(
+        Note $note,
+        string $field,
+        stdClass $was,
+        ?Acl $acl = null
+    ): void {
+        /** @var ?array<mixed> $rawIds */
+        $rawIds = $was->{$field . 'Ids'} ?? null;
 
         $names = (object) [];
 
-        if (!is_array($ids)) {
+        if (!is_array($rawIds)) {
             return;
         }
 
@@ -124,16 +136,101 @@ class NoteHelper
             return;
         }
 
-        $collection = $this->entityManager
+        /** @var ?Acl $injectedAcl */
+        $injectedAcl = $this->acl;
+        $effectiveAcl = $acl ?? ($injectedAcl instanceof Acl ? $injectedAcl : null);
+
+        if ($effectiveAcl === null) {
+            $was->{$field . 'Names'} = $names;
+
+            return;
+        }
+
+        if (
+            !$effectiveAcl->tryCheck($foreignEntityType, Table::ACTION_READ) ||
+            !$this->canReadEntityName($effectiveAcl, $foreignEntityType)
+        ) {
+            $was->{$field . 'Names'} = $names;
+
+            return;
+        }
+
+        $ids = array_values(array_unique(array_filter(
+            $rawIds,
+            static fn (mixed $id): bool => is_string($id) && $id !== ''
+        )));
+
+        if ($ids === []) {
+            $was->{$field . 'Names'} = $names;
+
+            return;
+        }
+
+        $builder = $this->entityManager
             ->getRDBRepository($foreignEntityType)
-            ->select([Attribute::ID, Field::NAME])
-            ->where([Attribute::ID => $ids])
-            ->find();
+            ->where([Attribute::ID => $ids]);
+
+        // Only narrow SELECT when user has LEVEL_ALL read; non-ALL levels require owner/team/account fields for tryCheck().
+        if ($effectiveAcl->getLevel($foreignEntityType, Table::ACTION_READ) === Table::LEVEL_ALL) {
+            $builder->select([Attribute::ID, Field::NAME]);
+        }
+
+        $collection = $builder->find();
 
         foreach ($collection as $entity) {
+            if (!$effectiveAcl->tryCheck($entity, Table::ACTION_READ)) {
+                continue;
+            }
+
             $names->{$entity->getId()} = $entity->get(Field::NAME);
         }
 
         $was->{$field . 'Names'} = $names;
+    }
+
+    private function canReadEntityName(Acl $acl, string $entityType): bool
+    {
+        $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
+        $forbiddenAttrs = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+
+        if (
+            !$acl->checkField($entityType, Field::NAME, Table::ACTION_READ) ||
+            in_array(Field::NAME, $forbiddenFields, true) ||
+            in_array(Field::NAME, $forbiddenAttrs, true)
+        ) {
+            return false;
+        }
+
+        if (
+            $entityType === Email::ENTITY_TYPE &&
+            (
+                !$acl->checkField($entityType, 'subject', Table::ACTION_READ) ||
+                in_array('subject', $forbiddenFields, true) ||
+                in_array('subject', $forbiddenAttrs, true)
+            )
+        ) {
+            return false;
+        }
+
+        if ($this->fieldUtil->getFieldType($entityType, Field::NAME) === FieldType::PERSON_NAME) {
+            /** @var ?Config $config */
+            $config = $this->config;
+            $format = $config instanceof Config ? $config->get('personNameFormat') : null;
+            $nameParts = ($format === 'firstLast' || $format === 'lastFirst')
+                ? ['firstName', 'lastName']
+                : ['firstName', 'middleName', 'lastName'];
+
+            foreach ($nameParts as $part) {
+                if (
+                    !$acl->checkField($entityType, $part, Table::ACTION_READ) ||
+                    in_array($part, $forbiddenFields, true) ||
+                    in_array($part, $forbiddenAttrs, true)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 }

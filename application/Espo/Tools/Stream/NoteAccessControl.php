@@ -29,6 +29,7 @@
 
 namespace Espo\Tools\Stream;
 
+use Espo\Core\Acl\Exceptions\NotAvailable;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
 use Espo\Core\Di;
@@ -66,7 +67,17 @@ class NoteAccessControl implements Di\EntityManagerAware
             $data->attributes->was = $data->attributes->was ?? (object) [];
             $data->attributes->became = $data->attributes->became ?? (object) [];
 
-            $aclManager = $this->userAclManagerProvider->get($user);
+            $aclManager = $this->tryGetAclManager($user);
+
+            if (!$aclManager) {
+                $data->fields = [];
+                $data->attributes->was = (object) [];
+                $data->attributes->became = (object) [];
+                unset($data->value);
+                $note->setData($data);
+
+                return;
+            }
 
             $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
             $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
@@ -93,12 +104,27 @@ class NoteAccessControl implements Di\EntityManagerAware
         }
 
         if ($type === Note::TYPE_CREATE && $parentType) {
-            $aclManager = $this->userAclManagerProvider->get($user);
+            $data = $note->getData();
+            $aclManager = $this->tryGetAclManager($user);
+
+            if (!$aclManager) {
+                $data->statusValue = null;
+                $data->statusStyle = null;
+                unset(
+                    $data->{Note::DATA_ATTR_ASSIGNED_USER_ID},
+                    $data->{Note::DATA_ATTR_ASSIGNED_USER_NAME},
+                    $data->{Note::DATA_ATTR_ASSIGNED_USERS},
+                    $data->{Note::DATA_ATTR_ADDED_ASSIGNED_USERS},
+                    $data->{Note::DATA_ATTR_REMOVED_ASSIGNED_USERS}
+                );
+                $note->setData($data);
+
+                return;
+            }
+
             $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
             $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
             $forbiddenLinkList = $aclManager->getScopeForbiddenLinkList($user, $parentType);
-
-            $data = $note->getData();
 
             $rawStatusField = $data->statusField ?? null;
             $field = (is_string($rawStatusField) && $rawStatusField !== '')
@@ -125,12 +151,25 @@ class NoteAccessControl implements Di\EntityManagerAware
         }
 
         if ($type === Note::TYPE_ASSIGN && $parentType) {
-            $aclManager = $this->userAclManagerProvider->get($user);
+            $data = $note->getData();
+            $aclManager = $this->tryGetAclManager($user);
+
+            if (!$aclManager) {
+                unset(
+                    $data->{Note::DATA_ATTR_ASSIGNED_USER_ID},
+                    $data->{Note::DATA_ATTR_ASSIGNED_USER_NAME},
+                    $data->{Note::DATA_ATTR_ASSIGNED_USERS},
+                    $data->{Note::DATA_ATTR_ADDED_ASSIGNED_USERS},
+                    $data->{Note::DATA_ATTR_REMOVED_ASSIGNED_USERS}
+                );
+                $note->setData($data);
+
+                return;
+            }
+
             $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
             $forbiddenAttributeList = $aclManager->getScopeForbiddenAttributeList($user, $parentType);
             $forbiddenLinkList = $aclManager->getScopeForbiddenLinkList($user, $parentType);
-
-            $data = $note->getData();
 
             $this->scrubAssignmentFields($aclManager, $user, $parentType, $forbiddenFieldList, $forbiddenAttributeList, $forbiddenLinkList, $data);
 
@@ -140,9 +179,17 @@ class NoteAccessControl implements Di\EntityManagerAware
         }
 
         if ($type === Note::TYPE_STATUS && $parentType) {
-            $aclManager = $this->userAclManagerProvider->get($user);
-            $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
             $data = $note->getData();
+            $aclManager = $this->tryGetAclManager($user);
+
+            if (!$aclManager) {
+                unset($data->value, $data->style);
+                $note->setData($data);
+
+                return;
+            }
+
+            $forbiddenFieldList = $aclManager->getScopeForbiddenFieldList($user, $parentType);
 
             $rawField = $data->field ?? null;
             $statusField = (is_string($rawField) && $rawField !== '')
@@ -212,7 +259,38 @@ class NoteAccessControl implements Di\EntityManagerAware
 
     private function applyEmailNote(Note $note, User $user): void
     {
-        $aclManager = $this->userAclManagerProvider->get($user);
+        $aclManager = $this->tryGetAclManager($user);
+
+        if (!$aclManager) {
+            $data = $note->getData();
+            unset(
+                $data->emailName,
+                $data->attachmentsIds,
+                $data->hasAttachment,
+                $data->{Note::DATA_ATTR_FROM_STRING},
+                $data->{Note::DATA_ATTR_PERSON_TYPE},
+                $data->{Note::DATA_ATTR_PERSON_ID},
+                $data->{Note::DATA_ATTR_PERSON_NAME}
+            );
+            $note->setData($data);
+            $note->clear('post');
+            $note->clear('attachmentsIds');
+            $note->clear('attachmentsNames');
+            $note->clear('attachmentsTypes');
+
+            if ($note->getRelatedType() === Email::ENTITY_TYPE) {
+                $note->clear('relatedName');
+            }
+
+            if ($note->getType() === Note::TYPE_EMAIL_SENT) {
+                $note->clear('createdById');
+                $note->clear('createdByName');
+                $note->clear('createdByGender');
+            }
+
+            return;
+        }
+
         $emailForbiddenFields = $aclManager->getScopeForbiddenFieldList($user, Email::ENTITY_TYPE);
         $emailForbiddenAttrs = $aclManager->getScopeForbiddenAttributeList($user, Email::ENTITY_TYPE);
         $emailForbiddenLinks = $aclManager->getScopeForbiddenLinkList($user, Email::ENTITY_TYPE);
@@ -296,6 +374,8 @@ class NoteAccessControl implements Di\EntityManagerAware
             property_exists($data, Note::DATA_ATTR_PERSON_ID) ||
             property_exists($data, Note::DATA_ATTR_PERSON_NAME);
 
+        $senderScrubbed = !$canReadFrom;
+
         if ($hasPersonAttrs) {
             $personType = $data->{Note::DATA_ATTR_PERSON_TYPE} ?? null;
             $personId = $data->{Note::DATA_ATTR_PERSON_ID} ?? null;
@@ -315,7 +395,14 @@ class NoteAccessControl implements Di\EntityManagerAware
                     $data->{Note::DATA_ATTR_PERSON_NAME}
                 );
                 $dataModified = true;
+                $senderScrubbed = true;
             }
+        }
+
+        if ($senderScrubbed && $note->getType() === Note::TYPE_EMAIL_SENT) {
+            $note->clear('createdById');
+            $note->clear('createdByName');
+            $note->clear('createdByGender');
         }
 
         if ($dataModified) {
@@ -425,7 +512,7 @@ class NoteAccessControl implements Di\EntityManagerAware
             return false;
         }
 
-        if (!$aclManager->checkScope($user, $personType, Table::ACTION_READ)) {
+        if (!$aclManager->tryCheck($user, $personType, Table::ACTION_READ)) {
             return false;
         }
 
@@ -438,7 +525,7 @@ class NoteAccessControl implements Di\EntityManagerAware
 
         $targetEntity = $em->getEntityById($personType, $personId);
 
-        if ($targetEntity === null || !$aclManager->checkEntityRead($user, $targetEntity)) {
+        if ($targetEntity === null || !$aclManager->tryCheck($user, $targetEntity, Table::ACTION_READ)) {
             return false;
         }
 
@@ -488,5 +575,14 @@ class NoteAccessControl implements Di\EntityManagerAware
         }
 
         return true;
+    }
+
+    private function tryGetAclManager(User $user): ?AclManager
+    {
+        try {
+            return $this->userAclManagerProvider->get($user);
+        } catch (NotAvailable) {
+            return null;
+        }
     }
 }

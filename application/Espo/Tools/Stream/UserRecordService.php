@@ -47,6 +47,7 @@ use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Select;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\Stream\RecordService\Helper;
 use Espo\Tools\Stream\RecordService\NoteHelper;
@@ -55,6 +56,10 @@ use Espo\Tools\Stream\RecordService\QueryHelper;
 class UserRecordService
 {
     private const string FILTER_POSTS = 'posts';
+    private const int MIN_FILTER_BATCH_SIZE = 50;
+    private const int SEEK_FILTER_BATCH_SIZE = 200;
+    private const int MAX_DENIED_SCAN = 2000;
+    private const int MAX_OFFSET_FALLBACK_BATCHES = 200;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -95,12 +100,27 @@ class UserRecordService
 
         $offset = $searchParams->getOffset() ?? 0;
         $maxSize = $searchParams->getMaxSize();
+        $isCrossUser = $user->getId() !== $this->user->getId();
+        $needsCallerAclFilter = $isCrossUser && !$this->acl->checkAdmin();
 
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
             ->leftJoin(Field::CREATED_BY)
-            ->order('number', Order::DESC)
-            ->limit(0, $offset + $maxSize + 1);
+            ->order('number', Order::DESC);
+
+        if ($needsCallerAclFilter) {
+            $callerIgnoreWhere = $this->getSubscriptionIgnoreWhereClause($this->user);
+
+            if ($callerIgnoreWhere !== []) {
+                $baseBuilder->where($callerIgnoreWhere);
+            }
+
+            if ($this->user->isPortal()) {
+                $baseBuilder->where(['isInternal' => false]);
+            }
+        } elseif ($maxSize !== null) {
+            $baseBuilder->limit(0, $offset + $maxSize + 1);
+        }
 
         $queryList = [];
 
@@ -112,7 +132,7 @@ class UserRecordService
         $this->buildPostedByUserQuery($user, $baseBuilder, $queryList);
         $this->buildPostedToGlobalQuery($user, $baseBuilder, $queryList);
 
-        return $this->processQueryList($user, $queryList, $offset, $maxSize);
+        return $this->processQueryList($queryList, $offset, $maxSize, $needsCallerAclFilter);
     }
 
     /**
@@ -138,18 +158,34 @@ class UserRecordService
 
         $offset = $searchParams->getOffset() ?? 0;
         $maxSize = $searchParams->getMaxSize();
+        $needsCallerAclFilter = !$this->acl->checkAdmin();
 
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
             ->leftJoin(Field::CREATED_BY)
-            ->order('number', Order::DESC)
-            ->limit(0, $offset + $maxSize + 1);
+            ->order('number', Order::DESC);
 
-        $queryList[] = (clone $baseBuilder)
-            ->where(['createdById' => $user->getId()])
-            ->build();
+        if ($needsCallerAclFilter) {
+            $callerIgnoreWhere = $this->getSubscriptionIgnoreWhereClause($this->user);
 
-        return $this->processQueryList($user, $queryList, $offset, $maxSize);
+            if ($callerIgnoreWhere !== []) {
+                $baseBuilder->where($callerIgnoreWhere);
+            }
+
+            if ($this->user->isPortal()) {
+                $baseBuilder->where(['isInternal' => false]);
+            }
+        } elseif ($maxSize !== null) {
+            $baseBuilder->limit(0, $offset + $maxSize + 1);
+        }
+
+        $queryList = [
+            (clone $baseBuilder)
+                ->where(['createdById' => $user->getId()])
+                ->build(),
+        ];
+
+        return $this->processQueryList($queryList, $offset, $maxSize, $needsCallerAclFilter);
     }
 
     /**
@@ -435,18 +471,165 @@ class UserRecordService
      * @return RecordCollection<Note>
      */
     private function processQueryList(
-        User $user,
         array $queryList,
         int $offset,
-        ?int $maxSize
+        ?int $maxSize,
+        bool $needsCallerAclFilter = false,
     ): RecordCollection {
+        if ($queryList === []) {
+            return RecordCollection::createNoCount(new EntityCollection([], Note::ENTITY_TYPE), $maxSize);
+        }
 
+        if (!$needsCallerAclFilter) {
+            $collection = $this->executeUnionQuery($queryList, $offset, $maxSize !== null ? $maxSize + 1 : null);
+
+            foreach ($collection as $e) {
+                $this->loadNoteAdditionalFields($e);
+                $this->noteAccessControl->apply($e, $this->user);
+                $this->noteHelper->prepare($e, $this->acl);
+            }
+
+            $this->massNotePreparator->prepare($collection);
+
+            return RecordCollection::createNoCount($collection, $maxSize);
+        }
+
+        $targetReadable = $maxSize !== null ? $offset + $maxSize + 1 : null;
+        $minBatch = ($offset > 0 || $maxSize === null)
+            ? self::SEEK_FILTER_BATCH_SIZE
+            : self::MIN_FILTER_BATCH_SIZE;
+        $batchSize = $maxSize !== null ? max($maxSize + 1, $minBatch) : self::SEEK_FILTER_BATCH_SIZE;
+
+        $cursorNumber = null;
+        $fallbackOffset = 0;
+        $fallbackBatches = 0;
+        $seenReadable = 0;
+        $deniedCount = 0;
+        $stoppedByBudget = false;
+        /** @var list<Note> $pageNotes */
+        $pageNotes = [];
+        $isPortalCaller = $this->user->isPortal();
+
+        while (true) {
+            if ($cursorNumber !== null) {
+                $boundedQueries = array_map(
+                    static fn (Select $q): Select => SelectBuilder::create()
+                        ->clone($q)
+                        ->where(['number<' => $cursorNumber])
+                        ->limit(0, $batchSize)
+                        ->build(),
+                    $queryList
+                );
+                $batchCollection = $this->executeUnionQuery($boundedQueries, 0, $batchSize);
+            } else {
+                $branchLimit = $fallbackOffset + $batchSize;
+                $boundedQueries = array_map(
+                    static fn (Select $q): Select => SelectBuilder::create()
+                        ->clone($q)
+                        ->limit(0, $branchLimit)
+                        ->build(),
+                    $queryList
+                );
+                $batchCollection = $this->executeUnionQuery($boundedQueries, $fallbackOffset, $batchSize);
+            }
+
+            $batchCount = 0;
+            $batchLastNumber = null;
+
+            foreach ($batchCollection as $e) {
+                $batchCount++;
+                $rawNumber = $e->get('number');
+
+                if (is_int($rawNumber) || (is_string($rawNumber) && ctype_digit($rawNumber))) {
+                    $num = (int) $rawNumber;
+
+                    if ($batchLastNumber === null || $num < $batchLastNumber) {
+                        $batchLastNumber = $num;
+                    }
+                }
+
+                if (
+                    ($isPortalCaller && $e->isInternal()) ||
+                    !$this->acl->tryCheck($e, Table::ACTION_READ)
+                ) {
+                    $deniedCount++;
+
+                    if ($deniedCount >= self::MAX_DENIED_SCAN) {
+                        $stoppedByBudget = true;
+
+                        break 2;
+                    }
+
+                    continue;
+                }
+
+                if ($seenReadable >= $offset) {
+                    $pageNotes[] = $e;
+                }
+
+                $seenReadable++;
+
+                if ($targetReadable !== null && $seenReadable >= $targetReadable) {
+                    break 2;
+                }
+            }
+
+            if ($batchCount < $batchSize) {
+                break;
+            }
+
+            if ($batchLastNumber !== null) {
+                if ($cursorNumber !== null && $batchLastNumber >= $cursorNumber) {
+                    break;
+                }
+
+                $cursorNumber = $batchLastNumber;
+            } else {
+                $fallbackBatches++;
+
+                if ($fallbackBatches >= self::MAX_OFFSET_FALLBACK_BATCHES) {
+                    $stoppedByBudget = true;
+
+                    break;
+                }
+
+                $fallbackOffset += $batchSize;
+            }
+        }
+
+        /** @var EntityCollection<Note> $collection */
+        $collection = new EntityCollection($pageNotes, Note::ENTITY_TYPE);
+
+        foreach ($collection as $e) {
+            $this->loadNoteAdditionalFields($e);
+            $this->noteAccessControl->apply($e, $this->user);
+            $this->noteHelper->prepare($e, $this->acl);
+        }
+
+        $this->massNotePreparator->prepare($collection);
+
+        if ($stoppedByBudget && $maxSize !== null && count($collection) === $maxSize) {
+            return RecordCollection::create($collection, RecordCollection::TOTAL_HAS_MORE);
+        }
+
+        return RecordCollection::createNoCount($collection, $maxSize);
+    }
+
+    /**
+     * @param Select[] $queryList
+     * @return EntityCollection<Note>
+     */
+    private function executeUnionQuery(array $queryList, int $offset, ?int $limit): EntityCollection
+    {
         $builder = $this->entityManager
             ->getQueryBuilder()
             ->union()
             ->all()
-            ->order('number', Order::DESC)
-            ->limit($offset, $maxSize + 1);
+            ->order('number', Order::DESC);
+
+        if ($limit !== null) {
+            $builder->limit($offset, $limit);
+        }
 
         foreach ($queryList as $query) {
             $builder->query($query);
@@ -462,18 +645,8 @@ class UserRecordService
             ->getRDBRepositoryByClass(Note::class)
             ->findBySql($sql);
 
-        $collection = $this->entityManager
+        return $this->entityManager
             ->getCollectionFactory()
             ->createFromSthCollection($sthCollection);
-
-        foreach ($collection as $e) {
-            $this->loadNoteAdditionalFields($e);
-            $this->noteAccessControl->apply($e, $user);
-            $this->noteHelper->prepare($e);
-        }
-
-        $this->massNotePreparator->prepare($collection);
-
-        return RecordCollection::createNoCount($collection, $maxSize);
     }
 }
