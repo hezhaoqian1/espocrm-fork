@@ -1648,7 +1648,8 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $this->assertSame(0, $this->fetchDeletedFlag('contact', $tcId), 'Active source Contact must remain non-deleted when target is soft-deleted or nonexistent.');
         }
 
-        // Empty sourceIdList boundary: hardened rejects with BadRequest(400); 10.1.4 updates without deleting target.
+        // Empty sourceIdList boundary: hardened rejects with BadRequest(400) leaving target untouched;
+        // 10.1.4 updates target without deleting it. Use a distinct payload to verify both outcomes strictly.
         $emptyTarget = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'MergeEmptySrcTarget']);
         $emptyTargetId = $emptyTarget->getId();
         $emptySrcEx = null;
@@ -1656,18 +1657,33 @@ class DuplicateMergeRegressionTest extends BaseTestCase
             $merger->process(
                 new ActionParams(Contact::ENTITY_TYPE, $emptyTargetId),
                 [],
-                (object) ['lastName' => 'MergeEmptySrcTarget'],
+                (object) ['lastName' => 'MergeEmptySrcUpdated'],
             );
         } catch (BadRequest $e) {
             $emptySrcEx = $e;
         }
+        $emptyTargetLastName = (string) $em->getSqlExecutor()
+            ->execute("SELECT last_name FROM `contact` WHERE id = '$emptyTargetId'")
+            ->fetchColumn();
         if ($emptySrcEx !== null) {
             $this->assertSame(400, $emptySrcEx->getCode());
             $this->assertSame("Empty 'sourceIdList'.", $emptySrcEx->getMessage());
+            $this->assertSame(
+                'MergeEmptySrcTarget',
+                $emptyTargetLastName,
+                'Rejected empty sourceIdList merge must leave target Contact last_name untouched.'
+            );
+        } else {
+            $this->assertSame(
+                'MergeEmptySrcUpdated',
+                $emptyTargetLastName,
+                'Unrejected 10.1.4 empty sourceIdList merge must persist updated last_name cleanly.'
+            );
         }
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $emptyTargetId), 'Empty sourceIdList merge must never delete target Contact.');
 
-        // Self-merge boundary (targetId in sourceIdList): must reject (BadRequest 400 on hardened, NotFound 404 on 10.1.4) and never touch unrelated $tcId.
+        // Self-merge boundary (targetId in sourceIdList): must reject (BadRequest 400 on hardened, NotFound 404 on 10.1.4),
+        // roll back target row intact in BOTH branches, and never touch unrelated $tcId.
         $selfTarget = $em->createEntity(Contact::ENTITY_TYPE, ['lastName' => 'MergeSelfTarget']);
         $selfTargetId = $selfTarget->getId();
         $selfMergeEx = null;
@@ -1684,10 +1700,14 @@ class DuplicateMergeRegressionTest extends BaseTestCase
         if ($selfMergeEx instanceof BadRequest) {
             $this->assertSame(400, $selfMergeEx->getCode());
             $this->assertSame('Cannot merge a record into itself.', $selfMergeEx->getMessage());
-            $this->assertSame(0, $this->fetchDeletedFlag('contact', $selfTargetId), 'Rejected self-merge must leave target Contact active.');
         } else {
             $this->assertSame(404, $selfMergeEx->getCode());
         }
+        $this->assertSame(0, $this->fetchDeletedFlag('contact', $selfTargetId), 'Rejected self-merge must leave target Contact active (deleted=0) in MariaDB.');
+        $selfTargetLastName = (string) $em->getSqlExecutor()
+            ->execute("SELECT last_name FROM `contact` WHERE id = '$selfTargetId'")
+            ->fetchColumn();
+        $this->assertSame('MergeSelfTarget', $selfTargetLastName, 'Rejected self-merge must keep target Contact last_name unchanged in MariaDB.');
         $this->assertSame(0, $this->fetchDeletedFlag('contact', $tcId), 'Self-merge test must leave unrelated Contact active.');
     }
 

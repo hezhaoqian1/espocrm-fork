@@ -1541,6 +1541,18 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         $this->assertSame(403, $kbBeforeCycleEx->getCode());
         $this->assertSame('Cannot move. Circle reference.', $kbBeforeCycleEx->getMessage());
 
+        $kb1AfterCycle = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb1->getId());
+        $this->assertNotNull($kb1AfterCycle);
+        $this->assertNull($kb1AfterCycle->get('parentId'), 'Rejected KB cross-parent TYPE_BEFORE cycle must keep kb1.parentId NULL.');
+        $stmtKbPath = $pdo->prepare('SELECT COUNT(*) FROM knowledge_base_category_path WHERE ascendor_id = :asc AND descendor_id = :desc');
+        $stmtKbPath->execute([':asc' => $kbGrandChild->getId(), ':desc' => $kb1->getId()]);
+        $this->assertSame(0, (int) $stmtKbPath->fetchColumn(), 'Rejected KB cycle must not insert kbGrandChild -> kb1 closure row.');
+        $stmtKbPath->execute([':asc' => $kb1->getId(), ':desc' => $kbGrandChild->getId()]);
+        $this->assertSame(1, (int) $stmtKbPath->fetchColumn(), 'Existing kb1 -> kbGrandChild closure row must remain intact after rejected cycle.');
+
+        $kb2BeforeDenied = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb2->getId());
+        $this->assertNotNull($kb2BeforeDenied);
+        $kb2OrderBefore = $kb2BeforeDenied->get('order');
         $this->authenticate('qa-tree-team-a');
         /** @var MoveService $nonAdminKbMoveService */
         $nonAdminKbMoveService = $this->getInjectableFactory()->create(MoveService::class);
@@ -1554,7 +1566,16 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         }
         $this->assertInstanceOf(Forbidden::class, $kbNonAdminBeforeEx, 'Non-admin without KnowledgeBaseCategory edit access must be denied cross-parent TYPE_BEFORE.');
         $this->assertSame(403, $kbNonAdminBeforeEx->getCode());
+        $this->assertContains(
+            $kbNonAdminBeforeEx->getMessage(),
+            ['No edit access to target category.', 'No edit access to category.'],
+            'Non-admin KB TYPE_BEFORE denial must report expected category edit ACL Forbidden message.'
+        );
         $this->authenticate();
+        $kb2AfterDenied = $em->getRDBRepositoryByClass(KnowledgeBaseCategory::class)->getById($kb2->getId());
+        $this->assertNotNull($kb2AfterDenied);
+        $this->assertNull($kb2AfterDenied->get('parentId'), 'Denied non-admin KB TYPE_BEFORE must keep kb2.parentId NULL.');
+        $this->assertSame($kb2OrderBefore, $kb2AfterDenied->get('order'), 'Denied non-admin KB TYPE_BEFORE must preserve kb2.order.');
     }
 
     /**
@@ -1625,14 +1646,19 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         $selectBuilderFactory = $this->getInjectableFactory()->create(SelectBuilderFactory::class);
         $repo = $em->getRDBRepository(EmailFilter::ENTITY_TYPE);
 
-        $runFilter = static function (array $whereRaw) use ($selectBuilderFactory, $repo, $poolIds): array {
+        /**
+         * @param array<string, mixed> $whereRaw
+         * @param ?list<string> $candidateIds
+         * @return list<string>
+         */
+        $runFilter = static function (array $whereRaw, ?array $candidateIds = null) use ($selectBuilderFactory, $repo, $poolIds): array {
             $where = WhereItem::fromRaw([
                 'type' => WhereType::AND,
                 'value' => [
                     [
                         'type' => WhereType::IN,
                         'attribute' => 'id',
-                        'value' => $poolIds,
+                        'value' => $candidateIds ?? $poolIds,
                     ],
                     $whereRaw,
                 ],
@@ -1688,11 +1714,17 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         // Soft-deleting owning entity excludes it from ARRAY_ANY_OF while preserving array_value for restore;
         // explicit ArrayValueRepository::deleteEntityAttribute() physically removes all array_value rows.
         $fUtf8Id = $fUtf8->getId();
+        $utf8Where = ['type' => WhereType::ARRAY_ANY_OF, 'attribute' => 'bodyContains', 'value' => [str_repeat('中', 100)]];
+        $this->assertSame(
+            [$fUtf8Id],
+            $runFilter($utf8Where, [$f1Id, $fUtf8Id]),
+            'Positive control: active EmailFilter with truncated UTF-8 array_value must match ARRAY_ANY_OF when included in candidate IDs.'
+        );
         $em->removeEntity($fUtf8);
-        $this->assertNotContains(
-            $fUtf8Id,
-            $runFilter(['type' => WhereType::ARRAY_ANY_OF, 'attribute' => 'bodyContains', 'value' => [str_repeat('中', 100)]]),
-            'Soft-deleted EmailFilter must be excluded from ARRAY_ANY_OF results.'
+        $this->assertSame(
+            [],
+            $runFilter($utf8Where, [$f1Id, $fUtf8Id]),
+            'Soft-deleted EmailFilter must be excluded from ARRAY_ANY_OF results when included in candidate IDs.'
         );
         $this->assertCount(1, $fetchArrayValues($pdo, $fUtf8Id), 'Soft-delete preserves array_value row until explicit purge/cleanup.');
         /** @var ArrayValueRepository $arrayValueRepo */

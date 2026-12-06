@@ -888,6 +888,26 @@ if (!extension_loaded('simplexml') || !class_exists('SimpleXMLElement', false) |
     $missingCapabilities[] = 'simplexml(SimpleXMLElement)';
     $capabilityRemediations[] = "Ensure ext-simplexml provides \\SimpleXMLElement and SimpleXMLElement is not in disable_classes in {$iniLabel} (required by PhpSpreadsheet & XML parsing)";
 }
+if (!extension_loaded('phar') || !class_exists('Phar', false) || in_array('phar', $disabledClasses, true)) {
+    $missingCapabilities[] = 'phar(Phar)';
+    $capabilityRemediations[] = "Ensure ext-phar provides \\Phar and Phar is not in disable_classes in {$iniLabel} (required by Composer .phar execution & package archives)";
+}
+if (!extension_loaded('xmlwriter') || !class_exists('XMLWriter', false) || in_array('xmlwriter', $disabledClasses, true)) {
+    $missingCapabilities[] = 'xmlwriter(XMLWriter)';
+    $capabilityRemediations[] = "Ensure ext-xmlwriter provides \\XMLWriter and XMLWriter is not in disable_classes in {$iniLabel} (required by PHPUnit JUnit, PhpSpreadsheet & XML export)";
+}
+if (!extension_loaded('dom') || !class_exists('DOMXPath', false) || in_array('domxpath', $disabledClasses, true)) {
+    $missingCapabilities[] = 'dom(DOMXPath)';
+    $capabilityRemediations[] = "Ensure ext-dom provides \\DOMXPath and DOMXPath is not in disable_classes in {$iniLabel} (required by Dompdf & XML/HTML querying)";
+}
+if (!class_exists('DateTimeZone', false) || in_array('datetimezone', $disabledClasses, true)) {
+    $missingCapabilities[] = 'date(DateTimeZone)';
+    $capabilityRemediations[] = "Ensure DateTimeZone is not in disable_classes in {$iniLabel} (required by EspoCRM date/timezone handling and check-env.php)";
+}
+if (!class_exists('DateTimeImmutable', false) || in_array('datetimeimmutable', $disabledClasses, true)) {
+    $missingCapabilities[] = 'date(DateTimeImmutable)';
+    $capabilityRemediations[] = "Ensure DateTimeImmutable is not in disable_classes in {$iniLabel} (required by EspoCRM Core\\Field\\DateTime, WorkingTime & OAuth2 JWT)";
+}
 $requiredCurlFuncs = [
     'curl_init',
     'curl_setopt',
@@ -921,7 +941,16 @@ if (!function_exists('dns_get_record')) {
     $missingCapabilities[] = 'dns(dns_get_record)';
     $capabilityRemediations[] = "Ensure dns_get_record is not in disable_functions in {$iniLabel} (required by Core\\Utils\\Security\\HostCheck SSRF guard & UploadUrlService tests)";
 }
-$requiredOpenSslFuncs = ['openssl_encrypt', 'openssl_decrypt', 'openssl_random_pseudo_bytes'];
+$requiredOpenSslFuncs = [
+    'openssl_encrypt',
+    'openssl_decrypt',
+    'openssl_random_pseudo_bytes',
+    'openssl_pkey_get_private',
+    'openssl_pkey_get_public',
+    'openssl_pkey_get_details',
+    'openssl_sign',
+    'openssl_verify',
+];
 $missingOpenSslFuncs = [];
 if (!extension_loaded('openssl')) {
     $missingOpenSslFuncs = $requiredOpenSslFuncs;
@@ -936,7 +965,46 @@ if (!extension_loaded('openssl')) {
 if (count($missingOpenSslFuncs) > 0) {
     $missingOsslList = implode('/', $missingOpenSslFuncs);
     $missingCapabilities[] = "openssl({$missingOsslList})";
-    $capabilityRemediations[] = "Ensure ext-openssl is enabled and {$missingOsslList} are not in disable_functions in {$iniLabel} (required by Core\\Utils\\Crypt for EmailAccount/InboundEmail/ExternalAccount encryption)";
+    $capabilityRemediations[] = "Ensure ext-openssl is enabled and {$missingOsslList} are not in disable_functions in {$iniLabel} (required by Core\\Utils\\Crypt & OAuth2/JWT key signing/verification)";
+}
+$requiredNetFuncs = ['inet_pton', 'inet_ntop'];
+$missingNetFuncs = [];
+foreach ($requiredNetFuncs as $netFunc) {
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (!function_exists($netFunc)) {
+        $missingNetFuncs[] = $netFunc;
+    }
+}
+if (count($missingNetFuncs) > 0) {
+    $missingNetList = implode('/', $missingNetFuncs);
+    $missingCapabilities[] = "net({$missingNetList})";
+    $capabilityRemediations[] = "Ensure {$missingNetList} are not in disable_functions in {$iniLabel} (required by Core\\Utils\\Security\\HostCheck IPv4/IPv6 CIDR SSRF checks)";
+}
+$requiredPasswordFuncs = ['password_hash', 'password_verify'];
+$missingPasswordFuncs = [];
+foreach ($requiredPasswordFuncs as $pwFunc) {
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (!function_exists($pwFunc)) {
+        $missingPasswordFuncs[] = $pwFunc;
+    }
+}
+if (count($missingPasswordFuncs) > 0) {
+    $missingPwList = implode('/', $missingPasswordFuncs);
+    $missingCapabilities[] = "password({$missingPwList})";
+    $capabilityRemediations[] = "Ensure {$missingPwList} are not in disable_functions in {$iniLabel} (required by Core\\Utils\\PasswordHash authentication & installer)";
+}
+$requiredRandomFuncs = ['random_bytes', 'random_int'];
+$missingRandomFuncs = [];
+foreach ($requiredRandomFuncs as $rndFunc) {
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (!function_exists($rndFunc)) {
+        $missingRandomFuncs[] = $rndFunc;
+    }
+}
+if (count($missingRandomFuncs) > 0) {
+    $missingRndList = implode('/', $missingRandomFuncs);
+    $missingCapabilities[] = "random({$missingRndList})";
+    $capabilityRemediations[] = "Ensure {$missingRndList} are not in disable_functions in {$iniLabel} (required by OAuth2, CSRF/2FA tokens, and session probes)";
 }
 $requiredSessionFuncs = ['session_start', 'session_status', 'session_unset', 'session_cache_limiter', 'session_cache_expire'];
 $missingSessionFuncs = [];
@@ -957,13 +1025,13 @@ if (count($missingSessionFuncs) > 0) {
 }
 
 $checks[] = [
-    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG/JPG/GIF/WEBP + ZipArchive + finfo + Dom\\HTMLDocument + cURL + Session)',
+    'name' => 'PHP Extension Capabilities (BCMath + GD FreeType/PNG/JPG/GIF/WEBP + Core Classes + cURL/DNS/OpenSSL/Net/Password/Random + Session)',
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType (imagettftext) + gd PNG/JPG/GIF/WEBP (imagepng/imagecreatetruecolor) + zip(ZipArchive) + fileinfo(finfo/FILEINFO_MIME_TYPE) + dom(Dom\\HTMLDocument) + curl(curl_init/curl_setopt/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType (imagettftext), gd PNG/JPG/GIF/WEBP (imagepng, imagecreatetruecolor), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, curl_init, curl_setopt, curl_exec, curl_errno, curl_error, curl_getinfo, curl_reset, curl_close, session_start, session_status, session_unset, session_cache_limiter, session_cache_expire',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, session_start/status/unset/cache_limiter/cache_expire',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 
@@ -1167,8 +1235,13 @@ $checks[] = evaluatePhpWebTimeoutIni(
 
 // 7. php.ini: date.timezone (explicitly set, valid IANA identifier, UTC recommended)
 $rawTimezone = trim((string) ini_get('date.timezone'));
-$validIdentifiers = DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC);
-if ($rawTimezone === '') {
+$dateTimeZoneAvailable = class_exists('DateTimeZone', false) && !in_array('datetimezone', $disabledClasses, true);
+$validIdentifiers = $dateTimeZoneAvailable ? DateTimeZone::listIdentifiers(DateTimeZone::ALL_WITH_BC) : [];
+if (!$dateTimeZoneAvailable) {
+    $tzStatus = 'FAIL';
+    $tzValue = ($rawTimezone !== '' ? "{$rawTimezone} " : '') . '(DateTimeZone disabled)';
+    $tzRemediation = "Remove DateTimeZone from disable_classes in {$iniLabel} so IANA timezone validation and EspoCRM date handling work.";
+} elseif ($rawTimezone === '') {
     $tzStatus = 'WARN';
     $tzValue = sprintf('(unset; effective=%s)', date_default_timezone_get());
     $tzRemediation = "Explicitly set date.timezone = UTC in {$iniLabel} (see docs/WINDOWS.md).";
@@ -1633,7 +1706,9 @@ if (
                 @session_write_close();
             }
         }
-        $probeSid = bin2hex(random_bytes(16));
+        $probeSid = function_exists('random_bytes')
+            ? bin2hex(random_bytes(16))
+            : md5(uniqid('qa_sess_', true));
         @session_id($probeSid);
         $probeStarted = @session_start($probeOpts);
         if (!$probeStarted) {
