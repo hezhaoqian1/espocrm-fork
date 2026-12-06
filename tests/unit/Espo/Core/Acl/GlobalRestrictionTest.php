@@ -238,4 +238,146 @@ class GlobalRestrictionTest extends TestCase
             'AUDIT-F5: Scope without entityDefs.deleteId=true must not auto-forbid deleteId attribute.'
         );
     }
+
+    public function testRound32GlobalRestrictionPropagatesCurrencyConvertedAndDependentFields(): void
+    {
+        $realCurrencyFieldDefs = json_decode(
+            (string) file_get_contents('application/Espo/Resources/metadata/fields/currency.json'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR
+        );
+
+        $entityDefs = [
+            'Lead' => [
+                'fields' => [
+                    'opportunityAmount' => ['type' => 'currency', 'disabled' => true],
+                    'opportunityAmountConverted' => ['type' => 'currencyConverted'],
+                ],
+                'links' => [],
+            ],
+            'CustomInvoice' => [
+                'fields' => [
+                    'budget' => ['type' => 'currency'],
+                    'budgetConverted' => ['type' => 'currencyConverted'],
+                ],
+                'links' => [],
+            ],
+            'Opportunity' => [
+                'fields' => [
+                    'amount' => ['type' => 'currency'],
+                    'amountConverted' => ['type' => 'currencyConverted'],
+                    'amountWeightedConverted' => ['type' => 'currencyConverted'],
+                ],
+                'links' => [],
+            ],
+            'Email' => [
+                'fields' => [
+                    'bcc' => ['type' => 'varchar'],
+                    'bccEmailAddresses' => ['type' => 'linkMultiple'],
+                    'addressNameMap' => ['type' => 'jsonObject'],
+                ],
+                'links' => [
+                    'bccEmailAddresses' => ['type' => 'hasMany', 'entity' => 'EmailAddress'],
+                ],
+            ],
+        ];
+
+        $entityAcl = [
+            'CustomInvoice' => [
+                'fields' => [
+                    'budget' => ['onlyAdmin' => true],
+                ],
+            ],
+            'Opportunity' => [
+                'fields' => [
+                    'amount' => ['onlyAdmin' => true],
+                ],
+            ],
+            'Email' => [
+                'fields' => [
+                    'bcc' => ['onlyAdmin' => true],
+                ],
+            ],
+        ];
+
+        $fieldsMeta = [
+            'currency' => $realCurrencyFieldDefs,
+            'currencyConverted' => ['actualFields' => ['']],
+            'varchar' => ['actualFields' => ['']],
+            'jsonObject' => ['actualFields' => ['']],
+            'linkMultiple' => ['actualFields' => ['ids', 'names']],
+        ];
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata->method('get')
+            ->willReturnCallback(static function (array|string $path) use ($entityDefs, $entityAcl, $fieldsMeta): mixed {
+                $keys = is_string($path) ? explode('.', $path) : $path;
+                $root = match ($keys[0] ?? null) {
+                    'entityDefs' => $entityDefs,
+                    'entityAcl' => $entityAcl,
+                    'fields' => $fieldsMeta,
+                    default => null,
+                };
+                if ($root === null) {
+                    return null;
+                }
+                $cursor = $root;
+                for ($i = 1; $i < count($keys); $i++) {
+                    if (!is_array($cursor) || !array_key_exists($keys[$i], $cursor)) {
+                        return null;
+                    }
+                    $cursor = $cursor[$keys[$i]];
+                }
+
+                return $cursor;
+            });
+
+        $fieldUtil = new FieldUtil($metadata);
+        $capturedLoader = null;
+        $dataCacheAccess = $this->createMock(DataCacheAccess::class);
+        $dataCacheAccess->method('init')->willReturnCallback(static function (string $key, callable $loader) use (&$capturedLoader): void {
+            $capturedLoader = $loader;
+        });
+        $dataCacheAccess->method('get')->willReturnCallback(static function () use (&$capturedLoader): mixed {
+            return $capturedLoader !== null ? $capturedLoader() : null;
+        });
+
+        $restriction = new GlobalRestriction($metadata, $fieldUtil, $dataCacheAccess);
+
+        // 1. Disabled Lead.opportunityAmount -> Lead.opportunityAmountConverted forbidden (field & attr).
+        $this->assertContains(
+            'opportunityAmountConverted',
+            $restriction->getScopeRestrictedFieldList('Lead', GlobalRestriction::TYPE_FORBIDDEN),
+            'R32-MH5: Disabled Lead.opportunityAmount must propagate TYPE_FORBIDDEN to opportunityAmountConverted field.'
+        );
+        $this->assertContains(
+            'opportunityAmountConverted',
+            $restriction->getScopeRestrictedAttributeList('Lead', GlobalRestriction::TYPE_FORBIDDEN),
+            'R32-MH5: Disabled Lead.opportunityAmount must propagate TYPE_FORBIDDEN to opportunityAmountConverted attribute.'
+        );
+
+        // 2. onlyAdmin CustomInvoice.budget -> budgetConverted onlyAdmin (field & attr).
+        $this->assertContains(
+            'budgetConverted',
+            $restriction->getScopeRestrictedFieldList('CustomInvoice', GlobalRestriction::TYPE_ONLY_ADMIN),
+            'R32-MH5: onlyAdmin CustomInvoice.budget must propagate to budgetConverted field.'
+        );
+        $this->assertContains(
+            'budgetConverted',
+            $restriction->getScopeRestrictedAttributeList('CustomInvoice', GlobalRestriction::TYPE_ONLY_ADMIN),
+            'R32-MH5: onlyAdmin CustomInvoice.budget must propagate to budgetConverted attribute.'
+        );
+
+        // 3. onlyAdmin Opportunity.amount -> BOTH amountConverted and amountWeightedConverted onlyAdmin.
+        $this->assertContains('amountConverted', $restriction->getScopeRestrictedFieldList('Opportunity', GlobalRestriction::TYPE_ONLY_ADMIN));
+        $this->assertContains('amountWeightedConverted', $restriction->getScopeRestrictedFieldList('Opportunity', GlobalRestriction::TYPE_ONLY_ADMIN));
+        $this->assertContains('amountWeightedConverted', $restriction->getScopeRestrictedAttributeList('Opportunity', GlobalRestriction::TYPE_ONLY_ADMIN));
+
+        // 4. onlyAdmin Email.bcc -> bccEmailAddresses (field, attr, link) + addressNameMap (field, attr).
+        $this->assertContains('bccEmailAddresses', $restriction->getScopeRestrictedFieldList('Email', GlobalRestriction::TYPE_ONLY_ADMIN));
+        $this->assertContains('addressNameMap', $restriction->getScopeRestrictedFieldList('Email', GlobalRestriction::TYPE_ONLY_ADMIN));
+        $this->assertContains('addressNameMap', $restriction->getScopeRestrictedAttributeList('Email', GlobalRestriction::TYPE_ONLY_ADMIN));
+        $this->assertContains('bccEmailAddresses', $restriction->getScopeRestrictedLinkList('Email', GlobalRestriction::TYPE_ONLY_ADMIN));
+    }
 }

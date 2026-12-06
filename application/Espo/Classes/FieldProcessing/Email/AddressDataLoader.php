@@ -227,6 +227,18 @@ class AddressDataLoader implements Loader
         $entityType = $targetEntity->getEntityType();
         $forbiddenFields = $acl->getScopeForbiddenFieldList($entityType, Table::ACTION_READ);
         $forbiddenAttrs = $acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_READ);
+        $forbiddenLinks = $acl->getScopeForbiddenLinkList($entityType, Table::ACTION_READ);
+
+        if (
+            !$acl->checkField($entityType, 'emailAddress', Table::ACTION_READ) ||
+            in_array('emailAddress', $forbiddenFields, true) ||
+            in_array('emailAddress', $forbiddenAttrs, true) ||
+            in_array('emailAddressData', $forbiddenAttrs, true) ||
+            in_array('emailAddresses', $forbiddenLinks, true) ||
+            in_array('emailAddresses', $forbiddenFields, true)
+        ) {
+            return false;
+        }
 
         if (
             !$acl->checkField($entityType, Field::NAME, Table::ACTION_READ) ||

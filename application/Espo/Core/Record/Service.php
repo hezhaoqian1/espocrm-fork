@@ -1335,11 +1335,11 @@ class Service implements Crud,
      */
     protected function processForbiddenLinkEditCheck(string $link): void
     {
-        $type = $this->entityManager
+        $relationDefs = $this->entityManager
             ->getDefs()
             ->getEntity($this->entityType)
-            ->tryGetRelation($link)
-            ?->getType();
+            ->tryGetRelation($link);
+        $type = $relationDefs?->getType();
 
         if (
             $type &&
@@ -1352,9 +1352,31 @@ class Service implements Crud,
             throw new Forbidden("Only manyMany, hasMany & hasChildren relations are allowed.");
         }
 
+        $mapData = $this->acl->getMapData();
+
+        $this->assertLinkAndFieldEditAllowed($this->entityType, $link, $mapData);
+
         if (
-            in_array($link, $this->acl->getScopeForbiddenLinkList($this->entityType, AclTable::ACTION_EDIT), true) ||
-            in_array($link, $this->acl->getScopeForbiddenFieldList($this->entityType, AclTable::ACTION_READ), true)
+            $relationDefs !== null &&
+            $relationDefs->hasForeignEntityType() &&
+            $relationDefs->hasForeignRelationName()
+        ) {
+            $this->assertLinkAndFieldEditAllowed(
+                $relationDefs->getForeignEntityType(),
+                $relationDefs->getForeignRelationName(),
+                $mapData,
+            );
+        }
+    }
+
+    /**
+     * @throws Forbidden
+     */
+    private function assertLinkAndFieldEditAllowed(string $scope, string $link, stdClass $mapData): void
+    {
+        if (
+            in_array($link, $this->acl->getScopeForbiddenLinkList($scope, AclTable::ACTION_EDIT), true) ||
+            in_array($link, $this->acl->getScopeForbiddenFieldList($scope, AclTable::ACTION_READ), true)
         ) {
             throw new Forbidden();
         }
@@ -1370,7 +1392,7 @@ class Service implements Crud,
             in_array(
                 $link,
                 $this->acl->getScopeRestrictedLinkList(
-                    $this->entityType,
+                    $scope,
                     [GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY]
                 ),
                 true
@@ -1378,7 +1400,7 @@ class Service implements Crud,
             !in_array(
                 $link,
                 $this->acl->getScopeRestrictedLinkList(
-                    $this->entityType,
+                    $scope,
                     [GlobalRestriction::TYPE_READ_ONLY]
                 ),
                 true
@@ -1393,13 +1415,12 @@ class Service implements Crud,
             $restrictionTypes[] = GlobalRestriction::TYPE_NON_ADMIN_READ_ONLY;
         }
 
-        if (in_array($link, $this->acl->getScopeRestrictedFieldList($this->entityType, $restrictionTypes), true)) {
+        if (in_array($link, $this->acl->getScopeRestrictedFieldList($scope, $restrictionTypes), true)) {
             throw new Forbidden();
         }
 
-        $mapData = $this->acl->getMapData();
         $fieldTable = $mapData->fieldTable ?? null;
-        $scopeTable = is_object($fieldTable) ? ($fieldTable->{$this->entityType} ?? null) : null;
+        $scopeTable = is_object($fieldTable) ? ($fieldTable->$scope ?? null) : null;
         $fieldRule = is_object($scopeTable) ? ($scopeTable->$link ?? null) : null;
 
         if (is_object($fieldRule) && ($fieldRule->edit ?? null) === AclTable::LEVEL_NO) {

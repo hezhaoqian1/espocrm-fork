@@ -397,6 +397,121 @@ class AclTest extends BaseTestCase
         );
     }
 
+    public function testRound31And32CurrencyConvertedEmailAddressAndInverseLinkAclEndToEnd(): void
+    {
+        $em = $this->getEntityManager();
+
+        $lead = $em->createEntity(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE, [
+            'firstName' => 'Alice',
+            'lastName' => 'Lead',
+            'opportunityAmount' => 50000.0,
+            'opportunityAmountCurrency' => 'USD',
+        ]);
+
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Jane',
+            'lastName' => 'PrivateEmail',
+            'emailAddress' => 'jane-r32-private@example.test',
+        ]);
+
+        $email = $em->createEntity(\Espo\Entities\Email::ENTITY_TYPE, [
+            'name' => 'R32 Reverse Lookup Probe',
+            'status' => \Espo\Entities\Email::STATUS_ARCHIVED,
+            'from' => 'jane-r32-private@example.test',
+            'to' => 'team@example.test',
+        ]);
+
+        $account = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'R32 Target Account']);
+        $case = $em->createEntity(\Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE, ['name' => 'R32 ReadOnly Account Case']);
+
+        $this->createUser('r32_acl_user', [
+            Role::FIELD_DATA => [
+                \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                ],
+                Contact::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                ],
+                \Espo\Entities\Email::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                    Acl\Table::ACTION_EDIT => Acl\Table::LEVEL_ALL,
+                ],
+                \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE => [
+                    Acl\Table::ACTION_READ => Acl\Table::LEVEL_ALL,
+                    Acl\Table::ACTION_EDIT => Acl\Table::LEVEL_ALL,
+                ],
+            ],
+            Role::FIELD_FIELD_DATA => [
+                \Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE => [
+                    'opportunityAmount' => [
+                        Acl\Table::ACTION_READ => Acl\Table::LEVEL_NO,
+                        Acl\Table::ACTION_EDIT => Acl\Table::LEVEL_NO,
+                    ],
+                ],
+                Contact::ENTITY_TYPE => [
+                    'emailAddress' => [
+                        Acl\Table::ACTION_READ => Acl\Table::LEVEL_NO,
+                        Acl\Table::ACTION_EDIT => Acl\Table::LEVEL_NO,
+                    ],
+                ],
+                \Espo\Modules\Crm\Entities\CaseObj::ENTITY_TYPE => [
+                    'account' => [
+                        Acl\Table::ACTION_READ => Acl\Table::LEVEL_YES,
+                        Acl\Table::ACTION_EDIT => Acl\Table::LEVEL_NO,
+                    ],
+                ],
+            ],
+        ]);
+
+        $this->authenticate('r32_acl_user');
+
+        $acl = $this->getContainer()->getByClass(Acl::class);
+        $serviceContainer = $this->getContainer()->getByClass(\Espo\Core\Record\ServiceContainer::class);
+
+        // 1. R31-C1 real metadata verification: Lead.opportunityAmount read=no MUST forbid opportunityAmountConverted.
+        $this->assertFalse(
+            $acl->checkField(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE, 'opportunityAmountConverted', Acl\Table::ACTION_READ),
+            'R31-C1 real metadata: Lead.opportunityAmountConverted must inherit read=no from Lead.opportunityAmount.'
+        );
+        $leadRead = $serviceContainer->get(\Espo\Modules\Crm\Entities\Lead::ENTITY_TYPE)
+            ->read($lead->getId(), \Espo\Core\Record\ReadParams::create())
+            ->getEntity();
+        $this->assertFalse(
+            $leadRead->has('opportunityAmountConverted'),
+            'R31-C1 real metadata: GET /Lead/{id} must strip opportunityAmountConverted.'
+        );
+
+        // 2. R32-H1 real metadata verification: Contact.emailAddress read=no MUST strip Contact from Email hashes.
+        $emailRead = $serviceContainer->get(\Espo\Entities\Email::ENTITY_TYPE)
+            ->read($email->getId(), \Espo\Core\Record\ReadParams::create())
+            ->getEntity();
+        $typeHash = $emailRead->get('typeHash');
+        $nameHash = $emailRead->get('nameHash');
+        $this->assertFalse(
+            is_object($typeHash) && property_exists($typeHash, 'jane-r32-private@example.test'),
+            'R32-H1 real metadata: GET /Email/{id} must strip Contact from typeHash when Contact.emailAddress is read=no.'
+        );
+        $this->assertFalse(
+            is_object($nameHash) && ($nameHash->{'jane-r32-private@example.test'} ?? null) === 'Jane PrivateEmail',
+            'R32-H1 real metadata: GET /Email/{id} must not disclose Contact name when Contact.emailAddress is read=no.'
+        );
+
+        // 3. R32-H2 real metadata verification: Case.account edit=no MUST block POST /Account/{id}/cases.
+        $threwInverse = false;
+        try {
+            $serviceContainer->get(Account::ENTITY_TYPE)->link($account->getId(), 'cases', $case->getId());
+        } catch (\Espo\Core\Exceptions\Forbidden) {
+            $threwInverse = true;
+        }
+        $this->assertTrue(
+            $threwInverse,
+            'R32-H2 real metadata: Account::link(cases) must throw Forbidden when inverse Case.account has Role edit=no.'
+        );
+    }
+
     private function reFetchUser(User $user): User
     {
         return $this->getEntityManager()

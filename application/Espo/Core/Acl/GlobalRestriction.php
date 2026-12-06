@@ -29,6 +29,7 @@
 
 namespace Espo\Core\Acl;
 
+use Espo\Core\Acl\Map\DataBuilder;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Cache\DataCacheAccess;
 use Espo\Core\Utils\FieldUtil;
@@ -132,6 +133,11 @@ class GlobalRestriction
                 'links' => (object) [],
             ];
 
+            $fieldSet = array_flip($fieldList);
+            $linkSet = array_flip($linkList);
+            /** @var array<string, string[]> $propagatedLinksByType */
+            $propagatedLinksByType = [];
+
             foreach ($this->fieldTypeList as $type) {
                 $resultFieldList = [];
                 $resultAttributeList = [];
@@ -179,6 +185,51 @@ class GlobalRestriction
                     }
                 }
 
+                // Propagate global field restrictions to dependent fields (Email headers,
+                // Opportunity converted/weighted amounts, and all currency -> <field>Converted pairs).
+                $addedFields = array_flip($resultFieldList);
+                $queue = $resultFieldList;
+
+                for ($i = 0; $i < count($queue); $i++) {
+                    $restrictedField = $queue[$i];
+                    $dependents = DataBuilder::SCOPE_DEPENDENT_FIELD_MAP[$scope][$restrictedField] ?? [];
+
+                    $convertedField = $restrictedField . 'Converted';
+
+                    if (
+                        isset($fieldSet[$convertedField]) &&
+                        $this->fieldUtil->getFieldType($scope, $restrictedField) === FieldType::CURRENCY &&
+                        $this->fieldUtil->getFieldType($scope, $convertedField) === FieldType::CURRENCY_CONVERTED
+                    ) {
+                        $dependents[] = $convertedField;
+                    }
+
+                    foreach ($dependents as $depField) {
+                        if (isset($linkSet[$depField])) {
+                            $propagatedLinksByType[$type][] = $depField;
+                        }
+
+                        if (isset($addedFields[$depField])) {
+                            continue;
+                        }
+
+                        $addedFields[$depField] = true;
+                        $resultFieldList[] = $depField;
+                        $queue[] = $depField;
+                        $isNotEmpty = true;
+
+                        $depAttrList = $this->fieldUtil->getAttributeList($scope, $depField);
+
+                        if ($depAttrList === []) {
+                            $depAttrList = [$depField];
+                        }
+
+                        foreach ($depAttrList as $depAttr) {
+                            $resultAttributeList[] = $depAttr;
+                        }
+                    }
+                }
+
                 $scopeData->fields->$type = $resultFieldList;
                 $scopeData->attributes->$type = array_values(array_unique($resultAttributeList));
             }
@@ -209,7 +260,12 @@ class GlobalRestriction
                     $resultLinkList[] = $link;
                 }
 
-                $scopeData->links->$type = $resultLinkList;
+                foreach ($propagatedLinksByType[$type] ?? [] as $propLink) {
+                    $isNotEmpty = true;
+                    $resultLinkList[] = $propLink;
+                }
+
+                $scopeData->links->$type = array_values(array_unique($resultLinkList));
             }
 
             if ($isNotEmpty) {

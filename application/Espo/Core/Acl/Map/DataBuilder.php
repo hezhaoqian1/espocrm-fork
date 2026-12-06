@@ -39,7 +39,7 @@ use stdClass;
 class DataBuilder
 {
     /** @var array<string, array<string, string[]>> */
-    private const array SCOPE_DEPENDENT_FIELD_MAP = [
+    public const array SCOPE_DEPENDENT_FIELD_MAP = [
         Email::ENTITY_TYPE => [
             'from' => ['fromString', 'fromName', 'fromAddress', 'fromEmailAddress', 'addressNameMap', 'sentBy', 'personStringData'],
             'to' => ['toEmailAddresses', 'addressNameMap', 'personStringData'],
