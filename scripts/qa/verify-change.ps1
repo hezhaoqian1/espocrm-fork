@@ -2122,6 +2122,128 @@ function Resolve-VcImpactMapping {
             $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (integrations metadata)')
             $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AttachmentAndSettingsSecurityRegressionTest.php') $norm 'QA Settings/Integration security regression')
         }
+        if ($norm -match '^application/Espo/(Resources/defaults/class-aliases\.php|Modules/Crm/Binding\.php)$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Binding') $norm 'Core/Binding integration tests (class-aliases/Crm Binding)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\ORM') $norm 'Core/ORM integration tests (class-aliases/Crm Binding)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (class-aliases/Crm Binding)')
+        }
+        if ($norm -match '^application/Espo/Core/(Entities/Person\.php|Name/)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (Core/Entities/Person & Core/Name)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Account') $norm 'Account integration tests (Core/Entities/Person & Core/Name)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (Core/Entities/Person & Core/Name)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (Person/Name)')
+        }
+        if ($norm -match '^application/Espo/Modules/Crm/Resources/(routes|module)\.json$') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm 'Core/Rebuild integration tests (Crm routes/module.json)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Acl') $norm 'Core/Acl integration tests (Crm routes/module.json)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Account') $norm 'Account integration tests (Crm routes/module.json)')
+        }
+        if ($norm -eq 'application/Espo/Controllers/ImportError.php') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Import') $norm 'Tools/Import integration tests (Controllers/ImportError)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ImportExportRegressionTest.php') $norm 'QA Import/Export regression (Controllers/ImportError)')
+        }
+        if ($norm -match '^application/Espo/(Entities/UserData\.php|Tools/ActionHistory/)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'User') $norm 'User integration tests (UserData/ActionHistory)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm 'UserSecurity integration tests (UserData/ActionHistory)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'AclPermissionRegressionTest.php') $norm 'QA ACL regression (UserData/ActionHistory)')
+        }
+        if ($norm -eq 'application/Espo/Modules/Crm/Hooks/Common/CalendarWebSocket.php') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Event') $norm 'Event integration tests (CalendarWebSocket)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'TimezoneDateFilterRegressionTest.php') $norm 'QA Event/Timezone regression (CalendarWebSocket)')
+        }
+        if ($norm -eq 'application/Espo/Modules/Crm/Jobs/ControlKnowledgeBaseArticleStatus.php') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Job') $norm 'Core/Job integration tests (ControlKnowledgeBaseArticleStatus)')
+            $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm 'QA Background Jobs regression (ControlKnowledgeBaseArticleStatus)')
+        }
+        if ($norm -match '^application/Espo/(Core/Log/|Entities/AppLogRecord\.php|Controllers/AppLogRecord\.php|Tools/(OpenApi|ConsoleAppInfo|Installer|LabelManager)/|Classes/(AppInfo|AppParams|DefaultLayouts)/|Entities/(SystemState|SystemData|LayoutRecord)\.php)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm 'Core/Rebuild integration tests (Log/OpenApi/AppInfo/System)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm 'Settings integration tests (Log/OpenApi/AppInfo/System)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\App') $norm 'Tools/App integration tests (Log/OpenApi/AppInfo/System)')
+        }
+        if ($norm -match '^application/Espo/Classes/AssignmentNotificators/') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm 'Tools/Notification integration tests (AssignmentNotificators)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Notification') $norm 'Core/Notification integration tests (AssignmentNotificators)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm 'Email integration tests (AssignmentNotificators)')
+        }
+        if ($norm -match '^application/Espo/(Tools/(Kanban|Stars|UserReaction|Address)/|Classes/(AddressFormatters|FieldConverters|RecordHooks)/|Core/Sms/|Repositories/(Sms|UniqueId)\.php|Hooks/(Sms|AddressCountry)/|Controllers/(LastViewed|AddressCountry)\.php|Entities/(Sms|UserState|UserReaction|UniqueId|StarSubscription|NextNumber|KanbanOrder|Autofollow|AddressCountry)\.php)') {
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm 'Record integration tests (Kanban/Stars/Sms/Address/RecordHooks/Entities)')
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm 'Core/Select integration tests (Kanban/FieldConverters/Entities)')
+            if ($norm -match 'Autofollow') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Stream') $norm 'Stream integration tests (Autofollow)')
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm 'QA Stream regression (Autofollow)')
+            }
+            if ($norm -match 'UniqueId|NextNumber') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'ORM') $norm 'ORM integration tests (UniqueId/NextNumber)')
+            }
+        }
+        if ($norm -match '^application/Espo/(Modules/Crm/)?Resources/metadata/(entityDefs|scopes|selectDefs|logicDefs|notificationDefs)/([A-Za-z0-9_]+)\.json$') {
+            $metaKind = $Matches[2]
+            $metaEnt = $Matches[3]
+            if ($metaEnt -match '^(AuthToken|AuthenticationProvider|AuthLogRecord|AppSecret|TwoFactorCode|OAuth|Password)') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm "Core/Authentication integration tests ($metaKind/$metaEnt.json)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm "UserSecurity integration tests ($metaKind/$metaEnt.json)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\OAuthServer') $norm "Tools/OAuthServer integration tests ($metaKind/$metaEnt.json)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\AppSecret') $norm "Tools/AppSecret integration tests ($metaKind/$metaEnt.json)")
+            }
+            if ($metaEnt -match '^Portal') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Portal') $norm "Portal integration tests ($metaKind/$metaEnt.json)")
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'StreamPortalAndEmailFolderRegressionTest.php') $norm "QA Portal regression ($metaKind/$metaEnt.json)")
+            }
+            if ($metaEnt -match '^(Email|GroupEmailFolder|InboundEmail)') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm "Email integration tests ($metaKind/$metaEnt.json)")
+            }
+            if ($metaEnt -match '^(Import|Export)') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Import') $norm "Tools/Import integration tests ($metaKind/$metaEnt.json)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Export') $norm "Export integration tests ($metaKind/$metaEnt.json)")
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'ImportExportRegressionTest.php') $norm "QA Import/Export regression ($metaKind/$metaEnt.json)")
+            }
+            if ($metaEnt -match '^(Job|ScheduledJob)') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Job') $norm "Core/Job integration tests ($metaKind/$metaEnt.json)")
+                $matchedAny += (& $addSingleFile (Join-Path $qaRegRoot 'BackgroundJobsAndRestoreRegressionTest.php') $norm "QA Background Jobs regression ($metaKind/$metaEnt.json)")
+            }
+            if ($metaEnt -eq 'Webhook') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Webhook') $norm "Webhook integration tests ($metaKind/$metaEnt.json)")
+            }
+            if ($metaEnt -match '^WorkingTime') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\WorkingTime') $norm "Tools/WorkingTime integration tests ($metaKind/$metaEnt.json)")
+            }
+            if ($metaEnt -eq 'MassAction') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Actions') $norm "Actions integration tests ($metaKind/$metaEnt.json)")
+            }
+            if ($metaEnt -match '^(Integration|ExternalAccount)') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Settings') $norm "Settings integration tests ($metaKind/$metaEnt.json)")
+            }
+            if ($metaKind -eq 'selectDefs') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Select') $norm "Core/Select integration tests (selectDefs/$metaEnt.json)")
+            }
+            if ($metaKind -eq 'logicDefs') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\DynamicLogic') $norm "Tools/DynamicLogic integration tests (logicDefs/$metaEnt.json)")
+            }
+            if ($metaKind -eq 'notificationDefs' -or $metaEnt -eq 'Notification') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm "Tools/Notification integration tests ($metaKind/$metaEnt.json)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Notification') $norm "Core/Notification integration tests ($metaKind/$metaEnt.json)")
+            }
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot $metaEnt) $norm "$metaEnt integration tests ($metaKind/$metaEnt.json)")
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Record') $norm "Record integration tests ($metaKind/$metaEnt.json)")
+            $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Rebuild') $norm "Core/Rebuild integration tests ($metaKind/$metaEnt.json)")
+        }
+        if ($norm -match '^application/Espo/(Modules/Crm/)?Resources/templates/([A-Za-z0-9_]+)/') {
+            $tplGroup = $Matches[2]
+            if ($tplGroup -match '^(passwordChangeLink|twoFactorCode|accessInfo)') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'UserSecurity') $norm "UserSecurity integration tests (templates/$tplGroup)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Authentication') $norm "Core/Authentication integration tests (templates/$tplGroup)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Password') $norm "Password integration tests (templates/$tplGroup)")
+            }
+            elseif ($tplGroup -match '^(assignment|mention|note|invitation|cancellation)') {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Notification') $norm "Tools/Notification integration tests (templates/$tplGroup)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Core\Notification') $norm "Core/Notification integration tests (templates/$tplGroup)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm "Email integration tests (templates/$tplGroup)")
+            }
+            else {
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Tools\Pdf') $norm "Tools/Pdf integration tests (templates/$tplGroup)")
+                $matchedAny += (& $addDirFiles (Join-Path $integrationRoot 'Email') $norm "Email integration tests (templates/$tplGroup)")
+            }
+        }
 
         if ($matchedAny -eq 0) {
             $unmappedAppCount++

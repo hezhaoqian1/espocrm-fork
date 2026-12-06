@@ -405,12 +405,12 @@ class UserWorkflowSequenceRegressionTest extends BaseTestCase
         $origCleanupEnabled = $this->getConfig()->get('cleanupDeletedRecords');
         $origCleanupPeriod = $this->getConfig()->get('cleanupDeletedRecordsPeriod');
 
-        $this->setConfigParams([
-            'cleanupDeletedRecords' => true,
-            'cleanupDeletedRecordsPeriod' => '1 day',
-        ]);
-
         try {
+            $this->setConfigParams([
+                'cleanupDeletedRecords' => true,
+                'cleanupDeletedRecordsPeriod' => '1 day',
+            ]);
+
             $factory->create(Cleanup::class)->run();
         } finally {
             $this->setConfigParams([

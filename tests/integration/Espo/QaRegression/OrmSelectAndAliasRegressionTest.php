@@ -822,6 +822,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 $negRateEx = $e;
             }
             $this->assertInstanceOf(BadRequest::class, $negRateEx, 'RateService::set() must reject negative currency rates.');
+            $this->assertSame(400, $negRateEx->getCode());
 
             $this->createUser([
                 'userName' => 'orm-cur-noedit',
@@ -864,6 +865,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
                 }
             );
         } finally {
+            $this->authenticate(null);
             $this->setConfigParams([
                 'currencyList' => $origCurrencyList,
                 'defaultCurrency' => $origDefaultCurrency,
@@ -873,7 +875,6 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $this->getConfig()->update();
             $this->getDataManager()->clearCache();
             $this->getDataManager()->rebuildMetadata();
-            $this->authenticate(null);
             $this->getInjectableFactory()->create(DatabasePopulator::class)->process();
         }
     }
@@ -1097,6 +1098,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             $badReqEx = $e;
         }
         $this->assertInstanceOf(BadRequest::class, $badReqEx, 'Non-string team ID in isUserFromTeams must throw BadRequest.');
+        $this->assertSame(400, $badReqEx->getCode());
 
         $nonUserLinkWhere = WhereItem::fromRaw([
             'type' => 'isUserFromTeams',
@@ -1119,12 +1121,15 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
             'Non-User link attribute in isUserFromTeams must throw BadRequest (10.1.4) or Forbidden (hardened Where\\Checker).'
         );
         if ($nonUserLinkEx instanceof BadRequest) {
+            $this->assertSame(400, $nonUserLinkEx->getCode());
             $this->assertSame(
                 "Not supported link 'teams' in where item.",
                 $nonUserLinkEx->getMessage(),
                 '10.1.4 IsUserFromTeams BadRequest must cite unsupported link teams.'
             );
         } else {
+            $this->assertInstanceOf(Forbidden::class, $nonUserLinkEx);
+            $this->assertSame(403, $nonUserLinkEx->getCode());
             $this->assertSame(
                 "Bad relation 'teams' in where.",
                 $nonUserLinkEx->getMessage(),

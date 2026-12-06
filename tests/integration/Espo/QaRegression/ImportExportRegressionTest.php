@@ -249,6 +249,7 @@ class ImportExportRegressionTest extends BaseTestCase
             $caughtDenied,
             'User with exportPermission=no must receive Forbidden from Export\Service::process().'
         );
+        $this->assertSame(403, $caughtDenied->getCode());
 
         $attachmentCountAfterDenied = (int) $this->getEntityManager()
             ->getSqlExecutor()
@@ -815,15 +816,16 @@ class ImportExportRegressionTest extends BaseTestCase
         $this->authenticate('import-other-b');
 
         $serviceForB = $this->getInjectableFactory()->create(ImportService::class);
-        $forbiddenThrown = false;
+        $caughtForbidden = null;
 
         try {
             $serviceForB->exportErrors($importId);
-        } catch (Forbidden) {
-            $forbiddenThrown = true;
+        } catch (Forbidden $e) {
+            $caughtForbidden = $e;
         }
 
-        $this->assertTrue($forbiddenThrown, 'Expected Forbidden when non-owner calls exportErrors().');
+        $this->assertInstanceOf(Forbidden::class, $caughtForbidden, 'Expected Forbidden (403) when non-owner calls exportErrors().');
+        $this->assertSame(403, $caughtForbidden->getCode());
         $this->assertSame(
             $attachmentCountBeforeUnauthExport,
             $this->getEntityManager()->getRDBRepositoryByClass(Attachment::class)->count(),

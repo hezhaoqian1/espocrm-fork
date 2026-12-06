@@ -640,12 +640,12 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $originalCleanupDeletedRecords = $this->getConfig()->get('cleanupDeletedRecords');
         $originalCleanupDeletedRecordsPeriod = $this->getConfig()->get('cleanupDeletedRecordsPeriod');
 
-        $this->setConfigParams([
-            'cleanupDeletedRecords' => true,
-            'cleanupDeletedRecordsPeriod' => '1 day',
-        ]);
-
         try {
+            $this->setConfigParams([
+                'cleanupDeletedRecords' => true,
+                'cleanupDeletedRecordsPeriod' => '1 day',
+            ]);
+
             $cleanupJob = $this->getInjectableFactory()->create(Cleanup::class);
             $cleanupJob->run();
         } finally {
@@ -907,12 +907,12 @@ class CascadeDeleteOrphanRegressionTest extends BaseTestCase
         $originalCleanupDeletedRecords = $this->getConfig()->get('cleanupDeletedRecords');
         $originalCleanupDeletedRecordsPeriod = $this->getConfig()->get('cleanupDeletedRecordsPeriod');
 
-        $this->setConfigParams([
-            'cleanupDeletedRecords' => false,
-            'cleanupDeletedRecordsPeriod' => '1 day',
-        ]);
-
         try {
+            $this->setConfigParams([
+                'cleanupDeletedRecords' => false,
+                'cleanupDeletedRecordsPeriod' => '1 day',
+            ]);
+
             $cleanupJob = $this->getInjectableFactory()->create(Cleanup::class);
             $cleanupJob->run();
         } finally {

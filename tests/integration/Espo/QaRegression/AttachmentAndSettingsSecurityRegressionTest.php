@@ -1431,6 +1431,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
                 $caughtBadData = $e;
             }
             $this->assertInstanceOf(ErrorSilent::class, $caughtBadData);
+            $this->assertSame(500, $caughtBadData->getCode());
             $this->assertStringContainsString('Bad image data.', $caughtBadData->getMessage());
             $this->assertSame($reqBeforeBadData + 1, $getHttpRequests(), "Probe ($badDataUrl) must actually invoke HTTP transport.");
             $this->assertSame($attCountBeforeNeg, $countAllAttachments());
@@ -1463,6 +1464,7 @@ class AttachmentAndSettingsSecurityRegressionTest extends BaseTestCase
             $caughtOversized = $e;
         }
         $this->assertInstanceOf(EspoError::class, $caughtOversized);
+        $this->assertSame(500, $caughtOversized->getCode());
         $this->assertStringContainsString('Image size should not exceed', $caughtOversized->getMessage());
         $this->assertSame($reqBeforeOversized + 1, $getHttpRequests());
         $this->assertTrue($oversizedStreamClosed, 'Oversized streaming download must close the response body stream.');
@@ -2137,6 +2139,7 @@ PHP;
                 $emptyListEx,
                 'Empty currencyList must be rejected with BadRequest (400).'
             );
+            $this->assertSame(400, $emptyListEx->getCode());
 
             $blankItemEx = null;
             try {
@@ -2151,6 +2154,7 @@ PHP;
                 $blankItemEx,
                 'Blank currency item in currencyList must be rejected with BadRequest (400).'
             );
+            $this->assertSame(400, $blankItemEx->getCode());
 
             $nullDefaultEx = null;
             try {
@@ -2165,6 +2169,7 @@ PHP;
                 $nullDefaultEx,
                 'Null defaultCurrency must be rejected with BadRequest (400).'
             );
+            $this->assertSame(400, $nullDefaultEx->getCode());
 
             $this->getConfig()->update();
             $this->assertSame(['USD', 'EUR', 'GBP'], $this->getConfig()->get('currencyList'));
@@ -2188,6 +2193,7 @@ PHP;
                 $forbiddenEx,
                 'Non-admin user must receive Forbidden (403) from SettingsService::setConfigData().'
             );
+            $this->assertSame(403, $forbiddenEx->getCode());
 
             $this->authenticate();
             $this->getConfig()->update();
@@ -2371,6 +2377,7 @@ PHP;
                 $notFoundRec = $e;
             }
             $this->assertInstanceOf(NotFound::class, $notFoundRec);
+            $this->assertSame(404, $notFoundRec->getCode());
 
             $notFoundTpl = null;
             try {
@@ -2379,6 +2386,7 @@ PHP;
                 $notFoundTpl = $e;
             }
             $this->assertInstanceOf(NotFound::class, $notFoundTpl);
+            $this->assertSame(404, $notFoundTpl->getCode());
 
             $mismatchErr = null;
             try {
@@ -2387,6 +2395,7 @@ PHP;
                 $mismatchErr = $e;
             }
             $this->assertInstanceOf(EspoError::class, $mismatchErr);
+            $this->assertSame(500, $mismatchErr->getCode());
             $this->assertStringContainsString('Not matching entity types.', $mismatchErr->getMessage());
 
             // Pdf\MassService::generate() with ACL enabled: pass BOTH own + foreign Account IDs -> foreign MUST be filtered out!
@@ -2557,6 +2566,7 @@ PHP;
                 $massNotFound = $e;
             }
             $this->assertInstanceOf(NotFound::class, $massNotFound);
+            $this->assertSame(404, $massNotFound->getCode());
 
             // HtmlizerFactory & TemplateRendererFactory field-level read=no redaction vs skipAcl: true positive control
             /** @var HtmlizerFactory $htmlizerFactory */
@@ -2626,6 +2636,7 @@ PHP;
                 $maxCountErr = $e;
             }
             $this->assertInstanceOf(EspoError::class, $maxCountErr);
+            $this->assertSame(500, $maxCountErr->getCode());
             $this->assertStringContainsString('max count exceeded', strtolower($maxCountErr->getMessage()));
 
             // Formula ext\pdf\generate positive + negative controls (inactive template & nonexistent record -> FunctionRuntimeError)

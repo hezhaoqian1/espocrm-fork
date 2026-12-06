@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -14749,6 +14749,560 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T68-AUDIT-3001' -Name 'AUDIT-3001 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# ---------------------------------------------------------------------------
+# T69: AUDIT-3101 Q31-01..Q31-05 (check-env 9 disable_classes + 16 core-fn crash guards + fail-closed openssl_x509_* CA validation + enable_post_data_reading=1; all-QaRegression metadata/config try/finally tokenizer scanner + OrmSelect finally authenticate(null) ordering; 100% zero-fallback PHP & runtime metadata/template Resolve-VcImpactMapping; BackgroundJobs real duplicate removal + unconfounded/fresh AuthTokenControl + 15 HTTP status-code assertions; docs parity with zero stale 11-class claim)
+# ---------------------------------------------------------------------------
+try {
+    $t69Dir = Join-Path $tmpRoot ("harness-t69-" + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t69Dir -Force | Out-Null
+    try {
+        $cePhp69 = Join-Path $PSScriptRoot 'check-env.php'
+        $runCe69 = {
+            param([string[]]$IniArgs, [string[]]$ExtraArgs = @('--json'))
+            $phpArgs69 = [System.Collections.Generic.List[string]]::new()
+            $phpArgs69.Add('-d'); $phpArgs69.Add('opcache.enable_cli=0')
+            $phpArgs69.Add('-d'); $phpArgs69.Add('opcache.restrict_api=')
+            foreach ($ia in $IniArgs) { $phpArgs69.Add('-d'); $phpArgs69.Add($ia) }
+            $phpArgs69.Add($cePhp69)
+            foreach ($ea in $ExtraArgs) { $phpArgs69.Add($ea) }
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            $ec = -1; $raw = ''
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $raw = (@(& $toolchain.PhpBin @phpArgs69 2>&1) -join "`n").Trim()
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $obj = $null
+            $jsonClean = $raw.StartsWith('{')
+            if ($jsonClean) { try { $obj = $raw | ConvertFrom-Json } catch { $jsonClean = $false } }
+            return [PSCustomObject]@{ ExitCode = $ec; Raw = $raw; Obj = $obj; JsonClean = $jsonClean }
+        }
+
+        # Q31-01: 9 new disable_classes, 16 crash-guarded core functions, 3 openssl_x509_* + fail-closed corrupt PEM, enable_post_data_reading=0 + Get-QaPhpServerArgs
+        $q3101Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($cls69 in @('ReflectionMethod', 'ReflectionProperty', 'ReflectionObject', 'ReflectionFunction', 'RecursiveDirectoryIterator', 'RecursiveIteratorIterator', 'FilesystemIterator', 'SplFileInfo', 'PDOStatement')) {
+            $r69 = & $runCe69 @("disable_classes=$cls69")
+            $hit69 = if ($null -ne $r69.Obj) { @($r69.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match [regex]::Escape($cls69) }).Count -ge 1 } else { $false }
+            if ($r69.ExitCode -ne 1 -or -not $r69.JsonClean -or $null -eq $r69.Obj -or [bool]$r69.Obj.ok -or -not $hit69) {
+                $q3101Fail.Add("dc:$cls69(ec=$($r69.ExitCode),clean=$($r69.JsonClean),hit=$hit69)")
+            }
+        }
+        foreach ($fn69 in @('get_included_files', 'realpath', 'is_dir', 'preg_match', 'fclose', 'filter_var', 'is_file', 'is_readable', 'filesize', 'file_get_contents', 'is_writable', 'file_put_contents', 'unlink', 'sys_get_temp_dir', 'preg_replace', 'set_error_handler', 'openssl_x509_read', 'openssl_x509_parse', 'openssl_get_cert_locations')) {
+            $r69 = & $runCe69 @("disable_functions=$fn69")
+            $hit69 = if ($null -ne $r69.Obj) { @($r69.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match [regex]::Escape($fn69) }).Count -ge 1 } else { $false }
+            if ($r69.ExitCode -ne 1 -or -not $r69.JsonClean -or $null -eq $r69.Obj -or [bool]$r69.Obj.ok -or -not $hit69) {
+                $q3101Fail.Add("df:$fn69(ec=$($r69.ExitCode),clean=$($r69.JsonClean),hit=$hit69)")
+            }
+        }
+        # --check-live-db + disable_classes=PDOStatement must return clean JSON FAIL citing PDOStatement (preventing PHP 8.4 segfault)
+        $rPdoStmtDb69 = & $runCe69 @('disable_classes=PDOStatement') @('--check-live-db', '--json')
+        $pdoStmtDbHit69 = if ($null -ne $rPdoStmtDb69.Obj) { @($rPdoStmtDb69.Obj.checks | Where-Object { $_.name -eq 'Live Database Connection' -and $_.status -eq 'FAIL' -and $_.value -match 'PDOStatement' }).Count -ge 1 } else { $false }
+        if ($rPdoStmtDb69.ExitCode -ne 1 -or -not $rPdoStmtDb69.JsonClean -or $null -eq $rPdoStmtDb69.Obj -or [bool]$rPdoStmtDb69.Obj.ok -or -not $pdoStmtDbHit69) {
+            $q3101Fail.Add("pdostatement-livedb(ec=$($rPdoStmtDb69.ExitCode),clean=$($rPdoStmtDb69.JsonClean),hit=$pdoStmtDbHit69)")
+        }
+        # PASS check-env.php capability value & required must list the newly guarded classes/functions
+        $rPassCap69 = & $runCe69 @()
+        $capChk69 = if ($null -ne $rPassCap69.Obj) { @($rPassCap69.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+        $capTokensOk69 = ($null -ne $capChk69) -and ($capChk69.status -eq 'PASS') `
+            -and ([string]$capChk69.value -match 'PDOStatement') -and ([string]$capChk69.value -match 'ReflectionMethod') `
+            -and ([string]$capChk69.value -match 'RecursiveDirectoryIterator') -and ([string]$capChk69.value -match 'openssl_x509_read') `
+            -and ([string]$capChk69.value -match 'set_error_handler') `
+            -and ([string]$capChk69.required -match 'PDOStatement') -and ([string]$capChk69.required -match 'ReflectionMethod') `
+            -and ([string]$capChk69.required -match 'openssl_x509_parse') -and ([string]$capChk69.required -match 'set_error_handler')
+        if (-not $capTokensOk69) {
+            $q3101Fail.Add('pass-cap-tokens')
+        }
+        # Fail-closed X.509 CA validation when openssl_x509_read is disabled on a corrupt PEM
+        $badPem69 = Join-Path $t69Dir 'corrupt-ca.pem'
+        [System.IO.File]::WriteAllText($badPem69, "-----BEGIN CERTIFICATE-----`nNOT_VALID_X509_PAYLOAD`n-----END CERTIFICATE-----`n", [System.Text.UTF8Encoding]::new($false))
+        $rPem69 = & $runCe69 @('disable_functions=openssl_x509_read', "openssl.cafile=`"$badPem69`"", "curl.cainfo=`"$badPem69`"")
+        $pemTlsFail69 = if ($null -ne $rPem69.Obj) { @($rPem69.Obj.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' -and $_.status -eq 'FAIL' }).Count -ge 1 } else { $false }
+        if ($rPem69.ExitCode -ne 1 -or -not $rPem69.JsonClean -or -not $pemTlsFail69) {
+            $q3101Fail.Add("x509-fail-closed(ec=$($rPem69.ExitCode),tlsFail=$pemTlsFail69)")
+        }
+        # Fail-closed SSL_CERT_DIR validation when openssl_x509_parse is disabled
+        $caDir69 = Join-Path $t69Dir 'ca-dir'
+        New-Item -ItemType Directory -Path $caDir69 -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $caDir69 'deadbeef.0'), "-----BEGIN CERTIFICATE-----`nNOT_VALID`n-----END CERTIFICATE-----`n", [System.Text.UTF8Encoding]::new($false))
+        $prevSslDir69 = [Environment]::GetEnvironmentVariable('SSL_CERT_DIR', 'Process')
+        $prevSslFile69 = [Environment]::GetEnvironmentVariable('SSL_CERT_FILE', 'Process')
+        try {
+            [Environment]::SetEnvironmentVariable('SSL_CERT_DIR', $caDir69, 'Process')
+            [Environment]::SetEnvironmentVariable('SSL_CERT_FILE', $null, 'Process')
+            $rDirPem69 = & $runCe69 @('disable_functions=openssl_x509_parse', 'openssl.cafile=', 'curl.cainfo=')
+            $dirTlsFail69 = if ($null -ne $rDirPem69.Obj) { @($rDirPem69.Obj.checks | Where-Object { $_.name -eq 'PHP TLS CA Bundle' -and $_.status -eq 'FAIL' -and $_.value -match 'openssl_x509_parse' }).Count -ge 1 } else { $false }
+            if ($rDirPem69.ExitCode -ne 1 -or -not $rDirPem69.JsonClean -or -not $dirTlsFail69) {
+                $q3101Fail.Add("x509-dir-fail-closed(ec=$($rDirPem69.ExitCode),dirFail=$dirTlsFail69)")
+            }
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('SSL_CERT_DIR', $prevSslDir69, 'Process')
+            [Environment]::SetEnvironmentVariable('SSL_CERT_FILE', $prevSslFile69, 'Process')
+        }
+        # Relative '..' path with disable_functions=realpath must still execute directly (not silent exit 0)
+        $prevNatRel69 = $PSNativeCommandUseErrorActionPreference
+        Push-Location (Join-Path $PSScriptRoot 'repros')
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $rawRel69 = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= -d disable_functions=realpath '..\check-env.php' --json 2>&1) -join "`n").Trim()
+            $ecRel69 = $LASTEXITCODE
+        }
+        finally {
+            Pop-Location
+            $PSNativeCommandUseErrorActionPreference = $prevNatRel69
+        }
+        if ($ecRel69 -ne 1 -or -not $rawRel69.StartsWith('{')) {
+            $q3101Fail.Add("rel-dotdot-realpath(ec=$ecRel69,len=$($rawRel69.Length))")
+        }
+        # enable_post_data_reading=0 -> FAIL + Get-QaPhpServerArgs injects enable_post_data_reading=1
+        $rPost69 = & $runCe69 @('enable_post_data_reading=0')
+        $postHit69 = if ($null -ne $rPost69.Obj) { @($rPost69.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.value -match 'enable_post_data_reading' }).Count -ge 1 } else { $false }
+        if ($rPost69.ExitCode -ne 1 -or -not $rPost69.JsonClean -or -not $postHit69) {
+            $q3101Fail.Add("enable_post_data_reading(ec=$($rPost69.ExitCode),hit=$postHit69)")
+        }
+        $srvArgs69 = Get-QaPhpServerArgs -HttpPort 18081 -PublicDir $t69Dir -RouterPhp (Join-Path $PSScriptRoot 'router.php') -TempDir $t69Dir
+        if (($srvArgs69 -join ' ') -notmatch 'enable_post_data_reading=1') {
+            $q3101Fail.Add('srvArgs:enable_post_data_reading=1')
+        }
+        $q3101Ok = ($q3101Fail.Count -eq 0)
+
+        # Q31-02, Q31-04 & Q31-05: Full-QaRegression PHP tokenizer audit (metadata + config try/finally, negative synthetic controls, OrmSelect finally auth ordering, BackgroundJobs dedup+AuthTokenControl, 15 HTTP status-code checks)
+        $probe69 = Join-Path $t69Dir 'probe-t69.php'
+        [System.IO.File]::WriteAllText($probe69, @'
+<?php
+declare(strict_types=1);
+$repoRoot = $argv[1];
+
+$scanPhpSource = static function (string $src, string $label): array {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    $metaViolations = [];
+    $cfgViolations = [];
+    $metaMethods = [];
+    $cfgMethods = [];
+
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j < $n && $tokens[$j] === '&') { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING) { continue; }
+        $mName = $tokens[$j][1];
+        if (!str_starts_with($mName, 'test')) { continue; }
+
+        // Find method body token range
+        $bodyStart = -1;
+        for ($p = $j; $p < $n; $p++) {
+            if ($tokens[$p] === '{') { $bodyStart = $p; break; }
+            if ($tokens[$p] === ';') { break; }
+        }
+        if ($bodyStart < 0) { continue; }
+
+        // Walk method tokens tracking brace blocks & try/catch/finally pairing
+        $blocks = []; // id => ['kind','parent','tryId','finallyId','hasMetaClean','hasCfgRestore','metaCalls','cfgCalls']
+        $stack = [];
+        $pendingKind = 'other';
+        $lastClosedTryAtDepth = [];
+        $nextBlockId = 0;
+        $methodCode = '';
+        $hasMetadataSavedVar = false;
+        $bodyEnd = $bodyStart;
+
+        // Collect significant (non-ws/non-comment) token stream with block membership
+        $sig = []; // list of ['tok','blockStack','inFinally','offset']
+        for ($p = $bodyStart; $p < $n; $p++) {
+            $t = $tokens[$p];
+            $id = is_array($t) ? $t[0] : null;
+            $tx = is_array($t) ? $t[1] : $t;
+            if ($id === T_COMMENT || $id === T_DOC_COMMENT) { continue; }
+            if ($id === T_WHITESPACE) { $methodCode .= ' '; continue; }
+            $methodCode .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+            if ($id === T_VARIABLE && $tx === '$metadataSaved') { $hasMetadataSavedVar = true; }
+
+            if ($id === T_TRY) {
+                $pendingKind = 'try';
+                continue;
+            }
+            if ($id === T_CATCH) {
+                $pendingKind = 'catch';
+                continue;
+            }
+            if ($id === T_FINALLY) {
+                $pendingKind = 'finally';
+                continue;
+            }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) {
+                $bid = $nextBlockId++;
+                $depth = count($stack);
+                $kind = ($t === '{') ? $pendingKind : 'other';
+                $pendingKind = 'other';
+                $tryRef = null;
+                if ($kind === 'finally' && isset($lastClosedTryAtDepth[$depth])) {
+                    $tryRef = $lastClosedTryAtDepth[$depth];
+                    $blocks[$tryRef]['finallyId'] = $bid;
+                }
+                $blocks[$bid] = [
+                    'kind' => $kind,
+                    'tryId' => $tryRef,
+                    'finallyId' => null,
+                    'hasMetaClean' => false,
+                    'hasCfgRestore' => false,
+                ];
+                $stack[] = $bid;
+                continue;
+            }
+            if ($t === '}') {
+                $closedId = array_pop($stack);
+                $depthAfter = count($stack);
+                if ($closedId !== null) {
+                    if ($blocks[$closedId]['kind'] === 'try') {
+                        $lastClosedTryAtDepth[$depthAfter] = $closedId;
+                    } elseif ($blocks[$closedId]['kind'] === 'finally') {
+                        unset($lastClosedTryAtDepth[$depthAfter]);
+                    }
+                }
+                if (count($stack) === 0) {
+                    $bodyEnd = $p;
+                    break;
+                }
+                continue;
+            }
+            $inFin = false;
+            foreach ($stack as $sb) {
+                if ($blocks[$sb]['kind'] === 'finally') { $inFin = true; break; }
+            }
+            $sig[] = [
+                'id' => $id,
+                'tx' => $tx,
+                'stack' => $stack,
+                'inFinally' => $inFin,
+                'codePos' => strlen($methodCode),
+            ];
+        }
+
+        // Scan significant tokens for metadata saves, metadata cleanups, config writes, config restores
+        $nonFinallyMetaSaves = []; // list of ['stack','codePos']
+        $nonFinallyCfgWrites = []; // list of ['stack']
+        $sc = count($sig);
+        for ($k = 0; $k < $sc; $k++) {
+            $cur = $sig[$k];
+            // Detect ->save( on metadata: ($metadata->save( OR ->getMetadata()->save( OR $cleanupMeta->save()
+            if ($cur['id'] === T_STRING && $cur['tx'] === 'save' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(' && $k >= 2 && $sig[$k - 1]['id'] === T_OBJECT_OPERATOR) {
+                $prev = $sig[$k - 2];
+                $isMetaSave = false;
+                if ($prev['id'] === T_VARIABLE && preg_match('/meta/i', $prev['tx'])) {
+                    $isMetaSave = true;
+                } elseif ($prev['tx'] === ')' && $k >= 4 && $sig[$k - 3]['tx'] === '(' && $sig[$k - 4]['id'] === T_STRING && $sig[$k - 4]['tx'] === 'getMetadata') {
+                    $isMetaSave = true;
+                }
+                $isCfgSave = ($prev['id'] === T_VARIABLE && preg_match('/configWriter/i', $prev['tx']));
+                if ($isMetaSave) {
+                    if ($cur['inFinally']) {
+                        foreach ($cur['stack'] as $sb) {
+                            if ($blocks[$sb]['kind'] === 'finally') { $blocks[$sb]['hasMetaClean'] = true; }
+                        }
+                    } else {
+                        $nonFinallyMetaSaves[] = ['stack' => $cur['stack'], 'codePos' => $cur['codePos']];
+                    }
+                } elseif ($isCfgSave) {
+                    if ($cur['inFinally']) {
+                        foreach ($cur['stack'] as $sb) {
+                            if ($blocks[$sb]['kind'] === 'finally') { $blocks[$sb]['hasCfgRestore'] = true; }
+                        }
+                    } else {
+                        $nonFinallyCfgWrites[] = ['stack' => $cur['stack']];
+                    }
+                }
+            }
+            // Detect disableCascadeRemoval( as metadata cleanup in finally
+            if ($cur['inFinally'] && $cur['id'] === T_STRING && $cur['tx'] === 'disableCascadeRemoval' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(') {
+                foreach ($cur['stack'] as $sb) {
+                    if ($blocks[$sb]['kind'] === 'finally') { $blocks[$sb]['hasMetaClean'] = true; }
+                }
+            }
+            // Detect setConfigParams(
+            if ($cur['id'] === T_STRING && $cur['tx'] === 'setConfigParams' && ($k + 1) < $sc && $sig[$k + 1]['tx'] === '(') {
+                if ($cur['inFinally']) {
+                    foreach ($cur['stack'] as $sb) {
+                        if ($blocks[$sb]['kind'] === 'finally') { $blocks[$sb]['hasCfgRestore'] = true; }
+                    }
+                } else {
+                    $nonFinallyCfgWrites[] = ['stack' => $cur['stack']];
+                }
+            }
+        }
+
+        if ($nonFinallyMetaSaves !== []) {
+            $metaMethods[] = $label . '::' . $mName;
+            foreach ($nonFinallyMetaSaves as $ms) {
+                $protected = false;
+                foreach ($ms['stack'] as $sb) {
+                    if ($blocks[$sb]['kind'] === 'try' && $blocks[$sb]['finallyId'] !== null && $blocks[$blocks[$sb]['finallyId']]['hasMetaClean']) {
+                        $protected = true;
+                        break;
+                    }
+                }
+                if (!$protected) {
+                    $metaViolations[] = $label . '::' . $mName . ':unprotected_meta_save';
+                    break;
+                }
+                if ($hasMetadataSavedVar) {
+                    $before = substr($methodCode, 0, $ms['codePos']);
+                    $lastTrue = strrpos($before, '$metadataSaved = true;');
+                    $lastFalse = strrpos($before, '$metadataSaved = false;');
+                    if ($lastTrue === false || ($lastFalse !== false && $lastFalse > $lastTrue)) {
+                        $metaViolations[] = $label . '::' . $mName . ':flag_after_save';
+                        break;
+                    }
+                }
+            }
+        }
+
+        if ($nonFinallyCfgWrites !== []) {
+            $cfgMethods[] = $label . '::' . $mName;
+            foreach ($nonFinallyCfgWrites as $cw) {
+                $protected = false;
+                foreach ($cw['stack'] as $sb) {
+                    if ($blocks[$sb]['kind'] === 'try' && $blocks[$sb]['finallyId'] !== null && $blocks[$blocks[$sb]['finallyId']]['hasCfgRestore']) {
+                        $protected = true;
+                        break;
+                    }
+                }
+                if (!$protected) {
+                    $cfgViolations[] = $label . '::' . $mName . ':unprotected_cfg_write';
+                    break;
+                }
+            }
+        }
+
+        $i = $bodyEnd;
+    }
+
+    return [
+        'metaMethods' => $metaMethods,
+        'cfgMethods' => $cfgMethods,
+        'metaViolations' => $metaViolations,
+        'cfgViolations' => $cfgViolations,
+    ];
+};
+
+// Synthetic negative controls (proves scanner catches unguarded metadata save without $metadataSaved AND setConfigParams before try)
+$synMetaRes = $scanPhpSource('<?php class S { public function testLeakyMeta(): void { $this->getMetadata()->save(); } }', 'SyntheticMeta');
+$synCfgRes = $scanPhpSource('<?php class S { public function testLeakyCfg(): void { $this->setConfigParams(["a"=>1]); try { $x=1; } finally { $this->setConfigParams(["a"=>0]); } } }', 'SyntheticCfg');
+$q3105NegMetaCaught = count($synMetaRes['metaViolations']) === 1;
+$q3105NegCfgCaught = count($synCfgRes['cfgViolations']) === 1;
+
+// Real scan across ALL tests/integration/Espo/QaRegression/*.php
+$allMetaMethods = [];
+$allCfgMethods = [];
+$allMetaViolations = [];
+$allCfgViolations = [];
+foreach (glob($repoRoot . '/tests/integration/Espo/QaRegression/*.php') ?: [] as $fPath) {
+    $res = $scanPhpSource((string) file_get_contents($fPath), basename($fPath));
+    $allMetaMethods = array_merge($allMetaMethods, $res['metaMethods']);
+    $allCfgMethods = array_merge($allCfgMethods, $res['cfgMethods']);
+    $allMetaViolations = array_merge($allMetaViolations, $res['metaViolations']);
+    $allCfgViolations = array_merge($allCfgViolations, $res['cfgViolations']);
+}
+$hasStreamMetaScanned = in_array('StreamPortalAndEmailFolderRegressionTest.php::testStreamUpdateNoteRedactsForbiddenFieldsInPlace', $allMetaMethods, true);
+$hasAuthMetaScanned = in_array('AuthUploadAndDataPrivacyRegressionTest.php::testPreferencesControllerAclAndDashboardResetBaselines', $allMetaMethods, true)
+    || count(array_filter($allMetaMethods, static fn (string $m): bool => str_starts_with($m, 'AuthUploadAndDataPrivacyRegressionTest.php::'))) >= 1;
+
+$extractFn = static function (string $src, string $fnName): array {
+    $tokens = token_get_all($src);
+    $n = count($tokens);
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($tokens[$i]) || $tokens[$i][0] !== T_FUNCTION) { continue; }
+        $j = $i + 1;
+        while ($j < $n && is_array($tokens[$j]) && in_array($tokens[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) { $j++; }
+        if ($j < $n && $tokens[$j] === '&') { $j++; }
+        if ($j >= $n || !is_array($tokens[$j]) || $tokens[$j][0] !== T_STRING || $tokens[$j][1] !== $fnName) { continue; }
+        $raw = ''; $code = ''; $started = false; $depth = 0;
+        for ($p = $j; $p < $n; $p++) {
+            $t = $tokens[$p]; $id = is_array($t) ? $t[0] : null; $tx = is_array($t) ? $t[1] : $t;
+            if (!$started) { if ($t === '{') { $started = true; $depth = 1; } elseif ($t === ';') { break; } continue; }
+            if ($id !== T_COMMENT && $id !== T_DOC_COMMENT) {
+                $raw .= $tx;
+                $code .= ($id === T_CONSTANT_ENCAPSED_STRING || $id === T_ENCAPSED_AND_WHITESPACE) ? "''" : $tx;
+            }
+            if ($t === '{' || $id === T_CURLY_OPEN || $id === T_DOLLAR_OPEN_CURLY_BRACES) { $depth++; }
+            elseif ($t === '}') { $depth--; if ($depth === 0) { break; } }
+        }
+        return ['found' => true, 'raw' => $raw, 'code' => $code];
+    }
+    return ['found' => false, 'raw' => '', 'code' => ''];
+};
+
+// Q31-02b: OrmSelectAndAlias finally authenticate(null) before setConfigParams & rebuildMetadata
+$ormSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/OrmSelectAndAliasRegressionTest.php');
+$ormCur = $extractFn($ormSrc, 'testCurrencyRateSqlDatabasePopulatorAndCurrencyValueObjectBaselines');
+$posOrmFin = $ormCur['found'] ? strrpos($ormCur['code'], 'finally') : false;
+$ormFinBody = $posOrmFin !== false ? substr($ormCur['code'], $posOrmFin) : '';
+$posAuthNull = strpos($ormFinBody, '$this->authenticate(null)');
+$posCfgFin = strpos($ormFinBody, '$this->setConfigParams(');
+$posRebFin = strpos($ormFinBody, 'rebuildMetadata(');
+$q3102OrmFinAuth = ($posAuthNull !== false) && ($posCfgFin !== false) && ($posRebFin !== false)
+    && ($posAuthNull < $posCfgFin) && ($posAuthNull < $posRebFin);
+
+// Q31-04a: BackgroundJobsAndRestoreRegressionTest Section 1 real duplicate removal + Section 3 fresh token & single-policy (1,0)/(0,1)
+$bgSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/BackgroundJobsAndRestoreRegressionTest.php');
+$bgFn = $extractFn($bgSrc, 'testQueueUtilDuplicateGuardsMarkJobsFailedAndAuthTokenControlPortalPolicies');
+$posSec2 = $bgFn['found'] ? strpos($bgFn['raw'], 'markJobsFailed()') : false;
+$bgSec1 = ($posSec2 !== false) ? substr($bgFn['raw'], 0, $posSec2) : '';
+$q3104BgDedup = $bgFn['found']
+    && (bool) preg_match('/removePendingJobDuplicates\(\)[\s\S]{0,1200}assertLessThanOrEqual\(\s*1\b/', $bgSec1)
+    && (bool) preg_match('/removePendingJobDuplicates\(\)[\s\S]{0,1200}assertGreaterThanOrEqual\(\s*1\b/', $bgSec1);
+$q3104BgAuth = $bgFn['found']
+    && str_contains($bgFn['raw'], "'authTokenLifetime' => 1")
+    && str_contains($bgFn['raw'], "'authTokenMaxIdleTime' => 0")
+    && str_contains($bgFn['raw'], "'authTokenLifetime' => 0")
+    && str_contains($bgFn['raw'], "'authTokenMaxIdleTime' => 1")
+    && (bool) preg_match('/fresh.*token|internal-fresh/i', $bgFn['raw']);
+
+// Q31-04b: 15 HTTP status-code assertions across ImportExport, AttachmentAndSettingsSecurity, CascadeDelete, OrmSelectAndAlias
+$ieSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/ImportExportRegressionTest.php');
+$ieNoBareForb = !preg_match('/catch\s*\(\s*Forbidden\s*\)/', $ieSrc);
+$ieExpFn = $extractFn($ieSrc, 'testAuthenticatedCsvExportEnforcesExportPermissionRecordAclAndFieldAcl');
+$ieErrFn = $extractFn($ieSrc, 'testImportExportErrorsEnforcesAclReadCheck');
+$q3104Ie = $ieNoBareForb
+    && $ieExpFn['found'] && (bool) preg_match('/assertSame\(\s*403\s*,\s*\$caughtDenied->getCode\(\)/', $ieExpFn['code'])
+    && $ieErrFn['found'] && (bool) preg_match('/assertSame\(\s*403\s*,\s*\$\w+->getCode\(\)/', $ieErrFn['code']);
+
+$attSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/AttachmentAndSettingsSecurityRegressionTest.php');
+$attUrlFn = $extractFn($attSrc, 'testUploadUrlServicePositiveFlowCopyAndDompdfImageSourceProviderAcl');
+$attCurFn = $extractFn($attSrc, 'testSettingsCurrencyListIso4217AndBtcRoundTrip');
+$attPdfFn = $extractFn($attSrc, 'testPdfServiceMassServiceHtmlizerAndFormulaGenerateBaselines');
+$q3104Att = $attUrlFn['found']
+    && (bool) preg_match('/assertSame\(\s*500\s*,\s*\$caughtBadData->getCode\(\)/', $attUrlFn['code'])
+    && (bool) preg_match('/assertSame\(\s*500\s*,\s*\$caughtOversized->getCode\(\)/', $attUrlFn['code'])
+    && $attCurFn['found']
+    && (bool) preg_match('/assertSame\(\s*400\s*,\s*\$emptyListEx->getCode\(\)/', $attCurFn['code'])
+    && (bool) preg_match('/assertSame\(\s*400\s*,\s*\$blankItemEx->getCode\(\)/', $attCurFn['code'])
+    && (bool) preg_match('/assertSame\(\s*400\s*,\s*\$nullDefaultEx->getCode\(\)/', $attCurFn['code'])
+    && (bool) preg_match('/assertSame\(\s*403\s*,\s*\$forbiddenEx->getCode\(\)/', $attCurFn['code'])
+    && $attPdfFn['found']
+    && (bool) preg_match('/assertSame\(\s*404\s*,\s*\$notFoundRec->getCode\(\)/', $attPdfFn['code'])
+    && (bool) preg_match('/assertSame\(\s*404\s*,\s*\$notFoundTpl->getCode\(\)/', $attPdfFn['code'])
+    && (bool) preg_match('/assertSame\(\s*500\s*,\s*\$mismatchErr->getCode\(\)/', $attPdfFn['code'])
+    && (bool) preg_match('/assertSame\(\s*404\s*,\s*\$massNotFound->getCode\(\)/', $attPdfFn['code'])
+    && (bool) preg_match('/assertSame\(\s*500\s*,\s*\$maxCountErr->getCode\(\)/', $attPdfFn['code']);
+
+$cdSrc = (string) file_get_contents($repoRoot . '/tests/integration/Espo/QaRegression/CascadeDeleteRegressionTest.php');
+$cdReqFn = $extractFn($cdSrc, 'testUnlinkingRequiredForeignRelationshipIsBlocked');
+$q3104Cd = $cdReqFn['found'] && (bool) preg_match('/assertSame\(\s*403\s*,\s*\$caught->getCode\(\)/', $cdReqFn['code']);
+
+$ormIsUft = $extractFn($ormSrc, 'testIsUserFromTeamsFilterWithFetchedUserAndScopeAcl');
+$q3104Orm = $ormCur['found'] && (bool) preg_match('/assertSame\(\s*400\s*,\s*\$negRateEx->getCode\(\)/', $ormCur['code'])
+    && $ormIsUft['found']
+    && (bool) preg_match('/assertSame\(\s*400\s*,\s*\$badReqEx->getCode\(\)/', $ormIsUft['code'])
+    && (bool) preg_match('/assertSame\(\s*400\s*,\s*\$nonUserLinkEx->getCode\(\)/', $ormIsUft['code'])
+    && (bool) preg_match('/assertSame\(\s*403\s*,\s*\$nonUserLinkEx->getCode\(\)/', $ormIsUft['code']);
+
+echo json_encode([
+    'q3105NegMetaCaught' => $q3105NegMetaCaught,
+    'q3105NegCfgCaught' => $q3105NegCfgCaught,
+    'metaScanned' => count($allMetaMethods),
+    'cfgScanned' => count($allCfgMethods),
+    'hasStreamMetaScanned' => $hasStreamMetaScanned,
+    'hasAuthMetaScanned' => $hasAuthMetaScanned,
+    'metaViolations' => $allMetaViolations,
+    'cfgViolations' => $allCfgViolations,
+    'q3102OrmFinAuth' => $q3102OrmFinAuth,
+    'q3104BgDedup' => $q3104BgDedup,
+    'q3104BgAuth' => $q3104BgAuth,
+    'q3104Ie' => $q3104Ie,
+    'q3104Att' => $q3104Att,
+    'q3104Cd' => $q3104Cd,
+    'q3104Orm' => $q3104Orm,
+]);
+'@, [System.Text.UTF8Encoding]::new($false))
+
+        $prevNat69p = $PSNativeCommandUseErrorActionPreference
+        $exit69p = -1; $raw69p = ''
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $raw69p = (@(& $toolchain.PhpBin -d opcache.enable_cli=0 -d opcache.restrict_api= $probe69 $repoRoot 2>&1) -join "`n").Trim()
+            $exit69p = $LASTEXITCODE
+        }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevNat69p }
+        $obj69 = if ($exit69p -eq 0 -and $raw69p.Contains('{')) { $raw69p.Substring($raw69p.IndexOf('{')) | ConvertFrom-Json } else { $null }
+        $q3102Ok = ($exit69p -eq 0) -and ($null -ne $obj69) -and (@($obj69.cfgViolations).Count -eq 0) -and [bool]$obj69.q3102OrmFinAuth
+        $q3104Ok = ($exit69p -eq 0) -and ($null -ne $obj69) -and [bool]$obj69.q3104BgDedup -and [bool]$obj69.q3104BgAuth -and [bool]$obj69.q3104Ie -and [bool]$obj69.q3104Att -and [bool]$obj69.q3104Cd -and [bool]$obj69.q3104Orm
+        $q3105Ok = ($exit69p -eq 0) -and ($null -ne $obj69) `
+            -and [bool]$obj69.q3105NegMetaCaught -and [bool]$obj69.q3105NegCfgCaught `
+            -and ([int]$obj69.metaScanned -ge 9) -and ([int]$obj69.cfgScanned -ge 7) `
+            -and [bool]$obj69.hasStreamMetaScanned -and [bool]$obj69.hasAuthMetaScanned `
+            -and (@($obj69.metaViolations).Count -eq 0) -and (@($obj69.cfgViolations).Count -eq 0)
+
+        # Q31-03: Resolve-VcImpactMapping zero-fallback on ALL remaining PHP files + runtime metadata/templates
+        $vcPath69 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $fnResolve69 = Get-AstFunctionDefinition -ScriptPath $vcPath69 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -eq $fnResolve69) { throw 'Resolve-VcImpactMapping not found in verify-change.ps1' }
+        Invoke-Expression $fnResolve69.Extent.Text
+        $noFb69 = { param($m) @($m.MappingReasons | Where-Object { $_ -like '*Safety fallback*' }).Count -eq 0 }
+
+        $mapChecks69 = @(
+            @{ Path = 'application/Espo/Resources/defaults/class-aliases.php'; Must = @('Core/Binding/', 'ORM/') },
+            @{ Path = 'application/Espo/Core/Entities/Person.php'; Must = @('Record/DuplicateFindTest.php', 'Account/', 'User/') },
+            @{ Path = 'application/Espo/Modules/Crm/Binding.php'; Must = @('Core/Binding/') },
+            @{ Path = 'application/Espo/Modules/Crm/Resources/routes.json'; Must = @('Core/Rebuild/', 'Core/Acl/AclTest.php') },
+            @{ Path = 'application/Espo/Modules/Crm/Resources/module.json'; Must = @('Core/Rebuild/') },
+            @{ Path = 'application/Espo/Controllers/ImportError.php'; Must = @('Tools/Import/', 'QaRegression/ImportExportRegressionTest.php') },
+            @{ Path = 'application/Espo/Entities/UserData.php'; Must = @('User/', 'UserSecurity/') },
+            @{ Path = 'application/Espo/Modules/Crm/Hooks/Common/CalendarWebSocket.php'; Must = @('Event/', 'QaRegression/TimezoneDateFilterRegressionTest.php') },
+            @{ Path = 'application/Espo/Modules/Crm/Jobs/ControlKnowledgeBaseArticleStatus.php'; Must = @('Core/Job/JobTest.php', 'QaRegression/BackgroundJobsAndRestoreRegressionTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/entityDefs/AuthToken.json'; Must = @('Core/Authentication/AuthenticationTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/scopes/Portal.json'; Must = @('Portal/AclTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/selectDefs/EmailAccount.json'; Must = @('Email/EmailEntityTest.php', 'Core/Select/SelectBuilderTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/logicDefs/Email.json'; Must = @('Email/EmailEntityTest.php') },
+            @{ Path = 'application/Espo/Resources/metadata/notificationDefs/Email.json'; Must = @('Tools/Notification/', 'Email/EmailEntityTest.php') },
+            @{ Path = 'application/Espo/Resources/templates/passwordChangeLink/en_US/body.tpl'; Must = @('UserSecurity/', 'Core/Authentication/AuthenticationTest.php') },
+            @{ Path = 'application/Espo/Core/Log/LogLoader.php'; Must = @('Core/Rebuild/') },
+            @{ Path = 'application/Espo/Tools/ActionHistory/Service.php'; Must = @('User/', 'QaRegression/AclPermissionRegressionTest.php') },
+            @{ Path = 'application/Espo/Tools/Kanban/KanbanService.php'; Must = @('Record/DuplicateFindTest.php') },
+            @{ Path = 'application/Espo/Tools/OpenApi/Provider.php'; Must = @('Core/Rebuild/') },
+            @{ Path = 'application/Espo/Core/Sms/SmsSender.php'; Must = @('Record/DuplicateFindTest.php') },
+            @{ Path = 'application/Espo/Classes/AssignmentNotificators/Email.php'; Must = @('Tools/Notification/', 'Email/EmailEntityTest.php') }
+        )
+        $q3103Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($mc69 in $mapChecks69) {
+            $resM69 = Resolve-VcImpactMapping -ChangedAppFiles @($mc69.Path) -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+            if (-not (& $noFb69 $resM69)) { $q3103Fail.Add("fb:$($mc69.Path)") }
+            foreach ($ms69 in $mc69.Must) {
+                $msPat69 = if ($ms69.EndsWith('/')) { "*$ms69*" } else { "*$ms69" }
+                $hit69 = @($resM69.Files | Where-Object { ([string]$_).Replace('\', '/') -like $msPat69 }).Count -gt 0
+                if (-not $hit69) { $q3103Fail.Add("miss:$($mc69.Path)->$ms69") }
+            }
+        }
+        $q3103Ok = ($q3103Fail.Count -eq 0)
+
+        # Docs parity: Q31-01 classes/funcs/INI + zero stale '11 项核心类' in WINDOWS.md + 69 项 T1..T69 in QA.md
+        $qaDoc69 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc69 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs69Ok = ($winDoc69 -notmatch '11\s*项核心类') -and ($winDoc69 -match '23\s*项核心类') `
+            -and ($winDoc69 -match 'ReflectionMethod') -and ($winDoc69 -match 'RecursiveDirectoryIterator') `
+            -and ($winDoc69 -match 'PDOStatement') -and ($winDoc69 -match 'openssl_x509_read') `
+            -and ($winDoc69 -match 'enable_post_data_reading') `
+            -and ($qaDoc69 -match 'ReflectionMethod') -and ($qaDoc69 -match 'openssl_x509_read') `
+            -and ($qaDoc69 -match 'enable_post_data_reading') `
+            -and ($qaDoc69 -match '(?:69|[7-9][0-9])\s*项\s*`?T1\.\.T(?:69|[7-9][0-9])`?')
+
+        $ok69 = $q3101Ok -and $q3102Ok -and $q3103Ok -and $q3104Ok -and $q3105Ok -and $docs69Ok
+        Add-HarnessTestResult `
+            -Id 'T69-AUDIT-3101' `
+            -Name 'AUDIT-3101 Q31-01..Q31-05 (check-env 9 disable_classes/16 crash guards/fail-closed X.509/enable_post_data_reading, all-QaRegression metadata+config try/finally tokenizer scanner + OrmSelect finally auth, zero-fallback PHP+metadata+template mapping, BackgroundJobs dedup+AuthTokenControl+15 status codes & docs parity)' `
+            -Passed $ok69 `
+            -Detail "exit=$exit69p, q3101=$q3101Ok([$($q3101Fail -join ';')]), q3102=$q3102Ok(cfgV=[$(if($null -ne $obj69){$obj69.cfgViolations -join ';'})],ormFin=$($null -ne $obj69 -and $obj69.q3102OrmFinAuth)), q3103=$q3103Ok([$($q3103Fail -join ';')]), q3104=$q3104Ok(dedup=$($null -ne $obj69 -and $obj69.q3104BgDedup),auth=$($null -ne $obj69 -and $obj69.q3104BgAuth),ie=$($null -ne $obj69 -and $obj69.q3104Ie),att=$($null -ne $obj69 -and $obj69.q3104Att),cd=$($null -ne $obj69 -and $obj69.q3104Cd),orm=$($null -ne $obj69 -and $obj69.q3104Orm)), q3105=$q3105Ok(negM=$($null -ne $obj69 -and $obj69.q3105NegMetaCaught),negC=$($null -ne $obj69 -and $obj69.q3105NegCfgCaught),mScan=$($obj69.metaScanned),cScan=$($obj69.cfgScanned),mV=[$(if($null -ne $obj69){$obj69.metaViolations -join ';'})]), docs69=$docs69Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t69Dir) { Remove-QaDirectorySafe -Path $t69Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T69-AUDIT-3101' -Name 'AUDIT-3101 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

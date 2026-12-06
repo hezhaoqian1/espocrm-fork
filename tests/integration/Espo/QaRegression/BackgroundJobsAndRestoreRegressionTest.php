@@ -2067,9 +2067,21 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             ScheduledJob::FIELD_STATUS => ScheduledJob::STATUS_ACTIVE,
             ScheduledJob::FIELD_SCHEDULING => '0 0 * * *',
         ]);
+        $duplicateSchedJob = $em->createEntity(ScheduledJob::ENTITY_TYPE, [
+            Field::NAME => 'QA Duplicate Overdue SchedJob',
+            ScheduledJob::FIELD_JOB => 'Dummy',
+            ScheduledJob::FIELD_STATUS => ScheduledJob::STATUS_ACTIVE,
+            ScheduledJob::FIELD_SCHEDULING => '0 0 * * *',
+        ]);
 
         $guardedJobIds = [];
-        $seedPending = function (string $name, string $schedId, ?string $targetId = null, ?string $targetType = null) use (
+        $seedPending = function (
+            string $name,
+            string $schedId,
+            ?string $targetId = null,
+            ?string $targetType = null,
+            bool $guarded = true,
+        ) use (
             $em,
             $sql,
             $overdueTs,
@@ -2088,7 +2100,9 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             $jobId = $job->getId();
             $this->assertValidId($jobId);
             $sql->execute("UPDATE job SET execute_time = '{$overdueTs}' WHERE id = '{$jobId}'");
-            $guardedJobIds[] = $jobId;
+            if ($guarded) {
+                $guardedJobIds[] = $jobId;
+            }
 
             return $jobId;
         };
@@ -2102,6 +2116,9 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
         // (c) 1 overdue job each on 2 distinct ScheduledJob IDs
         $seedPending('QA Distinct Overdue A', $distinctSchedJobA->getId());
         $seedPending('QA Distinct Overdue B', $distinctSchedJobB->getId());
+        // (d) Non-vacuous positive control: 2 genuine duplicate overdue Pending jobs (targetId=null, non-preparable)
+        $dupJobId1 = $seedPending('QA Genuine Duplicate 1', $duplicateSchedJob->getId(), null, null, false);
+        $dupJobId2 = $seedPending('QA Genuine Duplicate 2', $duplicateSchedJob->getId(), null, null, false);
 
         $queueUtil->removePendingJobDuplicates();
 
@@ -2111,6 +2128,23 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
             $this->assertNotNull($reloaded);
             $this->assertSame(JobStatus::PENDING, $reloaded->getStatus());
         }
+
+        // Verify removePendingJobDuplicates() actually removed duplicate(s) (not a no-op),
+        // staying compatible with both 10.1.4 (BUG-11 deletes 2) and hardened builds (keeps 1, deletes 1).
+        $dupRemainingCount = $this->queryScalarInt(
+            "SELECT COUNT(*) FROM job WHERE id IN ('{$dupJobId1}', '{$dupJobId2}') AND deleted = 0 AND status = 'Pending'"
+        );
+        $dupDeletedCount = 2 - $dupRemainingCount;
+        $this->assertLessThanOrEqual(
+            1,
+            $dupRemainingCount,
+            'removePendingJobDuplicates() must remove duplicate overdue Pending jobs (fails if no-op).'
+        );
+        $this->assertGreaterThanOrEqual(
+            1,
+            $dupDeletedCount,
+            'removePendingJobDuplicates() must delete at least 1 genuine duplicate overdue Pending job.'
+        );
 
         // 2. QueueUtil::markJobsFailed() ALL 4 recovery routines + exact ScheduledJobLogRecord persistence:
         //    (a) markJobsFailedReadyNotStarted (stale Ready -> Failed; fresh Ready preserved)
@@ -2342,7 +2376,14 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
 
         try {
             $threeHoursAgo = gmdate('Y-m-d H:i:s', time() - (3 * 3600));
-            $seedToken = function (string $suffix, ?string $portalId, string $ts) use ($em, $sql, $tokenUser): string {
+            $fiveMinutesAgo = gmdate('Y-m-d H:i:s', time() - 300);
+            $seedToken = function (
+                string $suffix,
+                ?string $portalId,
+                string $createdAt,
+                ?string $lastAccess = null,
+            ) use ($em, $sql, $tokenUser): string {
+                $effectiveLastAccess = $lastAccess ?? $createdAt;
                 $attrs = [
                     AuthToken::ATTR_USER_ID => $tokenUser->getId(),
                     AuthToken::FIELD_TOKEN => 'qa-ptok-' . $suffix . '-' . bin2hex(random_bytes(4)),
@@ -2356,20 +2397,21 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
                 $tokId = $tok->getId();
                 $this->assertValidId($tokId);
                 $sql->execute(
-                    "UPDATE auth_token SET created_at = '{$ts}', last_access = '{$ts}' WHERE id = '{$tokId}'"
+                    "UPDATE auth_token SET created_at = '{$createdAt}', last_access = '{$effectiveLastAccess}' WHERE id = '{$tokId}'"
                 );
 
                 return $tokId;
             };
 
-            // Phase A: Global (1, 1) — verifies internal expiry, null-portal inheritance, explicit (0,0) opt-out,
-            // and 24h portal override ($ignorePortalIds isolation).
+            // Phase A: Global (1, 1) — verifies internal expiry, fresh-token preservation, null-portal inheritance,
+            // explicit (0,0) opt-out, and 24h portal override ($ignorePortalIds isolation).
             $this->setConfigParams([
                 'authTokenLifetime' => 1,
                 'authTokenMaxIdleTime' => 1,
             ]);
 
             $internalTokId = $seedToken('internal-3h', null, $threeHoursAgo);
+            $internalFreshTokId = $seedToken('internal-fresh', null, $fiveMinutesAgo);
             $portalLongTokId = $seedToken('portal-long-3h', $portalLong->getId(), $threeHoursAgo);
             $portalZeroTokId = $seedToken('portal-zero-3h', $portalZero->getId(), $threeHoursAgo);
             $portalInheritTokId = $seedToken('portal-inherit-3h', $portalInherit->getId(), $threeHoursAgo);
@@ -2380,6 +2422,11 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
                 0,
                 $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$internalTokId}'"),
                 'Global 1h policy must deactivate 3h-old internal AuthToken.'
+            );
+            $this->assertSame(
+                1,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$internalFreshTokId}'"),
+                'Global 1h policy must keep fresh 5m-old internal AuthToken active (non-blanket expiry).'
             );
             $this->assertSame(
                 0,
@@ -2424,6 +2471,48 @@ class BackgroundJobsAndRestoreRegressionTest extends BaseTestCase
                 1,
                 $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$portalLongTokId}'"),
                 '24h Portal token must remain active under global (0, 0).'
+            );
+
+            // Phase C: Unconfounded lifetime-only policy (authTokenLifetime=1, authTokenMaxIdleTime=0)
+            $this->setConfigParams([
+                'authTokenLifetime' => 1,
+                'authTokenMaxIdleTime' => 0,
+            ]);
+            $lifetimeExpiredActiveTokId = $seedToken('life-3h-act', null, $threeHoursAgo, $fiveMinutesAgo);
+            $lifetimeFreshTokId = $seedToken('life-fresh', null, $fiveMinutesAgo, $fiveMinutesAgo);
+
+            $factory->create(AuthTokenControl::class)->run();
+
+            $this->assertSame(
+                0,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$lifetimeExpiredActiveTokId}'"),
+                'Lifetime-only policy (1, 0) must deactivate 3h-old token even when last_access is fresh (5m ago).'
+            );
+            $this->assertSame(
+                1,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$lifetimeFreshTokId}'"),
+                'Lifetime-only policy (1, 0) must preserve fresh 5m-old token.'
+            );
+
+            // Phase D: Unconfounded idle-only policy (authTokenLifetime=0, authTokenMaxIdleTime=1)
+            $this->setConfigParams([
+                'authTokenLifetime' => 0,
+                'authTokenMaxIdleTime' => 1,
+            ]);
+            $idleExpiredFreshTokId = $seedToken('idle-3h-new', null, $fiveMinutesAgo, $threeHoursAgo);
+            $idleFreshTokId = $seedToken('idle-fresh', null, $fiveMinutesAgo, $fiveMinutesAgo);
+
+            $factory->create(AuthTokenControl::class)->run();
+
+            $this->assertSame(
+                0,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$idleExpiredFreshTokId}'"),
+                'Idle-only policy (0, 1) must deactivate token idle for 3h even when created_at is fresh (5m ago).'
+            );
+            $this->assertSame(
+                1,
+                $this->queryScalarInt("SELECT is_active FROM auth_token WHERE id = '{$idleFreshTokId}'"),
+                'Idle-only policy (0, 1) must preserve recently accessed (5m ago) token.'
             );
         } finally {
             $this->setConfigParams([

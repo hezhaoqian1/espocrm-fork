@@ -199,6 +199,7 @@ class CascadeDeleteRegressionTest extends BaseTestCase
         }
 
         $this->assertInstanceOf(ForbiddenSilent::class, $caught);
+        $this->assertSame(403, $caught->getCode());
 
         $body = json_decode($caught->getBody() ?? '');
         $this->assertSame('cannotUnrelateRequiredLink', $body->messageTranslation->label ?? null);

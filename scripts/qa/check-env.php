@@ -558,7 +558,7 @@ function evaluatePhpWebTimeoutIni(
     }
 
     $trimmed = trim($rawValue);
-    if ($trimmed === '' || preg_match('/^[+-]?\d+$/', $trimmed) !== 1) {
+    if (!qaIsSignedIntString($trimmed)) {
         return [
             'name' => $name,
             'category' => 'php-ini',
@@ -598,9 +598,85 @@ function evaluatePhpWebTimeoutIni(
     ];
 }
 
-$includedFiles = get_included_files();
-$isDirectCliExecution = (isset($_SERVER['SCRIPT_FILENAME']) && is_string($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__)
-    || (!isset($_SERVER['SCRIPT_FILENAME']) && isset($includedFiles[0]) && realpath($includedFiles[0]) === __FILE__);
+function qaParseBoolIni(string|false $raw): bool
+{
+    if (function_exists('filter_var')) {
+        return filter_var($raw, FILTER_VALIDATE_BOOL);
+    }
+    if ($raw === false) {
+        return false;
+    }
+
+    return in_array(strtolower(trim($raw)), ['1', 'true', 'on', 'yes'], true);
+}
+
+function qaIsAsciiDigits(string $s): bool
+{
+    return $s !== '' && strspn($s, '0123456789') === strlen($s);
+}
+
+function qaIsSignedIntString(string $trimmed): bool
+{
+    if ($trimmed === '') {
+        return false;
+    }
+    if (function_exists('preg_match')) {
+        return preg_match('/^[+-]?\d+$/', $trimmed) === 1;
+    }
+    $digits = ($trimmed[0] === '+' || $trimmed[0] === '-') ? substr($trimmed, 1) : $trimmed;
+
+    return qaIsAsciiDigits($digits);
+}
+
+$normPathCmp = static function (string $p): string {
+    $p = str_replace('\\', '/', $p);
+    $isDrivePath = strlen($p) >= 2
+        && (($p[0] >= 'A' && $p[0] <= 'Z') || ($p[0] >= 'a' && $p[0] <= 'z'))
+        && $p[1] === ':';
+    if (!str_starts_with($p, '/') && !$isDrivePath && function_exists('getcwd')) {
+        $cwd = getcwd();
+        if (is_string($cwd) && $cwd !== '') {
+            $p = rtrim(str_replace('\\', '/', $cwd), '/') . '/' . $p;
+            $isDrivePath = strlen($p) >= 2
+                && (($p[0] >= 'A' && $p[0] <= 'Z') || ($p[0] >= 'a' && $p[0] <= 'z'))
+                && $p[1] === ':';
+        }
+    }
+    $prefix = '';
+    $rest = $p;
+    if ($isDrivePath) {
+        $prefix = substr($p, 0, 2) . '/';
+        $rest = ltrim(substr($p, 2), '/');
+    } elseif (str_starts_with($p, '/')) {
+        $prefix = '/';
+        $rest = ltrim($p, '/');
+    }
+    $segs = [];
+    foreach (explode('/', $rest) as $seg) {
+        if ($seg === '' || $seg === '.') {
+            continue;
+        }
+        if ($seg === '..') {
+            array_pop($segs);
+            continue;
+        }
+        $segs[] = $seg;
+    }
+    $normalized = $prefix . implode('/', $segs);
+
+    return PHP_OS_FAMILY === 'Windows' ? strtolower($normalized) : $normalized;
+};
+$resolvePathSafe = static function (string $p): string|false {
+    return function_exists('realpath') ? realpath($p) : $p;
+};
+$thisFileNorm = $normPathCmp(__FILE__);
+$includedFiles = function_exists('get_included_files') ? get_included_files() : [];
+$scriptFilename = isset($_SERVER['SCRIPT_FILENAME']) && is_string($_SERVER['SCRIPT_FILENAME'])
+    ? $_SERVER['SCRIPT_FILENAME']
+    : null;
+$isDirectCliExecution = ($scriptFilename !== null && ($resolvePathSafe($scriptFilename) === __FILE__ || $normPathCmp($scriptFilename) === $thisFileNorm))
+    || ($scriptFilename === null && isset($includedFiles[0]) && ($resolvePathSafe($includedFiles[0]) === __FILE__ || $normPathCmp($includedFiles[0]) === $thisFileNorm))
+    || ($scriptFilename === null && !function_exists('get_included_files') && PHP_SAPI === 'cli');
 if (!$isDirectCliExecution) {
     return;
 }
@@ -620,15 +696,22 @@ if (function_exists('getopt')) {
 } else {
     $options = [];
     $cliArgs = isset($argv) && is_array($argv) ? $argv : [];
+    $knownValueOpts = ['db-host', 'db-port', 'db-user', 'db-password', 'db-names', 'tools-root'];
     for ($ai = 1, $ac = count($cliArgs); $ai < $ac; $ai++) {
         $arg = (string) $cliArgs[$ai];
         if ($arg === '--check-live-db') {
             $options['check-live-db'] = false;
         } elseif ($arg === '--no-db-password') {
             $options['no-db-password'] = false;
-        } elseif (preg_match('/^--(db-host|db-port|db-user|db-password|db-names|tools-root)=(.*)$/', $arg, $am)) {
-            $options[$am[1]] = $am[2];
-        } elseif (in_array($arg, ['--db-host', '--db-port', '--db-user', '--db-password', '--db-names', '--tools-root'], true) && ($ai + 1) < $ac) {
+        } elseif (str_starts_with($arg, '--') && str_contains($arg, '=')) {
+            $eqPos = strpos($arg, '=');
+            if ($eqPos !== false) {
+                $optName = substr($arg, 2, $eqPos - 2);
+                if (in_array($optName, $knownValueOpts, true)) {
+                    $options[$optName] = substr($arg, $eqPos + 1);
+                }
+            }
+        } elseif (str_starts_with($arg, '--') && in_array(substr($arg, 2), $knownValueOpts, true) && ($ai + 1) < $ac) {
             $options[substr($arg, 2)] = (string) $cliArgs[++$ai];
         }
     }
@@ -641,12 +724,14 @@ $dbUser = isset($options['db-user']) && is_string($options['db-user']) ? $option
 $cliDbNames = array_key_exists('db-names', $options) ? parseDbNamesCliOption($options['db-names']) : [];
 $effectiveCliSchemas = count($cliDbNames) > 0 ? $cliDbNames : null;
 
+$isDirSafe = static fn (string $path): bool => function_exists('is_dir') && @is_dir($path);
+
 $toolsRoot = '';
 if (isset($options['tools-root']) && is_string($options['tools-root']) && trim($options['tools-root']) !== '') {
     $toolsRoot = rtrim(trim($options['tools-root']), "\\/");
 } elseif (getenv('ESPO_QA_TOOLS_ROOT') !== false && trim((string) getenv('ESPO_QA_TOOLS_ROOT')) !== '') {
     $toolsRoot = rtrim(trim((string) getenv('ESPO_QA_TOOLS_ROOT')), "\\/");
-} elseif (@is_dir('D:\\learn-data')) {
+} elseif ($isDirSafe('D:\\learn-data')) {
     $toolsRoot = 'D:\\learn-data\\tools';
 } else {
     $toolsRoot = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . 'tools';
@@ -655,7 +740,7 @@ $phpToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'php';
 $mariaToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'mariadb';
 if (getenv('ESPO_QA_TMP_ROOT') !== false && trim((string) getenv('ESPO_QA_TMP_ROOT')) !== '') {
     $tmpRootHint = str_replace('\\', '/', rtrim(trim((string) getenv('ESPO_QA_TMP_ROOT')), "\\/"));
-} elseif (@is_dir('D:\\learn-data')) {
+} elseif ($isDirSafe('D:\\learn-data')) {
     $tmpRootHint = 'D:/learn-data/.tmp';
 } else {
     $tmpRootHint = str_replace('\\', '/', dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . '.tmp');
@@ -688,12 +773,27 @@ function parseIniBytes(string $raw): ?int
     if ($trimmed === '-1') {
         return -1;
     }
-    if (!preg_match('/^([0-9]+)\s*([KMG])?B?$/i', $trimmed, $m)) {
-        return null;
+    if (function_exists('preg_match')) {
+        if (!preg_match('/^([0-9]+)\s*([KMG])?B?$/i', $trimmed, $m)) {
+            return null;
+        }
+        $value = (int) $m[1];
+        $unit = isset($m[2]) ? strtoupper($m[2]) : '';
+    } else {
+        $upper = strtoupper($trimmed);
+        if (str_ends_with($upper, 'B')) {
+            $upper = substr($upper, 0, -1);
+        }
+        $unit = '';
+        if ($upper !== '' && in_array($upper[strlen($upper) - 1], ['K', 'M', 'G'], true)) {
+            $unit = $upper[strlen($upper) - 1];
+            $upper = trim(substr($upper, 0, -1));
+        }
+        if (!qaIsAsciiDigits($upper)) {
+            return null;
+        }
+        $value = (int) $upper;
     }
-
-    $value = (int) $m[1];
-    $unit = isset($m[2]) ? strtoupper($m[2]) : '';
 
     return match ($unit) {
         'K' => $value * 1024,
@@ -908,6 +1008,10 @@ if (!extension_loaded('pdo') || !class_exists('PDO', false) || in_array('pdo', $
     $missingCapabilities[] = 'pdo(PDO)';
     $capabilityRemediations[] = "Ensure ext-pdo provides \\PDO and PDO is not in disable_classes in {$iniLabel} (required by install-app.php, ORM, and all database tests)";
 }
+if (!extension_loaded('pdo') || !class_exists('PDOStatement', false) || in_array('pdostatement', $disabledClasses, true)) {
+    $missingCapabilities[] = 'pdo(PDOStatement)';
+    $capabilityRemediations[] = "Ensure ext-pdo provides \\PDOStatement and PDOStatement is not in disable_classes in {$iniLabel} (required by EspoCRM ORM queries and check-env.php --check-live-db)";
+}
 if (!extension_loaded('dom') || !class_exists('DOMDocument', false) || in_array('domdocument', $disabledClasses, true)) {
     $missingCapabilities[] = 'dom(DOMDocument)';
     $capabilityRemediations[] = "Ensure ext-dom provides \\DOMDocument and DOMDocument is not in disable_classes in {$iniLabel} (required by PHPUnit JUnit, Dompdf, and HTML/XML processing)";
@@ -947,6 +1051,21 @@ if (!class_exists('DateInterval', false) || in_array('dateinterval', $disabledCl
 if (!class_exists('ReflectionClass', false) || in_array('reflectionclass', $disabledClasses, true)) {
     $missingCapabilities[] = 'reflection(ReflectionClass)';
     $capabilityRemediations[] = "Ensure ReflectionClass is not in disable_classes in {$iniLabel} (required by EspoCRM DI Container & PHPUnit)";
+}
+foreach ([
+    'ReflectionMethod' => ['reflection', 'PHPUnit, BaseTestCase, and EspoCRM DI/metadata inspection'],
+    'ReflectionProperty' => ['reflection', 'PHPUnit, Tester, and EspoCRM InjectableFactory'],
+    'ReflectionObject' => ['reflection', 'PHPUnit assertions and EspoCRM DI/ORM reflection'],
+    'ReflectionFunction' => ['reflection', 'PHPUnit and EspoCRM callable/closure DI binding'],
+    'RecursiveDirectoryIterator' => ['spl', 'Tester.php, File\\Manager, and PHPUnit file discovery'],
+    'RecursiveIteratorIterator' => ['spl', 'Tester.php, File\\Manager, and PHPUnit file discovery'],
+    'FilesystemIterator' => ['spl', 'Tester.php and File\\Manager directory traversal'],
+    'SplFileInfo' => ['spl', 'EspoCRM File\\Manager, Symfony Finder, and PHPUnit'],
+] as $reqCoreClass => [$reqCoreGroup, $reqCoreReason]) {
+    if (!class_exists($reqCoreClass, false) || in_array(strtolower($reqCoreClass), $disabledClasses, true)) {
+        $missingCapabilities[] = "{$reqCoreGroup}({$reqCoreClass})";
+        $capabilityRemediations[] = "Ensure {$reqCoreClass} is not in disable_classes in {$iniLabel} (required by {$reqCoreReason})";
+    }
 }
 $requiredCurlFuncs = [
     'curl_init',
@@ -990,6 +1109,9 @@ $requiredOpenSslFuncs = [
     'openssl_pkey_get_details',
     'openssl_sign',
     'openssl_verify',
+    'openssl_x509_read',
+    'openssl_x509_parse',
+    'openssl_get_cert_locations',
 ];
 $missingOpenSslFuncs = [];
 if (!extension_loaded('openssl')) {
@@ -1057,6 +1179,22 @@ $requiredCoreRuntimeFuncs = [
     'ini_set',
     'mb_convert_encoding',
     'hash_hmac',
+    'get_included_files',
+    'realpath',
+    'is_dir',
+    'preg_match',
+    'fclose',
+    'filter_var',
+    'is_file',
+    'is_readable',
+    'filesize',
+    'file_get_contents',
+    'is_writable',
+    'file_put_contents',
+    'unlink',
+    'sys_get_temp_dir',
+    'preg_replace',
+    'set_error_handler',
 ];
 $missingCoreRuntimeFuncs = [];
 foreach ($requiredCoreRuntimeFuncs as $coreFn) {
@@ -1093,9 +1231,9 @@ $checks[] = [
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/ReflectionClass) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/PDOStatement/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/ReflectionClass/ReflectionMethod/ReflectionProperty/ReflectionObject/ReflectionFunction/RecursiveDirectoryIterator/RecursiveIteratorIterator/FilesystemIterator/SplFileInfo) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify/openssl_x509_read/openssl_x509_parse/openssl_get_cert_locations) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac/get_included_files/realpath/is_dir/preg_match/fclose/filter_var/is_file/is_readable/filesize/file_get_contents/is_writable/file_put_contents/unlink/sys_get_temp_dir/preg_replace/set_error_handler) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, ReflectionClass, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, session_start/status/unset/cache_limiter/cache_expire',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, PDOStatement, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, ReflectionClass, ReflectionMethod, ReflectionProperty, ReflectionObject, ReflectionFunction, RecursiveDirectoryIterator, RecursiveIteratorIterator, FilesystemIterator, SplFileInfo, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, openssl_x509_read, openssl_x509_parse, openssl_get_cert_locations, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, get_included_files, realpath, is_dir, preg_match, fclose, filter_var, is_file, is_readable, filesize, file_get_contents, is_writable, file_put_contents, unlink, sys_get_temp_dir, preg_replace, set_error_handler, session_start/status/unset/cache_limiter/cache_expire',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 
@@ -1177,7 +1315,9 @@ if (count($missingLoopbackSocketFunctions) === 0) {
                 $cSock = @fsockopen('127.0.0.1', $lbPort, $cErrno, $cErrstr, 0.5);
                 if (is_resource($cSock)) {
                     @stream_set_timeout($cSock, 0, 200_000);
-                    fclose($cSock);
+                    if (function_exists('fclose')) {
+                        @fclose($cSock);
+                    }
                     $loopbackBindOk = true;
                     $loopbackBindDetail = $lbName;
                 } else {
@@ -1192,7 +1332,9 @@ if (count($missingLoopbackSocketFunctions) === 0) {
                 $loopbackBindDetail = 'stream_socket_get_name() failed to resolve bound ephemeral loopback address';
             }
         } finally {
-            fclose($lbSock);
+            if (function_exists('fclose')) {
+                @fclose($lbSock);
+            }
         }
     } else {
         $loopbackBindDetail = sprintf(
@@ -1337,7 +1479,7 @@ $checks[] = [
 
 // 7a. php.ini: allow_url_fopen (required by Composer HTTPS/Packagist transport)
 $rawAllowUrlFopen = ini_get('allow_url_fopen');
-$allowUrlFopenOn = filter_var($rawAllowUrlFopen, FILTER_VALIDATE_BOOL);
+$allowUrlFopenOn = qaParseBoolIni($rawAllowUrlFopen);
 $checks[] = [
     'name' => 'PHP allow_url_fopen',
     'category' => 'php-ini',
@@ -1347,11 +1489,13 @@ $checks[] = [
     'remediation' => $allowUrlFopenOn ? '' : "Set allow_url_fopen = On in {$iniLabel} (required by Composer).",
 ];
 
-// 7a2. php.ini: file_uploads & max_file_uploads (required for HTTP multipart file uploads)
+// 7a2. php.ini: file_uploads, max_file_uploads & enable_post_data_reading (required for HTTP multipart uploads & form POST)
 $rawFileUploads = ini_get('file_uploads');
-$fileUploadsOn = filter_var($rawFileUploads, FILTER_VALIDATE_BOOL);
+$fileUploadsOn = qaParseBoolIni($rawFileUploads);
 $rawMaxFileUploads = trim((string) ini_get('max_file_uploads'));
 $maxFileUploadsOk = is_numeric($rawMaxFileUploads) && (int) $rawMaxFileUploads >= 20;
+$rawEnablePostReading = ini_get('enable_post_data_reading');
+$enablePostReadingOn = qaParseBoolIni($rawEnablePostReading);
 $uploadIniIssues = [];
 if (!$fileUploadsOn) {
     $uploadIniIssues[] = sprintf('file_uploads=Off (%s)', is_string($rawFileUploads) && $rawFileUploads !== '' ? $rawFileUploads : '0');
@@ -1359,14 +1503,17 @@ if (!$fileUploadsOn) {
 if (!$maxFileUploadsOk) {
     $uploadIniIssues[] = sprintf('max_file_uploads=%s (expected >= 20)', $rawMaxFileUploads !== '' ? $rawMaxFileUploads : '0');
 }
+if (!$enablePostReadingOn) {
+    $uploadIniIssues[] = sprintf('enable_post_data_reading=Off (%s)', is_string($rawEnablePostReading) && $rawEnablePostReading !== '' ? $rawEnablePostReading : '0');
+}
 $fileUploadsAllOk = count($uploadIniIssues) === 0;
 $checks[] = [
     'name' => 'PHP file_uploads',
     'category' => 'php-ini',
     'status' => $fileUploadsAllOk ? 'PASS' : 'FAIL',
-    'value' => $fileUploadsAllOk ? sprintf('On (max_file_uploads=%s)', $rawMaxFileUploads) : implode('; ', $uploadIniIssues),
-    'required' => 'file_uploads = On and max_file_uploads >= 20 (required for HTTP file uploads)',
-    'remediation' => $fileUploadsAllOk ? '' : "Set file_uploads = On and max_file_uploads = 20 (or higher) in {$iniLabel} (required for HTTP file uploads).",
+    'value' => $fileUploadsAllOk ? sprintf('On (max_file_uploads=%s, enable_post_data_reading=On)', $rawMaxFileUploads) : implode('; ', $uploadIniIssues),
+    'required' => 'file_uploads = On, max_file_uploads >= 20, and enable_post_data_reading = On (required for HTTP multipart uploads & form POST)',
+    'remediation' => $fileUploadsAllOk ? '' : "Set file_uploads = On, max_file_uploads = 20 (or higher), and enable_post_data_reading = On in {$iniLabel} (required for HTTP file uploads and Slim ServerRequestFactory).",
 ];
 
 // 7a3. php.ini: CLI & cli-server OPcache (restrict_api emits un-silenced E_WARNING on opcache_invalidate()
@@ -1377,11 +1524,11 @@ $rawOpcacheCli = $opcacheLoaded ? ini_get('opcache.enable_cli') : false;
 $rawOpcacheValidate = $opcacheLoaded ? ini_get('opcache.validate_timestamps') : false;
 $rawOpcacheRestrictApi = $opcacheLoaded ? trim((string) ini_get('opcache.restrict_api')) : '';
 $rawOpcacheFileCacheOnly = $opcacheLoaded ? ini_get('opcache.file_cache_only') : false;
-$opcacheEnabled = $opcacheLoaded && filter_var($rawOpcacheEnable, FILTER_VALIDATE_BOOL);
-$opcacheCliSettingOn = $opcacheLoaded && filter_var($rawOpcacheCli, FILTER_VALIDATE_BOOL);
+$opcacheEnabled = $opcacheLoaded && qaParseBoolIni($rawOpcacheEnable);
+$opcacheCliSettingOn = $opcacheLoaded && qaParseBoolIni($rawOpcacheCli);
 $opcacheCliActive = $opcacheEnabled && $opcacheCliSettingOn;
-$opcacheValidateOn = $opcacheLoaded && filter_var($rawOpcacheValidate, FILTER_VALIDATE_BOOL);
-$opcacheFileCacheOnlyOn = $opcacheLoaded && filter_var($rawOpcacheFileCacheOnly, FILTER_VALIDATE_BOOL);
+$opcacheValidateOn = $opcacheLoaded && qaParseBoolIni($rawOpcacheValidate);
+$opcacheFileCacheOnlyOn = $opcacheLoaded && qaParseBoolIni($rawOpcacheFileCacheOnly);
 $opcacheRestrictApiSet = $opcacheLoaded && $rawOpcacheRestrictApi !== '';
 $opcacheUnsafeReasons = [];
 if ($opcacheRestrictApiSet) {
@@ -1434,6 +1581,9 @@ $checks[] = [
 
 // 7b. php.ini / TLS CA Bundle (openssl.cafile / curl.cainfo / SSL_CERT_FILE / default cert locations)
 $validatePemCaBundleFile = static function (string $path): ?string {
+    if (!function_exists('is_file') || !function_exists('is_readable') || !function_exists('filesize') || !function_exists('file_get_contents')) {
+        return 'cannot inspect CA bundle file (is_file/is_readable/filesize/file_get_contents disabled)';
+    }
     if (!@is_file($path) || !@is_readable($path)) {
         return 'not found or unreadable';
     }
@@ -1452,7 +1602,13 @@ $validatePemCaBundleFile = static function (string $path): ?string {
         return 'does not contain a PEM certificate (-----BEGIN CERTIFICATE-----)';
     }
 
-    if (extension_loaded('openssl') && function_exists('openssl_x509_read')) {
+    if (extension_loaded('openssl')) {
+        if (!function_exists('openssl_x509_read')) {
+            return 'cannot validate X.509 PEM certificate (openssl_x509_read is disabled)';
+        }
+        if (!function_exists('preg_match')) {
+            return 'cannot parse PEM certificate block (preg_match is disabled)';
+        }
         if (!preg_match('/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/', $raw, $m)) {
             return 'does not contain a complete PEM certificate block';
         }
@@ -1465,6 +1621,12 @@ $validatePemCaBundleFile = static function (string $path): ?string {
 };
 
 $validatePemCaBundleDir = static function (string $dir) use ($validatePemCaBundleFile): ?string {
+    if (!function_exists('is_dir') || !function_exists('is_readable') || !function_exists('scandir') || !function_exists('is_file') || !function_exists('file_get_contents')) {
+        return 'cannot inspect CA bundle directory (filesystem functions disabled)';
+    }
+    if (!function_exists('preg_match') || !function_exists('preg_match_all')) {
+        return 'cannot inspect CA bundle directory (preg_match/preg_match_all disabled)';
+    }
     if (!@is_dir($dir) || !@is_readable($dir)) {
         return 'directory not found or unreadable';
     }
@@ -1474,6 +1636,9 @@ $validatePemCaBundleDir = static function (string $dir) use ($validatePemCaBundl
         return 'directory could not be scanned';
     }
 
+    if (extension_loaded('openssl') && !function_exists('openssl_x509_parse')) {
+        return 'cannot verify X.509 subject hashes (openssl_x509_parse is disabled)';
+    }
     $hasOpenSslParse = extension_loaded('openssl') && function_exists('openssl_x509_parse');
     // OpenSSL X509_LOOKUP_hash_dir (crypto/x509/by_dir.c) probes "%08lx.%d" starting at k=0 and
     // stops immediately if .0 is missing; lowercase hex is required on case-sensitive POSIX filesystems.
@@ -1648,13 +1813,16 @@ $probePhpTempDir = static function (string $dir, string $label): ?string {
     if ($trimmed === '') {
         return "{$label} resolved to empty path";
     }
+    if (!function_exists('is_dir') || !function_exists('is_writable') || !function_exists('file_put_contents') || !function_exists('unlink') || !function_exists('is_file')) {
+        return "{$label}='{$trimmed}' cannot be probed (filesystem functions disabled)";
+    }
     if (!@is_dir($trimmed)) {
         return "{$label}='{$trimmed}' directory does not exist (PHP does not auto-create it)";
     }
     if (!@is_writable($trimmed)) {
         return "{$label}='{$trimmed}' directory is not writable";
     }
-    $resolvedDir = realpath($trimmed);
+    $resolvedDir = function_exists('realpath') ? realpath($trimmed) : $trimmed;
     $expectedDir = $resolvedDir !== false ? rtrim($resolvedDir, '/\\') : rtrim($trimmed, '/\\');
     /** @phpstan-ignore function.alreadyNarrowedType */
     if (!function_exists('tempnam')) {
@@ -1665,11 +1833,13 @@ $probePhpTempDir = static function (string $dir, string $label): ?string {
         return "{$label}='{$trimmed}' tempnam() failed";
     }
     try {
-        $resolvedProbe = realpath($probeFile);
+        $resolvedProbe = function_exists('realpath') ? realpath($probeFile) : $probeFile;
         $actualDir = rtrim(dirname($resolvedProbe !== false ? $resolvedProbe : $probeFile), '/\\');
+        $normActualDir = str_replace('\\', '/', $actualDir);
+        $normExpectedDir = str_replace('\\', '/', $expectedDir);
         $sameDir = PHP_OS_FAMILY === 'Windows'
-            ? strcasecmp($actualDir, $expectedDir) === 0
-            : $actualDir === $expectedDir;
+            ? strcasecmp($normActualDir, $normExpectedDir) === 0
+            : $normActualDir === $normExpectedDir;
         if (!$sameDir) {
             return "{$label}='{$trimmed}' tempnam() fell back to '{$actualDir}' (target dir not writable)";
         }
@@ -1687,10 +1857,14 @@ $probePhpTempDir = static function (string $dir, string $label): ?string {
 };
 
 $rawSysTempDirIni = trim((string) ini_get('sys_temp_dir'));
-$resolvedSysTempDir = trim(sys_get_temp_dir());
+$resolvedSysTempDir = function_exists('sys_get_temp_dir') ? trim(sys_get_temp_dir()) : '';
 $rawUploadTempDirIni = trim((string) ini_get('upload_tmp_dir'));
 $tempErrors = [];
 $tempDetails = [];
+
+if (!function_exists('sys_get_temp_dir')) {
+    $tempErrors[] = 'sys_get_temp_dir() is disabled in disable_functions';
+}
 
 if ($rawSysTempDirIni !== '') {
     $sysIniErr = $probePhpTempDir($rawSysTempDirIni, 'sys_temp_dir');
@@ -1701,12 +1875,12 @@ if ($rawSysTempDirIni !== '') {
     }
 }
 
-$sysTmpSameAsIni = $rawSysTempDirIni !== '' && (
+$sysTmpSameAsIni = $rawSysTempDirIni !== '' && $resolvedSysTempDir !== '' && (
     PHP_OS_FAMILY === 'Windows'
-        ? strcasecmp(rtrim($resolvedSysTempDir, '/\\'), rtrim($rawSysTempDirIni, '/\\')) === 0
-        : rtrim($resolvedSysTempDir, '/\\') === rtrim($rawSysTempDirIni, '/\\')
+        ? strcasecmp(str_replace('\\', '/', rtrim($resolvedSysTempDir, '/\\')), str_replace('\\', '/', rtrim($rawSysTempDirIni, '/\\'))) === 0
+        : str_replace('\\', '/', rtrim($resolvedSysTempDir, '/\\')) === str_replace('\\', '/', rtrim($rawSysTempDirIni, '/\\'))
 );
-if (!$sysTmpSameAsIni) {
+if ($resolvedSysTempDir !== '' && !$sysTmpSameAsIni) {
     $sysTmpErr = $probePhpTempDir($resolvedSysTempDir, 'sys_get_temp_dir()');
     if ($sysTmpErr !== null) {
         $tempErrors[] = $sysTmpErr;
@@ -1728,7 +1902,14 @@ $rawSessionHandler = strtolower(trim((string) ini_get('session.save_handler')));
 $rawSessionSavePath = trim((string) ini_get('session.save_path'));
 if (($rawSessionHandler === '' || $rawSessionHandler === 'files') && $rawSessionSavePath !== '') {
     // Strip optional PHP session.save_path "N;" or "N;MODE;" prefix before probing directory.
-    $sessionDir = (string) preg_replace('/^\d+(?:;\d+)?;(.*)$/', '$1', $rawSessionSavePath);
+    if (function_exists('preg_replace')) {
+        $sessionDir = (string) preg_replace('/^\d+(?:;\d+)?;(.*)$/', '$1', $rawSessionSavePath);
+    } else {
+        $parts = explode(';', $rawSessionSavePath);
+        $sessionDir = (count($parts) >= 2 && qaIsAsciiDigits($parts[0]))
+            ? ((count($parts) >= 3 && qaIsAsciiDigits($parts[1])) ? implode(';', array_slice($parts, 2)) : implode(';', array_slice($parts, 1)))
+            : $rawSessionSavePath;
+    }
     $sessionPathErr = $probePhpTempDir($sessionDir, 'session.save_path');
     if ($sessionPathErr !== null) {
         $tempErrors[] = $sessionPathErr;
@@ -1763,10 +1944,14 @@ if (
     $sessionRuntimeDetail = 'ext-session or required session_* functions unavailable';
 } else {
     $capturedSessWarnings = [];
-    set_error_handler(static function (int $errno, string $errstr) use (&$capturedSessWarnings): bool {
-        $capturedSessWarnings[] = $errstr;
-        return true;
-    });
+    $sessErrHandlerInstalled = false;
+    if (function_exists('set_error_handler')) {
+        set_error_handler(static function (int $errno, string $errstr) use (&$capturedSessWarnings): bool {
+            $capturedSessWarnings[] = $errstr;
+            return true;
+        });
+        $sessErrHandlerInstalled = true;
+    }
     $probeOpts = [
         'use_cookies' => 0,
         'use_trans_sid' => 0,
@@ -1826,7 +2011,9 @@ if (
                 @session_write_close();
             }
         }
-        restore_error_handler();
+        if ($sessErrHandlerInstalled && function_exists('restore_error_handler')) {
+            restore_error_handler();
+        }
     }
 }
 
@@ -1848,8 +2035,8 @@ $openBasedirStatus = 'PASS';
 $openBasedirDisplay = 'none (unrestricted)';
 $openBasedirRem = '';
 if ($openBasedirVal !== '') {
-    $repoAccessible = @is_dir(dirname(__DIR__, 2));
-    $sysTmpAccessible = @is_dir(sys_get_temp_dir());
+    $repoAccessible = $isDirSafe(dirname(__DIR__, 2));
+    $sysTmpAccessible = function_exists('sys_get_temp_dir') && $isDirSafe(sys_get_temp_dir());
     $openBasedirStatus = ($repoAccessible && $sysTmpAccessible) ? 'WARN' : 'FAIL';
     $openBasedirDisplay = $openBasedirVal . ($openBasedirStatus === 'FAIL' ? ' (blocks repo or temp dir)' : ' (active)');
     $openBasedirRem = "Clear open_basedir in {$iniLabel} (or include the repo root, {$tmpRootHint}, tools root, and TLS CA bundle paths) so PHPUnit, Composer, and CA bundle probes are not blocked.";
@@ -1890,7 +2077,7 @@ foreach (['G', 'P', 'C', 'S'] as $reqVoChar) {
     }
 }
 $regArgvRaw = ini_get('register_argc_argv');
-$regArgvOn = filter_var($regArgvRaw, FILTER_VALIDATE_BOOL);
+$regArgvOn = qaParseBoolIni($regArgvRaw);
 $cliRuntimeIniIssues = [];
 if (count($missingVarOrderChars) > 0) {
     $cliRuntimeIniIssues[] = sprintf('variables_order=%s (missing %s)', $variablesOrderRaw !== '' ? $variablesOrderRaw : '(empty)', implode('', $missingVarOrderChars));
@@ -1969,8 +2156,15 @@ $checks[] = [
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check
 $dbInfo = null;
 if ($checkLiveDb) {
-    $pdoDisabled = in_array('pdo', $disabledClasses, true)
-        || (extension_loaded('pdo') && !class_exists('PDO', false));
+    $disabledPdoClasses = [];
+    if (in_array('pdo', $disabledClasses, true) || (extension_loaded('pdo') && !class_exists('PDO', false))) {
+        $disabledPdoClasses[] = 'PDO';
+    }
+    if (in_array('pdostatement', $disabledClasses, true) || (extension_loaded('pdo') && !class_exists('PDOStatement', false))) {
+        $disabledPdoClasses[] = 'PDOStatement';
+    }
+    $pdoDisabled = count($disabledPdoClasses) > 0;
+    $disabledPdoLabel = implode('/', $disabledPdoClasses);
     if (!extension_loaded('pdo') || !extension_loaded('pdo_mysql') || $pdoDisabled) {
         $missingDbExt = !extension_loaded('pdo') ? 'pdo' : 'pdo_mysql';
         $checks[] = [
@@ -1978,11 +2172,11 @@ if ($checkLiveDb) {
             'category' => 'database',
             'status' => 'FAIL',
             'value' => $pdoDisabled
-                ? 'PDO class disabled (disable_classes)'
+                ? "{$disabledPdoLabel} class disabled (disable_classes)"
                 : "{$missingDbExt} not loaded",
-            'required' => 'MariaDB >=10.6.0 or MySQL >=8.0.0 with PDO & pdo_mysql',
+            'required' => 'MariaDB >=10.6.0 or MySQL >=8.0.0 with PDO, PDOStatement & pdo_mysql',
             'remediation' => $pdoDisabled
-                ? "Remove PDO from disable_classes in {$iniLabel}."
+                ? "Remove {$disabledPdoLabel} from disable_classes in {$iniLabel}."
                 : "Enable extension={$missingDbExt} in {$iniLabel}.",
         ];
     } else {
