@@ -93,13 +93,14 @@ class CascadeDeleteRegressionTest extends BaseTestCase
         $em->getRelation($role, 'teams')->unrelate($team);
 
         // 3. Configured as baselineRoleId -> Conflict.
-        $this->setConfigParams(['baselineRoleId' => $role->getId()]);
+        $origBaselineRoleId = $this->getConfig()->get('baselineRoleId');
 
         try {
+            $this->setConfigParams(['baselineRoleId' => $role->getId()]);
             $this->assertRoleDeleteConflict($roleService, $role->getId(), 'cannotRemoveBaseline', Role::ENTITY_TYPE);
             $this->assertNotNull($em->getEntityById(Role::ENTITY_TYPE, $role->getId()));
         } finally {
-            $this->setConfigParams(['baselineRoleId' => null]);
+            $this->setConfigParams(['baselineRoleId' => $origBaselineRoleId]);
         }
 
         // 4. All references cleared -> deletion succeeds.

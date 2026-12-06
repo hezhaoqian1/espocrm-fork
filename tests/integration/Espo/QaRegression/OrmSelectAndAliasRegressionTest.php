@@ -2134,7 +2134,7 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         }
     }
 
-    private function assertForbiddenThrown(callable $callback): void
+    private function assertForbiddenThrown(callable $callback, string $context = ''): Forbidden
     {
         $caught = null;
         try {
@@ -2142,6 +2142,10 @@ class OrmSelectAndAliasRegressionTest extends BaseTestCase
         } catch (Forbidden $e) {
             $caught = $e;
         }
-        $this->assertInstanceOf(Forbidden::class, $caught, 'Expected Forbidden to be thrown.');
+        $msg = $context !== '' ? "Expected Forbidden (403) for {$context}." : 'Expected Forbidden (403) to be thrown.';
+        $this->assertInstanceOf(Forbidden::class, $caught, $msg);
+        $this->assertSame(403, $caught->getCode(), $msg);
+
+        return $caught;
     }
 }

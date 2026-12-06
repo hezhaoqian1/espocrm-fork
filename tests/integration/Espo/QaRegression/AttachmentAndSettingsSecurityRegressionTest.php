@@ -2405,8 +2405,8 @@ PHP;
             $massBytes = $fileStorageManager->getContents($massAtt);
             $this->assertSame('application/zip', $massAtt->getType(), 'Dompdf Pdf\\MassService must produce a ZIP archive.');
             $tmpZip = $tmpDir . DIRECTORY_SEPARATOR . 'qa-masspdf-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
-            file_put_contents($tmpZip, $massBytes);
             try {
+                $this->assertNotFalse(file_put_contents($tmpZip, $massBytes), 'Writing temporary MassService ZIP fixture must succeed.');
                 $zip = new \ZipArchive();
                 $this->assertTrue($zip->open($tmpZip) === true, 'Pdf\\MassService ZIP attachment must be a valid ZipArchive.');
                 $this->assertSame(1, $zip->numFiles, 'Pdf\\MassService with ACL must exclude foreign Account from ZIP.');
@@ -2433,8 +2433,8 @@ PHP;
             $this->assertNotNull($massNoAclAtt);
             $this->assertSame('application/zip', $massNoAclAtt->getType());
             $tmpZipNoAcl = $tmpDir . DIRECTORY_SEPARATOR . 'qa-masspdf-noacl-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
-            file_put_contents($tmpZipNoAcl, $fileStorageManager->getContents($massNoAclAtt));
             try {
+                $this->assertNotFalse(file_put_contents($tmpZipNoAcl, $fileStorageManager->getContents($massNoAclAtt)), 'Writing temporary MassService no-ACL ZIP fixture must succeed.');
                 $zipNoAcl = new \ZipArchive();
                 $this->assertTrue($zipNoAcl->open($tmpZipNoAcl) === true);
                 $this->assertSame(2, $zipNoAcl->numFiles, 'Pdf\\MassService withAcl=false control must include both Account PDFs.');
@@ -2495,8 +2495,8 @@ PHP;
                 $this->assertNotNull($foreignOnlyAtt);
                 $this->assertSame('application/zip', $foreignOnlyAtt->getType());
                 $tmpZipEmpty = $tmpDir . DIRECTORY_SEPARATOR . 'qa-masspdf-empty-' . getmypid() . '-' . bin2hex(random_bytes(4)) . '.zip';
-                file_put_contents($tmpZipEmpty, $fileStorageManager->getContents($foreignOnlyAtt));
                 try {
+                    $this->assertNotFalse(file_put_contents($tmpZipEmpty, $fileStorageManager->getContents($foreignOnlyAtt)), 'Writing temporary MassService empty ZIP fixture must succeed.');
                     $zipEmpty = new \ZipArchive();
                     $this->assertTrue($zipEmpty->open($tmpZipEmpty) === true);
                     $this->assertSame(0, $zipEmpty->numFiles, 'Foreign-only Pdf\\MassService with ACL must produce 0 PDFs.');

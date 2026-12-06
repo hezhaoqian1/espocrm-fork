@@ -598,11 +598,14 @@ function evaluatePhpWebTimeoutIni(
     ];
 }
 
-if (!isset($_SERVER['SCRIPT_FILENAME']) || !is_string($_SERVER['SCRIPT_FILENAME']) || realpath($_SERVER['SCRIPT_FILENAME']) !== __FILE__) {
+$includedFiles = get_included_files();
+$isDirectCliExecution = (isset($_SERVER['SCRIPT_FILENAME']) && is_string($_SERVER['SCRIPT_FILENAME']) && realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__)
+    || (!isset($_SERVER['SCRIPT_FILENAME']) && isset($includedFiles[0]) && realpath($includedFiles[0]) === __FILE__);
+if (!$isDirectCliExecution) {
     return;
 }
 
-$options = getopt('', [
+$rawOptions = getopt('', [
     'check-live-db',
     'db-host:',
     'db-port:',
@@ -612,6 +615,7 @@ $options = getopt('', [
     'db-names:',
     'tools-root:',
 ]);
+$options = is_array($rawOptions) ? $rawOptions : [];
 
 $checkLiveDb = array_key_exists('check-live-db', $options);
 $dbHost = isset($options['db-host']) && is_string($options['db-host']) ? $options['db-host'] : '127.0.0.1';
@@ -632,6 +636,13 @@ if (isset($options['tools-root']) && is_string($options['tools-root']) && trim($
 }
 $phpToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'php';
 $mariaToolsHint = $toolsRoot . DIRECTORY_SEPARATOR . 'mariadb';
+if (getenv('ESPO_QA_TMP_ROOT') !== false && trim((string) getenv('ESPO_QA_TMP_ROOT')) !== '') {
+    $tmpRootHint = str_replace('\\', '/', rtrim(trim((string) getenv('ESPO_QA_TMP_ROOT')), "\\/"));
+} elseif (@is_dir('D:\\learn-data')) {
+    $tmpRootHint = 'D:/learn-data/.tmp';
+} else {
+    $tmpRootHint = str_replace('\\', '/', dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'build' . DIRECTORY_SEPARATOR . '.qa-local' . DIRECTORY_SEPARATOR . '.tmp');
+}
 
 $dbPassword = '';
 if (isset($options['db-password']) && is_string($options['db-password'])) {
@@ -1671,7 +1682,7 @@ $checks[] = [
     'required' => 'Existing, writable sys_get_temp_dir() (plus upload_tmp_dir and files session.save_path when configured)',
     'remediation' => $tempErrors === []
         ? ''
-        : "Create the configured temp/session directory (PHP does not auto-create sys_temp_dir/upload_tmp_dir/session.save_path) or point sys_temp_dir / upload_tmp_dir / session.save_path in {$iniLabel} to an existing writable directory (e.g. D:/learn-data/.tmp).",
+        : "Create the configured temp/session directory (PHP does not auto-create sys_temp_dir/upload_tmp_dir/session.save_path) or point sys_temp_dir / upload_tmp_dir / session.save_path in {$iniLabel} to an existing writable directory (e.g. {$tmpRootHint}).",
 ];
 
 // 7e. Isolated PHP Session Runtime probe (catches invalid/unloaded session.save_handler AND uninitialized N>0 session.save_path subdirs)
@@ -1778,7 +1789,7 @@ if ($openBasedirVal !== '') {
     $sysTmpAccessible = @is_dir(sys_get_temp_dir());
     $openBasedirStatus = ($repoAccessible && $sysTmpAccessible) ? 'WARN' : 'FAIL';
     $openBasedirDisplay = $openBasedirVal . ($openBasedirStatus === 'FAIL' ? ' (blocks repo or temp dir)' : ' (active)');
-    $openBasedirRem = "Clear open_basedir in {$iniLabel} (or include the repo root, D:/learn-data/.tmp, tools root, and TLS CA bundle paths) so PHPUnit, Composer, and CA bundle probes are not blocked.";
+    $openBasedirRem = "Clear open_basedir in {$iniLabel} (or include the repo root, {$tmpRootHint}, tools root, and TLS CA bundle paths) so PHPUnit, Composer, and CA bundle probes are not blocked.";
 }
 $checks[] = [
     'name' => 'PHP open_basedir',
@@ -1805,6 +1816,87 @@ $checks[] = [
     'remediation' => $autoPrependOk
         ? ''
         : "Clear auto_prepend_file and auto_append_file in {$iniLabel} so host hooks do not inject code or collide with QA repro-bootstrap.php.",
+];
+
+// 7f. PHP CLI Runtime INI (variables_order includes GPCS & register_argc_argv = On)
+$variablesOrderRaw = trim((string) ini_get('variables_order'));
+$missingVarOrderChars = [];
+foreach (['G', 'P', 'C', 'S'] as $reqVoChar) {
+    if (stripos($variablesOrderRaw, $reqVoChar) === false) {
+        $missingVarOrderChars[] = $reqVoChar;
+    }
+}
+$regArgvRaw = ini_get('register_argc_argv');
+$regArgvOn = filter_var($regArgvRaw, FILTER_VALIDATE_BOOL);
+$cliRuntimeIniIssues = [];
+if (count($missingVarOrderChars) > 0) {
+    $cliRuntimeIniIssues[] = sprintf('variables_order=%s (missing %s)', $variablesOrderRaw !== '' ? $variablesOrderRaw : '(empty)', implode('', $missingVarOrderChars));
+}
+if (!$regArgvOn) {
+    $cliRuntimeIniIssues[] = sprintf('register_argc_argv=%s (must be On)', is_string($regArgvRaw) && trim($regArgvRaw) !== '' ? trim($regArgvRaw) : 'Off');
+}
+$cliRuntimeIniOk = count($cliRuntimeIniIssues) === 0;
+$checks[] = [
+    'name' => 'PHP CLI Runtime INI (variables_order / register_argc_argv)',
+    'category' => 'php-ini',
+    'status' => $cliRuntimeIniOk ? 'PASS' : 'FAIL',
+    'value' => $cliRuntimeIniOk
+        ? sprintf('variables_order=%s; register_argc_argv=On', $variablesOrderRaw)
+        : implode('; ', $cliRuntimeIniIssues),
+    'required' => 'variables_order includes G, P, C, S (e.g. GPCS or EGPCS) and register_argc_argv = On',
+    'remediation' => $cliRuntimeIniOk
+        ? ''
+        : "Set variables_order = \"GPCS\" (or \"EGPCS\") and register_argc_argv = On in {$iniLabel} so PHPUnit, Composer, getopt(), and \$_SERVER work cleanly.",
+];
+
+// 7g. PHP Charset & Query Encoding (default_charset = UTF-8 & arg_separator.output = &)
+$defaultCharsetRaw = trim((string) ini_get('default_charset'));
+$argSepOutRaw = (string) ini_get('arg_separator.output');
+$charsetEncodingIssues = [];
+if (strcasecmp($defaultCharsetRaw, 'UTF-8') !== 0) {
+    $charsetEncodingIssues[] = sprintf('default_charset=%s (expected UTF-8)', $defaultCharsetRaw !== '' ? $defaultCharsetRaw : '(empty)');
+}
+if ($argSepOutRaw !== '&') {
+    $charsetEncodingIssues[] = sprintf('arg_separator.output=%s (expected &)', $argSepOutRaw !== '' ? $argSepOutRaw : '(empty)');
+}
+$charsetEncodingOk = count($charsetEncodingIssues) === 0;
+$checks[] = [
+    'name' => 'PHP Charset & Query Encoding (default_charset / arg_separator.output)',
+    'category' => 'php-ini',
+    'status' => $charsetEncodingOk ? 'PASS' : 'FAIL',
+    'value' => $charsetEncodingOk
+        ? sprintf('default_charset=%s; arg_separator.output=%s', $defaultCharsetRaw, $argSepOutRaw)
+        : implode('; ', $charsetEncodingIssues),
+    'required' => 'default_charset = UTF-8 and arg_separator.output = &',
+    'remediation' => $charsetEncodingOk
+        ? ''
+        : "Set default_charset = \"UTF-8\" and arg_separator.output = \"&\" in {$iniLabel} (non-UTF-8 or &amp; breaks EspoCRM Core unit tests and http_build_query).",
+];
+
+// 7h. PHP Float Precision (precision >= 14 & serialize_precision = -1 or >= 14)
+$precisionRaw = trim((string) ini_get('precision'));
+$serPrecisionRaw = trim((string) ini_get('serialize_precision'));
+$precisionOk = is_numeric($precisionRaw) && (int) $precisionRaw >= 14;
+$serPrecisionOk = is_numeric($serPrecisionRaw) && ((int) $serPrecisionRaw === -1 || (int) $serPrecisionRaw >= 14);
+$floatPrecisionIssues = [];
+if (!$precisionOk) {
+    $floatPrecisionIssues[] = sprintf('precision=%s (expected >= 14)', $precisionRaw !== '' ? $precisionRaw : '(empty)');
+}
+if (!$serPrecisionOk) {
+    $floatPrecisionIssues[] = sprintf('serialize_precision=%s (expected -1 or >= 14)', $serPrecisionRaw !== '' ? $serPrecisionRaw : '(empty)');
+}
+$floatPrecisionOk = count($floatPrecisionIssues) === 0;
+$checks[] = [
+    'name' => 'PHP Float Precision (precision / serialize_precision)',
+    'category' => 'php-ini',
+    'status' => $floatPrecisionOk ? 'PASS' : 'FAIL',
+    'value' => $floatPrecisionOk
+        ? sprintf('precision=%s; serialize_precision=%s', $precisionRaw, $serPrecisionRaw)
+        : implode('; ', $floatPrecisionIssues),
+    'required' => 'precision >= 14 and serialize_precision = -1 (or >= 14)',
+    'remediation' => $floatPrecisionOk
+        ? ''
+        : "Set precision = 14 and serialize_precision = -1 in {$iniLabel} so float formatting and json_encode() do not truncate precision in EspoCRM tests.",
 ];
 
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check

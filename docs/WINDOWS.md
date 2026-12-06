@@ -514,6 +514,7 @@ $env:npm_config_cache   = 'D:\learn-data\.cache\npm'
   - **非依赖项**：`Node.js`、`npm`、`Grunt` 与 `tar` 均**不**被任何 `scripts/qa/*.ps1` 脚本需要
 - **关键 `php.ini` 参数**：
   - `disable_classes` 不得禁用 `PDO`、`DOMDocument`、`DOMXPath`、`SimpleXMLElement`、`Phar`、`XMLWriter`、`DateTimeZone`、`DateTimeImmutable`、`ZipArchive`、`finfo` 或 `Dom\HTMLDocument`（`check-env.php` 显式解析 `ini_get('disable_classes')` 逐项强检，并在 `DateTimeZone` 被禁用时优雅降级而非致命崩溃，避免加固环境静默触发运行期实例化失败）
+  - `variables_order = "GPCS"`（或 `"EGPCS"`，必须含 `G`/`P`/`C`/`S`）、`register_argc_argv = On`、`default_charset = "UTF-8"`、`arg_separator.output = "&"`、`precision = 14`（`>= 14`）与 `serialize_precision = -1`（或 `>= 14`）（实测缺失 `S` 或关闭 `register_argc_argv` 会直接导致 PHPUnit `exit=255` 崩溃，非 `UTF-8`/`&`/低精度会直接破坏 EspoCRM 核心单测，`check-env.php` 均主动强检 `FAIL` 拦截）
   - `date.timezone = UTC`（与 `application/Espo/Resources/defaults/config.php` L58 `'timeZone' => 'UTC'` 对齐，避免时区敏感用例受宿主机本地时区影响）
   - `allow_url_fopen = On`（Composer 拉取与平台自检的强依赖，`check-env.php` 的 `PHP allow_url_fopen` 项在关闭时直接报 `FAIL`）
   - `file_uploads = On`（HTTP 附件上传与分片上传回归的强依赖，`check-env.php` 的 `PHP file_uploads` 项在关闭时直接报 `FAIL`）
