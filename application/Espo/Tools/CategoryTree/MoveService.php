@@ -123,6 +123,9 @@ class MoveService
             throw new Error("No reference.");
         }
 
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $isNestedTx = $transactionManager->isStarted();
+
         $hasOverrideParentId = false;
         $overrideParentId = null;
         /** @var string[] $extraAncestorIds */
@@ -131,24 +134,28 @@ class MoveService
         for ($attempt = 0; $attempt < self::MAX_REPARENT_RETRIES; $attempt++) {
             $needsRetry = false;
 
-            $this->entityManager->getTransactionManager()->run(
+            $transactionManager->run(
                 function () use (
                     $entity,
                     $entityType,
                     $params,
                     $referenceId,
                     $hasOrder,
+                    $isNestedTx,
                     &$hasOverrideParentId,
                     &$overrideParentId,
                     &$extraAncestorIds,
                     &$needsRetry,
                 ): void {
+                    $needsRetry = false;
+
                     $needsRetry = $this->moveInTransaction(
                         $entity,
                         $entityType,
                         $params,
                         $referenceId,
                         $hasOrder,
+                        $isNestedTx,
                         $hasOverrideParentId,
                         $overrideParentId,
                         $extraAncestorIds,
@@ -169,6 +176,7 @@ class MoveService
      * and caller should retry with updated provisional parent/ancestor IDs.
      *
      * @param string[] $extraAncestorIds
+     * @throws Conflict
      * @throws NotFound
      * @throws Forbidden
      * @throws Error
@@ -179,6 +187,7 @@ class MoveService
         MoveParams $params,
         ?string $referenceId,
         bool $hasOrder,
+        bool $isNestedTx,
         bool &$hasOverrideParentId,
         ?string &$overrideParentId,
         array &$extraAncestorIds,
@@ -286,6 +295,10 @@ class MoveService
                 );
 
                 if ($missingAncestorId !== null) {
+                    if ($isNestedTx) {
+                        throw new Conflict("Concurrent category reparent conflict.");
+                    }
+
                     $extraAncestorIds = array_values(array_unique(array_merge(
                         $extraAncestorIds,
                         [$missingAncestorId],
@@ -308,6 +321,7 @@ class MoveService
         if ($referenceId === $entityId) {
             $lockedEntity = $repository
                 ->where([Attribute::ID => $entityId])
+                ->order(Attribute::ID)
                 ->forUpdate()
                 ->findOne();
 
@@ -417,6 +431,10 @@ class MoveService
         $targetParentId = $this->normalizeParentId($reference->get(self::ATTR_PARENT_ID));
 
         if ($targetParentId !== $provisionalParentId) {
+            if ($isNestedTx) {
+                throw new Conflict("Concurrent category reparent conflict.");
+            }
+
             // Reference was moved to a different parent before we acquired locks; carry forward
             // the live FOR UPDATE parentId so nested REPEATABLE READ transactions never spin on stale reads.
             $hasOverrideParentId = true;
@@ -450,6 +468,10 @@ class MoveService
                 );
 
                 if ($missingAncestorId !== null) {
+                    if ($isNestedTx) {
+                        throw new Conflict("Concurrent category reparent conflict.");
+                    }
+
                     $hasOverrideParentId = true;
                     $overrideParentId = $targetParentId;
                     $extraAncestorIds = array_values(array_unique(array_merge(
@@ -604,6 +626,8 @@ class MoveService
         $lockedEntity->set(self::ATTR_ORDER, $entityNewOrder);
 
         $this->entityManager->saveEntity($lockedEntity);
+
+        usort($siblingUpdates, static fn (array $a, array $b): int => strcmp($a[0]->getId(), $b[0]->getId()));
 
         foreach ($siblingUpdates as [$sibling, $newOrder]) {
             $sibling->set(self::ATTR_ORDER, $newOrder);

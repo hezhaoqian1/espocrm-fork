@@ -63,7 +63,15 @@ class CategoryTree extends Database
     {
         $rawParentId = $entity->get(self::ATTR_PARENT_ID);
         $parentId = (is_string($rawParentId) && $rawParentId !== '') ? $rawParentId : null;
-        $isReparent = !$entity->isNew() && $entity->isAttributeChanged(self::ATTR_PARENT_ID);
+        $hasFetchedParentId = $entity->hasFetched(self::ATTR_PARENT_ID);
+        $fetchedRawParentId = $hasFetchedParentId ? $entity->getFetched(self::ATTR_PARENT_ID) : null;
+        $fetchedParentId = (is_string($fetchedRawParentId) && $fetchedRawParentId !== '') ? $fetchedRawParentId : null;
+        $isReparent = !$entity->isNew() &&
+            $entity->isAttributeChanged(self::ATTR_PARENT_ID) &&
+            (!$hasFetchedParentId || $parentId !== $fetchedParentId);
+
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $isNestedTx = $transactionManager->isStarted();
 
         if ($isReparent && $parentId !== null) {
             $entityId = $entity->getId();
@@ -74,61 +82,90 @@ class CategoryTree extends Database
 
             /** @var string[] $extraAncestorIds */
             $extraAncestorIds = [];
+            /** @var string[] $extraDescendantIds */
+            $extraDescendantIds = [];
 
             for ($attempt = 0; $attempt < self::MAX_REPARENT_RETRIES; $attempt++) {
                 $needsRetry = false;
 
-                $this->entityManager
-                    ->getTransactionManager()
-                    ->run(function () use (
-                        $entity,
-                        $options,
+                $transactionManager->run(function () use (
+                    $entity,
+                    $options,
+                    $entityId,
+                    $parentId,
+                    $isNestedTx,
+                    &$extraAncestorIds,
+                    &$extraDescendantIds,
+                    &$needsRetry,
+                ): void {
+                    $needsRetry = false;
+
+                    $provisionalAncestors = $this->collectProvisionalAncestorIds($parentId);
+
+                    $categoryLockIds = array_values(array_unique(array_merge(
+                        [$entityId, $parentId],
+                        $provisionalAncestors,
+                        $extraAncestorIds,
+                    )));
+                    sort($categoryLockIds, SORT_STRING);
+
+                    $requestedLockIdSet = [];
+
+                    foreach ($categoryLockIds as $lockId) {
+                        $requestedLockIdSet["\0" . $lockId] = true;
+                    }
+
+                    // Global lock order: category table (ORDER BY id FOR UPDATE) FIRST,
+                    // *_path table (ORDER BY id FOR UPDATE) SECOND.
+                    $lockedParentMap = $this->lockCategoryRows($categoryLockIds);
+
+                    $missingAncestorId = $this->verifyLockedAncestorChain(
                         $entityId,
                         $parentId,
-                        &$extraAncestorIds,
-                        &$needsRetry,
-                    ): void {
-                        $provisionalAncestors = $this->collectProvisionalAncestorIds($parentId);
+                        $lockedParentMap,
+                        $requestedLockIdSet,
+                    );
 
-                        $categoryLockIds = array_values(array_unique(array_merge(
-                            [$entityId, $parentId],
-                            $provisionalAncestors,
+                    if ($missingAncestorId !== null) {
+                        if ($isNestedTx) {
+                            throw new Conflict("Concurrent category reparent conflict.");
+                        }
+
+                        $extraAncestorIds = array_values(array_unique(array_merge(
                             $extraAncestorIds,
+                            [$missingAncestorId],
+                            $this->collectProvisionalAncestorIds($missingAncestorId),
                         )));
-                        sort($categoryLockIds, SORT_STRING);
+                        $needsRetry = true;
 
-                        $requestedLockIdSet = [];
+                        return;
+                    }
 
-                        foreach ($categoryLockIds as $lockId) {
-                            $requestedLockIdSet["\0" . $lockId] = true;
+                    $provisionalDescendants = $this->collectProvisionalDescendantIds($entityId);
+                    $pathLockIds = array_values(array_unique(array_merge(
+                        [$entityId, $parentId],
+                        $provisionalDescendants,
+                        $extraDescendantIds,
+                    )));
+
+                    $missingDescendants = $this->lockPathEntries($pathLockIds, $entityId);
+
+                    if ($missingDescendants !== []) {
+                        if ($isNestedTx) {
+                            throw new Conflict("Concurrent category reparent conflict.");
                         }
 
-                        // Global lock order: category table (ORDER BY id FOR UPDATE) FIRST,
-                        // *_path table (ORDER BY id FOR UPDATE) SECOND.
-                        $lockedParentMap = $this->lockCategoryRows($categoryLockIds);
+                        $extraDescendantIds = array_values(array_unique(array_merge(
+                            $extraDescendantIds,
+                            $missingDescendants,
+                        )));
+                        $needsRetry = true;
 
-                        $missingAncestorId = $this->verifyLockedAncestorChain(
-                            $entityId,
-                            $parentId,
-                            $lockedParentMap,
-                            $requestedLockIdSet,
-                        );
+                        return;
+                    }
 
-                        if ($missingAncestorId !== null) {
-                            $extraAncestorIds = array_values(array_unique(array_merge(
-                                $extraAncestorIds,
-                                [$missingAncestorId],
-                                $this->collectProvisionalAncestorIds($missingAncestorId),
-                            )));
-                            $needsRetry = true;
-
-                            return;
-                        }
-
-                        $this->lockPathEntries([$entityId, $parentId]);
-
-                        parent::save($entity, $options);
-                    });
+                    parent::save($entity, $options);
+                });
 
                 if (!$needsRetry) {
                     return;
@@ -138,44 +175,171 @@ class CategoryTree extends Database
             throw new Conflict("Concurrent category reparent conflict.");
         }
 
-        $this->entityManager
-            ->getTransactionManager()
-            ->run(function () use ($entity, $options, $parentId, $isReparent): void {
-                $lockIds = [];
+        if ($isReparent) {
+            $entityId = $entity->getId();
+            /** @var string[] $extraDescendantIds */
+            $extraDescendantIds = [];
 
-                if ($isReparent) {
-                    $lockIds[] = $entity->getId();
+            for ($attempt = 0; $attempt < self::MAX_REPARENT_RETRIES; $attempt++) {
+                $needsRetry = false;
+
+                $transactionManager->run(function () use (
+                    $entity,
+                    $options,
+                    $entityId,
+                    $isNestedTx,
+                    &$extraDescendantIds,
+                    &$needsRetry,
+                ): void {
+                    $needsRetry = false;
+
+                    $this->lockCategoryRows([$entityId]);
+
+                    $provisionalDescendants = $this->collectProvisionalDescendantIds($entityId);
+                    $pathLockIds = array_values(array_unique(array_merge(
+                        [$entityId],
+                        $provisionalDescendants,
+                        $extraDescendantIds,
+                    )));
+
+                    $missingDescendants = $this->lockPathEntries($pathLockIds, $entityId);
+
+                    if ($missingDescendants !== []) {
+                        if ($isNestedTx) {
+                            throw new Conflict("Concurrent category reparent conflict.");
+                        }
+
+                        $extraDescendantIds = array_values(array_unique(array_merge(
+                            $extraDescendantIds,
+                            $missingDescendants,
+                        )));
+                        $needsRetry = true;
+
+                        return;
+                    }
+
+                    parent::save($entity, $options);
+                });
+
+                if (!$needsRetry) {
+                    return;
                 }
+            }
 
-                if ($entity->isNew() && $parentId !== null) {
-                    $lockIds[] = $parentId;
-                }
+            throw new Conflict("Concurrent category reparent conflict.");
+        }
 
-                if ($lockIds !== []) {
-                    sort($lockIds, SORT_STRING);
-                    $this->lockCategoryRows($lockIds);
-                    $this->lockPathEntries($lockIds);
-                }
+        $transactionManager->run(function () use ($entity, $options, $parentId): void {
+            if ($entity->isNew() && $parentId !== null) {
+                $this->lockCategoryRows([$parentId]);
+                $this->lockPathEntries([$parentId]);
+            }
 
-                parent::save($entity, $options);
-            });
+            parent::save($entity, $options);
+        });
     }
 
     /**
      * @inheritDoc
+     * @throws Conflict
      */
     public function remove(Entity $entity, array $options = []): void
     {
-        $this->entityManager
-            ->getTransactionManager()
-            ->run(function () use ($entity, $options): void {
-                $entityId = $entity->getId();
+        $entityId = $entity->getId();
+        $transactionManager = $this->entityManager->getTransactionManager();
+        $isNestedTx = $transactionManager->isStarted();
+        /** @var string[] $extraDescendantIds */
+        $extraDescendantIds = [];
+
+        for ($attempt = 0; $attempt < self::MAX_REPARENT_RETRIES; $attempt++) {
+            $needsRetry = false;
+
+            $transactionManager->run(function () use (
+                $entity,
+                $options,
+                $entityId,
+                $isNestedTx,
+                &$extraDescendantIds,
+                &$needsRetry,
+            ): void {
+                $needsRetry = false;
+
                 // Global lock order: category table FIRST, *_path table SECOND.
                 $this->lockCategoryRows([$entityId], withDeleted: true);
-                $this->lockPathEntries([$entityId]);
+
+                $provisionalDescendants = $this->collectProvisionalDescendantIds($entityId);
+                $pathLockIds = array_values(array_unique(array_merge(
+                    [$entityId],
+                    $provisionalDescendants,
+                    $extraDescendantIds,
+                )));
+
+                $missingDescendants = $this->lockPathEntries($pathLockIds, $entityId);
+
+                if ($missingDescendants !== []) {
+                    if ($isNestedTx) {
+                        throw new Conflict("Concurrent category reparent conflict.");
+                    }
+
+                    $extraDescendantIds = array_values(array_unique(array_merge(
+                        $extraDescendantIds,
+                        $missingDescendants,
+                    )));
+                    $needsRetry = true;
+
+                    return;
+                }
 
                 parent::remove($entity, $options);
             });
+
+            if (!$needsRetry) {
+                return;
+            }
+        }
+
+        throw new Conflict("Concurrent category reparent conflict.");
+    }
+
+    /**
+     * Non-locking provisional read of subtree descendant IDs from *_path so lockPathEntries()
+     * locks all transitive (ancestor, descendant) rows in ONE ascending ORDER BY id FOR UPDATE query.
+     *
+     * @return string[]
+     */
+    private function collectProvisionalDescendantIds(string $entityId): array
+    {
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from($this->getPathEntityType())
+            ->select([self::PATH_ATTR_DESCENDOR_ID])
+            ->where([self::PATH_ATTR_ASCENDOR_ID => $entityId])
+            ->build();
+
+        $rows = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($query)
+            ->fetchAll(PDO::FETCH_ASSOC);
+
+        $ids = [];
+
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            $descId = $row[self::PATH_ATTR_DESCENDOR_ID] ?? null;
+
+            if (is_string($descId) && $descId !== '') {
+                $ids[] = $descId;
+            }
+        }
+
+        $ids = array_values(array_unique($ids));
+        sort($ids, SORT_STRING);
+
+        return $ids;
     }
 
     /**
@@ -302,21 +466,32 @@ class CategoryTree extends Database
     }
 
     /**
+     * Acquire ascending ORDER BY id FOR UPDATE locks on all *_path rows touching $idList.
+     * When $subtreeRootId is provided, returns any newly discovered descendant IDs of $subtreeRootId
+     * whose transitive (ancestor, descendant) path rows were not yet covered by $idList.
+     *
      * @param string[] $idList
+     * @return string[]
      */
-    private function lockPathEntries(array $idList): void
+    private function lockPathEntries(array $idList, ?string $subtreeRootId = null): array
     {
         $idList = array_values(array_unique($idList));
 
         if ($idList === []) {
-            return;
+            return [];
         }
+
+        sort($idList, SORT_STRING);
+
+        $selectCols = $subtreeRootId !== null
+            ? [Attribute::ID, self::PATH_ATTR_ASCENDOR_ID, self::PATH_ATTR_DESCENDOR_ID]
+            : [Attribute::ID];
 
         $query = $this->entityManager
             ->getQueryBuilder()
             ->select()
             ->from($this->getPathEntityType())
-            ->select([Attribute::ID])
+            ->select($selectCols)
             ->where([
                 'OR' => [
                     self::PATH_ATTR_ASCENDOR_ID => $idList,
@@ -327,7 +502,43 @@ class CategoryTree extends Database
             ->forUpdate()
             ->build();
 
-        $this->entityManager->getQueryExecutor()->execute($query)->fetchAll();
+        $rows = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($query)
+            ->fetchAll(PDO::FETCH_ASSOC);
+
+        if ($subtreeRootId === null) {
+            return [];
+        }
+
+        $coveredSet = [];
+
+        foreach ($idList as $id) {
+            $coveredSet["\0" . $id] = true;
+        }
+
+        $missingDescendants = [];
+
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            if (($row[self::PATH_ATTR_ASCENDOR_ID] ?? null) !== $subtreeRootId) {
+                continue;
+            }
+
+            $descId = $row[self::PATH_ATTR_DESCENDOR_ID] ?? null;
+
+            if (is_string($descId) && $descId !== '' && !isset($coveredSet["\0" . $descId])) {
+                $coveredSet["\0" . $descId] = true;
+                $missingDescendants[] = $descId;
+            }
+        }
+
+        sort($missingDescendants, SORT_STRING);
+
+        return $missingDescendants;
     }
 
     protected function beforeSave(Entity $entity, array $options = [])
@@ -411,7 +622,15 @@ class CategoryTree extends Database
             return;
         }
 
-        if (!$entity->isAttributeChanged(self::ATTR_PARENT_ID)) {
+        $hasFetchedParentId = $entity->hasFetched(self::ATTR_PARENT_ID);
+        $fetchedRawParentId = $hasFetchedParentId ? $entity->getFetched(self::ATTR_PARENT_ID) : null;
+        $fetchedParentId = (is_string($fetchedRawParentId) && $fetchedRawParentId !== '') ? $fetchedRawParentId : null;
+        $normalizedParentId = (is_string($parentId) && $parentId !== '') ? $parentId : null;
+
+        if (
+            !$entity->isAttributeChanged(self::ATTR_PARENT_ID) ||
+            ($hasFetchedParentId && $normalizedParentId === $fetchedParentId)
+        ) {
             return;
         }
 
