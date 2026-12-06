@@ -44,6 +44,7 @@ use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\Option\SaveOption;
+use Espo\ORM\Type\AttributeType;
 use Espo\Tools\CategoryTree\Move\LoopReferenceChecker;
 use Espo\Tools\CategoryTree\Move\MoveParams;
 use PDO;
@@ -276,11 +277,18 @@ class MoveService
 
         if ($params->type === MoveParams::TYPE_INTO) {
             if ($referenceId === $entityId) {
-                $lockedEntity = $repository
+                $selfLockBuilder = $repository
                     ->where([Attribute::ID => $entityId])
                     ->order(Attribute::ID)
-                    ->forUpdate()
-                    ->findOne();
+                    ->forUpdate();
+
+                $ownAttrs = $this->getOwnStorableAttributeList($entityType);
+
+                if ($ownAttrs !== []) {
+                    $selfLockBuilder->select($ownAttrs);
+                }
+
+                $lockedEntity = $selfLockBuilder->findOne();
 
                 if (!$lockedEntity instanceof CategoryTree) {
                     throw new NotFound("Category record not found.");
@@ -325,11 +333,18 @@ class MoveService
                 ]
                 : [Attribute::ID => $lockIds];
 
-            $lockedCollection = $repository
+            $intoLockBuilder = $repository
                 ->where($where)
                 ->order(Attribute::ID)
-                ->forUpdate()
-                ->find();
+                ->forUpdate();
+
+            $ownAttrs = $this->getOwnStorableAttributeList($entityType);
+
+            if ($ownAttrs !== []) {
+                $intoLockBuilder->select($ownAttrs);
+            }
+
+            $lockedCollection = $intoLockBuilder->find();
 
             $lockedById = [];
 
@@ -416,7 +431,15 @@ class MoveService
                 }
             }
 
-            $this->processInto($reference, $lockedEntity, $entity, $entityType, $hasOrder, $preLockedReparent);
+            $this->processInto(
+                $reference,
+                $lockedEntity,
+                $entity,
+                $entityType,
+                $hasOrder,
+                $preLockedReparent,
+                $lockedById,
+            );
 
             return false;
         }
@@ -426,11 +449,18 @@ class MoveService
         }
 
         if ($referenceId === $entityId) {
-            $lockedEntity = $repository
+            $noopLockBuilder = $repository
                 ->where([Attribute::ID => $entityId])
                 ->order(Attribute::ID)
-                ->forUpdate()
-                ->findOne();
+                ->forUpdate();
+
+            $ownAttrs = $this->getOwnStorableAttributeList($entityType);
+
+            if ($ownAttrs !== []) {
+                $noopLockBuilder->select($ownAttrs);
+            }
+
+            $lockedEntity = $noopLockBuilder->findOne();
 
             if (!$lockedEntity instanceof CategoryTree) {
                 throw new NotFound("Category record not found.");
@@ -468,7 +498,7 @@ class MoveService
 
         $parentWhere = $this->buildParentWhere($provisionalParentId);
 
-        $lockedCollection = $repository
+        $siblingLockBuilder = $repository
             ->where([
                 'OR' => [
                     [Attribute::ID => $lockIds],
@@ -476,8 +506,15 @@ class MoveService
                 ],
             ])
             ->order(Attribute::ID)
-            ->forUpdate()
-            ->find();
+            ->forUpdate();
+
+        $ownAttrs = $this->getOwnStorableAttributeList($entityType);
+
+        if ($ownAttrs !== []) {
+            $siblingLockBuilder->select($ownAttrs);
+        }
+
+        $lockedCollection = $siblingLockBuilder->find();
 
         $lockedById = [];
         $siblings = [];
@@ -610,6 +647,7 @@ class MoveService
     }
 
     /**
+     * @param array<string, Entity> $lockedById
      * @throws Forbidden
      */
     private function processInto(
@@ -619,6 +657,7 @@ class MoveService
         string $entityType,
         bool $hasOrder,
         bool $preLockedReparent = false,
+        array $lockedById = [],
     ): void {
         $currentParentId = $this->normalizeParentId($lockedEntity->get(self::ATTR_PARENT_ID));
         $targetParentId = $reference?->getId();
@@ -632,7 +671,33 @@ class MoveService
         ];
 
         if ($hasOrder) {
-            $attributes[self::ATTR_ORDER] = null;
+            // Compute max(order) + 1 from already FOR UPDATE-locked target siblings to avoid
+            // CategoryTree::setOrderToEnd() running a non-locking snapshot read (stale T0 in nested tx).
+            $entityId = $lockedEntity->getId();
+            $maxOrder = null;
+
+            foreach ($lockedById as $lockedItem) {
+                if (
+                    $lockedItem->getId() === $entityId ||
+                    $this->normalizeParentId($lockedItem->get(self::ATTR_PARENT_ID)) !== $targetParentId
+                ) {
+                    continue;
+                }
+
+                $itemOrder = $lockedItem->get(self::ATTR_ORDER);
+
+                if ($itemOrder === null) {
+                    continue;
+                }
+
+                $intOrder = (int) $itemOrder;
+
+                if ($maxOrder === null || $intOrder > $maxOrder) {
+                    $maxOrder = $intOrder;
+                }
+            }
+
+            $attributes[self::ATTR_ORDER] = $maxOrder !== null ? ($maxOrder + 1) : 1;
         }
 
         $lockedEntity->setMultiple($attributes);
@@ -646,6 +711,49 @@ class MoveService
         if ($hasOrder) {
             $originalEntity->set(self::ATTR_ORDER, $lockedEntity->get(self::ATTR_ORDER));
         }
+    }
+
+    /**
+     * Return own-table storable DB attributes so FOR UPDATE queries never emit LEFT JOINs
+     * (prevents MariaDB join lock amplification and out-of-order self-join parent locks).
+     *
+     * @return list<string>
+     */
+    private function getOwnStorableAttributeList(string $entityType): array
+    {
+        $entityDefs = $this->entityManager->getDefs()->tryGetEntity($entityType);
+
+        if ($entityDefs === null) {
+            return [];
+        }
+
+        $attrs = [];
+
+        foreach ($entityDefs->getAttributeNameList() as $attrName) {
+            $attrDefs = $entityDefs->tryGetAttribute($attrName);
+
+            if ($attrDefs === null) {
+                continue;
+            }
+
+            if (
+                $attrDefs->isNotStorable() ||
+                $attrDefs->getType() === AttributeType::FOREIGN ||
+                $attrDefs->getParam('select') !== null
+            ) {
+                continue;
+            }
+
+            $source = $attrDefs->getParam('source');
+
+            if ($source !== null && $source !== 'db') {
+                continue;
+            }
+
+            $attrs[] = $attrName;
+        }
+
+        return $attrs;
     }
 
     /**

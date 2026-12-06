@@ -2744,32 +2744,34 @@ class MergerTest extends TestCase
 
     public function testRound36F1PreLockForUpdateCollectionsAreIteratedToExecuteSql(): void
     {
-        $makeTrackingCollection = static function (array $items, string $entityType, bool &$wasIterated): EntityCollection {
-            return new class ($items, $entityType, $wasIterated) extends EntityCollection {
-                private bool $flagRef;
+        $makeTrackingCollection = static function (array $items, string $entityType, int &$drainedCount): EntityCollection {
+            return new class ($items, $entityType, $drainedCount) extends EntityCollection {
+                private int $countRef;
 
                 /**
                  * @param Entity[] $data
                  */
-                public function __construct(array $data, string $entityType, bool &$wasIterated)
+                public function __construct(array $data, string $entityType, int &$drainedCount)
                 {
                     parent::__construct($data, $entityType);
-                    $this->flagRef = &$wasIterated;
+                    $this->countRef = &$drainedCount;
                 }
 
-                public function rewind(): void
+                public function next(): void
                 {
-                    $this->flagRef = true;
-                    parent::rewind();
+                    $this->countRef++;
+                    parent::next();
                 }
             };
         };
 
-        // Part A: lockRecords() self-ref pre-lock FOR UPDATE collection must be iterated (SthCollection is lazy).
+        // Part A: lockRecords() self-ref pre-lock FOR UPDATE collection must be drained to EOF (SthCollection is lazy).
         $nodeT = $this->createEntity('Node', 't1', ['code' => 'C_T'], ['code' => ['type' => AttributeType::VARCHAR]]);
         $nodeS = $this->createEntity('Node', 's1', ['code' => 'C_S'], ['code' => ['type' => AttributeType::VARCHAR]]);
-        $selfPreLockIterated = false;
-        $foreignPreLockIterated = false;
+        $opp1 = $this->createEntity('Opportunity', 'o1');
+        $opp2 = $this->createEntity('Opportunity', 'o2');
+        $selfPreLockDrained = 0;
+        $foreignPreLockDrained = 0;
 
         $tm = $this->createMock(TransactionManager::class);
         $tm->method('isStarted')->willReturn(false);
@@ -2777,7 +2779,7 @@ class MergerTest extends TestCase
 
         $nodeRepo = $this->createMock(RDBRepository::class);
         $nodeRepo->method('where')->willReturnCallback(
-            function (array $where) use ($nodeT, $nodeS, $makeTrackingCollection, &$selfPreLockIterated): RDBSelectBuilder {
+            function (array $where) use ($nodeT, $nodeS, $makeTrackingCollection, &$selfPreLockDrained): RDBSelectBuilder {
                 $isForUpdate = false;
                 $sb = $this->createMock(RDBSelectBuilder::class);
                 $sb->method('select')->willReturn($sb);
@@ -2788,9 +2790,9 @@ class MergerTest extends TestCase
                     return $sb;
                 });
                 $sb->method('find')->willReturnCallback(
-                    static function () use ($where, $nodeT, $nodeS, $makeTrackingCollection, &$isForUpdate, &$selfPreLockIterated): EntityCollection {
+                    static function () use ($where, $nodeT, $nodeS, $makeTrackingCollection, &$isForUpdate, &$selfPreLockDrained): EntityCollection {
                         if ($isForUpdate && isset($where['OR'])) {
-                            return $makeTrackingCollection([], 'Node', $selfPreLockIterated);
+                            return $makeTrackingCollection([$nodeS, $nodeT], 'Node', $selfPreLockDrained);
                         }
                         if (!$isForUpdate) {
                             return new EntityCollection([$nodeS], 'Node');
@@ -2809,7 +2811,7 @@ class MergerTest extends TestCase
 
         $oppRepo = $this->createMock(RDBRepository::class);
         $oppRepo->method('where')->willReturnCallback(
-            function () use ($makeTrackingCollection, &$foreignPreLockIterated): RDBSelectBuilder {
+            function () use ($opp1, $opp2, $makeTrackingCollection, &$foreignPreLockDrained): RDBSelectBuilder {
                 $isForUpdate = false;
                 $selected = null;
                 $sb = $this->createMock(RDBSelectBuilder::class);
@@ -2825,9 +2827,9 @@ class MergerTest extends TestCase
                     return $sb;
                 });
                 $sb->method('find')->willReturnCallback(
-                    static function () use ($makeTrackingCollection, &$isForUpdate, &$selected, &$foreignPreLockIterated): EntityCollection {
+                    static function () use ($opp1, $opp2, $makeTrackingCollection, &$isForUpdate, &$selected, &$foreignPreLockDrained): EntityCollection {
                         if ($isForUpdate && $selected === [\Espo\ORM\Name\Attribute::ID]) {
-                            return $makeTrackingCollection([], 'Opportunity', $foreignPreLockIterated);
+                            return $makeTrackingCollection([$opp1, $opp2], 'Opportunity', $foreignPreLockDrained);
                         }
 
                         return new EntityCollection([], 'Opportunity');
@@ -2930,13 +2932,15 @@ class MergerTest extends TestCase
         $merger = new Merger($acl, $meta, $em, $sc);
         $merger->process(new Params('Node', 't1'), ['s1'], (object) []);
 
-        $this->assertTrue(
-            $selfPreLockIterated,
-            'R36-F1: Merger::lockRecords() must iterate the lazy SthCollection returned by forUpdate()->find() so SQL actually executes.'
+        $this->assertSame(
+            2,
+            $selfPreLockDrained,
+            'R36-F1: Merger::lockRecords() must drain the full multi-row lazy SthCollection to EOF.'
         );
-        $this->assertTrue(
-            $foreignPreLockIterated,
-            'R36-F1: Merger::preLockHasManyForeignRows() must iterate the lazy SthCollection returned by forUpdate()->find() so SQL actually executes.'
+        $this->assertSame(
+            2,
+            $foreignPreLockDrained,
+            'R36-F1: Merger::preLockHasManyForeignRows() must drain the full multi-row lazy SthCollection to EOF.'
         );
     }
 }

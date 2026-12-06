@@ -504,11 +504,15 @@ class Erasor implements
                         ->order(Attribute::ID, 'ASC')
                         ->find();
 
-                    foreach ($lockedAttachments as $attachment) {
-                        $this->assertAttachmentMultipleAllowed($attachment, $entityType, $field, $isAdminOrSystem);
-                    }
+                    /** @var list<Attachment> $toRemove */
+                    $toRemove = [];
 
                     foreach ($lockedAttachments as $attachment) {
+                        $this->assertAttachmentMultipleAllowed($attachment, $entityType, $field, $isAdminOrSystem);
+                        $toRemove[] = $attachment;
+                    }
+
+                    foreach ($toRemove as $attachment) {
                         $this->entityManager->removeEntity($attachment);
                     }
                 } else if ($entity->hasRelation($field)) {

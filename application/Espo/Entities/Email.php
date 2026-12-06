@@ -77,6 +77,8 @@ class Email extends Entity
 
     private const ATTR_BODY_PLAIN = 'bodyPlain';
 
+    private bool $suppressBodyPlainPartialLoad = false;
+
     /** @since 10.2.0 */
     public const string FIELD_IS_IMPORTED = 'isImported';
 
@@ -195,15 +197,81 @@ class Email extends Entity
         $this->set(Field::NAME, $value);
     }
 
-    protected function setInContainer(string $attribute, mixed $value): void
+    public function clear(string $attribute): void
     {
-        parent::setInContainer($attribute, $value);
-        $this->unsetDependentClearedAttributes($attribute);
+        if ($attribute === self::ATTR_BODY_PLAIN) {
+            $this->suppressBodyPlainPartialLoad = false;
+        }
+
+        parent::clear($attribute);
     }
 
-    protected function setInContainerNotWritten(string $attribute, mixed $value): void
+    public function reset(): void
     {
-        parent::setInContainerNotWritten($attribute, $value);
+        $this->suppressBodyPlainPartialLoad = false;
+
+        parent::reset();
+    }
+
+    public function setAsPartiallyLoaded(): void
+    {
+        $this->suppressBodyPlainPartialLoad = false;
+
+        parent::setAsPartiallyLoaded();
+    }
+
+    public function setAsNotPartiallyLoaded(): void
+    {
+        $this->suppressBodyPlainPartialLoad = false;
+
+        parent::setAsNotPartiallyLoaded();
+    }
+
+    public function captureSaveState(): array
+    {
+        $state = parent::captureSaveState();
+        $state['emailSuppressBodyPlainPartialLoad'] = $this->suppressBodyPlainPartialLoad;
+
+        return $state;
+    }
+
+    /**
+     * @internal
+     * @param array{
+     *     isNotNew: bool,
+     *     isSaved: bool,
+     *     isFetched: bool,
+     *     isPartiallyLoaded: bool,
+     *     id: ?string,
+     *     valuesContainer: array<string, mixed>,
+     *     fetchedValuesContainer: array<string, mixed>,
+     *     writtenMap: array<string, bool>,
+     *     clearedMap: array<string, true>,
+     *     relationsSetData?: ?array<string, ?\Espo\ORM\Entity>,
+     *     emailSuppressBodyPlainPartialLoad?: bool,
+     * } $state
+     */
+    public function restoreSaveState(array $state): void
+    {
+        parent::restoreSaveState($state);
+
+        $this->suppressBodyPlainPartialLoad = $state['emailSuppressBodyPlainPartialLoad'] ?? false;
+    }
+
+    protected function setInContainer(string $attribute, mixed $value): void
+    {
+        $wasBodyPlainCleared =
+            $attribute === 'body' &&
+            $this->isPartiallyLoaded() &&
+            ($this->isAttributeCleared(self::ATTR_BODY_PLAIN) || $this->isAttributeCleared('body'));
+
+        if ($attribute === self::ATTR_BODY_PLAIN) {
+            $this->suppressBodyPlainPartialLoad = false;
+        } elseif ($wasBodyPlainCleared) {
+            $this->suppressBodyPlainPartialLoad = true;
+        }
+
+        parent::setInContainer($attribute, $value);
         $this->unsetDependentClearedAttributes($attribute);
     }
 
@@ -211,8 +279,26 @@ class Email extends Entity
     {
         $map = parent::getPartialLoadClearedMap();
 
+        if (isset($map[Field::NAME])) {
+            $map['subject'] = true;
+        }
+
+        if (isset($map['fromString'])) {
+            $map['fromName'] = true;
+            $map['fromAddress'] = true;
+        }
+
+        if (isset($map['replyToString'])) {
+            $map['replyToName'] = true;
+            $map['replyToAddress'] = true;
+        }
+
+        if (isset($map['body'])) {
+            $map[self::ATTR_BODY_PLAIN] = true;
+        }
+
         if (
-            $this->isAttributeWritten('body') &&
+            $this->suppressBodyPlainPartialLoad &&
             !$this->hasInContainer(self::ATTR_BODY_PLAIN)
         ) {
             $map[self::ATTR_BODY_PLAIN] = true;

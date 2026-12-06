@@ -1830,7 +1830,12 @@ class MoveServiceTest extends TestCase
 
                     return new EntityCollection([$lockedEBuilder(), $nodeP2], 'DocumentFolder');
                 });
-                $sb->method('findOne')->willReturn(null);
+                $sb->method('select')->willReturn($sb);
+                $sb->method('findOne')->willReturnCallback(static function () use (&$inTx, &$forUpdate, &$events): ?Entity {
+                    $events[] = ['op' => 'repo-findOne', 'forUpdate' => $forUpdate, 'inTx' => $inTx];
+
+                    return null;
+                });
 
                 return $sb;
             }
@@ -1887,7 +1892,8 @@ class MoveServiceTest extends TestCase
             static fn (mixed $e): bool => is_array($e) && $e['inTx'] === true && (
                 $e['op'] === 'getEntityById' ||
                 ($e['op'] === 'select' && $e['forUpdate'] === false) ||
-                ($e['op'] === 'repo-find' && $e['forUpdate'] === false)
+                ($e['op'] === 'repo-find' && $e['forUpdate'] === false) ||
+                ($e['op'] === 'repo-findOne' && $e['forUpdate'] === false)
             )
         ));
         $this->assertSame(
@@ -1931,5 +1937,162 @@ class MoveServiceTest extends TestCase
         }
         $this->assertTrue($threwNestedConflict, 'R36-F2: Nested-tx MoveService reparent must fail fast with 409 Conflict when missing descendant appears.');
         $this->assertSame(1, $nestedTxRuns, 'R36-F2: Nested-tx MoveService must not retry after holding outer locks.');
+    }
+
+    public function testRound38F5OwnStorableSelectInMemoryIntoOrderAndUnconditionalOptionUnset(): void
+    {
+        $makeAttr = function (string $type, bool $notStorable = false, ?string $source = null, mixed $select = null): \Espo\ORM\Defs\AttributeDefs {
+            $a = $this->createMock(\Espo\ORM\Defs\AttributeDefs::class);
+            $a->method('getType')->willReturn($type);
+            $a->method('isNotStorable')->willReturn($notStorable);
+            $a->method('getParam')->willReturnCallback(static fn (string $k): mixed => match ($k) {
+                'source' => $source,
+                'select' => $select,
+                default => null,
+            });
+
+            return $a;
+        };
+
+        $attrMap = [
+            'id' => $makeAttr(\Espo\ORM\Type\AttributeType::ID),
+            'name' => $makeAttr(\Espo\ORM\Type\AttributeType::VARCHAR),
+            'parentId' => $makeAttr(\Espo\ORM\Type\AttributeType::FOREIGN_ID),
+            'parentName' => $makeAttr(\Espo\ORM\Type\AttributeType::FOREIGN),
+            'order' => $makeAttr(\Espo\ORM\Type\AttributeType::INT),
+            'createdById' => $makeAttr(\Espo\ORM\Type\AttributeType::FOREIGN_ID),
+            'createdByName' => $makeAttr(\Espo\ORM\Type\AttributeType::FOREIGN),
+            'virtualFlag' => $makeAttr(\Espo\ORM\Type\AttributeType::BOOL, notStorable: true),
+        ];
+
+        $entityDefs = $this->createMock(\Espo\ORM\Defs\EntityDefs::class);
+        $entityDefs->method('hasAttribute')->willReturnCallback(static fn (string $n): bool => isset($attrMap[$n]));
+        $entityDefs->method('getAttributeNameList')->willReturn(array_keys($attrMap));
+        $entityDefs->method('tryGetAttribute')->willReturnCallback(static fn (string $n): ?\Espo\ORM\Defs\AttributeDefs => $attrMap[$n] ?? null);
+
+        $defs = $this->createMock(\Espo\ORM\Defs::class);
+        $defs->method('hasEntity')->willReturn(false);
+        $defs->method('getEntity')->willReturn($entityDefs);
+        $defs->method('tryGetEntity')->willReturn($entityDefs);
+
+        $nodeE = $this->createCategory('DocumentFolder', 'e', ['parentId' => 'p1', 'order' => 2]);
+        $nodeE->updateFetchedValues();
+        $nodeP2 = $this->createCategory('DocumentFolder', 'p2', ['parentId' => null, 'order' => 1]);
+        $nodeP2->updateFetchedValues();
+        $siblingLive = $this->createCategory('DocumentFolder', 'sib-live', ['parentId' => 'p2', 'order' => 7]);
+        $siblingLive->updateFetchedValues();
+        $siblingNull = $this->createCategory('DocumentFolder', 'sib-null', ['parentId' => 'p2', 'order' => null]);
+        $siblingNull->updateFetchedValues();
+
+        $selectedCols = [];
+        $findOneCalls = 0;
+
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->method('isStarted')->willReturn(true); // nested tx
+        $tm->method('run')->willReturnCallback(static fn (Closure $fn): mixed => $fn());
+
+        $hookOptionsSeen = [];
+        $hookManager = $this->createMock(\Espo\Core\HookManager::class);
+        $hookManager->method('process')->willReturnCallback(static function (string $et, string $type, Entity $e, array $options) use (&$hookOptionsSeen): void {
+            $hookOptionsSeen[] = $options;
+        });
+
+        $metaNull = $this->createMock(\Espo\Core\Utils\Metadata::class);
+        $metaNull->method('get')->willReturn(null);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getDefs')->willReturn($defs);
+        $em->method('getEntityById')->willReturnCallback(static fn (string $t, string $id): ?CategoryTree => match ($id) {
+            'p2' => $nodeP2,
+            'e' => $nodeE,
+            default => null,
+        });
+        $em->method('getMapper')->willReturn($this->createMock(\Espo\ORM\Mapper\RDBMapper::class));
+        $em->method('getQueryBuilder')->willReturn(new \Espo\ORM\QueryBuilder());
+        $em->method('getQueryExecutor')->willReturn($this->createMock(\Espo\ORM\Executor\QueryExecutor::class));
+
+        $catRepo = $this->getMockBuilder(\Espo\Core\Repositories\CategoryTree::class)
+            ->setConstructorArgs([
+                'DocumentFolder',
+                $em,
+                $this->createMock(\Espo\Core\ORM\EntityFactory::class),
+                $metaNull,
+                $hookManager,
+                $this->createMock(\Espo\Core\ApplicationState::class),
+                $this->createMock(\Espo\Core\Utils\Id\RecordIdGenerator::class),
+                $this->createMock(\Espo\Core\Utils\SystemUser::class),
+                null,
+            ])
+            ->onlyMethods(['where'])
+            ->getMock();
+
+        $catRepo->method('where')->willReturnCallback(
+            function () use ($nodeE, $nodeP2, $siblingLive, $siblingNull, &$selectedCols, &$findOneCalls): RDBSelectBuilder {
+                $sel = null;
+                $sb = $this->createMock(RDBSelectBuilder::class);
+                $sb->method('select')->willReturnCallback(static function (array $cols) use ($sb, &$sel): RDBSelectBuilder {
+                    $sel = $cols;
+
+                    return $sb;
+                });
+                $sb->method('order')->willReturn($sb);
+                $sb->method('forUpdate')->willReturn($sb);
+                $sb->method('find')->willReturnCallback(static function () use ($nodeE, $nodeP2, $siblingLive, $siblingNull, &$sel, &$selectedCols): EntityCollection {
+                    $selectedCols[] = $sel;
+                    $lockedE = clone $nodeE;
+
+                    return new EntityCollection([$lockedE, $nodeP2, $siblingLive, $siblingNull], 'DocumentFolder');
+                });
+                $sb->method('findOne')->willReturnCallback(static function () use (&$findOneCalls): ?Entity {
+                    $findOneCalls++;
+
+                    return null;
+                });
+
+                return $sb;
+            }
+        );
+
+        $em->method('getRDBRepository')->willReturn($catRepo);
+        $em->method('saveEntity')->willReturnCallback(static function (Entity $e, array $options = []) use ($catRepo): void {
+            $catRepo->save($e, $options);
+        });
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkEntityEdit')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
+        $acl->method('checkAdmin')->willReturn(false);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+        $acl->method('getScopeRestrictedFieldList')->willReturn([]);
+        $acl->method('getScopeRestrictedAttributeList')->willReturn([]);
+        $acl->method('getMapData')->willReturn((object) ['fieldTable' => (object) []]);
+
+        $moveSvc = new MoveService($em, $acl, new LoopReferenceChecker($em));
+        $moveSvc->move($nodeE, new MoveParams(type: MoveParams::TYPE_INTO, referenceId: 'p2'));
+
+        $this->assertSame(
+            [['id', 'name', 'parentId', 'order', 'createdById']],
+            $selectedCols,
+            'R38-F5: MoveService FOR UPDATE must select only own storable columns to avoid MariaDB LEFT JOIN lock amplification.'
+        );
+        $this->assertSame(0, $findOneCalls, 'R38-F5/QA 21:36 #5: TYPE_INTO must compute max(order)+1 from already-locked siblings without non-locking setOrderToEnd() findOne().');
+        $this->assertSame(8, $nodeE->get('order'), 'R38-F5: Computed next order must be max locked sibling order (7) + 1 = 8.');
+
+        // QA 21:36 #6: Non-reparent save with OPTION_PRE_LOCKED_REPARENT must still unset internal flag before hooks.
+        $hookOptionsSeen = [];
+        $nonReparent = $this->createCategory('DocumentFolder', 'nr-1', ['parentId' => 'p1', 'order' => 1, 'name' => 'Old']);
+        $nonReparent->updateFetchedValues();
+        $nonReparent->set('name', 'New');
+        $catRepo->save($nonReparent, [\Espo\Core\Repositories\CategoryTree::OPTION_PRE_LOCKED_REPARENT => true]);
+        $this->assertNotEmpty($hookOptionsSeen);
+        foreach ($hookOptionsSeen as $seen) {
+            $this->assertArrayNotHasKey(
+                \Espo\Core\Repositories\CategoryTree::OPTION_PRE_LOCKED_REPARENT,
+                $seen,
+                'QA 21:36 #6: OPTION_PRE_LOCKED_REPARENT must be unconditionally stripped before calling parent::save() / hooks.'
+            );
+        }
     }
 }

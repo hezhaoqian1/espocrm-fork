@@ -39,7 +39,10 @@ use Espo\Entities\PipelineStage;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Throwable;
+use WeakReference;
 
 class MoveService
 {
@@ -64,22 +67,70 @@ class MoveService
         string $type,
         SearchParams $searchParams,
     ): void {
+        $baseQuery = $this->createSelectBuilder($searchParams, $entity)->build();
+        $transactionManager = $this->entityManager->getTransactionManager();
 
-        $builder = $this->createSelectBuilder($searchParams, $entity);
+        $transactionManager->run(function () use ($entity, $type, $baseQuery, $transactionManager): void {
+            $savedState = $entity->captureSaveState();
+            $entityRef = WeakReference::create($entity);
 
-        if ($type === self::TYPE_TOP) {
-            $this->moveToTop($entity, $builder);
-        } else if ($type === self::TYPE_BOTTOM) {
-            $this->moveToBottom($entity, $builder);
-        } else if ($type === self::TYPE_UP) {
-            $this->moveUp($entity, $builder);
-        } else {
-            $this->moveDown($entity, $builder);
-        }
+            // Register before any saveEntity()/refreshEntity() so LIFO rollback execution
+            // restores S0 last (beats mid-swap repository callbacks and handles outer nested-tx rollbacks).
+            $transactionManager->addAfterRollbackCallback(
+                static function () use ($entityRef, $savedState): void {
+                    $entityRef->get()?->restoreSaveState($savedState);
+                }
+            );
 
-        $this->reOrder($entity::class);
+            try {
+                $lockedRows = $this->lockRows($entity::class, null);
+                $lockedSelf = null;
 
-        $this->cacheClearer->clear();
+                foreach ($lockedRows as $row) {
+                    if ($row->getId() === $entity->getId()) {
+                        $lockedSelf = $row;
+
+                        break;
+                    }
+                }
+
+                if ($lockedSelf === null) {
+                    return;
+                }
+
+                $liveOrder = $lockedSelf->get(Pipeline::FIELD_ORDER);
+                $entity->set(Pipeline::FIELD_ORDER, $liveOrder);
+                $entity->setFetched(Pipeline::FIELD_ORDER, $liveOrder);
+
+                if ($type === self::TYPE_TOP) {
+                    $this->moveToTop($entity, $baseQuery);
+                } else if ($type === self::TYPE_BOTTOM) {
+                    $this->moveToBottom($entity, $baseQuery);
+                } else if ($type === self::TYPE_UP) {
+                    $this->moveUp($entity, $baseQuery);
+                } else {
+                    $this->moveDown($entity, $baseQuery);
+                }
+
+                $sorted = $this->reOrderInternal($entity::class);
+
+                foreach ($sorted as $row) {
+                    if ($row->getId() === $entity->getId()) {
+                        $finalOrder = $row->get(Pipeline::FIELD_ORDER);
+                        $entity->set(Pipeline::FIELD_ORDER, $finalOrder);
+                        $entity->setFetched(Pipeline::FIELD_ORDER, $finalOrder);
+
+                        break;
+                    }
+                }
+
+                $transactionManager->addAfterCommitCallback(fn () => $this->cacheClearer->clear());
+            } catch (Throwable $e) {
+                $entity->restoreSaveState($savedState);
+
+                throw $e;
+            }
+        });
     }
 
     /**
@@ -94,20 +145,73 @@ class MoveService
 
     /**
      * @param class-string<Pipeline|PipelineStage> $className
+     * @return list<Pipeline|PipelineStage>
      */
-    private function reOrderInternal(string $className, ?string $parentId = null): void
+    private function reOrderInternal(string $className, ?string $parentId = null): array
     {
-        $this->entityManager
-            ->getRDBRepositoryByClass($className)
-            ->select(Attribute::ID)
-            ->forUpdate()
-            ->sth()
-            ->find();
+        $rows = $this->lockRows($className, $parentId);
 
+        usort($rows, static function (Pipeline|PipelineStage $a, Pipeline|PipelineStage $b): int {
+            $aRaw = $a->get(Pipeline::FIELD_ORDER);
+            $bRaw = $b->get(Pipeline::FIELD_ORDER);
+            $aOrder = $aRaw === null ? null : (int) $aRaw;
+            $bOrder = $bRaw === null ? null : (int) $bRaw;
+
+            if ($aOrder === null && $bOrder === null) {
+                return strcmp($a->getId(), $b->getId());
+            }
+
+            if ($aOrder === null) {
+                return -1;
+            }
+
+            if ($bOrder === null) {
+                return 1;
+            }
+
+            if ($aOrder !== $bOrder) {
+                return $aOrder <=> $bOrder;
+            }
+
+            return strcmp($a->getId(), $b->getId());
+        });
+
+        /** @var list<Pipeline|PipelineStage> $toSave */
+        $toSave = [];
+
+        foreach ($rows as $i => $entity) {
+            $order = $i + 1;
+
+            if ($entity->get(Pipeline::FIELD_ORDER) === $order) {
+                continue;
+            }
+
+            $entity->set(Pipeline::FIELD_ORDER, $order);
+            $toSave[] = $entity;
+        }
+
+        usort($toSave, static fn (Pipeline|PipelineStage $a, Pipeline|PipelineStage $b): int => strcmp($a->getId(), $b->getId()));
+
+        foreach ($toSave as $entity) {
+            $this->entityManager->saveEntity($entity, [SaveOption::SKIP_HOOKS => true]);
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Acquire ascending-id FOR UPDATE locks on direct columns only and drain the lazy SthCollection.
+     *
+     * @param class-string<Pipeline|PipelineStage> $className
+     * @return list<Pipeline|PipelineStage>
+     */
+    private function lockRows(string $className, ?string $parentId): array
+    {
         $builder = $this->entityManager
             ->getRDBRepositoryByClass($className)
-            ->sth()
-            ->order(Pipeline::FIELD_ORDER);
+            ->select([Attribute::ID, Pipeline::FIELD_ORDER])
+            ->order(Attribute::ID)
+            ->forUpdate();
 
         if ($className === PipelineStage::class) {
             $builder->where([
@@ -115,19 +219,14 @@ class MoveService
             ]);
         }
 
-        $collection = $builder->find();
+        /** @var list<Pipeline|PipelineStage> $rows */
+        $rows = [];
 
-        foreach ($collection as $i => $entity) {
-            $order = $i + 1;
-
-            if ($entity->getOrder() === $order) {
-                continue;
-            }
-
-            $entity->set(Pipeline::FIELD_ORDER, $order);
-
-            $this->entityManager->saveEntity($entity, [SaveOption::SKIP_HOOKS => true]);
+        foreach ($builder->find() as $row) {
+            $rows[] = $row;
         }
+
+        return $rows;
     }
 
     /**
@@ -152,17 +251,13 @@ class MoveService
 
     private function moveUp(
         Pipeline $entity,
-        SelectBuilder $builder,
+        Select $baseQuery,
     ): void {
-
-        $query = $builder
-            ->where([Pipeline::FIELD_ORDER . '<' => $entity->getOrder()])
-            ->order(Pipeline::FIELD_ORDER, Order::DESC)
-            ->build();
-
         $another = $this->entityManager
             ->getRDBRepositoryByClass($entity::class)
-            ->clone($query)
+            ->clone($baseQuery)
+            ->where([Pipeline::FIELD_ORDER . '<' => $entity->getOrder()])
+            ->order(Pipeline::FIELD_ORDER, Order::DESC)
             ->findOne();
 
         if (!$another) {
@@ -180,17 +275,13 @@ class MoveService
 
     private function moveDown(
         Pipeline $entity,
-        SelectBuilder $builder,
+        Select $baseQuery,
     ): void {
-
-        $query = $builder
-            ->where([Pipeline::FIELD_ORDER . '>' => $entity->getOrder()])
-            ->order(Pipeline::FIELD_ORDER, Order::ASC)
-            ->build();
-
         $another = $this->entityManager
             ->getRDBRepositoryByClass($entity::class)
-            ->clone($query)
+            ->clone($baseQuery)
+            ->where([Pipeline::FIELD_ORDER . '>' => $entity->getOrder()])
+            ->order(Pipeline::FIELD_ORDER, Order::ASC)
             ->findOne();
 
         if (!$another) {
@@ -211,17 +302,13 @@ class MoveService
 
     private function moveToTop(
         Pipeline $entity,
-        SelectBuilder $builder,
+        Select $baseQuery,
     ): void {
-
-        $query = $builder
-            ->where([Pipeline::FIELD_ORDER . '<' => $entity->getOrder()])
-            ->order(Pipeline::FIELD_ORDER, Order::ASC)
-            ->build();
-
         $another = $this->entityManager
             ->getRDBRepositoryByClass($entity::class)
-            ->clone($query)
+            ->clone($baseQuery)
+            ->where([Pipeline::FIELD_ORDER . '<' => $entity->getOrder()])
+            ->order(Pipeline::FIELD_ORDER, Order::ASC)
             ->findOne();
 
         if (!$another) {
@@ -235,17 +322,13 @@ class MoveService
 
     private function moveToBottom(
         Pipeline $entity,
-        SelectBuilder $builder,
+        Select $baseQuery,
     ): void {
-
-        $query = $builder
-            ->where([Pipeline::FIELD_ORDER . '>' => $entity->getOrder()])
-            ->order(Pipeline::FIELD_ORDER, Order::DESC)
-            ->build();
-
         $another = $this->entityManager
             ->getRDBRepositoryByClass($entity::class)
-            ->clone($query)
+            ->clone($baseQuery)
+            ->where([Pipeline::FIELD_ORDER . '>' => $entity->getOrder()])
+            ->order(Pipeline::FIELD_ORDER, Order::DESC)
             ->findOne();
 
         if (!$another) {

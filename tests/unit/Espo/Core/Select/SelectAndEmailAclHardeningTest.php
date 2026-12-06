@@ -2426,4 +2426,147 @@ class SelectAndEmailAclHardeningTest extends TestCase
         $partialNormal->setAsPartiallyLoaded();
         $this->assertSame('OLD SECRET DB PLAIN', $partialNormal->get('bodyPlain'));
     }
+
+    public function testRound38F4AndQa2136EmailPartialLoadEdgeCases(): void
+    {
+        // Real Email.json attribute order: subject after name, fromName/fromAddress after fromString, bodyPlain after body.
+        $realOrderDefs = [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+                'subject' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'fromString' => ['type' => Entity::VARCHAR],
+                'fromName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'fromAddress' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'replyToString' => ['type' => Entity::VARCHAR],
+                'replyToName' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'replyToAddress' => ['type' => Entity::VARCHAR, 'notStorable' => true],
+                'body' => ['type' => Entity::TEXT],
+                'bodyPlain' => ['type' => Entity::TEXT],
+                'isHtml' => ['type' => Entity::BOOL],
+                'dateSent' => ['type' => Entity::DATETIME],
+            ],
+        ];
+
+        $dbEmail = new Email(Email::ENTITY_TYPE, $realOrderDefs);
+        $dbEmail->set([
+            'id' => 'em-r38',
+            'name' => 'Confidential Subject',
+            'fromString' => 'Alice <alice@secret.example>',
+            'replyToString' => 'Bob <bob@secret.example>',
+            'body' => '<p>Confidential HTML</p>',
+            'bodyPlain' => 'OLD SECRET DB PLAIN',
+            'isHtml' => true,
+            'dateSent' => '2026-12-06 12:00:00',
+        ]);
+        $dbEmail->setAsFetched();
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getEntityById')->with(Email::ENTITY_TYPE, 'em-r38')->willReturn($dbEmail);
+        $loader = new \Espo\ORM\DataLoader\RDBLoader($em);
+
+        // 1. QA 21:36 #2 (HIGH): updateFetchedValues() clears writtenMap while isPartiallyLoaded stays true ->
+        //    subsequent lazy load must NOT resurrect OLD SECRET DB PLAIN!
+        $afterUpdateFetched = new Email(Email::ENTITY_TYPE, $realOrderDefs, $em, null, null, $loader);
+        $afterUpdateFetched->set(['id' => 'em-r38', 'isHtml' => true]);
+        $afterUpdateFetched->setAsFetched();
+        $afterUpdateFetched->setAsPartiallyLoaded();
+        $afterUpdateFetched->clear('body');
+        $afterUpdateFetched->clear('bodyPlain');
+        $afterUpdateFetched->set('body', '<p>Fresh Safe</p>');
+        $afterUpdateFetched->updateFetchedValues();
+        $this->assertTrue($afterUpdateFetched->isPartiallyLoaded());
+        $this->assertSame('2026-12-06 12:00:00', $afterUpdateFetched->get('dateSent'));
+        $this->assertSame('Fresh Safe', $afterUpdateFetched->getBodyPlain(), 'QA 21:36 #2: updateFetchedValues() must not resurrect ACL-cleared DB bodyPlain.');
+        $this->assertObjectNotHasProperty('bodyPlain', $afterUpdateFetched->getValueMap());
+
+        // 2. QA 21:36 #3 (MEDIUM): normal (un-cleared) partially loaded Email writing body must NOT drop custom DB bodyPlain.
+        $normalWriteBody = new Email(Email::ENTITY_TYPE, $realOrderDefs, $em, null, null, $loader);
+        $normalWriteBody->set(['id' => 'em-r38', 'isHtml' => true]);
+        $normalWriteBody->setAsFetched();
+        $normalWriteBody->setAsPartiallyLoaded();
+        $normalWriteBody->set('body', '<p>Edited HTML</p>');
+        $normalWriteBody->ensureFullyLoaded();
+        $this->assertTrue($normalWriteBody->has('bodyPlain'), 'QA 21:36 #3: Normal partially loaded Email must retain custom DB bodyPlain.');
+        $this->assertSame('OLD SECRET DB PLAIN', $normalWriteBody->get('bodyPlain'));
+
+        // 3. R38-F4 (HIGH) + QA 21:36 #4: direct clear('name') without clear('subject') must NOT resurrect name via _setSubject().
+        $clearNameOnly = new Email(Email::ENTITY_TYPE, $realOrderDefs, $em, null, null, $loader);
+        $clearNameOnly->set(['id' => 'em-r38']);
+        $clearNameOnly->setAsFetched();
+        $clearNameOnly->setAsPartiallyLoaded();
+        $clearNameOnly->clear('name');
+        $clearNameOnly->clear('fromString');
+        $clearNameOnly->clear('replyToString');
+        $this->assertSame('2026-12-06 12:00:00', $clearNameOnly->get('dateSent'));
+        $this->assertFalse($clearNameOnly->has('name'), 'R38-F4: clear(name) must not be resurrected by RDBLoader calling _setSubject().');
+        $this->assertNull($clearNameOnly->get('name'));
+        $this->assertNull($clearNameOnly->get('subject'));
+        $this->assertFalse($clearNameOnly->has('fromName'));
+        $this->assertFalse($clearNameOnly->has('fromAddress'));
+        $this->assertFalse($clearNameOnly->has('replyToName'));
+        $this->assertFalse($clearNameOnly->has('replyToAddress'));
+
+        // 4. R38-F4 (HIGH): direct clear('body') without clear('bodyPlain') when DB bodyPlain is null must NOT populate stripped DB body.
+        $dbNullPlain = new Email(Email::ENTITY_TYPE, $realOrderDefs);
+        $dbNullPlain->set([
+            'id' => 'em-null-plain',
+            'name' => 'S',
+            'body' => '<p>Top Secret HTML</p>',
+            'bodyPlain' => null,
+            'isHtml' => true,
+            'dateSent' => '2026-12-06 12:00:00',
+        ]);
+        $dbNullPlain->setAsFetched();
+        $emNull = $this->createMock(EntityManager::class);
+        $emNull->method('getEntityById')->with(Email::ENTITY_TYPE, 'em-null-plain')->willReturn($dbNullPlain);
+        $loaderNull = new \Espo\ORM\DataLoader\RDBLoader($emNull);
+
+        $clearBodyOnly = new Email(Email::ENTITY_TYPE, $realOrderDefs, $emNull, null, null, $loaderNull);
+        $clearBodyOnly->set(['id' => 'em-null-plain']);
+        $clearBodyOnly->setAsFetched();
+        $clearBodyOnly->setAsPartiallyLoaded();
+        $clearBodyOnly->clear('body');
+        $this->assertSame('2026-12-06 12:00:00', $clearBodyOnly->get('dateSent'));
+        $this->assertFalse($clearBodyOnly->has('bodyPlain'), 'R38-F4: clear(body) must not populate bodyPlain from stripped DB body.');
+        $this->assertNull($clearBodyOnly->getBodyPlain());
+
+        // 4b. #141 R1 Blocker #2: clear('body') only (without clear('bodyPlain')) followed by set('body', fresh)
+        //     must suppress DB bodyPlain on subsequent partial load (both null DB bodyPlain stripping secret HTML and non-null DB bodyPlain, even after updateFetchedValues()).
+        $clearBodyThenSetNull = new Email(Email::ENTITY_TYPE, $realOrderDefs, $emNull, null, null, $loaderNull);
+        $clearBodyThenSetNull->set(['id' => 'em-null-plain', 'isHtml' => true]);
+        $clearBodyThenSetNull->setAsFetched();
+        $clearBodyThenSetNull->setAsPartiallyLoaded();
+        $clearBodyThenSetNull->clear('body');
+        $clearBodyThenSetNull->set('body', '<p>Fresh Safe</p>');
+        $clearBodyThenSetNull->updateFetchedValues();
+        $this->assertSame('2026-12-06 12:00:00', $clearBodyThenSetNull->get('dateSent'));
+        $this->assertSame('Fresh Safe', $clearBodyThenSetNull->getBodyPlain(), '#141 R1 Blocker #2: clear(body) + set(body) must not resurrect stripped secret DB body into bodyPlain.');
+        $this->assertObjectNotHasProperty('bodyPlain', $clearBodyThenSetNull->getValueMap());
+
+        $clearBodyThenSetNonNull = new Email(Email::ENTITY_TYPE, $realOrderDefs, $em, null, null, $loader);
+        $clearBodyThenSetNonNull->set(['id' => 'em-r38', 'isHtml' => true]);
+        $clearBodyThenSetNonNull->setAsFetched();
+        $clearBodyThenSetNonNull->setAsPartiallyLoaded();
+        $clearBodyThenSetNonNull->clear('body');
+        $clearBodyThenSetNonNull->set('body', '<p>Fresh Safe</p>');
+        $clearBodyThenSetNonNull->updateFetchedValues();
+        $this->assertSame('2026-12-06 12:00:00', $clearBodyThenSetNonNull->get('dateSent'));
+        $this->assertSame('Fresh Safe', $clearBodyThenSetNonNull->getBodyPlain(), '#141 R1 Blocker #2: clear(body) + set(body) must not resurrect secret DB bodyPlain.');
+        $this->assertObjectNotHasProperty('bodyPlain', $clearBodyThenSetNonNull->getValueMap());
+
+        // 5. Rollback restoration (captureSaveState / restoreSaveState) preserves bodyPlain suppression flag.
+        $rollbackEmail = new Email(Email::ENTITY_TYPE, $realOrderDefs, $em, null, null, $loader);
+        $rollbackEmail->set(['id' => 'em-r38', 'isHtml' => true]);
+        $rollbackEmail->setAsFetched();
+        $rollbackEmail->setAsPartiallyLoaded();
+        $rollbackEmail->clear('bodyPlain');
+        $rollbackEmail->set('body', '<p>Safe</p>');
+        $savedState = $rollbackEmail->captureSaveState();
+        $rollbackEmail->set('bodyPlain', 'temp-override');
+        $rollbackEmail->restoreSaveState($savedState);
+        $rollbackEmail->updateFetchedValues();
+        $this->assertSame('2026-12-06 12:00:00', $rollbackEmail->get('dateSent'));
+        $this->assertSame('Safe', $rollbackEmail->getBodyPlain(), 'restoreSaveState() must restore bodyPlain partial-load suppression.');
+    }
 }

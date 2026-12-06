@@ -64,6 +64,9 @@ class CategoryTree extends Database
      */
     public function save(Entity $entity, array $options = []): void
     {
+        $preLockedReparent = !empty($options[self::OPTION_PRE_LOCKED_REPARENT]);
+        unset($options[self::OPTION_PRE_LOCKED_REPARENT]);
+
         $rawParentId = $entity->get(self::ATTR_PARENT_ID);
         $parentId = (is_string($rawParentId) && $rawParentId !== '') ? $rawParentId : null;
         $hasFetchedParentId = $entity->hasFetched(self::ATTR_PARENT_ID);
@@ -76,7 +79,7 @@ class CategoryTree extends Database
         $transactionManager = $this->entityManager->getTransactionManager();
         $isNestedTx = $transactionManager->isStarted();
 
-        if ($isReparent && $isNestedTx && !empty($options[self::OPTION_PRE_LOCKED_REPARENT])) {
+        if ($isReparent && $isNestedTx && $preLockedReparent) {
             if ($parentId !== null && $parentId === $entity->getId()) {
                 throw new Forbidden("Cannot move. Circle reference.");
             }
@@ -84,8 +87,6 @@ class CategoryTree extends Database
             // Caller (MoveService) has already locked category rows, verified the ancestor chain,
             // and locked transitive *_path rows in global ascending ORDER BY id FOR UPDATE order
             // with all provisional discovery executed outside the transaction.
-            unset($options[self::OPTION_PRE_LOCKED_REPARENT]);
-
             parent::save($entity, $options);
 
             return;
