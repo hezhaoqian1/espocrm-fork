@@ -65,21 +65,41 @@ class MoveService
         SearchParams $searchParams,
     ): void {
 
-        $builder = $this->createSelectBuilder($searchParams, $entity);
+        $baseQuery = $this->createSelectBuilder($searchParams, $entity)->build();
 
-        if ($type === self::TYPE_TOP) {
-            $this->moveToTop($entity, $builder);
-        } else if ($type === self::TYPE_BOTTOM) {
-            $this->moveToBottom($entity, $builder);
-        } else if ($type === self::TYPE_UP) {
-            $this->moveUp($entity, $builder);
-        } else {
-            $this->moveDown($entity, $builder);
+        $moved = $this->entityManager
+            ->getTransactionManager()
+            ->run(function () use ($entity, $type, $baseQuery): bool {
+                $this->lock($entity::class);
+
+                $freshEntity = $this->entityManager
+                    ->getRDBRepositoryByClass($entity::class)
+                    ->getById($entity->getId());
+
+                if (!$freshEntity) {
+                    return false;
+                }
+
+                $builder = SelectBuilder::create()->clone($baseQuery);
+
+                if ($type === self::TYPE_TOP) {
+                    $this->moveToTop($freshEntity, $builder);
+                } else if ($type === self::TYPE_BOTTOM) {
+                    $this->moveToBottom($freshEntity, $builder);
+                } else if ($type === self::TYPE_UP) {
+                    $this->moveUp($freshEntity, $builder);
+                } else {
+                    $this->moveDown($freshEntity, $builder);
+                }
+
+                $this->reOrderInternal($freshEntity::class);
+
+                return true;
+            });
+
+        if ($moved) {
+            $this->cacheClearer->clear();
         }
-
-        $this->reOrder($entity::class);
-
-        $this->cacheClearer->clear();
     }
 
     /**
@@ -89,7 +109,30 @@ class MoveService
     {
         $this->entityManager
             ->getTransactionManager()
-            ->run(fn () => $this->reOrderInternal($className, $parentId));
+            ->run(function () use ($className, $parentId): void {
+                $this->lock($className, $parentId);
+                $this->reOrderInternal($className, $parentId);
+            });
+    }
+
+    /**
+     * @param class-string<Pipeline|PipelineStage> $className
+     */
+    private function lock(string $className, ?string $parentId = null): void
+    {
+        $builder = $this->entityManager
+            ->getRDBRepositoryByClass($className)
+            ->select(Attribute::ID)
+            ->order(Attribute::ID)
+            ->forUpdate();
+
+        if ($className === PipelineStage::class) {
+            $builder->where([
+                PipelineStage::ATTR_PIPELINE_ID => $parentId,
+            ]);
+        }
+
+        iterator_count($builder->find());
     }
 
     /**
@@ -97,17 +140,10 @@ class MoveService
      */
     private function reOrderInternal(string $className, ?string $parentId = null): void
     {
-        $this->entityManager
-            ->getRDBRepositoryByClass($className)
-            ->select(Attribute::ID)
-            ->forUpdate()
-            ->sth()
-            ->find();
-
         $builder = $this->entityManager
             ->getRDBRepositoryByClass($className)
-            ->sth()
-            ->order(Pipeline::FIELD_ORDER);
+            ->order(Pipeline::FIELD_ORDER)
+            ->order(Attribute::ID);
 
         if ($className === PipelineStage::class) {
             $builder->where([
@@ -158,6 +194,7 @@ class MoveService
         $query = $builder
             ->where([Pipeline::FIELD_ORDER . '<' => $entity->getOrder()])
             ->order(Pipeline::FIELD_ORDER, Order::DESC)
+            ->order(Attribute::ID, Order::DESC)
             ->build();
 
         $another = $this->entityManager
@@ -186,6 +223,7 @@ class MoveService
         $query = $builder
             ->where([Pipeline::FIELD_ORDER . '>' => $entity->getOrder()])
             ->order(Pipeline::FIELD_ORDER, Order::ASC)
+            ->order(Attribute::ID, Order::ASC)
             ->build();
 
         $another = $this->entityManager
@@ -204,9 +242,6 @@ class MoveService
 
         $this->entityManager->saveEntity($entity);
         $this->entityManager->saveEntity($another);
-
-        $this->entityManager->refreshEntity($entity);
-        $this->entityManager->refreshEntity($another);
     }
 
     private function moveToTop(
@@ -217,6 +252,7 @@ class MoveService
         $query = $builder
             ->where([Pipeline::FIELD_ORDER . '<' => $entity->getOrder()])
             ->order(Pipeline::FIELD_ORDER, Order::ASC)
+            ->order(Attribute::ID, Order::ASC)
             ->build();
 
         $another = $this->entityManager
@@ -241,6 +277,7 @@ class MoveService
         $query = $builder
             ->where([Pipeline::FIELD_ORDER . '>' => $entity->getOrder()])
             ->order(Pipeline::FIELD_ORDER, Order::DESC)
+            ->order(Attribute::ID, Order::DESC)
             ->build();
 
         $another = $this->entityManager
