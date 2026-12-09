@@ -75,6 +75,8 @@ class LinkMultipleSaver
         $skipRemove = $params->getOption('skipLinkMultipleRemove') ?? false;
         $skipUpdate = $params->getOption('skipLinkMultipleUpdate') ?? false;
         $skipHooks = $params->getOption('skipLinkMultipleHooks') ?? false;
+        $noStream = (bool) ($params->getOption(SaveOption::NO_STREAM) ?? false);
+        $silent = (bool) ($params->getOption(SaveOption::SILENT) ?? false);
 
         if ($entity->isNew()) {
             $skipRemove = true;
@@ -229,7 +231,8 @@ class LinkMultipleSaver
 
             $repository->getRelation($entity, $name)->relateById($id, $data, [
                 SaveOption::SKIP_HOOKS => $skipHooks,
-                SaveOption::SILENT => $entity->isNew(),
+                SaveOption::SILENT => $entity->isNew() || $silent,
+                SaveOption::NO_STREAM => $noStream,
                 self::RELATE_OPTION => $entity->hasLinkMultipleField($name),
                 SaveContext::NAME => $saveContext,
             ]);
@@ -238,6 +241,8 @@ class LinkMultipleSaver
         foreach ($toRemoveIdList as $id) {
             $repository->getRelation($entity, $name)->unrelateById($id, [
                 SaveOption::SKIP_HOOKS => $skipHooks,
+                SaveOption::SILENT => $silent,
+                SaveOption::NO_STREAM => $noStream,
                 self::RELATE_OPTION => $entity->hasLinkMultipleField($name),
                 SaveContext::NAME => $saveContext,
             ]);
