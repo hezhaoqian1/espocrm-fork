@@ -22674,25 +22674,53 @@ $valueLongOpts = array_values(array_filter(
     static fn (string $opt): bool => $opt !== 'skip-install'
 ));
 $duplicateOptName = null;
+$cliArgError = null;
 $seenOptCounts = [];
 for ($ai = 1, $argc = count($cliArgv); $ai < $argc; $ai++) {
     $arg = (string) $cliArgv[$ai];
     if ($arg === '--') {
+        if (($ai + 1) < $argc && $cliArgError === null) {
+            $posArg = (string) $cliArgv[$ai + 1];
+            $cliArgError = "Unexpected positional argument '{$posArg}' is not allowed.";
+        }
         break;
     }
-    if (!str_starts_with($arg, '--')) {
+    if (!str_starts_with($arg, '-')) {
+        if ($cliArgError === null) {
+            $cliArgError = "Unexpected positional argument '{$arg}' is not allowed.";
+        }
+        continue;
+    }
+    if (!str_starts_with($arg, '--') || $arg === '-') {
+        if ($cliArgError === null) {
+            $cliArgError = "Unknown option '{$arg}' is not allowed.";
+        }
         continue;
     }
     $eqPos = strpos($arg, '=');
     $optName = $eqPos !== false ? substr($arg, 2, $eqPos - 2) : substr($arg, 2);
     if (in_array($optName, $knownLongOpts, true)) {
+        if ($optName === 'skip-install' && $eqPos !== false) {
+            if ($cliArgError === null) {
+                $cliArgError = 'Option --skip-install does not take a value.';
+            }
+            continue;
+        }
         $seenOptCounts[$optName] = ($seenOptCounts[$optName] ?? 0) + 1;
         if ($seenOptCounts[$optName] > 1 && $duplicateOptName === null) {
             $duplicateOptName = $optName;
         }
         if ($eqPos === false && $optName !== 'skip-install') {
-            $ai++;
+            if (($ai + 1) >= $argc) {
+                if ($cliArgError === null) {
+                    $cliArgError = "Missing value for --{$optName} option.";
+                }
+            } else {
+                $ai++;
+            }
         }
+    } elseif ($cliArgError === null) {
+        $cliArgError = "Unknown option '{$arg}' is not allowed.";
     }
 }
 if ($duplicateOptName === null) {
@@ -22706,6 +22734,15 @@ if ($duplicateOptName === null) {
 
 $explicitEmptyOnly = reproHasExplicitEmptyOpt($cliArgv, 'only', $valueLongOpts);
 $explicitEmptyDbPassword = reproHasExplicitEmptyOpt($cliArgv, 'db-password', $valueLongOpts);
+$explicitEmptyDbPort = reproHasExplicitEmptyOpt($cliArgv, 'db-port', $valueLongOpts);
+$explicitEmptyAdminPassword = reproHasExplicitEmptyOpt($cliArgv, 'admin-password', $valueLongOpts);
+$explicitEmptyNonEmptyOpt = null;
+foreach (['db-host', 'db-name', 'db-user', 'db-platform', 'site-url', 'admin-user'] as $nonEmptyOptName) {
+    if (reproHasExplicitEmptyOpt($cliArgv, $nonEmptyOptName, $valueLongOpts)) {
+        $explicitEmptyNonEmptyOpt = $nonEmptyOptName;
+        break;
+    }
+}
 
 $dbPassword = '';
 if (isset($options['db-password']) && is_string($options['db-password'])) {
@@ -22720,11 +22757,15 @@ if (isset($options['db-password']) && is_string($options['db-password'])) {
 $adminPassword = 'QaRepro123!';
 if (isset($options['admin-password']) && is_string($options['admin-password']) && $options['admin-password'] !== '') {
     $adminPassword = $options['admin-password'];
-} elseif (getenv('ESPO_QA_ADMIN_PASSWORD') !== false && (string) getenv('ESPO_QA_ADMIN_PASSWORD') !== '') {
+} elseif (!$explicitEmptyAdminPassword && getenv('ESPO_QA_ADMIN_PASSWORD') !== false && (string) getenv('ESPO_QA_ADMIN_PASSWORD') !== '') {
     $adminPassword = (string) getenv('ESPO_QA_ADMIN_PASSWORD');
 }
 
 try {
+    if ($cliArgError !== null) {
+        throw new InvalidArgumentException($cliArgError);
+    }
+
     if ($duplicateOptName !== null) {
         throw new InvalidArgumentException("Duplicate --{$duplicateOptName} option is not allowed.");
     }
@@ -22761,6 +22802,21 @@ try {
 
     if ($targetDir === '') {
         throw new InvalidArgumentException('Missing required --target-dir=<path> argument.');
+    }
+
+    if ($explicitEmptyDbPort) {
+        throw new InvalidArgumentException('Invalid --db-port value: must not be empty (expected integer between 1 and 65535).');
+    }
+    if (!ctype_digit($dbPort) || (int) $dbPort < 1 || (int) $dbPort > 65535) {
+        throw new InvalidArgumentException("Invalid --db-port value '{$dbPort}': must be an integer between 1 and 65535.");
+    }
+
+    if ($explicitEmptyAdminPassword) {
+        throw new InvalidArgumentException('Invalid --admin-password value: explicit empty password is not allowed.');
+    }
+
+    if ($explicitEmptyNonEmptyOpt !== null) {
+        throw new InvalidArgumentException("Invalid --{$explicitEmptyNonEmptyOpt} value: must not be empty.");
     }
 
     $realTargetDir = realpath($targetDir);

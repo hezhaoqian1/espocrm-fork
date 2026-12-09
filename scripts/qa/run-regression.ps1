@@ -1350,7 +1350,14 @@ try {
             if ($runs.Count -gt 1) {
                 $baselineSig = $runs[0].Signature
                 $baselineExit = $runs[0].ExitCode
-                $inconsistent = @($runs | Where-Object { $_.Signature -ne $baselineSig -or $_.ExitCode -ne $baselineExit })
+                $inconsistent = @($runs | Where-Object {
+                    $_.Signature -cne $baselineSig -or
+                    $_.ExitCode -ne $baselineExit -or
+                    $_.Total -ne $runs[0].Total -or
+                    $_.Passed -ne $runs[0].Passed -or
+                    $_.ParseError -or
+                    $runs[0].ParseError
+                })
                 if ($inconsistent.Count -gt 0) {
                     $pipelineFailed = $true
                     $failureReason = "Non-deterministic (flaky) test outcomes detected for suite '$($st.Name)' across $Repeat runs."

@@ -74,13 +74,27 @@ $knownLongOpts = [
 
 $rawArgv = is_array($argv ?? null) ? $argv : [];
 $duplicateOptName = null;
+$cliArgError = null;
 $seenOptCounts = [];
 for ($ai = 1, $argc = count($rawArgv); $ai < $argc; $ai++) {
     $arg = (string) $rawArgv[$ai];
     if ($arg === '--') {
+        if (($ai + 1) < $argc && $cliArgError === null) {
+            $posArg = (string) $rawArgv[$ai + 1];
+            $cliArgError = "Unexpected positional argument '{$posArg}' is not allowed.";
+        }
         break;
     }
-    if (!str_starts_with($arg, '--')) {
+    if (!str_starts_with($arg, '-')) {
+        if ($cliArgError === null) {
+            $cliArgError = "Unexpected positional argument '{$arg}' is not allowed.";
+        }
+        continue;
+    }
+    if (!str_starts_with($arg, '--') || $arg === '-') {
+        if ($cliArgError === null) {
+            $cliArgError = "Unknown option '{$arg}' is not allowed.";
+        }
         continue;
     }
     $eqPos = strpos($arg, '=');
@@ -91,8 +105,16 @@ for ($ai = 1, $argc = count($rawArgv); $ai < $argc; $ai++) {
             $duplicateOptName = $optName;
         }
         if ($eqPos === false) {
-            $ai++;
+            if (($ai + 1) >= $argc) {
+                if ($cliArgError === null) {
+                    $cliArgError = "Missing value for --{$optName} option.";
+                }
+            } else {
+                $ai++;
+            }
         }
+    } elseif ($cliArgError === null) {
+        $cliArgError = "Unknown option '{$arg}' is not allowed.";
     }
 }
 if ($duplicateOptName === null && is_array($options)) {
@@ -171,6 +193,13 @@ if (isset($options['db-password']) && is_string($options['db-password'])) {
 $explicitEmptyAdminPassword = $hasExplicitEmptyOpt('admin-password');
 $explicitEmptyDbPort = $hasExplicitEmptyOpt('db-port');
 $explicitEmptyTimeZone = $hasExplicitEmptyOpt('timezone');
+$explicitEmptyNonEmptyOpt = null;
+foreach (['db-host', 'db-name', 'db-user', 'db-platform', 'site-url', 'admin-user', 'language'] as $nonEmptyOptName) {
+    if ($hasExplicitEmptyOpt($nonEmptyOptName)) {
+        $explicitEmptyNonEmptyOpt = $nonEmptyOptName;
+        break;
+    }
+}
 
 $adminPassword = 'QaAdmin123!';
 if (isset($options['admin-password']) && is_string($options['admin-password']) && $options['admin-password'] !== '') {
@@ -198,6 +227,10 @@ $emitJsonAndExit = static function (array $payload, int $exitCode) use ($started
 };
 
 try {
+    if ($cliArgError !== null) {
+        throw new InvalidArgumentException($cliArgError);
+    }
+
     if ($duplicateOptName !== null) {
         throw new InvalidArgumentException("Duplicate --{$duplicateOptName} option is not allowed.");
     }
@@ -224,6 +257,10 @@ try {
 
     if ($explicitEmptyAdminPassword) {
         throw new InvalidArgumentException('Invalid --admin-password value: explicit empty password is not allowed.');
+    }
+
+    if ($explicitEmptyNonEmptyOpt !== null) {
+        throw new InvalidArgumentException("Invalid --{$explicitEmptyNonEmptyOpt} value: must not be empty.");
     }
 
     $realTargetDir = realpath($targetDir);

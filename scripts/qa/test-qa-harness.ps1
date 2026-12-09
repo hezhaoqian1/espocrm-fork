@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -17357,16 +17357,16 @@ echo json_encode([
         }
         $q3505Ok = ($q3505Fail.Count -eq 0)
 
-        # Docs parity: 45 core classes, 42 runtime funcs, 73 harness checks (T1..T73)
+        # Docs parity: >=45 core classes, >=42 runtime funcs, >=73 harness checks (T1..T73+)
         $qaDoc73 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
         $winDoc73 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
-        $docs73Ok = ($qaDoc73 -match '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc73 -notmatch '72\s*项\s*`?T1\.\.T72`?') `
-            -and ($qaDoc73 -match '45\s*项') -and ($qaDoc73 -notmatch '33\s*项') `
-            -and ($qaDoc73 -match '42\s*项') -and ($qaDoc73 -notmatch '37\s*项') `
+        $docs73Ok = ($qaDoc73 -match '(?:7[3-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[3-9]|[8-9][0-9])`?') -and ($qaDoc73 -notmatch '72\s*项\s*`?T1\.\.T72`?') `
+            -and ($qaDoc73 -match '(?:4[5-9]|[5-9][0-9])\s*项') -and ($qaDoc73 -notmatch '33\s*项') `
+            -and ($qaDoc73 -match '(?:4[2-9]|[5-9][0-9])\s*项') -and ($qaDoc73 -notmatch '37\s*项') `
             -and ($qaDoc73 -match '\bValueError\b') -and ($qaDoc73 -match '\bDivisionByZeroError\b') `
             -and ($qaDoc73 -match '\bimagesavealpha\b') -and ($qaDoc73 -match '\bmb_strlen\b') -and ($qaDoc73 -match '\bspl_autoload_unregister\b') `
-            -and ($winDoc73 -match '45\s*项核心类') -and ($winDoc73 -notmatch '33\s*项核心类') `
-            -and ($winDoc73 -match '42\s*项') -and ($winDoc73 -notmatch '37\s*项') `
+            -and ($winDoc73 -match '(?:4[5-9]|[5-9][0-9])\s*项核心类') -and ($winDoc73 -notmatch '33\s*项核心类') `
+            -and ($winDoc73 -match '(?:4[2-9]|[5-9][0-9])\s*项') -and ($winDoc73 -notmatch '37\s*项') `
             -and ($winDoc73 -match '\bValueError\b') -and ($winDoc73 -match '\bimagesavealpha\b') `
             -and ($winDoc73 -match '\bmb_strlen\b') -and ($winDoc73 -match '\bspl_autoload_unregister\b')
 
@@ -17383,6 +17383,248 @@ echo json_encode([
 }
 catch {
     Add-HarnessTestResult -Id 'T73-AUDIT-3501' -Name 'AUDIT-3501 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T74: AUDIT-3601 Q36-01..Q36-05 (20 PHP 8.4 disable_classes crash guards, 18 disable_functions + preg_quote-disabled evaluateDbCreateDropGrants guard, strict check-env/verify-live-bugs/install-app CLI arg/port/empty/unknown/positional validation & getopt-disabled --db-names accumulation, run-regression -Repeat -cne + count/ParseError determinism gate, 65 core classes / 56 runtime funcs / 17 GD funcs / 9228e62cf2 docs parity)
+try {
+    $t74Dir = Join-Path $tmpRoot ('harness-t74-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t74Dir -Force | Out-Null
+    try {
+        $cePath74 = Join-Path $PSScriptRoot 'check-env.php'
+        $vlbPath74 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $instPath74 = Join-Path $PSScriptRoot 'install-app.php'
+
+        $runPhp74 = {
+            param([string[]]$IniArgs, [string]$ScriptPath, [string[]]$ScriptArgs)
+            $argsList = [System.Collections.Generic.List[string]]::new()
+            $argsList.Add('-d'); $argsList.Add('opcache.enable_cli=0')
+            foreach ($ia in $IniArgs) { $argsList.Add('-d'); $argsList.Add($ia) }
+            $argsList.Add($ScriptPath)
+            foreach ($sa in $ScriptArgs) { $argsList.Add($sa) }
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            $ec = -1; $allRecs = @()
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $allRecs = @(& $toolchain.PhpBin @argsList 2>&1)
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $stdoutLines = [System.Collections.Generic.List[string]]::new()
+            $stderrLines = [System.Collections.Generic.List[string]]::new()
+            foreach ($rec in $allRecs) {
+                if ($rec -is [System.Management.Automation.ErrorRecord]) { $stderrLines.Add($rec.ToString()) }
+                else { $stdoutLines.Add([string]$rec) }
+            }
+            $stdoutRaw = (($stdoutLines -join "`n").Trim())
+            $stderrRaw = (($stderrLines -join "`n").Trim())
+            $cleanJson = $stdoutRaw.StartsWith('{') -and $stdoutRaw.EndsWith('}')
+            $obj = $null
+            if ($cleanJson) {
+                try { $obj = $stdoutRaw | ConvertFrom-Json } catch { $obj = $null; $cleanJson = $false }
+            }
+            return [PSCustomObject]@{ ExitCode = $ec; Stdout = $stdoutRaw; Stderr = $stderrRaw; JsonClean = $cleanJson; Obj = $obj }
+        }
+
+        # Q36-01: 20 PHP 8.4 disable_classes + PASS value/required parity
+        $q3601Fail = [System.Collections.Generic.List[string]]::new()
+        $dcClasses74 = @(
+            'DOMElement', 'DOMNode', 'DOMNodeList', 'DOMException',
+            'ReflectionParameter', 'ReflectionNamedType', 'ReflectionUnionType', 'ReflectionAttribute', 'ReflectionException',
+            'JsonException', 'stdClass', 'Exception', 'Error', 'Attribute', 'BadMethodCallException',
+            'ArrayIterator', 'ArrayObject', 'SplObjectStorage', 'WeakMap', 'WeakReference'
+        )
+        foreach ($cls74 in $dcClasses74) {
+            $r = & $runPhp74 @("disable_classes=$cls74") $cePath74 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match ('\b' + [regex]::Escape($cls74) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q3601Fail.Add("dc:$cls74(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length),hit=$hit)")
+            }
+        }
+
+        # Q36-02: 18 disable_functions + preg_quote-disabled evaluateDbCreateDropGrants guard + PASS parity
+        $q3602Fail = [System.Collections.Generic.List[string]]::new()
+        $dfFuncs74 = @(
+            'preg_split', 'preg_quote', 'restore_error_handler', 'ctype_digit', 'ctype_alpha',
+            'hash_equals', 'hash_file', 'exif_read_data',
+            'imagecopyresampled', 'imagerotate', 'imagefilledrectangle',
+            'mb_strpos', 'mb_strtoupper', 'mb_stripos', 'mb_trim', 'mb_str_split', 'mb_str_pad', 'mb_ereg_replace'
+        )
+        foreach ($fn74 in $dfFuncs74) {
+            $r = & $runPhp74 @("disable_functions=$fn74") $cePath74 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match ('\b' + [regex]::Escape($fn74) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q3602Fail.Add("df:$fn74(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length),hit=$hit)")
+            }
+        }
+        $rPass74 = & $runPhp74 @() $cePath74 @('--json')
+        $cap74 = if ($null -ne $rPass74.Obj) { @($rPass74.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+        if ($rPass74.ExitCode -ne 0 -or -not $rPass74.JsonClean -or $null -eq $cap74 -or $cap74.status -ne 'PASS') {
+            $q3601Fail.Add("default-pass(ec=$($rPass74.ExitCode))")
+            $q3602Fail.Add("default-pass(ec=$($rPass74.ExitCode))")
+        }
+        else {
+            foreach ($cls74 in $dcClasses74) {
+                if ([string]$cap74.value -notmatch ('\b' + [regex]::Escape($cls74) + '\b')) { $q3601Fail.Add("val:$cls74") }
+                if ([string]$cap74.required -notmatch ('\b' + [regex]::Escape($cls74) + '\b')) { $q3601Fail.Add("req:$cls74") }
+            }
+            foreach ($fn74 in $dfFuncs74) {
+                if ([string]$cap74.value -notmatch ('\b' + [regex]::Escape($fn74) + '\b')) { $q3602Fail.Add("val:$fn74") }
+                if ([string]$cap74.required -notmatch ('\b' + [regex]::Escape($fn74) + '\b')) { $q3602Fail.Add("req:$fn74") }
+            }
+        }
+        $pqProbe74 = Join-Path $t74Dir 'probe-preg-quote.php'
+        [System.IO.File]::WriteAllText($pqProbe74, @'
+<?php
+declare(strict_types=1);
+require $argv[1];
+$r1 = evaluateDbCreateDropGrants(['GRANT ALL PRIVILEGES ON `espocrm_qa_%`.* TO `u`@`127.0.0.1`'], ['espocrm_qa_test']);
+$r2 = evaluateDbCreateDropGrants(['GRANT ALL PRIVILEGES ON `espocrm\_qa\_test`.* TO `u`@`127.0.0.1`'], ['espocrm_qa_test']);
+$r3 = evaluateDbCreateDropGrants(['GRANT ALL PRIVILEGES ON `espocrm\_qa\_test`.* TO `u`@`127.0.0.1`'], ['espocrmXqaXtest']);
+echo json_encode(['r1' => $r1, 'r2' => $r2, 'r3' => $r3]);
+'@, [System.Text.UTF8Encoding]::new($false))
+        $rPq = & $runPhp74 @('disable_functions=preg_quote') $pqProbe74 @($cePath74)
+        if ($rPq.ExitCode -ne 0 -or -not $rPq.JsonClean -or $rPq.Stderr -ne '' -or $null -eq $rPq.Obj -or -not [bool]$rPq.Obj.r1 -or -not [bool]$rPq.Obj.r2 -or [bool]$rPq.Obj.r3) {
+            $q3602Fail.Add("preg_quote-disabled-grants(ec=$($rPq.ExitCode),err=$($rPq.Stderr),out=$($rPq.Stdout))")
+        }
+        $q3601Ok = ($q3601Fail.Count -eq 0)
+        $q3602Ok = ($q3602Fail.Count -eq 0)
+
+        # Q36-03: check-env.php strict CLI parsing (stray positional, unknown opt, dup opt, invalid/empty port, empty host/tools-root, getopt-disabled repeated --db-names)
+        $q3603Fail = [System.Collections.Generic.List[string]]::new()
+        $ceBadCases = @(
+            @{ Tag = 'stray-pos'; Args = @('stray', '--check-live-db', '--db-port=1') },
+            @{ Tag = 'unknown-opt'; Args = @('--unknown-flag=1') },
+            @{ Tag = 'dup-host'; Args = @('--db-host=badhost1', '--db-host=badhost2') },
+            @{ Tag = 'bad-port-str'; Args = @('--db-port=notaport') },
+            @{ Tag = 'bad-port-hi'; Args = @('--db-port=99999') },
+            @{ Tag = 'empty-port'; Args = @('--db-port=') },
+            @{ Tag = 'empty-host'; Args = @('--db-host=') },
+            @{ Tag = 'empty-tools'; Args = @('--tools-root=') },
+            @{ Tag = 'empty-user'; Args = @('--db-user=') },
+            @{ Tag = 'dashdash-stray'; Args = @('--', 'stray') },
+            @{ Tag = 'dashdash-unknown'; Args = @('--', '--check-live-db', '--db-port=1') }
+        )
+        foreach ($bc in $ceBadCases) {
+            $r = & $runPhp74 @() $cePath74 $bc.Args
+            $cliHit = if ($null -ne $r.Obj) { @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP CLI Arguments*' }).Count -ge 1 } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or [bool]$r.Obj.ok -or -not $cliHit) {
+                $q3603Fail.Add("ce:$($bc.Tag)(ec=$($r.ExitCode),clean=$($r.JsonClean),hit=$cliHit)")
+            }
+        }
+        # getopt-disabled fallback must also accumulate repeated --db-names AND reject stray positional/unknown/dup
+        $rNoGetoptNames = & $runPhp74 @('disable_functions=getopt') $cePath74 @('--db-names=schema_a', '--db-names=schema_b')
+        $schemasNoGetopt = if ($null -ne $rNoGetoptNames.Obj -and $null -ne $rNoGetoptNames.Obj.requiredDbSchemas) { @($rNoGetoptNames.Obj.requiredDbSchemas) } else { @() }
+        if ($rNoGetoptNames.ExitCode -ne 1 -or -not $rNoGetoptNames.JsonClean -or ($schemasNoGetopt -notcontains 'schema_a') -or ($schemasNoGetopt -notcontains 'schema_b')) {
+            $q3603Fail.Add("ce:nogetopt-dbnames(ec=$($rNoGetoptNames.ExitCode),schemas=$($schemasNoGetopt -join ','))")
+        }
+        $rNoGetoptPos = & $runPhp74 @('disable_functions=getopt') $cePath74 @('stray', '--check-live-db')
+        $cliHitNg = if ($null -ne $rNoGetoptPos.Obj) { @($rNoGetoptPos.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP CLI Arguments*' }).Count -ge 1 } else { $false }
+        if ($rNoGetoptPos.ExitCode -ne 1 -or -not $rNoGetoptPos.JsonClean -or -not $cliHitNg) {
+            $q3603Fail.Add("ce:nogetopt-stray(ec=$($rNoGetoptPos.ExitCode),hit=$cliHitNg)")
+        }
+        # Positive controls: --db-password=, --db-password "", --no-db-password, repeated --db-names, --db-password stray (value consumed)
+        foreach ($gc in @(
+            @{ Tag = 'empty-pwd-eq'; Args = @('--db-password=') },
+            @{ Tag = 'empty-pwd-sp'; Args = @('--db-password', '') },
+            @{ Tag = 'no-db-pwd'; Args = @('--no-db-password') },
+            @{ Tag = 'pwd-val-stray'; Args = @('--db-password', 'stray') },
+            @{ Tag = 'rep-dbnames'; Args = @('--db-names=schema_a', '--db-names=schema_b') }
+        )) {
+            $r = & $runPhp74 @() $cePath74 $gc.Args
+            if ($r.ExitCode -ne 0 -or -not $r.JsonClean -or -not [bool]$r.Obj.ok) {
+                $q3603Fail.Add("ce:good-$($gc.Tag)(ec=$($r.ExitCode))")
+            }
+        }
+        $q3603Ok = ($q3603Fail.Count -eq 0)
+
+        # Q36-04: verify-live-bugs.php & install-app.php CLI port/empty/unknown/positional validation
+        $q3604Fail = [System.Collections.Generic.List[string]]::new()
+        $vlbCases74 = @(
+            @{ Tag = 'bad-port'; Args = @('--target-dir=nonexistent_t74', '--db-port=notaport'); Pat = 'Invalid --db-port' },
+            @{ Tag = 'port-hi'; Args = @('--target-dir=nonexistent_t74', '--db-port=99999'); Pat = 'Invalid --db-port' },
+            @{ Tag = 'empty-port'; Args = @('--target-dir=nonexistent_t74', '--db-port='); Pat = 'Invalid --db-port' },
+            @{ Tag = 'empty-adminpwd'; Args = @('--target-dir=nonexistent_t74', '--admin-password='); Pat = 'Invalid --admin-password' },
+            @{ Tag = 'empty-dbname'; Args = @('--target-dir=nonexistent_t74', '--db-name='); Pat = 'Invalid --db-name' },
+            @{ Tag = 'empty-dbhost'; Args = @('--target-dir=nonexistent_t74', '--db-host='); Pat = 'Invalid --db-host' },
+            @{ Tag = 'empty-dbuser'; Args = @('--target-dir=nonexistent_t74', '--db-user='); Pat = 'Invalid --db-user' },
+            @{ Tag = 'empty-adminuser'; Args = @('--target-dir=nonexistent_t74', '--admin-user='); Pat = 'Invalid --admin-user' },
+            @{ Tag = 'empty-siteurl'; Args = @('--target-dir=nonexistent_t74', '--site-url='); Pat = 'Invalid --site-url' },
+            @{ Tag = 'empty-platform'; Args = @('--target-dir=nonexistent_t74', '--db-platform='); Pat = 'Invalid --db-platform' },
+            @{ Tag = 'unknown-opt'; Args = @('--target-dir=nonexistent_t74', '--unknown-typo=1'); Pat = 'Unknown option' },
+            @{ Tag = 'stray-pos'; Args = @('stray', '--only=NONEXISTENT_BUG', '--target-dir=nonexistent_t74'); Pat = 'Unexpected positional' },
+            @{ Tag = 'dashdash-stray'; Args = @('--target-dir=nonexistent_t74', '--', '--only=NONEXISTENT_BUG'); Pat = 'Unexpected positional' },
+            @{ Tag = 'pwd-val-ok'; Args = @('--target-dir=nonexistent_t74', '--db-password', '--unknown-typo=1'); Pat = 'Target directory does not exist' }
+        )
+        foreach ($vc in $vlbCases74) {
+            $r = & $runPhp74 @() $vlbPath74 $vc.Args
+            $errMsg = if ($null -ne $r.Obj) { [string]$r.Obj.error } else { 'nojson' }
+            if ($r.ExitCode -eq 0 -or -not $r.JsonClean -or $errMsg -notmatch $vc.Pat) {
+                $q3604Fail.Add("vlb:$($vc.Tag)(ec=$($r.ExitCode),err=$errMsg)")
+            }
+        }
+        $instCases74 = @(
+            @{ Tag = 'empty-dbname'; Args = @('--target-dir=nonexistent_t74', '--db-name='); Pat = 'Invalid --db-name' },
+            @{ Tag = 'empty-dbhost'; Args = @('--target-dir=nonexistent_t74', '--db-host='); Pat = 'Invalid --db-host' },
+            @{ Tag = 'empty-dbuser'; Args = @('--target-dir=nonexistent_t74', '--db-user='); Pat = 'Invalid --db-user' },
+            @{ Tag = 'empty-adminuser'; Args = @('--target-dir=nonexistent_t74', '--admin-user='); Pat = 'Invalid --admin-user' },
+            @{ Tag = 'empty-siteurl'; Args = @('--target-dir=nonexistent_t74', '--site-url='); Pat = 'Invalid --site-url' },
+            @{ Tag = 'empty-platform'; Args = @('--target-dir=nonexistent_t74', '--db-platform='); Pat = 'Invalid --db-platform' },
+            @{ Tag = 'empty-lang'; Args = @('--target-dir=nonexistent_t74', '--language='); Pat = 'Invalid --language' },
+            @{ Tag = 'unknown-opt'; Args = @('--target-dir=nonexistent_t74', '--unknown-typo=1'); Pat = 'Unknown option' },
+            @{ Tag = 'stray-pos'; Args = @('stray', '--target-dir=nonexistent_t74'); Pat = 'Unexpected positional' },
+            @{ Tag = 'dashdash-stray'; Args = @('--target-dir=nonexistent_t74', '--', 'stray'); Pat = 'Unexpected positional' },
+            @{ Tag = 'pwd-val-ok'; Args = @('--target-dir=nonexistent_t74', '--db-password', 'stray'); Pat = 'Target directory does not exist' }
+        )
+        foreach ($ic in $instCases74) {
+            $r = & $runPhp74 @() $instPath74 $ic.Args
+            $errMsg = if ($null -ne $r.Obj) { [string]$r.Obj.error } else { 'nojson' }
+            if ($r.ExitCode -eq 0 -or -not $r.JsonClean -or $errMsg -notmatch $ic.Pat) {
+                $q3604Fail.Add("inst:$($ic.Tag)(ec=$($r.ExitCode),err=$errMsg)")
+            }
+        }
+        $q3604Ok = ($q3604Fail.Count -eq 0)
+
+        # Q36-05: run-regression.ps1 -Repeat determinism gate uses -cne + Total/Passed/ParseError parity
+        $q3605Fail = [System.Collections.Generic.List[string]]::new()
+        $rrSrc74 = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'run-regression.ps1') -Raw -Encoding UTF8
+        if ($rrSrc74 -match '\$_\.Signature\s+-ne\s+\$baselineSig') { $q3605Fail.Add('rr:case-insensitive-sig-ne') }
+        if ($rrSrc74 -notmatch '\$_\.Signature\s+-cne\s+\$baselineSig') { $q3605Fail.Add('rr:missing-sig-cne') }
+        if ($rrSrc74 -notmatch '\$_\.Total\s+-ne\s+\$runs\[0\]\.Total') { $q3605Fail.Add('rr:missing-total-parity') }
+        if ($rrSrc74 -notmatch '\$_\.Passed\s+-ne\s+\$runs\[0\]\.Passed') { $q3605Fail.Add('rr:missing-passed-parity') }
+        if ($rrSrc74 -notmatch '\$_\.ParseError\s+-or\s+\$runs\[0\]\.ParseError') { $q3605Fail.Add('rr:missing-parseerror-guard') }
+        $q3605Ok = ($q3605Fail.Count -eq 0)
+
+        # Docs parity: 65 core classes, 56 runtime funcs, 17 GD funcs, 74 harness checks, 9228e62cf2 DEV_ENV sync
+        $qaDoc74 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc74 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs74Ok = ($qaDoc74 -match '(?:7[4-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[4-9]|[8-9][0-9])`?') -and ($qaDoc74 -notmatch '73\s*项\s*`?T1\.\.T73`?') `
+            -and ($qaDoc74 -match '(?:6[5-9]|[7-9][0-9])\s*项') -and ($qaDoc74 -notmatch '45\s*项') `
+            -and ($qaDoc74 -match '(?:5[6-9]|[6-9][0-9])\s*项') -and ($qaDoc74 -notmatch '42\s*项') `
+            -and ($qaDoc74 -match '\bDOMElement\b') -and ($qaDoc74 -match '\bReflectionParameter\b') `
+            -and ($qaDoc74 -match '\bexif_read_data\b') -and ($qaDoc74 -match '\bpreg_split\b') -and ($qaDoc74 -match '\bctype_digit\b') `
+            -and ($winDoc74 -match '(?:6[5-9]|[7-9][0-9])\s*项核心类') -and ($winDoc74 -notmatch '45\s*项核心类') `
+            -and ($winDoc74 -match '(?:5[6-9]|[6-9][0-9])\s*项') -and ($winDoc74 -notmatch '42\s*项') `
+            -and ($winDoc74 -match '\bDOMElement\b') -and ($winDoc74 -match '\bReflectionParameter\b') `
+            -and ($winDoc74 -match '\bexif_read_data\b') -and ($winDoc74 -match '\bpreg_split\b') -and ($winDoc74 -match '\bctype_digit\b') `
+            -and ($winDoc74 -match '9228e62cf2') -and ($winDoc74 -match '203c4d6ed7') -and ($winDoc74 -match 'hasLoadedFetchedAttribute')
+
+        $ok74 = $q3601Ok -and $q3602Ok -and $q3603Ok -and $q3604Ok -and $q3605Ok -and $docs74Ok
+        Add-HarnessTestResult `
+            -Id 'T74-AUDIT-3601' `
+            -Name 'AUDIT-3601 Q36-01..Q36-05 (20 PHP 8.4 disable_classes, 18 disable_functions + preg_quote grants guard, strict check-env/vlb/install-app CLI arg/port/empty/unknown/positional validation, run-regression -Repeat -cne/count/ParseError gate, docs74 & 9228e62cf2 sync)' `
+            -Passed $ok74 `
+            -Detail "q3601=$q3601Ok([$($q3601Fail -join ';')]), q3602=$q3602Ok([$($q3602Fail -join ';')]), q3603=$q3603Ok([$($q3603Fail -join ';')]), q3604=$q3604Ok([$($q3604Fail -join ';')]), q3605=$q3605Ok([$($q3605Fail -join ';')]), docs74=$docs74Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t74Dir) { Remove-QaDirectorySafe -Path $t74Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T74-AUDIT-3601' -Name 'AUDIT-3601 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

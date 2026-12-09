@@ -196,7 +196,7 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
                 if ($ch === '\\' && ($i + 1) < $len) {
                     $nextCh = $dbPattern[$i + 1];
                     if ($nextCh === '_' || $nextCh === '%' || $nextCh === '\\') {
-                        $regex .= preg_quote($nextCh, '/');
+                        $regex .= qaPregQuoteSafe($nextCh, '/');
                         $i++;
                         continue;
                     }
@@ -206,7 +206,7 @@ function evaluateDbCreateDropGrants(array $grantLines, ?array $requiredSchemas =
                 } elseif ($ch === '_') {
                     $regex .= '.';
                 } else {
-                    $regex .= preg_quote($ch, '/');
+                    $regex .= qaPregQuoteSafe($ch, '/');
                 }
             }
             $regex .= '$/i';
@@ -734,6 +734,30 @@ function qaIsClassDisabledInIni(string $className): bool
     return false;
 }
 
+function qaPregQuoteSafe(string $str, string $delimiter = '/'): string
+{
+    /** @phpstan-ignore function.alreadyNarrowedType */
+    if (function_exists('preg_quote')) {
+        return preg_quote($str, $delimiter);
+    }
+    $special = '.\\+*?[^]$(){}=!<>|:-#';
+    if ($delimiter !== '' && !str_contains($special, $delimiter)) {
+        $special .= $delimiter;
+    }
+    $out = '';
+    $len = strlen($str);
+    for ($i = 0; $i < $len; $i++) {
+        $ch = $str[$i];
+        if (str_contains($special, $ch)) {
+            $out .= '\\' . $ch;
+        } else {
+            $out .= $ch;
+        }
+    }
+
+    return $out;
+}
+
 function qaFindSubstringOffset(string $haystack, string $needle, int $offset = 0): int|false
 {
     /** @phpstan-ignore function.alreadyNarrowedType */
@@ -914,45 +938,116 @@ if (!$isDirectCliExecution) {
     return;
 }
 
+$cliArgs = isset($argv) ? $argv : [];
+$knownBoolOpts = ['check-live-db', 'no-db-password', 'json'];
+$knownValueOpts = ['db-host', 'db-port', 'db-user', 'db-password', 'db-names', 'tools-root'];
+$nonEmptyValueOpts = ['db-host', 'db-port', 'db-user', 'db-names', 'tools-root'];
+$cliArgIssues = [];
+$seenSingleOpts = [];
+$explicitEmptyDbPassword = false;
+$parsedFallbackOptions = [];
+
+for ($ai = 1, $ac = count($cliArgs); $ai < $ac; $ai++) {
+    $arg = (string) $cliArgs[$ai];
+    if ($arg === '--') {
+        for ($pi = $ai + 1; $pi < $ac; $pi++) {
+            $posArg = (string) $cliArgs[$pi];
+            $cliArgIssues[] = "Unexpected positional argument '{$posArg}' is not allowed.";
+        }
+        break;
+    }
+    if (!str_starts_with($arg, '-')) {
+        $cliArgIssues[] = "Unexpected positional argument '{$arg}' is not allowed.";
+        continue;
+    }
+    if (!str_starts_with($arg, '--') || $arg === '-') {
+        $cliArgIssues[] = "Unknown option '{$arg}' is not allowed.";
+        continue;
+    }
+    $eqPos = qaFindSubstringOffset($arg, '=');
+    $optName = $eqPos !== false ? substr($arg, 2, $eqPos - 2) : substr($arg, 2);
+    if (in_array($optName, $knownBoolOpts, true)) {
+        if ($eqPos !== false) {
+            $cliArgIssues[] = "Option --{$optName} does not take a value.";
+            continue;
+        }
+        if (isset($seenSingleOpts[$optName])) {
+            $cliArgIssues[] = "Duplicate --{$optName} option is not allowed.";
+        } else {
+            $seenSingleOpts[$optName] = true;
+            $parsedFallbackOptions[$optName] = false;
+        }
+        continue;
+    }
+    if (in_array($optName, $knownValueOpts, true)) {
+        if ($eqPos !== false) {
+            $optVal = substr($arg, $eqPos + 1);
+        } elseif (($ai + 1) < $ac) {
+            $optVal = (string) $cliArgs[++$ai];
+        } else {
+            $cliArgIssues[] = "Missing value for --{$optName} option.";
+            continue;
+        }
+        if ($optName !== 'db-names') {
+            if (isset($seenSingleOpts[$optName])) {
+                $cliArgIssues[] = "Duplicate --{$optName} option is not allowed.";
+                continue;
+            }
+            $seenSingleOpts[$optName] = true;
+        }
+        if ($optVal === '') {
+            if ($optName === 'db-password') {
+                $explicitEmptyDbPassword = true;
+                $parsedFallbackOptions['db-password'] = '';
+            } elseif (in_array($optName, $nonEmptyValueOpts, true)) {
+                $cliArgIssues[] = "Invalid --{$optName} value: must not be empty.";
+            }
+            continue;
+        }
+        if ($optName === 'db-names') {
+            if (!array_key_exists('db-names', $parsedFallbackOptions)) {
+                $parsedFallbackOptions['db-names'] = $optVal;
+            } elseif (is_array($parsedFallbackOptions['db-names'])) {
+                $parsedFallbackOptions['db-names'][] = $optVal;
+            } else {
+                $parsedFallbackOptions['db-names'] = [$parsedFallbackOptions['db-names'], $optVal];
+            }
+        } else {
+            $parsedFallbackOptions[$optName] = $optVal;
+        }
+        continue;
+    }
+    $cliArgIssues[] = "Unknown option '{$arg}' is not allowed.";
+}
+
 if (function_exists('getopt')) {
     $rawOptions = getopt('', [
         'check-live-db',
+        'no-db-password',
+        'json',
         'db-host:',
         'db-port:',
         'db-user:',
         'db-password:',
-        'no-db-password',
         'db-names:',
         'tools-root:',
     ]);
     $options = is_array($rawOptions) ? $rawOptions : [];
 } else {
-    $options = [];
-    $cliArgs = isset($argv) ? $argv : [];
-    $knownValueOpts = ['db-host', 'db-port', 'db-user', 'db-password', 'db-names', 'tools-root'];
-    for ($ai = 1, $ac = count($cliArgs); $ai < $ac; $ai++) {
-        $arg = (string) $cliArgs[$ai];
-        if ($arg === '--check-live-db') {
-            $options['check-live-db'] = false;
-        } elseif ($arg === '--no-db-password') {
-            $options['no-db-password'] = false;
-        } elseif (str_starts_with($arg, '--') && str_contains($arg, '=')) {
-            $eqPos = qaFindSubstringOffset($arg, '=');
-            if ($eqPos !== false) {
-                $optName = substr($arg, 2, $eqPos - 2);
-                if (in_array($optName, $knownValueOpts, true)) {
-                    $options[$optName] = substr($arg, $eqPos + 1);
-                }
-            }
-        } elseif (str_starts_with($arg, '--') && in_array(substr($arg, 2), $knownValueOpts, true) && ($ai + 1) < $ac) {
-            $options[substr($arg, 2)] = (string) $cliArgs[++$ai];
-        }
-    }
+    $options = $parsedFallbackOptions;
 }
 
 $checkLiveDb = array_key_exists('check-live-db', $options);
 $dbHost = isset($options['db-host']) && is_string($options['db-host']) ? $options['db-host'] : '127.0.0.1';
-$dbPort = isset($options['db-port']) && is_string($options['db-port']) ? (int) $options['db-port'] : 3307;
+$dbPort = 3307;
+if (isset($options['db-port']) && is_string($options['db-port']) && $options['db-port'] !== '') {
+    $rawDbPort = trim($options['db-port']);
+    if (!qaIsAsciiDigits($rawDbPort) || (int) $rawDbPort < 1 || (int) $rawDbPort > 65535) {
+        $cliArgIssues[] = "Invalid --db-port value '{$options['db-port']}': must be an integer between 1 and 65535.";
+    } else {
+        $dbPort = (int) $rawDbPort;
+    }
+}
 $dbUser = isset($options['db-user']) && is_string($options['db-user']) ? $options['db-user'] : 'root';
 $cliDbNames = array_key_exists('db-names', $options) ? parseDbNamesCliOption($options['db-names']) : [];
 $effectiveCliSchemas = count($cliDbNames) > 0 ? $cliDbNames : null;
@@ -986,7 +1081,7 @@ if (isset($options['db-password']) && is_string($options['db-password'])) {
     $dbPassword = $options['db-password'];
 } elseif (
     array_key_exists('no-db-password', $options)
-    || (isset($argv) && in_array('--db-password=', $argv, true))
+    || $explicitEmptyDbPassword
 ) {
     $dbPassword = '';
 } elseif ($envQaDbPwd !== false) {
@@ -1042,6 +1137,17 @@ $phpIniPath = function_exists('php_ini_loaded_file') ? php_ini_loaded_file() : f
 $iniLabel = is_string($phpIniPath) ? $phpIniPath : 'php.ini';
 
 $checks = [];
+
+if (count($cliArgIssues) > 0) {
+    $checks[] = [
+        'name' => 'PHP CLI Arguments',
+        'category' => 'cli',
+        'status' => 'FAIL',
+        'value' => implode('; ', $cliArgIssues),
+        'required' => 'Valid non-duplicate CLI options (--check-live-db, --no-db-password, --json, --db-host, --db-port=1..65535, --db-user, --db-password, --db-names, --tools-root) without stray positional arguments',
+        'remediation' => 'Fix or remove invalid, duplicate, empty, or unexpected positional CLI arguments passed to scripts/qa/check-env.php.',
+    ];
+}
 
 // 1. PHP Version (>= 8.4.0 && < 8.6.0)
 $phpVersionOk = qaCompareVersionTuple(PHP_VERSION, '8.4.0') >= 0 && qaCompareVersionTuple(PHP_VERSION, '8.6.0') < 0;
@@ -1209,6 +1315,9 @@ if (!extension_loaded('gd') || !function_exists('imagetypes')) {
         'imagedestroy',
         'imagealphablending',
         'imagettfbbox',
+        'imagecopyresampled',
+        'imagerotate',
+        'imagefilledrectangle',
     ];
     $missingGdCodecFuncs = [];
     foreach ($requiredGdCodecFuncs as $gdCodecFunc) {
@@ -1222,6 +1331,11 @@ if (!extension_loaded('gd') || !function_exists('imagetypes')) {
         $missingCapabilities[] = "gd({$missingGdCodecStr})";
         $capabilityRemediations[] = "Ensure {$missingGdCodecStr} are not in disable_functions in {$iniLabel} (required by EntryPoints\\Image & image regression tests)";
     }
+}
+/** @phpstan-ignore function.alreadyNarrowedType */
+if (!extension_loaded('exif') || !function_exists('exif_read_data')) {
+    $missingCapabilities[] = 'exif(exif_read_data)';
+    $capabilityRemediations[] = "Ensure ext-exif is enabled and exif_read_data is not in disable_functions in {$iniLabel} (required by Image orientation/EXIF handling)";
 }
 $disabledClassesRaw = ini_get('disable_classes');
 $disabledClasses = [];
@@ -1328,6 +1442,26 @@ foreach ([
     'OutOfBoundsException' => ['spl', 'SPL bounds exceptions across EspoCRM'],
     'SplFileObject' => ['spl', 'SPL file object iteration across EspoCRM and Csv/Import tools'],
     'DirectoryIterator' => ['spl', 'SPL directory iteration across EspoCRM File\\Manager'],
+    'DOMElement' => ['dom', 'PHPUnit --log-junit XML generation and HTML/XML processing (disabling segfaults PHP 8.4)'],
+    'DOMNode' => ['dom', 'DOM XML/HTML node manipulation in PHPUnit and Dompdf'],
+    'DOMNodeList' => ['dom', 'DOM XPath/node list traversal in Dompdf and XML processing'],
+    'DOMException' => ['dom', 'DOM exception handling in PHPUnit and XML/HTML parsing'],
+    'ReflectionParameter' => ['reflection', 'EspoCRM DI/InjectableFactory and PHPUnit (disabling corrupts PHP 8.4 heap)'],
+    'ReflectionNamedType' => ['reflection', 'EspoCRM DI autowiring and PHPUnit (disabling segfaults PHP 8.4)'],
+    'ReflectionUnionType' => ['reflection', 'EspoCRM DI union-type inspection and PHPUnit'],
+    'ReflectionAttribute' => ['reflection', 'PHPUnit attribute metadata (#[NoTransaction], #[Test]) and EspoCRM DI'],
+    'ReflectionException' => ['reflection', 'Reflection error handling across EspoCRM DI and PHPUnit'],
+    'JsonException' => ['json', 'JSON_THROW_ON_ERROR handling in EspoCRM Core\\Utils\\Json and PHPUnit'],
+    'stdClass' => ['core', 'EspoCRM metadata, API payloads, and JSON object decoding'],
+    'Exception' => ['core', 'Base exception class across PHP, EspoCRM, Composer, and PHPUnit'],
+    'Error' => ['core', 'Base engine error class across PHP 8, EspoCRM, and PHPUnit'],
+    'Attribute' => ['core', 'PHP 8 attribute declarations across EspoCRM and PHPUnit'],
+    'BadMethodCallException' => ['spl', 'SPL bad-method-call exceptions across EspoCRM and PHPUnit'],
+    'ArrayIterator' => ['spl', 'SPL array iteration across EspoCRM, Symfony, and PHPUnit'],
+    'ArrayObject' => ['spl', 'SPL array object containers across EspoCRM and dependencies'],
+    'SplObjectStorage' => ['spl', 'SPL object identity maps across PHPUnit and EspoCRM'],
+    'WeakMap' => ['core', 'PHP 8 weak object caches across EspoCRM ORM/DI and PHPUnit'],
+    'WeakReference' => ['core', 'PHP 8 weak references across TransactionManager rollback callbacks and ORM'],
 ] as $reqCoreClass => [$reqCoreGroup, $reqCoreReason]) {
     if (!class_exists($reqCoreClass, false) || in_array(strtolower($reqCoreClass), $disabledClasses, true)) {
         $missingCapabilities[] = "{$reqCoreGroup}({$reqCoreClass})";
@@ -1488,6 +1622,20 @@ $requiredCoreRuntimeFuncs = [
     'mb_strtolower',
     'mb_substr',
     'spl_autoload_unregister',
+    'preg_split',
+    'preg_quote',
+    'restore_error_handler',
+    'ctype_digit',
+    'ctype_alpha',
+    'hash_equals',
+    'hash_file',
+    'mb_strpos',
+    'mb_strtoupper',
+    'mb_stripos',
+    'mb_trim',
+    'mb_str_split',
+    'mb_str_pad',
+    'mb_ereg_replace',
 ];
 $missingCoreRuntimeFuncs = [];
 foreach ($requiredCoreRuntimeFuncs as $coreFn) {
@@ -1524,9 +1672,9 @@ $checks[] = [
     'category' => 'php',
     'status' => count($missingCapabilities) === 0 ? 'PASS' : 'FAIL',
     'value' => count($missingCapabilities) === 0
-        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp/imagesavealpha/imagecolorallocatealpha/imagefill/imagecolordeallocate/imagedestroy/imagealphablending/imagettfbbox) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/PDOStatement/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/ReflectionClass/ReflectionMethod/ReflectionProperty/ReflectionObject/ReflectionFunction/RecursiveDirectoryIterator/RecursiveIteratorIterator/FilesystemIterator/SplFileInfo/Closure/OpenSSLCertificate/OpenSSLAsymmetricKey/PDOException/RuntimeException/GdImage/CurlHandle/Socket/InflateContext/DeflateContext/InvalidArgumentException/LogicException/ValueError/DivisionByZeroError/TypeError/ErrorException/UnexpectedValueException/DomainException/RangeException/OutOfBoundsException/SplFileObject/DirectoryIterator) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify/openssl_x509_read/openssl_x509_parse/openssl_get_cert_locations) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac/get_included_files/realpath/is_dir/preg_match/fclose/filter_var/is_file/is_readable/filesize/file_get_contents/is_writable/file_put_contents/unlink/sys_get_temp_dir/preg_replace/set_error_handler/getenv/fopen/fread/fwrite/mkdir/rmdir/rename/copy/scandir/getcwd/preg_match_all/stream_context_create/spl_autoload_register/php_uname/date_default_timezone_get/version_compare/defined/method_exists/dirname/array_is_list/chr/mb_strlen/mb_check_encoding/mb_strtolower/mb_substr/spl_autoload_unregister) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
+        ? 'bcmath(bcadd/bcsub/bcmul/bcdiv/bccomp) + gd FreeType/PNG/JPG/GIF/WEBP(imagettftext/imagepng/imagecreatetruecolor/imagecreatefrompng/imagecreatefromjpeg/imagecreatefromgif/imagecreatefromwebp/imagejpeg/imagegif/imagewebp/imagesavealpha/imagecolorallocatealpha/imagefill/imagecolordeallocate/imagedestroy/imagealphablending/imagettfbbox/imagecopyresampled/imagerotate/imagefilledrectangle) + exif(exif_read_data) + classes(ZipArchive/finfo/FILEINFO_MIME_TYPE/Dom\\HTMLDocument/PDO/PDOStatement/DOMDocument/DOMXPath/SimpleXMLElement/Phar/XMLWriter/DateTimeZone/DateTimeImmutable/DateTime/DateInterval/ReflectionClass/ReflectionMethod/ReflectionProperty/ReflectionObject/ReflectionFunction/RecursiveDirectoryIterator/RecursiveIteratorIterator/FilesystemIterator/SplFileInfo/Closure/OpenSSLCertificate/OpenSSLAsymmetricKey/PDOException/RuntimeException/GdImage/CurlHandle/Socket/InflateContext/DeflateContext/InvalidArgumentException/LogicException/ValueError/DivisionByZeroError/TypeError/ErrorException/UnexpectedValueException/DomainException/RangeException/OutOfBoundsException/SplFileObject/DirectoryIterator/DOMElement/DOMNode/DOMNodeList/DOMException/ReflectionParameter/ReflectionNamedType/ReflectionUnionType/ReflectionAttribute/ReflectionException/JsonException/stdClass/Exception/Error/Attribute/BadMethodCallException/ArrayIterator/ArrayObject/SplObjectStorage/WeakMap/WeakReference) + curl(curl_init/curl_setopt/curl_setopt_array/curl_exec/curl_errno/curl_error/curl_getinfo/curl_reset/curl_close/curl_version) + dns(dns_get_record) + openssl(openssl_encrypt/openssl_decrypt/openssl_random_pseudo_bytes/openssl_pkey_get_private/openssl_pkey_get_public/openssl_pkey_get_details/openssl_sign/openssl_verify/openssl_x509_read/openssl_x509_parse/openssl_get_cert_locations) + net(inet_pton/inet_ntop) + password(password_hash/password_verify) + random(random_bytes/random_int) + runtime(getopt/php_ini_loaded_file/get_cfg_var/json_encode/json_decode/preg_replace_callback/flock/ini_set/mb_convert_encoding/hash_hmac/get_included_files/realpath/is_dir/preg_match/fclose/filter_var/is_file/is_readable/filesize/file_get_contents/is_writable/file_put_contents/unlink/sys_get_temp_dir/preg_replace/set_error_handler/getenv/fopen/fread/fwrite/mkdir/rmdir/rename/copy/scandir/getcwd/preg_match_all/stream_context_create/spl_autoload_register/php_uname/date_default_timezone_get/version_compare/defined/method_exists/dirname/array_is_list/chr/mb_strlen/mb_check_encoding/mb_strtolower/mb_substr/spl_autoload_unregister/preg_split/preg_quote/restore_error_handler/ctype_digit/ctype_alpha/hash_equals/hash_file/mb_strpos/mb_strtoupper/mb_stripos/mb_trim/mb_str_split/mb_str_pad/mb_ereg_replace) + session(session_start/session_status/session_unset/session_cache_limiter/session_cache_expire) available'
         : 'Missing: ' . implode(', ', $missingCapabilities),
-    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp, imagesavealpha, imagecolorallocatealpha, imagefill, imagecolordeallocate, imagedestroy, imagealphablending, imagettfbbox), ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, PDOStatement, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, ReflectionClass, ReflectionMethod, ReflectionProperty, ReflectionObject, ReflectionFunction, RecursiveDirectoryIterator, RecursiveIteratorIterator, FilesystemIterator, SplFileInfo, Closure, OpenSSLCertificate, OpenSSLAsymmetricKey, PDOException, RuntimeException, GdImage, CurlHandle, Socket, InflateContext, DeflateContext, InvalidArgumentException, LogicException, ValueError, DivisionByZeroError, TypeError, ErrorException, UnexpectedValueException, DomainException, RangeException, OutOfBoundsException, SplFileObject, DirectoryIterator, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, openssl_x509_read, openssl_x509_parse, openssl_get_cert_locations, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, get_included_files, realpath, is_dir, preg_match, fclose, filter_var, is_file, is_readable, filesize, file_get_contents, is_writable, file_put_contents, unlink, sys_get_temp_dir, preg_replace, set_error_handler, getenv, fopen, fread, fwrite, mkdir, rmdir, rename, copy, scandir, getcwd, preg_match_all, stream_context_create, spl_autoload_register, php_uname, date_default_timezone_get, version_compare, defined, method_exists, dirname, array_is_list, chr, mb_strlen, mb_check_encoding, mb_strtolower, mb_substr, spl_autoload_unregister, session_start/status/unset/cache_limiter/cache_expire',
+    'required' => 'bcadd, bcsub, bcmul, bcdiv, bccomp, gd FreeType/PNG/JPG/GIF/WEBP (imagettftext, imagepng, imagecreatetruecolor, imagecreatefrompng/jpeg/gif/webp, imagejpeg/gif/webp, imagesavealpha, imagecolorallocatealpha, imagefill, imagecolordeallocate, imagedestroy, imagealphablending, imagettfbbox, imagecopyresampled, imagerotate, imagefilledrectangle), exif_read_data, ZipArchive, finfo/FILEINFO_MIME_TYPE, Dom\\HTMLDocument::createFromString, PDO, PDOStatement, DOMDocument, DOMXPath, SimpleXMLElement, Phar, XMLWriter, DateTimeZone, DateTimeImmutable, DateTime, DateInterval, ReflectionClass, ReflectionMethod, ReflectionProperty, ReflectionObject, ReflectionFunction, RecursiveDirectoryIterator, RecursiveIteratorIterator, FilesystemIterator, SplFileInfo, Closure, OpenSSLCertificate, OpenSSLAsymmetricKey, PDOException, RuntimeException, GdImage, CurlHandle, Socket, InflateContext, DeflateContext, InvalidArgumentException, LogicException, ValueError, DivisionByZeroError, TypeError, ErrorException, UnexpectedValueException, DomainException, RangeException, OutOfBoundsException, SplFileObject, DirectoryIterator, DOMElement, DOMNode, DOMNodeList, DOMException, ReflectionParameter, ReflectionNamedType, ReflectionUnionType, ReflectionAttribute, ReflectionException, JsonException, stdClass, Exception, Error, Attribute, BadMethodCallException, ArrayIterator, ArrayObject, SplObjectStorage, WeakMap, WeakReference, curl_init/setopt/setopt_array/exec/errno/error/getinfo/reset/close/version, dns_get_record, openssl_encrypt/decrypt/random_pseudo_bytes/pkey_get_private/pkey_get_public/pkey_get_details/sign/verify, openssl_x509_read, openssl_x509_parse, openssl_get_cert_locations, inet_pton, inet_ntop, password_hash, password_verify, random_bytes, random_int, getopt, php_ini_loaded_file, get_cfg_var, json_encode, json_decode, preg_replace_callback, flock, ini_set, mb_convert_encoding, hash_hmac, get_included_files, realpath, is_dir, preg_match, fclose, filter_var, is_file, is_readable, filesize, file_get_contents, is_writable, file_put_contents, unlink, sys_get_temp_dir, preg_replace, set_error_handler, getenv, fopen, fread, fwrite, mkdir, rmdir, rename, copy, scandir, getcwd, preg_match_all, stream_context_create, spl_autoload_register, php_uname, date_default_timezone_get, version_compare, defined, method_exists, dirname, array_is_list, chr, mb_strlen, mb_check_encoding, mb_strtolower, mb_substr, spl_autoload_unregister, preg_split, preg_quote, restore_error_handler, ctype_digit, ctype_alpha, hash_equals, hash_file, mb_strpos, mb_strtoupper, mb_stripos, mb_trim, mb_str_split, mb_str_pad, mb_ereg_replace, session_start/status/unset/cache_limiter/cache_expire',
     'remediation' => implode('; ', $capabilityRemediations),
 ];
 
@@ -2573,7 +2721,7 @@ $checks[] = [
 
 // 8. Optional Live DB connectivity, version, charset, timezone, max_allowed_packet, and InnoDB check
 $dbInfo = null;
-if ($checkLiveDb) {
+if ($checkLiveDb && count($cliArgIssues) === 0) {
     $disabledPdoClasses = [];
     if (in_array('pdo', $disabledClasses, true) || (extension_loaded('pdo') && !class_exists('PDO', false))) {
         $disabledPdoClasses[] = 'PDO';
