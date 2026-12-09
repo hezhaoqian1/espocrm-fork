@@ -30,11 +30,21 @@
 namespace tests\integration\Espo\Record;
 
 use Espo\Core\Acl\Table;
+use Espo\Core\Duplicate\Finder;
+use Espo\Core\Duplicate\WhereBuilderFactory;
 use Espo\Core\Exceptions\ConflictSilent;
+use Espo\Core\InjectableFactory;
 use Espo\Core\Record\CreateParams;
 use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Select\SelectBuilder;
+use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Entities\Team;
+use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\Contact;
+use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression as Expr;
+use Espo\ORM\Query\Part\Where\OrGroup;
+use Espo\ORM\Query\Part\WhereClause;
 use tests\integration\Core\BaseTestCase;
 
 class DuplicateFindTest extends BaseTestCase
@@ -341,5 +351,307 @@ class DuplicateFindTest extends BaseTestCase
 
         $this->assertTrue($userService->checkIsDuplicate($hiddenOnly));
         $this->assertNull($userService->findDuplicates($hiddenOnly));
+    }
+
+    public function testExistingEntityUpdateExcludesSelfWhileReturningRealDuplicatesAcrossBranches(): void
+    {
+        $service = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Contact::class);
+
+        $skip = CreateParams::create()->withSkipDuplicateCheck();
+
+        $target = $service->create((object) [
+            'firstName' => 'Carol',
+            'lastName' => 'Update',
+            'emailAddress' => 'carol.original@dup.test',
+        ], $skip)->getEntity();
+
+        $nameDup = $service->create((object) [
+            'firstName' => 'Carol',
+            'lastName' => 'Update',
+            'emailAddress' => 'carol.namedup@dup.test',
+        ], $skip)->getEntity();
+
+        $emailDup = $service->create((object) [
+            'firstName' => 'Different',
+            'lastName' => 'Person',
+            'emailAddress' => 'carol.shared@dup.test',
+        ], $skip)->getEntity();
+
+        // Reload target (hasId() === true) and modify emailAddress so it matches both branches.
+        $fetchedTarget = $this->getEntityManager()->getEntityById(Contact::ENTITY_TYPE, $target->getId());
+        $this->assertNotNull($fetchedTarget);
+        $fetchedTarget->set('emailAddress', 'carol.shared@dup.test');
+
+        $this->assertTrue($service->checkIsDuplicate($fetchedTarget));
+
+        $duplicates = $service->findDuplicates($fetchedTarget);
+        $this->assertNotNull($duplicates);
+
+        $foundIds = [];
+        foreach ($duplicates as $duplicate) {
+            $foundIds[] = $duplicate->getId();
+        }
+
+        $this->assertNotContains($target->getId(), $foundIds);
+        $this->assertContains($nameDup->getId(), $foundIds);
+        $this->assertContains($emailDup->getId(), $foundIds);
+        $this->assertCount(2, $foundIds);
+    }
+
+    public function testContactMultiEmailDataAndMultiPhoneDuplicateDetection(): void
+    {
+        $service = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Contact::class);
+
+        $skip = CreateParams::create()->withSkipDuplicateCheck();
+
+        $bySecondaryEmail = $service->create((object) [
+            'firstName' => 'MailMatch',
+            'lastName' => 'One',
+            'emailAddressData' => [
+                (object) ['emailAddress' => 'primary.one@dup.test', 'primary' => true],
+                (object) ['emailAddress' => 'secondary.match@dup.test', 'primary' => false],
+            ],
+        ], $skip)->getEntity();
+
+        $byPhone = $service->create((object) [
+            'firstName' => 'PhoneMatch',
+            'lastName' => 'Two',
+            'phoneNumberData' => [
+                (object) ['phoneNumber' => '+15550001111', 'primary' => true],
+                (object) ['phoneNumber' => '+15550002222', 'primary' => false],
+            ],
+        ], $skip)->getEntity();
+
+        $unrelated = $service->create((object) [
+            'firstName' => 'Unrelated',
+            'lastName' => 'Three',
+            'emailAddress' => 'unrelated.three@dup.test',
+            'phoneNumber' => '+15559999999',
+        ], $skip)->getEntity();
+
+        // 4 distinct emails in emailAddressData (incl. uppercase) via service.
+        $candidate = $this->getEntityManager()->getNewEntity(Contact::ENTITY_TYPE);
+        $candidate->set([
+            'firstName' => 'New',
+            'lastName' => 'Candidate',
+            'emailAddressData' => [
+                (object) ['emailAddress' => 'NO1@DUP.TEST', 'primary' => true],
+                (object) ['emailAddress' => 'NO2@DUP.TEST', 'primary' => false],
+                (object) ['emailAddress' => 'SECONDARY.MATCH@DUP.TEST', 'primary' => false],
+                (object) ['emailAddress' => 'no3@dup.test', 'primary' => false],
+            ],
+        ]);
+
+        $this->assertTrue($service->checkIsDuplicate($candidate));
+
+        $emailDuplicates = $service->findDuplicates($candidate);
+        $this->assertNotNull($emailDuplicates);
+        $this->assertCount(1, $emailDuplicates);
+        $this->assertSame($bySecondaryEmail->getId(), $emailDuplicates[0]->getId());
+
+        // Multi-email (incl. mixed-case duplicate) + multi-phone (and phoneNumberNumeric) via Finder against real DB.
+        $finder = $this->getContainer()->getByClass(InjectableFactory::class)->create(Finder::class);
+
+        $multiEmailPhoneWhere = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('emailAddress'), 'NO1@DUP.TEST'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'no1@dup.test'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'SECONDARY.MATCH@DUP.TEST'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'no2@dup.test'))
+            ->add(Cond::equal(Cond::column('phoneNumber'), '+15550008888'))
+            ->add(Cond::equal(Cond::column('phoneNumber'), '+15550002222'))
+            ->build();
+
+        $emptyCandidate = $this->getEntityManager()->getNewEntity(Contact::ENTITY_TYPE);
+
+        $this->assertTrue($finder->checkByWhere($emptyCandidate, $multiEmailPhoneWhere));
+
+        $multiDuplicates = $finder->findByWhere($emptyCandidate, $multiEmailPhoneWhere);
+        $this->assertNotNull($multiDuplicates);
+
+        $foundIds = [];
+        foreach ($multiDuplicates as $duplicate) {
+            $foundIds[] = $duplicate->getId();
+        }
+
+        $this->assertContains($bySecondaryEmail->getId(), $foundIds);
+        $this->assertContains($byPhone->getId(), $foundIds);
+        $this->assertNotContains($unrelated->getId(), $foundIds);
+        $this->assertCount(2, $foundIds);
+
+        // Multi phoneNumberNumeric coalescing against real DB.
+        $numericPhoneWhere = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('phoneNumberNumeric'), '15550008888'))
+            ->add(Cond::equal(Cond::column('phoneNumberNumeric'), '15550002222'))
+            ->build();
+
+        $this->assertTrue($finder->checkByWhere($emptyCandidate, $numericPhoneWhere));
+
+        $numericDuplicates = $finder->findByWhere($emptyCandidate, $numericPhoneWhere);
+        $this->assertNotNull($numericDuplicates);
+        $this->assertCount(1, $numericDuplicates);
+        $this->assertSame($byPhone->getId(), $numericDuplicates[0]->getId());
+    }
+
+    public function testLegacyWhereClauseCheckByWhereAndFindByWhereWithRealDatabase(): void
+    {
+        $accountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+
+        $skip = CreateParams::create()->withSkipDuplicateCheck();
+
+        $acme = $accountService->create((object) [
+            'name' => 'Acme Legacy',
+            'emailAddress' => 'acme.legacy@dup.test',
+        ], $skip)->getEntity();
+
+        $other = $accountService->create((object) [
+            'name' => 'Other Legacy',
+            'emailAddress' => 'other.legacy@dup.test',
+        ], $skip)->getEntity();
+
+        $finder = $this->getContainer()->getByClass(InjectableFactory::class)->create(Finder::class);
+        $candidate = $this->getEntityManager()->getNewEntity(Account::ENTITY_TYPE);
+
+        // Legacy string-key OR WhereClause.
+        $legacyOr = WhereClause::fromRaw([
+            'OR' => [
+                'name' => 'NoSuchAccount',
+                'emailAddress' => 'ACME.LEGACY@DUP.TEST',
+            ],
+        ]);
+
+        $this->assertTrue($finder->checkByWhere($candidate, $legacyOr));
+
+        $found = $finder->findByWhere($candidate, $legacyOr);
+        $this->assertNotNull($found);
+        $this->assertCount(1, $found);
+        $this->assertSame($acme->getId(), $found[0]->getId());
+
+        // Legacy WhereClause with OR + AND sibling preserves sibling restriction.
+        $mixedWhere = WhereClause::fromRaw([
+            'OR' => [
+                ['name' => 'Acme Legacy'],
+                ['emailAddress' => 'other.legacy@dup.test'],
+            ],
+            'name' => 'Acme Legacy',
+        ]);
+
+        $this->assertTrue($finder->checkByWhere($candidate, $mixedWhere));
+
+        $mixedFound = $finder->findByWhere($candidate, $mixedWhere);
+        $this->assertNotNull($mixedFound);
+        $this->assertCount(1, $mixedFound);
+        $this->assertSame($acme->getId(), $mixedFound[0]->getId());
+        $this->assertNotSame($other->getId(), $mixedFound[0]->getId());
+    }
+
+    public function testFinderPreservesEntityIdAndCustomSelectWhenAdditionalApplierAppendsSelectWithoutWildcard(): void
+    {
+        $service = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Contact::class);
+
+        $existing = $service->create((object) [
+            'firstName' => 'SelectTest',
+            'lastName' => 'Applier',
+            'emailAddress' => 'select.applier@dup.test',
+        ], CreateParams::create())->getEntity();
+
+        $injectableFactory = $this->getContainer()->getByClass(InjectableFactory::class);
+        $realSelectBuilderFactory = $injectableFactory->create(SelectBuilderFactory::class);
+        $realWhereBuilderFactory = $injectableFactory->create(WhereBuilderFactory::class);
+
+        $appSelectBuilder = $this->createMock(SelectBuilder::class);
+        $appSelectBuilder->method('from')->with(Contact::ENTITY_TYPE)->willReturnSelf();
+        $appSelectBuilder->method('withStrictAccessControl')->willReturnSelf();
+        $appSelectBuilder->method('buildQueryBuilder')
+            ->willReturnCallback(
+                static fn () => $realSelectBuilderFactory
+                    ->create()
+                    ->from(Contact::ENTITY_TYPE)
+                    ->withStrictAccessControl()
+                    ->buildQueryBuilder()
+                    ->select(Expr::value(true), 'isStarred')
+            );
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturn($appSelectBuilder);
+
+        $finder = new Finder(
+            $this->getEntityManager(),
+            $selectBuilderFactory,
+            $realWhereBuilderFactory,
+        );
+
+        $candidate = $this->getEntityManager()->getNewEntity(Contact::ENTITY_TYPE);
+
+        // Multi-branch path with AdditionalApplier select item (no '*').
+        $multiWhere = OrGroup::createBuilder()
+            ->add(Cond::and(
+                Cond::equal(Cond::column('firstName'), 'NoMatch'),
+                Cond::equal(Cond::column('lastName'), 'Person'),
+            ))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'select.applier@dup.test'))
+            ->build();
+
+        $multiFound = $finder->findByWhere($candidate, $multiWhere);
+        $this->assertNotNull($multiFound);
+        $this->assertCount(1, $multiFound);
+        $this->assertSame($existing->getId(), $multiFound[0]->getId());
+        $this->assertSame('SelectTest', $multiFound[0]->get('firstName'));
+        $this->assertTrue($multiFound[0]->get('isStarred'));
+
+        // Single-branch direct fetch path with AdditionalApplier select item (no '*').
+        $singleWhere = Cond::equal(Cond::column('emailAddress'), 'select.applier@dup.test');
+
+        $singleFound = $finder->findByWhere($candidate, $singleWhere);
+        $this->assertNotNull($singleFound);
+        $this->assertCount(1, $singleFound);
+        $this->assertSame($existing->getId(), $singleFound[0]->getId());
+        $this->assertSame('SelectTest', $singleFound[0]->get('firstName'));
+        $this->assertTrue($singleFound[0]->get('isStarred'));
+    }
+
+    public function testFindByWhereWithForeignAccountNameInOrGroupPreservesImplicitBelongsToJoin(): void
+    {
+        $accountService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Account::class);
+        $contactService = $this->getContainer()
+            ->getByClass(ServiceContainer::class)
+            ->getByClass(Contact::class);
+
+        $skip = CreateParams::create()->withSkipDuplicateCheck();
+
+        $account = $accountService->create((object) [
+            'name' => 'ImplicitJoin Corp',
+        ], $skip)->getEntity();
+
+        $matchedByAccount = $contactService->create((object) [
+            'firstName' => 'Implicit',
+            'lastName' => 'Match',
+            'accountId' => $account->getId(),
+            'emailAddress' => 'implicit.match@dup.test',
+        ], $skip)->getEntity();
+
+        $finder = $this->getContainer()->getByClass(InjectableFactory::class)->create(Finder::class);
+        $candidate = $this->getEntityManager()->getNewEntity(Contact::ENTITY_TYPE);
+
+        $foreignOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('accountName'), 'ImplicitJoin Corp'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'no.match@dup.test'))
+            ->build();
+
+        $found = $finder->findByWhere($candidate, $foreignOr);
+
+        $this->assertNotNull($found);
+        $this->assertCount(1, $found);
+        $this->assertSame($matchedByAccount->getId(), $found[0]->getId());
+        $this->assertSame('ImplicitJoin Corp', $found[0]->get('accountName'));
     }
 }

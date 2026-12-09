@@ -30,23 +30,37 @@
 namespace tests\unit\Espo\Core\Duplicate;
 
 use Espo\Core\Duplicate\Finder;
+use Espo\Core\Duplicate\WhereBuilder;
 use Espo\Core\Duplicate\WhereBuilderFactory;
+use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Select\SelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Utils\Database\Orm\FieldConverters\Email as EmailFieldConverter;
+use Espo\Core\Utils\Database\Orm\FieldConverters\Phone as PhoneFieldConverter;
 use Espo\ORM\BaseEntity;
+use Espo\ORM\Defs\FieldDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
+use Espo\ORM\EntityFactory;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Metadata;
+use Espo\ORM\MetadataDataProvider;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Part\WhereClause;
 use Espo\ORM\Query\Part\WhereItem;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder as OrmSelectBuilder;
+use Espo\ORM\QueryComposer\MysqlQueryComposer;
+use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
+use PDO;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 class FinderTest extends TestCase
 {
@@ -63,6 +77,282 @@ class FinderTest extends TestCase
         }
 
         return $entity;
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $extraContactAttributes
+     * @return array<string, array<string, mixed>>
+     */
+    private function createOrmMetadataRaw(array $extraContactAttributes = []): array
+    {
+        $emailConverter = new EmailFieldConverter();
+        $phoneConverter = new PhoneFieldConverter();
+
+        $contactEmail = $emailConverter
+            ->convert(FieldDefs::fromRaw(['type' => 'email'], 'emailAddress'), 'Contact')
+            ->toAssoc();
+        $contactPhone = $phoneConverter
+            ->convert(FieldDefs::fromRaw(['type' => 'phone'], 'phoneNumber'), 'Contact')
+            ->toAssoc();
+        $accountEmail = $emailConverter
+            ->convert(FieldDefs::fromRaw(['type' => 'email'], 'emailAddress'), 'Account')
+            ->toAssoc();
+
+        return [
+            'Contact' => [
+                'attributes' => array_merge(
+                    [
+                        'id' => ['type' => Entity::ID],
+                        'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        'firstName' => ['type' => Entity::VARCHAR],
+                        'lastName' => ['type' => Entity::VARCHAR],
+                        'createdAt' => ['type' => Entity::DATETIME],
+                        'assignedUserId' => ['type' => Entity::FOREIGN_ID],
+                        'code' => ['type' => Entity::VARCHAR],
+                        'isActive' => ['type' => Entity::BOOL],
+                        'accountId' => ['type' => Entity::FOREIGN_ID],
+                        'accountName' => [
+                            'type' => Entity::FOREIGN,
+                            'relation' => 'account',
+                            'foreign' => 'name',
+                        ],
+                    ],
+                    $contactEmail['attributes'] ?? [],
+                    $contactPhone['attributes'] ?? [],
+                    $extraContactAttributes,
+                ),
+                'relations' => array_merge(
+                    [
+                        'teams' => [
+                            'type' => Entity::MANY_MANY,
+                            'entity' => 'Team',
+                            'relationName' => 'entityTeam',
+                            'midKeys' => ['entityId', 'teamId'],
+                            'conditions' => ['entityType' => 'Contact'],
+                        ],
+                        'account' => [
+                            'type' => Entity::BELONGS_TO,
+                            'entity' => 'Account',
+                            'key' => 'accountId',
+                            'foreignKey' => 'id',
+                        ],
+                    ],
+                    $contactEmail['relations'] ?? [],
+                    $contactPhone['relations'] ?? [],
+                ),
+                'indexes' => [
+                    'firstName' => ['columns' => ['firstName', 'deleted']],
+                    'name' => ['columns' => ['firstName', 'lastName']],
+                    'deletedCode' => ['columns' => ['deleted', 'code']],
+                    'fulltextName' => ['columns' => ['lastName'], 'flags' => ['fulltext']],
+                ],
+            ],
+            'Account' => [
+                'attributes' => array_merge(
+                    [
+                        'id' => ['type' => Entity::ID],
+                        'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                        'name' => ['type' => Entity::VARCHAR],
+                        'website' => ['type' => Entity::VARCHAR],
+                        'sicCode' => ['type' => Entity::VARCHAR],
+                        'billingAddressPostalCode' => ['type' => Entity::VARCHAR],
+                        'code' => ['type' => Entity::VARCHAR],
+                        'isActive' => ['type' => Entity::BOOL],
+                        'createdAt' => ['type' => Entity::DATETIME],
+                    ],
+                    $accountEmail['attributes'] ?? [],
+                ),
+                'relations' => array_merge(
+                    [],
+                    $accountEmail['relations'] ?? [],
+                ),
+                'indexes' => [
+                    'name' => ['columns' => ['name', 'deleted']],
+                    'fulltextWebsite' => ['columns' => ['website'], 'flags' => ['fulltext']],
+                ],
+            ],
+            'EmailAddress' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'lower' => ['type' => Entity::VARCHAR],
+                    'optOut' => ['type' => Entity::BOOL],
+                    'invalid' => ['type' => Entity::BOOL],
+                ],
+                'relations' => [],
+            ],
+            'EntityEmailAddress' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                    'entityId' => ['type' => Entity::FOREIGN_ID],
+                    'entityType' => ['type' => Entity::VARCHAR],
+                    'emailAddressId' => ['type' => Entity::FOREIGN_ID],
+                    'primary' => ['type' => Entity::BOOL],
+                ],
+                'relations' => [
+                    'emailAddress' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'EmailAddress',
+                        'key' => 'emailAddressId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+            'PhoneNumber' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                    'name' => ['type' => Entity::VARCHAR],
+                    'numeric' => ['type' => Entity::VARCHAR],
+                    'optOut' => ['type' => Entity::BOOL],
+                    'invalid' => ['type' => Entity::BOOL],
+                ],
+                'relations' => [],
+            ],
+            'EntityPhoneNumber' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                    'entityId' => ['type' => Entity::FOREIGN_ID],
+                    'entityType' => ['type' => Entity::VARCHAR],
+                    'phoneNumberId' => ['type' => Entity::FOREIGN_ID],
+                    'primary' => ['type' => Entity::BOOL],
+                ],
+                'relations' => [
+                    'phoneNumber' => [
+                        'type' => Entity::BELONGS_TO,
+                        'entity' => 'PhoneNumber',
+                        'key' => 'phoneNumberId',
+                        'foreignKey' => 'id',
+                    ],
+                ],
+            ],
+            'Team' => [
+                'attributes' => [
+                    'id' => ['type' => Entity::ID],
+                    'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                    'name' => ['type' => Entity::VARCHAR],
+                ],
+                'relations' => [],
+            ],
+        ];
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $extraContactAttributes
+     */
+    private function createOrmMetadata(array $extraContactAttributes = []): Metadata
+    {
+        $raw = $this->createOrmMetadataRaw($extraContactAttributes);
+        $provider = $this->createMock(MetadataDataProvider::class);
+        $provider->method('get')->willReturn($raw);
+
+        return new Metadata($provider);
+    }
+
+    /**
+     * @return array{MysqlQueryComposer, PostgresqlQueryComposer}
+     */
+    private function createQueryComposers(Metadata $metadata): array
+    {
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('quote')
+            ->willReturnCallback(static fn (string $v): string => "'" . str_replace("'", "''", $v) . "'");
+
+        $entityFactory = $this->createMock(EntityFactory::class);
+        $entityFactory->method('create')
+            ->willReturnCallback(static function (string $entityType) use ($metadata): Entity {
+                $defs = $metadata->get($entityType) ?? [];
+
+                return new BaseEntity($entityType, $defs);
+            });
+
+        return [
+            new MysqlQueryComposer($pdo, $entityFactory, $metadata),
+            new PostgresqlQueryComposer($pdo, $entityFactory, $metadata),
+        ];
+    }
+
+    /**
+     * Creates a mock RDBRepository whose clone() backs every call with a real OrmSelectBuilder
+     * so tests inspect exact compiled Select objects (and can feed them into real SQL composers).
+     *
+     * @param Select[] $capturedQueries
+     * @param array<int, EntityCollection<Entity>> $findResults
+     * @return RDBRepository<Entity>
+     */
+    private function createRecordingRepository(array &$capturedQueries, array $findResults): RDBRepository
+    {
+        $callIndex = 0;
+
+        $repository = $this->createMock(RDBRepository::class);
+        $repository->method('clone')
+            ->willReturnCallback(function (Select $query) use (&$capturedQueries, &$callIndex, $findResults) {
+                $idx = $callIndex++;
+                $realBuilder = OrmSelectBuilder::create()->clone($query);
+                $mockBuilder = $this->createMock(RDBSelectBuilder::class);
+
+                $mockBuilder->method('select')
+                    ->willReturnCallback(function ($select, ?string $alias = null) use ($realBuilder, $mockBuilder) {
+                        $realBuilder->select($select, $alias);
+                        return $mockBuilder;
+                    });
+                $mockBuilder->method('where')
+                    ->willReturnCallback(function ($clause = [], $value = null) use ($realBuilder, $mockBuilder) {
+                        $realBuilder->where($clause, $value);
+                        return $mockBuilder;
+                    });
+                $mockBuilder->method('distinct')
+                    ->willReturnCallback(function () use ($realBuilder, $mockBuilder) {
+                        $realBuilder->distinct();
+                        return $mockBuilder;
+                    });
+                $mockBuilder->method('limit')
+                    ->willReturnCallback(function (?int $offset = null, ?int $limit = null) use ($realBuilder, $mockBuilder) {
+                        $realBuilder->limit($offset, $limit);
+                        return $mockBuilder;
+                    });
+                $mockBuilder->method('order')
+                    ->willReturnCallback(function ($orderBy, $direction = null) use ($realBuilder, $mockBuilder) {
+                        $realBuilder->order($orderBy, $direction);
+                        return $mockBuilder;
+                    });
+                $mockBuilder->method('group')
+                    ->willReturnCallback(function ($groupBy) use ($realBuilder, $mockBuilder) {
+                        $realBuilder->group($groupBy);
+                        return $mockBuilder;
+                    });
+                $mockBuilder->method('having')
+                    ->willReturnCallback(function ($clause = [], $value = null) use ($realBuilder, $mockBuilder) {
+                        $realBuilder->having($clause, $value);
+                        return $mockBuilder;
+                    });
+                $mockBuilder->method('find')
+                    ->willReturnCallback(function () use ($realBuilder, &$capturedQueries, $findResults, $idx) {
+                        $capturedQueries[] = $realBuilder->build();
+
+                        return $findResults[$idx] ?? new EntityCollection([]);
+                    });
+
+                return $mockBuilder;
+            });
+
+        return $repository;
+    }
+
+    private function createSelectBuilderFactory(string $entityType, OrmSelectBuilder $baseOrmBuilder): SelectBuilderFactory
+    {
+        $appSelectBuilder = $this->createMock(SelectBuilder::class);
+        $appSelectBuilder->method('from')->with($entityType)->willReturnSelf();
+        $appSelectBuilder->method('withStrictAccessControl')->willReturnSelf();
+        $appSelectBuilder->method('buildQueryBuilder')->willReturn($baseOrmBuilder);
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory->method('create')->willReturn($appSelectBuilder);
+
+        return $selectBuilderFactory;
     }
 
     public function testCheckByWhereSplitsOrGroupAndShortCircuitsOnFirstMatch(): void
@@ -332,13 +622,7 @@ class FinderTest extends TestCase
             ->from('Contact')
             ->select(['*', ['customExpr', 'customAlias']]);
 
-        $appSelectBuilder = $this->createMock(SelectBuilder::class);
-        $appSelectBuilder->method('from')->with('Contact')->willReturnSelf();
-        $appSelectBuilder->method('withStrictAccessControl')->willReturnSelf();
-        $appSelectBuilder->method('buildQueryBuilder')->willReturn($baseOrmBuilder);
-
-        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
-        $selectBuilderFactory->method('create')->willReturn($appSelectBuilder);
+        $selectBuilderFactory = $this->createSelectBuilderFactory('Contact', $baseOrmBuilder);
 
         $branchWheres = [];
         $branchLimits = [];
@@ -473,53 +757,1646 @@ class FinderTest extends TestCase
         $this->assertSame([Attribute::ID => ['id-1', 'id-2', 'id-3', 'id-4', 'id-5']], $finalWhere);
     }
 
-    public function testFindByWhereReturnsNullWhenFinalFetchIsEmptyAfterConcurrentDelete(): void
+    public function testFindByWherePrependsWildcardWhenAdditionalApplierAppendsSelectWithoutStar(): void
     {
-        $baseOrmBuilder = OrmSelectBuilder::create()->from('Contact');
+        $metadata = $this->createOrmMetadata();
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers($metadata);
 
-        $appSelectBuilder = $this->createMock(SelectBuilder::class);
-        $appSelectBuilder->method('from')->with('Contact')->willReturnSelf();
-        $appSelectBuilder->method('withStrictAccessControl')->willReturnSelf();
-        $appSelectBuilder->method('buildQueryBuilder')->willReturn($baseOrmBuilder);
+        // Case (a): AdditionalApplier calls select('VALUE:ok', 'customAlias') on an empty base select (NO '*').
+        // Test BOTH multi-branch final fetch and single-branch direct fetch!
+        $capturedMulti = [];
+        $repoMulti = $this->createRecordingRepository($capturedMulti, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+            1 => new EntityCollection([]),
+            2 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+        ]);
 
-        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
-        $selectBuilderFactory->method('create')->willReturn($appSelectBuilder);
+        $entityManagerMulti = $this->createMock(EntityManager::class);
+        $entityManagerMulti->method('getDefs')->willReturn($metadata->getDefs());
+        $entityManagerMulti->method('getRDBRepository')->with('Contact')->willReturn($repoMulti);
 
-        $callIndex = 0;
+        $baseOrmBuilderMulti = OrmSelectBuilder::create()
+            ->from('Contact')
+            ->select('VALUE:ok', 'customAlias');
 
-        $repository = $this->createMock(RDBRepository::class);
-        $repository->method('clone')
-            ->willReturnCallback(function () use (&$callIndex) {
-                $idx = $callIndex++;
-                $builder = $this->createMock(RDBSelectBuilder::class);
-                $builder->method('select')->willReturnSelf();
-                $builder->method('where')->willReturnSelf();
-                $builder->method('distinct')->willReturnSelf();
-                $builder->method('limit')->willReturnSelf();
-
-                if ($idx === 0) {
-                    $builder->method('find')->willReturn(new EntityCollection([
-                        $this->createStubEntity('Contact', 'deleted-in-race'),
-                    ]));
-                } else {
-                    // Final fetch finds 0 rows (record concurrently deleted or lost ACL visibility).
-                    $builder->method('find')->willReturn(new EntityCollection([]));
-                }
-
-                return $builder;
-            });
-
-        $entityManager = $this->createMock(EntityManager::class);
-        $entityManager->method('getRDBRepository')->with('Contact')->willReturn($repository);
-
-        $finder = new Finder(
-            $entityManager,
-            $selectBuilderFactory,
+        $finderMulti = new Finder(
+            $entityManagerMulti,
+            $this->createSelectBuilderFactory('Contact', $baseOrmBuilderMulti),
             $this->createMock(WhereBuilderFactory::class),
         );
 
-        $where = Cond::equal(Cond::column('emailAddress'), 'race@example.com');
+        $multiWhere = OrGroup::createBuilder()
+            ->add(Cond::and(
+                Cond::equal(Cond::column('firstName'), 'Jane'),
+                Cond::equal(Cond::column('lastName'), 'Doe'),
+            ))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        $resMulti = $finderMulti->findByWhere($this->createStubEntity('Contact'), $multiWhere);
+        $this->assertNotNull($resMulti);
+        $this->assertCount(3, $capturedMulti);
+
+        $finalQuery = $capturedMulti[2];
+        $this->assertSame(['*', ['VALUE:ok', 'customAlias']], $finalQuery->getRaw()['select']);
+
+        $mysqlSql = $mysqlComposer->composeSelect($finalQuery);
+        $pgSql = $pgComposer->composeSelect($finalQuery);
+
+        $this->assertStringContainsString('contact.id AS `id`', $mysqlSql);
+        $this->assertStringContainsString('contact.first_name AS `firstName`', $mysqlSql);
+        $this->assertStringContainsString('AS `customAlias`', $mysqlSql);
+
+        $this->assertStringContainsString('"contact"."id" AS "id"', $pgSql);
+        $this->assertStringContainsString('"contact"."first_name" AS "firstName"', $pgSql);
+        $this->assertStringContainsString('AS "customAlias"', $pgSql);
+
+        // Single-branch direct fetch with AdditionalApplier select('VALUE:ok', 'customAlias').
+        $capturedSingle = [];
+        $repoSingle = $this->createRecordingRepository($capturedSingle, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+        ]);
+
+        $entityManagerSingle = $this->createMock(EntityManager::class);
+        $entityManagerSingle->method('getDefs')->willReturn($metadata->getDefs());
+        $entityManagerSingle->method('getRDBRepository')->with('Contact')->willReturn($repoSingle);
+
+        $baseOrmBuilderSingle = OrmSelectBuilder::create()
+            ->from('Contact')
+            ->select('VALUE:ok', 'customAlias');
+
+        $finderSingle = new Finder(
+            $entityManagerSingle,
+            $this->createSelectBuilderFactory('Contact', $baseOrmBuilderSingle),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $resSingle = $finderSingle->findByWhere(
+            $this->createStubEntity('Contact'),
+            Cond::equal(Cond::column('firstName'), 'Jane'),
+        );
+        $this->assertNotNull($resSingle);
+        $this->assertCount(1, $capturedSingle);
+        $this->assertSame(['*', ['VALUE:ok', 'customAlias']], $capturedSingle[0]->getRaw()['select']);
+
+        $mysqlSingleSql = $mysqlComposer->composeSelect($capturedSingle[0]);
+        $pgSingleSql = $pgComposer->composeSelect($capturedSingle[0]);
+        $this->assertStringContainsString('contact.id AS `id`', $mysqlSingleSql);
+        $this->assertStringContainsString('AS `customAlias`', $mysqlSingleSql);
+        $this->assertStringContainsString('"contact"."id" AS "id"', $pgSingleSql);
+        $this->assertStringContainsString('AS "customAlias"', $pgSingleSql);
+    }
+
+    public function testFindByWhereNormalizesNonLeadingWildcardSelectToLeadingStarWithoutDuplication(): void
+    {
+        $metadata = $this->createOrmMetadata();
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers($metadata);
+
+        $capturedQueries = [];
+        $repo = $this->createRecordingRepository($capturedQueries, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+        ]);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getDefs')->willReturn($metadata->getDefs());
+        $entityManager->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        // Case (b): non-leading wildcard select([['VALUE:ok', 'customAlias'], '*']).
+        $baseOrmBuilder = OrmSelectBuilder::create()
+            ->from('Contact')
+            ->select([['VALUE:ok', 'customAlias'], '*']);
+
+        $finder = new Finder(
+            $entityManager,
+            $this->createSelectBuilderFactory('Contact', $baseOrmBuilder),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $result = $finder->findByWhere(
+            $this->createStubEntity('Contact'),
+            Cond::equal(Cond::column('firstName'), 'Jane'),
+        );
+
+        $this->assertNotNull($result);
+        $this->assertCount(1, $capturedQueries);
+        $this->assertSame(['*', ['VALUE:ok', 'customAlias']], $capturedQueries[0]->getRaw()['select']);
+
+        $mysqlSql = $mysqlComposer->composeSelect($capturedQueries[0]);
+        $pgSql = $pgComposer->composeSelect($capturedQueries[0]);
+        $this->assertStringContainsString('contact.id AS `id`', $mysqlSql);
+        $this->assertStringContainsString('AS `customAlias`', $mysqlSql);
+        $this->assertStringContainsString('"contact"."id" AS "id"', $pgSql);
+        $this->assertStringContainsString('AS "customAlias"', $pgSql);
+    }
+
+    public function testFindByWhereSkipsSplittingWhenBaseQueryHasOrderGroupOrHaving(): void
+    {
+        $metadata = $this->createOrmMetadata();
+
+        $orWhere = OrGroup::createBuilder()
+            ->add(Cond::and(
+                Cond::equal(Cond::column('firstName'), 'Jane'),
+                Cond::equal(Cond::column('lastName'), 'Doe'),
+            ))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        // 1. ORDER BY from AdditionalApplier.
+        $capturedOrder = [];
+        $repoOrder = $this->createRecordingRepository($capturedOrder, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+        ]);
+        $emOrder = $this->createMock(EntityManager::class);
+        $emOrder->method('getDefs')->willReturn($metadata->getDefs());
+        $emOrder->method('getRDBRepository')->with('Contact')->willReturn($repoOrder);
+
+        $finderOrder = new Finder(
+            $emOrder,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->from('Contact')->order('createdAt', 'DESC'),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $resOrder = $finderOrder->findByWhere($this->createStubEntity('Contact', 'self-1'), $orWhere);
+        $this->assertNotNull($resOrder);
+        $this->assertCount(1, $capturedOrder);
+        $this->assertSame(5, $capturedOrder[0]->getLimit());
+        $this->assertCount(1, $capturedOrder[0]->getOrder());
+        $this->assertSame('createdAt', $capturedOrder[0]->getOrder()[0]->getExpression()->getValue());
+        $this->assertSame('DESC', $capturedOrder[0]->getOrder()[0]->getDirection());
+        $this->assertSame(
+            ['AND' => [$orWhere->getRaw(), ['id!=' => 'self-1']]],
+            $capturedOrder[0]->getWhere()?->getRaw(),
+        );
+
+        // 2. GROUP BY from AdditionalApplier.
+        $capturedGroup = [];
+        $repoGroup = $this->createRecordingRepository($capturedGroup, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+        ]);
+        $emGroup = $this->createMock(EntityManager::class);
+        $emGroup->method('getDefs')->willReturn($metadata->getDefs());
+        $emGroup->method('getRDBRepository')->with('Contact')->willReturn($repoGroup);
+
+        $finderGroup = new Finder(
+            $emGroup,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->from('Contact')->group('id'),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNotNull($finderGroup->findByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(1, $capturedGroup);
+        $this->assertCount(1, $capturedGroup[0]->getGroup());
+
+        // 3. HAVING from AdditionalApplier.
+        $capturedHaving = [];
+        $repoHaving = $this->createRecordingRepository($capturedHaving, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+        ]);
+        $emHaving = $this->createMock(EntityManager::class);
+        $emHaving->method('getDefs')->willReturn($metadata->getDefs());
+        $emHaving->method('getRDBRepository')->with('Contact')->willReturn($repoHaving);
+
+        $finderHaving = new Finder(
+            $emHaving,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->from('Contact')->having(['id!=' => 'ignored']),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNotNull($finderHaving->findByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(1, $capturedHaving);
+        $this->assertNotNull($capturedHaving[0]->getHaving());
+    }
+
+    public function testFindByWhereAppliesDistinctOnlyWhenBranchOrBaseQueryMayMultiplyRows(): void
+    {
+        $metadata = $this->createOrmMetadata();
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers($metadata);
+
+        // Scenario 1: single-table branch (firstName+lastName) + single emailAddress= + coalesced multi-phoneNumberNumeric.
+        $captured = [];
+        $repo = $this->createRecordingRepository($captured, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'id-1')]),
+            1 => new EntityCollection([]),
+            2 => new EntityCollection([]),
+            3 => new EntityCollection([$this->createStubEntity('Contact', 'id-1')]),
+        ]);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($metadata->getDefs());
+        $em->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $finder = new Finder(
+            $em,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $where = OrGroup::createBuilder()
+            ->add(Cond::and(
+                Cond::equal(Cond::column('firstName'), 'Jane'),
+                Cond::equal(Cond::column('lastName'), 'Doe'),
+            ))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->add(Cond::equal(Cond::column('phoneNumberNumeric'), '15550001111'))
+            ->build();
+
+        $res = $finder->findByWhere($this->createStubEntity('Contact'), $where);
+        $this->assertNotNull($res);
+        $this->assertCount(4, $captured);
+
+        // Branch 0: firstName + lastName (plain base-table columns) -> NO DISTINCT!
+        $this->assertFalse($captured[0]->isDistinct());
+        $mysqlBranch0 = $mysqlComposer->composeSelect($captured[0]);
+        $pgBranch0 = $pgComposer->composeSelect($captured[0]);
+        $this->assertStringNotContainsString('SELECT DISTINCT', $mysqlBranch0);
+        $this->assertStringNotContainsString('SELECT DISTINCT', $pgBranch0);
+
+        // Branch 1: single emailAddress= (uses leftJoins) -> DISTINCT required!
+        $this->assertTrue($captured[1]->isDistinct());
+
+        // Branch 2: single phoneNumberNumeric= (uses id=s subquery, NO outer join) -> NO DISTINCT!
+        $this->assertFalse($captured[2]->isDistinct());
+        $this->assertStringNotContainsString('SELECT DISTINCT', $mysqlComposer->composeSelect($captured[2]));
+        $this->assertStringNotContainsString('SELECT DISTINCT', $pgComposer->composeSelect($captured[2]));
+
+        // Scenario 2: coalesced multi-email (uses emailAddress IN -> id=s subquery, NO outer join) -> NO DISTINCT!
+        $capturedCoalesced = [];
+        $repoCoalesced = $this->createRecordingRepository($capturedCoalesced, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([$this->createStubEntity('Contact', 'id-2')]),
+            2 => new EntityCollection([$this->createStubEntity('Contact', 'id-2')]),
+        ]);
+
+        $emCoalesced = $this->createMock(EntityManager::class);
+        $emCoalesced->method('getDefs')->willReturn($metadata->getDefs());
+        $emCoalesced->method('getRDBRepository')->with('Contact')->willReturn($repoCoalesced);
+
+        $finderCoalesced = new Finder(
+            $emCoalesced,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $multiEmailWhere = OrGroup::createBuilder()
+            ->add(Cond::and(
+                Cond::equal(Cond::column('firstName'), 'Jane'),
+                Cond::equal(Cond::column('lastName'), 'Doe'),
+            ))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'Jane@Example.com'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane2@example.com'))
+            ->build();
+
+        $this->assertNotNull($finderCoalesced->findByWhere($this->createStubEntity('Contact'), $multiEmailWhere));
+        $this->assertCount(3, $capturedCoalesced);
+        $this->assertFalse($capturedCoalesced[0]->isDistinct());
+        $this->assertFalse($capturedCoalesced[1]->isDistinct());
+        $this->assertStringNotContainsString('SELECT DISTINCT', $mysqlComposer->composeSelect($capturedCoalesced[1]));
+        $this->assertStringNotContainsString('SELECT DISTINCT', $pgComposer->composeSelect($capturedCoalesced[1]));
+
+        // Scenario 3: baseQuery with a leftJoin -> DISTINCT required even on single-table branch!
+        $capturedJoin = [];
+        $repoJoin = $this->createRecordingRepository($capturedJoin, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+        ]);
+
+        $emJoin = $this->createMock(EntityManager::class);
+        $emJoin->method('getDefs')->willReturn($metadata->getDefs());
+        $emJoin->method('getRDBRepository')->with('Contact')->willReturn($repoJoin);
+
+        $finderJoin = new Finder(
+            $emJoin,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->from('Contact')->leftJoin('teams'),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $twoPlainBranches = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('firstName'), 'Jane'))
+            ->add(Cond::equal(Cond::column('code'), 'C-1'))
+            ->build();
+
+        $this->assertNull($finderJoin->findByWhere($this->createStubEntity('Contact'), $twoPlainBranches));
+        $this->assertCount(2, $capturedJoin);
+        $this->assertTrue($capturedJoin[0]->isDistinct());
+        $this->assertTrue($capturedJoin[1]->isDistinct());
+
+        // Scenario 4: baseQuery with a custom-where condition that adds a leftJoin -> DISTINCT required!
+        $capturedBaseWhere = [];
+        $repoBaseWhere = $this->createRecordingRepository($capturedBaseWhere, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+        ]);
+
+        $emBaseWhere = $this->createMock(EntityManager::class);
+        $emBaseWhere->method('getDefs')->willReturn($metadata->getDefs());
+        $emBaseWhere->method('getRDBRepository')->with('Contact')->willReturn($repoBaseWhere);
+
+        $finderBaseWhere = new Finder(
+            $emBaseWhere,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->from('Contact')->where(['emailAddress=' => 'scope@example.com']),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNull($finderBaseWhere->findByWhere($this->createStubEntity('Contact'), $twoPlainBranches));
+        $this->assertCount(2, $capturedBaseWhere);
+        $this->assertTrue($capturedBaseWhere[0]->isDistinct());
+        $this->assertTrue($capturedBaseWhere[1]->isDistinct());
+    }
+
+    public function testUnindexedSameTableFieldsCollapseIntoSingleQueryAndIndexedRunFirst(): void
+    {
+        $metadata = $this->createOrmMetadata();
+
+        // 1. 3 unindexed varchar fields on Account (including website which only has a fulltext index)
+        // must collapse into 1 single query in both checkByWhere() and findByWhere()!
+        $capturedCheck = [];
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('select')->willReturnSelf();
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $repoCheck = $this->createMock(RDBRepository::class);
+        $repoCheck->expects($this->once())
+            ->method('where')
+            ->willReturnCallback(function (WhereItem $w) use (&$capturedCheck, $selectBuilder) {
+                $capturedCheck[] = $w->getRaw();
+                return $selectBuilder;
+            });
+
+        $emCheck = $this->createMock(EntityManager::class);
+        $emCheck->method('getDefs')->willReturn($metadata->getDefs());
+        $emCheck->method('getRDBRepository')->with('Account')->willReturn($repoCheck);
+
+        $finderCheck = new Finder(
+            $emCheck,
+            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $unindexedOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('website'), 'https://acme.example'))
+            ->add(Cond::equal(Cond::column('sicCode'), '1234'))
+            ->add(Cond::equal(Cond::column('billingAddressPostalCode'), '10001'))
+            ->build();
+
+        $this->assertFalse($finderCheck->checkByWhere($this->createStubEntity('Account'), $unindexedOr));
+        $this->assertCount(1, $capturedCheck);
+        $this->assertSame(
+            [
+                'AND' => [
+                    'OR' => [
+                        ['website=' => 'https://acme.example'],
+                        ['sicCode=' => '1234'],
+                        ['billingAddressPostalCode=' => '10001'],
+                    ],
+                ],
+            ],
+            $capturedCheck[0],
+        );
+
+        // Same 3 unindexed fields in findByWhere() -> 1 single direct query!
+        $capturedFind = [];
+        $repoFind = $this->createRecordingRepository($capturedFind, [
+            0 => new EntityCollection([]),
+        ]);
+        $emFind = $this->createMock(EntityManager::class);
+        $emFind->method('getDefs')->willReturn($metadata->getDefs());
+        $emFind->method('getRDBRepository')->with('Account')->willReturn($repoFind);
+
+        $finderFind = new Finder(
+            $emFind,
+            $this->createSelectBuilderFactory('Account', OrmSelectBuilder::create()->from('Account')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNull($finderFind->findByWhere($this->createStubEntity('Account'), $unindexedOr));
+        $this->assertCount(1, $capturedFind);
+
+        // 2. Mix of indexed (name, emailAddress) + 2 unindexed (website, sicCode), even when unindexed appears first:
+        // must split into 3 branches: name FIRST, emailAddress SECOND, (website OR sicCode) LAST!
+        $capturedMix = [];
+        $repoMix = $this->createMock(RDBRepository::class);
+        $repoMix->expects($this->exactly(3))
+            ->method('where')
+            ->willReturnCallback(function (WhereItem $w) use (&$capturedMix, $selectBuilder) {
+                $capturedMix[] = $w->getRaw();
+                return $selectBuilder;
+            });
+
+        $emMix = $this->createMock(EntityManager::class);
+        $emMix->method('getDefs')->willReturn($metadata->getDefs());
+        $emMix->method('getRDBRepository')->with('Account')->willReturn($repoMix);
+
+        $finderMix = new Finder(
+            $emMix,
+            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $mixedOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('website'), 'https://acme.example'))
+            ->add(Cond::equal(Cond::column('name'), 'Acme'))
+            ->add(Cond::equal(Cond::column('sicCode'), '1234'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'info@acme.example'))
+            ->build();
+
+        $this->assertFalse($finderMix->checkByWhere($this->createStubEntity('Account'), $mixedOr));
+        $this->assertSame(
+            [
+                ['AND' => ['name=' => 'Acme']],
+                ['AND' => ['emailAddress=' => 'info@acme.example']],
+                [
+                    'AND' => [
+                        'OR' => [
+                            ['website=' => 'https://acme.example'],
+                            ['sicCode=' => '1234'],
+                        ],
+                    ],
+                ],
+            ],
+            $capturedMix,
+        );
+    }
+
+    public function testCoalescesMultiEmailMultiPhoneNonAsciiPreservedAndStrictDedup(): void
+    {
+        $metadata = $this->createOrmMetadata();
+
+        $capturedWhere = [];
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('select')->willReturnSelf();
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('where')
+            ->willReturnCallback(function (WhereItem $w) use (&$capturedWhere, $selectBuilder) {
+                $capturedWhere[] = $w->getRaw();
+                return $selectBuilder;
+            });
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($metadata->getDefs());
+        $em->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $finder = new Finder(
+            $em,
+            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        // 5 ASCII emails (incl. mixed-case duplicates) + 3 phones -> 2 queries instead of 8!
+        $multiEmailPhone = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('emailAddress'), 'Alice@Example.com'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'bob@example.com'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'ALICE@example.com'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'carol@example.com'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'Bob@Example.COM'))
+            ->add(Cond::equal(Cond::column('phoneNumber'), '+15551110001'))
+            ->add(Cond::equal(Cond::column('phoneNumber'), '+15551110002'))
+            ->add(Cond::equal(Cond::column('phoneNumber'), '+15551110003'))
+            ->build();
+
+        $this->assertFalse($finder->checkByWhere($this->createStubEntity('Contact'), $multiEmailPhone));
+        $this->assertSame(
+            [
+                ['AND' => ['emailAddress=' => ['alice@example.com', 'bob@example.com', 'carol@example.com']]],
+                ['AND' => ['phoneNumber=' => ['+15551110001', '+15551110002', '+15551110003']]],
+            ],
+            $capturedWhere,
+        );
+
+        // Non-ASCII email must NOT be lowercased or coalesced into IN!
+        $capturedWhere = [];
+        $withNonAscii = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('emailAddress'), 'Alice@Example.com'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'Üser@example.com'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'bob@example.com'))
+            ->build();
+
+        $this->assertFalse($finder->checkByWhere($this->createStubEntity('Contact'), $withNonAscii));
+        $this->assertSame(
+            [
+                ['AND' => ['emailAddress=' => ['alice@example.com', 'bob@example.com']]],
+                ['AND' => ['emailAddress=' => 'Üser@example.com']],
+            ],
+            $capturedWhere,
+        );
+
+        // phoneNumberNumeric coalesces into IN!
+        $capturedWhere = [];
+        $multiNumericPhone = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('phoneNumberNumeric'), '15551110001'))
+            ->add(Cond::equal(Cond::column('phoneNumberNumeric'), '15551110002'))
+            ->add(Cond::equal(Cond::column('phoneNumberNumeric'), '15551110001'))
+            ->build();
+
+        $this->assertFalse($finder->checkByWhere($this->createStubEntity('Contact'), $multiNumericPhone));
+        $this->assertSame(
+            [
+                ['AND' => ['phoneNumberNumeric=' => ['15551110001', '15551110002']]],
+            ],
+            $capturedWhere,
+        );
+
+        // Strict deduplication preserves '01' vs '1' (no loose array_unique collision),
+        // and non-coalesceable values (null, bool, array) stay uncoalesced.
+        $capturedWhere = [];
+        $strictDedup = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('code'), '01'))
+            ->add(Cond::equal(Cond::column('code'), '1'))
+            ->add(Cond::equal(Cond::column('code'), '01'))
+            ->build();
+
+        $this->assertFalse($finder->checkByWhere($this->createStubEntity('Contact'), $strictDedup));
+        $this->assertSame(
+            [
+                ['AND' => ['code=' => ['01', '1']]],
+            ],
+            $capturedWhere,
+        );
+
+        $capturedWhere = [];
+        $nonCoalesceable = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('firstName'), null))
+            ->add(Cond::equal(Cond::column('isActive'), true))
+            ->add(Cond::in(Cond::column('firstName'), ['Alice', 'Bob']))
+            ->build();
+
+        $this->assertFalse($finder->checkByWhere($this->createStubEntity('Contact'), $nonCoalesceable));
+        // firstName=['Alice','Bob'] is indexed (runs first), while firstName=null and isActive=true are unindexed
+        // and NOT coalesced into any array.
+        $this->assertSame(
+            [
+                ['AND' => ['firstName=' => ['Alice', 'Bob']]],
+                [
+                    'AND' => [
+                        'OR' => [
+                            ['firstName=' => null],
+                            ['isActive=' => true],
+                        ],
+                    ],
+                ],
+            ],
+            $capturedWhere,
+        );
+    }
+
+    public function testExceedingMaxSplitBranchesFallsBackToSingleUnsplitQuery(): void
+    {
+        $metadata = $this->createOrmMetadata();
+
+        // Build 17 distinct indexed/join branches (non-ASCII emails won't coalesce, so 17 separate branches > 16).
+        $orBuilder = OrGroup::createBuilder();
+        for ($i = 1; $i <= 17; $i++) {
+            $orBuilder->add(Cond::equal(Cond::column('emailAddress'), "üser{$i}@example.com"));
+        }
+        $wideOr = $orBuilder->build();
+
+        $capturedCheck = [];
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('select')->willReturnSelf();
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $repoCheck = $this->createMock(RDBRepository::class);
+        $repoCheck->expects($this->once())
+            ->method('where')
+            ->willReturnCallback(function (WhereItem $w) use (&$capturedCheck, $selectBuilder) {
+                $capturedCheck[] = $w->getRaw();
+                return $selectBuilder;
+            });
+
+        $emCheck = $this->createMock(EntityManager::class);
+        $emCheck->method('getDefs')->willReturn($metadata->getDefs());
+        $emCheck->method('getRDBRepository')->with('Contact')->willReturn($repoCheck);
+
+        $finderCheck = new Finder(
+            $emCheck,
+            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertFalse($finderCheck->checkByWhere($this->createStubEntity('Contact'), $wideOr));
+        $this->assertCount(1, $capturedCheck);
+        $this->assertSame($wideOr->getRaw(), $capturedCheck[0]);
+
+        // Also verify findByWhere() falls back to 1 direct query!
+        $capturedFind = [];
+        $repoFind = $this->createRecordingRepository($capturedFind, [
+            0 => new EntityCollection([]),
+        ]);
+        $emFind = $this->createMock(EntityManager::class);
+        $emFind->method('getDefs')->willReturn($metadata->getDefs());
+        $emFind->method('getRDBRepository')->with('Contact')->willReturn($repoFind);
+
+        $finderFind = new Finder(
+            $emFind,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNull($finderFind->findByWhere($this->createStubEntity('Contact'), $wideOr));
+        $this->assertCount(1, $capturedFind);
+        $this->assertSame($wideOr->getRaw(), $capturedFind[0]->getWhere()?->getRaw());
+    }
+
+    public function testNestedZeroKeyUnwrappingEmptyLogicalGroupsAndNotExistsBranches(): void
+    {
+        $metadata = $this->createOrmMetadata();
+
+        $capturedWhere = [];
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('select')->willReturnSelf();
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('where')
+            ->willReturnCallback(function (WhereItem $w) use (&$capturedWhere, $selectBuilder) {
+                $capturedWhere[] = $w->getRaw();
+                return $selectBuilder;
+            });
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($metadata->getDefs());
+        $em->method('getRDBRepository')->with('Account')->willReturn($repo);
+
+        $finder = new Finder(
+            $em,
+            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        // Nested [0 => [0 => ['name' => 'Acme']]] unwraps cleanly.
+        $nestedValid = OrGroup::fromRaw([
+            [0 => [0 => ['name' => 'Acme']]],
+            ['emailAddress=' => 'info@acme.example'],
+        ]);
+
+        $this->assertFalse($finder->checkByWhere($this->createStubEntity('Account'), $nestedValid));
+        $this->assertSame(
+            [
+                ['AND' => ['name' => 'Acme']],
+                ['AND' => ['emailAddress=' => 'info@acme.example']],
+            ],
+            $capturedWhere,
+        );
+
+        // Nested [0 => [0 => 'raw expr']] falls back cleanly.
+        $capturedWhere = [];
+        $nestedRaw = OrGroup::fromRaw([
+            [0 => [0 => "LOWER:(name) = 'acme'"]],
+            ['emailAddress=' => 'info@acme.example'],
+        ]);
+
+        $this->assertFalse($finder->checkByWhere($this->createStubEntity('Account'), $nestedRaw));
+        $this->assertCount(1, $capturedWhere);
+        $this->assertSame($nestedRaw->getRaw(), $capturedWhere[0]);
+
+        // Top-level string-keyed empty 'AND' / 'OR' / 'NOT' inside OrGroup fall back cleanly.
+        foreach (['AND', 'OR', 'NOT'] as $logicalOp) {
+            $capturedWhere = [];
+            $emptyTop = OrGroup::fromRaw([
+                $logicalOp => [],
+                'emailAddress=' => 'info@acme.example',
+            ]);
+
+            $this->assertFalse($finder->checkByWhere($this->createStubEntity('Account'), $emptyTop));
+            $this->assertCount(1, $capturedWhere);
+            $this->assertSame($emptyTop->getRaw(), $capturedWhere[0]);
+        }
+
+        // Cond::not(...) and Cond::exists(...) inside OrGroup split cleanly and neither triggers DISTINCT.
+        $subQuery = OrmSelectBuilder::create()
+            ->from('EmailAddress')
+            ->select('id')
+            ->where(['lower=' => 'info@acme.example'])
+            ->build();
+
+        $notAndExists = OrGroup::createBuilder()
+            ->add(Cond::not(Cond::equal(Cond::column('name'), 'Excluded')))
+            ->add(Cond::exists($subQuery))
+            ->build();
+
+        $capturedFind = [];
+        $repoFind = $this->createRecordingRepository($capturedFind, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+        ]);
+        $emFind = $this->createMock(EntityManager::class);
+        $emFind->method('getDefs')->willReturn($metadata->getDefs());
+        $emFind->method('getRDBRepository')->with('Account')->willReturn($repoFind);
+
+        $finderFind = new Finder(
+            $emFind,
+            $this->createSelectBuilderFactory('Account', OrmSelectBuilder::create()->from('Account')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNull($finderFind->findByWhere($this->createStubEntity('Account'), $notAndExists));
+        $this->assertCount(2, $capturedFind);
+        // EXISTS branch is classified as indexable/join -> runs first; NOT branch runs second. Neither needs DISTINCT.
+        $this->assertFalse($capturedFind[0]->isDistinct());
+        $this->assertFalse($capturedFind[1]->isDistinct());
+        $this->assertArrayHasKey('EXISTS', $capturedFind[0]->getWhere()?->getRaw()['AND'] ?? []);
+        $this->assertArrayHasKey('NOT', $capturedFind[1]->getWhere()?->getRaw()['AND'] ?? []);
+    }
+
+    public function testFindByWhereWrapsForbiddenAndBadRequestIntoRuntimeException(): void
+    {
+        foreach ([new Forbidden('Access denied'), new BadRequest('Bad query')] as $exception) {
+            $appSelectBuilder = $this->createMock(SelectBuilder::class);
+            $appSelectBuilder->method('from')->willReturnSelf();
+            $appSelectBuilder->method('withStrictAccessControl')->willReturnSelf();
+            $appSelectBuilder->method('buildQueryBuilder')->willThrowException($exception);
+
+            $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+            $selectBuilderFactory->method('create')->willReturn($appSelectBuilder);
+
+            $finder = new Finder(
+                $this->createMock(EntityManager::class),
+                $selectBuilderFactory,
+                $this->createMock(WhereBuilderFactory::class),
+            );
+
+            try {
+                $finder->findByWhere(
+                    $this->createStubEntity('Contact'),
+                    Cond::equal(Cond::column('firstName'), 'Jane'),
+                );
+                $this->fail('Expected RuntimeException to be thrown.');
+            } catch (RuntimeException $caught) {
+                $this->assertSame($exception->getMessage(), $caught->getMessage());
+                $this->assertSame($exception, $caught->getPrevious());
+            }
+        }
+    }
+
+    public function testCheckAndFindCacheWhereBuilderAndHandleMissingOrNullWhere(): void
+    {
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('select')->willReturnSelf();
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $repo = $this->createMock(RDBRepository::class);
+        $repo->method('where')->willReturn($selectBuilder);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $whereBuilder = $this->createMock(WhereBuilder::class);
+        $whereBuilder->expects($this->exactly(2))
+            ->method('build')
+            ->willReturnOnConsecutiveCalls(
+                Cond::equal(Cond::column('firstName'), 'Jane'),
+                null,
+            );
+
+        $whereBuilderFactory = $this->createMock(WhereBuilderFactory::class);
+        $whereBuilderFactory->expects($this->exactly(2))
+            ->method('has')
+            ->willReturnMap([
+                ['Contact', true],
+                ['NoBuilderEntity', false],
+            ]);
+        // Must only instantiate WhereBuilder ONCE for 'Contact' despite two calls!
+        $whereBuilderFactory->expects($this->once())
+            ->method('create')
+            ->with('Contact')
+            ->willReturn($whereBuilder);
+
+        $finder = new Finder(
+            $em,
+            $this->createMock(SelectBuilderFactory::class),
+            $whereBuilderFactory,
+        );
+
+        // First call builds WhereItem and checks via repository.
+        $this->assertFalse($finder->check($this->createStubEntity('Contact')));
+        // Second call uses cached WhereBuilder; builder returns null -> find() returns null immediately.
+        $this->assertNull($finder->find($this->createStubEntity('Contact')));
+
+        // Missing WhereBuilder cached as null -> check() returns false, find() returns null without re-querying factory.
+        $this->assertFalse($finder->check($this->createStubEntity('NoBuilderEntity')));
+        $this->assertNull($finder->find($this->createStubEntity('NoBuilderEntity')));
+    }
+
+    public function testFindByWhereReturnsNullWhenFinalFetchIsEmptyAfterConcurrentDelete(): void
+    {
+        $captured = [];
+        $repo = $this->createRecordingRepository($captured, [
+            // Branch 1 finds 1 candidate ID.
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'deleted-in-race')]),
+            // Branch 2 finds nothing.
+            1 => new EntityCollection([]),
+            // Final fetch finds 0 rows (record concurrently deleted or lost ACL visibility).
+            2 => new EntityCollection([]),
+        ]);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $finder = new Finder(
+            $entityManager,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $where = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('firstName'), 'Race'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'race@example.com'))
+            ->build();
 
         $this->assertNull($finder->findByWhere($this->createStubEntity('Contact'), $where));
+        $this->assertCount(3, $captured);
+        $this->assertSame([Attribute::ID => ['deleted-in-race']], $captured[2]->getWhere()?->getRaw());
+    }
+
+    public function testFindByWhereSingleBranchDirectFetchReturnsNullWhenEmpty(): void
+    {
+        $captured = [];
+        $repo = $this->createRecordingRepository($captured, [
+            0 => new EntityCollection([]),
+        ]);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $finder = new Finder(
+            $entityManager,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $where = Cond::equal(Cond::column('emailAddress'), 'nobody@example.com');
+
+        $this->assertNull($finder->findByWhere($this->createStubEntity('Contact'), $where));
+        $this->assertCount(1, $captured);
+        $this->assertSame([], $captured[0]->getSelect());
+    }
+
+    public function testFindByWhereSkipsSplittingWhenImplicitJoinRequiredByForeignAttributeOrDotNotation(): void
+    {
+        $metadata = $this->createOrmMetadata();
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers($metadata);
+
+        // 1. FOREIGN attribute (accountName) inside OrGroup -> must NOT split; composes LEFT JOIN account on both engines.
+        $capturedForeign = [];
+        $repoForeign = $this->createRecordingRepository($capturedForeign, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+        ]);
+        $emForeign = $this->createMock(EntityManager::class);
+        $emForeign->method('getDefs')->willReturn($metadata->getDefs());
+        $emForeign->method('getRDBRepository')->with('Contact')->willReturn($repoForeign);
+
+        $finderForeign = new Finder(
+            $emForeign,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $foreignOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('accountName'), 'Acme'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        $this->assertNotNull($finderForeign->findByWhere($this->createStubEntity('Contact'), $foreignOr));
+        $this->assertCount(1, $capturedForeign);
+
+        $mysqlForeignSql = $mysqlComposer->composeSelect($capturedForeign[0]);
+        $pgForeignSql = $pgComposer->composeSelect($capturedForeign[0]);
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlForeignSql);
+        $this->assertStringContainsString('account.name', $mysqlForeignSql);
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgForeignSql);
+        $this->assertStringContainsString('"account"."name"', $pgForeignSql);
+
+        // 2. Unjoined dot-notation (account.name) inside OrGroup -> must NOT split; composes LEFT JOIN account.
+        $capturedDot = [];
+        $repoDot = $this->createRecordingRepository($capturedDot, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-2')]),
+        ]);
+        $emDot = $this->createMock(EntityManager::class);
+        $emDot->method('getDefs')->willReturn($metadata->getDefs());
+        $emDot->method('getRDBRepository')->with('Contact')->willReturn($repoDot);
+
+        $finderDot = new Finder(
+            $emDot,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $dotOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('account.name'), 'Acme'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        $this->assertNotNull($finderDot->findByWhere($this->createStubEntity('Contact'), $dotOr));
+        $this->assertCount(1, $capturedDot);
+
+        $mysqlDotSql = $mysqlComposer->composeSelect($capturedDot[0]);
+        $pgDotSql = $pgComposer->composeSelect($capturedDot[0]);
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlDotSql);
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgDotSql);
+
+        // 3. baseQuery->getWhere() referencing FOREIGN attribute (accountName) -> must NOT split; composes LEFT JOIN account.
+        $capturedBaseForeign = [];
+        $repoBaseForeign = $this->createRecordingRepository($capturedBaseForeign, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-3')]),
+        ]);
+        $emBaseForeign = $this->createMock(EntityManager::class);
+        $emBaseForeign->method('getDefs')->willReturn($metadata->getDefs());
+        $emBaseForeign->method('getRDBRepository')->with('Contact')->willReturn($repoBaseForeign);
+
+        $finderBaseForeign = new Finder(
+            $emBaseForeign,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->from('Contact')->where(['accountName=' => 'Acme']),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $plainOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('firstName'), 'Jane'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        $this->assertNotNull($finderBaseForeign->findByWhere($this->createStubEntity('Contact'), $plainOr));
+        $this->assertCount(1, $capturedBaseForeign);
+
+        $mysqlBaseSql = $mysqlComposer->composeSelect($capturedBaseForeign[0]);
+        $pgBaseSql = $pgComposer->composeSelect($capturedBaseForeign[0]);
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlBaseSql);
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgBaseSql);
+
+        // 4. Complex expression containing unjoined relation (LOWER:(account.name)) -> must NOT split.
+        $capturedComplex = [];
+        $repoComplex = $this->createRecordingRepository($capturedComplex, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-4')]),
+        ]);
+        $emComplex = $this->createMock(EntityManager::class);
+        $emComplex->method('getDefs')->willReturn($metadata->getDefs());
+        $emComplex->method('getRDBRepository')->with('Contact')->willReturn($repoComplex);
+
+        $finderComplex = new Finder(
+            $emComplex,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $complexOr = OrGroup::fromRaw([
+            ['LOWER:(account.name)=' => 'acme'],
+            ['emailAddress=' => 'jane@example.com'],
+        ]);
+
+        $this->assertNotNull($finderComplex->findByWhere($this->createStubEntity('Contact'), $complexOr));
+        $this->assertCount(1, $capturedComplex);
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlComposer->composeSelect($capturedComplex[0]));
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgComposer->composeSelect($capturedComplex[0]));
+
+        // 5. Explicit leftJoin('account') on baseQuery satisfies accountName -> splitting STILL works!
+        $capturedExplicitJoin = [];
+        $repoExplicitJoin = $this->createRecordingRepository($capturedExplicitJoin, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-5')]),
+            1 => new EntityCollection([]),
+            2 => new EntityCollection([$this->createStubEntity('Contact', 'dup-5')]),
+        ]);
+        $emExplicitJoin = $this->createMock(EntityManager::class);
+        $emExplicitJoin->method('getDefs')->willReturn($metadata->getDefs());
+        $emExplicitJoin->method('getRDBRepository')->with('Contact')->willReturn($repoExplicitJoin);
+
+        $finderExplicitJoin = new Finder(
+            $emExplicitJoin,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->from('Contact')->leftJoin('account'),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNotNull($finderExplicitJoin->findByWhere($this->createStubEntity('Contact'), $foreignOr));
+        $this->assertCount(3, $capturedExplicitJoin);
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlComposer->composeSelect($capturedExplicitJoin[0]));
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgComposer->composeSelect($capturedExplicitJoin[0]));
+    }
+
+    public function testFindByWherePreservesExplicitGroupByProjectionWithoutPrependingWildcard(): void
+    {
+        $metadata = $this->createOrmMetadata();
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers($metadata);
+
+        $captured = [];
+        $repo = $this->createRecordingRepository($captured, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+        ]);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($metadata->getDefs());
+        $em->method('getRDBRepository')->with('Contact')->willReturn($repo);
+
+        $baseBuilder = OrmSelectBuilder::create()
+            ->from('Contact')
+            ->select(['id', 'firstName'])
+            ->group(['id', 'firstName']);
+
+        $finder = new Finder(
+            $em,
+            $this->createSelectBuilderFactory('Contact', $baseBuilder),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $orWhere = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('firstName'), 'Jane'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        $this->assertNotNull($finder->findByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(1, $captured);
+        $this->assertSame(['id', 'firstName'], $captured[0]->getRaw()['select']);
+
+        $mysqlSql = $mysqlComposer->composeSelect($captured[0]);
+        $pgSql = $pgComposer->composeSelect($captured[0]);
+
+        $this->assertStringContainsString('SELECT contact.id AS `id`, contact.first_name AS `firstName`', $mysqlSql);
+        $this->assertStringContainsString('GROUP BY contact.id, contact.first_name', $mysqlSql);
+        $this->assertStringNotContainsString('last_name', $mysqlSql);
+
+        $this->assertStringContainsString('SELECT "contact"."id" AS "id", "contact"."first_name" AS "firstName"', $pgSql);
+        $this->assertStringContainsString('GROUP BY "contact"."id", "contact"."first_name"', $pgSql);
+        $this->assertStringNotContainsString('last_name', $pgSql);
+    }
+
+    public function testFindByWhereAppliesDistinctForSubqueryCustomWhereExpressionRhsNestedCustomWhereAndFromQuery(): void
+    {
+        $metadata = $this->createOrmMetadata([
+            'storableSubqueryJoin' => [
+                'type' => Entity::VARCHAR,
+                'where' => [
+                    'IN' => [
+                        'leftJoins' => ['teams'],
+                        'whereClause' => [
+                            'teams.name=' => '{value}',
+                        ],
+                    ],
+                ],
+            ],
+            'customNestedJoinWhere' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => [
+                            'teams.id=' => '{value}',
+                        ],
+                    ],
+                ],
+            ],
+            'customRawSqlWhere' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'sql' => 'contact.first_name = {value}',
+                    ],
+                ],
+            ],
+        ]);
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers($metadata);
+
+        // (a) Storable attribute with custom where['IN'] defining leftJoins queried via '=s' -> DISTINCT required!
+        // Also verify plain 'id=s' STILL omits DISTINCT!
+        $subQuery = OrmSelectBuilder::create()
+            ->from('Team')
+            ->select('name')
+            ->where(['name=' => 'Alpha'])
+            ->build();
+
+        $idSubQuery = OrmSelectBuilder::create()
+            ->from('Contact')
+            ->select('id')
+            ->where(['firstName=' => 'Jane'])
+            ->build();
+
+        $capturedSub = [];
+        $repoSub = $this->createRecordingRepository($capturedSub, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+            2 => new EntityCollection([]),
+        ]);
+        $emSub = $this->createMock(EntityManager::class);
+        $emSub->method('getDefs')->willReturn($metadata->getDefs());
+        $emSub->method('getRDBRepository')->with('Contact')->willReturn($repoSub);
+
+        $finderSub = new Finder(
+            $emSub,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $subOr = OrGroup::fromRaw([
+            ['storableSubqueryJoin=s' => $subQuery],
+            ['id=s' => $idSubQuery],
+            ['code=' => 'C-1'],
+        ]);
+
+        $this->assertNull($finderSub->findByWhere($this->createStubEntity('Contact'), $subOr));
+        $this->assertCount(3, $capturedSub);
+        $this->assertTrue($capturedSub[0]->isDistinct());
+        $this->assertFalse($capturedSub[1]->isDistinct());
+        $this->assertFalse($capturedSub[2]->isDistinct());
+
+        // (b) Expression RHS (Expression::create('emailAddress')) on firstName= -> DISTINCT required!
+        $capturedExpr = [];
+        $repoExpr = $this->createRecordingRepository($capturedExpr, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+        ]);
+        $emExpr = $this->createMock(EntityManager::class);
+        $emExpr->method('getDefs')->willReturn($metadata->getDefs());
+        $emExpr->method('getRDBRepository')->with('Contact')->willReturn($repoExpr);
+
+        $finderExpr = new Finder(
+            $emExpr,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $exprOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('code'), 'C-1'))
+            ->add(Cond::equal(Cond::column('firstName'), Expression::create('emailAddress')))
+            ->build();
+
+        $this->assertNull($finderExpr->findByWhere($this->createStubEntity('Contact'), $exprOr));
+        $this->assertCount(2, $capturedExpr);
+        $this->assertFalse($capturedExpr[0]->isDistinct());
+        $this->assertTrue($capturedExpr[1]->isDistinct());
+        $this->assertStringContainsString('SELECT DISTINCT', $mysqlComposer->composeSelect($capturedExpr[1]));
+        $this->assertStringContainsString('SELECT DISTINCT', $pgComposer->composeSelect($capturedExpr[1]));
+
+        // (b2) Raw Expression RHS (['firstName=' => Expression::create('emailAddress')]) without ':' in key -> DISTINCT required!
+        $capturedRawExpr = [];
+        $repoRawExpr = $this->createRecordingRepository($capturedRawExpr, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+        ]);
+        $emRawExpr = $this->createMock(EntityManager::class);
+        $emRawExpr->method('getDefs')->willReturn($metadata->getDefs());
+        $emRawExpr->method('getRDBRepository')->with('Contact')->willReturn($repoRawExpr);
+
+        $finderRawExpr = new Finder(
+            $emRawExpr,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $rawExprOr = OrGroup::fromRaw([
+            ['code=' => 'C-1'],
+            ['firstName=' => Expression::create('emailAddress')],
+        ]);
+
+        $this->assertNull($finderRawExpr->findByWhere($this->createStubEntity('Contact'), $rawExprOr));
+        $this->assertCount(2, $capturedRawExpr);
+        $this->assertFalse($capturedRawExpr[0]->isDistinct());
+        $this->assertTrue($capturedRawExpr[1]->isDistinct());
+
+        // (c) Custom where whose whereClause references teams.id (no top-level joins/leftJoins) OR raw 'sql' -> DISTINCT required!
+        $capturedCustom = [];
+        $repoCustom = $this->createRecordingRepository($capturedCustom, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+            2 => new EntityCollection([]),
+        ]);
+        $emCustom = $this->createMock(EntityManager::class);
+        $emCustom->method('getDefs')->willReturn($metadata->getDefs());
+        $emCustom->method('getRDBRepository')->with('Contact')->willReturn($repoCustom);
+
+        $finderCustom = new Finder(
+            $emCustom,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $customOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('customNestedJoinWhere'), 'team-1'))
+            ->add(Cond::equal(Cond::column('customRawSqlWhere'), 'Jane'))
+            ->add(Cond::equal(Cond::column('code'), 'C-1'))
+            ->build();
+
+        $this->assertNull($finderCustom->findByWhere($this->createStubEntity('Contact'), $customOr));
+        $this->assertCount(3, $capturedCustom);
+        $this->assertTrue($capturedCustom[0]->isDistinct());
+        $this->assertTrue($capturedCustom[1]->isDistinct());
+        $this->assertFalse($capturedCustom[2]->isDistinct());
+
+        // (d) baseQuery with fromQuery -> DISTINCT required on all branches!
+        $capturedFromQuery = [];
+        $repoFromQuery = $this->createRecordingRepository($capturedFromQuery, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+        ]);
+        $emFromQuery = $this->createMock(EntityManager::class);
+        $emFromQuery->method('getDefs')->willReturn($metadata->getDefs());
+        $emFromQuery->method('getRDBRepository')->with('Contact')->willReturn($repoFromQuery);
+
+        $derivedSubQuery = OrmSelectBuilder::create()
+            ->from('Contact')
+            ->select(['id', 'firstName', 'code'])
+            ->build();
+
+        $finderFromQuery = new Finder(
+            $emFromQuery,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->fromQuery($derivedSubQuery, 'contact'),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $twoPlain = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('firstName'), 'Jane'))
+            ->add(Cond::equal(Cond::column('code'), 'C-1'))
+            ->build();
+
+        $this->assertNull($finderFromQuery->findByWhere($this->createStubEntity('Contact'), $twoPlain));
+        $this->assertCount(2, $capturedFromQuery);
+        $this->assertTrue($capturedFromQuery[0]->isDistinct());
+        $this->assertTrue($capturedFromQuery[1]->isDistinct());
+    }
+
+    public function testNotStorableAttributesWithoutTypeKeyDoNotThrowTypeError(): void
+    {
+        $metadata = $this->createOrmMetadata([
+            'virtualNoType' => [
+                'notStorable' => true,
+            ],
+            'virtualCustomWhereNoType' => [
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'whereClause' => [
+                            'firstName=' => '{value}',
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+
+        $orWhere = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('virtualNoType'), 'foo'))
+            ->add(Cond::equal(Cond::column('virtualCustomWhereNoType'), 'bar'))
+            ->add(Cond::equal(Cond::column('code'), 'C-1'))
+            ->build();
+
+        // checkByWhere() must not throw TypeError.
+        $capturedCheck = [];
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('select')->willReturnSelf();
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $repoCheck = $this->createMock(RDBRepository::class);
+        $repoCheck->method('where')
+            ->willReturnCallback(function (WhereItem $w) use (&$capturedCheck, $selectBuilder) {
+                $capturedCheck[] = $w->getRaw();
+                return $selectBuilder;
+            });
+
+        $emCheck = $this->createMock(EntityManager::class);
+        $emCheck->method('getDefs')->willReturn($metadata->getDefs());
+        $emCheck->method('getRDBRepository')->with('Contact')->willReturn($repoCheck);
+
+        $finderCheck = new Finder(
+            $emCheck,
+            $this->createMock(SelectBuilderFactory::class),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertFalse($finderCheck->checkByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(3, $capturedCheck);
+
+        // findByWhere() must not throw TypeError and evaluates DISTINCT accurately.
+        $capturedFind = [];
+        $repoFind = $this->createRecordingRepository($capturedFind, [
+            0 => new EntityCollection([]),
+            1 => new EntityCollection([]),
+            2 => new EntityCollection([]),
+        ]);
+
+        $emFind = $this->createMock(EntityManager::class);
+        $emFind->method('getDefs')->willReturn($metadata->getDefs());
+        $emFind->method('getRDBRepository')->with('Contact')->willReturn($repoFind);
+
+        $finderFind = new Finder(
+            $emFind,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNull($finderFind->findByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(3, $capturedFind);
+        // Branch 0: virtualCustomWhereNoType (indexable/custom where with safe base-table whereClause) -> NO DISTINCT.
+        $this->assertFalse($capturedFind[0]->isDistinct());
+        // Branch 1: code (indexed base-table column) -> NO DISTINCT.
+        $this->assertFalse($capturedFind[1]->isDistinct());
+        // Branch 2: virtualNoType (notStorable without custom where, unindexed -> trailing branch) -> DISTINCT.
+        $this->assertTrue($capturedFind[2]->isDistinct());
+    }
+
+    public function testFindByWhereSkipsSplittingWhenBaseQueryHasForUpdateForShareOrCustomHaving(): void
+    {
+        $metadata = $this->createOrmMetadata();
+
+        $orWhere = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('firstName'), 'Jane'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        // 1. forUpdate()
+        $capturedForUpdate = [];
+        $repoForUpdate = $this->createRecordingRepository($capturedForUpdate, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+        ]);
+        $emForUpdate = $this->createMock(EntityManager::class);
+        $emForUpdate->method('getDefs')->willReturn($metadata->getDefs());
+        $emForUpdate->method('getRDBRepository')->with('Contact')->willReturn($repoForUpdate);
+
+        $finderForUpdate = new Finder(
+            $emForUpdate,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->from('Contact')->forUpdate(),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNotNull($finderForUpdate->findByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(1, $capturedForUpdate);
+        $this->assertTrue($capturedForUpdate[0]->isForUpdate());
+
+        // 2. forShare()
+        $capturedForShare = [];
+        $repoForShare = $this->createRecordingRepository($capturedForShare, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-2')]),
+        ]);
+        $emForShare = $this->createMock(EntityManager::class);
+        $emForShare->method('getDefs')->willReturn($metadata->getDefs());
+        $emForShare->method('getRDBRepository')->with('Contact')->willReturn($repoForShare);
+
+        $finderForShare = new Finder(
+            $emForShare,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->from('Contact')->forShare(),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNotNull($finderForShare->findByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(1, $capturedForShare);
+        $this->assertTrue($capturedForShare[0]->isForShare());
+
+        // 3. customHaving
+        $capturedCustomHaving = [];
+        $repoCustomHaving = $this->createRecordingRepository($capturedCustomHaving, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-3')]),
+        ]);
+        $emCustomHaving = $this->createMock(EntityManager::class);
+        $emCustomHaving->method('getDefs')->willReturn($metadata->getDefs());
+        $emCustomHaving->method('getRDBRepository')->with('Contact')->willReturn($repoCustomHaving);
+
+        $finderCustomHaving = new Finder(
+            $emCustomHaving,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->clone(Select::fromRaw([
+                    'from' => 'Contact',
+                    'customHaving' => 'COUNT(contact.id) > 0',
+                ])),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNotNull($finderCustomHaving->findByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(1, $capturedCustomHaving);
+        $this->assertSame('COUNT(contact.id) > 0', $capturedCustomHaving[0]->getRaw()['customHaving']);
+
+        // 4. customWhere
+        $capturedCustomWhere = [];
+        $repoCustomWhere = $this->createRecordingRepository($capturedCustomWhere, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-4')]),
+        ]);
+        $emCustomWhere = $this->createMock(EntityManager::class);
+        $emCustomWhere->method('getDefs')->willReturn($metadata->getDefs());
+        $emCustomWhere->method('getRDBRepository')->with('Contact')->willReturn($repoCustomWhere);
+
+        $finderCustomWhere = new Finder(
+            $emCustomWhere,
+            $this->createSelectBuilderFactory(
+                'Contact',
+                OrmSelectBuilder::create()->clone(Select::fromRaw([
+                    'from' => 'Contact',
+                    'customWhere' => "AND account.name = 'Acme'",
+                ])),
+            ),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertNotNull($finderCustomWhere->findByWhere($this->createStubEntity('Contact'), $orWhere));
+        $this->assertCount(1, $capturedCustomWhere);
+        $this->assertSame("AND account.name = 'Acme'", $capturedCustomWhere[0]->getRaw()['customWhere']);
+    }
+
+    public function testFindByWhereSkipsSplittingForColonForeignComparisonSelfReferentialMultiWordEntityAndRawSqlCustomWhere(): void
+    {
+        $metadata = $this->createOrmMetadata([
+            'customSqlAccountWhere' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => [
+                        'sql' => 'account.name = {value}',
+                    ],
+                ],
+            ],
+            'customStringAccountWhere' => [
+                'type' => Entity::VARCHAR,
+                'notStorable' => true,
+                'where' => [
+                    '=' => 'account.name = {value}',
+                ],
+            ],
+        ]);
+        [$mysqlComposer, $pgComposer] = $this->createQueryComposers($metadata);
+
+        // 1. Typed column-to-column comparison with trailing ':' on FOREIGN LHS ('accountName=:' => 'firstName').
+        $capturedColonLhs = [];
+        $repoColonLhs = $this->createRecordingRepository($capturedColonLhs, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-1')]),
+        ]);
+        $emColonLhs = $this->createMock(EntityManager::class);
+        $emColonLhs->method('getDefs')->willReturn($metadata->getDefs());
+        $emColonLhs->method('getRDBRepository')->with('Contact')->willReturn($repoColonLhs);
+
+        $finderColonLhs = new Finder(
+            $emColonLhs,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $colonLhsOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('accountName'), Cond::column('firstName')))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        $this->assertNotNull($finderColonLhs->findByWhere($this->createStubEntity('Contact'), $colonLhsOr));
+        $this->assertCount(1, $capturedColonLhs);
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlComposer->composeSelect($capturedColonLhs[0]));
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgComposer->composeSelect($capturedColonLhs[0]));
+
+        // 2. Typed column-to-column comparison with FOREIGN RHS ('firstName=:' => 'accountName').
+        $capturedColonRhs = [];
+        $repoColonRhs = $this->createRecordingRepository($capturedColonRhs, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-2')]),
+        ]);
+        $emColonRhs = $this->createMock(EntityManager::class);
+        $emColonRhs->method('getDefs')->willReturn($metadata->getDefs());
+        $emColonRhs->method('getRDBRepository')->with('Contact')->willReturn($repoColonRhs);
+
+        $finderColonRhs = new Finder(
+            $emColonRhs,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $colonRhsOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('firstName'), Cond::column('accountName')))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        $this->assertNotNull($finderColonRhs->findByWhere($this->createStubEntity('Contact'), $colonRhsOr));
+        $this->assertCount(1, $capturedColonRhs);
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlComposer->composeSelect($capturedColonRhs[0]));
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgComposer->composeSelect($capturedColonRhs[0]));
+
+        // 3. Multi-word entity (SalesOrder -> table sales_order) with self-named BELONGS_TO relation 'salesOrder'.
+        $salesOrderMetaData = new \Espo\ORM\Metadata(
+            new class implements \Espo\ORM\MetadataDataProvider {
+                public function get(): array
+                {
+                    return [
+                        'SalesOrder' => [
+                            'attributes' => [
+                                'id' => ['type' => Entity::ID],
+                                'deleted' => ['type' => Entity::BOOL, 'default' => false],
+                                'name' => ['type' => Entity::VARCHAR],
+                                'salesOrderId' => ['type' => Entity::FOREIGN_ID],
+                                'salesOrderName' => [
+                                    'type' => Entity::FOREIGN,
+                                    'relation' => 'salesOrder',
+                                    'foreign' => 'name',
+                                ],
+                            ],
+                            'relations' => [
+                                'salesOrder' => [
+                                    'type' => Entity::BELONGS_TO,
+                                    'entity' => 'SalesOrder',
+                                    'key' => 'salesOrderId',
+                                    'foreignKey' => 'id',
+                                ],
+                            ],
+                            'indexes' => [
+                                'name' => ['columns' => ['name']],
+                            ],
+                        ],
+                    ];
+                }
+            }
+        );
+        [$soMysqlComposer, $soPgComposer] = $this->createQueryComposers($salesOrderMetaData);
+
+        $capturedSo = [];
+        $repoSo = $this->createRecordingRepository($capturedSo, [
+            0 => new EntityCollection([$this->createStubEntity('SalesOrder', 'so-1')]),
+        ]);
+        $emSo = $this->createMock(EntityManager::class);
+        $emSo->method('getDefs')->willReturn($salesOrderMetaData->getDefs());
+        $emSo->method('getRDBRepository')->with('SalesOrder')->willReturn($repoSo);
+
+        $finderSo = new Finder(
+            $emSo,
+            $this->createSelectBuilderFactory('SalesOrder', OrmSelectBuilder::create()->from('SalesOrder')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $soOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('salesOrderName'), 'Parent SO'))
+            ->add(Cond::equal(Cond::column('name'), 'Child SO'))
+            ->build();
+
+        $this->assertNotNull($finderSo->findByWhere($this->createStubEntity('SalesOrder'), $soOr));
+        $this->assertCount(1, $capturedSo);
+        $this->assertStringContainsString('LEFT JOIN `sales_order` AS `salesOrder`', $soMysqlComposer->composeSelect($capturedSo[0]));
+        $this->assertStringContainsString('LEFT JOIN "sales_order" AS "salesOrder"', $soPgComposer->composeSelect($capturedSo[0]));
+
+        // 4. Custom where with raw 'sql' referencing unjoined account.name -> must skip splitting!
+        $capturedSqlWhere = [];
+        $repoSqlWhere = $this->createRecordingRepository($capturedSqlWhere, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-3')]),
+        ]);
+        $emSqlWhere = $this->createMock(EntityManager::class);
+        $emSqlWhere->method('getDefs')->willReturn($metadata->getDefs());
+        $emSqlWhere->method('getRDBRepository')->with('Contact')->willReturn($repoSqlWhere);
+
+        $finderSqlWhere = new Finder(
+            $emSqlWhere,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $sqlWhereOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('customSqlAccountWhere'), 'Acme'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        $this->assertNotNull($finderSqlWhere->findByWhere($this->createStubEntity('Contact'), $sqlWhereOr));
+        $this->assertCount(1, $capturedSqlWhere);
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlComposer->composeSelect($capturedSqlWhere[0]));
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgComposer->composeSelect($capturedSqlWhere[0]));
+
+        // 5. Custom where with raw string definition referencing unjoined account.name -> must skip splitting!
+        $capturedStrWhere = [];
+        $repoStrWhere = $this->createRecordingRepository($capturedStrWhere, [
+            0 => new EntityCollection([$this->createStubEntity('Contact', 'dup-4')]),
+        ]);
+        $emStrWhere = $this->createMock(EntityManager::class);
+        $emStrWhere->method('getDefs')->willReturn($metadata->getDefs());
+        $emStrWhere->method('getRDBRepository')->with('Contact')->willReturn($repoStrWhere);
+
+        $finderStrWhere = new Finder(
+            $emStrWhere,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $strWhereOr = OrGroup::createBuilder()
+            ->add(Cond::equal(Cond::column('customStringAccountWhere'), 'Acme'))
+            ->add(Cond::equal(Cond::column('emailAddress'), 'jane@example.com'))
+            ->build();
+
+        $this->assertNotNull($finderStrWhere->findByWhere($this->createStubEntity('Contact'), $strWhereOr));
+        $this->assertCount(1, $capturedStrWhere);
+        $this->assertStringContainsString('LEFT JOIN `account` AS `account`', $mysqlComposer->composeSelect($capturedStrWhere[0]));
+        $this->assertStringContainsString('LEFT JOIN "account" AS "account"', $pgComposer->composeSelect($capturedStrWhere[0]));
     }
 }

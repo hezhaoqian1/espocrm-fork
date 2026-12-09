@@ -31,21 +31,56 @@ namespace Espo\Core\Duplicate;
 
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
+use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Select\SelectBuilderFactory;
 
 use Espo\ORM\Collection;
+use Espo\ORM\Defs\AttributeDefs;
+use Espo\ORM\Defs\EntityDefs;
 use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
+use Espo\ORM\Query\Part\Expression;
 use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Part\WhereItem;
+use Espo\ORM\Query\Select;
+use Espo\ORM\Repository\RDBSelectBuilder;
 use RuntimeException;
 
 class Finder
 {
     private const LIMIT = 5;
+    private const MAX_SPLIT_BRANCHES = 16;
+    private const MAX_WHERE_INSPECTION_DEPTH = 8;
+
+    /** @var string[] */
+    private const array COMPARISON_OPERATORS = [
+        '!=s',
+        '=s',
+        '!=',
+        '!*',
+        '*',
+        '>=',
+        '<=',
+        '>',
+        '<',
+        '=',
+        '>=any',
+        '<=any',
+        '>any',
+        '<any',
+        '!=any',
+        '=any',
+        '>=all',
+        '<=all',
+        '>all',
+        '<all',
+        '!=all',
+        '=all',
+    ];
 
     /** @var array<string, ?WhereBuilder<Entity>> */
     private array $whereBuilderMap = [];
@@ -95,7 +130,7 @@ class Finder
         $excludedIds = $entity->hasId() ? [$entity->getId()] : [];
         $repository = $this->entityManager->getRDBRepository($entityType);
 
-        foreach ($this->splitOrBranches($where) as $branch) {
+        foreach ($this->prepareBranches($entityType, $where) as $branch) {
             $branchWhere = $this->withExcludedIds($branch, $excludedIds);
 
             $duplicate = $repository
@@ -133,11 +168,38 @@ class Finder
         }
 
         $repository = $this->entityManager->getRDBRepository($entityType);
+        $excludedIds = $entity->hasId() ? [$entity->getId()] : [];
+        $rawBase = $baseQuery->getRaw();
+
+        $canSplit =
+            $baseQuery->getOrder() === [] &&
+            $baseQuery->getGroup() === [] &&
+            $baseQuery->getHaving() === null &&
+            empty($rawBase['customHaving']) &&
+            empty($rawBase['customWhere']) &&
+            !$baseQuery->isForUpdate() &&
+            !$baseQuery->isForShare() &&
+            !$this->requiresImplicitJoin($entityType, $baseQuery, $where);
+
+        $branches = $canSplit ?
+            $this->prepareBranches($entityType, $where) :
+            [$where];
+
+        if (count($branches) === 1) {
+            $builder = $repository
+                ->clone($baseQuery)
+                ->where($this->withExcludedIds($branches[0], $excludedIds));
+
+            $this->ensureSelectAll($builder, $baseQuery);
+
+            $collection = $builder->find();
+
+            return count($collection) > 0 ? $collection : null;
+        }
 
         $ids = [];
-        $excludedIds = $entity->hasId() ? [$entity->getId()] : [];
 
-        foreach ($this->splitOrBranches($where) as $branch) {
+        foreach ($branches as $branch) {
             $remaining = self::LIMIT - count($ids);
 
             if ($remaining <= 0) {
@@ -146,13 +208,17 @@ class Finder
 
             $branchWhere = $this->withExcludedIds($branch, $excludedIds);
 
-            $branchCollection = $repository
+            $branchBuilder = $repository
                 ->clone($baseQuery)
                 ->select([Attribute::ID])
                 ->where($branchWhere)
-                ->distinct()
-                ->limit(0, $remaining)
-                ->find();
+                ->limit(0, $remaining);
+
+            if ($this->queryMayMultiplyRows($entityType, $baseQuery, $branch)) {
+                $branchBuilder->distinct();
+            }
+
+            $branchCollection = $branchBuilder->find();
 
             foreach ($branchCollection as $item) {
                 $id = $item->getId();
@@ -174,35 +240,111 @@ class Finder
             return null;
         }
 
-        $collection = $repository
+        $finalBuilder = $repository
             ->clone($baseQuery)
-            ->where([Attribute::ID => $ids])
-            ->find();
+            ->where([Attribute::ID => $ids]);
+
+        $this->ensureSelectAll($finalBuilder, $baseQuery);
+
+        $collection = $finalBuilder->find();
 
         return count($collection) > 0 ? $collection : null;
     }
 
     /**
-     * Split a top-level OR disjunction into individual branch WhereItems so each
-     * branch can use its own index instead of forcing a full-table scan across
-     * LEFT JOINs.
+     * Guarantee that all base entity columns (including `id`) are selected even when
+     * an AdditionalApplier appended custom select items without a leading `*`.
+     *
+     * @param RDBSelectBuilder<Entity, EntityCollection<Entity>> $builder
+     */
+    private function ensureSelectAll(RDBSelectBuilder $builder, Select $baseQuery): void
+    {
+        $baseSelect = $baseQuery->getRaw()['select'] ?? [];
+
+        if (!is_array($baseSelect) || $baseSelect === []) {
+            return;
+        }
+
+        $first = $baseSelect[0] ?? null;
+
+        if ($first === '*' || (is_array($first) && ($first[0] ?? null) === '*')) {
+            return;
+        }
+
+        $hasWildcard = false;
+        $filtered = [];
+
+        foreach ($baseSelect as $item) {
+            if ($item === '*' || (is_array($item) && ($item[0] ?? null) === '*')) {
+                $hasWildcard = true;
+
+                continue;
+            }
+
+            $filtered[] = $item;
+        }
+
+        if ($baseQuery->getGroup() !== [] && !$hasWildcard) {
+            return;
+        }
+
+        /** @var array<int, string[]|string> $selectList */
+        $selectList = array_merge(['*'], $filtered);
+
+        $builder->select($selectList);
+    }
+
+    /**
+     * Split a top-level OR disjunction into index-friendly branches, coalescing repeated
+     * single-attribute equality predicates and keeping unindexed same-table predicates
+     * grouped into a single scan at the end.
      *
      * @return WhereItem[]
      */
-    private function splitOrBranches(WhereItem $where): array
+    private function prepareBranches(string $entityType, WhereItem $where): array
+    {
+        $rawBranches = $this->extractRawBranches($where);
+
+        if ($rawBranches === null) {
+            return [$where];
+        }
+
+        $entityDefs = $this->tryGetEntityDefs($entityType);
+
+        if ($entityDefs !== null) {
+            $rawBranches = $this->coalesceEqualityBranches($rawBranches, $entityDefs);
+            $branches = $this->groupBranchesByIndexability($rawBranches, $entityDefs);
+        } else {
+            $branches = array_map(
+                static fn (array $rawBranch): WhereItem => AndGroup::fromRaw($rawBranch),
+                $rawBranches
+            );
+        }
+
+        if (count($branches) > self::MAX_SPLIT_BRANCHES) {
+            return [$where];
+        }
+
+        return $branches;
+    }
+
+    /**
+     * @return ?array<int, array<string|int, mixed>>
+     */
+    private function extractRawBranches(WhereItem $where): ?array
     {
         $rawOr = $this->extractTopLevelOr($where);
 
         if ($rawOr === null || count($rawOr) <= 1) {
-            return [$where];
+            return null;
         }
 
-        $branches = [];
+        $rawBranches = [];
 
         foreach ($rawOr as $key => $value) {
             if (is_int($key)) {
                 if (!is_array($value)) {
-                    return [$where];
+                    return null;
                 }
 
                 while (count($value) === 1 && array_key_exists(0, $value) && is_array($value[0])) {
@@ -213,24 +355,808 @@ class Finder
                     !$this->isNonEmptyWhereArray($value) ||
                     (count($value) === 1 && array_key_exists(0, $value) && !is_array($value[0]))
                 ) {
-                    return [$where];
+                    return null;
                 }
 
-                $branches[] = AndGroup::fromRaw($value);
+                $rawBranches[] = $value;
 
                 continue;
             }
 
             if ($key === 'AND' || $key === 'OR' || $key === 'NOT') {
                 if (!is_array($value) || !$this->isNonEmptyWhereArray($value)) {
-                    return [$where];
+                    return null;
                 }
             }
 
-            $branches[] = AndGroup::fromRaw([$key => $value]);
+            $rawBranches[] = [$key => $value];
+        }
+
+        return $rawBranches;
+    }
+
+    /**
+     * Coalesce repeated single-predicate equality branches on the same attribute into a
+     * single IN predicate while preserving order of first appearance and strict equality.
+     *
+     * @param array<int, array<string|int, mixed>> $rawBranches
+     * @return array<int, array<string|int, mixed>>
+     */
+    private function coalesceEqualityBranches(array $rawBranches, EntityDefs $entityDefs): array
+    {
+        /**
+         * @var array<int, array{
+         *     type: 'raw',
+         *     branch: array<string|int, mixed>,
+         * }|array{
+         *     type: 'group',
+         *     attr: string,
+         *     values: list<string|int>,
+         *     count: int,
+         *     firstRaw: array<string|int, mixed>,
+         * }> $slots
+         */
+        $slots = [];
+        /** @var array<string, int> $groupSlotIndexByAttr */
+        $groupSlotIndexByAttr = [];
+
+        foreach ($rawBranches as $rawBranch) {
+            $coalesceItem = $this->tryExtractCoalesceableEquality($rawBranch, $entityDefs);
+
+            if ($coalesceItem === null) {
+                $slots[] = [
+                    'type' => 'raw',
+                    'branch' => $rawBranch,
+                ];
+
+                continue;
+            }
+
+            [$attr, $normalizedValue] = $coalesceItem;
+
+            if (!isset($groupSlotIndexByAttr[$attr])) {
+                $groupSlotIndexByAttr[$attr] = count($slots);
+                $slots[] = [
+                    'type' => 'group',
+                    'attr' => $attr,
+                    'values' => [$normalizedValue],
+                    'count' => 1,
+                    'firstRaw' => $rawBranch,
+                ];
+
+                continue;
+            }
+
+            $slotIndex = $groupSlotIndexByAttr[$attr];
+
+            /** @var array{type: 'group', attr: string, values: list<string|int>, count: int, firstRaw: array<string|int, mixed>} $slot */
+            $slot = $slots[$slotIndex];
+            $slot['count']++;
+
+            if (!in_array($normalizedValue, $slot['values'], true)) {
+                $slot['values'][] = $normalizedValue;
+            }
+
+            $slots[$slotIndex] = $slot;
+        }
+
+        $result = [];
+
+        foreach ($slots as $slot) {
+            if ($slot['type'] === 'raw') {
+                $result[] = $slot['branch'];
+
+                continue;
+            }
+
+            if ($slot['count'] === 1) {
+                $result[] = $slot['firstRaw'];
+
+                continue;
+            }
+
+            $value = count($slot['values']) === 1 ?
+                $slot['values'][0] :
+                $slot['values'];
+
+            $result[] = [$slot['attr'] . '=' => $value];
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param array<string|int, mixed> $rawBranch
+     * @return ?array{0: string, 1: string|int}
+     */
+    private function tryExtractCoalesceableEquality(array $rawBranch, EntityDefs $entityDefs): ?array
+    {
+        if (count($rawBranch) !== 1) {
+            return null;
+        }
+
+        $key = array_key_first($rawBranch);
+
+        if (
+            !is_string($key) ||
+            $key === 'AND' ||
+            $key === 'OR' ||
+            $key === 'NOT' ||
+            $key === 'EXISTS'
+        ) {
+            return null;
+        }
+
+        $value = $rawBranch[$key];
+
+        if (!is_string($value) && !is_int($value)) {
+            return null;
+        }
+
+        [$attr, $opOrm] = $this->splitWhereKey($key);
+
+        if (
+            $opOrm !== '=' ||
+            str_contains($attr, '.') ||
+            str_contains($attr, ':') ||
+            str_starts_with($attr, '#') ||
+            !$entityDefs->hasAttribute($attr)
+        ) {
+            return null;
+        }
+
+        $attrDefs = $entityDefs->getAttribute($attr);
+        $customWhere = $attrDefs->getParam('where');
+
+        if (is_array($customWhere)) {
+            $fieldType = $attrDefs->getParam('fieldType');
+
+            if ($fieldType === FieldType::EMAIL && isset($customWhere['IN'])) {
+                if (!is_string($value) || preg_match('/^[\x00-\x7F]*$/', $value) !== 1) {
+                    return null;
+                }
+
+                return [$attr, strtolower($value)];
+            }
+
+            if (
+                ($fieldType === FieldType::PHONE && isset($customWhere['IN'])) ||
+                $this->hasIdenticalIdSubqueryEqualAndIn($customWhere)
+            ) {
+                return [$attr, $value];
+            }
+
+            return null;
+        }
+
+        $attrType = $this->getAttributeType($attrDefs);
+
+        if (
+            $attrDefs->isNotStorable() ||
+            $attrType === Entity::FOREIGN ||
+            $attrType === Entity::BOOL
+        ) {
+            return null;
+        }
+
+        return [$attr, $value];
+    }
+
+    /**
+     * @param array<string, mixed> $customWhere
+     */
+    private function hasIdenticalIdSubqueryEqualAndIn(array $customWhere): bool
+    {
+        $eqDef = $customWhere['='] ?? null;
+        $inDef = $customWhere['IN'] ?? null;
+
+        if (!is_array($eqDef) || !is_array($inDef) || $eqDef !== $inDef) {
+            return false;
+        }
+
+        $whereClause = $eqDef['whereClause'] ?? null;
+
+        return is_array($whereClause) &&
+            count($whereClause) === 1 &&
+            array_key_exists('id=s', $whereClause) &&
+            empty($eqDef['joins']) &&
+            empty($eqDef['leftJoins']);
+    }
+
+    /**
+     * Keep indexable/join/subquery branches individually first (for fast short-circuit seeks)
+     * and collapse all remaining unindexed same-table branches into a single trailing scan.
+     *
+     * @param array<int, array<string|int, mixed>> $rawBranches
+     * @return WhereItem[]
+     */
+    private function groupBranchesByIndexability(array $rawBranches, EntityDefs $entityDefs): array
+    {
+        $indexedLeadingAttrs = $this->getIndexedLeadingAttributes($entityDefs);
+
+        $indexable = [];
+        $unindexed = [];
+
+        foreach ($rawBranches as $rawBranch) {
+            if ($this->isIndexableOrJoinBranch($rawBranch, $entityDefs, $indexedLeadingAttrs)) {
+                $indexable[] = $rawBranch;
+            } else {
+                $unindexed[] = $rawBranch;
+            }
+        }
+
+        $branches = [];
+
+        foreach ($indexable as $rawBranch) {
+            $branches[] = AndGroup::fromRaw($rawBranch);
+        }
+
+        if (count($unindexed) === 1) {
+            $branches[] = AndGroup::fromRaw($unindexed[0]);
+        } else if (count($unindexed) > 1) {
+            $branches[] = AndGroup::fromRaw(['OR' => $unindexed]);
         }
 
         return $branches;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function getIndexedLeadingAttributes(EntityDefs $entityDefs): array
+    {
+        $indexed = [Attribute::ID => true];
+
+        foreach ($entityDefs->getIndexList() as $indexDefs) {
+            if (in_array('fulltext', $indexDefs->getFlagList(), true)) {
+                continue;
+            }
+
+            $columns = $indexDefs->getColumnList();
+
+            if ($columns === []) {
+                continue;
+            }
+
+            $indexed[$columns[0]] = true;
+
+            if ($columns[0] === Attribute::DELETED && isset($columns[1])) {
+                $indexed[$columns[1]] = true;
+            }
+        }
+
+        return $indexed;
+    }
+
+    /**
+     * @param array<string|int, mixed> $clause
+     * @param array<string, true> $indexedLeadingAttrs
+     */
+    private function isIndexableOrJoinBranch(
+        array $clause,
+        EntityDefs $entityDefs,
+        array $indexedLeadingAttrs
+    ): bool {
+        foreach ($clause as $key => $value) {
+            if (is_int($key)) {
+                if (
+                    is_array($value) &&
+                    $this->isIndexableOrJoinBranch($value, $entityDefs, $indexedLeadingAttrs)
+                ) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'AND') {
+                if (
+                    is_array($value) &&
+                    $this->isIndexableOrJoinBranch($value, $entityDefs, $indexedLeadingAttrs)
+                ) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'OR' || $key === 'NOT') {
+                continue;
+            }
+
+            if ($key === 'EXISTS') {
+                return true;
+            }
+
+            [$expr, $opOrm] = $this->splitWhereKey($key);
+
+            if ($opOrm === '=s' || $opOrm === '!=s' || str_contains($expr, '.')) {
+                return true;
+            }
+
+            if (
+                str_contains($expr, ':') ||
+                str_starts_with($expr, '#') ||
+                !$entityDefs->hasAttribute($expr)
+            ) {
+                continue;
+            }
+
+            $attrDefs = $entityDefs->getAttribute($expr);
+
+            if (
+                is_array($attrDefs->getParam('where')) ||
+                $this->getAttributeType($attrDefs) === Entity::FOREIGN
+            ) {
+                return true;
+            }
+
+            if (
+                $opOrm === '=' &&
+                isset($indexedLeadingAttrs[$expr]) &&
+                (is_scalar($value) || (is_array($value) && $value !== []))
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Determine whether `$baseQuery` or `$where` relies on an implicit BELONGS_TO / HAS_ONE
+     * join that `BaseQueryComposer` only auto-attaches when `select` is empty / wildcard.
+     */
+    private function requiresImplicitJoin(string $entityType, Select $baseQuery, WhereItem $where): bool
+    {
+        $baseAlias = $baseQuery->getFromAlias() ?? $this->toDbTableName($entityType);
+        $knownAliases = [
+            $baseAlias => true,
+        ];
+
+        foreach ($baseQuery->getJoins() as $join) {
+            $alias = $join->getAlias() ?? $join->getTarget();
+
+            if (is_string($alias)) {
+                $knownAliases[$alias] = true;
+            }
+        }
+
+        $rawBase = $baseQuery->getRaw();
+        $rawLeftJoins = $rawBase['leftJoins'] ?? [];
+
+        if (is_array($rawLeftJoins)) {
+            $knownAliases = $this->collectRawJoinAliases($rawLeftJoins, $knownAliases);
+        }
+
+        $entityDefs = $this->tryGetEntityDefs($entityType);
+        $baseWhere = $baseQuery->getWhere();
+
+        if (
+            $baseWhere !== null &&
+            $this->whereClauseRequiresImplicitJoin($baseWhere->getRaw(), $entityDefs, $knownAliases)
+        ) {
+            return true;
+        }
+
+        return $this->whereClauseRequiresImplicitJoin($where->getRaw(), $entityDefs, $knownAliases);
+    }
+
+    /**
+     * @param array<string|int, mixed> $clause
+     * @param array<string, true> $knownAliases
+     */
+    private function whereClauseRequiresImplicitJoin(
+        array $clause,
+        ?EntityDefs $entityDefs,
+        array $knownAliases,
+        int $depth = 0
+    ): bool {
+        if ($depth > self::MAX_WHERE_INSPECTION_DEPTH) {
+            return true;
+        }
+
+        foreach ($clause as $key => $value) {
+            if (is_int($key)) {
+                if (is_array($value)) {
+                    if ($this->whereClauseRequiresImplicitJoin($value, $entityDefs, $knownAliases, $depth + 1)) {
+                        return true;
+                    }
+                } else if (
+                    is_string($value) &&
+                    $this->expressionRequiresImplicitJoin($value, $entityDefs, $knownAliases)
+                ) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'AND' || $key === 'OR' || $key === 'NOT') {
+                if (
+                    is_array($value) &&
+                    $this->whereClauseRequiresImplicitJoin($value, $entityDefs, $knownAliases, $depth + 1)
+                ) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'EXISTS') {
+                continue;
+            }
+
+            $isNotValue = str_ends_with($key, ':');
+            $cleanKey = $isNotValue ? substr($key, 0, -1) : $key;
+            [$expr, $opOrm] = $this->splitWhereKey($cleanKey);
+
+            if ($this->expressionRequiresImplicitJoin($expr, $entityDefs, $knownAliases)) {
+                return true;
+            }
+
+            if (
+                $value instanceof Expression &&
+                $this->expressionRequiresImplicitJoin($value->getValue(), $entityDefs, $knownAliases)
+            ) {
+                return true;
+            }
+
+            if (
+                $isNotValue &&
+                is_string($value) &&
+                $this->expressionRequiresImplicitJoin($value, $entityDefs, $knownAliases)
+            ) {
+                return true;
+            }
+
+            if ($entityDefs === null || !$entityDefs->hasAttribute($expr)) {
+                continue;
+            }
+
+            $attrDefs = $entityDefs->getAttribute($expr);
+            $customWhere = $attrDefs->getParam('where');
+
+            if (!is_array($customWhere)) {
+                continue;
+            }
+
+            $operatorKey = $this->resolveWhereOperatorKey($opOrm, $value, $this->getAttributeType($attrDefs));
+            $whereDef = $customWhere[$operatorKey] ?? null;
+
+            if (is_string($whereDef)) {
+                if ($this->expressionRequiresImplicitJoin($whereDef, $entityDefs, $knownAliases)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (!is_array($whereDef)) {
+                continue;
+            }
+
+            $localKnownAliases = $knownAliases;
+
+            if (!empty($whereDef['joins']) && is_array($whereDef['joins'])) {
+                $localKnownAliases = $this->collectRawJoinAliases($whereDef['joins'], $localKnownAliases);
+            }
+
+            if (!empty($whereDef['leftJoins']) && is_array($whereDef['leftJoins'])) {
+                $localKnownAliases = $this->collectRawJoinAliases($whereDef['leftJoins'], $localKnownAliases);
+            }
+
+            if (!empty($whereDef['sql']) && is_string($whereDef['sql'])) {
+                if ($this->expressionRequiresImplicitJoin($whereDef['sql'], $entityDefs, $localKnownAliases)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (
+                isset($whereDef['whereClause']) &&
+                is_array($whereDef['whereClause']) &&
+                $this->whereClauseRequiresImplicitJoin(
+                    $whereDef['whereClause'],
+                    $entityDefs,
+                    $localKnownAliases,
+                    $depth + 1
+                )
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, true> $knownAliases
+     */
+    private function expressionRequiresImplicitJoin(
+        string $expr,
+        ?EntityDefs $entityDefs,
+        array $knownAliases
+    ): bool {
+        $trimmed = rtrim($expr, ':');
+
+        if ($entityDefs !== null && $entityDefs->hasAttribute($trimmed)) {
+            $attrDefs = $entityDefs->getAttribute($trimmed);
+
+            if ($this->getAttributeType($attrDefs) === Entity::FOREIGN) {
+                $relation = $attrDefs->getParam('relation');
+
+                return !is_string($relation) || !isset($knownAliases[$relation]);
+            }
+        }
+
+        if (!str_contains($expr, '.')) {
+            return false;
+        }
+
+        $withoutLiterals = preg_replace("/'(?:\\\\.|[^'\\\\])*'/", '', $expr) ?? $expr;
+
+        if (preg_match_all('/(?:(?<![a-zA-Z0-9_])|[`"])([a-zA-Z_][a-zA-Z0-9_]*)[`"]?\./', $withoutLiterals, $matches)) {
+            foreach ($matches[1] as $prefix) {
+                if (isset($knownAliases[$prefix])) {
+                    continue;
+                }
+
+                if ($entityDefs === null || $this->isAutoJoinedRelation($entityDefs, $prefix)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function toDbTableName(string $entityType): string
+    {
+        return strtolower((string) preg_replace('/([A-Z])/', '_$1', lcfirst($entityType)));
+    }
+
+    private function isAutoJoinedRelation(EntityDefs $entityDefs, string $relation): bool
+    {
+        if (!$entityDefs->hasRelation($relation)) {
+            return false;
+        }
+
+        $type = $entityDefs->getRelation($relation)->getParam('type');
+
+        return $type === Entity::BELONGS_TO || $type === Entity::HAS_ONE;
+    }
+
+    /**
+     * @param array<int|string, mixed> $joins
+     * @param array<string, true> $aliases
+     * @return array<string, true>
+     */
+    private function collectRawJoinAliases(array $joins, array $aliases): array
+    {
+        foreach ($joins as $joinItem) {
+            if (is_string($joinItem)) {
+                $aliases[$joinItem] = true;
+
+                continue;
+            }
+
+            if (is_array($joinItem)) {
+                $alias = $joinItem[1] ?? $joinItem[0] ?? null;
+
+                if (is_string($alias)) {
+                    $aliases[$alias] = true;
+                }
+            }
+        }
+
+        return $aliases;
+    }
+
+    /**
+     * Determine whether a branch ID query can produce duplicate outer rows (via joins),
+     * so DISTINCT is applied only when needed.
+     */
+    private function queryMayMultiplyRows(string $entityType, Select $baseQuery, WhereItem $branch): bool
+    {
+        $rawBase = $baseQuery->getRaw();
+
+        if (
+            $baseQuery->getJoins() !== [] ||
+            !empty($rawBase['leftJoins']) ||
+            !empty($rawBase['customJoin']) ||
+            !empty($rawBase['fromQuery'])
+        ) {
+            return true;
+        }
+
+        $entityDefs = $this->tryGetEntityDefs($entityType);
+
+        if ($entityDefs === null) {
+            return true;
+        }
+
+        $baseWhere = $baseQuery->getWhere();
+
+        if ($baseWhere !== null && $this->whereClauseMayMultiplyRows($baseWhere->getRaw(), $entityDefs)) {
+            return true;
+        }
+
+        return $this->whereClauseMayMultiplyRows($branch->getRaw(), $entityDefs);
+    }
+
+    /**
+     * @param array<string|int, mixed> $clause
+     */
+    private function whereClauseMayMultiplyRows(
+        array $clause,
+        EntityDefs $entityDefs,
+        int $depth = 0
+    ): bool {
+        if ($depth > self::MAX_WHERE_INSPECTION_DEPTH) {
+            return true;
+        }
+
+        foreach ($clause as $key => $value) {
+            if (is_int($key)) {
+                if (
+                    !is_array($value) ||
+                    $this->whereClauseMayMultiplyRows($value, $entityDefs, $depth + 1)
+                ) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'AND' || $key === 'OR' || $key === 'NOT') {
+                if (
+                    !is_array($value) ||
+                    $this->whereClauseMayMultiplyRows($value, $entityDefs, $depth + 1)
+                ) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'EXISTS') {
+                continue;
+            }
+
+            if ($value instanceof Expression) {
+                return true;
+            }
+
+            [$expr, $opOrm] = $this->splitWhereKey($key);
+
+            if (
+                str_contains($expr, '.') ||
+                str_contains($expr, ':') ||
+                str_starts_with($expr, '#') ||
+                !$entityDefs->hasAttribute($expr)
+            ) {
+                return true;
+            }
+
+            $attrDefs = $entityDefs->getAttribute($expr);
+
+            if ($this->attributeConditionMayMultiplyRows($attrDefs, $opOrm, $value, $entityDefs, $depth)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function attributeConditionMayMultiplyRows(
+        AttributeDefs $attrDefs,
+        string $opOrm,
+        mixed $value,
+        EntityDefs $entityDefs,
+        int $depth
+    ): bool {
+        $customWhere = $attrDefs->getParam('where');
+
+        if (is_array($customWhere)) {
+            $operatorKey = $this->resolveWhereOperatorKey($opOrm, $value, $this->getAttributeType($attrDefs));
+            $whereDef = $customWhere[$operatorKey] ?? null;
+
+            if (
+                !is_array($whereDef) ||
+                !empty($whereDef['joins']) ||
+                !empty($whereDef['leftJoins']) ||
+                !empty($whereDef['customJoin']) ||
+                !empty($whereDef['sql']) ||
+                !isset($whereDef['whereClause']) ||
+                !is_array($whereDef['whereClause'])
+            ) {
+                return true;
+            }
+
+            return $this->whereClauseMayMultiplyRows($whereDef['whereClause'], $entityDefs, $depth + 1);
+        }
+
+        return $attrDefs->isNotStorable() || $this->getAttributeType($attrDefs) === Entity::FOREIGN;
+    }
+
+    private function getAttributeType(AttributeDefs $attrDefs): ?string
+    {
+        $type = $attrDefs->getParam('type');
+
+        return is_string($type) ? $type : null;
+    }
+
+    private function resolveWhereOperatorKey(string $opOrm, mixed $value, ?string $attributeType): string
+    {
+        $operator = match ($opOrm) {
+            '!=' => '<>',
+            '*' => 'LIKE',
+            '!*' => 'NOT LIKE',
+            '=s' => 'IN',
+            '!=s' => 'NOT IN',
+            default => $opOrm,
+        };
+
+        if (
+            is_bool($value) &&
+            ($operator === '=' || $operator === '<>') &&
+            $attributeType === Entity::BOOL
+        ) {
+            if ($value) {
+                return $operator === '=' ? '= TRUE' : '= FALSE';
+            }
+
+            return $operator === '=' ? '= FALSE' : '= TRUE';
+        }
+
+        if (is_array($value)) {
+            if ($operator === '=') {
+                return 'IN';
+            }
+
+            if ($operator === '<>') {
+                return 'NOT IN';
+            }
+        }
+
+        if ($value === null) {
+            if ($operator === '=') {
+                return 'IS NULL';
+            }
+
+            if ($operator === '<>') {
+                return 'IS NOT NULL';
+            }
+        }
+
+        return $operator;
+    }
+
+    /**
+     * @return array{0: string, 1: string}
+     */
+    private function splitWhereKey(string $whereKey): array
+    {
+        if (preg_match('/^[a-z0-9]+$/i', $whereKey)) {
+            return [$whereKey, '='];
+        }
+
+        foreach (self::COMPARISON_OPERATORS as $operator) {
+            if (!str_ends_with($whereKey, $operator)) {
+                continue;
+            }
+
+            return [trim(substr($whereKey, 0, -strlen($operator))), $operator];
+        }
+
+        return [$whereKey, '='];
+    }
+
+    private function tryGetEntityDefs(string $entityType): ?EntityDefs
+    {
+        return $this->entityManager->getDefs()->tryGetEntity($entityType);
     }
 
     /**
