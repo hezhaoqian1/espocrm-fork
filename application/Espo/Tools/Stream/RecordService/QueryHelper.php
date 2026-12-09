@@ -29,16 +29,20 @@
 
 namespace Espo\Tools\Stream\RecordService;
 
+use Espo\Core\Acl\Exceptions\NotImplemented as AclNotImplemented;
 use Espo\Core\Acl\Permission;
 use Espo\Core\Acl\Table;
 use Espo\Core\AclManager;
+use Espo\Core\Di;
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Core\Select\Where\Item;
+use Espo\Core\Select\Where\Item\Type;
 use Espo\Core\Select\Where\Scanner;
+use Espo\Entities\Email;
 use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\EntityManager;
@@ -48,9 +52,12 @@ use Espo\ORM\Query\Part\Expression as Expr;
 use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\QueryComposer\Util as QueryComposerUtil;
+use InvalidArgumentException;
 
-class QueryHelper
+class QueryHelper implements Di\AclAware
 {
+    use Di\AclSetter;
     public function __construct(
         private EntityManager $entityManager,
         private SelectBuilderFactory $selectBuilderFactory,
@@ -70,11 +77,14 @@ class QueryHelper
             ->select()
             ->from(Note::ENTITY_TYPE);
 
-        $this->checkWhere($searchParams->getWhere());
+        $where = $searchParams->getWhere();
+        $textFilter = $searchParams->getTextFilter();
+
+        $this->checkWhere($where);
 
         if (
-            $searchParams->getWhere() ||
-            $searchParams->getTextFilter() ||
+            $where ||
+            ($textFilter !== null && $textFilter !== '') ||
             $searchParams->getPrimaryFilter() ||
             $searchParams->getBoolFilterList() !== []
         ) {
@@ -90,6 +100,21 @@ class QueryHelper
                 )
                 ->buildQueryBuilder()
                 ->order([]);
+        }
+
+        if (
+            !$this->canReadEmailBody() &&
+            (
+                ($textFilter !== null && $textFilter !== '') ||
+                ($where && $this->whereReferencesAttribute($where, Note::FIELD_POST))
+            )
+        ) {
+            $builder->where([
+                Note::FIELD_TYPE . '!=' => [
+                    Note::TYPE_EMAIL_RECEIVED,
+                    Note::TYPE_EMAIL_SENT,
+                ],
+            ]);
         }
 
         return $builder;
@@ -363,8 +388,114 @@ class QueryHelper
             return;
         }
 
-        if ($this->scanner->hasAttribute($where, Note::FIELD_DATA)) {
+        if (
+            $this->scanner->hasAttribute($where, Note::FIELD_DATA) ||
+            $this->whereReferencesAttribute($where, Note::FIELD_DATA)
+        ) {
             throw new Forbidden("Not allowed 'data' attribute in where.");
         }
+    }
+
+    private function canReadEmailBody(): bool
+    {
+        if (!$this->acl) {
+            return false;
+        }
+
+        try {
+            if (!$this->acl->checkScope(Email::ENTITY_TYPE, Table::ACTION_READ)) {
+                return false;
+            }
+        } catch (AclNotImplemented) {
+            return false;
+        }
+
+        $forbiddenFields = $this->acl->getScopeForbiddenFieldList(Email::ENTITY_TYPE, Table::ACTION_READ);
+        $forbiddenAttrs = $this->acl->getScopeForbiddenAttributeList(Email::ENTITY_TYPE, Table::ACTION_READ);
+
+        foreach (['body', 'bodyPlain'] as $field) {
+            if (
+                !$this->acl->checkField(Email::ENTITY_TYPE, $field, Table::ACTION_READ) ||
+                in_array($field, $forbiddenFields, true) ||
+                in_array($field, $forbiddenAttrs, true)
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function whereReferencesAttribute(Item $item, string $target): bool
+    {
+        $type = $item->getType();
+
+        if (in_array($type, [Type::AND, Type::OR], true)) {
+            foreach ($item->getItemList() as $subItem) {
+                if ($this->whereReferencesAttribute($subItem, $target)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (in_array($type, [Type::NOT, Type::SUBQUERY_IN, Type::SUBQUERY_NOT_IN], true)) {
+            $value = $item->getValue();
+
+            if (!is_array($value)) {
+                return false;
+            }
+
+            if (isset($value['type']) && is_string($value['type'])) {
+                try {
+                    return $this->whereReferencesAttribute(Item::fromRaw($value), $target);
+                } catch (InvalidArgumentException) {
+                    return false;
+                }
+            }
+
+            foreach ($value as $subRaw) {
+                if (!is_array($subRaw)) {
+                    continue;
+                }
+
+                try {
+                    if ($this->whereReferencesAttribute(Item::fromRaw($subRaw), $target)) {
+                        return true;
+                    }
+                } catch (InvalidArgumentException) {
+                    continue;
+                }
+            }
+
+            return false;
+        }
+
+        $attribute = $item->getAttribute();
+
+        if ($attribute === null || $attribute === '') {
+            return false;
+        }
+
+        if ($type === Type::EXPRESSION && str_ends_with($attribute, ':')) {
+            $attribute = substr($attribute, 0, -1);
+        }
+
+        $candidates = [$attribute];
+
+        foreach (QueryComposerUtil::getAllAttributesFromComplexExpression($attribute) as $exprAttr) {
+            $candidates[] = $exprAttr;
+        }
+
+        foreach ($candidates as $candidate) {
+            $normalized = preg_replace('/^(?:note|Note)\./', '', trim($candidate));
+
+            if ($normalized === $target) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

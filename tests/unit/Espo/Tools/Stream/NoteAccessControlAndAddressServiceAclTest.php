@@ -732,6 +732,17 @@ class NoteAccessControlAndAddressServiceAclTest extends TestCase
 
         $em = $this->createMock(EntityManager::class);
         $em->method('getRDBRepositoryByClass')->with(Note::class)->willReturn($noteRepo);
+        $em->method('hasRepository')->willReturn(true);
+        $em->method('getRepository')->willReturn($this->createMock(RDBRepository::class));
+        $em->method('getEntityById')->willReturnCallback(static fn (string $t, string $id): Entity => new \Espo\Core\ORM\Entity($t, ['attributes' => ['id' => ['type' => Entity::ID]]]));
+
+        $acl = $this->createMock(Acl::class);
+        $acl->method('checkScope')->willReturn(true);
+        $acl->method('checkField')->willReturn(true);
+        $acl->method('tryCheck')->willReturn(true);
+        $acl->method('checkEntityRead')->willReturn(true);
+        $acl->method('getScopeForbiddenFieldList')->willReturn([]);
+        $acl->method('getScopeForbiddenAttributeList')->willReturn([]);
 
         $noteAcl = $this->createMock(NoteAccessControl::class);
         $noteAcl->expects($this->once())
@@ -745,7 +756,7 @@ class NoteAccessControlAndAddressServiceAclTest extends TestCase
 
         $svc = new NotificationRecordService(
             $em,
-            $this->createMock(Acl::class),
+            $acl,
             $this->createMock(Metadata::class),
             $noteAcl,
             $this->createMock(SelectBuilderFactory::class),
