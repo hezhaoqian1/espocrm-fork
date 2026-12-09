@@ -729,7 +729,7 @@ class FileFieldView<
     }
 
     private getBoxPreviewHtml(name: string, type: string, id?: string) {
-        const $text = $('<span>').text(name);
+        const $text = $('<span>').text(name ?? '');
 
         if (!id) {
             return $text.get(0)?.outerHTML as string;
@@ -748,7 +748,7 @@ class FileFieldView<
         return $('<a>')
             .attr('href', url)
             .attr('target', '_BLANK')
-            .text(name)
+            .text(name ?? '')
             .get(0)?.outerHTML as string;
     }
 

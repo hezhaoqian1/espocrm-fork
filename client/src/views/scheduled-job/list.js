@@ -72,7 +72,11 @@ export default class extends ListView {
 
         Ajax.getRequest('Admin/action/cronMessage')
             .then(data => {
-                const message = this.getHelper().transformMarkdownText(data.message ?? '', {
+                if (this.isRemoved() || !this.element) {
+                    return;
+                }
+
+                const message = this.getHelper().transformMarkdownText(data?.message ?? '', {
                     linksInNewTab: true,
                 });
 
@@ -84,7 +88,7 @@ export default class extends ListView {
                 }
 
                 if (commandElement) {
-                    commandElement.innerText = data.command;
+                    commandElement.innerText = data?.command ?? '';
                 }
             });
     }

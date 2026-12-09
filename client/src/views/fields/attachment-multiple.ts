@@ -468,7 +468,7 @@ class AttachmentMultipleFieldView<
     }
 
     private getBoxPreviewHtml(name: string, type: string, id?: string | undefined): string {
-        const $text = $('<span>').text(name);
+        const $text = $('<span>').text(name ?? '');
 
         if (!id) {
             return $text.get(0)?.outerHTML as string;
@@ -487,7 +487,7 @@ class AttachmentMultipleFieldView<
         return $('<a>')
             .attr('href', url)
             .attr('target', '_BLANK')
-            .text(name)
+            .text(name ?? '')
             .get(0)?.outerHTML as string;
     }
 
@@ -790,7 +790,7 @@ class AttachmentMultipleFieldView<
     protected getDetailPreview(name: string, type: string, id: string): string {
         if (!this.isTypeIsImage(type)) {
             return $('<span>')
-                .text(name)
+                .text(name ?? '')
                 .get(0)
                 ?.outerHTML as string;
         }
@@ -854,7 +854,7 @@ class AttachmentMultipleFieldView<
                             $('<a>')
                                 .attr('href', this.getDownloadUrl(id))
                                 .attr('target', '_blank')
-                                .text(name)
+                                .text(name ?? '')
                         )
                 );
             }

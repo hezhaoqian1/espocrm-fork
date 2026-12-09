@@ -127,7 +127,7 @@ class ExternalAccountIndex extends View {
             return;
         }
 
-        $header.show().text(this.integration);
+        $header.show().text(this.integration ?? '');
     }
 
     updatePageTitle() {

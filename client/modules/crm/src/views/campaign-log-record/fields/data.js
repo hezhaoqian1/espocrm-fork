@@ -90,7 +90,7 @@ define('crm:views/campaign-log-record/fields/data', ['views/fields/base'], funct
                                 .text(typeLabel),
                             ' ',
                             $('<s>')
-                                .text(emailAddress)
+                                .text(emailAddress ?? '')
                                 .addClass(type === 'Hard' ? 'text-danger' : '')
                         )
                         .get(0).outerHTML;

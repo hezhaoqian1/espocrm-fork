@@ -653,7 +653,7 @@ class ArrayFieldView<
                 }
             }
 
-            if (label === null) {
+            if (label == null) {
                 label = item;
             }
 
@@ -672,19 +672,19 @@ class ArrayFieldView<
 
                 return $('<span>')
                     .addClass(className)
-                    .text(label)
+                    .text(label ?? '')
                     .get(0)?.outerHTML;
             }
 
             if (style && style !== 'default') {
                 return $('<span>')
                     .addClass('text-' + style)
-                    .text(label)
+                    .text(label ?? '')
                     .get(0)?.outerHTML;
             }
 
             return $('<span>')
-                .text(label)
+                .text(label ?? '')
                 .get(0)?.outerHTML;
         });
 
@@ -731,7 +731,9 @@ class ArrayFieldView<
 
         value = value.toString();
 
-        const text = this.translatedOptions && value in this.translatedOptions ?
+        const text = this.translatedOptions &&
+            value in this.translatedOptions &&
+            this.translatedOptions[value] != null ?
             this.translatedOptions[value].toString() :
             value;
 

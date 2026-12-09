@@ -153,12 +153,12 @@ class LinkMultipleWithColumnsFieldView extends LinkMultipleFieldView {
     getDetailLinkHtml(id, name) {
         // Do not use the `html` method to avoid XSS.
 
-        name = name || this.nameHash[id] || id;
+        name = name || this.nameHash?.[id] || id;
 
         const $a = $('<a>')
-            .attr('href', '#' + this.foreignScope + '/view/' + id)
-            .attr('data-id', id)
-            .text(name);
+            .attr('href', '#' + (this.foreignScope ?? '') + '/view/' + (id ?? ''))
+            .attr('data-id', id ?? null)
+            .text(name ?? '');
 
         if (this.mode === this.MODE_LIST) {
             $a.addClass('text-default');
@@ -407,9 +407,11 @@ class LinkMultipleWithColumnsFieldView extends LinkMultipleFieldView {
                 $('<span>').addClass('fas fa-times')
             );
 
+        name = name || id;
+
         const $name = $('<div>')
             .addClass('link-item-name')
-            .text(name)
+            .text(name ?? '')
             .append('&nbsp;');
 
         const $columnList = [];
