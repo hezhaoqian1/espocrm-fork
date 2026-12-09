@@ -30,6 +30,8 @@
 namespace tests\integration\Espo\Core\FieldProcessing;
 
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Entities\EmailAddress as EmailAddressEntity;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\Core\Field\EmailAddress;
 use Espo\Core\Field\EmailAddressGroup;
@@ -157,5 +159,308 @@ class EmailAddressTest extends BaseTestCase
         $em->refreshEntity($contact);
 
         $this->assertEquals('test@test.com', $contact->getEmailAddress());
+    }
+
+    public function testCreateWithPrimaryAndFlagsPopulatesData(): void
+    {
+        $em = $this->getEntityManager();
+
+        /** @var Contact $contact */
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'emailAddress' => 'OptOut@Test.com',
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+        ]);
+
+        $data = $contact->get('emailAddressData');
+
+        $this->assertIsArray($data);
+        $this->assertCount(1, $data);
+        $this->assertSame('OptOut@Test.com', $data[0]->emailAddress);
+        $this->assertSame('optout@test.com', $data[0]->lower);
+        $this->assertTrue($data[0]->primary);
+        $this->assertTrue($data[0]->optOut);
+        $this->assertTrue($data[0]->invalid);
+
+        /** @var Contact $reloaded */
+        $reloaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $group = $reloaded->getEmailAddressGroup();
+
+        $this->assertSame(1, $group->getCount());
+        $this->assertSame('OptOut@Test.com', $group->getPrimary()?->getAddress());
+        $this->assertTrue($group->getPrimary()?->isOptedOut());
+        $this->assertTrue($group->getPrimary()?->isInvalid());
+    }
+
+    public function testCreateWithExistingAddressUpdatesFlagsAndUnchangedUpdatePreservesData(): void
+    {
+        $em = $this->getEntityManager();
+        $service = $this->getContainer()->getByClass(ServiceContainer::class)->getByClass(Contact::class);
+
+        $em->createEntity(Lead::ENTITY_TYPE, [
+            'emailAddress' => 'shared-flags@test.com',
+            'emailAddressIsOptedOut' => false,
+            'emailAddressIsInvalid' => false,
+        ]);
+
+        /** @var Contact $contact */
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'emailAddress' => 'shared-flags@test.com',
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+        ]);
+
+        /** @noinspection PhpUnhandledExceptionInspection */
+        $service->update($contact->getId(), (object) [
+            'firstName' => 'Updated',
+        ], UpdateParams::create());
+
+        /** @var Contact $reloaded */
+        $reloaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $group = $reloaded->getEmailAddressGroup();
+
+        $this->assertSame(1, $group->getCount());
+        $this->assertSame('shared-flags@test.com', $group->getPrimary()?->getAddress());
+        $this->assertTrue($group->getPrimary()?->isOptedOut());
+        $this->assertTrue($group->getPrimary()?->isInvalid());
+    }
+
+    public function testPromoteSecondaryAndReplacePrimaryViaData(): void
+    {
+        $em = $this->getEntityManager();
+
+        /** @var Contact $contact */
+        $contact = $em->getNewEntity(Contact::ENTITY_TYPE);
+        $contact->set('emailAddressData', [
+            (object) ['emailAddress' => 'first@test.com', 'primary' => true],
+            (object) ['emailAddress' => 'second@test.com', 'primary' => false],
+        ]);
+        $em->saveEntity($contact);
+
+        /** @var Contact $reloaded */
+        $reloaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertSame('first@test.com', $reloaded->getEmailAddressGroup()->getPrimary()?->getAddress());
+        $this->assertSame(2, $reloaded->getEmailAddressGroup()->getCount());
+
+        // Promote existing secondary to primary.
+        $reloaded->set('emailAddressData', [
+            (object) ['emailAddress' => 'second@test.com', 'primary' => true],
+            (object) ['emailAddress' => 'first@test.com', 'primary' => false],
+        ]);
+        $em->saveEntity($reloaded);
+
+        /** @var Contact $reloaded2 */
+        $reloaded2 = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertSame('second@test.com', $reloaded2->getEmailAddressGroup()->getPrimary()?->getAddress());
+        $this->assertSame(2, $reloaded2->getEmailAddressGroup()->getCount());
+
+        // Add new primary while demoting previous primary.
+        $reloaded2->set('emailAddressData', [
+            (object) ['emailAddress' => 'third@test.com', 'primary' => true],
+            (object) ['emailAddress' => 'second@test.com', 'primary' => false],
+        ]);
+        $em->saveEntity($reloaded2);
+
+        /** @var Contact $reloaded3 */
+        $reloaded3 = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $group3 = $reloaded3->getEmailAddressGroup();
+        $this->assertSame('third@test.com', $group3->getPrimary()?->getAddress());
+        $this->assertSame(2, $group3->getCount());
+    }
+
+    public function testReplaceAndClearPrimaryViaStringAttribute(): void
+    {
+        $em = $this->getEntityManager();
+
+        /** @var Contact $contact */
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'emailAddress' => 'replace-a@test.com',
+        ]);
+
+        /** @var Contact $reloaded */
+        $reloaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $reloaded->set('emailAddress', 'replace-b@test.com');
+        $em->saveEntity($reloaded);
+
+        /** @var Contact $reloaded2 */
+        $reloaded2 = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertSame('replace-b@test.com', $reloaded2->getEmailAddress());
+        $this->assertSame(1, $reloaded2->getEmailAddressGroup()->getCount());
+
+        $reloaded2->set('emailAddress', null);
+        $em->saveEntity($reloaded2);
+
+        /** @var Contact $reloaded3 */
+        $reloaded3 = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertNull($reloaded3->getEmailAddress());
+        $this->assertSame(0, $reloaded3->getEmailAddressGroup()->getCount());
+    }
+
+    public function testUpdateExistingContactToOptedOutSharedEmailPreservesSharedFlags(): void
+    {
+        $em = $this->getEntityManager();
+
+        $lead = $em->createEntity(Lead::ENTITY_TYPE, [
+            'emailAddress' => 'shared-optedout@test.com',
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+        ]);
+
+        /** @var Contact $contact */
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'emailAddress' => 'initial-clean@test.com',
+            'emailAddressIsOptedOut' => false,
+            'emailAddressIsInvalid' => false,
+        ]);
+
+        /** @var Contact $loaded */
+        $loaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $loaded->set('emailAddress', 'shared-optedout@test.com');
+        $em->saveEntity($loaded);
+
+        /** @var Lead $reloadedLead */
+        $reloadedLead = $em->getEntityById(Lead::ENTITY_TYPE, $lead->getId());
+        $leadPrimary = $reloadedLead->getEmailAddressGroup()->getPrimary();
+
+        $this->assertNotNull($leadPrimary);
+        $this->assertTrue($leadPrimary->isOptedOut());
+        $this->assertTrue($leadPrimary->isInvalid());
+    }
+
+    public function testUpdateExistingContactWithFlagsToCleanSharedEmailDoesNotPoisonSharedFlags(): void
+    {
+        $em = $this->getEntityManager();
+
+        $lead = $em->createEntity(Lead::ENTITY_TYPE, [
+            'emailAddress' => 'shared-clean@test.com',
+            'emailAddressIsOptedOut' => false,
+            'emailAddressIsInvalid' => false,
+        ]);
+
+        /** @var Contact $contact */
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'emailAddress' => 'initial-bad@test.com',
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+        ]);
+
+        /** @var Contact $loaded */
+        $loaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $loaded->set('emailAddress', 'shared-clean@test.com');
+        $em->saveEntity($loaded);
+
+        /** @var Lead $reloadedLead */
+        $reloadedLead = $em->getEntityById(Lead::ENTITY_TYPE, $lead->getId());
+        $leadPrimary = $reloadedLead->getEmailAddressGroup()->getPrimary();
+
+        $this->assertNotNull($leadPrimary);
+        $this->assertFalse($leadPrimary->isOptedOut());
+        $this->assertFalse($leadPrimary->isInvalid());
+    }
+
+    public function testUpdateExistingContactAddressAndExplicitFlagsUpdatesSharedFlags(): void
+    {
+        $em = $this->getEntityManager();
+
+        $lead = $em->createEntity(Lead::ENTITY_TYPE, [
+            'emailAddress' => 'shared-explicit@test.com',
+            'emailAddressIsOptedOut' => false,
+            'emailAddressIsInvalid' => false,
+        ]);
+
+        /** @var Contact $contact */
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'emailAddress' => 'initial-explicit@test.com',
+            'emailAddressIsOptedOut' => false,
+            'emailAddressIsInvalid' => false,
+        ]);
+
+        /** @var Contact $loaded */
+        $loaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $loaded->set('emailAddress', 'shared-explicit@test.com');
+        $loaded->set('emailAddressIsOptedOut', true);
+        $loaded->set('emailAddressIsInvalid', true);
+        $em->saveEntity($loaded);
+
+        /** @var Lead $reloadedLead */
+        $reloadedLead = $em->getEntityById(Lead::ENTITY_TYPE, $lead->getId());
+        $leadPrimary = $reloadedLead->getEmailAddressGroup()->getPrimary();
+
+        $this->assertNotNull($leadPrimary);
+        $this->assertTrue($leadPrimary->isOptedOut());
+        $this->assertTrue($leadPrimary->isInvalid());
+    }
+
+    public function testKeepNewSaveChangingPrimaryLeavesSinglePrimaryRow(): void
+    {
+        $em = $this->getEntityManager();
+
+        // Case 1: emailAddressData -> emailAddressData with SaveOption::KEEP_NEW.
+        /** @var Contact $contact1 */
+        $contact1 = $em->getNewEntity(Contact::ENTITY_TYPE);
+        $contact1->set('emailAddressData', [
+            (object) ['emailAddress' => 'keepnew-data-1@test.com', 'primary' => true],
+        ]);
+        $em->saveEntity($contact1, [SaveOption::KEEP_NEW => true]);
+        $this->assertTrue($contact1->isNew());
+
+        $contact1->set('emailAddressData', [
+            (object) ['emailAddress' => 'keepnew-data-2@test.com', 'primary' => true],
+        ]);
+        $em->saveEntity($contact1);
+
+        $this->assertSame(1, $this->countPrimaryRows($em, Contact::ENTITY_TYPE, $contact1->getId()));
+        /** @var Contact $reloaded1 */
+        $reloaded1 = $em->getEntityById(Contact::ENTITY_TYPE, $contact1->getId());
+        $this->assertSame('keepnew-data-2@test.com', $reloaded1->getEmailAddressGroup()->getPrimary()?->getAddress());
+
+        // Case 2: scalar emailAddress -> emailAddressData with SaveOption::KEEP_NEW.
+        /** @var Contact $contact2 */
+        $contact2 = $em->getNewEntity(Contact::ENTITY_TYPE);
+        $contact2->set('emailAddress', 'keepnew-scalar-1@test.com');
+        $em->saveEntity($contact2, [SaveOption::KEEP_NEW => true]);
+        $this->assertTrue($contact2->isNew());
+
+        $contact2->set('emailAddressData', [
+            (object) ['emailAddress' => 'keepnew-scalar-2@test.com', 'primary' => true],
+        ]);
+        $em->saveEntity($contact2);
+
+        $this->assertSame(1, $this->countPrimaryRows($em, Contact::ENTITY_TYPE, $contact2->getId()));
+        /** @var Contact $reloaded2 */
+        $reloaded2 = $em->getEntityById(Contact::ENTITY_TYPE, $contact2->getId());
+        $this->assertSame('keepnew-scalar-2@test.com', $reloaded2->getEmailAddressGroup()->getPrimary()?->getAddress());
+
+        // Case 3: scalar emailAddress -> scalar emailAddress with SaveOption::KEEP_NEW.
+        /** @var Contact $contact3 */
+        $contact3 = $em->getNewEntity(Contact::ENTITY_TYPE);
+        $contact3->set('emailAddress', 'keepnew-s2s-1@test.com');
+        $em->saveEntity($contact3, [SaveOption::KEEP_NEW => true]);
+        $this->assertTrue($contact3->isNew());
+
+        $contact3->clear('emailAddressData');
+        $contact3->set('emailAddress', 'keepnew-s2s-2@test.com');
+        $em->saveEntity($contact3);
+
+        $this->assertSame(1, $this->countPrimaryRows($em, Contact::ENTITY_TYPE, $contact3->getId()));
+        /** @var Contact $reloaded3 */
+        $reloaded3 = $em->getEntityById(Contact::ENTITY_TYPE, $contact3->getId());
+        $this->assertSame('keepnew-s2s-2@test.com', $reloaded3->getEmailAddressGroup()->getPrimary()?->getAddress());
+    }
+
+    private function countPrimaryRows(EntityManager $em, string $entityType, string $entityId): int
+    {
+        $query = $em->getQueryBuilder()
+            ->select(['id'])
+            ->from(EmailAddressEntity::RELATION_ENTITY_EMAIL_ADDRESS)
+            ->where([
+                'entityId' => $entityId,
+                'entityType' => $entityType,
+                'primary' => true,
+                'deleted' => false,
+            ])
+            ->build();
+
+        return count($em->getQueryExecutor()->execute($query)->fetchAll());
     }
 }
