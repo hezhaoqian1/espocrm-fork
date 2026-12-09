@@ -54,7 +54,7 @@ class StatusNoteStreamView extends NoteStreamView {
     }
 
     setup() {
-        const data = this.model.get('data');
+        const data = this.model.get('data') || {};
 
         const parentType = this.model.attributes.parentType;
 
@@ -62,13 +62,23 @@ class StatusNoteStreamView extends NoteStreamView {
         const value = data.value;
 
         this.style = data.style || 'default';
-        this.statusText = this.getLanguage().translateOption(value, field, parentType);
 
-        this.statusStyle = this.getMetadata()
-            .get(`entityDefs.${parentType}.fields.${field}.style.${value}`) ||
-            'default';
+        if (value != null) {
+            this.statusText = this.getLanguage().translateOption(value, field, parentType);
+
+            this.statusStyle = this.getMetadata()
+                .get(`entityDefs.${parentType}.fields.${field}.style.${value}`) ||
+                'default';
+        } else {
+            this.statusText = '';
+            this.statusStyle = 'default';
+        }
 
         let fieldLabel = this.translate(field, 'fields', parentType);
+
+        if (typeof fieldLabel !== 'string') {
+            fieldLabel = '';
+        }
 
         if (!this.isToUpperCaseStringItems()) {
             fieldLabel = fieldLabel.toLowerCase();

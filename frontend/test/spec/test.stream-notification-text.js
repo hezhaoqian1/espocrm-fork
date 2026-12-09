@@ -133,7 +133,299 @@ describe('stream and notification views undefined text handling', () => {
         textSpy = spyOn($.fn, 'text').and.callThrough();
     });
 
-    it('notification/items/base normalizes unset messageTemplate and guards undefined dataset in getIconHtml', done => {
+    it('stream/notes/email-received handles empty data, missing names/ids, and valid data cleanly', done => {
+        Espo.require(['views/stream/notes/email-received'], ViewClass => {
+            const emptyView = hydrateView(ViewClass, {
+                parentType: 'Case',
+                parentId: 'c1',
+                data: {
+                    personEntityId: 'p1',
+                },
+            });
+            emptyView.setup();
+
+            expectNoUndefinedTextCalls();
+            expectCleanAnchor(emptyView.messageData['email'], '');
+            expect(emptyView.messageData['email'].attr('data-id')).toBeUndefined();
+            expectCleanAnchor(emptyView.messageData['from'], '');
+            expect(emptyView.messageData['from'].attr('data-scope')).toBeUndefined();
+
+            // Positive case
+            const validView = hydrateView(ViewClass, {
+                parentType: 'Case',
+                parentId: 'c1',
+                data: {
+                    emailId: 'e1',
+                    emailName: 'Hello Subject',
+                    personEntityType: 'Contact',
+                    personEntityId: 'p1',
+                    personEntityName: 'Jane Doe',
+                },
+            });
+            validView.setup();
+            expectCleanAnchor(validView.messageData['email'], 'Hello Subject');
+            expect(validView.messageData['email'].attr('href')).toBe('#Email/view/e1');
+            expectCleanAnchor(validView.messageData['from'], 'Jane Doe');
+            expect(validView.messageData['from'].attr('href')).toBe('#Contact/view/p1');
+            done();
+        });
+    });
+
+    it('stream/notes/email-sent handles empty data and valid person data cleanly', done => {
+        Espo.require(['views/stream/notes/email-sent'], ViewClass => {
+            const emptyView = hydrateView(ViewClass, {
+                parentType: 'Case',
+                parentId: 'c1',
+                data: {},
+            });
+            emptyView.setup();
+
+            expectNoUndefinedTextCalls();
+            expectCleanAnchor(emptyView.messageData['by'], '');
+            expect(emptyView.messageData['by'].attr('data-scope')).toBeUndefined();
+            expect(emptyView.messageData['by'].attr('data-id')).toBeUndefined();
+
+            const validView = hydrateView(ViewClass, {
+                parentType: 'Case',
+                parentId: 'c1',
+                data: {
+                    emailId: 'e2',
+                    emailName: 'Sent Subject',
+                    personEntityType: 'User',
+                    personEntityId: 'u1',
+                    personEntityName: 'Alice',
+                },
+            });
+            validView.setup();
+            expectCleanAnchor(validView.messageData['by'], 'Alice');
+            expect(validView.messageData['by'].attr('href')).toBe('#User/view/u1');
+            done();
+        });
+    });
+
+    it('stream/notes/create handles missing names/ids, null array entries, and avoids getAvatarHtml(null/undefined)', done => {
+        Espo.require(['views/stream/notes/create'], ViewClass => {
+            const view = hydrateView(ViewClass, {
+                parentType: 'Case',
+                parentId: 'c1',
+                data: {
+                    assignedUsers: [{id: 'u1'}],
+                },
+            });
+            view.setup();
+
+            expectNoUndefinedTextCalls();
+            expect(view.assignedUserName).toBe('u1');
+            expectCleanAnchor(view.messageData['assignee'].find('a'), 'u1');
+            expect(view._avatarSpy).toHaveBeenCalledWith('u1', 'small', 16, 'avatar-link');
+
+            // Single null entry in assignedUsers must not throw or call getAvatarHtml(null)
+            const nullEntryView = hydrateView(ViewClass, {
+                parentType: 'Case',
+                parentId: 'c1',
+                data: {
+                    assignedUsers: [null],
+                },
+            });
+            expect(() => nullEntryView.setup()).not.toThrow();
+            expect(nullEntryView._avatarSpy).not.toHaveBeenCalled();
+            expectCleanAnchor(nullEntryView.messageData['assignee'].find('a'), '');
+            expect(nullEntryView.messageData['assignee'].find('a').attr('data-id')).toBeUndefined();
+
+            // Multi-user element with empty object and null entry
+            const multiView = hydrateView(ViewClass, {parentType: 'Case', parentId: 'c1', data: {}});
+            const wrapper = multiView.createUsersElement([null, {}, {id: 'u2', name: 'Bob'}]);
+            const anchors = wrapper.querySelectorAll('a');
+            expect(anchors.length).toBe(2);
+            expectCleanAnchor(anchors[0], '');
+            expect(anchors[0].getAttribute('data-id')).toBeNull();
+            expectCleanAnchor(anchors[1], 'Bob');
+            expect(anchors[1].getAttribute('href')).toBe('#User/view/u2');
+            expect(multiView._avatarSpy.calls.count()).toBe(1);
+            expect(multiView._avatarSpy).toHaveBeenCalledWith('u2', 'small', 16, 'avatar-link');
+            done();
+        });
+    });
+
+    it('stream/notes/assign handles empty data, null entries, and avoids getAvatarHtml(null/undefined)', done => {
+        Espo.require(['views/stream/notes/assign'], ViewClass => {
+            const view = hydrateView(ViewClass, {
+                parentType: 'Case',
+                parentId: 'c1',
+                data: {},
+            });
+            view.setup();
+
+            expectNoUndefinedTextCalls();
+            expect(view._avatarSpy).not.toHaveBeenCalled();
+            const $link = view.messageData['assignee'].find('a');
+            expectCleanAnchor($link, '');
+            expect($link.attr('data-id')).toBeUndefined();
+
+            const wrapper = view.createUsersElement([null, {}, {id: 'u9', name: 'Carol'}]);
+            const anchors = wrapper.querySelectorAll('a');
+            expect(anchors.length).toBe(2);
+            expectCleanAnchor(anchors[0], '');
+            expect(anchors[0].getAttribute('data-id')).toBeNull();
+            expectCleanAnchor(anchors[1], 'Carol');
+            expect(view._avatarSpy.calls.count()).toBe(1);
+            expect(view._avatarSpy).toHaveBeenCalledWith('u9', 'small', 16, 'avatar-link');
+            done();
+        });
+    });
+
+    it('stream/notes/create-related and relate handle empty data without null/undefined href or text', done => {
+        Espo.require(['views/stream/notes/create-related', 'views/stream/notes/relate'], (CreateRel, Rel) => {
+            for (const ViewClass of [CreateRel, Rel]) {
+                const emptyView = hydrateView(ViewClass, {
+                    parentType: 'Account',
+                    parentId: 'a1',
+                    data: {},
+                });
+                emptyView.setup();
+                expectCleanAnchor(emptyView.messageData['relatedEntity'], '');
+                expect(emptyView.messageData['relatedEntity'].attr('data-id')).toBeUndefined();
+                expect(emptyView.messageData['relatedEntity'].attr('data-scope')).toBeUndefined();
+
+                const validView = hydrateView(ViewClass, {
+                    parentType: 'Account',
+                    parentId: 'a1',
+                    data: {entityType: 'Task', entityId: 't1', entityName: 'Follow up'},
+                });
+                validView.setup();
+                expectCleanAnchor(validView.messageData['relatedEntity'], 'Follow up');
+                expect(validView.messageData['relatedEntity'].attr('href')).toBe('#Task/view/t1');
+            }
+
+            expectNoUndefinedTextCalls();
+            done();
+        });
+    });
+
+    it('crm stream/notes/event-confirmation handles empty related fields and valid invitee cleanly', done => {
+        Espo.require(['crm:views/stream/notes/event-confirmation'], ViewClass => {
+            const emptyView = hydrateView(ViewClass, {
+                data: {status: 'Accepted'},
+            });
+            emptyView.setup();
+
+            expectNoUndefinedTextCalls();
+            expectCleanAnchor(emptyView.messageData['invitee'], '');
+            expect(emptyView.messageData['invitee'].attr('data-id')).toBeUndefined();
+            expect(emptyView.messageData['invitee'].attr('data-scope')).toBeUndefined();
+
+            const validView = hydrateView(ViewClass, {
+                relatedType: 'Contact',
+                relatedId: 'c1',
+                relatedName: 'John Smith',
+                data: {status: 'Accepted'},
+            });
+            validView.setup();
+            expectCleanAnchor(validView.messageData['invitee'], 'John Smith');
+            expect(validView.messageData['invitee'].attr('href')).toBe('#Contact/view/c1');
+            done();
+        });
+    });
+
+    it('stream/notes/update handles null data, missing/primitive attributes.was, and non-array fields without mutating model data', done => {
+        Espo.require(['views/stream/notes/update'], UpdateView => {
+            const runSetup = (attrs) => new Promise((resolve, reject) => {
+                const view = hydrateView(UpdateView, attrs);
+                let innerPromise = null;
+                const setSpy = jasmine.createSpy('modelWas.set');
+                const cloneSetSpy = jasmine.createSpy('modelBecame.set');
+                view._setSpy = setSpy;
+                view._cloneSetSpy = cloneSetSpy;
+
+                view.getModelFactory = () => ({
+                    create: () => {
+                        innerPromise = Promise.resolve({
+                            entityType: 'Account',
+                            set: setSpy,
+                            getFieldType: () => 'varchar',
+                            getFieldParam: () => null,
+                            clone: () => ({set: cloneSetSpy}),
+                        });
+
+                        return innerPromise;
+                    },
+                });
+
+                view.wait = (flag) => {
+                    if (!flag) {
+                        resolve(view);
+                    }
+                };
+
+                try {
+                    view.setup();
+                    if (innerPromise) {
+                        innerPromise.catch(reject);
+                    }
+                } catch (err) {
+                    reject(err);
+                }
+            });
+
+            const origData = {fields: ['name']};
+
+            Promise.all([
+                runSetup({parentType: 'Account', data: null}),
+                runSetup({parentType: 'Account', data: origData}),
+                runSetup({parentType: 'Account', data: {fields: ['name'], attributes: {was: 'primitive', became: 123}}}),
+                runSetup({parentType: 'Account', data: {fields: 'not-an-array'}}),
+            ]).then(([nullView, noWasView, primitiveWasView, badFieldsView]) => {
+                expect(nullView.fieldDataList).toEqual([]);
+                expect(noWasView.fieldDataList).toEqual([
+                    {field: 'name', noValues: true, label: 'name'},
+                ]);
+                // Must NOT mutate model.attributes.data in place
+                expect(Object.prototype.hasOwnProperty.call(origData, 'attributes')).toBe(false);
+
+                expect(primitiveWasView.fieldDataList).toEqual([
+                    {field: 'name', noValues: true, label: 'name'},
+                ]);
+                expect(primitiveWasView._setSpy).not.toHaveBeenCalled();
+                expect(primitiveWasView._cloneSetSpy).not.toHaveBeenCalled();
+
+                expect(badFieldsView.fieldDataList).toEqual([]);
+                done();
+            }).catch(err => {
+                fail(err);
+                done();
+            });
+        });
+    });
+
+    it('stream/notes/status handles null data, missing value, and non-string translation safely', done => {
+        Espo.require(['views/stream/notes/status'], StatusView => {
+            const statusView = hydrateView(StatusView, {
+                parentType: 'Case',
+                data: null,
+            });
+            const translateOptionSpy = jasmine.createSpy('translateOption');
+            statusView.getLanguage = () => ({translateOption: translateOptionSpy});
+            statusView.translate = () => null;
+
+            expect(() => statusView.setup()).not.toThrow();
+            expect(translateOptionSpy).not.toHaveBeenCalled();
+            expect(statusView.statusText).toBe('');
+            expect(statusView.statusStyle).toBe('default');
+            expect(statusView.messageData['field']).toBe('');
+
+            // Non-string truthy translation value
+            const weirdLabelView = hydrateView(StatusView, {
+                parentType: 'Case',
+                data: {value: 'Closed'},
+            });
+            weirdLabelView.translate = () => ({unexpected: true});
+            expect(() => weirdLabelView.setup()).not.toThrow();
+            expect(weirdLabelView.messageData['field']).toBe('');
+            done();
+        });
+    });
+
+    it('notification/items/base + stream/message do not crash when messageTemplate & messageName are unset, and getIconHtml guards undefined dataset', done => {
         Espo.require(['views/notification/items/base', 'views/stream/message'], (BaseNotifView, MessageStreamView) => {
             const baseNotif = hydrateView(BaseNotifView, {});
             baseNotif.createMessage = BaseNotifView.prototype.createMessage;
@@ -144,13 +436,16 @@ describe('stream and notification views undefined text handling', () => {
             expect(baseNotif._createdViews.length).toBe(1);
             expect(baseNotif._createdViews[0].options.messageTemplate).toBe('');
 
-            const msgStream = Object.create(MessageStreamView.prototype);
-            msgStream.options = {
-                messageTemplate: baseNotif._createdViews[0].options.messageTemplate,
-                messageData: {entity: $('<a>').text('Case 1')},
-            };
-            expect(() => msgStream.setup()).not.toThrow();
-            expect(msgStream.templateContent).toBe('');
+            // Execute real MessageStreamView.setup() with both empty and undefined messageTemplate
+            for (const tpl of [baseNotif._createdViews[0].options.messageTemplate, undefined]) {
+                const msgStream = Object.create(MessageStreamView.prototype);
+                msgStream.options = {
+                    messageTemplate: tpl,
+                    messageData: {entity: $('<a>').text('Case 1')},
+                };
+                expect(() => msgStream.setup()).not.toThrow();
+                expect(msgStream.templateContent).toBe('');
+            }
 
             // Test getIconHtml with undefined id and entityType
             baseNotif.getMetadata = () => ({

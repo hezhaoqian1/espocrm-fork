@@ -95,8 +95,9 @@ class CreateNoteStreamView extends NoteStreamView {
 
         if (data.assignedUsers) {
             if (data.assignedUsers.length === 1) {
-                this.assignedUserId = data.assignedUsers[0].id;
-                this.assignedUserName = data.assignedUsers[0].name;
+                const firstUser = data.assignedUsers[0] || {};
+                this.assignedUserId = firstUser.id || null;
+                this.assignedUserName = firstUser.name || firstUser.id || null;
             } else if (data.assignedUsers.length > 1) {
                 this.setupUsersDataMulti();
 
@@ -112,10 +113,12 @@ class CreateNoteStreamView extends NoteStreamView {
             $('<span>')
                 .addClass('nowrap name-avatar')
                 .append(
-                    this.getHelper().getAvatarHtml(this.assignedUserId, 'small', 16, 'avatar-link'),
+                    this.assignedUserId ?
+                        this.getHelper().getAvatarHtml(this.assignedUserId, 'small', 16, 'avatar-link') :
+                        '',
                     $('<a>')
-                        .attr('href', `#User/view/${this.assignedUserId}`)
-                        .text(this.assignedUserName)
+                        .attr('href', `#User/view/${this.assignedUserId ?? ''}`)
+                        .text(this.assignedUserName ?? '')
                         .attr('data-scope', 'User')
                         .attr('data-id', this.assignedUserId)
                 );
@@ -163,22 +166,26 @@ class CreateNoteStreamView extends NoteStreamView {
      */
     createUsersElement(users) {
         const wrapper = document.createElement('span');
+        const validUsers = (users || []).filter(Boolean);
 
-        users.forEach((it, i) => {
+        validUsers.forEach((it, i) => {
+            const id = it.id ?? '';
             const a = document.createElement('a');
-            a.href = `#User/view/${it.id}`;
-            a.text = it.name || it.id;
-            a.dataset.id = it.id;
+            a.href = `#User/view/${id}`;
+            a.text = it.name || it.id || '';
+            if (it.id) {
+                a.dataset.id = it.id;
+            }
             a.dataset.scope = 'User';
 
             const span = document.createElement('span');
             span.className = 'nowrap name-avatar';
-            span.innerHTML = this.getHelper().getAvatarHtml(it.id, 'small', 16, 'avatar-link');
+            span.innerHTML = it.id ? this.getHelper().getAvatarHtml(it.id, 'small', 16, 'avatar-link') : '';
             span.appendChild(a);
 
             wrapper.appendChild(span);
 
-            if (i < users.length - 1) {
+            if (i < validUsers.length - 1) {
                 wrapper.appendChild(document.createTextNode(', '));
             }
         });

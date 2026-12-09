@@ -37,10 +37,10 @@ class EmailSentNoteStreamView extends EmailReceivedNoteStreamView {
 
         this.messageData['by'] =
             $('<a>')
-                .attr('href', `#${data.personEntityType}/view/${data.personEntityId}`)
-                .text(data.personEntityName)
-                .attr('data-scope', data.personEntityType)
-                .attr('data-id', data.personEntityId);
+                .attr('href', `#${data.personEntityType ?? ''}/view/${data.personEntityId ?? ''}`)
+                .text(data.personEntityName ?? '')
+                .attr('data-scope', data.personEntityType ?? null)
+                .attr('data-id', data.personEntityId ?? null);
     }
 }
 
