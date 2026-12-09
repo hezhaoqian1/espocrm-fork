@@ -45,10 +45,10 @@ class AssignNotificationItemView extends BaseNotificationItemView {
 
         this.messageData['user'] =
             $('<a>')
-                .attr('href', '#User/view/' + data.userId)
-                .attr('data-id', data.userId)
+                .attr('href', '#User/view/' + (data.userId ?? ''))
+                .attr('data-id', data.userId ?? null)
                 .attr('data-scope', 'User')
-                .text(data.userName);
+                .text(data.userName ?? '');
 
         this.createMessage();
     }

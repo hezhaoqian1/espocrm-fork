@@ -52,10 +52,10 @@ class EmailReceivedNotificationItemView extends BaseNotificationItemView {
         if (data.personEntityId) {
             this.messageData['from'] =
                 $('<a>')
-                    .attr('href', '#' + data.personEntityType + '/view/' + data.personEntityId)
-                    .attr('data-id', data.personEntityId)
-                    .attr('data-scope', data.personEntityType)
-                    .text(data.personEntityName);
+                    .attr('href', '#' + (data.personEntityType ?? '') + '/view/' + (data.personEntityId ?? ''))
+                    .attr('data-id', data.personEntityId ?? null)
+                    .attr('data-scope', data.personEntityType ?? null)
+                    .text(data.personEntityName ?? '');
         }
         else {
             const text = data.fromString || this.translate('empty address');

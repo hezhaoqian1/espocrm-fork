@@ -60,17 +60,23 @@ class EmailInboxNotificationItemView extends BaseNotificationItemView {
 
         this.messageData['entityType'] = this.translateEntityType('Email');
 
+        const relatedId = this.model.attributes.relatedId ?? '';
         const entity = document.createElement('a');
-        entity.href = `#Email/view/${this.model.attributes.relatedId}`;
-        entity.dataset.id = this.model.attributes.relatedId;
+        entity.href = `#Email/view/${relatedId}`;
+        if (relatedId) {
+            entity.dataset.id = relatedId;
+        }
         entity.dataset.scope = 'Email';
-        entity.innerText = data.emailName;
+        entity.innerText = data.emailName ?? '';
 
+        const userId = data.userId ?? '';
         const user = document.createElement('a');
-        user.href = `#User/view/${data.userId}`;
-        user.dataset.id = data.userId;
+        user.href = `#User/view/${userId}`;
+        if (userId) {
+            user.dataset.id = userId;
+        }
         user.dataset.scope = 'User';
-        user.innerText = data.userName;
+        user.innerText = data.userName ?? '';
 
         this.messageData['entity'] = entity;
         this.messageData['user'] = user;

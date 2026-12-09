@@ -31,7 +31,9 @@ const scriptEl = document.createElement('script');
 scriptEl.setAttribute('type', 'application/json');
 scriptEl.setAttribute('data-name', 'loader-params');
 scriptEl.textContent = JSON.stringify({
-    basePath: '../../',
+    basePath: '__src__/',
+    internalModuleList: ['crm'],
+    transpiledModuleList: ['crm'],
     libsConfig: {
         "jquery": {
             "exposeAs": "$"
@@ -68,6 +70,15 @@ scriptEl.textContent = JSON.stringify({
         "jquery-ui-touch-punch": {
             "exportsTo": "$",
             "exportsAs": "ui"
+        },
+        "selectize": {
+            "path": "client/lib/original/selectize.js",
+            "exportsTo": "window",
+            "exportsAs": "Selectize"
+        },
+        "intl-tel-input": {
+            "exportsTo": "window",
+            "exportsAs": "intlTelInput"
         }
     },
     aliasMap: {
@@ -78,10 +89,14 @@ scriptEl.textContent = JSON.stringify({
         "cronstrue": "lib!cronstrue",
         "exif-js": "lib!exif-js",
         "moment": "lib!moment",
-        "js-base64": "lib!base64",
+        "js-base64": "lib!js-base64",
         "handlebars": "lib!handlebars",
         "bullbone": "lib!bullbone",
-        "backbone": "lib!backbone"
+        "backbone": "lib!backbone",
+        "marked": "lib!marked",
+        "dompurify": "lib!dompurify",
+        "selectize": "lib!selectize",
+        "intl-tel-input": "lib!intl-tel-input"
     }
 });
 

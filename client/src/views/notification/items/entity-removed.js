@@ -43,17 +43,17 @@ class EntityRemovedNotificationItemView extends BaseNotificationItemView {
 
         this.messageData['user'] =
             $('<a>')
-                .attr('href', '#User/view/' + data.userId)
-                .attr('data-id', data.userId)
+                .attr('href', '#User/view/' + (data.userId ?? ''))
+                .attr('data-id', data.userId ?? null)
                 .attr('data-scope', 'User')
-                .text(data.userName);
+                .text(data.userName ?? '');
 
         this.messageData['entity'] =
             $('<a>')
-                .attr('href', '#' + data.entityType + '/view/' + data.entityId)
-                .attr('data-id', data.entityId)
-                .attr('data-scope', data.entityType)
-                .text(data.entityName);
+                .attr('href', '#' + (data.entityType ?? '') + '/view/' + (data.entityId ?? ''))
+                .attr('data-id', data.entityId ?? null)
+                .attr('data-scope', data.entityType ?? null)
+                .text(data.entityName ?? '');
 
         this.createMessage();
     }
