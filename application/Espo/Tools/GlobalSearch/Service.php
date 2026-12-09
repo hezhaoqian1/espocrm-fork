@@ -35,9 +35,11 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Record\Collection;
+use Espo\Core\Record\Service as RecordService;
 use Espo\Core\Record\ServiceContainer;
 use Espo\Core\Utils\Config;
 use Espo\Core\Utils\Metadata;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityCollection;
 use Espo\ORM\EntityManager;
@@ -53,6 +55,8 @@ use RuntimeException;
 
 class Service
 {
+    private const int HYDRATION_CHUNK_SIZE = 500;
+
     public function __construct(
         private FullTextSearchDataComposerFactory $fullTextSearchDataComposerFactory,
         private SelectBuilderFactory $selectBuilderFactory,
@@ -124,6 +128,8 @@ class Service
         $orderedRows = [];
         /** @var array<string, array<string, string>> $idsByEntityType */
         $idsByEntityType = [];
+        /** @var array<string, array<string, int>> $occurrenceCountMap */
+        $occurrenceCountMap = [];
 
         while ($row = $sth->fetch()) {
             $entityType = $row['entityType'] ?? null;
@@ -134,16 +140,27 @@ class Service
 
             $id = $row[Attribute::ID] ?? null;
 
-            if (!is_string($id) || $id === '') {
+            if (!is_string($id) && !is_int($id)) {
+                continue;
+            }
+
+            $id = (string) $id;
+
+            if ($id === '') {
                 continue;
             }
 
             $orderedRows[] = [$entityType, $id];
             $idsByEntityType[$entityType][$id] = $id;
+            $occurrenceCountMap[$entityType][$id] = ($occurrenceCountMap[$entityType][$id] ?? 0) + 1;
         }
 
         /** @var array<string, array<string, Entity>> $entityMap */
         $entityMap = [];
+        /** @var array<string, array<string, array{values: array<string, mixed>, isPartiallyLoaded: bool}>> $duplicateSnapshotMap */
+        $duplicateSnapshotMap = [];
+        /** @var array<string, RecordService<Entity>> $recordServiceMap */
+        $recordServiceMap = [];
 
         foreach ($idsByEntityType as $entityType => $idMap) {
             $statusField = $this->getStatusField($entityType);
@@ -157,22 +174,38 @@ class Service
                 $select[] = $statusField;
             }
 
-            $fetchedCollection = $this->entityManager
-                ->getRDBRepository($entityType)
-                ->select($select)
-                ->where([Attribute::ID => array_values($idMap)])
-                ->find();
+            $repository = $this->entityManager->getRDBRepository($entityType);
+            $recordService = null;
 
-            if (count($fetchedCollection) === 0) {
-                continue;
-            }
+            foreach (array_chunk(array_values($idMap), self::HYDRATION_CHUNK_SIZE) as $idChunk) {
+                $fetchedCollection = $repository
+                    ->select($select)
+                    ->where([Attribute::ID => $idChunk])
+                    ->find();
 
-            $recordService = $this->serviceContainer->get($entityType);
+                if (count($fetchedCollection) === 0) {
+                    continue;
+                }
 
-            foreach ($fetchedCollection as $entity) {
-                $recordService->prepareEntityForOutput($entity);
+                if ($recordService === null) {
+                    $recordService = $this->serviceContainer->get($entityType);
+                    $recordServiceMap[$entityType] = $recordService;
+                }
 
-                $entityMap[$entityType][$entity->getId()] = $entity;
+                foreach ($fetchedCollection as $entity) {
+                    $id = $entity->getId();
+
+                    if (($occurrenceCountMap[$entityType][$id] ?? 0) > 1) {
+                        $duplicateSnapshotMap[$entityType][$id] = [
+                            'values' => get_object_vars($entity->getValueMap()),
+                            'isPartiallyLoaded' => $entity instanceof BaseEntity && $entity->isPartiallyLoaded(),
+                        ];
+                    }
+
+                    $recordService->prepareEntityForOutput($entity);
+
+                    $entityMap[$entityType][$id] = $entity;
+                }
             }
         }
 
@@ -188,7 +221,20 @@ class Service
             }
 
             if (isset($usedMap[$entityType][$id])) {
-                $entity = clone $entity;
+                $snapshot = $duplicateSnapshotMap[$entityType][$id];
+
+                $copy = $this->entityManager->getNewEntity($entityType);
+                $copy->reset();
+                $copy->setMultiple($snapshot['values']);
+                $copy->setAsFetched();
+
+                if ($snapshot['isPartiallyLoaded'] && $copy instanceof BaseEntity) {
+                    $copy->setAsPartiallyLoaded();
+                }
+
+                $recordServiceMap[$entityType]->prepareEntityForOutput($copy);
+
+                $entity = $copy;
             } else {
                 $usedMap[$entityType][$id] = true;
             }

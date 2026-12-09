@@ -519,7 +519,7 @@ class ServiceTest extends TestCase
         $this->assertSame('acc-live', $items[0]->getId());
     }
 
-    public function testDuplicateRowsAreDeduplicatedInQueryAndClonedInCollection(): void
+    public function testDuplicateRowsAreDeduplicatedInQueryAndInstantiatedViaEntityManager(): void
     {
         $unionRows = [
             ['id' => 'acc-1', 'entityType' => 'Account'],
@@ -529,7 +529,12 @@ class ServiceTest extends TestCase
         ];
 
         $acc1 = $this->createEntity('Account', ['id' => 'acc-1', 'name' => 'Acme']);
+        $acc1->setAsPartiallyLoaded();
         $con1 = $this->createEntity('Contact', ['id' => 'con-1', 'name' => 'Jane']);
+        $con1->setAsPartiallyLoaded();
+
+        $freshCopy1 = $this->createEntity('Account', ['name' => 'DefaultName']);
+        $freshCopy2 = $this->createEntity('Account', ['name' => 'DefaultName']);
 
         $service = $this->createService(
             entityTypeList: ['Account', 'Contact'],
@@ -538,7 +543,7 @@ class ServiceTest extends TestCase
             configureHydration: function (
                 EntityManager&MockObject $entityManager,
                 ServiceContainer&MockObject $serviceContainer,
-            ) use ($acc1, $con1): void {
+            ) use ($acc1, $con1, $freshCopy1, $freshCopy2): void {
                 // Account ID must be deduplicated in WHERE id IN (...).
                 $accountRepo = $this->createBatchRepositoryMock(
                     ['id', 'name'],
@@ -560,9 +565,16 @@ class ServiceTest extends TestCase
                         ['Contact', $contactRepo],
                     ]);
 
+                // Duplicate rows MUST be instantiated via getNewEntity() instead of shallow clone.
+                $entityManager
+                    ->expects($this->exactly(2))
+                    ->method('getNewEntity')
+                    ->with('Account')
+                    ->willReturnOnConsecutiveCalls($freshCopy1, $freshCopy2);
+
                 $accountRecordService = $this->createMock(RecordService::class);
                 $accountRecordService
-                    ->expects($this->once())
+                    ->expects($this->exactly(3))
                     ->method('prepareEntityForOutput')
                     ->willReturnCallback(static function (Entity $entity): void {
                         $entity->set('prepared', true);
@@ -595,12 +607,21 @@ class ServiceTest extends TestCase
             array_map(static fn (Entity $e): string => $e->getEntityType() . ':' . $e->getId(), $items),
         );
 
-        // Distinct instances for duplicate (entityType, id) occurrences.
+        // Fresh instances from EntityManager::getNewEntity(), never shallow-cloned.
+        $this->assertSame($acc1, $items[0]);
+        $this->assertSame($freshCopy1, $items[2]);
+        $this->assertSame($freshCopy2, $items[3]);
         $this->assertNotSame($items[0], $items[2]);
         $this->assertNotSame($items[0], $items[3]);
         $this->assertNotSame($items[2], $items[3]);
 
-        // Cloned entities retain prepared state and are independent.
+        // Fresh duplicate entities preserve partially-loaded, fetched, and prepared state independently.
+        $this->assertTrue($items[2]->isFetched());
+        $this->assertFalse($items[2]->isNew());
+        $this->assertTrue($items[2] instanceof BaseEntity && $items[2]->isPartiallyLoaded());
+        $this->assertTrue($items[3]->isFetched());
+        $this->assertTrue($items[3] instanceof BaseEntity && $items[3]->isPartiallyLoaded());
+
         $this->assertTrue($items[0]->get('prepared'));
         $this->assertTrue($items[2]->get('prepared'));
         $this->assertTrue($items[3]->get('prepared'));
@@ -752,5 +773,172 @@ class ServiceTest extends TestCase
         $this->assertCount(2, $items);
         $this->assertSame('123', $items[0]->getId());
         $this->assertSame('007', $items[1]->getId());
+    }
+
+    public function testIntegerIdsFromPdoAreNormalizedToStringsIncludingZero(): void
+    {
+        $unionRows = [
+            ['id' => 42, 'entityType' => 'Account'],
+            ['id' => 0, 'entityType' => 'Account'],
+            ['id' => '', 'entityType' => 'Account'],
+            ['id' => null, 'entityType' => 'Account'],
+        ];
+
+        $acc42 = $this->createEntity('Account', ['id' => '42', 'name' => 'Forty Two']);
+        $acc0 = $this->createEntity('Account', ['id' => '0', 'name' => 'Zero']);
+
+        $service = $this->createService(
+            entityTypeList: ['Account'],
+            statusFieldMap: ['Account' => null],
+            unionRows: $unionRows,
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ) use ($acc42, $acc0): void {
+                $accountRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['42', '0'],
+                    [$acc0, $acc42],
+                );
+
+                $entityManager
+                    ->expects($this->once())
+                    ->method('getRDBRepository')
+                    ->with('Account')
+                    ->willReturn($accountRepo);
+
+                $accountService = $this->createMock(RecordService::class);
+                $accountService->expects($this->exactly(2))->method('prepareEntityForOutput');
+
+                $serviceContainer
+                    ->expects($this->once())
+                    ->method('get')
+                    ->with('Account')
+                    ->willReturn($accountService);
+            },
+        );
+
+        $result = $service->find('test', 0, 10);
+        $items = [...$result->getCollection()];
+
+        $this->assertCount(2, $items);
+        $this->assertSame('42', $items[0]->getId());
+        $this->assertSame('0', $items[1]->getId());
+    }
+
+    public function testLargeIdListIsChunkedIntoMultipleQueriesPreservingExactUnionOrder(): void
+    {
+        $unionRows = [];
+        $expectedAccountIds = [];
+        $chunk1Entities = [];
+        $chunk2Entities = [];
+
+        for ($i = 1; $i <= 605; $i++) {
+            $id = 'acc-' . $i;
+            $expectedAccountIds[] = $id;
+            $unionRows[] = ['id' => $id, 'entityType' => 'Account'];
+
+            if ($i === 250) {
+                $unionRows[] = ['id' => 'con-mid', 'entityType' => 'Contact'];
+            }
+
+            $entity = $this->createEntity('Account', ['id' => $id, 'name' => 'Account ' . $i]);
+
+            if ($i <= 500) {
+                $chunk1Entities[] = $entity;
+            } else {
+                $chunk2Entities[] = $entity;
+            }
+        }
+
+        // Reverse entities within each chunk to verify UNION ordering is preserved across chunks.
+        $chunk1Entities = array_reverse($chunk1Entities);
+        $chunk2Entities = array_reverse($chunk2Entities);
+
+        $conMid = $this->createEntity('Contact', ['id' => 'con-mid', 'name' => 'Contact Mid']);
+
+        $capturedAccountChunks = [];
+
+        $service = $this->createService(
+            entityTypeList: ['Account', 'Contact'],
+            statusFieldMap: ['Account' => null, 'Contact' => null],
+            unionRows: $unionRows,
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ) use ($chunk1Entities, $chunk2Entities, $conMid, &$capturedAccountChunks): void {
+                $chunkCallIndex = 0;
+
+                $accountSelectBuilder = $this->createMock(RDBSelectBuilder::class);
+                $accountSelectBuilder
+                    ->expects($this->exactly(2))
+                    ->method('where')
+                    ->willReturnCallback(function (mixed $whereClause) use (&$capturedAccountChunks, $accountSelectBuilder) {
+                        $this->assertIsArray($whereClause);
+                        $this->assertArrayHasKey(Attribute::ID, $whereClause);
+                        $capturedAccountChunks[] = $whereClause[Attribute::ID];
+
+                        return $accountSelectBuilder;
+                    });
+                $accountSelectBuilder
+                    ->expects($this->exactly(2))
+                    ->method('find')
+                    ->willReturnCallback(function () use (&$chunkCallIndex, $chunk1Entities, $chunk2Entities): EntityCollection {
+                        $idx = $chunkCallIndex++;
+
+                        return new EntityCollection($idx === 0 ? $chunk1Entities : $chunk2Entities);
+                    });
+
+                /** @var RDBRepository<Entity>&MockObject $accountRepo */
+                $accountRepo = $this->createMock(RDBRepository::class);
+                $accountRepo
+                    ->expects($this->exactly(2))
+                    ->method('select')
+                    ->with(['id', 'name'])
+                    ->willReturn($accountSelectBuilder);
+
+                $contactRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['con-mid'],
+                    [$conMid],
+                );
+
+                $entityManager
+                    ->expects($this->exactly(2))
+                    ->method('getRDBRepository')
+                    ->willReturnMap([
+                        ['Account', $accountRepo],
+                        ['Contact', $contactRepo],
+                    ]);
+
+                $accountService = $this->createMock(RecordService::class);
+                $accountService->expects($this->exactly(605))->method('prepareEntityForOutput');
+
+                $contactService = $this->createMock(RecordService::class);
+                $contactService->expects($this->once())->method('prepareEntityForOutput');
+
+                $serviceContainer
+                    ->expects($this->exactly(2))
+                    ->method('get')
+                    ->willReturnMap([
+                        ['Account', $accountService],
+                        ['Contact', $contactService],
+                    ]);
+            },
+        );
+
+        $result = $service->find('test', 0, 1000);
+        $items = [...$result->getCollection()];
+
+        $this->assertCount(2, $capturedAccountChunks);
+        $this->assertSame(array_slice($expectedAccountIds, 0, 500), $capturedAccountChunks[0]);
+        $this->assertSame(array_slice($expectedAccountIds, 500), $capturedAccountChunks[1]);
+
+        $this->assertCount(606, $items);
+        $this->assertSame('Account:acc-1', $items[0]->getEntityType() . ':' . $items[0]->getId());
+        $this->assertSame('Account:acc-250', $items[249]->getEntityType() . ':' . $items[249]->getId());
+        $this->assertSame('Contact:con-mid', $items[250]->getEntityType() . ':' . $items[250]->getId());
+        $this->assertSame('Account:acc-501', $items[501]->getEntityType() . ':' . $items[501]->getId());
+        $this->assertSame('Account:acc-605', $items[605]->getEntityType() . ':' . $items[605]->getId());
     }
 }

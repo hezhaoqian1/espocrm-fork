@@ -29,7 +29,11 @@
 
 namespace tests\integration\Espo\GlobalSearch;
 
+use Espo\Core\Field\Address;
 use Espo\Core\Record\Collection;
+use Espo\Core\Utils\Config;
+use Espo\Modules\Crm\Entities\Account;
+use Espo\ORM\BaseEntity;
 use Espo\ORM\Entity;
 use Espo\Tools\GlobalSearch\Service;
 use tests\integration\Core\BaseTestCase;
@@ -169,6 +173,7 @@ class GlobalSearchTest extends BaseTestCase
         $service = $this->getInjectableFactory()->create(Service::class);
 
         $result = $service->find('z9', 0, 10);
+        $valueMapList = $result->getValueMapList();
         $items = [...$result->getCollection()];
 
         $this->assertSame(Collection::TOTAL_HAS_NO_MORE, $result->getTotal());
@@ -188,9 +193,13 @@ class GlobalSearchTest extends BaseTestCase
             array_map(static fn (Entity $e): string => $e->getEntityType() . ':' . $e->getId(), $items),
         );
 
-        // Verify Opportunity statusField ('stage') is hydrated.
-        $this->assertSame('Prospecting', $items[4]->get('stage'));
-        $this->assertSame('Qualification', $items[5]->get('stage'));
+        // Verify Opportunity statusField ('stage') is eagerly hydrated via getValueMapList() without lazy loading.
+        $this->assertInstanceOf(BaseEntity::class, $items[4]);
+        $this->assertTrue($items[4]->isPartiallyLoaded());
+        $this->assertInstanceOf(BaseEntity::class, $items[5]);
+        $this->assertTrue($items[5]->isPartiallyLoaded());
+        $this->assertSame('Prospecting', $valueMapList[4]->stage);
+        $this->assertSame('Qualification', $valueMapList[5]->stage);
 
         // Verify pagination with maxSize + 1 detection.
         $page1 = $service->find('z9', 0, 3);
@@ -216,5 +225,55 @@ class GlobalSearchTest extends BaseTestCase
 
         $this->assertSame(Collection::TOTAL_HAS_NO_MORE, $emptyResult->getTotal());
         $this->assertCount(0, $emptyResult->getCollection());
+    }
+
+    public function testDuplicateScopeInGlobalSearchProducesIndependentEntityInstances(): void
+    {
+        $em = $this->getEntityManager();
+
+        $account = $em->createEntity('Account', [
+            'name' => 'dupScope99 Acme',
+            'billingAddressCity' => 'OriginalCity',
+        ]);
+
+        $config = $this->createMock(Config::class);
+        $config
+            ->method('get')
+            ->with('globalSearchEntityList')
+            ->willReturn(['Account', 'Account']);
+
+        $service = $this->getInjectableFactory()->createWith(Service::class, [
+            'config' => $config,
+        ]);
+
+        $result = $service->find('dupScope99', 0, 10);
+        $items = [...$result->getCollection()];
+
+        $this->assertCount(2, $items);
+        $this->assertInstanceOf(Account::class, $items[0]);
+        $this->assertInstanceOf(Account::class, $items[1]);
+        $this->assertSame($account->getId(), $items[0]->getId());
+        $this->assertSame($account->getId(), $items[1]->getId());
+        $this->assertNotSame($items[0], $items[1]);
+        $this->assertTrue($items[1]->isPartiallyLoaded());
+
+        // Mutating value object on $items[1] must NOT mutate $items[0].
+        $items[1]->setBillingAddress(
+            Address::createBuilder()
+                ->clone($items[1]->getBillingAddress())
+                ->setCity('SecondOnlyCity')
+                ->build()
+        );
+        $this->assertSame('SecondOnlyCity', $items[1]->getBillingAddress()->getCity());
+        $this->assertSame('OriginalCity', $items[0]->getBillingAddress()->getCity());
+
+        // Destroy $items[0] & collection and force GC; $items[1]'s RDBRelations & ValueAccessor must remain valid.
+        $second = $items[1];
+        unset($items, $result);
+        gc_collect_cycles();
+
+        $second->setAssignedUser(null);
+        $this->assertSame('SecondOnlyCity', $second->getBillingAddress()->getCity());
+        $this->assertSame($account->getId(), $second->getId());
     }
 }
