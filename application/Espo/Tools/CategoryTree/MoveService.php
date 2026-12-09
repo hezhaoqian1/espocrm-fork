@@ -48,6 +48,8 @@ use Espo\ORM\Type\AttributeType;
 use Espo\Tools\CategoryTree\Move\LoopReferenceChecker;
 use Espo\Tools\CategoryTree\Move\MoveParams;
 use PDO;
+use Throwable;
+use WeakReference;
 
 class MoveService
 {
@@ -196,6 +198,7 @@ class MoveService
                     $provisionalParentId,
                     $provisionalAncestors,
                     $provisionalDescendants,
+                    $transactionManager,
                     &$hasOverrideParentId,
                     &$overrideParentId,
                     &$extraAncestorIds,
@@ -206,23 +209,38 @@ class MoveService
                     $needsRetry = false;
                     $pendingMissingAncestorId = null;
 
-                    $needsRetry = $this->moveInTransaction(
-                        $entity,
-                        $entityType,
-                        $params,
-                        $referenceId,
-                        $hasOrder,
-                        $hasPathEntity,
-                        $isNestedTx,
-                        $provisionalParentId,
-                        $provisionalAncestors,
-                        $provisionalDescendants,
-                        $hasOverrideParentId,
-                        $overrideParentId,
-                        $extraAncestorIds,
-                        $extraDescendantIds,
-                        $pendingMissingAncestorId,
+                    $savedState = $entity->captureSaveState();
+                    $entityRef = WeakReference::create($entity);
+
+                    $transactionManager->addAfterRollbackCallback(
+                        static function () use ($entityRef, $savedState): void {
+                            $entityRef->get()?->restoreSaveState($savedState);
+                        }
                     );
+
+                    try {
+                        $needsRetry = $this->moveInTransaction(
+                            $entity,
+                            $entityType,
+                            $params,
+                            $referenceId,
+                            $hasOrder,
+                            $hasPathEntity,
+                            $isNestedTx,
+                            $provisionalParentId,
+                            $provisionalAncestors,
+                            $provisionalDescendants,
+                            $hasOverrideParentId,
+                            $overrideParentId,
+                            $extraAncestorIds,
+                            $extraDescendantIds,
+                            $pendingMissingAncestorId,
+                        );
+                    } catch (Throwable $e) {
+                        $entity->restoreSaveState($savedState);
+
+                        throw $e;
+                    }
                 }
             );
 
@@ -706,10 +724,14 @@ class MoveService
             : [];
         $this->entityManager->saveEntity($lockedEntity, $saveOptions);
 
-        $originalEntity->set(self::ATTR_PARENT_ID, $lockedEntity->get(self::ATTR_PARENT_ID));
+        $newParentId = $lockedEntity->get(self::ATTR_PARENT_ID);
+        $originalEntity->set(self::ATTR_PARENT_ID, $newParentId);
+        $originalEntity->setFetched(self::ATTR_PARENT_ID, $newParentId);
 
         if ($hasOrder) {
-            $originalEntity->set(self::ATTR_ORDER, $lockedEntity->get(self::ATTR_ORDER));
+            $newOrder = $lockedEntity->get(self::ATTR_ORDER);
+            $originalEntity->set(self::ATTR_ORDER, $newOrder);
+            $originalEntity->setFetched(self::ATTR_ORDER, $newOrder);
         }
     }
 
@@ -867,8 +889,12 @@ class MoveService
             $this->entityManager->saveEntity($sibling, [SaveOption::SKIP_ALL => true]);
         }
 
-        $originalEntity->set(self::ATTR_PARENT_ID, $lockedEntity->get(self::ATTR_PARENT_ID));
-        $originalEntity->set(self::ATTR_ORDER, $lockedEntity->get(self::ATTR_ORDER));
+        $newParentId = $lockedEntity->get(self::ATTR_PARENT_ID);
+        $newOrder = $lockedEntity->get(self::ATTR_ORDER);
+        $originalEntity->set(self::ATTR_PARENT_ID, $newParentId);
+        $originalEntity->setFetched(self::ATTR_PARENT_ID, $newParentId);
+        $originalEntity->set(self::ATTR_ORDER, $newOrder);
+        $originalEntity->setFetched(self::ATTR_ORDER, $newOrder);
     }
 
     private function normalizeParentId(mixed $rawParentId): ?string

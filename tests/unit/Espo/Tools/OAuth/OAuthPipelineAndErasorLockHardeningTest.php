@@ -585,6 +585,9 @@ class OAuthPipelineAndErasorLockHardeningTest extends TestCase
             });
             $sb->method('find')->willReturnCallback(static fn (): EntityCollection => new EntityCollection(array_values($pipeRows), Pipeline::ENTITY_TYPE));
             $sb->method('findOne')->willReturnCallback(static function () use (&$where, &$pipeRows): ?Pipeline {
+                if (isset($where['id']) && is_string($where['id'])) {
+                    return $pipeRows[$where['id']] ?? null;
+                }
                 if (isset($where['order<']) && $where['order<'] === 2) {
                     return $pipeRows['p-1'];
                 }
@@ -595,6 +598,7 @@ class OAuthPipelineAndErasorLockHardeningTest extends TestCase
             return $sb;
         };
         $pipeRepo->method('select')->willReturnCallback(static fn (): RDBSelectBuilder => $makePipeSb());
+        $pipeRepo->method('where')->willReturnCallback(static fn (array $w): RDBSelectBuilder => $makePipeSb()->where($w));
         $pipeRepo->method('clone')->willReturnCallback(static fn (Select $q): RDBSelectBuilder => $makePipeSb());
         $pipeRepo->method('sth')->willReturnCallback(static fn (): RDBSelectBuilder => $makePipeSb());
 
@@ -636,7 +640,7 @@ class OAuthPipelineAndErasorLockHardeningTest extends TestCase
         $pRollback = new Pipeline(Pipeline::ENTITY_TYPE, [
             'attributes' => ['id' => ['type' => AttributeType::ID], 'order' => ['type' => AttributeType::INT]],
         ]);
-        $pRollback->set(['id' => 'p-2', 'order' => 1]);
+        $pRollback->set(['id' => 'p-0', 'order' => 1]);
         $pRollback->setAsFetched(); // S0: order=1, fetched=1, writtenMap=[]
 
         $p1Rb = new Pipeline(Pipeline::ENTITY_TYPE, [
@@ -648,7 +652,7 @@ class OAuthPipelineAndErasorLockHardeningTest extends TestCase
         $p2RbLive = new Pipeline(Pipeline::ENTITY_TYPE, [
             'attributes' => ['id' => ['type' => AttributeType::ID], 'order' => ['type' => AttributeType::INT]],
         ]);
-        $p2RbLive->set(['id' => 'p-2', 'order' => 2]);
+        $p2RbLive->set(['id' => 'p-0', 'order' => 2]);
         $p2RbLive->setAsFetched();
 
         /** @var list<Closure> $rbCallbacks */
@@ -684,6 +688,7 @@ class OAuthPipelineAndErasorLockHardeningTest extends TestCase
             return $sb;
         };
         $rbRepo->method('select')->willReturnCallback(static fn (): RDBSelectBuilder => $makeRbSb());
+        $rbRepo->method('where')->willReturnCallback(static fn (): RDBSelectBuilder => $makeRbSb());
         $rbRepo->method('clone')->willReturnCallback(static fn (): RDBSelectBuilder => $makeRbSb());
 
         $saveRbCount = 0;
