@@ -1,0 +1,756 @@
+<?php
+/************************************************************************
+ * This file is part of EspoCRM.
+ *
+ * EspoCRM – Open Source CRM application.
+ * Copyright (C) 2014-2026 EspoCRM, Inc.
+ * Website: https://www.espocrm.com
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ *
+ * The interactive user interfaces in modified source and object code versions
+ * of this program must display Appropriate Legal Notices, as required under
+ * Section 5 of the GNU Affero General Public License version 3.
+ *
+ * In accordance with Section 7(b) of the GNU Affero General Public License version 3,
+ * these Appropriate Legal Notices must retain the display of the "EspoCRM" word.
+ ************************************************************************/
+
+namespace tests\unit\Espo\Tools\GlobalSearch;
+
+use Espo\Core\Acl;
+use Espo\Core\Record\Collection;
+use Espo\Core\Record\Service as RecordService;
+use Espo\Core\Record\ServiceContainer;
+use Espo\Core\Select\SelectBuilder;
+use Espo\Core\Select\SelectBuilderFactory;
+use Espo\Core\Select\Text\FullTextSearch\DataComposer;
+use Espo\Core\Select\Text\FullTextSearch\DataComposerFactory;
+use Espo\Core\Utils\Config;
+use Espo\Core\Utils\Config\ApplicationConfig;
+use Espo\Core\Utils\Metadata;
+use Espo\ORM\BaseEntity;
+use Espo\ORM\Defs\Defs;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Entity;
+use Espo\ORM\EntityCollection;
+use Espo\ORM\EntityManager;
+use Espo\ORM\Executor\QueryExecutor;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Select;
+use Espo\ORM\QueryBuilder;
+use Espo\ORM\Repository\RDBRepository;
+use Espo\ORM\Repository\RDBSelectBuilder;
+use Espo\Tools\GlobalSearch\Service;
+use PDOStatement;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+
+class ServiceTest extends TestCase
+{
+    /**
+     * @param string[] $entityTypeList
+     * @param array<string, ?string> $statusFieldMap
+     * @param array<int, array<string, mixed>> $unionRows
+     * @param callable(EntityManager&MockObject, ServiceContainer&MockObject): void $configureHydration
+     */
+    private function createService(
+        array $entityTypeList,
+        array $statusFieldMap,
+        array $unionRows,
+        callable $configureHydration,
+    ): Service {
+        $dataComposer = $this->createMock(DataComposer::class);
+        $dataComposer
+            ->method('compose')
+            ->willReturn(null);
+
+        $fullTextSearchDataComposerFactory = $this->createMock(DataComposerFactory::class);
+        $fullTextSearchDataComposerFactory
+            ->method('create')
+            ->willReturn($dataComposer);
+
+        $selectBuilderFactory = $this->createMock(SelectBuilderFactory::class);
+        $selectBuilderFactory
+            ->method('create')
+            ->willReturnCallback(function (): SelectBuilder {
+                $entityType = '';
+
+                $builder = $this->createMock(SelectBuilder::class);
+
+                $builder
+                    ->method('from')
+                    ->willReturnCallback(function (string $from) use (&$entityType, $builder): SelectBuilder {
+                        $entityType = $from;
+
+                        return $builder;
+                    });
+
+                $builder
+                    ->method('withStrictAccessControl')
+                    ->willReturn($builder);
+
+                $builder
+                    ->method('withTextFilter')
+                    ->willReturn($builder);
+
+                $builder
+                    ->method('build')
+                    ->willReturnCallback(static function () use (&$entityType): Select {
+                        return Select::fromRaw(['from' => $entityType]);
+                    });
+
+                return $builder;
+            });
+
+        $defs = $this->createMock(Defs::class);
+        $defs
+            ->method('getEntity')
+            ->willReturnCallback(static function (string $entityType): EntityDefs {
+                return EntityDefs::fromRaw([
+                    'fields' => [
+                        'name' => ['type' => 'varchar'],
+                    ],
+                ], $entityType);
+            });
+
+        $sth = $this->createMock(PDOStatement::class);
+        $sth
+            ->method('fetch')
+            ->willReturnOnConsecutiveCalls(...[...$unionRows, false]);
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturn($sth);
+
+        $entityManager = $this->createMock(EntityManager::class);
+        $entityManager
+            ->method('getDefs')
+            ->willReturn($defs);
+        $entityManager
+            ->method('getQueryBuilder')
+            ->willReturn(new QueryBuilder());
+        $entityManager
+            ->method('getQueryExecutor')
+            ->willReturn($queryExecutor);
+
+        $metadata = $this->createMock(Metadata::class);
+        $metadata
+            ->method('get')
+            ->willReturnCallback(static function (string|array $key) use ($entityTypeList, $statusFieldMap): mixed {
+                if (!is_string($key)) {
+                    return null;
+                }
+
+                foreach ($entityTypeList as $entityType) {
+                    if ($key === "scopes.$entityType") {
+                        return ['entity' => true];
+                    }
+
+                    if ($key === "scopes.$entityType.statusField") {
+                        return $statusFieldMap[$entityType] ?? null;
+                    }
+                }
+
+                return null;
+            });
+
+        $acl = $this->createMock(Acl::class);
+        $acl
+            ->method('checkScope')
+            ->willReturn(true);
+
+        $config = $this->createMock(Config::class);
+        $config
+            ->method('get')
+            ->with('globalSearchEntityList')
+            ->willReturn($entityTypeList);
+
+        $applicationConfig = $this->createMock(ApplicationConfig::class);
+        $applicationConfig
+            ->method('getRecordsPerPage')
+            ->willReturn(20);
+
+        $serviceContainer = $this->createMock(ServiceContainer::class);
+
+        $configureHydration($entityManager, $serviceContainer);
+
+        return new Service(
+            $fullTextSearchDataComposerFactory,
+            $selectBuilderFactory,
+            $entityManager,
+            $metadata,
+            $acl,
+            $config,
+            $applicationConfig,
+            $serviceContainer,
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $values
+     */
+    private function createEntity(string $entityType, array $values): BaseEntity
+    {
+        $attributes = [
+            'id' => ['type' => Entity::ID],
+            'name' => ['type' => Entity::VARCHAR],
+            'stage' => ['type' => Entity::VARCHAR],
+            'prepared' => ['type' => Entity::BOOL],
+        ];
+
+        $entity = new BaseEntity($entityType, ['attributes' => $attributes]);
+        $entity->setMultiple($values);
+        $entity->setAsFetched();
+
+        return $entity;
+    }
+
+    /**
+     * @param string[] $expectedSelect
+     * @param string[] $expectedIds
+     * @param Entity[] $entities
+     * @return RDBRepository<Entity>&MockObject
+     */
+    private function createBatchRepositoryMock(
+        array $expectedSelect,
+        array $expectedIds,
+        array $entities,
+    ): RDBRepository {
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+
+        $selectBuilder
+            ->expects($this->once())
+            ->method('where')
+            ->with($this->callback(function (mixed $whereClause) use ($expectedIds): bool {
+                if (!is_array($whereClause) || !array_key_exists(Attribute::ID, $whereClause)) {
+                    return false;
+                }
+
+                $this->assertSame($expectedIds, $whereClause[Attribute::ID]);
+
+                return true;
+            }))
+            ->willReturn($selectBuilder);
+
+        $selectBuilder
+            ->expects($this->once())
+            ->method('find')
+            ->willReturn(new EntityCollection($entities));
+
+        $selectBuilder
+            ->expects($this->never())
+            ->method('findOne');
+
+        /** @var RDBRepository<Entity>&MockObject $repository */
+        $repository = $this->createMock(RDBRepository::class);
+
+        $repository
+            ->expects($this->once())
+            ->method('select')
+            ->with($expectedSelect)
+            ->willReturn($selectBuilder);
+
+        return $repository;
+    }
+
+    public function testBatchedHydrationPreservesUnionOrderAndIssuesOneQueryPerEntityType(): void
+    {
+        $unionRows = [
+            ['id' => 'acc-1', 'entityType' => 'Account'],
+            ['id' => 'con-1', 'entityType' => 'Contact'],
+            ['id' => 'acc-2', 'entityType' => 'Account'],
+            ['id' => 'con-2', 'entityType' => 'Contact'],
+            ['id' => 'acc-3', 'entityType' => 'Account'],
+        ];
+
+        // Return entities out of UNION order from each batched IN query to prove exact order reconstruction.
+        $accountEntities = [
+            $this->createEntity('Account', ['id' => 'acc-3', 'name' => 'Account 3']),
+            $this->createEntity('Account', ['id' => 'acc-1', 'name' => 'Account 1']),
+            $this->createEntity('Account', ['id' => 'acc-2', 'name' => 'Account 2']),
+        ];
+
+        $contactEntities = [
+            $this->createEntity('Contact', ['id' => 'con-2', 'name' => 'Contact 2']),
+            $this->createEntity('Contact', ['id' => 'con-1', 'name' => 'Contact 1']),
+        ];
+
+        $preparedIds = [];
+
+        $service = $this->createService(
+            entityTypeList: ['Account', 'Contact'],
+            statusFieldMap: ['Account' => null, 'Contact' => null],
+            unionRows: $unionRows,
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ) use ($accountEntities, $contactEntities, &$preparedIds): void {
+                $accountRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['acc-1', 'acc-2', 'acc-3'],
+                    $accountEntities,
+                );
+
+                $contactRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['con-1', 'con-2'],
+                    $contactEntities,
+                );
+
+                $entityManager
+                    ->expects($this->exactly(2))
+                    ->method('getRDBRepository')
+                    ->willReturnMap([
+                        ['Account', $accountRepo],
+                        ['Contact', $contactRepo],
+                    ]);
+
+                $accountRecordService = $this->createMock(RecordService::class);
+                $accountRecordService
+                    ->expects($this->exactly(3))
+                    ->method('prepareEntityForOutput')
+                    ->willReturnCallback(static function (Entity $entity) use (&$preparedIds): void {
+                        $entity->set('prepared', true);
+                        $preparedIds[] = $entity->getEntityType() . ':' . $entity->getId();
+                    });
+
+                $contactRecordService = $this->createMock(RecordService::class);
+                $contactRecordService
+                    ->expects($this->exactly(2))
+                    ->method('prepareEntityForOutput')
+                    ->willReturnCallback(static function (Entity $entity) use (&$preparedIds): void {
+                        $entity->set('prepared', true);
+                        $preparedIds[] = $entity->getEntityType() . ':' . $entity->getId();
+                    });
+
+                $serviceContainer
+                    ->expects($this->exactly(2))
+                    ->method('get')
+                    ->willReturnMap([
+                        ['Account', $accountRecordService],
+                        ['Contact', $contactRecordService],
+                    ]);
+            },
+        );
+
+        $result = $service->find('test', 0, 10);
+
+        $this->assertSame(Collection::TOTAL_HAS_NO_MORE, $result->getTotal());
+
+        $items = [...$result->getCollection()];
+
+        $this->assertCount(5, $items);
+        $this->assertSame(
+            ['Account:acc-1', 'Contact:con-1', 'Account:acc-2', 'Contact:con-2', 'Account:acc-3'],
+            array_map(static fn (Entity $e): string => $e->getEntityType() . ':' . $e->getId(), $items),
+        );
+
+        foreach ($items as $item) {
+            $this->assertTrue($item->get('prepared'));
+        }
+
+        $this->assertCount(5, $preparedIds);
+    }
+
+    public function testStatusFieldSelectionIncludedInBatchedQuery(): void
+    {
+        $unionRows = [
+            ['id' => 'opp-1', 'entityType' => 'Opportunity'],
+            ['id' => 'acc-1', 'entityType' => 'Account'],
+            ['id' => 'opp-2', 'entityType' => 'Opportunity'],
+        ];
+
+        $opp1 = $this->createEntity('Opportunity', ['id' => 'opp-1', 'name' => 'Deal 1', 'stage' => 'Prospecting']);
+        $opp2 = $this->createEntity('Opportunity', ['id' => 'opp-2', 'name' => 'Deal 2', 'stage' => 'Closed Won']);
+        $acc1 = $this->createEntity('Account', ['id' => 'acc-1', 'name' => 'Acme']);
+
+        $service = $this->createService(
+            entityTypeList: ['Opportunity', 'Account'],
+            statusFieldMap: ['Opportunity' => 'stage', 'Account' => null],
+            unionRows: $unionRows,
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ) use ($opp1, $opp2, $acc1): void {
+                $oppRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name', 'stage'],
+                    ['opp-1', 'opp-2'],
+                    [$opp2, $opp1],
+                );
+
+                $accRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['acc-1'],
+                    [$acc1],
+                );
+
+                $entityManager
+                    ->expects($this->exactly(2))
+                    ->method('getRDBRepository')
+                    ->willReturnMap([
+                        ['Opportunity', $oppRepo],
+                        ['Account', $accRepo],
+                    ]);
+
+                $oppService = $this->createMock(RecordService::class);
+                $oppService->expects($this->exactly(2))->method('prepareEntityForOutput');
+
+                $accService = $this->createMock(RecordService::class);
+                $accService->expects($this->once())->method('prepareEntityForOutput');
+
+                $serviceContainer
+                    ->expects($this->exactly(2))
+                    ->method('get')
+                    ->willReturnMap([
+                        ['Opportunity', $oppService],
+                        ['Account', $accService],
+                    ]);
+            },
+        );
+
+        $result = $service->find('deal', 0, 10);
+        $items = [...$result->getCollection()];
+
+        $this->assertCount(3, $items);
+        $this->assertSame('opp-1', $items[0]->getId());
+        $this->assertSame('Prospecting', $items[0]->get('stage'));
+        $this->assertSame('acc-1', $items[1]->getId());
+        $this->assertSame('opp-2', $items[2]->getId());
+        $this->assertSame('Closed Won', $items[2]->get('stage'));
+    }
+
+    public function testEmptyUnionResultIssuesZeroHydrationQueries(): void
+    {
+        $service = $this->createService(
+            entityTypeList: ['Account', 'Contact'],
+            statusFieldMap: ['Account' => null, 'Contact' => null],
+            unionRows: [],
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ): void {
+                $entityManager
+                    ->expects($this->never())
+                    ->method('getRDBRepository');
+
+                $serviceContainer
+                    ->expects($this->never())
+                    ->method('get');
+            },
+        );
+
+        $result = $service->find('nonexistent', 0, 10);
+
+        $this->assertSame(Collection::TOTAL_HAS_NO_MORE, $result->getTotal());
+        $this->assertCount(0, $result->getCollection());
+    }
+
+    public function testConcurrentDeleteSkipsMissingEntities(): void
+    {
+        $unionRows = [
+            ['id' => 'acc-deleted', 'entityType' => 'Account'],
+            ['id' => 'con-deleted', 'entityType' => 'Contact'],
+            ['id' => 'acc-live', 'entityType' => 'Account'],
+        ];
+
+        $liveAccount = $this->createEntity('Account', ['id' => 'acc-live', 'name' => 'Live Account']);
+
+        $service = $this->createService(
+            entityTypeList: ['Account', 'Contact'],
+            statusFieldMap: ['Account' => null, 'Contact' => null],
+            unionRows: $unionRows,
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ) use ($liveAccount): void {
+                $accountRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['acc-deleted', 'acc-live'],
+                    [$liveAccount],
+                );
+
+                $contactRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['con-deleted'],
+                    [],
+                );
+
+                $entityManager
+                    ->expects($this->exactly(2))
+                    ->method('getRDBRepository')
+                    ->willReturnMap([
+                        ['Account', $accountRepo],
+                        ['Contact', $contactRepo],
+                    ]);
+
+                $accountRecordService = $this->createMock(RecordService::class);
+                $accountRecordService
+                    ->expects($this->once())
+                    ->method('prepareEntityForOutput')
+                    ->with($liveAccount);
+
+                $serviceContainer
+                    ->expects($this->once())
+                    ->method('get')
+                    ->with('Account')
+                    ->willReturn($accountRecordService);
+            },
+        );
+
+        $result = $service->find('test', 0, 10);
+        $items = [...$result->getCollection()];
+
+        $this->assertCount(1, $items);
+        $this->assertSame('acc-live', $items[0]->getId());
+    }
+
+    public function testDuplicateRowsAreDeduplicatedInQueryAndClonedInCollection(): void
+    {
+        $unionRows = [
+            ['id' => 'acc-1', 'entityType' => 'Account'],
+            ['id' => 'con-1', 'entityType' => 'Contact'],
+            ['id' => 'acc-1', 'entityType' => 'Account'],
+            ['id' => 'acc-1', 'entityType' => 'Account'],
+        ];
+
+        $acc1 = $this->createEntity('Account', ['id' => 'acc-1', 'name' => 'Acme']);
+        $con1 = $this->createEntity('Contact', ['id' => 'con-1', 'name' => 'Jane']);
+
+        $service = $this->createService(
+            entityTypeList: ['Account', 'Contact'],
+            statusFieldMap: ['Account' => null, 'Contact' => null],
+            unionRows: $unionRows,
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ) use ($acc1, $con1): void {
+                // Account ID must be deduplicated in WHERE id IN (...).
+                $accountRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['acc-1'],
+                    [$acc1],
+                );
+
+                $contactRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['con-1'],
+                    [$con1],
+                );
+
+                $entityManager
+                    ->expects($this->exactly(2))
+                    ->method('getRDBRepository')
+                    ->willReturnMap([
+                        ['Account', $accountRepo],
+                        ['Contact', $contactRepo],
+                    ]);
+
+                $accountRecordService = $this->createMock(RecordService::class);
+                $accountRecordService
+                    ->expects($this->once())
+                    ->method('prepareEntityForOutput')
+                    ->willReturnCallback(static function (Entity $entity): void {
+                        $entity->set('prepared', true);
+                    });
+
+                $contactRecordService = $this->createMock(RecordService::class);
+                $contactRecordService
+                    ->expects($this->once())
+                    ->method('prepareEntityForOutput')
+                    ->willReturnCallback(static function (Entity $entity): void {
+                        $entity->set('prepared', true);
+                    });
+
+                $serviceContainer
+                    ->expects($this->exactly(2))
+                    ->method('get')
+                    ->willReturnMap([
+                        ['Account', $accountRecordService],
+                        ['Contact', $contactRecordService],
+                    ]);
+            },
+        );
+
+        $result = $service->find('test', 0, 10);
+        $items = [...$result->getCollection()];
+
+        $this->assertCount(4, $items);
+        $this->assertSame(
+            ['Account:acc-1', 'Contact:con-1', 'Account:acc-1', 'Account:acc-1'],
+            array_map(static fn (Entity $e): string => $e->getEntityType() . ':' . $e->getId(), $items),
+        );
+
+        // Distinct instances for duplicate (entityType, id) occurrences.
+        $this->assertNotSame($items[0], $items[2]);
+        $this->assertNotSame($items[0], $items[3]);
+        $this->assertNotSame($items[2], $items[3]);
+
+        // Cloned entities retain prepared state and are independent.
+        $this->assertTrue($items[0]->get('prepared'));
+        $this->assertTrue($items[2]->get('prepared'));
+        $this->assertTrue($items[3]->get('prepared'));
+
+        $items[2]->set('name', 'Mutated');
+        $this->assertSame('Acme', $items[0]->get('name'));
+        $this->assertSame('Acme', $items[3]->get('name'));
+    }
+
+    public function testInvalidEntityTypeThrowsRuntimeExceptionBeforeHydration(): void
+    {
+        $unionRows = [
+            ['id' => 'acc-1', 'entityType' => 'Account'],
+            ['id' => 'bad-1', 'entityType' => null],
+        ];
+
+        $service = $this->createService(
+            entityTypeList: ['Account'],
+            statusFieldMap: ['Account' => null],
+            unionRows: $unionRows,
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ): void {
+                $entityManager
+                    ->expects($this->never())
+                    ->method('getRDBRepository');
+
+                $serviceContainer
+                    ->expects($this->never())
+                    ->method('get');
+            },
+        );
+
+        $this->expectException(RuntimeException::class);
+
+        $service->find('test', 0, 10);
+    }
+
+    public function testPaginationMaxSizePlusOneSetsTotalHasMore(): void
+    {
+        $unionRows = [
+            ['id' => 'acc-1', 'entityType' => 'Account'],
+            ['id' => 'con-1', 'entityType' => 'Contact'],
+            ['id' => 'acc-2', 'entityType' => 'Account'],
+        ];
+
+        $acc1 = $this->createEntity('Account', ['id' => 'acc-1', 'name' => 'A1']);
+        $acc2 = $this->createEntity('Account', ['id' => 'acc-2', 'name' => 'A2']);
+        $con1 = $this->createEntity('Contact', ['id' => 'con-1', 'name' => 'C1']);
+
+        $service = $this->createService(
+            entityTypeList: ['Account', 'Contact'],
+            statusFieldMap: ['Account' => null, 'Contact' => null],
+            unionRows: $unionRows,
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ) use ($acc1, $acc2, $con1): void {
+                $accountRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['acc-1', 'acc-2'],
+                    [$acc2, $acc1],
+                );
+
+                $contactRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['con-1'],
+                    [$con1],
+                );
+
+                $entityManager
+                    ->expects($this->exactly(2))
+                    ->method('getRDBRepository')
+                    ->willReturnMap([
+                        ['Account', $accountRepo],
+                        ['Contact', $contactRepo],
+                    ]);
+
+                $accountService = $this->createMock(RecordService::class);
+                $accountService->expects($this->exactly(2))->method('prepareEntityForOutput');
+
+                $contactService = $this->createMock(RecordService::class);
+                $contactService->expects($this->once())->method('prepareEntityForOutput');
+
+                $serviceContainer
+                    ->expects($this->exactly(2))
+                    ->method('get')
+                    ->willReturnMap([
+                        ['Account', $accountService],
+                        ['Contact', $contactService],
+                    ]);
+            },
+        );
+
+        $result = $service->find('test', 0, 2);
+        $items = [...$result->getCollection()];
+
+        $this->assertSame(Collection::TOTAL_HAS_MORE, $result->getTotal());
+        $this->assertCount(2, $items);
+        $this->assertSame('acc-1', $items[0]->getId());
+        $this->assertSame('con-1', $items[1]->getId());
+    }
+
+    public function testNumericStringIdsArePreservedAsStrings(): void
+    {
+        $unionRows = [
+            ['id' => '123', 'entityType' => 'Account'],
+            ['id' => '007', 'entityType' => 'Account'],
+        ];
+
+        $acc123 = $this->createEntity('Account', ['id' => '123', 'name' => 'One Two Three']);
+        $acc007 = $this->createEntity('Account', ['id' => '007', 'name' => 'Bond']);
+
+        $service = $this->createService(
+            entityTypeList: ['Account'],
+            statusFieldMap: ['Account' => null],
+            unionRows: $unionRows,
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ) use ($acc123, $acc007): void {
+                $accountRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['123', '007'],
+                    [$acc007, $acc123],
+                );
+
+                $entityManager
+                    ->expects($this->once())
+                    ->method('getRDBRepository')
+                    ->with('Account')
+                    ->willReturn($accountRepo);
+
+                $accountService = $this->createMock(RecordService::class);
+                $accountService->expects($this->exactly(2))->method('prepareEntityForOutput');
+
+                $serviceContainer
+                    ->expects($this->once())
+                    ->method('get')
+                    ->with('Account')
+                    ->willReturn($accountService);
+            },
+        );
+
+        $result = $service->find('test', 0, 10);
+        $items = [...$result->getCollection()];
+
+        $this->assertCount(2, $items);
+        $this->assertSame('123', $items[0]->getId());
+        $this->assertSame('007', $items[1]->getId());
+    }
+}

@@ -29,6 +29,8 @@
 
 namespace tests\integration\Espo\GlobalSearch;
 
+use Espo\Core\Record\Collection;
+use Espo\ORM\Entity;
 use Espo\Tools\GlobalSearch\Service;
 use tests\integration\Core\BaseTestCase;
 
@@ -89,5 +91,130 @@ class GlobalSearchTest extends BaseTestCase
         $result = $service->find('1', 0, 10);
 
         $this->assertEquals(2, count($result->getCollection()));
+    }
+
+    public function testSearchMultiEntityBatchedHydrationOrderingStatusAndPagination(): void
+    {
+        $em = $this->getEntityManager();
+
+        $team = $em->createEntity('Team', [
+            'name' => 'search-team',
+        ]);
+
+        // Create out of alphabetical order across multiple entity types (including statusField on Opportunity).
+        $accB = $em->createEntity('Account', [
+            'name' => 'z9 Account B',
+            'teamsIds' => [$team->getId()],
+        ]);
+        $accA = $em->createEntity('Account', [
+            'name' => 'z9 Account A',
+            'teamsIds' => [$team->getId()],
+        ]);
+        $conB = $em->createEntity('Contact', [
+            'lastName' => 'z9 Contact B',
+            'teamsIds' => [$team->getId()],
+        ]);
+        $conA = $em->createEntity('Contact', [
+            'lastName' => 'z9 Contact A',
+            'teamsIds' => [$team->getId()],
+        ]);
+        $oppB = $em->createEntity('Opportunity', [
+            'name' => 'z9 Opp B',
+            'stage' => 'Qualification',
+            'teamsIds' => [$team->getId()],
+        ]);
+        $oppA = $em->createEntity('Opportunity', [
+            'name' => 'z9 Opp A',
+            'stage' => 'Prospecting',
+            'teamsIds' => [$team->getId()],
+        ]);
+
+        // Out-of-team record must be excluded by ACL.
+        $em->createEntity('Opportunity', [
+            'name' => 'z9 Opp Hidden',
+            'stage' => 'Closed Lost',
+        ]);
+
+        $this->createUser([
+            'userName' => 'batchtester',
+            'teamsIds' => [$team->getId()],
+        ], [
+            'data' => [
+                'Account' => [
+                    'create' => 'no',
+                    'read' => 'team',
+                    'edit' => 'no',
+                    'delete' => 'no',
+                    'stream' => 'no',
+                ],
+                'Contact' => [
+                    'create' => 'no',
+                    'read' => 'team',
+                    'edit' => 'no',
+                    'delete' => 'no',
+                    'stream' => 'no',
+                ],
+                'Opportunity' => [
+                    'create' => 'no',
+                    'read' => 'team',
+                    'edit' => 'no',
+                    'delete' => 'no',
+                    'stream' => 'no',
+                ],
+            ],
+        ]);
+
+        $this->authenticate('batchtester');
+
+        $service = $this->getInjectableFactory()->create(Service::class);
+
+        $result = $service->find('z9', 0, 10);
+        $items = [...$result->getCollection()];
+
+        $this->assertSame(Collection::TOTAL_HAS_NO_MORE, $result->getTotal());
+        $this->assertCount(6, $items);
+
+        $expectedOrder = [
+            'Account:' . $accA->getId(),
+            'Account:' . $accB->getId(),
+            'Contact:' . $conA->getId(),
+            'Contact:' . $conB->getId(),
+            'Opportunity:' . $oppA->getId(),
+            'Opportunity:' . $oppB->getId(),
+        ];
+
+        $this->assertSame(
+            $expectedOrder,
+            array_map(static fn (Entity $e): string => $e->getEntityType() . ':' . $e->getId(), $items),
+        );
+
+        // Verify Opportunity statusField ('stage') is hydrated.
+        $this->assertSame('Prospecting', $items[4]->get('stage'));
+        $this->assertSame('Qualification', $items[5]->get('stage'));
+
+        // Verify pagination with maxSize + 1 detection.
+        $page1 = $service->find('z9', 0, 3);
+        $page1Items = [...$page1->getCollection()];
+
+        $this->assertSame(Collection::TOTAL_HAS_MORE, $page1->getTotal());
+        $this->assertSame(
+            array_slice($expectedOrder, 0, 3),
+            array_map(static fn (Entity $e): string => $e->getEntityType() . ':' . $e->getId(), $page1Items),
+        );
+
+        $page2 = $service->find('z9', 3, 3);
+        $page2Items = [...$page2->getCollection()];
+
+        $this->assertSame(Collection::TOTAL_HAS_NO_MORE, $page2->getTotal());
+        $this->assertSame(
+            array_slice($expectedOrder, 3, 3),
+            array_map(static fn (Entity $e): string => $e->getEntityType() . ':' . $e->getId(), $page2Items),
+        );
+
+        // Verify empty search result.
+        $emptyResult = $service->find('q8NoMatch', 0, 10);
+
+        $this->assertSame(Collection::TOTAL_HAS_NO_MORE, $emptyResult->getTotal());
+        $this->assertCount(0, $emptyResult->getCollection());
     }
 }

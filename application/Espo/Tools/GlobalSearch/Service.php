@@ -118,9 +118,12 @@ class Service
 
         $unionQuery = $builder->build();
 
-        $collection = new EntityCollection();
-
         $sth = $this->entityManager->getQueryExecutor()->execute($unionQuery);
+
+        /** @var array<int, array{string, string}> $orderedRows */
+        $orderedRows = [];
+        /** @var array<string, array<string, string>> $idsByEntityType */
+        $idsByEntityType = [];
 
         while ($row = $sth->fetch()) {
             $entityType = $row['entityType'] ?? null;
@@ -129,6 +132,20 @@ class Service
                 throw new RuntimeException();
             }
 
+            $id = $row[Attribute::ID] ?? null;
+
+            if (!is_string($id) || $id === '') {
+                continue;
+            }
+
+            $orderedRows[] = [$entityType, $id];
+            $idsByEntityType[$entityType][$id] = $id;
+        }
+
+        /** @var array<string, array<string, Entity>> $entityMap */
+        $entityMap = [];
+
+        foreach ($idsByEntityType as $entityType => $idMap) {
             $statusField = $this->getStatusField($entityType);
 
             $select = [
@@ -140,17 +157,41 @@ class Service
                 $select[] = $statusField;
             }
 
-            $entity = $this->entityManager
+            $fetchedCollection = $this->entityManager
                 ->getRDBRepository($entityType)
                 ->select($select)
-                ->where([Attribute::ID => $row[Attribute::ID]])
-                ->findOne();
+                ->where([Attribute::ID => array_values($idMap)])
+                ->find();
+
+            if (count($fetchedCollection) === 0) {
+                continue;
+            }
+
+            $recordService = $this->serviceContainer->get($entityType);
+
+            foreach ($fetchedCollection as $entity) {
+                $recordService->prepareEntityForOutput($entity);
+
+                $entityMap[$entityType][$entity->getId()] = $entity;
+            }
+        }
+
+        $collection = new EntityCollection();
+        /** @var array<string, array<string, true>> $usedMap */
+        $usedMap = [];
+
+        foreach ($orderedRows as [$entityType, $id]) {
+            $entity = $entityMap[$entityType][$id] ?? null;
 
             if (!$entity) {
                 continue;
             }
 
-            $this->serviceContainer->get($entityType)->prepareEntityForOutput($entity);
+            if (isset($usedMap[$entityType][$id])) {
+                $entity = clone $entity;
+            } else {
+                $usedMap[$entityType][$id] = true;
+            }
 
             $collection->append($entity);
         }
