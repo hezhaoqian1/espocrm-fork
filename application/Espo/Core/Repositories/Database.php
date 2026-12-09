@@ -539,12 +539,18 @@ class Database extends RDBRepository
             empty($options['skipAfterSave']) &&
             empty($options[SaveOption::SKIP_ALL]) &&
             empty($options[SaveOption::SKIP_HOOKS]) &&
-            empty($options[SaveOption::SILENT]) &&
-            empty($options[SaveOption::NO_STREAM]) &&
-            empty($options[SaveOption::SKIP_AUDITED]) &&
-            $this->hasChangedFkWithUnfetchedAuditedForeignAttribute($entity)
+            empty($options[SaveOption::SILENT])
         ) {
-            return true;
+            $isObjectScope = (bool) $this->metadata->get(['scopes', $this->entityType, 'object']);
+            $needsAuditedForeign = empty($options[SaveOption::NO_STREAM]) &&
+                empty($options[SaveOption::SKIP_AUDITED]);
+
+            if (
+                ($isObjectScope || $needsAuditedForeign) &&
+                $this->hasChangedFkWithUnfetchedForeignAttribute($entity, onlyAudited: !$isObjectScope)
+            ) {
+                return true;
+            }
         }
 
         return false;
@@ -566,7 +572,19 @@ class Database extends RDBRepository
         return $this->getAfterSaveDeclaringClass() !== self::class || $this->hasHookMediatorAfterSave();
     }
 
-    private function hasChangedFkWithUnfetchedAuditedForeignAttribute(BaseEntity $entity): bool
+    /**
+     * @param array<string, mixed> $options
+     */
+    protected function hasAfterRemoveObservers(array $options): bool
+    {
+        if (!$this->hooksDisabled && empty($options[SaveOption::SKIP_HOOKS])) {
+            return true;
+        }
+
+        return $this->getAfterRemoveDeclaringClass() !== self::class || $this->hasHookMediatorAfterRemove();
+    }
+
+    private function hasChangedFkWithUnfetchedForeignAttribute(BaseEntity $entity, bool $onlyAudited): bool
     {
         foreach ($entity->getAttributeList() as $attribute) {
             if (
@@ -586,12 +604,14 @@ class Database extends RDBRepository
                 continue;
             }
 
-            $isAudited =
-                (bool) $this->metadata->get(['entityDefs', $this->entityType, 'fields', $relation, 'audited']) ||
-                (bool) $this->metadata->get(['entityDefs', $this->entityType, 'fields', $attribute, 'audited']);
+            if ($onlyAudited) {
+                $isAudited =
+                    (bool) $this->metadata->get(['entityDefs', $this->entityType, 'fields', $relation, 'audited']) ||
+                    (bool) $this->metadata->get(['entityDefs', $this->entityType, 'fields', $attribute, 'audited']);
 
-            if (!$isAudited) {
-                continue;
+                if (!$isAudited) {
+                    continue;
+                }
             }
 
             $keyParam = $entity->getRelationParam($relation, RelationParam::KEY);

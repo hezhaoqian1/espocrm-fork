@@ -1341,6 +1341,7 @@ class BaseEntity implements Entity
     {
         $previous = $this->isPartiallyLoaded;
         $clearedSnapshot = $this->clearedMap;
+        $writtenSnapshot = $this->writtenMap;
         $partialLoadClearedMap = $this->getPartialLoadClearedMap();
         $stagedRelationsSetData = $this->relations instanceof RDBRelations ?
             $this->relations->captureSetData() :
@@ -1355,6 +1356,8 @@ class BaseEntity implements Entity
 
             throw $e;
         } finally {
+            $this->writtenMap = $writtenSnapshot;
+
             if ($clearedSnapshot !== []) {
                 $this->clearedMap = array_merge($this->clearedMap, $clearedSnapshot);
             }
@@ -1364,7 +1367,7 @@ class BaseEntity implements Entity
                 $stagedRelationsSetData !== null &&
                 $stagedRelationsSetData !== []
             ) {
-                $this->relations->restoreSetData($stagedRelationsSetData);
+                $this->relations->restoreSetData($stagedRelationsSetData, clearLoadedData: false);
             }
         }
     }

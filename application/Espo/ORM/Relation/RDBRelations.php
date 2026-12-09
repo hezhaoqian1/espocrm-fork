@@ -115,14 +115,17 @@ class RDBRelations implements Relations
     }
 
     /**
-     * Restore set-relation assignments after a rolled-back save.
+     * Restore set-relation assignments after a rolled-back save or partial-load hydration.
      *
      * @internal
      * @param array<string, Entity|null> $setData
      */
-    public function restoreSetData(array $setData): void
+    public function restoreSetData(array $setData, bool $clearLoadedData = true): void
     {
-        $this->data = [];
+        if ($clearLoadedData) {
+            $this->data = [];
+        }
+
         $this->setData = $setData;
     }
 

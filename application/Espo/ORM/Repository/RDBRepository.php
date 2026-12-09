@@ -91,6 +91,15 @@ class RDBRepository implements Repository
     /** @var array<class-string, bool> */
     private static array $hookMediatorAfterSaveCache = [];
 
+    /** @var array<class-string, class-string> */
+    private static array $afterRemoveDeclaringClassCache = [];
+
+    /** @var array<class-string, class-string> */
+    private static array $lateAfterRemoveDeclaringClassCache = [];
+
+    /** @var array<class-string, bool> */
+    private static array $hookMediatorAfterRemoveCache = [];
+
     public function __construct(
         protected string $entityType,
         protected EntityManager $entityManager,
@@ -615,7 +624,7 @@ class RDBRepository implements Repository
             $this->beforeRemove($entity, $options);
 
             if ($entity instanceof BaseEntity && $entity->isPartiallyLoaded()) {
-                $this->ensureLoadedBeforeRemove($entity);
+                $this->ensureLoadedBeforeRemove($entity, $options);
             }
 
             $this->getMapper()->delete($entity);
@@ -715,8 +724,70 @@ class RDBRepository implements Repository
         return false;
     }
 
-    private function ensureLoadedBeforeRemove(BaseEntity $entity): void
+    /**
+     * @param array<string, mixed> $options
+     */
+    protected function hasAfterRemoveObservers(array $options): bool
     {
+        return $this->getAfterRemoveDeclaringClass() !== self::class ||
+            $this->getLateAfterRemoveDeclaringClass() !== self::class ||
+            $this->hasHookMediatorAfterRemove();
+    }
+
+    /**
+     * @return class-string
+     */
+    protected function getAfterRemoveDeclaringClass(): string
+    {
+        $class = static::class;
+
+        if (!isset(self::$afterRemoveDeclaringClassCache[$class])) {
+            self::$afterRemoveDeclaringClassCache[$class] = (new ReflectionMethod($this, 'afterRemove'))
+                ->getDeclaringClass()
+                ->getName();
+        }
+
+        return self::$afterRemoveDeclaringClassCache[$class];
+    }
+
+    /**
+     * @return class-string
+     */
+    protected function getLateAfterRemoveDeclaringClass(): string
+    {
+        $class = static::class;
+
+        if (!isset(self::$lateAfterRemoveDeclaringClassCache[$class])) {
+            self::$lateAfterRemoveDeclaringClassCache[$class] = (new ReflectionMethod($this, 'lateAfterRemove'))
+                ->getDeclaringClass()
+                ->getName();
+        }
+
+        return self::$lateAfterRemoveDeclaringClassCache[$class];
+    }
+
+    protected function hasHookMediatorAfterRemove(): bool
+    {
+        $class = $this->hookMediator::class;
+
+        if (!isset(self::$hookMediatorAfterRemoveCache[$class])) {
+            self::$hookMediatorAfterRemoveCache[$class] = (new ReflectionMethod($this->hookMediator, 'afterRemove'))
+                ->getDeclaringClass()
+                ->getName() !== EmptyHookMediator::class;
+        }
+
+        return self::$hookMediatorAfterRemoveCache[$class];
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    private function ensureLoadedBeforeRemove(BaseEntity $entity, array $options): void
+    {
+        if (!$this->hasAfterRemoveObservers($options)) {
+            return;
+        }
+
         if (
             !$this->hasEntityBoolDeletedAttribute($entity) ||
             $this->hasUnfetchedOwnStorableAttribute($entity)

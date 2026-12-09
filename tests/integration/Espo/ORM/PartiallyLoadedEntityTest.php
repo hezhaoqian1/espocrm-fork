@@ -32,10 +32,12 @@ namespace tests\integration\Espo\ORM;
 use Espo\Core\Name\Field;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Entities\Attachment;
+use Espo\Entities\EmailAddress;
 use Espo\Entities\Note;
 use Espo\Entities\OAuthAccount;
 use Espo\Modules\Crm\Entities\Account;
 use Espo\Modules\Crm\Entities\CaseObj;
+use Espo\Modules\Crm\Entities\Contact;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Type\AttributeType;
@@ -389,6 +391,123 @@ class PartiallyLoadedEntityTest extends BaseTestCase
 
         $this->getEntityManager()->saveEntity($partialOauth);
         $this->assertTrue($partialOauth->isPartiallyLoaded(), '#143 hot path: Own-table complete OAuthAccount save must not force RDBLoader::load().');
+    }
+
+    public function testQa0542High1PartialLoadEmailUpdateDoesNotOverwriteNewAddressOptOutOrInvalid(): void
+    {
+        $em = $this->getEntityManager();
+
+        // Pre-seed two distinct EmailAddress rows: old is optedOut=true & invalid=true, new is optedOut=false & invalid=false.
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Alice',
+            'lastName' => 'OptOutTest',
+            'emailAddress' => 'old-optout@example.com',
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+        ]);
+
+        $newAddr = $em->createEntity(EmailAddress::ENTITY_TYPE, [
+            'name' => 'fresh-active@example.com',
+            'optOut' => false,
+            'invalid' => false,
+        ]);
+
+        // Partially load Contact with ONLY id + emailAddress (omitting emailAddressIsOptedOut / emailAddressIsInvalid).
+        $partial = $em->getRDBRepositoryByClass(Contact::class)
+            ->select([Attribute::ID, 'emailAddress'])
+            ->where([Attribute::ID => $contact->getId()])
+            ->findOne();
+        $this->assertInstanceOf(BaseEntity::class, $partial);
+        $partial->setAsPartiallyLoaded();
+
+        // Caller updates ONLY emailAddress (never writes optOut/invalid flags!).
+        $partial->set('emailAddress', 'fresh-active@example.com');
+        $em->saveEntity($partial);
+
+        // Freshly fetched new EmailAddress MUST keep optOut=false & invalid=false (NOT overwritten by old address flags!).
+        $reloadedNew = $em->getEntityById(EmailAddress::ENTITY_TYPE, $newAddr->getId());
+        $this->assertNotNull($reloadedNew);
+        $this->assertFalse(
+            (bool) $reloadedNew->get('optOut'),
+            'QA 05:42 HIGH-1: Partial-load Contact save must NOT copy old emailAddressIsOptedOut=true onto new email address.'
+        );
+        $this->assertFalse(
+            (bool) $reloadedNew->get('invalid'),
+            'QA 05:42 HIGH-1: Partial-load Contact save must NOT copy old emailAddressIsInvalid=true onto new email address.'
+        );
+    }
+
+    public function testQa0542Medium1AndLow1PartialContactNonAuditedBelongsToPreloadsAndSkipHooksRemoveSkipsLoad(): void
+    {
+        $em = $this->getEntityManager();
+
+        $accOld = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'Old Webhook Acc']);
+        $accNew = $em->createEntity(Account::ENTITY_TYPE, ['name' => 'New Webhook Acc']);
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bob',
+            'lastName' => 'WebhookTest',
+            'accountId' => $accOld->getId(),
+        ]);
+
+        // Select ALL own storable columns of Contact (leaving FOREIGN accountName unfetched!).
+        $ownAttrs = [];
+        $contactDefs = $em->getDefs()->getEntity(Contact::ENTITY_TYPE);
+        foreach ($contactDefs->getAttributeNameList() as $attr) {
+            $attrDefs = $contactDefs->getAttribute($attr);
+            if (
+                $attrDefs->isNotStorable() ||
+                $attrDefs->getType() === AttributeType::FOREIGN ||
+                $attrDefs->getParam('select') !== null
+            ) {
+                continue;
+            }
+            $source = $attrDefs->getParam('source');
+            if (is_string($source) && $source !== '' && $source !== 'db') {
+                continue;
+            }
+            $ownAttrs[] = $attr;
+        }
+
+        $partial = $em->getRDBRepositoryByClass(Contact::class)
+            ->select($ownAttrs)
+            ->where([Attribute::ID => $contact->getId()])
+            ->findOne();
+        $this->assertInstanceOf(BaseEntity::class, $partial);
+        $partial->setAsPartiallyLoaded();
+        $this->assertFalse($partial->hasLoadedFetchedAttribute('accountName'));
+
+        // Save non-audited BELONGS_TO FK change with NO_STREAM + SKIP_AUDITED (and KEEP_DIRTY => false so MEDIUM-1 path itself triggers pre-load).
+        $partial->set('accountId', $accNew->getId());
+        $em->saveEntity($partial, [
+            SaveOption::NO_STREAM => true,
+            SaveOption::SKIP_AUDITED => true,
+            SaveOption::KEEP_DIRTY => false,
+        ]);
+
+        // Because Database::shouldEnsureFullyLoadedBeforeUpdate() preloaded before UPDATE for object:true Contact,
+        // the entity is now fully loaded (isPartiallyLoaded === false).
+        $this->assertFalse(
+            $partial->isPartiallyLoaded(),
+            'QA 05:42 MEDIUM-1: Object-scope Contact with changed BELONGS_TO accountId must preload before UPDATE even with NO_STREAM/SKIP_AUDITED.'
+        );
+
+        // LOW-1: Subset partial remove with SKIP_HOOKS on plain Database must stay partially loaded (0 RDBLoader::load() calls!).
+        $att = $em->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'skip-hooks-remove.txt',
+            'type' => 'text/plain',
+        ]);
+        $partialAtt = $em->getRDBRepositoryByClass(Attachment::class)
+            ->select([Attribute::ID])
+            ->where([Attribute::ID => $att->getId()])
+            ->findOne();
+        $this->assertInstanceOf(BaseEntity::class, $partialAtt);
+        $partialAtt->setAsPartiallyLoaded();
+
+        $em->removeEntity($partialAtt, [SaveOption::SKIP_HOOKS => true]);
+        $this->assertTrue(
+            $partialAtt->isPartiallyLoaded(),
+            'QA 05:42 LOW-1: Subset partial remove with SKIP_HOOKS must not force RDBLoader::load().'
+        );
     }
 
     private function createAccount(): string

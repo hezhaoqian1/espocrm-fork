@@ -27,6 +27,8 @@ use Espo\ORM\CollectionFactory;
 use Espo\ORM\DataLoader\Loader;
 use Espo\ORM\DataLoader\RDBLoader;
 use Espo\ORM\Defs;
+use Espo\ORM\Defs\EntityDefs;
+use Espo\ORM\Defs\RelationDefs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityFactory as OrmEntityFactory;
 use Espo\ORM\Executor\QueryExecutor;
@@ -802,5 +804,244 @@ class PartialLoadSaveAndTokensProviderHardeningTest extends TestCase
         $rm->invoke($repo, $eForeign, []);
         $this->assertSame(0, $loadCallsForeign, 'R42-F3: Setting unfetched Entity::FOREIGN must NOT trigger RDBLoader::load().');
         $this->assertFalse($eForeign->hasLoadedAttribute('modifiedAt'), 'R42-F3: Setting unfetched Entity::FOREIGN alone must NOT stamp modifiedAt.');
+    }
+
+    public function testQa0542High1LoadPartiallyLoadedPreservesWrittenMapAndLoadedRelationsCache(): void
+    {
+        $defs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'emailAddress' => ['type' => AttributeType::VARCHAR],
+                'emailAddressIsOptedOut' => ['type' => AttributeType::BOOL],
+                'emailAddressIsInvalid' => ['type' => AttributeType::BOOL],
+                'accountId' => ['type' => AttributeType::FOREIGN_ID],
+                'accountName' => ['type' => AttributeType::FOREIGN, 'relation' => 'account', 'foreign' => 'name'],
+                'otherId' => ['type' => AttributeType::FOREIGN_ID],
+            ],
+            'relations' => [
+                'account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account', 'key' => 'accountId'],
+                'other' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account', 'key' => 'otherId'],
+            ],
+        ];
+
+        $accDefs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+            ],
+        ];
+
+        $dbRow = [
+            'id' => 'c-1',
+            'emailAddress' => 'old@example.com',
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+            'accountId' => 'acc-1',
+            'accountName' => 'Old Account',
+            'otherId' => 'acc-other',
+        ];
+
+        $loader = $this->createMock(Loader::class);
+        $loader->method('load')->willReturnCallback(static function (Entity $e, array $clearedMap) use ($dbRow): void {
+            foreach ($dbRow as $attr => $val) {
+                if (!$e->hasFetched($attr)) {
+                    $e->setFetched($attr, $val);
+                }
+                if (!$e->has($attr) && !($clearedMap[$attr] ?? false)) {
+                    $e->set($attr, $val);
+                }
+            }
+        });
+
+        $contactRelDefs = $this->createMock(RelationDefs::class);
+        $contactRelDefs->method('getType')->willReturn(Entity::BELONGS_TO);
+        $contactRelDefs->method('getParam')->willReturn('name');
+
+        $contactEntityDefs = $this->createMock(EntityDefs::class);
+        $contactEntityDefs->method('tryGetRelation')->willReturn($contactRelDefs);
+        $contactEntityDefs->method('getRelation')->willReturn($contactRelDefs);
+
+        $defsMock = $this->createMock(Defs::class);
+        $defsMock->method('tryGetEntity')->willReturn($contactEntityDefs);
+        $defsMock->method('getEntity')->willReturn($contactEntityDefs);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getDefs')->willReturn($defsMock);
+
+        $relations = new RDBRelations($em);
+        $contact = new BaseEntity('Contact', $defs, $em, null, $relations, $loader);
+        $relations->setEntity($contact);
+
+        $contact->set(['id' => 'c-1', 'emailAddress' => 'old@example.com', 'otherId' => 'acc-other']);
+        $contact->setAsFetched();
+        $contact->setAsPartiallyLoaded();
+
+        // Pre-populate unrelated loaded relation cache (LOW-2) + staged set relation + user emailAddress write (HIGH-1)
+        $cachedOther = new BaseEntity('Account', $accDefs);
+        $cachedOther->set(['id' => 'acc-other', 'name' => 'Cached Other']);
+        $relations->setLoaded('other', $cachedOther);
+
+        $accNew = new BaseEntity('Account', $accDefs);
+        $accNew->set(['id' => 'acc-2', 'name' => 'New Account']);
+        $relations->set('account', $accNew);
+
+        $contact->set('emailAddress', 'new@example.com');
+
+        // Trigger partial load hydration (as RDBRepository::saveInternal() does before update)
+        $contact->ensureFullyLoaded();
+
+        // HIGH-1: DB hydration must NOT pollute writtenMap (otherwise EmailAddress\Saver overwrites optOut/invalid!)
+        $this->assertTrue($contact->isAttributeWritten('emailAddress'), 'User-written emailAddress must remain marked written.');
+        $this->assertFalse(
+            $contact->isAttributeWritten('emailAddressIsOptedOut'),
+            'QA 05:42 HIGH-1: RDBLoader hydration must NOT mark emailAddressIsOptedOut as written.'
+        );
+        $this->assertFalse(
+            $contact->isAttributeWritten('emailAddressIsInvalid'),
+            'QA 05:42 HIGH-1: RDBLoader hydration must NOT mark emailAddressIsInvalid as written.'
+        );
+        $this->assertTrue($contact->get('emailAddressIsOptedOut'), 'Hydrated DB value must still be readable.');
+        $this->assertTrue($contact->getFetched('emailAddressIsOptedOut'), 'Hydrated fetched value must still be set.');
+
+        // LOW-2: Unrelated cached loaded relation must NOT be wiped by restoreSetData() during loadPartiallyLoaded()
+        $this->assertTrue($relations->isSet('account'), 'Staged set relation must remain preserved.');
+        $this->assertSame($accNew, $relations->getSet('account'));
+        $this->assertSame(
+            $cachedOther,
+            $relations->getOne('other'),
+            'QA 05:42 LOW-2: loadPartiallyLoaded() must preserve unrelated cached loaded relations in RDBRelations::$data.'
+        );
+    }
+
+    public function testQa0542Medium1AndLow1ObjectScopeNonAuditedBelongsToPreloadsAndSkipHooksRemoveSkipsLoad(): void
+    {
+        $defs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'accountId' => ['type' => AttributeType::FOREIGN_ID],
+                'accountName' => ['type' => AttributeType::FOREIGN, 'relation' => 'account', 'foreign' => 'name'],
+                'modifiedAt' => ['type' => AttributeType::DATETIME],
+                'modifiedById' => ['type' => AttributeType::FOREIGN_ID],
+                'deleted' => ['type' => AttributeType::BOOL],
+            ],
+            'relations' => [
+                'account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account', 'key' => 'accountId'],
+            ],
+        ];
+
+        $dbRow = [
+            'id' => 'c-1',
+            'name' => 'Jane',
+            'accountId' => 'acc-1',
+            'accountName' => 'Old Account',
+            'modifiedAt' => '2026-01-01 00:00:00',
+            'modifiedById' => 'u1',
+            'deleted' => false,
+        ];
+        $loadCalls = 0;
+
+        $loader = $this->createMock(Loader::class);
+        $loader->method('load')->willReturnCallback(static function (Entity $e, array $clearedMap) use (&$dbRow, &$loadCalls): void {
+            $loadCalls++;
+            foreach ($dbRow as $attr => $val) {
+                if (!$e->hasFetched($attr)) {
+                    $e->setFetched($attr, $val);
+                }
+                if (!$e->has($attr) && !($clearedMap[$attr] ?? false)) {
+                    $e->set($attr, $val);
+                }
+            }
+        });
+
+        $mapper = $this->createMock(RDBMapper::class);
+        $mapper->method('update')->willReturnCallback(static function (Entity $e) use (&$dbRow): void {
+            $dbRow['accountId'] = $e->get('accountId');
+            $dbRow['accountName'] = $e->get('accountId') === 'acc-2' ? 'New Account' : 'Old Account';
+        });
+        $mapper->method('delete')->willReturnCallback(static function (Entity $e) use (&$dbRow): void {
+            $dbRow['deleted'] = true;
+            $e->set('deleted', true);
+        });
+
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->method('isStarted')->willReturn(false);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getMapper')->willReturn($mapper);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getDefs')->willReturn($this->createMock(Defs::class));
+
+        $afterSaveFetchedAccountName = null;
+        $hookManager = $this->createMock(HookManager::class);
+        $hookManager->method('process')->willReturnCallback(static function (string $scope, string $type, Entity $e) use (&$afterSaveFetchedAccountName): void {
+            if ($type === 'afterSave') {
+                $afterSaveFetchedAccountName = $e->getFetched('accountName');
+            }
+        });
+
+        // Contact is scopes.Contact.object = true, while 'account' is NOT audited!
+        $metadata = $this->createMock(AppMetadata::class);
+        $metadata->method('get')->willReturnCallback(static function (mixed $key): mixed {
+            if ($key === ['scopes', 'Contact', 'object']) {
+                return true;
+            }
+
+            return null;
+        });
+
+        $appState = $this->createMock(ApplicationState::class);
+        $appState->method('hasUser')->willReturn(false);
+
+        $repo = new class (
+            'Contact',
+            $em,
+            $this->createMock(EntityFactory::class),
+            $metadata,
+            $hookManager,
+            $appState,
+            $this->createMock(RecordIdGenerator::class),
+            $this->createMock(SystemUser::class),
+            null,
+        ) extends Database {};
+
+        // MEDIUM-1: Own-table-complete Contact modifies non-audited BELONGS_TO FK with NO_STREAM + SKIP_AUDITED ->
+        // Webhook still runs afterSave and MUST see pre-update fetched 'Old Account', NOT post-update 'New Account'!
+        $contact = new BaseEntity('Contact', $defs, null, null, null, $loader);
+        $contact->set([
+            'id' => 'c-1',
+            'name' => 'Jane',
+            'accountId' => 'acc-1',
+            'modifiedAt' => '2026-01-01 00:00:00',
+            'modifiedById' => 'u1',
+            'deleted' => false,
+        ]);
+        $contact->setAsFetched();
+        $contact->setAsPartiallyLoaded();
+        $contact->set('accountId', 'acc-2');
+
+        $repo->save($contact, [SaveOption::NO_STREAM => true, SaveOption::SKIP_AUDITED => true]);
+
+        $this->assertSame(
+            'Old Account',
+            $afterSaveFetchedAccountName,
+            'QA 05:42 MEDIUM-1: Object-scope non-audited BELONGS_TO FK update (even with NO_STREAM/SKIP_AUDITED) must preload before UPDATE for Webhook.'
+        );
+
+        // LOW-1: Subset partial remove with SKIP_HOOKS on plain Database must execute 0 RDBLoader::load() calls!
+        $loadCalls = 0;
+        $dbRow['deleted'] = false;
+        $subset = new BaseEntity('Contact', $defs, null, null, null, $loader);
+        $subset->set(['id' => 'c-1']);
+        $subset->setAsFetched();
+        $subset->setAsPartiallyLoaded();
+
+        $repo->remove($subset, [SaveOption::SKIP_HOOKS => true]);
+
+        $this->assertSame(
+            0,
+            $loadCalls,
+            'QA 05:42 LOW-1: Subset partial remove with SKIP_HOOKS and no afterRemove observers must execute 0 RDBLoader::load() calls.'
+        );
     }
 }
