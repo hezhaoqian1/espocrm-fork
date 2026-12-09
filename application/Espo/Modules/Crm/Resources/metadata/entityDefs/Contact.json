@@ -733,6 +733,9 @@
         "firstName": {
             "columns": ["firstName", "deleted"]
         },
+        "lastName": {
+            "columns": ["lastName", "deleted"]
+        },
         "name": {
             "columns": ["firstName", "lastName"]
         },

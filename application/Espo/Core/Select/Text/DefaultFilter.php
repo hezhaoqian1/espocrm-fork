@@ -42,6 +42,10 @@ use RuntimeException;
 
 class DefaultFilter implements Filter
 {
+    private const string PERSON_NAME_FORMAT_LAST_FIRST = 'lastFirst';
+    private const string PERSON_NAME_FORMAT_LAST_FIRST_MIDDLE = 'lastFirstMiddle';
+    private const string PERSON_NAME_FORMAT_FIRST_MIDDLE_LAST = 'firstMiddleLast';
+
     public function __construct(
         private string $entityType,
         private MetadataProvider $metadataProvider,
@@ -155,19 +159,75 @@ class DefaultFilter implements Filter
         }
 
         $expression = $filter;
+        $useContains = false;
 
         if (!$skipWildcards) {
-            $expression = $this->checkWhetherToUseContains($attribute, $filter, $attributeType) ?
+            $useContains = $this->checkWhetherToUseContains($attribute, $filter, $attributeType);
+
+            $expression = $useContains ?
                 '%' . $filter . '%' :
                 $filter . '%';
         }
 
         $expression = addslashes($expression);
 
+        if (
+            !str_contains($attribute, '.') &&
+            $this->metadataProvider->getFieldType($this->entityType, $attribute) === FieldType::PERSON_NAME &&
+            !$skipWildcards &&
+            !$useContains &&
+            $filter !== '' &&
+            preg_match('/[\s\p{Z}]/u', $filter) === 0 &&
+            !str_contains($filter, '%') &&
+            !str_contains($filter, '_')
+        ) {
+            $personNameAttributeList = $this->getPersonNameAttributeList($attribute);
+
+            if ($personNameAttributeList !== []) {
+                foreach ($personNameAttributeList as $subAttribute) {
+                    $orGroupBuilder->add(
+                        Cmp::like(
+                            Expr::column($subAttribute),
+                            $expression
+                        )
+                    );
+                }
+
+                return;
+            }
+        }
+
         $orGroupBuilder->add(
             Cmp::like(
                 Expr::column($attribute),
                 $expression
+            )
+        );
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getPersonNameAttributeList(string $attribute): array
+    {
+        $suffix = ucfirst($attribute);
+
+        $firstName = 'first' . $suffix;
+        $lastName = 'last' . $suffix;
+        $middleName = 'middle' . $suffix;
+
+        $candidateList = match ($this->config->getPersonNameFormat()) {
+            self::PERSON_NAME_FORMAT_LAST_FIRST => [$lastName, $firstName],
+            self::PERSON_NAME_FORMAT_LAST_FIRST_MIDDLE => [$lastName, $firstName, $middleName],
+            self::PERSON_NAME_FORMAT_FIRST_MIDDLE_LAST => [$firstName, $middleName, $lastName],
+            default => [$firstName, $lastName],
+        };
+
+        return array_values(
+            array_filter(
+                $candidateList,
+                fn (string $subAttribute): bool =>
+                    $this->metadataProvider->hasAttribute($this->entityType, $subAttribute)
             )
         );
     }

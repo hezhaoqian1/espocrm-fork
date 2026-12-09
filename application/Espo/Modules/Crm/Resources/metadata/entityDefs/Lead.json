@@ -415,8 +415,14 @@
         "firstName": {
             "columns": ["firstName", "deleted"]
         },
+        "lastName": {
+            "columns": ["lastName", "deleted"]
+        },
         "name": {
             "columns": ["firstName", "lastName"]
+        },
+        "accountName": {
+            "columns": ["accountName", "deleted"]
         },
         "status": {
             "columns": ["status", "deleted"]

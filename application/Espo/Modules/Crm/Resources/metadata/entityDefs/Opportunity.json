@@ -375,6 +375,9 @@
         "order": "desc"
     },
     "indexes": {
+        "name": {
+            "columns": ["name", "deleted"]
+        },
         "stage": {
             "columns": ["stage", "deleted"]
         },

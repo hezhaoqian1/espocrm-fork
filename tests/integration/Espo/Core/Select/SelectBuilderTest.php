@@ -43,7 +43,10 @@ use Espo\Entities\Role;
 use Espo\Entities\User;
 use Espo\Entities\Email;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\Contact;
+use Espo\Modules\Crm\Entities\Lead;
 use Espo\Modules\Crm\Entities\Opportunity;
+use Espo\Modules\Crm\Entities\Task;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Query\Part\Join\JoinType;
 use Espo\ORM\Query\Select;
@@ -1161,5 +1164,236 @@ class SelectBuilderTest extends BaseTestCase
             ->relate($emailAddress);
 
         return $emailAddress->getId();
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testPersonNameSingleTokenTextSearchContactAndLead(): void
+    {
+        $em = $this->getEntityManager();
+        $factory = $this->getInjectableFactory()->create(SelectBuilderFactory::class);
+
+        $c1 = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Alice',
+            'lastName' => 'Zephyr',
+        ]);
+        $c2 = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => null,
+            'lastName' => 'Zephyrson',
+        ]);
+        $c3 = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => '',
+            'lastName' => 'Zephempty',
+        ]);
+        $c4 = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Bob',
+            'lastName' => 'Marley',
+        ]);
+        $c5 = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Zephaniah',
+            'lastName' => 'Connor',
+        ]);
+
+        // Single-token search: sargable sub-column LIKE predicates (no CONCAT) and full parity.
+        $contactSingleQuery = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->withTextFilter('Zeph')
+            ->build();
+
+        $contactSingleSql = $em->getQueryComposer()->compose($contactSingleQuery);
+
+        $this->assertStringNotContainsString('CONCAT(', $this->extractWhereSql($contactSingleSql));
+
+        $contactSingleIds = $this->extractEntityIds(
+            $em->getRDBRepositoryByClass(Contact::class)->clone($contactSingleQuery)->find()
+        );
+        $contactBaselineIds = $this->extractEntityIds(
+            $em->getRDBRepositoryByClass(Contact::class)->where(['name*' => 'Zeph%'])->find()
+        );
+
+        $this->assertEqualsCanonicalizing(
+            [$c1->getId(), $c2->getId(), $c3->getId(), $c5->getId()],
+            $contactSingleIds
+        );
+        $this->assertEqualsCanonicalizing($contactBaselineIds, $contactSingleIds);
+        $this->assertNotContains($c4->getId(), $contactSingleIds);
+
+        // Multi-word, leading-space, wildcard `*`, and `_` fall back to PersonName CONCAT matching.
+        foreach (['Alice Zephyr', 'Zephyr Alice', 'A*Zephyr', 'Alice_Zephyr'] as $fallbackFilter) {
+            $query = $factory->create()
+                ->from(Contact::ENTITY_TYPE)
+                ->withTextFilter($fallbackFilter)
+                ->build();
+
+            $this->assertStringContainsString(
+                'CONCAT(',
+                $this->extractWhereSql($em->getQueryComposer()->compose($query))
+            );
+
+            $ids = $this->extractEntityIds(
+                $em->getRDBRepositoryByClass(Contact::class)->clone($query)->find()
+            );
+
+            $this->assertEqualsCanonicalizing([$c1->getId()], $ids);
+        }
+
+        // Leading-space parity with empty-string firstName (`CONCAT('', ' ', 'Zephempty')`).
+        $leadingSpaceQuery = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->withTextFilter(' Zeph')
+            ->build();
+
+        $this->assertStringContainsString(
+            'CONCAT(',
+            $this->extractWhereSql($em->getQueryComposer()->compose($leadingSpaceQuery))
+        );
+
+        $leadingSpaceIds = $this->extractEntityIds(
+            $em->getRDBRepositoryByClass(Contact::class)->clone($leadingSpaceQuery)->find()
+        );
+        $leadingSpaceBaselineIds = $this->extractEntityIds(
+            $em->getRDBRepositoryByClass(Contact::class)->where(['name*' => ' Zeph%'])->find()
+        );
+
+        $this->assertContains($c3->getId(), $leadingSpaceIds);
+        $this->assertEqualsCanonicalizing($leadingSpaceBaselineIds, $leadingSpaceIds);
+
+        // Lead search parity: personName + accountName + NULL/empty firstName.
+        $l1 = $em->createEntity(Lead::ENTITY_TYPE, [
+            'firstName' => 'Clara',
+            'lastName' => 'Vance',
+            'accountName' => 'Vanguard Corp',
+        ]);
+        $l2 = $em->createEntity(Lead::ENTITY_TYPE, [
+            'firstName' => null,
+            'lastName' => 'Vanderbilt',
+            'accountName' => 'Other Co',
+        ]);
+        $l3 = $em->createEntity(Lead::ENTITY_TYPE, [
+            'firstName' => '',
+            'lastName' => 'Vandenberg',
+            'accountName' => 'Other Co',
+        ]);
+        $l4 = $em->createEntity(Lead::ENTITY_TYPE, [
+            'firstName' => 'Vanya',
+            'lastName' => 'Petrov',
+            'accountName' => 'Other Co',
+        ]);
+        $l5 = $em->createEntity(Lead::ENTITY_TYPE, [
+            'firstName' => 'Derek',
+            'lastName' => 'Miller',
+            'accountName' => 'Vance Industries',
+        ]);
+
+        $leadSingleQuery = $factory->create()
+            ->from(Lead::ENTITY_TYPE)
+            ->withTextFilter('Van')
+            ->build();
+
+        $this->assertStringNotContainsString(
+            'CONCAT(',
+            $this->extractWhereSql($em->getQueryComposer()->compose($leadSingleQuery))
+        );
+
+        $leadVanIds = $this->extractEntityIds(
+            $em->getRDBRepositoryByClass(Lead::class)->clone($leadSingleQuery)->find()
+        );
+
+        $this->assertEqualsCanonicalizing(
+            [$l1->getId(), $l2->getId(), $l3->getId(), $l4->getId(), $l5->getId()],
+            $leadVanIds
+        );
+
+        $leadVanceQuery = $factory->create()
+            ->from(Lead::ENTITY_TYPE)
+            ->withTextFilter('Vance')
+            ->build();
+
+        $this->assertStringNotContainsString(
+            'CONCAT(',
+            $this->extractWhereSql($em->getQueryComposer()->compose($leadVanceQuery))
+        );
+
+        $leadVanceIds = $this->extractEntityIds(
+            $em->getRDBRepositoryByClass(Lead::class)->clone($leadVanceQuery)->find()
+        );
+
+        $this->assertEqualsCanonicalizing([$l1->getId(), $l5->getId()], $leadVanceIds);
+
+        foreach (['Clara Vance', 'C*Vance', 'Clara_Vance'] as $leadFallbackFilter) {
+            $query = $factory->create()
+                ->from(Lead::ENTITY_TYPE)
+                ->withTextFilter($leadFallbackFilter)
+                ->build();
+
+            $this->assertStringContainsString(
+                'CONCAT(',
+                $this->extractWhereSql($em->getQueryComposer()->compose($query))
+            );
+
+            $ids = $this->extractEntityIds(
+                $em->getRDBRepositoryByClass(Lead::class)->clone($query)->find()
+            );
+
+            $this->assertEqualsCanonicalizing([$l1->getId()], $ids);
+        }
+    }
+
+    public function testAdditiveCrmEntityDefsIndexes(): void
+    {
+        $defs = $this->getEntityManager()->getDefs();
+
+        $taskDefs = $defs->getEntity(Task::ENTITY_TYPE);
+        $this->assertTrue($taskDefs->hasIndex('createdAt'));
+        $this->assertSame(['createdAt', 'deleted'], $taskDefs->getIndex('createdAt')->getColumnList());
+        $this->assertFalse($taskDefs->getIndex('createdAt')->isUnique());
+
+        $this->assertTrue($taskDefs->hasIndex('createdAtId'));
+        $this->assertSame(['createdAt', 'id'], $taskDefs->getIndex('createdAtId')->getColumnList());
+        $this->assertTrue($taskDefs->getIndex('createdAtId')->isUnique());
+
+        $contactDefs = $defs->getEntity(Contact::ENTITY_TYPE);
+        $this->assertTrue($contactDefs->hasIndex('lastName'));
+        $this->assertSame(['lastName', 'deleted'], $contactDefs->getIndex('lastName')->getColumnList());
+        $this->assertFalse($contactDefs->getIndex('lastName')->isUnique());
+
+        $leadDefs = $defs->getEntity(Lead::ENTITY_TYPE);
+        $this->assertTrue($leadDefs->hasIndex('lastName'));
+        $this->assertSame(['lastName', 'deleted'], $leadDefs->getIndex('lastName')->getColumnList());
+        $this->assertFalse($leadDefs->getIndex('lastName')->isUnique());
+
+        $this->assertTrue($leadDefs->hasIndex('accountName'));
+        $this->assertSame(['accountName', 'deleted'], $leadDefs->getIndex('accountName')->getColumnList());
+        $this->assertFalse($leadDefs->getIndex('accountName')->isUnique());
+
+        $opportunityDefs = $defs->getEntity(Opportunity::ENTITY_TYPE);
+        $this->assertTrue($opportunityDefs->hasIndex('name'));
+        $this->assertSame(['name', 'deleted'], $opportunityDefs->getIndex('name')->getColumnList());
+        $this->assertFalse($opportunityDefs->getIndex('name')->isUnique());
+    }
+
+    private function extractWhereSql(string $sql): string
+    {
+        $parts = explode(' WHERE ', $sql, 2);
+
+        $this->assertCount(2, $parts, 'Expected WHERE clause in SQL.');
+
+        return $parts[1];
+    }
+
+    /**
+     * @param iterable<\Espo\ORM\Entity> $collection
+     * @return string[]
+     */
+    private function extractEntityIds(iterable $collection): array
+    {
+        $ids = [];
+
+        foreach ($collection as $entity) {
+            $ids[] = $entity->getId();
+        }
+
+        return $ids;
     }
 }

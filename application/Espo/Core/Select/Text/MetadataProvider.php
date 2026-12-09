@@ -122,6 +122,13 @@ class MetadataProvider
             ->getType();
     }
 
+    public function hasAttribute(string $entityType, string $attribute): bool
+    {
+        return $this->ormDefs
+            ->getEntity($entityType)
+            ->hasAttribute($attribute);
+    }
+
     public function getFieldType(string $entityType, string $field): ?string
     {
         $entityDefs = $this->ormDefs->getEntity($entityType);

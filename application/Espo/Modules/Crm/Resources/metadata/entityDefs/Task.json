@@ -225,6 +225,13 @@
         "order": "desc"
     },
     "indexes": {
+        "createdAt": {
+            "columns": ["createdAt", "deleted"]
+        },
+        "createdAtId": {
+            "unique": true,
+            "columns": ["createdAt", "id"]
+        },
         "dateStartStatus": {
             "columns": ["dateStart", "status"]
         },
