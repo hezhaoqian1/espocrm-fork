@@ -33,6 +33,7 @@ use Espo\Core\Field\DateTime;
 use Espo\Core\Utils\Crypt;
 use Espo\Entities\OAuthAccount;
 use League\OAuth2\Client\Token\AccessTokenInterface;
+use UnexpectedValueException;
 
 /**
  * @internal
@@ -43,20 +44,44 @@ class TokenSetter
         private Crypt $crypt,
     ) {}
 
-    public function set(OAuthAccount $account, AccessTokenInterface $tokens): void
-    {
-        $accessToken = $this->crypt->encrypt($tokens->getToken());
+    /**
+     * @throws UnexpectedValueException
+     */
+    public function set(
+        OAuthAccount $account,
+        AccessTokenInterface $tokens,
+        bool $preserveRefreshToken = false,
+    ): void {
+        /** @var mixed $rawAccessToken */
+        $rawAccessToken = $tokens->getToken();
 
-        $refreshToken = $tokens->getRefreshToken() ?
-            $this->crypt->encrypt($tokens->getRefreshToken()) :
-            null;
+        if (!is_string($rawAccessToken) || $rawAccessToken === '') {
+            throw new UnexpectedValueException("Invalid access token.");
+        }
 
-        $expires = $tokens->getExpires() !== null ?
-            DateTime::fromTimestamp($tokens->getExpires()) :
+        /** @var mixed $rawRefreshToken */
+        $rawRefreshToken = $tokens->getRefreshToken();
+
+        if ($rawRefreshToken !== null && !is_string($rawRefreshToken)) {
+            throw new UnexpectedValueException("Invalid refresh token.");
+        }
+
+        $accessToken = $this->crypt->encrypt($rawAccessToken);
+
+        $expiresTimestamp = $tokens->getExpires();
+
+        $expires = $expiresTimestamp !== null && $expiresTimestamp > 0 ?
+            DateTime::fromTimestamp($expiresTimestamp) :
             null;
 
         $account->setAccessToken($accessToken);
-        $account->setRefreshToken($refreshToken);
+
+        if ($rawRefreshToken !== null && $rawRefreshToken !== '') {
+            $account->setRefreshToken($this->crypt->encrypt($rawRefreshToken));
+        } else if (!$preserveRefreshToken) {
+            $account->setRefreshToken(null);
+        }
+
         $account->setExpiresAt($expires);
     }
 }

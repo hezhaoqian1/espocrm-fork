@@ -41,7 +41,7 @@ class OAuthProvider extends Entity
 
     public function isActive(): bool
     {
-        return $this->get('isActive');
+        return (bool) $this->get('isActive');
     }
 
     public function getClientId(): string
@@ -55,12 +55,16 @@ class OAuthProvider extends Entity
         return $value;
     }
 
-    public function getClientSecret(): string
+    public function getClientSecret(): ?string
     {
         $value = $this->get('clientSecret');
 
+        if ($value === null || $value === '') {
+            return null;
+        }
+
         if (!is_string($value)) {
-            throw new UnexpectedValueException("No client secret.");
+            throw new UnexpectedValueException("Invalid client secret.");
         }
 
         return $value;
@@ -101,9 +105,14 @@ class OAuthProvider extends Entity
         return $this->get('scopeSeparator');
     }
 
+    /**
+     * Returns metadata default `'none'` (`OAuthProvider.fields.authorizationPrompt.default`) when unset (`null`).
+     */
     public function getAuthorizationPrompt(): string
     {
-        return $this->get('authorizationPrompt');
+        $value = $this->get('authorizationPrompt');
+
+        return is_string($value) ? $value : 'none';
     }
 
     public function getAuthorizationParams(): ?stdClass

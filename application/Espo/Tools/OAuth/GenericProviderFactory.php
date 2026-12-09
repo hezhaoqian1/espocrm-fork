@@ -38,6 +38,8 @@ use League\OAuth2\Client\Provider\GenericProvider;
  */
 class GenericProviderFactory
 {
+    private const int REQUEST_TIMEOUT = 10;
+
     public function __construct(
         private ConfigDataProvider $configDataProvider,
         private Crypt $crypt,
@@ -45,13 +47,18 @@ class GenericProviderFactory
 
     public function create(OAuthProvider $provider): GenericProvider
     {
-        $secret = $this->crypt->decrypt($provider->getClientSecret());
+        $encryptedSecret = $provider->getClientSecret();
+
+        $secret = $encryptedSecret !== null && $encryptedSecret !== '' ?
+            $this->crypt->decrypt($encryptedSecret) :
+            null;
 
         return new GenericProvider([
             'clientId' => $provider->getClientId(),
             'clientSecret' => $secret,
             'redirectUri'  => $this->configDataProvider->getRedirectUri(),
             'urlAccessToken' => $provider->getTokenEndpoint(),
+            'timeout' => self::REQUEST_TIMEOUT,
 
             'urlAuthorize' => 'dummy',
             'urlResourceOwnerDetails' => 'dummy',

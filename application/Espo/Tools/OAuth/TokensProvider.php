@@ -32,16 +32,18 @@ namespace Espo\Tools\OAuth;
 use Espo\Core\Field\DateTime;
 use Espo\Core\Utils\Crypt;
 use Espo\Entities\OAuthAccount;
+use Espo\Entities\OAuthProvider;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
-use Espo\ORM\Query\SelectBuilder;
 use Espo\Tools\OAuth\Exceptions\NoToken;
 use Espo\Tools\OAuth\Exceptions\ProviderNotAvailable;
 use Espo\Tools\OAuth\Exceptions\AccountNotFound;
 use Espo\Tools\OAuth\Exceptions\TokenObtainingFailure;
 use GuzzleHttp\Exception\GuzzleException;
+use InvalidArgumentException;
 use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
-use LogicException;
+use League\OAuth2\Client\Token\AccessTokenInterface;
+use UnexpectedValueException;
 
 class TokensProvider
 {
@@ -64,14 +66,8 @@ class TokensProvider
     {
         $account = $this->fetch($id);
 
-        if (
-            $account->getRefreshToken() &&
-            $account->getExpiresAt() &&
-            $account->getExpiresAt()->isLessThan(
-                DateTime::createNow()->addSeconds(self::EXPIRATION_LEAD_TIME)
-            )
-        ) {
-            $this->refresh($account);
+        if ($this->needsRefresh($account)) {
+            $account = $this->refresh($id);
         }
 
         if (!$account->getAccessToken()) {
@@ -99,23 +95,22 @@ class TokensProvider
     private function fetch(string $id): OAuthAccount
     {
         // Ensuring the token is not being refreshed.
-        $this->entityManager->getTransactionManager()->start();
-
+        /** @var ?OAuthAccount $account */
         $account = $this->entityManager
-            ->getRDBRepositoryByClass(OAuthAccount::class)
-            ->forShare()
-            ->where([Attribute::ID => $id])
-            ->findOne();
-
-        $this->entityManager->getTransactionManager()->commit();
+            ->getTransactionManager()
+            ->run(
+                fn (): ?OAuthAccount => $this->entityManager
+                    ->getRDBRepositoryByClass(OAuthAccount::class)
+                    ->forShare()
+                    ->where([Attribute::ID => $id])
+                    ->findOne()
+            );
 
         if (!$account) {
             throw new AccountNotFound();
         }
 
-        if (!$account->getProvider()->isActive()) {
-            throw new ProviderNotAvailable();
-        }
+        $this->getActiveProvider($account);
 
         if (!$account->getAccessToken()) {
             throw new NoToken();
@@ -125,48 +120,129 @@ class TokensProvider
     }
 
     /**
+     * @throws AccountNotFound
+     * @throws ProviderNotAvailable
+     * @throws NoToken
      * @throws TokenObtainingFailure
      */
-    private function refresh(OAuthAccount $account): void
+    private function refresh(string $id): OAuthAccount
     {
-        $this->entityManager
+        /** @var ?AccessTokenInterface $obtainedTokens */
+        $obtainedTokens = null;
+        /** @var ?string $usedEncryptedRefreshToken */
+        $usedEncryptedRefreshToken = null;
+
+        /** @var OAuthAccount */
+        return $this->entityManager
             ->getTransactionManager()
-            ->run(function () use ($account) {
-                $this->refreshInTransaction($account);
-            });
+            ->run(
+                function () use ($id, &$obtainedTokens, &$usedEncryptedRefreshToken): OAuthAccount {
+                    return $this->refreshInTransaction($id, $obtainedTokens, $usedEncryptedRefreshToken);
+                }
+            );
     }
 
     /**
+     * @throws AccountNotFound
+     * @throws ProviderNotAvailable
+     * @throws NoToken
      * @throws TokenObtainingFailure
      */
-    private function refreshInTransaction(OAuthAccount $account): void
-    {
-        $refreshToken = $account->getRefreshToken();
-
-        if (!$refreshToken) {
-            throw new LogicException();
-        }
-
-        $refreshToken = $this->crypt->decrypt($refreshToken);
-
-        $this->entityManager
+    private function refreshInTransaction(
+        string $id,
+        ?AccessTokenInterface &$obtainedTokens,
+        ?string &$usedEncryptedRefreshToken,
+    ): OAuthAccount {
+        $account = $this->entityManager
             ->getRDBRepositoryByClass(OAuthAccount::class)
             ->forUpdate()
-            ->sth()
-            ->select(Attribute::ID)
-            ->where([Attribute::ID => $account->getId()])
-            ->find();
+            ->where([Attribute::ID => $id])
+            ->findOne();
 
-        $genericProvider = $this->genericProviderFactory->create($account->getProvider());
-
-        try {
-            $tokens = $genericProvider->getAccessToken('refresh_token', ['refresh_token' => $refreshToken]);
-        } catch (GuzzleException|IdentityProviderException $e) {
-            throw new TokenObtainingFailure($e->getMessage(), $e->getCode(), $e);
+        if (!$account) {
+            throw new AccountNotFound();
         }
 
-        $this->tokenSetter->set($account, $tokens);
+        $provider = $this->getActiveProvider($account);
+
+        if (!$account->getAccessToken()) {
+            throw new NoToken();
+        }
+
+        if (!$this->needsRefresh($account)) {
+            return $account;
+        }
+
+        $encryptedRefreshToken = $account->getRefreshToken();
+
+        if (!$encryptedRefreshToken) {
+            return $account;
+        }
+
+        if ($obtainedTokens !== null && $encryptedRefreshToken === $usedEncryptedRefreshToken) {
+            $tokens = $obtainedTokens;
+        } else {
+            $refreshToken = $this->crypt->decrypt($encryptedRefreshToken);
+
+            try {
+                $genericProvider = $this->genericProviderFactory->create($provider);
+            } catch (UnexpectedValueException $e) {
+                throw new ProviderNotAvailable($e->getMessage(), (int) $e->getCode(), $e);
+            }
+
+            try {
+                $tokens = $genericProvider->getAccessToken('refresh_token', ['refresh_token' => $refreshToken]);
+            } catch (
+                GuzzleException|
+                IdentityProviderException|
+                UnexpectedValueException|
+                InvalidArgumentException $e
+            ) {
+                throw new TokenObtainingFailure($e->getMessage(), (int) $e->getCode(), $e);
+            }
+
+            $obtainedTokens = $tokens;
+            $usedEncryptedRefreshToken = $encryptedRefreshToken;
+        }
+
+        try {
+            $this->tokenSetter->set($account, $tokens, preserveRefreshToken: true);
+        } catch (UnexpectedValueException $e) {
+            throw new TokenObtainingFailure($e->getMessage(), (int) $e->getCode(), $e);
+        }
 
         $this->entityManager->saveEntity($account);
+
+        return $account;
+    }
+
+    private function needsRefresh(OAuthAccount $account): bool
+    {
+        $expiresAt = $account->getExpiresAt();
+
+        return $account->getRefreshToken() !== null &&
+            $account->getRefreshToken() !== '' &&
+            $expiresAt !== null &&
+            $expiresAt->isLessThan(
+                DateTime::createNow()->addSeconds(self::EXPIRATION_LEAD_TIME)
+            );
+    }
+
+    /**
+     * @throws ProviderNotAvailable
+     */
+    private function getActiveProvider(OAuthAccount $account): OAuthProvider
+    {
+        try {
+            $provider = $account->getProvider();
+        } catch (UnexpectedValueException $e) {
+            throw new ProviderNotAvailable($e->getMessage(), (int) $e->getCode(), $e);
+        }
+
+        if (!$provider->isActive()) {
+            throw new ProviderNotAvailable();
+        }
+
+        return $provider;
     }
 }
