@@ -129,14 +129,19 @@ class Finder
         $entityType = $entity->getEntityType();
         $excludedIds = $entity->hasId() ? [$entity->getId()] : [];
         $repository = $this->entityManager->getRDBRepository($entityType);
+        $entityDefs = $this->tryGetEntityDefs($entityType);
+        $knownAliases = [$this->toDbTableName($entityType) => true];
 
         foreach ($this->prepareBranches($entityType, $where) as $branch) {
             $branchWhere = $this->withExcludedIds($branch, $excludedIds);
 
-            $duplicate = $repository
-                ->where($branchWhere)
-                ->select(Attribute::ID)
-                ->findOne();
+            $builder = $repository->where($branchWhere);
+
+            if (!$this->whereClauseRequiresImplicitJoin($branch->getRaw(), $entityDefs, $knownAliases)) {
+                $builder->select(Attribute::ID);
+            }
+
+            $duplicate = $builder->findOne();
 
             if ($duplicate) {
                 return true;
@@ -177,6 +182,7 @@ class Finder
             $baseQuery->getHaving() === null &&
             empty($rawBase['customHaving']) &&
             empty($rawBase['customWhere']) &&
+            empty($rawBase['customJoin']) &&
             !$baseQuery->isForUpdate() &&
             !$baseQuery->isForShare() &&
             !$this->requiresImplicitJoin($entityType, $baseQuery, $where);
@@ -714,7 +720,9 @@ class Finder
             $baseAlias => true,
         ];
 
-        foreach ($baseQuery->getJoins() as $join) {
+        $joins = $baseQuery->getJoins();
+
+        foreach ($joins as $join) {
             $alias = $join->getAlias() ?? $join->getTarget();
 
             if (is_string($alias)) {
@@ -730,6 +738,63 @@ class Finder
         }
 
         $entityDefs = $this->tryGetEntityDefs($entityType);
+
+        foreach ($joins as $join) {
+            $joinConditions = $join->getConditions();
+
+            if (
+                $joinConditions !== null &&
+                $this->whereClauseRequiresImplicitJoin($joinConditions->getRaw(), $entityDefs, $knownAliases)
+            ) {
+                return true;
+            }
+
+            $joinTarget = $join->getTarget();
+
+            if (
+                $joinTarget instanceof Select &&
+                $this->subQueryRequiresOuterImplicitJoin($joinTarget->getRaw(), $entityDefs, $knownAliases)
+            ) {
+                return true;
+            }
+        }
+
+        if (is_array($rawLeftJoins)) {
+            foreach ($rawLeftJoins as $joinItem) {
+                if (!is_array($joinItem)) {
+                    continue;
+                }
+
+                if (
+                    isset($joinItem[2]) &&
+                    is_array($joinItem[2]) &&
+                    $this->whereClauseRequiresImplicitJoin($joinItem[2], $entityDefs, $knownAliases)
+                ) {
+                    return true;
+                }
+
+                if (
+                    ($joinItem[0] ?? null) instanceof Select &&
+                    $this->subQueryRequiresOuterImplicitJoin($joinItem[0]->getRaw(), $entityDefs, $knownAliases)
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        $rawJoinConditions = $rawBase['joinConditions'] ?? null;
+
+        if (is_array($rawJoinConditions)) {
+            foreach ($rawJoinConditions as $joinCond) {
+                if (
+                    is_array($joinCond) &&
+                    $this->whereClauseRequiresImplicitJoin($joinCond, $entityDefs, $knownAliases)
+                ) {
+                    return true;
+                }
+            }
+        }
+
         $baseWhere = $baseQuery->getWhere();
 
         if (
@@ -784,6 +849,23 @@ class Finder
             }
 
             if ($key === 'EXISTS') {
+                if ($value instanceof Select) {
+                    if (
+                        $this->subQueryRequiresOuterImplicitJoin(
+                            $value->getRaw(),
+                            $entityDefs,
+                            $knownAliases,
+                            $depth + 1
+                        )
+                    ) {
+                        return true;
+                    }
+                } else if (is_array($value)) {
+                    if ($this->subQueryRequiresOuterImplicitJoin($value, $entityDefs, $knownAliases, $depth + 1)) {
+                        return true;
+                    }
+                }
+
                 continue;
             }
 
@@ -806,6 +888,21 @@ class Finder
                 $isNotValue &&
                 is_string($value) &&
                 $this->expressionRequiresImplicitJoin($value, $entityDefs, $knownAliases)
+            ) {
+                return true;
+            }
+
+            if (
+                $value instanceof Select &&
+                $this->subQueryRequiresOuterImplicitJoin($value->getRaw(), $entityDefs, $knownAliases, $depth + 1)
+            ) {
+                return true;
+            }
+
+            if (
+                ($opOrm === '=s' || $opOrm === '!=s') &&
+                is_array($value) &&
+                $this->subQueryRequiresOuterImplicitJoin($value, $entityDefs, $knownAliases, $depth + 1)
             ) {
                 return true;
             }
@@ -837,13 +934,56 @@ class Finder
             }
 
             $localKnownAliases = $knownAliases;
+            $customJoins = !empty($whereDef['joins']) && is_array($whereDef['joins']) ? $whereDef['joins'] : [];
+            $customLeftJoins = !empty($whereDef['leftJoins']) && is_array($whereDef['leftJoins']) ? $whereDef['leftJoins'] : [];
 
-            if (!empty($whereDef['joins']) && is_array($whereDef['joins'])) {
-                $localKnownAliases = $this->collectRawJoinAliases($whereDef['joins'], $localKnownAliases);
+            if ($customJoins !== []) {
+                $localKnownAliases = $this->collectRawJoinAliases($customJoins, $localKnownAliases);
             }
 
-            if (!empty($whereDef['leftJoins']) && is_array($whereDef['leftJoins'])) {
-                $localKnownAliases = $this->collectRawJoinAliases($whereDef['leftJoins'], $localKnownAliases);
+            if ($customLeftJoins !== []) {
+                $localKnownAliases = $this->collectRawJoinAliases($customLeftJoins, $localKnownAliases);
+            }
+
+            foreach ([$customJoins, $customLeftJoins] as $customJoinList) {
+                foreach ($customJoinList as $joinItem) {
+                    if (!is_array($joinItem)) {
+                        continue;
+                    }
+
+                    if (
+                        ($joinItem[0] ?? null) instanceof Select &&
+                        $this->subQueryRequiresOuterImplicitJoin(
+                            $joinItem[0]->getRaw(),
+                            $entityDefs,
+                            $localKnownAliases,
+                            $depth + 1
+                        )
+                    ) {
+                        return true;
+                    }
+
+                    if (
+                        isset($joinItem[2]) &&
+                        is_array($joinItem[2]) &&
+                        $this->whereClauseRequiresImplicitJoin(
+                            $joinItem[2],
+                            $entityDefs,
+                            $localKnownAliases,
+                            $depth + 1
+                        )
+                    ) {
+                        return true;
+                    }
+                }
+            }
+
+            if (
+                !empty($whereDef['customJoin']) &&
+                is_string($whereDef['customJoin']) &&
+                $this->dotExpressionRequiresImplicitJoin($whereDef['customJoin'], $entityDefs, $localKnownAliases)
+            ) {
+                return true;
             }
 
             if (!empty($whereDef['sql']) && is_string($whereDef['sql'])) {
@@ -872,6 +1012,298 @@ class Finder
     }
 
     /**
+     * Inspect a subquery for dot-qualified references to outer implicit BELONGS_TO / HAS_ONE
+     * relation aliases that are not shadowed by inner FROM / JOIN aliases.
+     *
+     * @param array<string|int, mixed> $subRaw
+     * @param array<string, true> $outerKnownAliases
+     */
+    private function subQueryRequiresOuterImplicitJoin(
+        array $subRaw,
+        ?EntityDefs $entityDefs,
+        array $outerKnownAliases,
+        int $depth = 0
+    ): bool {
+        if ($depth > self::MAX_WHERE_INSPECTION_DEPTH) {
+            return true;
+        }
+
+        if (!empty($subRaw['selectParams']) && is_array($subRaw['selectParams'])) {
+            $subRaw = $subRaw['selectParams'];
+        }
+
+        $innerKnownAliases = $outerKnownAliases;
+
+        $fromAlias = $subRaw['fromAlias'] ?? null;
+
+        if (is_string($fromAlias) && $fromAlias !== '') {
+            $innerKnownAliases[$fromAlias] = true;
+        } else {
+            $from = $subRaw['from'] ?? $subRaw['entityType'] ?? null;
+
+            if (is_string($from) && $from !== '') {
+                $innerKnownAliases[$this->toDbTableName($from)] = true;
+            }
+        }
+
+        $innerJoins = isset($subRaw['joins']) && is_array($subRaw['joins']) ? $subRaw['joins'] : [];
+        $innerLeftJoins = isset($subRaw['leftJoins']) && is_array($subRaw['leftJoins']) ? $subRaw['leftJoins'] : [];
+
+        if ($innerJoins !== []) {
+            $innerKnownAliases = $this->collectRawJoinAliases($innerJoins, $innerKnownAliases);
+        }
+
+        if ($innerLeftJoins !== []) {
+            $innerKnownAliases = $this->collectRawJoinAliases($innerLeftJoins, $innerKnownAliases);
+        }
+
+        if (
+            ($subRaw['fromQuery'] ?? null) instanceof Select &&
+            $this->subQueryRequiresOuterImplicitJoin(
+                $subRaw['fromQuery']->getRaw(),
+                $entityDefs,
+                $innerKnownAliases,
+                $depth + 1
+            )
+        ) {
+            return true;
+        }
+
+        foreach (['customWhere', 'customHaving', 'customJoin'] as $rawSqlKey) {
+            $rawSql = $subRaw[$rawSqlKey] ?? null;
+
+            if (
+                is_string($rawSql) &&
+                $this->dotExpressionRequiresImplicitJoin($rawSql, $entityDefs, $innerKnownAliases)
+            ) {
+                return true;
+            }
+        }
+
+        $selectItems = $subRaw['select'] ?? null;
+
+        if (is_array($selectItems)) {
+            foreach ($selectItems as $item) {
+                $expr = is_array($item) ? ($item[0] ?? null) : $item;
+
+                if (
+                    is_string($expr) &&
+                    $this->dotExpressionRequiresImplicitJoin($expr, $entityDefs, $innerKnownAliases)
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        foreach ([$innerJoins, $innerLeftJoins] as $joinList) {
+            foreach ($joinList as $joinItem) {
+                if (!is_array($joinItem)) {
+                    continue;
+                }
+
+                if (
+                    ($joinItem[0] ?? null) instanceof Select &&
+                    $this->subQueryRequiresOuterImplicitJoin(
+                        $joinItem[0]->getRaw(),
+                        $entityDefs,
+                        $innerKnownAliases,
+                        $depth + 1
+                    )
+                ) {
+                    return true;
+                }
+
+                if (
+                    isset($joinItem[2]) &&
+                    is_array($joinItem[2]) &&
+                    $this->subQueryWhereRequiresOuterImplicitJoin(
+                        $joinItem[2],
+                        $entityDefs,
+                        $innerKnownAliases,
+                        $depth + 1
+                    )
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        $joinConditions = $subRaw['joinConditions'] ?? null;
+
+        if (is_array($joinConditions)) {
+            foreach ($joinConditions as $condClause) {
+                if (
+                    is_array($condClause) &&
+                    $this->subQueryWhereRequiresOuterImplicitJoin(
+                        $condClause,
+                        $entityDefs,
+                        $innerKnownAliases,
+                        $depth + 1
+                    )
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        foreach (['whereClause', 'havingClause'] as $clauseKey) {
+            $clause = $subRaw[$clauseKey] ?? null;
+
+            if (
+                is_array($clause) &&
+                $this->subQueryWhereRequiresOuterImplicitJoin(
+                    $clause,
+                    $entityDefs,
+                    $innerKnownAliases,
+                    $depth + 1
+                )
+            ) {
+                return true;
+            }
+        }
+
+        $groupByItems = $subRaw['groupBy'] ?? null;
+
+        if (is_array($groupByItems)) {
+            foreach ($groupByItems as $groupExpr) {
+                if (
+                    is_string($groupExpr) &&
+                    $this->dotExpressionRequiresImplicitJoin($groupExpr, $entityDefs, $innerKnownAliases)
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        $orderByItems = $subRaw['orderBy'] ?? null;
+
+        if (is_string($orderByItems)) {
+            if ($this->dotExpressionRequiresImplicitJoin($orderByItems, $entityDefs, $innerKnownAliases)) {
+                return true;
+            }
+        } else if (is_array($orderByItems)) {
+            foreach ($orderByItems as $orderItem) {
+                $orderExpr = is_array($orderItem) ? ($orderItem[0] ?? null) : $orderItem;
+
+                if (
+                    is_string($orderExpr) &&
+                    $this->dotExpressionRequiresImplicitJoin($orderExpr, $entityDefs, $innerKnownAliases)
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string|int, mixed> $clause
+     * @param array<string, true> $knownAliases
+     */
+    private function subQueryWhereRequiresOuterImplicitJoin(
+        array $clause,
+        ?EntityDefs $entityDefs,
+        array $knownAliases,
+        int $depth
+    ): bool {
+        if ($depth > self::MAX_WHERE_INSPECTION_DEPTH) {
+            return true;
+        }
+
+        foreach ($clause as $key => $value) {
+            if (is_int($key)) {
+                if (is_array($value)) {
+                    if (
+                        $this->subQueryWhereRequiresOuterImplicitJoin($value, $entityDefs, $knownAliases, $depth + 1)
+                    ) {
+                        return true;
+                    }
+                } else if (
+                    is_string($value) &&
+                    $this->dotExpressionRequiresImplicitJoin($value, $entityDefs, $knownAliases)
+                ) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'AND' || $key === 'OR' || $key === 'NOT') {
+                if (
+                    is_array($value) &&
+                    $this->subQueryWhereRequiresOuterImplicitJoin($value, $entityDefs, $knownAliases, $depth + 1)
+                ) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($key === 'EXISTS') {
+                if ($value instanceof Select) {
+                    if (
+                        $this->subQueryRequiresOuterImplicitJoin(
+                            $value->getRaw(),
+                            $entityDefs,
+                            $knownAliases,
+                            $depth + 1
+                        )
+                    ) {
+                        return true;
+                    }
+                } else if (is_array($value)) {
+                    if ($this->subQueryRequiresOuterImplicitJoin($value, $entityDefs, $knownAliases, $depth + 1)) {
+                        return true;
+                    }
+                }
+
+                continue;
+            }
+
+            $isNotValue = str_ends_with($key, ':');
+            $cleanKey = $isNotValue ? substr($key, 0, -1) : $key;
+            [$expr, $opOrm] = $this->splitWhereKey($cleanKey);
+
+            if ($this->dotExpressionRequiresImplicitJoin($expr, $entityDefs, $knownAliases)) {
+                return true;
+            }
+
+            if (
+                $value instanceof Expression &&
+                $this->dotExpressionRequiresImplicitJoin($value->getValue(), $entityDefs, $knownAliases)
+            ) {
+                return true;
+            }
+
+            if (
+                $isNotValue &&
+                is_string($value) &&
+                $this->dotExpressionRequiresImplicitJoin($value, $entityDefs, $knownAliases)
+            ) {
+                return true;
+            }
+
+            if (
+                $value instanceof Select &&
+                $this->subQueryRequiresOuterImplicitJoin($value->getRaw(), $entityDefs, $knownAliases, $depth + 1)
+            ) {
+                return true;
+            }
+
+            if (
+                ($opOrm === '=s' || $opOrm === '!=s') &&
+                is_array($value) &&
+                $this->subQueryRequiresOuterImplicitJoin($value, $entityDefs, $knownAliases, $depth + 1)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * @param array<string, true> $knownAliases
      */
     private function expressionRequiresImplicitJoin(
@@ -891,6 +1323,17 @@ class Finder
             }
         }
 
+        return $this->dotExpressionRequiresImplicitJoin($expr, $entityDefs, $knownAliases);
+    }
+
+    /**
+     * @param array<string, true> $knownAliases
+     */
+    private function dotExpressionRequiresImplicitJoin(
+        string $expr,
+        ?EntityDefs $entityDefs,
+        array $knownAliases
+    ): bool {
         if (!str_contains($expr, '.')) {
             return false;
         }

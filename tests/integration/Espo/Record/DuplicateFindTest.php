@@ -653,5 +653,11 @@ class DuplicateFindTest extends BaseTestCase
         $this->assertCount(1, $found);
         $this->assertSame($matchedByAccount->getId(), $found[0]->getId());
         $this->assertSame('ImplicitJoin Corp', $found[0]->get('accountName'));
+
+        // checkByWhere() must also preserve the implicit BELONGS_TO join on both OR and single-branch predicates.
+        $this->assertTrue($finder->checkByWhere($candidate, $foreignOr));
+        $this->assertTrue(
+            $finder->checkByWhere($candidate, Cond::equal(Cond::column('accountName'), 'ImplicitJoin Corp'))
+        );
     }
 }
