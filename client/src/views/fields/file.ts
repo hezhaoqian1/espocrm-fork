@@ -411,7 +411,10 @@ class FileFieldView<
 
     protected getDetailPreview(name: string, type: string, id: string): string {
         if (!this.previewTypeList.includes(type)) {
-            return name;
+            return $('<span>')
+                .text(name ?? '')
+                .get(0)
+                ?.outerHTML as string;
         }
 
         let previewSize = this.previewSize;

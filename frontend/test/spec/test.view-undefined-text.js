@@ -28,9 +28,11 @@
 
 describe('admin layout, field, import, and utility views undefined text handling', () => {
     let textSpy;
+    let attrSpy;
 
     const createModel = (attrs) => ({
         id: attrs.id || 'rec1',
+        entityType: attrs.entityType || 'Account',
         attributes: attrs,
         get(key) {
             return this.attributes[key];
@@ -45,21 +47,35 @@ describe('admin layout, field, import, and utility views undefined text handling
         expect(badCalls.length).toBe(0);
     };
 
+    const expectNoUndefinedAttrCalls = () => {
+        const badCalls = attrSpy.calls.all().filter(
+            call => call.args.length > 1 && call.args[1] === undefined
+        );
+
+        expect(badCalls.length).toBe(0);
+    };
+
     beforeEach(() => {
         textSpy = spyOn($.fn, 'text').and.callThrough();
+        attrSpy = spyOn($.fn, 'attr').and.callThrough();
     });
 
-    it('admin/layouts/base clears lowercase & camelCase data-* attributes, preserves 0/false, and updates positive values', done => {
+    it('admin/layouts/base clears lowercase & camelCase data-* attributes, preserves 0/false, escapes selectors, and updates positive values', done => {
         Espo.require(['views/admin/layouts/base'], BaseLayout => {
             const $fixture = $(
                 '<div id="layout"><ul>' +
-                '<li data-name="foo" data-label="Old Label" data-custom-label="Old Custom" data-width-px="120">' +
+                '<li data-name="foo\'bar[0]" data-label="Old Label" data-custom-label="Old Custom" data-width-px="120" data-hidden="true">' +
                 '<span class="label-value">Old Label</span>' +
                 '<span class="customLabel-value">Old Custom</span>' +
                 '<span class="widthPx-value">120</span>' +
+                '<span class="hidden-value">true</span>' +
                 '</li></ul></div>'
             );
-            $fixture.find('li').data('label', 'Old Label').data('customLabel', 'Old Custom').data('widthPx', 120);
+            $fixture.find('li')
+                .data('label', 'Old Label')
+                .data('customLabel', 'Old Custom')
+                .data('widthPx', 120)
+                .data('hidden', true);
             $('body').append($fixture);
 
             try {
@@ -69,13 +85,14 @@ describe('admin layout, field, import, and utility views undefined text handling
                 base.setIsChanged = () => {};
                 base.createView = (n, v, o, cb) => cb({render: () => {}, close: () => {}});
 
-                // Clear with undefined (both lowercase and camelCase) and verify falsy-defined 0
+                // Clear with undefined (both lowercase and camelCase) and verify falsy-defined 0 and false
                 base.listenToOnce = (target, ev, cb) => cb({
                     label: undefined,
                     customLabel: undefined,
                     widthPx: 0,
+                    hidden: false,
                 });
-                base.openEditDialog({name: 'foo'});
+                base.openEditDialog({name: "foo'bar[0]"});
 
                 const $li = $fixture.find('li');
                 expect($fixture.find('.label-value').text()).toBe('');
@@ -86,18 +103,23 @@ describe('admin layout, field, import, and utility views undefined text handling
                 expect($li.get(0).hasAttribute('data-custom-label')).toBe(false);
                 expect($li.data('customLabel')).toBeNull();
 
-                // Falsy-defined 0 must NOT be dropped by ??
+                // Falsy-defined 0 and false must NOT be dropped by ??
                 expect($fixture.find('.widthPx-value').text()).toBe('0');
                 expect($li.attr('data-width-px')).toBe('0');
                 expect($li.data('widthPx')).toBe(0);
 
+                expect($fixture.find('.hidden-value').text()).toBe('false');
+                expect($li.attr('data-hidden')).toBe('false');
+                expect($li.data('hidden')).toBe(false);
+
                 // Positive update
                 base.listenToOnce = (target, ev, cb) => cb({customLabel: 'New Custom'});
-                base.openEditDialog({name: 'foo'});
+                base.openEditDialog({name: "foo'bar[0]"});
                 expect($fixture.find('.customLabel-value').text()).toBe('New Custom');
                 expect($li.attr('data-custom-label')).toBe('New Custom');
 
                 expectNoUndefinedTextCalls();
+                expectNoUndefinedAttrCalls();
             } finally {
                 $fixture.remove();
             }
@@ -162,12 +184,24 @@ describe('admin layout, field, import, and utility views undefined text handling
             expect(htmlStyled).toContain('text-danger');
             expect(htmlStyled).not.toContain('undefined');
 
-            // Edit mode getItemHtml must NOT throw when translatedOptions[value] is undefined
+            // Display mode with translatedOptions === undefined must not throw
+            expect(() => makeView({translatedOptions: undefined, selected: ['opt1', undefined]}).getValueForDisplay()).not.toThrow();
+
+            // Edit mode getItemHtml must NOT throw when translatedOptions[value] is undefined or value is undefined
             const editView = makeView({translatedOptions: {opt1: undefined}});
             expect(() => editView.getItemHtml('opt1')).not.toThrow();
             expect(editView.getItemHtml('opt1')).toContain('opt1');
 
+            // getItemHtml(undefined) must not throw with null translatedOptions and must not remap undefined to 'opt1'
+            const nullTransView = makeView({translatedOptions: null});
+            expect(() => nullTransView.getItemHtml(undefined)).not.toThrow();
+            expect(nullTransView.getItemHtml(undefined)).toContain('data-value=""');
+            expect(() => editView.getItemHtml(undefined)).not.toThrow();
+            expect(editView.getItemHtml(undefined)).toContain('data-value=""');
+            expect(editView.getItemHtml(undefined)).not.toContain('opt1');
+
             expectNoUndefinedTextCalls();
+            expectNoUndefinedAttrCalls();
             done();
         });
     });
@@ -227,11 +261,28 @@ describe('admin layout, field, import, and utility views undefined text handling
             expect(fileView.getBoxPreviewHtml(undefined, 'text/plain', undefined)).toBe('<span></span>');
             expect(fileView.getBoxPreviewHtml(undefined, 'text/plain', 'f1')).toContain('<a href="?entryPoint=download&amp;id=f1"');
             const fileDisplayHtml = fileView.getValueForDisplay();
+            expect(fileDisplayHtml).toContain('href="?entryPoint=download&amp;id=f1"');
+            expect(fileDisplayHtml).toContain('></a>');
             expect(fileDisplayHtml).not.toContain('undefined');
-            expect(fileView.getEditPreview(undefined, 'image/png', 'f1')).toContain('alt=""');
-            expect(fileView.getDetailPreview(undefined, 'image/png', 'f1')).toContain('title=""');
+
+            // Non-image getDetailPreview must guard undefined and escape HTML consistently with attachment-multiple
+            expect(fileView.getDetailPreview(undefined, 'text/plain', 'f1')).toBe('<span></span>');
+            expect(fileView.getDetailPreview('<img onerror=1>', 'text/plain', 'f1')).toBe('<span>&lt;img onerror=1&gt;</span>');
+
+            // Both alt="" and title="" on edit & detail image previews, plus MODE_LIST_LINK alt=""
+            const fileEditImgHtml = fileView.getEditPreview(undefined, 'image/png', 'f1');
+            expect(fileEditImgHtml).toContain('alt=""');
+            expect(fileEditImgHtml).toContain('title=""');
+            const fileDetailImgHtml = fileView.getDetailPreview(undefined, 'image/png', 'f1');
+            expect(fileDetailImgHtml).toContain('alt=""');
+            expect(fileDetailImgHtml).toContain('title=""');
+            fileView.mode = fileView.MODE_LIST_LINK;
+            const fileListLinkImgHtml = fileView.getDetailPreview(undefined, 'image/png', 'f1');
+            expect(fileListLinkImgHtml).toContain('href="#Account/view/rec1"');
+            expect(fileListLinkImgHtml).toContain('alt=""');
 
             expectNoUndefinedTextCalls();
+            expectNoUndefinedAttrCalls();
             done();
         });
     });
@@ -254,20 +305,44 @@ describe('admin layout, field, import, and utility views undefined text handling
             expect(detailView.getDetailLinkHtml('rec42', '')).toContain('rec42');
 
             // Edit mode addLinkHtml falls back to id for both undefined and empty string ''
+            // and handles enum/varchar/bool columns cleanly when id is undefined
             const $linkContainer = $('<div class="link-container"></div>');
             const editView = Object.create(LinkMultipleColumnsView.prototype);
             editView.$el = $('<div>').append($linkContainer);
             editView.isSearchMode = () => false;
-            editView.columnList = [];
+            editView.COLUMN_TYPE_ENUM = 'enum';
+            editView.COLUMN_TYPE_VARCHAR = 'varchar';
+            editView.COLUMN_TYPE_BOOL = 'bool';
+            editView.columnList = ['role', 'title', 'isPrimary'];
             editView.columns = {};
-            editView.columnsDefs = {};
+            editView.columnsDefs = {
+                role: {type: 'enum', field: 'role', scope: 'Contact', options: ['', 'Admin']},
+                title: {type: 'varchar', field: 'title', scope: 'Contact'},
+                isPrimary: {type: 'bool', field: 'isPrimary', scope: 'Contact'},
+            };
+            editView.translate = (f) => f === 'title' ? undefined : f;
+            editView.getLanguage = () => ({
+                translateOption: (v) => v === '' ? undefined : v,
+            });
 
             editView.addLinkHtml('rec42', undefined);
             editView.addLinkHtml('rec43', '');
+            expect(() => editView.addLinkHtml(undefined, undefined)).not.toThrow();
             expect($linkContainer.find('.link-rec42 .link-item-name').text()).toContain('rec42');
             expect($linkContainer.find('.link-rec43 .link-item-name').text()).toContain('rec43');
+            expect($linkContainer.find('.link-undefined').length).toBe(0);
+            expect($linkContainer.children().length).toBe(3);
+            const $undefItem = $linkContainer.children().eq(2);
+            expect($undefItem.attr('data-id')).toBeUndefined();
+            expect($undefItem.find('select[data-column="role"]').length).toBe(1);
+            expect($undefItem.find('select[data-column="role"]').attr('data-id')).toBeUndefined();
+            expect($undefItem.find('input[data-column="title"]').length).toBe(1);
+            expect($undefItem.find('input[data-column="title"]').attr('data-id')).toBeUndefined();
+            expect($undefItem.find('a[data-column="isPrimary"]').length).toBe(1);
+            expect($undefItem.find('a[data-column="isPrimary"]').attr('data-id')).toBeUndefined();
 
             expectNoUndefinedTextCalls();
+            expectNoUndefinedAttrCalls();
             done();
         });
     });
@@ -342,6 +417,12 @@ describe('admin layout, field, import, and utility views undefined text handling
                 const html = selectize.settings.render.option_create({});
                 expect(html).toContain('<span class="text-bold"></span>');
                 expect(html).not.toContain('undefined');
+
+                expect(() => selectize.settings.render.option_create(null)).not.toThrow();
+                expect(selectize.settings.render.option_create(null)).toContain('<span class="text-bold"></span>');
+                expect(() => selectize.settings.render.option_create(undefined)).not.toThrow();
+                expect(selectize.settings.render.option_create(undefined)).toContain('<span class="text-bold"></span>');
+
                 expectNoUndefinedTextCalls();
                 selectize.destroy();
             } finally {
@@ -425,49 +506,68 @@ describe('admin layout, field, import, and utility views undefined text handling
         });
     });
 
-    it('scheduled-job/list handles null/missing cronMessage fields and removed view without throwing', done => {
+    it('scheduled-job/list handles null/missing cronMessage fields and independently guards isRemoved and null element', done => {
         Espo.require(['views/scheduled-job/list', 'ajax'], (ScheduledJobListView, Ajax) => {
-            const container = document.createElement('div');
-            container.innerHTML = '<div class="list-container"></div>';
-
-            let resolveReq;
+            const resolvers = [];
             const reqSpy = spyOn(Ajax, 'getRequest').and.callFake(
-                () => new Promise(resolve => { resolveReq = resolve; })
+                () => new Promise(resolve => { resolvers.push(resolve); })
             );
 
             // Bypass parent ListView.afterRender() since we test ScheduledJobListView's own cronMessage block
             spyOn(Object.getPrototypeOf(ScheduledJobListView.prototype), 'afterRender').and.stub();
 
-            const makeListView = () => {
+            const makeContainer = () => {
+                const el = document.createElement('div');
+                el.innerHTML = '<div class="list-container"></div>';
+                return el;
+            };
+
+            const makeListView = (el, transformSpy) => {
                 const view = Object.create(ScheduledJobListView.prototype);
-                view.element = container;
+                view.element = el;
                 view.isRemoved = () => false;
-                view.getHelper = () => ({transformMarkdownText: (s) => s});
+                view.getHelper = () => ({transformMarkdownText: transformSpy});
                 return view;
             };
 
-            const view = makeListView();
-            view.afterRender();
+            // Case 1: Live view with null cronMessage payload
+            const liveContainer = makeContainer();
+            const liveTransformSpy = jasmine.createSpy('liveTransform').and.callFake(s => s);
+            const liveView = makeListView(liveContainer, liveTransformSpy);
+            liveView.afterRender();
             expect(reqSpy).toHaveBeenCalledWith('Admin/action/cronMessage');
 
-            // Resolve with null data -> must not throw or render literal "undefined"
-            resolveReq(null);
+            // Case 2: isRemoved() === true while element is STILL attached (guards against stale DOM writes)
+            const removedContainer = makeContainer();
+            const removedTransformSpy = jasmine.createSpy('removedTransform').and.callFake(s => s);
+            const removedView = makeListView(removedContainer, removedTransformSpy);
+            removedView.afterRender();
+            removedView.isRemoved = () => true;
+
+            // Case 3: isRemoved() === false while element becomes null before resolve (guards null dereference)
+            const detachedContainer = makeContainer();
+            const detachedTransformSpy = jasmine.createSpy('detachedTransform').and.callFake(s => s);
+            const detachedView = makeListView(detachedContainer, detachedTransformSpy);
+            detachedView.afterRender();
+            detachedView.element = null;
+
+            resolvers[0](null);
+            resolvers[1]({message: 'stale msg', command: 'stale cmd'});
+            resolvers[2]({message: 'detached msg', command: 'detached cmd'});
+
             setTimeout(() => {
-                expect(container.querySelector('.cronjob .message').innerHTML).toBe('');
-                expect(container.querySelector('.cronjob .command').innerText).toBe('');
+                expect(liveTransformSpy).toHaveBeenCalledWith('', {linksInNewTab: true});
+                expect(liveContainer.querySelector('.cronjob .message').innerHTML).toBe('');
+                expect(liveContainer.querySelector('.cronjob .command').innerText).toBe('');
 
-                // Now test when view is already removed before request resolves
-                const removedView = makeListView();
-                removedView.isRemoved = () => true;
-                removedView.afterRender();
-                removedView.element = null;
-                resolveReq({message: 'stale msg', command: 'stale cmd'});
+                expect(removedTransformSpy).not.toHaveBeenCalled();
+                expect(removedContainer.querySelector('.cronjob .message').innerHTML).not.toContain('stale msg');
+                expect(removedContainer.querySelector('.cronjob .command').innerText).not.toContain('stale cmd');
 
-                setTimeout(() => {
-                    expect(container.querySelector('.cronjob .message').innerHTML).not.toContain('stale msg');
-                    expect(container.querySelector('.cronjob .command').innerText).not.toContain('stale cmd');
-                    done();
-                }, 0);
+                expect(detachedTransformSpy).not.toHaveBeenCalled();
+                expect(detachedContainer.querySelector('.cronjob .message').innerHTML).not.toContain('detached msg');
+                expect(detachedContainer.querySelector('.cronjob .command').innerText).not.toContain('detached cmd');
+                done();
             }, 0);
         });
     });

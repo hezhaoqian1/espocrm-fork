@@ -374,8 +374,9 @@ describe('stream and notification views undefined text handling', () => {
                 runSetup({parentType: 'Account', data: origData}),
                 runSetup({parentType: 'Account', data: {fields: ['name'], attributes: {was: 'primitive', became: 123}}}),
                 runSetup({parentType: 'Account', data: {fields: ['length'], attributes: {was: [], became: []}}}),
+                runSetup({parentType: 'Account', data: {fields: ['toString'], attributes: {was: {}, became: {}}}}),
                 runSetup({parentType: 'Account', data: {fields: 'not-an-array'}}),
-            ]).then(([nullView, noWasView, primitiveWasView, arrayWasView, badFieldsView]) => {
+            ]).then(([nullView, noWasView, primitiveWasView, arrayWasView, protoWasView, badFieldsView]) => {
                 expect(nullView.fieldDataList).toEqual([]);
                 expect(noWasView.fieldDataList).toEqual([
                     {field: 'name', noValues: true, label: 'name'},
@@ -395,6 +396,11 @@ describe('stream and notification views undefined text handling', () => {
                 ]);
                 expect(arrayWasView._setSpy).not.toHaveBeenCalled();
                 expect(arrayWasView._cloneSetSpy).not.toHaveBeenCalled();
+
+                // Plain object was must not match Object.prototype keys like 'toString'
+                expect(protoWasView.fieldDataList).toEqual([
+                    {field: 'toString', noValues: true, label: 'toString'},
+                ]);
 
                 expect(badFieldsView.fieldDataList).toEqual([]);
                 done();

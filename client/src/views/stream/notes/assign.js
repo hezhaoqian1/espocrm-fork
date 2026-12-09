@@ -93,7 +93,7 @@ class AssignNoteStreamView extends NoteStreamView {
                         .attr('href', `#User/view/${this.assignedUserId ?? ''}`)
                         .text(this.assignedUserName ?? '')
                         .attr('data-scope', 'User')
-                        .attr('data-id', this.assignedUserId)
+                        .attr('data-id', this.assignedUserId ?? null)
                 );
 
         if (this.isUserStream) {

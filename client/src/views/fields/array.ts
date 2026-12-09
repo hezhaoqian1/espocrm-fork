@@ -647,7 +647,7 @@ class ArrayFieldView<
         const list = this.selected.map(item => {
             let label = null;
 
-            if (this.translatedOptions !== null) {
+            if (item != null && this.translatedOptions != null) {
                 if (item in this.translatedOptions) {
                     label = this.translatedOptions[item];
                 }
@@ -719,7 +719,7 @@ class ArrayFieldView<
     protected getItemHtml(value: string): string {
         // Do not use the `html` method to avoid XSS.
 
-        if (this.translatedOptions !== null) {
+        if (value != null && this.translatedOptions != null) {
             for (const item in this.translatedOptions) {
                 if (this.translatedOptions[item] === value) {
                     value = item;
@@ -729,7 +729,7 @@ class ArrayFieldView<
             }
         }
 
-        value = value.toString();
+        value = value != null ? value.toString() : '';
 
         const text = this.translatedOptions &&
             value in this.translatedOptions &&

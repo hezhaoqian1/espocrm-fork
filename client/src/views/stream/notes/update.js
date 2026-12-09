@@ -139,7 +139,7 @@ class UpdateNoteStreamView extends NoteStreamView {
                 let hasValue = false;
 
                 for (const attribute of attributeList) {
-                    if (was && attribute in was) {
+                    if (was && Object.prototype.hasOwnProperty.call(was, attribute)) {
                         hasValue = true;
 
                         break;
