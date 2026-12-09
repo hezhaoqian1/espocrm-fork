@@ -37,16 +37,31 @@ declare(strict_types=1);
 
 $requestUri = $_SERVER['REQUEST_URI'] ?? '/';
 $uriPath = (string) (parse_url($requestUri, PHP_URL_PATH) ?: '/');
+$decodedUriPath = rawurldecode($uriPath);
 
-if (str_contains($uriPath, '..')) {
+if (
+    str_contains($uriPath, '..')
+    || str_contains($decodedUriPath, '..')
+    || str_contains($uriPath, "\0")
+    || str_contains($decodedUriPath, "\0")
+) {
     http_response_code(400);
     echo 'Bad Request';
 
     return true;
 }
 
-$uriBaseName = strtolower(basename(rtrim($uriPath, '/')));
-if ($uriBaseName === 'web.config' || $uriBaseName === '.htaccess') {
+$isDeniedConfigPath = static function (string $path): bool {
+    $normalized = str_replace('\\', '/', $path);
+    $trimmed = rtrim($normalized, '/');
+    $base = strtolower(basename($trimmed));
+    $base = explode(':', $base, 2)[0];
+    $base = rtrim($base, ". \t\r\n");
+
+    return $base === 'web.config' || $base === '.htaccess';
+};
+
+if ($isDeniedConfigPath($uriPath) || $isDeniedConfigPath($decodedUriPath)) {
     http_response_code(403);
     echo 'Forbidden';
 
@@ -151,12 +166,20 @@ if (str_starts_with($uriPath, '/client/')) {
 }
 
 $docRootPrefix = rtrim($docRoot, '\\/') . DIRECTORY_SEPARATOR;
-$staticPath = realpath($docRoot . str_replace('/', DIRECTORY_SEPARATOR, $uriPath));
+$staticPath = realpath($docRoot . str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $decodedUriPath));
 if (
     $staticPath !== false
     && str_starts_with($staticPath, $docRootPrefix)
     && is_file($staticPath)
 ) {
+    $staticBase = strtolower(basename($staticPath));
+    if ($staticBase === 'web.config' || $staticBase === '.htaccess') {
+        http_response_code(403);
+        echo 'Forbidden';
+
+        return true;
+    }
+
     return false;
 }
 

@@ -224,7 +224,10 @@ function Add-TestCasesFromNode {
 }
 
 foreach ($junitFile in @($JunitFiles)) {
-    if ([string]::IsNullOrWhiteSpace($junitFile)) { continue }
+    if ([string]::IsNullOrWhiteSpace($junitFile)) {
+        $parseErrors.Add('JUnit XML file path entry is empty or whitespace-only.')
+        continue
+    }
 
     if (-not (Test-Path -LiteralPath $junitFile -PathType Leaf)) {
         $parseErrors.Add("JUnit XML file not found: $junitFile")
@@ -296,19 +299,30 @@ foreach ($junitFile in @($JunitFiles)) {
             }
         }
 
+        $orphanFaults = @($doc.SelectNodes("//*[local-name()='error' or local-name()='failure' or local-name()='warning'][not(parent::*[local-name()='testcase']) and not(parent::*[local-name()='testsuite']) and not(parent::*[local-name()='testsuites'])]"))
+        if ($orphanFaults.Count -gt 0) {
+            $parseErrors.Add("JUnit XML '$junitFile' contains $($orphanFaults.Count) wrapper-level <error>/<failure>/<warning> element(s) outside <testcase>/<testsuite>.")
+        }
+
         $fileLabel = [System.IO.Path]::GetFileNameWithoutExtension($junitFile)
 
         $topSuites = @()
         $directRootCases = @()
         if ($doc.DocumentElement.LocalName -eq 'testsuites') {
-            $topSuites = @($doc.DocumentElement.SelectNodes("./*[local-name()='testsuite']"))
-            $directRootCases = @($doc.DocumentElement.SelectNodes("./*[local-name()='testcase']"))
+            $topSuites = @($doc.DocumentElement.SelectNodes(".//*[local-name()='testsuite' and not(ancestor::*[local-name()='testsuite'])]"))
+            $directRootCases = @($doc.DocumentElement.SelectNodes(".//*[local-name()='testcase' and not(ancestor::*[local-name()='testsuite'])]"))
         }
         elseif ($doc.DocumentElement.LocalName -eq 'testsuite') {
             $topSuites = @($doc.DocumentElement)
         }
 
+        $totalDocCases = @($doc.SelectNodes("//*[local-name()='testcase']")).Count
+        $collectedInFile = 0
+
         if ($topSuites.Count -eq 0 -and $directRootCases.Count -eq 0) {
+            if ($totalDocCases -gt 0) {
+                $parseErrors.Add("JUnit XML '$junitFile' collected 0 testcase(s) out of $totalDocCases total <testcase> element(s).")
+            }
             $suites.Add([PSCustomObject]@{
                 Name    = $fileLabel
                 Passed  = 0
@@ -351,6 +365,7 @@ foreach ($junitFile in @($JunitFiles)) {
             foreach ($item in $bucket) {
                 $allCases.Add($item)
             }
+            $collectedInFile += $bucket.Count
 
             $passed = @($bucket | Where-Object { $_.Status -eq 'PASS' }).Count
             $failed = @($bucket | Where-Object { $_.HasFailure }).Count
@@ -392,6 +407,7 @@ foreach ($junitFile in @($JunitFiles)) {
             foreach ($item in $directBucket) {
                 $allCases.Add($item)
             }
+            $collectedInFile += $directBucket.Count
             $dPassed = @($directBucket | Where-Object { $_.Status -eq 'PASS' }).Count
             $dFailed = @($directBucket | Where-Object { $_.HasFailure }).Count
             $dErrors = @($directBucket | Where-Object { $_.HasError }).Count
@@ -409,6 +425,10 @@ foreach ($junitFile in @($JunitFiles)) {
                 Time    = $dTime
                 Status  = $dStatus
             })
+        }
+
+        if ($collectedInFile -ne $totalDocCases) {
+            $parseErrors.Add("JUnit XML '$junitFile' collected $collectedInFile testcase(s) out of $totalDocCases total <testcase> element(s).")
         }
     }
     catch {
@@ -526,10 +546,17 @@ if ($smokeRequested) {
 }
 
 # Pre-parse optional Commit-Gate Proof JSON files before finalizing Overall Status
-$validProofFiles = @($ProofJson | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+$validProofFiles = @($ProofJson)
 $parsedProofEntries = [System.Collections.Generic.List[object]]::new()
 $proofFailed = $false
 foreach ($pf in $validProofFiles) {
+    if ([string]::IsNullOrWhiteSpace($pf)) {
+        $proofFailed = $true
+        $msg = 'Proof JSON file path entry is empty or whitespace-only.'
+        $parseErrors.Add($msg)
+        $parsedProofEntries.Add([PSCustomObject]@{ Path = '(empty)'; Data = $null; EffectiveVerified = $false; Error = $msg })
+        continue
+    }
     if (-not (Test-Path -LiteralPath $pf -PathType Leaf)) {
         $proofFailed = $true
         $msg = "Proof JSON not found: '$pf'."
@@ -557,6 +584,13 @@ foreach ($pf in $validProofFiles) {
         $uObj = $proofObj.unfixed
         $fObj = $proofObj.fixed
         $schemaIssues = [System.Collections.Generic.List[string]]::new()
+        if (
+            ($proofObj.fixShortSha -isnot [string]) -or
+            [string]::IsNullOrWhiteSpace($proofObj.fixShortSha) -or
+            ($proofObj.fixShortSha.Trim() -notmatch '^[0-9a-fA-F]{7,40}$')
+        ) {
+            $schemaIssues.Add("'fixShortSha' must be a non-empty 7-40 char hex SHA string")
+        }
         if ($null -eq $uObj -or $uObj -isnot [PSCustomObject]) {
             $schemaIssues.Add("'unfixed' must be a JSON object")
         }
