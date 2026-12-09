@@ -37,13 +37,18 @@ use Espo\Entities\OAuthAccount;
 use Espo\Entities\OAuthProvider;
 use Espo\ORM\EntityManager;
 use GuzzleHttp\Exception\GuzzleException;
+use InvalidArgumentException;
 use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
 use League\OAuth2\Client\Provider\GenericProvider;
+use SensitiveParameter;
 use stdClass;
+use UnexpectedValueException;
 
 class ConnectionService
 {
     public const string SESSION_KEY_CODE_VERIFIER = 'oauthCodeVerifier';
+
+    private const int AUTH_STATE_TTL = 600;
 
     public function __construct(
         private EntityManager $entityManager,
@@ -57,25 +62,47 @@ class ConnectionService
      * @throws Forbidden
      * @throws Error
      */
-    public function connect(OAuthAccount $account, string $code): void
-    {
-        $provider = $account->getProvider();
+    public function connect(
+        OAuthAccount $account,
+        #[SensitiveParameter] string $code,
+        #[SensitiveParameter] ?string $state = null,
+    ): void {
+        $provider = $this->getActiveProvider($account);
+        $authState = $this->consumeAuthState($account->getId());
 
-        if (!$provider->isActive()) {
-            throw new Forbidden("Provider is not active.");
+        $this->validateAuthState($authState, $provider, $state);
+
+        $codeVerifier = $authState['verifier'] ?? null;
+
+        if ($provider->useAuthorizationPkce() && (!is_string($codeVerifier) || $codeVerifier === '')) {
+            throw new Forbidden("Invalid PKCE verifier.");
         }
 
-        $genericProvider = $this->prepareGenericProvider($provider);
+        try {
+            $genericProvider = $this->genericProviderFactory->create($provider);
+        } catch (UnexpectedValueException $e) {
+            throw new Error("Provider configuration error.", 500, $e);
+        }
+
+        if ($provider->useAuthorizationPkce() && is_string($codeVerifier)) {
+            $genericProvider->setPkceCode($codeVerifier);
+        }
 
         try {
             $tokens = $genericProvider->getAccessToken('authorization_code', ['code' => $code]);
         } catch (GuzzleException $e) {
             throw new Error("Token request error.", 500, $e);
-        } catch (IdentityProviderException $e) {
+        } catch (IdentityProviderException|UnexpectedValueException $e) {
+            throw new Error("Token request response error.", 500, $e);
+        } /** @phpstan-ignore catch.neverThrown (League AccessToken::__construct throws InvalidArgumentException when access_token is omitted) */ catch (InvalidArgumentException $e) {
             throw new Error("Token request response error.", 500, $e);
         }
 
-        $this->tokenSetter->set($account, $tokens);
+        try {
+            $this->tokenSetter->set($account, $tokens);
+        } catch (UnexpectedValueException $e) {
+            throw new Error("Token request response error.", 500, $e);
+        }
 
         $this->entityManager->saveEntity($account);
     }
@@ -89,49 +116,206 @@ class ConnectionService
         $this->entityManager->saveEntity($account);
     }
 
-    private function prepareGenericProvider(OAuthProvider $provider): GenericProvider
-    {
-        $genericProvider = $this->genericProviderFactory->create($provider);
-
-        if ($provider->useAuthorizationPkce()) {
-            $codeVerifier = $this->session->get(self::SESSION_KEY_CODE_VERIFIER);
-
-            $genericProvider->setPkceCode($codeVerifier);
-        }
-
-        return $genericProvider;
-    }
-
+    /**
+     * @throws Forbidden
+     * @throws Error
+     */
     public function getAuthorizationData(OAuthAccount $account): stdClass
     {
-        $provider = $account->getProvider();
+        $provider = $this->getActiveProvider($account);
+
+        try {
+            $endpoint = $provider->getAuthorizationEndpoint();
+            $clientId = $provider->getClientId();
+        } catch (UnexpectedValueException $e) {
+            throw new Error("Provider configuration error.", 500, $e);
+        }
 
         $scope = null;
 
         if ($provider->getScopes()) {
-            $scope = implode($provider->getScopeSeparator() ?? ' ', $provider->getScopes());
+            $separator = $provider->getScopeSeparator();
+
+            if ($separator === null || $separator === '') {
+                $separator = ' ';
+            }
+
+            $scope = implode($separator, $provider->getScopes());
         }
 
-        $codeChallenge = $provider->useAuthorizationPkce() ? $this->prepareCodeChallenge() : null;
+        $state = bin2hex(random_bytes(32));
+        $codeVerifier = null;
+        $codeChallenge = null;
+
+        if ($provider->useAuthorizationPkce()) {
+            $codeVerifier = PkceUtil::generateCodeVerifier();
+            $codeChallenge = PkceUtil::hashAndEncodeCodeVerifier($codeVerifier);
+        }
+
+        $this->storeAuthState(
+            $account->getId(),
+            $provider->getId(),
+            $state,
+            $codeVerifier,
+            $provider->useAuthorizationPkce(),
+        );
 
         return (object) [
-            'endpoint' => $provider->getAuthorizationEndpoint(),
-            'clientId' => $provider->getClientId(),
+            'endpoint' => $endpoint,
+            'clientId' => $clientId,
             'redirectUri' => $this->configDataProvider->getRedirectUri(),
             'scope' => $scope,
             'prompt' => $provider->getAuthorizationPrompt(),
             'params' => $provider->getAuthorizationParams(),
+            'state' => $state,
             'codeChallenge' => $codeChallenge,
             'codeChallengeMethod' => $codeChallenge ? 'S256' : null,
         ];
     }
 
-    private function prepareCodeChallenge(): string
+    /**
+     * @throws Forbidden
+     */
+    private function getActiveProvider(OAuthAccount $account): OAuthProvider
     {
-        $codeVerifier = PkceUtil::generateCodeVerifier();
+        try {
+            $provider = $account->getProvider();
+        } catch (UnexpectedValueException) {
+            throw new Forbidden("Provider is not available.");
+        }
 
-        $this->session->set(self::SESSION_KEY_CODE_VERIFIER, $codeVerifier);
+        if (!$provider->isActive()) {
+            throw new Forbidden("Provider is not active.");
+        }
 
-        return PkceUtil::hashAndEncodeCodeVerifier($codeVerifier);
+        return $provider;
+    }
+
+    private function storeAuthState(
+        string $accountId,
+        string $providerId,
+        string $state,
+        ?string $codeVerifier,
+        bool $usePkce,
+    ): void {
+        $now = time();
+        $map = $this->pruneAuthStateMap($this->readAuthStateMap(), $now);
+
+        $map[$this->getAuthStateKey($accountId)] = [
+            'state' => $state,
+            'verifier' => $codeVerifier,
+            'providerId' => $providerId,
+            'pkce' => $usePkce,
+            'expiresAt' => $now + self::AUTH_STATE_TTL,
+        ];
+
+        $this->session->set(self::SESSION_KEY_CODE_VERIFIER, $map);
+    }
+
+    /**
+     * Atomically pops and returns the stored auth state for an account so it is strictly single-use.
+     *
+     * @return ?array<string, mixed>
+     */
+    private function consumeAuthState(string $accountId): ?array
+    {
+        $map = $this->readAuthStateMap();
+        $key = $this->getAuthStateKey($accountId);
+        $entry = $map[$key] ?? null;
+
+        unset($map[$key]);
+
+        $map = $this->pruneAuthStateMap($map, time());
+
+        if ($map === []) {
+            $this->session->clear(self::SESSION_KEY_CODE_VERIFIER);
+        } else {
+            $this->session->set(self::SESSION_KEY_CODE_VERIFIER, $map);
+        }
+
+        return is_array($entry) ? $entry : null;
+    }
+
+    /**
+     * Prefix keys so numeric-string account IDs cannot be coerced to int array keys by PHP.
+     */
+    private function getAuthStateKey(string $accountId): string
+    {
+        return 'id:' . $accountId;
+    }
+
+    /**
+     * @param ?array<string, mixed> $entry
+     * @throws Forbidden
+     */
+    private function validateAuthState(?array $entry, OAuthProvider $provider, ?string $state): void
+    {
+        if ($entry === null) {
+            throw new Forbidden("Invalid state.");
+        }
+
+        $expiresAt = $entry['expiresAt'] ?? null;
+
+        if (!is_int($expiresAt) || $expiresAt < time()) {
+            throw new Forbidden("State expired.");
+        }
+
+        $storedProviderId = $entry['providerId'] ?? null;
+
+        if (!is_string($storedProviderId) || $storedProviderId !== $provider->getId()) {
+            throw new Forbidden("Provider mismatch.");
+        }
+
+        $storedState = $entry['state'] ?? null;
+
+        if (
+            !is_string($state) ||
+            $state === '' ||
+            !is_string($storedState) ||
+            $storedState === '' ||
+            !hash_equals($storedState, $state)
+        ) {
+            throw new Forbidden("Invalid state.");
+        }
+
+        $storedPkce = $entry['pkce'] ?? null;
+
+        if (!is_bool($storedPkce) || $storedPkce !== $provider->useAuthorizationPkce()) {
+            throw new Forbidden("Invalid PKCE verifier.");
+        }
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function readAuthStateMap(): array
+    {
+        $raw = $this->session->get(self::SESSION_KEY_CODE_VERIFIER);
+
+        return is_array($raw) ? $raw : [];
+    }
+
+    /**
+     * @param array<string, mixed> $map
+     * @return array<string, array<string, mixed>>
+     */
+    private function pruneAuthStateMap(array $map, int $now): array
+    {
+        $pruned = [];
+
+        foreach ($map as $accountId => $entry) {
+            if (
+                !is_string($accountId) ||
+                !is_array($entry) ||
+                !is_int($entry['expiresAt'] ?? null) ||
+                $entry['expiresAt'] < $now
+            ) {
+                continue;
+            }
+
+            $pruned[$accountId] = $entry;
+        }
+
+        return $pruned;
     }
 }

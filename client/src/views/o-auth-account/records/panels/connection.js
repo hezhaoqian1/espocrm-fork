@@ -104,15 +104,19 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
 
         Ui.notifyWait();
 
-        await Ajax.deleteRequest(`OAuth/${this.model.id}/connection`);
+        try {
+            await Ajax.deleteRequest(`OAuth/${this.model.id}/connection`);
 
-        await this.model.fetch();
+            await this.model.fetch();
 
-        Ui.notify();
+            Ui.notify();
+        } catch (e) {
+            Ui.notify();
+        } finally {
+            this.inProcess = false;
 
-        this.inProcess = false;
-
-        await this.reRender();
+            await this.reRender();
+        }
     }
 
     /**
@@ -120,7 +124,7 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
      */
     async actionConnect() {
         this.inProcess = true;
-        await this.reRender()
+        await this.reRender();
 
         /**
          * @type {{
@@ -130,6 +134,7 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
          *     scope: string|null,
          *     prompt: string,
          *     params: Record|null,
+         *     state: string,
          *     codeChallenge: string|null,
          *     codeChallengeMethod: string|null,
          * }}
@@ -147,7 +152,14 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
 
         const proxy = window.open('about:blank', 'ConnectWithOAuth', 'location=0,status=0,width=800,height=800');
 
-        let info
+        if (!proxy) {
+            this.inProcess = false;
+            await this.reRender();
+
+            return;
+        }
+
+        let info;
 
         try {
             info = await this.processWithData(data, proxy);
@@ -158,11 +170,13 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
             return;
         }
 
-
         Ui.notifyWait();
 
         try {
-            await Ajax.postRequest(`OAuth/${this.model.id}/connection`, {code: info.code});
+            await Ajax.postRequest(`OAuth/${this.model.id}/connection`, {
+                code: info.code,
+                state: info.state,
+            });
         } catch (e) {
             this.inProcess = false;
             await this.reRender();
@@ -187,45 +201,86 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
      *     scope: string|null,
      *     prompt: string,
      *     params: Record|null,
+     *     state: string,
      *     codeChallenge: string|null,
      *     codeChallengeMethod: string|null,
      * }} data
      * @param {WindowProxy} proxy
-     * @return {Promise<{code: string}>}
+     * @return {Promise<{code: string, state: string}>}
      */
     processWithData(data, proxy) {
-        const state = undefined;
+        const closeAndReject = () => {
+            if (!proxy.closed) {
+                proxy.close();
+            }
 
-        const params = {
-            client_id: data.clientId,
-            redirect_uri: data.redirectUri,
-            response_type: 'code',
-            prompt: data.prompt,
+            return Promise.reject();
         };
 
-        if (data.scope) {
-            params.scope = data.scope;
+        const state = data.state;
+
+        if (!state || typeof state !== 'string') {
+            return closeAndReject();
         }
 
-        if (data.codeChallenge && data.codeChallengeMethod) {
-            params.code_challenge = data.codeChallenge;
-            params.code_challenge_method = data.codeChallengeMethod;
+        let parsedUrl;
+
+        try {
+            if (!data.endpoint || typeof data.endpoint !== 'string') {
+                return closeAndReject();
+            }
+
+            parsedUrl = new URL(data.endpoint);
+        } catch (e) {
+            return closeAndReject();
         }
 
-        if (data.params) {
-            for (const name in data.params) {
-                params[name] = data.params[name];
+        if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+            return closeAndReject();
+        }
+
+        const reservedKeys = new Set([
+            'client_id',
+            'redirect_uri',
+            'response_type',
+            'state',
+            'code_challenge',
+            'code_challenge_method',
+        ]);
+
+        // Apply custom provider params first, ignoring reserved OAuth/PKCE/CSRF keys.
+        if (data.params && typeof data.params === 'object' && !Array.isArray(data.params)) {
+            for (const [name, value] of Object.entries(data.params)) {
+                if (reservedKeys.has(name) || value === null || value === undefined) {
+                    continue;
+                }
+
+                parsedUrl.searchParams.set(name, String(value));
             }
         }
 
-        const partList = Object.entries(params)
-            .map(([key, value]) => {
-                return key + '=' + encodeURIComponent(value);
-            });
+        parsedUrl.searchParams.set('client_id', String(data.clientId));
+        parsedUrl.searchParams.set('redirect_uri', String(data.redirectUri));
+        parsedUrl.searchParams.set('response_type', 'code');
+        parsedUrl.searchParams.set('state', state);
 
-        const url = data.endpoint + '?' + partList.join('&');
+        if (data.prompt) {
+            parsedUrl.searchParams.set('prompt', String(data.prompt));
+        }
 
-        return this.processWindow(url, state, proxy);
+        if (data.scope) {
+            parsedUrl.searchParams.set('scope', String(data.scope));
+        }
+
+        if (data.codeChallenge && data.codeChallengeMethod) {
+            parsedUrl.searchParams.set('code_challenge', String(data.codeChallenge));
+            parsedUrl.searchParams.set('code_challenge_method', String(data.codeChallengeMethod));
+        } else {
+            parsedUrl.searchParams.delete('code_challenge');
+            parsedUrl.searchParams.delete('code_challenge_method');
+        }
+
+        return this.processWindow(parsedUrl.toString(), state, proxy);
     }
 
     /**
@@ -233,7 +288,7 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
      * @param {string} url
      * @param {string} state
      * @param {WindowProxy} proxy
-     * @return {Promise<{code: string}>}
+     * @return {Promise<{code: string, state: string}>}
      */
     processWindow(url, state, proxy) {
         proxy.location.href = url;
@@ -277,7 +332,7 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
                     return;
                 }
 
-                if ((parsedData.error || parsedData.code) && state && parsedData.state !== state) {
+                if ((parsedData.error || parsedData.code) && parsedData.state !== state) {
                     fail();
                     Ui.error('State mismatch', true);
 
@@ -315,6 +370,7 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
 
                     resolve({
                         code: parsedData.code,
+                        state: parsedData.state,
                     });
                 }
             }, 300);

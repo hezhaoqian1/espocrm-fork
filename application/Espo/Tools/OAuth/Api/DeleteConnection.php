@@ -29,11 +29,13 @@
 
 namespace Espo\Tools\OAuth\Api;
 
+use Espo\Core\Acl;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Record\EntityProvider;
 use Espo\Entities\OAuthAccount;
 use Espo\Tools\OAuth\ConnectionService;
@@ -46,13 +48,22 @@ class DeleteConnection implements Action
     public function __construct(
         private ConnectionService $service,
         private EntityProvider $entityProvider,
+        private Acl $acl,
     ) {}
 
     public function process(Request $request): Response
     {
+        if (!$this->acl->checkAdmin()) {
+            throw new Forbidden();
+        }
+
         $id = $request->getRouteParam('id') ?? throw new BadRequest();
 
         $account = $this->entityProvider->getByClass(OAuthAccount::class, $id);
+
+        if (!$this->acl->checkEntityEdit($account)) {
+            throw new Forbidden("No edit access.");
+        }
 
         $this->service->disconnect($account);
 

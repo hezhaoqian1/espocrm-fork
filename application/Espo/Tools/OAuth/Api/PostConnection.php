@@ -29,11 +29,13 @@
 
 namespace Espo\Tools\OAuth\Api;
 
+use Espo\Core\Acl;
 use Espo\Core\Api\Action;
 use Espo\Core\Api\Request;
 use Espo\Core\Api\Response;
 use Espo\Core\Api\ResponseComposer;
 use Espo\Core\Exceptions\BadRequest;
+use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Record\EntityProvider;
 use Espo\Entities\OAuthAccount;
 use Espo\Tools\OAuth\ConnectionService;
@@ -46,20 +48,35 @@ class PostConnection implements Action
     public function __construct(
         private ConnectionService $service,
         private EntityProvider $entityProvider,
+        private Acl $acl,
     ) {}
 
     public function process(Request $request): Response
     {
-        $id = $request->getRouteParam('id') ?? throw new BadRequest();
-        $code = $request->getParsedBody()->code ?? null;
+        if (!$this->acl->checkAdmin()) {
+            throw new Forbidden();
+        }
 
-        if (!is_string($code)) {
+        $id = $request->getRouteParam('id') ?? throw new BadRequest();
+        $body = $request->getParsedBody();
+        $code = $body->code ?? null;
+        $state = $body->state ?? null;
+
+        if (!is_string($code) || trim($code) === '') {
             throw new BadRequest("No code.");
+        }
+
+        if (!is_string($state) || trim($state) === '') {
+            throw new BadRequest("No state.");
         }
 
         $account = $this->entityProvider->getByClass(OAuthAccount::class, $id);
 
-        $this->service->connect($account, $code);
+        if (!$this->acl->checkEntityEdit($account)) {
+            throw new Forbidden("No edit access.");
+        }
+
+        $this->service->connect($account, $code, $state);
 
         return ResponseComposer::json(true);
     }
