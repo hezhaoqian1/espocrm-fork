@@ -564,8 +564,12 @@ const BUG_SOURCE_FILES = [
  * @param list<mixed> $cliArgv
  * @param list<string> $valueLongOpts
  */
-function reproHasExplicitEmptyOpt(array $cliArgv, string $key, array $valueLongOpts = []): bool
-{
+function reproHasExplicitEmptyOpt(
+    array $cliArgv,
+    string $key,
+    array $valueLongOpts = [],
+    bool $treatWhitespaceAsEmpty = false,
+): bool {
     $count = count($cliArgv);
     for ($i = 1; $i < $count; $i++) {
         $arg = (string) $cliArgv[$i];
@@ -579,11 +583,13 @@ function reproHasExplicitEmptyOpt(array $cliArgv, string $key, array $valueLongO
         $optName = $eqPos !== false ? substr($arg, 2, $eqPos - 2) : substr($arg, 2);
         if ($optName === $key) {
             if ($eqPos !== false) {
-                if ($arg === "--{$key}=") {
+                $val = substr($arg, $eqPos + 1);
+                if ($val === '' || ($treatWhitespaceAsEmpty && trim($val) === '')) {
                     return true;
                 }
             } elseif (isset($cliArgv[$i + 1])) {
-                if ((string) $cliArgv[$i + 1] === '') {
+                $val = (string) $cliArgv[$i + 1];
+                if ($val === '' || ($treatWhitespaceAsEmpty && trim($val) === '')) {
                     return true;
                 }
                 if (in_array($optName, $valueLongOpts, true)) {
@@ -22732,13 +22738,13 @@ if ($duplicateOptName === null) {
     }
 }
 
-$explicitEmptyOnly = reproHasExplicitEmptyOpt($cliArgv, 'only', $valueLongOpts);
-$explicitEmptyDbPassword = reproHasExplicitEmptyOpt($cliArgv, 'db-password', $valueLongOpts);
-$explicitEmptyDbPort = reproHasExplicitEmptyOpt($cliArgv, 'db-port', $valueLongOpts);
-$explicitEmptyAdminPassword = reproHasExplicitEmptyOpt($cliArgv, 'admin-password', $valueLongOpts);
+$explicitEmptyOnly = reproHasExplicitEmptyOpt($cliArgv, 'only', $valueLongOpts, true);
+$explicitEmptyDbPassword = reproHasExplicitEmptyOpt($cliArgv, 'db-password', $valueLongOpts, false);
+$explicitEmptyDbPort = reproHasExplicitEmptyOpt($cliArgv, 'db-port', $valueLongOpts, true);
+$explicitEmptyAdminPassword = reproHasExplicitEmptyOpt($cliArgv, 'admin-password', $valueLongOpts, true);
 $explicitEmptyNonEmptyOpt = null;
 foreach (['db-host', 'db-name', 'db-user', 'db-platform', 'site-url', 'admin-user'] as $nonEmptyOptName) {
-    if (reproHasExplicitEmptyOpt($cliArgv, $nonEmptyOptName, $valueLongOpts)) {
+    if (reproHasExplicitEmptyOpt($cliArgv, $nonEmptyOptName, $valueLongOpts, true)) {
         $explicitEmptyNonEmptyOpt = $nonEmptyOptName;
         break;
     }
@@ -22800,7 +22806,7 @@ try {
         $selectedIds = array_values(array_unique($requested));
     }
 
-    if ($targetDir === '') {
+    if (trim($targetDir) === '') {
         throw new InvalidArgumentException('Missing required --target-dir=<path> argument.');
     }
 

@@ -2471,13 +2471,13 @@ try {
         $unfixedExpFailFalseProofJson = Join-Path $t23Dir 'proof-unfixed-expfail-false.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"expectedFailure":false,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $unfixedExpFailFalseProofJson -Encoding UTF8
         $allowErrValidProofJson = Join-Path $t23Dir 'proof-allow-err-valid.json'
-        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"expectedErrorPattern":"PDOException","testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"durationSec":0.1,"expectedFailure":true,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1,"signature":"CaseA:PASS"}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $allowErrValidProofJson -Encoding UTF8
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"expectedErrorPattern":"PDOException","testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"durationSec":0.1,"expectedFailure":true,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"failures":[{"test":"CaseA::testErr","kind":"error","type":"PDOException","message":"PDOException: db error"}],"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"parseError":false,"durationSec":0.1,"signature":"CaseA:PASS"}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $allowErrValidProofJson -Encoding UTF8
         $unfixedSkippedProofJson = Join-Path $t23Dir 'proof-unfixed-skipped.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":2,"passed":0,"failed":1,"errors":0,"skipped":1,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":2,"passed":2,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $unfixedSkippedProofJson -Encoding UTF8
         $mixedRunsProofJson = Join-Path $t23Dir 'proof-mixed-runs.json'
         '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":2,"fixed":{"runs":[{"run":1,"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1},{"run":2,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $mixedRunsProofJson -Encoding UTF8
         $validProofJson = Join-Path $t23Dir 'proof-valid.json'
-        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $validProofJson -Encoding UTF8
+        '{"fixShortSha":"abc1234","fixSubject":"Test","testPath":"t.php","filter":"","parentCommit":"abc1234~1","touchedApplicationFiles":["a.php"],"verified":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"durationSec":0.1,"actualFailed":true,"failures":[{"test":"CaseA::testFail","kind":"failure","type":"AssertionFailedError","message":"assert fail"}],"outputExcerpt":""},"repeatFixed":1,"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"CaseA:PASS"}],"allPassed":true,"deterministic":true,"outputExcerpt":""}}' | Set-Content -LiteralPath $validProofJson -Encoding UTF8
 
         $mdEmpty = Join-Path $t23Dir 'out-empty.md'
         $mdSmokeFail = Join-Path $t23Dir 'out-smoke-fail.md'
@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -6561,6 +6561,10 @@ try {
                 skipped             = 0
                 durationSec         = 0.2
                 parseError          = $false
+                failures            = @(
+                    [ordered]@{ test = 'Dual::testDual'; kind = 'failure'; type = 'ExpectationFailedException'; message = 'assert fail' },
+                    [ordered]@{ test = 'Dual::testDual'; kind = 'error'; type = 'RuntimeException'; message = 'tearDown crash' }
+                )
             }
             fixed                = [ordered]@{
                 allPassed     = $true
@@ -16804,7 +16808,7 @@ $extractCe = static function (string $fn) use ($toks): string {
     }
     return '';
 };
-eval("namespace QaT72To;\n" . $extractCe('qaParseIniUnsignedInt') . "\n" . $extractCe('qaParseIniSignedInt') . "\n" . $extractCe('qaBuildInheritedInputTimeoutResult') . "\n" . $extractCe('evaluatePhpWebTimeoutIni') . "\n");
+eval("namespace QaT72To;\n" . $extractCe('qaIntDivSafe') . "\n" . $extractCe('qaParseIniUnsignedInt') . "\n" . $extractCe('qaParseIniSignedInt') . "\n" . $extractCe('qaBuildInheritedInputTimeoutResult') . "\n" . $extractCe('evaluatePhpWebTimeoutIni') . "\n");
 $tHexLow = \QaT72To\evaluatePhpWebTimeoutIni('0x10', 'PHP max_execution_time', 180, 'php.ini', true, null);
 $tHexNeg = \QaT72To\evaluatePhpWebTimeoutIni('-0x5', 'PHP max_execution_time', 180, 'php.ini', true, null);
 $tHexPass = \QaT72To\evaluatePhpWebTimeoutIni('0xb4', 'PHP max_execution_time', 180, 'php.ini', true, null);
@@ -17625,6 +17629,249 @@ echo json_encode(['r1' => $r1, 'r2' => $r2, 'r3' => $r3]);
 }
 catch {
     Add-HarnessTestResult -Id 'T74-AUDIT-3601' -Name 'AUDIT-3601 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T75: AUDIT-3701 Q37-01..Q37-05 (intdiv self-crash guard + 15 QA/Tester runtime disable_functions, DOMAttr/DOMCharacterData/DOMText/DOMDocumentFragment/XMLReader disable_classes, all-4 JUnit XML testsuite fault/warning/count parity, strict generate-report proof.json signature/repeatFixed/failures/regex verification, whitespace & delimiter-only CLI rejection across check-env/install-app/verify-live-bugs, 70 core classes / 71 runtime funcs / 75 harness docs parity)
+try {
+    $t75Dir = Join-Path $tmpRoot ('harness-t75-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t75Dir -Force | Out-Null
+    try {
+        $cePath75 = Join-Path $PSScriptRoot 'check-env.php'
+        $vlbPath75 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $instPath75 = Join-Path $PSScriptRoot 'install-app.php'
+        $grPath75 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $rrPath75 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $vrPath75 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $vcPath75 = Join-Path $PSScriptRoot 'verify-change.ps1'
+
+        $runPhp75 = {
+            param([string[]]$IniArgs, [string]$ScriptPath, [string[]]$ScriptArgs)
+            $argsList = [System.Collections.Generic.List[string]]::new()
+            $argsList.Add('-d'); $argsList.Add('opcache.enable_cli=0')
+            foreach ($ia in $IniArgs) { $argsList.Add('-d'); $argsList.Add($ia) }
+            $argsList.Add($ScriptPath)
+            foreach ($sa in $ScriptArgs) { $argsList.Add($sa) }
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            $ec = -1; $allRecs = @()
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $allRecs = @(& $toolchain.PhpBin @argsList 2>&1)
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $stdoutLines = [System.Collections.Generic.List[string]]::new()
+            $stderrLines = [System.Collections.Generic.List[string]]::new()
+            foreach ($rec in $allRecs) {
+                if ($rec -is [System.Management.Automation.ErrorRecord]) { $stderrLines.Add($rec.ToString()) }
+                else { $stdoutLines.Add([string]$rec) }
+            }
+            $stdoutRaw = (($stdoutLines -join "`n").Trim())
+            $stderrRaw = (($stderrLines -join "`n").Trim())
+            $cleanJson = $stdoutRaw.StartsWith('{') -and $stdoutRaw.EndsWith('}')
+            $obj = $null
+            if ($cleanJson) {
+                try { $obj = $stdoutRaw | ConvertFrom-Json } catch { $obj = $null; $cleanJson = $false }
+            }
+            return [PSCustomObject]@{ ExitCode = $ec; Stdout = $stdoutRaw; Stderr = $stderrRaw; JsonClean = $cleanJson; Obj = $obj }
+        }
+
+        # Q37-01: intdiv self-crash guard + 15 QA/Tester runtime disable_functions + PASS parity
+        $q3701Fail = [System.Collections.Generic.List[string]]::new()
+        $dfFuncs75 = @(
+            'intdiv', 'chdir', 'set_include_path', 'hrtime',
+            'ob_start', 'ob_get_level', 'ob_end_clean', 'ob_get_clean',
+            'hash', 'bin2hex', 'clearstatcache', 'file_exists', 'filemtime', 'parse_url', 'http_response_code'
+        )
+        foreach ($fn75 in $dfFuncs75) {
+            $r = & $runPhp75 @("disable_functions=$fn75") $cePath75 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match ('\b' + [regex]::Escape($fn75) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q3701Fail.Add("df:$fn75(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length),hit=$hit)")
+            }
+        }
+
+        # Q37-02: DOMAttr, DOMCharacterData, DOMText, DOMDocumentFragment, XMLReader disable_classes
+        $q3702Fail = [System.Collections.Generic.List[string]]::new()
+        $dcClasses75 = @('DOMAttr', 'DOMCharacterData', 'DOMText', 'DOMDocumentFragment')
+        foreach ($cls75 in $dcClasses75) {
+            $r = & $runPhp75 @("disable_classes=$cls75") $cePath75 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match ('\b' + [regex]::Escape($cls75) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q3702Fail.Add("dc:$cls75(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length),hit=$hit)")
+            }
+        }
+        $rPass75 = & $runPhp75 @() $cePath75 @('--json')
+        $cap75 = if ($null -ne $rPass75.Obj) { @($rPass75.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+        if ($rPass75.ExitCode -ne 0 -or -not $rPass75.JsonClean -or $null -eq $cap75 -or $cap75.status -ne 'PASS') {
+            $q3701Fail.Add("default-pass(ec=$($rPass75.ExitCode))")
+            $q3702Fail.Add("default-pass(ec=$($rPass75.ExitCode))")
+        }
+        else {
+            foreach ($fn75 in $dfFuncs75) {
+                if ([string]$cap75.value -notmatch ('\b' + [regex]::Escape($fn75) + '\b')) { $q3701Fail.Add("val:$fn75") }
+                if ([string]$cap75.required -notmatch ('\b' + [regex]::Escape($fn75) + '\b')) { $q3701Fail.Add("req:$fn75") }
+            }
+            foreach ($cls75 in ($dcClasses75 + @('XMLReader'))) {
+                if ([string]$cap75.value -notmatch ('\b' + [regex]::Escape($cls75) + '\b')) { $q3702Fail.Add("val:$cls75") }
+                if ([string]$cap75.required -notmatch ('\b' + [regex]::Escape($cls75) + '\b')) { $q3702Fail.Add("req:$cls75") }
+            }
+        }
+        $ceSrc75 = Get-Content -LiteralPath $cePath75 -Raw -Encoding UTF8
+        if ($ceSrc75 -notmatch '''xmlreader''.*XMLReader|XMLReader.*xmlreader|in_array\(''xmlreader'',\s*\$disabledClasses') {
+            $q3702Fail.Add('xmlreader-guard-missing')
+        }
+        $q3701Ok = ($q3701Fail.Count -eq 0)
+        $q3702Ok = ($q3702Fail.Count -eq 0)
+
+        # Q37-03: All 4 JUnit XML parsers reject <warning>, suite-level <error>, and mismatched <testsuite> summary counts
+        $q3703Fail = [System.Collections.Generic.List[string]]::new()
+        $warnXml75 = Join-Path $t75Dir 'junit-warn-err.xml'
+        $truncXml75 = Join-Path $t75Dir 'junit-trunc.xml'
+        $suiteErrXml75 = Join-Path $t75Dir 'junit-suite-err.xml'
+        [System.IO.File]::WriteAllText($warnXml75, '<testsuites><testsuite name="SuiteWarn" tests="2" assertions="1" errors="1" failures="0" warnings="1" skipped="0" time="0.1"><testcase name="testPass" classname="FooTest" time="0.05"/><testcase name="testWarn" classname="FooTest" time="0.05"><warning type="PHPUnit\Framework\Warning">Warning: broken</warning></testcase></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($truncXml75, '<testsuites><testsuite name="SuiteTrunc" tests="3" assertions="1" errors="0" failures="0" skipped="0" time="0.1"><testcase name="testPass" classname="FooTest" time="0.05"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($suiteErrXml75, '<testsuites><testsuite name="SuiteErr" tests="1" assertions="1" errors="1" failures="0" skipped="0" time="0.1"><error type="RuntimeException">suite crash</error><testcase name="testPass" classname="FooTest" time="0.05"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+
+        foreach ($jCase in @(@{Tag='warn'; Path=$warnXml75}, @{Tag='trunc'; Path=$truncXml75}, @{Tag='suiteErr'; Path=$suiteErrXml75})) {
+            $mdOut75 = Join-Path $t75Dir ("rep-$($jCase.Tag).md")
+            $prevN75g = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & $grPath75 -JunitFiles @($jCase.Path) -OutputPath $mdOut75 *> $null
+            } finally { $PSNativeCommandUseErrorActionPreference = $prevN75g }
+            $mdTxt75 = if (Test-Path -LiteralPath $mdOut75) { Get-Content -LiteralPath $mdOut75 -Raw -Encoding UTF8 } else { '' }
+            if ($mdTxt75 -notmatch '\|\s*Overall Status\s*\|\s*\*\*FAIL\*\*\s*\|') {
+                $q3703Fail.Add("gr:$($jCase.Tag)-not-fail")
+            }
+        }
+        $rrFn75 = Get-AstFunctionDefinition -ScriptPath $rrPath75 -FunctionName 'Get-JunitSummary'
+        $vrFn75 = Get-AstFunctionDefinition -ScriptPath $vrPath75 -FunctionName 'Parse-QaJunitFile'
+        $vcFn75 = Get-AstFunctionDefinition -ScriptPath $vcPath75 -FunctionName 'Parse-VcJunitXml'
+        foreach ($pSpec in @(
+            @{ Tag = 'rr'; Fn = $rrFn75; Call = { param($p) Get-JunitSummary -JunitFile $p } },
+            @{ Tag = 'vr'; Fn = $vrFn75; Call = { param($p) Parse-QaJunitFile -JunitFile $p } },
+            @{ Tag = 'vc'; Fn = $vcFn75; Call = { param($p) Parse-VcJunitXml -Path $p } }
+        )) {
+            if ($null -eq $pSpec.Fn) { $q3703Fail.Add("$($pSpec.Tag):missing-fn"); continue }
+            $eval75 = & {
+                Invoke-Expression $pSpec.Fn.Extent.Text
+                $pW = & $pSpec.Call $warnXml75
+                $pT = & $pSpec.Call $truncXml75
+                $pS = & $pSpec.Call $suiteErrXml75
+                return [PSCustomObject]@{
+                    WarnBad  = (-not $pW.ParseError -and $pW.Errors -eq 0 -and $pW.Failed -eq 0)
+                    TruncBad = (-not $pT.ParseError)
+                    SuiteBad = (-not $pS.ParseError -and $pS.Errors -eq 0)
+                }
+            }
+            if ($eval75.WarnBad) { $q3703Fail.Add("$($pSpec.Tag):warn-passed") }
+            if ($eval75.TruncBad) { $q3703Fail.Add("$($pSpec.Tag):trunc-passed") }
+            if ($eval75.SuiteBad) { $q3703Fail.Add("$($pSpec.Tag):suiteErr-passed") }
+        }
+        $q3703Ok = ($q3703Fail.Count -eq 0)
+
+        # Q37-04: generate-report.ps1 rejects forged proof.json (omitted signature, omitted repeatFixed, empty/mismatched unfixed.failures)
+        $q3704Fail = [System.Collections.Generic.List[string]]::new()
+        $proofNoSig75 = Join-Path $t75Dir 'proof-nosig.json'
+        $proofNoRep75 = Join-Path $t75Dir 'proof-norep.json'
+        $proofEmptyFail75 = Join-Path $t75Dir 'proof-emptyfail.json'
+        $proofWrongErr75 = Join-Path $t75Dir 'proof-wrongerr.json'
+        $proofGood75 = Join-Path $t75Dir 'proof-good.json'
+        [System.IO.File]::WriteAllText($proofNoSig75, '{"fixShortSha":"deadbeef","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":2,"testCountParity":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[{"test":"A::t","kind":"failure","type":"AssertionFailedError","message":"boom"}]},"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"parseError":false},{"run":2,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"parseError":false}],"allPassed":true,"deterministic":true}}', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($proofNoRep75, '{"fixShortSha":"deadbeef","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"testCountParity":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[{"test":"A::t","kind":"failure","type":"AssertionFailedError","message":"boom"}]},"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"A::t=P","parseError":false}],"allPassed":true,"deterministic":true}}', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($proofEmptyFail75, '{"fixShortSha":"deadbeef","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":1,"passed":0,"failed":1,"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[]},"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"A::t=P","parseError":false}],"allPassed":true,"deterministic":true}}', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($proofWrongErr75, '{"fixShortSha":"deadbeef","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"expectedErrorPattern":"ExpectedDomainException","repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"failures":[{"test":"A::t","kind":"error","type":"ParseError","message":"syntax error"}]},"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"A::t=P","parseError":false}],"allPassed":true,"deterministic":true}}', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($proofGood75, '{"fixShortSha":"deadbeef","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"allowUnfixedError":true,"expectedErrorPattern":"ExpectedDomainException","repeatFixed":2,"testCountParity":true,"unfixed":{"exitCode":2,"total":1,"passed":0,"failed":0,"errors":1,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"errorPatternMatched":true,"failures":[{"test":"A::t","kind":"error","type":"ExpectedDomainException","message":"ExpectedDomainException: boom"}]},"fixed":{"runs":[{"run":1,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"A::t=P","parseError":false},{"run":2,"exitCode":0,"total":1,"passed":1,"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"A::t=P","parseError":false}],"allPassed":true,"deterministic":true}}', [System.Text.UTF8Encoding]::new($false))
+
+        foreach ($prCase in @(
+            @{ Tag = 'nosig'; Path = $proofNoSig75; Expect = 'FAIL' },
+            @{ Tag = 'norep'; Path = $proofNoRep75; Expect = 'FAIL' },
+            @{ Tag = 'emptyfail'; Path = $proofEmptyFail75; Expect = 'FAIL' },
+            @{ Tag = 'wrongerr'; Path = $proofWrongErr75; Expect = 'FAIL' },
+            @{ Tag = 'good'; Path = $proofGood75; Expect = 'PASS' }
+        )) {
+            $mdPr = Join-Path $t75Dir ("pr-$($prCase.Tag).md")
+            $prevN75p = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & $grPath75 -ProofJson @($prCase.Path) -OutputPath $mdPr *> $null
+            } finally { $PSNativeCommandUseErrorActionPreference = $prevN75p }
+            $mdPrTxt = if (Test-Path -LiteralPath $mdPr) { Get-Content -LiteralPath $mdPr -Raw -Encoding UTF8 } else { '' }
+            if ($mdPrTxt -notmatch ('\|\s*Overall Status\s*\|\s*\*\*' + $prCase.Expect + '\*\*\s*\|')) {
+                $q3704Fail.Add("proof:$($prCase.Tag)(exp=$($prCase.Expect))")
+            }
+        }
+        $q3704Ok = ($q3704Fail.Count -eq 0)
+
+        # Q37-05: Whitespace-only & delimiter-only CLI values rejected across check-env.php, install-app.php, verify-live-bugs.php
+        $q3705Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($ceWs in @(
+            @{ Tag = 'ws-host'; Args = @('--db-host=   ') },
+            @{ Tag = 'ws-user'; Args = @('--db-user=   ') },
+            @{ Tag = 'ws-tools'; Args = @('--tools-root=   ') },
+            @{ Tag = 'ws-dbnames'; Args = @('--db-names= , , ') }
+        )) {
+            $r = & $runPhp75 @() $cePath75 $ceWs.Args
+            $cliHit = if ($null -ne $r.Obj) { @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP CLI Arguments*' }).Count -ge 1 } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or [bool]$r.Obj.ok -or -not $cliHit) {
+                $q3705Fail.Add("ce:$($ceWs.Tag)(ec=$($r.ExitCode),hit=$cliHit)")
+            }
+        }
+        foreach ($instWs in @(
+            @{ Tag = 'ws-adminpwd'; Args = @('--target-dir=nonexistent_t75', '--admin-password=   '); Pat = 'Invalid --admin-password' },
+            @{ Tag = 'ws-dbhost'; Args = @('--target-dir=nonexistent_t75', '--db-host=   '); Pat = 'Invalid --db-host' },
+            @{ Tag = 'ws-dbname'; Args = @('--target-dir=nonexistent_t75', '--db-name=   '); Pat = 'Invalid --db-name' },
+            @{ Tag = 'ws-target'; Args = @('--target-dir=   '); Pat = 'Missing required --target-dir|Invalid --target-dir' }
+        )) {
+            $r = & $runPhp75 @() $instPath75 $instWs.Args
+            $errMsg = if ($null -ne $r.Obj) { [string]$r.Obj.error } else { 'nojson' }
+            if ($r.ExitCode -eq 0 -or -not $r.JsonClean -or $errMsg -notmatch $instWs.Pat) {
+                $q3705Fail.Add("inst:$($instWs.Tag)(ec=$($r.ExitCode),err=$errMsg)")
+            }
+        }
+        foreach ($vlbWs in @(
+            @{ Tag = 'ws-adminpwd'; Args = @('--target-dir=nonexistent_t75', '--admin-password=   '); Pat = 'Invalid --admin-password' },
+            @{ Tag = 'ws-dbhost'; Args = @('--target-dir=nonexistent_t75', '--db-host=   '); Pat = 'Invalid --db-host' },
+            @{ Tag = 'ws-dbname'; Args = @('--target-dir=nonexistent_t75', '--db-name=   '); Pat = 'Invalid --db-name' },
+            @{ Tag = 'ws-adminuser'; Args = @('--target-dir=nonexistent_t75', '--admin-user=   '); Pat = 'Invalid --admin-user' },
+            @{ Tag = 'ws-target'; Args = @('--target-dir=   '); Pat = 'Missing required --target-dir|Invalid --target-dir' }
+        )) {
+            $r = & $runPhp75 @() $vlbPath75 $vlbWs.Args
+            $errMsg = if ($null -ne $r.Obj) { [string]$r.Obj.error } else { 'nojson' }
+            if ($r.ExitCode -eq 0 -or -not $r.JsonClean -or $errMsg -notmatch $vlbWs.Pat) {
+                $q3705Fail.Add("vlb:$($vlbWs.Tag)(ec=$($r.ExitCode),err=$errMsg)")
+            }
+        }
+        $q3705Ok = ($q3705Fail.Count -eq 0)
+
+        # Docs parity: 70 core classes, 71 runtime funcs, 75 harness checks (T1..T75)
+        $qaDoc75 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc75 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs75Ok = ($qaDoc75 -match '(?:7[5-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[5-9]|[8-9][0-9])`?') -and ($qaDoc75 -notmatch '74\s*项\s*`?T1\.\.T74`?') `
+            -and ($qaDoc75 -match '(?:7[0-9]|[8-9][0-9])\s*项') -and ($qaDoc75 -notmatch '65\s*项') `
+            -and ($qaDoc75 -match '(?:7[1-9]|[8-9][0-9])\s*项') -and ($qaDoc75 -notmatch '56\s*项') `
+            -and ($qaDoc75 -match '\bDOMAttr\b') -and ($qaDoc75 -match '\bXMLReader\b') -and ($qaDoc75 -match '\bintdiv\b') -and ($qaDoc75 -match '\bhrtime\b') `
+            -and ($winDoc75 -match '(?:7[0-9]|[8-9][0-9])\s*项核心类') -and ($winDoc75 -notmatch '65\s*项核心类') `
+            -and ($winDoc75 -match '(?:7[1-9]|[8-9][0-9])\s*项') -and ($winDoc75 -notmatch '56\s*项') `
+            -and ($winDoc75 -match '\bDOMAttr\b') -and ($winDoc75 -match '\bXMLReader\b') -and ($winDoc75 -match '\bintdiv\b') -and ($winDoc75 -match '\bhrtime\b')
+
+        $ok75 = $q3701Ok -and $q3702Ok -and $q3703Ok -and $q3704Ok -and $q3705Ok -and $docs75Ok
+        Add-HarnessTestResult `
+            -Id 'T75-AUDIT-3701' `
+            -Name 'AUDIT-3701 Q37-01..Q37-05 (intdiv guard + 15 QA/Tester disable_functions, DOMAttr/DOMCharacterData/DOMText/DOMDocumentFragment/XMLReader disable_classes, all-4 JUnit testsuite fault/warning/count parity, strict proof.json validation, whitespace CLI rejection, docs75)' `
+            -Passed $ok75 `
+            -Detail "q3701=$q3701Ok([$($q3701Fail -join ';')]), q3702=$q3702Ok([$($q3702Fail -join ';')]), q3703=$q3703Ok([$($q3703Fail -join ';')]), q3704=$q3704Ok([$($q3704Fail -join ';')]), q3705=$q3705Ok([$($q3705Fail -join ';')]), docs75=$docs75Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t75Dir) { Remove-QaDirectorySafe -Path $t75Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T75-AUDIT-3701' -Name 'AUDIT-3701 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

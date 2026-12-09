@@ -126,7 +126,7 @@ if ($duplicateOptName === null && is_array($options)) {
     }
 }
 
-$hasExplicitEmptyOpt = static function (string $key) use ($rawArgv, $knownLongOpts): bool {
+$hasExplicitEmptyOpt = static function (string $key, bool $treatWhitespaceAsEmpty = false) use ($rawArgv, $knownLongOpts): bool {
     $count = count($rawArgv);
     for ($i = 1; $i < $count; $i++) {
         $arg = (string) $rawArgv[$i];
@@ -140,11 +140,13 @@ $hasExplicitEmptyOpt = static function (string $key) use ($rawArgv, $knownLongOp
         $optName = $eqPos !== false ? substr($arg, 2, $eqPos - 2) : substr($arg, 2);
         if ($optName === $key) {
             if ($eqPos !== false) {
-                if ($arg === "--{$key}=") {
+                $val = substr($arg, $eqPos + 1);
+                if ($val === '' || ($treatWhitespaceAsEmpty && trim($val) === '')) {
                     return true;
                 }
             } elseif (isset($rawArgv[$i + 1])) {
-                if ((string) $rawArgv[$i + 1] === '') {
+                $val = (string) $rawArgv[$i + 1];
+                if ($val === '' || ($treatWhitespaceAsEmpty && trim($val) === '')) {
                     return true;
                 }
                 if (in_array($optName, $knownLongOpts, true)) {
@@ -190,12 +192,12 @@ if (isset($options['db-password']) && is_string($options['db-password'])) {
     $dbPassword = (string) getenv('ESPO_QA_DB_PASSWORD');
 }
 
-$explicitEmptyAdminPassword = $hasExplicitEmptyOpt('admin-password');
-$explicitEmptyDbPort = $hasExplicitEmptyOpt('db-port');
-$explicitEmptyTimeZone = $hasExplicitEmptyOpt('timezone');
+$explicitEmptyAdminPassword = $hasExplicitEmptyOpt('admin-password', true);
+$explicitEmptyDbPort = $hasExplicitEmptyOpt('db-port', true);
+$explicitEmptyTimeZone = $hasExplicitEmptyOpt('timezone', true);
 $explicitEmptyNonEmptyOpt = null;
 foreach (['db-host', 'db-name', 'db-user', 'db-platform', 'site-url', 'admin-user', 'language'] as $nonEmptyOptName) {
-    if ($hasExplicitEmptyOpt($nonEmptyOptName)) {
+    if ($hasExplicitEmptyOpt($nonEmptyOptName, true)) {
         $explicitEmptyNonEmptyOpt = $nonEmptyOptName;
         break;
     }
@@ -235,7 +237,7 @@ try {
         throw new InvalidArgumentException("Duplicate --{$duplicateOptName} option is not allowed.");
     }
 
-    if ($targetDir === '') {
+    if (trim($targetDir) === '') {
         throw new InvalidArgumentException('Missing required --target-dir=<path> argument.');
     }
 

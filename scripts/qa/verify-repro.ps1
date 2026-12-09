@@ -290,6 +290,48 @@ function Parse-QaJunitFile {
             throw "Unexpected JUnit XML root element '<$($doc.DocumentElement.LocalName)>' in '$JunitFile' (expected 'testsuites' or 'testsuite')."
         }
 
+        $suiteNodesToValidate = [System.Collections.Generic.List[System.Xml.XmlNode]]::new()
+        if ($doc.DocumentElement.LocalName -eq 'testsuites') {
+            $suiteNodesToValidate.Add($doc.DocumentElement)
+        }
+        foreach ($tsCheck in @($doc.SelectNodes('//testsuite'))) {
+            if ($null -ne $tsCheck) { $suiteNodesToValidate.Add($tsCheck) }
+        }
+        foreach ($tsCheck in $suiteNodesToValidate) {
+            $tsLabel = if ($tsCheck.Attributes -and $tsCheck.Attributes['name']) { [string]$tsCheck.Attributes['name'].Value } else { $tsCheck.LocalName }
+            $directFaults = @($tsCheck.SelectNodes('./error | ./failure | ./warning'))
+            if ($directFaults.Count -gt 0) {
+                throw "Suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning> element(s)."
+            }
+            $actCases = @($tsCheck.SelectNodes('.//testcase')).Count
+            $actFailElems = @($tsCheck.SelectNodes('.//testcase/failure')).Count
+            $actFailCases = @($tsCheck.SelectNodes('.//testcase[failure]')).Count
+            $actErrElems = @($tsCheck.SelectNodes('.//testcase/error')).Count
+            $actErrCases = @($tsCheck.SelectNodes('.//testcase[error]')).Count
+            $actWarnElems = @($tsCheck.SelectNodes('.//testcase/warning')).Count
+            $actWarnCases = @($tsCheck.SelectNodes('.//testcase[warning]')).Count
+            $actSkipCases = @($tsCheck.SelectNodes('.//testcase[skipped]')).Count
+            foreach ($attrName in @('tests', 'failures', 'errors', 'warnings', 'skipped')) {
+                if ($tsCheck.Attributes -and $tsCheck.Attributes[$attrName]) {
+                    $rawAttrVal = ([string]$tsCheck.Attributes[$attrName].Value).Trim()
+                    $parsedAttrVal = 0
+                    if (-not [int]::TryParse($rawAttrVal, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedAttrVal)) {
+                        throw "Suite '$tsLabel' has invalid $attrName='$rawAttrVal' attribute."
+                    }
+                    $mismatch = switch ($attrName) {
+                        'tests' { $parsedAttrVal -ne $actCases }
+                        'failures' { ($parsedAttrVal -gt $actFailElems) -or ($parsedAttrVal -lt $actFailCases) }
+                        'errors' { ($parsedAttrVal -gt ($actErrElems + $actWarnElems)) -or ($parsedAttrVal -lt $actErrCases) }
+                        'warnings' { ($parsedAttrVal -gt $actWarnElems) -or ($parsedAttrVal -lt $actWarnCases) }
+                        'skipped' { $parsedAttrVal -ne $actSkipCases }
+                    }
+                    if ($mismatch) {
+                        throw "Suite '$tsLabel' attribute $attrName=$parsedAttrVal does not match descendant testcase counts (cases=$actCases, fail=$actFailCases/$actFailElems, err=$actErrCases/$actErrElems, warn=$actWarnCases/$actWarnElems, skip=$actSkipCases)."
+                    }
+                }
+            }
+        }
+
         $selected = $doc.SelectNodes('//testcase')
         $nodes = @()
         if ($null -ne $selected) {
@@ -314,6 +356,7 @@ function Parse-QaJunitFile {
 
             $fNodes = @($tc.SelectNodes('failure'))
             $eNodes = @($tc.SelectNodes('error'))
+            $wNodes = @($tc.SelectNodes('warning'))
             $sNode = $tc.SelectSingleNode('skipped')
 
             if ($fNodes.Count -gt 0) {
@@ -327,7 +370,7 @@ function Parse-QaJunitFile {
                     })
                 }
             }
-            if ($eNodes.Count -gt 0) {
+            if ($eNodes.Count -gt 0 -or $wNodes.Count -gt 0) {
                 $errors++
                 foreach ($eNode in $eNodes) {
                     $failures.Add([PSCustomObject]@{
@@ -337,15 +380,23 @@ function Parse-QaJunitFile {
                         message = ([string]$eNode.InnerText).Trim()
                     })
                 }
+                foreach ($wNode in $wNodes) {
+                    $failures.Add([PSCustomObject]@{
+                        test    = "${cls}::${name}"
+                        kind    = 'error'
+                        type    = if ($wNode.Attributes['type']) { [string]$wNode.Attributes['type'].Value } else { 'Warning' }
+                        message = ([string]$wNode.InnerText).Trim()
+                    })
+                }
             }
 
-            if ($fNodes.Count -gt 0 -and $eNodes.Count -gt 0) {
+            if ($fNodes.Count -gt 0 -and ($eNodes.Count -gt 0 -or $wNodes.Count -gt 0)) {
                 $st = 'FE'
             }
             elseif ($fNodes.Count -gt 0) {
                 $st = 'F'
             }
-            elseif ($eNodes.Count -gt 0) {
+            elseif ($eNodes.Count -gt 0 -or $wNodes.Count -gt 0) {
                 $st = 'E'
             }
             elseif ($null -ne $sNode) {

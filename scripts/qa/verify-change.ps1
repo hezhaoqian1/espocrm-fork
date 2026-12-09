@@ -334,6 +334,49 @@ function Parse-VcJunitXml {
         if ($null -eq $doc.DocumentElement -or $doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
             throw "Unexpected XML root element '$($doc.DocumentElement.LocalName)'; expected 'testsuites' or 'testsuite'."
         }
+
+        $suiteNodesToValidate = [System.Collections.Generic.List[System.Xml.XmlNode]]::new()
+        if ($doc.DocumentElement.LocalName -eq 'testsuites') {
+            $suiteNodesToValidate.Add($doc.DocumentElement)
+        }
+        foreach ($tsCheck in @($doc.SelectNodes('//testsuite'))) {
+            if ($null -ne $tsCheck) { $suiteNodesToValidate.Add($tsCheck) }
+        }
+        foreach ($tsCheck in $suiteNodesToValidate) {
+            $tsLabel = if ($tsCheck.Attributes -and $tsCheck.Attributes['name']) { [string]$tsCheck.Attributes['name'].Value } else { $tsCheck.LocalName }
+            $directFaults = @($tsCheck.SelectNodes('./error | ./failure | ./warning'))
+            if ($directFaults.Count -gt 0) {
+                throw "Suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning> element(s)."
+            }
+            $actCases = @($tsCheck.SelectNodes('.//testcase')).Count
+            $actFailElems = @($tsCheck.SelectNodes('.//testcase/failure')).Count
+            $actFailCases = @($tsCheck.SelectNodes('.//testcase[failure]')).Count
+            $actErrElems = @($tsCheck.SelectNodes('.//testcase/error')).Count
+            $actErrCases = @($tsCheck.SelectNodes('.//testcase[error]')).Count
+            $actWarnElems = @($tsCheck.SelectNodes('.//testcase/warning')).Count
+            $actWarnCases = @($tsCheck.SelectNodes('.//testcase[warning]')).Count
+            $actSkipCases = @($tsCheck.SelectNodes('.//testcase[skipped]')).Count
+            foreach ($attrName in @('tests', 'failures', 'errors', 'warnings', 'skipped')) {
+                if ($tsCheck.Attributes -and $tsCheck.Attributes[$attrName]) {
+                    $rawAttrVal = ([string]$tsCheck.Attributes[$attrName].Value).Trim()
+                    $parsedAttrVal = 0
+                    if (-not [int]::TryParse($rawAttrVal, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedAttrVal)) {
+                        throw "Suite '$tsLabel' has invalid $attrName='$rawAttrVal' attribute."
+                    }
+                    $mismatch = switch ($attrName) {
+                        'tests' { $parsedAttrVal -ne $actCases }
+                        'failures' { ($parsedAttrVal -gt $actFailElems) -or ($parsedAttrVal -lt $actFailCases) }
+                        'errors' { ($parsedAttrVal -gt ($actErrElems + $actWarnElems)) -or ($parsedAttrVal -lt $actErrCases) }
+                        'warnings' { ($parsedAttrVal -gt $actWarnElems) -or ($parsedAttrVal -lt $actWarnCases) }
+                        'skipped' { $parsedAttrVal -ne $actSkipCases }
+                    }
+                    if ($mismatch) {
+                        throw "Suite '$tsLabel' attribute $attrName=$parsedAttrVal does not match descendant testcase counts (cases=$actCases, fail=$actFailCases/$actFailElems, err=$actErrCases/$actErrElems, warn=$actWarnCases/$actWarnElems, skip=$actSkipCases)."
+                    }
+                }
+            }
+        }
+
         $cases = @($doc.SelectNodes('//testcase'))
         $total = 0; $passed = 0; $failed = 0; $errors = 0; $skipped = 0; $duration = 0.0
         $failureList = [System.Collections.Generic.List[object]]::new()
@@ -352,6 +395,7 @@ function Parse-VcJunitXml {
 
             $failNodes = @($tc.SelectNodes('failure'))
             $errNodes = @($tc.SelectNodes('error'))
+            $warnNodes = @($tc.SelectNodes('warning'))
             $skipNode = $tc.SelectSingleNode('skipped')
 
             if ($failNodes.Count -gt 0) {
@@ -365,7 +409,7 @@ function Parse-VcJunitXml {
                     })
                 }
             }
-            if ($errNodes.Count -gt 0) {
+            if ($errNodes.Count -gt 0 -or $warnNodes.Count -gt 0) {
                 $errors++
                 foreach ($errNode in $errNodes) {
                     $failureList.Add([PSCustomObject]@{
@@ -375,8 +419,16 @@ function Parse-VcJunitXml {
                         message = ([string]$errNode.InnerText).Trim()
                     })
                 }
+                foreach ($warnNode in $warnNodes) {
+                    $failureList.Add([PSCustomObject]@{
+                        test    = $fullName
+                        kind    = 'error'
+                        type    = if ($warnNode.Attributes['type']) { [string]$warnNode.Attributes['type'].Value } else { 'Warning' }
+                        message = ([string]$warnNode.InnerText).Trim()
+                    })
+                }
             }
-            if ($failNodes.Count -eq 0 -and $errNodes.Count -eq 0) {
+            if ($failNodes.Count -eq 0 -and $errNodes.Count -eq 0 -and $warnNodes.Count -eq 0) {
                 if ($null -ne $skipNode) {
                     $skipped++
                 }

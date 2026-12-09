@@ -122,15 +122,16 @@ function Add-TestCasesFromNode {
 
         $failureNodes = @($tc.SelectNodes('failure'))
         $errorNodes = @($tc.SelectNodes('error'))
+        $warningNodes = @($tc.SelectNodes('warning'))
         $skippedNode = $tc.SelectSingleNode('skipped')
 
         $hasFailure = ($failureNodes.Count -gt 0)
-        $hasError = ($errorNodes.Count -gt 0)
+        $hasError = ($errorNodes.Count -gt 0 -or $warningNodes.Count -gt 0)
         $status = 'PASS'
         $typeParts = [System.Collections.Generic.List[string]]::new()
         $msgParts = [System.Collections.Generic.List[string]]::new()
         $traceParts = [System.Collections.Generic.List[string]]::new()
-        $multiDiag = ($failureNodes.Count + $errorNodes.Count) -gt 1
+        $multiDiag = ($failureNodes.Count + $errorNodes.Count + $warningNodes.Count) -gt 1
 
         if ($hasFailure) {
             foreach ($fn in $failureNodes) {
@@ -146,7 +147,7 @@ function Add-TestCasesFromNode {
                 }
             }
         }
-        if ($hasError) {
+        if ($errorNodes.Count -gt 0) {
             foreach ($en in $errorNodes) {
                 $tVal = if ($en.Attributes['type']) { [string]$en.Attributes['type'].Value } else { 'Error' }
                 $mVal = if ($en.Attributes['message']) { [string]$en.Attributes['message'].Value } else { '' }
@@ -157,6 +158,20 @@ function Add-TestCasesFromNode {
                 }
                 if (-not [string]::IsNullOrWhiteSpace($trVal)) {
                     $traceParts.Add($(if ($multiDiag) { "[error]`n$trVal" } else { $trVal }))
+                }
+            }
+        }
+        if ($warningNodes.Count -gt 0) {
+            foreach ($wn in $warningNodes) {
+                $tVal = if ($wn.Attributes['type']) { [string]$wn.Attributes['type'].Value } else { 'Warning' }
+                $mVal = if ($wn.Attributes['message']) { [string]$wn.Attributes['message'].Value } else { '' }
+                $trVal = ([string]$wn.InnerText).Trim()
+                $typeParts.Add($(if ($multiDiag) { "[warning] $tVal" } else { $tVal }))
+                if (-not [string]::IsNullOrWhiteSpace($mVal)) {
+                    $msgParts.Add($(if ($multiDiag) { "[warning] $($mVal.Trim())" } else { $mVal.Trim() }))
+                }
+                if (-not [string]::IsNullOrWhiteSpace($trVal)) {
+                    $traceParts.Add($(if ($multiDiag) { "[warning]`n$trVal" } else { $trVal }))
                 }
             }
         }
@@ -228,6 +243,51 @@ foreach ($junitFile in @($JunitFiles)) {
         if ($doc.DocumentElement.LocalName -notin @('testsuites', 'testsuite')) {
             $parseErrors.Add("Unexpected JUnit XML root element '<$($doc.DocumentElement.LocalName)>' in '$junitFile' (expected 'testsuites' or 'testsuite').")
             continue
+        }
+
+        $suiteNodesToValidate = [System.Collections.Generic.List[System.Xml.XmlNode]]::new()
+        if ($doc.DocumentElement.LocalName -eq 'testsuites') {
+            $suiteNodesToValidate.Add($doc.DocumentElement)
+        }
+        foreach ($tsCheck in @($doc.SelectNodes('//testsuite'))) {
+            if ($null -ne $tsCheck) {
+                $suiteNodesToValidate.Add($tsCheck)
+            }
+        }
+        foreach ($tsCheck in $suiteNodesToValidate) {
+            $tsLabel = if ($tsCheck.Attributes -and $tsCheck.Attributes['name']) { [string]$tsCheck.Attributes['name'].Value } else { $tsCheck.LocalName }
+            $directFaults = @($tsCheck.SelectNodes('./error | ./failure | ./warning'))
+            if ($directFaults.Count -gt 0) {
+                $parseErrors.Add("JUnit XML '$junitFile' suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning> element(s).")
+            }
+            $actCases = @($tsCheck.SelectNodes('.//testcase')).Count
+            $actFailElems = @($tsCheck.SelectNodes('.//testcase/failure')).Count
+            $actFailCases = @($tsCheck.SelectNodes('.//testcase[failure]')).Count
+            $actErrElems = @($tsCheck.SelectNodes('.//testcase/error')).Count
+            $actErrCases = @($tsCheck.SelectNodes('.//testcase[error]')).Count
+            $actWarnElems = @($tsCheck.SelectNodes('.//testcase/warning')).Count
+            $actWarnCases = @($tsCheck.SelectNodes('.//testcase[warning]')).Count
+            $actSkipCases = @($tsCheck.SelectNodes('.//testcase[skipped]')).Count
+            foreach ($attrName in @('tests', 'failures', 'errors', 'warnings', 'skipped')) {
+                if ($tsCheck.Attributes -and $tsCheck.Attributes[$attrName]) {
+                    $rawAttrVal = ([string]$tsCheck.Attributes[$attrName].Value).Trim()
+                    $parsedAttrVal = 0
+                    if (-not [int]::TryParse($rawAttrVal, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedAttrVal)) {
+                        $parseErrors.Add("JUnit XML '$junitFile' suite '$tsLabel' has invalid $attrName='$rawAttrVal' attribute.")
+                        continue
+                    }
+                    $mismatch = switch ($attrName) {
+                        'tests' { $parsedAttrVal -ne $actCases }
+                        'failures' { ($parsedAttrVal -gt $actFailElems) -or ($parsedAttrVal -lt $actFailCases) }
+                        'errors' { ($parsedAttrVal -gt ($actErrElems + $actWarnElems)) -or ($parsedAttrVal -lt $actErrCases) }
+                        'warnings' { ($parsedAttrVal -gt $actWarnElems) -or ($parsedAttrVal -lt $actWarnCases) }
+                        'skipped' { $parsedAttrVal -ne $actSkipCases }
+                    }
+                    if ($mismatch) {
+                        $parseErrors.Add("JUnit XML '$junitFile' suite '$tsLabel' attribute $attrName=$parsedAttrVal does not match descendant testcase counts (cases=$actCases, fail=$actFailCases/$actFailElems, err=$actErrCases/$actErrElems, warn=$actWarnCases/$actWarnElems, skip=$actSkipCases).")
+                    }
+                }
+            }
         }
 
         $fileLabel = [System.IO.Path]::GetFileNameWithoutExtension($junitFile)
@@ -532,33 +592,90 @@ foreach ($pf in $validProofFiles) {
             -and (([int]$uObj.passed + [int]$uObj.failed + $uSkippedCount) -le [int]$uObj.total) `
             -and (([int]$uObj.passed + [int]$uObj.errors + $uSkippedCount) -le [int]$uObj.total) `
             -and (([int]$uObj.passed + [int]$uObj.failed + [int]$uObj.errors + $uSkippedCount) -ge [int]$uObj.total)
-        $unfixedFailureKindValid = $unfixedCountsValid -and (
+        $unfixedFailuresValid = $false
+        $unfixedErrRecs = [System.Collections.Generic.List[object]]::new()
+        $unfixedFailRecCount = 0
+        if ($uObj.PSObject.Properties['failures'] -and ($uObj.failures -is [System.Array])) {
+            $allFailRecsWellFormed = $true
+            foreach ($frItem in $uObj.failures) {
+                if ($null -eq $frItem -or $frItem -isnot [PSCustomObject]) {
+                    $allFailRecsWellFormed = $false
+                    break
+                }
+                $frKind = if ($frItem.PSObject.Properties['kind'] -and ($frItem.kind -is [string])) { $frItem.kind } else { '' }
+                $frTest = if ($frItem.PSObject.Properties['test'] -and ($frItem.test -is [string])) { $frItem.test } else { '' }
+                if ([string]::IsNullOrWhiteSpace($frTest) -or $frKind -notin @('failure', 'error')) {
+                    $allFailRecsWellFormed = $false
+                    break
+                }
+                if ($frKind -eq 'failure') {
+                    $unfixedFailRecCount++
+                }
+                elseif ($frKind -eq 'error') {
+                    $unfixedErrRecs.Add($frItem)
+                }
+            }
+            if ($allFailRecsWellFormed -and $unfixedCountsValid) {
+                $failCountMatch = (([int]$uObj.failed -eq 0 -and $unfixedFailRecCount -eq 0) -or ([int]$uObj.failed -gt 0 -and $unfixedFailRecCount -ge [int]$uObj.failed))
+                $errCountMatch = (([int]$uObj.errors -eq 0 -and $unfixedErrRecs.Count -eq 0) -or ([int]$uObj.errors -gt 0 -and $unfixedErrRecs.Count -ge [int]$uObj.errors))
+                $unfixedFailuresValid = $failCountMatch -and $errCountMatch
+            }
+        }
+        $errPatternRegexValid = $true
+        $errRecordsMatchPattern = $true
+        if ($allowUnfixedErr) {
+            if (-not $expectedErrPatternValid) {
+                $errPatternRegexValid = $false
+                $errRecordsMatchPattern = $false
+            }
+            else {
+                try {
+                    $null = [regex]::new([string]$proofObj.expectedErrorPattern)
+                }
+                catch {
+                    $errPatternRegexValid = $false
+                    $errRecordsMatchPattern = $false
+                }
+                if ($errPatternRegexValid) {
+                    if ($unfixedErrRecs.Count -eq 0) {
+                        $errRecordsMatchPattern = $false
+                    }
+                    else {
+                        foreach ($erItem in $unfixedErrRecs) {
+                            $erType = if ($erItem.PSObject.Properties['type'] -and ($erItem.type -is [string])) { $erItem.type } else { '' }
+                            $erMsg = if ($erItem.PSObject.Properties['message'] -and ($erItem.message -is [string])) { $erItem.message } else { '' }
+                            if ("$erType $erMsg" -notmatch [string]$proofObj.expectedErrorPattern) {
+                                $errRecordsMatchPattern = $false
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        $unfixedFailureKindValid = $unfixedCountsValid -and $unfixedFailuresValid -and (
             (([int]$uObj.failed -gt 0) -and ([int]$uObj.errors -eq 0)) -or
-            ($allowUnfixedErr -and $expectedErrPatternValid -and $errPatternMatched -and ([int]$uObj.errors -gt 0))
+            ($allowUnfixedErr -and $expectedErrPatternValid -and $errPatternRegexValid -and $errPatternMatched -and $errRecordsMatchPattern -and ([int]$uObj.errors -gt 0))
         )
         $unfixedValidFail = (& $isStrictTrue $uObj.actualFailed) -and $unfixedNoParseErr -and $unfixedExpFailOk -and $unfixedFailureKindValid
 
-        $repeatCountValid = $true
-        if ($proofObj.PSObject.Properties['repeatFixed']) {
-            $repeatCountValid = (& $isStrictInt $proofObj.repeatFixed) -and ([int]$proofObj.repeatFixed -ge 1) -and ($fObj.runs.Count -eq [int]$proofObj.repeatFixed)
-        }
+        $repeatCountValid = $proofObj.PSObject.Properties['repeatFixed'] `
+            -and (& $isStrictInt $proofObj.repeatFixed) `
+            -and ([int]$proofObj.repeatFixed -ge 1) `
+            -and ($fObj.runs.Count -eq [int]$proofObj.repeatFixed)
         $parityPropValid = (-not $proofObj.PSObject.Properties['testCountParity']) -or (& $isStrictTrue $proofObj.testCountParity)
 
         $runsAllGreen = $true
         $runsDeterministic = $true
         $expectedRunNum = 1
-        $anyRunHasSig = @($fObj.runs | Where-Object { $null -ne $_ -and $_.PSObject.Properties['signature'] }).Count -gt 0
         $firstRunSignature = $null
         $firstRunOutcome = $null
         foreach ($runItem in $fObj.runs) {
             $runNoParseErr = (-not $runItem.PSObject.Properties['parseError']) -or (& $isStrictFalse $runItem.parseError)
-            $runSigOk = $true
-            if ($anyRunHasSig) {
-                $sigVal = if ($runItem.PSObject.Properties['signature']) { $runItem.signature } else { $null }
-                if ($null -eq $sigVal -or ($sigVal -isnot [string]) -or [string]::IsNullOrWhiteSpace($sigVal)) {
-                    $runSigOk = $false
-                }
-                elseif ($null -eq $firstRunSignature) {
+            $sigVal = if ($runItem.PSObject.Properties['signature']) { $runItem.signature } else { $null }
+            $runSigOk = ($null -ne $sigVal) -and ($sigVal -is [string]) -and (-not [string]::IsNullOrWhiteSpace($sigVal))
+            if ($runSigOk) {
+                if ($null -eq $firstRunSignature) {
                     $firstRunSignature = $sigVal
                 }
                 elseif ($sigVal -cne $firstRunSignature) {
