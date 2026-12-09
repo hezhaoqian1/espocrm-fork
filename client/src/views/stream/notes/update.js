@@ -105,11 +105,15 @@ class UpdateNoteStreamView extends NoteStreamView {
             const modelWas = model;
             const modelBecame = model.clone();
 
-            const attributes = data.attributes && typeof data.attributes === 'object' ?
+            const attributes = data.attributes && typeof data.attributes === 'object' && !Array.isArray(data.attributes) ?
                 data.attributes :
                 {};
-            const was = attributes.was && typeof attributes.was === 'object' ? attributes.was : null;
-            const became = attributes.became && typeof attributes.became === 'object' ? attributes.became : null;
+            const was = attributes.was && typeof attributes.was === 'object' && !Array.isArray(attributes.was) ?
+                attributes.was :
+                null;
+            const became = attributes.became && typeof attributes.became === 'object' && !Array.isArray(attributes.became) ?
+                attributes.became :
+                null;
 
             if (was) {
                 modelWas.set(was);

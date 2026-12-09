@@ -193,11 +193,43 @@ describe('admin layout, field, import, and utility views undefined text handling
             expect(attView.getBoxPreviewHtml(undefined, 'text/plain', undefined)).toBe('<span></span>');
             expect(attView.getBoxPreviewHtml(undefined, 'text/plain', 'att1')).toContain('<a href="?entryPoint=download&amp;id=att1"');
 
+            // Image preview branches with undefined name must set alt="" / title="" without passing undefined to .attr()
+            attView.previewTypeList = ['image/png'];
+            attView.imageSizes = {small: [100, 100], medium: [200, 200]};
+            attView.uploadedIdMap = {};
+            attView.getImageUrl = (id) => '?entryPoint=image&id=' + id;
+            const attEditImgHtml = attView.getEditPreview(undefined, 'image/png', 'img1');
+            expect(attEditImgHtml).toContain('alt=""');
+            expect(attEditImgHtml).toContain('title=""');
+            const attDetailImgHtml = attView.getDetailPreview(undefined, 'image/png', 'img1');
+            expect(attDetailImgHtml).toContain('alt=""');
+            expect(attDetailImgHtml).toContain('title=""');
+
             const fileView = Object.create(FileView.prototype);
             fileView.showPreview = false;
+            fileView.previewTypeList = ['image/png'];
+            fileView.previewSize = 'small';
+            fileView.imageSizes = {small: [100, 100]};
+            fileView.mode = 'detail';
+            fileView.MODE_LIST_LINK = 'listLink';
+            fileView.isDetailMode = () => true;
+            fileView.isListMode = () => false;
+            fileView.params = {};
+            fileView.nameName = 'fileName';
+            fileView.typeName = 'fileType';
+            fileView.idName = 'fileId';
+            fileView.defaultType = 'text/plain';
             fileView.getBasePath = () => '';
+            fileView.getImageUrl = (id) => '?entryPoint=image&id=' + id;
+            fileView.getDownloadUrl = (id) => '?entryPoint=download&id=' + id;
+            fileView.model = createModel({fileId: 'f1', fileName: undefined, fileType: 'text/plain'});
+
             expect(fileView.getBoxPreviewHtml(undefined, 'text/plain', undefined)).toBe('<span></span>');
             expect(fileView.getBoxPreviewHtml(undefined, 'text/plain', 'f1')).toContain('<a href="?entryPoint=download&amp;id=f1"');
+            const fileDisplayHtml = fileView.getValueForDisplay();
+            expect(fileDisplayHtml).not.toContain('undefined');
+            expect(fileView.getEditPreview(undefined, 'image/png', 'f1')).toContain('alt=""');
+            expect(fileView.getDetailPreview(undefined, 'image/png', 'f1')).toContain('title=""');
 
             expectNoUndefinedTextCalls();
             done();
@@ -426,15 +458,14 @@ describe('admin layout, field, import, and utility views undefined text handling
 
                 // Now test when view is already removed before request resolves
                 const removedView = makeListView();
-                removedView.element = null;
                 removedView.isRemoved = () => true;
-                // Override querySelector check before Ajax call
-                removedView.element = container;
                 removedView.afterRender();
                 removedView.element = null;
-                resolveReq({message: 'msg', command: 'cmd'});
+                resolveReq({message: 'stale msg', command: 'stale cmd'});
 
                 setTimeout(() => {
+                    expect(container.querySelector('.cronjob .message').innerHTML).not.toContain('stale msg');
+                    expect(container.querySelector('.cronjob .command').innerText).not.toContain('stale cmd');
                     done();
                 }, 0);
             }, 0);

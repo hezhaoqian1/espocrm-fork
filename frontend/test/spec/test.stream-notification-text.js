@@ -84,7 +84,7 @@ describe('stream and notification views undefined text handling', () => {
         view.createMessage = () => {};
         view.getFieldManager = () => ({
             getViewName: () => 'views/fields/base',
-            getEntityTypeFieldAttributeList: () => ['name'],
+            getEntityTypeFieldAttributeList: (et, field) => [field || 'name'],
         });
         view.getModelFactory = () => ({
             create: () => Promise.resolve({
@@ -373,8 +373,9 @@ describe('stream and notification views undefined text handling', () => {
                 runSetup({parentType: 'Account', data: null}),
                 runSetup({parentType: 'Account', data: origData}),
                 runSetup({parentType: 'Account', data: {fields: ['name'], attributes: {was: 'primitive', became: 123}}}),
+                runSetup({parentType: 'Account', data: {fields: ['length'], attributes: {was: [], became: []}}}),
                 runSetup({parentType: 'Account', data: {fields: 'not-an-array'}}),
-            ]).then(([nullView, noWasView, primitiveWasView, badFieldsView]) => {
+            ]).then(([nullView, noWasView, primitiveWasView, arrayWasView, badFieldsView]) => {
                 expect(nullView.fieldDataList).toEqual([]);
                 expect(noWasView.fieldDataList).toEqual([
                     {field: 'name', noValues: true, label: 'name'},
@@ -387,6 +388,13 @@ describe('stream and notification views undefined text handling', () => {
                 ]);
                 expect(primitiveWasView._setSpy).not.toHaveBeenCalled();
                 expect(primitiveWasView._cloneSetSpy).not.toHaveBeenCalled();
+
+                // Array was/became must not match 'length' in [] or call model.set([])
+                expect(arrayWasView.fieldDataList).toEqual([
+                    {field: 'length', noValues: true, label: 'length'},
+                ]);
+                expect(arrayWasView._setSpy).not.toHaveBeenCalled();
+                expect(arrayWasView._cloneSetSpy).not.toHaveBeenCalled();
 
                 expect(badFieldsView.fieldDataList).toEqual([]);
                 done();

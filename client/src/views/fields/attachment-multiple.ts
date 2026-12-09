@@ -456,8 +456,8 @@ class AttachmentMultipleFieldView<
         // noinspection HtmlRequiredAltAttribute,RequiredAttributes
         return $('<img>')
             .attr('src', this.getImageUrl(id, size))
-            .attr('title', name)
-            .attr('alt', name)
+            .attr('title', name ?? '')
+            .attr('alt', name ?? '')
             .attr('draggable', 'false')
             .css({
                 maxWidth: (this.imageSizes['small'] || {})[0],
@@ -799,13 +799,13 @@ class AttachmentMultipleFieldView<
         return $('<a>')
             .attr('data-action', 'showImagePreview')
             .attr('data-id', id)
-            .attr('title', name)
+            .attr('title', name ?? '')
             .attr('href', this.getImageUrl(id))
             .append(
                 $('<img>')
                     .attr('src', this.getImageUrl(id, this.previewSize))
                     .addClass('image-preview')
-                    .attr('alt', name)
+                    .attr('alt', name ?? '')
                     .css({
                         maxWidth: (this.imageSizes[this.previewSize] ?? [])[0],
                         maxHeight: (this.imageSizes[this.previewSize] ?? [])[1],
