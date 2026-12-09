@@ -166,4 +166,107 @@ class TokenSetterTest extends TestCase
             $this->assertTrue($caught, "Malformed token payload #$idx must throw UnexpectedValueException.");
         }
     }
+
+    public function testSetHandlesFractionalOverflowingAndOutOfRangeExpiresSafely(): void
+    {
+        $setter = new TokenSetter($this->createCryptMock());
+
+        // 1. Fractional expires_in (e.g. 3599.5) produces float timestamp -> must floor cleanly without E_DEPRECATED
+        $capturedDateTime = null;
+        $accountFractional = $this->createMock(OAuthAccount::class);
+        $accountFractional->expects($this->once())->method('setAccessToken')->with('enc:frac-at');
+        $accountFractional->expects($this->once())->method('setExpiresAt')
+            ->with($this->callback(static function (mixed $v) use (&$capturedDateTime): bool {
+                $capturedDateTime = $v;
+
+                return $v instanceof DateTime;
+            }));
+
+        $deprecationTriggered = false;
+        set_error_handler(static function (int $errno) use (&$deprecationTriggered): bool {
+            if ($errno === E_DEPRECATED) {
+                $deprecationTriggered = true;
+
+                return true;
+            }
+
+            return false;
+        });
+
+        try {
+            $setter->set($accountFractional, new AccessToken([
+                'access_token' => 'frac-at',
+                'expires_in' => 3599.5,
+            ]), true);
+        } finally {
+            restore_error_handler();
+        }
+
+        $this->assertFalse($deprecationTriggered, 'Fractional expires_in must not trigger PHP E_DEPRECATED.');
+        $this->assertInstanceOf(DateTime::class, $capturedDateTime);
+
+        // 2. Overflowing float sentinel (1e20) & millisecond timestamp (1765315200000 > MySQL 9999-12-31 max 253402300799)
+        foreach (
+            [
+                new AccessToken(['access_token' => 'inf-at', 'expires_in' => 1e20]),
+                new AccessToken(['access_token' => 'ms-at', 'expires' => 1765315200000]),
+            ] as $idx => $token
+        ) {
+            $account = $this->createMock(OAuthAccount::class);
+            $account->expects($this->once())->method('setAccessToken');
+            $account->expects($this->once())->method('setExpiresAt')->with(null);
+
+            $setter->set($account, $token, true);
+            $this->addToAssertionCount(1);
+            unset($idx);
+        }
+
+        // 3. Non-numeric expires (corrupted implementation) -> UnexpectedValueException without mutating account
+        $badTokens = new class ('valid-at') implements AccessTokenInterface {
+            public function __construct(private string $token) {}
+
+            public function getToken(): string
+            {
+                return $this->token;
+            }
+
+            public function getRefreshToken(): ?string
+            {
+                return null;
+            }
+
+            /** @phpstan-ignore method.childReturnType */
+            public function getExpires()
+            {
+                return 'not-a-timestamp';
+            }
+
+            public function hasExpired(): bool
+            {
+                return false;
+            }
+
+            public function getValues(): array
+            {
+                return [];
+            }
+
+            public function __toString(): string
+            {
+                return $this->token;
+            }
+
+            public function jsonSerialize(): array
+            {
+                return [];
+            }
+        };
+
+        $accountUntouched = $this->createMock(OAuthAccount::class);
+        $accountUntouched->expects($this->never())->method('setAccessToken');
+        $accountUntouched->expects($this->never())->method('setExpiresAt');
+
+        $this->expectException(UnexpectedValueException::class);
+        $setter->set($accountUntouched, $badTokens, true);
+    }
 }

@@ -40,6 +40,11 @@ use UnexpectedValueException;
  */
 class TokenSetter
 {
+    /**
+     * Maximum MySQL/MariaDB DATETIME timestamp (9999-12-31 23:59:59 UTC).
+     */
+    private const int MAX_EXPIRES_TIMESTAMP = 253402300799;
+
     public function __construct(
         private Crypt $crypt,
     ) {}
@@ -66,13 +71,31 @@ class TokenSetter
             throw new UnexpectedValueException("Invalid refresh token.");
         }
 
-        $accessToken = $this->crypt->encrypt($rawAccessToken);
+        /** @var mixed $rawExpires */
+        $rawExpires = $tokens->getExpires();
 
-        $expiresTimestamp = $tokens->getExpires();
+        if ($rawExpires !== null && !is_int($rawExpires) && !is_float($rawExpires)) {
+            throw new UnexpectedValueException("Invalid expires value.");
+        }
 
-        $expires = $expiresTimestamp !== null && $expiresTimestamp > 0 ?
+        $expiresTimestamp = null;
+
+        if (is_int($rawExpires) && $rawExpires > 0 && $rawExpires <= self::MAX_EXPIRES_TIMESTAMP) {
+            $expiresTimestamp = $rawExpires;
+        } else if (
+            is_float($rawExpires) &&
+            is_finite($rawExpires) &&
+            $rawExpires >= 1.0 &&
+            $rawExpires <= (float) self::MAX_EXPIRES_TIMESTAMP
+        ) {
+            $expiresTimestamp = (int) floor($rawExpires);
+        }
+
+        $expires = $expiresTimestamp !== null ?
             DateTime::fromTimestamp($expiresTimestamp) :
             null;
+
+        $accessToken = $this->crypt->encrypt($rawAccessToken);
 
         $account->setAccessToken($accessToken);
 

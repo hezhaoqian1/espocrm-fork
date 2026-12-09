@@ -111,7 +111,7 @@ export default class OAuthAccountConnectionPanelView extends SidePanelView {
 
             Ui.notify();
         } catch (e) {
-            Ui.notify();
+            // Preserve Ajax error toast instead of dismissing it with Ui.notify().
         } finally {
             this.inProcess = false;
 
