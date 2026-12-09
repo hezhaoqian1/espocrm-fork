@@ -85,6 +85,11 @@ class Order implements BeforeSave, AfterRemove
 
     public function afterRemove(Entity $entity, RemoveOptions $options): void
     {
-        $this->moveService->reOrder($entity::class);
+        $targetEntityType = $entity->get(Pipeline::FIELD_ENTITY_TYPE);
+
+        $this->moveService->reOrder(
+            $entity::class,
+            is_string($targetEntityType) && $targetEntityType !== '' ? $targetEntityType : null,
+        );
     }
 }

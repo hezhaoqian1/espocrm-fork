@@ -86,12 +86,16 @@ class MoveService
         $entityType = $this->entityManager
             ->getRDBRepositoryByClass($entity::class)
             ->getEntityType();
+        $rawTargetEntityType = $entity->get(Pipeline::FIELD_ENTITY_TYPE);
+        $scopeKey = is_string($rawTargetEntityType) && $rawTargetEntityType !== ''
+            ? $rawTargetEntityType
+            : null;
 
         /** @var array{changed: bool, newOrder: ?int} $result */
         $result = $this->entityManager
             ->getTransactionManager()
-            ->run(function () use ($entity, $entityId, $entityType, $type, $baseQuery): array {
-                $rows = $this->lockAndFetchRows($entity::class, $entityType);
+            ->run(function () use ($entity, $entityId, $entityType, $scopeKey, $type, $baseQuery): array {
+                $rows = $this->lockAndFetchRows($entity::class, $entityType, $scopeKey);
 
                 $entityIndex = $this->findRowIndex($rows, $entityId);
 
@@ -134,13 +138,14 @@ class MoveService
         $entityType = $this->entityManager
             ->getRDBRepositoryByClass($className)
             ->getEntityType();
+        $startOrder = is_a($className, PipelineStage::class, true) ? 0 : 1;
 
         $this->entityManager
             ->getTransactionManager()
-            ->run(function () use ($className, $entityType, $parentId): void {
+            ->run(function () use ($className, $entityType, $parentId, $startOrder): void {
                 $rows = $this->lockAndFetchRows($className, $entityType, $parentId);
 
-                $this->persistOrders($entityType, $rows);
+                $this->persistOrders($entityType, $rows, $startOrder);
             });
     }
 
@@ -162,6 +167,10 @@ class MoveService
         if (is_a($className, PipelineStage::class, true)) {
             $builder->where([
                 PipelineStage::ATTR_PIPELINE_ID => $parentId,
+            ]);
+        } else if ($parentId !== null) {
+            $builder->where([
+                Pipeline::FIELD_ENTITY_TYPE => $parentId,
             ]);
         }
 
@@ -229,19 +238,33 @@ class MoveService
             return $map;
         }
 
-        $query = $baseQuery;
+        $canLock =
+            $baseQuery->getJoins() === [] &&
+            $baseQuery->getLeftJoins() === [] &&
+            !$baseQuery->isDistinct() &&
+            $baseQuery->getGroup() === [] &&
+            $baseQuery->getHaving() === null &&
+            $baseQuery->getFromQuery() === null &&
+            empty($raw['customJoin']) &&
+            empty($raw['customHaving']);
+
+        $builder = SelectBuilder::create()->clone($baseQuery);
         $from = $baseQuery->getFrom();
 
         if ($from !== null && $baseQuery->getFromAlias() === null) {
-            $query = SelectBuilder::create()
-                ->clone($baseQuery)
-                ->from($from, lcfirst($from))
-                ->build();
+            $builder->from($from, lcfirst($from));
+        }
+
+        if ($canLock && $rows !== []) {
+            $builder
+                ->where([Attribute::ID => array_column($rows, 'id')])
+                ->order(Attribute::ID)
+                ->forUpdate();
         }
 
         $sth = $this->entityManager
             ->getQueryExecutor()
-            ->execute($query);
+            ->execute($builder->build());
 
         $map = [];
 
@@ -314,12 +337,12 @@ class MoveService
     /**
      * @param list<array{id: string, order: ?int}> $rows
      */
-    private function persistOrders(string $entityType, array $rows): bool
+    private function persistOrders(string $entityType, array $rows, int $startOrder = 1): bool
     {
         $changed = false;
 
         foreach ($rows as $i => $row) {
-            $newOrder = $i + 1;
+            $newOrder = $i + $startOrder;
 
             if ($row['order'] === $newOrder) {
                 continue;
