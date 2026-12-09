@@ -617,7 +617,7 @@ function Invoke-QaComposer {
 function Test-TcpPortOpen {
     param(
         [string]$HostName = '127.0.0.1',
-        [Parameter(Mandatory = $true)][int]$Port,
+        [Parameter(Mandatory = $true)][ValidateRange(1, 65535)][int]$Port,
         [int]$TimeoutMs = 500
     )
 
@@ -2339,13 +2339,20 @@ function Test-QaBuildPackageStale {
         if ([string]$meta.headSha -ne $currentFp.HeadSha) {
             return $true
         }
-        if ($meta.PSObject.Properties['treeHash'] -and -not [string]::IsNullOrWhiteSpace($currentFp.TreeHash) -and [string]$meta.treeHash -ne $currentFp.TreeHash) {
+        if (
+            -not [string]::IsNullOrWhiteSpace($currentFp.TreeHash) -and
+            (-not $meta.PSObject.Properties['treeHash'] -or ($meta.treeHash -isnot [string]) -or [string]$meta.treeHash -ne $currentFp.TreeHash)
+        ) {
             return $true
         }
         if ([bool]$meta.dirtyAppInstall -ne $currentFp.DirtyAppInstall) {
             return $true
         }
-        if ($meta.PSObject.Properties['dirtySignature'] -and [string]$meta.dirtySignature -ne $currentFp.DirtySignature) {
+        if (
+            -not $meta.PSObject.Properties['dirtySignature'] -or
+            ($meta.dirtySignature -isnot [string]) -or
+            [string]$meta.dirtySignature -ne $currentFp.DirtySignature
+        ) {
             return $true
         }
     }

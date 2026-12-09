@@ -100,10 +100,16 @@ function Add-TestCasesFromNode {
     param(
         [System.Xml.XmlNode]$SuiteNode,
         [string]$SuiteLabel,
-        [System.Collections.Generic.List[object]]$CaseBucket
+        [System.Collections.Generic.List[object]]$CaseBucket,
+        [System.Xml.XmlNode[]]$ExplicitCaseNodes = $null
     )
 
-    $tcNodes = @($SuiteNode.SelectNodes('.//testcase'))
+    $tcNodes = if ($null -ne $ExplicitCaseNodes) {
+        @($ExplicitCaseNodes)
+    }
+    else {
+        @($SuiteNode.SelectNodes(".//*[local-name()='testcase']"))
+    }
     foreach ($tc in $tcNodes) {
         $tcName = if ($tc.Attributes['name']) { [string]$tc.Attributes['name'].Value } else { '(unnamed)' }
         $tcClass = if ($tc.Attributes['classname']) { [string]$tc.Attributes['classname'].Value } elseif ($tc.Attributes['class']) { [string]$tc.Attributes['class'].Value } else { '' }
@@ -120,10 +126,10 @@ function Add-TestCasesFromNode {
             ) | Out-Null
         }
 
-        $failureNodes = @($tc.SelectNodes('failure'))
-        $errorNodes = @($tc.SelectNodes('error'))
-        $warningNodes = @($tc.SelectNodes('warning'))
-        $skippedNode = $tc.SelectSingleNode('skipped')
+        $failureNodes = @($tc.SelectNodes("*[local-name()='failure']"))
+        $errorNodes = @($tc.SelectNodes("*[local-name()='error']"))
+        $warningNodes = @($tc.SelectNodes("*[local-name()='warning']"))
+        $skippedNode = $tc.SelectSingleNode("*[local-name()='skipped']")
 
         $hasFailure = ($failureNodes.Count -gt 0)
         $hasError = ($errorNodes.Count -gt 0 -or $warningNodes.Count -gt 0)
@@ -249,25 +255,25 @@ foreach ($junitFile in @($JunitFiles)) {
         if ($doc.DocumentElement.LocalName -eq 'testsuites') {
             $suiteNodesToValidate.Add($doc.DocumentElement)
         }
-        foreach ($tsCheck in @($doc.SelectNodes('//testsuite'))) {
+        foreach ($tsCheck in @($doc.SelectNodes("//*[local-name()='testsuite']"))) {
             if ($null -ne $tsCheck) {
                 $suiteNodesToValidate.Add($tsCheck)
             }
         }
         foreach ($tsCheck in $suiteNodesToValidate) {
             $tsLabel = if ($tsCheck.Attributes -and $tsCheck.Attributes['name']) { [string]$tsCheck.Attributes['name'].Value } else { $tsCheck.LocalName }
-            $directFaults = @($tsCheck.SelectNodes('./error | ./failure | ./warning'))
+            $directFaults = @($tsCheck.SelectNodes("./*[local-name()='error' or local-name()='failure' or local-name()='warning']"))
             if ($directFaults.Count -gt 0) {
                 $parseErrors.Add("JUnit XML '$junitFile' suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning> element(s).")
             }
-            $actCases = @($tsCheck.SelectNodes('.//testcase')).Count
-            $actFailElems = @($tsCheck.SelectNodes('.//testcase/failure')).Count
-            $actFailCases = @($tsCheck.SelectNodes('.//testcase[failure]')).Count
-            $actErrElems = @($tsCheck.SelectNodes('.//testcase/error')).Count
-            $actErrCases = @($tsCheck.SelectNodes('.//testcase[error]')).Count
-            $actWarnElems = @($tsCheck.SelectNodes('.//testcase/warning')).Count
-            $actWarnCases = @($tsCheck.SelectNodes('.//testcase[warning]')).Count
-            $actSkipCases = @($tsCheck.SelectNodes('.//testcase[skipped]')).Count
+            $actCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase']")).Count
+            $actFailElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
+            $actFailCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='failure']]")).Count
+            $actErrElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='error']")).Count
+            $actErrCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='error']]")).Count
+            $actWarnElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='warning']")).Count
+            $actWarnCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='warning']]")).Count
+            $actSkipCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='skipped']]")).Count
             foreach ($attrName in @('tests', 'failures', 'errors', 'warnings', 'skipped')) {
                 if ($tsCheck.Attributes -and $tsCheck.Attributes[$attrName]) {
                     $rawAttrVal = ([string]$tsCheck.Attributes[$attrName].Value).Trim()
@@ -293,14 +299,16 @@ foreach ($junitFile in @($JunitFiles)) {
         $fileLabel = [System.IO.Path]::GetFileNameWithoutExtension($junitFile)
 
         $topSuites = @()
+        $directRootCases = @()
         if ($doc.DocumentElement.LocalName -eq 'testsuites') {
-            $topSuites = @($doc.DocumentElement.SelectNodes('./testsuite'))
+            $topSuites = @($doc.DocumentElement.SelectNodes("./*[local-name()='testsuite']"))
+            $directRootCases = @($doc.DocumentElement.SelectNodes("./*[local-name()='testcase']"))
         }
         elseif ($doc.DocumentElement.LocalName -eq 'testsuite') {
             $topSuites = @($doc.DocumentElement)
         }
 
-        if ($topSuites.Count -eq 0) {
+        if ($topSuites.Count -eq 0 -and $directRootCases.Count -eq 0) {
             $suites.Add([PSCustomObject]@{
                 Name    = $fileLabel
                 Passed  = 0
@@ -322,7 +330,7 @@ foreach ($junitFile in @($JunitFiles)) {
                 $fileLabel
             }
             if ($rawName -match '(?i)\.xml$') {
-                $namedChildSuites = @($tsNode.SelectNodes('./testsuite[not(@file)]'))
+                $namedChildSuites = @($tsNode.SelectNodes("./*[local-name()='testsuite' and not(@file)]"))
                 if ($namedChildSuites.Count -eq 1 -and $namedChildSuites[0].Attributes['name'] -and -not [string]::IsNullOrWhiteSpace($namedChildSuites[0].Attributes['name'].Value)) {
                     $rawName = [string]$namedChildSuites[0].Attributes['name'].Value
                 }
@@ -330,7 +338,7 @@ foreach ($junitFile in @($JunitFiles)) {
                     $rawName = $fileLabel
                 }
             }
-            $suiteName = if ($topSuites.Count -eq 1 -and $fileLabel -notmatch [regex]::Escape($rawName)) {
+            $suiteName = if ($topSuites.Count -eq 1 -and $directRootCases.Count -eq 0 -and $fileLabel -notmatch [regex]::Escape($rawName)) {
                 "$fileLabel ($rawName)"
             }
             else {
@@ -374,6 +382,32 @@ foreach ($junitFile in @($JunitFiles)) {
                 Total   = $total
                 Time    = [double]$suiteTime
                 Status  = $suiteStatus
+            })
+        }
+
+        if ($directRootCases.Count -gt 0) {
+            $directSuiteName = if ($topSuites.Count -gt 0) { "$fileLabel (direct testcases)" } else { $fileLabel }
+            $directBucket = [System.Collections.Generic.List[object]]::new()
+            Add-TestCasesFromNode -SuiteNode $doc.DocumentElement -SuiteLabel $directSuiteName -CaseBucket $directBucket -ExplicitCaseNodes $directRootCases
+            foreach ($item in $directBucket) {
+                $allCases.Add($item)
+            }
+            $dPassed = @($directBucket | Where-Object { $_.Status -eq 'PASS' }).Count
+            $dFailed = @($directBucket | Where-Object { $_.HasFailure }).Count
+            $dErrors = @($directBucket | Where-Object { $_.HasError }).Count
+            $dSkipped = @($directBucket | Where-Object { $_.Status -eq 'SKIPPED' }).Count
+            $dTotal = $directBucket.Count
+            $dTime = if ($dTotal -gt 0) { [double](($directBucket | Measure-Object -Property Time -Sum).Sum) } else { 0.0 }
+            $dStatus = if ($dFailed -gt 0 -or $dErrors -gt 0 -or $dSkipped -gt 0 -or ($dTotal -gt 0 -and $dPassed -eq 0)) { 'FAIL' } elseif ($dTotal -eq 0) { 'EMPTY' } else { 'PASS' }
+            $suites.Add([PSCustomObject]@{
+                Name    = $directSuiteName
+                Passed  = $dPassed
+                Failed  = $dFailed
+                Errors  = $dErrors
+                Skipped = $dSkipped
+                Total   = $dTotal
+                Time    = $dTime
+                Status  = $dStatus
             })
         }
     }

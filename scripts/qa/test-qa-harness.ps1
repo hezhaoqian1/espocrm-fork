@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -16808,7 +16808,7 @@ $extractCe = static function (string $fn) use ($toks): string {
     }
     return '';
 };
-eval("namespace QaT72To;\n" . $extractCe('qaIntDivSafe') . "\n" . $extractCe('qaParseIniUnsignedInt') . "\n" . $extractCe('qaParseIniSignedInt') . "\n" . $extractCe('qaBuildInheritedInputTimeoutResult') . "\n" . $extractCe('evaluatePhpWebTimeoutIni') . "\n");
+eval("namespace QaT72To;\n" . $extractCe('qaOrdSafe') . "\n" . $extractCe('qaIntDivSafe') . "\n" . $extractCe('qaParseIniUnsignedInt') . "\n" . $extractCe('qaParseIniSignedInt') . "\n" . $extractCe('qaBuildInheritedInputTimeoutResult') . "\n" . $extractCe('evaluatePhpWebTimeoutIni') . "\n");
 $tHexLow = \QaT72To\evaluatePhpWebTimeoutIni('0x10', 'PHP max_execution_time', 180, 'php.ini', true, null);
 $tHexNeg = \QaT72To\evaluatePhpWebTimeoutIni('-0x5', 'PHP max_execution_time', 180, 'php.ini', true, null);
 $tHexPass = \QaT72To\evaluatePhpWebTimeoutIni('0xb4', 'PHP max_execution_time', 180, 'php.ini', true, null);
@@ -17872,6 +17872,343 @@ try {
 }
 catch {
     Add-HarnessTestResult -Id 'T75-AUDIT-3701' -Name 'AUDIT-3701 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T76: AUDIT-3801 Q38-01..Q38-06 (XML-namespaced JUnit & direct <testsuites>/<testcase> across all 4 parsers, +18 PHP 8.4 disable_classes incl. FilterIterator/AppendIterator/Generator/Dom\*, ord/sprintf crash guards + 16 runtime funcs + openssl.capath + max_input_nesting_level, fail-closed Test-QaBuildPackageStale treeHash/dirtySignature, ValidateRange(1,65535) ports across 5 scripts, verify-repro determinism parseError/exitCode & verify-change stale buildTestDir wipe, docs76 parity)
+try {
+    $t76Dir = Join-Path $tmpRoot ('harness-t76-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-Item -ItemType Directory -Path $t76Dir -Force | Out-Null
+    try {
+        $cePath76 = Join-Path $PSScriptRoot 'check-env.php'
+        $cePsPath76 = Join-Path $PSScriptRoot 'check-env.ps1'
+        $grPath76 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $rrPath76 = Join-Path $PSScriptRoot 'run-regression.ps1'
+        $vrPath76 = Join-Path $PSScriptRoot 'verify-repro.ps1'
+        $vcPath76 = Join-Path $PSScriptRoot 'verify-change.ps1'
+        $rlrPath76 = Join-Path $PSScriptRoot 'run-live-repros.ps1'
+
+        $runPhp76 = {
+            param([string[]]$IniArgs, [string]$ScriptPath, [string[]]$ScriptArgs)
+            $argsList = [System.Collections.Generic.List[string]]::new()
+            $argsList.Add('-d'); $argsList.Add('opcache.enable_cli=0')
+            foreach ($ia in $IniArgs) { $argsList.Add('-d'); $argsList.Add($ia) }
+            $argsList.Add($ScriptPath)
+            foreach ($sa in $ScriptArgs) { $argsList.Add($sa) }
+            $prevN = $PSNativeCommandUseErrorActionPreference
+            $ec = -1; $allRecs = @()
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $allRecs = @(& $toolchain.PhpBin @argsList 2>&1)
+                $ec = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN }
+            $stdoutLines = [System.Collections.Generic.List[string]]::new()
+            $stderrLines = [System.Collections.Generic.List[string]]::new()
+            foreach ($rec in $allRecs) {
+                if ($rec -is [System.Management.Automation.ErrorRecord]) { $stderrLines.Add($rec.ToString()) }
+                else { $stdoutLines.Add([string]$rec) }
+            }
+            $stdoutRaw = (($stdoutLines -join "`n").Trim())
+            $stderrRaw = (($stderrLines -join "`n").Trim())
+            $cleanJson = $stdoutRaw.StartsWith('{') -and $stdoutRaw.EndsWith('}')
+            $obj = $null
+            if ($cleanJson) {
+                try { $obj = $stdoutRaw | ConvertFrom-Json } catch { $obj = $null; $cleanJson = $false }
+            }
+            return [PSCustomObject]@{ ExitCode = $ec; Stdout = $stdoutRaw; Stderr = $stderrRaw; JsonClean = $cleanJson; Obj = $obj }
+        }
+
+        # Q38-01: Namespace-safe JUnit XML parsing across all 4 parsers + generate-report direct <testsuites>/<testcase>
+        $q3801Fail = [System.Collections.Generic.List[string]]::new()
+        $nsSuiteXml76 = Join-Path $t76Dir 'junit-ns-suite.xml'
+        $nsFailXml76 = Join-Path $t76Dir 'junit-ns-fail.xml'
+        $directTcXml76 = Join-Path $t76Dir 'junit-direct-tc.xml'
+        [System.IO.File]::WriteAllText($nsSuiteXml76, '<testsuites><testsuite name="S1" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="C1" name="testOk" time="0.1"/></testsuite><testsuite xmlns="https://phpunit.de/schema/junit" name="S2" tests="1" failures="1" errors="0" skipped="0" time="0.1"><testcase classname="C2" name="testNsFail" time="0.1"><failure type="AssertionFailedError">NS_BOOM</failure></testcase></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($nsFailXml76, '<testsuites><testsuite name="S1" tests="1"><testcase classname="C1" name="testNsChild" time="0.1"><failure xmlns="urn:junit" type="AssertionFailedError">NS_CHILD_BOOM</failure></testcase></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText($directTcXml76, '<testsuites tests="2" failures="1" errors="0" skipped="0"><testsuite name="S1" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="C1" name="testOk" time="0.1"/></testsuite><testcase classname="C2" name="testDirectFail" time="0.1"><failure type="AssertionFailedError">DIRECT_BOOM</failure></testcase></testsuites>', [System.Text.UTF8Encoding]::new($false))
+
+        foreach ($jCase76 in @(
+            @{ Tag = 'nsSuite'; Path = $nsSuiteXml76 },
+            @{ Tag = 'nsFail'; Path = $nsFailXml76 },
+            @{ Tag = 'directTc'; Path = $directTcXml76 }
+        )) {
+            $md76 = Join-Path $t76Dir ("rep-$($jCase76.Tag).md")
+            $prevN76g = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & $grPath76 -JunitFiles @($jCase76.Path) -OutputPath $md76 *> $null
+            } finally { $PSNativeCommandUseErrorActionPreference = $prevN76g }
+            $mdTxt76 = if (Test-Path -LiteralPath $md76) { Get-Content -LiteralPath $md76 -Raw -Encoding UTF8 } else { '' }
+            if ($mdTxt76 -notmatch '\|\s*Overall Status\s*\|\s*\*\*FAIL\*\*\s*\|') {
+                $q3801Fail.Add("gr:$($jCase76.Tag)-not-fail")
+            }
+        }
+        $rrFn76 = Get-AstFunctionDefinition -ScriptPath $rrPath76 -FunctionName 'Get-JunitSummary'
+        $vrFn76 = Get-AstFunctionDefinition -ScriptPath $vrPath76 -FunctionName 'Parse-QaJunitFile'
+        $vcFn76 = Get-AstFunctionDefinition -ScriptPath $vcPath76 -FunctionName 'Parse-VcJunitXml'
+        foreach ($pSpec76 in @(
+            @{ Tag = 'rr'; Fn = $rrFn76; Call = { param($p) Get-JunitSummary -JunitFile $p } },
+            @{ Tag = 'vr'; Fn = $vrFn76; Call = { param($p) Parse-QaJunitFile -JunitFile $p } },
+            @{ Tag = 'vc'; Fn = $vcFn76; Call = { param($p) Parse-VcJunitXml -Path $p } }
+        )) {
+            if ($null -eq $pSpec76.Fn) { $q3801Fail.Add("$($pSpec76.Tag):missing-fn"); continue }
+            $ev76 = & {
+                Invoke-Expression $pSpec76.Fn.Extent.Text
+                $pNsS = & $pSpec76.Call $nsSuiteXml76
+                $pNsF = & $pSpec76.Call $nsFailXml76
+                $pDir = & $pSpec76.Call $directTcXml76
+                return [PSCustomObject]@{
+                    NsSuiteBad  = (-not $pNsS.ParseError -and $pNsS.Failed -eq 0 -and $pNsS.Errors -eq 0)
+                    NsFailBad   = (-not $pNsF.ParseError -and $pNsF.Failed -eq 0 -and $pNsF.Errors -eq 0)
+                    DirectTcBad = (-not $pDir.ParseError -and $pDir.Failed -eq 0 -and $pDir.Errors -eq 0)
+                }
+            }
+            if ($ev76.NsSuiteBad) { $q3801Fail.Add("$($pSpec76.Tag):nsSuite-passed") }
+            if ($ev76.NsFailBad) { $q3801Fail.Add("$($pSpec76.Tag):nsFail-passed") }
+            if ($ev76.DirectTcBad) { $q3801Fail.Add("$($pSpec76.Tag):directTc-passed") }
+        }
+        $q3801Ok = ($q3801Fail.Count -eq 0)
+
+        # Q38-02: +18 critical disable_classes (FilterIterator/AppendIterator/Generator/Dom\* HTML5 child classes/ReflectionEnum/DatePeriod/SplTempFileObject)
+        $q3802Fail = [System.Collections.Generic.List[string]]::new()
+        $dcClasses76 = @(
+            'Generator', 'FilterIterator', 'IteratorIterator', 'AppendIterator', 'RegexIterator',
+            'SplTempFileObject', 'DatePeriod', 'ReflectionEnum', 'ReflectionEnumUnitCase', 'ReflectionEnumBackedCase',
+            'Dom\HTMLElement', 'Dom\NodeList', 'Dom\Attr', 'Dom\NamedNodeMap', 'Dom\HTMLCollection',
+            'Dom\Text', 'Dom\Comment', 'Dom\DocumentFragment'
+        )
+        foreach ($cls76 in $dcClasses76) {
+            $r = & $runPhp76 @("disable_classes=$cls76") $cePath76 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and [string]$_.value -like "*$cls76*" }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q3802Fail.Add("dc:$cls76(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length),hit=$hit)")
+            }
+        }
+        $q3802Ok = ($q3802Fail.Count -eq 0)
+
+        # Q38-03: ord/sprintf crash guards + 16 runtime disable_functions + openssl.capath + max_input_nesting_level
+        $q3803Fail = [System.Collections.Generic.List[string]]::new()
+        $dfFuncs76 = @(
+            'ord', 'sprintf', 'base64_encode', 'base64_decode', 'parse_str', 'http_build_query',
+            'header', 'readfile', 'pathinfo', 'basename', 'fputcsv', 'fgetcsv',
+            'serialize', 'unserialize', 'tmpfile', 'stream_get_meta_data'
+        )
+        foreach ($fn76 in $dfFuncs76) {
+            $r = & $runPhp76 @("disable_functions=$fn76") $cePath76 @('--json')
+            $hit = if ($null -ne $r.Obj) {
+                @($r.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Extension Capabilities*' -and $_.value -match ('\b' + [regex]::Escape($fn76) + '\b') }).Count -ge 1
+            } else { $false }
+            if ($r.ExitCode -ne 1 -or -not $r.JsonClean -or $r.Stderr -ne '' -or $null -eq $r.Obj -or [bool]$r.Obj.ok -or -not $hit) {
+                $q3803Fail.Add("df:$fn76(ec=$($r.ExitCode),clean=$($r.JsonClean),err=$($r.Stderr.Length),hit=$hit)")
+            }
+        }
+        # openssl.capath nonexistent dir -> FAIL; max_input_nesting_level=2 -> FAIL
+        $rCaPath76 = & $runPhp76 @('openssl.capath=Z:/nonexistent_ca_dir_qa_t76') $cePath76 @('--json')
+        $caHit76 = if ($null -ne $rCaPath76.Obj) { @($rCaPath76.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP TLS CA*' -and [string]$_.value -match 'openssl\.capath' }).Count -ge 1 } else { $false }
+        if ($rCaPath76.ExitCode -ne 1 -or -not $rCaPath76.JsonClean -or [bool]$rCaPath76.Obj.ok -or -not $caHit76) {
+            $q3803Fail.Add("ini:openssl.capath(ec=$($rCaPath76.ExitCode),hit=$caHit76)")
+        }
+        $rNest76 = & $runPhp76 @('max_input_nesting_level=2') $cePath76 @('--json')
+        $nestHit76 = if ($null -ne $rNest76.Obj) { @($rNest76.Obj.checks | Where-Object { $_.status -eq 'FAIL' -and $_.name -like 'PHP Runtime Safety INI*' -and [string]$_.value -match 'max_input_nesting_level' }).Count -ge 1 } else { $false }
+        if ($rNest76.ExitCode -ne 1 -or -not $rNest76.JsonClean -or [bool]$rNest76.Obj.ok -or -not $nestHit76) {
+            $q3803Fail.Add("ini:max_input_nesting_level(ec=$($rNest76.ExitCode),hit=$nestHit76)")
+        }
+        # Default PASS parity for all 18 classes & 16 functions
+        $rPass76 = & $runPhp76 @() $cePath76 @('--json')
+        $cap76 = if ($null -ne $rPass76.Obj) { @($rPass76.Obj.checks | Where-Object { $_.name -like 'PHP Extension Capabilities*' }) | Select-Object -First 1 } else { $null }
+        if ($rPass76.ExitCode -ne 0 -or -not $rPass76.JsonClean -or $null -eq $cap76 -or $cap76.status -ne 'PASS') {
+            $q3802Fail.Add("default-pass(ec=$($rPass76.ExitCode))")
+            $q3803Fail.Add("default-pass(ec=$($rPass76.ExitCode))")
+        }
+        else {
+            foreach ($cls76 in $dcClasses76) {
+                if ([string]$cap76.value -notlike "*$cls76*") { $q3802Fail.Add("val:$cls76") }
+                if ([string]$cap76.required -notlike "*$cls76*") { $q3802Fail.Add("req:$cls76") }
+            }
+            foreach ($fn76 in $dfFuncs76) {
+                if ([string]$cap76.value -notmatch ('\b' + [regex]::Escape($fn76) + '\b')) { $q3803Fail.Add("val:$fn76") }
+                if ([string]$cap76.required -notmatch ('\b' + [regex]::Escape($fn76) + '\b')) { $q3803Fail.Add("req:$fn76") }
+            }
+        }
+        $q3802Ok = ($q3802Fail.Count -eq 0)
+        $q3803Ok = ($q3803Fail.Count -eq 0)
+
+        # Q38-04: Test-QaBuildPackageStale fails closed when treeHash or dirtySignature is omitted or non-string
+        $q3804Fail = [System.Collections.Generic.List[string]]::new()
+        $fp76 = Get-QaRepoBuildFingerprint -RepoRoot $repoRoot
+        $pkg76 = Join-Path $t76Dir 'fake-pkg'
+        foreach ($rf76 in @('bootstrap.php', 'vendor\autoload.php', 'install\core\Installer.php', 'application\Espo\Resources\defaults\config.php', 'public\api\v1\index.php')) {
+            $dst76 = Join-Path $pkg76 $rf76
+            New-Item -ItemType Directory -Path (Split-Path -Parent $dst76) -Force | Out-Null
+            Set-Content -LiteralPath $dst76 -Value '<?php' -Encoding UTF8
+        }
+        $futureUtc76 = [DateTime]::UtcNow.AddMinutes(5).ToString('o')
+        $baseMeta76 = [ordered]@{
+            headSha             = $fp76.HeadSha
+            treeHash            = $fp76.TreeHash
+            dirtyAppInstall     = $fp76.DirtyAppInstall
+            dirtySignature      = $fp76.DirtySignature
+            composerLockHash    = $fp76.ComposerLockHash
+            vendorInstalledHash = $fp76.VendorInstalledHash
+            isOverlay           = $false
+            builtAtUtc          = $futureUtc76
+        }
+        [System.IO.File]::WriteAllText((Join-Path $pkg76 '.qa-build-meta.json'), ($baseMeta76 | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+        if (Test-QaBuildPackageStale -RepoRootPath $repoRoot -PackageDirPath $pkg76) {
+            $q3804Fail.Add('complete-meta-marked-stale')
+        }
+        $noTree76 = [ordered]@{}
+        foreach ($k76 in $baseMeta76.Keys) { if ($k76 -ne 'treeHash') { $noTree76[$k76] = $baseMeta76[$k76] } }
+        [System.IO.File]::WriteAllText((Join-Path $pkg76 '.qa-build-meta.json'), ($noTree76 | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+        if (-not (Test-QaBuildPackageStale -RepoRootPath $repoRoot -PackageDirPath $pkg76)) {
+            $q3804Fail.Add('omitted-treeHash-passed')
+        }
+        $noDirty76 = [ordered]@{}
+        foreach ($k76 in $baseMeta76.Keys) { if ($k76 -ne 'dirtySignature') { $noDirty76[$k76] = $baseMeta76[$k76] } }
+        [System.IO.File]::WriteAllText((Join-Path $pkg76 '.qa-build-meta.json'), ($noDirty76 | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+        if (-not (Test-QaBuildPackageStale -RepoRootPath $repoRoot -PackageDirPath $pkg76)) {
+            $q3804Fail.Add('omitted-dirtySignature-passed')
+        }
+        $q3804Ok = ($q3804Fail.Count -eq 0)
+
+        # Q38-05: ValidateRange(1, 65535) on Test-TcpPortOpen and DbPort/HttpPort across check-env/run-regression/verify-repro/run-live-repros
+        $q3805Fail = [System.Collections.Generic.List[string]]::new()
+        foreach ($badP76 in @(-1, 0, 65536, 99999)) {
+            $threwTcp = $false
+            try { $null = Test-TcpPortOpen -HostName '127.0.0.1' -Port $badP76 -TimeoutMs 100 }
+            catch { $threwTcp = $true }
+            if (-not $threwTcp) { $q3805Fail.Add("tcp-port-$badP76-not-rejected") }
+        }
+        $prevN76p = $PSNativeCommandUseErrorActionPreference
+        $ceBadPortThrew = $false
+        try {
+            $PSNativeCommandUseErrorActionPreference = $false
+            $null = & $cePsPath76 -DbPort 99999 -HttpPort -1 -Json 2>&1
+        }
+        catch { $ceBadPortThrew = $true }
+        finally { $PSNativeCommandUseErrorActionPreference = $prevN76p }
+        if (-not $ceBadPortThrew) { $q3805Fail.Add('check-env-ps1-bad-ports-not-rejected') }
+        foreach ($portCheckSpec in @(
+            @{ Path = $cePsPath76; Params = @('DbPort', 'HttpPort') },
+            @{ Path = $rrPath76; Params = @('DbPort', 'HttpPort') },
+            @{ Path = $vrPath76; Params = @('DbPort') },
+            @{ Path = $rlrPath76; Params = @('DbPort') }
+        )) {
+            $pAst76 = Parse-PowerShellAst -ScriptPath $portCheckSpec.Path
+            $paramList76 = if ($null -ne $pAst76.ParamBlock) { @($pAst76.ParamBlock.Parameters) } else { @() }
+            foreach ($pName76 in $portCheckSpec.Params) {
+                $pNode76 = $paramList76 | Where-Object { $_.Name.VariablePath.UserPath -eq $pName76 } | Select-Object -First 1
+                $hasRange76 = ($null -ne $pNode76) -and (@($pNode76.Attributes | Where-Object { $_.TypeName.Name -eq 'ValidateRange' -and $_.Extent.Text -match '1\s*,\s*65535' }).Count -ge 1)
+                if (-not $hasRange76) { $q3805Fail.Add("$(Split-Path -Leaf $portCheckSpec.Path):$pName76-no-ValidateRange") }
+            }
+        }
+        $q3805Ok = ($q3805Fail.Count -eq 0)
+
+        # Q38-06: verify-repro determinism rejects all-ParseError & divergent exitCodes; verify-change Invoke-VcPhpUnitSingle wipes stale InstallPathForRun logs
+        $q3806Fail = [System.Collections.Generic.List[string]]::new()
+        $vrDetFn76 = Get-AstFunctionDefinition -ScriptPath $vrPath76 -FunctionName 'Test-QaFixedRunsDeterministic'
+        if ($null -eq $vrDetFn76) {
+            $q3806Fail.Add('vr:missing-Test-QaFixedRunsDeterministic')
+        }
+        else {
+            $detEval76 = & {
+                Invoke-Expression $vrDetFn76.Extent.Text
+                $allParseErr = @(
+                    [PSCustomObject]@{ run = 1; exitCode = 2; total = 0; passed = 0; failed = 0; errors = 0; skipped = 0; signature = 'parse-error'; parseError = $true },
+                    [PSCustomObject]@{ run = 2; exitCode = 255; total = 0; passed = 0; failed = 0; errors = 0; skipped = 0; signature = 'parse-error'; parseError = $true }
+                )
+                $divExit = @(
+                    [PSCustomObject]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; signature = 'C::t=P'; parseError = $false },
+                    [PSCustomObject]@{ run = 2; exitCode = 255; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; signature = 'C::t=P'; parseError = $false }
+                )
+                $goodRuns = @(
+                    [PSCustomObject]@{ run = 1; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; signature = 'C::t=P'; parseError = $false },
+                    [PSCustomObject]@{ run = 2; exitCode = 0; total = 1; passed = 1; failed = 0; errors = 0; skipped = 0; signature = 'C::t=P'; parseError = $false }
+                )
+                return [PSCustomObject]@{
+                    ParseErrDet = Test-QaFixedRunsDeterministic -FixedRuns $allParseErr
+                    DivExitDet  = Test-QaFixedRunsDeterministic -FixedRuns $divExit
+                    GoodDet     = Test-QaFixedRunsDeterministic -FixedRuns $goodRuns
+                }
+            }
+            if ($detEval76.ParseErrDet) { $q3806Fail.Add('vr:all-parseError-deterministic') }
+            if ($detEval76.DivExitDet) { $q3806Fail.Add('vr:divergent-exitCode-deterministic') }
+            if (-not $detEval76.GoodDet) { $q3806Fail.Add('vr:good-runs-rejected') }
+        }
+        $vcSingleFn76 = Get-AstFunctionDefinition -ScriptPath $vcPath76 -FunctionName 'Invoke-VcPhpUnitSingle'
+        $vcParseFn76 = Get-AstFunctionDefinition -ScriptPath $vcPath76 -FunctionName 'Parse-VcJunitXml'
+        if ($null -eq $vcSingleFn76 -or $null -eq $vcParseFn76) {
+            $q3806Fail.Add('vc:missing-Invoke-VcPhpUnitSingle')
+        }
+        else {
+            $staleInstall76 = Join-Path $t76Dir 'stale-install'
+            $staleLogs76 = Join-Path $staleInstall76 'data\logs'
+            New-Item -ItemType Directory -Path $staleLogs76 -Force | Out-Null
+            $staleLogFile76 = Join-Path $staleLogs76 'stale-prev-phase.log'
+            Set-Content -LiteralPath $staleLogFile76 -Value 'OLD_PHASE_ERROR' -Encoding UTF8
+            $fakePhpUnit76 = Join-Path $t76Dir 'nonexistent-phpunit.php'
+            $fakeJunit76 = Join-Path $t76Dir 'fake-junit.xml'
+            $null = & {
+                $DbHost = '127.0.0.1'; $DbPort = 3307; $DbUser = 'root'; $DbPassword = ''
+                Invoke-Expression $vcParseFn76.Extent.Text
+                Invoke-Expression $vcSingleFn76.Extent.Text
+                Invoke-VcPhpUnitSingle -Label 't76-stale' -PhpExe $toolchain.PhpBin -PhpUnitBin $fakePhpUnit76 -TargetArgs @('--version') -JunitPath $fakeJunit76 -InstallPathForRun $staleInstall76
+            }
+            if (Test-Path -LiteralPath $staleLogFile76) {
+                $q3806Fail.Add('vc:stale-install-log-survived')
+            }
+            # Negative safety control: unrelated directory outside JunitPath parent (and ancestor '..') MUST NOT be deleted
+            $unrelatedDir76 = Join-Path $tmpRoot ('harness-t76-unrel-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            $unrelatedKeepFile76 = Join-Path $unrelatedDir76 'keep.txt'
+            New-Item -ItemType Directory -Path $unrelatedDir76 -Force | Out-Null
+            Set-Content -LiteralPath $unrelatedKeepFile76 -Value 'SAFE' -Encoding UTF8
+            try {
+                $null = & {
+                    $DbHost = '127.0.0.1'; $DbPort = 3307; $DbUser = 'root'; $DbPassword = ''
+                    Invoke-Expression $vcParseFn76.Extent.Text
+                    Invoke-Expression $vcSingleFn76.Extent.Text
+                    Invoke-VcPhpUnitSingle -Label 't76-unrel' -PhpExe $toolchain.PhpBin -PhpUnitBin $fakePhpUnit76 -TargetArgs @('--version') -JunitPath $fakeJunit76 -InstallPathForRun $unrelatedDir76
+                    Invoke-VcPhpUnitSingle -Label 't76-parent' -PhpExe $toolchain.PhpBin -PhpUnitBin $fakePhpUnit76 -TargetArgs @('--version') -JunitPath $fakeJunit76 -InstallPathForRun '..'
+                }
+                if (-not (Test-Path -LiteralPath $unrelatedKeepFile76 -PathType Leaf)) {
+                    $q3806Fail.Add('vc:unrelated-dir-deleted')
+                }
+            }
+            finally {
+                if (Test-Path -LiteralPath $unrelatedDir76) { Remove-QaDirectorySafe -Path $unrelatedDir76 }
+            }
+        }
+        $q3806Ok = ($q3806Fail.Count -eq 0)
+
+        # Docs parity: 88 core classes, 87 runtime funcs, 76 harness checks (T1..T76), openssl.capath & max_input_nesting_level
+        $qaDoc76 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $winDoc76 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\WINDOWS.md') -Raw -Encoding UTF8
+        $docs76Ok = ($qaDoc76 -match '(?:7[6-9]|[8-9][0-9])\s*项\s*`?T1\.\.T(?:7[6-9]|[8-9][0-9])`?') -and ($qaDoc76 -notmatch '75\s*项\s*`?T1\.\.T75`?') `
+            -and ($qaDoc76 -match '(?:8[8-9]|9[0-9])\s*项') -and ($qaDoc76 -notmatch '70\s*项') `
+            -and ($qaDoc76 -match '(?:8[7-9]|9[0-9])\s*项') -and ($qaDoc76 -notmatch '71\s*项') `
+            -and ($qaDoc76 -match '\bFilterIterator\b') -and ($qaDoc76 -match '\bGenerator\b') -and ($qaDoc76 -match 'Dom\\HTMLElement') `
+            -and ($qaDoc76 -match '\bbase64_decode\b') -and ($qaDoc76 -match 'openssl\.capath') -and ($qaDoc76 -match 'max_input_nesting_level') `
+            -and ($winDoc76 -match '(?:8[8-9]|9[0-9])\s*项核心类') -and ($winDoc76 -notmatch '70\s*项核心类') `
+            -and ($winDoc76 -match '(?:8[7-9]|9[0-9])\s*项') -and ($winDoc76 -notmatch '71\s*项') `
+            -and ($winDoc76 -match '\bFilterIterator\b') -and ($winDoc76 -match '\bGenerator\b') -and ($winDoc76 -match 'Dom\\HTMLElement') `
+            -and ($winDoc76 -match '\bbase64_decode\b') -and ($winDoc76 -match 'openssl\.capath') -and ($winDoc76 -match 'max_input_nesting_level') `
+            -and ($winDoc76 -match '54f4f9d597') -and ($winDoc76 -match 'cd78d8d997') -and ($winDoc76 -match 'handleAudited')
+
+        $ok76 = $q3801Ok -and $q3802Ok -and $q3803Ok -and $q3804Ok -and $q3805Ok -and $q3806Ok -and $docs76Ok
+        Add-HarnessTestResult `
+            -Id 'T76-AUDIT-3801' `
+            -Name 'AUDIT-3801 Q38-01..Q38-06 (NS-safe all-4 JUnit + direct testcase, +18 PHP 8.4 disable_classes, ord/sprintf guards + 16 funcs + openssl.capath + max_input_nesting_level, fail-closed Stale treeHash/dirtySignature, ValidateRange(1,65535) ports, verify-repro determinism & verify-change stale buildTestDir wipe, docs76)' `
+            -Passed $ok76 `
+            -Detail "q3801=$q3801Ok([$($q3801Fail -join ';')]), q3802=$q3802Ok([$($q3802Fail -join ';')]), q3803=$q3803Ok([$($q3803Fail -join ';')]), q3804=$q3804Ok([$($q3804Fail -join ';')]), q3805=$q3805Ok([$($q3805Fail -join ';')]), q3806=$q3806Ok([$($q3806Fail -join ';')]), docs76=$docs76Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t76Dir) { Remove-QaDirectorySafe -Path $t76Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T76-AUDIT-3801' -Name 'AUDIT-3801 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -3,12 +3,12 @@
 param(
     [switch]$Json,
     [string]$DbHost = '127.0.0.1',
-    [int]$DbPort = 3307,
+    [ValidateRange(1, 65535)][int]$DbPort = 3307,
     [string]$DbUser = 'root',
     [string]$DbPassword = '',
     [switch]$CheckLiveDb,
     [string[]]$RequiredDbNames = @(),
-    [int]$HttpPort = 8081,
+    [ValidateRange(1, 65535)][int]$HttpPort = 8081,
     [string]$PhpBin = '',
     [string]$ComposerBin = '',
     [string]$MariaDbBinDir = ''

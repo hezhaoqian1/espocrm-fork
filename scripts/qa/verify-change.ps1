@@ -339,23 +339,23 @@ function Parse-VcJunitXml {
         if ($doc.DocumentElement.LocalName -eq 'testsuites') {
             $suiteNodesToValidate.Add($doc.DocumentElement)
         }
-        foreach ($tsCheck in @($doc.SelectNodes('//testsuite'))) {
+        foreach ($tsCheck in @($doc.SelectNodes("//*[local-name()='testsuite']"))) {
             if ($null -ne $tsCheck) { $suiteNodesToValidate.Add($tsCheck) }
         }
         foreach ($tsCheck in $suiteNodesToValidate) {
             $tsLabel = if ($tsCheck.Attributes -and $tsCheck.Attributes['name']) { [string]$tsCheck.Attributes['name'].Value } else { $tsCheck.LocalName }
-            $directFaults = @($tsCheck.SelectNodes('./error | ./failure | ./warning'))
+            $directFaults = @($tsCheck.SelectNodes("./*[local-name()='error' or local-name()='failure' or local-name()='warning']"))
             if ($directFaults.Count -gt 0) {
                 throw "Suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning> element(s)."
             }
-            $actCases = @($tsCheck.SelectNodes('.//testcase')).Count
-            $actFailElems = @($tsCheck.SelectNodes('.//testcase/failure')).Count
-            $actFailCases = @($tsCheck.SelectNodes('.//testcase[failure]')).Count
-            $actErrElems = @($tsCheck.SelectNodes('.//testcase/error')).Count
-            $actErrCases = @($tsCheck.SelectNodes('.//testcase[error]')).Count
-            $actWarnElems = @($tsCheck.SelectNodes('.//testcase/warning')).Count
-            $actWarnCases = @($tsCheck.SelectNodes('.//testcase[warning]')).Count
-            $actSkipCases = @($tsCheck.SelectNodes('.//testcase[skipped]')).Count
+            $actCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase']")).Count
+            $actFailElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
+            $actFailCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='failure']]")).Count
+            $actErrElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='error']")).Count
+            $actErrCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='error']]")).Count
+            $actWarnElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='warning']")).Count
+            $actWarnCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='warning']]")).Count
+            $actSkipCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='skipped']]")).Count
             foreach ($attrName in @('tests', 'failures', 'errors', 'warnings', 'skipped')) {
                 if ($tsCheck.Attributes -and $tsCheck.Attributes[$attrName]) {
                     $rawAttrVal = ([string]$tsCheck.Attributes[$attrName].Value).Trim()
@@ -377,7 +377,7 @@ function Parse-VcJunitXml {
             }
         }
 
-        $cases = @($doc.SelectNodes('//testcase'))
+        $cases = @($doc.SelectNodes("//*[local-name()='testcase']"))
         $total = 0; $passed = 0; $failed = 0; $errors = 0; $skipped = 0; $duration = 0.0
         $failureList = [System.Collections.Generic.List[object]]::new()
 
@@ -393,10 +393,10 @@ function Parse-VcJunitXml {
             $nm = if ($tc.Attributes['name']) { [string]$tc.Attributes['name'].Value } else { '' }
             $fullName = if ($cls) { "${cls}::${nm}" } else { $nm }
 
-            $failNodes = @($tc.SelectNodes('failure'))
-            $errNodes = @($tc.SelectNodes('error'))
-            $warnNodes = @($tc.SelectNodes('warning'))
-            $skipNode = $tc.SelectSingleNode('skipped')
+            $failNodes = @($tc.SelectNodes("*[local-name()='failure']"))
+            $errNodes = @($tc.SelectNodes("*[local-name()='error']"))
+            $warnNodes = @($tc.SelectNodes("*[local-name()='warning']"))
+            $skipNode = $tc.SelectSingleNode("*[local-name()='skipped']")
 
             if ($failNodes.Count -gt 0) {
                 $failed++
@@ -2594,6 +2594,49 @@ function Invoke-VcPhpUnitSingle {
             $env:TEST_DATABASE_CHARSET = 'utf8mb4'
         }
         if (-not [string]::IsNullOrWhiteSpace($InstallPathForRun)) {
+            $installAbsForRun = if ([System.IO.Path]::IsPathRooted($InstallPathForRun)) {
+                $InstallPathForRun
+            }
+            else {
+                Join-Path $repoRoot $InstallPathForRun
+            }
+            $sep = [System.IO.Path]::DirectorySeparatorChar
+            $normInstallAbs = [System.IO.Path]::GetFullPath($installAbsForRun).TrimEnd('\', '/')
+            $normRepoAbs = [System.IO.Path]::GetFullPath($repoRoot).TrimEnd('\', '/')
+            $normRootDrive = [System.IO.Path]::GetPathRoot($normInstallAbs).TrimEnd('\', '/')
+            $isFsRoot = [string]::Equals($normInstallAbs, $normRootDrive, [System.StringComparison]::OrdinalIgnoreCase)
+            $isRepoOrAncestor = [string]::Equals($normInstallAbs, $normRepoAbs, [System.StringComparison]::OrdinalIgnoreCase) -or
+                $normRepoAbs.StartsWith($normInstallAbs + $sep, [System.StringComparison]::OrdinalIgnoreCase)
+
+            $allowedToWipe = $false
+            if (-not $isFsRoot -and -not $isRepoOrAncestor -and (Test-Path -LiteralPath $normInstallAbs -PathType Container)) {
+                $normBuildDir = [System.IO.Path]::GetFullPath((Join-Path $normRepoAbs 'build')).TrimEnd('\', '/')
+                $installParent = [System.IO.Path]::GetFullPath((Split-Path -Parent $normInstallAbs)).TrimEnd('\', '/')
+                $installLeaf = Split-Path -Leaf $normInstallAbs
+                if ([string]::Equals($installParent, $normBuildDir, [System.StringComparison]::OrdinalIgnoreCase) -and $installLeaf -match '^test-') {
+                    $allowedToWipe = $true
+                }
+                elseif (-not [string]::IsNullOrWhiteSpace($JunitPath)) {
+                    $junitParentRaw = Split-Path -Parent $JunitPath
+                    if (-not [string]::IsNullOrWhiteSpace($junitParentRaw)) {
+                        $normJunitParent = [System.IO.Path]::GetFullPath($junitParentRaw).TrimEnd('\', '/')
+                        $normQaLocal = [System.IO.Path]::GetFullPath((Join-Path $normBuildDir '.qa-local')).TrimEnd('\', '/')
+                        $junitInsideRepo = [string]::Equals($normJunitParent, $normRepoAbs, [System.StringComparison]::OrdinalIgnoreCase) -or
+                            $normJunitParent.StartsWith($normRepoAbs + $sep, [System.StringComparison]::OrdinalIgnoreCase)
+                        $junitInsideQaLocal = [string]::Equals($normJunitParent, $normQaLocal, [System.StringComparison]::OrdinalIgnoreCase) -or
+                            $normJunitParent.StartsWith($normQaLocal + $sep, [System.StringComparison]::OrdinalIgnoreCase)
+                        if (
+                            $normInstallAbs.StartsWith($normJunitParent + $sep, [System.StringComparison]::OrdinalIgnoreCase) -and
+                            ((-not $junitInsideRepo) -or $junitInsideQaLocal)
+                        ) {
+                            $allowedToWipe = $true
+                        }
+                    }
+                }
+            }
+            if ($allowedToWipe) {
+                $null = Remove-QaDirectorySafe -Path $normInstallAbs
+            }
             $env:TEST_INSTALL_PATH = $InstallPathForRun
         }
         else {

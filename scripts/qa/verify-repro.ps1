@@ -11,7 +11,7 @@ param(
     [string]$ReportPath = '',
     [switch]$UseExistingDb,
     [string]$DbHost = '127.0.0.1',
-    [int]$DbPort = 3307,
+    [ValidateRange(1, 65535)][int]$DbPort = 3307,
     [string]$DbUser = 'root',
     [string]$DbPassword = '',
     [string]$TestDbName = 'espocrm_qa_test',
@@ -230,6 +230,32 @@ function Sync-QaReproOverlayDir {
     }
 }
 
+function Test-QaFixedRunsDeterministic {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$FixedRuns
+    )
+
+    if ($FixedRuns.Count -eq 0) {
+        return $false
+    }
+    $base = $FixedRuns[0]
+    if ($base.parseError -or [string]::IsNullOrWhiteSpace([string]$base.signature)) {
+        return $false
+    }
+    $baselineSig = [string]$base.signature
+    return (@($FixedRuns | Where-Object {
+        $_.parseError -or
+        ([string]::IsNullOrWhiteSpace([string]$_.signature)) -or
+        ([string]$_.signature -cne $baselineSig) -or
+        ($_.exitCode -ne $base.exitCode) -or
+        ($_.total -ne $base.total) -or
+        ($_.passed -ne $base.passed) -or
+        ($_.failed -ne $base.failed) -or
+        ($_.errors -ne $base.errors) -or
+        ($_.skipped -ne $base.skipped)
+    }).Count -eq 0)
+}
+
 function Parse-QaJunitFile {
     param([string]$JunitFile)
 
@@ -294,23 +320,23 @@ function Parse-QaJunitFile {
         if ($doc.DocumentElement.LocalName -eq 'testsuites') {
             $suiteNodesToValidate.Add($doc.DocumentElement)
         }
-        foreach ($tsCheck in @($doc.SelectNodes('//testsuite'))) {
+        foreach ($tsCheck in @($doc.SelectNodes("//*[local-name()='testsuite']"))) {
             if ($null -ne $tsCheck) { $suiteNodesToValidate.Add($tsCheck) }
         }
         foreach ($tsCheck in $suiteNodesToValidate) {
             $tsLabel = if ($tsCheck.Attributes -and $tsCheck.Attributes['name']) { [string]$tsCheck.Attributes['name'].Value } else { $tsCheck.LocalName }
-            $directFaults = @($tsCheck.SelectNodes('./error | ./failure | ./warning'))
+            $directFaults = @($tsCheck.SelectNodes("./*[local-name()='error' or local-name()='failure' or local-name()='warning']"))
             if ($directFaults.Count -gt 0) {
                 throw "Suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning> element(s)."
             }
-            $actCases = @($tsCheck.SelectNodes('.//testcase')).Count
-            $actFailElems = @($tsCheck.SelectNodes('.//testcase/failure')).Count
-            $actFailCases = @($tsCheck.SelectNodes('.//testcase[failure]')).Count
-            $actErrElems = @($tsCheck.SelectNodes('.//testcase/error')).Count
-            $actErrCases = @($tsCheck.SelectNodes('.//testcase[error]')).Count
-            $actWarnElems = @($tsCheck.SelectNodes('.//testcase/warning')).Count
-            $actWarnCases = @($tsCheck.SelectNodes('.//testcase[warning]')).Count
-            $actSkipCases = @($tsCheck.SelectNodes('.//testcase[skipped]')).Count
+            $actCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase']")).Count
+            $actFailElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
+            $actFailCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='failure']]")).Count
+            $actErrElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='error']")).Count
+            $actErrCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='error']]")).Count
+            $actWarnElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='warning']")).Count
+            $actWarnCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='warning']]")).Count
+            $actSkipCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='skipped']]")).Count
             foreach ($attrName in @('tests', 'failures', 'errors', 'warnings', 'skipped')) {
                 if ($tsCheck.Attributes -and $tsCheck.Attributes[$attrName]) {
                     $rawAttrVal = ([string]$tsCheck.Attributes[$attrName].Value).Trim()
@@ -332,7 +358,7 @@ function Parse-QaJunitFile {
             }
         }
 
-        $selected = $doc.SelectNodes('//testcase')
+        $selected = $doc.SelectNodes("//*[local-name()='testcase']")
         $nodes = @()
         if ($null -ne $selected) {
             $nodes = @($selected)
@@ -354,10 +380,10 @@ function Parse-QaJunitFile {
             }
             $duration += $t
 
-            $fNodes = @($tc.SelectNodes('failure'))
-            $eNodes = @($tc.SelectNodes('error'))
-            $wNodes = @($tc.SelectNodes('warning'))
-            $sNode = $tc.SelectSingleNode('skipped')
+            $fNodes = @($tc.SelectNodes("*[local-name()='failure']"))
+            $eNodes = @($tc.SelectNodes("*[local-name()='error']"))
+            $wNodes = @($tc.SelectNodes("*[local-name()='warning']"))
+            $sNode = $tc.SelectSingleNode("*[local-name()='skipped']")
 
             if ($fNodes.Count -gt 0) {
                 $failed++
@@ -942,8 +968,7 @@ try {
     }
 
     $allFixedPassed = ($fixedRuns.Count -gt 0) -and (@($fixedRuns | Where-Object { $_.exitCode -ne 0 -or $_.failed -gt 0 -or $_.errors -gt 0 -or $_.skipped -gt 0 -or $_.passed -le 0 -or $_.parseError }).Count -eq 0)
-    $baselineSig = $fixedRuns[0].signature
-    $fixedDeterministic = (@($fixedRuns | Where-Object { $_.signature -cne $baselineSig -or $_.passed -ne $fixedRuns[0].passed -or $_.total -ne $fixedRuns[0].total }).Count -eq 0)
+    $fixedDeterministic = Test-QaFixedRunsDeterministic -FixedRuns @($fixedRuns)
     $testCountParity = ($unfixedRun.Parsed.Total -gt 0) -and ($fixedRuns.Count -gt 0) -and ($unfixedRun.Parsed.Total -eq $fixedRuns[0].total)
     if (-not $testCountParity) {
         Write-Host "WARNING: Test count mismatch between unfixed ($($unfixedRun.Parsed.Total)) and fixed ($($fixedRuns[0].total)) runs." -ForegroundColor Red

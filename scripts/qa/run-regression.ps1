@@ -15,12 +15,12 @@ param(
     [switch]$SkipBuild,
     [string]$ReportPath = '',
     [string]$DbHost = '127.0.0.1',
-    [int]$DbPort = 3307,
+    [ValidateRange(1, 65535)][int]$DbPort = 3307,
     [string]$DbUser = 'root',
     [string]$DbPassword = '',
     [string]$TestDbName = 'espocrm_qa_test',
     [string]$InstallDbName = 'espocrm_qa_install',
-    [int]$HttpPort = 8081,
+    [ValidateRange(1, 65535)][int]$HttpPort = 8081,
     [string]$PhpBin = '',
     [string]$ComposerBin = '',
     [string]$MariaDbBinDir = ''
@@ -118,23 +118,23 @@ function Get-JunitSummary {
         if ($doc.DocumentElement.LocalName -eq 'testsuites') {
             $suiteNodesToValidate.Add($doc.DocumentElement)
         }
-        foreach ($tsCheck in @($doc.SelectNodes('//testsuite'))) {
+        foreach ($tsCheck in @($doc.SelectNodes("//*[local-name()='testsuite']"))) {
             if ($null -ne $tsCheck) { $suiteNodesToValidate.Add($tsCheck) }
         }
         foreach ($tsCheck in $suiteNodesToValidate) {
             $tsLabel = if ($tsCheck.Attributes -and $tsCheck.Attributes['name']) { [string]$tsCheck.Attributes['name'].Value } else { $tsCheck.LocalName }
-            $directFaults = @($tsCheck.SelectNodes('./error | ./failure | ./warning'))
+            $directFaults = @($tsCheck.SelectNodes("./*[local-name()='error' or local-name()='failure' or local-name()='warning']"))
             if ($directFaults.Count -gt 0) {
                 throw "Suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning> element(s)."
             }
-            $actCases = @($tsCheck.SelectNodes('.//testcase')).Count
-            $actFailElems = @($tsCheck.SelectNodes('.//testcase/failure')).Count
-            $actFailCases = @($tsCheck.SelectNodes('.//testcase[failure]')).Count
-            $actErrElems = @($tsCheck.SelectNodes('.//testcase/error')).Count
-            $actErrCases = @($tsCheck.SelectNodes('.//testcase[error]')).Count
-            $actWarnElems = @($tsCheck.SelectNodes('.//testcase/warning')).Count
-            $actWarnCases = @($tsCheck.SelectNodes('.//testcase[warning]')).Count
-            $actSkipCases = @($tsCheck.SelectNodes('.//testcase[skipped]')).Count
+            $actCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase']")).Count
+            $actFailElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
+            $actFailCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='failure']]")).Count
+            $actErrElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='error']")).Count
+            $actErrCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='error']]")).Count
+            $actWarnElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='warning']")).Count
+            $actWarnCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='warning']]")).Count
+            $actSkipCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='skipped']]")).Count
             foreach ($attrName in @('tests', 'failures', 'errors', 'warnings', 'skipped')) {
                 if ($tsCheck.Attributes -and $tsCheck.Attributes[$attrName]) {
                     $rawAttrVal = ([string]$tsCheck.Attributes[$attrName].Value).Trim()
@@ -156,7 +156,7 @@ function Get-JunitSummary {
             }
         }
 
-        $selected = $doc.SelectNodes('//testcase')
+        $selected = $doc.SelectNodes("//*[local-name()='testcase']")
         $nodes = @()
         if ($null -ne $selected) {
             $nodes = @($selected)
@@ -170,8 +170,8 @@ function Get-JunitSummary {
         foreach ($tc in $nodes) {
             $cls = if ($tc.Attributes['classname']) { [string]$tc.Attributes['classname'].Value } else { '' }
             $name = if ($tc.Attributes['name']) { [string]$tc.Attributes['name'].Value } else { '' }
-            $hasFailure = @($tc.SelectNodes('failure')).Count -gt 0
-            $hasError = (@($tc.SelectNodes('error')).Count -gt 0) -or (@($tc.SelectNodes('warning')).Count -gt 0)
+            $hasFailure = @($tc.SelectNodes("*[local-name()='failure']")).Count -gt 0
+            $hasError = (@($tc.SelectNodes("*[local-name()='error']")).Count -gt 0) -or (@($tc.SelectNodes("*[local-name()='warning']")).Count -gt 0)
             if ($hasFailure) {
                 $failed++
             }
@@ -187,7 +187,7 @@ function Get-JunitSummary {
             elseif ($hasError) {
                 $st = 'E'
             }
-            elseif ($null -ne $tc.SelectSingleNode('skipped')) {
+            elseif ($null -ne $tc.SelectSingleNode("*[local-name()='skipped']")) {
                 $skipped++
                 $st = 'S'
             }
