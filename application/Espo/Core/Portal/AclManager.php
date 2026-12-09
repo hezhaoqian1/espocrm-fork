@@ -238,7 +238,11 @@ class AclManager extends InternalAclManager
 
     public function checkUserPermission(User $user, $target, string $permissionType = Permission::USER): bool
     {
-        return $this->internalAclManager->checkUserPermission($user, $target, $permissionType);
+        if ($this->checkUserIsNotPortal($user)) {
+            return $this->internalAclManager->checkUserPermission($user, $target, $permissionType);
+        }
+
+        return parent::checkUserPermission($user, $target, $permissionType);
     }
 
     public function checkOwnershipOwn(User $user, Entity $entity): bool

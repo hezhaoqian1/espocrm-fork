@@ -45,6 +45,8 @@ use Espo\Core\AclManager;
 use Espo\Core\Acl\Table;
 use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
+use Espo\Core\Utils\Metadata;
+use Espo\ORM\Collection;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
@@ -55,11 +57,16 @@ use Espo\Tools\Stream\RecordService\QueryHelper;
 class UserRecordService
 {
     private const string FILTER_POSTS = 'posts';
+    private const int ITERATION_LIMIT = 50;
+    private const int FILTER_BATCH_MIN_SIZE = 20;
+    private const int FILTER_BATCH_MAX_SIZE = 200;
+    private const int FILTER_UNBOUNDED_BATCH_SIZE = 100;
 
     public function __construct(
         private EntityManager $entityManager,
         private User $user,
         private Acl $acl,
+        private Metadata $metadata,
         private UserAclManagerProvider $userAclManagerProvider,
         private NoteAccessControl $noteAccessControl,
         private Helper $helper,
@@ -78,41 +85,37 @@ class UserRecordService
      */
     public function find(?string $userId, SearchParams $searchParams): RecordCollection
     {
-        $userId ??= $this->user->getId();
+        $user = $this->resolveTargetUser($userId);
 
-        $user = $userId === $this->user->getId() ?
-            $this->user :
-            $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
-
-        if (!$user) {
-            throw new NotFound("User not found.");
-        }
-
-        /** @noinspection PhpRedundantOptionalArgumentInspection */
-        if (!$this->acl->checkUserPermission($user, Acl\Permission::USER)) {
-            throw new Forbidden("No user permission access.");
-        }
-
-        $offset = $searchParams->getOffset() ?? 0;
+        $offset = max(0, $searchParams->getOffset() ?? 0);
         $maxSize = $searchParams->getMaxSize();
 
         $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
             ->select($this->queryHelper->getUserQuerySelect())
             ->leftJoin(Field::CREATED_BY)
-            ->order('number', Order::DESC)
-            ->limit(0, $offset + $maxSize + 1);
+            ->order('number', Order::DESC);
 
-        $queryList = [];
+        $needsNoteAclFilter = $user->getId() !== $this->user->getId() && !$this->acl->checkAdmin();
 
-        $this->buildSubscriptionQueries($user, $baseBuilder, $queryList, $searchParams);
-        $this->buildSubscriptionSuperQuery($user, $baseBuilder, $queryList, $searchParams);
-        $this->buildPostedToUserQuery($user, $baseBuilder, $queryList);
-        $this->buildPostedToPortalQuery($user, $baseBuilder, $queryList);
-        $this->buildPostedToTeamsQuery($user, $baseBuilder, $queryList);
-        $this->buildPostedByUserQuery($user, $baseBuilder, $queryList);
-        $this->buildPostedToGlobalQuery($user, $baseBuilder, $queryList);
+        if (!$needsNoteAclFilter) {
+            if ($maxSize !== null) {
+                $baseBuilder->limit(0, $offset + $maxSize + 1);
+            }
 
-        return $this->processQueryList($user, $queryList, $offset, $maxSize);
+            $queryList = $this->buildFindQueryList($user, $baseBuilder, $searchParams);
+
+            return $this->processQueryList($queryList, $offset, $maxSize);
+        }
+
+        $baseBuilder->where($this->getSubscriptionIgnoreWhereClause($this->user));
+
+        return $this->processFilteredQueryList(
+            $baseBuilder,
+            fn (SelectBuilder $iterationBuilder): array =>
+                $this->buildFindQueryList($user, $iterationBuilder, $searchParams),
+            $offset,
+            $maxSize,
+        );
     }
 
     /**
@@ -125,10 +128,78 @@ class UserRecordService
      */
     public function findOwn(string $userId, SearchParams $searchParams): RecordCollection
     {
+        $user = $this->resolveTargetUser($userId);
+
+        $offset = max(0, $searchParams->getOffset() ?? 0);
+        $maxSize = $searchParams->getMaxSize();
+
+        $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
+            ->select($this->queryHelper->getUserQuerySelect())
+            ->leftJoin(Field::CREATED_BY)
+            ->order('number', Order::DESC);
+
+        $needsNoteAclFilter = !$this->acl->checkAdmin();
+
+        if (!$needsNoteAclFilter) {
+            if ($maxSize !== null) {
+                $baseBuilder->limit(0, $offset + $maxSize + 1);
+            }
+
+            $queryList = [
+                (clone $baseBuilder)
+                    ->where(['createdById' => $user->getId()])
+                    ->build(),
+            ];
+
+            return $this->processQueryList($queryList, $offset, $maxSize);
+        }
+
+        $baseBuilder->where($this->getSubscriptionIgnoreWhereClause($this->user));
+
+        if ($this->user->isPortal()) {
+            $baseBuilder->where(['isInternal' => false]);
+        }
+
+        return $this->processFilteredQueryList(
+            $baseBuilder,
+            fn (SelectBuilder $iterationBuilder): array => [
+                (clone $iterationBuilder)
+                    ->where(['createdById' => $user->getId()])
+                    ->build(),
+            ],
+            $offset,
+            $maxSize,
+        );
+    }
+
+    /**
+     * @throws NotFound
+     * @throws Forbidden
+     */
+    private function resolveTargetUser(?string $userId): User
+    {
+        $userId ??= $this->user->getId();
+
+        if ($userId === $this->user->getId()) {
+            return $this->user;
+        }
+
+        if ($this->user->isPortal()) {
+            throw new Forbidden("No access to another user's stream.");
+        }
+
         $user = $this->entityManager->getRDBRepositoryByClass(User::class)->getById($userId);
 
         if (!$user) {
             throw new NotFound("User not found.");
+        }
+
+        if (!$this->acl->checkEntityRead($user)) {
+            throw new Forbidden("No read access to user.");
+        }
+
+        if (!$this->acl->checkAdmin() && $user->isApi()) {
+            throw new Forbidden("No access to API user stream.");
         }
 
         /** @noinspection PhpRedundantOptionalArgumentInspection */
@@ -136,20 +207,28 @@ class UserRecordService
             throw new Forbidden("No user permission access.");
         }
 
-        $offset = $searchParams->getOffset() ?? 0;
-        $maxSize = $searchParams->getMaxSize();
+        return $user;
+    }
 
-        $baseBuilder = $this->queryHelper->buildBaseQueryBuilder($searchParams)
-            ->select($this->queryHelper->getUserQuerySelect())
-            ->leftJoin(Field::CREATED_BY)
-            ->order('number', Order::DESC)
-            ->limit(0, $offset + $maxSize + 1);
+    /**
+     * @return Select[]
+     */
+    private function buildFindQueryList(
+        User $user,
+        SelectBuilder $baseBuilder,
+        SearchParams $searchParams,
+    ): array {
+        $queryList = [];
 
-        $queryList[] = (clone $baseBuilder)
-            ->where(['createdById' => $user->getId()])
-            ->build();
+        $this->buildSubscriptionQueries($user, $baseBuilder, $queryList, $searchParams);
+        $this->buildSubscriptionSuperQuery($user, $baseBuilder, $queryList, $searchParams);
+        $this->buildPostedToUserQuery($user, $baseBuilder, $queryList);
+        $this->buildPostedToPortalQuery($user, $baseBuilder, $queryList);
+        $this->buildPostedToTeamsQuery($user, $baseBuilder, $queryList);
+        $this->buildPostedByUserQuery($user, $baseBuilder, $queryList);
+        $this->buildPostedToGlobalQuery($user, $baseBuilder, $queryList);
 
-        return $this->processQueryList($user, $queryList, $offset, $maxSize);
+        return $queryList;
     }
 
     /**
@@ -160,25 +239,29 @@ class UserRecordService
         $ignoreScopeList = $this->helper->getIgnoreScopeList($user, true);
         $ignoreRelatedScopeList = $this->helper->getIgnoreScopeList($user);
 
-        if (empty($ignoreScopeList)) {
+        if (empty($ignoreScopeList) && empty($ignoreRelatedScopeList)) {
             return [];
         }
 
         $whereClause = [];
 
-        $whereClause[] = [
-            'OR' => [
-                'relatedType' => null,
-                'relatedType!=' => $ignoreRelatedScopeList,
-            ]
-        ];
+        if (!empty($ignoreRelatedScopeList)) {
+            $whereClause[] = [
+                'OR' => [
+                    'relatedType' => null,
+                    'relatedType!=' => $ignoreRelatedScopeList,
+                ]
+            ];
+        }
 
-        $whereClause[] = [
-            'OR' => [
-                'parentType' => null,
-                'parentType!=' => $ignoreScopeList,
-            ]
-        ];
+        if (!empty($ignoreScopeList)) {
+            $whereClause[] = [
+                'OR' => [
+                    'parentType' => null,
+                    'parentType!=' => $ignoreScopeList,
+                ]
+            ];
+        }
 
         if (in_array(Email::ENTITY_TYPE, $ignoreRelatedScopeList)) {
             $whereClause[] = [
@@ -435,18 +518,19 @@ class UserRecordService
      * @return RecordCollection<Note>
      */
     private function processQueryList(
-        User $user,
         array $queryList,
         int $offset,
         ?int $maxSize
     ): RecordCollection {
-
         $builder = $this->entityManager
             ->getQueryBuilder()
             ->union()
             ->all()
-            ->order('number', Order::DESC)
-            ->limit($offset, $maxSize + 1);
+            ->order('number', Order::DESC);
+
+        if ($maxSize !== null) {
+            $builder->limit($offset, $maxSize + 1);
+        }
 
         foreach ($queryList as $query) {
             $builder->query($query);
@@ -462,18 +546,193 @@ class UserRecordService
             ->getRDBRepositoryByClass(Note::class)
             ->findBySql($sql);
 
+        if ($maxSize === null && $offset > 0) {
+            $list = array_slice(iterator_to_array($sthCollection), $offset);
+
+            /** @var Collection<Note> $collection */
+            $collection = $this->entityManager
+                ->getCollectionFactory()
+                ->create(Note::ENTITY_TYPE, $list);
+        } else {
+            $collection = $this->entityManager
+                ->getCollectionFactory()
+                ->createFromSthCollection($sthCollection);
+        }
+
+        return $this->finalizeCollection($collection, $maxSize);
+    }
+
+    /**
+     * @param callable(SelectBuilder): Select[] $queryListFactory
+     * @return RecordCollection<Note>
+     */
+    private function processFilteredQueryList(
+        SelectBuilder $baseBuilder,
+        callable $queryListFactory,
+        int $offset,
+        ?int $maxSize,
+    ): RecordCollection {
+        $offset = max(0, $offset);
+        $needed = $maxSize !== null ? $offset + $maxSize + 1 : null;
+        $batchSize = $needed !== null ?
+            min(max($needed, self::FILTER_BATCH_MIN_SIZE), self::FILTER_BATCH_MAX_SIZE) :
+            self::FILTER_UNBOUNDED_BATCH_SIZE;
+
+        /** @var Note[] $list */
+        $list = [];
+        /** @var array<string, bool> $seenIds */
+        $seenIds = [];
+        /** @var array<string, bool> $parentAccessCache */
+        $parentAccessCache = [];
+        /** @var array<string, bool> $relatedAccessCache */
+        $relatedAccessCache = [];
+
+        $iterationBuilder = (clone $baseBuilder)->limit(0, $batchSize);
+
+        for ($i = 0; $i < self::ITERATION_LIMIT; $i++) {
+            $queryList = $queryListFactory($iterationBuilder);
+
+            $unionBuilder = $this->entityManager
+                ->getQueryBuilder()
+                ->union()
+                ->all()
+                ->order('number', Order::DESC)
+                ->limit(0, $batchSize);
+
+            foreach ($queryList as $query) {
+                $unionBuilder->query($query);
+            }
+
+            $sql = $this->entityManager
+                ->getQueryComposer()
+                ->compose($unionBuilder->build());
+
+            $sthCollection = $this->entityManager
+                ->getRDBRepositoryByClass(Note::class)
+                ->findBySql($sql);
+
+            /** @var Note[] $subList */
+            $subList = iterator_to_array($sthCollection);
+
+            if ($subList === []) {
+                break;
+            }
+
+            // Capture cursor before filtering.
+            $lastNumber = end($subList)->getNumber();
+
+            foreach ($subList as $note) {
+                $noteId = $note->getId();
+
+                if (isset($seenIds[$noteId])) {
+                    continue;
+                }
+
+                $seenIds[$noteId] = true;
+
+                if ($this->checkNoteAccess($note, $parentAccessCache, $relatedAccessCache)) {
+                    $list[] = $note;
+                }
+            }
+
+            if ($needed !== null && count($list) >= $needed) {
+                break;
+            }
+
+            if (count($subList) < $batchSize) {
+                break;
+            }
+
+            $iterationBuilder = (clone $baseBuilder)
+                ->where(['number<' => $lastNumber])
+                ->limit(0, $batchSize);
+        }
+
+        $slicedList = array_slice($list, $offset, $maxSize !== null ? $maxSize + 1 : null);
+
+        /** @var Collection<Note> $collection */
         $collection = $this->entityManager
             ->getCollectionFactory()
-            ->createFromSthCollection($sthCollection);
+            ->create(Note::ENTITY_TYPE, $slicedList);
 
+        return $this->finalizeCollection($collection, $maxSize);
+    }
+
+    /**
+     * @param Collection<Note> $collection
+     * @return RecordCollection<Note>
+     */
+    private function finalizeCollection(Collection $collection, ?int $maxSize): RecordCollection
+    {
         foreach ($collection as $e) {
             $this->loadNoteAdditionalFields($e);
-            $this->noteAccessControl->apply($e, $user);
+            $this->noteAccessControl->apply($e, $this->user);
             $this->noteHelper->prepare($e);
         }
 
         $this->massNotePreparator->prepare($collection);
 
         return RecordCollection::createNoCount($collection, $maxSize);
+    }
+
+    /**
+     * @param array<string, bool> $parentAccessCache
+     * @param array<string, bool> $relatedAccessCache
+     */
+    private function checkNoteAccess(
+        Note $note,
+        array &$parentAccessCache,
+        array &$relatedAccessCache,
+    ): bool {
+        if ($this->user->isPortal() && $note->isInternal()) {
+            return false;
+        }
+
+        $parentType = $note->getParentType();
+        $parentId = $note->getParentId();
+        $relatedType = $note->getRelatedType();
+        $relatedId = $note->getRelatedId();
+
+        if ($relatedType !== null && $relatedId !== null) {
+            $relatedKey = $relatedType . ':' . $relatedId;
+
+            if (!array_key_exists($relatedKey, $relatedAccessCache)) {
+                $related = $this->entityManager->hasRepository($relatedType) ?
+                    $note->getRelated() :
+                    null;
+
+                $relatedAccessCache[$relatedKey] =
+                    $related !== null &&
+                    $this->acl->tryCheck($related, Table::ACTION_READ);
+            }
+
+            if (!$relatedAccessCache[$relatedKey]) {
+                return false;
+            }
+        }
+
+        if ($parentType !== null && $parentId !== null) {
+            if (
+                !$this->metadata->get(['scopes', $parentType, 'stream']) ||
+                !$this->entityManager->hasRepository($parentType)
+            ) {
+                return false;
+            }
+
+            $key = $parentType . ':' . $parentId;
+
+            if (!array_key_exists($key, $parentAccessCache)) {
+                $parent = $note->getParent();
+
+                $parentAccessCache[$key] =
+                    $parent !== null &&
+                    $this->acl->tryCheck($parent, Table::ACTION_READ) &&
+                    $this->acl->tryCheck($parent, Table::ACTION_STREAM);
+            }
+
+            return $parentAccessCache[$key];
+        }
+
+        return $this->acl->checkEntityRead($note);
     }
 }

@@ -123,6 +123,14 @@ class AccessChecker implements AccessEntityCREDSChecker
 
     public function checkEntityStream(User $user, Entity $entity, ScopeData $data): bool
     {
+        if (!$this->checkEntityRead($user, $entity, $data)) {
+            return false;
+        }
+
+        if (!$user->isEffectiveAdmin() && $entity->isApi()) {
+            return false;
+        }
+
         /** @noinspection PhpRedundantOptionalArgumentInspection */
         return $this->aclManager->checkUserPermission($user, $entity, Permission::USER);
     }
