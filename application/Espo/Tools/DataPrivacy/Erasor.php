@@ -44,7 +44,8 @@ use Espo\Core\Di;
 use Espo\Entities\Attachment;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\PhoneNumber;
-use Traversable;
+use Espo\ORM\EntityCollection;
+use Espo\ORM\SthCollection;
 
 class Erasor implements
 
@@ -111,12 +112,12 @@ class Erasor implements
             $attributeList = $fieldUtil->getActualAttributeList($entityType, $field);
 
             if ($type === FieldType::EMAIL) {
-                /** @var Traversable<int, EmailAddress> $emailAddresses */
+                /** @var EntityCollection<EmailAddress>|SthCollection<EmailAddress> $emailAddresses */
                 $emailAddresses = $this->entityManager
                     ->getRelation($entity, Link::EMAIL_ADDRESSES)
                     ->find();
 
-                foreach ($emailAddresses as $emailAddress) {
+                foreach (iterator_to_array($emailAddresses, false) as $emailAddress) {
                     if (
                         $this->emailAddressAccessChecker->checkEdit($this->user, $emailAddress, $entity)
                     ) {
@@ -134,12 +135,12 @@ class Erasor implements
             }
 
             if ($type === FieldType::PHONE) {
-                /** @var Traversable<int, PhoneNumber> $phoneNumbers */
+                /** @var EntityCollection<PhoneNumber>|SthCollection<PhoneNumber> $phoneNumbers */
                 $phoneNumbers = $this->entityManager
                     ->getRelation($entity, Link::PHONE_NUMBERS)
                     ->find();
 
-                foreach ($phoneNumbers as $phoneNumber) {
+                foreach (iterator_to_array($phoneNumbers, false) as $phoneNumber) {
                     if (
                         $this->phoneNumberAccessChecker->checkEdit($this->user, $phoneNumber, $entity)
                     ) {
@@ -167,22 +168,26 @@ class Erasor implements
                     }
                 }
             } else if ($type === FieldType::ATTACHMENT_MULTIPLE) {
-                $attachmentList = $entity->get($field);
+                if ($entity->hasRelation($field)) {
+                    /** @var EntityCollection<Attachment>|SthCollection<Attachment> $attachmentList */
+                    $attachmentList = $this->entityManager
+                        ->getRelation($entity, $field)
+                        ->find();
 
-                foreach ($attachmentList as $attachment) {
-                    $this->entityManager->removeEntity($attachment);
+                    foreach (iterator_to_array($attachmentList, false) as $attachment) {
+                        $this->entityManager->removeEntity($attachment);
+                    }
                 }
+
+                $entity->set($field . 'Ids', []);
+                $entity->clear($field . 'Names');
+                $entity->clear($field . 'Types');
+
+                continue;
             }
 
             foreach ($attributeList as $attribute) {
-                if (
-                    in_array($entity->getAttributeType($attribute), [$entity::VARCHAR, $entity::TEXT]) &&
-                    $entity->get($attribute)
-                ) {
-                    $entity->set($attribute, null);
-                } else {
-                    $entity->set($attribute, null);
-                }
+                $entity->set($attribute, null);
             }
         }
 
