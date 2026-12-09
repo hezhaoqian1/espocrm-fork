@@ -31,15 +31,17 @@ namespace Espo\Tools\Pipeline;
 
 use Espo\Core\Exceptions\BadRequest;
 use Espo\Core\Exceptions\Forbidden;
-use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Select\SearchParams;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Entities\Pipeline;
 use Espo\Entities\PipelineStage;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
-use Espo\ORM\Query\Part\Order;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Query\UpdateBuilder;
+use InvalidArgumentException;
+use PDO;
 
 class MoveService
 {
@@ -65,39 +67,61 @@ class MoveService
         SearchParams $searchParams,
     ): void {
 
-        $baseQuery = $this->createSelectBuilder($searchParams, $entity)->build();
+        if (
+            !in_array($type, [
+                self::TYPE_TOP,
+                self::TYPE_BOTTOM,
+                self::TYPE_UP,
+                self::TYPE_DOWN,
+            ], true)
+        ) {
+            throw new InvalidArgumentException("Unsupported move type '$type'.");
+        }
 
-        $moved = $this->entityManager
+        $baseQuery = $this->createSelectBuilder($searchParams, $entity)
+            ->select([Attribute::ID])
+            ->build();
+
+        $entityId = $entity->getId();
+        $entityType = $this->entityManager
+            ->getRDBRepositoryByClass($entity::class)
+            ->getEntityType();
+
+        /** @var array{changed: bool, newOrder: ?int} $result */
+        $result = $this->entityManager
             ->getTransactionManager()
-            ->run(function () use ($entity, $type, $baseQuery): bool {
-                $this->lock($entity::class);
+            ->run(function () use ($entity, $entityId, $entityType, $type, $baseQuery): array {
+                $rows = $this->lockAndFetchRows($entity::class, $entityType);
 
-                $freshEntity = $this->entityManager
-                    ->getRDBRepositoryByClass($entity::class)
-                    ->getById($entity->getId());
+                $entityIndex = $this->findRowIndex($rows, $entityId);
 
-                if (!$freshEntity) {
-                    return false;
+                if ($entityIndex === null) {
+                    return ['changed' => false, 'newOrder' => null];
                 }
 
-                $builder = SelectBuilder::create()->clone($baseQuery);
+                $matchedIdMap = $this->fetchMatchedIdMap($baseQuery, $rows);
 
-                if ($type === self::TYPE_TOP) {
-                    $this->moveToTop($freshEntity, $builder);
-                } else if ($type === self::TYPE_BOTTOM) {
-                    $this->moveToBottom($freshEntity, $builder);
-                } else if ($type === self::TYPE_UP) {
-                    $this->moveUp($freshEntity, $builder);
-                } else {
-                    $this->moveDown($freshEntity, $builder);
+                if (!isset($matchedIdMap[$entityId])) {
+                    return ['changed' => false, 'newOrder' => null];
                 }
 
-                $this->reOrderInternal($freshEntity::class);
+                $rows = $this->applyMove($rows, $entityIndex, $type, $matchedIdMap);
 
-                return true;
+                $changed = $this->persistOrders($entityType, $rows);
+                $newIndex = $this->findRowIndex($rows, $entityId);
+
+                return [
+                    'changed' => $changed,
+                    'newOrder' => $newIndex !== null ? $newIndex + 1 : null,
+                ];
             });
 
-        if ($moved) {
+        if ($result['newOrder'] !== null) {
+            $entity->set(Pipeline::FIELD_ORDER, $result['newOrder']);
+            $entity->setFetched(Pipeline::FIELD_ORDER, $result['newOrder']);
+        }
+
+        if ($result['changed']) {
             $this->cacheClearer->clear();
         }
     }
@@ -107,63 +131,229 @@ class MoveService
      */
     public function reOrder(string $className, ?string $parentId = null): void
     {
+        $entityType = $this->entityManager
+            ->getRDBRepositoryByClass($className)
+            ->getEntityType();
+
         $this->entityManager
             ->getTransactionManager()
-            ->run(function () use ($className, $parentId): void {
-                $this->lock($className, $parentId);
-                $this->reOrderInternal($className, $parentId);
+            ->run(function () use ($className, $entityType, $parentId): void {
+                $rows = $this->lockAndFetchRows($className, $entityType, $parentId);
+
+                $this->persistOrders($entityType, $rows);
             });
     }
 
     /**
+     * Locks matching rows in deterministic `ORDER BY id ASC FOR UPDATE` order and
+     * returns the current-read `[id, order]` pairs sorted by `(order ASC NULLS LAST, id ASC)`.
+     *
      * @param class-string<Pipeline|PipelineStage> $className
+     * @return list<array{id: string, order: ?int}>
      */
-    private function lock(string $className, ?string $parentId = null): void
+    private function lockAndFetchRows(string $className, string $entityType, ?string $parentId = null): array
     {
-        $builder = $this->entityManager
-            ->getRDBRepositoryByClass($className)
-            ->select(Attribute::ID)
+        $builder = SelectBuilder::create()
+            ->from($entityType)
+            ->select([Attribute::ID, Pipeline::FIELD_ORDER])
             ->order(Attribute::ID)
             ->forUpdate();
 
-        if ($className === PipelineStage::class) {
+        if (is_a($className, PipelineStage::class, true)) {
             $builder->where([
                 PipelineStage::ATTR_PIPELINE_ID => $parentId,
             ]);
         }
 
-        iterator_count($builder->find());
+        $sth = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($builder->build());
+
+        $rows = [];
+
+        while (($row = $sth->fetch(PDO::FETCH_ASSOC)) !== false) {
+            $rawOrder = $row[Pipeline::FIELD_ORDER] ?? null;
+
+            $rows[] = [
+                'id' => (string) $row[Attribute::ID],
+                'order' => $rawOrder === null ? null : (int) $rawOrder,
+            ];
+        }
+
+        usort($rows, static function (array $a, array $b): int {
+            if ($a['order'] === null && $b['order'] === null) {
+                return strcmp($a['id'], $b['id']);
+            }
+
+            if ($a['order'] === null) {
+                return 1;
+            }
+
+            if ($b['order'] === null) {
+                return -1;
+            }
+
+            $cmp = $a['order'] <=> $b['order'];
+
+            return $cmp !== 0 ? $cmp : strcmp($a['id'], $b['id']);
+        });
+
+        return $rows;
     }
 
     /**
-     * @param class-string<Pipeline|PipelineStage> $className
+     * @param list<array{id: string, order: ?int}> $rows
+     * @return array<string, true>
      */
-    private function reOrderInternal(string $className, ?string $parentId = null): void
+    private function fetchMatchedIdMap(Select $baseQuery, array $rows): array
     {
-        $builder = $this->entityManager
-            ->getRDBRepositoryByClass($className)
-            ->order(Pipeline::FIELD_ORDER)
-            ->order(Attribute::ID);
+        $raw = $baseQuery->getRaw();
 
-        if ($className === PipelineStage::class) {
-            $builder->where([
-                PipelineStage::ATTR_PIPELINE_ID => $parentId,
-            ]);
+        if (
+            $baseQuery->getWhere() === null &&
+            $baseQuery->getJoins() === [] &&
+            $baseQuery->getLeftJoins() === [] &&
+            $baseQuery->getHaving() === null &&
+            $baseQuery->getFromQuery() === null &&
+            empty($raw['customWhere']) &&
+            empty($raw['customJoin']) &&
+            empty($raw['customHaving']) &&
+            empty($raw['withDeleted'])
+        ) {
+            $map = [];
+
+            foreach ($rows as $row) {
+                $map[$row['id']] = true;
+            }
+
+            return $map;
         }
 
-        $collection = $builder->find();
+        $query = $baseQuery;
+        $from = $baseQuery->getFrom();
 
-        foreach ($collection as $i => $entity) {
-            $order = $i + 1;
+        if ($from !== null && $baseQuery->getFromAlias() === null) {
+            $query = SelectBuilder::create()
+                ->clone($baseQuery)
+                ->from($from, lcfirst($from))
+                ->build();
+        }
 
-            if ($entity->getOrder() === $order) {
+        $sth = $this->entityManager
+            ->getQueryExecutor()
+            ->execute($query);
+
+        $map = [];
+
+        while (($row = $sth->fetch(PDO::FETCH_ASSOC)) !== false) {
+            $map[(string) $row[Attribute::ID]] = true;
+        }
+
+        return $map;
+    }
+
+    /**
+     * @param list<array{id: string, order: ?int}> $rows
+     * @param self::TYPE_TOP|self::TYPE_BOTTOM|self::TYPE_UP|self::TYPE_DOWN $type
+     * @param array<string, true> $matchedIdMap
+     * @return list<array{id: string, order: ?int}>
+     */
+    private function applyMove(array $rows, int $entityIndex, string $type, array $matchedIdMap): array
+    {
+        $count = count($rows);
+
+        if ($type === self::TYPE_UP) {
+            for ($i = $entityIndex - 1; $i >= 0; $i--) {
+                if (isset($matchedIdMap[$rows[$i]['id']])) {
+                    [$rows[$i], $rows[$entityIndex]] = [$rows[$entityIndex], $rows[$i]];
+
+                    break;
+                }
+            }
+
+            return array_values($rows);
+        }
+
+        if ($type === self::TYPE_DOWN) {
+            for ($i = $entityIndex + 1; $i < $count; $i++) {
+                if (isset($matchedIdMap[$rows[$i]['id']])) {
+                    [$rows[$i], $rows[$entityIndex]] = [$rows[$entityIndex], $rows[$i]];
+
+                    break;
+                }
+            }
+
+            return array_values($rows);
+        }
+
+        if ($type === self::TYPE_TOP) {
+            for ($i = 0; $i < $entityIndex; $i++) {
+                if (isset($matchedIdMap[$rows[$i]['id']])) {
+                    $moved = array_splice($rows, $entityIndex, 1);
+                    array_splice($rows, $i, 0, $moved);
+
+                    break;
+                }
+            }
+
+            return array_values($rows);
+        }
+
+        for ($i = $count - 1; $i > $entityIndex; $i--) {
+            if (isset($matchedIdMap[$rows[$i]['id']])) {
+                $moved = array_splice($rows, $entityIndex, 1);
+                array_splice($rows, $i, 0, $moved);
+
+                break;
+            }
+        }
+
+        return array_values($rows);
+    }
+
+    /**
+     * @param list<array{id: string, order: ?int}> $rows
+     */
+    private function persistOrders(string $entityType, array $rows): bool
+    {
+        $changed = false;
+
+        foreach ($rows as $i => $row) {
+            $newOrder = $i + 1;
+
+            if ($row['order'] === $newOrder) {
                 continue;
             }
 
-            $entity->set(Pipeline::FIELD_ORDER, $order);
+            $update = UpdateBuilder::create()
+                ->in($entityType)
+                ->set([Pipeline::FIELD_ORDER => $newOrder])
+                ->where([
+                    Attribute::ID => $row['id'],
+                    Attribute::DELETED => false,
+                ])
+                ->build();
 
-            $this->entityManager->saveEntity($entity, [SaveOption::SKIP_HOOKS => true]);
+            $this->entityManager->getQueryExecutor()->execute($update);
+
+            $changed = true;
         }
+
+        return $changed;
+    }
+
+    /**
+     * @param list<array{id: string, order: ?int}> $rows
+     */
+    private function findRowIndex(array $rows, string $id): ?int
+    {
+        foreach ($rows as $i => $row) {
+            if ($row['id'] === $id) {
+                return $i;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -184,113 +374,5 @@ class MoveService
             ->buildQueryBuilder()
             ->limit(null, null)
             ->order([]);
-    }
-
-    private function moveUp(
-        Pipeline $entity,
-        SelectBuilder $builder,
-    ): void {
-
-        $query = $builder
-            ->where([Pipeline::FIELD_ORDER . '<' => $entity->getOrder()])
-            ->order(Pipeline::FIELD_ORDER, Order::DESC)
-            ->order(Attribute::ID, Order::DESC)
-            ->build();
-
-        $another = $this->entityManager
-            ->getRDBRepositoryByClass($entity::class)
-            ->clone($query)
-            ->findOne();
-
-        if (!$another) {
-            return;
-        }
-
-        $index = $entity->getOrder();
-
-        $entity->set(Pipeline::FIELD_ORDER, $another->getOrder());
-        $another->set(Pipeline::FIELD_ORDER, $index);
-
-        $this->entityManager->saveEntity($entity);
-        $this->entityManager->saveEntity($another);
-    }
-
-    private function moveDown(
-        Pipeline $entity,
-        SelectBuilder $builder,
-    ): void {
-
-        $query = $builder
-            ->where([Pipeline::FIELD_ORDER . '>' => $entity->getOrder()])
-            ->order(Pipeline::FIELD_ORDER, Order::ASC)
-            ->order(Attribute::ID, Order::ASC)
-            ->build();
-
-        $another = $this->entityManager
-            ->getRDBRepositoryByClass($entity::class)
-            ->clone($query)
-            ->findOne();
-
-        if (!$another) {
-            return;
-        }
-
-        $index = $entity->getOrder();
-
-        $entity->set(Pipeline::FIELD_ORDER, $another->getOrder());
-        $another->set(Pipeline::FIELD_ORDER, $index);
-
-        $this->entityManager->saveEntity($entity);
-        $this->entityManager->saveEntity($another);
-    }
-
-    private function moveToTop(
-        Pipeline $entity,
-        SelectBuilder $builder,
-    ): void {
-
-        $query = $builder
-            ->where([Pipeline::FIELD_ORDER . '<' => $entity->getOrder()])
-            ->order(Pipeline::FIELD_ORDER, Order::ASC)
-            ->order(Attribute::ID, Order::ASC)
-            ->build();
-
-        $another = $this->entityManager
-            ->getRDBRepositoryByClass($entity::class)
-            ->clone($query)
-            ->findOne();
-
-        if (!$another) {
-            return;
-        }
-
-        $entity->set(Pipeline::FIELD_ORDER, $another->getOrder() - 1);
-
-        $this->entityManager->saveEntity($entity);
-    }
-
-    private function moveToBottom(
-        Pipeline $entity,
-        SelectBuilder $builder,
-    ): void {
-
-        $query = $builder
-            ->where([Pipeline::FIELD_ORDER . '>' => $entity->getOrder()])
-            ->order(Pipeline::FIELD_ORDER, Order::DESC)
-            ->order(Attribute::ID, Order::DESC)
-            ->build();
-
-        $another = $this->entityManager
-            ->getRDBRepositoryByClass($entity::class)
-            ->clone($query)
-            ->findOne();
-
-        if (!$another) {
-            return;
-        }
-
-        $entity->set(Pipeline::FIELD_ORDER, $another->getOrder() + 1);
-
-        $this->entityManager->saveEntity($entity);
     }
 }

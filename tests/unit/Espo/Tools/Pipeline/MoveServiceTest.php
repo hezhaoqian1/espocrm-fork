@@ -45,6 +45,7 @@ use Espo\ORM\Metadata;
 use Espo\ORM\MetadataDataProvider;
 use Espo\ORM\PDO\PDOProvider;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\QueryComposer\MysqlQueryComposer;
 use Espo\ORM\QueryComposer\PostgresqlQueryComposer;
 use Espo\ORM\QueryComposer\QueryComposerFactory;
 use Espo\ORM\Relation\RelationsMap;
@@ -54,6 +55,7 @@ use Espo\ORM\Value\AttributeExtractorFactory;
 use Espo\ORM\Value\ValueFactoryFactory;
 use Espo\Tools\Pipeline\CacheClearer;
 use Espo\Tools\Pipeline\MoveService;
+use InvalidArgumentException;
 use PDO;
 use PDOStatement;
 use PHPUnit\Framework\TestCase;
@@ -63,17 +65,26 @@ class MoveServiceTest extends TestCase
     /** @var array<string, array<string, array<string, mixed>>> */
     private array $tables = [];
 
+    /** @var array<string, array<string, array<string, mixed>>>|null */
+    private ?array $staleRepeatableReadSnapshot = null;
+
     /** @var string[] */
     private array $events = [];
 
-    private bool $hasActiveCursor = false;
+    private int $activeCursorCount = 0;
     private bool $writeDuringOpenCursorDetected = false;
     private bool $inTransaction = false;
 
     /** @var array<string, array<string, array<string, mixed>>>|null */
     private ?array $txSnapshot = null;
 
-    private int $failNextUpdateCount = 0;
+    private int $updateCounter = 0;
+    private ?int $failOnUpdateNumber = null;
+
+    private int $saveEntityHookCount = 0;
+
+    /** @var ?string[] */
+    private ?array $searchMatchedIds = null;
 
     private EntityManager $entityManager;
     private CacheClearer $cacheClearer;
@@ -81,16 +92,25 @@ class MoveServiceTest extends TestCase
 
     protected function setUp(): void
     {
+        $this->initHarness('Postgresql');
+    }
+
+    private function initHarness(string $platform): void
+    {
         $this->tables = [
             'pipeline' => [],
             'pipeline_stage' => [],
         ];
+        $this->staleRepeatableReadSnapshot = null;
         $this->events = [];
-        $this->hasActiveCursor = false;
+        $this->activeCursorCount = 0;
         $this->writeDuringOpenCursorDetected = false;
         $this->inTransaction = false;
         $this->txSnapshot = null;
-        $this->failNextUpdateCount = 0;
+        $this->updateCounter = 0;
+        $this->failOnUpdateNumber = null;
+        $this->saveEntityHookCount = 0;
+        $this->searchMatchedIds = null;
 
         $ormMetadata = [
             Pipeline::ENTITY_TYPE => [
@@ -177,14 +197,40 @@ class MoveServiceTest extends TestCase
             }
         );
 
-        $queryComposer = new PostgresqlQueryComposer($pdo, $entityFactory, $metadata);
+        $queryComposer = $platform === 'Mysql'
+            ? new MysqlQueryComposer($pdo, $entityFactory, $metadata)
+            : new PostgresqlQueryComposer($pdo, $entityFactory, $metadata);
         $queryComposerFactory = $this->createMock(QueryComposerFactory::class);
         $queryComposerFactory->method('create')->willReturn($queryComposer);
+
+        $onSaveWithoutSkipHooks = function (): void {
+            $this->saveEntityHookCount++;
+        };
 
         $repositoryFactory = $this->createMock(RepositoryFactory::class);
         $repositoryFactory->method('create')->willReturnCallback(
             fn (string $entityType): RDBRepository =>
-                new RDBRepository($entityType, $this->entityManager, $entityFactory)
+                new class ($entityType, $this->entityManager, $entityFactory, $onSaveWithoutSkipHooks) extends RDBRepository {
+                    /** @var callable(): void */
+                    private $onHook;
+
+                    /** @param callable(): void $onHook */
+                    public function __construct(
+                        string $entityType,
+                        EntityManager $entityManager,
+                        EntityFactory $entityFactory,
+                        callable $onHook,
+                    ) {
+                        parent::__construct($entityType, $entityManager, $entityFactory);
+                        $this->onHook = $onHook;
+                    }
+
+                    protected function beforeSave(Entity $entity, array $options = []): void
+                    {
+                        parent::beforeSave($entity, $options);
+                        ($this->onHook)();
+                    }
+                }
         );
 
         $sqlExecutor = $this->createMock(SqlExecutor::class);
@@ -193,7 +239,7 @@ class MoveServiceTest extends TestCase
         );
 
         $this->entityManager = new EntityManager(
-            databaseParams: DatabaseParams::create()->withPlatform('Postgresql'),
+            databaseParams: DatabaseParams::create()->withPlatform($platform),
             metadata: $metadata,
             repositoryFactory: $repositoryFactory,
             entityFactory: $entityFactory,
@@ -222,7 +268,13 @@ class MoveServiceTest extends TestCase
             $coreBuilder->method('withStrictAccessControl')->willReturnSelf();
             $coreBuilder->method('buildQueryBuilder')->willReturnCallback(
                 function () use (&$entityType): SelectBuilder {
-                    return SelectBuilder::create()->from($entityType);
+                    $builder = SelectBuilder::create()->from($entityType);
+
+                    if ($this->searchMatchedIds !== null) {
+                        $builder->where(['id' => $this->searchMatchedIds]);
+                    }
+
+                    return $builder;
                 }
             );
 
@@ -250,16 +302,22 @@ class MoveServiceTest extends TestCase
         $this->service->reOrder(Pipeline::class);
 
         $expectedLockSql =
-            'SELECT "pipeline"."id" AS "id" FROM "pipeline" AS "pipeline" ' .
+            'SELECT "pipeline"."id" AS "id", "pipeline"."order" AS "order" FROM "pipeline" ' .
             'WHERE "pipeline"."deleted" = false ORDER BY "pipeline"."id" ASC FOR UPDATE';
 
         $this->assertSame('BEGIN', $this->events[0] ?? null);
         $this->assertSame($expectedLockSql, $this->events[1] ?? null);
         $this->assertSame('COMMIT', end($this->events));
 
+        $selectQueries = array_values(array_filter(
+            $this->events,
+            fn (string $e): bool => str_starts_with($e, 'SELECT ')
+        ));
+        $this->assertCount(1, $selectQueries, 'reOrder() must lock and fetch [id, order] in a single SELECT.');
+
         $this->assertFalse(
             $this->writeDuringOpenCursorDetected,
-            'Reorder collection must be materialized before saving entities.'
+            'Lock cursor must be fully drained before executing UPDATE statements.'
         );
 
         $this->assertSame(1, $this->tables['pipeline']['p2']['order']);
@@ -276,9 +334,10 @@ class MoveServiceTest extends TestCase
         $this->service->reOrder(PipelineStage::class, 'pl-1');
 
         $expectedLockSql =
-            'SELECT "pipelineStage"."id" AS "id" FROM "pipeline_stage" AS "pipelineStage" ' .
-            'WHERE "pipelineStage"."pipeline_id" = \'pl-1\' AND "pipelineStage"."deleted" = false ' .
-            'ORDER BY "pipelineStage"."id" ASC FOR UPDATE';
+            'SELECT "pipeline_stage"."id" AS "id", "pipeline_stage"."order" AS "order" ' .
+            'FROM "pipeline_stage" ' .
+            'WHERE "pipeline_stage"."pipeline_id" = \'pl-1\' AND "pipeline_stage"."deleted" = false ' .
+            'ORDER BY "pipeline_stage"."id" ASC FOR UPDATE';
 
         $this->assertSame('BEGIN', $this->events[0] ?? null);
         $this->assertSame($expectedLockSql, $this->events[1] ?? null);
@@ -289,6 +348,183 @@ class MoveServiceTest extends TestCase
         $this->assertSame(99, $this->tables['pipeline_stage']['s3']['order']);
     }
 
+    public function testReOrderPipelineStageSubclassScopesByPipelineId(): void
+    {
+        $this->seedStage('s1', 'pl-1', 10);
+        $this->seedStage('s2', 'pl-1', 2);
+        $this->seedStage('s3', 'pl-2', 99);
+
+        $this->service->reOrder(CustomPipelineStageStub::class, 'pl-1');
+
+        $this->assertStringContainsString('"pipeline_id" = \'pl-1\'', $this->events[1] ?? '');
+        $this->assertSame(1, $this->tables['pipeline_stage']['s2']['order']);
+        $this->assertSame(2, $this->tables['pipeline_stage']['s1']['order']);
+        $this->assertSame(99, $this->tables['pipeline_stage']['s3']['order']);
+    }
+
+    public function testReOrderPipelineStageWithNullParentIdOnlyCompactsOrphanedStages(): void
+    {
+        $this->seedStage('s1', null, 10);
+        $this->seedStage('s2', null, 2);
+        $this->seedStage('s3', 'pl-1', 99);
+
+        $this->service->reOrder(PipelineStage::class, null);
+
+        $this->assertStringContainsString('"pipeline_id" IS NULL', $this->events[1] ?? '');
+        $this->assertSame(1, $this->tables['pipeline_stage']['s2']['order']);
+        $this->assertSame(2, $this->tables['pipeline_stage']['s1']['order']);
+        $this->assertSame(99, $this->tables['pipeline_stage']['s3']['order']);
+    }
+
+    public function testReOrderAndMoveUseForUpdateCurrentReadUnderInnoDbRepeatableReadOuterTransaction(): void
+    {
+        // Outer transaction snapshot T0 has stale orders (p1=1, p2=2, p3=3).
+        $this->seedPipeline('p1', 1);
+        $this->seedPipeline('p2', 2);
+        $this->seedPipeline('p3', 3);
+        $this->staleRepeatableReadSnapshot = $this->tables;
+
+        // Concurrent transaction committed T1 orders (p3=1, p1=2, p2=3).
+        $this->tables['pipeline']['p3']['order'] = 1;
+        $this->tables['pipeline']['p1']['order'] = 2;
+        $this->tables['pipeline']['p2']['order'] = 3;
+
+        // Under InnoDB REPEATABLE READ inside an outer tx, plain SELECT returns T0 while FOR UPDATE returns T1.
+        $this->entityManager->getTransactionManager()->run(function (): void {
+            $this->service->reOrder(Pipeline::class);
+        });
+
+        // Must preserve T1's committed order rather than overwriting with stale T0 snapshot!
+        $this->assertSame(1, $this->tables['pipeline']['p3']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['p1']['order']);
+        $this->assertSame(3, $this->tables['pipeline']['p2']['order']);
+
+        // Also test move() inside an outer tx: move p1 UP in T1 [p3(1), p1(2), p2(3)] -> [p1(1), p3(2), p2(3)].
+        /** @var Pipeline $staleP1 */
+        $staleP1 = $this->entityManager->getEntityFactory()->create(Pipeline::ENTITY_TYPE);
+        $staleP1->setMultiple(['id' => 'p1', 'name' => 'p1', 'order' => 1]);
+        $staleP1->setAsFetched();
+
+        $this->entityManager->getTransactionManager()->run(function () use ($staleP1): void {
+            $this->service->move($staleP1, MoveService::TYPE_UP, SearchParams::create());
+        });
+
+        $this->assertSame(1, $this->tables['pipeline']['p1']['order']);
+        $this->assertSame(2, $this->tables['pipeline']['p3']['order']);
+        $this->assertSame(3, $this->tables['pipeline']['p2']['order']);
+    }
+
+    public function testMoveHandlesDuplicateOrdersAcrossAllFourDirections(): void
+    {
+        // Deterministic duplicate orders produced across entityTypes: [p1(1), p2(1), p3(2), p4(2)].
+        $this->seedPipeline('p1', 1);
+        $this->seedPipeline('p2', 1);
+        $this->seedPipeline('p3', 2);
+        $this->seedPipeline('p4', 2);
+
+        $p2 = $this->makePipelineEntity('p2', 1);
+        $this->service->move($p2, MoveService::TYPE_UP, SearchParams::create());
+        $this->assertSame(
+            ['p2' => 1, 'p1' => 2, 'p3' => 3, 'p4' => 4],
+            $this->getPipelineOrderMap(),
+            'TYPE_UP must move p2 ahead of tied peer p1.'
+        );
+
+        // Reset to duplicate orders and test TYPE_DOWN on p1 (must swap with tied p2, not jump to p3).
+        $this->tables['pipeline'] = [];
+        $this->seedPipeline('p1', 1);
+        $this->seedPipeline('p2', 1);
+        $this->seedPipeline('p3', 2);
+        $this->seedPipeline('p4', 2);
+
+        $p1 = $this->makePipelineEntity('p1', 1);
+        $this->service->move($p1, MoveService::TYPE_DOWN, SearchParams::create());
+        $this->assertSame(
+            ['p2' => 1, 'p1' => 2, 'p3' => 3, 'p4' => 4],
+            $this->getPipelineOrderMap(),
+            'TYPE_DOWN must swap p1 with tied peer p2 instead of skipping over p2.'
+        );
+
+        // Reset to duplicate orders and test TYPE_TOP on p2 (must move to position 1).
+        $this->tables['pipeline'] = [];
+        $this->seedPipeline('p1', 1);
+        $this->seedPipeline('p2', 1);
+        $this->seedPipeline('p3', 2);
+        $this->seedPipeline('p4', 2);
+
+        $p2 = $this->makePipelineEntity('p2', 1);
+        $this->service->move($p2, MoveService::TYPE_TOP, SearchParams::create());
+        $this->assertSame(
+            ['p2' => 1, 'p1' => 2, 'p3' => 3, 'p4' => 4],
+            $this->getPipelineOrderMap(),
+            'TYPE_TOP must move tied p2 to position 1.'
+        );
+
+        // Reset to duplicate orders and test TYPE_BOTTOM on p3 (must move below tied p4 to position 4).
+        $this->tables['pipeline'] = [];
+        $this->seedPipeline('p1', 1);
+        $this->seedPipeline('p2', 1);
+        $this->seedPipeline('p3', 2);
+        $this->seedPipeline('p4', 2);
+
+        $p3 = $this->makePipelineEntity('p3', 2);
+        $this->service->move($p3, MoveService::TYPE_BOTTOM, SearchParams::create());
+        $this->assertSame(
+            ['p1' => 1, 'p2' => 2, 'p4' => 3, 'p3' => 4],
+            $this->getPipelineOrderMap(),
+            'TYPE_BOTTOM must move tied p3 to last position 4.'
+        );
+    }
+
+    public function testMoveHandlesNullOrderAndIntOverflowBoundaries(): void
+    {
+        // NULL order sorts after numbered rows; moving p2 UP/TOP must move it to position 1.
+        $this->seedPipeline('p1', 1);
+        $this->seedPipeline('p2', null);
+
+        $p2 = $this->makePipelineEntity('p2', null);
+        $this->service->move($p2, MoveService::TYPE_UP, SearchParams::create());
+        $this->assertSame(['p2' => 1, 'p1' => 2], $this->getPipelineOrderMap());
+
+        // Two NULL orders: moving p2 TOP must still move p2 ahead of p1.
+        $this->tables['pipeline'] = [];
+        $this->seedPipeline('p1', null);
+        $this->seedPipeline('p2', null);
+
+        $p2 = $this->makePipelineEntity('p2', null);
+        $this->service->move($p2, MoveService::TYPE_TOP, SearchParams::create());
+        $this->assertSame(['p2' => 1, 'p1' => 2], $this->getPipelineOrderMap());
+
+        // 32-bit SQL INT_MIN / INT_MAX boundaries must not overflow via order - 1 / order + 1.
+        $this->tables['pipeline'] = [];
+        $this->seedPipeline('p1', -2147483648);
+        $this->seedPipeline('p2', 2147483647);
+        $this->events = [];
+
+        $p2 = $this->makePipelineEntity('p2', 2147483647);
+        $this->service->move($p2, MoveService::TYPE_TOP, SearchParams::create());
+        $this->assertSame(['p2' => 1, 'p1' => 2], $this->getPipelineOrderMap());
+
+        foreach ($this->events as $event) {
+            $this->assertStringNotContainsString('-2147483649', $event);
+            $this->assertStringNotContainsString('2147483648', $event);
+        }
+
+        $this->tables['pipeline'] = [];
+        $this->seedPipeline('p1', -2147483648);
+        $this->seedPipeline('p2', 2147483647);
+        $this->events = [];
+
+        $p1 = $this->makePipelineEntity('p1', -2147483648);
+        $this->service->move($p1, MoveService::TYPE_BOTTOM, SearchParams::create());
+        $this->assertSame(['p2' => 1, 'p1' => 2], $this->getPipelineOrderMap());
+
+        foreach ($this->events as $event) {
+            $this->assertStringNotContainsString('-2147483649', $event);
+            $this->assertStringNotContainsString('2147483648', $event);
+        }
+    }
+
     public function testMoveWrapsLockMoveAndReOrderInSingleTransactionAndRefreshesStaleEntity(): void
     {
         $this->seedPipeline('p1', 1);
@@ -296,84 +532,154 @@ class MoveServiceTest extends TestCase
         $this->seedPipeline('p3', 3);
 
         // Simulate stale entity loaded before concurrent reorder changed its order from 3 to 2.
-        /** @var Pipeline $staleP2 */
-        $staleP2 = $this->entityManager->getEntityFactory()->create(Pipeline::ENTITY_TYPE);
-        $staleP2->setMultiple(['id' => 'p2', 'name' => 'p2', 'order' => 3]);
-        $staleP2->setAsFetched();
+        $staleP2 = $this->makePipelineEntity('p2', 3);
 
         $this->service->move($staleP2, MoveService::TYPE_UP, SearchParams::create());
 
-        $beginCount = count(array_filter($this->events, fn (string $e): bool => $e === 'BEGIN'));
-        $commitCount = count(array_filter($this->events, fn (string $e): bool => $e === 'COMMIT'));
-        $savepointCount = count(array_filter($this->events, fn (string $e): bool => str_starts_with($e, 'SAVEPOINT')));
-        $forUpdateQueries = array_values(array_filter(
-            $this->events,
-            fn (string $e): bool => str_contains($e, 'FOR UPDATE')
-        ));
+        $this->assertSingleTransactionWithLockAndPostCommitCacheClear();
+        $this->assertSame(0, $this->saveEntityHookCount, 'Move must not fire ORM save hooks under FOR UPDATE lock.');
+        $this->assertFalse($this->writeDuringOpenCursorDetected);
 
-        $this->assertSame(1, $beginCount, 'move() and reOrder() must share one transaction.');
-        $this->assertSame(1, $commitCount, 'move() and reOrder() must commit once.');
-        $this->assertSame(0, $savepointCount, 'move() must not open nested transactions for reOrder().');
-        $this->assertCount(1, $forUpdateQueries, 'Lock query must execute once at transaction start.');
-        $this->assertSame('BEGIN', $this->events[0] ?? null);
-        $this->assertStringContainsString('ORDER BY "pipeline"."id" ASC FOR UPDATE', $this->events[1] ?? '');
-
-        $commitIdx = array_search('COMMIT', $this->events, true);
-        $cacheClearIdx = array_search('CACHE_CLEAR', $this->events, true);
-        $this->assertIsInt($commitIdx);
-        $this->assertIsInt($cacheClearIdx);
-        $this->assertGreaterThan($commitIdx, $cacheClearIdx, 'Cache must be cleared only after commit.');
-
-        // Because stale order=3 was refreshed to DB order=2 after locking, moveUp swaps p2 with p1.
-        $this->assertSame(1, $this->tables['pipeline']['p2']['order']);
-        $this->assertSame(2, $this->tables['pipeline']['p1']['order']);
-        $this->assertSame(3, $this->tables['pipeline']['p3']['order']);
+        // Because stale order=3 was refreshed to DB order=2 via FOR UPDATE, moveUp swaps p2 with p1.
+        $this->assertSame(['p2' => 1, 'p1' => 2, 'p3' => 3], $this->getPipelineOrderMap());
+        $this->assertSame(1, $staleP2->getOrder(), 'Caller entity order should reflect committed order.');
+        $this->assertSame(1, $staleP2->getFetched(Pipeline::FIELD_ORDER));
+        $this->assertFalse($staleP2->isAttributeChanged(Pipeline::FIELD_ORDER));
     }
 
-    public function testMoveTopBottomAndDownInSingleTransaction(): void
+    public function testMoveTopBottomAndDownInSingleTransactionWithoutDoubleUpdateOrHooks(): void
     {
         $this->seedPipeline('p1', 1);
         $this->seedPipeline('p2', 2);
         $this->seedPipeline('p3', 3);
 
-        /** @var Pipeline $p3 */
-        $p3 = $this->entityManager->getRDBRepositoryByClass(Pipeline::class)->getById('p3');
+        $p3 = $this->makePipelineEntity('p3', 3);
         $this->events = [];
 
         $this->service->move($p3, MoveService::TYPE_TOP, SearchParams::create());
-        $this->assertSame(1, $this->tables['pipeline']['p3']['order']);
-        $this->assertSame(2, $this->tables['pipeline']['p1']['order']);
-        $this->assertSame(3, $this->tables['pipeline']['p2']['order']);
+        $this->assertSingleTransactionWithLockAndPostCommitCacheClear();
+        $this->assertSame(0, $this->saveEntityHookCount);
+        $this->assertSame(['p3' => 1, 'p1' => 2, 'p2' => 3], $this->getPipelineOrderMap());
 
-        /** @var Pipeline $p3Fresh */
-        $p3Fresh = $this->entityManager->getRDBRepositoryByClass(Pipeline::class)->getById('p3');
+        $p3Updates = array_filter(
+            $this->events,
+            fn (string $e): bool => str_starts_with($e, 'UPDATE ') && str_contains($e, "'p3'")
+        );
+        $this->assertCount(1, $p3Updates, 'TYPE_TOP must update the moved row once with its final order.');
+
+        $p3Fresh = $this->makePipelineEntity('p3', 1);
         $this->events = [];
 
         $this->service->move($p3Fresh, MoveService::TYPE_BOTTOM, SearchParams::create());
-        $this->assertSame(1, $this->tables['pipeline']['p1']['order']);
-        $this->assertSame(2, $this->tables['pipeline']['p2']['order']);
-        $this->assertSame(3, $this->tables['pipeline']['p3']['order']);
+        $this->assertSingleTransactionWithLockAndPostCommitCacheClear();
+        $this->assertSame(0, $this->saveEntityHookCount);
+        $this->assertSame(['p1' => 1, 'p2' => 2, 'p3' => 3], $this->getPipelineOrderMap());
 
-        /** @var Pipeline $p1Fresh */
-        $p1Fresh = $this->entityManager->getRDBRepositoryByClass(Pipeline::class)->getById('p1');
+        $p3BottomUpdates = array_filter(
+            $this->events,
+            fn (string $e): bool => str_starts_with($e, 'UPDATE ') && str_contains($e, "'p3'")
+        );
+        $this->assertCount(1, $p3BottomUpdates, 'TYPE_BOTTOM must update the moved row once with its final order.');
+
+        $p1Fresh = $this->makePipelineEntity('p1', 1);
         $this->events = [];
 
         $this->service->move($p1Fresh, MoveService::TYPE_DOWN, SearchParams::create());
-        $this->assertSame(1, $this->tables['pipeline']['p2']['order']);
-        $this->assertSame(2, $this->tables['pipeline']['p1']['order']);
-        $this->assertSame(3, $this->tables['pipeline']['p3']['order']);
+        $this->assertSingleTransactionWithLockAndPostCommitCacheClear();
+        $this->assertSame(0, $this->saveEntityHookCount);
+        $this->assertSame(['p2' => 1, 'p1' => 2, 'p3' => 3], $this->getPipelineOrderMap());
     }
 
-    public function testMoveRetriesCleanlyOnDeadlockWithoutDuplicatingClauses(): void
+    public function testMoveWithFilteredSearchParamsMovesWithinFilteredSubsetPreservingUnmatchedRows(): void
+    {
+        $this->seedPipeline('p1', 1);
+        $this->seedPipeline('p2', 2);
+        $this->seedPipeline('p3', 3);
+        $this->seedPipeline('p4', 4);
+        $this->seedPipeline('p5', 5);
+
+        $this->searchMatchedIds = ['p1', 'p3', 'p5'];
+
+        // TYPE_UP on p3 swaps with previous matched p1, leaving unmatched p2, p4 in place.
+        $this->service->move($this->makePipelineEntity('p3', 3), MoveService::TYPE_UP, SearchParams::create());
+        $this->assertSame(
+            ['p3' => 1, 'p2' => 2, 'p1' => 3, 'p4' => 4, 'p5' => 5],
+            $this->getPipelineOrderMap()
+        );
+
+        // TYPE_DOWN on p1 swaps with next matched p5.
+        $this->service->move($this->makePipelineEntity('p1', 3), MoveService::TYPE_DOWN, SearchParams::create());
+        $this->assertSame(
+            ['p3' => 1, 'p2' => 2, 'p5' => 3, 'p4' => 4, 'p1' => 5],
+            $this->getPipelineOrderMap()
+        );
+
+        // TYPE_TOP on p1 places p1 immediately before first matched p3.
+        $this->service->move($this->makePipelineEntity('p1', 5), MoveService::TYPE_TOP, SearchParams::create());
+        $this->assertSame(
+            ['p1' => 1, 'p3' => 2, 'p2' => 3, 'p5' => 4, 'p4' => 5],
+            $this->getPipelineOrderMap()
+        );
+
+        // TYPE_BOTTOM on p1 places p1 immediately after last matched p5 (keeping unmatched p4 at 5).
+        $this->service->move($this->makePipelineEntity('p1', 1), MoveService::TYPE_BOTTOM, SearchParams::create());
+        $this->assertSame(
+            ['p3' => 1, 'p2' => 2, 'p5' => 3, 'p1' => 4, 'p4' => 5],
+            $this->getPipelineOrderMap()
+        );
+    }
+
+    public function testMoveNoOpsWhenEntityExcludedByAclOrFilterSubset(): void
+    {
+        // Case 1: Entity p2 is outside non-empty matched subset [p1, p3].
+        $this->seedPipeline('p1', 10);
+        $this->seedPipeline('p2', 20);
+        $this->seedPipeline('p3', 30);
+
+        $this->searchMatchedIds = ['p1', 'p3'];
+
+        foreach ([
+            MoveService::TYPE_UP,
+            MoveService::TYPE_DOWN,
+            MoveService::TYPE_TOP,
+            MoveService::TYPE_BOTTOM,
+        ] as $type) {
+            $this->events = [];
+            $p2 = $this->makePipelineEntity('p2', 20);
+
+            $this->service->move($p2, $type, SearchParams::create());
+
+            $updates = array_filter($this->events, fn (string $e): bool => str_starts_with($e, 'UPDATE '));
+            $this->assertCount(0, $updates, "Excluded entity must not mutate DB on move('$type').");
+            $this->assertNotContains('CACHE_CLEAR', $this->events);
+            $this->assertSame(['p1' => 10, 'p2' => 20, 'p3' => 30], $this->getPipelineOrderMap());
+            $this->assertSame(20, $p2->getOrder());
+        }
+
+        // Case 2: Empty matched subset (e.g. strict ACL resolved to no access) must not compact gaps or clear cache.
+        $this->searchMatchedIds = [];
+        $this->events = [];
+        $p1 = $this->makePipelineEntity('p1', 10);
+
+        $this->service->move($p1, MoveService::TYPE_UP, SearchParams::create());
+
+        $updates = array_filter($this->events, fn (string $e): bool => str_starts_with($e, 'UPDATE '));
+        $this->assertCount(0, $updates, 'Empty ACL/filter result must not compact DB rows.');
+        $this->assertNotContains('CACHE_CLEAR', $this->events);
+        $this->assertSame(['p1' => 10, 'p2' => 20, 'p3' => 30], $this->getPipelineOrderMap());
+        $this->assertSame(10, $p1->getOrder());
+    }
+
+    public function testMoveRetriesCleanlyOnDeadlockAfterPartialUpdate(): void
     {
         $this->seedPipeline('p1', 1);
         $this->seedPipeline('p2', 2);
         $this->seedPipeline('p3', 3);
 
-        /** @var Pipeline $p2 */
-        $p2 = $this->entityManager->getRDBRepositoryByClass(Pipeline::class)->getById('p2');
+        $p2 = $this->makePipelineEntity('p2', 2);
         $this->events = [];
-        $this->failNextUpdateCount = 1;
+        // Fail on the 2nd UPDATE (after the 1st UPDATE already mutated the fake DB) to prove rollback + retry.
+        $this->failOnUpdateNumber = 2;
 
         $this->service->move($p2, MoveService::TYPE_UP, SearchParams::create());
 
@@ -384,18 +690,16 @@ class MoveServiceTest extends TestCase
         $this->assertSame(1, $rollbackCount);
         $this->assertSame(1, $commitCount);
         $this->assertSame(1, $cacheClearCount);
+        $this->assertSame(0, $this->saveEntityHookCount);
 
-        // Verify the retry neighbor query did not accumulate duplicated WHERE predicates.
-        $neighborSelects = array_values(array_filter(
+        $lockQueries = array_values(array_filter(
             $this->events,
-            fn (string $e): bool => str_contains($e, '"order" <')
+            fn (string $e): bool => str_contains($e, 'FOR UPDATE')
         ));
-        $this->assertCount(2, $neighborSelects);
-        $this->assertSame($neighborSelects[0], $neighborSelects[1]);
+        $this->assertCount(2, $lockQueries);
+        $this->assertSame($lockQueries[0], $lockQueries[1]);
 
-        $this->assertSame(1, $this->tables['pipeline']['p2']['order']);
-        $this->assertSame(2, $this->tables['pipeline']['p1']['order']);
-        $this->assertSame(3, $this->tables['pipeline']['p3']['order']);
+        $this->assertSame(['p2' => 1, 'p1' => 2, 'p3' => 3], $this->getPipelineOrderMap());
     }
 
     public function testMoveReturnsCleanlyWhenEntityDeletedBeforeLock(): void
@@ -403,10 +707,7 @@ class MoveServiceTest extends TestCase
         $this->seedPipeline('p1', 1);
         $this->seedPipeline('p2', 2);
 
-        /** @var Pipeline $deleted */
-        $deleted = $this->entityManager->getEntityFactory()->create(Pipeline::ENTITY_TYPE);
-        $deleted->setMultiple(['id' => 'p-gone', 'name' => 'gone', 'order' => 2]);
-        $deleted->setAsFetched();
+        $deleted = $this->makePipelineEntity('p-gone', 2);
 
         $this->service->move($deleted, MoveService::TYPE_UP, SearchParams::create());
 
@@ -414,8 +715,7 @@ class MoveServiceTest extends TestCase
 
         $this->assertCount(0, $updates, 'Deleted entity must not mutate existing pipelines.');
         $this->assertNotContains('CACHE_CLEAR', $this->events);
-        $this->assertSame(1, $this->tables['pipeline']['p1']['order']);
-        $this->assertSame(2, $this->tables['pipeline']['p2']['order']);
+        $this->assertSame(['p1' => 1, 'p2' => 2], $this->getPipelineOrderMap());
     }
 
     public function testReOrderBreaksOrderTiesDeterministicallyById(): void
@@ -426,17 +726,17 @@ class MoveServiceTest extends TestCase
 
         $this->service->reOrder(Pipeline::class);
 
-        $this->assertSame(1, $this->tables['pipeline']['p1']['order']);
-        $this->assertSame(2, $this->tables['pipeline']['p2']['order']);
-        $this->assertSame(3, $this->tables['pipeline']['p3']['order']);
+        $this->assertSame(['p1' => 1, 'p2' => 2, 'p3' => 3], $this->getPipelineOrderMap());
     }
 
-    public function testReOrderRetriesCleanlyOnDeadlock(): void
+    public function testReOrderRetriesCleanlyOnDeadlockAfterPartialUpdate(): void
     {
         $this->seedPipeline('p1', 5);
         $this->seedPipeline('p2', 1);
+        $this->seedPipeline('p3', 3);
 
-        $this->failNextUpdateCount = 1;
+        // Fail on the 2nd UPDATE (after p3 is updated) to prove rollback + clean retry.
+        $this->failOnUpdateNumber = 2;
 
         $this->service->reOrder(Pipeline::class);
 
@@ -445,27 +745,123 @@ class MoveServiceTest extends TestCase
 
         $this->assertSame(1, $rollbackCount);
         $this->assertSame(1, $commitCount);
-        $this->assertSame(1, $this->tables['pipeline']['p2']['order']);
-        $this->assertSame(2, $this->tables['pipeline']['p1']['order']);
+        $this->assertSame(['p2' => 1, 'p3' => 2, 'p1' => 3], $this->getPipelineOrderMap());
     }
 
-    public function testMoveAlreadyAtTopCompactsGapsAndClearsCache(): void
+    public function testMoveAlreadyAtTopWithGapsCompactsAndClearsCacheWhileTrueNoOpSkipsCacheClear(): void
     {
         $this->seedPipeline('p1', 10);
         $this->seedPipeline('p2', 20);
 
-        /** @var Pipeline $p1 */
-        $p1 = $this->entityManager->getRDBRepositoryByClass(Pipeline::class)->getById('p1');
+        $p1 = $this->makePipelineEntity('p1', 10);
         $this->events = [];
 
         $this->service->move($p1, MoveService::TYPE_UP, SearchParams::create());
 
-        $this->assertSame(1, $this->tables['pipeline']['p1']['order']);
-        $this->assertSame(2, $this->tables['pipeline']['p2']['order']);
+        $this->assertSame(['p1' => 1, 'p2' => 2], $this->getPipelineOrderMap());
         $this->assertContains('CACHE_CLEAR', $this->events);
+
+        // Already compacted [p1(1), p2(2)]: moving p1 UP again is a true no-op -> 0 UPDATEs, 0 CACHE_CLEAR.
+        $this->events = [];
+
+        $this->service->move($p1, MoveService::TYPE_UP, SearchParams::create());
+
+        $updates = array_filter($this->events, fn (string $e): bool => str_starts_with($e, 'UPDATE '));
+        $this->assertCount(0, $updates);
+        $this->assertNotContains('CACHE_CLEAR', $this->events);
     }
 
-    private function seedPipeline(string $id, int $order): void
+    public function testEmptyAndSingleRowBoundariesDoNotCrashOrClearCache(): void
+    {
+        $this->service->reOrder(Pipeline::class);
+        $this->assertNotContains('CACHE_CLEAR', $this->events);
+
+        $this->seedPipeline('only', 1);
+        $this->events = [];
+
+        $this->service->move($this->makePipelineEntity('only', 1), MoveService::TYPE_DOWN, SearchParams::create());
+
+        $updates = array_filter($this->events, fn (string $e): bool => str_starts_with($e, 'UPDATE '));
+        $this->assertCount(0, $updates);
+        $this->assertNotContains('CACHE_CLEAR', $this->events);
+    }
+
+    public function testMoveThrowsInvalidArgumentExceptionForUnsupportedType(): void
+    {
+        $this->seedPipeline('p1', 1);
+        $p1 = $this->makePipelineEntity('p1', 1);
+
+        $this->expectException(InvalidArgumentException::class);
+
+        /** @phpstan-ignore argument.type */
+        $this->service->move($p1, 'sideways', SearchParams::create());
+    }
+
+    public function testMysqlPlatformGeneratesValidForUpdateOrderedByIdSql(): void
+    {
+        $this->initHarness('Mysql');
+        $this->seedPipeline('p1', 5);
+        $this->seedPipeline('p2', 1);
+
+        $this->service->reOrder(Pipeline::class);
+
+        $this->assertSame('BEGIN', $this->events[0] ?? null);
+        $this->assertStringContainsString('ORDER BY pipeline.id ASC FOR UPDATE', $this->events[1] ?? '');
+        $this->assertSame('COMMIT', end($this->events));
+        $this->assertSame(['p2' => 1, 'p1' => 2], $this->getPipelineOrderMap());
+    }
+
+    private function assertSingleTransactionWithLockAndPostCommitCacheClear(): void
+    {
+        $beginCount = count(array_filter($this->events, fn (string $e): bool => $e === 'BEGIN'));
+        $commitCount = count(array_filter($this->events, fn (string $e): bool => $e === 'COMMIT'));
+        $savepointCount = count(array_filter($this->events, fn (string $e): bool => str_starts_with($e, 'SAVEPOINT')));
+        $forUpdateQueries = array_values(array_filter(
+            $this->events,
+            fn (string $e): bool => str_contains($e, 'FOR UPDATE')
+        ));
+
+        $this->assertSame(1, $beginCount, 'move() must run in a single transaction.');
+        $this->assertSame(1, $commitCount, 'move() must commit once.');
+        $this->assertSame(0, $savepointCount, 'move() must not open nested transactions.');
+        $this->assertCount(1, $forUpdateQueries, 'Lock query must execute once at transaction start.');
+        $this->assertSame('BEGIN', $this->events[0] ?? null);
+        $this->assertStringContainsString('ORDER BY "pipeline"."id" ASC FOR UPDATE', $this->events[1] ?? '');
+
+        $commitIdx = array_search('COMMIT', $this->events, true);
+        $cacheClearIdx = array_search('CACHE_CLEAR', $this->events, true);
+        $this->assertIsInt($commitIdx);
+        $this->assertIsInt($cacheClearIdx);
+        $this->assertGreaterThan($commitIdx, $cacheClearIdx, 'Cache must be cleared only after commit.');
+    }
+
+    private function makePipelineEntity(string $id, ?int $order): Pipeline
+    {
+        /** @var Pipeline $entity */
+        $entity = $this->entityManager->getEntityFactory()->create(Pipeline::ENTITY_TYPE);
+        $entity->setMultiple(['id' => $id, 'name' => $id, 'order' => $order]);
+        $entity->setAsFetched();
+
+        return $entity;
+    }
+
+    /**
+     * @return array<string, ?int>
+     */
+    private function getPipelineOrderMap(): array
+    {
+        $map = [];
+
+        foreach ($this->tables['pipeline'] as $id => $row) {
+            $map[$id] = $row['order'];
+        }
+
+        asort($map);
+
+        return $map;
+    }
+
+    private function seedPipeline(string $id, ?int $order): void
     {
         $this->tables['pipeline'][$id] = [
             'id' => $id,
@@ -479,7 +875,7 @@ class MoveServiceTest extends TestCase
         ];
     }
 
-    private function seedStage(string $id, string $pipelineId, int $order): void
+    private function seedStage(string $id, ?string $pipelineId, ?int $order): void
     {
         $this->tables['pipeline_stage'][$id] = [
             'id' => $id,
@@ -496,12 +892,14 @@ class MoveServiceTest extends TestCase
         $this->events[] = $sql;
 
         if (str_starts_with($sql, 'UPDATE ')) {
-            if ($this->hasActiveCursor) {
+            if ($this->activeCursorCount > 0) {
                 $this->writeDuringOpenCursorDetected = true;
             }
 
-            if ($this->failNextUpdateCount > 0) {
-                $this->failNextUpdateCount--;
+            $this->updateCounter++;
+
+            if ($this->failOnUpdateNumber !== null && $this->updateCounter === $this->failOnUpdateNumber) {
+                $this->failOnUpdateNumber = null;
 
                 throw new DeadlockException('Simulated PostgreSQL 40P01 deadlock.');
             }
@@ -522,7 +920,7 @@ class MoveServiceTest extends TestCase
 
     private function handleFakeUpdate(string $sql): void
     {
-        if (!preg_match('/^UPDATE "(\w+)" SET (.+) WHERE .*"id" = \'([^\']+)\'/', $sql, $m)) {
+        if (!preg_match('/^UPDATE ["`]?(\w+)["`]? SET (.+) WHERE .*(?<![a-z0-9_])["`]?id["`]? = \'([^\']+)\'/', $sql, $m)) {
             $this->fail("Unsupported fake UPDATE SQL: $sql");
         }
 
@@ -534,7 +932,7 @@ class MoveServiceTest extends TestCase
             return;
         }
 
-        if (preg_match('/"order" = (-?\d+)/', $setClause, $om)) {
+        if (preg_match('/["`]?order["`]? = (-?\d+)/', $setClause, $om)) {
             $this->tables[$table][$id]['order'] = (int) $om[1];
         }
     }
@@ -544,48 +942,87 @@ class MoveServiceTest extends TestCase
      */
     private function handleFakeSelect(string $sql): array
     {
-        if (!preg_match('/FROM "(\w+)"/', $sql, $m)) {
+        if (!preg_match('/FROM ["`]?(\w+)["`]?/', $sql, $m)) {
             $this->fail("Unsupported fake SELECT SQL: $sql");
         }
 
         $table = $m[1];
+        $isForUpdate = str_contains($sql, 'FOR UPDATE');
+        $sourceTables = (!$isForUpdate && $this->staleRepeatableReadSnapshot !== null)
+            ? $this->staleRepeatableReadSnapshot
+            : $this->tables;
+
         $rows = array_values(array_filter(
-            $this->tables[$table] ?? [],
+            $sourceTables[$table] ?? [],
             fn (array $row): bool => !$row['deleted']
         ));
 
-        if (preg_match('/"id" = \'([^\']+)\'/', $sql, $idM)) {
+        if (preg_match('/(?<![a-z0-9_])["`]?id["`]? IS NULL|\bWHERE\s+(?:\()?false\b/i', $sql)) {
+            $rows = [];
+        }
+
+        if (preg_match('/(?<![a-z0-9_])["`]?id["`]? = \'([^\']+)\'/', $sql, $idM)) {
             $rows = array_values(array_filter($rows, fn (array $r): bool => $r['id'] === $idM[1]));
         }
 
-        if (preg_match('/"pipeline_id" = \'([^\']+)\'/', $sql, $plM)) {
+        if (preg_match('/(?<![a-z0-9_])["`]?id["`]? IN \(([^)]+)\)/', $sql, $inM)) {
+            preg_match_all("/'([^']+)'/", $inM[1], $idsM);
+            $allowed = $idsM[1];
+            $rows = array_values(array_filter($rows, fn (array $r): bool => in_array($r['id'], $allowed, true)));
+        }
+
+        if (preg_match('/["`]?pipeline_id["`]? IS NULL/', $sql)) {
+            $rows = array_values(array_filter($rows, fn (array $r): bool => $r['pipelineId'] === null));
+        } else if (preg_match('/["`]?pipeline_id["`]? = \'([^\']+)\'/', $sql, $plM)) {
             $rows = array_values(array_filter($rows, fn (array $r): bool => $r['pipelineId'] === $plM[1]));
         }
 
-        if (preg_match('/"order" < (-?\d+)/', $sql, $ltM)) {
+        if (preg_match('/["`]?order["`]? < (-?\d+)/', $sql, $ltM)) {
             $val = (int) $ltM[1];
-            $rows = array_values(array_filter($rows, fn (array $r): bool => $r['order'] < $val));
+            $rows = array_values(array_filter(
+                $rows,
+                fn (array $r): bool => $r['order'] !== null && $r['order'] < $val
+            ));
         }
 
-        if (preg_match('/"order" > (-?\d+)/', $sql, $gtM)) {
+        if (preg_match('/["`]?order["`]? > (-?\d+)/', $sql, $gtM)) {
             $val = (int) $gtM[1];
-            $rows = array_values(array_filter($rows, fn (array $r): bool => $r['order'] > $val));
+            $rows = array_values(array_filter(
+                $rows,
+                fn (array $r): bool => $r['order'] !== null && $r['order'] > $val
+            ));
         }
 
         if (preg_match('/ORDER BY (.+?)(?:\s+LIMIT|\s+FOR UPDATE|$)/', $sql, $ordM)) {
             $specs = array_map('trim', explode(',', $ordM[1]));
             usort($rows, function (array $a, array $b) use ($specs): int {
                 foreach ($specs as $spec) {
-                    if (!preg_match('/"(\w+)"\s+(ASC|DESC)/', $spec, $sm)) {
+                    if (!preg_match('/["`\.](\w+)["`]?\s+(ASC|DESC)/', $spec, $sm)) {
                         continue;
                     }
 
                     $col = $sm[1];
-                    $dir = $sm[2] === 'DESC' ? -1 : 1;
-                    $cmp = $a[$col] <=> $b[$col];
+                    $isDesc = $sm[2] === 'DESC';
+                    $va = $a[$col];
+                    $vb = $b[$col];
+
+                    if ($va === null && $vb === null) {
+                        continue;
+                    }
+
+                    // PostgreSQL default: ASC -> NULLS LAST, DESC -> NULLS FIRST.
+                    if ($va === null) {
+                        return $isDesc ? -1 : 1;
+                    }
+
+                    if ($vb === null) {
+                        return $isDesc ? 1 : -1;
+                    }
+
+                    $cmp = $va <=> $vb;
 
                     if ($cmp !== 0) {
-                        return $cmp * $dir;
+                        return $isDesc ? -$cmp : $cmp;
                     }
                 }
 
@@ -607,28 +1044,37 @@ class MoveServiceTest extends TestCase
     {
         $index = 0;
         $total = count($rows);
+        $cursorOpen = $total > 0;
 
-        if ($total > 0) {
-            $this->hasActiveCursor = true;
+        if ($cursorOpen) {
+            $this->activeCursorCount++;
         }
 
         $sth = $this->createMock(PDOStatement::class);
-        $sth->method('fetch')->willReturnCallback(function () use ($rows, &$index, $total) {
+        $sth->method('fetch')->willReturnCallback(function () use ($rows, &$index, $total, &$cursorOpen) {
             if ($index >= $total) {
-                $this->hasActiveCursor = false;
+                if ($cursorOpen) {
+                    $cursorOpen = false;
+                    $this->activeCursorCount--;
+                }
 
                 return false;
             }
 
-            $row = $rows[$index++];
-
-            if ($index >= $total) {
-                $this->hasActiveCursor = false;
+            return $rows[$index++];
+        });
+        $sth->method('closeCursor')->willReturnCallback(function () use (&$cursorOpen): bool {
+            if ($cursorOpen) {
+                $cursorOpen = false;
+                $this->activeCursorCount--;
             }
 
-            return $row;
+            return true;
         });
 
         return $sth;
     }
 }
+
+class CustomPipelineStageStub extends PipelineStage
+{}
