@@ -1114,7 +1114,7 @@ class BaseEntity implements Entity
         return
             !$this->isNew() &&
             $this->isPartiallyLoaded &&
-            $this->hasAttribute($attribute) &&
+            $this->isAttributeSelectable($attribute) &&
             !$this->hasInContainer($attribute) &&
             !($this->clearedMap[$attribute] ?? false);
     }
@@ -1124,8 +1124,44 @@ class BaseEntity implements Entity
         return
             !$this->isNew() &&
             $this->isPartiallyLoaded &&
-            $this->hasAttribute($attribute) &&
+            $this->isAttributeSelectable($attribute) &&
             !$this->hasInFetchedContainer($attribute);
+    }
+
+    private function isAttributeSelectable(string $attribute): bool
+    {
+        if (!$this->hasAttribute($attribute)) {
+            return false;
+        }
+
+        if ($this->getAttributeParam($attribute, 'select')) {
+            return true;
+        }
+
+        if ($this->getAttributeParam($attribute, 'noSelect')) {
+            return false;
+        }
+
+        $source = $this->getAttributeParam($attribute, 'source');
+
+        if ($source !== null && $source !== 'db') {
+            return false;
+        }
+
+        $type = $this->getAttributeType($attribute);
+
+        if ($type === null) {
+            return false;
+        }
+
+        if (
+            $this->getAttributeParam($attribute, AttributeParam::NOT_STORABLE) &&
+            $type !== self::FOREIGN
+        ) {
+            return false;
+        }
+
+        return true;
     }
 
     /**

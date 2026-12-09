@@ -55,8 +55,24 @@ class Loader implements LoaderInterface
         }
 
         foreach ($this->getFieldList($entity->getEntityType()) as $field) {
+            if (!$this->shouldLoadField($field, $params)) {
+                continue;
+            }
+
             $entity->loadParentNameField($field);
         }
+    }
+
+    private function shouldLoadField(string $field, Params $params): bool
+    {
+        if (!$params->hasSelect() || $params->hasInSelect('*')) {
+            return true;
+        }
+
+        return
+            $params->hasInSelect($field . 'Name') ||
+            $params->hasInSelect($field . 'Id') ||
+            $params->hasInSelect($field . 'Type');
     }
 
     /**

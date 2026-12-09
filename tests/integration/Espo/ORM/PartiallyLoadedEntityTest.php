@@ -208,6 +208,27 @@ class PartiallyLoadedEntityTest extends BaseTestCase
         $this->assertEquals(self::DESCRIPTION, $reloaded->get('description'));
     }
 
+    public function testNonSelectableAttributeDoesNotTriggerFullLoad(): void
+    {
+        $id = $this->createAccount();
+        $account = $this->fetchPartial($id);
+
+        $this->assertTrue($account->isPartiallyLoaded());
+        $this->assertFalse($account->has('teamsIds'));
+        $this->assertFalse($account->hasFetched('teamsIds'));
+        $this->assertTrue($account->isPartiallyLoaded());
+
+        $account->loadLinkMultipleField('teams');
+
+        $this->assertTrue($account->isPartiallyLoaded());
+        $this->assertTrue($account->has('teamsIds'));
+        $this->assertSame([], $account->get('teamsIds'));
+
+        // Storable unloaded attribute still triggers full lazy-load.
+        $this->assertEquals(self::DESCRIPTION, $account->get('description'));
+        $this->assertFalse($account->isPartiallyLoaded());
+    }
+
     private function createAccount(): string
     {
         $account = $this->getEntityManager()->createEntity(Account::ENTITY_TYPE, [
