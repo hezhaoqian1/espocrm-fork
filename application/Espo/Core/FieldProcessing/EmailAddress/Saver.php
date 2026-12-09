@@ -33,7 +33,9 @@ use Espo\Core\FieldProcessing\Loader\Params as LoaderParams;
 use Espo\Core\Name\Link;
 use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\Utils\SystemUser;
 use Espo\Entities\EmailAddress;
+use Espo\Entities\User;
 use Espo\ORM\Name\Attribute;
 use Espo\ORM\Repository\RDBRelation;
 use Espo\Repositories\EmailAddress as EmailAddressRepository;
@@ -54,6 +56,9 @@ class Saver implements SaverInterface
     private const string ATTR_EMAIL_ADDRESS_IS_INVALID = 'emailAddressIsInvalid';
 
     private const string LINK_EMAIL_ADDRESSES = Link::EMAIL_ADDRESSES;
+
+    /** @var array<string, ?User> */
+    private array $userCache = [];
 
     public function __construct(
         private EntityManager $entityManager,
@@ -83,17 +88,17 @@ class Saver implements SaverInterface
         }
 
         if ($emailAddressData !== null && $entity->isAttributeChanged(self::ATTR_EMAIL_ADDRESS_DATA)) {
-            $this->storeData($entity);
+            $this->storeData($entity, $params);
 
             return;
         }
 
         if ($entity->has(self::ATTR_EMAIL_ADDRESS)) {
-            $this->storePrimaryAndPrepareData($entity);
+            $this->storePrimaryAndPrepareData($entity, $params);
         }
     }
 
-    private function storeData(Entity $entity): void
+    private function storeData(Entity $entity, Params $params): void
     {
         if (!$entity->has(self::ATTR_EMAIL_ADDRESS_DATA)) {
             return;
@@ -275,7 +280,7 @@ class Saver implements SaverInterface
             $emailAddress = $this->getByAddress($address);
 
             if ($emailAddress) {
-                $skipSave = $this->checkChangeIsForbidden($emailAddress, $entity);
+                $skipSave = $this->checkChangeIsForbidden($emailAddress, $entity, $params);
 
                 if (!$skipSave) {
                     $emailAddress->set([
@@ -308,7 +313,7 @@ class Saver implements SaverInterface
 
                 $this->entityManager->saveEntity($emailAddress);
             } else {
-                $skipSave = $this->checkChangeIsForbidden($emailAddress, $entity);
+                $skipSave = $this->checkChangeIsForbidden($emailAddress, $entity, $params);
 
                 if (!$skipSave) {
                     if (
@@ -390,19 +395,21 @@ class Saver implements SaverInterface
 
         if (!empty($revertData)) {
             foreach ($emailAddressData as $row) {
-                if (empty($revertData[$row->emailAddress])) {
+                $key = strtolower(trim($row->emailAddress));
+
+                if (empty($revertData[$key])) {
                     continue;
                 }
 
-                $row->optOut = $revertData[$row->emailAddress]['optOut'];
-                $row->invalid = $revertData[$row->emailAddress]['invalid'];
+                $row->optOut = $revertData[$key]['optOut'];
+                $row->invalid = $revertData[$key]['invalid'];
             }
 
             $entity->set(self::ATTR_EMAIL_ADDRESS_DATA, $emailAddressData);
         }
     }
 
-    private function storePrimary(Entity $entity): void
+    private function storePrimary(Entity $entity, Params $params): void
     {
         if (!$entity->has(self::ATTR_EMAIL_ADDRESS)) {
             return;
@@ -415,7 +422,7 @@ class Saver implements SaverInterface
         }
 
         if ($address) {
-            $this->storePrimaryNotEmpty($entity, $address);
+            $this->storePrimaryNotEmpty($entity, $address, $params);
 
             return;
         }
@@ -423,10 +430,10 @@ class Saver implements SaverInterface
         $this->storePrimaryEmpty($entity);
     }
 
-    private function storePrimaryNotEmpty(Entity $entity, string $emailAddressValue): void
+    private function storePrimaryNotEmpty(Entity $entity, string $emailAddressValue, Params $params): void
     {
         if ($emailAddressValue === $entity->getFetched(self::ATTR_EMAIL_ADDRESS)) {
-             if (
+            $optOutChanged =
                 $entity->has(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT) &&
                 (
                     $entity->isNew() ||
@@ -434,13 +441,9 @@ class Saver implements SaverInterface
                         $entity->hasFetched(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT) &&
                         $entity->isAttributeChanged(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)
                     )
-                )
-            ) {
-                $this->markAddressOptedOut($emailAddressValue,
-                    (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT));
-            }
+                );
 
-            if (
+            $invalidChanged =
                 $entity->has(self::ATTR_EMAIL_ADDRESS_IS_INVALID) &&
                 (
                     $entity->isNew() ||
@@ -448,9 +451,30 @@ class Saver implements SaverInterface
                         $entity->hasFetched(self::ATTR_EMAIL_ADDRESS_IS_INVALID) &&
                         $entity->isAttributeChanged(self::ATTR_EMAIL_ADDRESS_IS_INVALID)
                     )
-                )
-            ) {
-                $this->markAddressInvalid($emailAddressValue, (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_INVALID));
+                );
+
+            if (!$optOutChanged && !$invalidChanged) {
+                return;
+            }
+
+            $existingAddress = $this->getByAddress($emailAddressValue);
+
+            if ($existingAddress && $this->checkChangeIsForbidden($existingAddress, $entity, $params)) {
+                return;
+            }
+
+            if ($optOutChanged) {
+                $this->markAddressOptedOut(
+                    $emailAddressValue,
+                    (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)
+                );
+            }
+
+            if ($invalidChanged) {
+                $this->markAddressInvalid(
+                    $emailAddressValue,
+                    (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_INVALID)
+                );
             }
 
             return;
@@ -465,7 +489,10 @@ class Saver implements SaverInterface
             ])
             ->findOne();
 
+        $isNewAddress = false;
+
         if (!$emailAddressNew) {
+            $isNewAddress = true;
             $emailAddressNew = $this->entityManager->getRDBRepositoryByClass(EmailAddress::class)->getNew();
 
             $emailAddressNew->setAddress($emailAddressValue);
@@ -497,12 +524,18 @@ class Saver implements SaverInterface
             ->getRelation($entity, self::LINK_EMAIL_ADDRESSES)
             ->relate($emailAddressNew, null, [SaveOption::SKIP_HOOKS => true]);
 
-        if ($entity->has(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)) {
-            $this->markAddressOptedOut($emailAddressValue, (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT));
-        }
+        $hasFlags =
+            $entity->has(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT) ||
+            $entity->has(self::ATTR_EMAIL_ADDRESS_IS_INVALID);
 
-        if ($entity->has(self::ATTR_EMAIL_ADDRESS_IS_INVALID)) {
-            $this->markAddressInvalid($emailAddressValue, (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_INVALID));
+        if ($hasFlags && ($isNewAddress || !$this->checkChangeIsForbidden($emailAddressNew, $entity, $params))) {
+            if ($entity->has(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT)) {
+                $this->markAddressOptedOut($emailAddressValue, (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_OPTED_OUT));
+            }
+
+            if ($entity->has(self::ATTR_EMAIL_ADDRESS_IS_INVALID)) {
+                $this->markAddressInvalid($emailAddressValue, (bool) $entity->get(self::ATTR_EMAIL_ADDRESS_IS_INVALID));
+            }
         }
 
         $updateQuery = $this->entityManager
@@ -544,25 +577,73 @@ class Saver implements SaverInterface
         $repository->markAddressInvalid($address, $isInvalid);
     }
 
-    private function checkChangeIsForbidden(EmailAddress $emailAddress, Entity $entity): bool
+    private function checkChangeIsForbidden(EmailAddress $emailAddress, Entity $entity, Params $params): bool
     {
-        if (!$this->applicationState->hasUser()) {
+        $user = $this->resolveUser($params);
+
+        if (!$user) {
             return true;
         }
-
-        $user = $this->applicationState->getUser();
-
-        // @todo Check if not modified by system.
 
         return !$this->accessChecker->checkEdit($user, $emailAddress, $entity);
     }
 
-    private function storePrimaryAndPrepareData(Entity $entity): void
+    private function resolveUser(Params $params): ?User
+    {
+        $actorUser = $params->getOption('actorUser');
+
+        if ($actorUser instanceof User) {
+            return $actorUser;
+        }
+
+        $actorId = $params->getOption(SaveOption::MODIFIED_BY_ID) ?? $params->getOption(SaveOption::CREATED_BY_ID);
+
+        if (is_string($actorId) && $actorId !== '') {
+            if ($this->applicationState->hasUser() && $this->applicationState->getUserId() === $actorId) {
+                return $this->applicationState->getUser();
+            }
+
+            if (
+                $actorId === SystemUser::NAME &&
+                $this->applicationState->hasUser() &&
+                $this->applicationState->getUser()->isSystem()
+            ) {
+                return $this->applicationState->getUser();
+            }
+
+            if (array_key_exists($actorId, $this->userCache)) {
+                return $this->userCache[$actorId];
+            }
+
+            $user = $this->entityManager
+                ->getRDBRepositoryByClass(User::class)
+                ->getById($actorId);
+
+            if (!$user && $actorId === SystemUser::NAME) {
+                $user = $this->entityManager
+                    ->getRDBRepositoryByClass(User::class)
+                    ->where(['userName' => SystemUser::NAME])
+                    ->findOne();
+            }
+
+            $this->userCache[$actorId] = $user;
+
+            return $user;
+        }
+
+        if (!$this->applicationState->hasUser()) {
+            return null;
+        }
+
+        return $this->applicationState->getUser();
+    }
+
+    private function storePrimaryAndPrepareData(Entity $entity, Params $params): void
     {
         $this->loader->process($entity, LoaderParams::create());
         $previous = $entity->get(self::ATTR_EMAIL_ADDRESS_DATA);
 
-        $this->storePrimary($entity);
+        $this->storePrimary($entity, $params);
 
         $this->loader->process($entity, LoaderParams::create());
         $entity->setFetched(self::ATTR_EMAIL_ADDRESS_DATA, $previous);

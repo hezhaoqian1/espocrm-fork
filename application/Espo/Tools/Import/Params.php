@@ -373,7 +373,7 @@ class Params
             ->withSkipDuplicateChecking($raw->skipDuplicateChecking ?? false)
             ->withStartFromLastIndex($raw->startFromLastIndex ?? false)
             ->withTextQualifier($raw->textQualifier ?? null)
-            ->withTimeFormat($raw->timeFormat ?? false)
+            ->withTimeFormat($raw->timeFormat ?? null)
             ->withTimezone($raw->timezone ?? null)
             ->withUpdateBy($raw->updateBy ?? []);
     }

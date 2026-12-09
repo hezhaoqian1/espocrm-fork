@@ -126,25 +126,66 @@ class LinkCheck
             }
 
             $attribute = $name . 'Ids';
+            $columnsAttribute = $name . 'Columns';
             $namesAttribute = $name . 'Names';
 
-            if (
-                !$entityDefs->hasAttribute($attribute) ||
-                !$entity->isAttributeChanged($attribute)
-            ) {
+            $idsChanged =
+                $entityDefs->hasAttribute($attribute) &&
+                $entity->isAttributeChanged($attribute);
+
+            $columnsChanged =
+                $entityDefs->hasAttribute($columnsAttribute) &&
+                $entity->isAttributeChanged($columnsAttribute);
+
+            if (!$idsChanged && !$columnsChanged) {
                 continue;
             }
 
-            /** @var string[] $ids */
-            $ids = $entity->get($attribute) ?? [];
+            $fromColumnsOnly = !$idsChanged && !$entity->has($attribute);
+
+            if ($fromColumnsOnly) {
+                $columnsValue = $entity->get($columnsAttribute);
+
+                if ($columnsValue === null) {
+                    continue;
+                }
+
+                if (!$columnsValue instanceof stdClass) {
+                    throw new ForbiddenSilent("Invalid link-multiple columns for '$name'.");
+                }
+
+                /** @var string[] $ids */
+                $ids = array_map('strval', array_keys(get_object_vars($columnsValue)));
+            } else {
+                $rawIds = $entity->get($attribute) ?? [];
+
+                if (!is_array($rawIds)) {
+                    throw new ForbiddenSilent("Invalid link-multiple IDs for '$name'.");
+                }
+
+                /** @var string[] $ids */
+                $ids = $rawIds;
+            }
+
+            /** @var string[] $validatedIds */
+            $validatedIds = [];
+
+            foreach ($ids as $id) {
+                if (!is_string($id) || $id === '') {
+                    throw new ForbiddenSilent("Invalid foreign ID for link '$name'.");
+                }
+
+                $validatedIds[] = $id;
+            }
+
             /** @var string[] $oldIds */
             $oldIds = $entity->getFetched($attribute) ?? [];
 
-            $setIds = $ids;
-            $ids = array_values(array_diff($ids, $oldIds));
-            $removedIds = array_values(array_diff($oldIds, $ids));
+            $setIds = $validatedIds;
+            $addedIds = array_values(array_diff($setIds, $oldIds));
+            $removedIds = $fromColumnsOnly ? [] : array_values(array_diff($oldIds, $setIds));
 
-            if ($ids === [] && $removedIds === []) {
+            if ($addedIds === [] && $removedIds === []) {
                 continue;
             }
 
@@ -152,12 +193,16 @@ class LinkCheck
 
             $names = $this->prepareNames($entity, $namesAttribute, $setIds);
 
-            foreach ($ids as $id) {
+            foreach ($addedIds as $id) {
                 $foreignEntity = $this->processLinkedRecordsCheckItem($entity, $relationDefs, $id);
 
                 if ($foreignEntity) {
                     $names->$id = $foreignEntity->get(Field::NAME);
                 }
+            }
+
+            if ($fromColumnsOnly) {
+                continue;
             }
 
             if (!$entityDefs->tryGetAttribute($namesAttribute)?->getParam(AttributeParam::IS_LINK_MULTIPLE_NAME_MAP)) {

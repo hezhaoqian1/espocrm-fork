@@ -33,11 +33,13 @@ use Espo\Core\Exceptions\Error;
 use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Job\Job;
 use Espo\Core\Job\Job\Data;
+use Espo\Entities\Import as ImportEntity;
 use Espo\Tools\Import\ImportFactory;
 use Espo\Tools\Import\Params as ImportParams;
 use Espo\ORM\EntityManager;
 use Espo\Entities\User;
 use RuntimeException;
+use Throwable;
 
 class RunIdle implements Job
 {
@@ -52,30 +54,69 @@ class RunIdle implements Job
     {
         $raw = $data->getRaw();
 
-        $entityType = $raw->entityType ?? throw new RuntimeException();
-        $attachmentId = $raw->attachmentId ?? throw new RuntimeException();
-        $importId = $raw->importId ?? throw new RuntimeException();
-        $importAttributeList = $raw->importAttributeList ?? throw new RuntimeException();
-        $userId = $raw->userId ?? throw new RuntimeException();
-
-        $params = ImportParams::fromRaw($raw->params);
-
-        $user = $this->getUser($userId, $data);
-
-        $import = $this->factory
-            ->create()
-            ->setEntityType($entityType)
-            ->setAttributeList($importAttributeList)
-            ->setAttachmentId($attachmentId)
-            ->setParams($params)
-            ->setId($importId)
-            ->setUser($user);
+        $importId = $raw->importId ?? null;
 
         try {
+            $entityType = $raw->entityType ?? throw new RuntimeException();
+            $attachmentId = $raw->attachmentId ?? throw new RuntimeException();
+
+            if (!is_string($importId) || $importId === '') {
+                throw new RuntimeException();
+            }
+
+            $importAttributeList = $raw->importAttributeList ?? throw new RuntimeException();
+            $userId = $raw->userId ?? throw new RuntimeException();
+
+            if (!is_array($importAttributeList)) {
+                if (is_object($importAttributeList)) {
+                    $importAttributeList = get_object_vars($importAttributeList);
+                } else {
+                    throw new RuntimeException("Invalid importAttributeList.");
+                }
+            }
+
+            $params = ImportParams::fromRaw($raw->params);
+
+            $user = $this->getUser($userId, $data);
+
+            $import = $this->factory
+                ->create()
+                ->setEntityType($entityType)
+                ->setAttributeList($importAttributeList)
+                ->setAttachmentId($attachmentId)
+                ->setParams($params)
+                ->setId($importId)
+                ->setUser($user);
+
             $import->run();
-        } catch (Error|Forbidden $e) {
-            throw new RuntimeException("Import error: " . $e->getMessage(), previous: $e);
+        } catch (Throwable $e) {
+            if (is_string($importId) && $importId !== '') {
+                $this->markFailedIfPending($importId);
+            }
+
+            if ($e instanceof Error || $e instanceof Forbidden) {
+                throw new RuntimeException("Import error: " . $e->getMessage(), previous: $e);
+            }
+
+            throw $e;
         }
+    }
+
+    private function markFailedIfPending(string $importId): void
+    {
+        try {
+            $import = $this->entityManager
+                ->getRDBRepositoryByClass(ImportEntity::class)
+                ->getById($importId);
+
+            if (
+                $import &&
+                in_array($import->getStatus(), [ImportEntity::STATUS_PENDING, ImportEntity::STATUS_IN_PROCESS], true)
+            ) {
+                $import->set('status', ImportEntity::STATUS_FAILED);
+                $this->entityManager->saveEntity($import);
+            }
+        } catch (Throwable) {}
     }
 
     private function getUser(string $userId, Data $data): User

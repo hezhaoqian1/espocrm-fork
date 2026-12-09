@@ -39,6 +39,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Entities\Import;
 use Espo\Tools\Import\Params as ImportParams;
 use Espo\Tools\Import\Service;
+use stdClass;
 
 /**
  * Creates imports.
@@ -63,12 +64,99 @@ class Post implements Action
             throw new BadRequest("No `attributeList`.");
         }
 
-        if (!$attachmentId) {
+        foreach ($attributeList as $attribute) {
+            if (!is_string($attribute)) {
+                throw new BadRequest("Invalid `attributeList` item.");
+            }
+        }
+
+        if (!is_string($attachmentId) || $attachmentId === '') {
             throw new BadRequest("No `attachmentId`.");
         }
 
-        if (!$entityType) {
+        if (!is_string($entityType) || $entityType === '') {
             throw new BadRequest("No `entityType`.");
+        }
+
+        if (isset($data->action)) {
+            if (
+                !is_string($data->action) ||
+                !in_array($data->action, [
+                    ImportParams::ACTION_CREATE,
+                    ImportParams::ACTION_CREATE_AND_UPDATE,
+                    ImportParams::ACTION_UPDATE,
+                ], true)
+            ) {
+                throw new BadRequest("Invalid `action`.");
+            }
+        }
+
+        if (isset($data->updateBy)) {
+            if (!is_array($data->updateBy)) {
+                throw new BadRequest("Invalid `updateBy`.");
+            }
+
+            foreach ($data->updateBy as $index) {
+                if (!is_int($index) || $index < 0) {
+                    throw new BadRequest("Invalid `updateBy` index.");
+                }
+            }
+        }
+
+        if (isset($data->defaultValues) && !$data->defaultValues instanceof stdClass) {
+            throw new BadRequest("Invalid `defaultValues`.");
+        }
+
+        if (isset($data->defaultFieldList)) {
+            if (!is_array($data->defaultFieldList)) {
+                throw new BadRequest("Invalid `defaultFieldList`.");
+            }
+
+            foreach ($data->defaultFieldList as $field) {
+                if (!is_string($field)) {
+                    throw new BadRequest("Invalid `defaultFieldList` item.");
+                }
+            }
+        }
+
+        foreach (
+            [
+                'headerRow',
+                'idleMode',
+                'manualMode',
+                'silentMode',
+                'skipDuplicateChecking',
+                'startFromLastIndex',
+            ] as $boolParam
+        ) {
+            if (isset($data->$boolParam) && !is_bool($data->$boolParam)) {
+                throw new BadRequest("Invalid `$boolParam`.");
+            }
+        }
+
+        foreach (
+            [
+                'currency',
+                'dateFormat',
+                'personNameFormat',
+                'phoneNumberCountry',
+                'textQualifier',
+                'timeFormat',
+                'timezone',
+            ] as $stringParam
+        ) {
+            if (isset($data->$stringParam) && !is_string($data->$stringParam)) {
+                throw new BadRequest("Invalid `$stringParam`.");
+            }
+        }
+
+        foreach (['decimalMark', 'delimiter'] as $nonEmptyStringParam) {
+            if (
+                isset($data->$nonEmptyStringParam) &&
+                (!is_string($data->$nonEmptyStringParam) || $data->$nonEmptyStringParam === '')
+            ) {
+                throw new BadRequest("Invalid `$nonEmptyStringParam`.");
+            }
         }
 
         $params = ImportParams::fromRaw($data);
