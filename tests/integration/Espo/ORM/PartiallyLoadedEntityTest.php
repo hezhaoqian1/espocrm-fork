@@ -30,9 +30,15 @@
 namespace tests\integration\Espo\ORM;
 
 use Espo\Core\Name\Field;
+use Espo\Core\ORM\Repository\Option\SaveOption;
+use Espo\Entities\Attachment;
+use Espo\Entities\Note;
+use Espo\Entities\OAuthAccount;
 use Espo\Modules\Crm\Entities\Account;
+use Espo\Modules\Crm\Entities\CaseObj;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Type\AttributeType;
 use tests\integration\Core\BaseTestCase;
 
 class PartiallyLoadedEntityTest extends BaseTestCase
@@ -206,6 +212,183 @@ class PartiallyLoadedEntityTest extends BaseTestCase
 
         $this->assertNotNull($reloaded);
         $this->assertEquals(self::DESCRIPTION, $reloaded->get('description'));
+    }
+
+    public function testSavePartialUnfetchedStorablePreservesFetchedAndKeepDirty(): void
+    {
+        $id = $this->createAccount();
+        $account = $this->fetchPartial($id);
+
+        $account->set('description', 'Updated via partial load');
+
+        $this->getEntityManager()->saveEntity($account, [SaveOption::KEEP_DIRTY => true]);
+
+        $this->assertTrue(
+            $account->isAttributeChanged('description'),
+            'QA 05:56 HIGH-1: Partial-load save with KEEP_DIRTY must preserve isAttributeChanged(description) === true.'
+        );
+        $this->assertSame(
+            self::DESCRIPTION,
+            $account->getFetched('description'),
+            'QA 05:56 HIGH-1: Partial-load save must preserve pre-UPDATE getFetched(description).'
+        );
+
+        $reloaded = $this->getEntityManager()->getEntityById(Account::ENTITY_TYPE, $id);
+        $this->assertNotNull($reloaded);
+        $this->assertSame('Updated via partial load', $reloaded->get('description'));
+    }
+
+    public function testSavePartialUnfetchedStatusCreatesStreamNoteAndAuditedForeignPreservesOldName(): void
+    {
+        $acc1 = $this->getEntityManager()->createEntity(Account::ENTITY_TYPE, ['name' => 'Old Audited Account']);
+        $acc2 = $this->getEntityManager()->createEntity(Account::ENTITY_TYPE, ['name' => 'New Audited Account']);
+
+        $case = $this->getEntityManager()->createEntity(CaseObj::ENTITY_TYPE, [
+            'name' => 'Partial Case',
+            'status' => 'New',
+            'priority' => 'Normal',
+            'accountId' => $acc1->getId(),
+        ]);
+
+        // 1. Partial Case (select only id + name) changing unfetched audited status & priority -> Stream Update Note MUST record both!
+        $partialCase = $this->getEntityManager()
+            ->getRDBRepositoryByClass(CaseObj::class)
+            ->select([Attribute::ID, Field::NAME])
+            ->where([Attribute::ID => $case->getId()])
+            ->findOne();
+        $this->assertInstanceOf(BaseEntity::class, $partialCase);
+        $partialCase->setAsPartiallyLoaded();
+        $partialCase->set('status', 'Assigned');
+        $partialCase->set('priority', 'High');
+
+        $this->getEntityManager()->saveEntity($partialCase);
+
+        $statusNote = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Note::class)
+            ->where([
+                'parentType' => CaseObj::ENTITY_TYPE,
+                'parentId' => $case->getId(),
+                'type' => Note::TYPE_UPDATE,
+            ])
+            ->order('number', 'DESC')
+            ->findOne();
+        $this->assertNotNull($statusNote, 'QA 05:56 HIGH-1: Updating unfetched status/priority on partial-load Case must trigger Stream Update Note.');
+        $this->assertSame('Assigned', $statusNote->getData()?->value ?? null);
+        $this->assertSame('Normal', $statusNote->getData()?->attributes?->was?->priority ?? null, 'QA 05:56 HIGH-1: Stream Update Note must record pre-UPDATE priority in was.priority.');
+        $this->assertSame('High', $statusNote->getData()?->attributes?->became?->priority ?? null);
+
+        // 2. Own-table complete Case changing audited belongsTo accountId -> Stream Update Note must record was.accountName === 'Old Audited Account'!
+        $ownAttrs = [];
+        $caseDefs = $this->getEntityManager()->getDefs()->getEntity(CaseObj::ENTITY_TYPE);
+        foreach ($caseDefs->getAttributeNameList() as $attr) {
+            $attrDefs = $caseDefs->getAttribute($attr);
+            if (
+                $attrDefs->isNotStorable() ||
+                $attrDefs->getType() === AttributeType::FOREIGN ||
+                $attrDefs->getParam('select') !== null
+            ) {
+                continue;
+            }
+            $source = $attrDefs->getParam('source');
+            if (is_string($source) && $source !== '' && $source !== 'db') {
+                continue;
+            }
+            $ownAttrs[] = $attr;
+        }
+
+        $ownCompleteCase = $this->getEntityManager()
+            ->getRDBRepositoryByClass(CaseObj::class)
+            ->select($ownAttrs)
+            ->where([Attribute::ID => $case->getId()])
+            ->findOne();
+        $this->assertInstanceOf(BaseEntity::class, $ownCompleteCase);
+        $ownCompleteCase->setAsPartiallyLoaded();
+        $ownCompleteCase->set('accountId', $acc2->getId());
+        $ownCompleteCase->set('accountName', 'New Audited Account');
+
+        $this->getEntityManager()->saveEntity($ownCompleteCase);
+
+        $updateNote = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Note::class)
+            ->where([
+                'parentType' => CaseObj::ENTITY_TYPE,
+                'parentId' => $case->getId(),
+                'type' => Note::TYPE_UPDATE,
+            ])
+            ->order('number', 'DESC')
+            ->findOne();
+        $this->assertNotNull($updateNote, 'Updating audited accountId on own-table complete Case must create Stream Update Note.');
+        $this->assertSame('Old Audited Account', $updateNote->getData()?->attributes?->was?->accountName ?? null, 'Audited belongsTo FK change must preserve pre-UPDATE accountName in Stream was.*.');
+        $this->assertSame('New Audited Account', $updateNote->getData()?->attributes?->became?->accountName ?? null);
+    }
+
+    public function testRemovePartialAttachmentPreservesStorageMetadata(): void
+    {
+        $att = $this->getEntityManager()->createEntity(Attachment::ENTITY_TYPE, [
+            'name' => 'partial-del.txt',
+            'type' => 'text/plain',
+            'role' => Attachment::ROLE_ATTACHMENT,
+            'storage' => 'EspoUploadDir',
+            'sourceId' => 'src-partial-1',
+            'contents' => 'hello partial remove',
+        ]);
+
+        $partialAtt = $this->getEntityManager()
+            ->getRDBRepositoryByClass(Attachment::class)
+            ->select([Attribute::ID])
+            ->where([Attribute::ID => $att->getId()])
+            ->findOne();
+        $this->assertInstanceOf(BaseEntity::class, $partialAtt);
+        $partialAtt->setAsPartiallyLoaded();
+
+        $this->getEntityManager()->removeEntity($partialAtt);
+
+        $this->assertSame('src-partial-1', $partialAtt->get('sourceId'), 'QA 05:56 HIGH-2: Partial-load Attachment remove must preserve sourceId.');
+        $this->assertSame('EspoUploadDir', $partialAtt->get('storage'), 'QA 05:56 HIGH-2: Partial-load Attachment remove must preserve storage.');
+        $this->assertSame('text/plain', $partialAtt->get('type'), 'QA 05:56 HIGH-2: Partial-load Attachment remove must preserve type.');
+    }
+
+    public function testPartialLoadSavePreservesZeroRdbLoaderOnSkipHooksAndOwnTableComplete(): void
+    {
+        $id = $this->createAccount();
+        $account = $this->fetchPartial($id);
+        $account->set('name', 'SkipHooks Rename');
+
+        $this->getEntityManager()->saveEntity($account, [SaveOption::SKIP_HOOKS => true]);
+        $this->assertTrue($account->isPartiallyLoaded(), '#143 hot path: Plain Database SKIP_HOOKS save must not force RDBLoader::load().');
+
+        $oauth = $this->getEntityManager()->createEntity(OAuthAccount::ENTITY_TYPE, [
+            'name' => 'HotPath OAuth',
+            'isActive' => true,
+        ]);
+        $ownAttrs = [];
+        $oauthDefs = $this->getEntityManager()->getDefs()->getEntity(OAuthAccount::ENTITY_TYPE);
+        foreach ($oauthDefs->getAttributeNameList() as $attr) {
+            $attrDefs = $oauthDefs->getAttribute($attr);
+            if (
+                $attrDefs->isNotStorable() ||
+                $attrDefs->getType() === AttributeType::FOREIGN ||
+                $attrDefs->getParam('select') !== null
+            ) {
+                continue;
+            }
+            $source = $attrDefs->getParam('source');
+            if (is_string($source) && $source !== '' && $source !== 'db') {
+                continue;
+            }
+            $ownAttrs[] = $attr;
+        }
+        $partialOauth = $this->getEntityManager()
+            ->getRDBRepositoryByClass(OAuthAccount::class)
+            ->select($ownAttrs)
+            ->where([Attribute::ID => $oauth->getId()])
+            ->findOne();
+        $this->assertInstanceOf(BaseEntity::class, $partialOauth);
+        $partialOauth->setAsPartiallyLoaded();
+        $partialOauth->set('name', 'HotPath OAuth Updated');
+
+        $this->getEntityManager()->saveEntity($partialOauth);
+        $this->assertTrue($partialOauth->isPartiallyLoaded(), '#143 hot path: Own-table complete OAuthAccount save must not force RDBLoader::load().');
     }
 
     private function createAccount(): string

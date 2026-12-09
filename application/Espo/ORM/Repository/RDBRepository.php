@@ -30,6 +30,7 @@
 namespace Espo\ORM\Repository;
 
 use Closure;
+use Espo\ORM\Defs\Params\AttributeParam;
 use Espo\ORM\Defs\Params\RelationParam;
 use Espo\ORM\Query\Part\Lock\LockWait;
 use Espo\ORM\Repository\Option\SaveContext;
@@ -58,6 +59,7 @@ use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Mapper\BaseMapper;
 use Espo\ORM\Type\AttributeType;
 use Espo\ORM\Type\RelationType;
+use ReflectionMethod;
 use RuntimeException;
 use Throwable;
 use WeakReference;
@@ -82,6 +84,12 @@ class RDBRepository implements Repository
      * @since 10.0.0
      */
     protected bool $transactionalSave = false;
+
+    /** @var array<class-string, class-string> */
+    private static array $afterSaveDeclaringClassCache = [];
+
+    /** @var array<class-string, bool> */
+    private static array $hookMediatorAfterSaveCache = [];
 
     public function __construct(
         protected string $entityType,
@@ -217,6 +225,7 @@ class RDBRepository implements Repository
 
             $writeAndRelate = function (bool $setDbWriteFlagInside) use (
                 $entity,
+                $options,
                 $isExistingRow,
                 $belongsToHasOneTargets,
                 $hasOneTargets,
@@ -282,6 +291,14 @@ class RDBRepository implements Repository
                         }
                     }
                 } else {
+                    if (
+                        $entity instanceof BaseEntity &&
+                        $entity->isPartiallyLoaded() &&
+                        $this->shouldEnsureFullyLoadedBeforeUpdate($entity, $options)
+                    ) {
+                        $entity->ensureFullyLoaded();
+                    }
+
                     foreach ($belongsToHasOneTargets as $target) {
                         $idAttr = $target['idAttribute'];
 
@@ -596,6 +613,11 @@ class RDBRepository implements Repository
 
         try {
             $this->beforeRemove($entity, $options);
+
+            if ($entity instanceof BaseEntity && $entity->isPartiallyLoaded()) {
+                $this->ensureLoadedBeforeRemove($entity);
+            }
+
             $this->getMapper()->delete($entity);
 
             $dbDeleteCompleted = true;
@@ -611,6 +633,177 @@ class RDBRepository implements Repository
         }
 
         $this->dispatchLateAfterRemove($entity, $options);
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    protected function shouldEnsureFullyLoadedBeforeUpdate(BaseEntity $entity, array $options): bool
+    {
+        if (!empty($options[SaveOption::KEEP_DIRTY])) {
+            return true;
+        }
+
+        if ($this->hasStagedBelongsToWithUnfetchedState($entity)) {
+            return true;
+        }
+
+        if (!$this->hasAfterSaveObservers($options)) {
+            return false;
+        }
+
+        return $this->hasUnfetchedWrittenStorableAttribute($entity);
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    protected function hasAfterSaveObservers(array $options): bool
+    {
+        if (!empty($options['skipAfterSave']) || !empty($options[SaveOption::SKIP_ALL])) {
+            return false;
+        }
+
+        return $this->getAfterSaveDeclaringClass() !== self::class || $this->hasHookMediatorAfterSave();
+    }
+
+    /**
+     * @return class-string
+     */
+    protected function getAfterSaveDeclaringClass(): string
+    {
+        $class = static::class;
+
+        if (!isset(self::$afterSaveDeclaringClassCache[$class])) {
+            self::$afterSaveDeclaringClassCache[$class] = (new ReflectionMethod($this, 'afterSave'))
+                ->getDeclaringClass()
+                ->getName();
+        }
+
+        return self::$afterSaveDeclaringClassCache[$class];
+    }
+
+    protected function hasHookMediatorAfterSave(): bool
+    {
+        $class = $this->hookMediator::class;
+
+        if (!isset(self::$hookMediatorAfterSaveCache[$class])) {
+            self::$hookMediatorAfterSaveCache[$class] = (new ReflectionMethod($this->hookMediator, 'afterSave'))
+                ->getDeclaringClass()
+                ->getName() !== EmptyHookMediator::class;
+        }
+
+        return self::$hookMediatorAfterSaveCache[$class];
+    }
+
+    private function hasUnfetchedWrittenStorableAttribute(BaseEntity $entity): bool
+    {
+        foreach ($entity->getAttributeList() as $attribute) {
+            if ($attribute === Attribute::ID) {
+                continue;
+            }
+
+            if (!$this->isOwnStorableAttribute($entity, $attribute, includeAutoincrement: false, includeCustomSelect: true)) {
+                continue;
+            }
+
+            if ($entity->hasLoadedAttribute($attribute) && !$entity->hasLoadedFetchedAttribute($attribute)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function ensureLoadedBeforeRemove(BaseEntity $entity): void
+    {
+        if (
+            !$this->hasEntityBoolDeletedAttribute($entity) ||
+            $this->hasUnfetchedOwnStorableAttribute($entity)
+        ) {
+            $entity->ensureFullyLoaded();
+        }
+    }
+
+    private function hasUnfetchedOwnStorableAttribute(BaseEntity $entity): bool
+    {
+        foreach ($entity->getAttributeList() as $attribute) {
+            if (!$this->isOwnStorableAttribute($entity, $attribute, includeAutoincrement: true, includeCustomSelect: false)) {
+                continue;
+            }
+
+            if (!$entity->hasLoadedFetchedAttribute($attribute)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function isOwnStorableAttribute(
+        BaseEntity $entity,
+        string $attribute,
+        bool $includeAutoincrement = true,
+        bool $includeCustomSelect = false,
+    ): bool {
+        if (
+            $entity->getAttributeParam($attribute, AttributeParam::NOT_STORABLE) ||
+            $entity->getAttributeType($attribute) === Entity::FOREIGN
+        ) {
+            return false;
+        }
+
+        if (!$includeAutoincrement && $entity->getAttributeParam($attribute, AttributeParam::AUTOINCREMENT)) {
+            return false;
+        }
+
+        if (!$includeCustomSelect && $entity->getAttributeParam($attribute, 'select') !== null) {
+            return false;
+        }
+
+        $source = $entity->getAttributeParam($attribute, 'source');
+
+        if (is_string($source) && $source !== '' && $source !== 'db') {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function hasEntityBoolDeletedAttribute(BaseEntity $entity): bool
+    {
+        return $entity->hasAttribute(Attribute::DELETED) &&
+            $entity->getAttributeType(Attribute::DELETED) === AttributeType::BOOL;
+    }
+
+    private function hasStagedBelongsToWithUnfetchedState(BaseEntity $entity): bool
+    {
+        $stagedRelations = $this->relationsMap?->get($entity);
+
+        if (!$stagedRelations instanceof RDBRelations) {
+            return false;
+        }
+
+        foreach (array_keys($stagedRelations->captureSetData()) as $relation) {
+            if ($entity->getRelationType($relation) !== RelationType::BELONGS_TO) {
+                continue;
+            }
+
+            $keyParam = $entity->getRelationParam($relation, RelationParam::KEY);
+            $idAttr = is_string($keyParam) && $keyParam !== '' ? $keyParam : $relation . 'Id';
+
+            if ($entity->hasAttribute($idAttr) && !$entity->hasLoadedFetchedAttribute($idAttr)) {
+                return true;
+            }
+
+            $nameAttr = $relation . 'Name';
+
+            if ($entity->hasAttribute($nameAttr) && !$entity->hasLoadedFetchedAttribute($nameAttr)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

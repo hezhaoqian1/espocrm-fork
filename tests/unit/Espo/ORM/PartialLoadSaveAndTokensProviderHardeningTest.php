@@ -10,9 +10,9 @@ use Espo\Core\Acl\FieldData;
 use Espo\Core\ApplicationState;
 use Espo\Core\Field\DateTime;
 use Espo\Core\HookManager;
-use Espo\Core\ORM\Entity as CoreEntity;
 use Espo\Core\ORM\EntityFactory;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Core\Repositories\Database;
 use Espo\Core\Utils\Crypt;
 use Espo\Core\Utils\FieldUtil;
@@ -25,17 +25,23 @@ use Espo\Entities\OAuthProvider;
 use Espo\ORM\BaseEntity;
 use Espo\ORM\CollectionFactory;
 use Espo\ORM\DataLoader\Loader;
+use Espo\ORM\DataLoader\RDBLoader;
 use Espo\ORM\Defs;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityFactory as OrmEntityFactory;
 use Espo\ORM\Executor\QueryExecutor;
 use Espo\ORM\Mapper\BaseMapper;
+use Espo\ORM\Mapper\RDBMapper;
 use Espo\ORM\Metadata as OrmMetadata;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\Update;
+use Espo\ORM\Relation\RDBRelations;
+use Espo\ORM\Relation\RelationsMap;
 use Espo\ORM\Repository\RDBRepository;
 use Espo\ORM\Repository\RDBSelectBuilder;
 use Espo\ORM\TransactionManager;
 use Espo\ORM\Type\AttributeType;
+use Espo\ORM\Type\RelationType;
 use Espo\Tools\OAuth\GenericProviderFactory;
 use Espo\Tools\OAuth\TokenSetter;
 use Espo\Tools\OAuth\TokensProvider;
@@ -347,5 +353,454 @@ class PartialLoadSaveAndTokensProviderHardeningTest extends TestCase
         $gr = new GlobalRestriction($meta, $fieldUtil, $cacheAccess);
         $roFields = $gr->getScopeRestrictedFieldList(Email::ENTITY_TYPE, GlobalRestriction::TYPE_READ_ONLY);
         $this->assertContains('name', $roFields, 'R40-F4: Restricting Email.subject in entityAcl must propagate to Email.name in GlobalRestriction.');
+    }
+
+    public function testQa0556High1AfterSaveKeepDirtyAuditedForeignAndStagedRelationsPreservePreUpdateState(): void
+    {
+        $defs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'name' => ['type' => AttributeType::VARCHAR],
+                'description' => ['type' => AttributeType::TEXT],
+                'tags' => ['type' => AttributeType::JSON_ARRAY],
+                'assignedUserId' => ['type' => AttributeType::FOREIGN_ID],
+                'assignedUserName' => ['type' => AttributeType::FOREIGN, 'relation' => 'assignedUser', 'foreign' => 'name'],
+                'modifiedAt' => ['type' => AttributeType::DATETIME],
+                'modifiedById' => ['type' => AttributeType::FOREIGN_ID],
+                'deleted' => ['type' => AttributeType::BOOL],
+            ],
+            'relations' => [
+                'assignedUser' => ['type' => RelationType::BELONGS_TO, 'entity' => 'User', 'key' => 'assignedUserId'],
+            ],
+        ];
+
+        $makeEnv = function (array $initialDbRow, bool $hooksDisabled = false, array $auditedFields = [], bool $readForeignInAfterSave = true) use ($defs): object {
+            $state = (object) [
+                'dbRow' => $initialDbRow,
+                'loadCalls' => 0,
+                'obs' => [],
+                'repo' => null,
+                'loader' => null,
+            ];
+
+            $loader = $this->createMock(Loader::class);
+            $loader->method('load')->willReturnCallback(static function (Entity $e, array $clearedMap) use ($state): void {
+                $state->loadCalls++;
+                if ($state->dbRow === null || ($state->dbRow['deleted'] ?? false) === true) {
+                    return;
+                }
+                foreach ($state->dbRow as $attr => $val) {
+                    if (!$e->hasFetched($attr)) {
+                        $e->setFetched($attr, $val);
+                    }
+                    if (!$e->has($attr) && !($clearedMap[$attr] ?? false)) {
+                        $e->set($attr, $val);
+                    }
+                }
+            });
+
+            $mapper = $this->createMock(RDBMapper::class);
+            $mapper->method('update')->willReturnCallback(static function (Entity $e) use ($state): void {
+                if ($state->dbRow === null) {
+                    return;
+                }
+                foreach ($e->getAttributeList() as $attr) {
+                    if ($attr === 'id') {
+                        continue;
+                    }
+                    if ($e->getAttributeType($attr) === Entity::FOREIGN || $e->getAttributeParam($attr, 'notStorable')) {
+                        continue;
+                    }
+                    if ($e instanceof BaseEntity && $e->isPartiallyLoaded() && !$e->hasLoadedAttribute($attr)) {
+                        continue;
+                    }
+                    if ($e->has($attr)) {
+                        $state->dbRow[$attr] = $e->get($attr);
+                    }
+                }
+                // Simulate DB foreign-join resolution reflecting updated FK after UPDATE!
+                if (isset($state->dbRow['assignedUserId'])) {
+                    $state->dbRow['assignedUserName'] = $state->dbRow['assignedUserId'] === 'u2' ? 'User Two' : 'User One';
+                }
+            });
+
+            $tm = $this->createMock(TransactionManager::class);
+            $tm->method('isStarted')->willReturn(false);
+
+            $em = $this->createMock(EntityManager::class);
+            $em->method('getMapper')->willReturn($mapper);
+            $em->method('getTransactionManager')->willReturn($tm);
+            $em->method('getDefs')->willReturn($this->createMock(Defs::class));
+
+            $meta = $this->createMock(AppMetadata::class);
+            $meta->method('get')->willReturnCallback(static function (mixed $key, mixed $default = null) use ($auditedFields): mixed {
+                if (is_array($key) && count($key) === 5 && $key[0] === 'entityDefs' && $key[2] === 'fields' && $key[4] === 'audited') {
+                    return in_array($key[3], $auditedFields, true);
+                }
+
+                return $default;
+            });
+
+            $hookManager = $this->createMock(HookManager::class);
+            $hookManager->method('process')->willReturnCallback(static function (string $scope, string $type, Entity $e) use ($state, $readForeignInAfterSave): void {
+                if ($type === 'afterSave') {
+                    $state->obs[] = [
+                        'descChanged' => $e->isAttributeChanged('description'),
+                        'descFetched' => $e->getFetched('description'),
+                        'tagsChanged' => $e->isAttributeChanged('tags'),
+                        'tagsFetched' => $e->getFetched('tags'),
+                        'modChanged' => $e->isAttributeChanged('modifiedAt'),
+                        'modFetched' => $e->getFetched('modifiedAt'),
+                        'assignedUserNameFetched' => $readForeignInAfterSave ? $e->getFetched('assignedUserName') : null,
+                    ];
+                }
+            });
+
+            $appState = $this->createMock(ApplicationState::class);
+            $appState->method('hasUser')->willReturn(false);
+
+            $repo = new class (
+                'Account',
+                $em,
+                $this->createMock(EntityFactory::class),
+                $meta,
+                $hookManager,
+                $appState,
+                $this->createMock(RecordIdGenerator::class),
+                $this->createMock(SystemUser::class),
+                null,
+                $hooksDisabled,
+            ) extends Database {
+                public function __construct(
+                    string $entityType,
+                    EntityManager $em,
+                    EntityFactory $ef,
+                    AppMetadata $meta,
+                    HookManager $hm,
+                    ApplicationState $as,
+                    RecordIdGenerator $idGen,
+                    SystemUser $sysUser,
+                    ?RelationsMap $relationsMap,
+                    bool $hooksDisabled,
+                ) {
+                    $this->hooksDisabled = $hooksDisabled;
+                    parent::__construct($entityType, $em, $ef, $meta, $hm, $as, $idGen, $sysUser, $relationsMap);
+                }
+            };
+
+            $state->repo = $repo;
+            $state->loader = $loader;
+
+            return $state;
+        };
+
+        $baseRow = [
+            'id' => 'acc-1',
+            'name' => 'Old Name',
+            'description' => 'Old Desc',
+            'tags' => ['old'],
+            'assignedUserId' => 'u1',
+            'assignedUserName' => 'User One',
+            'modifiedAt' => '2026-01-01 00:00:00',
+            'modifiedById' => 'u0',
+            'deleted' => false,
+        ];
+
+        // 1a. Unfetched storable writes + afterSave -> MUST see pre-UPDATE fetched values & isAttributeChanged === true
+        $envA = $makeEnv($baseRow);
+        $e1 = new BaseEntity('Account', $defs, null, null, null, $envA->loader);
+        $e1->set(['id' => 'acc-1', 'name' => 'Old Name']);
+        $e1->setAsFetched();
+        $e1->setAsPartiallyLoaded();
+        $e1->set(['description' => 'New Desc', 'tags' => ['new']]);
+        $envA->repo->save($e1);
+
+        $this->assertCount(1, $envA->obs);
+        $this->assertTrue($envA->obs[0]['descChanged'], 'QA 05:56 HIGH-1: afterSave must see isAttributeChanged(description) === true on partial-load write.');
+        $this->assertSame('Old Desc', $envA->obs[0]['descFetched'], 'QA 05:56 HIGH-1: afterSave must see pre-UPDATE getFetched(description), not post-UPDATE value.');
+        $this->assertTrue($envA->obs[0]['tagsChanged']);
+        $this->assertSame(['old'], $envA->obs[0]['tagsFetched']);
+        $this->assertTrue($envA->obs[0]['modChanged']);
+        $this->assertSame('2026-01-01 00:00:00', $envA->obs[0]['modFetched']);
+
+        // 1b. Selected-only write (name) still writes unfetched modifiedAt -> afterSave must see pre-UPDATE modifiedAt
+        $envB = $makeEnv($baseRow);
+        $e2 = new BaseEntity('Account', $defs, null, null, null, $envB->loader);
+        $e2->set(['id' => 'acc-1', 'name' => 'Old Name']);
+        $e2->setAsFetched();
+        $e2->setAsPartiallyLoaded();
+        $e2->set('name', 'New Name');
+        $envB->repo->save($e2);
+        $this->assertTrue($envB->obs[0]['modChanged'], 'QA 05:56 HIGH-1: Selected-only write updating unfetched modifiedAt must preserve old modifiedAt in afterSave.');
+        $this->assertSame('2026-01-01 00:00:00', $envB->obs[0]['modFetched']);
+
+        // 1c. SaveOption::KEEP_DIRTY + SKIP_ALL -> must still preserve pre-UPDATE fetched values
+        $envC = $makeEnv($baseRow);
+        $e3 = new BaseEntity('Account', $defs, null, null, null, $envC->loader);
+        $e3->set(['id' => 'acc-1', 'name' => 'Old Name']);
+        $e3->setAsFetched();
+        $e3->setAsPartiallyLoaded();
+        $e3->set('description', 'KeepDirty Desc');
+        $envC->repo->save($e3, [SaveOption::KEEP_DIRTY => true, SaveOption::SKIP_ALL => true]);
+        $this->assertTrue($e3->isAttributeChanged('description'), 'QA 05:56 HIGH-1: KEEP_DIRTY must preserve isAttributeChanged === true after partial-load save.');
+        $this->assertSame('Old Desc', $e3->getFetched('description'));
+
+        // 1d. Own-table complete entity changing audited belongsTo FK -> afterSave must see pre-UPDATE assignedUserName ('User One', not 'User Two')
+        $envD = $makeEnv($baseRow, false, ['assignedUser']);
+        $e4 = new BaseEntity('Account', $defs, null, null, null, $envD->loader);
+        $e4->set([
+            'id' => 'acc-1',
+            'name' => 'Old Name',
+            'description' => 'Old Desc',
+            'tags' => ['old'],
+            'assignedUserId' => 'u1',
+            'modifiedAt' => '2026-01-01 00:00:00',
+            'modifiedById' => 'u0',
+            'deleted' => false,
+        ]);
+        $e4->setAsFetched();
+        $e4->setAsPartiallyLoaded();
+        $e4->set('assignedUserId', 'u2');
+        $envD->repo->save($e4);
+        $this->assertSame('User One', $envD->obs[0]['assignedUserNameFetched'], 'Audited belongsTo FK change on own-table complete entity must preserve pre-UPDATE FOREIGN name.');
+
+        // 1e. Staged RDBRelations must survive loadPartiallyLoaded() when RDBLoader hydrates unloaded FK columns
+        $stagedTarget = new BaseEntity('User', ['attributes' => ['id' => ['type' => AttributeType::ID], 'name' => ['type' => AttributeType::VARCHAR]]]);
+        $stagedTarget->set(['id' => 'u-staged', 'name' => 'Staged User']);
+        $relDef = $this->createMock(\Espo\ORM\Defs\RelationDefs::class);
+        $relDef->method('getType')->willReturn(RelationType::BELONGS_TO);
+        $relDef->method('getParam')->willReturn(null);
+        $entDef = $this->createMock(\Espo\ORM\Defs\EntityDefs::class);
+        $entDef->method('hasRelation')->willReturn(true);
+        $entDef->method('getRelation')->willReturn($relDef);
+        $entDef->method('tryGetRelation')->willReturn($relDef);
+        $relDefs = $this->createMock(Defs::class);
+        $relDefs->method('hasEntity')->willReturn(true);
+        $relDefs->method('getEntity')->willReturn($entDef);
+        $relEm = $this->createMock(EntityManager::class);
+        $relEm->method('getDefs')->willReturn($relDefs);
+        $relations = new RDBRelations($relEm);
+        $e5 = new BaseEntity('Account', $defs, null, null, $relations, $envA->loader);
+        $relations->setEntity($e5);
+        $e5->set(['id' => 'acc-1', 'name' => 'Old Name']);
+        $e5->setAsFetched();
+        $e5->setAsPartiallyLoaded();
+        $relations->set('assignedUser', $stagedTarget);
+        $e5->ensureFullyLoaded();
+        $this->assertSame($stagedTarget, $relations->getSet('assignedUser'), 'loadPartiallyLoaded() must preserve staged RDBRelations::$setData across FK hydration.');
+
+        // 1f. Zero-RDBLoader N+1 preservation on FOR UPDATE hot paths:
+        //     - Own-table complete entity without audited FK changes (OAuthAccount / CategoryTree)
+        $envHot1 = $makeEnv($baseRow, false, [], false);
+        $eHot1 = new BaseEntity('Account', $defs, null, null, null, $envHot1->loader);
+        $eHot1->set([
+            'id' => 'acc-1',
+            'name' => 'Old Name',
+            'description' => 'Old Desc',
+            'tags' => ['old'],
+            'assignedUserId' => 'u1',
+            'modifiedAt' => '2026-01-01 00:00:00',
+            'modifiedById' => 'u0',
+            'deleted' => false,
+        ]);
+        $eHot1->setAsFetched();
+        $eHot1->setAsPartiallyLoaded();
+        $eHot1->set('description', 'OwnTable Updated');
+        $envHot1->repo->save($eHot1);
+        $this->assertSame(0, $envHot1->loadCalls, '#143 hot path: Own-table complete non-audited save must execute 0 RDBLoader::load() calls.');
+
+        //     - Subset partial save with SKIP_HOOKS (Pipeline\MoveService::reOrderInternal) & hooksDisabled (QueueUtil)
+        $envHot2 = $makeEnv($baseRow, false, []);
+        $eHot2 = new BaseEntity('Account', $defs, null, null, null, $envHot2->loader);
+        $eHot2->set(['id' => 'acc-1', 'name' => 'Old Name']);
+        $eHot2->setAsFetched();
+        $eHot2->setAsPartiallyLoaded();
+        $eHot2->set('name', 'Reordered');
+        $envHot2->repo->save($eHot2, [SaveOption::SKIP_HOOKS => true]);
+        $this->assertSame(0, $envHot2->loadCalls, '#143 hot path: Plain Database save with SKIP_HOOKS must execute 0 RDBLoader::load() calls.');
+
+        $envHot3 = $makeEnv($baseRow, true, []);
+        $eHot3 = new BaseEntity('Account', $defs, null, null, null, $envHot3->loader);
+        $eHot3->set(['id' => 'acc-1', 'name' => 'Old Name']);
+        $eHot3->setAsFetched();
+        $eHot3->setAsPartiallyLoaded();
+        $eHot3->set('description', 'Failed status');
+        $envHot3->repo->save($eHot3);
+        $this->assertSame(0, $envHot3->loadCalls, '#143 hot path: hooksDisabled entity (Job/QueueUtil) partial save must execute 0 RDBLoader::load() calls.');
+    }
+
+    public function testQa0556High2PartialRemovePreloadsAndRdbLoaderWithDeletedFallbackAndR42F3ForeignGuard(): void
+    {
+        $attDefs = [
+            'attributes' => [
+                'id' => ['type' => AttributeType::ID],
+                'sourceId' => ['type' => AttributeType::VARCHAR],
+                'storage' => ['type' => AttributeType::VARCHAR],
+                'storageFilePath' => ['type' => AttributeType::VARCHAR],
+                'type' => ['type' => AttributeType::VARCHAR],
+                'createdById' => ['type' => AttributeType::FOREIGN_ID],
+                'createdByName' => ['type' => AttributeType::FOREIGN, 'relation' => 'createdBy', 'foreign' => 'name'],
+                'modifiedAt' => ['type' => AttributeType::DATETIME],
+                'modifiedById' => ['type' => AttributeType::FOREIGN_ID],
+                'deleted' => ['type' => AttributeType::BOOL],
+            ],
+        ];
+
+        $dbRow = [
+            'id' => 'att-1',
+            'sourceId' => 'src-shared',
+            'storage' => 'S3',
+            'storageFilePath' => 'bucket/secret.pdf',
+            'type' => 'application/pdf',
+            'createdById' => 'u1',
+            'createdByName' => 'Alice',
+            'modifiedAt' => '2026-01-01 00:00:00',
+            'modifiedById' => 'u1',
+            'deleted' => false,
+        ];
+        $loadCalls = 0;
+
+        $loader = $this->createMock(Loader::class);
+        $loader->method('load')->willReturnCallback(static function (Entity $e, array $clearedMap) use (&$dbRow, &$loadCalls): void {
+            $loadCalls++;
+            // Emulate getEntityById(): returns null once deleted=1!
+            if ($dbRow['deleted'] === true) {
+                return;
+            }
+            foreach ($dbRow as $attr => $val) {
+                if (!$e->hasFetched($attr)) {
+                    $e->setFetched($attr, $val);
+                }
+                if (!$e->has($attr) && !($clearedMap[$attr] ?? false)) {
+                    $e->set($attr, $val);
+                }
+            }
+        });
+
+        $mapper = $this->createMock(RDBMapper::class);
+        $mapper->method('delete')->willReturnCallback(static function (Entity $e) use (&$dbRow): void {
+            $dbRow['deleted'] = true;
+            $e->set('deleted', true);
+        });
+
+        $tm = $this->createMock(TransactionManager::class);
+        $tm->method('isStarted')->willReturn(false);
+
+        $em = $this->createMock(EntityManager::class);
+        $em->method('getMapper')->willReturn($mapper);
+        $em->method('getTransactionManager')->willReturn($tm);
+        $em->method('getDefs')->willReturn($this->createMock(Defs::class));
+
+        $afterRemoveValues = null;
+        $hookManager = $this->createMock(HookManager::class);
+        $hookManager->method('process')->willReturnCallback(static function (string $scope, string $type, Entity $e) use (&$afterRemoveValues): void {
+            if ($type === 'afterRemove') {
+                $afterRemoveValues = [
+                    'sourceId' => $e->get('sourceId'),
+                    'storage' => $e->get('storage'),
+                    'storageFilePath' => $e->get('storageFilePath'),
+                    'type' => $e->get('type'),
+                ];
+            }
+        });
+
+        $appState = $this->createMock(ApplicationState::class);
+        $appState->method('hasUser')->willReturn(false);
+
+        $repo = new class (
+            'Attachment',
+            $em,
+            $this->createMock(EntityFactory::class),
+            $this->createMock(AppMetadata::class),
+            $hookManager,
+            $appState,
+            $this->createMock(RecordIdGenerator::class),
+            $this->createMock(SystemUser::class),
+            null,
+        ) extends Database {};
+
+        // 2a. Subset partial Attachment (select(['id'])) removed -> afterRemove MUST see real sourceId/storage/storageFilePath/type!
+        $attPartial = new BaseEntity('Attachment', $attDefs, null, null, null, $loader);
+        $attPartial->set(['id' => 'att-1']);
+        $attPartial->setAsFetched();
+        $attPartial->setAsPartiallyLoaded();
+        $repo->remove($attPartial);
+
+        $this->assertSame([
+            'sourceId' => 'src-shared',
+            'storage' => 'S3',
+            'storageFilePath' => 'bucket/secret.pdf',
+            'type' => 'application/pdf',
+        ], $afterRemoveValues, 'QA 05:56 HIGH-2: Partial-load Attachment remove must preload before deleted=1 so afterRemove sees real storage metadata.');
+
+        // 2b. Own-table complete Attachment (DataPrivacy\Erasor hot path) -> 0 RDBLoader::load() calls!
+        $dbRow['deleted'] = false;
+        $loadCalls = 0;
+        $afterRemoveValues = null;
+        $attOwnComplete = new BaseEntity('Attachment', $attDefs, null, null, null, $loader);
+        $attOwnComplete->set([
+            'id' => 'att-1',
+            'sourceId' => 'src-shared',
+            'storage' => 'S3',
+            'storageFilePath' => 'bucket/secret.pdf',
+            'type' => 'application/pdf',
+            'createdById' => 'u1',
+            'modifiedAt' => '2026-01-01 00:00:00',
+            'modifiedById' => 'u1',
+            'deleted' => false,
+        ]);
+        $attOwnComplete->setAsFetched();
+        $attOwnComplete->setAsPartiallyLoaded();
+        $repo->remove($attOwnComplete);
+        $this->assertSame(0, $loadCalls, '#143 Erasor hot path: Own-table complete Attachment remove must execute 0 RDBLoader::load() calls.');
+        $this->assertSame('S3', $afterRemoveValues['storage'] ?? null);
+
+        // 2c. Real RDBLoader::load() targeted withDeleted() fallback ONLY when deleted === true in memory
+        $loadedDeletedRow = new BaseEntity('Attachment', $attDefs);
+        $loadedDeletedRow->set(['id' => 'att-1', 'createdByName' => 'Alice', 'deleted' => true]);
+        $selectOneCalls = 0;
+        $selectOneWithDeleted = false;
+        $loaderMapper = $this->createMock(RDBMapper::class);
+        $loaderMapper->method('selectOne')->willReturnCallback(static function (Select $q) use (&$selectOneCalls, &$selectOneWithDeleted, $loadedDeletedRow): Entity {
+            $selectOneCalls++;
+            $selectOneWithDeleted = (bool) ($q->getRaw()['withDeleted'] ?? false);
+
+            return $loadedDeletedRow;
+        });
+        $loaderEm = $this->createMock(EntityManager::class);
+        $loaderEm->method('getEntityById')->willReturn(null);
+        $loaderEm->method('getMapper')->willReturn($loaderMapper);
+        $rdbLoader = new RDBLoader($loaderEm);
+
+        $activeEntity = new BaseEntity('Attachment', $attDefs);
+        $activeEntity->set(['id' => 'att-1', 'deleted' => false]);
+        $activeEntity->setAsFetched();
+        $rdbLoader->load($activeEntity, []);
+        $this->assertSame(0, $selectOneCalls, 'RDBLoader must NOT fall back to withDeleted() for non-deleted entities.');
+
+        $deletedEntity = new BaseEntity('Attachment', $attDefs);
+        $deletedEntity->set(['id' => 'att-1', 'deleted' => false]);
+        $deletedEntity->setAsFetched();
+        $deletedEntity->set('deleted', true);
+        $rdbLoader->load($deletedEntity, []);
+        $this->assertSame(1, $selectOneCalls, 'RDBLoader must fall back to withDeleted() when deleted===true in memory.');
+        $this->assertTrue($selectOneWithDeleted);
+        $this->assertSame('Alice', $deletedEntity->get('createdByName'));
+
+        // 2d. R42-F3: Database::processCreatedAndModifiedFieldsSave() skips unfetched Entity::FOREIGN without triggering RDBLoader or stamping modifiedAt!
+        $loadCallsForeign = 0;
+        $loaderForeign = $this->createMock(Loader::class);
+        $loaderForeign->method('load')->willReturnCallback(static function () use (&$loadCallsForeign): void {
+            $loadCallsForeign++;
+        });
+        $eForeign = new BaseEntity('Attachment', $attDefs, null, null, null, $loaderForeign);
+        $eForeign->set(['id' => 'att-2']);
+        $eForeign->setAsFetched();
+        $eForeign->setAsPartiallyLoaded();
+        $eForeign->set('createdByName', 'Alice');
+        $rm = new ReflectionMethod(Database::class, 'processCreatedAndModifiedFieldsSave');
+        $rm->invoke($repo, $eForeign, []);
+        $this->assertSame(0, $loadCallsForeign, 'R42-F3: Setting unfetched Entity::FOREIGN must NOT trigger RDBLoader::load().');
+        $this->assertFalse($eForeign->hasLoadedAttribute('modifiedAt'), 'R42-F3: Setting unfetched Entity::FOREIGN alone must NOT stamp modifiedAt.');
     }
 }

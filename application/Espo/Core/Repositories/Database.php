@@ -392,8 +392,17 @@ class Database extends RDBRepository
         $isPartiallyLoaded = $entity instanceof BaseEntity && $entity->isPartiallyLoaded();
 
         foreach ($entity->getAttributeList() as $attribute) {
-            if ($isPartiallyLoaded && !$entity->hasLoadedAttribute($attribute)) {
-                continue;
+            if ($isPartiallyLoaded) {
+                if (!$entity->hasLoadedAttribute($attribute)) {
+                    continue;
+                }
+
+                if (
+                    $entity->getAttributeType($attribute) === Entity::FOREIGN &&
+                    !$entity->hasLoadedFetchedAttribute($attribute)
+                ) {
+                    continue;
+                }
             }
 
             if (
@@ -514,5 +523,90 @@ class Database extends RDBRepository
         }
 
         return $entityDefs->getRelation($relation)->getParam($param);
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    protected function shouldEnsureFullyLoadedBeforeUpdate(BaseEntity $entity, array $options): bool
+    {
+        if (parent::shouldEnsureFullyLoadedBeforeUpdate($entity, $options)) {
+            return true;
+        }
+
+        if (
+            !$this->hooksDisabled &&
+            empty($options['skipAfterSave']) &&
+            empty($options[SaveOption::SKIP_ALL]) &&
+            empty($options[SaveOption::SKIP_HOOKS]) &&
+            empty($options[SaveOption::SILENT]) &&
+            empty($options[SaveOption::NO_STREAM]) &&
+            empty($options[SaveOption::SKIP_AUDITED]) &&
+            $this->hasChangedFkWithUnfetchedAuditedForeignAttribute($entity)
+        ) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<string, mixed> $options
+     */
+    protected function hasAfterSaveObservers(array $options): bool
+    {
+        if (!empty($options['skipAfterSave']) || !empty($options[SaveOption::SKIP_ALL])) {
+            return false;
+        }
+
+        if (!$this->hooksDisabled && empty($options[SaveOption::SKIP_HOOKS])) {
+            return true;
+        }
+
+        return $this->getAfterSaveDeclaringClass() !== self::class || $this->hasHookMediatorAfterSave();
+    }
+
+    private function hasChangedFkWithUnfetchedAuditedForeignAttribute(BaseEntity $entity): bool
+    {
+        foreach ($entity->getAttributeList() as $attribute) {
+            if (
+                $entity->getAttributeType($attribute) !== Entity::FOREIGN ||
+                $entity->hasLoadedFetchedAttribute($attribute)
+            ) {
+                continue;
+            }
+
+            $relation = $entity->getAttributeParam($attribute, AttributeParam::RELATION);
+
+            if (!is_string($relation) || $relation === '') {
+                continue;
+            }
+
+            if ($entity->getRelationType($relation) !== Entity::BELONGS_TO) {
+                continue;
+            }
+
+            $isAudited =
+                (bool) $this->metadata->get(['entityDefs', $this->entityType, 'fields', $relation, 'audited']) ||
+                (bool) $this->metadata->get(['entityDefs', $this->entityType, 'fields', $attribute, 'audited']);
+
+            if (!$isAudited) {
+                continue;
+            }
+
+            $keyParam = $entity->getRelationParam($relation, RelationParam::KEY);
+            $fkAttr = is_string($keyParam) && $keyParam !== '' ? $keyParam : $relation . 'Id';
+
+            if (
+                $entity->hasAttribute($fkAttr) &&
+                $entity->hasLoadedAttribute($fkAttr) &&
+                $entity->hasLoadedFetchedAttribute($fkAttr) &&
+                $entity->isAttributeChanged($fkAttr)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
