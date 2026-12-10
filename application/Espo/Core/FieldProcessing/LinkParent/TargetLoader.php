@@ -32,16 +32,21 @@ namespace Espo\Core\FieldProcessing\LinkParent;
 use Espo\Core\Name\Field;
 use Espo\ORM\Entity;
 
+use Espo\Core\FieldProcessing\BatchLoader;
 use Espo\Core\FieldProcessing\Loader as LoaderInterface;
 use Espo\Core\FieldProcessing\Loader\Params;
 use Espo\Core\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\SelectBuilder;
 
 /**
  * @implements LoaderInterface<Entity>
+ * @implements BatchLoader<Entity>
  */
-class TargetLoader implements LoaderInterface
+class TargetLoader implements LoaderInterface, BatchLoader
 {
+    private const int BATCH_SIZE = 1000;
+
     public function __construct(private EntityManager $entityManager)
     {}
 
@@ -82,5 +87,97 @@ class TargetLoader implements LoaderInterface
         }
 
         $entity->set('targetName', $target->get(Field::NAME));
+    }
+
+    /**
+     * @param Entity[] $entityList
+     */
+    public function processBatch(array $entityList, Params $params): void
+    {
+        if ($entityList === []) {
+            return;
+        }
+
+        $defs = $this->entityManager->getDefs();
+
+        /** @var array<string, bool> $validTypes */
+        $validTypes = [];
+
+        /** @var array<int, array{Entity, string, string}> $pending */
+        $pending = [];
+
+        /** @var array<string, array<string, string>> $idsByType */
+        $idsByType = [];
+
+        foreach ($entityList as $entity) {
+            $targetType = $entity->get('targetType');
+            $targetId = $entity->get('targetId');
+
+            if (
+                !$targetType ||
+                !$targetId ||
+                !is_string($targetType) ||
+                (!is_string($targetId) && !is_int($targetId))
+            ) {
+                continue;
+            }
+
+            if (!array_key_exists($targetType, $validTypes)) {
+                $validTypes[$targetType] =
+                    $this->entityManager->hasRepository($targetType) &&
+                    $defs->hasEntity($targetType) &&
+                    $defs->getEntity($targetType)->hasAttribute(Field::NAME);
+            }
+
+            if (!$validTypes[$targetType]) {
+                continue;
+            }
+
+            $targetIdStr = (string) $targetId;
+
+            $pending[] = [$entity, $targetType, $targetIdStr];
+            $idsByType[$targetType][$targetIdStr] = $targetIdStr;
+        }
+
+        if ($pending === []) {
+            return;
+        }
+
+        /** @var array<string, array<string, mixed>> $nameMap */
+        $nameMap = [];
+
+        foreach ($idsByType as $targetType => $idMap) {
+            $repository = $this->entityManager->getRDBRepository($targetType);
+
+            foreach (array_chunk(array_values($idMap), self::BATCH_SIZE) as $chunk) {
+                $query = SelectBuilder::create()
+                    ->from($targetType)
+                    ->select([Attribute::ID, Field::NAME])
+                    ->withDeleted()
+                    ->where([
+                        Attribute::ID => $chunk,
+                    ])
+                    ->build();
+
+                $collection = $repository
+                    ->clone($query)
+                    ->sth()
+                    ->find();
+
+                foreach ($collection as $target) {
+                    $nameMap[$targetType][$target->getId()] = $target->get(Field::NAME);
+                }
+            }
+        }
+
+        foreach ($pending as [$entity, $targetType, $targetId]) {
+            $name = $nameMap[$targetType][$targetId] ?? null;
+
+            if (!$name) {
+                continue;
+            }
+
+            $entity->set('targetName', $name);
+        }
     }
 }
