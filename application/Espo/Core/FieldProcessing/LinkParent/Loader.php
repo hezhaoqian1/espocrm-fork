@@ -131,12 +131,17 @@ class Loader implements LoaderInterface, BatchLoader
 
             if (!$hasIdLoaded || !$hasTypeLoaded) {
                 if (
+                    $entity->isNew() ||
                     ($hasIdLoaded && !$entity->get($idAttribute)) ||
                     ($hasTypeLoaded && !$entity->get($typeAttribute))
                 ) {
                     $entity->set($nameAttribute, null);
 
-                    if (!$entity->isNew() && (!$hasIdLoaded || !$entity->isAttributeChanged($idAttribute))) {
+                    if (
+                        !$entity->isNew() &&
+                        (!$hasIdLoaded || !$entity->isAttributeChanged($idAttribute)) &&
+                        (!$hasTypeLoaded || !$entity->isAttributeChanged($typeAttribute))
+                    ) {
                         $entity->setFetched($nameAttribute, null);
                     }
 
@@ -153,7 +158,9 @@ class Loader implements LoaderInterface, BatchLoader
                 $entity->get($idAttribute),
                 $entity->get($typeAttribute),
                 $nameAttribute,
-                !$entity->isNew() && !$entity->isAttributeChanged($idAttribute),
+                !$entity->isNew() &&
+                    !$entity->isAttributeChanged($idAttribute) &&
+                    !$entity->isAttributeChanged($typeAttribute),
                 $pending,
                 $idsByType,
             );
@@ -263,7 +270,27 @@ class Loader implements LoaderInterface, BatchLoader
         array &$pending,
         array &$idsByType,
     ): void {
+        $setUnresolvableNull = static function (CoreEntity $entity) use (
+            $idAttribute,
+            $typeAttribute,
+            $nameAttribute,
+        ): void {
+            $entity->set($nameAttribute, null);
+
+            if (
+                !$entity->isNew() &&
+                (!$entity->hasLoadedAttribute($idAttribute) || !$entity->isAttributeChanged($idAttribute)) &&
+                (!$entity->hasLoadedAttribute($typeAttribute) || !$entity->isAttributeChanged($typeAttribute))
+            ) {
+                $entity->setFetched($nameAttribute, null);
+            }
+        };
+
         if (!$this->entityManager->hasRepository($entityType)) {
+            foreach ($unloadedEntities as $entity) {
+                $setUnresolvableNull($entity);
+            }
+
             return;
         }
 
@@ -275,18 +302,24 @@ class Loader implements LoaderInterface, BatchLoader
 
         foreach ($unloadedEntities as $entity) {
             if (!$entity->hasLoadedAttribute(Attribute::ID)) {
+                $setUnresolvableNull($entity);
+
                 continue;
             }
 
             $ownerId = $entity->get(Attribute::ID);
 
             if (!is_string($ownerId) && !is_int($ownerId)) {
+                $setUnresolvableNull($entity);
+
                 continue;
             }
 
             $ownerIdStr = (string) $ownerId;
 
             if ($ownerIdStr === '') {
+                $setUnresolvableNull($entity);
+
                 continue;
             }
 
@@ -335,10 +368,9 @@ class Loader implements LoaderInterface, BatchLoader
                 ? $entity->get($typeAttribute)
                 : $hydratedParentType;
 
-            $toSetFetched = !$entity->isNew() && (
-                !$entity->hasLoadedAttribute($idAttribute) ||
-                !$entity->isAttributeChanged($idAttribute)
-            );
+            $toSetFetched = !$entity->isNew() &&
+                (!$entity->hasLoadedAttribute($idAttribute) || !$entity->isAttributeChanged($idAttribute)) &&
+                (!$entity->hasLoadedAttribute($typeAttribute) || !$entity->isAttributeChanged($typeAttribute));
 
             $this->collectPendingParent(
                 $entity,

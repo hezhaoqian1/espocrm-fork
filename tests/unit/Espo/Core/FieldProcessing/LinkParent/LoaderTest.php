@@ -574,4 +574,57 @@ class LoaderTest extends TestCase
         $this->assertTrue($tNullId->isPartiallyLoaded());
         $this->assertTrue($tNullType->isPartiallyLoaded());
     }
+
+    public function testProcessBatchNewEntityWithPreAssignedIdDoesNotHydrateFromDbAndPartialWithoutIdClearsParentName(): void
+    {
+        $newWithId = $this->createTaskEntity(['id' => 'soft-deleted-id'], isNew: true, partiallyLoaded: true);
+        $partialNoId = $this->createTaskEntity(['name' => 'No Id'], isNew: false, partiallyLoaded: true);
+
+        $this->entityManager->method('hasRepository')->with('Task')->willReturn(true);
+        $this->entityManager->expects($this->never())->method('getRDBRepository');
+
+        $this->loader->processBatch(
+            [$newWithId, $partialNoId],
+            Params::create()->withSelect(['id', 'parentName']),
+        );
+
+        $this->assertTrue($newWithId->has('parentName'));
+        $this->assertNull($newWithId->get('parentName'));
+        $this->assertFalse($newWithId->hasFetched('parentName'), 'New entity must not mark parentName fetched');
+
+        $this->assertTrue($partialNoId->has('parentName'));
+        $this->assertNull($partialNoId->get('parentName'));
+        $this->assertTrue($partialNoId->hasFetched('parentName'));
+    }
+
+    public function testProcessBatchDoesNotSetFetchedWhenOnlyParentTypeChanged(): void
+    {
+        $task = $this->createTaskEntity([
+            'id' => 't1',
+            'parentId' => 'shared-1',
+            'parentType' => 'Account',
+            'parentName' => 'Old Account',
+        ]);
+        // Mutate ONLY parentType while leaving parentId unchanged!
+        $task->set('parentType', 'Contact');
+
+        $this->entityManager->method('hasRepository')->with('Contact')->willReturn(true);
+
+        $contactBuilder = $this->createMock(RDBSelectBuilder::class);
+        $contactBuilder->method('select')->with(['id', 'name'])->willReturnSelf();
+        $contactBuilder->method('where')->with(['id' => ['shared-1']])->willReturnSelf();
+        $contactBuilder->method('sth')->willReturnSelf();
+        $contactBuilder->method('find')->willReturn(new EntityCollection([
+            $this->createForeignEntity('Contact', 'shared-1', 'Jane Doe'),
+        ], 'Contact'));
+
+        $contactRepo = $this->createMock(RDBRepository::class);
+        $contactRepo->method('select')->with(['id', 'name'])->willReturn($contactBuilder);
+        $this->entityManager->method('getRDBRepository')->with('Contact')->willReturn($contactRepo);
+
+        $this->loader->processBatch([$task], Params::create());
+
+        $this->assertSame('Jane Doe', $task->get('parentName'));
+        $this->assertSame('Old Account', $task->getFetched('parentName'), 'Must NOT overwrite fetched parentName when parentType changed');
+    }
 }
