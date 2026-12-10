@@ -80,6 +80,35 @@ function Get-QaDefaults {
     }
 }
 
+function Test-QaSafeDbHost {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$DbHost
+    )
+
+    if ([string]::IsNullOrEmpty($DbHost) -or $DbHost -match '[\r\n]') {
+        return $false
+    }
+    if ($DbHost.StartsWith('[')) {
+        if (-not $DbHost.EndsWith(']') -or $DbHost.Length -lt 4) {
+            return $false
+        }
+        $inner = $DbHost.Substring(1, $DbHost.Length - 2)
+        if ($inner -cnotmatch '\A[0-9A-Fa-f:.]+\z' -or (-not $inner.Contains(':'))) {
+            return $false
+        }
+        [System.Net.IPAddress]$parsedIp = $null
+        return ([System.Net.IPAddress]::TryParse($inner, [ref]$parsedIp) -and $parsedIp.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6)
+    }
+    if ($DbHost.Contains(':')) {
+        if ($DbHost -cnotmatch '\A[0-9A-Fa-f:.]+\z') {
+            return $false
+        }
+        [System.Net.IPAddress]$parsedIp = $null
+        return ([System.Net.IPAddress]::TryParse($DbHost, [ref]$parsedIp) -and $parsedIp.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6)
+    }
+    return ($DbHost.Length -le 253 -and $DbHost -cmatch '\A[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\z')
+}
+
 function Resolve-QaManagedDbHost {
     param(
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$DbHost,
@@ -93,7 +122,7 @@ function Resolve-QaManagedDbHost {
     if ([string]::IsNullOrWhiteSpace($trimmed)) {
         throw 'Parameter -DbHost must not be empty.'
     }
-    if ($trimmed -cnotmatch '\A(?:\[(?=.*[0-9A-Fa-f])(?=.*:)[0-9A-Fa-f:]+\]|(?!-)(?=.*[A-Za-z0-9])[A-Za-z0-9.:\-]+)\z') {
+    if (-not (Test-QaSafeDbHost -DbHost $trimmed)) {
         throw "Invalid -DbHost '$DbHost'."
     }
     if (-not $UseExistingDb) {

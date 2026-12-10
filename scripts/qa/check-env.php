@@ -100,8 +100,124 @@ function qaIsSafeDbName(string $name): bool
 }
 
 /**
- * Pure-ASCII DB host guard (bracketed IPv6 `[...]` with at least one hex digit and `:`,
- * or non-flag `[A-Za-z0-9.:\-]+` containing at least one `[A-Za-z0-9]`) without `preg_match`.
+ * Pure-PHP closure-free IPv4 dotted-quad validator (0..255, no leading zeros except '0').
+ */
+function qaIsValidIpv4Literal(string $ip): bool
+{
+    $parts = explode('.', $ip);
+    if (count($parts) !== 4) {
+        return false;
+    }
+    foreach ($parts as $oct) {
+        $len = strlen($oct);
+        if ($len === 0 || $len > 3) {
+            return false;
+        }
+        if ($len > 1 && $oct[0] === '0') {
+            return false;
+        }
+        for ($i = 0; $i < $len; $i++) {
+            if ($oct[$i] < '0' || $oct[$i] > '9') {
+                return false;
+            }
+        }
+        if ((int) $oct > 255) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/**
+ * Pure-PHP closure-free RFC 4291 IPv6 literal validator (supports `::` compression and
+ * optional trailing embedded IPv4 dotted-quad; rejects `%zone`, ports, and malformed groups).
+ */
+function qaIsValidIpv6Literal(string $ip): bool
+{
+    $len = strlen($ip);
+    if ($len < 2 || $len > 45 || !qaStrContainsSafe($ip, ':')) {
+        return false;
+    }
+    for ($i = 0; $i < $len; $i++) {
+        $ch = $ip[$i];
+        $ok = ($ch >= '0' && $ch <= '9')
+            || ($ch >= 'a' && $ch <= 'f')
+            || ($ch >= 'A' && $ch <= 'F')
+            || $ch === ':'
+            || $ch === '.';
+        if (!$ok) {
+            return false;
+        }
+    }
+    if (qaStrContainsSafe($ip, ':::')) {
+        return false;
+    }
+
+    $dcPos = qaFindSubstringOffset($ip, '::');
+    $hasDoubleColon = $dcPos !== false;
+    if ($hasDoubleColon) {
+        if (qaFindSubstringOffset($ip, '::', $dcPos + 2) !== false) {
+            return false;
+        }
+        $leftRaw = substr($ip, 0, $dcPos);
+        $rightRaw = substr($ip, $dcPos + 2);
+        if (
+            ($leftRaw !== '' && ($leftRaw[0] === ':' || $leftRaw[strlen($leftRaw) - 1] === ':'))
+            || ($rightRaw !== '' && ($rightRaw[0] === ':' || $rightRaw[strlen($rightRaw) - 1] === ':'))
+        ) {
+            return false;
+        }
+        $leftGroups = $leftRaw === '' ? [] : explode(':', $leftRaw);
+        $rightGroups = $rightRaw === '' ? [] : explode(':', $rightRaw);
+    } else {
+        if ($ip[0] === ':' || $ip[$len - 1] === ':') {
+            return false;
+        }
+        $leftGroups = explode(':', $ip);
+        $rightGroups = [];
+    }
+
+    $allGroups = array_merge($leftGroups, $rightGroups);
+    $totalHextets = 0;
+    $groupCount = count($allGroups);
+    for ($gi = 0; $gi < $groupCount; $gi++) {
+        $grp = $allGroups[$gi];
+        if (qaStrContainsSafe($grp, '.')) {
+            if ($gi !== $groupCount - 1) {
+                return false;
+            }
+            if ($hasDoubleColon && count($rightGroups) === 0) {
+                return false;
+            }
+            if (!qaIsValidIpv4Literal($grp)) {
+                return false;
+            }
+            $totalHextets += 2;
+            continue;
+        }
+        $gLen = strlen($grp);
+        if ($gLen < 1 || $gLen > 4) {
+            return false;
+        }
+        for ($j = 0; $j < $gLen; $j++) {
+            $c = $grp[$j];
+            $isHex = ($c >= '0' && $c <= '9')
+                || ($c >= 'a' && $c <= 'f')
+                || ($c >= 'A' && $c <= 'F');
+            if (!$isHex) {
+                return false;
+            }
+        }
+        $totalHextets++;
+    }
+
+    return $hasDoubleColon ? ($totalHextets <= 7) : ($totalHextets === 8);
+}
+
+/**
+ * Pure-ASCII RFC 1123 hostname/IPv4 + RFC 4291 IPv6 (bracketed or unbracketed) DB host guard
+ * without `preg_match`, `filter_var`, or `Closure`.
  */
 function qaIsSafeDbHost(string $host): bool
 {
@@ -110,46 +226,41 @@ function qaIsSafeDbHost(string $host): bool
         return false;
     }
     if ($host[0] === '[') {
-        if ($len < 3 || $host[$len - 1] !== ']') {
+        if ($len < 4 || $host[$len - 1] !== ']') {
             return false;
         }
-        $hasHex = false;
-        $hasColon = false;
-        for ($i = 1; $i < $len - 1; $i++) {
-            $ch = $host[$i];
-            if ($ch === ':') {
-                $hasColon = true;
-            } elseif (
-                ($ch >= '0' && $ch <= '9')
-                || ($ch >= 'a' && $ch <= 'f')
-                || ($ch >= 'A' && $ch <= 'F')
-            ) {
-                $hasHex = true;
-            } else {
+
+        return qaIsValidIpv6Literal(substr($host, 1, $len - 2));
+    }
+    if (qaStrContainsSafe($host, ':')) {
+        return qaIsValidIpv6Literal($host);
+    }
+    if ($len > 253) {
+        return false;
+    }
+
+    $labels = explode('.', $host);
+    foreach ($labels as $label) {
+        $lLen = strlen($label);
+        if ($lLen === 0 || $lLen > 63) {
+            return false;
+        }
+        if ($label[0] === '-' || $label[$lLen - 1] === '-') {
+            return false;
+        }
+        for ($i = 0; $i < $lLen; $i++) {
+            $ch = $label[$i];
+            $isOk = ($ch >= 'a' && $ch <= 'z')
+                || ($ch >= 'A' && $ch <= 'Z')
+                || ($ch >= '0' && $ch <= '9')
+                || $ch === '-';
+            if (!$isOk) {
                 return false;
             }
         }
-
-        return $hasHex && $hasColon;
     }
 
-    if ($host[0] === '-') {
-        return false;
-    }
-    $hasAlnum = false;
-    for ($i = 0; $i < $len; $i++) {
-        $ch = $host[$i];
-        $isAlnum = ($ch >= 'a' && $ch <= 'z')
-            || ($ch >= 'A' && $ch <= 'Z')
-            || ($ch >= '0' && $ch <= '9');
-        if ($isAlnum) {
-            $hasAlnum = true;
-        } elseif ($ch !== '.' && $ch !== ':' && $ch !== '-') {
-            return false;
-        }
-    }
-
-    return $hasAlnum;
+    return true;
 }
 
 function qaIsAsciiWhitespace(string $ch): bool
@@ -2842,13 +2953,31 @@ function qaValidatePemCaBundleFile(string $path): ?string
     return null;
 }
 
+/**
+ * Pure-PHP closure-free parser for OpenSSL subject-hashed CA filenames `<8-hex>.0`.
+ */
+function qaParseHashedCaFilename(string $entry, bool $caseInsensitive): ?string
+{
+    if (strlen($entry) !== 10 || $entry[8] !== '.' || $entry[9] !== '0') {
+        return null;
+    }
+    for ($i = 0; $i < 8; $i++) {
+        $ch = $entry[$i];
+        $ok = ($ch >= '0' && $ch <= '9')
+            || ($ch >= 'a' && $ch <= 'f')
+            || ($caseInsensitive && $ch >= 'A' && $ch <= 'F');
+        if (!$ok) {
+            return null;
+        }
+    }
+
+    return strtolower(substr($entry, 0, 8));
+}
+
 function qaValidatePemCaBundleDir(string $dir): ?string
 {
     if (!function_exists('is_dir') || !function_exists('is_readable') || !function_exists('scandir') || !function_exists('is_file') || !function_exists('file_get_contents')) {
         return 'cannot inspect CA bundle directory (filesystem functions disabled)';
-    }
-    if (!function_exists('preg_match') || !function_exists('preg_match_all')) {
-        return 'cannot inspect CA bundle directory (preg_match/preg_match_all disabled)';
     }
     if (!@is_dir($dir) || !@is_readable($dir)) {
         return 'directory not found or unreadable';
@@ -2865,14 +2994,13 @@ function qaValidatePemCaBundleDir(string $dir): ?string
     $hasOpenSslParse = extension_loaded('openssl') && function_exists('openssl_x509_parse');
     // OpenSSL X509_LOOKUP_hash_dir (crypto/x509/by_dir.c) probes "%08lx.%d" starting at k=0 and
     // stops immediately if .0 is missing; lowercase hex is required on case-sensitive POSIX filesystems.
-    $hashFilenamePattern = PHP_OS_FAMILY === 'Windows'
-        ? '/^([0-9a-f]{8})\.0$/i'
-        : '/^([0-9a-f]{8})\.0$/';
+    $hashCaseInsensitive = PHP_OS_FAMILY === 'Windows';
     foreach ($dirEntries as $entry) {
         if ($entry === '.' || $entry === '..') {
             continue;
         }
-        if (!preg_match($hashFilenamePattern, $entry, $hashMatch)) {
+        $expectedHash = qaParseHashedCaFilename($entry, $hashCaseInsensitive);
+        if ($expectedHash === null) {
             continue;
         }
         $fullPath = $dir . DIRECTORY_SEPARATOR . $entry;
@@ -2885,7 +3013,6 @@ function qaValidatePemCaBundleDir(string $dir): ?string
             if (count($certBlocks) === 0) {
                 continue;
             }
-            $expectedHash = strtolower($hashMatch[1]);
             $hashMatched = false;
             foreach ($certBlocks as $pemBlock) {
                 $parsed = @openssl_x509_parse($pemBlock);

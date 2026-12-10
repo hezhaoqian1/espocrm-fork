@@ -712,7 +712,7 @@ foreach ($pf in $validProofFiles) {
         $unfixedFailedTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         $unfixedErrorTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         $unfixedAllFaultTestIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
-        $strictFailTestIdPat = '\A(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;"\r\n]*=)[^"\r\n]|"(?!\s*=[^;"\r\n]*(?:;|\z)))*"))?\z'
+        $strictFailTestIdPat = '\A(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^"\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:[^;"\r\n]*(?:;|\z)|(?:P|F|E|FE|S)(?:"|;|\z))))*"))?\z'
         if ($uObj.PSObject.Properties['failures'] -and ($uObj.failures -is [System.Array])) {
             $allFailRecsWellFormed = $true
             foreach ($frItem in $uObj.failures) {
@@ -786,6 +786,7 @@ foreach ($pf in $validProofFiles) {
             -and ([int]$proofObj.repeatFixed -ge 1) `
             -and ($fObj.runs.Count -eq [int]$proofObj.repeatFixed)
         $parityPropValid = (-not $proofObj.PSObject.Properties['testCountParity']) -or (& $isStrictTrue $proofObj.testCountParity)
+        $coveredPropValid = (-not $proofObj.PSObject.Properties['unfixedFaultsCovered']) -or (& $isStrictTrue $proofObj.unfixedFaultsCovered)
 
         $runsAllGreen = $true
         $runsDeterministic = $true
@@ -813,7 +814,7 @@ foreach ($pf in $validProofFiles) {
                     $runSigOk = $false
                 }
                 else {
-                    $sigEntryPat = '(?<id>(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;"\r\n]*=)[^"\r\n]|"(?!\s*=[^;"\r\n]*(?:;|\z)))*"))?)=P'
+                    $sigEntryPat = '(?<id>(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^"\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:[^;"\r\n]*(?:;|\z)|(?:P|F|E|FE|S)(?:"|;|\z))))*"))?)=P'
                     $sigMatches = [regex]::Matches($sigVal, '(?:\A|(?!\A)\G;)' + $sigEntryPat, [System.Text.RegularExpressions.RegexOptions]::None)
                     if ($sigMatches.Count -ne [int]$runItem.total) {
                         $runSigOk = $false
@@ -895,6 +896,7 @@ foreach ($pf in $validProofFiles) {
             -and $unfixedFaultsCoveredByFixed `
             -and $repeatCountValid `
             -and $parityPropValid `
+            -and $coveredPropValid `
             -and $fixedAllGreen `
             -and $fixedDeterministic
         if (-not $effectiveVerified) {

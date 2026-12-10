@@ -277,15 +277,16 @@ function Protect-QaSecretText {
         )
         $sanitized = [regex]::Replace(
             $sanitized,
-            '(?i)(["'']?Authorization["'']?\s*:\s*)(?:(["''])((?:Bearer|Basic)\s+)' + $esc + '\2|((?:Bearer|Basic)\s+)(?:(["''])' + $esc + '\5|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?]|\.(?:\z|[\s,;)\]}' + "'" + '"]))))',
+            '(?i)(?<prefix>(?:\\?["''])?Authorization(?:\\?["''])?\s*[:=]\s*)(?:(?<q>\\?["''])(?<schemeQ>(?:Bearer|Basic)\s+)' + $esc + '(?<trailQ>\s*)\k<q>|(?<schemeU>(?:Bearer|Basic)\s+)(?:(?<tq>\\?["''])' + $esc + '(?<trailU>\s*)\k<tq>|' + $esc + '(?=\z|[\s,;)\]}&:/#"' + "'" + '?]|\.(?:\z|[\s,;)\]}' + "'" + '"]))))',
             {
                 param($m)
-                if ($m.Groups[2].Success) {
-                    $q = $m.Groups[2].Value
-                    return $m.Groups[1].Value + $q + $m.Groups[3].Value + '[REDACTED]' + $q
+                if ($m.Groups['q'].Success) {
+                    $q = $m.Groups['q'].Value
+                    return $m.Groups['prefix'].Value + $q + $m.Groups['schemeQ'].Value + '[REDACTED]' + $m.Groups['trailQ'].Value + $q
                 }
-                $tq = $m.Groups[5].Value
-                return $m.Groups[1].Value + $m.Groups[4].Value + $tq + '[REDACTED]' + $tq
+                $tq = $m.Groups['tq'].Value
+                $trailU = $m.Groups['trailU'].Value
+                return $m.Groups['prefix'].Value + $m.Groups['schemeU'].Value + $tq + '[REDACTED]' + $trailU + $tq
             }
         )
         $sanitized = [regex]::Replace(

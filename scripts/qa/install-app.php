@@ -294,8 +294,21 @@ try {
     if (preg_match('/\A[A-Za-z0-9_]+\z/', $dbName) !== 1) {
         throw new InvalidArgumentException("Invalid --db-name value '{$dbName}': only [A-Za-z0-9_] characters are allowed.");
     }
-    if (preg_match('/\A(?:\[(?=.*[0-9A-Fa-f])(?=.*:)[0-9A-Fa-f:]+\]|(?!-)(?=.*[A-Za-z0-9])[A-Za-z0-9.:\-]+)\z/', $dbHost) !== 1) {
-        throw new InvalidArgumentException("Invalid --db-host value '{$dbHost}': must be a non-flag ASCII hostname/IPv4/IPv6 address.");
+    $dbHostValid = false;
+    if (str_starts_with($dbHost, '[')) {
+        if (str_ends_with($dbHost, ']') && strlen($dbHost) >= 4) {
+            $innerV6 = substr($dbHost, 1, -1);
+            $dbHostValid = preg_match('/\A[0-9A-Fa-f:.]+\z/', $innerV6) === 1
+                && filter_var($innerV6, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+        }
+    } elseif (str_contains($dbHost, ':')) {
+        $dbHostValid = preg_match('/\A[0-9A-Fa-f:.]+\z/', $dbHost) === 1
+            && filter_var($dbHost, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+    } elseif (strlen($dbHost) <= 253) {
+        $dbHostValid = preg_match('/\A[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\z/', $dbHost) === 1;
+    }
+    if (!$dbHostValid) {
+        throw new InvalidArgumentException("Invalid --db-host value '{$dbHost}': must be a valid RFC 1123 hostname, IPv4, or IPv6 address (without port).");
     }
 
     $realTargetDir = realpath($targetDir);

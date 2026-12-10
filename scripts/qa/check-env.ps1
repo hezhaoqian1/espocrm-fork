@@ -17,8 +17,29 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ([string]::IsNullOrWhiteSpace($DbHost) -or $DbHost -cnotmatch '\A(?:\[(?=.*[0-9A-Fa-f])(?=.*:)[0-9A-Fa-f:]+\]|(?!-)(?=.*[A-Za-z0-9])[A-Za-z0-9.:\-]+)\z') {
-    throw "Invalid -DbHost value '$DbHost': must be a non-flag ASCII hostname/IPv4/IPv6 address."
+$dbHostValid = $false
+if (-not [string]::IsNullOrWhiteSpace($DbHost) -and $DbHost -notmatch '[\r\n]') {
+    if ($DbHost.StartsWith('[')) {
+        if ($DbHost.EndsWith(']') -and $DbHost.Length -ge 4) {
+            $innerV6 = $DbHost.Substring(1, $DbHost.Length - 2)
+            [System.Net.IPAddress]$ipV6Obj = $null
+            if ($innerV6 -cmatch '\A[0-9A-Fa-f:.]+\z' -and $innerV6.Contains(':') -and [System.Net.IPAddress]::TryParse($innerV6, [ref]$ipV6Obj) -and $ipV6Obj.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+                $dbHostValid = $true
+            }
+        }
+    }
+    elseif ($DbHost.Contains(':')) {
+        [System.Net.IPAddress]$ipV6Obj = $null
+        if ($DbHost -cmatch '\A[0-9A-Fa-f:.]+\z' -and [System.Net.IPAddress]::TryParse($DbHost, [ref]$ipV6Obj) -and $ipV6Obj.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+            $dbHostValid = $true
+        }
+    }
+    elseif ($DbHost.Length -le 253 -and $DbHost -cmatch '\A[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*\z') {
+        $dbHostValid = $true
+    }
+}
+if (-not $dbHostValid) {
+    throw "Invalid -DbHost value '$DbHost': must be a valid RFC 1123 hostname, IPv4, or IPv6 address (without port)."
 }
 
 $validatedDbNames = [System.Collections.Generic.List[string]]::new()

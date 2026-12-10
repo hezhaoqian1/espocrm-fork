@@ -277,7 +277,7 @@ function Test-QaUnfixedFaultsCoveredByFixed {
         return $false
     }
 
-    $idCorePat = '(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;"\r\n]*=)[^"\r\n]|"(?!\s*=[^;"\r\n]*(?:;|\z)))*"))?'
+    $idCorePat = '(?:\\?[A-Za-z_][A-Za-z0-9_]*(?:\\[A-Za-z_][A-Za-z0-9_]*)*|[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)::[A-Za-z_][A-Za-z0-9_]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"(?:(?!;[^;:"\r\n]*::[^;:"\r\n]*(?: with data set (?:#(?:0|-?[1-9][0-9]*)|"[^"\r\n]*"))?\s*=)[^"\r\n]|"(?!\s*=(?:[^;"\r\n]*(?:;|\z)|(?:P|F|E|FE|S)(?:"|;|\z))))*"))?'
     $strictFailTestIdPat = '\A' + $idCorePat + '\z'
     $sigEntryPat = '(?:\A|(?!\A)\G;)(?<id>' + $idCorePat + ')=P'
 
