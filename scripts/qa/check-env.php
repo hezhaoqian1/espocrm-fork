@@ -1146,19 +1146,7 @@ for ($ai = 1, $ac = count($cliArgs); $ai < $ac; $ai++) {
             $optVal = substr($arg, $eqPos + 1);
         } elseif (($ai + 1) < $ac) {
             $nextArg = (string) $cliArgs[$ai + 1];
-            $nextIsKnownOpt = false;
-            if ($optName !== 'db-password') {
-                if ($nextArg === '--') {
-                    $nextIsKnownOpt = true;
-                } elseif (str_starts_with($nextArg, '--')) {
-                    $nextEqPos = qaFindSubstringOffset($nextArg, '=');
-                    $nextOptName = $nextEqPos !== false ? substr($nextArg, 2, $nextEqPos - 2) : substr($nextArg, 2);
-                    if (in_array($nextOptName, $knownBoolOpts, true) || in_array($nextOptName, $knownValueOpts, true)) {
-                        $nextIsKnownOpt = true;
-                    }
-                }
-            }
-            if ($nextIsKnownOpt) {
+            if ($optName !== 'db-password' && str_starts_with($nextArg, '--')) {
                 $cliArgIssues[] = "Missing value for --{$optName} option.";
                 continue;
             }

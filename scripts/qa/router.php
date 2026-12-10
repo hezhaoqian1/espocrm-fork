@@ -154,6 +154,27 @@ if (preg_match('#^/api/v1(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
     );
 }
 
+if (preg_match('#^/portal/oauth-callback\.php\z#' . $routeFlags, $decodedNormPath) === 1) {
+    return $dispatch(
+        '/portal/oauth-callback.php',
+        $docRoot . DIRECTORY_SEPARATOR . 'portal' . DIRECTORY_SEPARATOR . 'oauth-callback.php'
+    );
+}
+
+if (preg_match('#^/oauth-callback\.php\z#' . $routeFlags, $decodedNormPath) === 1) {
+    return $dispatch(
+        '/oauth-callback.php',
+        $docRoot . DIRECTORY_SEPARATOR . 'oauth-callback.php'
+    );
+}
+
+if (preg_match('#^/install/index\.php\z#' . $routeFlags, $decodedNormPath) === 1) {
+    return $dispatch(
+        '/install/index.php',
+        $docRoot . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'index.php'
+    );
+}
+
 if (preg_match('#^/portal(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/portal/index.php',

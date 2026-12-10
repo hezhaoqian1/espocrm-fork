@@ -77,17 +77,8 @@ $duplicateOptName = null;
 $cliArgError = null;
 $seenOptCounts = [];
 $passwordLongOpts = ['db-password', 'admin-password'];
-$isKnownOptionToken = static function (string $tok) use ($knownLongOpts): bool {
-    if ($tok === '--') {
-        return true;
-    }
-    if (!str_starts_with($tok, '--')) {
-        return false;
-    }
-    $tokEq = strpos($tok, '=');
-    $tokName = $tokEq !== false ? substr($tok, 2, $tokEq - 2) : substr($tok, 2);
-
-    return in_array($tokName, $knownLongOpts, true);
+$isKnownOptionToken = static function (string $tok): bool {
+    return str_starts_with($tok, '--');
 };
 for ($ai = 1, $argc = count($rawArgv); $ai < $argc; $ai++) {
     $arg = (string) $rawArgv[$ai];

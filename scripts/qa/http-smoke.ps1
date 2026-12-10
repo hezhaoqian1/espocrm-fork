@@ -214,6 +214,7 @@ function Get-QaHeaderValue {
 }
 
 $secretValues = [System.Collections.Generic.List[string]]::new()
+$shortSecretValues = [System.Collections.Generic.List[string]]::new()
 
 function Register-QaSecretValue {
     param(
@@ -221,9 +222,17 @@ function Register-QaSecretValue {
         [int]$MinLength = 4
     )
 
-    if (-not [string]::IsNullOrEmpty($Value) -and $Value.Length -ge $MinLength) {
+    if ([string]::IsNullOrEmpty($Value) -or $Value.Length -lt $MinLength) {
+        return
+    }
+    if ($Value.Length -ge 4) {
         if (-not $secretValues.Contains($Value)) {
             $secretValues.Add($Value)
+        }
+    }
+    else {
+        if (-not $shortSecretValues.Contains($Value)) {
+            $shortSecretValues.Add($Value)
         }
     }
 }
@@ -233,7 +242,7 @@ function Protect-QaSecretText {
         [AllowEmptyString()][string]$Text = ''
     )
 
-    if ([string]::IsNullOrEmpty($Text) -or $secretValues.Count -eq 0) {
+    if ([string]::IsNullOrEmpty($Text) -or ($secretValues.Count -eq 0 -and $shortSecretValues.Count -eq 0)) {
         return $Text
     }
 
@@ -242,6 +251,22 @@ function Protect-QaSecretText {
         if (-not [string]::IsNullOrEmpty($secret) -and $sanitized.Contains($secret)) {
             $sanitized = $sanitized.Replace($secret, '[REDACTED]')
         }
+    }
+    foreach ($shortSecret in @($shortSecretValues | Sort-Object -Property Length -Descending)) {
+        if ([string]::IsNullOrEmpty($shortSecret)) {
+            continue
+        }
+        $esc = [regex]::Escape($shortSecret)
+        $sanitized = [regex]::Replace(
+            $sanitized,
+            '(?i)(--?(?:admin-password|db-password)|ESPO_QA_(?:ADMIN|DB)_PASSWORD|MYSQL_PWD|["'']?(?:password|adminPassword|dbPassword|secret|token)["'']?)(\s*[:=]\s*)(["'']?)' + $esc + '(\3)(?![A-Za-z0-9_])',
+            '$1$2$3[REDACTED]$4'
+        )
+        $sanitized = [regex]::Replace(
+            $sanitized,
+            '(?i)(--(?:admin-password|db-password)\s+)(["'']?)' + $esc + '(\2)(?![A-Za-z0-9_])',
+            '$1$2[REDACTED]$3'
+        )
     }
 
     return $sanitized

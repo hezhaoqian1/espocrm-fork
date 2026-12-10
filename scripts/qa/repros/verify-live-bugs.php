@@ -603,6 +603,7 @@ function reproHasExplicitEmptyOpt(
     array $valueLongOpts = [],
     bool $treatWhitespaceAsEmpty = false,
 ): bool {
+    $passwordLongOpts = ['db-password', 'admin-password'];
     $count = count($cliArgv);
     for ($i = 1; $i < $count; $i++) {
         $arg = (string) $cliArgv[$i];
@@ -622,6 +623,9 @@ function reproHasExplicitEmptyOpt(
                 }
             } elseif (isset($cliArgv[$i + 1])) {
                 $val = (string) $cliArgv[$i + 1];
+                if (!in_array($optName, $passwordLongOpts, true) && str_starts_with($val, '--')) {
+                    continue;
+                }
                 if ($val === '' || ($treatWhitespaceAsEmpty && trim($val) === '')) {
                     return true;
                 }
@@ -631,7 +635,12 @@ function reproHasExplicitEmptyOpt(
             }
             continue;
         }
-        if ($eqPos === false && in_array($optName, $valueLongOpts, true)) {
+        if (
+            $eqPos === false
+            && in_array($optName, $valueLongOpts, true)
+            && isset($cliArgv[$i + 1])
+            && (in_array($optName, $passwordLongOpts, true) || !str_starts_with((string) $cliArgv[$i + 1], '--'))
+        ) {
             $i++;
         }
     }
@@ -1635,6 +1644,35 @@ function reproSweepNewEntities(Application $setupApp, array $baselineSnapshot): 
                 $deleteByAttr($entityType, 'id', $newIds);
 
                 return;
+            }
+
+            if (
+                $entityType === DocumentFolder::ENTITY_TYPE
+                || $entityType === KnowledgeBaseCategory::ENTITY_TYPE
+            ) {
+                $em->getQueryExecutor()->execute(
+                    $em->getQueryBuilder()
+                        ->update()
+                        ->in($entityType)
+                        ->set(['parentId' => null])
+                        ->where(['id' => $newIds])
+                        ->build()
+                );
+                $pathEntityType = $entityType . 'Path';
+                if ($defs->hasEntity($pathEntityType)) {
+                    $em->getQueryExecutor()->execute(
+                        $em->getQueryBuilder()
+                            ->delete()
+                            ->from($pathEntityType)
+                            ->where([
+                                'OR' => [
+                                    'ascendorId' => $newIds,
+                                    'descendorId' => $newIds,
+                                ],
+                            ])
+                            ->build()
+                    );
+                }
             }
 
             foreach ($newIds as $id) {
@@ -25588,6 +25626,13 @@ for ($ai = 1, $argc = count($cliArgv); $ai < $argc; $ai++) {
                 if ($cliArgError === null) {
                     $cliArgError = "Missing value for --{$optName} option.";
                 }
+            } elseif (
+                !in_array($optName, ['db-password', 'admin-password'], true)
+                && str_starts_with((string) $cliArgv[$ai + 1], '--')
+            ) {
+                if ($cliArgError === null) {
+                    $cliArgError = "Missing value for --{$optName} option.";
+                }
             } else {
                 $ai++;
             }
@@ -25628,10 +25673,18 @@ if (isset($options['db-password']) && is_string($options['db-password'])) {
 }
 
 $adminPassword = 'QaRepro123!';
+$invalidEnvAdminPassword = false;
 if (isset($options['admin-password']) && is_string($options['admin-password']) && $options['admin-password'] !== '') {
     $adminPassword = $options['admin-password'];
-} elseif (!$explicitEmptyAdminPassword && getenv('ESPO_QA_ADMIN_PASSWORD') !== false && (string) getenv('ESPO_QA_ADMIN_PASSWORD') !== '') {
-    $adminPassword = (string) getenv('ESPO_QA_ADMIN_PASSWORD');
+} elseif (!$explicitEmptyAdminPassword) {
+    $envAdminPass = getenv('ESPO_QA_ADMIN_PASSWORD');
+    if ($envAdminPass !== false) {
+        if (trim($envAdminPass) === '') {
+            $invalidEnvAdminPassword = true;
+        } else {
+            $adminPassword = $envAdminPass;
+        }
+    }
 }
 
 try {
@@ -25686,6 +25739,9 @@ try {
 
     if ($explicitEmptyAdminPassword) {
         throw new InvalidArgumentException('Invalid --admin-password value: explicit empty password is not allowed.');
+    }
+    if ($invalidEnvAdminPassword) {
+        throw new InvalidArgumentException('Invalid ESPO_QA_ADMIN_PASSWORD value: empty or whitespace-only password is not allowed.');
     }
 
     if ($explicitEmptyNonEmptyOpt !== null) {

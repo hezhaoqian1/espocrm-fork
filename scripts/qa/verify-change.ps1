@@ -1158,7 +1158,7 @@ function Resolve-VcImpactMapping {
         if ($norm -match 'Core/Duplicate/(Finder|WhereBuilderFactory)\.php$|Classes/DuplicateWhereBuilders/(General|Person|Company|Name)\.php$|Modules/Crm/Tools/Lead/ConvertService\.php$|Tools/Import/(Import|Jobs/RunIdle)\.php$') {
             [void]$autoDetectedBugIds.Add('BUG-53-duplicate-check-acl-bypass-and-read-no-exfil')
         }
-        if ($norm -match '(Services|Core/Controllers)/RecordTree\.php$|Tools/CategoryTree/(MoveService|Move/LoopReferenceChecker)\.php$|Modules/Crm/Resources/metadata/entityDefs/(KnowledgeBaseCategory|DocumentFolder)\.json$') {
+        if ($norm -match '(Services|Core/Controllers)/RecordTree\.php$|Core/Repositories/CategoryTree\.php$|Tools/CategoryTree/(MoveService|Move/LoopReferenceChecker)\.php$|Modules/Crm/Resources/metadata/entityDefs/(KnowledgeBaseCategory|DocumentFolder)\.json$') {
             [void]$autoDetectedBugIds.Add('BUG-54-record-tree-acl-move-and-children-link-bypass')
         }
         if ($norm -match 'Core/Select/Order/(Applier|MetadataProvider)\.php$|Core/Acl/Map/DataBuilder\.php$') {

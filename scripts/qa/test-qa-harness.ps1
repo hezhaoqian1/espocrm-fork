@@ -5399,7 +5399,7 @@ echo json_encode(['inDomain' => $inDomain, 'inPhys' => $inPhys, 'auxHasActionHis
     $docsNoStalePriv36 = ($qaDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE') -and ($winDoc36 -notmatch 'CREATE.?/?.?DROP DATABASE')
     $docsNoStaleCfgBackup36 = ($qaDoc36 -notmatch '备份/清理|备份/还原|清理遗留\s*`?tests/integration/config\.php') `
         -and ($winDoc36 -notmatch '备份/还原遗留\s*`?tests/integration/config\.php')
-    $docsHarnessCountOk36 = ($qaDoc36 -match '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
+    $docsHarnessCountOk36 = ($qaDoc36 -match '83\s*项\s*`?T1\.\.T83`?') -and ($qaDoc36 -notmatch '82\s*项\s*`?T1\.\.T82`?') -and ($qaDoc36 -notmatch '81\s*项\s*`?T1\.\.T81`?') -and ($qaDoc36 -notmatch '80\s*项\s*`?T1\.\.T80`?') -and ($qaDoc36 -notmatch '79\s*项\s*`?T1\.\.T79`?') -and ($qaDoc36 -notmatch '78\s*项\s*`?T1\.\.T78`?') -and ($qaDoc36 -notmatch '77\s*项\s*`?T1\.\.T77`?') -and ($qaDoc36 -notmatch '76\s*项\s*`?T1\.\.T76`?') -and ($qaDoc36 -notmatch '75\s*项\s*`?T1\.\.T75`?') -and ($qaDoc36 -notmatch '74\s*项\s*`?T1\.\.T74`?') -and ($qaDoc36 -notmatch '73\s*项\s*`?T1\.\.T73`?') -and ($qaDoc36 -notmatch '72\s*项\s*`?T1\.\.T72`?') -and ($qaDoc36 -notmatch '71\s*项\s*`?T1\.\.T71`?') -and ($qaDoc36 -notmatch '70\s*项\s*`?T1\.\.T70`?') -and ($qaDoc36 -notmatch '69\s*项\s*`?T1\.\.T69`?') -and ($qaDoc36 -notmatch '68\s*项\s*`?T1\.\.T68`?') -and ($qaDoc36 -notmatch '67\s*项\s*`?T1\.\.T67`?') -and ($qaDoc36 -notmatch '66\s*项\s*`?T1\.\.T66`?') -and ($qaDoc36 -notmatch '65\s*项\s*`?T1\.\.T65`?') -and ($qaDoc36 -notmatch '64\s*项\s*`?T1\.\.T64`?') -and ($qaDoc36 -notmatch '63\s*项\s*`?T1\.\.T63`?') -and ($qaDoc36 -notmatch '62\s*项\s*`?T1\.\.T62`?') -and ($qaDoc36 -notmatch '61\s*项\s*`?T1\.\.T61`?') -and ($qaDoc36 -notmatch '60\s*项\s*`?T1\.\.T60`?') -and ($qaDoc36 -notmatch '59\s*项\s*`?T1\.\.T59`?') -and ($qaDoc36 -notmatch '58\s*项\s*`?T1\.\.T58`?') -and ($qaDoc36 -notmatch '57\s*项\s*`?T1\.\.T57`?') -and ($qaDoc36 -notmatch '56\s*项\s*`?T1\.\.T56`?') -and ($qaDoc36 -notmatch '55\s*项\s*`?T1\.\.T55`?') -and ($qaDoc36 -notmatch '54\s*项\s*`?T1\.\.T54`?') -and ($qaDoc36 -notmatch '53\s*项\s*`?T1\.\.T53`?')
     $docsExt27AndSession36 = ($qaDoc36 -match '27\s*项') -and ($qaDoc36 -match 'session') -and ($winDoc36 -match '27\s*项') -and ($winDoc36 -match 'session')
     $docsIniAndDbParity36 = ($winDoc36 -match 'file_uploads\s*=\s*On') -and ($qaDoc36 -match 'file_uploads\s*=\s*On') `
         -and ($winDoc36 -match 'sys_temp_dir[^\r\n]*upload_tmp_dir[^\r\n]*session\.save_path') `
@@ -19398,8 +19398,14 @@ try {
     $allIdsCnt81 = if ($allIdsM81.Success) { ([regex]::Matches($allIdsM81.Groups['body'].Value, '\bBUG_\d+_ID\b')).Count } else { 0 }
     if ($allIdsCnt81 -lt 58) { $t81Fail.Add("all-bug-ids-cnt=$allIdsCnt81") }
 
-    $sweepOk81 = ($vlbSrc81 -match 'DocumentFolder::ENTITY_TYPE') -and ($vlbSrc81 -match 'KnowledgeBaseCategory::ENTITY_TYPE') `
-        -and ($vlbSrc81 -match 'EmailFilter::ENTITY_TYPE') -and ($vlbSrc81 -match '\$entityType === EmailFilter::ENTITY_TYPE && \$defs->hasEntity\(ArrayValue::ENTITY_TYPE\)')
+    $typesBlockM81 = [regex]::Match($vlbSrc81, 'function\s+reproSweepableDomainEntityTypes\s*\([^)]*\)[^{]*\{(?<body>.*?)\r?\n\}', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+    $sweepBlockM81 = [regex]::Match($vlbSrc81, 'function\s+reproSweepNewEntities\s*\([^)]*\)[^{]*\{(?<body>.*?)\r?\n\}', [System.Text.RegularExpressions.RegexOptions]::Singleline)
+    $typesBody81 = if ($typesBlockM81.Success) { $typesBlockM81.Groups['body'].Value } else { '' }
+    $sweepBody81 = if ($sweepBlockM81.Success) { $sweepBlockM81.Groups['body'].Value } else { '' }
+    $sweepOk81 = ($typesBody81 -match 'DocumentFolder::ENTITY_TYPE') -and ($typesBody81 -match 'KnowledgeBaseCategory::ENTITY_TYPE') `
+        -and ($typesBody81 -match 'EmailFilter::ENTITY_TYPE') `
+        -and ($sweepBody81 -match 'DocumentFolder::ENTITY_TYPE') -and ($sweepBody81 -match 'KnowledgeBaseCategory::ENTITY_TYPE') `
+        -and ($sweepBody81 -match '\$entityType === EmailFilter::ENTITY_TYPE && \$defs->hasEntity\(ArrayValue::ENTITY_TYPE\)')
     if (-not $sweepOk81) { $t81Fail.Add('sweep-hygiene-missing') }
 
     $qaDoc81  = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
@@ -19730,6 +19736,275 @@ echo json_encode(['ok' => ($fails === []), 'fails' => $fails]);
 }
 catch {
     Add-HarnessTestResult -Id 'T82-AUDIT-4301' -Name 'AUDIT-4301 regression' -Passed $false -Detail $_.Exception.Message
+}
+
+# T83: AUDIT-4401 Q44-01..Q44-05 (verify-live-bugs.php CLI missing-value & whitespace ESPO_QA_ADMIN_PASSWORD, generate-report ProofJson strict class::method/no-dups/no-smuggle & =P;/=F; inside @dataProvider names, router.php allowlisted shipped PHP entrypoints /oauth-callback.php & /portal/oauth-callback.php & /install/index.php, reproSweepNewEntities CategoryTree cycle-break & *Path cleanup + body-scoped T81 sweep check, check-env/install-app unknown --flag missing-value & CategoryTree.php BUG-54 map & non-mangling short-secret redaction, docs83 parity)
+try {
+    $t83Dir = Join-Path $tmpRoot ("qa-harness-t83-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $t83Dir -Force | Out-Null
+    try {
+        $vlbPath83 = Join-Path $PSScriptRoot 'repros\verify-live-bugs.php'
+        $cePath83 = Join-Path $PSScriptRoot 'check-env.php'
+        $iaPath83 = Join-Path $PSScriptRoot 'install-app.php'
+        $routerPath83 = Join-Path $PSScriptRoot 'router.php'
+        $grPath83 = Join-Path $PSScriptRoot 'generate-report.ps1'
+        $hsPath83 = Join-Path $PSScriptRoot 'http-smoke.ps1'
+        $vcPath83 = Join-Path $PSScriptRoot 'verify-change.ps1'
+
+        $runPhp83 = {
+            param([string[]]$PhpFlags, [string]$ScriptFile, [string[]]$ScriptArgs)
+            $prevN83 = $PSNativeCommandUseErrorActionPreference
+            $raw83 = @()
+            $ec83 = 0
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                $raw83 = @(& $toolchain.PhpBin @PhpFlags $ScriptFile @ScriptArgs 2>&1)
+                $ec83 = $LASTEXITCODE
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN83 }
+            $txt83 = (($raw83 | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $stdoutTxt83 = ((@($raw83 | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+            $obj83 = $null; $jsonOk83 = $false
+            if ($txt83.StartsWith('{')) { try { $obj83 = $txt83 | ConvertFrom-Json; $jsonOk83 = ($null -ne $obj83) } catch { $obj83 = $null } }
+            $stdoutObj83 = $null; $stdoutJsonOk83 = $false
+            if ($stdoutTxt83.StartsWith('{')) { try { $stdoutObj83 = $stdoutTxt83 | ConvertFrom-Json; $stdoutJsonOk83 = ($null -ne $stdoutObj83) } catch { $stdoutObj83 = $null } }
+            return [PSCustomObject]@{ ExitCode = $ec83; Raw = $txt83; JsonClean = $jsonOk83; Obj = $obj83; StdoutJsonClean = $stdoutJsonOk83; StdoutObj = $stdoutObj83 }
+        }
+
+        # Q44-01: verify-live-bugs.php CLI missing-value before --* & whitespace ESPO_QA_ADMIN_PASSWORD (+ password positive control)
+        $q4401Fail = [System.Collections.Generic.List[string]]::new()
+        $nonExist83 = Join-Path $t83Dir 'does-not-exist'
+        foreach ($vc83 in @(
+            @{ Tag = 'vlb-host-skip'; Args = @('--db-host', '--skip-install', '--target-dir', $nonExist83); Match = 'Missing value for --db-host' },
+            @{ Tag = 'vlb-only-skip'; Args = @('--only', '--skip-install', '--target-dir', $nonExist83); Match = 'Missing value for --only' },
+            @{ Tag = 'vlb-host-unk'; Args = @('--db-host', '--unknown-flag', '--target-dir', $nonExist83); Match = 'Missing value for --db-host' },
+            @{ Tag = 'vlb-pwd-pos'; Args = @('--db-password', '--skip-install', '--target-dir', $nonExist83); Match = 'Target directory does not exist' }
+        )) {
+            $rVlb83 = & $runPhp83 @('-d', 'opcache.enable_cli=0') $vlbPath83 $vc83.Args
+            $vErr83 = if ($null -ne $rVlb83.StdoutObj -and $null -ne $rVlb83.StdoutObj.PSObject.Properties['error']) { [string]$rVlb83.StdoutObj.error } else { 'NONE' }
+            if ($rVlb83.ExitCode -ne 1 -or -not $rVlb83.StdoutJsonClean -or $vErr83 -notmatch $vc83.Match) {
+                $q4401Fail.Add("$($vc83.Tag)(ec=$($rVlb83.ExitCode),err=$vErr83)")
+            }
+        }
+        $savedAdm83 = [Environment]::GetEnvironmentVariable('ESPO_QA_ADMIN_PASSWORD', 'Process')
+        try {
+            $env:ESPO_QA_ADMIN_PASSWORD = '   '
+            $rVlbWs83 = & $runPhp83 @('-d', 'opcache.enable_cli=0') $vlbPath83 @('--target-dir', $nonExist83)
+            $vWsErr83 = if ($null -ne $rVlbWs83.StdoutObj -and $null -ne $rVlbWs83.StdoutObj.PSObject.Properties['error']) { [string]$rVlbWs83.StdoutObj.error } else { 'NONE' }
+            if ($rVlbWs83.ExitCode -ne 1 -or -not $rVlbWs83.StdoutJsonClean -or $vWsErr83 -notmatch 'ESPO_QA_ADMIN_PASSWORD') {
+                $q4401Fail.Add("vlb-ws-env-pass(ec=$($rVlbWs83.ExitCode),err=$vWsErr83)")
+            }
+        }
+        finally {
+            if ($null -eq $savedAdm83) { Remove-Item Env:ESPO_QA_ADMIN_PASSWORD -ErrorAction SilentlyContinue } else { $env:ESPO_QA_ADMIN_PASSWORD = $savedAdm83 }
+        }
+        $q4401Ok = ($q4401Fail.Count -eq 0)
+
+        # Q44-02: generate-report.ps1 ProofJson preserves =P;/=F; inside @dataProvider names while rejecting ::testFake, duplicate entries, smuggled '=F ;', and trailing bogus
+        $q4402Fail = [System.Collections.Generic.List[string]]::new()
+        $passXml83 = Join-Path $t83Dir 'pass83.xml'
+        [System.IO.File]::WriteAllText($passXml83, '<testsuites tests="1" failures="0" errors="0" skipped="0" time="0.1"><testsuite name="OkSuite" tests="1" failures="0" errors="0" skipped="0" time="0.1"><testcase classname="C1" name="testPass" time="0.1"/></testsuite></testsuites>', [System.Text.UTF8Encoding]::new($false))
+        $makeProof83 = {
+            param([string]$SigJson, [int]$Total = 1)
+            $sigEsc = $SigJson.Replace('\', '\\').Replace('"', '\"')
+            return '{"fixShortSha":"deadbeef12","fixSubject":"T","testPath":"t.php","filter":"","parentCommit":"deadbeef~1","touchedApplicationFiles":["a.php"],"verified":true,"repeatFixed":1,"testCountParity":true,"unfixed":{"exitCode":1,"total":' + $Total + ',"passed":0,"failed":' + $Total + ',"errors":0,"skipped":0,"durationSec":0.1,"actualFailed":true,"parseError":false,"failures":[' + ((1..$Total | ForEach-Object { '{"test":"A::t' + $_ + '","kind":"failure","type":"AssertionFailedError","message":"boom"}' }) -join ',') + ']},"fixed":{"runs":[{"run":1,"exitCode":0,"total":' + $Total + ',"passed":' + $Total + ',"failed":0,"errors":0,"skipped":0,"durationSec":0.1,"signature":"' + $sigEsc + '","parseError":false}],"allPassed":true,"deterministic":true}}'
+        }
+        foreach ($sc83 in @(
+            @{ Tag = 'dp-int-0'; Sig = 'CsvTest::testParse with data set #0=P'; Total = 1; Expect = 'PASS' },
+            @{ Tag = 'dp-eqP-semi-1'; Sig = 'CsvTest::testParse with data set "a=P;b=1"=P'; Total = 1; Expect = 'PASS' },
+            @{ Tag = 'dp-eqF-semi-1'; Sig = 'CsvTest::testParse with data set "a=F;b=1"=P'; Total = 1; Expect = 'PASS' },
+            @{ Tag = 'dp-eqP-semi-2'; Sig = 'CsvTest::testParse with data set "a=P;b=1"=P;CsvTest::testOther=P'; Total = 2; Expect = 'PASS' },
+            @{ Tag = 'empty-class'; Sig = '::testFake=P'; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'smuggle-space-1'; Sig = 'CaseA::testA=F ;CaseB::testB=P'; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'smuggle-space-2'; Sig = 'CaseA::testA=F ;CaseB::testB=P'; Total = 2; Expect = 'FAIL' },
+            @{ Tag = 'dup-entry'; Sig = 'CaseA::testA=P;CaseA::testA=P'; Total = 2; Expect = 'FAIL' },
+            @{ Tag = 'bogus-tail'; Sig = 'CaseA::testA=P;bogus=P'; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'dp-smuggle-int'; Sig = 'CaseA::testA with data set #0=F;bogus=P'; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'dp-smuggle-str'; Sig = 'CaseA::testA with data set "a"=F;bogus=P'; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'dp-smuggle-qstr'; Sig = 'CaseA::testA with data set "a"=F;"b"=P'; Total = 1; Expect = 'FAIL' },
+            @{ Tag = 'dp-smuggle-emptycls'; Sig = 'CaseA::testA with data set #0=F;::testFake=P'; Total = 1; Expect = 'FAIL' }
+        )) {
+            $pf83 = Join-Path $t83Dir ("proof83-$($sc83.Tag).json")
+            $md83 = Join-Path $t83Dir ("report83-$($sc83.Tag).md")
+            [System.IO.File]::WriteAllText($pf83, (& $makeProof83 $sc83.Sig $sc83.Total), [System.Text.UTF8Encoding]::new($false))
+            $prevN83g = $PSNativeCommandUseErrorActionPreference
+            try {
+                $PSNativeCommandUseErrorActionPreference = $false
+                & $grPath83 -JunitFiles @($passXml83) -ProofJson @($pf83) -OutputPath $md83 *> $null
+            }
+            finally { $PSNativeCommandUseErrorActionPreference = $prevN83g }
+            $txtMd83 = if (Test-Path -LiteralPath $md83) { Get-Content -LiteralPath $md83 -Raw -Encoding UTF8 } else { '' }
+            if ($txtMd83 -notmatch ('\|\s*Overall Status\s*\|\s*\*\*' + $sc83.Expect + '\*\*\s*\|')) {
+                $q4402Fail.Add("sig:$($sc83.Tag)(not-$($sc83.Expect))")
+            }
+        }
+        $q4402Ok = ($q4402Fail.Count -eq 0)
+
+        # Q44-03: router.php dispatches shipped public PHP entrypoints (/oauth-callback.php, /portal/oauth-callback.php, /install/index.php) while routing non-allowlisted /custom.php to /index.php
+        $q4403Fail = [System.Collections.Generic.List[string]]::new()
+        $fakePub83 = Join-Path $t83Dir 'r83-app\public'
+        New-Item -ItemType Directory -Path (Join-Path $fakePub83 'portal'), (Join-Path $fakePub83 'install') -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $fakePub83 'index.php'), '<?php echo "IDX:" . ($_SERVER["SCRIPT_NAME"] ?? "UNSET");', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePub83 'custom.php'), '<?php echo "CUSTOM_DIRECT";', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePub83 'oauth-callback.php'), '<?php echo "OAUTH_CB:" . ($_SERVER["SCRIPT_NAME"] ?? "UNSET");', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePub83 'portal\index.php'), '<?php echo "PORTAL_IDX:" . ($_SERVER["SCRIPT_NAME"] ?? "UNSET");', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePub83 'portal\oauth-callback.php'), '<?php echo "PORTAL_OAUTH_CB:" . ($_SERVER["SCRIPT_NAME"] ?? "UNSET");', [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $fakePub83 'install\index.php'), '<?php echo "INSTALL_IDX:" . ($_SERVER["SCRIPT_NAME"] ?? "UNSET");', [System.Text.UTF8Encoding]::new($false))
+        $r83ProbePhp = Join-Path $t83Dir 'probe-r83.php'
+        @'
+<?php
+declare(strict_types=1);
+$_SERVER['DOCUMENT_ROOT'] = $argv[1];
+$_SERVER['REQUEST_URI'] = $argv[3];
+unset($_SERVER['SCRIPT_NAME'], $_SERVER['SCRIPT_FILENAME']);
+http_response_code(200);
+ob_start();
+$ret = require $argv[2];
+$body = (string) ob_get_clean();
+echo json_encode(['returned' => $ret, 'code' => http_response_code(), 'body' => $body]);
+'@ | Set-Content -LiteralPath $r83ProbePhp -Encoding UTF8 -NoNewline
+
+        foreach ($rc83 in @(
+            @{ Uri = '/oauth-callback.php'; ExpectCode = 200; MustBody = 'OAUTH_CB:/oauth-callback.php' },
+            @{ Uri = '/portal/oauth-callback.php'; ExpectCode = 200; MustBody = 'PORTAL_OAUTH_CB:/portal/oauth-callback.php' },
+            @{ Uri = '/install/index.php'; ExpectCode = 200; MustBody = 'INSTALL_IDX:/install/index.php' },
+            @{ Uri = '/portal/foo'; ExpectCode = 200; MustBody = 'PORTAL_IDX:/portal/index.php' },
+            @{ Uri = '/custom.php'; ExpectCode = 200; MustBody = 'IDX:/index.php' }
+        )) {
+            $resR83 = & $runPhp83 @() $r83ProbePhp @($fakePub83, $routerPath83, $rc83.Uri)
+            $r83Code = if ($null -ne $resR83.Obj) { [int]$resR83.Obj.code } else { -1 }
+            $r83Body = if ($null -ne $resR83.Obj) { [string]$resR83.Obj.body } else { $resR83.Raw }
+            $r83Ret = if ($null -ne $resR83.Obj) { [bool]$resR83.Obj.returned } else { $false }
+            if ($resR83.ExitCode -ne 0 -or -not $resR83.JsonClean -or -not $r83Ret -or $r83Code -ne $rc83.ExpectCode -or $r83Body -notlike "*$($rc83.MustBody)*") {
+                $q4403Fail.Add("r83:$($rc83.Uri)(code=$r83Code,body=$r83Body)")
+            }
+        }
+        $q4403Ok = ($q4403Fail.Count -eq 0)
+
+        # Q44-04: reproSweepNewEntities() breaks CategoryTree cycles & cleans DocumentFolderPath/KnowledgeBaseCategoryPath (body-scoped AST check)
+        $q4404Fail = [System.Collections.Generic.List[string]]::new()
+        $sw83ProbePhp = Join-Path $t83Dir 'probe-sw83.php'
+        @'
+<?php
+declare(strict_types=1);
+$src = (string) file_get_contents($argv[1]);
+$extract = static function (string $fn) use ($src): string {
+    $toks = token_get_all($src); $n = count($toks);
+    for ($i = 0; $i < $n; $i++) {
+        if (!is_array($toks[$i]) || $toks[$i][0] !== T_FUNCTION) continue;
+        $j = $i + 1;
+        while ($j < $n && is_array($toks[$j]) && in_array($toks[$j][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)) $j++;
+        if ($j >= $n || !is_array($toks[$j]) || $toks[$j][0] !== T_STRING || $toks[$j][1] !== $fn) continue;
+        $buf = ''; $in = false; $d = 0;
+        for ($p = $i; $p < $n; $p++) {
+            $t = $toks[$p]; $tx = is_array($t) ? $t[1] : $t;
+            $buf .= $tx;
+            if (!$in) { if ($t === '{') { $in = true; $d = 1; } continue; }
+            if ($t === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) $d++;
+            elseif ($t === '}') { $d--; if ($d === 0) return $buf; }
+        }
+    }
+    return '';
+};
+$typesFn = $extract('reproSweepableDomainEntityTypes');
+$sweepFn = $extract('reproSweepNewEntities');
+$fails = [];
+foreach (['DocumentFolder::ENTITY_TYPE', 'KnowledgeBaseCategory::ENTITY_TYPE', 'EmailFilter::ENTITY_TYPE'] as $tok) {
+    if (!str_contains($typesFn, $tok)) { $fails[] = "types-missing:$tok"; }
+}
+if (!str_contains($sweepFn, 'DocumentFolder::ENTITY_TYPE') || !str_contains($sweepFn, 'KnowledgeBaseCategory::ENTITY_TYPE')) {
+    $fails[] = 'sweep-missing-cattree-branch';
+}
+if (!str_contains($sweepFn, "'parentId' => null") || !str_contains($sweepFn, 'ascendorId') || !str_contains($sweepFn, 'descendorId') || !str_contains($sweepFn, 'Path')) {
+    $fails[] = 'sweep-missing-cycle-or-path-cleanup';
+}
+echo json_encode(['ok' => ($fails === []), 'fails' => $fails]);
+'@ | Set-Content -LiteralPath $sw83ProbePhp -Encoding UTF8 -NoNewline
+        $rSw83 = & $runPhp83 @('-d', 'opcache.enable_cli=0') $sw83ProbePhp @($vlbPath83)
+        if ($rSw83.ExitCode -ne 0 -or -not $rSw83.JsonClean -or -not [bool]$rSw83.Obj.ok) {
+            $q4404Fail.Add("sweep-ast(raw=$($rSw83.Raw))")
+        }
+        $q4404Ok = ($q4404Fail.Count -eq 0)
+
+        # Q44-05: check-env/install-app reject unknown --flag as missing value (+ password positive control), CategoryTree.php auto-detects BUG-54, & http-smoke short-secret redaction does not mangle prose
+        $q4405Fail = [System.Collections.Generic.List[string]]::new()
+        $rCeUnk83 = & $runPhp83 @('-d', 'opcache.enable_cli=0') $cePath83 @('--db-host', '--unknown', '--json')
+        $ceCli83 = @(if ($null -ne $rCeUnk83.Obj) { $rCeUnk83.Obj.checks | Where-Object { $_.name -eq 'PHP CLI Arguments' } })
+        $ceCliVal83 = if ($ceCli83.Count -ge 1) { [string]$ceCli83[0].value } else { 'NONE' }
+        if ($rCeUnk83.ExitCode -ne 1 -or -not $rCeUnk83.JsonClean -or $ceCliVal83 -notmatch 'Missing value for --db-host') {
+            $q4405Fail.Add("ce-unk-flag(ec=$($rCeUnk83.ExitCode),val=$ceCliVal83)")
+        }
+        $rCePwdPos83 = & $runPhp83 @('-d', 'opcache.enable_cli=0') $cePath83 @('--db-password', '--weirdpass', '--json')
+        $cePwdOkVal83 = if ($null -ne $rCePwdPos83.Obj) { [bool]$rCePwdPos83.Obj.ok } else { $false }
+        if ($rCePwdPos83.ExitCode -ne 0 -or -not $rCePwdPos83.JsonClean -or -not $cePwdOkVal83) {
+            $q4405Fail.Add("ce-pwd-pos(ec=$($rCePwdPos83.ExitCode),ok=$cePwdOkVal83)")
+        }
+        $rIaUnk83 = & $runPhp83 @('-d', 'opcache.enable_cli=0') $iaPath83 @('--target-dir', $nonExist83, '--db-host', '--unknown-flag')
+        $iaUnkErr83 = if ($null -ne $rIaUnk83.StdoutObj -and $null -ne $rIaUnk83.StdoutObj.PSObject.Properties['error']) { [string]$rIaUnk83.StdoutObj.error } else { 'NONE' }
+        if ($rIaUnk83.ExitCode -eq 0 -or -not $rIaUnk83.StdoutJsonClean -or $iaUnkErr83 -notmatch 'Missing value for --db-host') {
+            $q4405Fail.Add("ia-unk-flag(ec=$($rIaUnk83.ExitCode),err=$iaUnkErr83)")
+        }
+        $rIaPwdPos83 = & $runPhp83 @('-d', 'opcache.enable_cli=0') $iaPath83 @('--db-password', '--weirdpass', '--target-dir', $nonExist83)
+        $iaPwdErr83 = if ($null -ne $rIaPwdPos83.StdoutObj -and $null -ne $rIaPwdPos83.StdoutObj.PSObject.Properties['error']) { [string]$rIaPwdPos83.StdoutObj.error } else { 'NONE' }
+        if ($rIaPwdPos83.ExitCode -eq 0 -or -not $rIaPwdPos83.StdoutJsonClean -or $iaPwdErr83 -notmatch 'Target directory does not exist') {
+            $q4405Fail.Add("ia-pwd-pos(ec=$($rIaPwdPos83.ExitCode),err=$iaPwdErr83)")
+        }
+        $vcMapFn83 = Get-AstFunctionDefinition -ScriptPath $vcPath83 -FunctionName 'Resolve-VcImpactMapping'
+        if ($null -ne $vcMapFn83) {
+            $catMap83 = & {
+                Invoke-Expression $vcMapFn83.Extent.Text
+                return Resolve-VcImpactMapping -ChangedAppFiles @('application/Espo/Core/Repositories/CategoryTree.php') -ChangedTestFiles @() -ExtraModuleNames @() -RepoRootPath $repoRoot
+            }
+            if (@($catMap83.AutoDetectedBugIds) -notcontains 'BUG-54-record-tree-acl-move-and-children-link-bypass') {
+                $q4405Fail.Add('vc-cattree-no-bug54')
+            }
+        }
+        else { $q4405Fail.Add('vc-missing-map-fn') }
+
+        $regSecFn83 = Get-AstFunctionDefinition -ScriptPath $hsPath83 -FunctionName 'Register-QaSecretValue'
+        $protSecFn83 = Get-AstFunctionDefinition -ScriptPath $hsPath83 -FunctionName 'Protect-QaSecretText'
+        if ($null -ne $regSecFn83 -and $null -ne $protSecFn83) {
+            $secRes83 = & {
+                $secretValues = [System.Collections.Generic.List[string]]::new()
+                $shortSecretValues = [System.Collections.Generic.List[string]]::new()
+                Invoke-Expression $regSecFn83.Extent.Text
+                Invoke-Expression $protSecFn83.Extent.Text
+                Register-QaSecretValue -Value 'a' -MinLength 1
+                Register-QaSecretValue -Value 'QaAdmin123!' -MinLength 1
+                return [PSCustomObject]@{
+                    Prose    = Protect-QaSecretText -Text 'account status 200 ok'
+                    CliEq    = Protect-QaSecretText -Text '--admin-password=a done'
+                    JsonKv   = Protect-QaSecretText -Text '{"password":"a","ok":true}'
+                    EnvKv    = Protect-QaSecretText -Text 'ESPO_QA_ADMIN_PASSWORD=a'
+                    LongText = Protect-QaSecretText -Text 'leaked QaAdmin123! here'
+                }
+            }
+            if ($secRes83.Prose -cne 'account status 200 ok') { $q4405Fail.Add("short-mangled-prose:$($secRes83.Prose)") }
+            if ($secRes83.CliEq -notmatch '\[REDACTED\]' -or $secRes83.CliEq -match '--admin-password=a\b') { $q4405Fail.Add("short-cli-leak:$($secRes83.CliEq)") }
+            if ($secRes83.JsonKv -notmatch '\[REDACTED\]' -or $secRes83.JsonKv -match '"password":"a"') { $q4405Fail.Add("short-json-leak:$($secRes83.JsonKv)") }
+            if ($secRes83.EnvKv -notmatch '\[REDACTED\]' -or $secRes83.EnvKv -match 'PASSWORD=a\b') { $q4405Fail.Add("short-env-leak:$($secRes83.EnvKv)") }
+            if ($secRes83.LongText -notmatch '\[REDACTED\]' -or $secRes83.LongText -match 'QaAdmin123!') { $q4405Fail.Add("long-leak:$($secRes83.LongText)") }
+        }
+        else { $q4405Fail.Add('hs-missing-secret-fns') }
+        $q4405Ok = ($q4405Fail.Count -eq 0)
+
+        # Docs83 parity: 83 harness checks (T1..T83)
+        $qaDoc83 = Get-Content -LiteralPath (Join-Path $repoRoot 'docs\QA.md') -Raw -Encoding UTF8
+        $docs83Ok = ($qaDoc83 -match '(?:8[3-9]|9[0-9])\s*项\s*`?T1\.\.T(?:8[3-9]|9[0-9])`?') -and ($qaDoc83 -notmatch '82\s*项\s*`?T1\.\.T82`?')
+
+        $ok83 = $q4401Ok -and $q4402Ok -and $q4403Ok -and $q4404Ok -and $q4405Ok -and $docs83Ok
+        Add-HarnessTestResult `
+            -Id 'T83-AUDIT-4401' `
+            -Name 'AUDIT-4401 Q44-01..Q44-05 (verify-live-bugs CLI/env guards, ProofJson strict class::method/no-dups/dataset-=P;, router.php shipped PHP entrypoints, reproSweepNewEntities CategoryTree cycle+*Path, check-env/install-app unknown --flag & CategoryTree.php BUG-54 & non-mangling short-secret redaction, docs83)' `
+            -Passed $ok83 `
+            -Detail "q4401=$q4401Ok([$($q4401Fail -join ';')]), q4402=$q4402Ok([$($q4402Fail -join ';')]), q4403=$q4403Ok([$($q4403Fail -join ';')]), q4404=$q4404Ok([$($q4404Fail -join ';')]), q4405=$q4405Ok([$($q4405Fail -join ';')]), docs83=$docs83Ok"
+    }
+    finally {
+        if (Test-Path -LiteralPath $t83Dir) { Remove-QaDirectorySafe -Path $t83Dir }
+    }
+}
+catch {
+    Add-HarnessTestResult -Id 'T83-AUDIT-4401' -Name 'AUDIT-4401 regression' -Passed $false -Detail $_.Exception.Message
 }
 
 $failed = @($results | Where-Object { $_.Status -ne 'PASS' })

@@ -805,11 +805,12 @@ foreach ($pf in $validProofFiles) {
                     $runSigOk = $false
                 }
                 else {
-                    $sigEntries = @($sigVal -csplit '(?<==(?:P|F|E|FE|S));')
+                    $sigEntries = @($sigVal -csplit '(?<==(?:P|F|E|FE|S)\s*);(?=\s*[A-Za-z_\\][A-Za-z0-9_.\\]*::)')
                     if ($sigEntries.Count -ne [int]$runItem.total) {
                         $runSigOk = $false
                     }
                     else {
+                        $seenSigIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
                         foreach ($sigEntry in $sigEntries) {
                             if ($sigEntry -cnotmatch '\A(?<id>[^\r\n]+)=P\z') {
                                 $runSigOk = $false
@@ -818,8 +819,9 @@ foreach ($pf in $validProofFiles) {
                             $idPart = $Matches['id']
                             if (
                                 $idPart -cne $idPart.Trim() -or
-                                $idPart -cnotmatch '\A[^\r\n]*::[^\r\n]*\S[^\r\n]*\z' -or
-                                $idPart -cmatch '=(?:P|F|E|FE|S)\z'
+                                $idPart -cnotmatch '\A[A-Za-z_\\][A-Za-z0-9_.\\]*::[A-Za-z_][A-Za-z0-9_]*(?:\s+with data set\s+(?:#\d+|"[^"\r\n]*"))?\z' -or
+                                $idPart -cmatch '=(?:P|F|E|FE|S)\z' -or
+                                (-not $seenSigIds.Add($idPart))
                             ) {
                                 $runSigOk = $false
                                 break
