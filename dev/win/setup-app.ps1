@@ -53,6 +53,8 @@ try {
         $phantomShim = Join-Path $shimDir 'phantomjs.exe'
         $prevPath = $env:PATH
         $prevCdSkip = $env:CHROMEDRIVER_SKIP_DOWNLOAD
+        $prevPupSkip = $env:PUPPETEER_SKIP_DOWNLOAD
+        $prevPupChromSkip = $env:PUPPETEER_SKIP_CHROMIUM_DOWNLOAD
         try {
             $cscExe = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
             if ((Test-Path -LiteralPath $cscExe) -and -not (Test-Path -LiteralPath $phantomShim)) {
@@ -74,6 +76,8 @@ try {
                 $env:PATH = "$shimDir;$env:PATH"
             }
             $env:CHROMEDRIVER_SKIP_DOWNLOAD = 'true'
+            $env:PUPPETEER_SKIP_DOWNLOAD = 'true'
+            $env:PUPPETEER_SKIP_CHROMIUM_DOWNLOAD = 'true'
 
             & npm.cmd ci --no-audit --no-fund
             if ($LASTEXITCODE -ne 0) {
@@ -82,6 +86,8 @@ try {
         } finally {
             $env:PATH = $prevPath
             [System.Environment]::SetEnvironmentVariable('CHROMEDRIVER_SKIP_DOWNLOAD', $prevCdSkip, 'Process')
+            [System.Environment]::SetEnvironmentVariable('PUPPETEER_SKIP_DOWNLOAD', $prevPupSkip, 'Process')
+            [System.Environment]::SetEnvironmentVariable('PUPPETEER_SKIP_CHROMIUM_DOWNLOAD', $prevPupChromSkip, 'Process')
         }
 
         if (-not $WithTestBuild) {
