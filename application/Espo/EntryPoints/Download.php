@@ -73,9 +73,13 @@ class Download implements EntryPoint
             throw new Forbidden("Attachment is being uploaded.");
         }
 
+        if (!$this->fileStorageManager->exists($attachment)) {
+            throw new NotFoundSilent("File not found.");
+        }
+
         $stream = $this->fileStorageManager->getStream($attachment);
 
-        $outputFileName = str_replace("\"", "\\\"", $attachment->getName() ?? '');
+        $outputFileName = self::sanitizeFileName($attachment->getName());
 
         $type = $attachment->getType();
 
@@ -87,7 +91,11 @@ class Download implements EntryPoint
         if (in_array($type, $inlineMimeTypeList)) {
             $disposition = 'inline';
 
-            $response->setHeader('Content-Security-Policy', "default-src 'self'; script-src 'none'; object-src 'none';");
+            $csp = $type === 'application/pdf' ?
+                "default-src 'none'; script-src 'none'; object-src 'none'; form-action 'none';" :
+                "default-src 'none'; script-src 'none'; object-src 'none'; form-action 'none'; sandbox;";
+
+            $response->setHeader('Content-Security-Policy', $csp);
         }
 
         $response->setHeader('Content-Description', 'File Transfer');
@@ -100,9 +108,17 @@ class Download implements EntryPoint
 
         $response
             ->setHeader('Content-Disposition', $disposition . ";filename=\"" . $outputFileName . "\"")
+            ->setHeader('X-Content-Type-Options', 'nosniff')
             ->setHeader('Expires', '0')
             ->setHeader('Cache-Control', 'must-revalidate')
             ->setHeader('Content-Length', (string) $size)
             ->setBody($stream);
+    }
+
+    private static function sanitizeFileName(?string $fileName): string
+    {
+        $sanitized = preg_replace('/[\x00-\x1F\x7F]+/', '', $fileName ?? '') ?? '';
+
+        return str_replace(['\\', '"'], ['\\\\', '\\"'], $sanitized);
     }
 }

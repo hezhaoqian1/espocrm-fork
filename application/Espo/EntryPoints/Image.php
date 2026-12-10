@@ -112,6 +112,10 @@ class Image implements EntryPoint
             throw new ForbiddenSilent("No access to attachment.");
         }
 
+        if ($attachment->isBeingUploaded()) {
+            throw new ForbiddenSilent("Attachment is being uploaded.");
+        }
+
         $fileType = $attachment->getType();
 
         if (!in_array($fileType, $this->getAllowedFileTypeList())) {
@@ -128,6 +132,10 @@ class Image implements EntryPoint
             if (!in_array($attachment->getTargetField(), $this->allowedFieldList)) {
                 throw new NotFoundSilent("Not allowed field.");
             }
+        }
+
+        if (!$this->fileStorageManager->exists($attachment)) {
+            throw new NotFoundSilent("File not found.");
         }
 
         $fileSize = 0;
@@ -167,10 +175,15 @@ class Image implements EntryPoint
 
         $disposition = $this->chooseDisposition($fileType, $request);
 
+        if (in_array($fileType, $this->noInlineTypeList, true)) {
+            $response->setHeader('Vary', 'Sec-Fetch-Dest');
+        }
+
         $response
             ->setHeader('Content-Disposition', "$disposition;filename=\"$fileName\"")
             ->setHeader('Content-Length', (string) $fileSize)
-            ->setHeader('Content-Security-Policy', $csp);
+            ->setHeader('Content-Security-Policy', $csp)
+            ->setHeader('X-Content-Type-Options', 'nosniff');
 
         if (!$noCacheHeaders) {
             $response->setHeader('Cache-Control', 'private, max-age=864000, immutable');
@@ -255,13 +268,19 @@ class Image implements EntryPoint
      */
     private function createThumbImage(string $filePath, string $fileType, string $size): ?GdImage
     {
-        if (!is_array(getimagesize($filePath))) {
+        $imageSize = @getimagesize($filePath);
+
+        if (!is_array($imageSize)) {
             throw new Error();
         }
 
-        [$originalWidth, $originalHeight] = getimagesize($filePath);
+        [$originalWidth, $originalHeight] = $imageSize;
 
         [$width, $height] = $this->getSizes()[$size];
+
+        if ($originalWidth <= 0 || $originalHeight <= 0 || $width <= 0 || $height <= 0) {
+            return null;
+        }
 
         if ($originalWidth <= $width && $originalHeight <= $height) {
             $targetWidth = $originalWidth;
@@ -482,11 +501,8 @@ class Image implements EntryPoint
         $disposition = 'inline';
 
         if (
-            in_array($fileType, $this->noInlineTypeList) &&
-            in_array($request->getHeader('Sec-Fetch-Dest'), [
-                'document',
-                'iframe',
-            ])
+            in_array($fileType, $this->noInlineTypeList, true) &&
+            $request->getHeader('Sec-Fetch-Dest') !== 'image'
         ) {
             $disposition = 'attachment';
         }
@@ -496,6 +512,8 @@ class Image implements EntryPoint
 
     private static function sanitizeFileName(?string $fileName): string
     {
-        return str_replace("\"", "\\\"", $fileName ?? '');
+        $sanitized = preg_replace('/[\x00-\x1F\x7F]+/', '', $fileName ?? '') ?? '';
+
+        return str_replace(['\\', '"'], ['\\\\', '\\"'], $sanitized);
     }
 }

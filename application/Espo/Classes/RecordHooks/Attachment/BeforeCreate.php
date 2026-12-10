@@ -86,7 +86,7 @@ class BeforeCreate implements SaveHook
         $maxSize = $this->detailsObtainer->getUploadMaxSize($entity);
 
         // Checking not actual file size but a set value.
-        if ($size && $size > $maxSize) {
+        if ($maxSize > 0 && $size && $size > $maxSize) {
             throw new Forbidden("Attachment size exceeds `attachmentUploadMaxSize`.");
         }
     }

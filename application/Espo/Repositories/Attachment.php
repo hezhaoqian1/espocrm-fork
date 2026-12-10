@@ -93,6 +93,7 @@ class Attachment extends Database implements
 
         $new
             ->setSourceId($entity->getSourceId())
+            ->setStorage($entity->getStorage())
             ->setName($entity->getName())
             ->setType($entity->getType())
             ->setSize($entity->getSize())

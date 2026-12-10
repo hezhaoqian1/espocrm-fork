@@ -47,16 +47,18 @@ class GetFile implements ActionAlias
     {
         $id = $request->getRouteParam('id');
 
-        if (!$id) {
+        if (!is_string($id) || $id === '') {
             throw new BadRequest();
         }
 
         $fileData = $this->service->getFileData($id);
 
-        $fileName = str_replace("\"", "\\\"", $fileData->getName() ?? '');
+        $fileName = preg_replace('/[\x00-\x1F\x7F]+/', '', $fileData->getName() ?? '') ?? '';
+        $fileName = str_replace(['\\', '"'], ['\\\\', '\\"'], $fileName);
 
         $response = ResponseComposer::empty()
             ->setHeader('Content-Disposition', 'attachment; filename="' . $fileName . '"')
+            ->setHeader('X-Content-Type-Options', 'nosniff')
             ->setHeader('Content-Length', (string) $fileData->getSize())
             ->setBody($fileData->getStream());
 

@@ -98,6 +98,10 @@ class UploadService
             throw new NotFound();
         }
 
+        if (!$this->acl->checkEntity($attachment, Table::ACTION_EDIT)) {
+            throw new Forbidden("No edit access to attachment.");
+        }
+
         if (!$attachment->isBeingUploaded()) {
             throw new Forbidden("Attachment is not being-uploaded.");
         }
@@ -106,57 +110,132 @@ class UploadService
             throw new Forbidden("Attachment storage is not 'EspoUploadDir'.");
         }
 
-        $arr = explode(';base64,', $fileData);
+        $expectedSize = $attachment->getSize();
+
+        if ($expectedSize === null || $expectedSize <= 0) {
+            throw new BadRequest("Bad attachment size.");
+        }
+
+        $arr = explode(';base64,', $fileData, 2);
 
         if (count($arr) < 2) {
             throw new BadRequest("Bad file data.");
         }
 
-        $contents = base64_decode($arr[1]);
+        $contents = base64_decode($arr[1], true);
+
+        if ($contents === false) {
+            throw new BadRequest("Could not decode file data.");
+        }
 
         $filePath = $this->getAttachmentRepository()->getFilePath($attachment);
 
         $chunkSize = strlen($contents);
 
-        $actualFileSize = 0;
-
-        if ($this->fileManager->isFile($filePath)) {
-            $actualFileSize = $this->fileManager->getSize($filePath);
+        if ($chunkSize === 0) {
+            throw new BadRequest("Empty file data.");
         }
 
-        $maxFileSize = $this->detailsObtainer->getUploadMaxSize($attachment);
+        $fileDir = dirname($filePath);
 
-        if ($actualFileSize + $chunkSize > $maxFileSize) {
-            throw new Forbidden("Max attachment size exceeded.");
+        if ($fileDir !== '' && !$this->fileManager->isDir($fileDir)) {
+            $this->fileManager->mkdir($fileDir);
         }
 
-        $this->fileManager->appendContents($filePath, $contents);
+        $fileHandle = @fopen($filePath, 'c+');
 
-        if ($actualFileSize + $chunkSize > $attachment->getSize()) {
-            throw new Error("File size mismatch.");
+        if ($fileHandle === false) {
+            throw new Error("Could not open upload file.");
         }
 
-        $isLastChunk = $actualFileSize + $chunkSize === $attachment->getSize();
+        if (!flock($fileHandle, LOCK_EX)) {
+            fclose($fileHandle);
+
+            throw new Error("Could not acquire upload lock.");
+        }
+
+        $isLastChunk = false;
+        $shouldUnlinkEmptyFile = false;
+        $freshAttachment = null;
+
+        try {
+            $freshAttachment = $this->getAttachmentRepository()->getById($id);
+
+            $stat = fstat($fileHandle);
+            $actualFileSize = is_array($stat) ? (int) $stat['size'] : 0;
+
+            if (!$freshAttachment || !$freshAttachment->isBeingUploaded()) {
+                if (!$freshAttachment && $actualFileSize === 0) {
+                    $shouldUnlinkEmptyFile = true;
+                }
+
+                throw new Forbidden("Attachment is not being-uploaded.");
+            }
+
+            if ($freshAttachment->getStorage() !== EspoUploadDir::NAME) {
+                throw new Forbidden("Attachment storage is not 'EspoUploadDir'.");
+            }
+
+            $freshExpectedSize = $freshAttachment->getSize();
+
+            if ($freshExpectedSize === null || $freshExpectedSize <= 0) {
+                throw new BadRequest("Bad attachment size.");
+            }
+
+            $maxFileSize = $this->detailsObtainer->getUploadMaxSize($freshAttachment);
+
+            if ($maxFileSize > 0 && $actualFileSize + $chunkSize > $maxFileSize) {
+                throw new Forbidden("Max attachment size exceeded.");
+            }
+
+            if ($actualFileSize + $chunkSize > $freshExpectedSize) {
+                throw new Error("File size mismatch.");
+            }
+
+            if (fseek($fileHandle, 0, SEEK_END) !== 0) {
+                throw new Error("Could not seek upload file.");
+            }
+
+            $written = fwrite($fileHandle, $contents);
+
+            if ($written === false || $written !== $chunkSize) {
+                throw new Error("Could not write file chunk.");
+            }
+
+            fflush($fileHandle);
+
+            $isLastChunk = $actualFileSize + $chunkSize === $freshExpectedSize;
+        } finally {
+            flock($fileHandle, LOCK_UN);
+            fclose($fileHandle);
+
+            if ($shouldUnlinkEmptyFile) {
+                @unlink($filePath);
+            }
+        }
 
         if (!$isLastChunk) {
             return;
         }
 
-        if ($this->detailsObtainer->getFieldType($attachment) === FieldType::IMAGE) {
+        if (
+            $this->detailsObtainer->getFieldType($freshAttachment) === FieldType::IMAGE ||
+            $freshAttachment->getRole() === Attachment::ROLE_INLINE_ATTACHMENT
+        ) {
             try {
-                $this->checker->checkTypeImage($attachment, $filePath);
+                $this->checker->checkTypeImage($freshAttachment, $filePath);
             } catch (Forbidden $e) {
-                $this->entityManager->removeEntity($attachment);
+                $this->entityManager->removeEntity($freshAttachment);
 
                 throw new ForbiddenSilent($e->getMessage());
             }
         }
 
-        $attachment->set('isBeingUploaded', false);
+        $freshAttachment->set('isBeingUploaded', false);
 
-        $this->entityManager->saveEntity($attachment);
+        $this->entityManager->saveEntity($freshAttachment);
 
-        $this->createJobMoveToStorage($attachment);
+        $this->createJobMoveToStorage($freshAttachment);
     }
 
     private function getAttachmentRepository(): AttachmentRepository

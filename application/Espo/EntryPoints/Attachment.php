@@ -43,6 +43,8 @@ use Espo\Core\ORM\EntityManager;
 
 class Attachment implements EntryPoint
 {
+    private const string TYPE_SVG = 'image/svg+xml';
+
     public function __construct(
         private FileStorageManager $fileStorageManager,
         private EntityManager $entityManager,
@@ -70,6 +72,10 @@ class Attachment implements EntryPoint
             throw new Forbidden("No access to attachment.");
         }
 
+        if ($attachment->isBeingUploaded()) {
+            throw new Forbidden("Attachment is being-uploaded.");
+        }
+
         if (!$this->fileStorageManager->exists($attachment)) {
             throw new NotFound("File not found.");
         }
@@ -80,10 +86,6 @@ class Attachment implements EntryPoint
             throw new Forbidden("Not allowed file type '{$fileType}'.");
         }
 
-        if ($attachment->isBeingUploaded()) {
-            throw new Forbidden("Attachment is being-uploaded.");
-        }
-
         if ($fileType) {
             $response->setHeader('Content-Type', $fileType);
         }
@@ -92,10 +94,25 @@ class Attachment implements EntryPoint
 
         $size = $stream->getSize() ?? $this->fileStorageManager->getSize($attachment);
 
+        $csp =
+            "default-src 'none'; script-src 'none'; object-src 'none'; form-action 'none'; " .
+            "style-src 'unsafe-inline'; sandbox;";
+
+        if ($fileType === self::TYPE_SVG) {
+            $response->setHeader('Vary', 'Sec-Fetch-Dest');
+
+            if ($request->getHeader('Sec-Fetch-Dest') !== 'image') {
+                $fileName = self::sanitizeFileName($attachment->getName());
+
+                $response->setHeader('Content-Disposition', "attachment;filename=\"$fileName\"");
+            }
+        }
+
         $response
             ->setHeader('Content-Length', (string) $size)
             ->setHeader('Cache-Control', 'private, max-age=864000, immutable')
-            ->setHeader('Content-Security-Policy', "default-src 'self'; script-src 'none'; object-src 'none';")
+            ->setHeader('Content-Security-Policy', $csp)
+            ->setHeader('X-Content-Type-Options', 'nosniff')
             ->setBody($stream);
     }
 
@@ -105,5 +122,12 @@ class Attachment implements EntryPoint
     private function getAllowedFileTypeList(): array
     {
         return $this->metadata->get(['app', 'image', 'allowedFileTypeList']) ?? [];
+    }
+
+    private static function sanitizeFileName(?string $fileName): string
+    {
+        $sanitized = preg_replace('/[\x00-\x1F\x7F]+/', '', $fileName ?? '') ?? '';
+
+        return str_replace(['\\', '"'], ['\\\\', '\\"'], $sanitized);
     }
 }

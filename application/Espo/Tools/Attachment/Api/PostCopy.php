@@ -49,7 +49,7 @@ class PostCopy implements Action
     {
         $id = $request->getRouteParam('id');
 
-        if (!$id) {
+        if (!is_string($id) || $id === '') {
             throw new BadRequest();
         }
 
@@ -59,8 +59,16 @@ class PostCopy implements Action
         $parentType = $data->parentType ?? null;
         $relatedType = $data->relatedType ?? null;
 
-        if (!$field) {
+        if (!is_string($field) || $field === '') {
             throw new BadRequest("No `field`.");
+        }
+
+        if ($parentType !== null && !is_string($parentType)) {
+            throw new BadRequest("Bad `parentType`.");
+        }
+
+        if ($relatedType !== null && !is_string($relatedType)) {
+            throw new BadRequest("Bad `relatedType`.");
         }
 
         try {

@@ -54,8 +54,16 @@ class PostFromImageUrl implements Action
         $parentType = $data->parentType ?? null;
         $relatedType = $data->relatedType ?? null;
 
-        if (!$url || !$field) {
+        if (!is_string($url) || $url === '' || !is_string($field) || $field === '') {
             throw new BadRequest("No `url` or `field`.");
+        }
+
+        if ($parentType !== null && !is_string($parentType)) {
+            throw new BadRequest("Bad `parentType`.");
+        }
+
+        if ($relatedType !== null && !is_string($relatedType)) {
+            throw new BadRequest("Bad `relatedType`.");
         }
 
         try {
