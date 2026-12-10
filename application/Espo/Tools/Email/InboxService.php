@@ -58,6 +58,8 @@ use RuntimeException;
 
 class InboxService
 {
+    private const int BULK_ID_CHUNK_SIZE = 500;
+    private const int EMAIL_HYDRATION_CHUNK_SIZE = 100;
     private const int FOLDER_ID_CHUNK_SIZE = 1000;
     private const string FOLDER_ID_ALIAS = 'folderId';
     private const string SUBQUERY_FOLDER_ALIAS = 'folder';
@@ -87,11 +89,37 @@ class InboxService
      */
     public function moveToFolderIdList(array $idList, ?string $folderId, ?string $userId = null): void
     {
-        foreach ($idList as $id) {
-            try {
-                $this->moveToFolder($id, $folderId, $userId);
-            } catch (Exception) {}
+        $idList = $this->normalizeIdList($idList);
+
+        if ($idList === []) {
+            return;
         }
+
+        $userId = $userId ?? $this->user->getId();
+
+        if ($folderId === Folder::INBOX) {
+            $folderId = null;
+        }
+
+        try {
+            $user = $this->getUser($userId);
+        } catch (NotFound) {
+            return;
+        }
+
+        if ($folderId && str_starts_with($folderId, 'group:')) {
+            $this->moveToGroupFolderIdList($idList, substr($folderId, 6), $user);
+
+            return;
+        }
+
+        if ($folderId === Folder::ARCHIVE) {
+            $this->moveToArchiveIdList($idList, $user);
+
+            return;
+        }
+
+        $this->moveToPersonalFolderIdList($idList, $folderId, $user);
     }
 
     /**
@@ -200,10 +228,73 @@ class InboxService
      */
     public function moveToTrashIdList(array $idList, ?string $userId = null): bool
     {
-        foreach ($idList as $id) {
-            try {
-                $this->moveToTrash($id, $userId);
-            } catch (Exception) {}
+        $idList = $this->normalizeIdList($idList);
+
+        if ($idList === []) {
+            return true;
+        }
+
+        $userId = $userId ?? $this->user->getId();
+
+        try {
+            $user = $this->getUser($userId);
+        } catch (NotFound) {
+            return true;
+        }
+
+        [$personalIds, $groupEmailIds] = $this->partitionEmailIdsByGroupFolder($idList);
+
+        if ($personalIds !== []) {
+            $this->updateEmailUserByIdList($personalIds, $userId, ['inTrash' => true]);
+            $this->markNotificationsAsReadIdList($personalIds, $userId);
+        }
+
+        if ($groupEmailIds !== []) {
+            /** @var array<string, ?GroupEmailFolder> $folderCache */
+            $folderCache = [];
+
+            foreach (array_chunk($groupEmailIds, self::EMAIL_HYDRATION_CHUNK_SIZE) as $chunk) {
+                $emailMap = $this->fetchEmailChunkMap($chunk);
+
+                if ($emailMap === []) {
+                    continue;
+                }
+
+                $this->populateGroupFolderCache($emailMap, $folderCache);
+
+                foreach ($chunk as $emailId) {
+                    $email = $emailMap["\0" . $emailId] ?? null;
+
+                    if (!$email) {
+                        continue;
+                    }
+
+                    $groupFolderLink = $email->getGroupFolder();
+
+                    if (!$groupFolderLink) {
+                        continue;
+                    }
+
+                    $folder = $folderCache["\0" . $groupFolderLink->getId()] ?? null;
+
+                    if (!$folder) {
+                        continue;
+                    }
+
+                    try {
+                        if (!$this->aclManager->checkEntityRead($user, $folder)) {
+                            continue;
+                        }
+
+                        if (!$this->aclManager->checkEntityEdit($user, $email)) {
+                            continue;
+                        }
+
+                        $email->setGroupStatusFolder(Email::GROUP_STATUS_FOLDER_TRASH);
+                        $this->entityManager->saveEntity($email);
+                    } catch (Exception) {}
+                }
+            }
         }
 
         return true;
@@ -214,10 +305,72 @@ class InboxService
      */
     public function retrieveFromTrashIdList(array $idList, ?string $userId = null): void
     {
-        foreach ($idList as $id) {
-            try {
-                $this->retrieveFromTrash($id, $userId);
-            } catch (Exception) {}
+        $idList = $this->normalizeIdList($idList);
+
+        if ($idList === []) {
+            return;
+        }
+
+        $userId = $userId ?? $this->user->getId();
+
+        try {
+            $user = $this->getUser($userId);
+        } catch (NotFound) {
+            return;
+        }
+
+        [$personalIds, $groupEmailIds] = $this->partitionEmailIdsByGroupFolder($idList);
+
+        if ($personalIds !== []) {
+            $this->updateEmailUserByIdList($personalIds, $userId, ['inTrash' => false]);
+        }
+
+        if ($groupEmailIds !== []) {
+            /** @var array<string, ?GroupEmailFolder> $folderCache */
+            $folderCache = [];
+
+            foreach (array_chunk($groupEmailIds, self::EMAIL_HYDRATION_CHUNK_SIZE) as $chunk) {
+                $emailMap = $this->fetchEmailChunkMap($chunk);
+
+                if ($emailMap === []) {
+                    continue;
+                }
+
+                $this->populateGroupFolderCache($emailMap, $folderCache);
+
+                foreach ($chunk as $emailId) {
+                    $email = $emailMap["\0" . $emailId] ?? null;
+
+                    if (!$email) {
+                        continue;
+                    }
+
+                    $groupFolderLink = $email->getGroupFolder();
+
+                    if (!$groupFolderLink) {
+                        continue;
+                    }
+
+                    $folder = $folderCache["\0" . $groupFolderLink->getId()] ?? null;
+
+                    if (!$folder) {
+                        continue;
+                    }
+
+                    try {
+                        if (!$this->aclManager->checkEntityEdit($user, $email)) {
+                            continue;
+                        }
+
+                        if (!$this->aclManager->checkEntityRead($user, $folder)) {
+                            continue;
+                        }
+
+                        $email->setGroupStatusFolder(null);
+                        $this->entityManager->saveEntity($email);
+                    } catch (Exception) {}
+                }
+            }
         }
     }
 
@@ -327,9 +480,16 @@ class InboxService
      */
     public function markAsReadIdList(array $idList, ?string $userId = null): void
     {
-        foreach ($idList as $id) {
-            $this->markAsRead($id, $userId);
+        $idList = $this->normalizeIdList($idList);
+
+        if ($idList === []) {
+            return;
         }
+
+        $userId = $userId ?? $this->user->getId();
+
+        $this->updateEmailUserByIdList($idList, $userId, ['isRead' => true]);
+        $this->markNotificationsAsReadIdList($idList, $userId);
     }
 
     /**
@@ -337,9 +497,15 @@ class InboxService
      */
     public function markAsNotReadIdList(array $idList, ?string $userId = null): void
     {
-        foreach ($idList as $id) {
-            $this->markAsNotRead($id, $userId);
+        $idList = $this->normalizeIdList($idList);
+
+        if ($idList === []) {
+            return;
         }
+
+        $userId = $userId ?? $this->user->getId();
+
+        $this->updateEmailUserByIdList($idList, $userId, ['isRead' => false]);
     }
 
     public function markAsRead(string $id, ?string $userId = null): void
@@ -387,9 +553,15 @@ class InboxService
      */
     public function markAsImportantIdList(array $idList, ?string $userId = null): void
     {
-        foreach ($idList as $id) {
-            $this->markAsImportant($id, $userId);
+        $idList = $this->normalizeIdList($idList);
+
+        if ($idList === []) {
+            return;
         }
+
+        $userId = $userId ?? $this->user->getId();
+
+        $this->updateEmailUserByIdList($idList, $userId, ['isImportant' => true]);
     }
 
     /**
@@ -397,9 +569,15 @@ class InboxService
      */
     public function markAsNotImportantIdList(array $idList, ?string $userId = null): void
     {
-        foreach ($idList as $id) {
-            $this->markAsNotImportant($id, $userId);
+        $idList = $this->normalizeIdList($idList);
+
+        if ($idList === []) {
+            return;
         }
+
+        $userId = $userId ?? $this->user->getId();
+
+        $this->updateEmailUserByIdList($idList, $userId, ['isImportant' => false]);
     }
 
     public function markAsImportant(string $id, ?string $userId = null): void
@@ -1060,5 +1238,479 @@ class InboxService
         }
 
         return $folder;
+    }
+
+    /**
+     * @param list<string> $idList
+     */
+    private function moveToPersonalFolderIdList(array $idList, ?string $folderId, User $user): void
+    {
+        [$personalIds, $groupEmailIds] = $this->partitionEmailIdsByGroupFolder($idList);
+
+        /** @var list<string> $emailUserUpdateIds */
+        $emailUserUpdateIds = $personalIds;
+
+        if ($groupEmailIds !== []) {
+            /** @var array<string, ?GroupEmailFolder> $folderCache */
+            $folderCache = [];
+
+            foreach (array_chunk($groupEmailIds, self::EMAIL_HYDRATION_CHUNK_SIZE) as $chunk) {
+                $emailMap = $this->fetchEmailChunkMap($chunk);
+
+                if ($emailMap === []) {
+                    continue;
+                }
+
+                $this->populateGroupFolderCache($emailMap, $folderCache);
+
+                foreach ($chunk as $emailId) {
+                    $email = $emailMap["\0" . $emailId] ?? null;
+
+                    if (!$email) {
+                        continue;
+                    }
+
+                    try {
+                        $currentGroupFolderLink = $email->getGroupFolder();
+
+                        if ($currentGroupFolderLink) {
+                            $currentFolder = $folderCache["\0" . $currentGroupFolderLink->getId()] ?? null;
+
+                            if ($currentFolder && !$this->aclManager->checkEntityRead($user, $currentFolder)) {
+                                continue;
+                            }
+
+                            if (!$this->aclManager->checkEntityEdit($user, $email)) {
+                                continue;
+                            }
+
+                            $email
+                                ->setGroupFolder(null)
+                                ->setGroupStatusFolder(null);
+
+                            $this->entityManager->saveEntity($email);
+                        }
+
+                        $emailUserUpdateIds[] = $emailId;
+                    } catch (Exception) {}
+                }
+            }
+        }
+
+        $this->updateEmailUserByIdList($emailUserUpdateIds, $user->getId(), [
+            'folderId' => $folderId,
+            'inTrash' => false,
+            'inArchive' => false,
+        ]);
+    }
+
+    /**
+     * @param list<string> $idList
+     */
+    private function moveToArchiveIdList(array $idList, User $user): void
+    {
+        /** @var array<string, ?GroupEmailFolder> $folderCache */
+        $folderCache = [];
+        /** @var list<string> $personalArchiveIds */
+        $personalArchiveIds = [];
+
+        foreach (array_chunk($idList, self::EMAIL_HYDRATION_CHUNK_SIZE) as $chunk) {
+            $emailMap = $this->fetchEmailChunkMap($chunk);
+
+            if ($emailMap === []) {
+                continue;
+            }
+
+            $this->populateGroupFolderCache($emailMap, $folderCache);
+
+            foreach ($chunk as $emailId) {
+                $email = $emailMap["\0" . $emailId] ?? null;
+
+                if (!$email) {
+                    continue;
+                }
+
+                try {
+                    $currentGroupFolderLink = $email->getGroupFolder();
+
+                    if ($currentGroupFolderLink) {
+                        $currentFolder = $folderCache["\0" . $currentGroupFolderLink->getId()] ?? null;
+
+                        if ($currentFolder && !$this->aclManager->checkEntityRead($user, $currentFolder)) {
+                            continue;
+                        }
+                    }
+
+                    if (!$this->aclManager->checkEntityRead($user, $email)) {
+                        continue;
+                    }
+
+                    if ($currentGroupFolderLink) {
+                        if (!$this->aclManager->checkEntityEdit($user, $email)) {
+                            continue;
+                        }
+
+                        $email->setGroupStatusFolder(Email::GROUP_STATUS_FOLDER_ARCHIVE);
+                        $this->entityManager->saveEntity($email);
+
+                        continue;
+                    }
+
+                    $personalArchiveIds[] = $emailId;
+                } catch (Exception) {}
+            }
+        }
+
+        $this->updateEmailUserByIdList($personalArchiveIds, $user->getId(), [
+            'folderId' => null,
+            'inArchive' => true,
+            'inTrash' => false,
+        ]);
+    }
+
+    /**
+     * @param list<string> $idList
+     */
+    private function moveToGroupFolderIdList(array $idList, string $targetFolderId, User $user): void
+    {
+        try {
+            $targetFolder = $this->getGroupFolder($targetFolderId);
+
+            if (!$this->aclManager->checkEntityRead($user, $targetFolder)) {
+                throw new Forbidden("Cannot move to group folder. No access to folder.");
+            }
+        } catch (Exception $e) {
+            $this->log->debug("Could not move email to group folder.", ['exception' => $e]);
+
+            return;
+        }
+
+        /** @var array<string, ?GroupEmailFolder> $folderCache */
+        $folderCache = [];
+        /** @var list<string> $succeededIdList */
+        $succeededIdList = [];
+
+        foreach (array_chunk($idList, self::EMAIL_HYDRATION_CHUNK_SIZE) as $chunk) {
+            $emailMap = $this->fetchEmailChunkMap($chunk);
+
+            if ($emailMap === []) {
+                continue;
+            }
+
+            $this->populateGroupFolderCache($emailMap, $folderCache, $targetFolder->getId());
+
+            foreach ($chunk as $emailId) {
+                $email = $emailMap["\0" . $emailId] ?? null;
+
+                if (!$email) {
+                    continue;
+                }
+
+                try {
+                    $currentGroupFolderLink = $email->getGroupFolder();
+
+                    if ($currentGroupFolderLink && $currentGroupFolderLink->getId() !== $targetFolder->getId()) {
+                        $currentFolder = $folderCache["\0" . $currentGroupFolderLink->getId()] ?? null;
+
+                        if ($currentFolder && !$this->aclManager->checkEntityRead($user, $currentFolder)) {
+                            continue;
+                        }
+                    }
+                } catch (Exception) {
+                    continue;
+                }
+
+                try {
+                    if (!$this->aclManager->checkEntityEdit($user, $email)) {
+                        throw Forbidden::createWithBody(
+                            "Cannot move to group folder. No edit access to email.",
+                            Body::create()->withMessageTranslation('groupMoveToNoEditAccess', 'Email')
+                        );
+                    }
+
+                    $email
+                        ->setGroupFolder($targetFolder)
+                        ->setGroupStatusFolder(null);
+
+                    $this->groupFolderApplier->apply($email, $targetFolder);
+
+                    $this->entityManager->saveEntity($email);
+
+                    $succeededIdList[] = $emailId;
+                } catch (Exception $e) {
+                    $this->log->debug("Could not move email to group folder.", ['exception' => $e]);
+                }
+            }
+        }
+
+        $this->updateEmailUserByIdList($succeededIdList, $user->getId(), [
+            'folderId' => null,
+            'inArchive' => false,
+        ]);
+    }
+
+    /**
+     * @param string[] $idList
+     * @return list<string>
+     */
+    private function normalizeIdList(array $idList): array
+    {
+        if ($idList === []) {
+            return [];
+        }
+
+        /** @var array<string, true> $seen */
+        $seen = [];
+        /** @var list<string> $normalized */
+        $normalized = [];
+
+        foreach ($idList as $id) {
+            $idStr = (string) $id;
+
+            if ($idStr === '' || isset($seen[$idStr])) {
+                continue;
+            }
+
+            $seen[$idStr] = true;
+            $normalized[] = $idStr;
+        }
+
+        return $normalized;
+    }
+
+    /**
+     * @param list<string> $idList
+     * @param array<string, scalar|Expression|null> $set
+     */
+    private function updateEmailUserByIdList(array $idList, string $userId, array $set): void
+    {
+        if ($idList === []) {
+            return;
+        }
+
+        foreach (array_chunk($idList, self::BULK_ID_CHUNK_SIZE) as $chunk) {
+            $update = $this->entityManager
+                ->getQueryBuilder()
+                ->update()
+                ->in(Email::RELATIONSHIP_EMAIL_USER)
+                ->set($set)
+                ->where([
+                    Attribute::DELETED => false,
+                    'userId' => $userId,
+                    'emailId' => $chunk,
+                ])
+                ->build();
+
+            $this->entityManager->getQueryExecutor()->execute($update);
+        }
+    }
+
+    /**
+     * @param list<string> $idList
+     */
+    private function markNotificationsAsReadIdList(array $idList, string $userId): void
+    {
+        if ($idList === []) {
+            return;
+        }
+
+        $updated = false;
+
+        foreach (array_chunk($idList, self::BULK_ID_CHUNK_SIZE) as $chunk) {
+            $update = $this->entityManager
+                ->getQueryBuilder()
+                ->update()
+                ->in(Notification::ENTITY_TYPE)
+                ->set(['read' => true])
+                ->where([
+                    Attribute::DELETED => false,
+                    'userId' => $userId,
+                    'relatedType' => Email::ENTITY_TYPE,
+                    'relatedId' => $chunk,
+                    'read' => false,
+                    'type' => Notification::TYPE_EMAIL_RECEIVED,
+                ])
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($update);
+
+            if ($sth->rowCount() > 0) {
+                $updated = true;
+            }
+        }
+
+        if ($updated) {
+            $this->submitNotificationWebSocket($userId);
+        }
+    }
+
+    /**
+     * @param list<string> $idList
+     * @return array{list<string>, list<string>}
+     */
+    private function partitionEmailIdsByGroupFolder(array $idList): array
+    {
+        if ($idList === []) {
+            return [[], []];
+        }
+
+        /** @var array<string, ?string> $groupFolderByKey */
+        $groupFolderByKey = [];
+
+        foreach (array_chunk($idList, self::BULK_ID_CHUNK_SIZE) as $chunk) {
+            $select = $this->entityManager
+                ->getQueryBuilder()
+                ->select([Attribute::ID, 'groupFolderId'])
+                ->from(Email::ENTITY_TYPE)
+                ->where([
+                    Attribute::DELETED => false,
+                    Attribute::ID => $chunk,
+                ])
+                ->build();
+
+            $sth = $this->entityManager->getQueryExecutor()->execute($select);
+
+            while (is_array($row = $sth->fetch(PDO::FETCH_ASSOC))) {
+                $rawId = $row[Attribute::ID] ?? null;
+
+                if (!is_string($rawId) && !is_int($rawId)) {
+                    continue;
+                }
+
+                $id = (string) $rawId;
+
+                if ($id === '') {
+                    continue;
+                }
+
+                $rawGroupFolderId = $row['groupFolderId'] ?? null;
+                $groupFolderId = (is_string($rawGroupFolderId) || is_int($rawGroupFolderId))
+                    ? (string) $rawGroupFolderId
+                    : null;
+
+                $groupFolderByKey["\0" . $id] = ($groupFolderId !== null && $groupFolderId !== '')
+                    ? $groupFolderId
+                    : null;
+            }
+        }
+
+        /** @var list<string> $personalIds */
+        $personalIds = [];
+        /** @var list<string> $groupEmailIds */
+        $groupEmailIds = [];
+
+        foreach ($idList as $id) {
+            $key = "\0" . $id;
+
+            if (!array_key_exists($key, $groupFolderByKey)) {
+                continue;
+            }
+
+            if ($groupFolderByKey[$key] === null) {
+                $personalIds[] = $id;
+            } else {
+                $groupEmailIds[] = $id;
+            }
+        }
+
+        return [$personalIds, $groupEmailIds];
+    }
+
+    /**
+     * @param list<string> $chunk
+     * @return array<string, Email>
+     */
+    private function fetchEmailChunkMap(array $chunk): array
+    {
+        if ($chunk === []) {
+            return [];
+        }
+
+        /** @var array<string, Email> $map */
+        $map = [];
+
+        $collection = $this->entityManager
+            ->getRDBRepositoryByClass(Email::class)
+            ->where([Attribute::ID => $chunk])
+            ->find();
+
+        foreach ($collection as $email) {
+            $map["\0" . $email->getId()] = $email;
+        }
+
+        return $map;
+    }
+
+    /**
+     * @param array<string, Email> $emailMap
+     * @param array<string, ?GroupEmailFolder> $folderCache
+     */
+    private function populateGroupFolderCache(
+        array $emailMap,
+        array &$folderCache,
+        ?string $excludeFolderId = null,
+    ): void {
+        /** @var list<string> $missingFolderIdList */
+        $missingFolderIdList = [];
+
+        foreach ($emailMap as $email) {
+            $groupFolderLink = $email->getGroupFolder();
+
+            if (!$groupFolderLink) {
+                continue;
+            }
+
+            $folderId = $groupFolderLink->getId();
+
+            if ($excludeFolderId !== null && $folderId === $excludeFolderId) {
+                continue;
+            }
+
+            $cacheKey = "\0" . $folderId;
+
+            if (array_key_exists($cacheKey, $folderCache)) {
+                continue;
+            }
+
+            $folderCache[$cacheKey] = null;
+            $missingFolderIdList[] = $folderId;
+        }
+
+        if ($missingFolderIdList === []) {
+            return;
+        }
+
+        foreach ($this->fetchGroupFolderMapByIdList($missingFolderIdList) as $folderId => $folder) {
+            $folderCache["\0" . $folderId] = $folder;
+        }
+    }
+
+    /**
+     * @param list<string> $folderIdList
+     * @return array<string, GroupEmailFolder>
+     */
+    private function fetchGroupFolderMapByIdList(array $folderIdList): array
+    {
+        $folderIdList = $this->normalizeIdList($folderIdList);
+
+        if ($folderIdList === []) {
+            return [];
+        }
+
+        /** @var array<string, GroupEmailFolder> $map */
+        $map = [];
+
+        foreach (array_chunk($folderIdList, self::BULK_ID_CHUNK_SIZE) as $chunk) {
+            $collection = $this->entityManager
+                ->getRDBRepositoryByClass(GroupEmailFolder::class)
+                ->where([Attribute::ID => $chunk])
+                ->find();
+
+            foreach ($collection as $folder) {
+                $map[$folder->getId()] = $folder;
+            }
+        }
+
+        return $map;
     }
 }
