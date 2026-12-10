@@ -55,7 +55,10 @@ class OptimisticProcessor
         private OutputFilterProvider $outputFilterProvider,
     ) {}
 
-    public function process(Entity $entity, int $versionNumber): ?Result
+    /**
+     * @param ?string[] $writtenAttributeList Attributes explicitly submitted by the caller.
+     */
+    public function process(Entity $entity, int $versionNumber, ?array $writtenAttributeList = null): ?Result
     {
         $previousVersionNumber = $entity->getFetched(Field::VERSION_NUMBER);
 
@@ -94,6 +97,10 @@ class OptimisticProcessor
             $filter->filter($fetchedEntity);
         }
 
+        $writtenAttributeMap = $writtenAttributeList !== null
+            ? array_fill_keys($writtenAttributeList, true)
+            : null;
+
         $changedFieldList = [];
 
         foreach ($entityDefs->getFieldList() as $fieldDefs) {
@@ -111,7 +118,11 @@ class OptimisticProcessor
                     continue;
                 }
 
-                if (
+                if ($writtenAttributeMap !== null) {
+                    if (!isset($writtenAttributeMap[$attribute])) {
+                        continue;
+                    }
+                } else if (
                     $entity instanceof BaseEntity &&
                     !$entity->isAttributeWritten($attribute)
                 ) {
@@ -185,10 +196,18 @@ class OptimisticProcessor
         $fetchedValues = [];
 
         if ($entity->hasId()) {
-            $fetchedValues[Attribute::ID] = $entity->getId();
+            $id = $entity->get(Attribute::ID);
+
+            if (is_string($id) && $id !== '') {
+                $fetchedValues[Attribute::ID] = $id;
+            }
         }
 
         foreach ($entityDefs->getAttributeNameList() as $attribute) {
+            if ($attribute === Attribute::ID) {
+                continue;
+            }
+
             if ($entity->hasFetched($attribute)) {
                 $fetchedValues[$attribute] = $entity->getFetched($attribute);
             }
@@ -205,6 +224,10 @@ class OptimisticProcessor
         Entity $fetchedEntity,
         string $attribute,
     ): bool {
+
+        if (!$entity->has($attribute)) {
+            return false;
+        }
 
         if (!$fetchedEntity->isAttributeChanged($attribute)) {
             return $entity->isAttributeChanged($attribute);

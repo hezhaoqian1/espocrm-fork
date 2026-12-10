@@ -135,10 +135,28 @@ class LinkCheck
                 continue;
             }
 
+            $rawIds = $entity->get($attribute) ?? [];
+
+            if (!is_array($rawIds)) {
+                throw new ForbiddenSilent("Invalid ID list for link '$name'.");
+            }
+
             /** @var string[] $ids */
-            $ids = $entity->get($attribute) ?? [];
+            $ids = [];
+
+            foreach ($rawIds as $rawId) {
+                if (!is_string($rawId) || $rawId === '') {
+                    throw new ForbiddenSilent("Invalid ID in link '$name'.");
+                }
+
+                $ids[] = $rawId;
+            }
+
+            $rawOldIds = $entity->getFetched($attribute) ?? [];
             /** @var string[] $oldIds */
-            $oldIds = $entity->getFetched($attribute) ?? [];
+            $oldIds = is_array($rawOldIds)
+                ? array_values(array_filter($rawOldIds, static fn (mixed $v): bool => is_string($v)))
+                : [];
 
             $setIds = $ids;
             $ids = array_values(array_diff($ids, $oldIds));
@@ -610,6 +628,10 @@ class LinkCheck
             $this->processCheckLinkWithoutField($entityDefs, $name, true);
 
             $id = $entity->get($attribute);
+
+            if (!is_string($id) || $id === '') {
+                throw new ForbiddenSilent("Invalid ID for link '$name'.");
+            }
 
             $foreignEntity = $this->processLinkedRecordsCheckItem($entity, $relationDefs, $id, true);
 

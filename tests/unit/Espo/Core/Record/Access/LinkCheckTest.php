@@ -273,4 +273,74 @@ class LinkCheckTest extends TestCase
         // Calling on Task:account must NOT collide with Case:account cache entry.
         $this->linkCheck->processLinkForeign($taskEntity, 'account', $account);
     }
+
+    public function testProcessLinkMultipleFieldsRejectsNonStringOrEmptyIdsWithoutFatalError(): void
+    {
+        $rawDefs = [
+            'fields' => [],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'casesIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+            ],
+            'relations' => [
+                'cases' => ['type' => Entity::HAS_MANY, 'entity' => 'Case'],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Account');
+        $this->ormDefs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $malformedPayloads = [
+            [(object) ['a' => 1]],
+            [null],
+            [['nested-id']],
+            [''],
+            [123],
+        ];
+
+        foreach ($malformedPayloads as $idx => $badIds) {
+            $entity = new CoreEntity('Account', $rawDefs, $this->entityManager);
+            $entity->setMultiple(['id' => 'acc-bad-' . $idx]);
+            $entity->setAsFetched();
+            $entity->set('casesIds', $badIds);
+
+            try {
+                $this->linkCheck->processFields($entity);
+                $this->fail("Expected ForbiddenSilent for malformed casesIds payload #$idx.");
+            } catch (ForbiddenSilent) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function testProcessLinkFieldsRejectsEmptyIdWithoutFatalError(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'account' => ['type' => FieldType::LINK],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'accountId' => ['type' => Entity::FOREIGN_ID],
+                'accountName' => ['type' => Entity::FOREIGN],
+            ],
+            'relations' => [
+                'account' => ['type' => Entity::BELONGS_TO, 'entity' => 'Account'],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Contact');
+        $this->ormDefs->method('getEntity')->with('Contact')->willReturn($entityDefs);
+
+        $entity = new CoreEntity('Contact', $rawDefs, $this->entityManager);
+        $entity->setMultiple(['id' => 'c-empty-link']);
+        $entity->setAsFetched();
+        $entity->set('accountId', '');
+
+        $this->entityManager->expects($this->never())->method('getEntityById');
+
+        $this->expectException(ForbiddenSilent::class);
+
+        $this->linkCheck->processFields($entity);
+    }
 }

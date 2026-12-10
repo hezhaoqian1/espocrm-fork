@@ -1108,6 +1108,92 @@ class ErasorTest extends TestCase
         $this->erasor->erase('Contact', 'contact-4', ['secretField']);
     }
 
+    public function testEraseRejectsReadOnlyAfterCreateFieldsWithForbidden(): void
+    {
+        $entity = new CoreEntity('Note', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'isInternal' => ['type' => Entity::BOOL, AttributeParam::NOT_NULL => true],
+            ],
+            'relations' => [],
+        ], $this->entityManager);
+        $entity->setMultiple(['id' => 'note-internal-1', 'isInternal' => true]);
+        $entity->setAsFetched();
+
+        $this->entityManager->method('getEntityById')
+            ->with('Note', 'note-internal-1')
+            ->willReturn($entity);
+
+        $this->configureMetadata([
+            'isInternal' => ['type' => FieldType::BOOL, 'readOnlyAfterCreate' => true],
+        ], 'Note');
+
+        $this->entityManager->expects($this->never())->method('saveEntity');
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage("Field 'isInternal' is forbidden to edit.");
+
+        $this->erasor->erase('Note', 'note-internal-1', ['isInternal']);
+    }
+
+    public function testEraseRejectsCompositeSubFieldAliasOfReadOnlyAfterCreateParentField(): void
+    {
+        $entity = new CoreEntity('Opportunity', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'amount' => ['type' => Entity::FLOAT],
+                'amountCurrency' => ['type' => Entity::VARCHAR],
+            ],
+            'relations' => [],
+        ], $this->entityManager);
+        $entity->setMultiple([
+            'id' => 'opp-1',
+            'amount' => 1000.0,
+            'amountCurrency' => 'USD',
+        ]);
+        $entity->setAsFetched();
+
+        $this->entityManager->method('getEntityById')
+            ->with('Opportunity', 'opp-1')
+            ->willReturn($entity);
+
+        // Parent 'amount' has readOnlyAfterCreate=true; generated sub-field 'amountCurrency' does NOT carry the flag.
+        $this->configureMetadata([
+            'amount' => ['type' => FieldType::CURRENCY, 'readOnlyAfterCreate' => true],
+            'amountCurrency' => ['type' => FieldType::ENUM],
+        ], 'Opportunity');
+
+        $this->fieldUtil->method('getAttributeList')->willReturnCallback(
+            fn (string $et, string $field): array =>
+                $field === 'amount' ? ['amount', 'amountCurrency'] : [$field]
+        );
+
+        $this->entityManager->expects($this->never())->method('saveEntity');
+
+        $this->expectException(Forbidden::class);
+        $this->expectExceptionMessage("Field 'amountCurrency' is forbidden to edit.");
+
+        $this->erasor->erase('Opportunity', 'opp-1', ['amountCurrency']);
+    }
+
+    public function testEraseRejectsUnknownFieldWithBadRequest(): void
+    {
+        $entity = $this->createContactEntity('contact-unknown-field');
+        $this->entityManager->method('getEntityById')
+            ->with('Contact', 'contact-unknown-field')
+            ->willReturn($entity);
+
+        $this->configureMetadata([
+            'firstName' => ['type' => FieldType::VARCHAR],
+        ]);
+
+        $this->entityManager->expects($this->never())->method('saveEntity');
+
+        $this->expectException(BadRequest::class);
+
+        $this->erasor->erase('Contact', 'contact-unknown-field', ['nonExistentField']);
+    }
+
     public function testControllerRejectsNonStringEntityTypeIdAndFieldListElements(): void
     {
         $controller = new DataPrivacyController($this->erasor, $this->acl);
@@ -1349,6 +1435,10 @@ class ErasorTest extends TestCase
             function (array $path) use ($fields, $entityType): mixed {
                 if ($path === ['scopes', $entityType, 'entity']) {
                     return true;
+                }
+
+                if ($path === ['entityDefs', $entityType, 'fields']) {
+                    return $fields;
                 }
 
                 if (

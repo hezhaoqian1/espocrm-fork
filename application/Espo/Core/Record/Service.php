@@ -581,7 +581,7 @@ class Service implements Crud,
      * @param TEntity $entity
      * @throws Conflict
      */
-    private function processConcurrencyControl(Entity $entity, int $versionNumber): void
+    private function processConcurrencyControl(Entity $entity, int $versionNumber, ?stdClass $data = null): void
     {
         // @todo Use a bound interface.
         $processor = $this->injectableFactory->createWithBinding(
@@ -589,7 +589,11 @@ class Service implements Crud,
             $this->createBinding()
         );
 
-        $result = $processor->process($entity, $versionNumber);
+        $writtenAttributeList = $data !== null
+            ? array_keys(get_object_vars($data))
+            : null;
+
+        $result = $processor->process($entity, $versionNumber, $writtenAttributeList);
 
         if (!$result) {
             return;
@@ -753,7 +757,7 @@ class Service implements Crud,
         $entity->setMultiple($data);
 
         if ($params->getVersionNumber() !== null) {
-            $this->processConcurrencyControl($entity, $params->getVersionNumber());
+            $this->processConcurrencyControl($entity, $params->getVersionNumber(), $data);
         }
 
         $this->getRecordHookManager()->processEarlyBeforeUpdate($entity, $params);

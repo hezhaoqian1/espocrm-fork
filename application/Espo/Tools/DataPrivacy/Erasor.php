@@ -116,14 +116,33 @@ class Erasor implements
 
         $forbiddenFieldList = $this->acl->getScopeForbiddenFieldList($entityType, Table::ACTION_EDIT);
         $forbiddenAttributeList = $this->acl->getScopeForbiddenAttributeList($entityType, Table::ACTION_EDIT);
+        $readOnlyAfterCreateAttributeMap = $this->getReadOnlyAfterCreateAttributeMap($entityType);
 
         foreach ($fieldList as $field) {
             if (in_array($field, $forbiddenFieldList, true)) {
                 throw new Forbidden("Field '$field' is forbidden to edit.");
             }
 
-            foreach ($this->fieldUtil->getAttributeList($entityType, $field) as $attribute) {
+            $fieldAttributeList = $this->fieldUtil->getAttributeList($entityType, $field);
+
+            foreach ($fieldAttributeList as $attribute) {
                 if (in_array($attribute, $forbiddenAttributeList, true)) {
+                    throw new Forbidden("Field '$field' is forbidden to edit.");
+                }
+            }
+
+            $fieldType = $this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'type']);
+
+            if (!$fieldType) {
+                throw new BadRequest("Field '$field' does not exist.");
+            }
+
+            if ($this->metadata->get(['entityDefs', $entityType, 'fields', $field, 'readOnlyAfterCreate'])) {
+                throw new Forbidden("Field '$field' is forbidden to edit.");
+            }
+
+            foreach ($fieldAttributeList as $attribute) {
+                if (isset($readOnlyAfterCreateAttributeMap[$attribute])) {
                     throw new Forbidden("Field '$field' is forbidden to edit.");
                 }
             }
@@ -451,5 +470,35 @@ class Erasor implements
             Entity::JSON_OBJECT => (object) [],
             default => '',
         };
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function getReadOnlyAfterCreateAttributeMap(string $entityType): array
+    {
+        $fields = $this->metadata->get(['entityDefs', $entityType, 'fields']);
+
+        if (!is_array($fields)) {
+            return [];
+        }
+
+        $map = [];
+
+        foreach ($fields as $fieldName => $fieldDefs) {
+            if (!is_string($fieldName) || !is_array($fieldDefs)) {
+                continue;
+            }
+
+            if (empty($fieldDefs['readOnlyAfterCreate'])) {
+                continue;
+            }
+
+            foreach ($this->fieldUtil->getAttributeList($entityType, $fieldName) as $attribute) {
+                $map[$attribute] = true;
+            }
+        }
+
+        return $map;
     }
 }

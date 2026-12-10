@@ -84,6 +84,8 @@ class OptimisticProcessorTest extends TestCase
                     'billingAddressPostalCode' => ['type' => Entity::VARCHAR],
                     'assignedUserId' => ['type' => Entity::FOREIGN_ID],
                     'assignedUserName' => ['type' => Entity::FOREIGN],
+                    'emailAddress' => ['type' => Entity::VARCHAR],
+                    'emailAddressData' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
                     'versionNumber' => ['type' => Entity::INT],
                 ],
                 'fields' => [
@@ -92,6 +94,7 @@ class OptimisticProcessorTest extends TestCase
                     'description' => ['type' => 'text'],
                     'billingAddress' => ['type' => 'address'],
                     'assignedUser' => ['type' => 'link'],
+                    'emailAddress' => ['type' => 'email'],
                     'versionNumber' => ['type' => 'int', 'readOnly' => true],
                 ],
             ],
@@ -179,6 +182,10 @@ class OptimisticProcessorTest extends TestCase
                     return ['assignedUserId'];
                 }
 
+                if ($field === 'emailAddress') {
+                    return ['emailAddress', 'emailAddressData'];
+                }
+
                 return [$field];
             }
         );
@@ -197,6 +204,10 @@ class OptimisticProcessorTest extends TestCase
 
                 if ($field === 'assignedUser') {
                     return ['assignedUserId', 'assignedUserName'];
+                }
+
+                if ($field === 'emailAddress') {
+                    return ['emailAddress', 'emailAddressData'];
                 }
 
                 return [$field];
@@ -470,6 +481,53 @@ class OptimisticProcessorTest extends TestCase
         $this->assertObjectNotHasProperty('secretField', $result->values->data);
     }
 
+    public function testRedactingOutputFilterDoesNotCauseFalseConflictOnLoaderPopulatedUntouchedField(): void
+    {
+        $this->acl->method('tryCheck')->willReturn(true);
+        $this->acl->method('getScopeForbiddenAttributeList')->willReturn([]);
+
+        $maskingFilter = new class implements OutputFilter {
+            public function filter(Entity $entity): void
+            {
+                if ($entity->has('emailAddressData')) {
+                    $entity->set('emailAddressData', [
+                        (object) ['emailAddress' => '***@example.com', 'primary' => true],
+                    ]);
+                }
+            }
+        };
+
+        $filterProvider = $this->createMock(OutputFilterProvider::class);
+        $filterProvider->method('get')->with('Account')->willReturn([$maskingFilter]);
+
+        $account = $this->createFetchedEntity('Account', [
+            'id' => 'acc-loader-1',
+            'description' => 'Unchanged',
+            'emailAddress' => 'ceo@example.com',
+            'versionNumber' => 5,
+        ]);
+
+        // Simulates EmailAddress\Loader::process() calling set() + setFetched(), polluting writtenMap!
+        $loadedData = [(object) ['emailAddress' => 'ceo@example.com', 'primary' => true]];
+        $account->set('emailAddressData', $loadedData);
+        $account->setFetched('emailAddressData', $loadedData);
+
+        // User only submitted unchanged description (did NOT submit emailAddressData).
+        $account->setMultiple(['description' => 'Unchanged']);
+
+        $processor = new OptimisticProcessor(
+            $this->entityManager,
+            $this->fieldUtil,
+            $this->acl,
+            $filterProvider,
+        );
+
+        $this->assertNull(
+            $processor->process($account, 1, ['description']),
+            'Loader-populated untouched emailAddressData must not trigger a false 409 conflict when an Output\\Filter transforms it.'
+        );
+    }
+
     public function testLegitimateReadableConflictPreservesNullAndNotActualAttributesAndMatchingVersionReturnsNull(): void
     {
         $this->acl->method('tryCheck')->willReturn(true);
@@ -511,6 +569,7 @@ class OptimisticProcessorTest extends TestCase
         $mockProcessor = $this->createMock(OptimisticProcessor::class);
         $mockProcessor->expects($this->once())
             ->method('process')
+            ->with($this->isInstanceOf(Entity::class), 1, ['name'])
             ->willReturn(new Result(['name'], (object) ['name' => 'Old'], 5));
 
         $mockFilterProvider = $this->createMock(OutputFilterProvider::class);
@@ -523,9 +582,11 @@ class OptimisticProcessorTest extends TestCase
         $injectableFactory->expects($this->exactly(2))
             ->method('createWithBinding')
             ->willReturnCallback(
-                function (string $className, BindingContainer $binding) use ($mockProcessor, $mockFilterProvider): object {
+                function (string $className, BindingContainer $binding) use ($mockProcessor, $mockFilterProvider, $boundUser, $boundAcl): object {
                     $this->assertTrue($binding->hasByInterface(User::class));
                     $this->assertTrue($binding->hasByInterface(Acl::class));
+                    $this->assertSame($boundUser, $binding->getByInterface(User::class)->getValue());
+                    $this->assertSame($boundAcl, $binding->getByInterface(Acl::class)->getValue());
 
                     if ($className === OptimisticProcessor::class) {
                         return $mockProcessor;
@@ -551,7 +612,7 @@ class OptimisticProcessorTest extends TestCase
         $ccMethod = new ReflectionMethod(RecordService::class, 'processConcurrencyControl');
 
         try {
-            $ccMethod->invoke($service, $entity, 1);
+            $ccMethod->invoke($service, $entity, 1, (object) ['name' => 'New']);
             $this->fail('Expected ConflictSilent to be thrown.');
         } catch (ConflictSilent) {
             $this->addToAssertionCount(1);
