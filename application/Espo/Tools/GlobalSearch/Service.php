@@ -163,14 +163,22 @@ class Service
         $recordServiceMap = [];
 
         foreach ($idsByEntityType as $entityType => $idMap) {
+            $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
             $statusField = $this->getStatusField($entityType);
 
             $select = [
                 Attribute::ID,
-                Field::NAME,
             ];
 
-            if ($statusField) {
+            if ($entityDefs->hasAttribute(Field::NAME)) {
+                $select[] = Field::NAME;
+            }
+
+            if (
+                $statusField &&
+                $entityDefs->hasAttribute($statusField) &&
+                !in_array($statusField, $select, true)
+            ) {
                 $select[] = $statusField;
             }
 
@@ -270,11 +278,11 @@ class Service
 
         $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
 
-        $nameAttribute = $entityDefs->hasField(Field::NAME) ? Field::NAME : Attribute::ID;
+        $nameAttribute = $entityDefs->hasAttribute(Field::NAME) ? Field::NAME : Attribute::ID;
 
         $selectList = [
             Attribute::ID,
-            $nameAttribute,
+            $nameAttribute === Field::NAME ? Field::NAME : [$nameAttribute, Field::NAME],
             ['VALUE:' . $entityType, 'entityType'],
             [(string) $i, 'order'],
         ];
@@ -296,7 +304,7 @@ class Service
 
         $statusField = $this->getStatusField($entityType);
 
-        if ($statusField) {
+        if ($statusField && $entityDefs->hasAttribute($statusField)) {
             $selectList[] = [$statusField, 'status'];
         } else {
             $selectList[] = ['VALUE:', 'status'];

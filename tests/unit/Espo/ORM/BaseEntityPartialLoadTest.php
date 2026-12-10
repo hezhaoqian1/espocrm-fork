@@ -215,4 +215,118 @@ class BaseEntityPartialLoadTest extends TestCase
         $this->assertSame(1, $spy->loadCount);
         $this->assertFalse($entity->isPartiallyLoaded());
     }
+
+    public function testNoSelectAndNonDbSourceTakePrecedenceOverSelectParam(): void
+    {
+        $spy = new class implements Loader {
+            public int $loadCount = 0;
+
+            public function load(Entity $entity, array $clearedMap): void
+            {
+                $this->loadCount++;
+            }
+        };
+
+        $defs = [
+            'attributes' => [
+                'id' => [
+                    AttributeParam::TYPE => Entity::ID,
+                ],
+                'noSelectWithSelectExpr' => [
+                    AttributeParam::TYPE => Entity::VARCHAR,
+                    'select' => "CONCAT('a', 'b')",
+                    'noSelect' => true,
+                ],
+                'customSourceWithSelectExpr' => [
+                    AttributeParam::TYPE => Entity::VARCHAR,
+                    'select' => "CONCAT('c', 'd')",
+                    'source' => 'custom',
+                ],
+            ],
+        ];
+
+        $entity = new BaseEntity('Test', $defs, loader: $spy);
+        $entity->set('id', 'test-id-2');
+        $entity->setAsFetched();
+        $entity->setAsPartiallyLoaded();
+
+        $this->assertFalse($entity->has('noSelectWithSelectExpr'));
+        $this->assertNull($entity->get('noSelectWithSelectExpr'));
+        $this->assertFalse($entity->has('customSourceWithSelectExpr'));
+        $this->assertNull($entity->get('customSourceWithSelectExpr'));
+        $this->assertSame(0, $spy->loadCount);
+        $this->assertTrue($entity->isPartiallyLoaded());
+    }
+
+    public function testLegacyGetterAndHasRespectPartialLoadedContainerClearedAndNewState(): void
+    {
+        $spy = new class implements Loader {
+            public int $loadCount = 0;
+
+            public function load(Entity $entity, array $clearedMap): void
+            {
+                $this->loadCount++;
+                $entity->set('description', 'Secret');
+                $entity->set('foo', 'loaded-foo');
+            }
+        };
+
+        $defs = [
+            'attributes' => [
+                'id' => [AttributeParam::TYPE => Entity::ID],
+                'foo' => [AttributeParam::TYPE => Entity::VARCHAR],
+                'description' => [AttributeParam::TYPE => Entity::TEXT],
+            ],
+        ];
+
+        $createEntity = static function (Loader $loader) use ($defs): BaseEntity {
+            return new class ('Test', $defs, loader: $loader) extends BaseEntity {
+                protected function _hasFoo(): bool
+                {
+                    return $this->hasInContainer('foo');
+                }
+
+                protected function _getFoo(): mixed
+                {
+                    return $this->getFromContainer('foo');
+                }
+            };
+        };
+
+        // 1. Value already in container -> getValueMap() / has() / get() must NOT trigger loadPartiallyLoaded().
+        $entity1 = $createEntity($spy);
+        $entity1->setMultiple(['id' => '1', 'foo' => 'bar']);
+        $entity1->setAsFetched();
+        $entity1->setAsPartiallyLoaded();
+
+        $valueMap = $entity1->getValueMap();
+        $this->assertSame('bar', $valueMap->foo);
+        $this->assertObjectNotHasProperty('description', $valueMap);
+        $this->assertTrue($entity1->has('foo'));
+        $this->assertSame('bar', $entity1->get('foo'));
+        $this->assertSame(0, $spy->loadCount);
+        $this->assertTrue($entity1->isPartiallyLoaded());
+
+        // 2. Cleared attribute -> has() / get() must NOT trigger loadPartiallyLoaded().
+        $entity1->clear('foo');
+        $this->assertFalse($entity1->has('foo'));
+        $this->assertNull($entity1->get('foo'));
+        $this->assertSame(0, $spy->loadCount);
+
+        // 3. New entity with setAsPartiallyLoaded() -> must NOT trigger loadPartiallyLoaded().
+        $newEntity = $createEntity($spy);
+        $newEntity->setAsPartiallyLoaded();
+        $this->assertFalse($newEntity->has('foo'));
+        $this->assertNull($newEntity->get('foo'));
+        $this->assertSame(0, $spy->loadCount);
+
+        // 4. Non-new entity missing 'foo' in container -> MUST still trigger loadPartiallyLoaded().
+        $entity2 = $createEntity($spy);
+        $entity2->set('id', '2');
+        $entity2->setAsFetched();
+        $entity2->setAsPartiallyLoaded();
+        $this->assertSame('loaded-foo', $entity2->get('foo'));
+        $this->assertSame(1, $spy->loadCount);
+        $this->assertFalse($entity2->isPartiallyLoaded());
+    }
 }

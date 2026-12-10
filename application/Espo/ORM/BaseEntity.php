@@ -246,7 +246,12 @@ class BaseEntity implements Entity
         $method = '_get' . ucfirst($attribute);
 
         if (method_exists($this, $method)) {
-            if ($this->isPartiallyLoaded) {
+            if (
+                !$this->isNew() &&
+                $this->isPartiallyLoaded &&
+                !$this->hasInContainer($attribute) &&
+                !($this->clearedMap[$attribute] ?? false)
+            ) {
                 $this->loadPartiallyLoaded();
             }
 
@@ -372,7 +377,12 @@ class BaseEntity implements Entity
         $method = '_has' . ucfirst($attribute);
 
         if (method_exists($this, $method)) {
-            if ($this->isPartiallyLoaded) {
+            if (
+                !$this->isNew() &&
+                $this->isPartiallyLoaded &&
+                !$this->hasInContainer($attribute) &&
+                !($this->clearedMap[$attribute] ?? false)
+            ) {
                 $this->loadPartiallyLoaded();
             }
 
@@ -1134,10 +1144,6 @@ class BaseEntity implements Entity
             return false;
         }
 
-        if ($this->getAttributeParam($attribute, 'select')) {
-            return true;
-        }
-
         if ($this->getAttributeParam($attribute, 'noSelect')) {
             return false;
         }
@@ -1146,6 +1152,10 @@ class BaseEntity implements Entity
 
         if ($source !== null && $source !== 'db') {
             return false;
+        }
+
+        if ($this->getAttributeParam($attribute, 'select')) {
+            return true;
         }
 
         $type = $this->getAttributeType($attribute);

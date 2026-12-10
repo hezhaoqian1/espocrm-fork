@@ -65,12 +65,16 @@ class ServiceTest extends TestCase
      * @param array<string, ?string> $statusFieldMap
      * @param array<int, array<string, mixed>> $unionRows
      * @param callable(EntityManager&MockObject, ServiceContainer&MockObject): void $configureHydration
+     * @param array<string, array<string, mixed>> $entityDefsRawMap
+     * @param ?callable(mixed): void $onExecuteUnion
      */
     private function createService(
         array $entityTypeList,
         array $statusFieldMap,
         array $unionRows,
         callable $configureHydration,
+        array $entityDefsRawMap = [],
+        ?callable $onExecuteUnion = null,
     ): Service {
         $dataComposer = $this->createMock(DataComposer::class);
         $dataComposer
@@ -118,11 +122,27 @@ class ServiceTest extends TestCase
         $defs = $this->createMock(Defs::class);
         $defs
             ->method('getEntity')
-            ->willReturnCallback(static function (string $entityType): EntityDefs {
+            ->willReturnCallback(static function (string $entityType) use ($entityDefsRawMap, $statusFieldMap): EntityDefs {
+                if (isset($entityDefsRawMap[$entityType])) {
+                    return EntityDefs::fromRaw($entityDefsRawMap[$entityType], $entityType);
+                }
+
+                $attributes = [
+                    'id' => ['type' => Entity::ID],
+                    'name' => ['type' => Entity::VARCHAR],
+                ];
+
+                $statusField = $statusFieldMap[$entityType] ?? null;
+
+                if ($statusField) {
+                    $attributes[$statusField] = ['type' => Entity::VARCHAR];
+                }
+
                 return EntityDefs::fromRaw([
                     'fields' => [
                         'name' => ['type' => 'varchar'],
                     ],
+                    'attributes' => $attributes,
                 ], $entityType);
             });
 
@@ -135,7 +155,13 @@ class ServiceTest extends TestCase
         $queryExecutor
             ->expects($this->once())
             ->method('execute')
-            ->willReturn($sth);
+            ->willReturnCallback(static function (mixed $query) use ($sth, $onExecuteUnion): PDOStatement {
+                if ($onExecuteUnion !== null) {
+                    $onExecuteUnion($query);
+                }
+
+                return $sth;
+            });
 
         $entityManager = $this->createMock(EntityManager::class);
         $entityManager
@@ -940,5 +966,122 @@ class ServiceTest extends TestCase
         $this->assertSame('Contact:con-mid', $items[250]->getEntityType() . ':' . $items[250]->getId());
         $this->assertSame('Account:acc-501', $items[501]->getEntityType() . ':' . $items[501]->getId());
         $this->assertSame('Account:acc-605', $items[605]->getEntityType() . ':' . $items[605]->getId());
+    }
+
+    public function testEntityWithoutNameAttributeAndInvalidOrDuplicateStatusFieldSelectsOnlyValidAttributes(): void
+    {
+        $noNameEntity = new BaseEntity('CustomLog', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'status' => ['type' => Entity::VARCHAR],
+            ],
+        ]);
+        $noNameEntity->setMultiple(['id' => 'log-1', 'status' => 'Active']);
+        $noNameEntity->setAsFetched();
+
+        $dupStatusEntity = new BaseEntity('CustomTicket', [
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'name' => ['type' => Entity::VARCHAR],
+            ],
+        ]);
+        $dupStatusEntity->setMultiple(['id' => 'tkt-1', 'name' => 'Ticket 1']);
+        $dupStatusEntity->setAsFetched();
+
+        $capturedUnionQuery = null;
+
+        $service = $this->createService(
+            entityTypeList: ['CustomLog', 'CustomTicket'],
+            statusFieldMap: [
+                'CustomLog' => 'status',
+                'CustomTicket' => 'nonExistentStatus',
+            ],
+            unionRows: [
+                ['id' => 'log-1', 'entityType' => 'CustomLog'],
+                ['id' => 'tkt-1', 'entityType' => 'CustomTicket'],
+            ],
+            configureHydration: function (
+                EntityManager&MockObject $entityManager,
+                ServiceContainer&MockObject $serviceContainer,
+            ) use ($noNameEntity, $dupStatusEntity): void {
+                // CustomLog has NO `name` attribute -> must select ['id', 'status'], NOT ['id', 'name', 'status']!
+                $logRepo = $this->createBatchRepositoryMock(
+                    ['id', 'status'],
+                    ['log-1'],
+                    [$noNameEntity],
+                );
+
+                // CustomTicket has `name` but statusField `nonExistentStatus` does not exist -> must select ['id', 'name']!
+                $ticketRepo = $this->createBatchRepositoryMock(
+                    ['id', 'name'],
+                    ['tkt-1'],
+                    [$dupStatusEntity],
+                );
+
+                $entityManager
+                    ->expects($this->exactly(2))
+                    ->method('getRDBRepository')
+                    ->willReturnMap([
+                        ['CustomLog', $logRepo],
+                        ['CustomTicket', $ticketRepo],
+                    ]);
+
+                $logService = $this->createMock(RecordService::class);
+                $logService->expects($this->once())->method('prepareEntityForOutput');
+
+                $ticketService = $this->createMock(RecordService::class);
+                $ticketService->expects($this->once())->method('prepareEntityForOutput');
+
+                $serviceContainer
+                    ->expects($this->exactly(2))
+                    ->method('get')
+                    ->willReturnMap([
+                        ['CustomLog', $logService],
+                        ['CustomTicket', $ticketService],
+                    ]);
+            },
+            entityDefsRawMap: [
+                'CustomLog' => [
+                    'fields' => [
+                        'status' => ['type' => 'enum'],
+                    ],
+                    'attributes' => [
+                        'id' => ['type' => Entity::ID],
+                        'status' => ['type' => Entity::VARCHAR],
+                    ],
+                ],
+                'CustomTicket' => [
+                    'fields' => [
+                        'name' => ['type' => 'varchar'],
+                    ],
+                    'attributes' => [
+                        'id' => ['type' => Entity::ID],
+                        'name' => ['type' => Entity::VARCHAR],
+                    ],
+                ],
+            ],
+            onExecuteUnion: function (mixed $query) use (&$capturedUnionQuery): void {
+                $capturedUnionQuery = $query;
+            },
+        );
+
+        $result = $service->find('test', 0, 10);
+        $items = [...$result->getCollection()];
+
+        $this->assertCount(2, $items);
+        $this->assertSame('log-1', $items[0]->getId());
+        $this->assertSame('tkt-1', $items[1]->getId());
+
+        // Verify UNION subqueries: CustomLog aliases [id, name] and CustomTicket omits invalid nonExistentStatus!
+        $this->assertInstanceOf(\Espo\ORM\Query\Union::class, $capturedUnionQuery);
+        $subQueries = $capturedUnionQuery->getRaw()['queries'] ?? [];
+        $this->assertCount(2, $subQueries);
+        $logRawSelect = $subQueries[0]->getRaw()['select'] ?? [];
+        $ticketRawSelect = $subQueries[1]->getRaw()['select'] ?? [];
+        $this->assertContains(['id', 'name'], $logRawSelect);
+        $this->assertContains(['status', 'status'], $logRawSelect);
+        $this->assertContains('name', $ticketRawSelect);
+        $this->assertNotContains(['nonExistentStatus', 'status'], $ticketRawSelect);
+        $this->assertContains(['VALUE:', 'status'], $ticketRawSelect);
     }
 }

@@ -525,10 +525,15 @@ class Finder
                 return [$attr, strtolower($value)];
             }
 
-            if (
-                ($fieldType === FieldType::PHONE && isset($customWhere['IN'])) ||
-                $this->hasIdenticalIdSubqueryEqualAndIn($customWhere)
-            ) {
+            if ($fieldType === FieldType::PHONE) {
+                if (!isset($customWhere['IN']) || !is_string($value)) {
+                    return null;
+                }
+
+                return [$attr, $value];
+            }
+
+            if ($this->hasIdenticalIdSubqueryEqualAndIn($customWhere)) {
                 return [$attr, $value];
             }
 
@@ -873,7 +878,27 @@ class Finder
             $cleanKey = $isNotValue ? substr($key, 0, -1) : $key;
             [$expr, $opOrm] = $this->splitWhereKey($cleanKey);
 
-            if ($this->expressionRequiresImplicitJoin($expr, $entityDefs, $knownAliases)) {
+            $hasMatchedCustomWhere = false;
+            $matchedWhereDef = null;
+
+            if ($entityDefs !== null && $entityDefs->hasAttribute($expr)) {
+                $attrDefs = $entityDefs->getAttribute($expr);
+                $customWhere = $attrDefs->getParam('where');
+
+                if (is_array($customWhere)) {
+                    $operatorKey = $this->resolveWhereOperatorKey($opOrm, $value, $this->getAttributeType($attrDefs));
+
+                    if (array_key_exists($operatorKey, $customWhere) && $customWhere[$operatorKey] !== null) {
+                        $hasMatchedCustomWhere = true;
+                        $matchedWhereDef = $customWhere[$operatorKey];
+                    }
+                }
+            }
+
+            if (
+                !$hasMatchedCustomWhere &&
+                $this->expressionRequiresImplicitJoin($expr, $entityDefs, $knownAliases)
+            ) {
                 return true;
             }
 
@@ -907,19 +932,11 @@ class Finder
                 return true;
             }
 
-            if ($entityDefs === null || !$entityDefs->hasAttribute($expr)) {
+            if (!$hasMatchedCustomWhere) {
                 continue;
             }
 
-            $attrDefs = $entityDefs->getAttribute($expr);
-            $customWhere = $attrDefs->getParam('where');
-
-            if (!is_array($customWhere)) {
-                continue;
-            }
-
-            $operatorKey = $this->resolveWhereOperatorKey($opOrm, $value, $this->getAttributeType($attrDefs));
-            $whereDef = $customWhere[$operatorKey] ?? null;
+            $whereDef = $matchedWhereDef;
 
             if (is_string($whereDef)) {
                 if ($this->expressionRequiresImplicitJoin($whereDef, $entityDefs, $knownAliases)) {
@@ -1305,25 +1322,112 @@ class Finder
 
     /**
      * @param array<string, true> $knownAliases
+     * @param array<string, true> $visitedAttributes
      */
     private function expressionRequiresImplicitJoin(
         string $expr,
         ?EntityDefs $entityDefs,
-        array $knownAliases
+        array $knownAliases,
+        array $visitedAttributes = []
     ): bool {
-        $trimmed = rtrim($expr, ':');
+        $trimmed = rtrim(trim($expr), ':');
 
         if ($entityDefs !== null && $entityDefs->hasAttribute($trimmed)) {
-            $attrDefs = $entityDefs->getAttribute($trimmed);
+            return $this->attributeRequiresImplicitJoin($trimmed, $entityDefs, $knownAliases, $visitedAttributes);
+        }
 
-            if ($this->getAttributeType($attrDefs) === Entity::FOREIGN) {
-                $relation = $attrDefs->getParam('relation');
-
-                return !is_string($relation) || !isset($knownAliases[$relation]);
+        if ($entityDefs !== null) {
+            foreach ($this->stripSqlStringLiteralsVariants($expr) as $withoutLiterals) {
+                if (
+                    preg_match_all(
+                        '/(?<![a-zA-Z0-9_.:])([a-zA-Z_][a-zA-Z0-9_]*)(?!\s*[:(])/',
+                        $withoutLiterals,
+                        $matches
+                    )
+                ) {
+                    foreach ($matches[1] as $token) {
+                        if (
+                            $entityDefs->hasAttribute($token) &&
+                            $this->attributeRequiresImplicitJoin($token, $entityDefs, $knownAliases, $visitedAttributes)
+                        ) {
+                            return true;
+                        }
+                    }
+                }
             }
         }
 
         return $this->dotExpressionRequiresImplicitJoin($expr, $entityDefs, $knownAliases);
+    }
+
+    /**
+     * @param array<string, true> $knownAliases
+     * @param array<string, true> $visitedAttributes
+     */
+    private function attributeRequiresImplicitJoin(
+        string $attribute,
+        EntityDefs $entityDefs,
+        array $knownAliases,
+        array $visitedAttributes = []
+    ): bool {
+        if (isset($visitedAttributes[$attribute])) {
+            return false;
+        }
+
+        $visitedAttributes[$attribute] = true;
+        $attrDefs = $entityDefs->getAttribute($attribute);
+
+        if ($this->getAttributeType($attrDefs) === Entity::FOREIGN) {
+            $relation = $attrDefs->getParam('relation');
+
+            return !is_string($relation) || !isset($knownAliases[$relation]);
+        }
+
+        $selectParam = $attrDefs->getParam('select');
+
+        if (is_string($selectParam)) {
+            return $this->expressionRequiresImplicitJoin(
+                $selectParam,
+                $entityDefs,
+                $knownAliases,
+                $visitedAttributes
+            );
+        }
+
+        if (is_array($selectParam)) {
+            // In BaseQueryComposer, an attribute's select['joins'] / select['leftJoins'] are ONLY
+            // attached when the attribute is in SELECT (e.g. wildcard SELECT), NOT when SELECT is
+            // narrowed to ['id']. If any declared select join alias is missing from $knownAliases,
+            // narrowing SELECT would drop that join and break SQL compilation.
+            foreach (['joins', 'leftJoins'] as $joinKey) {
+                $joinList = $selectParam[$joinKey] ?? null;
+
+                if (!is_array($joinList) || $joinList === []) {
+                    continue;
+                }
+
+                foreach ($joinList as $joinItem) {
+                    $itemAliases = $this->collectRawJoinAliases([$joinItem], []);
+
+                    if ($itemAliases === [] || array_diff_key($itemAliases, $knownAliases) !== []) {
+                        return true;
+                    }
+                }
+            }
+
+            $selectExpr = $selectParam['select'] ?? null;
+
+            if (is_string($selectExpr)) {
+                return $this->expressionRequiresImplicitJoin(
+                    $selectExpr,
+                    $entityDefs,
+                    $knownAliases,
+                    $visitedAttributes
+                );
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1338,21 +1442,43 @@ class Finder
             return false;
         }
 
-        $withoutLiterals = preg_replace("/'(?:\\\\.|[^'\\\\])*'/", '', $expr) ?? $expr;
+        foreach ($this->stripSqlStringLiteralsVariants($expr) as $withoutLiterals) {
+            if (preg_match_all('/(?:(?<![a-zA-Z0-9_])|[`"])([a-zA-Z_][a-zA-Z0-9_]*)[`"]?\./', $withoutLiterals, $matches)) {
+                foreach ($matches[1] as $prefix) {
+                    if (isset($knownAliases[$prefix])) {
+                        continue;
+                    }
 
-        if (preg_match_all('/(?:(?<![a-zA-Z0-9_])|[`"])([a-zA-Z_][a-zA-Z0-9_]*)[`"]?\./', $withoutLiterals, $matches)) {
-            foreach ($matches[1] as $prefix) {
-                if (isset($knownAliases[$prefix])) {
-                    continue;
-                }
-
-                if ($entityDefs === null || $this->isAutoJoinedRelation($entityDefs, $prefix)) {
-                    return true;
+                    if ($entityDefs === null || $this->isAutoJoinedRelation($entityDefs, $prefix)) {
+                        return true;
+                    }
                 }
             }
         }
 
         return false;
+    }
+
+    /**
+     * Strip single-quoted SQL literals under both SQL-standard/PostgreSQL (''-only) and
+     * MariaDB/MySQL (backslash-escape) quoting rules so neither dialect can hide an identifier.
+     *
+     * @return string[]
+     */
+    private function stripSqlStringLiteralsVariants(string $expr): array
+    {
+        if (!str_contains($expr, "'")) {
+            return [$expr];
+        }
+
+        $standard = preg_replace("/'(?:''|[^'])*'/", '', $expr) ?? $expr;
+        $backslash = preg_replace("/'(?:\\\\.|''|[^'\\\\])*'/", '', $expr) ?? $expr;
+
+        if ($standard === $backslash) {
+            return [$standard];
+        }
+
+        return [$standard, $backslash];
     }
 
     private function toDbTableName(string $entityType): string
