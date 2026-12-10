@@ -1371,6 +1371,86 @@ class SelectBuilderTest extends BaseTestCase
         $this->assertFalse($opportunityDefs->getIndex('name')->isUnique());
     }
 
+    public function testTextFilterPreResolvesEmailAndPhoneSubqueries(): void
+    {
+        $em = $this->getEntityManager();
+        $factory = $this->getInjectableFactory()->create(SelectBuilderFactory::class);
+
+        $cName = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Zircon',
+            'lastName' => 'Alpha',
+            'emailAddress' => 'unrelated1@example.org',
+            'phoneNumber' => '+15550101001',
+        ]);
+
+        $cEmail = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Other',
+            'lastName' => 'Person',
+            'emailAddress' => 'zircon.match@example.org',
+            'phoneNumber' => '+15550101002',
+        ]);
+
+        $cPhone = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Phone',
+            'lastName' => 'Match',
+            'emailAddress' => 'phoneonly@example.org',
+            'phoneNumber' => '+15559876543',
+        ]);
+
+        $cDeleted = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Deleted',
+            'lastName' => 'User',
+            'emailAddress' => 'zircon.deleted@example.org',
+        ]);
+        $em->removeEntity($cDeleted);
+
+        $aName = $em->createEntity(Account::ENTITY_TYPE, [
+            'name' => 'Quartz Corp',
+            'emailAddress' => 'info@unrelated.org',
+        ]);
+
+        // 1) 0 email matches on Account -> outer WHERE omits entity_email_address subquery completely.
+        $accQuery = $factory->create()
+            ->from(Account::ENTITY_TYPE)
+            ->withTextFilter('Quartz')
+            ->build();
+        $accWhereSql = $this->extractWhereSql($em->getQueryComposer()->compose($accQuery));
+
+        $this->assertStringNotContainsString('entity_email_address', $accWhereSql);
+        $this->assertSame(
+            [$aName->getId()],
+            $this->extractEntityIds($em->getRDBRepositoryByClass(Account::class)->clone($accQuery)->find()),
+        );
+
+        // 2) Email + name matches on Contact -> outer WHERE uses scalar id IN (...) without subquery, excludes deleted.
+        $contactEmailQuery = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->withTextFilter('Zircon')
+            ->build();
+        $contactEmailWhereSql = $this->extractWhereSql($em->getQueryComposer()->compose($contactEmailQuery));
+
+        $this->assertStringNotContainsString('entity_email_address', $contactEmailWhereSql);
+        $this->assertStringContainsString($cEmail->getId(), $contactEmailWhereSql);
+        $this->assertEqualsCanonicalizing(
+            [$cName->getId(), $cEmail->getId()],
+            $this->extractEntityIds($em->getRDBRepositoryByClass(Contact::class)->clone($contactEmailQuery)->find()),
+        );
+
+        // 3) Numeric phone prefix match on Contact -> outer WHERE uses scalar id IN (...) without entity_phone_number subquery.
+        $contactPhoneQuery = $factory->create()
+            ->from(Contact::ENTITY_TYPE)
+            ->withTextFilter('15559876')
+            ->build();
+        $contactPhoneWhereSql = $this->extractWhereSql($em->getQueryComposer()->compose($contactPhoneQuery));
+
+        $this->assertStringNotContainsString('entity_phone_number', $contactPhoneWhereSql);
+        $this->assertStringContainsString($cPhone->getId(), $contactPhoneWhereSql);
+        $this->assertSame(
+            [$cPhone->getId()],
+            $this->extractEntityIds($em->getRDBRepositoryByClass(Contact::class)->clone($contactPhoneQuery)->find()),
+        );
+    }
+
     private function extractWhereSql(string $sql): string
     {
         $parts = explode(' WHERE ', $sql, 2);

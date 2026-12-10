@@ -31,13 +31,16 @@ namespace Espo\Core\Select\Text;
 
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Select\Text\Filter\Data;
+use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
 use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Part\Where\OrGroupBuilder;
 use Espo\ORM\Query\Part\Where\Comparison as Cmp;
 use Espo\ORM\Query\Part\Expression as Expr;
 use Espo\ORM\Entity;
+use PDO;
 use RuntimeException;
 
 class DefaultFilter implements Filter
@@ -45,11 +48,13 @@ class DefaultFilter implements Filter
     private const string PERSON_NAME_FORMAT_LAST_FIRST = 'lastFirst';
     private const string PERSON_NAME_FORMAT_LAST_FIRST_MIDDLE = 'lastFirstMiddle';
     private const string PERSON_NAME_FORMAT_FIRST_MIDDLE_LAST = 'firstMiddleLast';
+    private const int PRE_RESOLVE_LIMIT = 1000;
 
     public function __construct(
         private string $entityType,
         private MetadataProvider $metadataProvider,
         private ConfigProvider $config,
+        private ?EntityManager $entityManager = null,
     ) {}
 
     public function apply(SelectBuilder $queryBuilder, Data $data): void
@@ -105,18 +110,19 @@ class DefaultFilter implements Filter
             return;
         }
 
+        $isDirectAttribute = !str_contains($attribute, '.');
+        $fieldType = $isDirectAttribute ?
+            $this->metadataProvider->getFieldType($this->entityType, $attribute) :
+            null;
+
         if (
-            !str_contains($attribute, '.') &&
-            $this->metadataProvider->getFieldType($this->entityType, $attribute) === FieldType::EMAIL &&
+            $fieldType === FieldType::EMAIL &&
             str_contains($filter, ' ')
         ) {
             return;
         }
 
-        if (
-            !str_contains($attribute, '.') &&
-            $this->metadataProvider->getFieldType($this->entityType, $attribute) === FieldType::PHONE
-        ) {
+        if ($fieldType === FieldType::PHONE) {
             if (!preg_match("#[0-9()\-+% ]+$#", $filter)) {
                 return;
             }
@@ -139,19 +145,37 @@ class DefaultFilter implements Filter
                 !$skipWildcards
             ) {
                 $expression = $filter . '%';
-
-                $orGroupBuilder->add(
-                    Cmp::like(Expr::column($attribute), $expression)
-                );
+                $patterns = [$expression];
 
                 if (!$hasPlus) {
                     $preferredCodes = $this->config->getPreferredPhoneNumberCountryCodes();
 
                     foreach ($preferredCodes as $code) {
-                        $orGroupBuilder->add(
-                            Cmp::like(Expr::column($attribute), $code . $expression)
-                        );
+                        $patterns[] = $code . $expression;
                     }
+                }
+
+                if (
+                    $attribute === 'phoneNumberNumeric' &&
+                    $this->canPreResolve($data)
+                ) {
+                    $ids = $this->preResolvePhoneEntityIds($attribute, 'numeric', $patterns);
+
+                    if ($ids !== null) {
+                        if ($ids !== []) {
+                            $orGroupBuilder->add(
+                                Cmp::in(Expr::column(Attribute::ID), $ids)
+                            );
+                        }
+
+                        return;
+                    }
+                }
+
+                foreach ($patterns as $pattern) {
+                    $orGroupBuilder->add(
+                        Cmp::like(Expr::column($attribute), $pattern)
+                    );
                 }
 
                 return;
@@ -172,8 +196,44 @@ class DefaultFilter implements Filter
         $expression = addslashes($expression);
 
         if (
-            !str_contains($attribute, '.') &&
-            $this->metadataProvider->getFieldType($this->entityType, $attribute) === FieldType::PERSON_NAME &&
+            $fieldType === FieldType::EMAIL &&
+            $attribute === 'emailAddress' &&
+            $this->canPreResolve($data)
+        ) {
+            $ids = $this->preResolveEmailEntityIds($expression);
+
+            if ($ids !== null) {
+                if ($ids !== []) {
+                    $orGroupBuilder->add(
+                        Cmp::in(Expr::column(Attribute::ID), $ids)
+                    );
+                }
+
+                return;
+            }
+        }
+
+        if (
+            $fieldType === FieldType::PHONE &&
+            ($attribute === 'phoneNumber' || $attribute === 'phoneNumberNumeric') &&
+            $this->canPreResolve($data)
+        ) {
+            $column = $attribute === 'phoneNumberNumeric' ? 'numeric' : 'name';
+            $ids = $this->preResolvePhoneEntityIds($attribute, $column, [$expression]);
+
+            if ($ids !== null) {
+                if ($ids !== []) {
+                    $orGroupBuilder->add(
+                        Cmp::in(Expr::column(Attribute::ID), $ids)
+                    );
+                }
+
+                return;
+            }
+        }
+
+        if (
+            $fieldType === FieldType::PERSON_NAME &&
             !$skipWildcards &&
             !$useContains &&
             $filter !== '' &&
@@ -287,5 +347,359 @@ class DefaultFilter implements Filter
         }
 
         return false;
+    }
+
+    private function canPreResolve(Data $data): bool
+    {
+        return $this->entityManager !== null &&
+            (
+                count($data->getAttributeList()) > 1 ||
+                $data->getFullTextSearchWhereItem() !== null
+            );
+    }
+
+    private function isPrefixOnlyPattern(string $pattern): bool
+    {
+        return $pattern !== '' &&
+            !str_starts_with($pattern, '%') &&
+            !str_starts_with($pattern, '_');
+    }
+
+    /**
+     * @return ?string[]
+     */
+    private function preResolveEmailEntityIds(string $expression): ?array
+    {
+        if (
+            $this->entityManager === null ||
+            !$this->isPrefixOnlyPattern($expression)
+        ) {
+            return null;
+        }
+
+        $defs = $this->entityManager->getDefs();
+
+        if (
+            !$defs->hasEntity($this->entityType) ||
+            !$defs->hasEntity('EntityEmailAddress') ||
+            !$defs->hasEntity('EmailAddress') ||
+            !$defs->getEntity('EntityEmailAddress')->hasAttribute(Attribute::DELETED)
+        ) {
+            return null;
+        }
+
+        $entityDefs = $defs->getEntity($this->entityType);
+
+        if (
+            !$entityDefs->hasAttribute(Attribute::ID) ||
+            !$entityDefs->hasAttribute('emailAddress') ||
+            !$entityDefs->hasRelation('emailAddresses')
+        ) {
+            return null;
+        }
+
+        $attrDefs = $entityDefs->getAttribute('emailAddress');
+
+        if (
+            !$attrDefs->isNotStorable() ||
+            $attrDefs->getType() === Entity::FOREIGN ||
+            !$this->hasStandardEmailLikeWhere($attrDefs->getParam('where'))
+        ) {
+            return null;
+        }
+
+        $query = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from('EntityEmailAddress', 'eea')
+            ->distinct()
+            ->select(['entityId'])
+            ->join(
+                'EmailAddress',
+                'emailAddress',
+                [
+                    'emailAddress.id:' => 'eea.emailAddressId',
+                    'emailAddress.deleted' => false,
+                ]
+            )
+            ->where([
+                'eea.entityType' => $this->entityType,
+            ])
+            ->where(
+                Cmp::like(
+                    Expr::column('emailAddress.lower'),
+                    Expr::lowerCase(Expr::value($expression))
+                )
+            )
+            ->limit(0, self::PRE_RESOLVE_LIMIT + 1)
+            ->build();
+
+        return $this->executePreResolveQuery($query);
+    }
+
+    /**
+     * @param non-empty-list<string> $patterns
+     * @return ?string[]
+     */
+    private function preResolvePhoneEntityIds(
+        string $attribute,
+        string $column,
+        array $patterns,
+    ): ?array {
+        if ($this->entityManager === null) {
+            return null;
+        }
+
+        foreach ($patterns as $pattern) {
+            if (!$this->isPrefixOnlyPattern($pattern)) {
+                return null;
+            }
+        }
+
+        $defs = $this->entityManager->getDefs();
+
+        if (
+            !$defs->hasEntity($this->entityType) ||
+            !$defs->hasEntity('EntityPhoneNumber') ||
+            !$defs->hasEntity('PhoneNumber') ||
+            !$defs->getEntity('EntityPhoneNumber')->hasAttribute(Attribute::DELETED)
+        ) {
+            return null;
+        }
+
+        $entityDefs = $defs->getEntity($this->entityType);
+
+        if (
+            !$entityDefs->hasAttribute(Attribute::ID) ||
+            !$entityDefs->hasAttribute($attribute) ||
+            !$entityDefs->hasRelation('phoneNumbers')
+        ) {
+            return null;
+        }
+
+        $attrDefs = $entityDefs->getAttribute($attribute);
+
+        if (
+            !$attrDefs->isNotStorable() ||
+            $attrDefs->getType() === Entity::FOREIGN ||
+            !$this->hasStandardPhoneLikeWhere($attrDefs->getParam('where'), $column)
+        ) {
+            return null;
+        }
+
+        $queryBuilder = $this->entityManager
+            ->getQueryBuilder()
+            ->select()
+            ->from('EntityPhoneNumber', 'epn')
+            ->distinct()
+            ->select(['entityId'])
+            ->join(
+                'PhoneNumber',
+                'phoneNumber',
+                [
+                    'phoneNumber.id:' => 'epn.phoneNumberId',
+                    'phoneNumber.deleted' => false,
+                ]
+            )
+            ->where([
+                'epn.entityType' => $this->entityType,
+            ]);
+
+        if (count($patterns) === 1) {
+            $queryBuilder->where(
+                Cmp::like(Expr::column('phoneNumber.' . $column), $patterns[0])
+            );
+        } else {
+            $orItems = [];
+
+            foreach ($patterns as $pattern) {
+                $orItems[] = Cmp::like(Expr::column('phoneNumber.' . $column), $pattern);
+            }
+
+            $queryBuilder->where(OrGroup::create(...$orItems));
+        }
+
+        $query = $queryBuilder
+            ->limit(0, self::PRE_RESOLVE_LIMIT + 1)
+            ->build();
+
+        return $this->executePreResolveQuery($query);
+    }
+
+    /**
+     * @return ?string[]
+     */
+    private function executePreResolveQuery(Select $query): ?array
+    {
+        if ($this->entityManager === null) {
+            return null;
+        }
+
+        $sth = $this->entityManager->getQueryExecutor()->execute($query);
+
+        /** @var array<int|string, string> $idMap */
+        $idMap = [];
+        $rowCount = 0;
+
+        while ($row = $sth->fetch(PDO::FETCH_ASSOC)) {
+            if (!is_array($row)) {
+                continue;
+            }
+
+            $rowCount++;
+
+            if ($rowCount > self::PRE_RESOLVE_LIMIT) {
+                $sth->closeCursor();
+
+                return null;
+            }
+
+            $rawId = $row['entityId'] ?? null;
+
+            if (!is_string($rawId) && !is_int($rawId)) {
+                continue;
+            }
+
+            $idStr = (string) $rawId;
+
+            if ($idStr === '') {
+                continue;
+            }
+
+            $idMap[$idStr] = $idStr;
+        }
+
+        return array_values($idMap);
+    }
+
+    private function hasStandardEmailLikeWhere(mixed $whereParam): bool
+    {
+        return $this->matchesStandardSubqueryLikeWhere(
+            $whereParam,
+            [
+                'id=s' => [
+                    'from' => 'EntityEmailAddress',
+                    'select' => ['entityId'],
+                    'joins' => [
+                        [
+                            'emailAddress',
+                            'emailAddress',
+                            [
+                                'emailAddress.id:' => 'emailAddressId',
+                                'emailAddress.deleted' => false,
+                            ],
+                        ],
+                    ],
+                    'whereClause' => [
+                        Attribute::DELETED => false,
+                        'entityType' => $this->entityType,
+                        'LIKE:(emailAddress.lower, LOWER:({value})):' => null,
+                    ],
+                ],
+            ]
+        );
+    }
+
+    private function hasStandardPhoneLikeWhere(mixed $whereParam, string $column): bool
+    {
+        return $this->matchesStandardSubqueryLikeWhere(
+            $whereParam,
+            [
+                'id=s' => [
+                    'from' => 'EntityPhoneNumber',
+                    'select' => ['entityId'],
+                    'joins' => [
+                        [
+                            'phoneNumber',
+                            'phoneNumber',
+                            [
+                                'phoneNumber.id:' => 'phoneNumberId',
+                                'phoneNumber.deleted' => false,
+                            ],
+                        ],
+                    ],
+                    'whereClause' => [
+                        Attribute::DELETED => false,
+                        'entityType' => $this->entityType,
+                        'phoneNumber.' . $column . '*' => '{value}',
+                    ],
+                ],
+            ]
+        );
+    }
+
+    /**
+     * @param array<int|string, mixed> $expectedWhereClause
+     */
+    private function matchesStandardSubqueryLikeWhere(
+        mixed $whereParam,
+        array $expectedWhereClause,
+    ): bool {
+        if (!is_array($whereParam)) {
+            return false;
+        }
+
+        $likeDefs = $whereParam['LIKE'] ?? null;
+
+        if (!is_array($likeDefs)) {
+            return false;
+        }
+
+        if (
+            !empty($likeDefs['sql']) ||
+            !empty($likeDefs['customJoin']) ||
+            !empty($likeDefs['joins']) ||
+            !empty($likeDefs['leftJoins']) ||
+            !empty($likeDefs['distinct'])
+        ) {
+            return false;
+        }
+
+        $allowedKeys = [
+            'whereClause' => true,
+            'sql' => true,
+            'customJoin' => true,
+            'joins' => true,
+            'leftJoins' => true,
+            'distinct' => true,
+        ];
+
+        if (array_diff_key($likeDefs, $allowedKeys) !== []) {
+            return false;
+        }
+
+        return $this->matchesArrayStrictly($likeDefs['whereClause'] ?? null, $expectedWhereClause);
+    }
+
+    /**
+     * @param array<int|string, mixed> $expected
+     */
+    private function matchesArrayStrictly(mixed $actual, array $expected): bool
+    {
+        if (!is_array($actual) || count($actual) !== count($expected)) {
+            return false;
+        }
+
+        foreach ($expected as $key => $expectedValue) {
+            if (!array_key_exists($key, $actual)) {
+                return false;
+            }
+
+            $actualValue = $actual[$key];
+
+            if (is_array($expectedValue)) {
+                if (!$this->matchesArrayStrictly($actualValue, $expectedValue)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if ($actualValue !== $expectedValue) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }
