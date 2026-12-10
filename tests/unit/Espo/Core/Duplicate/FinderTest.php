@@ -3186,5 +3186,81 @@ class FinderTest extends TestCase
             )
         );
         $this->assertCount(2, $capturedPhoneSubq);
+
+        // 8. Single-arg ORM function syntax (LOWER:accountName, LOWER:accountJoinLabel, trailing ':'),
+        //    PG ::text cast, and non-relation select['leftJoins'] dot-alias (accJoin.name) MUST prevent
+        //    select(['id']) narrowing, while negative controls (VALUE:accountName, LOWER:firstName) keep ['id'].
+        $capturedSyntax = [];
+        $repoSyntax = $this->createCheckRecordingRepository('Contact', $capturedSyntax, [
+            0 => $this->createStubEntity('Contact', 'c-syn-1'),
+            1 => $this->createStubEntity('Contact', 'c-syn-2'),
+            2 => $this->createStubEntity('Contact', 'c-syn-3'),
+            3 => $this->createStubEntity('Contact', 'c-syn-4'),
+            4 => $this->createStubEntity('Contact', 'c-syn-5'),
+            5 => $this->createStubEntity('Contact', 'c-syn-6'),
+            6 => $this->createStubEntity('Contact', 'c-syn-7'),
+        ]);
+        $emSyntax = $this->createMock(EntityManager::class);
+        $emSyntax->method('getDefs')->willReturn($metadataSelectJoin->getDefs());
+        $emSyntax->method('getRDBRepository')->with('Contact')->willReturn($repoSyntax);
+
+        $finderSyntax = new Finder(
+            $emSyntax,
+            $this->createSelectBuilderFactory('Contact', OrmSelectBuilder::create()->from('Contact')),
+            $this->createMock(WhereBuilderFactory::class),
+        );
+
+        $this->assertTrue(
+            $finderSyntax->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['LOWER:accountName=' => 'acme'])
+            )
+        );
+        $this->assertTrue(
+            $finderSyntax->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['LOWER:accountJoinLabel=' => 'acme'])
+            )
+        );
+        $this->assertTrue(
+            $finderSyntax->checkByWhere(
+                $this->createStubEntity('Contact'),
+                Cond::equal(Expression::create('accountName::text'), 'Acme')
+            )
+        );
+        $this->assertTrue(
+            $finderSyntax->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['accJoin.name=' => 'Acme'])
+            )
+        );
+        $this->assertTrue(
+            $finderSyntax->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['LOWER:accountName=:' => 'firstName'])
+            )
+        );
+        // Negative controls: VALUE:accountName literal and LOWER:firstName (storable) MUST still narrow to ['id']!
+        $this->assertTrue(
+            $finderSyntax->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['firstName=' => Expression::create('VALUE:accountName')])
+            )
+        );
+        $this->assertTrue(
+            $finderSyntax->checkByWhere(
+                $this->createStubEntity('Contact'),
+                WhereClause::fromRaw(['LOWER:firstName=' => 'jane'])
+            )
+        );
+
+        $this->assertCount(7, $capturedSyntax);
+        for ($idx = 0; $idx < 5; $idx++) {
+            $this->assertSame([], $capturedSyntax[$idx]->getRaw()['select'] ?? [], "Case #$idx must keep wildcard select");
+        }
+        $this->assertStringContainsString('LEFT JOIN `account` AS `accJoin`', $mysqlSJ->composeSelect($capturedSyntax[3]));
+        $this->assertStringContainsString('LEFT JOIN "account" AS "accJoin"', $pgSJ->composeSelect($capturedSyntax[3]));
+        $this->assertSame([Attribute::ID], $capturedSyntax[5]->getRaw()['select'] ?? [], 'VALUE:accountName must keep select(id)');
+        $this->assertSame([Attribute::ID], $capturedSyntax[6]->getRaw()['select'] ?? [], 'LOWER:firstName must keep select(id)');
     }
 }

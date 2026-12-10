@@ -830,7 +830,22 @@ class SaverTest extends TestCase
             );
 
         $this->queryExecutor->expects($this->never())->method('execute');
-        $this->loader->expects($this->exactly(2))->method('process');
+        $this->loader
+            ->expects($this->exactly(2))
+            ->method('process')
+            ->willReturnCallback(function (Entity $entity): void {
+                if (!$entity->has('emailAddressData')) {
+                    $entity->set('emailAddressData', [
+                        (object) [
+                            'emailAddress' => 'old@test.com',
+                            'lower' => 'old@test.com',
+                            'primary' => true,
+                            'optOut' => false,
+                            'invalid' => false,
+                        ],
+                    ]);
+                }
+            });
 
         $this->saver->process($contact, Params::create());
     }
@@ -1354,5 +1369,71 @@ class SaverTest extends TestCase
         $raw = $executedQueries[0]->getRaw();
         $this->assertSame(['primary' => false], $raw['set']);
         $this->assertSame('ea-2', $raw['whereClause']['emailAddressId!=']);
+    }
+
+    public function testStorePrimaryExistingEntityWithNullPreviousDataAlwaysDemotesEvenWhenOldUnrelated(): void
+    {
+        $contact = $this->createContact('c1', false);
+        $contact->set('emailAddress', 'old@test.com');
+        $contact->setAsFetched();
+        $contact->set('emailAddress', 'new@test.com');
+
+        $oldAddress = $this->createEmailAddressEntity('ea-old', 'old@test.com', false, false);
+        $newAddress = $this->createEmailAddressEntity('ea-new', 'new@test.com', false, false);
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn($newAddress);
+
+        $this->emailAddressRepo->method('where')->with(['lower' => 'new@test.com'])->willReturn($selectBuilder);
+        $this->emailAddressRepo->method('getByAddress')->with('old@test.com')->willReturn($oldAddress);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(EmailAddress::class)
+            ->willReturn($this->emailAddressRepo);
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS)
+            ->willReturnCallback(fn () => $this->createEntityEmailAddressStub());
+
+        $relation = $this->createMock(RDBRelation::class);
+        $relation->expects($this->once())->method('unrelate')->with($oldAddress, [SaveOption::SKIP_HOOKS => true]);
+
+        $contactRepo = $this->createMock(RDBRepository::class);
+        $contactRepo->method('getRelation')->with($contact, 'emailAddresses')->willReturn($relation);
+        $this->entityManager->method('getRDBRepository')->with('Contact')->willReturn($contactRepo);
+
+        // Loader does not populate emailAddressData (stays null -> $previousData === null).
+        $this->loader->expects($this->exactly(2))->method('process');
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+
+        $executedQueries = [];
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $executedQueries[] = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Update::class, $executedQueries[0]);
+    }
+
+    public function testStorePrimaryExistingEntityDoesNotShortCircuitWhenEmailAddressDataIsUnfetchedOrEmptyForNonEmptyAddress(): void
+    {
+        // Pre-initialized empty emailAddressData (not dirty, so enters storePrimaryAndPrepareData) while emailAddress is non-empty -> must NOT short-circuit!
+        $contact = $this->createContact('c1', false);
+        $contact->set('emailAddress', 'a@test.com');
+        $contact->set('emailAddressData', []);
+        $contact->setAsFetched();
+
+        $this->loader->expects($this->exactly(2))->method('process');
+
+        $this->saver->process($contact, Params::create());
     }
 }

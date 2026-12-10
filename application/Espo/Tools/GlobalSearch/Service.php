@@ -294,20 +294,15 @@ class Service
             FullTextSearchDataComposerParams::create()
         );
 
+        // Keep firstName/lastName in UNION branches so SELECT DISTINCT ... ORDER BY first_name, last_name
+        // (emitted for personName entities under ACL/textFilter DISTINCT) stays valid on PostgreSQL 17
+        // and MariaDB ONLY_FULL_GROUP_BY while maintaining equal UNION column counts across entity types.
         if ($this->isPerson($entityType)) {
             $selectList[] = 'firstName';
             $selectList[] = 'lastName';
         } else {
             $selectList[] = ['VALUE:', 'firstName'];
             $selectList[] = ['VALUE:', 'lastName'];
-        }
-
-        $statusField = $this->getStatusField($entityType);
-
-        if ($statusField && $entityDefs->hasAttribute($statusField)) {
-            $selectList[] = [$statusField, 'status'];
-        } else {
-            $selectList[] = ['VALUE:', 'status'];
         }
 
         try {
@@ -343,9 +338,11 @@ class Service
 
     private function isPerson(string $entityType): bool
     {
-        $fieldDefs = $this->entityManager->getDefs()->getEntity($entityType);
+        $entityDefs = $this->entityManager->getDefs()->getEntity($entityType);
 
-        return $fieldDefs->tryGetField(Field::NAME)?->getType() === FieldType::PERSON_NAME;
+        return
+            $entityDefs->tryGetField(Field::NAME)?->getType() === FieldType::PERSON_NAME ||
+            $entityDefs->tryGetAttribute(Field::NAME)?->getParam('fieldType') === FieldType::PERSON_NAME;
     }
 
     private function getStatusField(string $entityType): ?string

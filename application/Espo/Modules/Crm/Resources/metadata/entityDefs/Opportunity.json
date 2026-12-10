@@ -376,7 +376,7 @@
     },
     "indexes": {
         "name": {
-            "columns": ["name", "deleted"]
+            "columns": ["deleted", "name"]
         },
         "stage": {
             "columns": ["stage", "deleted"]

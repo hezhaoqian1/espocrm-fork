@@ -1337,11 +1337,13 @@ class Finder
         }
 
         if ($entityDefs !== null) {
-            foreach ($this->stripSqlStringLiteralsVariants($expr) as $withoutLiterals) {
+            foreach ($this->stripSqlStringLiteralsVariants($trimmed) as $withoutLiterals) {
+                $stripped = preg_replace('/\bVALUE:[a-zA-Z0-9_.]*/', '', $withoutLiterals) ?? $withoutLiterals;
+
                 if (
                     preg_match_all(
-                        '/(?<![a-zA-Z0-9_.:])([a-zA-Z_][a-zA-Z0-9_]*)(?!\s*[:(])/',
-                        $withoutLiterals,
+                        '/(?<![a-zA-Z0-9_.])([a-zA-Z_][a-zA-Z0-9_]*+)(?!(?:\s*\(|:(?!:)))/',
+                        $stripped,
                         $matches
                     )
                 ) {
@@ -1449,7 +1451,11 @@ class Finder
                         continue;
                     }
 
-                    if ($entityDefs === null || $this->isAutoJoinedRelation($entityDefs, $prefix)) {
+                    if (
+                        $entityDefs === null ||
+                        $this->isAutoJoinedRelation($entityDefs, $prefix) ||
+                        $this->isSelectJoinAlias($entityDefs, $prefix)
+                    ) {
                         return true;
                     }
                 }
@@ -1497,6 +1503,33 @@ class Finder
         return $type === Entity::BELONGS_TO || $type === Entity::HAS_ONE;
     }
 
+    private function isSelectJoinAlias(EntityDefs $entityDefs, string $alias): bool
+    {
+        foreach ($entityDefs->getAttributeList() as $attrDefs) {
+            $selectParam = $attrDefs->getParam('select');
+
+            if (!is_array($selectParam)) {
+                continue;
+            }
+
+            foreach (['joins', 'leftJoins'] as $joinKey) {
+                $joinList = $selectParam[$joinKey] ?? null;
+
+                if (!is_array($joinList) || $joinList === []) {
+                    continue;
+                }
+
+                $declaredAliases = $this->collectRawJoinAliases($joinList, []);
+
+                if (isset($declaredAliases[$alias])) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     /**
      * @param array<int|string, mixed> $joins
      * @param array<string, true> $aliases
@@ -1512,10 +1545,13 @@ class Finder
             }
 
             if (is_array($joinItem)) {
-                $alias = $joinItem[1] ?? $joinItem[0] ?? null;
+                $explicitAlias = $joinItem[1] ?? null;
 
-                if (is_string($alias)) {
-                    $aliases[$alias] = true;
+                if (is_string($explicitAlias) && $explicitAlias !== '') {
+                    $aliases[$explicitAlias] = true;
+                } elseif (isset($joinItem[0]) && is_string($joinItem[0]) && $joinItem[0] !== '') {
+                    $aliases[$joinItem[0]] = true;
+                    $aliases[lcfirst($joinItem[0])] = true;
                 }
             }
         }

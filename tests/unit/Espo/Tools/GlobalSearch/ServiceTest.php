@@ -1072,16 +1072,142 @@ class ServiceTest extends TestCase
         $this->assertSame('log-1', $items[0]->getId());
         $this->assertSame('tkt-1', $items[1]->getId());
 
-        // Verify UNION subqueries: CustomLog aliases [id, name] and CustomTicket omits invalid nonExistentStatus!
+        // Verify UNION subqueries: CustomLog aliases [id, name], CustomTicket keeps plain 'name',
+        // dead `status` column is omitted from UNION branches, while firstName/lastName parity is retained
+        // for SELECT DISTINCT ... ORDER BY first_name, last_name compatibility on PG 17 & ONLY_FULL_GROUP_BY MariaDB!
         $this->assertInstanceOf(\Espo\ORM\Query\Union::class, $capturedUnionQuery);
         $subQueries = $capturedUnionQuery->getRaw()['queries'] ?? [];
         $this->assertCount(2, $subQueries);
         $logRawSelect = $subQueries[0]->getRaw()['select'] ?? [];
         $ticketRawSelect = $subQueries[1]->getRaw()['select'] ?? [];
         $this->assertContains(['id', 'name'], $logRawSelect);
-        $this->assertContains(['status', 'status'], $logRawSelect);
         $this->assertContains('name', $ticketRawSelect);
+        $this->assertContains(['VALUE:', 'firstName'], $logRawSelect);
+        $this->assertContains(['VALUE:', 'lastName'], $logRawSelect);
+        $this->assertNotContains(['status', 'status'], $logRawSelect);
         $this->assertNotContains(['nonExistentStatus', 'status'], $ticketRawSelect);
-        $this->assertContains(['VALUE:', 'status'], $ticketRawSelect);
+        $this->assertNotContains(['VALUE:', 'status'], $ticketRawSelect);
+        $this->assertSame(count($logRawSelect), count($ticketRawSelect));
+    }
+
+    public function testDistinctPersonNameUnionRetainsOrderByColumnsForPg17AndOnlyFullGroupBy(): void
+    {
+        $capturedUnionQuery = null;
+
+        $service = $this->createService(
+            entityTypeList: ['Account', 'Contact'],
+            statusFieldMap: ['Account' => null, 'Contact' => null],
+            unionRows: [],
+            configureHydration: static function (): void {},
+            entityDefsRawMap: [
+                'Account' => [
+                    'fields' => [
+                        'name' => ['type' => 'varchar'],
+                    ],
+                    'attributes' => [
+                        'id' => ['type' => Entity::ID],
+                        'name' => ['type' => Entity::VARCHAR],
+                    ],
+                ],
+                'Contact' => [
+                    'attributes' => [
+                        'id' => ['type' => Entity::ID],
+                        'firstName' => ['type' => Entity::VARCHAR],
+                        'lastName' => ['type' => Entity::VARCHAR],
+                        'name' => [
+                            'type' => Entity::VARCHAR,
+                            'fieldType' => 'personName',
+                            'notStorable' => true,
+                        ],
+                    ],
+                ],
+            ],
+            onExecuteUnion: function (mixed $query) use (&$capturedUnionQuery): void {
+                $capturedUnionQuery = $query;
+            },
+        );
+
+        $service->find('john', 0, 10);
+
+        $this->assertInstanceOf(\Espo\ORM\Query\Union::class, $capturedUnionQuery);
+        $subQueries = $capturedUnionQuery->getRaw()['queries'] ?? [];
+        $this->assertCount(2, $subQueries);
+
+        $accountSelect = $subQueries[0]->getRaw()['select'] ?? [];
+        $contactSelect = $subQueries[1]->getRaw()['select'] ?? [];
+
+        // Equal column counts across UNION ALL branches (7 columns each, no dead status column).
+        $this->assertSame(count($accountSelect), count($contactSelect));
+        $this->assertContains(['VALUE:', 'firstName'], $accountSelect);
+        $this->assertContains(['VALUE:', 'lastName'], $accountSelect);
+        $this->assertContains('firstName', $contactSelect);
+        $this->assertContains('lastName', $contactSelect);
+
+        // Compile DISTINCT Contact branch on BOTH MysqlQueryComposer and PostgresqlQueryComposer
+        // verifying ORDER BY columns (first_name, last_name) appear in SELECT DISTINCT!
+        $ormMeta = new \Espo\ORM\Metadata(new class implements \Espo\ORM\MetadataDataProvider {
+            public function get(): array
+            {
+                return [
+                    'Contact' => [
+                        'attributes' => [
+                            'id' => ['type' => Entity::ID],
+                            'deleted' => ['type' => Entity::BOOL],
+                            'firstName' => ['type' => Entity::VARCHAR],
+                            'lastName' => ['type' => Entity::VARCHAR],
+                            'name' => [
+                                'type' => Entity::VARCHAR,
+                                'fieldType' => 'personName',
+                                'notStorable' => true,
+                                'select' => [
+                                    'select' => "TRIM:(CONCAT:(IFNULL:(firstName, ''), ' ', IFNULL:(lastName, '')))",
+                                ],
+                                'order' => [
+                                    'order' => [
+                                        ['firstName', '{direction}'],
+                                        ['lastName', '{direction}'],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ];
+            }
+        });
+
+        $pdo = new class extends \PDO {
+            public function __construct() {}
+            public function quote(string $string, int $type = \PDO::PARAM_STR): string|false
+            {
+                return "'" . str_replace("'", "''", $string) . "'";
+            }
+        };
+        $ef = new class ($ormMeta) implements \Espo\ORM\EntityFactory {
+            public function __construct(private \Espo\ORM\Metadata $m) {}
+            public function create(string $entityType): Entity
+            {
+                return new BaseEntity($entityType, $this->m->get($entityType));
+            }
+            public function setEntityManager(EntityManager $entityManager): void {}
+            public function setValueAccessorFactory(\Espo\ORM\Value\ValueAccessorFactory $valueAccessorFactory): void {}
+        };
+
+        $distinctContact = \Espo\ORM\Query\SelectBuilder::create()
+            ->clone($subQueries[1])
+            ->distinct()
+            ->build();
+
+        $mysqlSql = (new \Espo\ORM\QueryComposer\MysqlQueryComposer($pdo, $ef, $ormMeta))->composeSelect($distinctContact);
+        $pgSql = (new \Espo\ORM\QueryComposer\PostgresqlQueryComposer($pdo, $ef, $ormMeta))->composeSelect($distinctContact);
+
+        $this->assertStringContainsString('SELECT DISTINCT', $mysqlSql);
+        $this->assertStringContainsString('contact.first_name AS `firstName`', $mysqlSql);
+        $this->assertStringContainsString('contact.last_name AS `lastName`', $mysqlSql);
+        $this->assertStringContainsString('ORDER BY contact.first_name ASC, contact.last_name ASC', $mysqlSql);
+
+        $this->assertStringContainsString('SELECT DISTINCT', $pgSql);
+        $this->assertStringContainsString('"contact"."first_name" AS "firstName"', $pgSql);
+        $this->assertStringContainsString('"contact"."last_name" AS "lastName"', $pgSql);
+        $this->assertStringContainsString('ORDER BY "contact"."first_name" ASC, "contact"."last_name" ASC', $pgSql);
     }
 }

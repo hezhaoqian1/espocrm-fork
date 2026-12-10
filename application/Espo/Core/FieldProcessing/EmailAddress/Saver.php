@@ -549,7 +549,7 @@ class Saver implements SaverInterface
 
         if (!$needsDemote && !$entity->isNew()) {
             if ($previousData === null) {
-                $needsDemote = $unrelatedOldLower === null;
+                $needsDemote = true;
             } else {
                 $newLower = strtolower((string) ($emailAddressNew->get('lower') ?? $emailAddressValue));
 
@@ -730,13 +730,17 @@ class Saver implements SaverInterface
             $entity->hasFetched(self::ATTR_EMAIL_ADDRESS_IS_INVALID) &&
             $entity->isAttributeChanged(self::ATTR_EMAIL_ADDRESS_IS_INVALID);
 
+        $currentData = $entity->get(self::ATTR_EMAIL_ADDRESS_DATA);
+
         if (
             $entity->hasFetched(self::ATTR_EMAIL_ADDRESS) &&
             ($trimmedAddress ?? '') === ($fetchedAddress ?? '') &&
             !$isOptedOutChanged &&
             !$isInvalidChanged &&
             $entity->has(self::ATTR_EMAIL_ADDRESS_DATA) &&
-            $entity->get(self::ATTR_EMAIL_ADDRESS_DATA) !== null
+            $entity->hasFetched(self::ATTR_EMAIL_ADDRESS_DATA) &&
+            is_array($currentData) &&
+            (!$trimmedAddress || $currentData !== [])
         ) {
             return;
         }

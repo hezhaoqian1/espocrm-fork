@@ -575,7 +575,7 @@ class Saver implements SaverInterface
 
         if (!$needsDemote && !$entity->isNew()) {
             if ($previousData === null) {
-                $needsDemote = $unrelatedOldNumber === null;
+                $needsDemote = true;
             } else {
                 $newNumber = (string) ($phoneNumberNew->get(Field::NAME) ?? $phoneNumberValue);
 
@@ -730,13 +730,17 @@ class Saver implements SaverInterface
             $entity->hasFetched(self::ATTR_PHONE_NUMBER_IS_INVALID) &&
             $entity->isAttributeChanged(self::ATTR_PHONE_NUMBER_IS_INVALID);
 
+        $currentData = $entity->get(self::ATTR_PHONE_NUMBER_DATA);
+
         if (
             $entity->hasFetched(self::ATTR_PHONE_NUMBER) &&
             ($trimmedNumber ?? '') === ($fetchedNumber ?? '') &&
             !$isOptedOutChanged &&
             !$isInvalidChanged &&
             $entity->has(self::ATTR_PHONE_NUMBER_DATA) &&
-            $entity->get(self::ATTR_PHONE_NUMBER_DATA) !== null
+            $entity->hasFetched(self::ATTR_PHONE_NUMBER_DATA) &&
+            is_array($currentData) &&
+            (!$trimmedNumber || $currentData !== [])
         ) {
             return;
         }

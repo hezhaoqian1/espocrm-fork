@@ -842,7 +842,22 @@ class SaverTest extends TestCase
             );
 
         $this->queryExecutor->expects($this->never())->method('execute');
-        $this->loader->expects($this->exactly(2))->method('process');
+        $this->loader
+            ->expects($this->exactly(2))
+            ->method('process')
+            ->willReturnCallback(function (Entity $entity): void {
+                if (!$entity->has('phoneNumberData')) {
+                    $entity->set('phoneNumberData', [
+                        (object) [
+                            'phoneNumber' => '+111',
+                            'type' => 'Mobile',
+                            'primary' => true,
+                            'optOut' => false,
+                            'invalid' => false,
+                        ],
+                    ]);
+                }
+            });
 
         $this->saver->process($contact, Params::create());
     }
@@ -1365,5 +1380,69 @@ class SaverTest extends TestCase
         $raw = $executedQueries[0]->getRaw();
         $this->assertSame(['primary' => false], $raw['set']);
         $this->assertSame('pn-2', $raw['whereClause']['phoneNumberId!=']);
+    }
+
+    public function testStorePrimaryExistingEntityWithNullPreviousDataAlwaysDemotesEvenWhenOldUnrelated(): void
+    {
+        $contact = $this->createContact('c1', false);
+        $contact->set('phoneNumber', '+1111111111');
+        $contact->setAsFetched();
+        $contact->set('phoneNumber', '+2222222222');
+
+        $oldNumber = $this->createPhoneNumberEntity('pn-old', '+1111111111', 'Mobile', false, false);
+        $newNumber = $this->createPhoneNumberEntity('pn-new', '+2222222222', 'Mobile', false, false);
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn($newNumber);
+
+        $this->phoneNumberRepo->method('where')->with(['name' => '+2222222222'])->willReturn($selectBuilder);
+        $this->phoneNumberRepo->method('getByNumber')->with('+1111111111')->willReturn($oldNumber);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(PhoneNumber::class)
+            ->willReturn($this->phoneNumberRepo);
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(PhoneNumber::RELATION_ENTITY_PHONE_NUMBER)
+            ->willReturnCallback(fn () => $this->createEntityPhoneNumberStub());
+
+        $relation = $this->createMock(RDBRelation::class);
+        $relation->expects($this->once())->method('unrelate')->with($oldNumber, [SaveOption::SKIP_HOOKS => true]);
+
+        $contactRepo = $this->createMock(RDBRepository::class);
+        $contactRepo->method('getRelation')->with($contact, 'phoneNumbers')->willReturn($relation);
+        $this->entityManager->method('getRDBRepository')->with('Contact')->willReturn($contactRepo);
+
+        $this->loader->expects($this->exactly(2))->method('process');
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+
+        $executedQueries = [];
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $executedQueries[] = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Update::class, $executedQueries[0]);
+    }
+
+    public function testStorePrimaryExistingEntityDoesNotShortCircuitWhenPhoneNumberDataIsUnfetchedOrEmptyForNonEmptyNumber(): void
+    {
+        $contact = $this->createContact('c1', false);
+        $contact->set('phoneNumber', '+1234');
+        $contact->set('phoneNumberData', []);
+        $contact->setAsFetched();
+
+        $this->loader->expects($this->exactly(2))->method('process');
+
+        $this->saver->process($contact, Params::create());
     }
 }
