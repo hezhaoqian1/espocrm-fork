@@ -47,6 +47,8 @@ use Espo\Core\Record\Collection as RecordCollection;
 use Espo\Core\Utils\Acl\UserAclManagerProvider;
 use Espo\Core\Utils\Metadata;
 use Espo\ORM\Collection;
+use Espo\ORM\Entity;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Condition as Cond;
 use Espo\ORM\Query\Part\Expression as Expr;
 use Espo\ORM\Query\Part\Order;
@@ -54,6 +56,7 @@ use Espo\ORM\Query\Part\Where\AndGroup;
 use Espo\ORM\Query\Part\Where\OrGroup;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
+use Espo\ORM\Repository\RDBRepository;
 use Espo\Tools\Stream\RecordService\Helper;
 use Espo\Tools\Stream\RecordService\QueryHelper;
 
@@ -64,6 +67,7 @@ class UserRecordService
     private const int FILTER_BATCH_MIN_SIZE = 20;
     private const int FILTER_BATCH_MAX_SIZE = 200;
     private const int FILTER_UNBOUNDED_BATCH_SIZE = 100;
+    private const int MAX_DENIED_ENTITY_EXCLUSIONS = 200;
 
     /** @var array<string, array<string|int, mixed>> */
     private array $ignoreWhereClauseCache = [];
@@ -116,6 +120,7 @@ class UserRecordService
         }
 
         $baseBuilder->where($this->getSubscriptionIgnoreWhereClause($this->user));
+        $this->applyAllowedStreamParentTypePushdown($baseBuilder);
 
         return $this->processFilteredQueryList(
             $baseBuilder,
@@ -172,15 +177,29 @@ class UserRecordService
         }
 
         if ($user->getId() !== $this->user->getId()) {
-            $baseBuilder->where(
-                OrGroup::create(
-                    Cond::notEqual(Expr::column('parentId'), null),
-                    AndGroup::create(
-                        Cond::equal(Expr::column('type'), Note::TYPE_POST),
-                        $this->buildRequesterStandaloneCondition(),
-                    ),
-                )
+            $allowedStreamParentTypes = $this->getAllowedStreamParentTypeList();
+
+            $standaloneCondition = AndGroup::create(
+                Cond::equal(Expr::column('parentId'), null),
+                Cond::equal(Expr::column('type'), Note::TYPE_POST),
+                $this->buildRequesterStandaloneCondition(),
             );
+
+            if ($allowedStreamParentTypes !== []) {
+                $baseBuilder->where(
+                    OrGroup::create(
+                        AndGroup::create(
+                            Cond::notEqual(Expr::column('parentId'), null),
+                            Cond::in(Expr::column('parentType'), $allowedStreamParentTypes),
+                        ),
+                        $standaloneCondition,
+                    )
+                );
+            } else {
+                $baseBuilder->where($standaloneCondition);
+            }
+        } else {
+            $this->applyAllowedStreamParentTypePushdown($baseBuilder);
         }
 
         return $this->processFilteredQueryList(
@@ -784,6 +803,15 @@ class UserRecordService
         $relatedAccessCache = [];
         /** @var array<string, ?string> $relatedNameCache */
         $relatedNameCache = [];
+        /** @var array<string, array<string, true>> $deniedParentsByType */
+        $deniedParentsByType = [];
+        /** @var array<string, array<string, true>> $deniedRelatedByType */
+        $deniedRelatedByType = [];
+        $deniedParentCount = 0;
+        $deniedRelatedCount = 0;
+
+        $exhausted = false;
+        $filledPage = false;
 
         $iterationBuilder = (clone $baseBuilder)->limit(0, $batchSize);
 
@@ -813,11 +841,19 @@ class UserRecordService
             $subList = iterator_to_array($sthCollection);
 
             if ($subList === []) {
+                $exhausted = true;
+
                 break;
             }
 
             // Capture cursor before filtering.
             $lastNumber = end($subList)->getNumber();
+
+            $prefetchedEntities = $this->prefetchEntitiesForBatch(
+                $subList,
+                $parentAccessCache,
+                $relatedAccessCache,
+            );
 
             foreach ($subList as $note) {
                 $noteId = $note->getId();
@@ -834,6 +870,11 @@ class UserRecordService
                     $relatedAccessCache,
                     $parentNameCache,
                     $relatedNameCache,
+                    $prefetchedEntities,
+                    $deniedParentsByType,
+                    $deniedRelatedByType,
+                    $deniedParentCount,
+                    $deniedRelatedCount,
                 )) {
                     $matchedCount++;
 
@@ -841,6 +882,8 @@ class UserRecordService
                         $list[] = $note;
 
                         if ($pageLimit !== null && count($list) >= $pageLimit) {
+                            $filledPage = true;
+
                             break 2;
                         }
                     }
@@ -848,12 +891,20 @@ class UserRecordService
             }
 
             if (count($subList) < $batchSize) {
+                $exhausted = true;
+
                 break;
             }
 
             $iterationBuilder = (clone $baseBuilder)
                 ->where(['number<' => $lastNumber])
                 ->limit(0, $batchSize);
+
+            $this->applyDeniedEntityExclusions(
+                $iterationBuilder,
+                $deniedParentsByType,
+                $deniedRelatedByType,
+            );
         }
 
         /** @var Collection<Note> $collection */
@@ -861,23 +912,201 @@ class UserRecordService
             ->getCollectionFactory()
             ->create(Note::ENTITY_TYPE, $list);
 
-        return $this->finalizeCollection($collection, $maxSize);
+        $hitIterationLimit = !$exhausted && !$filledPage;
+        $forceHasMore = $hitIterationLimit && $maxSize !== null && count($list) > 0 && count($list) <= $maxSize;
+
+        return $this->finalizeCollection($collection, $maxSize, $forceHasMore);
     }
 
     /**
      * @param Collection<Note> $collection
      * @return RecordCollection<Note>
      */
-    private function finalizeCollection(Collection $collection, ?int $maxSize): RecordCollection
-    {
+    private function finalizeCollection(
+        Collection $collection,
+        ?int $maxSize,
+        bool $forceHasMore = false,
+    ): RecordCollection {
         foreach ($collection as $e) {
             $this->loadNoteAdditionalFields($e);
-            $this->noteAccessControl->apply($e, $this->user);
         }
+
+        $this->noteAccessControl->applyCollection($collection, $this->user);
 
         $this->massNotePreparator->prepare($collection);
 
+        if ($forceHasMore) {
+            return RecordCollection::create($collection, RecordCollection::TOTAL_HAS_MORE);
+        }
+
         return RecordCollection::createNoCount($collection, $maxSize);
+    }
+
+    private function applyAllowedStreamParentTypePushdown(SelectBuilder $builder): void
+    {
+        $allowedStreamParentTypes = $this->getAllowedStreamParentTypeList();
+
+        if ($allowedStreamParentTypes !== []) {
+            $builder->where(
+                OrGroup::create(
+                    Cond::equal(Expr::column('parentId'), null),
+                    Cond::in(Expr::column('parentType'), $allowedStreamParentTypes),
+                )
+            );
+
+            return;
+        }
+
+        $builder->where(Cond::equal(Expr::column('parentId'), null));
+    }
+
+    /**
+     * @return string[]
+     */
+    private function getAllowedStreamParentTypeList(): array
+    {
+        $list = [];
+
+        /** @var array<string, array<string, mixed>> $scopes */
+        $scopes = $this->metadata->get('scopes') ?? [];
+
+        foreach ($scopes as $scope => $item) {
+            if (
+                !($item['entity'] ?? false) ||
+                !($item['stream'] ?? false) ||
+                !$this->entityManager->hasRepository($scope)
+            ) {
+                continue;
+            }
+
+            if (
+                !$this->acl->tryCheck($scope, Table::ACTION_READ) ||
+                !$this->acl->tryCheck($scope, Table::ACTION_STREAM)
+            ) {
+                continue;
+            }
+
+            $list[] = $scope;
+        }
+
+        return $list;
+    }
+
+    /**
+     * @param Note[] $subList
+     * @param array<string, bool> $parentAccessCache
+     * @param array<string, bool> $relatedAccessCache
+     * @return array<string, array<string, Entity>>
+     */
+    private function prefetchEntitiesForBatch(
+        array $subList,
+        array $parentAccessCache,
+        array $relatedAccessCache,
+    ): array {
+        /** @var array<string, array<string, true>> $idsByType */
+        $idsByType = [];
+
+        foreach ($subList as $note) {
+            if ($this->user->isPortal() && $note->isInternal()) {
+                continue;
+            }
+
+            $relatedType = $note->getRelatedType();
+            $relatedId = $note->getRelatedId();
+
+            if (
+                $relatedType !== null &&
+                $relatedId !== null &&
+                !array_key_exists($relatedType . ':' . $relatedId, $relatedAccessCache) &&
+                $this->entityManager->hasRepository($relatedType)
+            ) {
+                $idsByType[$relatedType][$relatedId] = true;
+            }
+
+            $parentType = $note->getParentType();
+            $parentId = $note->getParentId();
+
+            if (
+                $parentType !== null &&
+                $parentId !== null &&
+                !array_key_exists($parentType . ':' . $parentId, $parentAccessCache) &&
+                $this->metadata->get(['scopes', $parentType, 'stream']) &&
+                $this->entityManager->hasRepository($parentType)
+            ) {
+                $idsByType[$parentType][$parentId] = true;
+            }
+        }
+
+        /** @var array<string, array<string, Entity>> $prefetched */
+        $prefetched = [];
+
+        foreach ($idsByType as $entityType => $idMap) {
+            /** @var string[] $ids */
+            $ids = array_map(strval(...), array_keys($idMap));
+            $repository = $this->entityManager->getRepository($entityType);
+
+            if ($repository instanceof RDBRepository) {
+                $collection = $repository
+                    ->where([Attribute::ID => $ids])
+                    ->find();
+
+                foreach ($collection as $entity) {
+                    $prefetched[$entityType][$entity->getId()] = $entity;
+                }
+
+                continue;
+            }
+
+            foreach ($ids as $id) {
+                $entity = $this->entityManager->getEntityById($entityType, $id);
+
+                if ($entity !== null) {
+                    $prefetched[$entityType][$id] = $entity;
+                }
+            }
+        }
+
+        return $prefetched;
+    }
+
+    /**
+     * @param array<string, array<string, true>> $deniedParentsByType
+     * @param array<string, array<string, true>> $deniedRelatedByType
+     */
+    private function applyDeniedEntityExclusions(
+        SelectBuilder $builder,
+        array $deniedParentsByType,
+        array $deniedRelatedByType,
+    ): void {
+        foreach ($deniedParentsByType as $deniedType => $deniedIdMap) {
+            if ($deniedIdMap === []) {
+                continue;
+            }
+
+            $builder->where(
+                OrGroup::create(
+                    Cond::equal(Expr::column('parentType'), null),
+                    Cond::equal(Expr::column('parentId'), null),
+                    Cond::notEqual(Expr::column('parentType'), $deniedType),
+                    Cond::notIn(Expr::column('parentId'), array_map(strval(...), array_keys($deniedIdMap))),
+                )
+            );
+        }
+
+        foreach ($deniedRelatedByType as $deniedType => $deniedIdMap) {
+            if ($deniedIdMap === []) {
+                continue;
+            }
+
+            $builder->where(
+                OrGroup::create(
+                    Cond::equal(Expr::column('relatedType'), null),
+                    Cond::equal(Expr::column('relatedId'), null),
+                    Cond::notEqual(Expr::column('relatedType'), $deniedType),
+                    Cond::notIn(Expr::column('relatedId'), array_map(strval(...), array_keys($deniedIdMap))),
+                )
+            );
+        }
     }
 
     /**
@@ -885,6 +1114,9 @@ class UserRecordService
      * @param array<string, bool> $relatedAccessCache
      * @param array<string, ?string> $parentNameCache
      * @param array<string, ?string> $relatedNameCache
+     * @param array<string, array<string, Entity>> $prefetchedEntities
+     * @param array<string, array<string, true>> $deniedParentsByType
+     * @param array<string, array<string, true>> $deniedRelatedByType
      */
     private function checkNoteAccess(
         Note $note,
@@ -892,6 +1124,11 @@ class UserRecordService
         array &$relatedAccessCache,
         array &$parentNameCache,
         array &$relatedNameCache,
+        array $prefetchedEntities,
+        array &$deniedParentsByType,
+        array &$deniedRelatedByType,
+        int &$deniedParentCount,
+        int &$deniedRelatedCount,
     ): bool {
         if ($this->user->isPortal() && $note->isInternal()) {
             return false;
@@ -906,9 +1143,7 @@ class UserRecordService
             $relatedKey = $relatedType . ':' . $relatedId;
 
             if (!array_key_exists($relatedKey, $relatedAccessCache)) {
-                $related = $this->entityManager->hasRepository($relatedType) ?
-                    $note->getRelated() :
-                    null;
+                $related = $prefetchedEntities[$relatedType][$relatedId] ?? null;
 
                 $relatedAccessCache[$relatedKey] =
                     $related !== null &&
@@ -921,6 +1156,14 @@ class UserRecordService
             }
 
             if (!$relatedAccessCache[$relatedKey]) {
+                if (
+                    $deniedRelatedCount < self::MAX_DENIED_ENTITY_EXCLUSIONS &&
+                    !isset($deniedRelatedByType[$relatedType][$relatedId])
+                ) {
+                    $deniedRelatedByType[$relatedType][$relatedId] = true;
+                    $deniedRelatedCount++;
+                }
+
                 return false;
             }
 
@@ -940,7 +1183,7 @@ class UserRecordService
             $key = $parentType . ':' . $parentId;
 
             if (!array_key_exists($key, $parentAccessCache)) {
-                $parent = $note->getParent();
+                $parent = $prefetchedEntities[$parentType][$parentId] ?? null;
 
                 $parentAccessCache[$key] =
                     $parent !== null &&
@@ -954,6 +1197,14 @@ class UserRecordService
             }
 
             if (!$parentAccessCache[$key]) {
+                if (
+                    $deniedParentCount < self::MAX_DENIED_ENTITY_EXCLUSIONS &&
+                    !isset($deniedParentsByType[$parentType][$parentId])
+                ) {
+                    $deniedParentsByType[$parentType][$parentId] = true;
+                    $deniedParentCount++;
+                }
+
                 return false;
             }
 

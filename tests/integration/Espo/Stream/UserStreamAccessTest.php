@@ -1138,8 +1138,9 @@ class UserStreamAccessTest extends BaseTestCase
 
         // Mass-insert 1,050 newer TARGET_USERS notes with soft-deleted NoteUser rows pointing to $viewer,
         // and 1,050 newer TARGET_TEAMS notes with soft-deleted NoteTeam rows pointing to $viewerTeam.
-        // Without `'deleted' => false` on NoteUser/NoteTeam pushdown subqueries, both find() and findOwn()
-        // pull 1,050 inaccessible rows, exhaust ITERATION_LIMIT, and falsely truncate $sharedNote.
+        // Because BaseQueryComposer auto-injects `deleted = 0` on NoteUser/NoteTeam pushdown subqueries
+        // (unless withDeleted() is used), both find() and findOwn() must exclude these rows in SQL
+        // instead of pulling 1,050 inaccessible rows, exhausting ITERATION_LIMIT, and falsely truncating $sharedNote.
         $pdo = $em->getPDO();
         $noteCollection = new EntityCollection();
         for ($i = 0; $i < 1050; $i++) {
@@ -1465,6 +1466,113 @@ class UserStreamAccessTest extends BaseTestCase
             $teamNote->getId(),
             $this->extractIds($selfService->find($noUserRead->getId(), SearchParams::create()->withMaxSize(20)))
         );
+    }
+
+    /**
+     * @noinspection PhpUnhandledExceptionInspection
+     */
+    public function testFindOwnPaginationAndPushdownUnderNonStreamAndRevokedParentNoise(): void
+    {
+        $em = $this->getEntityManager();
+
+        $admin = $this->createUser([
+            'userName' => 'findown-noise-admin',
+            'type' => User::TYPE_ADMIN,
+        ]);
+
+        $viewer = $this->createUser([
+            'userName' => 'findown-noise-viewer',
+        ], [
+            Role::FIELD_DATA => [
+                User::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+                Account::ENTITY_TYPE => [
+                    Table::ACTION_READ => Table::LEVEL_OWN,
+                    Table::ACTION_STREAM => Table::LEVEL_OWN,
+                ],
+                'Call' => [
+                    Table::ACTION_READ => Table::LEVEL_ALL,
+                ],
+            ],
+            'userPermission' => Table::LEVEL_ALL,
+        ]);
+
+        $ownAccount = $this->createRecordSilently(Account::ENTITY_TYPE, [
+            'name' => 'FindOwn Accessible Account',
+            'assignedUserId' => $viewer->getId(),
+        ]);
+
+        $revokedAccount = $this->createRecordSilently(Account::ENTITY_TYPE, [
+            'name' => 'FindOwn Revoked Account',
+            'assignedUserId' => $admin->getId(),
+        ]);
+
+        // Create 3 older accessible posts authored by $viewer.
+        $ownNotes = [];
+        for ($i = 0; $i < 3; $i++) {
+            $ownNotes[] = $this->createPost($ownAccount, "Own Post #{$i}", $viewer->getId());
+        }
+
+        // Mass-insert 1,050 newer non-stream (parentType = 'Call', scopes.Call.stream is falsy) audit notes
+        // PLUS 1,050 newer notes on a single revoked Account, all created by $viewer.
+        // Without SQL stream-parentType pushdown and denied-parent exclusion across iterations,
+        // findOwn() scans 50*20 = 1,000 ineligible rows, hits ITERATION_LIMIT, and falsely returns [] / TOTAL_HAS_NO_MORE.
+        $noteCollection = new EntityCollection();
+        for ($i = 0; $i < 1050; $i++) {
+            $callNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+            $callNote->set([
+                'id' => sprintf('nscall%05d', $i),
+                'type' => Note::TYPE_UPDATE,
+                'parentType' => 'Call',
+                'parentId' => 'callid00000000001',
+                'createdById' => $viewer->getId(),
+                'isGlobal' => false,
+                'isInternal' => false,
+            ]);
+            $noteCollection[] = $callNote;
+
+            $revokedNote = $em->getRDBRepositoryByClass(Note::class)->getNew();
+            $revokedNote->set([
+                'id' => sprintf('revacc%05d', $i),
+                'type' => Note::TYPE_POST,
+                'parentType' => Account::ENTITY_TYPE,
+                'parentId' => $revokedAccount->getId(),
+                'post' => "Revoked Post #{$i}",
+                'createdById' => $viewer->getId(),
+                'isGlobal' => false,
+                'isInternal' => false,
+            ]);
+            $noteCollection[] = $revokedNote;
+        }
+        $em->getMapper()->massInsert($noteCollection);
+
+        $this->authenticate('findown-noise-viewer');
+        $service = $this->getInjectableFactory()->create(UserRecordService::class);
+
+        $page1 = $service->findOwn($viewer->getId(), SearchParams::create()->withOffset(0)->withMaxSize(2));
+        $page1Ids = $this->extractIds($page1);
+        $this->assertSame([$ownNotes[2]->getId(), $ownNotes[1]->getId()], $page1Ids);
+        $this->assertSame(RecordCollection::TOTAL_HAS_MORE, $page1->getTotal());
+
+        $page2 = $service->findOwn($viewer->getId(), SearchParams::create()->withOffset(2)->withMaxSize(2));
+        $page2Ids = $this->extractIds($page2);
+        $this->assertSame([$ownNotes[0]->getId()], $page2Ids);
+        $this->assertSame(RecordCollection::TOTAL_HAS_NO_MORE, $page2->getTotal());
+
+        // Negative offset clamps to 0.
+        $negOffset = $service->findOwn($viewer->getId(), SearchParams::create()->withOffset(-5)->withMaxSize(2));
+        $this->assertSame([$ownNotes[2]->getId(), $ownNotes[1]->getId()], $this->extractIds($negOffset));
+
+        // Negative maxSize clamps to 0 cleanly.
+        $negMax = $service->findOwn($viewer->getId(), SearchParams::create()->withOffset(0)->withMaxSize(-5));
+        $this->assertCount(0, $this->extractIds($negMax));
+
+        // Unbounded maxSize === null with offset > 0 slices cleanly.
+        $allIds = $this->extractIds($service->findOwn($viewer->getId(), SearchParams::create()->withOffset(0)->withMaxSize(null)));
+        $offsetIds = $this->extractIds($service->findOwn($viewer->getId(), SearchParams::create()->withOffset(1)->withMaxSize(null)));
+        $this->assertSame([$ownNotes[2]->getId(), $ownNotes[1]->getId(), $ownNotes[0]->getId()], $allIds);
+        $this->assertSame(array_slice($allIds, 1), $offsetIds);
     }
 
     /**
