@@ -40,6 +40,7 @@ use Espo\Tools\OAuth\Exceptions\AccountNotFound;
 use Espo\Tools\OAuth\Exceptions\TokenObtainingFailure;
 use GuzzleHttp\Exception\GuzzleException;
 use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
+use League\OAuth2\Client\Token\AccessTokenInterface;
 use LogicException;
 
 class TokensProvider
@@ -120,23 +121,36 @@ class TokensProvider
 
     /**
      * @throws AccountNotFound
+     * @throws ProviderNotAvailable
      * @throws TokenObtainingFailure
      */
     private function refresh(OAuthAccount $account): void
     {
-        $this->entityManager
+        /** @var ?AccessTokenInterface $obtainedTokens */
+        $obtainedTokens = null;
+        /** @var ?string $obtainedForRefreshToken */
+        $obtainedForRefreshToken = null;
+
+        /** @var OAuthAccount $freshAccount */
+        $freshAccount = $this->entityManager
             ->getTransactionManager()
-            ->run(function () use ($account) {
-                $this->refreshInTransaction($account);
+            ->run(function () use ($account, &$obtainedTokens, &$obtainedForRefreshToken): OAuthAccount {
+                return $this->refreshInTransaction($account, $obtainedTokens, $obtainedForRefreshToken);
             });
+
+        $this->syncTokens($account, $freshAccount);
     }
 
     /**
      * @throws AccountNotFound
+     * @throws ProviderNotAvailable
      * @throws TokenObtainingFailure
      */
-    private function refreshInTransaction(OAuthAccount $account): void
-    {
+    private function refreshInTransaction(
+        OAuthAccount $account,
+        ?AccessTokenInterface &$obtainedTokens,
+        ?string &$obtainedForRefreshToken,
+    ): OAuthAccount {
         $freshAccount = $this->entityManager
             ->getRDBRepositoryByClass(OAuthAccount::class)
             ->forUpdate()
@@ -147,33 +161,42 @@ class TokensProvider
             throw new AccountNotFound();
         }
 
-        if (!$this->isRefreshNeeded($freshAccount)) {
-            $this->syncTokens($account, $freshAccount);
-
-            return;
+        if (!$freshAccount->getProvider()->isActive()) {
+            throw new ProviderNotAvailable();
         }
 
-        $refreshToken = $freshAccount->getRefreshToken();
+        if (!$this->isRefreshNeeded($freshAccount)) {
+            return $freshAccount;
+        }
 
-        if (!$refreshToken) {
+        $encryptedRefreshToken = $freshAccount->getRefreshToken();
+
+        if (!$encryptedRefreshToken) {
             throw new LogicException();
         }
 
-        $refreshToken = $this->crypt->decrypt($refreshToken);
+        if ($obtainedTokens !== null && $obtainedForRefreshToken === $encryptedRefreshToken) {
+            $tokens = $obtainedTokens;
+        } else {
+            $refreshToken = $this->crypt->decrypt($encryptedRefreshToken);
 
-        $genericProvider = $this->genericProviderFactory->create($freshAccount->getProvider());
+            $genericProvider = $this->genericProviderFactory->create($freshAccount->getProvider());
 
-        try {
-            $tokens = $genericProvider->getAccessToken('refresh_token', ['refresh_token' => $refreshToken]);
-        } catch (GuzzleException|IdentityProviderException $e) {
-            throw new TokenObtainingFailure($e->getMessage(), $e->getCode(), $e);
+            try {
+                $tokens = $genericProvider->getAccessToken('refresh_token', ['refresh_token' => $refreshToken]);
+            } catch (GuzzleException|IdentityProviderException $e) {
+                throw new TokenObtainingFailure($e->getMessage(), $e->getCode(), $e);
+            }
+
+            $obtainedTokens = $tokens;
+            $obtainedForRefreshToken = $encryptedRefreshToken;
         }
 
-        $this->tokenSetter->set($freshAccount, $tokens);
+        $this->tokenSetter->set($freshAccount, $tokens, keepExistingRefreshToken: true);
 
         $this->entityManager->saveEntity($freshAccount);
 
-        $this->syncTokens($account, $freshAccount);
+        return $freshAccount;
     }
 
     private function isRefreshNeeded(OAuthAccount $account): bool

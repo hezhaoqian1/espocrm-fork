@@ -43,13 +43,18 @@ class TokenSetter
         private Crypt $crypt,
     ) {}
 
-    public function set(OAuthAccount $account, AccessTokenInterface $tokens): void
-    {
+    public function set(
+        OAuthAccount $account,
+        AccessTokenInterface $tokens,
+        bool $keepExistingRefreshToken = false,
+    ): void {
         $accessToken = $this->crypt->encrypt($tokens->getToken());
 
-        $refreshToken = $tokens->getRefreshToken() ?
-            $this->crypt->encrypt($tokens->getRefreshToken()) :
-            null;
+        $rawRefreshToken = $tokens->getRefreshToken();
+
+        $refreshToken = $rawRefreshToken !== null && $rawRefreshToken !== ''
+            ? $this->crypt->encrypt($rawRefreshToken)
+            : ($keepExistingRefreshToken ? $account->getRefreshToken() : null);
 
         $expires = $tokens->getExpires() !== null ?
             DateTime::fromTimestamp($tokens->getExpires()) :
