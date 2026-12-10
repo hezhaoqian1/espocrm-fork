@@ -329,6 +329,15 @@ function Parse-QaJunitFile {
             if ($directFaults.Count -gt 0) {
                 throw "Suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning>/<skipped> element(s)."
             }
+            if ($tsCheck.Attributes -and $tsCheck.Attributes['time']) {
+                $rawTsTime = ([string]$tsCheck.Attributes['time'].Value).Trim()
+                if ($rawTsTime -ne '') {
+                    $parsedTsTime = 0.0
+                    if (-not ([double]::TryParse($rawTsTime, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedTsTime) -and [double]::IsFinite($parsedTsTime) -and $parsedTsTime -ge 0.0)) {
+                        throw "Suite '$tsLabel' has invalid non-finite or negative time='$rawTsTime' attribute."
+                    }
+                }
+            }
             $actCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase']")).Count
             $actFailElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
             $actFailCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='failure']]")).Count
@@ -391,6 +400,9 @@ function Parse-QaJunitFile {
                 }
             }
             $duration += $t
+            if (-not [double]::IsFinite($duration)) {
+                throw 'JUnit XML testcase durations overflowed to a non-finite sum.'
+            }
 
             $fNodes = @($tc.SelectNodes("*[local-name()='failure']"))
             $eNodes = @($tc.SelectNodes("*[local-name()='error']"))

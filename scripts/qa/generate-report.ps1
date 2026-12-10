@@ -282,6 +282,15 @@ foreach ($junitFile in @($JunitFiles)) {
             if ($directFaults.Count -gt 0) {
                 $parseErrors.Add("JUnit XML '$junitFile' suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning>/<skipped> element(s).")
             }
+            if ($tsCheck.Attributes -and $tsCheck.Attributes['time']) {
+                $rawTsTime = ([string]$tsCheck.Attributes['time'].Value).Trim()
+                if ($rawTsTime -ne '') {
+                    $parsedTsTime = 0.0
+                    if (-not ([double]::TryParse($rawTsTime, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedTsTime) -and [double]::IsFinite($parsedTsTime) -and $parsedTsTime -ge 0.0)) {
+                        $parseErrors.Add("JUnit XML '$junitFile' suite '$tsLabel' has invalid non-finite or negative time='$rawTsTime' attribute.")
+                    }
+                }
+            }
             $actCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase']")).Count
             $actFailElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
             $actFailCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='failure']]")).Count
@@ -401,13 +410,19 @@ foreach ($junitFile in @($JunitFiles)) {
                     ) {
                         $suiteTime = $parsedSuiteTime
                     }
-                    else {
-                        $parseErrors.Add("JUnit XML '$junitFile' suite '$suiteName' has invalid non-finite or negative time='$rawSuiteTime' attribute.")
-                    }
                 }
             }
-            if ($suiteTime -le 0.0 -and $total -gt 0) {
-                $suiteTime = ($bucket | Measure-Object -Property Time -Sum).Sum
+            if ($total -gt 0) {
+                $sumSuiteTime = [double](($bucket | Measure-Object -Property Time -Sum).Sum)
+                if (-not [double]::IsFinite($sumSuiteTime) -or $sumSuiteTime -lt 0.0) {
+                    $parseErrors.Add("JUnit XML '$junitFile' suite '$suiteName' testcase durations overflowed to a non-finite sum.")
+                    if ($suiteTime -le 0.0) {
+                        $suiteTime = 0.0
+                    }
+                }
+                elseif ($suiteTime -le 0.0) {
+                    $suiteTime = $sumSuiteTime
+                }
             }
 
             $suiteStatus = if ($failed -gt 0 -or $errors -gt 0 -or $skipped -gt 0 -or ($total -gt 0 -and $passed -eq 0)) { 'FAIL' } elseif ($total -eq 0) { 'EMPTY' } else { 'PASS' }
@@ -438,6 +453,10 @@ foreach ($junitFile in @($JunitFiles)) {
             $dSkipped = @($directBucket | Where-Object { $_.Status -eq 'SKIPPED' }).Count
             $dTotal = $directBucket.Count
             $dTime = if ($dTotal -gt 0) { [double](($directBucket | Measure-Object -Property Time -Sum).Sum) } else { 0.0 }
+            if (-not [double]::IsFinite($dTime) -or $dTime -lt 0.0) {
+                $parseErrors.Add("JUnit XML '$junitFile' suite '$directSuiteName' testcase durations overflowed to a non-finite sum.")
+                $dTime = 0.0
+            }
             $dStatus = if ($dFailed -gt 0 -or $dErrors -gt 0 -or $dSkipped -gt 0 -or ($dTotal -gt 0 -and $dPassed -eq 0)) { 'FAIL' } elseif ($dTotal -eq 0) { 'EMPTY' } else { 'PASS' }
             $suites.Add([PSCustomObject]@{
                 Name    = $directSuiteName
@@ -466,6 +485,10 @@ $totalErrors = @($allCases | Where-Object { $_.HasError }).Count
 $totalSkipped = @($allCases | Where-Object { $_.Status -eq 'SKIPPED' }).Count
 $totalCases = $allCases.Count
 $totalTime = if ($suites.Count -gt 0) { [double](($suites | Measure-Object -Property Time -Sum).Sum) } else { 0.0 }
+if (-not [double]::IsFinite($totalTime) -or $totalTime -lt 0.0) {
+    $parseErrors.Add('Aggregate JUnit suite durations overflowed to a non-finite sum.')
+    $totalTime = 0.0
+}
 $hasEmptySuite = (@($suites | Where-Object { $_.Status -eq 'EMPTY' }).Count -gt 0)
 
 $isStrictInt = {
@@ -764,16 +787,6 @@ foreach ($pf in $validProofFiles) {
         $firstRunOutcome = $null
         foreach ($runItem in $fObj.runs) {
             $runNoParseErr = (-not $runItem.PSObject.Properties['parseError']) -or (& $isStrictFalse $runItem.parseError)
-            $sigVal = if ($runItem.PSObject.Properties['signature']) { $runItem.signature } else { $null }
-            $runSigOk = ($null -ne $sigVal) -and ($sigVal -is [string]) -and (-not [string]::IsNullOrWhiteSpace($sigVal))
-            if ($runSigOk) {
-                if ($null -eq $firstRunSignature) {
-                    $firstRunSignature = $sigVal
-                }
-                elseif ($sigVal -cne $firstRunSignature) {
-                    $runSigOk = $false
-                }
-            }
             $runCountsStrict = (& $isStrictInt $runItem.run) `
                 -and ([int]$runItem.run -eq $expectedRunNum) `
                 -and (& $isStrictInt $runItem.exitCode) `
@@ -782,6 +795,43 @@ foreach ($pf in $validProofFiles) {
                 -and (& $isStrictInt $runItem.failed) `
                 -and (& $isStrictInt $runItem.errors) `
                 -and (& $isStrictInt $runItem.skipped)
+            $sigVal = if ($runItem.PSObject.Properties['signature']) { $runItem.signature } else { $null }
+            $runSigOk = ($null -ne $sigVal) -and ($sigVal -is [string]) -and (-not [string]::IsNullOrWhiteSpace($sigVal))
+            if ($runSigOk) {
+                $trimmedSig = $sigVal.Trim()
+                if ($sigVal -match '[\r\n]' -or $trimmedSig -ieq 'parse-error') {
+                    $runSigOk = $false
+                }
+                elseif (-not $runCountsStrict -or [int]$runItem.total -le 0) {
+                    $runSigOk = $false
+                }
+                else {
+                    $sigEntries = @($trimmedSig -split ';')
+                    if ($sigEntries.Count -ne [int]$runItem.total) {
+                        $runSigOk = $false
+                    }
+                    else {
+                        foreach ($sigEntry in $sigEntries) {
+                            if (
+                                $sigEntry.Length -le 2 -or
+                                $sigEntry -cnotmatch '\A[^\r\n]+=P\z' -or
+                                [string]::IsNullOrWhiteSpace($sigEntry.Substring(0, $sigEntry.Length - 2))
+                            ) {
+                                $runSigOk = $false
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            if ($runSigOk) {
+                if ($null -eq $firstRunSignature) {
+                    $firstRunSignature = $sigVal
+                }
+                elseif ($sigVal -cne $firstRunSignature) {
+                    $runSigOk = $false
+                }
+            }
             $runOutcomeConsistent = $false
             if ($runNoParseErr -and $runSigOk -and $runCountsStrict) {
                 $runOutcomeKey = "$([int]$runItem.exitCode)|$([int]$runItem.total)|$([int]$runItem.passed)|$([int]$runItem.failed)|$([int]$runItem.errors)|$([int]$runItem.skipped)"

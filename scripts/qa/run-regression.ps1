@@ -127,6 +127,15 @@ function Get-JunitSummary {
             if ($directFaults.Count -gt 0) {
                 throw "Suite '$tsLabel' contains $($directFaults.Count) suite-level <error>/<failure>/<warning>/<skipped> element(s)."
             }
+            if ($tsCheck.Attributes -and $tsCheck.Attributes['time']) {
+                $rawTsTime = ([string]$tsCheck.Attributes['time'].Value).Trim()
+                if ($rawTsTime -ne '') {
+                    $parsedTsTime = 0.0
+                    if (-not ([double]::TryParse($rawTsTime, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedTsTime) -and [double]::IsFinite($parsedTsTime) -and $parsedTsTime -ge 0.0)) {
+                        throw "Suite '$tsLabel' has invalid non-finite or negative time='$rawTsTime' attribute."
+                    }
+                }
+            }
             $actCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase']")).Count
             $actFailElems = @($tsCheck.SelectNodes(".//*[local-name()='testcase']/*[local-name()='failure']")).Count
             $actFailCases = @($tsCheck.SelectNodes(".//*[local-name()='testcase'][*[local-name()='failure']]")).Count
@@ -170,11 +179,27 @@ function Get-JunitSummary {
         $failed = 0
         $errors = 0
         $skipped = 0
+        $duration = 0.0
         $parts = [System.Collections.Generic.List[string]]::new()
 
         foreach ($tc in $nodes) {
             $cls = if ($tc.Attributes['classname']) { [string]$tc.Attributes['classname'].Value } else { '' }
             $name = if ($tc.Attributes['name']) { [string]$tc.Attributes['name'].Value } else { '' }
+            $t = 0.0
+            if ($tc.Attributes['time']) {
+                $rawTcTime = ([string]$tc.Attributes['time'].Value).Trim()
+                if ($rawTcTime -ne '') {
+                    $parsedTcTime = 0.0
+                    if (-not ([double]::TryParse($rawTcTime, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedTcTime) -and [double]::IsFinite($parsedTcTime) -and $parsedTcTime -ge 0.0)) {
+                        throw "Testcase '${cls}::${name}' has invalid non-finite or negative time='$rawTcTime' attribute."
+                    }
+                    $t = $parsedTcTime
+                }
+            }
+            $duration += $t
+            if (-not [double]::IsFinite($duration)) {
+                throw 'JUnit XML testcase durations overflowed to a non-finite sum.'
+            }
             $hasFailure = @($tc.SelectNodes("*[local-name()='failure']")).Count -gt 0
             $hasError = (@($tc.SelectNodes("*[local-name()='error']")).Count -gt 0) -or (@($tc.SelectNodes("*[local-name()='warning']")).Count -gt 0)
             if ($hasFailure) {

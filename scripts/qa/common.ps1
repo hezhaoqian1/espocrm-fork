@@ -2926,6 +2926,7 @@ function Get-QaJunitFileTimings {
             }
 
             $fileTimingsInThisDoc = @{}
+            $overflowedKeysInThisDoc = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
             $tcNodes = @($doc.SelectNodes("//*[local-name()='testcase']"))
             foreach ($tc in $tcNodes) {
                 $tcTime = 0.0
@@ -2962,9 +2963,17 @@ function Get-QaJunitFileTimings {
                     $relKey = ($clsPath + '.php').ToLowerInvariant()
                 }
 
-                if (-not [string]::IsNullOrWhiteSpace($relKey)) {
+                if (-not [string]::IsNullOrWhiteSpace($relKey) -and -not $overflowedKeysInThisDoc.Contains($relKey)) {
                     if ($fileTimingsInThisDoc.ContainsKey($relKey)) {
-                        $fileTimingsInThisDoc[$relKey] = [double]$fileTimingsInThisDoc[$relKey] + $tcTime
+                        $nextSum = [double]$fileTimingsInThisDoc[$relKey] + $tcTime
+                        if ([double]::IsFinite($nextSum) -and $nextSum -ge 0.0) {
+                            $fileTimingsInThisDoc[$relKey] = $nextSum
+                        }
+                        else {
+                            [void]$overflowedKeysInThisDoc.Add($relKey)
+                            $fileTimingsInThisDoc.Remove($relKey)
+                            $warnings.Add("Ignored non-finite testcase duration sum overflow for '$relKey' in '$jf'.")
+                        }
                     }
                     else {
                         $fileTimingsInThisDoc[$relKey] = $tcTime
@@ -2974,8 +2983,9 @@ function Get-QaJunitFileTimings {
 
             foreach ($k in $fileTimingsInThisDoc.Keys) {
                 # Prefer the first/latest value per file rather than summing duplicates across repeated files.
-                if (-not $timings.ContainsKey($k)) {
-                    $timings[$k] = [double]$fileTimingsInThisDoc[$k]
+                $val = [double]$fileTimingsInThisDoc[$k]
+                if (-not $timings.ContainsKey($k) -and [double]::IsFinite($val) -and $val -ge 0.0) {
+                    $timings[$k] = $val
                 }
             }
             $parsedSources.Add($jf)

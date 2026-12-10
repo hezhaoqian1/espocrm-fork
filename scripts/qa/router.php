@@ -35,8 +35,52 @@ declare(strict_types=1);
  * Mirrors EspoCRM's public/web.config & .htaccess rewrite rules for /api/v1/, /portal/, and /client/.
  */
 
-$requestUri = $_SERVER['REQUEST_URI'] ?? '/';
-$uriPath = (string) (parse_url($requestUri, PHP_URL_PATH) ?: '/');
+$requestUri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
+$rawPath = explode('#', explode('?', $requestUri, 2)[0], 2)[0];
+$decodedRawPath = rawurldecode($rawPath);
+
+$isDeniedConfigPath = static function (string $path): bool {
+    $normalized = str_replace('\\', '/', $path);
+    $trimmed = rtrim($normalized, '/');
+    $base = strtolower(basename($trimmed));
+    $base = explode(':', $base, 2)[0];
+    $base = rtrim($base, ". \t\r\n");
+
+    return $base === 'web.config' || $base === '.htaccess';
+};
+
+if (
+    str_contains($rawPath, '..')
+    || str_contains($decodedRawPath, '..')
+    || str_contains($rawPath, "\0")
+    || str_contains($decodedRawPath, "\0")
+) {
+    http_response_code(400);
+    echo 'Bad Request';
+
+    return true;
+}
+
+if ($isDeniedConfigPath($rawPath) || $isDeniedConfigPath($decodedRawPath)) {
+    http_response_code(403);
+    echo 'Forbidden';
+
+    return true;
+}
+
+$parsedPath = parse_url($requestUri, PHP_URL_PATH);
+if (
+    str_starts_with($rawPath, '//')
+    || str_starts_with($decodedRawPath, '//')
+    || ($rawPath !== '' && (!is_string($parsedPath) || $parsedPath === ''))
+) {
+    http_response_code(400);
+    echo 'Bad Request';
+
+    return true;
+}
+
+$uriPath = is_string($parsedPath) && $parsedPath !== '' ? $parsedPath : '/';
 $decodedUriPath = rawurldecode($uriPath);
 
 if (
@@ -50,16 +94,6 @@ if (
 
     return true;
 }
-
-$isDeniedConfigPath = static function (string $path): bool {
-    $normalized = str_replace('\\', '/', $path);
-    $trimmed = rtrim($normalized, '/');
-    $base = strtolower(basename($trimmed));
-    $base = explode(':', $base, 2)[0];
-    $base = rtrim($base, ". \t\r\n");
-
-    return $base === 'web.config' || $base === '.htaccess';
-};
 
 if ($isDeniedConfigPath($uriPath) || $isDeniedConfigPath($decodedUriPath)) {
     http_response_code(403);
@@ -93,51 +127,58 @@ $dispatch = static function (string $scriptName, string $targetPath): bool {
     return true;
 };
 
-if (preg_match('#^/api/v1/portal-access(?:/|$)#', $uriPath) === 1) {
+$isWindowsFs = PHP_OS_FAMILY === 'Windows';
+$routeFlags = $isWindowsFs ? 'i' : '';
+$decodedNormPath = str_replace('\\', '/', $decodedUriPath);
+
+if (preg_match('#^/api/v1/portal-access(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/api/v1/portal-access/index.php',
         $docRoot . DIRECTORY_SEPARATOR . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'portal-access' . DIRECTORY_SEPARATOR . 'index.php'
     );
 }
 
-if (preg_match('#^/api/v1(?:/|$)#', $uriPath) === 1) {
+if (preg_match('#^/api/v1(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/api/v1/index.php',
         $docRoot . DIRECTORY_SEPARATOR . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'index.php'
     );
 }
 
-if (preg_match('#^/portal(?:/|$)#', $uriPath) === 1) {
+if (preg_match('#^/portal(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/portal/index.php',
         $docRoot . DIRECTORY_SEPARATOR . 'portal' . DIRECTORY_SEPARATOR . 'index.php'
     );
 }
 
-if (preg_match('#^/oauth(?:/|$)#', $uriPath) === 1) {
+if (preg_match('#^/oauth(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/oauth/index.php',
         $docRoot . DIRECTORY_SEPARATOR . 'oauth' . DIRECTORY_SEPARATOR . 'index.php'
     );
 }
 
-if (preg_match('#^/\.well-known(?:/|$)#', $uriPath) === 1) {
+if (preg_match('#^/\.well-known(?:/|$)#' . $routeFlags, $decodedNormPath) === 1) {
     return $dispatch(
         '/.well-known/index.php',
         $docRoot . DIRECTORY_SEPARATOR . '.well-known' . DIRECTORY_SEPARATOR . 'index.php'
     );
 }
 
-$decodedClientPath = str_replace('\\', '/', $decodedUriPath);
-if (str_starts_with($decodedClientPath, '/client/')) {
+$isClientRoute = $isWindowsFs
+    ? (stripos($decodedNormPath, '/client/') === 0)
+    : str_starts_with($decodedNormPath, '/client/');
+if ($isClientRoute) {
     $clientBase = realpath($appRoot . DIRECTORY_SEPARATOR . 'client');
-    $candidate = realpath($appRoot . str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $decodedUriPath));
+    $candidate = realpath($appRoot . str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $decodedNormPath));
     $clientPrefix = $clientBase !== false ? rtrim($clientBase, '\\/') . DIRECTORY_SEPARATOR : null;
+    $candidateUnderClient = $clientPrefix !== null
+        && $candidate !== false
+        && ($isWindowsFs ? stripos($candidate, $clientPrefix) === 0 : str_starts_with($candidate, $clientPrefix));
 
     if (
-        $clientPrefix !== null
-        && $candidate !== false
-        && str_starts_with($candidate, $clientPrefix)
+        $candidateUnderClient
         && is_file($candidate)
     ) {
         $candBase = strtolower(basename($candidate));
@@ -174,10 +215,11 @@ if (str_starts_with($decodedClientPath, '/client/')) {
 }
 
 $docRootPrefix = rtrim($docRoot, '\\/') . DIRECTORY_SEPARATOR;
-$staticPath = realpath($docRoot . str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $decodedUriPath));
+$staticPath = realpath($docRoot . str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $decodedNormPath));
+$staticUnderDocRoot = $staticPath !== false
+    && ($isWindowsFs ? stripos($staticPath, $docRootPrefix) === 0 : str_starts_with($staticPath, $docRootPrefix));
 if (
-    $staticPath !== false
-    && str_starts_with($staticPath, $docRootPrefix)
+    $staticUnderDocRoot
     && is_file($staticPath)
 ) {
     $staticBase = strtolower(basename($staticPath));
