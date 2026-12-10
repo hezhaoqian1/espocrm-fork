@@ -686,6 +686,7 @@ class Saver implements SaverInterface
     {
         if ($entity->isNew()) {
             $isFirstNewSave = $this->isFirstNewSaveWithGeneratedId($entity, $params);
+            $this->processedNewEntities[$entity] = true;
             $stored = $this->storePrimary($entity, null, $isFirstNewSave);
 
             if ($stored !== null) {

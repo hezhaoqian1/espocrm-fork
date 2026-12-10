@@ -1741,4 +1741,48 @@ class SaverTest extends TestCase
 
         $this->assertArrayNotHasKey(Database::OPTION_GENERATED_ID, $capturedAfterSaveOptions[2]);
     }
+
+    public function testEmptyPrimaryFastPathMarksNewEntityAsProcessedForSubsequentCall(): void
+    {
+        $contact = $this->createContact('c1', true);
+        $contact->set('emailAddress', '');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $this->emailAddressRepo->method('where')->with(['lower' => 'second@test.com'])->willReturn($selectBuilder);
+        $this->emailAddressRepo->method('getNew')->willReturnCallback(fn () => $this->createEmailAddressEntity());
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(EmailAddress::class)
+            ->willReturn($this->emailAddressRepo);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'ea-2');
+            });
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS)
+            ->willReturnCallback(fn () => $this->createEntityEmailAddressStub());
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+        $this->queryExecutor->expects($this->once())->method('execute')->willReturn($this->createMock(PDOStatement::class));
+        $this->loader->expects($this->once())->method('process');
+
+        $params = $this->createGeneratedIdParams('c1');
+
+        // Call #1: empty primary on freshly generated new entity takes fast path AND marks entity as processed.
+        $this->saver->process($contact, $params);
+        $this->assertSame([], $contact->get('emailAddressData'));
+
+        // Call #2: subsequent call on same still-new entity must NOT treat it as first new save.
+        $contact->clear('emailAddressData');
+        $contact->set('emailAddress', 'second@test.com');
+        $this->saver->process($contact, $params);
+    }
 }

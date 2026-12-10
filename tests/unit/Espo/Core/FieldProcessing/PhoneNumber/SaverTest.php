@@ -1663,4 +1663,48 @@ class SaverTest extends TestCase
             Params::create()->withRawOptions([Database::OPTION_GENERATED_ID => 'original-generated-id'])
         );
     }
+
+    public function testEmptyPrimaryFastPathMarksNewEntityAsProcessedForSubsequentCall(): void
+    {
+        $contact = $this->createContact('c1', true);
+        $contact->set('phoneNumber', '');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $this->phoneNumberRepo->method('where')->with(['name' => '+15551111'])->willReturn($selectBuilder);
+        $this->phoneNumberRepo->method('getNew')->willReturnCallback(fn () => $this->createPhoneNumberEntity());
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(PhoneNumber::class)
+            ->willReturn($this->phoneNumberRepo);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'pn-2');
+            });
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(PhoneNumber::RELATION_ENTITY_PHONE_NUMBER)
+            ->willReturnCallback(fn () => $this->createEntityPhoneNumberStub());
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+        $this->queryExecutor->expects($this->once())->method('execute')->willReturn($this->createMock(PDOStatement::class));
+        $this->loader->expects($this->once())->method('process');
+
+        $params = $this->createGeneratedIdParams('c1');
+
+        // Call #1: empty primary on freshly generated new entity takes fast path AND marks entity as processed.
+        $this->saver->process($contact, $params);
+        $this->assertSame([], $contact->get('phoneNumberData'));
+
+        // Call #2: subsequent call on same still-new entity must NOT treat it as first new save.
+        $contact->clear('phoneNumberData');
+        $contact->set('phoneNumber', '+15551111');
+        $this->saver->process($contact, $params);
+    }
 }
