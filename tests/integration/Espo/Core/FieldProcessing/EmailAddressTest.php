@@ -448,6 +448,58 @@ class EmailAddressTest extends BaseTestCase
         $this->assertSame('keepnew-s2s-2@test.com', $reloaded3->getEmailAddressGroup()->getPrimary()?->getAddress());
     }
 
+    public function testUpdateExistingContactWithFlagsToBrandNewEmailDoesNotPoisonFlags(): void
+    {
+        $em = $this->getEntityManager();
+
+        /** @var Contact $contact */
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'emailAddress' => 'bounced-old-brandnew@test.com',
+            'emailAddressIsOptedOut' => true,
+            'emailAddressIsInvalid' => true,
+        ]);
+
+        /** @var Contact $loaded */
+        $loaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $loaded->set('emailAddress', 'fresh-brandnew@test.com');
+        $em->saveEntity($loaded);
+
+        /** @var Contact $reloaded */
+        $reloaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $primary = $reloaded->getEmailAddressGroup()->getPrimary();
+
+        $this->assertNotNull($primary);
+        $this->assertSame('fresh-brandnew@test.com', $primary->getAddress());
+        $this->assertFalse($primary->isOptedOut());
+        $this->assertFalse($primary->isInvalid());
+    }
+
+    public function testUpdatePartiallySelectedContactScalarEmailLeavesSinglePrimaryRow(): void
+    {
+        $em = $this->getEntityManager();
+
+        /** @var Contact $contact */
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Alice',
+            'emailAddress' => 'partial-first@test.com',
+        ]);
+
+        /** @var Contact $partial */
+        $partial = $em->getRDBRepositoryByClass(Contact::class)
+            ->select(['id', 'firstName'])
+            ->where(['id' => $contact->getId()])
+            ->findOne();
+
+        $partial->set('emailAddress', 'partial-second@test.com');
+        $em->saveEntity($partial);
+
+        $this->assertSame(1, $this->countPrimaryRows($em, Contact::ENTITY_TYPE, $contact->getId()));
+
+        /** @var Contact $reloaded */
+        $reloaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertSame('partial-second@test.com', $reloaded->getEmailAddressGroup()->getPrimary()?->getAddress());
+    }
+
     private function countPrimaryRows(EntityManager $em, string $entityType, string $entityId): int
     {
         $query = $em->getQueryBuilder()

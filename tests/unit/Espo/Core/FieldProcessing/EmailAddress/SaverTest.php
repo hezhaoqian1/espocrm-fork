@@ -36,6 +36,7 @@ use Espo\Core\FieldProcessing\EmailAddress\Saver;
 use Espo\Core\FieldProcessing\Saver\Params;
 use Espo\Core\ORM\EntityManager;
 use Espo\Core\ORM\Type\FieldType;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Entities\EmailAddress;
 use Espo\Entities\User;
 use Espo\ORM\BaseEntity;
@@ -1211,5 +1212,147 @@ class SaverTest extends TestCase
 
         $this->assertCount(1, $contact->get('emailAddressData'));
         $this->assertSame('first@test.com', $contact->get('emailAddressData')[0]->emailAddress);
+    }
+
+    public function testUpdateExistingEntityWithFlagsToBrandNewAddressDoesNotPoisonFlags(): void
+    {
+        $contact = $this->createContact('c1', false);
+        $contact->set('emailAddress', 'bounced-old@test.com');
+        $contact->set('emailAddressIsOptedOut', true);
+        $contact->set('emailAddressIsInvalid', true);
+        $contact->setAsFetched();
+
+        // Update only emailAddress to a brand-new address without touching optOut/invalid flags.
+        $contact->set('emailAddress', 'brand-new@test.com');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $createdAddress = $this->createEmailAddressEntity();
+        $oldAddress = $this->createEmailAddressEntity('ea-old', 'bounced-old@test.com', true, true);
+
+        $this->emailAddressRepo->method('where')->with(['lower' => 'brand-new@test.com'])->willReturn($selectBuilder);
+        $this->emailAddressRepo->method('getNew')->willReturn($createdAddress);
+        $this->emailAddressRepo->method('getByAddress')->with('bounced-old@test.com')->willReturn($oldAddress);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(EmailAddress::class)
+            ->willReturn($this->emailAddressRepo);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->with($createdAddress)
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'ea-new');
+            });
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS)
+            ->willReturnCallback(fn () => $this->createEntityEmailAddressStub());
+
+        $relation = $this->createMock(RDBRelation::class);
+        $relation->expects($this->once())->method('unrelate')->with($oldAddress, [SaveOption::SKIP_HOOKS => true]);
+
+        $contactRepo = $this->createMock(RDBRepository::class);
+        $contactRepo->method('getRelation')->with($contact, 'emailAddresses')->willReturn($relation);
+        $this->entityManager->method('getRDBRepository')->with('Contact')->willReturn($contactRepo);
+
+        $this->loader
+            ->expects($this->exactly(2))
+            ->method('process')
+            ->willReturnCallback(function (Entity $entity): void {
+                if (!$entity->has('emailAddressData')) {
+                    $entity->set('emailAddressData', [
+                        (object) [
+                            'emailAddress' => 'bounced-old@test.com',
+                            'lower' => 'bounced-old@test.com',
+                            'primary' => true,
+                            'optOut' => true,
+                            'invalid' => true,
+                        ],
+                    ]);
+                }
+            });
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+        // Old primary matches unrelated address -> zero extra demote UPDATE needed!
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertFalse((bool) $createdAddress->get('optOut'));
+        $this->assertFalse((bool) $createdAddress->get('invalid'));
+    }
+
+    public function testUpdateExistingEntityWithoutFetchedPrimaryDemotesPriorPrimary(): void
+    {
+        // Simulate partially loaded existing entity (fetched emailAddress is absent/null).
+        $contact = $this->createContact('c1', false);
+        $contact->set('emailAddress', 'second@test.com');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $createdAddress = $this->createEmailAddressEntity();
+
+        $this->emailAddressRepo->method('where')->with(['lower' => 'second@test.com'])->willReturn($selectBuilder);
+        $this->emailAddressRepo->method('getNew')->willReturn($createdAddress);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(EmailAddress::class)
+            ->willReturn($this->emailAddressRepo);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'ea-2');
+            });
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(EmailAddress::RELATION_ENTITY_EMAIL_ADDRESS)
+            ->willReturnCallback(fn () => $this->createEntityEmailAddressStub());
+
+        $this->loader
+            ->expects($this->exactly(2))
+            ->method('process')
+            ->willReturnCallback(function (Entity $entity): void {
+                if (!$entity->has('emailAddressData')) {
+                    $entity->set('emailAddressData', [
+                        (object) [
+                            'emailAddress' => 'first@test.com',
+                            'lower' => 'first@test.com',
+                            'primary' => true,
+                            'optOut' => false,
+                            'invalid' => false,
+                        ],
+                    ]);
+                }
+            });
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+
+        $executedQueries = [];
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $executedQueries[] = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Update::class, $executedQueries[0]);
+        $raw = $executedQueries[0]->getRaw();
+        $this->assertSame(['primary' => false], $raw['set']);
+        $this->assertSame('ea-2', $raw['whereClause']['emailAddressId!=']);
     }
 }

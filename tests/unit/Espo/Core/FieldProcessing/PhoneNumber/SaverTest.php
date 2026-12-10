@@ -36,6 +36,7 @@ use Espo\Core\FieldProcessing\PhoneNumber\Saver;
 use Espo\Core\FieldProcessing\Saver\Params;
 use Espo\Core\ORM\Type\FieldType;
 use Espo\Core\Utils\Metadata;
+use Espo\Core\ORM\Repository\Option\SaveOption;
 use Espo\Entities\PhoneNumber;
 use Espo\Entities\User;
 use Espo\ORM\BaseEntity;
@@ -1223,5 +1224,146 @@ class SaverTest extends TestCase
 
         $this->assertCount(1, $contact->get('phoneNumberData'));
         $this->assertSame('+10001', $contact->get('phoneNumberData')[0]->phoneNumber);
+    }
+
+    public function testUpdateExistingEntityWithFlagsToBrandNewNumberDoesNotPoisonFlags(): void
+    {
+        $contact = $this->createContact('c1', false);
+        $contact->set('phoneNumber', '+1111111111');
+        $contact->set('phoneNumberIsOptedOut', true);
+        $contact->set('phoneNumberIsInvalid', true);
+        $contact->setAsFetched();
+
+        // Update only phoneNumber to a brand-new number without touching optOut/invalid flags.
+        $contact->set('phoneNumber', '+2222222222');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $createdNumber = $this->createPhoneNumberEntity();
+        $oldNumber = $this->createPhoneNumberEntity('pn-old', '+1111111111', 'Mobile', true, true);
+
+        $this->phoneNumberRepo->method('where')->with(['name' => '+2222222222'])->willReturn($selectBuilder);
+        $this->phoneNumberRepo->method('getNew')->willReturn($createdNumber);
+        $this->phoneNumberRepo->method('getByNumber')->with('+1111111111')->willReturn($oldNumber);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(PhoneNumber::class)
+            ->willReturn($this->phoneNumberRepo);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->with($createdNumber)
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'pn-new');
+            });
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(PhoneNumber::RELATION_ENTITY_PHONE_NUMBER)
+            ->willReturnCallback(fn () => $this->createEntityPhoneNumberStub());
+
+        $relation = $this->createMock(RDBRelation::class);
+        $relation->expects($this->once())->method('unrelate')->with($oldNumber, [SaveOption::SKIP_HOOKS => true]);
+
+        $contactRepo = $this->createMock(RDBRepository::class);
+        $contactRepo->method('getRelation')->with($contact, 'phoneNumbers')->willReturn($relation);
+        $this->entityManager->method('getRDBRepository')->with('Contact')->willReturn($contactRepo);
+
+        $this->loader
+            ->expects($this->exactly(2))
+            ->method('process')
+            ->willReturnCallback(function (Entity $entity): void {
+                if (!$entity->has('phoneNumberData')) {
+                    $entity->set('phoneNumberData', [
+                        (object) [
+                            'phoneNumber' => '+1111111111',
+                            'type' => 'Mobile',
+                            'primary' => true,
+                            'optOut' => true,
+                            'invalid' => true,
+                        ],
+                    ]);
+                }
+            });
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+        $this->queryExecutor->expects($this->never())->method('execute');
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertFalse((bool) $createdNumber->get('optOut'));
+        $this->assertFalse((bool) $createdNumber->get('invalid'));
+    }
+
+    public function testUpdateExistingEntityWithoutFetchedPrimaryDemotesPriorPrimary(): void
+    {
+        // Simulate partially loaded existing entity (fetched phoneNumber is absent/null).
+        $contact = $this->createContact('c1', false);
+        $contact->set('phoneNumber', '+2222222222');
+
+        $selectBuilder = $this->createMock(RDBSelectBuilder::class);
+        $selectBuilder->method('findOne')->willReturn(null);
+
+        $createdNumber = $this->createPhoneNumberEntity();
+
+        $this->phoneNumberRepo->method('where')->with(['name' => '+2222222222'])->willReturn($selectBuilder);
+        $this->phoneNumberRepo->method('getNew')->willReturn($createdNumber);
+
+        $this->entityManager
+            ->method('getRDBRepositoryByClass')
+            ->with(PhoneNumber::class)
+            ->willReturn($this->phoneNumberRepo);
+
+        $this->entityManager
+            ->expects($this->once())
+            ->method('saveEntity')
+            ->willReturnCallback(function (Entity $entity): void {
+                $entity->set('id', 'pn-2');
+            });
+
+        $this->entityManager
+            ->method('getNewEntity')
+            ->with(PhoneNumber::RELATION_ENTITY_PHONE_NUMBER)
+            ->willReturnCallback(fn () => $this->createEntityPhoneNumberStub());
+
+        $this->loader
+            ->expects($this->exactly(2))
+            ->method('process')
+            ->willReturnCallback(function (Entity $entity): void {
+                if (!$entity->has('phoneNumberData')) {
+                    $entity->set('phoneNumberData', [
+                        (object) [
+                            'phoneNumber' => '+1111111111',
+                            'type' => 'Mobile',
+                            'primary' => true,
+                            'optOut' => false,
+                            'invalid' => false,
+                        ],
+                    ]);
+                }
+            });
+
+        $this->mapper->expects($this->once())->method('insertOnDuplicateUpdate');
+
+        $executedQueries = [];
+        $this->queryExecutor
+            ->expects($this->once())
+            ->method('execute')
+            ->willReturnCallback(function (Query $query) use (&$executedQueries): PDOStatement {
+                $executedQueries[] = $query;
+
+                return $this->createMock(PDOStatement::class);
+            });
+
+        $this->saver->process($contact, Params::create());
+
+        $this->assertCount(1, $executedQueries);
+        $this->assertInstanceOf(Update::class, $executedQueries[0]);
+        $raw = $executedQueries[0]->getRaw();
+        $this->assertSame(['primary' => false], $raw['set']);
+        $this->assertSame('pn-2', $raw['whereClause']['phoneNumberId!=']);
     }
 }

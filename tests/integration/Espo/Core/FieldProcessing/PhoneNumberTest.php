@@ -428,6 +428,58 @@ class PhoneNumberTest extends BaseTestCase
         $this->assertSame('+15552006', $reloaded3->getPhoneNumberGroup()->getPrimary()?->getNumber());
     }
 
+    public function testUpdateExistingContactWithFlagsToBrandNewPhoneDoesNotPoisonFlags(): void
+    {
+        $em = $this->getEntityManager();
+
+        /** @var Contact $contact */
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'phoneNumber' => '+15553001',
+            'phoneNumberIsOptedOut' => true,
+            'phoneNumberIsInvalid' => true,
+        ]);
+
+        /** @var Contact $loaded */
+        $loaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $loaded->set('phoneNumber', '+15553002');
+        $em->saveEntity($loaded);
+
+        /** @var Contact $reloaded */
+        $reloaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $primary = $reloaded->getPhoneNumberGroup()->getPrimary();
+
+        $this->assertNotNull($primary);
+        $this->assertSame('+15553002', $primary->getNumber());
+        $this->assertFalse($primary->isOptedOut());
+        $this->assertFalse($primary->isInvalid());
+    }
+
+    public function testUpdatePartiallySelectedContactScalarPhoneLeavesSinglePrimaryRow(): void
+    {
+        $em = $this->getEntityManager();
+
+        /** @var Contact $contact */
+        $contact = $em->createEntity(Contact::ENTITY_TYPE, [
+            'firstName' => 'Alice',
+            'phoneNumber' => '+15553011',
+        ]);
+
+        /** @var Contact $partial */
+        $partial = $em->getRDBRepositoryByClass(Contact::class)
+            ->select(['id', 'firstName'])
+            ->where(['id' => $contact->getId()])
+            ->findOne();
+
+        $partial->set('phoneNumber', '+15553012');
+        $em->saveEntity($partial);
+
+        $this->assertSame(1, $this->countPrimaryRows($em, Contact::ENTITY_TYPE, $contact->getId()));
+
+        /** @var Contact $reloaded */
+        $reloaded = $em->getEntityById(Contact::ENTITY_TYPE, $contact->getId());
+        $this->assertSame('+15553012', $reloaded->getPhoneNumberGroup()->getPrimary()?->getNumber());
+    }
+
     private function countPrimaryRows(EntityManager $em, string $entityType, string $entityId): int
     {
         $query = $em->getQueryBuilder()
