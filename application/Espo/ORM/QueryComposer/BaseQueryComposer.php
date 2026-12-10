@@ -5044,11 +5044,9 @@ abstract class BaseQueryComposer implements QueryComposer
                         $subEntity->hasRelation($target) &&
                         $subEntity->getRelationType($target) === Entity::MANY_MANY;
 
-                    if (!$isManyManyRelation || !$isOnlyMiddle) {
-                        $inScopeAliases[] = $sanitizedAlias;
-                    }
+                    $inScopeAliases[] = $sanitizedAlias;
 
-                    if ($isManyManyRelation) {
+                    if ($isManyManyRelation && !$isOnlyMiddle) {
                         $inScopeAliases[] = $sanitizedAlias . 'Middle';
                     }
                 }

@@ -5447,5 +5447,45 @@ class MysqlQueryComposerTest extends TestCase
                 ->build()
         );
         $this->assertStringNotContainsString('_espo_lrl', $foreignComplexSql);
+
+        // onlyMiddle MANY_MANY in subquery exposes ONLY $alias (not $alias.'Middle'):
+        // referencing outer implicit join alias `postMiddle` when subquery joins `tags` with alias `post` + onlyMiddle
+        // must NOT think `postMiddle` is shadowed by the subquery!
+        $subOnlyMiddle = SelectBuilder::create()
+            ->from('Post', 'p')
+            ->select(['id'])
+            ->join(
+                \Espo\ORM\Query\Part\Join::createWithRelationTarget('tags')
+                    ->withAlias('tagAlias')
+                    ->withOnlyMiddle()
+            )
+            ->where(['tagAliasMiddle.name' => 'x'])
+            ->withDeleted()
+            ->build();
+
+        // Outer query has BELONGS_TO implicit join `tagAliasMiddle` (simulated via post alias collision check):
+        $subOnlyMiddleOuterRef = SelectBuilder::create()
+            ->from('Post', 'p')
+            ->select(['id'])
+            ->join(
+                \Espo\ORM\Query\Part\Join::createWithRelationTarget('tags')
+                    ->withAlias('post')
+                    ->withOnlyMiddle()
+            )
+            ->where(['post.tagId' => 't1'])
+            ->withDeleted()
+            ->build();
+
+        // When subquery joins tags AS post with onlyMiddle, `post` IS in scope (shadows outer `post`) -> eligible!
+        $onlyMiddleShadowSql = $this->query->composeSelect(
+            SelectBuilder::create()
+                ->from('Comment')
+                ->select(['id', 'name', 'postName'])
+                ->where(Cond::exists($subOnlyMiddleOuterRef))
+                ->order('name', 'ASC')
+                ->limit(2000, 50)
+                ->build()
+        );
+        $this->assertStringContainsString('AS `_espo_lrl`', $onlyMiddleShadowSql);
     }
 }
