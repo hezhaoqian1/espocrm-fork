@@ -293,6 +293,7 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
             $note->clear('attachmentsTypes');
 
             if ($note->getRelatedType() === Email::ENTITY_TYPE) {
+                $note->clear('relatedId');
                 $note->clear('relatedName');
             }
 
@@ -312,9 +313,15 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
 
         $canReadEmail = $this->canReadEmailEntity($aclManager, $user, $note, $data);
 
-        if (!$canReadEmail && property_exists($data, 'emailId')) {
-            unset($data->emailId);
-            $dataModified = true;
+        if (!$canReadEmail) {
+            if (property_exists($data, 'emailId')) {
+                unset($data->emailId);
+                $dataModified = true;
+            }
+
+            if ($note->getRelatedType() === Email::ENTITY_TYPE) {
+                $note->clear('relatedId');
+            }
         }
 
         $canReadSubject =
@@ -630,6 +637,7 @@ class NoteAccessControl implements Di\EntityManagerAware, Di\ConfigAware
             $user->isSuperAdmin() &&
             $user->isEffectiveAdmin() &&
             $canReadUserScope &&
+            $aclManager->createUserAcl($user)->checkAdmin() &&
             $aclManager->getLevel($user, User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL &&
             $this->canReadUserName($aclManager, $user);
 

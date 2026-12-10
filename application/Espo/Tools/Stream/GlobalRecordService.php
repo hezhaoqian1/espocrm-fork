@@ -41,6 +41,7 @@ use Espo\Entities\Note;
 use Espo\Entities\User;
 use Espo\ORM\Collection;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\ORM\Query\Part\Order;
 use Espo\ORM\Query\Select;
 use Espo\ORM\Query\SelectBuilder;
@@ -339,6 +340,40 @@ class GlobalRecordService
 
         if (!$this->canReadScope($relatedType)) {
             return false;
+        }
+
+        if ($relatedType === User::ENTITY_TYPE) {
+            $isEffectiveSuperAdmin =
+                $this->user->isSuperAdmin() &&
+                $this->user->isEffectiveAdmin() &&
+                $this->acl->checkAdmin() &&
+                $this->hasAllReadLevel(User::ENTITY_TYPE);
+
+            if ($relatedId === null || $relatedId === '' || !$this->isValidRdbEntityType(User::ENTITY_TYPE)) {
+                return $isEffectiveSuperAdmin;
+            }
+
+            $related = $this->entityManager->getEntityById(User::ENTITY_TYPE, $relatedId);
+
+            if (!$related) {
+                /** @var RDBRepository<User> $userRepo */
+                $userRepo = $this->entityManager->getRepository(User::ENTITY_TYPE);
+                $related = $userRepo
+                    ->clone(
+                        SelectBuilder::create()
+                            ->from(User::ENTITY_TYPE)
+                            ->where([Attribute::ID => $relatedId])
+                            ->withDeleted()
+                            ->build()
+                    )
+                    ->findOne();
+            }
+
+            if (!$related) {
+                return $isEffectiveSuperAdmin;
+            }
+
+            return $this->acl->tryCheck($related, Acl\Table::ACTION_READ);
         }
 
         if ($relatedId === null || $relatedId === '') {

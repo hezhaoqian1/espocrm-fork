@@ -737,6 +737,7 @@ class Wave158StreamAndAttachmentAclHardeningTest extends TestCase
         $userSb->method('find')->willReturn(new EntityCollection([$otherUserEntity], User::ENTITY_TYPE));
         $userRepo = $this->createMock(RDBRepository::class);
         $userRepo->method('where')->willReturn($userSb);
+        $userRepo->method('clone')->willReturn($userSb);
 
         $notePost = $this->makeNote('note-1', Note::TYPE_POST);
         $noteSb = $this->createMock(RDBSelectBuilder::class);

@@ -39,6 +39,7 @@ use Espo\Entities\Attachment;
 use Espo\ORM\Collection;
 use Espo\ORM\Entity;
 use Espo\ORM\EntityManager;
+use Espo\ORM\Name\Attribute;
 use Espo\Entities\User;
 use Espo\Entities\Note;
 use Espo\Entities\Email;
@@ -736,16 +737,23 @@ class RecordService
             }
         }
 
-        $isSuperAdmin = $this->user->isSuperAdmin();
         $canReadUserScope = false;
 
-        if (!$isSuperAdmin) {
-            try {
-                $canReadUserScope = $this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ);
-            } catch (AclNotImplemented) {
-                $canReadUserScope = false;
-            }
+        try {
+            $canReadUserScope = $this->acl->checkScope(User::ENTITY_TYPE, Table::ACTION_READ);
+        } catch (AclNotImplemented) {
+            $canReadUserScope = false;
         }
+
+        $canReadUserName = $this->queryHelper->canReadUserNameForStream();
+
+        $isSuperAdmin =
+            $this->user->isSuperAdmin() &&
+            $this->user->isEffectiveAdmin() &&
+            $this->acl->checkAdmin() &&
+            $canReadUserScope &&
+            $this->acl->getLevel(User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL &&
+            $canReadUserName;
 
         /** @var array<string, User> $userMap */
         $userMap = [];
@@ -757,15 +765,19 @@ class RecordService
         ) {
             $users = $this->entityManager
                 ->getRDBRepositoryByClass(User::class)
-                ->where(['id' => array_keys($userIds)])
+                ->clone(
+                    SelectBuilder::create()
+                        ->from(User::ENTITY_TYPE)
+                        ->where([Attribute::ID => array_keys($userIds)])
+                        ->withDeleted()
+                        ->build()
+                )
                 ->find();
 
             foreach ($users as $author) {
                 $userMap[$author->getId()] = $author;
             }
         }
-
-        $canReadUserName = $isSuperAdmin || $this->queryHelper->canReadUserNameForStream();
 
         foreach ($items as $att) {
             $parentId = $att->get('parentId');

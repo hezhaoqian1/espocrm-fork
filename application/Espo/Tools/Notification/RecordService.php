@@ -333,7 +333,7 @@ class RecordService implements Di\UserAware
             if (
                 $relatedParentId !== null &&
                 $type !== Notification::TYPE_ENTITY_REMOVED &&
-                !$this->canReadRecord($relatedParentType, $relatedParentId)
+                !$this->canReadRecord($relatedParentType, $relatedParentId, $user)
             ) {
                 $this->dropFromCollection($collection, $index, $count);
 
@@ -374,7 +374,15 @@ class RecordService implements Di\UserAware
 
             $this->prepareSetFields($entity, null, $user);
             $this->loadNoteFields($note, $entity, $user);
+
+            $isEmailNote = in_array($note->getType(), [Note::TYPE_EMAIL_SENT, Note::TYPE_EMAIL_RECEIVED], true);
+            $canReadWrappedEmail = !$isEmailNote || $this->canReadWrappedEmailNote($note, $user);
+
             $this->noteAccessControl->apply($note, $user);
+
+            if ($isEmailNote && (!$canReadWrappedEmail || !$this->canReadEmailFrom())) {
+                $this->scrubOuterEmailFromFields($entity, $user);
+            }
 
             $entity->set('noteData', $note->getValueMap());
 
@@ -432,7 +440,7 @@ class RecordService implements Di\UserAware
             if (
                 $relatedId !== null &&
                 $type !== Notification::TYPE_ENTITY_REMOVED &&
-                !$this->canReadRecord($relatedType, $relatedId)
+                !$this->canReadRecord($relatedType, $relatedId, $user)
             ) {
                 $this->dropFromCollection($collection, $index, $count);
 
@@ -560,14 +568,14 @@ class RecordService implements Di\UserAware
             $targetType = $note->getTargetType();
 
             if (!$targetType || $targetType === Note::TARGET_USERS) {
-                $this->loadAndFilterNoteLinkMultiple($note, 'users', User::ENTITY_TYPE);
+                $this->loadAndFilterNoteLinkMultiple($note, 'users', User::ENTITY_TYPE, $viewer);
             }
 
             if ($targetType !== Note::TARGET_USERS) {
                 if (!$targetType || $targetType === Note::TARGET_TEAMS) {
-                    $this->loadAndFilterNoteLinkMultiple($note, Field::TEAMS, Team::ENTITY_TYPE);
+                    $this->loadAndFilterNoteLinkMultiple($note, Field::TEAMS, Team::ENTITY_TYPE, $viewer);
                 } else if ($targetType === Note::TARGET_PORTALS) {
-                    $this->loadAndFilterNoteLinkMultiple($note, 'portals', Portal::ENTITY_TYPE);
+                    $this->loadAndFilterNoteLinkMultiple($note, 'portals', Portal::ENTITY_TYPE, $viewer);
                 }
             }
         }
@@ -581,7 +589,7 @@ class RecordService implements Di\UserAware
             $notification->getType() !== Notification::TYPE_USER_REACTION
         ) {
             $canReadRelated = $relatedType === Note::ENTITY_TYPE ||
-                $this->canReadRecord($relatedType, $relatedId);
+                $this->canReadRecord($relatedType, $relatedId, $viewer);
 
             if ($canReadRelated && $this->canReadEntityName($relatedType)) {
                 $note->loadParentNameField(Note::FIELD_RELATED);
@@ -602,15 +610,19 @@ class RecordService implements Di\UserAware
                 $note->clear('attachmentsNames');
                 $note->clear('attachmentsTypes');
             } else {
-                $this->loadAndFilterNoteLinkMultiple($note, 'attachments', Attachment::ENTITY_TYPE);
+                $this->loadAndFilterNoteLinkMultiple($note, 'attachments', Attachment::ENTITY_TYPE, $viewer);
             }
         }
 
         $this->scrubNoteAuthorFields($note, $viewer);
     }
 
-    private function loadAndFilterNoteLinkMultiple(Note $note, string $field, string $targetEntityType): void
-    {
+    private function loadAndFilterNoteLinkMultiple(
+        Note $note,
+        string $field,
+        string $targetEntityType,
+        ?User $viewer = null,
+    ): void {
         if (
             !$this->canReadNoteLinkField($field) ||
             !$this->canReadScope($targetEntityType)
@@ -647,7 +659,7 @@ class RecordService implements Di\UserAware
                 continue;
             }
 
-            if (!$this->canReadRecord($targetEntityType, $id)) {
+            if (!$this->canReadRecord($targetEntityType, $id, $viewer)) {
                 continue;
             }
 
@@ -1427,8 +1439,12 @@ class RecordService implements Di\UserAware
         }
     }
 
-    private function canReadRecord(string $entityType, string $id): bool
+    private function canReadRecord(string $entityType, string $id, ?User $viewer = null): bool
     {
+        if ($entityType === User::ENTITY_TYPE) {
+            return $this->resolveUserActorAccess($id, $viewer) === 'readable';
+        }
+
         if (!$this->entityManager->hasRepository($entityType)) {
             return false;
         }
@@ -1698,6 +1714,8 @@ class RecordService implements Di\UserAware
             return $this->acl->tryCheck($record, Table::ACTION_READ) ? 'readable' : 'denied';
         }
 
+        $hasAllUsersLevel = $this->acl->getLevel(User::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
+
         $isEffectiveSuperAdmin = $viewer !== null
             ? (
                 $viewer->isSuperAdmin() &&
@@ -1706,13 +1724,15 @@ class RecordService implements Di\UserAware
                     $this->currentUser === null ||
                     ($this->currentUser->isSuperAdmin() && $this->currentUser->isEffectiveAdmin())
                 ) &&
-                $this->acl->checkAdmin()
+                $this->acl->checkAdmin() &&
+                $hasAllUsersLevel
             )
             : (
                 $this->currentUser !== null &&
                 $this->currentUser->isSuperAdmin() &&
                 $this->currentUser->isEffectiveAdmin() &&
-                $this->acl->checkAdmin()
+                $this->acl->checkAdmin() &&
+                $hasAllUsersLevel
             );
 
         return $isEffectiveSuperAdmin ? 'readable' : 'denied';
@@ -1733,9 +1753,9 @@ class RecordService implements Di\UserAware
         return $this->acl->checkField(User::ENTITY_TYPE, 'gender', Table::ACTION_READ);
     }
 
-    private function canReadPersonEntity(string $entityType, string $id): bool
+    private function canReadPersonEntity(string $entityType, string $id, ?User $viewer = null): bool
     {
-        if (!$this->canReadScope($entityType) || !$this->canReadRecord($entityType, $id)) {
+        if (!$this->canReadScope($entityType) || !$this->canReadRecord($entityType, $id, $viewer)) {
             return false;
         }
 
@@ -1809,6 +1829,78 @@ class RecordService implements Di\UserAware
         return strcmp($a, $b) < 0;
     }
 
+    private function canReadWrappedEmailNote(Note $note, ?User $viewer = null): bool
+    {
+        if (!$this->canReadScope(Email::ENTITY_TYPE)) {
+            return false;
+        }
+
+        $emailIdList = [];
+
+        if ($note->getRelatedType() === Email::ENTITY_TYPE) {
+            $relatedId = $note->getRelatedId();
+
+            if (is_string($relatedId) && $relatedId !== '') {
+                $emailIdList[] = $relatedId;
+            }
+        }
+
+        $rawEmailId = $note->getData()->emailId ?? null;
+
+        if (is_string($rawEmailId) && $rawEmailId !== '' && !in_array($rawEmailId, $emailIdList, true)) {
+            $emailIdList[] = $rawEmailId;
+        }
+
+        if ($emailIdList === []) {
+            return $this->acl->getLevel(Email::ENTITY_TYPE, Table::ACTION_READ) === Table::LEVEL_ALL;
+        }
+
+        foreach ($emailIdList as $emailId) {
+            if (!$this->canReadRecord(Email::ENTITY_TYPE, $emailId, $viewer)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function scrubOuterEmailFromFields(Notification $entity, ?User $viewer = null): void
+    {
+        $data = $entity->getData();
+
+        if ($data instanceof stdClass) {
+            $cloned = clone $data;
+            $changed = false;
+
+            foreach ([
+                'userId',
+                'userName',
+                'createdByName',
+                Note::DATA_ATTR_FROM_STRING,
+                Note::DATA_ATTR_PERSON_TYPE,
+                Note::DATA_ATTR_PERSON_ID,
+                Note::DATA_ATTR_PERSON_NAME,
+            ] as $key) {
+                if (property_exists($cloned, $key)) {
+                    unset($cloned->$key);
+                    $changed = true;
+                }
+            }
+
+            if ($changed) {
+                $entity->set(Notification::FIELD_DATA, $cloned);
+            }
+        }
+
+        $rawCreatedById = $entity->get('createdById');
+        $createdById = is_string($rawCreatedById) && $rawCreatedById !== '' ? $rawCreatedById : null;
+
+        if ($createdById === null || $this->resolveUserActorAccess($createdById, $viewer) !== 'system') {
+            $entity->clear('createdById');
+            $entity->clear('createdByName');
+        }
+    }
+
     private function scrubEmailReceivedNotification(Notification $entity, ?User $viewer = null): void
     {
         $data = $entity->getData();
@@ -1868,7 +1960,7 @@ class RecordService implements Di\UserAware
                     $pType === '' ||
                     !is_string($pId) ||
                     $pId === '' ||
-                    !$this->canReadPersonEntity($pType, $pId)
+                    !$this->canReadPersonEntity($pType, $pId, $viewer)
                 )
             ) {
                 foreach ([
