@@ -59,9 +59,9 @@ class BaseLocker implements Locker
      */
     public function lockExclusive(string $entityType): void
     {
-        $this->isLocked = true;
-
         $this->transactionManager->start();
+
+        $this->isLocked = true;
 
         $query = (new LockTableBuilder())
             ->table($entityType)
@@ -78,9 +78,9 @@ class BaseLocker implements Locker
      */
     public function lockShare(string $entityType): void
     {
-        $this->isLocked = true;
-
         $this->transactionManager->start();
+
+        $this->isLocked = true;
 
         $query = (new LockTableBuilder())
             ->table($entityType)
@@ -101,9 +101,11 @@ class BaseLocker implements Locker
             throw new RuntimeException("Can't commit, it was not locked.");
         }
 
-        $this->transactionManager->commit();
-
-        $this->isLocked = false;
+        try {
+            $this->transactionManager->commit();
+        } finally {
+            $this->isLocked = false;
+        }
     }
 
     /**
@@ -115,8 +117,10 @@ class BaseLocker implements Locker
             throw new RuntimeException("Can't rollback, it was not locked.");
         }
 
-        $this->transactionManager->rollback();
-
-        $this->isLocked = false;
+        try {
+            $this->transactionManager->rollback();
+        } finally {
+            $this->isLocked = false;
+        }
     }
 }

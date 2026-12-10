@@ -38,7 +38,10 @@ use Espo\Core\Job\QueueProcessor\Params;
 use Espo\Core\Job\QueueProcessor\Picker;
 use Espo\Core\Job\QueueUtil;
 use Espo\Core\ORM\EntityManager;
+use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Entities\Job;
+use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\UpdateBuilder;
 use Spatie\Async\Pool as AsyncPool;
 use Throwable;
 
@@ -150,17 +153,23 @@ class ProcessPoolQueueProcessor implements QueueProcessor
 
     private function prepareJob(Job $job): void
     {
-        if ($job->getFetched(Job::FIELD_STATUS) === Status::READY) {
-            $job->setFetched(Job::FIELD_STATUS, Status::PENDING);
-            $job->setFetched('startedAt', null);
-        }
+        $now = DateTimeUtil::getSystemNowString();
 
-        $job
-            // Needed for failing not started.
-            ->setStartedAtNow()
-            ->setStatus(Status::READY);
+        $update = UpdateBuilder::create()
+            ->in(Job::ENTITY_TYPE)
+            ->set([
+                Job::FIELD_STATUS => Status::READY,
+                // Needed for failing not started.
+                'startedAt' => $now,
+                'modifiedAt' => $now,
+            ])
+            ->where([
+                Attribute::ID => $job->getId(),
+                Attribute::DELETED => false,
+            ])
+            ->build();
 
-        $this->entityManager->saveEntity($job);
+        $this->entityManager->getQueryExecutor()->execute($update);
     }
 
     private function runJob(Job $job, AsyncPool $pool): void

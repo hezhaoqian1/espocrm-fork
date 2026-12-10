@@ -30,10 +30,12 @@
 namespace Espo\Core\Job\Processing;
 
 use Espo\Core\Job\Job\Status;
+use Espo\Core\Utils\DateTime as DateTimeUtil;
 use Espo\Core\Utils\System;
 use Espo\Entities\Job;
 use Espo\ORM\EntityManager;
 use Espo\ORM\Name\Attribute;
+use Espo\ORM\Query\UpdateBuilder;
 use Exception;
 
 class JobProvider
@@ -52,7 +54,7 @@ class JobProvider
             ->run(function () use ($id): void {
                 $job = $this->entityManager
                     ->getRDBRepositoryByClass(Job::class)
-                    ->select([Attribute::ID, Job::FIELD_STATUS, 'startedAt', 'pid'])
+                    ->select([Attribute::ID, Job::FIELD_STATUS, 'startedAt'])
                     ->forUpdate()
                     ->where([Attribute::ID => $id])
                     ->findOne();
@@ -65,14 +67,28 @@ class JobProvider
                     throw new Exception("Job $id is not in status Ready.");
                 }
 
+                $now = DateTimeUtil::getSystemNowString();
+
+                $set = [
+                    Job::FIELD_STATUS => Status::RUNNING,
+                    'pid' => System::getPid(),
+                    'modifiedAt' => $now,
+                ];
+
                 if (!$job->getStartedAt()) {
-                    $job->setStartedAtNow();
+                    $set['startedAt'] = $now;
                 }
 
-                $job->setStatus(Status::RUNNING);
-                $job->setPid(System::getPid());
+                $update = UpdateBuilder::create()
+                    ->in(Job::ENTITY_TYPE)
+                    ->set($set)
+                    ->where([
+                        Attribute::ID => $id,
+                        Attribute::DELETED => false,
+                    ])
+                    ->build();
 
-                $this->entityManager->saveEntity($job);
+                $this->entityManager->getQueryExecutor()->execute($update);
             });
 
         $job = $this->entityManager
