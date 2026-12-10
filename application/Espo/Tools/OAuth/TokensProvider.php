@@ -42,6 +42,7 @@ use GuzzleHttp\Exception\GuzzleException;
 use League\OAuth2\Client\Provider\Exception\IdentityProviderException;
 use League\OAuth2\Client\Token\AccessTokenInterface;
 use LogicException;
+use UnexpectedValueException;
 
 class TokensProvider
 {
@@ -108,7 +109,7 @@ class TokensProvider
             throw new AccountNotFound();
         }
 
-        if (!$account->getProvider()->isActive()) {
+        if (!$this->isProviderActive($account)) {
             throw new ProviderNotAvailable();
         }
 
@@ -161,7 +162,7 @@ class TokensProvider
             throw new AccountNotFound();
         }
 
-        if (!$freshAccount->getProvider()->isActive()) {
+        if (!$this->isProviderActive($freshAccount)) {
             throw new ProviderNotAvailable();
         }
 
@@ -197,6 +198,15 @@ class TokensProvider
         $this->entityManager->saveEntity($freshAccount);
 
         return $freshAccount;
+    }
+
+    private function isProviderActive(OAuthAccount $account): bool
+    {
+        try {
+            return $account->getProvider()->isActive();
+        } catch (UnexpectedValueException) {
+            return false;
+        }
     }
 
     private function isRefreshNeeded(OAuthAccount $account): bool

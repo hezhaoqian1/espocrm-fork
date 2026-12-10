@@ -73,6 +73,7 @@ use PDOStatement;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 use RuntimeException;
+use UnexpectedValueException;
 
 class TokensProviderTest extends TestCase
 {
@@ -531,6 +532,81 @@ class TokensProviderTest extends TestCase
         $this->assertSame(2, $saveAttempt);
         $this->assertSame('plain-A2', $tokens->getAccessToken());
         $this->assertSame('plain-R2', $tokens->getRefreshToken());
+    }
+
+    public function testOAuthTokensProviderConvertsDeletedProviderExceptionToProviderNotAvailable(): void
+    {
+        $expiredAt = DateTime::createNow()->modify('-5 minutes');
+
+        // Case 1: Provider deleted before fetch().
+        $accountMissingProvider = $this->createMock(OAuthAccount::class);
+        $accountMissingProvider->method('getId')->willReturn('oa-del-1');
+        $accountMissingProvider->method('getProvider')->willThrowException(new UnexpectedValueException('No provider.'));
+
+        $shareSelect1 = $this->createMock(RDBSelectBuilder::class);
+        $shareSelect1->method('where')->willReturnSelf();
+        $shareSelect1->method('findOne')->willReturn($accountMissingProvider);
+
+        $repo1 = $this->createMock(RDBRepository::class);
+        $repo1->method('forShare')->willReturn($shareSelect1);
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->method('run')->willReturnCallback(fn (callable $fn) => $fn());
+
+        $em1 = $this->createMock(EntityManager::class);
+        $em1->method('getTransactionManager')->willReturn($txManager);
+        $em1->method('getRDBRepositoryByClass')->with(OAuthAccount::class)->willReturn($repo1);
+
+        $provider1 = new TokensProvider(
+            $em1,
+            $this->createMock(GenericProviderFactory::class),
+            $this->createMock(TokenSetter::class),
+            $this->createMock(Crypt::class),
+        );
+
+        try {
+            $provider1->get('oa-del-1');
+            $this->fail('Expected ProviderNotAvailable when provider missing on fetch.');
+        } catch (ProviderNotAvailable) {
+            // Expected.
+        }
+
+        // Case 2: Provider active on fetch(), then deleted concurrently before refreshInTransaction() FOR UPDATE.
+        $activeProvider = $this->createMock(OAuthProvider::class);
+        $activeProvider->method('isActive')->willReturn(true);
+
+        $staleAccount = $this->createStatefulAccountMock('oa-del-2', $activeProvider, 'enc-A1', 'enc-R1', $expiredAt);
+
+        $freshAccountDeletedProvider = $this->createMock(OAuthAccount::class);
+        $freshAccountDeletedProvider->method('getId')->willReturn('oa-del-2');
+        $freshAccountDeletedProvider->method('getProvider')->willThrowException(new UnexpectedValueException('No provider.'));
+
+        $shareSelect2 = $this->createMock(RDBSelectBuilder::class);
+        $shareSelect2->method('where')->willReturnSelf();
+        $shareSelect2->method('findOne')->willReturn($staleAccount);
+
+        $forUpdateSelect2 = $this->createMock(RDBSelectBuilder::class);
+        $forUpdateSelect2->method('where')->willReturnSelf();
+        $forUpdateSelect2->method('findOne')->willReturn($freshAccountDeletedProvider);
+
+        $repo2 = $this->createMock(RDBRepository::class);
+        $repo2->method('forShare')->willReturn($shareSelect2);
+        $repo2->method('forUpdate')->willReturn($forUpdateSelect2);
+
+        $em2 = $this->createMock(EntityManager::class);
+        $em2->method('getTransactionManager')->willReturn($txManager);
+        $em2->method('getRDBRepositoryByClass')->with(OAuthAccount::class)->willReturn($repo2);
+
+        $provider2 = new TokensProvider(
+            $em2,
+            $this->createMock(GenericProviderFactory::class),
+            $this->createMock(TokenSetter::class),
+            $this->createMock(Crypt::class),
+        );
+
+        $this->expectException(ProviderNotAvailable::class);
+
+        $provider2->get('oa-del-2');
     }
 
     private function createStatefulAccountMock(

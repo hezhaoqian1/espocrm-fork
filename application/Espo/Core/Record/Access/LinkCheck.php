@@ -30,6 +30,7 @@
 namespace Espo\Core\Record\Access;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\LinkChecker;
 use Espo\Core\Acl\LinkChecker\LinkCheckerFactory;
 use Espo\Core\Acl\Table as AclTable;
@@ -449,8 +450,12 @@ class LinkCheck
             );
         }
 
-        if ($this->acl->check($foreignEntity, $action)) {
-            return false;
+        try {
+            if ($this->acl->check($foreignEntity, $action)) {
+                return false;
+            }
+        } catch (NotImplemented) {
+            // Non-ACL internal entity type; deny unless custom link checker permits.
         }
 
         if ($this->getLinkChecker($entityType, $link)) {
@@ -711,8 +716,12 @@ class LinkCheck
             return true;
         }
 
-        if ($this->acl->check($foreignEntity, AclTable::ACTION_READ)) {
-            return false;
+        try {
+            if ($this->acl->check($foreignEntity, AclTable::ACTION_READ)) {
+                return false;
+            }
+        } catch (NotImplemented) {
+            // Non-ACL internal entity type; deny unless custom link checker permits.
         }
 
         if ($this->getLinkChecker($entityType, $link)) {

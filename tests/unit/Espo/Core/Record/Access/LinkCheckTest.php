@@ -30,6 +30,7 @@
 namespace tests\unit\Espo\Core\Record\Access;
 
 use Espo\Core\Acl;
+use Espo\Core\Acl\Exceptions\NotImplemented;
 use Espo\Core\Acl\LinkChecker;
 use Espo\Core\Acl\LinkChecker\LinkCheckerFactory;
 use Espo\Core\Acl\Table as AclTable;
@@ -551,5 +552,91 @@ class LinkCheckTest extends TestCase
         $this->linkCheck->processFields($entity);
 
         $this->assertEquals((object) ['team-1' => 'Sales'], $entity->get('teamsNames'));
+    }
+
+    public function testBelongsToParentWithInternalNonAclEntityThrowsForbiddenNotNotImplemented(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'parent' => ['type' => FieldType::LINK_PARENT],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'parentId' => ['type' => Entity::FOREIGN_ID],
+                'parentType' => ['type' => Entity::VARCHAR],
+                'parentName' => ['type' => Entity::FOREIGN],
+            ],
+            'relations' => [
+                'parent' => ['type' => Entity::BELONGS_TO_PARENT],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Task');
+        $this->ormDefs->method('getEntity')->with('Task')->willReturn($entityDefs);
+
+        $entity = new CoreEntity('Task', $rawDefs, $this->entityManager);
+        $entity->setMultiple([
+            'id' => 'task-internal-parent',
+            'parentType' => 'EntityTeam',
+            'parentId' => 'et-1',
+        ]);
+
+        $internalRecord = new CoreEntity('EntityTeam', [
+            'attributes' => ['id' => ['type' => Entity::ID]],
+        ], $this->entityManager);
+        $internalRecord->set('id', 'et-1');
+
+        $this->entityManager->method('hasRepository')->with('EntityTeam')->willReturn(true);
+        $this->entityManager->method('getEntityById')->with('EntityTeam', 'et-1')->willReturn($internalRecord);
+        $this->acl->method('check')
+            ->with($internalRecord, AclTable::ACTION_READ)
+            ->willThrowException(new NotImplemented('No ACL for EntityTeam'));
+
+        $this->expectException(ForbiddenSilent::class);
+
+        $this->linkCheck->processFields($entity);
+    }
+
+    public function testLinkForeignAccessCheckManyWithInternalNonAclEntityThrowsForbiddenNotNotImplemented(): void
+    {
+        $rawDefs = [
+            'fields' => [
+                'items' => ['type' => FieldType::LINK_MULTIPLE],
+            ],
+            'attributes' => [
+                'id' => ['type' => Entity::ID],
+                'itemsIds' => ['type' => Entity::JSON_ARRAY, 'notStorable' => true],
+                'itemsNames' => [
+                    'type' => Entity::JSON_OBJECT,
+                    'notStorable' => true,
+                    'isLinkMultipleNameMap' => true,
+                ],
+            ],
+            'relations' => [
+                'items' => ['type' => Entity::MANY_MANY, 'entity' => 'EntityTeam'],
+            ],
+        ];
+
+        $entityDefs = EntityDefs::fromRaw($rawDefs, 'Account');
+        $this->ormDefs->method('getEntity')->with('Account')->willReturn($entityDefs);
+
+        $entity = new CoreEntity('Account', $rawDefs, $this->entityManager);
+        $entity->setMultiple(['id' => 'acc-many-nonacl', 'itemsIds' => []]);
+        $entity->setAsFetched();
+        $entity->set('itemsIds', ['et-1']);
+
+        $internalRecord = new CoreEntity('EntityTeam', [
+            'attributes' => ['id' => ['type' => Entity::ID]],
+        ], $this->entityManager);
+        $internalRecord->set('id', 'et-1');
+
+        $this->entityManager->method('getEntityById')->with('EntityTeam', 'et-1')->willReturn($internalRecord);
+        $this->acl->method('check')
+            ->with($internalRecord, AclTable::ACTION_READ)
+            ->willThrowException(new NotImplemented('No ACL for EntityTeam'));
+
+        $this->expectException(ForbiddenSilent::class);
+
+        $this->linkCheck->processFields($entity);
     }
 }

@@ -29,12 +29,14 @@
 
 namespace Espo\ORM\Locker;
 
+use Espo\ORM\Exceptions\DeadlockException;
 use Espo\ORM\QueryComposer\QueryComposer;
 use Espo\ORM\QueryComposer\MysqlQueryComposer;
 use Espo\ORM\Query\LockTableBuilder;
 use Espo\ORM\TransactionManager;
 
 use PDO;
+use PDOException;
 use RuntimeException;
 
 /**
@@ -95,11 +97,38 @@ class MysqlLocker implements Locker
 
         $sql = $this->queryComposer->composeLockTable($query);
 
-        if ($this->pdo->exec($sql) === false) {
-            throw new RuntimeException("Failed to lock table '$entityType'.");
+        try {
+            if ($this->pdo->exec($sql) === false) {
+                throw new RuntimeException("Failed to lock table '$entityType'.");
+            }
+        } catch (PDOException $e) {
+            if ($this->isDeadlockException($e)) {
+                throw new DeadlockException($e->getMessage(), previous: $e);
+            }
+
+            throw $e;
         }
 
         $this->isLocked = true;
+    }
+
+    private function isDeadlockException(PDOException $e): bool
+    {
+        if (!$e->errorInfo) {
+            return false;
+        }
+
+        $state = $e->errorInfo[0] ?? null;
+
+        if ($state === '40P01') {
+            return true;
+        }
+
+        if ($state === 'HY000' && (int) ($e->errorInfo[1] ?? 0) === 1020) {
+            return true;
+        }
+
+        return $state === '40001' && (int) ($e->errorInfo[1] ?? 0) === 1213;
     }
 
     /**
@@ -115,7 +144,9 @@ class MysqlLocker implements Locker
 
         $sql = $this->queryComposer->composeUnlockTables();
 
-        $this->pdo->exec($sql);
+        if ($this->pdo->exec($sql) === false) {
+            throw new RuntimeException("Failed to unlock tables.");
+        }
     }
 
     /**
@@ -132,6 +163,8 @@ class MysqlLocker implements Locker
 
         $sql = $this->queryComposer->composeUnlockTables();
 
-        $this->pdo->exec($sql);
+        if ($this->pdo->exec($sql) === false) {
+            throw new RuntimeException("Failed to unlock tables.");
+        }
     }
 }

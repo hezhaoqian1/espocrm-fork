@@ -65,6 +65,7 @@ use Espo\ORM\SthCollection;
 use Espo\ORM\TransactionManager;
 use Exception;
 use PDO;
+use PDOException;
 use PDOStatement;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -438,6 +439,253 @@ class QueueConcurrencyTest extends TestCase
         }
 
         $this->assertFalse($isLocked);
+    }
+
+    public function testProcessPoolWaitsForDispatchedJobsInFinallyWhenLaterJobThrows(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $job1 = $this->createPartiallyLoadedJob($em, ['id' => 'job-ok', 'scheduledJobId' => null]);
+        $job2 = $this->createPartiallyLoadedJob($em, ['id' => 'job-boom', 'scheduledJobId' => null]);
+
+        $txCalls = 0;
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->exactly(2))
+            ->method('run')
+            ->willReturnCallback(function (callable $fn) use (&$txCalls) {
+                $txCalls++;
+
+                if ($txCalls === 2) {
+                    throw new RuntimeException('Second job DB failure');
+                }
+
+                return $fn();
+            });
+
+        $queueUtil = $this->createMock(QueueUtil::class);
+        $queueUtil->method('isJobPending')->willReturn(true);
+        $queueUtil->method('isScheduledJobRunning')->willReturn(false);
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->once())
+            ->method('execute')
+            ->with($this->isInstanceOf(Update::class))
+            ->willReturn($this->createAffectedStatement(1));
+
+        $em->method('getTransactionManager')->willReturn($txManager);
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
+
+        $runnable = $this->createMock(Runnable::class);
+        $pool = $this->createMock(AsyncPool::class);
+        $pool->expects($this->once())->method('add')->willReturn($runnable);
+        // Critical: wait() MUST still execute via finally so already-forked child processes are not orphaned!
+        $pool->expects($this->once())->method('wait');
+
+        $poolFactory = $this->createMock(AsyncPoolFactory::class);
+        $poolFactory->method('create')->willReturn($pool);
+
+        $picker = $this->createMock(Picker::class);
+        $picker->method('pick')->willReturn([$job1, $job2]);
+
+        $configDataProvider = $this->createMock(ConfigDataProvider::class);
+        $configDataProvider->method('noTableLocking')->willReturn(false);
+
+        $processor = new ProcessPoolQueueProcessor($queueUtil, $poolFactory, $em, $picker, $configDataProvider);
+
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('Second job DB failure');
+
+        $processor->process(Params::create());
+    }
+
+    public function testProcessPoolScheduledJobRetriesDeadlockExceptionFromRealBaseLocker(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $job = $this->createPartiallyLoadedJob($em, ['id' => 'job-sched-dl', 'scheduledJobId' => 'sched-dl']);
+
+        $lockAttempts = 0;
+        $pdo = $this->createMock(PDO::class);
+        $pdo->expects($this->exactly(2))
+            ->method('exec')
+            ->with('LOCK TABLE "job" IN EXCLUSIVE MODE')
+            ->willReturnCallback(function () use (&$lockAttempts): int {
+                $lockAttempts++;
+
+                if ($lockAttempts === 1) {
+                    $e = new PDOException('SQLSTATE[40P01]: Deadlock detected');
+                    $e->errorInfo = ['40P01', 7, 'ERROR: deadlock detected'];
+
+                    throw $e;
+                }
+
+                return 0;
+            });
+
+        $composer = $this->createMock(QueryComposer::class);
+        $composer->method('composeLockTable')->willReturn('LOCK TABLE "job" IN EXCLUSIVE MODE');
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->exactly(2))->method('start');
+        $txManager->expects($this->once())->method('rollback');
+        $txManager->expects($this->once())->method('commit');
+
+        $locker = new BaseLocker($pdo, $composer, $txManager);
+
+        $queueUtil = $this->createMock(QueueUtil::class);
+        $queueUtil->expects($this->once())->method('isJobPending')->with($job)->willReturn(true);
+        $queueUtil->expects($this->once())->method('isScheduledJobRunning')->with($job)->willReturn(false);
+
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->once())
+            ->method('execute')
+            ->with($this->isInstanceOf(Update::class))
+            ->willReturn($this->createAffectedStatement(1));
+
+        $em->method('getLocker')->willReturn($locker);
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
+
+        $runnable = $this->createMock(Runnable::class);
+        $pool = $this->createMock(AsyncPool::class);
+        $pool->expects($this->once())->method('add')->willReturn($runnable);
+        $pool->expects($this->once())->method('wait');
+
+        $poolFactory = $this->createMock(AsyncPoolFactory::class);
+        $poolFactory->method('create')->willReturn($pool);
+
+        $picker = $this->createMock(Picker::class);
+        $picker->method('pick')->willReturn([$job]);
+
+        $configDataProvider = $this->createMock(ConfigDataProvider::class);
+        $configDataProvider->method('noTableLocking')->willReturn(false);
+
+        $processor = new ProcessPoolQueueProcessor($queueUtil, $poolFactory, $em, $picker, $configDataProvider);
+
+        $processor->process(Params::create());
+
+        $this->assertSame(2, $lockAttempts);
+        $this->assertFalse($locker->isLocked());
+    }
+
+    public function testProcessPoolScheduledJobRollsBackHeldLockOnInLockDeadlockAndRetries(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $job = $this->createPartiallyLoadedJob($em, ['id' => 'job-inlock-dl', 'scheduledJobId' => 'sched-inlock']);
+
+        $pdo = $this->createMock(PDO::class);
+        $pdo->expects($this->exactly(2))->method('exec')->willReturn(0);
+
+        $composer = $this->createMock(QueryComposer::class);
+        $composer->method('composeLockTable')->willReturn('LOCK TABLE "job" IN EXCLUSIVE MODE');
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->exactly(2))->method('start');
+        $txManager->expects($this->once())->method('rollback');
+        $txManager->expects($this->once())->method('commit');
+
+        $locker = new BaseLocker($pdo, $composer, $txManager);
+
+        $queueUtil = $this->createMock(QueueUtil::class);
+        $queueUtil->expects($this->exactly(2))->method('isJobPending')->with($job)->willReturn(true);
+        $queueUtil->expects($this->exactly(2))->method('isScheduledJobRunning')->with($job)->willReturn(false);
+
+        $execAttempts = 0;
+        $queryExecutor = $this->createMock(QueryExecutor::class);
+        $queryExecutor->expects($this->exactly(2))
+            ->method('execute')
+            ->with($this->isInstanceOf(Update::class))
+            ->willReturnCallback(function () use (&$execAttempts, $locker): PDOStatement {
+                $execAttempts++;
+                $this->assertTrue($locker->isLocked(), 'Locker must hold lock when prepareJob executes.');
+
+                if ($execAttempts === 1) {
+                    throw new DeadlockException('In-lock UPDATE deadlock');
+                }
+
+                return $this->createAffectedStatement(1);
+            });
+
+        $em->method('getLocker')->willReturn($locker);
+        $em->method('getQueryExecutor')->willReturn($queryExecutor);
+
+        $runnable = $this->createMock(Runnable::class);
+        $pool = $this->createMock(AsyncPool::class);
+        $pool->expects($this->once())->method('add')->willReturn($runnable);
+        $pool->expects($this->once())->method('wait');
+
+        $poolFactory = $this->createMock(AsyncPoolFactory::class);
+        $poolFactory->method('create')->willReturn($pool);
+
+        $picker = $this->createMock(Picker::class);
+        $picker->method('pick')->willReturn([$job]);
+
+        $configDataProvider = $this->createMock(ConfigDataProvider::class);
+        $configDataProvider->method('noTableLocking')->willReturn(false);
+
+        $processor = new ProcessPoolQueueProcessor($queueUtil, $poolFactory, $em, $picker, $configDataProvider);
+
+        $processor->process(Params::create());
+
+        $this->assertSame(2, $execAttempts);
+        $this->assertFalse($locker->isLocked());
+    }
+
+    public function testProcessPoolScheduledJobExhaustsDeadlockRetriesAndStillWaitsPool(): void
+    {
+        $em = $this->createMock(EntityManager::class);
+        $job = $this->createPartiallyLoadedJob($em, ['id' => 'job-exhaust-dl', 'scheduledJobId' => 'sched-exhaust']);
+
+        $lockAttempts = 0;
+        $pdo = $this->createMock(PDO::class);
+        $pdo->expects($this->exactly(4))
+            ->method('exec')
+            ->willReturnCallback(function () use (&$lockAttempts): int {
+                $lockAttempts++;
+
+                $e = new PDOException('SQLSTATE[40P01]: Persistent deadlock');
+                $e->errorInfo = ['40P01', 7, 'ERROR: deadlock detected'];
+
+                throw $e;
+            });
+
+        $composer = $this->createMock(QueryComposer::class);
+        $composer->method('composeLockTable')->willReturn('LOCK TABLE "job" IN EXCLUSIVE MODE');
+
+        $txManager = $this->createMock(TransactionManager::class);
+        $txManager->expects($this->exactly(4))->method('start');
+        $txManager->expects($this->exactly(4))->method('rollback');
+        $txManager->expects($this->never())->method('commit');
+
+        $locker = new BaseLocker($pdo, $composer, $txManager);
+
+        $queueUtil = $this->createMock(QueueUtil::class);
+        $queueUtil->expects($this->never())->method('isJobPending');
+
+        $em->method('getLocker')->willReturn($locker);
+
+        $pool = $this->createMock(AsyncPool::class);
+        $pool->expects($this->never())->method('add');
+        $pool->expects($this->once())->method('wait');
+
+        $poolFactory = $this->createMock(AsyncPoolFactory::class);
+        $poolFactory->method('create')->willReturn($pool);
+
+        $picker = $this->createMock(Picker::class);
+        $picker->method('pick')->willReturn([$job]);
+
+        $configDataProvider = $this->createMock(ConfigDataProvider::class);
+        $configDataProvider->method('noTableLocking')->willReturn(false);
+
+        $processor = new ProcessPoolQueueProcessor($queueUtil, $poolFactory, $em, $picker, $configDataProvider);
+
+        try {
+            $processor->process(Params::create());
+            $this->fail('Expected DeadlockException after 4 failed lock attempts.');
+        } catch (DeadlockException $e) {
+            $this->assertSame('SQLSTATE[40P01]: Persistent deadlock', $e->getMessage());
+            $this->assertInstanceOf(PDOException::class, $e->getPrevious());
+        }
+
+        $this->assertSame(4, $lockAttempts);
+        $this->assertFalse($locker->isLocked());
     }
 
     public function testProcessPoolPrepareJobUsesPendingStatusGuardAndSkipsDispatchWhenRowCountIsZero(): void
@@ -1282,6 +1530,99 @@ class QueueConcurrencyTest extends TestCase
             }
 
             $this->assertFalse($mysqlLocker->isLocked(), "MysqlLocker::$method() must not leave isLocked=true when exec() throws.");
+        }
+
+        // Case 8: MysqlLocker::commit()/rollback() returns false from exec() -> throws RuntimeException and resets isLocked.
+        $mysqlPdoUnlockFalse = $this->createMock(PDO::class);
+        $mysqlPdoUnlockFalse->method('exec')->willReturnCallback(
+            fn (string $sql): int|false => str_starts_with($sql, 'UNLOCK') ? false : 0
+        );
+        $mysqlComposer2 = $this->createMock(MysqlQueryComposer::class);
+        $mysqlComposer2->method('composeLockTable')->willReturn('LOCK TABLES `job` WRITE');
+        $mysqlComposer2->method('composeUnlockTables')->willReturn('UNLOCK TABLES');
+        $mysqlLocker2 = new MysqlLocker($mysqlPdoUnlockFalse, $mysqlComposer2, $this->createMock(TransactionManager::class));
+
+        foreach (['commit', 'rollback'] as $unlockMethod) {
+            $mysqlLocker2->lockExclusive(Job::ENTITY_TYPE);
+            $this->assertTrue($mysqlLocker2->isLocked());
+
+            try {
+                $mysqlLocker2->$unlockMethod();
+                $this->fail("Expected RuntimeException when MysqlLocker::$unlockMethod() exec() returns false.");
+            } catch (RuntimeException $e) {
+                $this->assertSame('Failed to unlock tables.', $e->getMessage());
+                $this->assertFalse($mysqlLocker2->isLocked());
+            }
+        }
+    }
+
+    public function testBaseLockerAndMysqlLockerWrapDeadlockPdoExceptionsIntoDeadlockException(): void
+    {
+        $deadlockCases = [
+            'pg-40P01' => ['40P01', 7, 'ERROR: deadlock detected'],
+            'mysql-40001-1213' => ['40001', 1213, 'Deadlock found when trying to get lock'],
+            'mariadb-HY000-1020' => ['HY000', 1020, 'Record has changed since last read'],
+        ];
+
+        $composer = $this->createMock(QueryComposer::class);
+        $composer->method('composeLockTable')->willReturn('LOCK TABLE "job" IN EXCLUSIVE MODE');
+
+        $mysqlComposer = $this->createMock(MysqlQueryComposer::class);
+        $mysqlComposer->method('composeLockTable')->willReturn('LOCK TABLES `job` WRITE');
+
+        foreach ($deadlockCases as $label => $errorInfo) {
+            $pdoErr = new PDOException("Deadlock case $label");
+            $pdoErr->errorInfo = $errorInfo;
+
+            // BaseLocker must roll back started tx, keep isLocked=false, and throw DeadlockException.
+            $pgPdo = $this->createMock(PDO::class);
+            $pgPdo->expects($this->once())->method('exec')->willThrowException($pdoErr);
+
+            $tx = $this->createMock(TransactionManager::class);
+            $tx->expects($this->once())->method('start');
+            $tx->expects($this->once())->method('rollback');
+
+            $baseLocker = new BaseLocker($pgPdo, $composer, $tx);
+
+            try {
+                $baseLocker->lockExclusive(Job::ENTITY_TYPE);
+                $this->fail("Expected BaseLocker DeadlockException for $label.");
+            } catch (DeadlockException $e) {
+                $this->assertSame("Deadlock case $label", $e->getMessage());
+                $this->assertSame($pdoErr, $e->getPrevious());
+                $this->assertFalse($baseLocker->isLocked());
+            }
+
+            // MysqlLocker must keep isLocked=false and throw DeadlockException.
+            $mysqlPdo = $this->createMock(PDO::class);
+            $mysqlPdo->expects($this->once())->method('exec')->willThrowException($pdoErr);
+
+            $mysqlLocker = new MysqlLocker($mysqlPdo, $mysqlComposer, $this->createMock(TransactionManager::class));
+
+            try {
+                $mysqlLocker->lockExclusive(Job::ENTITY_TYPE);
+                $this->fail("Expected MysqlLocker DeadlockException for $label.");
+            } catch (DeadlockException $e) {
+                $this->assertSame("Deadlock case $label", $e->getMessage());
+                $this->assertSame($pdoErr, $e->getPrevious());
+                $this->assertFalse($mysqlLocker->isLocked());
+            }
+        }
+
+        // Non-deadlock PDOException (e.g. lock wait timeout 1205 / 55P03) must NOT be wrapped into DeadlockException.
+        $timeoutErr = new PDOException('Lock wait timeout exceeded');
+        $timeoutErr->errorInfo = ['HY000', 1205, 'Lock wait timeout exceeded'];
+
+        $mysqlTimeoutPdo = $this->createMock(PDO::class);
+        $mysqlTimeoutPdo->expects($this->once())->method('exec')->willThrowException($timeoutErr);
+        $mysqlTimeoutLocker = new MysqlLocker($mysqlTimeoutPdo, $mysqlComposer, $this->createMock(TransactionManager::class));
+
+        try {
+            $mysqlTimeoutLocker->lockExclusive(Job::ENTITY_TYPE);
+            $this->fail('Expected raw PDOException for non-deadlock timeout.');
+        } catch (PDOException $e) {
+            $this->assertSame($timeoutErr, $e);
+            $this->assertFalse($mysqlTimeoutLocker->isLocked());
         }
     }
 

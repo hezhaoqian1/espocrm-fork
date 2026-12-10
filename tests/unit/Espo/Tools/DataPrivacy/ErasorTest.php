@@ -923,6 +923,21 @@ class ErasorTest extends TestCase
                     AttributeParam::NOT_NULL => true,
                     AttributeParam::DEFAULT => '2026-03-15 10:30',
                 ],
+                'floatInf' => [
+                    'type' => Entity::FLOAT,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => INF,
+                ],
+                'floatNan' => [
+                    'type' => Entity::FLOAT,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => NAN,
+                ],
+                'floatValid' => [
+                    'type' => Entity::FLOAT,
+                    AttributeParam::NOT_NULL => true,
+                    AttributeParam::DEFAULT => 3.5,
+                ],
             ],
             'relations' => [],
         ], $this->entityManager);
@@ -945,6 +960,9 @@ class ErasorTest extends TestCase
             'dtDateOnly' => '2026-01-02 12:00:00',
             'dtInvalid' => '2026-01-03 12:00:00',
             'dtValidShort' => '2026-01-04 12:00:00',
+            'floatInf' => 1.5,
+            'floatNan' => 2.5,
+            'floatValid' => 9.5,
         ]);
         $entity->setAsFetched();
 
@@ -970,6 +988,9 @@ class ErasorTest extends TestCase
             'dtDateOnly' => ['type' => FieldType::DATETIME, 'notNull' => true, 'default' => '2026-01-01'],
             'dtInvalid' => ['type' => FieldType::DATETIME, 'notNull' => true, 'default' => 'not-a-date'],
             'dtValidShort' => ['type' => FieldType::DATETIME, 'notNull' => true, 'default' => '2026-03-15 10:30'],
+            'floatInf' => ['type' => FieldType::FLOAT, 'notNull' => true, 'default' => INF],
+            'floatNan' => ['type' => FieldType::FLOAT, 'notNull' => true, 'default' => NAN],
+            'floatValid' => ['type' => FieldType::FLOAT, 'notNull' => true, 'default' => 3.5],
         ];
         $this->configureMetadata($fields);
 
@@ -999,6 +1020,9 @@ class ErasorTest extends TestCase
         $this->assertSame('1970-01-01 00:00:00', $entity->get('dtDateOnly'));
         $this->assertSame('1970-01-01 00:00:00', $entity->get('dtInvalid'));
         $this->assertSame('2026-03-15 10:30:00', $entity->get('dtValidShort'));
+        $this->assertSame(0.0, $entity->get('floatInf'));
+        $this->assertSame(0.0, $entity->get('floatNan'));
+        $this->assertSame(3.5, $entity->get('floatValid'));
     }
 
     public function testPhoneNumberBeforeSaveClearsNumericForErasedPrefixAndExtractsDigitsOtherwise(): void

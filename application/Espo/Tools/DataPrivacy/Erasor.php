@@ -481,6 +481,17 @@ class Erasor implements
             }
         }
 
+        if ($attributeType === Entity::FLOAT && $default !== null) {
+            if (
+                !is_scalar($default) ||
+                is_bool($default) ||
+                !is_numeric($default) ||
+                !is_finite((float) $default)
+            ) {
+                $default = null;
+            }
+        }
+
         if ($attributeType === Entity::DATE && $default !== null) {
             if (!is_string($default)) {
                 $default = null;

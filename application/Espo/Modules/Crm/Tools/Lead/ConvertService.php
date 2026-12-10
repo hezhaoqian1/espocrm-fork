@@ -547,11 +547,20 @@ class ConvertService
             /** @var Collection<Email> $emails */
             $emails = $leadRepository
                 ->getRelation($lead, 'emails')
-                ->select([Attribute::ID, 'parentId', 'parentType', 'status', 'assignedUserId', 'createdById'])
+                ->select([
+                    Attribute::ID,
+                    'parentId',
+                    'parentType',
+                    'status',
+                    'assignedUserId',
+                    'createdById',
+                    'assignedUserName',
+                    'createdByName',
+                ])
                 ->find();
 
             foreach ($emails as $email) {
-                if (!$this->acl->checkEntityEdit($email) || !$this->isParentLead($email, $lead)) {
+                if (!$this->isParentLead($email, $lead) || !$this->acl->checkEntityEdit($email)) {
                     continue;
                 }
 
